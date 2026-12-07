@@ -1,0 +1,34 @@
+# Manual pilot · proposed Sprint 1 controls
+
+One keyboard, one local pilot, no device setup required. Python is authoritative. Godot sends complete demands, never changes pose or infers ownership. See [flight lab](SIM_CONTRACT.md) for axes, limits and fixture.
+
+| Action | Keyboard | Body intent |
+|---|---|---|
+| Claim / release | Enter / Backspace | Explicit session action |
+| Pitch up / down | ↑ / ↓ | −Y / +Y rate |
+| Yaw left / right | ← / → | +Z / −Z rate |
+| Roll right / left | E / Q | +X / −X rate |
+| Translate forward / aft | W / S | +X / −X RCS |
+| Translate left / right | A / D | +Y / −Y RCS |
+| Translate up / down | R / F | +Z / −Z RCS |
+| Throttle | ] / [ | ±10 percentage points per press, ignore key repeat |
+| Full / idle | 1 / 0 | Set 100% / 0%. Idle preserves rotation and RCS |
+| Hard cut / arm | Space / Enter while claimed and neutral | Latched zero on all outputs / separate deliberate arm |
+
+Opposite keys cancel. Release zeros that axis. Normalize combined vectors above unit length on both sides. Throttle holds its selected setting while refreshed. Claim and arm require distinct presses. Start with Enter, release, verify PILOT and neutral, press Enter again. Use the [timed exercise](SIM_CONTRACT.md) with A, D, 1, 0, left arrow, 1, Space. Show nose, velocity, beacon direction, range, relative speed, signed closing, mode, requested/available/actual output, reserve and reason together. Verify each sign with a fresh backend transition and displayed response.
+
+## Server arbitration
+
+- Connect as observer. Claim only an empty seat. Deny occupied claims and unowned control. Bind to connection, session and epoch. Release or disconnect clears held demand, latches cut and relinquishes the seat. Reconnect starts unassigned. Restart invalidates all prior sessions.
+- Use strictly increasing positive integer sequences per connection. Reject stale epoch, wrong session, replay, future seen_tick or input older than 15 ticks. An authenticated fresh-sequence cut from the owner may use an old snapshot. Validate finite throttle in [0,1] and axis components in [−1,1]. Reject malformed values without refreshing held demand. Return explicit reasons. Record every sequence at most once as applied.
+- Drain in receive order each boundary. Owner cut wins over arm and input for that boundary, even if throttle arrived later. Otherwise apply the newest valid complete input, acknowledging displaced inputs as superseded. Reject simultaneous arm and nonzero input. Every new claim, release, cut or expiry invalidates neutral readiness. Require a neutral input referencing a snapshot at or after that event, applied on a later boundary, then a fresh neutral arm packet on a subsequent boundary. Only apply motion on ticks after arm with seen_tick at least the current arm tick. Deny earlier samples even with a new sequence. Never restore a pre-cut setting. Cut sets delivered drive, translation and commanded rates to zero at the accepting boundary and stops both debits. Preserve velocity. Retain the original request in the event log.
+- Send on change and refresh at 20 Hz even when neutral. While armed, start the watchdog on arm and reset it only on valid applied input. For the last refresh at k, expire at the start of k+15 or after 250 ms monotonic silence, whichever comes first. Evaluate expiry before new packets. Deny arm and motion on that boundary. Expiry latches cut and clears demand. An expired stream cannot re-arm itself. Log wall-triggered events for deterministic replay. A neutral input while cut may establish readiness but cannot move the ship.
+- Focus loss, device removal or stale telemetry (250 ms without a newer revision) clears local demand and sends cut immediately if connected. Show STALE and freeze on loss of telemetry. Stop refresh until fresh state and neutral controls return. Lost links fall back to server expiry. Suppress held keys and non-neutral hardware on return. Require deliberate re-arm and a new claim if ownership was lost.
+
+## Review cases
+
+Inject duplicate sequence, wrong epoch, observer throttle, non-finite axis, 1.01 throttle, same-tick cut and full thrust, 14 vs 15 silent ticks, blocked reader, reconnect and restart. Check ack reason, ownership, delivered force, velocity and reserve through recovery. Reject a stale throttle even after re-arm. Compare a neutral coast with a cut during rotation.
+
+Physical spike is separate. Record stick and throttle model, OS and Godot detection, raw extrema, centres, inversion, configurable deadzone/curve, low/mid/full throttle, idle drift and unplug under load. Map to the same signed demands. No automatic device takeover. Keyboard remains usable after neutral recovery. Cockpit owner revisits defaults after actual device measurements.
+
+Manual only. Future assist must use the same seat, expiry, limits and cutoff. Before adding it, Flax must choose takeover semantics and test manual interruption, lost target and visible timeout. No assist, crew controller or ShipOS implementation here.
