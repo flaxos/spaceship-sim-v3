@@ -125,6 +125,26 @@ func raw_activity() -> Dictionary:
 	return values
 
 
+func apply_tuning(deadzone: float, curve: float) -> void:
+	var dz := clampf(deadzone, 0.0, 0.45)
+	var cv := clampf(curve, 0.25, 4.0)
+	for name in _profile:
+		_profile[name]["deadzone"] = dz
+		_profile[name]["curve"] = cv
+	resolve_devices()
+
+
+func save_profile(path: String) -> bool:
+	if _profile.is_empty():
+		return false
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(_profile, "  ") + "\n")
+	f.close()
+	return true
+
+
 func _pair(positive: int, negative: int) -> float:
 	return float(_down.has(positive) and not _blocked.has(positive)) - float(_down.has(negative) and not _blocked.has(negative))
 

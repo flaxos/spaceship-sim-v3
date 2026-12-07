@@ -8,7 +8,9 @@ var _beacon: Node3D
 var _berth: Node3D
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
+var _drive_player: AudioStreamPlayer
 var _tones: Dictionary = {}
+var _jitter_phase := 0.0
 
 
 func _ready() -> void:
@@ -38,11 +40,21 @@ func _ready() -> void:
 	instruments.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_player = AudioStreamPlayer.new()
 	add_child(_player)
+	_drive_player = AudioStreamPlayer.new()
+	_drive_player.stream = _drive_loop()
+	_drive_player.volume_db = -60.0
+	add_child(_drive_player)
 
 
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
 	if not pose.is_empty():
 		_camera.quaternion = pose.orientation
+		var delivered: float = float(snapshot.get("delivered", 0.0))
+		if delivered > 0.01 and DisplayServer.get_name() != "headless":
+			_jitter_phase += 0.37
+			_camera.position = Vector3(sin(_jitter_phase * 2.1), cos(_jitter_phase * 1.7), 0.0) * (0.005 * delivered)
+		else:
+			_camera.position = Vector3.ZERO
 		# A camera-relative origin keeps distant flight geometry precise. Only snapshots move it.
 		_beacon.position = pose.beacon - pose.position
 		_beacon.visible = true
@@ -54,15 +66,34 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_berth.visible = true
 			else:
 				_berth.visible = false
+	_update_drive_audio(snapshot)
 	instruments.update_flight(pose, snapshot, local)
 
 
+func _update_drive_audio(snapshot: Dictionary) -> void:
+	if DisplayServer.get_name() == "headless" or _drive_player == null:
+		return
+	var delivered: float = float(snapshot.get("delivered", 0.0))
+	if delivered > 0.01:
+		if not _drive_player.playing:
+			_drive_player.play()
+		_drive_player.volume_db = lerpf(-26.0, -8.0, delivered)
+		_drive_player.pitch_scale = 1.22 if "thermal_derate" in snapshot.get("reasons", []) else lerpf(0.85, 1.15, delivered)
+	elif _drive_player.playing:
+		_drive_player.stop()
+
+
 func tone(action: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	if not _tones.has(action):
 		match action:
 			"armed": _tones[action] = _chime([440.0, 660.0])
 			"cut": _tones[action] = _chime([330.0, 220.0])
 			"finished": _tones[action] = _chime([440.0, 587.0, 784.0])
+			"latch": _tones[action] = _chime([220.0, 330.0, 440.0])
+			"alarm": _tones[action] = _chime([620.0, 440.0, 620.0])
+			"rcs": _tones[action] = _chime([190.0])
 			_: return
 	_player.stream = _tones[action]
 	_player.play()
@@ -163,3 +194,21 @@ func _chime(frequencies: Array) -> AudioStreamWAV:
 	sound.mix_rate = SAMPLE_RATE
 	sound.data = data
 	return sound
+
+
+func _drive_loop() -> AudioStreamWAV:
+	const SAMPLE_RATE := 22_050
+	const COUNT := 4410
+	var data := PackedByteArray()
+	data.resize(COUNT * 2)
+	for i in range(COUNT):
+		var t := float(i) / SAMPLE_RATE
+		var val := (sin(TAU * 68.0 * t) * 0.65 + sin(TAU * 136.0 * t) * 0.35) * 2400.0
+		data.encode_s16(i * 2, int(val))
+	var loop := AudioStreamWAV.new()
+	loop.format = AudioStreamWAV.FORMAT_16_BITS
+	loop.mix_rate = SAMPLE_RATE
+	loop.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	loop.loop_end = COUNT
+	loop.data = data
+	return loop

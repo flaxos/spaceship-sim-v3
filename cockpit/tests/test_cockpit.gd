@@ -145,6 +145,20 @@ func _test_pilot_input() -> void:
 	_check(absf(throttle_idle) <= TOL and absf(throttle_full - 1.0) <= TOL,
 		"inverted throttle endpoints idle=%f full=%f" % [throttle_idle, throttle_full])
 
+	# Simulate HOTAS profile load -> missing device fallback & tuning persistence
+	var tmp_path := "user://test_hotas_profile.json"
+	var saved_path := "user://test_hotas_profile_saved.json"
+	var f := FileAccess.open(tmp_path, FileAccess.WRITE)
+	f.store_string('{"roll":{"device":"Nonexistent Stick 99","axis":0,"deadzone":0.08,"curve":1.4}}')
+	f.close()
+	pilot.load_profile(tmp_path)
+	_check(not pilot.device_issue.is_empty(), "missing HOTAS device flagged cleanly")
+	pilot.apply_tuning(0.12, 1.8)
+	_check(pilot.save_profile(saved_path), "save tuned HOTAS profile")
+	_check(pilot.can_recover(), "keyboard recovery remains intact when HOTAS missing")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(saved_path))
+
 
 func _test_local_link_guards() -> void:
 	var link := LocalLink.new()

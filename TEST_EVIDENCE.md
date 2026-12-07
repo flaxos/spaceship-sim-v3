@@ -58,6 +58,15 @@ All Sprint 1 rows below ran against `HEAD` `9ecc29f48955a7c2959ca3673de02b5752ba
 | Human solo UAT (`last_berth_01`) | `make cockpit ARGS="--scenario last_berth_01"` · **NOT RUN / PENDING** | Requires solo human playthrough using `F3`/`F6` Engineering panel or ShipOS to complete dock or safe abort. |
 | Human two-player UAT (`last_berth_01`, two devices) | Server `--scenario last_berth_01 --crew --bind <ip> --join-token <token>` + `helm` & `engineering` stations · **NOT RUN / PENDING** | Requires two humans on two devices confirming role handoff, state agreement, and post-flight debrief of what each changed. |
 
+## Sprint 4 evidence ledger (`tutorial_01`, HUD-out & calibration polish)
+
+| Check and input source | Command and status | Outcome, timing and evidence path |
+|---|---|---|
+| Automated Python & Godot native checks (S1–S4) · scripted `unittest` & `test_cockpit.gd` | `make flight-test` + `test_cockpit.gd` · **PASS** | `39` Python tests (`2.79 s`, adds `test_polish_s4` `tutorial_01` full completion + HUD-out ShipOS recovery) plus `test_cockpit.gd` HOTAS missing-device fallback, curve/deadzone tuning persistence, and keyboard neutral recovery check. |
+| Native integration (S1+S2+S4, headless) · injected keyboard & ShipOS (`KeyScript`) | `make flight-smoke` · **PASS** | S1 (`247` ticks parity, latency `p95 17.91 ms`, link-loss, F5 restart) + S2 (`67` ticks + 30/120 FPS parity + ShipOS CLI `336` ticks) + S4 (`67` ticks on `tutorial_01`: `V` declutter cycles, `breaker hud trip` blackout `T33`, ShipOS `status` `T36` & `cut` `T37` while HUD offline, `breaker hud reset` `T40`, `replay --summary` timeline verified). Evidence: `build/flight-20261208-081241-962874/summary.json`. |
+| Physical HOTAS hot-unplug/replug under load | `make cockpit ARGS="-- --device-profile <path>"` · **NOT RUN / PENDING** | Requires actual USB stick & throttle hardware on `flax-lab`. |
+| Uncoached 5-min onboarding & 10–15 min mission UAT | `make cockpit ARGS="--scenario tutorial_01"` & `last_berth_01` · **NOT RUN / PENDING** | Requires uncoached human cold-start flight and human *Last Berth* session with `saw / felt / blocked` triage. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

@@ -12,6 +12,7 @@ const WARNING := Color("fd826b")
 const PANEL := Color(0.028, 0.043, 0.078, 0.96)
 
 var camera: Camera3D
+var declutter_mode := "FULL"
 var _snapshot: Dictionary = {}
 var _pose: Dictionary = {}
 var _local: Dictionary = {}
@@ -47,10 +48,15 @@ func _draw() -> void:
 	_header(view.x)
 	if hud_online:
 		_sight(view, dashboard_y)
-		var panel_width := (view.x - 82.0) / 3.0
-		_drive_panel(Vector2(28, dashboard_y), panel_width)
-		_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
-		_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+		if declutter_mode != "MINIMAL":
+			var panel_width := (view.x - 82.0) / 3.0
+			_drive_panel(Vector2(28, dashboard_y), panel_width)
+			_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
+			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+		else:
+			_label("MINIMAL HUD  ·  RNG %.1f m  SPD %.2f m/s  DELIV %.0f%%  [V] EXPAND" % [
+				_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
+			], Vector2(30, view.y - 46.0), 13, TEAL, true)
 	else:
 		_hud_blackout(view, dashboard_y)
 	_footer(view)
@@ -114,6 +120,13 @@ func _header(width: float) -> void:
 		var ax := width * 0.5 - (aw + 28.0) * 0.5
 		_round_panel(Rect2(ax, 97, aw + 28.0, 28), PANEL, 10)
 		_label(assist_label, Vector2(ax + 14, 116), 13, TEAL, true)
+	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true):
+		var hint := _tutorial_hint()
+		if not hint.is_empty():
+			var hw := _mono.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var hx := width * 0.5 - (hw + 24.0) * 0.5
+			_round_panel(Rect2(hx, 97, hw + 24.0, 26), PANEL, 8)
+			_label(hint, Vector2(hx + 12, 114), 12, AMBER, true)
 
 
 func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
@@ -152,6 +165,14 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	if relative_velocity.length_squared() > 0.000001:
 		var velocity := _project(relative_velocity, marker_bounds, nose)
 		_marker(velocity, TEAL, "REL VEL", true)
+	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
+		var dm: Dictionary = _snapshot.get("dock_metrics", {})
+		var ok := bool(dm.get("corridor_ok", false))
+		var box_color := TEAL if ok else AMBER
+		draw_rect(Rect2(nose - Vector2(36, 36), Vector2(72, 72)), box_color, false, 1.5)
+		var lat := clampf(float(dm.get("lateral_m", 0.0)) * 8.0, -30.0, 30.0)
+		draw_circle(nose + Vector2(lat, 0.0), 4.0, box_color)
+		_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
 
 
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
@@ -261,6 +282,18 @@ func _motion_panel(at: Vector2, width: float) -> void:
 		_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
 
 
+func _tutorial_hint() -> String:
+	if _snapshot.get("owner") == null:
+		return "TUTORIAL 1/5: PRESS ENTER TO CLAIM HELM SEAT"
+	if not _snapshot.get("armed", false):
+		return "TUTORIAL 2/5: RELEASE KEYS AND PRESS ENTER TO ARM"
+	if _snapshot.get("range_m", 600.0) > 520.0 and _snapshot.get("speed_mps", 0.0) < 0.5:
+		return "TUTORIAL 3/5: TAP A/D RCS, THEN PRESS 1 TO BURN OR G FOR ASSIST"
+	if _snapshot.get("range_m", 600.0) > 40.0:
+		return "TUTORIAL 4/5: WATCH REL VEL · ROTATE AFT (←) & BRAKE OR USE G"
+	return "TUTORIAL 5/5: HOLD < 0.5 m/s INSIDE 25 m · SPACE TO HARD CUT"
+
+
 func _control_panel(at: Vector2, width: float) -> void:
 	var mode := str(_snapshot.get("mode", "manual")).to_upper()
 	_panel(at, width, "%s INPUT" % mode, LAVENDER)
@@ -274,10 +307,11 @@ func _control_panel(at: Vector2, width: float) -> void:
 	if _local.source == "HOTAS":
 		_label(_local.activity, at + Vector2(17, 126), 11, MUTED, true, width - 29)
 	else:
-		_label("PITCH ↑↓  YAW ←→  ROLL Q/E", at + Vector2(17, 126), 12, MUTED, true)
-		_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
+		if declutter_mode == "FULL":
+			_label("PITCH ↑↓  YAW ←→  ROLL Q/E", at + Vector2(17, 126), 12, MUTED, true)
+			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
-		_label("G GOTO  H HOLD  K KILL  X ABORT  ~ SHIPOS", at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		_label("G GOTO  H HOLD  K KILL  V HUD  ~ SHIPOS", at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)

@@ -6,6 +6,7 @@ const Pilot = preload("res://pilot_input.gd")
 const FlightView = preload("res://flight_view.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
+const CalibrationPanel = preload("res://calibration_panel.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -15,6 +16,7 @@ var _pilot := Pilot.new()
 var _view: Node3D
 var _shipos: Control
 var _engineering: Control
+var _calibration: Control
 var _key_script: RefCounted
 var _trace_file: FileAccess
 var _displayed: Dictionary = {}
@@ -64,6 +66,11 @@ func _ready() -> void:
 		_send("engineering", {"action": act, "params": p})
 	)
 	shipos_layer.add_child(_engineering)
+	_calibration = CalibrationPanel.new()
+	_calibration.position = Vector2(410, 140)
+	_calibration.bind(_pilot, options.get("device-profile", ""))
+	_calibration.profile_saved.connect(func(p: String) -> void: _notify("HOTAS profile saved: %s" % p))
+	shipos_layer.add_child(_calibration)
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
 	_link.snapshot_received.connect(_on_snapshot)
@@ -134,6 +141,8 @@ func _process(_delta: float) -> void:
 	})
 	if _engineering != null and not _buffer.latest.is_empty():
 		_engineering.update_state(_buffer.latest)
+	if _calibration != null:
+		_calibration.refresh()
 	if _key_script != null:
 		var state := _displayed.duplicate()
 		state["stale"] = _stale
@@ -156,6 +165,16 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_F6 and _link.version >= 2 and _engineering != null:
 			_engineering.visible = not _engineering.visible
 			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F8 and _calibration != null:
+			_calibration.visible = not _calibration.visible
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_V:
+			var modes := ["FULL", "TACTICAL", "MINIMAL"]
+			var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
+			_view.instruments.declutter_mode = modes[idx]
+			_notify("HUD: %s" % modes[idx], 1_000_000)
 			return
 		if raw_code == KEY_F3 and _link.version >= 2 and _link.online:
 			var held: Array = _buffer.latest.get("held_seats", [])
@@ -358,6 +377,10 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 		_view.tone("armed")
 	if previous.get("armed", false) and not snapshot.armed:
 		_view.tone("cut")
+	if previous.get("dock_state", "FREE") != "HARD_LATCH" and snapshot.get("dock_state", "FREE") == "HARD_LATCH":
+		_view.tone("latch")
+	if (not previous.get("thermal_trip", false) and snapshot.get("thermal_trip", false)) or (previous.get("hud_bus_online", true) and not snapshot.get("hud_bus_online", true)):
+		_view.tone("alarm")
 	if not previous.get("finished", false) and snapshot.finished:
 		_view.tone("finished")
 

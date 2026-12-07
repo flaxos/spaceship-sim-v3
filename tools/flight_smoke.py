@@ -170,6 +170,7 @@ def main():
         from tools.check_playback import check_playback
         from tools.check_link import check_link, check_restart
         from tools.smoke_s2 import check_sprint2
+        from tools.smoke_s4 import check_sprint4
         reference = [args.godot, "--headless", "--path", str(ROOT/"cockpit"),
                      "--script", "res://tests/test_cockpit.gd"]
         env = dict(os.environ, XDG_DATA_HOME=str(output/"godot-data"))
@@ -189,6 +190,7 @@ def main():
         result["link"] = check_link(args.godot, output)
         result["restart"] = check_restart(args.godot, output)
         result["sprint2"] = check_sprint2(args.godot, output, graphical=args.graphical)
+        result["sprint4"] = check_sprint4(args.godot, output, graphical=args.graphical)
     if args.approach or args.approach_only:
         folder, count = run_keys(output, "approach", approach(), args.godot, timeout=330, graphical=args.graphical)
         stats = json.loads((folder/"timing.json").read_text())
