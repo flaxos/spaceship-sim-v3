@@ -1,0 +1,70 @@
+"""Single-host local/LAN server runner printing exact join commands for crew and ShipOS."""
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import secrets
+import signal
+import sys
+
+from .engine import Flight
+from .scenarios import VALID_SCENARIOS
+from .server import FlightServer
+from .simulation import Simulation
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=VALID_SCENARIOS, default="last_berth_01")
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--join-token", help="explicit secret token; auto-generated if binding beyond 127.0.0.1")
+    parser.add_argument("--crew", action="store_true", help="enforce separate sessions per seat")
+    parser.add_argument("--ceiling", type=float, default=1.0)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--trace")
+    parser.add_argument("--stats")
+    parser.add_argument("--ticks", type=int)
+    args = parser.parse_args()
+
+    token = args.join_token
+    if args.bind != "127.0.0.1" and not token:
+        token = secrets.token_urlsafe(12)
+
+    if args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None:
+        sim = Flight(ceiling=args.ceiling)
+    else:
+        sim = Simulation(
+            scenario_id=args.scenario,
+            ceiling=args.ceiling,
+            seed=args.seed,
+            solo_mode=not args.crew,
+            join_token=token,
+        )
+
+    with ExitStack() as stack:
+        trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
+        stats_f = stack.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
+        server = stack.enter_context(FlightServer(sim, args.port, bind_host=args.bind, trace=trace_f, stats=stats_f))
+        signal.signal(signal.SIGTERM, lambda *_: server.stop())
+        signal.signal(signal.SIGINT, lambda *_: server.stop())
+        host, port = server.address
+        info = {
+            "host": host, "port": port, "scenario": args.scenario, "crew": args.crew,
+            "v": server.version, "seats": list(getattr(sim.pilot, "enabled_seats", ("helm",))),
+        }
+        print(json.dumps(info), flush=True)
+        token_flag = f" --token {token}" if token else ""
+        print(
+            f"Host ready [{args.scenario}] on {host}:{port}\n"
+            f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{token_flag}\n"
+            f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{token_flag}\n"
+            f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{token_flag}\n"
+            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{token_flag}",
+            file=sys.stderr, flush=True,
+        )
+        server.run(args.ticks)
+
+
+if __name__ == "__main__":
+    main()

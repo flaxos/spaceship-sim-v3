@@ -7,6 +7,7 @@ const FlightView = preload("res://flight_view.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
+const OpsPanel = preload("res://ops_panel.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -17,6 +18,7 @@ var _view: Node3D
 var _shipos: Control
 var _engineering: Control
 var _calibration: Control
+var _ops: Control
 var _key_script: RefCounted
 var _trace_file: FileAccess
 var _displayed: Dictionary = {}
@@ -71,6 +73,15 @@ func _ready() -> void:
 	_calibration.bind(_pilot, options.get("device-profile", ""))
 	_calibration.profile_saved.connect(func(p: String) -> void: _notify("HOTAS profile saved: %s" % p))
 	shipos_layer.add_child(_calibration)
+	_ops = OpsPanel.new()
+	_ops.position = Vector2(728, 102)
+	_ops.seat_toggle_requested.connect(func(seat: String, claim: bool) -> void:
+		_send("claim" if claim else "release", {"seat": seat})
+	)
+	_ops.ops_requested.connect(func(act: String, p: Dictionary) -> void:
+		_send("ops", {"action": act, "params": p})
+	)
+	shipos_layer.add_child(_ops)
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
 	_link.snapshot_received.connect(_on_snapshot)
@@ -87,6 +98,9 @@ func _ready() -> void:
 		if _station == "engineering":
 			_engineering.position = Vector2(360, 120)
 			_engineering.visible = true
+		elif _station == "ops":
+			_ops.position = Vector2(360, 120)
+			_ops.visible = true
 	if options.has("token"):
 		_token = options["token"]
 	if options.has("device-profile"):
@@ -141,6 +155,8 @@ func _process(_delta: float) -> void:
 	})
 	if _engineering != null and not _buffer.latest.is_empty():
 		_engineering.update_state(_buffer.latest)
+	if _ops != null and not _buffer.latest.is_empty():
+		_ops.update_state(_buffer.latest)
 	if _calibration != null:
 		_calibration.refresh()
 	if _key_script != null:
@@ -165,6 +181,20 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_F6 and _link.version >= 2 and _engineering != null:
 			_engineering.visible = not _engineering.visible
 			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F7 and _link.version >= 2 and _ops != null:
+			_ops.visible = not _ops.visible
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F4 and _link.version >= 2 and _link.online:
+			var held_ops: Array = _buffer.latest.get("held_seats", [])
+			_send("release" if "ops" in held_ops else "claim", {"seat": "ops"}, _key_id)
+			return
+		if raw_code == KEY_C:
+			var cams := ["HELM_COCKPIT", "ORBIT_EXTERIOR", "TARGET_TRACK"]
+			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
+			_view.camera_mode = cams[cidx]
+			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
 			return
 		if raw_code == KEY_F8 and _calibration != null:
 			_calibration.visible = not _calibration.visible

@@ -33,7 +33,7 @@ class SensorSuite:
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
         eff = bus_frac * self.health if systems.sensors_online else 0.0
         range_mult = 3.0 if self.mode == "ACTIVE" else 1.0
-        max_range = (4500.0 if eff >= 0.6 else 1800.0) * range_mult * max(0.0, eff)
+        max_range = 4500.0 * range_mult * max(0.0, eff)
 
         tracks = {}
         for idx, contact in enumerate(contacts):

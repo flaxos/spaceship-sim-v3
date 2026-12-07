@@ -6,12 +6,12 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 |---|---|---|---|
 | ADR-000 | S0/S1 | **Accepted** | Authoritative 60 Hz Python simulation (`flight_lab`), thin Godot 4.4 GL Compatibility client (`cockpit`), NDJSON loopback TCP v1, `C(x,y,z) = (-y,z,-x)` boundary conversion, 20 Hz + urgent snapshots, 50 ms delayed slerp, 250 ms stale freeze. |
 | ADR-001 | S1 | **Accepted** | Synthetic manual-flight fixture `flight_lab_01`: fixed `1,000 kg` mass, `1,000 N` main drive with `120 s` reserve, `100 N` RCS with `60 s` reserve, kinematic `pi/6 rad/s` rotation costing neither reserve. |
-| ADR-002 | S1 Exit | **Proposed** | Confirm or tune provisional arrival thresholds (`25 m` radius, `< 0.5 m/s` relative speed, `180` consecutive ticks dwell) after human keyboard UAT on `make cockpit`. |
-| ADR-003 | S2 | **Proposed** | Coupled mass, propellant, power, and thermal law (`flight_lab_02`). |
-| ADR-004 | S2 | **Proposed** | Flight-assist manual takeover and interruption semantics. |
-| ADR-005 | S2 | **Proposed** | Wire protocol `v=2` extension and ShipOS terminal adapter path. |
-| ADR-006 | S3 | **Proposed** | Multi-seat network security boundary and Engineering client form factor. |
-| ADR-007 | S5 | **Proposed** | Sensor uncertainty and Command Policy combat/defense abstraction. |
+| ADR-002 | S1 Exit | **Proposed (provisional active)** | Confirm or tune provisional arrival thresholds (`25 m` radius, `< 0.5 m/s` relative speed, `180` consecutive ticks dwell) after human keyboard UAT on `make cockpit`. |
+| ADR-003 | S2 | **Implemented locally (pending UAT / Astra review)** | Coupled mass, propellant, power, and thermal law (`flight_lab_02`). |
+| ADR-004 | S2 | **Implemented locally (pending UAT / Astra review)** | Flight-assist manual takeover and interruption semantics. |
+| ADR-005 | S2 | **Implemented locally (pending UAT / Astra review)** | Wire protocol `v=2` extension and ShipOS terminal adapter path. |
+| ADR-006 | S3 | **Implemented locally (pending UAT / Astra review)** | Multi-seat network security boundary and Engineering client form factor. |
+| ADR-007 | S5 | **Implemented locally (pending UAT / Astra review)** | Sensor uncertainty and Command Policy combat/defense abstraction. |
 
 ---
 

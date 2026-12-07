@@ -208,11 +208,16 @@ class Simulation:
             ev.update(extra)
         return ev
 
+    def _refresh_tracks(self):
+        self.tracks = self.sensors.update(
+            self.tick, self.motion.position, self.motion.velocity, self.systems, self.contacts
+        )
+
     def step(self, commands=(), disconnected=(), *, wall_expired=False, backlog=False):
         self.tick += 1
         env_events = []
         self._step_environment(env_events)
-        self.tracks = self.sensors.update(self.tick, self.motion.position, self.motion.velocity, self.systems, self.contacts)
+        self._refresh_tracks()
 
         acks, events, actions = self.pilot.resolve(
             self.tick, commands, disconnected,
@@ -303,7 +308,24 @@ class Simulation:
                 events.append(self._event("shipos_reply", session=act["session"],
                                           extra={"seq": act["seq"], "text": "\n".join(lines) if lines else "No active alerts"}))
 
-        # Compute propulsion + integrate
+        # Compute ops policy + propulsion + integrate
+        evade_rcs, pol_events, target_hits = self.policy.step(
+            DT, self.motion, self.systems, self.sensors, self.tracks, self.salvos,
+        )
+        if self.policy.policy == "SILENT_COAST":
+            self._refresh_tracks()
+        for pe in pol_events:
+            events.append(self._event(pe["reason"], extra=pe))
+        for hit in target_hits:
+            tc = self._find_contact(hit["target_id"])
+            if tc and tc.get("hp", 0) > 0:
+                tc["hp"] = max(0, tc["hp"] - int(hit["damage"]))
+                if tc["hp"] == 0:
+                    tc["hostile"] = False
+                    tc["velocity_mps"] = [0.0, 0.0, 0.0]
+                    self._add_alert("INFO", "target_neutralized", f"Contact {tc['id']} neutralized")
+                    events.append(self._event("target_neutralized", extra={"target_id": tc["id"]}))
+
         drive_avail, rcs_avail, sys_reasons = self.systems.available_limits(DT)
         self.available = drive_avail
 
@@ -333,21 +355,6 @@ class Simulation:
                 req_throttle = self.pilot.throttle
                 req_trans = self.pilot.translation
                 req_rate = self.pilot.rate
-
-            evade_rcs, pol_events, target_hits = self.policy.step(
-                DT, self.motion, self.systems, self.sensors, self.tracks, self.salvos,
-            )
-            for pe in pol_events:
-                events.append(self._event(pe["reason"], extra=pe))
-            for hit in target_hits:
-                tc = self._find_contact(hit["target_id"])
-                if tc and tc.get("hp", 0) > 0:
-                    tc["hp"] = max(0, tc["hp"] - int(hit["damage"]))
-                    if tc["hp"] == 0:
-                        tc["hostile"] = False
-                        tc["velocity_mps"] = [0.0, 0.0, 0.0]
-                        self._add_alert("INFO", "target_neutralized", f"Contact {tc['id']} neutralized")
-                        events.append(self._event("target_neutralized", extra={"target_id": tc["id"]}))
 
             combined_trans = bounded(add(req_trans, evade_rcs))
             self.requested = req_throttle
@@ -412,6 +419,8 @@ class Simulation:
                 return f"unknown_engineering_action:{action}"
         except (KeyError, TypeError, ValueError) as err:
             return str(err)
+        if action in ("breaker", "bus_split"):
+            self._refresh_tracks()
         self.crew_changes.append({"tick": self.tick, "seat": "engineering", "session": session, "action": action})
         return None
 
@@ -419,6 +428,7 @@ class Simulation:
         try:
             if action == "sensor_mode":
                 self.sensors.set_mode(params["mode"])
+                self._refresh_tracks()
             elif action == "set_policy":
                 ok, status = self.policy.set_policy(
                     params["policy"], session, "ops",
@@ -426,6 +436,9 @@ class Simulation:
                 )
                 if not ok:
                     return status
+                if self.policy.policy == "SILENT_COAST" and self.sensors.mode != "PASSIVE":
+                    self.sensors.set_mode("PASSIVE")
+                    self._refresh_tracks()
             else:
                 return f"unknown_ops_action:{action}"
         except (KeyError, TypeError, ValueError) as err:

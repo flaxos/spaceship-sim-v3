@@ -91,8 +91,10 @@ func _header(width: float) -> void:
 	var seats_tag := ""
 	if _snapshot.get("v", 1) >= 2 and _snapshot.has("seat_owners"):
 		var so: Dictionary = _snapshot.seat_owners
-		var eng_tag := "ENG:OK" if so.get("engineering") != null else "ENG:OPEN"
-		seats_tag = "  /  " + eng_tag if so.has("engineering") else ""
+		if so.has("engineering"):
+			seats_tag += "  /  " + ("ENG:OK" if so.get("engineering") != null else "ENG:OPEN")
+		if so.has("ops"):
+			seats_tag += "  /  " + ("OPS:OK" if so.get("ops") != null else "OPS:OPEN")
 	var marker := "%s  /  %s  /  %s%s" % [condition, role, state, seats_tag] if live or stale else condition
 	var color := WARNING if stale else TEAL if live else AMBER
 	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
@@ -107,6 +109,14 @@ func _header(width: float) -> void:
 		var finish_x := width * 0.5 - 122.0
 		_round_panel(Rect2(finish_x, 97, 244, 34), TEAL, 12)
 		_label(banner, Vector2(finish_x + 18, 120), 15, Color("102635"), true)
+		var debrief: Variant = _snapshot.get("debrief")
+		if debrief is Dictionary:
+			var dtext := "FUEL %.1f kg · TEMP %.0f K · TICKS %d" % [
+				float(debrief.get("main_fuel_remaining_kg", 0.0)),
+				float(debrief.get("drive_temp_k", 300.0)),
+				int(debrief.get("finish_tick", 0)),
+			]
+			_label(dtext, Vector2(width * 0.5 - 125.0, 148), 11, TEAL, true)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
 		var assist_label := "ASSIST · %s (%s) -> %s" % [
 			_snapshot.get("assist_mode", ""),
@@ -173,6 +183,23 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		var lat := clampf(float(dm.get("lateral_m", 0.0)) * 8.0, -30.0, 30.0)
 		draw_circle(nose + Vector2(lat, 0.0), 4.0, box_color)
 		_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
+	var tracks: Dictionary = _snapshot.get("tracks", {})
+	for tid in tracks:
+		var tr: Dictionary = tracks[tid]
+		if tr.get("kind") in ["ship", "hostile"]:
+			if tr.get("lost", false):
+				_label("%s TRACK LOST" % str(tid).to_upper(), Vector2(140, 162), 12, WARNING, true)
+			else:
+				var p_raw: Array = tr.position_m
+				var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
+				var dir: Vector3 = p_g - _pose.position
+				if not dir.is_zero_approx():
+					var tproj := _project(dir, marker_bounds, nose)
+					var qual := str(tr.get("lock_quality", "LOCKED"))
+					var col := WARNING if tr.get("hostile", false) else TEAL
+					_marker(tproj, col, "%s [%s]" % [str(tid).to_upper(), qual], false)
+					if qual == "COARSE":
+						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
 
 
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:

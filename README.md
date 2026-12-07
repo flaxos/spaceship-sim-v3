@@ -27,9 +27,31 @@ The amber diamond marks the beacon. The reticle marks your nose. The cyan veloci
 | W / S, A / D, R / F | Translate forward/aft, left/right, up/down |
 | ] / [, 1 / 0 | Raise/lower throttle by 10 points, full/idle |
 | Space, Enter, Backspace | Cut, claim or neutral re-arm, release |
-| F2, F5 | Select configured stick or keyboard, restart |
+| G / H / K / X | Engage `GOTO_TARGET` / `HOLD_ATTITUDE` / `KILL_VELOCITY` assist, abort assist (`flight_lab_02`+) |
+| L / U | Hard-latch docking collar / undock (`last_berth_01`) |
+| `~` / F1 | Toggle ShipOS emergency command drawer (`flight_lab_02`+) |
+| F3 / F6, F4 / F7 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`) & Ops (`F7`) panels |
+| F8, V, C | HOTAS calibration panel (`F8`), cycle HUD declutter (`V`), cycle camera view (`C`) |
+| F2, F5 | Select configured stick or keyboard (`F2`), restart server and cockpit (`F5`) |
 
 To try the capped variant, run `make cockpit CEILING=0.3`. Press **]** six times from idle. The drive panel should show 60% wanted, 30% delivered and 300 N. Use the uncapped fixture for the timed approach.
+
+### Scenarios and multi-station hosting
+
+Select any validated scenario via `ARGS="--scenario <id>"`:
+- `flight_lab_01` — Sprint 1 manual flight & wire v1 baseline
+- `flight_lab_02` — Sprint 2 coupled mass/power/thermal systems, flight assist & ShipOS
+- `tutorial_01` — Sprint 4 5-minute guided onboarding (move, burn, brake, `~` ShipOS)
+- `last_berth_01` — Sprint 3 two-seat degraded-bank approach, hard latch or safe abort
+- `rescue_01` — Sprint 5 moving-target intercept & rescue dwell before deadline
+- `encounter_01` — Sprint 5 three-seat (`helm`, `engineering`, `ops`) contested transit with sensor tracks & Command Policies
+
+Run a local or token-authenticated LAN host and print ready-to-paste `Helm`, `Engineering`, `Ops`, and `ShipOS CLI` launch commands:
+
+```sh
+python3 -m flight_lab.host --scenario encounter_01 --crew --join-token local-crew-secret
+python3 -m flight_lab.shipos_cli --host 127.0.0.1 --port <port> --token local-crew-secret
+```
 
 ## Verification
 
@@ -37,9 +59,13 @@ To try the capped variant, run `make cockpit CEILING=0.3`. Press **]** six times
 make flight-test
 make flight-smoke
 make flight-smoke ARGS="--approach --graphical"
+make crew-smoke
+make scenario-smoke
+python3 -m flight_lab.replay --summary build/pilot/server.jsonl
+godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
 
-The Python suite exercises analytic motion and control boundaries. The native smoke launches the real scene, injects keyboard events, replays recorded boundaries and measures key-to-drawn-telemetry latency. The extended run adds a timed keyboard approach and 18,000 attached simulation ticks. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
+The Python suite exercises analytic motion, systems conservation, assist takeover, stations, docking, sensors, Command Policy, ShipOS parity, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
 
 ```sh
 mkdir -p build/pilot
@@ -47,4 +73,4 @@ make cockpit ARGS="--server-trace build/pilot/server.jsonl --stats build/pilot/t
 python3 -m flight_lab.replay build/pilot/server.jsonl
 ```
 
-Record the build from `git rev-parse HEAD`, input source, first finish time and pilot observations alongside the trace. The [evidence ledger](TEST_EVIDENCE.md) separates automated, native, hardware and human results. See the [control and device guide](INPUT_AND_ASSIST.md), [physics and protocol](SIM_CONTRACT.md), [Sprint 1 brief](SPRINT_01_MANUAL_FLIGHT.md), [Sprint 0 baseline](SPRINT_00_FOUNDATION.md) and [game design](GDD.md).
+Record the build from `git rev-parse HEAD`, input source, first finish time and pilot observations alongside the trace. The [evidence ledger](TEST_EVIDENCE.md) separates automated, native, hardware and human results. See the [control and device guide](INPUT_AND_ASSIST.md), [physics and protocol](SIM_CONTRACT.md), [roadmap](ROADMAP.md), [decisions](DECISIONS.md), [Sprint 0 baseline](SPRINT_00_FOUNDATION.md) and [game design](GDD.md).

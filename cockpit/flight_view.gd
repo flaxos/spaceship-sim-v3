@@ -3,9 +3,12 @@ extends Node3D
 const Instruments = preload("res://instruments.gd")
 
 var instruments: Control
+var camera_mode := "HELM_COCKPIT"
 var _camera: Camera3D
 var _beacon: Node3D
 var _berth: Node3D
+var _ship_mesh: MeshInstance3D
+var _contact_marker: MeshInstance3D
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
@@ -30,6 +33,7 @@ func _ready() -> void:
 	_make_stars()
 	_make_beacon()
 	_make_berth()
+	_make_ship_and_contact()
 
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -48,13 +52,32 @@ func _ready() -> void:
 
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
 	if not pose.is_empty():
-		_camera.quaternion = pose.orientation
 		var delivered: float = float(snapshot.get("delivered", 0.0))
+		var jitter := Vector3.ZERO
 		if delivered > 0.01 and DisplayServer.get_name() != "headless":
 			_jitter_phase += 0.37
-			_camera.position = Vector3(sin(_jitter_phase * 2.1), cos(_jitter_phase * 1.7), 0.0) * (0.005 * delivered)
+			jitter = Vector3(sin(_jitter_phase * 2.1), cos(_jitter_phase * 1.7), 0.0) * (0.005 * delivered)
+		# Camera modes only alter client presentation; Python remains authoritative.
+		if camera_mode == "ORBIT_EXTERIOR":
+			_camera.quaternion = pose.orientation
+			_camera.position = pose.orientation * Vector3(3.5, 2.2, 8.5) + jitter
+			if _ship_mesh != null:
+				_ship_mesh.quaternion = pose.orientation
+				_ship_mesh.visible = true
+		elif camera_mode == "TARGET_TRACK":
+			var look_dir: Vector3 = (pose.beacon - pose.position).normalized()
+			if look_dir.length_squared() > 0.001:
+				_camera.look_at_from_position(Vector3.ZERO + jitter, look_dir * 10.0, Vector3.UP)
+			else:
+				_camera.quaternion = pose.orientation
+				_camera.position = jitter
+			if _ship_mesh != null:
+				_ship_mesh.visible = false
 		else:
-			_camera.position = Vector3.ZERO
+			_camera.quaternion = pose.orientation
+			_camera.position = jitter
+			if _ship_mesh != null:
+				_ship_mesh.visible = false
 		# A camera-relative origin keeps distant flight geometry precise. Only snapshots move it.
 		_beacon.position = pose.beacon - pose.position
 		_beacon.visible = true
@@ -66,8 +89,24 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_berth.visible = true
 			else:
 				_berth.visible = false
+		_update_contact_marker(pose, snapshot)
 	_update_drive_audio(snapshot)
 	instruments.update_flight(pose, snapshot, local)
+
+
+func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
+	if _contact_marker == null:
+		return
+	var tracks: Dictionary = snapshot.get("tracks", {})
+	for tid in tracks:
+		var tr: Dictionary = tracks[tid]
+		if tr.get("kind") in ["ship", "hostile"] and not tr.get("lost", false):
+			var p_raw: Array = tr.position_m
+			var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
+			_contact_marker.position = p_g - pose.position
+			_contact_marker.visible = true
+			return
+	_contact_marker.visible = false
 
 
 func _update_drive_audio(snapshot: Dictionary) -> void:
@@ -127,6 +166,30 @@ func _make_stars() -> void:
 	_stars.mesh = mesh
 	_stars.material_override = material
 	add_child(_stars)
+
+
+func _make_ship_and_contact() -> void:
+	var hull := BoxMesh.new()
+	hull.size = Vector3(1.4, 1.1, 3.6)
+	_ship_mesh = MeshInstance3D.new()
+	_ship_mesh.mesh = hull
+	_ship_mesh.visible = false
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color("b3a1de")
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ship_mesh.material_override = smat
+	add_child(_ship_mesh)
+
+	var target := BoxMesh.new()
+	target.size = Vector3(3.2, 2.2, 6.0)
+	_contact_marker = MeshInstance3D.new()
+	_contact_marker.mesh = target
+	_contact_marker.visible = false
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = Color("fd826b")
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_contact_marker.material_override = cmat
+	add_child(_contact_marker)
 
 
 func _make_berth() -> void:
