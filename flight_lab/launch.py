@@ -1,0 +1,78 @@
+"""Start one private server and its cockpit. F5 resets both to a fresh epoch."""
+import argparse
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def launch(args):
+    generation = 0
+    while True:
+        generation += 1
+        command = [sys.executable, "-m", "flight_lab.server", "--port", "0", "--ceiling", str(args.ceiling)]
+        for flag, filename in (("--trace", args.server_trace), ("--stats", args.stats)):
+            if filename:
+                path = Path(filename).resolve()
+                if generation > 1:
+                    path = path.with_stem(f"{path.stem}.{generation}")
+                command.extend([flag, str(path)])
+        with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True) as server:
+            try:
+                ready = server.stdout.readline()
+                if not ready:
+                    raise RuntimeError("flight server exited before announcing its loopback port")
+                port = json.loads(ready)["port"]
+                command = [args.godot, "--path", str(ROOT / "cockpit")]
+                if args.headless:
+                    command.append("--headless")
+                client_options = list(args.client)
+                if generation > 1 and "--trace" in client_options:
+                    index = client_options.index("--trace") + 1
+                    path = Path(client_options[index])
+                    client_options[index] = str(path.with_stem(f"{path.stem}.{generation}"))
+                command.extend(["--", "--port", str(port), *client_options])
+                print(f"Flight lab on 127.0.0.1:{port} (ceiling {args.ceiling:.0%})", flush=True)
+                with subprocess.Popen(command) as client:
+                    try:
+                        result = client.wait()
+                    finally:
+                        if client.poll() is None:
+                            client.terminate()
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                try:
+                    server.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+            if result != 42:
+                return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--godot", default="godot")
+    parser.add_argument("--ceiling", type=float, choices=[1.0, 0.3], default=1.0)
+    parser.add_argument("--server-trace")
+    parser.add_argument("--stats")
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("client", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.client[:1] == ["--"]:
+        args.client.pop(0)
+    def interrupt(_signal, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return launch(args)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

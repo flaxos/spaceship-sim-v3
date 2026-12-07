@@ -1,0 +1,14 @@
+PYTHON ?= python3
+GODOT ?= godot
+CEILING ?= 1.0
+
+.PHONY: cockpit flight-test flight-smoke
+
+cockpit:
+	$(PYTHON) -m flight_lab.launch --godot "$(GODOT)" --ceiling "$(CEILING)" $(ARGS)
+
+flight-test:
+	$(PYTHON) -m unittest discover -v -s tests
+
+flight-smoke:
+	$(PYTHON) -m tools.flight_smoke --godot "$(GODOT)" $(ARGS)

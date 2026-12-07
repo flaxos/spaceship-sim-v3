@@ -1,4 +1,4 @@
-# Manual pilot · proposed Sprint 1 controls
+# Manual pilot · Sprint 1 controls
 
 One keyboard, one local pilot, no device setup required. Python is authoritative. Godot sends complete demands, never changes pose or infers ownership. See [flight lab](SIM_CONTRACT.md) for axes, limits and fixture.
 
@@ -32,3 +32,18 @@ Inject duplicate sequence, wrong epoch, observer throttle, non-finite axis, 1.01
 Physical spike is separate. Record stick and throttle model, OS and Godot detection, raw extrema, centres, inversion, configurable deadzone/curve, low/mid/full throttle, idle drift and unplug under load. Map to the same signed demands. No automatic device takeover. Keyboard remains usable after neutral recovery. Cockpit owner revisits defaults after actual device measurements.
 
 Manual only. Future assist must use the same seat, expiry, limits and cutoff. Before adding it, Flax must choose takeover semantics and test manual interruption, lost target and visible timeout. No assist, crew controller or ShipOS implementation here.
+
+## Device profile
+
+Pass a JSON profile by absolute path, for example `make cockpit ARGS="-- --device-profile /path/to/stick.json"`. F2 explicitly selects the available profile. The controls panel shows mapping and raw activity. Each axis can name a different Godot device, so a separate throttle or pedals can use the same input path. Supported channels are `roll`, `pitch`, `yaw`, `forward`, `left`, `up` and `throttle`. Missing channels request zero. The following values illustrate the format. Replace device names and axis indices with the ones measured on your own devices.
+
+```json
+{
+  "roll": {"device": "Your stick", "axis": 0, "center": 0.02, "deadzone": 0.08, "curve": 1.3},
+  "pitch": {"device": "Your stick", "axis": 1, "invert": true},
+  "yaw": {"device": "Your pedals", "axis": 0},
+  "throttle": {"device": "Your throttle", "axis": 2, "min": -1, "max": 1, "invert": true}
+}
+```
+
+Axis bindings accept a unique Godot device name or numeric ID. Signed channels use a calibrated centre between min and max. Throttle uses its idle and full endpoints. Missing or ambiguous devices leave the keyboard available. With a real stick and throttle, record each model, raw axis extrema, centre, idle, low/mid/full thrust and the unplug/replug result before accepting the profile.

@@ -1,0 +1,19 @@
+config_version=5
+
+[application]
+
+config/name="Spaceship Sim V3 · Helm"
+run/main_scene="res://helm.tscn"
+config/features=PackedStringArray("4.4", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=760
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.016, 0.025, 0.047, 1)

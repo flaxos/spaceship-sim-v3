@@ -1,0 +1,348 @@
+extends Node
+
+const Link = preload("res://local_link.gd")
+const SnapshotBuffer = preload("res://snapshot_buffer.gd")
+const Pilot = preload("res://pilot_input.gd")
+const FlightView = preload("res://flight_view.gd")
+const KeyScript = preload("res://tests/key_script.gd")
+const REFRESH_US := 50_000
+
+var _link := Link.new()
+var _buffer := SnapshotBuffer.new()
+var _pilot := Pilot.new()
+var _view: Node3D
+var _key_script: RefCounted
+var _trace_file: FileAccess
+var _displayed: Dictionary = {}
+var _last_sent_us := -REFRESH_US
+var _last_demand: Dictionary = {}
+var _focused := true
+var _seen_link := false
+var _stale := false
+var _wait_for_cut := false
+var _key_id := 0
+var _notice := ""
+var _notice_until_us := 0
+
+
+func _ready() -> void:
+	get_tree().auto_accept_quit = false
+	var options := _command_line()
+	if options.has("error"):
+		push_error(options.error)
+		get_tree().quit(2)
+		return
+	if options.has("trace"):
+		_trace_file = FileAccess.open(options.trace, FileAccess.WRITE)
+		if _trace_file == null:
+			push_error("Cannot open Helm trace file")
+			get_tree().quit(2)
+			return
+	_view = FlightView.new()
+	add_child(_view)
+	_view.instruments.telemetry_drawn.connect(_on_display)
+	_link.opened.connect(_on_hello)
+	_link.closed.connect(_on_closed)
+	_link.snapshot_received.connect(_on_snapshot)
+	_link.acknowledged.connect(_on_ack)
+	_link.event_received.connect(func(event: Dictionary) -> void: _trace("server_event", event))
+	get_window().focus_entered.connect(func() -> void: _set_focus(true))
+	get_window().focus_exited.connect(func() -> void: _set_focus(false))
+	get_window().close_requested.connect(func() -> void: _leave(0))
+	Input.joy_connection_changed.connect(_on_device)
+	if options.has("device-profile"):
+		_pilot.load_profile(options["device-profile"])
+	for id in Input.get_connected_joypads():
+		_on_device(id, true)
+	if options.has("fps"):
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		Engine.max_fps = int(options.fps)
+	if options.has("key-script"):
+		_key_script = KeyScript.new()
+		if not _key_script.load_steps(options["key-script"], Time.get_ticks_usec()):
+			push_error("Cannot load Helm key script")
+			get_tree().quit(2)
+			return
+		_key_script.marker_reached.connect(func(label: String) -> void: _trace("marker", {"marker": label}))
+		_key_script.synthetic_focus_changed.connect(_set_focus)
+		_key_script.reconnect_requested.connect(_link.reconnect)
+		_key_script.capture_requested.connect(_capture)
+		_key_script.finished.connect(_leave)
+	_link.port = int(options.get("port", 0))
+	if _link.port == 0:
+		_notify("Launch local flight lab to connect", 86_400_000_000)
+
+
+func _process(_delta: float) -> void:
+	if _view == null:
+		return
+	var now := Time.get_ticks_usec()
+	if _link.online and not _buffer.latest.is_empty() and _buffer.stale(now) and not _stale:
+		_stale = true
+		_suspend("Telemetry stale")
+	_link.poll(now)
+	_refresh(now)
+	var pose_time := now
+	if _stale or not _link.online:
+		pose_time = _buffer.received_us + SnapshotBuffer.STALE_US
+	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
+		"online": _link.online and not _buffer.latest.is_empty(),
+		"stale": _stale,
+		"action": _next_action(now),
+		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
+		"demand": _pilot.demand(),
+		"mapping": _pilot.mapping_label(),
+		"activity": _device_activity(),
+	})
+	if _key_script != null:
+		var state := _displayed.duplicate()
+		state["stale"] = _stale
+		state["online"] = _link.online
+		state["focused"] = _focused
+		_key_script.advance(now, state)
+
+
+func _input(event: InputEvent) -> void:
+	if _view == null:
+		return
+	if event is InputEventJoypadMotion and _trace_file != null:
+		_trace("joy_motion", {"device": event.device, "axis": event.axis, "raw": event.axis_value})
+	if not event is InputEventKey or not _pilot.accept_key(event):
+		return
+	var code := Pilot.event_key(event)
+	_key_id += 1
+	_trace("key", {"key_id": _key_id, "key": OS.get_keycode_string(code), "down": event.pressed})
+	if not _focused:
+		_pilot.clear_demand()
+		return
+	if event.pressed:
+		match code:
+			KEY_F5:
+				_leave(42)
+				return
+			KEY_F2:
+				_switch_input()
+				return
+			KEY_SPACE:
+				_suspend("Hard cut requested", _key_id)
+				return
+			KEY_BACKSPACE:
+				if _is_pilot():
+					_send("release", {}, _key_id)
+					_pilot.clear_demand()
+					_wait_for_cut = true
+				return
+			KEY_ENTER:
+				_claim_or_arm()
+				return
+	_refresh(Time.get_ticks_usec(), _key_id)
+
+
+func _claim_or_arm() -> void:
+	var snapshot := _buffer.latest
+	if not _can_send_motion():
+		return
+	if not _is_pilot():
+		_send("claim", {}, _key_id)
+	elif not snapshot.armed and snapshot.neutral_ready and _pilot.can_recover():
+		_send("arm", Pilot.NEUTRAL, _key_id)
+
+
+func _refresh(now: int, key_id: int = 0) -> void:
+	if not _is_pilot() or not _can_send_motion():
+		return
+	var armed: bool = _buffer.latest.armed
+	if not armed and not _pilot.can_recover():
+		return
+	var demand: Dictionary = _pilot.demand() if armed else Pilot.NEUTRAL
+	if now - _last_sent_us < REFRESH_US and demand == _last_demand:
+		return
+	if _send("input", demand, key_id) > 0:
+		_last_sent_us = now
+		_last_demand = demand
+
+
+func _can_send_motion() -> bool:
+	return _link.online and _focused and not _stale and not _wait_for_cut \
+		and not _buffer.latest.is_empty() and not _buffer.stale(Time.get_ticks_usec())
+
+
+func _is_pilot() -> bool:
+	return _buffer.latest.get("role") == "pilot"
+
+
+func _send(request: String, demand: Dictionary = {}, key_id: int = 0) -> int:
+	if _buffer.latest.is_empty():
+		return 0
+	var tick := int(_buffer.latest.tick)
+	var seq := _link.send(request, tick, demand)
+	if seq > 0 and _trace_file != null:
+		var entry := {"request_type": request, "seq": seq, "key_id": key_id, "seen_tick": tick,
+			"epoch": _link.epoch, "session": _link.session}
+		entry.merge(demand)
+		_trace("sent", entry)
+	return seq
+
+
+func _suspend(reason: String, key_id: int = 0) -> void:
+	_pilot.clear_demand()
+	_last_demand = {}
+	if _is_pilot() and _link.online:
+		_wait_for_cut = true
+		_send("cut", {}, key_id)
+	_trace("safety", {"reason": reason})
+
+
+func _set_focus(focused: bool) -> void:
+	if _focused == focused:
+		return
+	_focused = focused
+	if not focused:
+		_suspend("Window focus lost")
+	else:
+		_pilot.clear_demand()
+	_trace("focus", {"focused": focused})
+
+
+func _switch_input() -> void:
+	_pilot.resolve_devices()
+	if not _pilot.device_active and not _pilot.device_issue.is_empty():
+		_notify(_pilot.device_issue)
+		return
+	_pilot.device_active = not _pilot.device_active
+	_suspend("Input source changed", _key_id)
+
+
+func _on_device(id: int, connected: bool) -> void:
+	_pilot.resolve_devices()
+	_trace("device", {"id": id, "connected": connected, "name": Input.get_joy_name(id), "guid": Input.get_joy_guid(id)})
+	if _pilot.device_active and not _pilot.device_issue.is_empty():
+		_pilot.device_active = false
+		_suspend("HOTAS unavailable")
+		_notify("HOTAS unavailable · Keyboard selected")
+
+
+func _on_hello(hello: Dictionary) -> void:
+	_seen_link = true
+	_buffer.clear()
+	_displayed = {}
+	_wait_for_cut = false
+	_pilot.clear_demand()
+	_last_demand = {}
+	_trace("hello", hello)
+
+
+func _on_snapshot(snapshot: Dictionary) -> void:
+	var previous := _buffer.latest
+	if not _buffer.accept(snapshot, Time.get_ticks_usec()):
+		return
+	_stale = false
+	if not snapshot.armed or snapshot.role != "pilot":
+		_wait_for_cut = false
+	if previous.get("role") != snapshot.role or (previous.get("armed", false) and not snapshot.armed):
+		_pilot.clear_demand()
+		_last_demand = {}
+	if not previous.is_empty() and not previous.armed and snapshot.armed and snapshot.role == "pilot":
+		_view.tone("armed")
+	if previous.get("armed", false) and not snapshot.armed:
+		_view.tone("cut")
+	if not previous.get("finished", false) and snapshot.finished:
+		_view.tone("finished")
+
+
+func _on_closed(reason: String) -> void:
+	_pilot.clear_demand()
+	_wait_for_cut = false
+	_last_demand = {}
+	_stale = _seen_link
+	_trace("disconnect", {"reason": reason})
+
+
+func _on_ack(ack: Dictionary) -> void:
+	_trace("ack", ack)
+	if ack.status == "denied" and ack.request_type != "input":
+		_notify("%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")])
+
+
+func _on_display(snapshot: Dictionary) -> void:
+	_displayed = snapshot
+	_trace("display", snapshot)
+
+
+func _next_action(now: int) -> String:
+	if now < _notice_until_us:
+		return _notice
+	if _stale:
+		return "TELEMETRY FROZEN · WAIT FOR LOCAL LINK"
+	if not _link.online or _buffer.latest.is_empty():
+		return "WAITING FOR LOCAL FLIGHT LAB"
+	if not _focused:
+		return "FOCUS LOST · RETURN TO HELM TO RECOVER"
+	if not _is_pilot():
+		return "ENTER TO CLAIM THE PILOT SEAT" if _buffer.latest.owner == null else "PILOT SEAT OCCUPIED"
+	if _wait_for_cut:
+		return "WAITING FOR CUT CONFIRMATION"
+	if _buffer.latest.armed:
+		return "PILOT INPUT LIVE"
+	if not _pilot.can_recover():
+		return "NEUTRAL CONTROLS TO ARM"
+	if not _buffer.latest.neutral_ready:
+		return "WAITING FOR NEUTRAL CONFIRMATION"
+	return "ENTER TO ARM · SPACE TO CUT"
+
+
+func _device_activity() -> String:
+	var labels := PackedStringArray()
+	var activity := _pilot.raw_activity()
+	for axis in Pilot.DEVICE_AXES:
+		if activity.has(axis):
+			labels.push_back("%s %+.2f" % [axis, activity[axis]])
+	return "  ".join(labels)
+
+
+func _notify(message: String, duration_us: int = 2_000_000) -> void:
+	_notice = message
+	_notice_until_us = Time.get_ticks_usec() + duration_us
+
+
+func _trace(kind: String, fields: Dictionary) -> void:
+	if _trace_file == null:
+		return
+	var entry := fields.duplicate()
+	entry["event"] = kind
+	entry["time_us"] = Time.get_ticks_usec()
+	_trace_file.store_line(JSON.stringify(entry))
+	_trace_file.flush()
+
+
+func _capture(path: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var image := get_viewport().get_texture().get_image()
+	if image != null:
+		image.save_png(path)
+
+
+func _leave(exit_code: int) -> void:
+	if _is_pilot() and _link.online:
+		_send("release")
+	_link.disconnect_link()
+	get_tree().quit(exit_code)
+
+
+func _command_line() -> Dictionary:
+	var result := {}
+	var args := OS.get_cmdline_user_args()
+	if args.size() % 2 != 0:
+		return {"error": "Expected option and value pairs after --"}
+	for i in range(0, args.size(), 2):
+		var key := args[i].trim_prefix("--")
+		var value := args[i + 1]
+		if key not in ["port", "trace", "fps", "device-profile", "key-script"]:
+			return {"error": "Unknown Helm option %s" % args[i]}
+		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
+			return {"error": "Helm port must be between 1 and 65535"}
+		if key == "fps" and (not value.is_valid_int() or int(value) <= 0):
+			return {"error": "Helm FPS must be positive"}
+		result[key] = value
+	return result

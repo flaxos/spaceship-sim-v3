@@ -1,5 +1,5 @@
 # Sprint 1 · First manual flight
-Status: implementation plan, gated on Sprint 0's reviewed baseline and decisions. No code has been started.
+Status: implemented against the owner-approved synthetic fixture. The [flight guide](README.md) and [test evidence](TEST_EVIDENCE.md) track launch instructions and outstanding acceptance.
 
 ## Player-visible outcome
 Start one flight lab. In a rough Godot cockpit, line up on a beacon, translate with RCS, accelerate, cut thrust and visibly coast, then turn and brake into a designated approach zone. The provisional finish is below 0.5 m/s relative to the beacon, with final thresholds reviewed in Sprint 0. One optional encounter variant starts with a preset thrust cap so “requested 60%, delivered 30%, limited” has a visible result. The loop should take 3–5 minutes and restart cleanly. No full docking latch, crew mode, voice, mission campaign, React app or new UI framework.

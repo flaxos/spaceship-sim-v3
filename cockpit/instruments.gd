@@ -1,0 +1,268 @@
+extends Control
+
+signal telemetry_drawn(snapshot: Dictionary)
+
+const INK := Color("f2ecdf")
+const MUTED := Color("a0a9bc")
+const APERTURE := Color("333b53")
+const AMBER := Color("ffb275")
+const TEAL := Color("8de4dd")
+const LAVENDER := Color("b3a1de")
+const WARNING := Color("fd826b")
+const PANEL := Color(0.028, 0.043, 0.078, 0.96)
+
+var camera: Camera3D
+var _snapshot: Dictionary = {}
+var _pose: Dictionary = {}
+var _local: Dictionary = {}
+var _last_shown := ""
+var _font: Font
+var _mono: Font
+
+
+func _ready() -> void:
+	var heading := SystemFont.new()
+	heading.font_names = PackedStringArray(["DejaVu Sans", "Liberation Sans"])
+	heading.font_weight = 600
+	_font = heading
+	var numbers := SystemFont.new()
+	numbers.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
+	_mono = numbers
+
+
+func update_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
+	_pose = pose
+	_snapshot = snapshot
+	_local = local
+	queue_redraw()
+
+
+func _draw() -> void:
+	if _font == null or _local.is_empty():
+		return
+	var view := get_viewport_rect().size
+	var dashboard_y := view.y - 224.0
+	_cockpit_frame(view, dashboard_y)
+	_header(view.x)
+	_sight(view, dashboard_y)
+	var panel_width := (view.x - 82.0) / 3.0
+	_drive_panel(Vector2(28, dashboard_y), panel_width)
+	_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
+	_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+	_footer(view)
+	if _snapshot.is_empty():
+		return
+	var token := "%s/%s/%d" % [_snapshot.epoch, _snapshot.session, _snapshot.revision]
+	if token != _last_shown:
+		_last_shown = token
+		telemetry_drawn.emit(_snapshot)
+
+
+func _header(width: float) -> void:
+	var plaque := Rect2(28, 21, 184, 60)
+	_round_panel(plaque, AMBER, 18)
+	_label("FLIGHT LAB", Vector2(43, 43), 11, Color("23253c"), true)
+	_label("HELM", Vector2(42, 68), 26, Color("141829"))
+	var stale: bool = _local.stale
+	var live: bool = _local.online and not stale
+	var role := str(_snapshot.get("role", "observer")).to_upper()
+	var armed: bool = _snapshot.get("armed", false)
+	var condition := "STALE" if stale else "LIVE" if live else "CONNECTING"
+	var state := "ARMED" if armed else "CUT"
+	var marker := "%s  /  %s  /  %s" % [condition, role, state] if live or stale else condition
+	var color := WARNING if stale else TEAL if live else AMBER
+	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
+	_round_panel(Rect2(width - size.x - 55.0, 22, size.x + 27.0, 34), PANEL, 12)
+	_label(marker, Vector2(width - size.x - 42.0, 44), 16, color, true)
+	var action: String = _local.action
+	var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
+	if _snapshot.get("finished", false):
+		var finish_x := width * 0.5 - 102.0
+		_round_panel(Rect2(finish_x, 97, 204, 34), TEAL, 12)
+		_label("APPROACH COMPLETE", Vector2(finish_x + 18, 120), 15, Color("102635"), true)
+
+
+func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
+	var frame := Color("101624")
+	_fill_poly([Vector2.ZERO, Vector2(view.x, 0), Vector2(view.x, 88), Vector2(view.x - 118, 84),
+		Vector2(view.x * 0.71, 44), Vector2(view.x * 0.31, 44), Vector2(137, 88), Vector2(0, 93)], frame)
+	_fill_poly([Vector2(0, 70), Vector2(38, 105), Vector2(68, dashboard_y - 55), Vector2(170, dashboard_y),
+		Vector2(0, dashboard_y + 18)], frame)
+	_fill_poly([Vector2(view.x, 70), Vector2(view.x - 38, 105), Vector2(view.x - 68, dashboard_y - 55),
+		Vector2(view.x - 170, dashboard_y), Vector2(view.x, dashboard_y + 18)], frame)
+	_fill_poly([Vector2(0, dashboard_y + 20), Vector2(172, dashboard_y - 15), Vector2(view.x - 172, dashboard_y - 15),
+		Vector2(view.x, dashboard_y + 20), Vector2(view.x, view.y), Vector2(0, view.y)], frame)
+	_line([Vector2(38, 105), Vector2(68, dashboard_y - 55), Vector2(172, dashboard_y - 15),
+		Vector2(view.x - 172, dashboard_y - 15), Vector2(view.x - 68, dashboard_y - 55), Vector2(view.x - 38, 105)], APERTURE, 2)
+	draw_line(Vector2(235, 30), Vector2(view.x - 316, 30), Color("272f45"), 1.0)
+	draw_line(Vector2(235, 30), Vector2(290, 30), LAVENDER, 2.0)
+
+
+func _sight(view: Vector2, dashboard_y: float) -> void:
+	var nose := view * 0.5
+	var soft := Color(0.72, 0.77, 0.84, 0.58)
+	draw_arc(nose, 22.0, 0.0, TAU, 48, soft, 1.0, true)
+	draw_line(nose - Vector2(47, 0), nose - Vector2(28, 0), soft, 1.4, true)
+	draw_line(nose + Vector2(28, 0), nose + Vector2(47, 0), soft, 1.4, true)
+	draw_line(nose + Vector2(0, 28), nose + Vector2(0, 36), soft, 1.4, true)
+	draw_circle(nose, 2.0, INK, true, -1, true)
+	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
+	if _pose.is_empty():
+		return
+	var marker_bounds := Rect2(127, 143, view.x - 254, dashboard_y - 170)
+	var beacon: Vector3 = _pose.beacon - _pose.position
+	if not beacon.is_zero_approx():
+		var target := _project(beacon, marker_bounds, nose)
+		_marker(target, AMBER, "BEACON", false)
+	var relative_velocity: Vector3 = _pose.relative_velocity
+	if relative_velocity.length_squared() > 0.000001:
+		var velocity := _project(relative_velocity, marker_bounds, nose)
+		_marker(velocity, TEAL, "REL VEL", true)
+
+
+func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
+	var norm := direction.normalized()
+	var local_direction := camera.quaternion.inverse() * norm
+	var projected: Vector2
+	var behind := local_direction.z >= -0.001
+	if behind:
+		var tangent := Vector2(local_direction.x, -local_direction.y)
+		if tangent.length_squared() < 0.0001:
+			tangent = Vector2.DOWN
+		projected = center + tangent.normalized() * bounds.size.length()
+	else:
+		projected = camera.unproject_position(norm * 10.0)
+	var offset := projected - center
+	var edge := not bounds.has_point(projected)
+	if edge:
+		var scale_x := (bounds.end.x - center.x if offset.x >= 0 else center.x - bounds.position.x) / maxf(absf(offset.x), 0.001)
+		var scale_y := (bounds.end.y - center.y if offset.y >= 0 else center.y - bounds.position.y) / maxf(absf(offset.y), 0.001)
+		projected = center + offset * minf(scale_x, scale_y)
+	return {"at": projected, "edge": edge, "behind": behind, "direction": offset.normalized()}
+
+
+func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool) -> void:
+	var at: Vector2 = marker.at
+	var size := 12.0 if velocity else 20.0
+	if marker.edge:
+		var tip: Vector2 = marker.direction * 8.0
+		var flank := tip.orthogonal()
+		_line([at - tip + flank, at + tip, at - tip - flank], color, 2.0)
+	elif velocity:
+		draw_arc(at, size, 0, TAU, 32, color, 1.7, true)
+		draw_line(at - Vector2(23, 0), at - Vector2(12, 0), color, 1.5, true)
+		draw_line(at + Vector2(12, 0), at + Vector2(23, 0), color, 1.5, true)
+		draw_line(at - Vector2(0, 12), at - Vector2(0, 19), color, 1.5, true)
+	else:
+		_line([at - Vector2(size, 0), at - Vector2(0, size), at + Vector2(size, 0),
+			at + Vector2(0, size), at - Vector2(size, 0)], color, 1.4)
+	var label_text := caption + (" · AFT" if marker.behind else "")
+	var label_size := _mono.get_string_size(label_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	var label_at := at + Vector2(-label_size.x - 24, 5) if velocity else at + Vector2(24, 5)
+	if label_at.x + label_size.x > get_viewport_rect().size.x - 35.0:
+		label_at.x = at.x - label_size.x - 24
+	if label_at.x < 35.0:
+		label_at.x = at.x + 24
+	_round_panel(Rect2(label_at.x - 4, label_at.y - 12, label_size.x + 8, 16), PANEL, 4)
+	_label(label_text, label_at, 12, color, true)
+
+
+func _drive_panel(at: Vector2, width: float) -> void:
+	_panel(at, width, "MAIN DRIVE", AMBER)
+	var delivered: float = _snapshot.get("delivered", 0.0)
+	var requested: float = _snapshot.get("requested", 0.0)
+	var available: float = _snapshot.get("available", 0.0)
+	_label(_value("delivered", "%3.0f%%", delivered * 100), at + Vector2(16, 80), 42, INK, true)
+	_label("DELIVERED", at + Vector2(17, 100), 11, MUTED, true)
+	_label("%s N" % _value("delivered_n", "%5.1f", _snapshot.get("delivered_n", 0)), at + Vector2(width * 0.56, 66), 18, AMBER, true)
+	_label("%s WANTED  /  %s CAP" % [_value("requested", "%.0f%%", requested * 100), _value("available", "%.0f%%", available * 100)],
+		at + Vector2(width * 0.43, 98), 11, MUTED, true)
+	var bar := Rect2(at.x + 17, at.y + 114, width - 34, 7)
+	_round_panel(bar, APERTURE, 3)
+	if delivered > 0:
+		_round_panel(Rect2(bar.position, Vector2(bar.size.x * delivered, bar.size.y)), AMBER, 3)
+	if requested > 0:
+		var wanted_x := bar.position.x + bar.size.x * requested
+		draw_line(Vector2(wanted_x, bar.position.y - 4), Vector2(wanted_x, bar.end.y + 4), INK, 2.0)
+	var cap_x := bar.position.x + bar.size.x * available
+	draw_line(Vector2(cap_x, bar.position.y - 2), Vector2(cap_x, bar.end.y + 2), LAVENDER, 1.5)
+	var reason := "AWAITING TELEMETRY"
+	if not _snapshot.is_empty():
+		reason = ", ".join(PackedStringArray(_snapshot.reasons)).replace("_", " ").to_upper()
+		if reason.is_empty():
+			reason = "OUTPUT AVAILABLE" if _snapshot.armed else "DRIVE CUT"
+	_label(reason, at + Vector2(17, 146), 13, WARNING if delivered + 0.001 < requested else AMBER, true, width - 28)
+	_label("DRIVE %s s    RCS %s s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)),
+		_value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0))], at + Vector2(17, 172), 13, MUTED, true)
+
+
+func _motion_panel(at: Vector2, width: float) -> void:
+	_panel(at, width, "BEACON APPROACH", TEAL)
+	var range_m: float = _snapshot.get("range_m", 0.0)
+	var range_value := "—" if _snapshot.is_empty() else "%.2f km" % (range_m / 1000.0) if range_m >= 1000.0 else "%.1f m" % range_m
+	_label(range_value, at + Vector2(16, 78), 39, INK, true)
+	_label("RANGE", at + Vector2(17, 99), 11, MUTED, true)
+	_label("RELATIVE SPEED", at + Vector2(17, 126), 11, MUTED, true)
+	_label("CLOSING RATE", at + Vector2(width * 0.53, 126), 11, MUTED, true)
+	_label(_value("speed_mps", "%.2f m/s", _snapshot.get("speed_mps", 0)), at + Vector2(16, 153), 20, TEAL, true)
+	_label(_value("closing_mps", "%+.2f m/s", _snapshot.get("closing_mps", 0)), at + Vector2(width * 0.53, 153), 20, AMBER, true)
+	_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
+
+
+func _control_panel(at: Vector2, width: float) -> void:
+	var mode := str(_snapshot.get("mode", "manual")).to_upper()
+	_panel(at, width, "%s INPUT" % mode, LAVENDER)
+	var trim: Dictionary = _local.demand
+	var rcs: Array = _snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
+	var rate: Array = _snapshot.get("rate_rad_s", [0.0, 0.0, 0.0])
+	_label("%s  /  LEVER %.0f%%" % [_local.source, trim.throttle * 100], at + Vector2(17, 61), 15, INK, true)
+	_label("RCS XYZ   %+5.1f %+5.1f %+5.1f N" % rcs, at + Vector2(17, 84), 13, TEAL, true)
+	_label("RATE XYZ  %+5.1f %+5.1f %+5.1f °/s" % [rad_to_deg(rate[0]), rad_to_deg(rate[1]), rad_to_deg(rate[2])],
+		at + Vector2(17, 104), 13, TEAL, true)
+	if _local.source == "HOTAS":
+		_label(_local.activity, at + Vector2(17, 126), 11, MUTED, true, width - 29)
+	else:
+		_label("PITCH ↑↓  YAW ←→  ROLL Q/E", at + Vector2(17, 126), 12, MUTED, true)
+		_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
+	var device_label: String = _local.mapping
+	_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+
+
+func _footer(view: Vector2) -> void:
+	var base := view.y - 18.0
+	_label("ENTER  CLAIM / ARM     SPACE  CUT     BACKSPACE  RELEASE     0 / 1  IDLE / FULL     F5  RESTART",
+		Vector2(30, base), 12, MUTED, true, view.x - 360)
+	var identity := "%s  ·  T%06d" % [_snapshot.get("fixture", "LOCAL LINK"), _snapshot.get("tick", 0)]
+	var width := _mono.get_string_size(identity, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	_label(identity, Vector2(view.x - width - 30, base), 11, LAVENDER, true)
+
+
+func _panel(at: Vector2, width: float, title: String, color: Color) -> void:
+	_round_panel(Rect2(at, Vector2(width, 188)), PANEL, 14)
+	draw_line(at + Vector2(16, 34), at + Vector2(width - 16, 34), APERTURE, 1.0)
+	draw_line(at + Vector2(17, 34), at + Vector2(56, 34), color, 2.0)
+	_label(title, at + Vector2(17, 24), 13, color, true)
+
+
+func _value(field: String, format: String, value: Variant) -> String:
+	return format % value if _snapshot.get(field) != null else "—"
+
+
+func _round_panel(rect: Rect2, color: Color, radius: int) -> void:
+	var panel := StyleBoxFlat.new()
+	panel.bg_color = color
+	panel.set_corner_radius_all(radius)
+	draw_style_box(panel, rect)
+
+
+func _label(content: String, at: Vector2, font_size: int, color: Color, mono: bool = false, width: float = -1) -> void:
+	draw_string(_mono if mono else _font, at, content, HORIZONTAL_ALIGNMENT_LEFT, width, font_size, color)
+
+
+func _fill_poly(points: Array, color: Color) -> void:
+	draw_colored_polygon(PackedVector2Array(points), color)
+
+
+func _line(points: Array, color: Color, width: float) -> void:
+	draw_polyline(PackedVector2Array(points), color, width, true)

@@ -1,0 +1,154 @@
+extends SceneTree
+
+const Frame = preload("res://frame.gd")
+const SnapshotBuffer = preload("res://snapshot_buffer.gd")
+const Pilot = preload("res://pilot_input.gd")
+const LocalLink = preload("res://local_link.gd")
+
+const TOL := 1e-5
+var _failures: PackedStringArray = []
+
+
+func _init() -> void:
+	_test_frame_basis_and_rotations()
+	_test_snapshot_buffer()
+	_test_pilot_input()
+	_test_local_link_guards()
+	if _failures.is_empty():
+		print("test_cockpit: all native reference checks passed")
+		quit(0)
+	else:
+		for message in _failures:
+			push_error(message)
+		quit(1)
+
+
+func _check(condition: bool, message: String) -> void:
+	if not condition:
+		_failures.push_back(message)
+
+
+func _check_vec(actual: Vector3, expected: Vector3, label: String) -> void:
+	var diff := (actual - expected).abs()
+	_check(diff.x <= TOL and diff.y <= TOL and diff.z <= TOL,
+		"%s: got %s expected %s" % [label, actual, expected])
+
+
+func _check_basis_ortho_det(basis: Basis, label: String) -> void:
+	var ident := basis * basis.transposed()
+	_check_vec(ident.x, Vector3(1, 0, 0), label + " ortho.x")
+	_check_vec(ident.y, Vector3(0, 1, 0), label + " ortho.y")
+	_check_vec(ident.z, Vector3(0, 0, 1), label + " ortho.z")
+	_check(absf(basis.determinant() - 1.0) <= TOL,
+		"%s det: got %.8f expected 1.0" % [label, basis.determinant()])
+
+
+func _test_frame_basis_and_rotations() -> void:
+	var basis_vectors: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)]
+	var expected_godot: Array[Vector3] = [Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, 1, 0)]
+	for i in range(3):
+		var g := Frame.to_godot(basis_vectors[i])
+		_check_vec(g, expected_godot[i], "basis %d to_godot" % i)
+		_check_vec(Frame.to_sim(g), basis_vectors[i], "basis %d roundtrip" % i)
+	var sample := Vector3(3.5, -2.25, 1.75)
+	_check_vec(Frame.to_sim(Frame.to_godot(sample)), sample, "sample roundtrip to_sim")
+	_check_vec(Frame.to_godot(Frame.to_sim(sample)), sample, "sample roundtrip to_godot")
+
+	var c_basis := Basis(
+		Frame.to_godot(Vector3(1, 0, 0)),
+		Frame.to_godot(Vector3(0, 1, 0)),
+		Frame.to_godot(Vector3(0, 0, 1))
+	)
+	_check_basis_ortho_det(c_basis, "frame C")
+
+	var angles: Array[float] = [0.0, PI / 2.0, -PI / 2.0]
+	for axis_idx in range(3):
+		var axis: Vector3 = basis_vectors[axis_idx]
+		for angle in angles:
+			var half: float = angle * 0.5
+			var wire_q := [cos(half), axis.x * sin(half), axis.y * sin(half), axis.z * sin(half)]
+			var qs := Frame.wire_orientation(wire_q)
+			var qg := Frame.orientation_to_godot(qs)
+			var qg_neg := Frame.orientation_to_godot(-qs)
+			var back := Frame.orientation_to_sim(qg)
+			var label := "axis %d angle %.3f" % [axis_idx, angle]
+			_check_basis_ortho_det(Basis(qg), label)
+			for i in range(3):
+				var v := basis_vectors[i]
+				var sim_rot := qs * v
+				var godot_rot := qg * Frame.to_godot(v)
+				_check_vec(godot_rot, Frame.to_godot(sim_rot), "%s basis %d" % [label, i])
+				_check_vec(qg_neg * Frame.to_godot(v), godot_rot, "%s q/-q basis %d" % [label, i])
+				_check_vec(back * v, sim_rot, "%s sim roundtrip %d" % [label, i])
+
+	var q_ident := Frame.orientation_to_godot(Frame.wire_orientation([1.0, 0.0, 0.0, 0.0]))
+	_check_vec(q_ident * Frame.to_godot(Vector3(1, 0, 0)), Vector3(0, 0, -1), "identity forward -> -Z")
+
+	var q_yaw_sim := Frame.wire_orientation([cos(PI / 4.0), 0.0, 0.0, sin(PI / 4.0)])
+	_check_vec(q_yaw_sim * Vector3(1, 0, 0), Vector3(0, 1, 0), "quarter yaw sim forward -> +Y")
+	var q_yaw_godot := Frame.orientation_to_godot(q_yaw_sim)
+	_check_vec(q_yaw_godot * Vector3(0, 0, -1), Vector3(-1, 0, 0), "quarter yaw godot forward -> -X")
+
+
+func _snapshot(rev: int, sim_time: float, q: Array, pos: Array) -> Dictionary:
+	return {
+		"revision": rev,
+		"sim_time_s": sim_time,
+		"position_m": pos,
+		"q": q,
+		"beacon_position_m": [3600.0, 5.0, 0.0],
+		"velocity_mps": [0.0, 0.0, 0.0],
+		"beacon_velocity_mps": [0.0, 0.0, 0.0],
+	}
+
+
+func _test_snapshot_buffer() -> void:
+	var buf := SnapshotBuffer.new()
+	var s1 := _snapshot(1, 0.0, [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+	var angle := 0.1
+	var s2 := _snapshot(2, 0.1, [-cos(angle), 0.0, 0.0, -sin(angle)], [1.0, 0.0, 0.0])
+	_check(buf.accept(s1, 1_000_000), "accept rev 1")
+	_check(not buf.accept(s1, 1_010_000), "reject duplicate rev 1")
+	_check(buf.accept(s2, 1_100_000), "accept rev 2")
+	var mid := buf.display_pose(1_100_000) # render_time = 0.1 - 0.05 = 0.05 (midpoint)
+	var mid_fwd: Vector3 = mid.orientation * Vector3(0, 0, -1)
+	_check(mid_fwd.z < -0.9, "shortest-arc slerp across q/-q stayed forward, got %s" % mid_fwd)
+	_check_vec(mid.position, Vector3(0, 0, -0.5), "midpoint interpolated position")
+	var stale := buf.display_pose(1_100_000 + SnapshotBuffer.STALE_US)
+	_check_vec(stale.position, Vector3(0, 0, -1.0), "stale pose freezes at newest without extrapolation")
+
+
+func _test_pilot_input() -> void:
+	var pilot := Pilot.new()
+	for code in [KEY_W, KEY_S, KEY_A, KEY_R]:
+		var ev := InputEventKey.new()
+		ev.physical_keycode = code
+		ev.pressed = true
+		_check(pilot.accept_key(ev), "accept key %d" % code)
+	var d := pilot.demand()
+	var trans := Vector3(d.translation[0], d.translation[1], d.translation[2])
+	_check(absf(trans.x) <= TOL, "opposite W/S cancel, got %s" % trans)
+	_check(trans.length() <= 1.0 + TOL and trans.length() > 0.99, "diagonal normalized, got %s" % trans)
+	pilot.clear_demand()
+	_check(not pilot.can_recover(), "cannot recover while movement keys held/blocked")
+	for code in [KEY_W, KEY_S, KEY_A, KEY_R]:
+		var up := InputEventKey.new()
+		up.physical_keycode = code
+		up.pressed = false
+		_check(pilot.accept_key(up), "release key %d" % code)
+	_check(pilot.can_recover(), "can recover after releasing all keys")
+
+	var signed_val := Pilot.calibrate(-0.5, {"center": 0.0, "deadzone": 0.1, "invert": true}, false)
+	_check(signed_val > 0.4, "inverted signed axis calibrated positive, got %f" % signed_val)
+	var throttle_idle := Pilot.calibrate(1.0, {"min": -1.0, "max": 1.0, "invert": true, "deadzone": 0.05}, true)
+	var throttle_full := Pilot.calibrate(-1.0, {"min": -1.0, "max": 1.0, "invert": true, "deadzone": 0.05}, true)
+	_check(absf(throttle_idle) <= TOL and absf(throttle_full - 1.0) <= TOL,
+		"inverted throttle endpoints idle=%f full=%f" % [throttle_idle, throttle_full])
+
+
+func _test_local_link_guards() -> void:
+	var link := LocalLink.new()
+	_check(not link._record('{"v":1,"v":1,"type":"hello","epoch":"e","session":"s","tick":0,"revision":0,"role":"observer","fixture":"f","seed":0}'),
+		"reject duplicate JSON keys")
+	_check(not link._record('{"v":1,"type":"hello","epoch":"e","session":"s","tick":-1,"revision":0,"role":"observer","fixture":"f","seed":0}'),
+		"reject negative tick")
