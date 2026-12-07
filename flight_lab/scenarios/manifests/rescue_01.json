@@ -1,0 +1,30 @@
+{
+  "scenario_id": "rescue_01",
+  "title": "Rescue 01 · Tumbling Stranded Vessel",
+  "seed": 1,
+  "enabled_seats": ["helm", "engineering"],
+  "ship": {
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "dry_mass_kg": 850.0,
+    "main_fuel_kg": 85.0,
+    "rcs_fuel_kg": 24.0
+  },
+  "contacts": [
+    {
+      "id": "strander_01",
+      "kind": "ship",
+      "position_m": [1400.0, 15.0, 0.0],
+      "velocity_mps": [2.0, -0.35, 0.0],
+      "emission": 1.15
+    }
+  ],
+  "objective": {
+    "type": "rescue_hold",
+    "target_id": "strander_01",
+    "radius_m": 30.0,
+    "speed_mps": 0.5,
+    "dwell_ticks": 180,
+    "deadline_s": 360.0
+  }
+}

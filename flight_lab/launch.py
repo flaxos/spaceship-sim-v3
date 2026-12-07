@@ -13,7 +13,15 @@ def launch(args):
     generation = 0
     while True:
         generation += 1
-        command = [sys.executable, "-m", "flight_lab.server", "--port", "0", "--ceiling", str(args.ceiling)]
+        command = [
+            sys.executable, "-m", "flight_lab.server",
+            "--port", "0", "--ceiling", str(args.ceiling),
+            "--scenario", args.scenario, "--bind", args.bind,
+        ]
+        if args.crew:
+            command.append("--crew")
+        if args.join_token:
+            command.extend(["--join-token", args.join_token])
         for flag, filename in (("--trace", args.server_trace), ("--stats", args.stats)):
             if filename:
                 path = Path(filename).resolve()
@@ -34,8 +42,13 @@ def launch(args):
                     index = client_options.index("--trace") + 1
                     path = Path(client_options[index])
                     client_options[index] = str(path.with_stem(f"{path.stem}.{generation}"))
-                command.extend(["--", "--port", str(port), *client_options])
-                print(f"Flight lab on 127.0.0.1:{port} (ceiling {args.ceiling:.0%})", flush=True)
+                extra = []
+                if args.station:
+                    extra.extend(["--station", args.station])
+                if args.join_token:
+                    extra.extend(["--token", args.join_token])
+                command.extend(["--", "--port", str(port), *extra, *client_options])
+                print(f"Flight lab [{args.scenario}] on {args.bind}:{port} (ceiling {args.ceiling:.0%})", flush=True)
                 with subprocess.Popen(command) as client:
                     try:
                         result = client.wait()
@@ -56,7 +69,12 @@ def launch(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
-    parser.add_argument("--ceiling", type=float, choices=[1.0, 0.3], default=1.0)
+    parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
+    parser.add_argument("--ceiling", type=float, default=1.0)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--join-token")
+    parser.add_argument("--crew", action="store_true")
+    parser.add_argument("--station", choices=["helm", "engineering", "ops"])
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
     parser.add_argument("--headless", action="store_true")

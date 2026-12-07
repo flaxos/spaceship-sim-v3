@@ -109,15 +109,16 @@ class Timing:
 
 
 class FlightServer:
-    def __init__(self, flight, port=0, *, trace=None, stats=None):
+    def __init__(self, flight, port=0, *, bind_host=HOST, trace=None, stats=None):
         self.flight = flight
+        self.version = getattr(flight, "protocol_version", VERSION)
         self.trace = trace
         self.stats = stats
         self.timing = Timing() if stats is not None else None
         self.selector = selectors.DefaultSelector()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            self.listener.bind((HOST, port))
+            self.listener.bind((bind_host, port))
             self.listener.listen(MAX_PEERS)
             self.listener.setblocking(False)
             self.selector.register(self.listener, selectors.EVENT_READ)
@@ -195,10 +196,16 @@ class FlightServer:
             self.peers[peer.session] = peer
             self.selector.register(sock, selectors.EVENT_READ, peer)
             current = self.flight.snapshot()
-            self._queue(peer, {
+            hello = {
                 **{key: current[key] for key in ("epoch", "tick", "revision", "fixture", "seed")},
-                "v": VERSION, "type": "hello", "session": peer.session, "role": "observer",
-            })
+                "v": self.version, "type": "hello", "session": peer.session, "role": "observer",
+            }
+            if self.version >= 2:
+                hello["held_seats"] = []
+                hello["enabled_seats"] = current.get("enabled_seats", ["helm"])
+                hello["solo_mode"] = current.get("solo_mode", True)
+                hello["auth_required"] = bool(getattr(self.flight.pilot, "join_token", None))
+            self._queue(peer, hello)
             self._queue(peer, self._view(peer, current))
 
     def _read(self, peer):
@@ -215,14 +222,14 @@ class FlightServer:
                     if peer.pending_requests > MAX_PENDING_REQUESTS:
                         self._drop(peer)
                         return
-                    reason = invalid_command_reason(record)
+                    reason = invalid_command_reason(record, version=self.version)
                     raw_rejected = raw if self.trace is not None and reason is not None else None
                     if reason is not None:
-                        invalid = invalid_command_for_simulation(record, reason)
+                        invalid = invalid_command_for_simulation(record, reason, version=self.version)
                         if invalid is not None:
                             record, reason = invalid, None
                         else:
-                            record = {"seq": request_sequence(record), "type": request_type(record)}
+                            record = {"seq": request_sequence(record), "type": request_type(record, version=self.version)}
                     self.pending.append(Pending(peer.session, record, reason, raw_rejected))
         except BlockingIOError:
             return
@@ -280,6 +287,10 @@ class FlightServer:
             self.disconnected.append(peer.session)
 
     def _view(self, peer, current):
+        if self.version >= 2:
+            held = self.flight.pilot.held_seats(peer.session)
+            role = "pilot" if "helm" in held else (held[0] if held else "observer")
+            return {**current, "session": peer.session, "role": role, "held_seats": held}
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 
@@ -311,7 +322,7 @@ class FlightServer:
             self.last_refresh_at = now
 
         urgent = bool(events) or any(
-            ack["status"] == "denied" or ack["request_type"] in ("claim", "release", "cut", "arm")
+            ack["status"] == "denied" or ack["request_type"] not in ("input",)
             for ack in acks
         ) or any(item.wire_rejection is not None for item in pending)
         publish = urgent or tick % PUBLICATION_TICKS == 0
@@ -323,7 +334,7 @@ class FlightServer:
                 ack = next(engine_acks)
             else:
                 ack = {
-                    "v": VERSION, "type": "ack", "epoch": self.flight.epoch, "session": item.session,
+                    "v": self.version, "type": "ack", "epoch": self.flight.epoch, "session": item.session,
                     "seq": item.record["seq"], "request_type": item.record["type"], "tick": tick,
                     "revision": current["revision"], "status": "denied", "reason": item.wire_rejection,
                 }
@@ -341,21 +352,30 @@ class FlightServer:
         if self.trace is not None:
             rejected = [{"session": item.session, "raw": item.raw_rejected}
                         for item in pending if item.raw_rejected is not None]
-            self.trace.write(json.dumps({
+            row = {
                 "tick": tick, "monotonic_s": now, "debt_s": debt_s, "commands": commands,
                 "disconnected": disconnected, "wall_expired": wall_expired, "backlog": backlog,
                 "acks": acks, "wire_acks": wire_acks, "rejected": rejected, "events": events,
                 "snapshot": current,
-            }, allow_nan=False, separators=(",", ":")) + "\n")
+            }
+            if self.version >= 2:
+                row["ceiling"] = getattr(self.flight, "ceiling", 1.0)
+            self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
 
 def main():
     from contextlib import ExitStack
 
     from .engine import Flight
+    from .simulation import Simulation
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0, help="loopback port, or 0 for an OS-assigned port")
+    parser.add_argument("--bind", default=HOST, help="bind address (defaults to 127.0.0.1)")
+    parser.add_argument("--join-token", help="session auth token (required when binding beyond 127.0.0.1)")
+    parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
     parser.add_argument("--trace", help="write a replayable JSON Lines record per tick")
     parser.add_argument("--stats", help="write a timing summary at shutdown")
@@ -363,14 +383,28 @@ def main():
     args = parser.parse_args()
     if args.ticks is not None and args.ticks < 1:
         parser.error("--ticks must be positive")
+    if args.bind != HOST and not args.join_token:
+        parser.error("--join-token is required when binding beyond 127.0.0.1")
+
+    if args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None:
+        flight = Flight(ceiling=args.ceiling)
+    else:
+        flight = Simulation(
+            scenario_id=args.scenario,
+            ceiling=args.ceiling,
+            seed=args.seed,
+            solo_mode=not args.crew,
+            join_token=args.join_token,
+        )
+
     with ExitStack() as resources:
         trace = resources.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
         stats = resources.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
-        server = resources.enter_context(FlightServer(Flight(ceiling=args.ceiling), args.port, trace=trace, stats=stats))
+        server = resources.enter_context(FlightServer(flight, args.port, bind_host=args.bind, trace=trace, stats=stats))
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
         host, port = server.address
-        print(json.dumps({"host": host, "port": port}), flush=True)
+        print(json.dumps({"host": host, "port": port, "v": server.version, "scenario": args.scenario}), flush=True)
         server.run(args.ticks)
 
 

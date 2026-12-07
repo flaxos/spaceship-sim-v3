@@ -9,6 +9,7 @@ import uuid
 from flight_lab.engine import Flight
 from flight_lab.replay import replay
 from flight_lab.server import FlightServer, Pending
+from flight_lab.simulation import Simulation
 from .flight_smoke import ROOT, read_rows, running
 
 VECTOR_TOLERANCES = {
@@ -79,8 +80,19 @@ def _ordered_sessions(rows):
     return sessions
 
 
+def _make_flight(first_snap, ceiling):
+    if first_snap.get("v", 1) >= 2:
+        return Simulation(
+            scenario_id=first_snap["fixture"],
+            ceiling=ceiling,
+            seed=first_snap["seed"],
+            solo_mode=first_snap.get("solo_mode", True),
+        )
+    return Flight(ceiling=ceiling)
+
+
 def _run_headless(ref_rows, ceiling, ref_sessions):
-    flight = Flight(ceiling=ceiling)
+    flight = _make_flight(ref_rows[0]["snapshot"], ceiling)
     session_map = {old: uuid.uuid4().hex for old in ref_sessions}
     rows = []
     for row in ref_rows:
@@ -162,6 +174,12 @@ def _compare_traces(label, actual_rows, ref_rows, ref_epoch, ref_sessions):
             for idx, (av, ev) in enumerate(zip(a_snap[field], e_snap[field])):
                 if abs(av - ev) > tol:
                     raise ValueError(f"{label} first difference tick {tick} {field}[{idx}]: {a_snap[field]!r} vs {e_snap[field]!r}")
+        for field in ("mass_kg", "main_fuel_kg", "rcs_fuel_kg", "drive_temp_k", "reactor_cap"):
+            if field in e_snap and abs(a_snap[field] - e_snap[field]) > 1e-9:
+                raise ValueError(f"{label} first difference tick {tick} {field}: {a_snap[field]!r} vs {e_snap[field]!r}")
+        for field in ("assist_mode", "assist_phase", "outcome", "dock_state", "policy", "hud_bus_online"):
+            if field in e_snap and a_snap[field] != e_snap[field]:
+                raise ValueError(f"{label} first difference tick {tick} {field}: {a_snap[field]!r} vs {e_snap[field]!r}")
         aq, eq = a_snap["q"], e_snap["q"]
         q_dist = min(math.hypot(*(a - b for a, b in zip(aq, eq))),
                      math.hypot(*(a + b for a, b in zip(aq, eq))))
@@ -176,8 +194,8 @@ def _is_published(row):
     ))
 
 
-def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output):
-    folder = output / f"playback-{fps}"
+def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="playback"):
+    folder = output / f"{tag}-{fps}"
     folder.mkdir()
     published = [r["tick"] for r in ref_rows if _is_published(r)]
     early_published = [t for t in published if t <= max(1, len(ref_rows) - 9)]
@@ -201,10 +219,10 @@ def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output):
     stats_path = folder / "timing.json"
     env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
 
-    print(f"Running playback-{fps}", flush=True)
+    print(f"Running {tag}-{fps}", flush=True)
     with (server_trace.open("w", encoding="utf-8") as strace,
           stats_path.open("w", encoding="utf-8") as stats_file,
-          PlaybackServer(Flight(ceiling=ceiling), ref_rows, session_map, trace=strace, stats=stats_file) as server):
+          PlaybackServer(_make_flight(ref_rows[0]["snapshot"], ceiling), ref_rows, session_map, trace=strace, stats=stats_file) as server):
         port = server.address[1]
         cmd = [
             godot, "--headless", "--path", str(ROOT / "cockpit"),
@@ -249,21 +267,21 @@ def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output):
     return read_rows(server_trace), replayed, len(displays)
 
 
-def check_playback(godot, trace_path, output):
+def check_playback(godot, trace_path, output, tag="playback"):
     ref_rows = read_rows(trace_path)
     if not ref_rows:
         raise ValueError("empty reference trace")
     ref_epoch = ref_rows[0]["snapshot"]["epoch"]
-    ceiling = ref_rows[0]["snapshot"]["available"]
+    ceiling = ref_rows[0].get("ceiling", ref_rows[0]["snapshot"].get("reactor_cap", ref_rows[0]["snapshot"]["available"]))
     ref_sessions = _ordered_sessions(ref_rows)
 
     headless_rows = _run_headless(ref_rows, ceiling, ref_sessions)
     _compare_traces("headless", headless_rows, ref_rows, ref_epoch, ref_sessions)
 
-    rows_30, count_30, displays_30 = _run_attached(godot, 30, ref_rows, ceiling, ref_sessions, output)
+    rows_30, count_30, displays_30 = _run_attached(godot, 30, ref_rows, ceiling, ref_sessions, output, tag=tag)
     _compare_traces("attached-30fps", rows_30, ref_rows, ref_epoch, ref_sessions)
 
-    rows_120, count_120, displays_120 = _run_attached(godot, 120, ref_rows, ceiling, ref_sessions, output)
+    rows_120, count_120, displays_120 = _run_attached(godot, 120, ref_rows, ceiling, ref_sessions, output, tag=tag)
     _compare_traces("attached-120fps", rows_120, ref_rows, ref_epoch, ref_sessions)
     _compare_traces("30fps-vs-120fps", rows_120, rows_30, rows_30[0]["snapshot"]["epoch"], _ordered_sessions([
         {

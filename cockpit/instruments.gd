@@ -42,13 +42,17 @@ func _draw() -> void:
 		return
 	var view := get_viewport_rect().size
 	var dashboard_y := view.y - 224.0
+	var hud_online: bool = _snapshot.get("hud_bus_online", true)
 	_cockpit_frame(view, dashboard_y)
 	_header(view.x)
-	_sight(view, dashboard_y)
-	var panel_width := (view.x - 82.0) / 3.0
-	_drive_panel(Vector2(28, dashboard_y), panel_width)
-	_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
-	_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+	if hud_online:
+		_sight(view, dashboard_y)
+		var panel_width := (view.x - 82.0) / 3.0
+		_drive_panel(Vector2(28, dashboard_y), panel_width)
+		_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
+		_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+	else:
+		_hud_blackout(view, dashboard_y)
 	_footer(view)
 	if _snapshot.is_empty():
 		return
@@ -56,6 +60,15 @@ func _draw() -> void:
 	if token != _last_shown:
 		_last_shown = token
 		telemetry_drawn.emit(_snapshot)
+
+
+func _hud_blackout(view: Vector2, dashboard_y: float) -> void:
+	var box := Rect2(view.x * 0.5 - 270.0, view.y * 0.42, 540.0, 96.0)
+	_round_panel(box, PANEL, 12)
+	_label("HUD BUS OFFLINE · MAIN DISPLAY LOST POWER", box.position + Vector2(24, 38), 16, WARNING, true)
+	_label("EMERGENCY BUS LIVE · PRESS ~ OR F1 FOR SHIPOS TERMINAL", box.position + Vector2(24, 68), 13, TEAL, true)
+	_round_panel(Rect2(28, dashboard_y, view.x - 56.0, 188.0), Color(0.02, 0.03, 0.05, 0.85), 14)
+	_label("INSTRUMENTATION OFFLINE — SHIPOS / ENGINEERING RECOVERY REQUIRED", Vector2(56, dashboard_y + 98), 15, WARNING, true)
 
 
 func _header(width: float) -> void:
@@ -78,9 +91,24 @@ func _header(width: float) -> void:
 	var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
 	if _snapshot.get("finished", false):
-		var finish_x := width * 0.5 - 102.0
-		_round_panel(Rect2(finish_x, 97, 204, 34), TEAL, 12)
-		_label("APPROACH COMPLETE", Vector2(finish_x + 18, 120), 15, Color("102635"), true)
+		var outcome := str(_snapshot.get("outcome", "APPROACH COMPLETE"))
+		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else "MISSION · %s" % outcome
+		var finish_x := width * 0.5 - 122.0
+		_round_panel(Rect2(finish_x, 97, 244, 34), TEAL, 12)
+		_label(banner, Vector2(finish_x + 18, 120), 15, Color("102635"), true)
+	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+		var assist_label := "ASSIST · %s (%s) -> %s" % [
+			_snapshot.get("assist_mode", ""),
+			_snapshot.get("assist_phase", ""),
+			str(_snapshot.get("target_id", "")),
+		]
+		var eta: Variant = _snapshot.get("eta_s")
+		if eta != null:
+			assist_label += " · ETA %.0fs" % float(eta)
+		var aw := _mono.get_string_size(assist_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var ax := width * 0.5 - (aw + 28.0) * 0.5
+		_round_panel(Rect2(ax, 97, aw + 28.0, 28), PANEL, 10)
+		_label(assist_label, Vector2(ax + 14, 116), 13, TEAL, true)
 
 
 func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
@@ -192,9 +220,19 @@ func _drive_panel(at: Vector2, width: float) -> void:
 		reason = ", ".join(PackedStringArray(_snapshot.reasons)).replace("_", " ").to_upper()
 		if reason.is_empty():
 			reason = "OUTPUT AVAILABLE" if _snapshot.armed else "DRIVE CUT"
-	_label(reason, at + Vector2(17, 146), 13, WARNING if delivered + 0.001 < requested else AMBER, true, width - 28)
-	_label("DRIVE %s s    RCS %s s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)),
-		_value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0))], at + Vector2(17, 172), 13, MUTED, true)
+	_label(reason, at + Vector2(17, 146), 13, WARNING if delivered + 0.001 < requested or _snapshot.get("thermal_trip", false) else AMBER, true, width - 28)
+	if _snapshot.get("v", 1) >= 2:
+		var temp_k: float = _snapshot.get("drive_temp_k", 300.0)
+		var temp_col := WARNING if temp_k >= _snapshot.get("t_warn_k", 650.0) else MUTED
+		_label("FUEL %.1f kg (dV %.0f m/s)  TEMP %.0f K  BUS %.0f%%" % [
+			_snapshot.get("main_fuel_kg", 0.0),
+			_snapshot.get("remaining_dv_mps", 0.0),
+			temp_k,
+			_snapshot.get("reactor_cap", 1.0) * 100.0,
+		], at + Vector2(17, 172), 11, temp_col, true, width - 28)
+	else:
+		_label("DRIVE %s s    RCS %s s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)),
+			_value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0))], at + Vector2(17, 172), 13, MUTED, true)
 
 
 func _motion_panel(at: Vector2, width: float) -> void:
@@ -225,8 +263,11 @@ func _control_panel(at: Vector2, width: float) -> void:
 	else:
 		_label("PITCH ↑↓  YAW ←→  ROLL Q/E", at + Vector2(17, 126), 12, MUTED, true)
 		_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
-	var device_label: String = _local.mapping
-	_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+	if _snapshot.get("v", 1) >= 2:
+		_label("G GOTO  H HOLD  K KILL  X ABORT  ~ SHIPOS", at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+	else:
+		var device_label: String = _local.mapping
+		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 
 
 func _footer(view: Vector2) -> void:

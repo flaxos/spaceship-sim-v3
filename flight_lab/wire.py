@@ -1,14 +1,36 @@
-"""Version 1 of the local flight lab's newline-delimited JSON protocol."""
+"""Version 1 and Version 2 of the local flight lab's newline-delimited JSON protocol."""
 
 import json
 import math
 
 
 VERSION = 1
+VERSION_V2 = 2
 MAX_LINE_BYTES = 16 * 1024
 REQUEST_TYPES = frozenset({"claim", "release", "input", "cut", "arm"})
 ENVELOPE_FIELDS = frozenset({"v", "type", "epoch", "session", "seq", "seen_tick"})
 DEMAND_FIELDS = frozenset({"throttle", "translation", "rate"})
+
+V2_EXTRA_FIELDS = {
+    "auth": frozenset({"token"}),
+    "claim": frozenset({"seat"}),
+    "release": frozenset({"seat"}),
+    "switch_seat": frozenset({"seat"}),
+    "handoff_offer": frozenset({"seat", "to_session"}),
+    "handoff_accept": frozenset({"seat"}),
+    "input": DEMAND_FIELDS,
+    "arm": DEMAND_FIELDS,
+    "cut": frozenset(),
+    "assist": frozenset({"mode", "target_id"}),
+    "abort_assist": frozenset(),
+    "shipos": frozenset({"line"}),
+    "engineering": frozenset({"action", "params"}),
+    "dock_latch": frozenset(),
+    "undock": frozenset(),
+    "ops": frozenset({"action", "params"}),
+    "alert_ack": frozenset({"target"}),
+}
+REQUEST_TYPES_V2 = frozenset(V2_EXTRA_FIELDS)
 
 
 class FrameError(ValueError):
@@ -67,9 +89,10 @@ def _valid_vector(value):
     )
 
 
-def request_type(record):
+def request_type(record, version=VERSION):
     value = record.get("type")
-    return value if isinstance(value, str) and value in REQUEST_TYPES else None
+    allowed = REQUEST_TYPES_V2 if version == VERSION_V2 else REQUEST_TYPES
+    return value if isinstance(value, str) and value in allowed else None
 
 
 def request_sequence(record):
@@ -77,8 +100,8 @@ def request_sequence(record):
     return value if type(value) is int and value > 0 else None
 
 
-def _valid_version(value):
-    return type(value) is int and value == VERSION
+def _valid_version(value, version=VERSION):
+    return type(value) is int and value == version
 
 
 def _valid_identity(value):
@@ -89,15 +112,33 @@ def _valid_tick(value):
     return type(value) is int and value >= 0
 
 
-def invalid_command_reason(record):
+def _valid_params(value):
+    if not isinstance(value, dict) or len(value) > 16:
+        return False
+    for k, v in value.items():
+        if not isinstance(k, str) or not k:
+            return False
+        if v is None or isinstance(v, (bool, str)):
+            continue
+        if type(v) in (int, float) and math.isfinite(v):
+            continue
+        if isinstance(v, dict) and _valid_params(v):
+            continue
+        return False
+    return True
+
+
+def invalid_command_reason(record, version=VERSION):
     """Validate wire fields before the simulation considers identity or demand."""
-    if not _valid_version(record.get("v")):
+    if not _valid_version(record.get("v"), version):
         return "unsupported_version"
-    message_type = request_type(record)
+    message_type = request_type(record, version)
     if message_type is None:
         return "unknown_request"
-    has_demand = message_type in ("input", "arm")
-    expected = ENVELOPE_FIELDS | DEMAND_FIELDS if has_demand else ENVELOPE_FIELDS
+    extra = V2_EXTRA_FIELDS[message_type] if version == VERSION_V2 else (
+        DEMAND_FIELDS if message_type in ("input", "arm") else frozenset()
+    )
+    expected = ENVELOPE_FIELDS | extra
     if record.keys() - expected:
         return "unknown_fields"
     if expected - record.keys():
@@ -110,26 +151,49 @@ def invalid_command_reason(record):
         return "invalid_sequence"
     if not _valid_tick(record["seen_tick"]):
         return "invalid_seen_tick"
-    if has_demand:
-        # A parseable NaN or infinity gets a correlated denial at the boundary.
+    if message_type in ("input", "arm"):
         if not _number_in_range(record["throttle"], 0.0, 1.0):
             return "invalid_throttle"
         if not _valid_vector(record["translation"]):
             return "invalid_translation"
         if not _valid_vector(record["rate"]):
             return "invalid_rate"
+    elif version == VERSION_V2:
+        if message_type in ("claim", "release", "switch_seat", "handoff_accept"):
+            if not _valid_identity(record["seat"]):
+                return "invalid_seat"
+        elif message_type == "handoff_offer":
+            if not _valid_identity(record["seat"]) or not _valid_identity(record["to_session"]):
+                return "invalid_handoff"
+        elif message_type == "auth":
+            if not _valid_identity(record["token"]):
+                return "invalid_token"
+        elif message_type == "assist":
+            if not _valid_identity(record["mode"]):
+                return "invalid_assist"
+            if record["target_id"] is not None and not _valid_identity(record["target_id"]):
+                return "invalid_target"
+        elif message_type == "shipos":
+            if not isinstance(record["line"], str) or not record["line"].strip() or len(record["line"]) > 256:
+                return "invalid_shipos"
+        elif message_type in ("engineering", "ops"):
+            if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
+                return "invalid_action"
+        elif message_type == "alert_ack":
+            if not _valid_identity(record["target"]):
+                return "invalid_target"
     return None
 
 
-def invalid_command_for_simulation(record, reason):
+def invalid_command_for_simulation(record, reason, version=VERSION):
     """Allow arbitration to check and consume the sequence of an invalid request."""
     seq = request_sequence(record)
-    if (seq is None or not _valid_version(record.get("v"))
+    if (seq is None or not _valid_version(record.get("v"), version)
             or not _valid_identity(record.get("epoch")) or not _valid_identity(record.get("session"))):
         return None
     seen_tick = record.get("seen_tick")
     return {
-        "v": VERSION, "type": "invalid", "epoch": record["epoch"], "session": record["session"],
+        "v": version, "type": "invalid", "epoch": record["epoch"], "session": record["session"],
         "seq": seq, "seen_tick": seen_tick if _valid_tick(seen_tick) else None,
-        "request_type": request_type(record), "reason": reason,
+        "request_type": request_type(record, version), "reason": reason,
     }

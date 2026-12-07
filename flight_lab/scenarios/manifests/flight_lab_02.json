@@ -1,0 +1,29 @@
+{
+  "scenario_id": "flight_lab_02",
+  "title": "Flight Lab 02 · Assisted Transit & Coupled Systems",
+  "seed": 0,
+  "enabled_seats": ["helm"],
+  "ship": {
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "dry_mass_kg": 850.0,
+    "main_fuel_kg": 120.0,
+    "rcs_fuel_kg": 30.0
+  },
+  "contacts": [
+    {
+      "id": "approach_beacon",
+      "kind": "beacon",
+      "position_m": [3600.0, 5.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.0
+    }
+  ],
+  "objective": {
+    "type": "beacon_dwell",
+    "target_id": "approach_beacon",
+    "radius_m": 25.0,
+    "speed_mps": 0.5,
+    "dwell_ticks": 180
+  }
+}

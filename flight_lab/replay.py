@@ -3,6 +3,7 @@ import argparse
 import json
 
 from .engine import Flight
+from .simulation import Simulation
 from .wire import invalid_command_for_simulation, invalid_command_reason, request_sequence, request_type
 
 
@@ -15,6 +16,7 @@ def check_boundary(flight, row, acks, events):
     # Same implementation on one machine: exact float and discrete equality
     # is stronger than the specified cross-runtime numeric tolerances.
     expected = row["snapshot"]
+    version = expected.get("v", 1)
     tick = flight.tick
     check(tick, "tick", tick, row["tick"])
     check(tick, "acks", acks, row["acks"])
@@ -26,13 +28,13 @@ def check_boundary(flight, row, acks, events):
     for rejection in row["rejected"]:
         session = rejection["session"]
         message = json.loads(rejection["raw"])
-        reason = invalid_command_reason(message)
+        reason = invalid_command_reason(message, version=version)
         if reason is None:
             raise ValueError(f"first difference tick {tick}: valid raw message recorded as rejected")
-        command = invalid_command_for_simulation(message, reason)
+        command = invalid_command_for_simulation(message, reason, version=version)
         if command is None:
-            wire_acks.append(dict(v=1, type="ack", epoch=flight.epoch, session=session,
-                                  seq=request_sequence(message), request_type=request_type(message),
+            wire_acks.append(dict(v=version, type="ack", epoch=flight.epoch, session=session,
+                                  seq=request_sequence(message), request_type=request_type(message, version=version),
                                   tick=tick, revision=tick, status="denied", reason=reason))
         else:
             invalid.append([session, command])
@@ -40,25 +42,71 @@ def check_boundary(flight, row, acks, events):
     check(tick, "wire_acks", wire_acks, row["wire_acks"])
 
 
-def replay(path):
+def _find_join_token(rows):
+    for row in rows:
+        accepted_seqs = {(a["session"], a["seq"]) for a in row["acks"] if a["reason"] == "authenticated"}
+        for session, cmd in row["commands"]:
+            if cmd.get("type") == "auth" and (session, cmd.get("seq")) in accepted_seqs:
+                return cmd.get("token")
+    return None
+
+
+def replay(path, *, join_token=None, return_summary=False):
     with open(path, encoding="utf-8") as records:
-        count = 0
-        for line in records:
-            row = json.loads(line)
-            expected = row["snapshot"]
-            if not count:
-                flight = Flight(epoch=expected["epoch"], ceiling=expected["available"])
-            result = flight.step(row["commands"], row["disconnected"],
-                                 wall_expired=row["wall_expired"], backlog=row["backlog"])
-            check_boundary(flight, row, *result)
-            count += 1
-    if not count:
+        rows = [json.loads(line) for line in records if line.strip()]
+    if not rows:
         raise ValueError("no recorded boundaries")
-    return count
+
+    first_snap = rows[0]["snapshot"]
+    version = first_snap.get("v", 1)
+    token = join_token if join_token is not None else (_find_join_token(rows) if version >= 2 else None)
+
+    if version >= 2:
+        flight = Simulation(
+            scenario_id=first_snap["fixture"],
+            epoch=first_snap["epoch"],
+            ceiling=rows[0].get("ceiling", first_snap.get("reactor_cap", 1.0)),
+            seed=first_snap["seed"],
+            solo_mode=first_snap.get("solo_mode", True),
+            join_token=token,
+        )
+    else:
+        flight = Flight(epoch=first_snap["epoch"], ceiling=first_snap["available"])
+
+    peak_temp = first_snap.get("drive_temp_k", 0.0)
+    min_fuel = first_snap.get("main_fuel_kg", first_snap.get("drive_s", 0.0))
+    timeline = []
+    for row in rows:
+        result = flight.step(row["commands"], row["disconnected"],
+                             wall_expired=row["wall_expired"], backlog=row["backlog"])
+        check_boundary(flight, row, *result)
+        snap = row["snapshot"]
+        peak_temp = max(peak_temp, snap.get("drive_temp_k", 0.0))
+        min_fuel = min(min_fuel, snap.get("main_fuel_kg", snap.get("drive_s", 0.0)))
+        for ev in row["events"]:
+            timeline.append((row["tick"], ev["reason"], ev.get("seat")))
+
+    if return_summary:
+        last_snap = rows[-1]["snapshot"]
+        return {
+            "ticks": len(rows),
+            "fixture": last_snap["fixture"],
+            "outcome": last_snap.get("outcome", "FINISHED" if last_snap["finished"] else "IN_PROGRESS"),
+            "peak_temp_k": peak_temp,
+            "min_fuel": min_fuel,
+            "range_m": last_snap["range_m"],
+            "speed_mps": last_snap["speed_mps"],
+            "events": timeline,
+        }
+    return len(rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace")
+    parser.add_argument("--summary", action="store_true", help="print compact timeline and peak metrics")
     arguments = parser.parse_args()
-    print(f"{replay(arguments.trace)} boundaries matched")
+    if arguments.summary:
+        print(json.dumps(replay(arguments.trace, return_summary=True), indent=2))
+    else:
+        print(f"{replay(arguments.trace)} boundaries matched")

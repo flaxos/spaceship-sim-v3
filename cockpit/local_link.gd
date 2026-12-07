@@ -11,9 +11,10 @@ const MAX_IO := 64 * 1024
 const RETRY_US := 500_000
 const CONNECT_TIMEOUT_US := 2_000_000
 const IDENTITY_FIELDS := ["v", "type", "epoch", "session", "tick", "revision"]
-const HELLO_FIELDS := ["role", "fixture", "seed"]
+const HELLO_FIELDS_V1 := ["role", "fixture", "seed"]
+const HELLO_EXTRA_V2 := ["held_seats", "enabled_seats", "solo_mode", "auth_required"]
 const ACK_FIELDS := ["seq", "request_type", "status", "reason"]
-const EVENT_FIELDS := ["seq", "reason"]
+const EVENT_FIELDS_V1 := ["seq", "reason"]
 const SNAPSHOT_FIELDS := [
 	"fixture", "seed", "sim_time_s", "role", "ship_id", "position_m", "velocity_mps", "q",
 	"rate_rad_s", "beacon_id", "beacon_position_m", "beacon_velocity_mps", "mode", "armed",
@@ -23,6 +24,8 @@ const SNAPSHOT_FIELDS := [
 ]
 
 var port := 0
+var host := "127.0.0.1"
+var version := 1
 var online := false
 var epoch := ""
 var session := ""
@@ -46,7 +49,7 @@ func poll(now_us: int) -> void:
 			return
 		_last_attempt_us = now_us
 		_peer = StreamPeerTCP.new()
-		if _peer.connect_to_host("127.0.0.1", port) != OK:
+		if _peer.connect_to_host(host, port) != OK:
 			_drop("Connection refused")
 		return
 	if _peer.poll() != OK:
@@ -70,8 +73,12 @@ func send(request: String, tick: int, demand: Dictionary = {}) -> int:
 	if not online:
 		return 0
 	_seq += 1
-	var message := {"v": 1, "type": request, "epoch": epoch, "session": session, "seq": _seq, "seen_tick": tick}
+	var message := {"v": version, "type": request, "epoch": epoch, "session": session, "seq": _seq, "seen_tick": tick}
 	if request in ["input", "arm"]:
+		message.merge(demand)
+	elif version >= 2:
+		if request in ["claim", "release"] and not demand.has("seat"):
+			message["seat"] = "helm"
 		message.merge(demand)
 	_outgoing.append_array((JSON.stringify(message) + "\n").to_utf8_buffer())
 	if _outgoing.size() > MAX_IO:
@@ -143,19 +150,25 @@ func _record(line: String) -> bool:
 	if not decoded is Dictionary:
 		return false
 	var record: Dictionary = decoded
-	var key_count := 0
-	for match_ in _key_tokens.search_all(line):
-		if match_.get_string().ends_with(":"):
-			key_count += 1
-	if key_count != record.size() or not record.has_all(IDENTITY_FIELDS):
+	if not record.has_all(IDENTITY_FIELDS):
 		return false
-	if not _whole(record.v, 1) or record.v != 1 or not record.type is String:
+	if not _whole(record.v, 1) or int(record.v) not in [1, 2] or not record.type is String:
 		return false
+	var rec_version := int(record.v)
+	if rec_version == 1:
+		var key_count := 0
+		for match_ in _key_tokens.search_all(line):
+			if match_.get_string().ends_with(":"):
+				key_count += 1
+		if key_count != record.size():
+			return false
 	if not _whole(record.tick) or not _whole(record.revision):
 		return false
 	if not record.epoch is String or record.epoch.is_empty():
 		return false
-	if record.type == "event" and online and record.epoch == epoch and _exact_fields(record, EVENT_FIELDS):
+	if record.type == "event" and online and record.epoch == epoch and rec_version == version and record.has_all(EVENT_FIELDS_V1):
+		if version == 1 and not _exact_fields(record, EVENT_FIELDS_V1):
+			return false
 		if record.session != null and (not record.session is String or record.session.is_empty()):
 			return false
 		if (record.seq != null and not _whole(record.seq, 1)) or not record.reason is String:
@@ -165,16 +178,20 @@ func _record(line: String) -> bool:
 	if not record.session is String or record.session.is_empty():
 		return false
 	if record.type == "hello" and not online:
-		if not _exact_fields(record, HELLO_FIELDS):
+		var expected_hello: Array = HELLO_FIELDS_V1.duplicate()
+		if rec_version >= 2:
+			expected_hello.append_array(HELLO_EXTRA_V2)
+		if not _exact_fields(record, expected_hello):
 			return false
 		if record.role != "observer" or not record.fixture is String or not _whole(record.seed):
 			return false
+		version = rec_version
 		epoch = record.epoch
 		session = record.session
 		online = true
 		opened.emit(record)
 		return true
-	if not online or record.epoch != epoch or record.session != session:
+	if not online or rec_version != version or record.epoch != epoch or record.session != session:
 		return false
 	if record.type == "snapshot" and _valid_snapshot(record):
 		snapshot_received.emit(record)
@@ -182,7 +199,11 @@ func _record(line: String) -> bool:
 	if record.type == "ack" and _exact_fields(record, ACK_FIELDS):
 		if not _whole(record.seq, 1) or not record.reason is String:
 			return false
-		if record.request_type not in ["claim", "release", "input", "cut", "arm"]:
+		if record.request_type not in [
+			"auth", "claim", "release", "switch_seat", "handoff_offer", "handoff_accept",
+			"input", "cut", "arm", "assist", "abort_assist", "shipos",
+			"engineering", "ops", "dock_latch", "undock", "alert_ack",
+		]:
 			return false
 		if record.status not in ["accepted", "limited", "denied", "superseded"]:
 			return false
@@ -192,12 +213,15 @@ func _record(line: String) -> bool:
 
 
 func _valid_snapshot(record: Dictionary) -> bool:
-	if not _exact_fields(record, SNAPSHOT_FIELDS):
+	if version == 1:
+		if not _exact_fields(record, SNAPSHOT_FIELDS):
+			return false
+	elif not record.has_all(SNAPSHOT_FIELDS):
 		return false
 	for key in ["fixture", "ship_id", "beacon_id", "mode"]:
 		if not record[key] is String:
 			return false
-	if record.role not in ["observer", "pilot"] or not _whole(record.seed) or not _whole(record.dwell_ticks):
+	if record.role not in ["observer", "pilot", "helm", "engineering", "ops"] or not _whole(record.seed) or not _whole(record.dwell_ticks):
 		return false
 	if record.owner != null and not record.owner is String:
 		return false

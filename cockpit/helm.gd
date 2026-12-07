@@ -4,6 +4,7 @@ const Link = preload("res://local_link.gd")
 const SnapshotBuffer = preload("res://snapshot_buffer.gd")
 const Pilot = preload("res://pilot_input.gd")
 const FlightView = preload("res://flight_view.gd")
+const ShipOSPanel = preload("res://shipos_panel.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -11,6 +12,7 @@ var _link := Link.new()
 var _buffer := SnapshotBuffer.new()
 var _pilot := Pilot.new()
 var _view: Node3D
+var _shipos: Control
 var _key_script: RefCounted
 var _trace_file: FileAccess
 var _displayed: Dictionary = {}
@@ -23,6 +25,8 @@ var _wait_for_cut := false
 var _key_id := 0
 var _notice := ""
 var _notice_until_us := 0
+var _station := "helm"
+var _token := ""
 
 
 func _ready() -> void:
@@ -41,15 +45,29 @@ func _ready() -> void:
 	_view = FlightView.new()
 	add_child(_view)
 	_view.instruments.telemetry_drawn.connect(_on_display)
+	var shipos_layer := CanvasLayer.new()
+	shipos_layer.layer = 10
+	add_child(shipos_layer)
+	_shipos = ShipOSPanel.new()
+	_shipos.position = Vector2(28, 102)
+	_shipos.command_submitted.connect(func(line: String) -> void: _send("shipos", {"line": line}))
+	_shipos.panel_closed.connect(func() -> void: _pilot.clear_demand())
+	shipos_layer.add_child(_shipos)
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
 	_link.snapshot_received.connect(_on_snapshot)
 	_link.acknowledged.connect(_on_ack)
-	_link.event_received.connect(func(event: Dictionary) -> void: _trace("server_event", event))
+	_link.event_received.connect(_on_server_event)
 	get_window().focus_entered.connect(func() -> void: _set_focus(true))
 	get_window().focus_exited.connect(func() -> void: _set_focus(false))
 	get_window().close_requested.connect(func() -> void: _leave(0))
 	Input.joy_connection_changed.connect(_on_device)
+	if options.has("host"):
+		_link.host = options["host"]
+	if options.has("station"):
+		_station = options["station"]
+	if options.has("token"):
+		_token = options["token"]
 	if options.has("device-profile"):
 		_pilot.load_profile(options["device-profile"])
 	for id in Input.get_connected_joypads():
@@ -67,6 +85,12 @@ func _ready() -> void:
 		_key_script.synthetic_focus_changed.connect(_set_focus)
 		_key_script.reconnect_requested.connect(_link.reconnect)
 		_key_script.capture_requested.connect(_capture)
+		_key_script.shipos_requested.connect(func(line: String) -> void: _send("shipos", {"line": line}))
+		_key_script.assist_requested.connect(_send_assist)
+		_key_script.engineering_requested.connect(func(act: String, p: Dictionary) -> void: _send("engineering", {"action": act, "params": p}))
+		_key_script.ops_requested.connect(func(act: String, p: Dictionary) -> void: _send("ops", {"action": act, "params": p}))
+		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
+		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
 		_key_script.finished.connect(_leave)
 	_link.port = int(options.get("port", 0))
 	if _link.port == 0:
@@ -107,6 +131,42 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventJoypadMotion and _trace_file != null:
 		_trace("joy_motion", {"device": event.device, "axis": event.axis, "raw": event.axis_value})
+	if event is InputEventKey and event.pressed and not event.echo:
+		var raw_code := Pilot.event_key(event)
+		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
+			_shipos.toggle_open()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_SPACE:
+			_key_id += 1
+			_trace("key", {"key_id": _key_id, "key": "Space", "down": true})
+			_suspend("Hard cut requested", _key_id)
+			return
+		if raw_code == KEY_F5:
+			_leave(42)
+			return
+		if _shipos != null and _shipos.has_text_focus():
+			return
+		if _link.version >= 2 and _focused and _is_pilot() and _buffer.latest.get("armed", false):
+			match raw_code:
+				KEY_G:
+					_send_assist("GOTO_TARGET", _buffer.latest.get("beacon_id", "approach_beacon"))
+					return
+				KEY_H:
+					_send_assist("HOLD_ATTITUDE", null)
+					return
+				KEY_K:
+					_send_assist("KILL_VELOCITY", null)
+					return
+				KEY_X:
+					_send("abort_assist", {})
+					return
+				KEY_L:
+					_send("dock_latch", {})
+					return
+				KEY_U:
+					_send("undock", {})
+					return
 	if not event is InputEventKey or not _pilot.accept_key(event):
 		return
 	var code := Pilot.event_key(event)
@@ -128,9 +188,11 @@ func _input(event: InputEvent) -> void:
 				return
 			KEY_BACKSPACE:
 				if _is_pilot():
-					_send("release", {}, _key_id)
+					_send("release", {"seat": _station} if _link.version >= 2 else {}, _key_id)
 					_pilot.clear_demand()
 					_wait_for_cut = true
+				elif _link.version >= 2 and _station in _buffer.latest.get("held_seats", []):
+					_send("release", {"seat": _station}, _key_id)
 				return
 			KEY_ENTER:
 				_claim_or_arm()
@@ -138,12 +200,22 @@ func _input(event: InputEvent) -> void:
 	_refresh(Time.get_ticks_usec(), _key_id)
 
 
+func _send_assist(mode: String, target_id: Variant) -> void:
+	_pilot.clear_demand()
+	_last_demand = {}
+	_send("assist", {"mode": mode, "target_id": target_id}, _key_id)
+
+
 func _claim_or_arm() -> void:
 	var snapshot := _buffer.latest
 	if not _can_send_motion():
 		return
+	if _link.version >= 2 and _station != "helm":
+		if _station not in snapshot.get("held_seats", []):
+			_send("claim", {"seat": _station}, _key_id)
+		return
 	if not _is_pilot():
-		_send("claim", {}, _key_id)
+		_send("claim", {"seat": "helm"} if _link.version >= 2 else {}, _key_id)
 	elif not snapshot.armed and snapshot.neutral_ready and _pilot.can_recover():
 		_send("arm", Pilot.NEUTRAL, _key_id)
 
@@ -168,6 +240,10 @@ func _can_send_motion() -> bool:
 
 
 func _is_pilot() -> bool:
+	if _buffer.latest.is_empty():
+		return false
+	if _link.version >= 2:
+		return "helm" in _buffer.latest.get("held_seats", [])
 	return _buffer.latest.get("role") == "pilot"
 
 
@@ -230,6 +306,18 @@ func _on_hello(hello: Dictionary) -> void:
 	_pilot.clear_demand()
 	_last_demand = {}
 	_trace("hello", hello)
+	if not _token.is_empty():
+		_link.send("auth", int(hello.tick), {"token": _token})
+
+
+func _on_server_event(event: Dictionary) -> void:
+	_trace("server_event", event)
+	if _shipos == null:
+		return
+	if event.reason == "shipos_reply" and event.has("text"):
+		_shipos.append_line(str(event.text))
+	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched"]:
+		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
 
 
 func _on_snapshot(snapshot: Dictionary) -> void:
@@ -260,6 +348,8 @@ func _on_closed(reason: String) -> void:
 
 func _on_ack(ack: Dictionary) -> void:
 	_trace("ack", ack)
+	if _shipos != null and ack.request_type == "shipos" and ack.status == "denied":
+		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
 	if ack.status == "denied" and ack.request_type != "input":
 		_notify("%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")])
 
@@ -324,8 +414,12 @@ func _capture(path: String) -> void:
 
 
 func _leave(exit_code: int) -> void:
-	if _is_pilot() and _link.online:
-		_send("release")
+	if _link.online:
+		if _link.version >= 2:
+			for seat in _buffer.latest.get("held_seats", []):
+				_send("release", {"seat": seat})
+		elif _is_pilot():
+			_send("release")
 	_link.disconnect_link()
 	get_tree().quit(exit_code)
 
@@ -338,7 +432,7 @@ func _command_line() -> Dictionary:
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "trace", "fps", "device-profile", "key-script"]:
+		if key not in ["port", "host", "station", "token", "trace", "fps", "device-profile", "key-script"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

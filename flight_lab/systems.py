@@ -1,0 +1,265 @@
+"""Coupled ship propulsion banks, propellant mass, power bus, and thermal loop."""
+from dataclasses import dataclass, field
+import math
+
+from .motion import clamp
+
+
+VALID_BANK_STATES = frozenset({"NOMINAL", "DEGRADED", "TRIPPED", "ISOLATED"})
+VALID_RADIATOR_MODES = frozenset({"BALANCED", "DRIVE_PRIORITY", "COOL_PURGE"})
+VALID_BUS_KEYS = ("drive", "rcs", "coolant", "sensors", "pd")
+
+
+@dataclass
+class DriveBank:
+    name: str
+    status: str = "NOMINAL"
+    rated_fraction: float = 0.5
+    heat_multiplier: float = 1.0
+
+    def active(self):
+        return self.status in ("NOMINAL", "DEGRADED")
+
+    def to_dict(self):
+        return {
+            "name": self.name,
+            "status": self.status,
+            "rated_fraction": self.rated_fraction,
+            "heat_multiplier": self.heat_multiplier,
+        }
+
+
+@dataclass
+class ShipSystems:
+    ceiling: float = 1.0
+    dry_mass_kg: float = 850.0
+    main_fuel_kg: float = 120.0
+    rcs_fuel_kg: float = 30.0
+    main_max_n: float = 1000.0
+    rcs_max_n: float = 100.0
+    main_ve: float = 1000.0
+    rcs_ve: float = 200.0
+    reactor_max_mw: float = 10.0
+    reactor_cap: float = 1.0
+    avionics_mw: float = 0.5
+    drive_full_mw: float = 6.0
+    rcs_full_mw: float = 1.0
+    coolant_full_mw: float = 1.5
+    bus_split: dict = field(default_factory=lambda: {
+        "drive": 0.68,
+        "rcs": 0.14,
+        "coolant": 0.14,
+        "sensors": 0.04,
+        "pd": 0.0,
+    })
+    radiator_mode: str = "BALANCED"
+    drive_temp_k: float = 300.0
+    ambient_k: float = 290.0
+    t_warn_k: float = 650.0
+    t_trip_k: float = 850.0
+    t_reset_k: float = 550.0
+    thermal_trip: bool = False
+    overdrive: bool = False
+    hud_bus_online: bool = True
+    sensors_online: bool = True
+    pd_capacitor_mj: float = 12.0
+    pd_capacitor_max_mj: float = 12.0
+    pd_ammo: int = 24
+    banks: dict = field(default_factory=lambda: {
+        "a": DriveBank("a", "NOMINAL", 0.5, 1.0),
+        "b": DriveBank("b", "NOMINAL", 0.5, 1.0),
+    })
+
+    def __post_init__(self):
+        self.reactor_cap = clamp(float(self.reactor_cap), 0.0, 1.0)
+        self.ceiling = clamp(float(self.ceiling), 0.0, 1.0)
+
+    @property
+    def mass_kg(self):
+        return self.dry_mass_kg + max(0.0, self.main_fuel_kg) + max(0.0, self.rcs_fuel_kg)
+
+    @property
+    def remaining_dv_mps(self):
+        dry_plus_rcs = self.dry_mass_kg + max(0.0, self.rcs_fuel_kg)
+        if self.main_fuel_kg <= 0.0 or dry_plus_rcs <= 0.0:
+            return 0.0
+        return self.main_ve * math.log(self.mass_kg / dry_plus_rcs)
+
+    @property
+    def drive_s_equiv(self):
+        return (self.main_fuel_kg * self.main_ve) / self.main_max_n
+
+    @property
+    def rcs_s_equiv(self):
+        return (self.rcs_fuel_kg * self.rcs_ve) / self.rcs_max_n
+
+    def bus_mw(self, key):
+        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap - self.avionics_mw)
+        total_w = sum(max(0.0, self.bus_split.get(k, 0.0)) for k in VALID_BUS_KEYS)
+        if total_w <= 0.0:
+            return 0.0
+        return usable_mw * max(0.0, self.bus_split.get(key, 0.0)) / total_w
+
+    def bank_capacity_fraction(self):
+        cap = sum(b.rated_fraction for b in self.banks.values() if b.active())
+        if self.overdrive and cap > 0.0:
+            cap = min(1.0, cap * 1.25)
+        return clamp(cap, 0.0, 1.0)
+
+    def thermal_limit_fraction(self):
+        if self.thermal_trip or self.drive_temp_k >= self.t_trip_k:
+            return 0.0
+        if self.drive_temp_k <= self.t_warn_k:
+            return 1.0
+        span = max(1.0, self.t_trip_k - self.t_warn_k)
+        frac = 1.0 - 0.35 * ((self.drive_temp_k - self.t_warn_k) / span)
+        return clamp(frac, 0.65, 1.0)
+
+    def available_limits(self, dt):
+        """Return (drive_avail, rcs_avail, reasons) without mutating reserves."""
+        reasons = []
+        bank_cap = self.bank_capacity_fraction()
+        power_drive = clamp(self.bus_mw("drive") / self.drive_full_mw, 0.0, 1.0)
+        power_rcs = clamp(self.bus_mw("rcs") / self.rcs_full_mw, 0.0, 1.0)
+        thermal_cap = self.thermal_limit_fraction()
+        fuel_drive = (self.main_fuel_kg * self.main_ve) / (self.main_max_n * dt)
+        fuel_rcs = (self.rcs_fuel_kg * self.rcs_ve) / (self.rcs_max_n * dt)
+
+        drive_avail = min(self.ceiling, bank_cap, power_drive, thermal_cap, fuel_drive)
+        rcs_avail = min(power_rcs, fuel_rcs)
+
+        if self.thermal_trip:
+            reasons.append("thermal_trip")
+        elif thermal_cap < 1.0:
+            reasons.append("thermal_derate")
+        if bank_cap < 1.0:
+            reasons.append("bank_limited")
+        if power_drive < 1.0 or power_rcs < 1.0:
+            reasons.append("power_limited")
+        if self.ceiling < 1.0:
+            reasons.append("cap")
+        if fuel_drive <= 0.0:
+            reasons.append("drive_exhausted")
+        if fuel_rcs <= 0.0:
+            reasons.append("rcs_exhausted")
+        return drive_avail, rcs_avail, reasons
+
+    def max_acceleration(self, dt):
+        drive_avail, _, _ = self.available_limits(dt)
+        return (self.main_max_n * drive_avail) / max(1.0, self.mass_kg)
+
+    def step_after_forces(self, dt, delivered_drive, rcs_actual_norm):
+        """Debit propellants and integrate drive thermal + capacitor state for dt."""
+        drive_burn_kg = (self.main_max_n * delivered_drive * dt) / self.main_ve
+        rcs_burn_kg = (self.rcs_max_n * rcs_actual_norm * dt) / self.rcs_ve
+        self.main_fuel_kg = max(0.0, self.main_fuel_kg - drive_burn_kg)
+        self.rcs_fuel_kg = max(0.0, self.rcs_fuel_kg - rcs_burn_kg)
+
+        active_banks = [b for b in self.banks.values() if b.active()]
+        heat_mult = (
+            max((b.heat_multiplier for b in active_banks), default=1.0)
+            * (1.45 if self.overdrive else 1.0)
+        )
+        heat_rate = 14.0 * (delivered_drive ** 2) * heat_mult
+        cool_power = clamp(self.bus_mw("coolant") / self.coolant_full_mw, 0.25, 1.5)
+        mode_mult = {"BALANCED": 1.0, "DRIVE_PRIORITY": 1.35, "COOL_PURGE": 1.9}[self.radiator_mode]
+        excess = max(0.0, self.drive_temp_k - self.ambient_k)
+        cool_rate = (0.35 + 0.008 * excess) * cool_power * mode_mult
+        self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate - cool_rate) * dt)
+
+        if self.drive_temp_k >= self.t_trip_k:
+            self.thermal_trip = True
+            for bank in self.banks.values():
+                if bank.status in ("NOMINAL", "DEGRADED"):
+                    bank.status = "TRIPPED"
+
+        # Recharge point-defense capacitor from allocated PD bus MW.
+        pd_mw = self.bus_mw("pd")
+        self.pd_capacitor_mj = clamp(self.pd_capacitor_mj + pd_mw * dt, 0.0, self.pd_capacitor_max_mj)
+
+    def set_reactor_cap(self, fraction):
+        self.reactor_cap = clamp(float(fraction), 0.0, 1.0)
+
+    def set_bus_split(self, splits):
+        cleaned = {}
+        for key in VALID_BUS_KEYS:
+            value = float(splits.get(key, self.bus_split.get(key, 0.0)))
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"invalid bus split for {key}")
+            cleaned[key] = value
+        total = sum(cleaned.values())
+        if total <= 0.0:
+            raise ValueError("total bus split must be positive")
+        self.bus_split = {k: v / total for k, v in cleaned.items()}
+
+    def set_radiator_mode(self, mode):
+        upper = str(mode).upper()
+        if upper not in VALID_RADIATOR_MODES:
+            raise ValueError(f"unknown radiator mode {mode}")
+        self.radiator_mode = upper
+
+    def set_bank_state(self, bank_id, action):
+        bank = self.banks.get(str(bank_id).lower())
+        if bank is None:
+            raise ValueError(f"unknown drive bank {bank_id}")
+        act = str(action).lower()
+        if act == "isolate":
+            bank.status = "ISOLATED"
+        elif act in ("restore", "reset"):
+            if self.drive_temp_k > self.t_reset_k:
+                raise ValueError("drive_too_hot")
+            self.thermal_trip = False
+            bank.status = "DEGRADED" if bank.heat_multiplier > 1.05 else "NOMINAL"
+        else:
+            raise ValueError(f"unknown bank action {action}")
+
+    def set_breaker(self, target, action):
+        tgt = str(target).lower()
+        act = str(action).lower()
+        if act not in ("trip", "reset"):
+            raise ValueError(f"unknown breaker action {action}")
+        online = act == "reset"
+        if tgt in ("hud", "hud_bus"):
+            self.hud_bus_online = online
+        elif tgt in ("sensors", "sensor_bus"):
+            self.sensors_online = online
+        elif tgt in ("drive", "thermal"):
+            if not online:
+                self.thermal_trip = True
+            else:
+                if self.drive_temp_k > self.t_reset_k:
+                    raise ValueError("drive_too_hot")
+                self.thermal_trip = False
+                for bank in self.banks.values():
+                    if bank.status == "TRIPPED":
+                        bank.status = "DEGRADED" if bank.heat_multiplier > 1.05 else "NOMINAL"
+        else:
+            raise ValueError(f"unknown breaker {target}")
+
+    def snapshot_dict(self):
+        return {
+            "mass_kg": self.mass_kg,
+            "dry_mass_kg": self.dry_mass_kg,
+            "main_fuel_kg": self.main_fuel_kg,
+            "rcs_fuel_kg": self.rcs_fuel_kg,
+            "remaining_dv_mps": self.remaining_dv_mps,
+            "reactor_cap": self.reactor_cap,
+            "reactor_mw": self.reactor_max_mw * self.reactor_cap,
+            "bus_split": dict(self.bus_split),
+            "bus_drive_mw": self.bus_mw("drive"),
+            "bus_coolant_mw": self.bus_mw("coolant"),
+            "bus_sensors_mw": self.bus_mw("sensors"),
+            "bus_pd_mw": self.bus_mw("pd"),
+            "radiator_mode": self.radiator_mode,
+            "drive_temp_k": self.drive_temp_k,
+            "t_warn_k": self.t_warn_k,
+            "t_trip_k": self.t_trip_k,
+            "thermal_limit": self.thermal_limit_fraction(),
+            "thermal_trip": self.thermal_trip,
+            "overdrive": self.overdrive,
+            "hud_bus_online": self.hud_bus_online,
+            "sensors_online": self.sensors_online,
+            "pd_capacitor_mj": self.pd_capacitor_mj,
+            "pd_ammo": self.pd_ammo,
+            "banks": {k: b.to_dict() for k, b in self.banks.items()},
+        }

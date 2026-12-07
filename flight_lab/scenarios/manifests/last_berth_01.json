@@ -1,0 +1,51 @@
+{
+  "scenario_id": "last_berth_01",
+  "title": "Last Berth · Degraded Bank Approach",
+  "seed": 0,
+  "enabled_seats": ["helm", "engineering"],
+  "ship": {
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "dry_mass_kg": 850.0,
+    "main_fuel_kg": 72.0,
+    "rcs_fuel_kg": 22.0,
+    "bank_b_status": "DEGRADED",
+    "bank_b_heat_multiplier": 1.75
+  },
+  "berth": {
+    "id": "berth_alpha",
+    "position_m": [1800.0, 5.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "forward_world": [-1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "contacts": [
+    {
+      "id": "berth_alpha",
+      "kind": "berth",
+      "position_m": [1800.0, 5.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.2
+    },
+    {
+      "id": "abort_buoy",
+      "kind": "beacon",
+      "position_m": [1650.0, -60.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.0
+    }
+  ],
+  "faults": [
+    {"tick": 1200, "kind": "thermal_spike", "delta_k": 140.0}
+  ],
+  "objective": {
+    "type": "dock_or_abort",
+    "berth_id": "berth_alpha",
+    "abort_id": "abort_buoy",
+    "abort_radius_m": 30.0,
+    "abort_speed_mps": 0.5,
+    "dwell_ticks": 180
+  }
+}

@@ -152,3 +152,8 @@ func _test_local_link_guards() -> void:
 		"reject duplicate JSON keys")
 	_check(not link._record('{"v":1,"type":"hello","epoch":"e","session":"s","tick":-1,"revision":0,"role":"observer","fixture":"f","seed":0}'),
 		"reject negative tick")
+	_check(link._record('{"v":1,"type":"hello","epoch":"e","session":"s","tick":0,"revision":0,"role":"observer","fixture":"flight_lab_01","seed":0}'),
+		"accept v1 hello")
+	var link2 := LocalLink.new()
+	_check(link2._record('{"v":2,"type":"hello","epoch":"e","session":"s","tick":0,"revision":0,"role":"observer","fixture":"flight_lab_02","seed":0,"held_seats":[],"enabled_seats":["helm"],"solo_mode":true,"auth_required":false}'),
+		"accept v2 hello")

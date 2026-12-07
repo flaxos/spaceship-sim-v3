@@ -91,7 +91,7 @@ def running(command, log, env=None):
                 proc.kill()
 
 
-def run_keys(output, name, script, godot, *, timeout=40, ceiling=1.0, graphical=False):
+def run_keys(output, name, script, godot, *, timeout=40, ceiling=1.0, graphical=False, scenario="flight_lab_01"):
     folder = output / name
     folder.mkdir()
     if graphical:
@@ -100,8 +100,9 @@ def run_keys(output, name, script, godot, *, timeout=40, ceiling=1.0, graphical=
                 step["capture"] = str(folder/"helm.png")
     steps = folder / "keys.json"
     steps.write_text(json.dumps(script, indent=2))
-    command = [sys.executable, "-m", "flight_lab.launch", "--godot", godot, "--ceiling", str(ceiling),
-               "--server-trace", str(folder/"server.jsonl"), "--stats", str(folder/"timing.json")]
+    command = [sys.executable, "-m", "flight_lab.launch", "--godot", godot, "--scenario", scenario,
+               "--ceiling", str(ceiling), "--server-trace", str(folder/"server.jsonl"),
+               "--stats", str(folder/"timing.json")]
     if not graphical:
         command.append("--headless")
     command += ["--", "--fps", "60", "--key-script", str(steps), "--trace", str(folder/"cockpit.jsonl")]
@@ -168,6 +169,7 @@ def main():
     if not args.approach_only:
         from tools.check_playback import check_playback
         from tools.check_link import check_link, check_restart
+        from tools.smoke_s2 import check_sprint2
         reference = [args.godot, "--headless", "--path", str(ROOT/"cockpit"),
                      "--script", "res://tests/test_cockpit.gd"]
         env = dict(os.environ, XDG_DATA_HOME=str(output/"godot-data"))
@@ -186,6 +188,7 @@ def main():
         result["latency"] = measured_latency(folder)
         result["link"] = check_link(args.godot, output)
         result["restart"] = check_restart(args.godot, output)
+        result["sprint2"] = check_sprint2(args.godot, output, graphical=args.graphical)
     if args.approach or args.approach_only:
         folder, count = run_keys(output, "approach", approach(), args.godot, timeout=330, graphical=args.graphical)
         stats = json.loads((folder/"timing.json").read_text())

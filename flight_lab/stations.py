@@ -1,0 +1,380 @@
+"""Multi-seat pilot, engineering, ops, and ShipOS arbitration at a 60 Hz boundary."""
+from .motion import ZERO, bounded
+from .shipos import parse_line
+
+
+def neutral(message):
+    return message["throttle"] == 0 and not any(message["translation"]) and not any(message["rate"])
+
+
+class StationManager:
+    def __init__(self, epoch, enabled_seats=("helm",), solo_mode=True, join_token=None):
+        self.epoch = epoch
+        self.enabled_seats = tuple(enabled_seats)
+        self.solo_mode = solo_mode
+        self.join_token = join_token
+        self.seats = {seat: None for seat in self.enabled_seats}
+        self.authenticated = set()
+        self.sequences = {}
+        self.last_applied_seq = None
+        self.handoff_offers = {}
+        self.latch(0, "unowned")
+
+    @property
+    def owner(self):
+        return self.seats.get("helm")
+
+    def held_seats(self, session):
+        return [seat for seat, holder in self.seats.items() if holder == session]
+
+    def latch(self, tick, reason):
+        self.armed = False
+        self.neutral_tick = None
+        self.barrier_tick = tick
+        self.last_refresh_tick = None
+        self.throttle, self.translation, self.rate = 0.0, ZERO, ZERO
+        self.reason = reason
+
+    def _effective_seat(self, required_seat):
+        if required_seat is None:
+            return None
+        if required_seat in self.seats:
+            return required_seat
+        return "helm"
+
+    def resolve(self, tick, commands, disconnected=(), *, wall_expired=False, backlog=False,
+                assist_active=False, docked_latched=False):
+        """Authenticate, enforce seat ownership, and return (acks, events, actions)."""
+        acks, events, actions = [], [], []
+
+        def event(reason, session=None, seat=None, extra=None):
+            item = dict(v=2, type="event", epoch=self.epoch, session=session,
+                        tick=tick, revision=tick, seq=self.last_applied_seq, reason=reason)
+            if seat is not None:
+                item["seat"] = seat
+            if extra:
+                item.update(extra)
+            events.append(item)
+
+        def vacate_seat(seat, reason, seq_override=None):
+            holder = self.seats[seat]
+            if holder is None:
+                return
+            self.seats[seat] = None
+            self.handoff_offers.pop(seat, None)
+            if seat == "helm":
+                self.last_applied_seq = seq_override
+                self.latch(tick, "unowned")
+                actions.append({"kind": "abort_assist", "reason": reason})
+            events.append(dict(v=2, type="event", epoch=self.epoch, session=holder,
+                               tick=tick, revision=tick, seq=seq_override if seq_override is not None else self.last_applied_seq,
+                               reason=reason, seat=seat))
+
+        for session in disconnected:
+            self.sequences.pop(session, None)
+            self.authenticated.discard(session)
+            for seat in list(self.enabled_seats):
+                if self.seats[seat] == session:
+                    vacate_seat(seat, "disconnect")
+                offer = self.handoff_offers.get(seat)
+                if offer and session in offer:
+                    self.handoff_offers.pop(seat, None)
+
+        if backlog:
+            for seat in list(self.enabled_seats):
+                if self.seats[seat] is not None:
+                    vacate_seat(seat, "backlog")
+
+        # Dead-man watchdog applies to live manual flight; autonomous assist supervises its own faults
+        # while still honoring disconnect, backlog, and immediate Space cut.
+        manual_watch = self.armed and not assist_active
+        expired = manual_watch and (wall_expired or (self.last_refresh_tick is not None and tick - self.last_refresh_tick >= 15))
+        if expired:
+            self.latch(tick, "expired")
+            actions.append({"kind": "abort_assist", "reason": "expired"})
+            event("expired", session=self.owner, seat="helm")
+
+        records = []
+        for session, msg in commands:
+            ack = dict(v=2, type="ack", epoch=self.epoch, session=session,
+                       request_type=msg.get("request_type", msg["type"]), seq=msg["seq"], tick=tick,
+                       revision=tick, status="denied", reason="")
+            acks.append(ack)
+            if session in disconnected or msg["session"] != session:
+                ack["reason"] = "wrong_session"
+            elif msg["epoch"] != self.epoch:
+                ack["reason"] = "wrong_epoch"
+            elif msg["seq"] <= self.sequences.get(session, 0):
+                ack["reason"] = "replayed"
+            else:
+                self.sequences[session] = msg["seq"]
+                if msg["type"] == "invalid":
+                    ack["reason"] = msg["reason"]
+                elif msg["seen_tick"] >= tick:
+                    ack["reason"] = "future_tick"
+                elif msg["type"] not in ("cut", "auth") and tick - 1 - msg["seen_tick"] > 15:
+                    ack["reason"] = "stale_tick"
+                elif backlog:
+                    ack["reason"] = "backlog"
+                elif self.join_token is not None and msg["type"] != "auth" and session not in self.authenticated:
+                    ack["reason"] = "auth_required"
+                else:
+                    records.append((session, msg, ack))
+
+        helm_batch = []
+        for session, msg, ack in records:
+            kind = msg["type"]
+            if kind == "auth":
+                if self.join_token is not None and msg["token"] != self.join_token:
+                    ack["reason"] = "invalid_token"
+                else:
+                    self.authenticated.add(session)
+                    ack.update(status="accepted", reason="authenticated")
+                continue
+
+            if kind == "shipos":
+                self._resolve_shipos(tick, session, msg, ack, helm_batch, vacate_seat, event, acks, actions, expired, docked_latched)
+                continue
+
+            if kind in ("claim", "release", "switch_seat", "handoff_offer", "handoff_accept"):
+                self._resolve_seat_cmd(tick, session, msg, ack, helm_batch, vacate_seat, event, actions, expired)
+                continue
+
+            if kind == "engineering":
+                req_seat = self._effective_seat("engineering")
+                if self.seats.get(req_seat) != session:
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    ack.update(status="accepted", reason="engineering")
+                    actions.append({"kind": "engineering", "session": session, "seq": msg["seq"],
+                                    "action": msg["action"], "params": msg["params"]})
+                continue
+
+            if kind == "ops":
+                req_seat = self._effective_seat("ops")
+                if self.seats.get(req_seat) != session:
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    ack.update(status="accepted", reason="ops")
+                    actions.append({"kind": "ops", "session": session, "seq": msg["seq"],
+                                    "action": msg["action"], "params": msg["params"]})
+                continue
+
+            if kind == "alert_ack":
+                if not self.held_seats(session):
+                    ack["reason"] = "unowned"
+                else:
+                    ack.update(status="accepted", reason="alert_ack")
+                    actions.append({"kind": "alert_ack", "session": session, "seq": msg["seq"], "target": msg["target"]})
+                continue
+
+            # Helm-scoped flight, assist, and docking commands
+            if self.seats.get("helm") != session:
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            elif kind in ("dock_latch", "undock"):
+                ack.update(status="accepted", reason=kind)
+                actions.append({"kind": kind, "session": session, "seq": msg["seq"]})
+            else:
+                helm_batch.append((msg, ack))
+
+        self._resolve_helm_batch(tick, helm_batch, expired, event, actions, docked_latched)
+        return acks, events, actions
+
+    def _resolve_seat_cmd(self, tick, session, msg, ack, helm_batch, vacate_seat, event, actions, expired):
+        kind = msg["type"]
+        seat = msg["seat"]
+        if seat not in self.seats:
+            ack["reason"] = "unknown_seat"
+            return
+
+        if kind == "claim":
+            if self.seats[seat] is not None:
+                ack["reason"] = "occupied"
+            elif not self.solo_mode and self.held_seats(session):
+                ack["reason"] = "already_seated"
+            else:
+                self.seats[seat] = session
+                if seat == "helm":
+                    self.latch(tick, "cut")
+                    self.last_applied_seq = msg["seq"]
+                ack.update(status="accepted", reason="claimed")
+                event("claimed", session=session, seat=seat)
+        elif kind == "switch_seat":
+            if not self.solo_mode:
+                ack["reason"] = "crew_mode_no_switch"
+            elif self.seats[seat] is not None and self.seats[seat] != session:
+                ack["reason"] = "occupied"
+            else:
+                for old_seat in list(self.held_seats(session)):
+                    if old_seat != seat:
+                        vacate_seat(old_seat, "released")
+                self.seats[seat] = session
+                if seat == "helm":
+                    self.latch(tick, "cut")
+                    self.last_applied_seq = msg["seq"]
+                ack.update(status="accepted", reason="claimed")
+                event("claimed", session=session, seat=seat)
+        elif kind == "release":
+            if self.seats[seat] != session:
+                ack["reason"] = "unowned"
+            else:
+                if seat == "helm":
+                    self._resolve_helm_batch(tick, helm_batch, expired, event, actions, False)
+                    for prev, reply in helm_batch:
+                        if prev["type"] in ("input", "assist") and reply["status"] == "accepted":
+                            reply.update(status="superseded", reason="released")
+                    helm_batch.clear()
+                vacate_seat(seat, "released", seq_override=msg["seq"])
+                ack.update(status="accepted", reason="released")
+        elif kind == "handoff_offer":
+            if self.seats[seat] != session:
+                ack["reason"] = "unowned"
+            else:
+                self.handoff_offers[seat] = (session, msg["to_session"])
+                ack.update(status="accepted", reason="handoff_offered")
+                event("handoff_offered", session=session, seat=seat, extra={"to_session": msg["to_session"]})
+        elif kind == "handoff_accept":
+            offer = self.handoff_offers.get(seat)
+            if not offer or offer[1] != session or self.seats[seat] != offer[0]:
+                ack["reason"] = "no_handoff_offer"
+            else:
+                self.handoff_offers.pop(seat, None)
+                self.seats[seat] = session
+                if seat == "helm":
+                    self.latch(tick, "cut")
+                    self.last_applied_seq = msg["seq"]
+                    actions.append({"kind": "abort_assist", "reason": "handoff"})
+                ack.update(status="accepted", reason="handoff_accepted")
+                event("handoff_accepted", session=session, seat=seat)
+
+    def _resolve_shipos(self, tick, session, msg, ack, helm_batch, vacate_seat, event, acks, actions, expired, docked_latched):
+        try:
+            cmd_kind, params, req_seat = parse_line(msg["line"])
+        except ValueError as err:
+            ack["reason"] = str(err)
+            return
+
+        if cmd_kind in ("help", "status", "alerts"):
+            ack.update(status="accepted", reason="shipos")
+            actions.append({"kind": f"shipos_{cmd_kind}", "session": session, "seq": msg["seq"]})
+            return
+
+        if cmd_kind == "ack":
+            if not self.held_seats(session):
+                ack["reason"] = "unowned"
+            else:
+                ack.update(status="accepted", reason="alert_ack")
+                actions.append({"kind": "alert_ack", "session": session, "seq": msg["seq"], "target": params["target"]})
+            return
+
+        if cmd_kind in ("claim", "release", "switch_seat"):
+            synth = dict(msg, type=cmd_kind, seat=params["seat"])
+            self._resolve_seat_cmd(tick, session, synth, ack, helm_batch, vacate_seat, event, actions, expired)
+            return
+
+        eff_seat = self._effective_seat(req_seat)
+        if self.seats.get(eff_seat) != session:
+            ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            return
+
+        if cmd_kind == "cut":
+            helm_batch.append((dict(msg, type="cut"), ack))
+        elif cmd_kind == "arm_neutral":
+            synth = dict(msg, type="arm", throttle=0.0, translation=[0.0, 0.0, 0.0], rate=[0.0, 0.0, 0.0])
+            helm_batch.append((synth, ack))
+        elif cmd_kind in ("assist", "abort_assist"):
+            synth = dict(msg, type=cmd_kind, **params)
+            helm_batch.append((synth, ack))
+        elif cmd_kind in ("dock_latch", "undock"):
+            ack.update(status="accepted", reason=cmd_kind)
+            actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
+        elif cmd_kind == "engineering":
+            ack.update(status="accepted", reason="engineering")
+            actions.append({"kind": "engineering", "session": session, "seq": msg["seq"], **params})
+        elif cmd_kind == "ops":
+            ack.update(status="accepted", reason="ops")
+            actions.append({"kind": "ops", "session": session, "seq": msg["seq"], **params})
+
+    def _resolve_helm_batch(self, tick, batch, expired, event, actions, docked_latched):
+        cuts = [msg for msg, _ in batch if msg["type"] == "cut"]
+        if cuts:
+            for msg, ack in batch:
+                if msg["type"] == "cut":
+                    ack.update(status="accepted", reason="cut")
+                    self.last_applied_seq = msg["seq"]
+                else:
+                    ack.update(status="superseded", reason="cut")
+            self.latch(tick, "cut")
+            actions.append({"kind": "abort_assist", "reason": "cut"})
+            event("cut", session=self.owner, seat="helm")
+            return
+
+        candidate = None
+        arm_conflict = any(msg["type"] == "input" and not neutral(msg) for msg, _ in batch)
+        for msg, ack in batch:
+            kind = msg["type"]
+            if expired:
+                ack["reason"] = "expired"
+            elif msg["seen_tick"] < self.barrier_tick or self.barrier_tick == tick:
+                ack["reason"] = "before_barrier"
+            elif kind == "arm":
+                if docked_latched:
+                    ack["reason"] = "docked_latched"
+                elif self.armed:
+                    ack["reason"] = "already_armed"
+                elif arm_conflict or not neutral(msg):
+                    ack["reason"] = "nonneutral"
+                elif self.neutral_tick is None or self.neutral_tick >= tick:
+                    ack["reason"] = "neutral_required"
+                else:
+                    self.armed = True
+                    self.barrier_tick = self.last_refresh_tick = tick
+                    self.neutral_tick = None
+                    self.last_applied_seq = msg["seq"]
+                    self.reason = ""
+                    ack.update(status="accepted", reason="armed")
+                    event("armed", session=self.owner, seat="helm")
+            elif kind == "assist":
+                if docked_latched:
+                    ack["reason"] = "docked_latched"
+                elif not self.armed:
+                    ack["reason"] = "cut"
+                else:
+                    self.last_applied_seq = msg["seq"]
+                    self.last_refresh_tick = tick
+                    ack.update(status="accepted", reason="assist")
+                    actions.append({"kind": "assist", "session": self.owner, "mode": msg["mode"], "target_id": msg["target_id"], "seq": msg["seq"]})
+            elif kind == "abort_assist":
+                self.last_applied_seq = msg["seq"]
+                ack.update(status="accepted", reason="abort_assist")
+                actions.append({"kind": "abort_assist", "reason": "manual_abort"})
+            elif not self.armed and not neutral(msg):
+                if candidate:
+                    candidate[1].update(status="superseded", reason="newer_input")
+                    candidate = None
+                self.neutral_tick = None
+                ack["reason"] = "docked_latched" if docked_latched else "cut"
+            else:
+                if docked_latched and not neutral(msg):
+                    ack["reason"] = "docked_latched"
+                    continue
+                if candidate:
+                    candidate[1].update(status="superseded", reason="newer_input")
+                candidate = (msg, ack)
+
+        if candidate:
+            msg, ack = candidate
+            if self.barrier_tick == tick:
+                ack["reason"] = "before_barrier"
+                return
+            self.last_applied_seq = msg["seq"]
+            ack.update(status="accepted", reason="input" if self.armed else "neutral")
+            if self.armed:
+                self.throttle = msg["throttle"]
+                self.translation = bounded(msg["translation"])
+                self.rate = bounded(msg["rate"])
+                self.last_refresh_tick = tick
+                if not neutral(msg):
+                    actions.append({"kind": "manual_input_takeover"})
+            else:
+                self.neutral_tick = tick

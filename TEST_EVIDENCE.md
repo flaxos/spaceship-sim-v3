@@ -41,6 +41,14 @@ All Sprint 1 rows below ran against `HEAD` `9ecc29f48955a7c2959ca3673de02b5752ba
 | Physical HOTAS · actual stick and throttle | `make cockpit ARGS="-- --device-profile <path>"` · **NOT RUN / PENDING** | No physical stick or throttle tested on `flax-lab`. Software `Pilot.calibrate` and device-loss fallback are covered in `test_cockpit.gd` only. |
 | Human keyboard UAT · one human pilot | `make cockpit` · **NOT RUN / PENDING** | Automated injected key scripts do not substitute for human flight feel, readability and provisional threshold sign-off. |
 
+## Sprint 2 evidence ledger (`flight_lab_02`)
+
+| Check and input source | Command and status | Outcome, timing and evidence path |
+|---|---|---|
+| Automated Python (S1+S2) · scripted `unittest` | `make flight-test` · **PASS** | `33` tests in `0.98 s`: `flight_lab_01` invariants + dynamic mass/propellant conservation, thermal derate/trip/cooldown/reset, power bus limits, `GOTO_TARGET` full arrival, `KILL_VELOCITY`, manual takeover, same-tick cut priority, fault emissions (`insufficient_fuel`, `target_lost`), `v=2` strict wire checks, ShipOS parser & CLI authority parity + replay. |
+| Native integration (S1+S2, headless) · injected keyboard & ShipOS (`KeyScript`, `ShipOSClient`) | `make flight-smoke` · **PASS** | Sprint 1 regressions (`251` ticks parity, latency `p95 22.79 ms`, link-loss, F5 restart) + Sprint 2 (`72` ticks on `flight_lab_02`: `G` `GOTO_TARGET` burn depleting mass to `999.88 kg`, `A` manual takeover, ShipOS `power 50` & `hold`, `Space` cut, `killvel`, 30/120 FPS + headless parity `72` ticks with observer reconnect, standalone `ShipOSClient` `153` replayed ticks). Evidence: `build/flight-20261208-080418-421342/summary.json`. |
+| Human keyboard UAT (`flight_lab_02`) | `make cockpit ARGS="--scenario flight_lab_02"` · **NOT RUN / PENDING** | Requires human pilot sign-off on assist readability, manual takeover feel, thermal/power warning legibility, and ShipOS drawer usability. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

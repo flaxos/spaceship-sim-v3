@@ -4,6 +4,12 @@ signal marker_reached(marker: String)
 signal synthetic_focus_changed(focused: bool)
 signal reconnect_requested
 signal capture_requested(path: String)
+signal shipos_requested(line: String)
+signal assist_requested(mode: String, target_id: Variant)
+signal engineering_requested(action: String, params: Dictionary)
+signal ops_requested(action: String, params: Dictionary)
+signal dock_requested(action: String)
+signal seat_requested(action: String, seat: String)
 signal finished(exit_code: int)
 
 var note := ""
@@ -54,6 +60,22 @@ func advance(now_us: int, state: Dictionary) -> void:
 		synthetic_focus_changed.emit(step.focus)
 	if step.get("disconnect", false):
 		reconnect_requested.emit()
+	if step.has("shipos"):
+		shipos_requested.emit(str(step.shipos))
+	if step.has("assist"):
+		var a: Dictionary = step.assist
+		assist_requested.emit(str(a.get("mode", "MANUAL")), a.get("target_id", null))
+	if step.has("engineering"):
+		var eng: Dictionary = step.engineering
+		engineering_requested.emit(str(eng.action), eng.get("params", {}))
+	if step.has("ops"):
+		var op: Dictionary = step.ops
+		ops_requested.emit(str(op.action), op.get("params", {}))
+	if step.has("dock"):
+		dock_requested.emit(str(step.dock))
+	if step.has("seat"):
+		var st: Dictionary = step.seat
+		seat_requested.emit(str(st.action), str(st.seat))
 	if step.has("key"):
 		var event := InputEventKey.new()
 		event.physical_keycode = _keycode(step.key)
