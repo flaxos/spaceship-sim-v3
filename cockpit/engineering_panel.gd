@@ -1,0 +1,172 @@
+extends PanelContainer
+
+signal seat_toggle_requested(seat: String, claim: bool)
+signal engineering_requested(action: String, params: Dictionary)
+
+var _status_lbl: Label
+var _helm_lbl: Label
+var _reactor_lbl: Label
+var _temp_lbl: Label
+var _banks_lbl: Label
+var _claim_btn: Button
+var _overdrive_btn: Button
+var _reactor_cap := 1.0
+var _held := false
+var _overdrive := false
+
+
+func _ready() -> void:
+	visible = false
+	custom_minimum_size = Vector2(520, 320)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
+	style.border_color = Color("8de4dd")
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(12)
+	style.set_content_margin_all(12)
+	add_theme_stylebox_override("panel", style)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	add_child(vbox)
+
+	var top := HBoxContainer.new()
+	vbox.add_child(top)
+	_status_lbl = Label.new()
+	_status_lbl.text = "ENGINEERING STATION // STANDBY"
+	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(_status_lbl)
+
+	_claim_btn = Button.new()
+	_claim_btn.text = "CLAIM ENG"
+	_claim_btn.pressed.connect(func() -> void: seat_toggle_requested.emit("engineering", not _held))
+	top.add_child(_claim_btn)
+
+	_helm_lbl = Label.new()
+	_helm_lbl.text = "HELM: —"
+	_helm_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+	vbox.add_child(_helm_lbl)
+
+	var reactor_row := HBoxContainer.new()
+	reactor_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(reactor_row)
+	_reactor_lbl = Label.new()
+	_reactor_lbl.text = "REACTOR 100%"
+	_reactor_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reactor_row.add_child(_reactor_lbl)
+	for pair in [["-10%", -0.1], ["+10%", 0.1], ["100%", 1.0]]:
+		var btn := Button.new()
+		btn.text = pair[0]
+		var delta: float = pair[1]
+		btn.pressed.connect(func() -> void:
+			var target := 1.0 if delta == 1.0 else clampf(_reactor_cap + delta, 0.0, 1.0)
+			engineering_requested.emit("reactor_cap", {"fraction": snappedf(target, 0.05)})
+		)
+		reactor_row.add_child(btn)
+
+	var cool_row := HBoxContainer.new()
+	cool_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(cool_row)
+	_temp_lbl = Label.new()
+	_temp_lbl.text = "TEMP 300 K · BALANCED"
+	_temp_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cool_row.add_child(_temp_lbl)
+	for mode_pair in [["BALANCED", "BALANCED"], ["DRIVE PRI", "DRIVE_PRIORITY"], ["PURGE", "COOL_PURGE"]]:
+		var btn := Button.new()
+		btn.text = mode_pair[0]
+		var mode: String = mode_pair[1]
+		btn.pressed.connect(func() -> void: engineering_requested.emit("radiator_mode", {"mode": mode}))
+		cool_row.add_child(btn)
+
+	var bus_row := HBoxContainer.new()
+	bus_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(bus_row)
+	var bus_lbl := Label.new()
+	bus_lbl.text = "BUS SPLIT:"
+	bus_row.add_child(bus_lbl)
+	for preset in [
+		["DRIVE+", {"drive": 0.72, "rcs": 0.12, "coolant": 0.12, "sensors": 0.04, "pd": 0.0}],
+		["COOL+", {"drive": 0.50, "rcs": 0.12, "coolant": 0.34, "sensors": 0.04, "pd": 0.0}],
+		["COMBAT", {"drive": 0.50, "rcs": 0.14, "coolant": 0.14, "sensors": 0.10, "pd": 0.12}],
+	]:
+		var btn := Button.new()
+		btn.text = preset[0]
+		var split: Dictionary = preset[1]
+		btn.pressed.connect(func() -> void: engineering_requested.emit("bus_split", split))
+		bus_row.add_child(btn)
+
+	_banks_lbl = Label.new()
+	_banks_lbl.text = "BANK A: NOMINAL  |  BANK B: NOMINAL"
+	_banks_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	vbox.add_child(_banks_lbl)
+
+	var bank_row := HBoxContainer.new()
+	bank_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(bank_row)
+	for act_pair in [
+		["ISO A", "a", "isolate"], ["RST A", "a", "restore"],
+		["ISO B", "b", "isolate"], ["RST B", "b", "restore"],
+	]:
+		var btn := Button.new()
+		btn.text = act_pair[0]
+		var bid: String = act_pair[1]
+		var bstate: String = act_pair[2]
+		btn.pressed.connect(func() -> void: engineering_requested.emit("bank_state", {"bank": bid, "state": bstate}))
+		bank_row.add_child(btn)
+
+	var brk_row := HBoxContainer.new()
+	brk_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(brk_row)
+	_overdrive_btn = Button.new()
+	_overdrive_btn.text = "OVERDRIVE: OFF"
+	_overdrive_btn.pressed.connect(func() -> void: engineering_requested.emit("overdrive", {"enabled": not _overdrive}))
+	brk_row.add_child(_overdrive_btn)
+	for brk in [
+		["RST DRIVE", "drive", "reset"],
+		["TRIP HUD", "hud", "trip"],
+		["RST HUD", "hud", "reset"],
+	]:
+		var btn := Button.new()
+		btn.text = brk[0]
+		var tgt: String = brk[1]
+		var st: String = brk[2]
+		btn.pressed.connect(func() -> void: engineering_requested.emit("breaker", {"target": tgt, "state": st}))
+		brk_row.add_child(btn)
+
+
+func update_state(snapshot: Dictionary) -> void:
+	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
+		return
+	var held_seats: Array = snapshot.get("held_seats", [])
+	_held = "engineering" in held_seats
+	var owners: Dictionary = snapshot.get("seat_owners", {})
+	var eng_owner: Variant = owners.get("engineering")
+	_claim_btn.text = "RELEASE ENG" if _held else "CLAIM ENG"
+	_status_lbl.text = "ENGINEERING // %s" % ("HELD BY YOU" if _held else "OCCUPIED" if eng_owner != null else "OPEN (ENTER/CLICK)")
+	_helm_lbl.text = "HELM REQ %.0f%%  AVAIL %.0f%%  DELIV %.0f%%  RNG %.1f m  DOCK %s" % [
+		snapshot.get("requested", 0.0) * 100.0,
+		snapshot.get("available", 0.0) * 100.0,
+		snapshot.get("delivered", 0.0) * 100.0,
+		snapshot.get("range_m", 0.0),
+		str(snapshot.get("dock_state", "FREE")),
+	]
+	_reactor_cap = float(snapshot.get("reactor_cap", 1.0))
+	_reactor_lbl.text = "REACTOR %.0f%% (%.1f MW) · DRIVE BUS %.1f MW" % [
+		_reactor_cap * 100.0,
+		snapshot.get("reactor_mw", 10.0),
+		snapshot.get("bus_drive_mw", 0.0),
+	]
+	_temp_lbl.text = "TEMP %.0f K (LIM %.0f%%) · %s" % [
+		snapshot.get("drive_temp_k", 300.0),
+		snapshot.get("thermal_limit", 1.0) * 100.0,
+		str(snapshot.get("radiator_mode", "BALANCED")),
+	]
+	var banks: Dictionary = snapshot.get("banks", {})
+	var ba: String = banks.get("a", {}).get("status", "NOMINAL")
+	var bb: String = banks.get("b", {}).get("status", "NOMINAL")
+	_banks_lbl.text = "BANK A: %s  |  BANK B: %s  |  HUD: %s" % [
+		ba, bb, "ONLINE" if snapshot.get("hud_bus_online", true) else "TRIPPED"
+	]
+	_overdrive = bool(snapshot.get("overdrive", false))
+	_overdrive_btn.text = "OVERDRIVE: ON" if _overdrive else "OVERDRIVE: OFF"

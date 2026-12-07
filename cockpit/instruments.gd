@@ -81,8 +81,13 @@ func _header(width: float) -> void:
 	var role := str(_snapshot.get("role", "observer")).to_upper()
 	var armed: bool = _snapshot.get("armed", false)
 	var condition := "STALE" if stale else "LIVE" if live else "CONNECTING"
-	var state := "ARMED" if armed else "CUT"
-	var marker := "%s  /  %s  /  %s" % [condition, role, state] if live or stale else condition
+	var state := "DOCKED" if _snapshot.get("dock_state", "FREE") == "HARD_LATCH" else ("ARMED" if armed else "CUT")
+	var seats_tag := ""
+	if _snapshot.get("v", 1) >= 2 and _snapshot.has("seat_owners"):
+		var so: Dictionary = _snapshot.seat_owners
+		var eng_tag := "ENG:OK" if so.get("engineering") != null else "ENG:OPEN"
+		seats_tag = "  /  " + eng_tag if so.has("engineering") else ""
+	var marker := "%s  /  %s  /  %s%s" % [condition, role, state, seats_tag] if live or stale else condition
 	var color := WARNING if stale else TEAL if live else AMBER
 	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
 	_round_panel(Rect2(width - size.x - 55.0, 22, size.x + 27.0, 34), PANEL, 12)
@@ -245,7 +250,15 @@ func _motion_panel(at: Vector2, width: float) -> void:
 	_label("CLOSING RATE", at + Vector2(width * 0.53, 126), 11, MUTED, true)
 	_label(_value("speed_mps", "%.2f m/s", _snapshot.get("speed_mps", 0)), at + Vector2(16, 153), 20, TEAL, true)
 	_label(_value("closing_mps", "%+.2f m/s", _snapshot.get("closing_mps", 0)), at + Vector2(width * 0.53, 153), 20, AMBER, true)
-	_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
+	var dock_state := str(_snapshot.get("dock_state", "FREE"))
+	if _snapshot.get("berth_id") != null and (range_m <= 150.0 or dock_state != "FREE"):
+		var dm: Dictionary = _snapshot.get("dock_metrics", {})
+		var ok := bool(dm.get("corridor_ok", false))
+		_label("DOCK %s · LAT %.2fm · ANG %.1f°" % [
+			dock_state, float(dm.get("lateral_m", 0.0)), float(dm.get("angle_deg", 0.0)),
+		], at + Vector2(17, 172), 10, TEAL if ok or dock_state == "HARD_LATCH" else AMBER, true, width - 28)
+	else:
+		_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
 
 
 func _control_panel(at: Vector2, width: float) -> void:

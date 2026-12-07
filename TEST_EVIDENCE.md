@@ -49,6 +49,15 @@ All Sprint 1 rows below ran against `HEAD` `9ecc29f48955a7c2959ca3673de02b5752ba
 | Native integration (S1+S2, headless) · injected keyboard & ShipOS (`KeyScript`, `ShipOSClient`) | `make flight-smoke` · **PASS** | Sprint 1 regressions (`251` ticks parity, latency `p95 22.79 ms`, link-loss, F5 restart) + Sprint 2 (`72` ticks on `flight_lab_02`: `G` `GOTO_TARGET` burn depleting mass to `999.88 kg`, `A` manual takeover, ShipOS `power 50` & `hold`, `Space` cut, `killvel`, 30/120 FPS + headless parity `72` ticks with observer reconnect, standalone `ShipOSClient` `153` replayed ticks). Evidence: `build/flight-20261208-080418-421342/summary.json`. |
 | Human keyboard UAT (`flight_lab_02`) | `make cockpit ARGS="--scenario flight_lab_02"` · **NOT RUN / PENDING** | Requires human pilot sign-off on assist readability, manual takeover feel, thermal/power warning legibility, and ShipOS drawer usability. |
 
+## Sprint 3 evidence ledger (`last_berth_01`)
+
+| Check and input source | Command and status | Outcome, timing and evidence path |
+|---|---|---|
+| Automated Python (S1–S3) · scripted `unittest` | `make flight-test` · **PASS** | `38` tests in `2.66 s`: adds `test_stations` (token auth, crew contention, cross-seat `wrong_seat`, Engineering cap affecting Helm `available`, disconnect seat release, `handoff_offer`/`handoff_accept` cut), `test_docking` (corridor capture, `HARD_LATCH` zero thrust & frozen fuel across 60 ticks, `collar_impact`, `undock`), and `test_last_berth` (both crew `DOCKED` with `COOL_PURGE` + `DOCK_ALIGN` + `dock_latch` and solo `ABORTED_SAFE`). |
+| Native two-client crew smoke (headless) · two real Godot processes (`helm` + `engineering`) | `make crew-smoke` · **PASS** | `131` replayed ticks on `last_berth_01` with `--crew --join-token`: verified token auth, `occupied` & `wrong_seat` denials, Engineering setting `COOL_PURGE` & `reactor_cap 0.4` limiting Helm burn, Engineering disconnect -> observer reconnect -> reclaim -> restore `1.0`, `25` shared displayed revisions bit-for-bit identical between Helm and Engineering, and `30/120 FPS` + headless replay parity (`131` ticks). Evidence: `build/crew-20261208-080808-899416/summary.json`. |
+| Human solo UAT (`last_berth_01`) | `make cockpit ARGS="--scenario last_berth_01"` · **NOT RUN / PENDING** | Requires solo human playthrough using `F3`/`F6` Engineering panel or ShipOS to complete dock or safe abort. |
+| Human two-player UAT (`last_berth_01`, two devices) | Server `--scenario last_berth_01 --crew --bind <ip> --join-token <token>` + `helm` & `engineering` stations · **NOT RUN / PENDING** | Requires two humans on two devices confirming role handoff, state agreement, and post-flight debrief of what each changed. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

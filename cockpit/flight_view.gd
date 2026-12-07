@@ -5,6 +5,7 @@ const Instruments = preload("res://instruments.gd")
 var instruments: Control
 var _camera: Camera3D
 var _beacon: Node3D
+var _berth: Node3D
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _tones: Dictionary = {}
@@ -26,6 +27,7 @@ func _ready() -> void:
 	_camera.make_current()
 	_make_stars()
 	_make_beacon()
+	_make_berth()
 
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -44,6 +46,14 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		# A camera-relative origin keeps distant flight geometry precise. Only snapshots move it.
 		_beacon.position = pose.beacon - pose.position
 		_beacon.visible = true
+		if _berth != null:
+			var berth_raw: Variant = snapshot.get("berth_position_m")
+			if berth_raw is Array and berth_raw.size() == 3:
+				var berth_g := Vector3(-float(berth_raw[1]), float(berth_raw[2]), -float(berth_raw[0]))
+				_berth.position = berth_g - pose.position
+				_berth.visible = true
+			else:
+				_berth.visible = false
 	instruments.update_flight(pose, snapshot, local)
 
 
@@ -86,6 +96,25 @@ func _make_stars() -> void:
 	_stars.mesh = mesh
 	_stars.material_override = material
 	add_child(_stars)
+
+
+func _make_berth() -> void:
+	_berth = Node3D.new()
+	_berth.visible = false
+	add_child(_berth)
+	var collar := TorusMesh.new()
+	collar.inner_radius = 1.6
+	collar.outer_radius = 2.0
+	collar.rings = 32
+	collar.ring_segments = 8
+	var inst := MeshInstance3D.new()
+	inst.mesh = collar
+	inst.rotation.x = PI / 2.0
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("8de4dd")
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	inst.material_override = mat
+	_berth.add_child(inst)
 
 
 func _make_beacon() -> void:
