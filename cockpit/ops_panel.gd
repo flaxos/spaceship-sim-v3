@@ -79,6 +79,10 @@ func _ready() -> void:
 			ops_requested.emit("set_policy", params)
 		)
 		pol_row.add_child(btn)
+	var cm_btn := Button.new()
+	cm_btn.text = "LAUNCH CM"
+	cm_btn.pressed.connect(func() -> void: ops_requested.emit("launch_countermeasure", {}))
+	pol_row.add_child(cm_btn)
 
 	_tracks_lbl = Label.new()
 	_tracks_lbl.text = "TRACKS: —"
@@ -100,11 +104,13 @@ func update_state(snapshot: Dictionary) -> void:
 		float(snapshot.get("sensor_health", 1.0)) * 100.0,
 		float(snapshot.get("bus_sensors_mw", 0.0)),
 	]
-	_policy_lbl.text = "POLICY: %s (%s) · PD CAP %.1f MJ · AMMO %d" % [
+	_policy_lbl.text = "POLICY: %s (%s) · PD %.1fMJ · AMMO %d · CM %d · IR %.1fkW" % [
 		str(snapshot.get("policy", "TRACK_ONLY")),
 		str(snapshot.get("policy_status", "")),
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		int(snapshot.get("pd_ammo", 0)),
+		int(snapshot.get("cm_ammo", 0)),
+		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var lines := PackedStringArray()
@@ -113,5 +119,9 @@ func update_state(snapshot: Dictionary) -> void:
 		if tr.get("hostile", false):
 			_selected_target = str(tid)
 		var rng := "LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
-		lines.push_back("%s [%s] %s" % [tid, str(tr.get("lock_quality", "")), rng])
+		var sub_tag := ""
+		if tr.get("subsystems") is Dictionary:
+			var subs: Dictionary = tr.subsystems
+			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
+		lines.push_back("%s [%s] %s%s" % [tid, str(tr.get("lock_quality", "")), rng, sub_tag])
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")

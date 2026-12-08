@@ -37,8 +37,8 @@ class CommandPolicy:
         self.last_status = f"authorized:{upper.lower()}"
         return True, self.last_status
 
-    def step(self, dt, motion, systems, sensors, tracks, salvor_list):
-        """Evaluate active policy -> (evade_rcs_body, events, target_damage_dealt)."""
+    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=()):
+        """Evaluate active policy & countermeasure spoofs -> (evade_rcs_body, events, target_damage_dealt)."""
         evade_rcs = ZERO
         events = []
         target_hits = []
@@ -47,6 +47,18 @@ class CommandPolicy:
             self.pd_cooldown_ticks -= 1
         if self.engage_cooldown_ticks > 0:
             self.engage_cooldown_ticks -= 1
+
+        # Countermeasure decoys spoof incoming salvos within capture radius
+        for cm in countermeasures:
+            if not cm.get("active", True):
+                continue
+            for s in salvor_list:
+                if s.get("active", True) and norm(sub(s["position_m"], cm["position_m"])) <= 350.0:
+                    s["active"] = False
+                    self.intercepts += 1
+                    self.last_status = "cm_spoof"
+                    events.append({"reason": "cm_spoof", "salvo_id": s["id"]})
+                    break
 
         if self.policy == "SILENT_COAST":
             if sensors.mode != "PASSIVE":
@@ -108,7 +120,7 @@ class CommandPolicy:
                         systems.pd_capacitor_mj -= 3.5
                         self.engage_cooldown_ticks = 45
                         self.shots_fired += 1
-                        target_hits.append({"target_id": self.target_id, "damage": 1.0})
+                        target_hits.append({"target_id": self.target_id, "damage": 0.65})
                         self.last_status = "salvo_launched"
                         events.append({"reason": "salvo_launched", "target_id": self.target_id})
 

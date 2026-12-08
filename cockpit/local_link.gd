@@ -202,7 +202,7 @@ func _record(line: String) -> bool:
 		if record.request_type not in [
 			"auth", "claim", "release", "switch_seat", "handoff_offer", "handoff_accept",
 			"input", "cut", "arm", "assist", "abort_assist", "shipos",
-			"engineering", "ops", "dock_latch", "undock", "alert_ack",
+			"engineering", "ops", "dock_latch", "undock", "sas", "tether", "alert_ack",
 		]:
 			return false
 		if record.status not in ["accepted", "limited", "denied", "superseded"]:

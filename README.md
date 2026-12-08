@@ -29,6 +29,7 @@ The amber diamond marks the beacon. The reticle marks your nose. The cyan veloci
 | Space, Enter, Backspace | Cut, claim or neutral re-arm, release |
 | G / H / K / X | Engage `GOTO_TARGET` / `HOLD_ATTITUDE` / `KILL_VELOCITY` assist, abort assist (`flight_lab_02`+) |
 | L / U | Hard-latch docking collar / undock (`last_berth_01`) |
+| Y / T / M | Toggle `SAS` angular damping (`Y`), attach/detach tow tether (`T`), launch countermeasure (`M` when Ops held) |
 | `~` / F1 | Toggle ShipOS emergency command drawer (`flight_lab_02`+) |
 | F3 / F6, F4 / F7 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`) & Ops (`F7`) panels |
 | F8, V, C | HOTAS calibration panel (`F8`), cycle HUD declutter (`V`), cycle camera view (`C`) |
@@ -43,8 +44,9 @@ Select any validated scenario via `ARGS="--scenario <id>"`:
 - `flight_lab_02` — Sprint 2 coupled mass/power/thermal systems, flight assist & ShipOS
 - `tutorial_01` — Sprint 4 5-minute guided onboarding (move, burn, brake, `~` ShipOS)
 - `last_berth_01` — Sprint 3 two-seat degraded-bank approach, hard latch or safe abort
-- `rescue_01` — Sprint 5 moving-target intercept & rescue dwell before deadline
-- `encounter_01` — Sprint 5 three-seat (`helm`, `engineering`, `ops`) contested transit with sensor tracks & Command Policies
+- `rescue_01` — Sprint 5/6 moving-target intercept, rescue dwell, and physical salvage/tow tether
+- `encounter_01` — Sprint 5/6 three-seat (`helm`, `engineering`, `ops`) contested transit with sensor tracks, countermeasures, stealth radiators, and subsystem mission-kills
+- `expanse_transit_01` — Sprint 6 rigid-body rotational inertia + `SAS`, `60 km` `1.2G` brachistochrone torch flip-and-burn, retractable radiator heatsink, and G-stress
 
 Run a local or token-authenticated LAN host and print ready-to-paste `Helm`, `Engineering`, `Ops`, and `ShipOS CLI` launch commands:
 
@@ -61,6 +63,7 @@ make flight-smoke
 make flight-smoke ARGS="--approach --graphical"
 make crew-smoke
 make scenario-smoke
+make expanse-smoke
 python3 -m flight_lab.replay --summary build/pilot/server.jsonl
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```

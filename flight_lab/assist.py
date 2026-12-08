@@ -4,6 +4,7 @@ import math
 from .motion import (
     ZERO,
     attitude_rate_cmd,
+    attitude_torque_cmd,
     bounded,
     clamp,
     dot,
@@ -17,6 +18,16 @@ from .motion import (
 
 ASSIST_MODES = frozenset({"MANUAL", "HOLD_ATTITUDE", "KILL_VELOCITY", "GOTO_TARGET", "DOCK_ALIGN"})
 MAX_RATE_RAD_S = math.pi / 6.0
+
+
+def _rot_cmd(motion, systems, fwd_world, up_world=None):
+    if getattr(systems, "physics_model", "kinematic") == "expanse_v1":
+        return attitude_torque_cmd(
+            motion.q, motion.omega_body, fwd_world,
+            motion.inertia_diag, systems.rcs_torque_nm, MAX_RATE_RAD_S,
+            target_up_world=up_world,
+        )
+    return attitude_rate_cmd(motion.q, fwd_world, MAX_RATE_RAD_S, target_up_world=up_world)
 
 
 class FlightAssist:
@@ -97,8 +108,8 @@ class FlightAssist:
 
         if self.mode == "HOLD_ATTITUDE":
             self.phase = "HOLD"
-            rate, err = attitude_rate_cmd(motion.q, r_hat if d > 1.0 else rotate(motion.q, (1.0, 0.0, 0.0)), MAX_RATE_RAD_S)
-            if err < 0.02:
+            rate, err = _rot_cmd(motion, systems, r_hat if d > 1.0 else rotate(motion.q, (1.0, 0.0, 0.0)))
+            if err < 0.02 and norm(motion.omega_body) < 0.02:
                 rate = ZERO
             self.eta_s = 0.0
             self.est_fuel_kg = 0.0
@@ -126,7 +137,7 @@ class FlightAssist:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
             brake_dir = scale(normalize(v_rel), -1.0)
-            rate, err = attitude_rate_cmd(motion.q, brake_dir, MAX_RATE_RAD_S)
+            rate, err = _rot_cmd(motion, systems, brake_dir)
             self.phase = "ALIGN" if err > 0.1 else "BRAKE"
             throttle = clamp(speed / max(0.1, systems.max_acceleration(dt) * 2.0), 0.15, 1.0) if err < 0.09 else 0.0
             self.eta_s = speed / max(0.05, systems.max_acceleration(dt))
@@ -152,7 +163,7 @@ class FlightAssist:
             else:
                 align_dir = r_hat
                 up_dir = None
-            rate, _ = attitude_rate_cmd(motion.q, align_dir, MAX_RATE_RAD_S, target_up_world=up_dir)
+            rate, _ = _rot_cmd(motion, systems, align_dir, up_dir)
             desired_along = clamp(0.10 * max(0.0, d - 2.0), 0.0, 1.4 if self.mode == "DOCK_ALIGN" else 1.5)
             desired_v = scale(r_hat, desired_along)
             dv_world = sub(desired_v, v_rel)
@@ -169,7 +180,8 @@ class FlightAssist:
         # Far transit: align -> burn -> coast/flip -> brake
         a_max = max(0.01, systems.max_acceleration(dt))
         a_safe = a_max * 0.85
-        d_stop = (max(0.0, v_along) ** 2) / (2.0 * a_safe) + max(0.0, v_along) * 7.2 + 20.0
+        flip_lead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
+        d_stop = (max(0.0, v_along) ** 2) / (2.0 * a_safe) + max(0.0, v_along) * flip_lead + 20.0
 
         if v_along > 0.5 and d <= d_stop:
             # Must brake now!
@@ -181,7 +193,7 @@ class FlightAssist:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
             brake_dir = scale(normalize(v_rel), -1.0)
-            rate, err = attitude_rate_cmd(motion.q, brake_dir, MAX_RATE_RAD_S)
+            rate, err = _rot_cmd(motion, systems, brake_dir)
             if err > 0.12:
                 self.phase = "FLIP"
                 self.eta_s = d / max(0.5, v_along)
@@ -194,7 +206,10 @@ class FlightAssist:
             return throttle, ZERO, rate, None
 
         # Check if we should still burn toward target or coast/flip
-        cruise_target = clamp(math.sqrt(d * a_safe * 0.65), 6.0, 30.0)
+        if d > 5000.0:
+            cruise_target = math.sqrt(d * a_safe * 0.90)
+        else:
+            cruise_target = clamp(math.sqrt(d * a_safe * 0.65), 6.0, 30.0)
         if v_along < cruise_target - 1.0 and d > d_stop + 120.0:
             if drive_avail <= 0.0:
                 reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
@@ -202,7 +217,7 @@ class FlightAssist:
                 return 0.0, ZERO, ZERO, reason
             # Aim slightly ahead to compensate lateral drift
             aim_world = normalize(sub(r, scale(v_lat, 6.0)), fallback=r_hat)
-            rate, err = attitude_rate_cmd(motion.q, aim_world, MAX_RATE_RAD_S)
+            rate, err = _rot_cmd(motion, systems, aim_world)
             dv_needed = max(0.0, cruise_target - v_along) + cruise_target
             if systems.remaining_dv_mps < dv_needed * 0.5:
                 self.fault("insufficient_fuel")
@@ -220,9 +235,9 @@ class FlightAssist:
             return throttle, ZERO, rate, None
 
         # Coast and pre-rotate retrograde; cancel lateral velocity via RCS
-        self.phase = "COAST"
         flip_dir = scale(normalize(v_rel), -1.0) if speed > 0.5 else r_hat
-        rate, _ = attitude_rate_cmd(motion.q, flip_dir, MAX_RATE_RAD_S)
+        rate, flip_err = _rot_cmd(motion, systems, flip_dir)
+        self.phase = "FLIP" if (speed > 0.5 and flip_err > 0.12) else "COAST"
         rcs_cmd = ZERO
         if norm(v_lat) > 0.04 and rcs_avail > 0.0:
             rcs_cmd = bounded(scale(rotate_inv(motion.q, v_lat), -2.0))

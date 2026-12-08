@@ -28,6 +28,14 @@ class SensorSuite:
             math.sin(phase * 2.3 + 0.7) * magnitude,
         )
 
+    def own_ir_detect_range_m(self, systems, delivered_drive=0.0):
+        """Return how far an enemy passive sensor sees our ship (reduced steeply when stealth-soaked)."""
+        sig_kw = systems.ir_signature_kw(delivered_drive)
+        base = 900.0 + sig_kw * 140.0
+        if self.mode == "ACTIVE":
+            base = max(base, 5500.0)
+        return clamp(base, 450.0, 12000.0)
+
     def update(self, tick, ship_pos, ship_vel, systems, contacts):
         """Return track dict keyed by contact id; degraded/unpowered sensors obscure truth."""
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
@@ -58,6 +66,7 @@ class SensorSuite:
                     "uncertainty_m": 9999.0,
                     "range_m": None,
                     "hostile": bool(contact.get("hostile", False)),
+                    "subsystems": contact["subsystems"].snapshot_dict() if "subsystems" in contact else None,
                 }
                 continue
 
@@ -84,6 +93,7 @@ class SensorSuite:
                 "hostile": bool(contact.get("hostile", False)),
                 "forward_world": contact.get("forward_world"),
                 "up_world": contact.get("up_world"),
+                "subsystems": contact["subsystems"].snapshot_dict() if "subsystems" in contact else None,
             }
         self.tracks = tracks
         return tracks

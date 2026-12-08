@@ -3,10 +3,10 @@ import shlex
 
 HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | claim <seat> | release <seat> | "
-    "arm | cut | hold | killvel | goto <target> | abort | dock | undock | "
-    "power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
+    "arm | cut | sas <on|off> | hold | killvel | goto <target> | abort | dock | undock | tether <attach|detach> [id] | "
+    "power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | radiator <deploy|retract> | "
     "bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
-    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target]"
+    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | chaff"
 )
 
 
@@ -81,6 +81,23 @@ def parse_line(line):
         if val is None:
             raise ValueError("invalid_shipos_args")
         return ("engineering", {"action": "overdrive", "params": {"enabled": val}}, "engineering")
+    if cmd == "sas" and len(args) == 1:
+        val = {"on": True, "off": False}.get(args[0].lower())
+        if val is None:
+            raise ValueError("invalid_shipos_args")
+        return ("sas", {"enabled": val}, "helm")
+    if cmd == "tether" and len(args) in (1, 2):
+        act = args[0].lower()
+        if act not in ("attach", "detach"):
+            raise ValueError("invalid_shipos_args")
+        return ("tether", {"action": act, "target_id": args[1] if len(args) == 2 else None}, "helm")
+    if cmd == "radiator" and len(args) == 1:
+        val = {"deploy": True, "retract": False}.get(args[0].lower())
+        if val is None:
+            raise ValueError("invalid_shipos_args")
+        return ("engineering", {"action": "radiator_deploy", "params": {"deployed": val}}, "engineering")
+    if cmd in ("chaff", "flare", "cm") and not args:
+        return ("ops", {"action": "launch_countermeasure", "params": {}}, "ops")
     if cmd == "sensor" and len(args) == 1:
         mode = args[0].upper()
         if mode not in ("PASSIVE", "ACTIVE"):
@@ -95,11 +112,12 @@ def format_status(snapshot):
     """Format an authoritative v2 snapshot into a concise ShipOS terminal report."""
     reasons = ", ".join(snapshot["reasons"]) if snapshot["reasons"] else "nominal"
     seats = ", ".join(f"{k}:{'CLAIMED' if v else 'OPEN'}" for k, v in snapshot["seat_owners"].items())
+    rad = "DEPLOYED" if snapshot.get("radiator_deployed", True) else f"RETRACTED (SINK {snapshot.get('heatsink_temp_k', 295.0):.0f}K)"
     lines = [
         f"SHIP {snapshot['ship_id']} | SCENARIO {snapshot['fixture']} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s)",
-        f"SEATS {seats} | ARMED {snapshot['armed']} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
-        f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
-        f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | BUS {snapshot['reactor_cap']*100:.0f}% | STATUS {reasons}",
-        f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']}",
+        f"SEATS {seats} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
+        f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
+        f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STATUS {reasons}",
+        f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')}",
     ]
     return "\n".join(lines)

@@ -42,10 +42,15 @@ def validate_manifest(data):
     ship = data["ship"]
     if not isinstance(ship, dict) or not _is_vec3(ship.get("position_m")) or not _is_vec3(ship.get("velocity_mps")):
         raise ValueError("invalid ship kinematics")
-    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg"):
-        val = ship.get(num_key, 0.0)
-        if type(val) not in (int, float) or not math.isfinite(val) or val < 0:
-            raise ValueError(f"invalid ship {num_key}")
+    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg", "main_max_n", "main_ve", "rcs_max_n", "rcs_torque_nm", "max_safe_g"):
+        if num_key in ship:
+            val = ship[num_key]
+            if type(val) not in (int, float) or not math.isfinite(val) or val < 0:
+                raise ValueError(f"invalid ship {num_key}")
+    if "physics_model" in ship and ship["physics_model"] not in ("kinematic", "expanse_v1"):
+        raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
+    if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
+        raise ValueError("invalid ship inertia_diag")
 
     contacts = data["contacts"]
     if not isinstance(contacts, list) or not contacts:

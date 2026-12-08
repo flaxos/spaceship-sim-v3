@@ -277,12 +277,16 @@ func _drive_panel(at: Vector2, width: float) -> void:
 	if _snapshot.get("v", 1) >= 2:
 		var temp_k: float = _snapshot.get("drive_temp_k", 300.0)
 		var temp_col := WARNING if temp_k >= _snapshot.get("t_warn_k", 650.0) else MUTED
-		_label("FUEL %.1f kg (dV %.0f m/s)  TEMP %.0f K  BUS %.0f%%" % [
+		var g_val: float = _snapshot.get("accel_g", 0.0)
+		var rad_s := "" if _snapshot.get("radiator_deployed", true) else " RAD:RET"
+		_label("FUEL %.1fkg (dV %.0f)  TEMP %.0fK%s  %.2fG  BUS %.0f%%" % [
 			_snapshot.get("main_fuel_kg", 0.0),
 			_snapshot.get("remaining_dv_mps", 0.0),
 			temp_k,
+			rad_s,
+			g_val,
 			_snapshot.get("reactor_cap", 1.0) * 100.0,
-		], at + Vector2(17, 172), 11, temp_col, true, width - 28)
+		], at + Vector2(17, 172), 10, temp_col, true, width - 28)
 	else:
 		_label("DRIVE %s s    RCS %s s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)),
 			_value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0))], at + Vector2(17, 172), 13, MUTED, true)
@@ -299,7 +303,12 @@ func _motion_panel(at: Vector2, width: float) -> void:
 	_label(_value("speed_mps", "%.2f m/s", _snapshot.get("speed_mps", 0)), at + Vector2(16, 153), 20, TEAL, true)
 	_label(_value("closing_mps", "%+.2f m/s", _snapshot.get("closing_mps", 0)), at + Vector2(width * 0.53, 153), 20, AMBER, true)
 	var dock_state := str(_snapshot.get("dock_state", "FREE"))
-	if _snapshot.get("berth_id") != null and (range_m <= 150.0 or dock_state != "FREE"):
+	var tether_state := str(_snapshot.get("tether_state", "FREE"))
+	if tether_state != "FREE":
+		_label("TETHER %s  ·  TENS %.0f / %.0f N" % [
+			tether_state, float(_snapshot.get("tether_tension_n", 0.0)), float(_snapshot.get("tether_max_n", 450.0)),
+		], at + Vector2(17, 172), 10, AMBER if tether_state == "ATTACHED" else WARNING, true, width - 28)
+	elif _snapshot.get("berth_id") != null and (range_m <= 150.0 or dock_state != "FREE"):
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
 		_label("DOCK %s · LAT %.2fm · ANG %.1f°" % [
@@ -338,7 +347,8 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("PITCH ↑↓  YAW ←→  ROLL Q/E", at + Vector2(17, 126), 12, MUTED, true)
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
-		_label("G GOTO  H HOLD  K KILL  V HUD  ~ SHIPOS", at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
+		_label("G GOTO  K KILL  %s(Y)  T TETH  V HUD  ~ CLI" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)

@@ -27,6 +27,8 @@ V2_EXTRA_FIELDS = {
     "engineering": frozenset({"action", "params"}),
     "dock_latch": frozenset(),
     "undock": frozenset(),
+    "sas": frozenset({"enabled"}),
+    "tether": frozenset({"action", "target_id"}),
     "ops": frozenset({"action", "params"}),
     "alert_ack": frozenset({"target"}),
 }
@@ -176,6 +178,14 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "shipos":
             if not isinstance(record["line"], str) or not record["line"].strip() or len(record["line"]) > 256:
                 return "invalid_shipos"
+        elif message_type == "sas":
+            if not isinstance(record["enabled"], bool):
+                return "invalid_sas"
+        elif message_type == "tether":
+            if record["action"] not in ("attach", "detach"):
+                return "invalid_tether"
+            if record["target_id"] is not None and not _valid_identity(record["target_id"]):
+                return "invalid_target"
         elif message_type in ("engineering", "ops"):
             if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
                 return "invalid_action"

@@ -4,13 +4,15 @@ import uuid
 
 from .assist import FlightAssist
 from .docking import Berth, DockingController
-from .motion import ZERO, add, bounded, norm, normalize, scale, sub
+from .motion import ZERO, add, bounded, clamp, norm, normalize, rotate, rotate_inv, scale, sub
 from .policy import CommandPolicy
 from .scenarios import load_scenario
 from .sensors import SensorSuite
 from .shipos import HELP_TEXT, format_status
 from .stations import StationManager
+from .subsystems import SubsystemSet
 from .systems import DriveBank, ShipSystems
+from .tether import TetherController
 from .wire import VERSION_V2
 
 HZ = 60
@@ -32,9 +34,11 @@ class Simulation:
 
         ship_cfg = self.manifest["ship"]
         from .motion import Motion
+        inertia_diag = tuple(float(x) for x in ship_cfg.get("inertia_diag", (420.0, 950.0, 950.0)))
         self.motion = Motion(
             position=tuple(float(x) for x in ship_cfg["position_m"]),
             velocity=tuple(float(x) for x in ship_cfg["velocity_mps"]),
+            inertia_diag=inertia_diag,
         )
         banks = {
             "a": DriveBank("a", ship_cfg.get("bank_a_status", "NOMINAL"), 0.5, float(ship_cfg.get("bank_a_heat_multiplier", 1.0))),
@@ -46,9 +50,18 @@ class Simulation:
             dry_mass_kg=float(ship_cfg.get("dry_mass_kg", 850.0)),
             main_fuel_kg=float(ship_cfg.get("main_fuel_kg", 120.0)),
             rcs_fuel_kg=float(ship_cfg.get("rcs_fuel_kg", 30.0)),
+            main_max_n=float(ship_cfg.get("main_max_n", 1000.0)),
+            rcs_max_n=float(ship_cfg.get("rcs_max_n", 100.0)),
+            main_ve=float(ship_cfg.get("main_ve", 1000.0)),
+            rcs_ve=float(ship_cfg.get("rcs_ve", 200.0)),
+            physics_model=str(ship_cfg.get("physics_model", "kinematic")),
+            rcs_torque_nm=float(ship_cfg.get("rcs_torque_nm", 240.0)),
+            max_safe_g=float(ship_cfg.get("max_safe_g", 1.5)),
             banks=banks,
             **(dict(bus_split=dict(bus_split)) if bus_split else {}),
         )
+        self.subsystems = SubsystemSet(seed=self.seed, initial=ship_cfg.get("subsystems"))
+        self.tether = TetherController()
         self.pilot = StationManager(
             self.epoch,
             enabled_seats=self.manifest["enabled_seats"],
@@ -68,23 +81,29 @@ class Simulation:
         self.sensors = SensorSuite(seed=self.seed)
         self.policy = CommandPolicy()
 
-        self.contacts = [
-            {
+        self.contacts = []
+        for idx, c in enumerate(self.manifest["contacts"]):
+            item = {
                 "id": c["id"],
                 "kind": c.get("kind", "beacon"),
                 "position_m": [float(x) for x in c["position_m"]],
                 "velocity_mps": [float(x) for x in c.get("velocity_mps", ZERO)],
+                "mass_kg": float(c.get("mass_kg", 900.0)),
                 "emission": float(c.get("emission", 1.0)),
                 "hostile": bool(c.get("hostile", False)),
-                "hp": int(c.get("hp", 1)),
                 "forward_world": c.get("forward_world"),
                 "up_world": c.get("up_world"),
             }
-            for c in self.manifest["contacts"]
-        ]
+            if c.get("hostile") or "subsystems" in c:
+                item["subsystems"] = SubsystemSet(seed=self.seed + idx, initial=c.get("subsystems"))
+            self.contacts.append(item)
         self.faults = [dict(f, triggered=False) for f in self.manifest.get("faults", ())]
         self.salvos = []
         self.salvo_seq = 0
+        self.countermeasures = []
+        self.cm_seq = 0
+        self.player_hit_seq = 0
+        self.npc_hit_seq = 0
         self.hostile_cooldown = 90
         self.tracks = self.sensors.update(0, self.motion.position, self.motion.velocity, self.systems, self.contacts)
 
@@ -163,25 +182,41 @@ class Simulation:
                     self._add_alert("WARNING", "hud_trip", "HUD BUS TRIPPED; recover via ShipOS (~)")
                     events.append(self._event("hud_trip"))
 
+        # Advance active countermeasure decoys
+        for cm in self.countermeasures:
+            if not cm["active"]:
+                continue
+            for idx in range(3):
+                cm["position_m"][idx] += cm["velocity_mps"][idx] * DT
+            cm["ttl"] -= 1
+            if cm["ttl"] <= 0:
+                cm["active"] = False
+        self.countermeasures = [cm for cm in self.countermeasures if cm["active"]]
+
         # Hostile entity behavior & salvo movement in encounter_01
+        ir_detect_m = self.sensors.own_ir_detect_range_m(self.systems, self.delivered)
         for c in self.contacts:
-            if c.get("hostile") and c.get("hp", 0) > 0:
+            subs = c.get("subsystems")
+            alive = bool(c.get("hostile")) and not (subs and subs.mission_kill())
+            if alive:
                 dist_m = norm(sub(tuple(c["position_m"]), self.motion.position))
-                if dist_m <= 2300.0:
+                if dist_m <= min(2300.0, ir_detect_m):
                     if self.hostile_cooldown > 0:
                         self.hostile_cooldown -= 1
                     else:
-                        self.hostile_cooldown = 240
-                        self.salvo_seq += 1
-                        vel = scale(normalize(sub(self.motion.position, tuple(c["position_m"]))), 110.0)
-                        self.salvos.append({
-                            "id": f"salvo_{self.salvo_seq}",
-                            "position_m": list(c["position_m"]),
-                            "velocity_mps": list(vel),
-                            "active": True,
-                        })
-                        self._add_alert("WARNING", "incoming_salvo", f"Incoming salvo from {c['id']}")
-                        events.append(self._event("incoming_salvo", extra={"salvo_id": f"salvo_{self.salvo_seq}"}))
+                        pd_ok = not subs or subs.node("pd_turret").status != "DESTROYED"
+                        self.hostile_cooldown = 240 if (not subs or subs.node("reactor").status == "NOMINAL") else 360
+                        if pd_ok:
+                            self.salvo_seq += 1
+                            vel = scale(normalize(sub(self.motion.position, tuple(c["position_m"]))), 110.0)
+                            self.salvos.append({
+                                "id": f"salvo_{self.salvo_seq}",
+                                "position_m": list(c["position_m"]),
+                                "velocity_mps": list(vel),
+                                "active": True,
+                            })
+                            self._add_alert("WARNING", "incoming_salvo", f"Incoming salvo from {c['id']}")
+                            events.append(self._event("incoming_salvo", extra={"salvo_id": f"salvo_{self.salvo_seq}"}))
 
         for s in self.salvos:
             if not s["active"]:
@@ -190,10 +225,24 @@ class Simulation:
                 s["position_m"][idx] += s["velocity_mps"][idx] * DT
             if norm(sub(tuple(s["position_m"]), self.motion.position)) <= 35.0:
                 s["active"] = False
-                self.sensors.health = max(0.45, self.sensors.health - 0.30)
-                self.systems.hud_bus_online = False
-                self._add_alert("CRITICAL", "salvo_impact", "Salvo impact: HUD bus tripped & sensors degraded")
-                events.append(self._event("salvo_impact"))
+                self.player_hit_seq += 1
+                hit_key, hit_node = self.subsystems.apply_hit(self.player_hit_seq, damage=0.45, targeted=False)
+                if hit_key == "sensors":
+                    self.sensors.health = max(0.35, self.sensors.health - 0.35)
+                elif hit_key == "radiators":
+                    self.systems.radiator_health = max(0.35, self.systems.radiator_health - 0.35)
+                elif hit_key == "pd_turret":
+                    self.systems.pd_capacitor_mj = max(0.0, self.systems.pd_capacitor_mj - 4.0)
+                elif hit_key == "drive_b":
+                    self.systems.banks["b"].status = "DEGRADED" if hit_node["health"] >= 0.35 else "TRIPPED"
+                elif hit_key == "rcs_quad":
+                    self.systems.rcs_health = max(0.45, self.systems.rcs_health - 0.30)
+                elif hit_key == "reactor":
+                    self.systems.reactor_health = max(0.55, self.systems.reactor_health - 0.25)
+                    self.systems.hud_bus_online = False
+                detail = f"Salvo hit {hit_key.upper()} ({hit_node['status']})" if hit_key else "Salvo impact"
+                self._add_alert("CRITICAL", "salvo_impact", detail)
+                events.append(self._event("salvo_impact", extra={"subsystem": hit_key}))
         self.salvos = [s for s in self.salvos if s["active"]]
 
     def _event(self, reason, session=None, seat=None, extra=None):
@@ -291,6 +340,23 @@ class Simulation:
                 else:
                     self.pilot.latch(self.tick, "cut")
                     events.append(self._event("undocked", session=act["session"], seat="helm"))
+            elif kind == "sas":
+                self.systems.sas_enabled = bool(act["enabled"])
+                events.append(self._event("sas_changed", session=act["session"], seat="helm",
+                                          extra={"sas_enabled": self.systems.sas_enabled}))
+            elif kind == "tether":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                if act["action"] == "attach":
+                    tid = act.get("target_id") or self._primary_target_id()
+                    ok, reason = self.tether.try_attach(self.motion, self._find_contact(tid))
+                else:
+                    ok, reason = self.tether.detach()
+                if not ok:
+                    if ack:
+                        ack.update(status="denied", reason=reason)
+                else:
+                    events.append(self._event(reason, session=act["session"], seat="helm",
+                                              extra={"target_id": self.tether.target_id}))
             elif kind == "alert_ack":
                 tgt = act["target"]
                 for a in self.alerts:
@@ -308,23 +374,39 @@ class Simulation:
                 events.append(self._event("shipos_reply", session=act["session"],
                                           extra={"seq": act["seq"], "text": "\n".join(lines) if lines else "No active alerts"}))
 
-        # Compute ops policy + propulsion + integrate
+        # Compute ops policy + tether + propulsion + integrate
         evade_rcs, pol_events, target_hits = self.policy.step(
-            DT, self.motion, self.systems, self.sensors, self.tracks, self.salvos,
+            DT, self.motion, self.systems, self.sensors, self.tracks, self.salvos, self.countermeasures,
         )
         if self.policy.policy == "SILENT_COAST":
+            if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
+                self.systems.set_radiator_deploy(False)
             self._refresh_tracks()
         for pe in pol_events:
             events.append(self._event(pe["reason"], extra=pe))
         for hit in target_hits:
             tc = self._find_contact(hit["target_id"])
-            if tc and tc.get("hp", 0) > 0:
-                tc["hp"] = max(0, tc["hp"] - int(hit["damage"]))
-                if tc["hp"] == 0:
+            subs = tc.get("subsystems") if tc else None
+            if tc and subs and not subs.mission_kill():
+                hit_key, hit_node = subs.apply_hit(self.npc_hit_seq + 1, damage=hit["damage"], targeted=True)
+                self.npc_hit_seq += 1
+                events.append(self._event("target_subsystem_hit", extra={
+                    "target_id": tc["id"], "subsystem": hit_key, "status": hit_node["status"],
+                }))
+                # Degrade hostile velocity when propulsion takes heavy damage
+                if subs.node("drive_a").status in ("OFFLINE", "DESTROYED") or subs.node("drive_b").status in ("OFFLINE", "DESTROYED"):
+                    tc["velocity_mps"] = [v * 0.5 for v in tc["velocity_mps"]]
+                if subs.mission_kill():
                     tc["hostile"] = False
                     tc["velocity_mps"] = [0.0, 0.0, 0.0]
-                    self._add_alert("INFO", "target_neutralized", f"Contact {tc['id']} neutralized")
-                    events.append(self._event("target_neutralized", extra={"target_id": tc["id"]}))
+                    self._add_alert("INFO", "target_neutralized", f"Contact {tc['id']} mission-killed ({hit_key} {hit_node['status']})")
+                    events.append(self._event("target_neutralized", extra={"target_id": tc["id"], "subsystem": hit_key}))
+
+        tether_tc = self._find_contact(self.tether.target_id) if self.tether.target_id else None
+        tether_force_world, tether_ev = self.tether.step(DT, self.motion, tether_tc)
+        if tether_ev:
+            self._add_alert("WARNING", tether_ev, "Tow tether tension limit exceeded — cable snapped!")
+            events.append(self._event(tether_ev, session=self.pilot.owner, seat="helm"))
 
         drive_avail, rcs_avail, sys_reasons = self.systems.available_limits(DT)
         self.available = drive_avail
@@ -336,7 +418,7 @@ class Simulation:
             self.rcs_force = ZERO
             self.angular_rate = ZERO
             self.docking.hold_latched_pose(self.motion, DT)
-            self.systems.step_after_forces(DT, 0.0, 0.0)
+            self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=0.0)
             reasons = ["docked_latched"]
         elif self.pilot.armed:
             if self.assist.mode != "MANUAL":
@@ -363,15 +445,38 @@ class Simulation:
             rcs_demand = norm(combined_trans)
             rcs_actual = min(rcs_demand, rcs_avail)
             self.rcs_force = scale(combined_trans, self.systems.rcs_max_n * rcs_actual / rcs_demand) if rcs_demand else ZERO
-            self.angular_rate = scale(req_rate, math.pi / 6.0)
             fx, fy, fz = self.rcs_force
-            self.motion.advance(
-                DT,
-                (self.systems.main_max_n * self.delivered + fx, fy, fz),
-                self.systems.mass_kg,
-                self.angular_rate,
-            )
-            self.systems.step_after_forces(DT, self.delivered, rcs_actual)
+            body_prop = (self.systems.main_max_n * self.delivered + fx, fy, fz)
+            prop_world = add(rotate(self.motion.q, body_prop), tether_force_world)
+            accel_g = norm(prop_world) / (max(1.0, self.systems.mass_kg) * 9.80665)
+
+            if self.systems.physics_model == "expanse_v1":
+                if self.assist.mode != "MANUAL":
+                    rot_torque_cmd = req_rate
+                elif self.systems.sas_enabled:
+                    if req_rate == ZERO and norm(self.motion.omega_body) < 1e-4:
+                        rot_torque_cmd = ZERO
+                    else:
+                        w_target = scale(req_rate, math.pi / 6.0)
+                        t_scale = max(1.0, self.systems.rcs_torque_nm)
+                        rot_torque_cmd = bounded(tuple(
+                            self.motion.inertia_diag[i] * (w_target[i] - self.motion.omega_body[i]) * 4.5 / t_scale
+                            for i in range(3)
+                        ))
+                else:
+                    rot_torque_cmd = req_rate
+                rot_demand = norm(rot_torque_cmd)
+                rot_actual = min(rot_demand, rcs_avail)
+                body_torque = scale(rot_torque_cmd, self.systems.rcs_torque_nm * rot_actual / rot_demand) if rot_demand > 1e-9 else ZERO
+                self.motion.advance_rigid(DT, prop_world, self.systems.mass_kg, body_torque)
+                self.angular_rate = self.motion.omega_body
+                self.systems.step_after_forces(DT, self.delivered, rcs_actual, rcs_rot_norm=rot_actual, accel_g=accel_g)
+            else:
+                self.angular_rate = scale(req_rate, math.pi / 6.0)
+                total_body = add(body_prop, rotate_inv(self.motion.q, tether_force_world)) if tether_force_world != ZERO else body_prop
+                self.motion.advance(DT, total_body, self.systems.mass_kg, self.angular_rate)
+                self.systems.step_after_forces(DT, self.delivered, rcs_actual, accel_g=accel_g)
+
             reasons = list(sys_reasons)
             if self.delivered < self.requested and "cap" not in reasons and "thermal_derate" not in reasons and "power_limited" not in reasons and "bank_limited" not in reasons and "drive_exhausted" not in reasons:
                 reasons.append("cap")
@@ -380,9 +485,15 @@ class Simulation:
             self.delivered = 0.0
             self.rcs_requested = ZERO
             self.rcs_force = ZERO
-            self.angular_rate = ZERO
-            self.motion.advance(DT, ZERO, self.systems.mass_kg, ZERO)
-            self.systems.step_after_forces(DT, 0.0, 0.0)
+            accel_g = norm(tether_force_world) / (max(1.0, self.systems.mass_kg) * 9.80665)
+            if self.systems.physics_model == "expanse_v1":
+                self.motion.advance_rigid(DT, tether_force_world, self.systems.mass_kg, ZERO)
+                self.angular_rate = self.motion.omega_body
+            else:
+                self.angular_rate = ZERO
+                body_tether = rotate_inv(self.motion.q, tether_force_world) if tether_force_world != ZERO else ZERO
+                self.motion.advance(DT, body_tether, self.systems.mass_kg, ZERO)
+            self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=accel_g)
             reasons = [self.pilot.reason] if self.pilot.reason else []
             for r in sys_reasons:
                 if r not in reasons:
@@ -409,6 +520,8 @@ class Simulation:
                 self.systems.set_bus_split(params)
             elif action == "radiator_mode":
                 self.systems.set_radiator_mode(params["mode"])
+            elif action == "radiator_deploy":
+                self.systems.set_radiator_deploy(params["deployed"])
             elif action == "bank_state":
                 self.systems.set_bank_state(params["bank"], params["state"])
             elif action == "breaker":
@@ -439,6 +552,20 @@ class Simulation:
                 if self.policy.policy == "SILENT_COAST" and self.sensors.mode != "PASSIVE":
                     self.sensors.set_mode("PASSIVE")
                     self._refresh_tracks()
+            elif action == "launch_countermeasure":
+                if self.systems.cm_ammo <= 0:
+                    return "out_of_countermeasures"
+                self.systems.cm_ammo -= 1
+                self.cm_seq += 1
+                lateral = rotate(self.motion.q, (0.0, 1.0, 0.2))
+                vel = add(self.motion.velocity, scale(normalize(lateral), 14.0))
+                self.countermeasures.append({
+                    "id": f"cm_{self.cm_seq}",
+                    "position_m": list(self.motion.position),
+                    "velocity_mps": list(vel),
+                    "ttl": 360,
+                    "active": True,
+                })
             else:
                 return f"unknown_ops_action:{action}"
         except (KeyError, TypeError, ValueError) as err:
@@ -486,7 +613,9 @@ class Simulation:
                 self.dwell_ticks += 1
             else:
                 self.dwell_ticks = 0
-            if hostile.get("hp", 0) == 0 or self.dwell_ticks >= obj["dwell_ticks"]:
+            h_subs = hostile.get("subsystems") if hostile else None
+            neutralized = bool(h_subs and h_subs.mission_kill())
+            if neutralized or self.dwell_ticks >= obj["dwell_ticks"]:
                 self.finished = True
                 self.outcome = "VICTORY"
 
@@ -509,6 +638,7 @@ class Simulation:
         t_vel = tuple(c["velocity_mps"]) if c else ZERO
         distance, speed, closing = self.motion.relative(t_pos, t_vel)
         p = self.pilot
+        self.subsystems.apply_player_sync(self.systems, self.sensors)
         snap = {
             "v": VERSION_V2,
             "type": "snapshot",
@@ -523,6 +653,7 @@ class Simulation:
             "velocity_mps": list(self.motion.velocity),
             "q": list(self.motion.q),
             "rate_rad_s": list(self.angular_rate),
+            "omega_body_rad_s": list(self.motion.omega_body),
             "beacon_id": primary_id,
             "beacon_position_m": list(t_pos),
             "beacon_velocity_mps": list(t_vel),
@@ -553,11 +684,15 @@ class Simulation:
             "alerts": list(self.alerts),
             "sensor_mode": self.sensors.mode,
             "sensor_health": self.sensors.health,
+            "ir_signature_kw": self.systems.ir_signature_kw(self.delivered),
             "tracks": self.tracks,
             "salvos": [list(s["position_m"]) for s in self.salvos if s["active"]],
+            "countermeasures": [list(cm["position_m"]) for cm in self.countermeasures if cm["active"]],
+            "subsystems": self.subsystems.snapshot_dict(),
         }
         snap.update(self.systems.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
         snap.update(self.docking.snapshot_dict())
+        snap.update(self.tether.snapshot_dict())
         snap.update(self.policy.snapshot_dict())
         return snap

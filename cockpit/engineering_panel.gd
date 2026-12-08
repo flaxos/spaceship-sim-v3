@@ -78,6 +78,12 @@ func _ready() -> void:
 		var mode: String = mode_pair[1]
 		btn.pressed.connect(func() -> void: engineering_requested.emit("radiator_mode", {"mode": mode}))
 		cool_row.add_child(btn)
+	for dep_pair in [["RAD EXT", true], ["RAD RET", false]]:
+		var rbtn := Button.new()
+		rbtn.text = dep_pair[0]
+		var dep: bool = dep_pair[1]
+		rbtn.pressed.connect(func() -> void: engineering_requested.emit("radiator_deploy", {"deployed": dep}))
+		cool_row.add_child(rbtn)
 
 	var bus_row := HBoxContainer.new()
 	bus_row.add_theme_constant_override("separation", 6)
@@ -157,10 +163,13 @@ func update_state(snapshot: Dictionary) -> void:
 		snapshot.get("reactor_mw", 10.0),
 		snapshot.get("bus_drive_mw", 0.0),
 	]
-	_temp_lbl.text = "TEMP %.0f K (LIM %.0f%%) · %s" % [
+	var rad_tag := "EXT" if snapshot.get("radiator_deployed", true) else "RET SINK %.0fK" % float(snapshot.get("heatsink_temp_k", 295.0))
+	_temp_lbl.text = "TEMP %.0f K (LIM %.0f%%) · %s · %s · IR %.1fkW" % [
 		snapshot.get("drive_temp_k", 300.0),
 		snapshot.get("thermal_limit", 1.0) * 100.0,
 		str(snapshot.get("radiator_mode", "BALANCED")),
+		rad_tag,
+		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
 	var banks: Dictionary = snapshot.get("banks", {})
 	var ba: String = banks.get("a", {}).get("status", "NOMINAL")

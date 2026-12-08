@@ -39,8 +39,16 @@ class ShipSystems:
     rcs_max_n: float = 100.0
     main_ve: float = 1000.0
     rcs_ve: float = 200.0
+    physics_model: str = "kinematic"
+    rcs_torque_nm: float = 240.0
+    rcs_moment_arm_m: float = 2.4
+    max_safe_g: float = 1.5
+    sas_enabled: bool = True
+    crew_stress: float = 0.0
+    last_accel_g: float = 0.0
     reactor_max_mw: float = 10.0
     reactor_cap: float = 1.0
+    reactor_health: float = 1.0
     avionics_mw: float = 0.5
     drive_full_mw: float = 6.0
     rcs_full_mw: float = 1.0
@@ -53,6 +61,11 @@ class ShipSystems:
         "pd": 0.0,
     })
     radiator_mode: str = "BALANCED"
+    radiator_deployed: bool = True
+    radiator_health: float = 1.0
+    heatsink_temp_k: float = 295.0
+    heatsink_max_k: float = 480.0
+    heatsink_reset_k: float = 360.0
     drive_temp_k: float = 300.0
     ambient_k: float = 290.0
     t_warn_k: float = 650.0
@@ -62,9 +75,11 @@ class ShipSystems:
     overdrive: bool = False
     hud_bus_online: bool = True
     sensors_online: bool = True
+    rcs_health: float = 1.0
     pd_capacitor_mj: float = 12.0
     pd_capacitor_max_mj: float = 12.0
     pd_ammo: int = 24
+    cm_ammo: int = 8
     banks: dict = field(default_factory=lambda: {
         "a": DriveBank("a", "NOMINAL", 0.5, 1.0),
         "b": DriveBank("b", "NOMINAL", 0.5, 1.0),
@@ -94,7 +109,7 @@ class ShipSystems:
         return (self.rcs_fuel_kg * self.rcs_ve) / self.rcs_max_n
 
     def bus_mw(self, key):
-        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap - self.avionics_mw)
+        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap * self.reactor_health - self.avionics_mw)
         total_w = sum(max(0.0, self.bus_split.get(k, 0.0)) for k in VALID_BUS_KEYS)
         if total_w <= 0.0:
             return 0.0
@@ -107,7 +122,7 @@ class ShipSystems:
         return clamp(cap, 0.0, 1.0)
 
     def thermal_limit_fraction(self):
-        if self.thermal_trip or self.drive_temp_k >= self.t_trip_k:
+        if self.thermal_trip or self.drive_temp_k >= self.t_trip_k or self.heatsink_temp_k >= self.heatsink_max_k:
             return 0.0
         if self.drive_temp_k <= self.t_warn_k:
             return 1.0
@@ -126,10 +141,10 @@ class ShipSystems:
         fuel_rcs = (self.rcs_fuel_kg * self.rcs_ve) / (self.rcs_max_n * dt)
 
         drive_avail = min(self.ceiling, bank_cap, power_drive, thermal_cap, fuel_drive)
-        rcs_avail = min(power_rcs, fuel_rcs)
+        rcs_avail = min(power_rcs, fuel_rcs, clamp(self.rcs_health, 0.0, 1.0))
 
         if self.thermal_trip:
-            reasons.append("thermal_trip")
+            reasons.append("heat_soak_trip" if self.heatsink_temp_k >= self.heatsink_max_k else "thermal_trip")
         elif thermal_cap < 1.0:
             reasons.append("thermal_derate")
         if bank_cap < 1.0:
@@ -148,10 +163,11 @@ class ShipSystems:
         drive_avail, _, _ = self.available_limits(dt)
         return (self.main_max_n * drive_avail) / max(1.0, self.mass_kg)
 
-    def step_after_forces(self, dt, delivered_drive, rcs_actual_norm):
-        """Debit propellants and integrate drive thermal + capacitor state for dt."""
+    def step_after_forces(self, dt, delivered_drive, rcs_actual_norm, *, rcs_rot_norm=0.0, accel_g=0.0):
+        """Debit propellants and integrate drive/heatsink thermal, G-stress, and PD capacitor."""
         drive_burn_kg = (self.main_max_n * delivered_drive * dt) / self.main_ve
-        rcs_burn_kg = (self.rcs_max_n * rcs_actual_norm * dt) / self.rcs_ve
+        rot_force_eq = (self.rcs_torque_nm / max(0.1, self.rcs_moment_arm_m)) * max(0.0, rcs_rot_norm)
+        rcs_burn_kg = ((self.rcs_max_n * rcs_actual_norm + rot_force_eq) * dt) / self.rcs_ve
         self.main_fuel_kg = max(0.0, self.main_fuel_kg - drive_burn_kg)
         self.rcs_fuel_kg = max(0.0, self.rcs_fuel_kg - rcs_burn_kg)
 
@@ -164,18 +180,43 @@ class ShipSystems:
         cool_power = clamp(self.bus_mw("coolant") / self.coolant_full_mw, 0.25, 1.5)
         mode_mult = {"BALANCED": 1.0, "DRIVE_PRIORITY": 1.35, "COOL_PURGE": 1.9}[self.radiator_mode]
         excess = max(0.0, self.drive_temp_k - self.ambient_k)
-        cool_rate = (0.35 + 0.008 * excess) * cool_power * mode_mult
-        self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate - cool_rate) * dt)
+        full_cool = (0.35 + 0.008 * excess) * cool_power * mode_mult * max(0.1, self.radiator_health)
+        if self.radiator_deployed:
+            self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate - full_cool) * dt)
+            self.heatsink_temp_k = max(295.0, self.heatsink_temp_k - (0.6 + 0.02 * (self.heatsink_temp_k - 295.0)) * mode_mult * dt)
+        else:
+            # Retracted radiators suppress external IR emission by dumping rejected heat into internal heatsink.
+            leak_cool = full_cool * 0.05
+            absorbed = (heat_rate * 0.75 + 1.8 * self.reactor_cap + max(0.0, full_cool - leak_cool) * 0.25)
+            self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate * 0.35 - leak_cool) * dt)
+            self.heatsink_temp_k = self.heatsink_temp_k + absorbed * dt
 
-        if self.drive_temp_k >= self.t_trip_k:
+        if self.drive_temp_k >= self.t_trip_k or self.heatsink_temp_k >= self.heatsink_max_k:
             self.thermal_trip = True
             for bank in self.banks.values():
                 if bank.status in ("NOMINAL", "DEGRADED"):
                     bank.status = "TRIPPED"
 
+        self.last_accel_g = float(accel_g)
+        if accel_g > self.max_safe_g:
+            self.crew_stress = clamp(self.crew_stress + 0.045 * (accel_g - self.max_safe_g) * dt, 0.0, 1.0)
+        else:
+            self.crew_stress = clamp(self.crew_stress - 0.06 * dt, 0.0, 1.0)
+
         # Recharge point-defense capacitor from allocated PD bus MW.
         pd_mw = self.bus_mw("pd")
         self.pd_capacitor_mj = clamp(self.pd_capacitor_mj + pd_mw * dt, 0.0, self.pd_capacitor_max_mj)
+
+    def ir_signature_kw(self, delivered_drive=0.0):
+        """Approximate thermal emission in kW for passive IR visibility."""
+        plume_kw = max(0.0, delivered_drive) * self.main_max_n * 0.015
+        rad_excess = max(0.0, self.drive_temp_k - self.ambient_k)
+        rad_kw = rad_excess * (0.28 if self.radiator_deployed else 0.012)
+        idle_kw = 0.8 * self.reactor_cap * (1.0 if self.radiator_deployed else 0.35)
+        return round(plume_kw + rad_kw + idle_kw, 3)
+
+    def set_radiator_deploy(self, deployed):
+        self.radiator_deployed = bool(deployed)
 
     def set_reactor_cap(self, fraction):
         self.reactor_cap = clamp(float(fraction), 0.0, 1.0)
@@ -206,7 +247,7 @@ class ShipSystems:
         if act == "isolate":
             bank.status = "ISOLATED"
         elif act in ("restore", "reset"):
-            if self.drive_temp_k > self.t_reset_k:
+            if self.drive_temp_k > self.t_reset_k or self.heatsink_temp_k > self.heatsink_reset_k:
                 raise ValueError("drive_too_hot")
             self.thermal_trip = False
             bank.status = "DEGRADED" if bank.heat_multiplier > 1.05 else "NOMINAL"
@@ -227,7 +268,7 @@ class ShipSystems:
             if not online:
                 self.thermal_trip = True
             else:
-                if self.drive_temp_k > self.t_reset_k:
+                if self.drive_temp_k > self.t_reset_k or self.heatsink_temp_k > self.heatsink_reset_k:
                     raise ValueError("drive_too_hot")
                 self.thermal_trip = False
                 for bank in self.banks.values():
@@ -238,19 +279,25 @@ class ShipSystems:
 
     def snapshot_dict(self):
         return {
+            "physics_model": self.physics_model,
             "mass_kg": self.mass_kg,
             "dry_mass_kg": self.dry_mass_kg,
             "main_fuel_kg": self.main_fuel_kg,
             "rcs_fuel_kg": self.rcs_fuel_kg,
             "remaining_dv_mps": self.remaining_dv_mps,
             "reactor_cap": self.reactor_cap,
-            "reactor_mw": self.reactor_max_mw * self.reactor_cap,
+            "reactor_mw": self.reactor_max_mw * self.reactor_cap * self.reactor_health,
+            "reactor_health": self.reactor_health,
             "bus_split": dict(self.bus_split),
             "bus_drive_mw": self.bus_mw("drive"),
             "bus_coolant_mw": self.bus_mw("coolant"),
             "bus_sensors_mw": self.bus_mw("sensors"),
             "bus_pd_mw": self.bus_mw("pd"),
             "radiator_mode": self.radiator_mode,
+            "radiator_deployed": self.radiator_deployed,
+            "radiator_health": self.radiator_health,
+            "heatsink_temp_k": self.heatsink_temp_k,
+            "heatsink_max_k": self.heatsink_max_k,
             "drive_temp_k": self.drive_temp_k,
             "t_warn_k": self.t_warn_k,
             "t_trip_k": self.t_trip_k,
@@ -259,7 +306,11 @@ class ShipSystems:
             "overdrive": self.overdrive,
             "hud_bus_online": self.hud_bus_online,
             "sensors_online": self.sensors_online,
+            "sas_enabled": self.sas_enabled,
+            "accel_g": self.last_accel_g,
+            "crew_stress": self.crew_stress,
             "pd_capacitor_mj": self.pd_capacitor_mj,
             "pd_ammo": self.pd_ammo,
+            "cm_ammo": self.cm_ammo,
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }

@@ -12,11 +12,11 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 | ADR-005 | S2 | **Implemented locally (pending UAT / Astra review)** | Wire protocol `v=2` extension and ShipOS terminal adapter path. |
 | ADR-006 | S3 | **Implemented locally (pending UAT / Astra review)** | Multi-seat network security boundary and Engineering client form factor. |
 | ADR-007 | S5 | **Implemented locally (pending UAT / Astra review)** | Sensor uncertainty and Command Policy combat/defense abstraction. |
-| ADR-008 | S6+ | **Aligned Direction (pre-implementation; gated on S1–5 UAT)** | Hybrid *Expanse* sector scale (`20–150 km` + `1–4 km`), `0.5G–2.5G` torch drive, RCS torque inertia + `SAS` damping. |
-| ADR-009 | S6+ | **Aligned Direction (pre-implementation; gated on S1–5 UAT)** | Replace abstract NPC `hp` with symmetric physical subsystem mission-kills (`drive`, `reactor`, `sensors`, `PD`) + G/thermal stress. |
-| ADR-010 | S6+ | **Aligned Direction (pre-implementation; gated on S1–5 UAT)** | Keep 3 seats (`Helm+Nav`, `Engineering`, `Ops`), add deterministic `Engineering Standby Policies`, ShipOS chat & confirmed local phrase preview. |
-| ADR-011 | S6+ | **Aligned Direction (pre-implementation; gated on S1–5 UAT)** | Retractable stealth radiators / heat soak, countermeasures, 3D `Ops` tactical sensor map, and physical salvage/tow tethers. |
-| ADR-012 | S6+/H | **Aligned Direction (pre-implementation; gated on S1–5 UAT)** | Enclosed 3D cockpit `SubViewport` panels + Godot LAN before browser/Android; Belt Sector sandbox + multi-hull `hulls/*.json` before PvP. |
+| ADR-008 | S6 | **Implemented locally (pending UAT / Astra review)** | Hybrid *Expanse* sector scale (`20–150 km` + `1–4 km`), torch drive thrust/Isp, rigid-body RCS torque inertia + `SAS` damping (`expanse_transit_01`). |
+| ADR-009 | S6 | **Implemented locally (pending UAT / Astra review)** | Replaced abstract NPC `hp` with symmetric physical subsystem mission-kills (`drive`, `reactor`, `sensors`, `pd_turret`, `radiators`, `rcs_quad`) + `accel_g` stress. |
+| ADR-010 | S7 | **Aligned Direction (pre-implementation)** | Keep 3 seats (`Helm+Nav`, `Engineering`, `Ops`), add deterministic `Engineering Standby Policies`, ShipOS chat & confirmed local phrase preview. |
+| ADR-011 | S6/S7 | **Partial (`radiators`, `CM`, `tether` in S6; 3D Ops map in S7)** | Retractable stealth radiators / heatsink soak, countermeasures, physical salvage/tow tethers implemented; 3D `Ops` tactical sensor map planned for Sprint 7. |
+| ADR-012 | S7+/H | **Aligned Direction (pre-implementation)** | Enclosed 3D cockpit `SubViewport` panels + Godot LAN before browser/Android; Belt Sector sandbox + multi-hull `hulls/*.json` before PvP. |
 
 ---
 
@@ -68,9 +68,9 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 
 ---
 
-## Phase 2 / Sprint 6+ Aligned Direction (`ADR-008` through `ADR-012`)
+## Phase 2 / Sprint 6–8 Implementation & Aligned Direction (`ADR-008` through `ADR-012`)
 
-- **Status:** Aligned with Flax on 2026-12-08 (`/grill-me` architecture alignment); **not yet implemented in code** and explicitly held behind human + physical HOTAS UAT on `af9043e`.
+- **Status:** Sprints 6 physics, subsystem mission-kills, retractable radiators, countermeasures, and physical tow tethers (`ADR-008`, `ADR-009`, and physics portion of `ADR-011`) implemented locally per Flax's `/goal sprint 6` directive (pending human & physical HOTAS UAT); Sprints 7–8 (`ADR-010`, 3D Ops tactical map, `ADR-012` 3D cockpit & Belt Sector) remain aligned specifications.
 - **`ADR-008` (Hybrid *Expanse* scale & torque physics):** Keep `flight_lab_01` intact (`1,000 kg / 1,000 N`) as the Sprint 1 benchmark fixture. Next physics slice adds rigid-body rotational inertia tensor + RCS torque arm + propellant consumption for rotation + toggleable `SAS` damping, alongside `0.5G–2.5G` torch sectors (`20–150 km` flip-and-burn leg feeding `1–4 km` terminal RCS/docking).
 - **`ADR-009` (Symmetric subsystem mission-kills):** Remove `hp` counters (`corsair_01` `hp=2`) and fixed salvo penalties in favor of component health/states (`drive`, `reactor/power`, `sensors`, `PD turret`) across both player and NPC hulls plus G-load/thermal hull stress.
 - **`ADR-010` (3-seat solo standby + ShipOS phrase confirm):** Keep 3 seats (`Helm` owns Nav/burn execution), add deterministic **Engineering Standby Policies** (`THERMAL_SAFE`, `COMBAT_POWER`), synced ShipOS crew chat (`say ...`), and forgiving local command-phrase preview/confirm (`[ENTER]`) ahead of any Horizon optional LLM sidecar.

@@ -13,9 +13,9 @@ class ScenarioTests(unittest.TestCase):
         msg.update(fields)
         return "h", msg
 
-    def test_all_six_scenarios_validate_and_invalid_rejected(self):
-        self.assertGreaterEqual(len(VALID_SCENARIOS), 6)
-        for sid in ("flight_lab_01", "flight_lab_02", "last_berth_01", "tutorial_01", "rescue_01", "encounter_01"):
+    def test_all_seven_scenarios_validate_and_invalid_rejected(self):
+        self.assertGreaterEqual(len(VALID_SCENARIOS), 7)
+        for sid in ("flight_lab_01", "flight_lab_02", "last_berth_01", "tutorial_01", "rescue_01", "encounter_01", "expanse_transit_01"):
             self.assertIn(sid, VALID_SCENARIOS)
             m = load_scenario(sid)
             self.assertEqual(m["scenario_id"], sid)

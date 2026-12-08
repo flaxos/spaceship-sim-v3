@@ -220,6 +220,18 @@ func _input(event: InputEvent) -> void:
 			return
 		if _shipos != null and _shipos.has_text_focus():
 			return
+		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []) and raw_code == KEY_M:
+			_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
+			return
+		if _link.version >= 2 and _focused and _is_pilot():
+			if raw_code == KEY_Y:
+				var cur_sas: bool = _buffer.latest.get("sas_enabled", true)
+				_send("sas", {"enabled": not cur_sas}, _key_id)
+				return
+			if raw_code == KEY_T:
+				var tethered := str(_buffer.latest.get("tether_state", "FREE")) == "ATTACHED"
+				_send("tether", {"action": "detach" if tethered else "attach", "target_id": null}, _key_id)
+				return
 		if _link.version >= 2 and _focused and _is_pilot() and _buffer.latest.get("armed", false):
 			match raw_code:
 				KEY_G:
@@ -389,7 +401,7 @@ func _on_server_event(event: Dictionary) -> void:
 		return
 	if event.reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched"]:
+	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof"]:
 		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
 
 

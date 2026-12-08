@@ -174,6 +174,13 @@ class StationManager:
             elif kind in ("dock_latch", "undock"):
                 ack.update(status="accepted", reason=kind)
                 actions.append({"kind": kind, "session": session, "seq": msg["seq"]})
+            elif kind == "sas":
+                ack.update(status="accepted", reason="sas")
+                actions.append({"kind": "sas", "session": session, "seq": msg["seq"], "enabled": bool(msg["enabled"])})
+            elif kind == "tether":
+                ack.update(status="accepted", reason="tether")
+                actions.append({"kind": "tether", "session": session, "seq": msg["seq"],
+                                "action": msg["action"], "target_id": msg["target_id"]})
             else:
                 helm_batch.append((msg, ack))
 
@@ -288,6 +295,9 @@ class StationManager:
         elif cmd_kind in ("dock_latch", "undock"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
+        elif cmd_kind in ("sas", "tether"):
+            ack.update(status="accepted", reason=cmd_kind)
+            actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})
         elif cmd_kind == "engineering":
             ack.update(status="accepted", reason="engineering")
             actions.append({"kind": "engineering", "session": session, "seq": msg["seq"], **params})

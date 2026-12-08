@@ -109,23 +109,91 @@ def attitude_rate_cmd(q, target_forward_world, max_rate_rad_s, target_up_world=N
     return bounded((roll_cmd, rate_xy_z[1], rate_xy_z[2])), theta
 
 
+def attitude_torque_cmd(q, omega_body, target_forward_world, inertia_diag, max_torque_nm,
+                        max_omega_rad_s, target_up_world=None):
+    """Return bounded dimensionless body torque [-1, 1]^3 and alignment error (rad)."""
+    target_dir = normalize(target_forward_world)
+    if target_dir == ZERO:
+        return ZERO, 0.0
+    bx, by, bz = rotate_inv(q, target_dir)
+    perp = hypot(by, bz)
+    theta = atan2(perp, bx)
+    if theta < 1e-4:
+        err_vec = ZERO
+    elif perp < 1e-6 and bx < 0.0:
+        err_vec = (0.0, 0.0, theta)
+    else:
+        axis = normalize((0.0, -bz, by), fallback=(0.0, 0.0, 1.0))
+        err_vec = scale(axis, theta)
+
+    roll_err = 0.0
+    if target_up_world is not None and theta < 0.35:
+        up_dir = normalize(target_up_world)
+        if up_dir != ZERO:
+            ux, uy, uz = rotate_inv(q, up_dir)
+            if hypot(uy, uz) > 1e-4:
+                roll_err = atan2(-uy, uz)
+    full_err = (roll_err, err_vec[1], err_vec[2])
+    e_norm = hypot(*full_err)
+    if e_norm > 0.04:
+        a_rot_min = max_torque_nm / max(1.0, max(inertia_diag))
+        w_mag = min(max_omega_rad_s, (2.0 * 0.72 * a_rot_min * e_norm) ** 0.5)
+    else:
+        w_mag = min(max_omega_rad_s, 3.0 * e_norm)
+    w_des = scale(normalize(full_err), w_mag) if e_norm > 1e-5 else ZERO
+    t_scale = max(1.0, float(max_torque_nm))
+    raw = tuple(inertia_diag[i] * (w_des[i] - omega_body[i]) * 4.5 / t_scale for i in range(3))
+    return bounded(raw), theta
+
+
 @dataclass
 class Motion:
     position: tuple = ZERO
     velocity: tuple = ZERO
     q: tuple = IDENTITY
+    omega_body: tuple = ZERO
+    inertia_diag: tuple = (420.0, 950.0, 950.0)
 
     def advance(self, dt, body_force, mass, body_rate):
         acceleration = scale(rotate(self.q, body_force), 1 / mass)
         self.position = tuple(p + v*dt + a*dt*dt/2
                               for p, v, a in zip(self.position, self.velocity, acceleration))
         self.velocity = tuple(v + a*dt for v, a in zip(self.velocity, acceleration))
+        self.omega_body = tuple(body_rate)
         speed = hypot(*body_rate)
         if speed:
             half_angle = speed * dt / 2
             dq = (cos(half_angle), *scale(body_rate, sin(half_angle) / speed))
             q = product(self.q, dq)
             self.q = scale(q, 1 / hypot(*q))
+
+    def advance_rigid(self, dt, world_force, mass, body_torque):
+        """Advance linear world motion and Euler rigid-body rotation in body frame."""
+        acceleration = scale(world_force, 1.0 / mass)
+        self.position = tuple(p + v*dt + a*dt*dt/2
+                              for p, v, a in zip(self.position, self.velocity, acceleration))
+        self.velocity = tuple(v + a*dt for v, a in zip(self.velocity, acceleration))
+
+        ix, iy, iz = self.inertia_diag
+        wx, wy, wz = self.omega_body
+        iw = (ix * wx, iy * wy, iz * wz)
+        gyro = cross(self.omega_body, iw)
+        alpha = (
+            (body_torque[0] - gyro[0]) / max(1.0, ix),
+            (body_torque[1] - gyro[1]) / max(1.0, iy),
+            (body_torque[2] - gyro[2]) / max(1.0, iz),
+        )
+        w_next = tuple(w + a * dt for w, a in zip(self.omega_body, alpha))
+        if hypot(*body_torque) == 0.0 and hypot(*w_next) < 1e-6:
+            w_next = ZERO
+        w_avg = tuple(0.5 * (w0 + w1) for w0, w1 in zip(self.omega_body, w_next))
+        self.omega_body = w_next
+        speed = hypot(*w_avg)
+        if speed:
+            half_angle = speed * dt / 2.0
+            dq = (cos(half_angle), *scale(w_avg, sin(half_angle) / speed))
+            q = product(self.q, dq)
+            self.q = scale(q, 1.0 / hypot(*q))
 
     def relative(self, target_position, target_velocity=ZERO):
         displacement = tuple(t - p for t, p in zip(target_position, self.position))

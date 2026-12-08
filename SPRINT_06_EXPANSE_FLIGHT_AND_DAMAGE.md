@@ -1,6 +1,6 @@
 # Sprint 6 · Expanse Torch Transit, Torque Inertia & Subsystem Consequence
 
-Status: **ALIGNED SPECIFICATION (Phase 2 Wave 1 · held behind human + physical HOTAS UAT on `af9043e`, per [DECISIONS.md](DECISIONS.md)).**
+Status: **IMPLEMENTED LOCALLY — Python unit & headless Godot native checks pass; human & physical HOTAS UAT pending (see [TEST_EVIDENCE.md](TEST_EVIDENCE.md)).**
 
 ## 1. Outcome & Entry Prerequisites
 Move V3 from gentle `0.1G` / kinematic-yaw exercises into true *Expanse* flight weight while keeping `flight_lab_01` (`v=1`) intact as the manual benchmark baseline:
