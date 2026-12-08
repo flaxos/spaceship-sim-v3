@@ -81,7 +81,14 @@ def quat_angle(p, q):
     return 2.0 * acos(clamp(abs(sum(a * b for a, b in zip(p, q))), 0.0, 1.0))
 
 
-def attitude_rate_cmd(q, target_forward_world, max_rate_rad_s, target_up_world=None):
+def _ff_omega_body(q, target_omega_world, target_up_world):
+    if target_omega_world is None:
+        return ZERO
+    fb = rotate_inv(q, target_omega_world)
+    return (fb[0] if target_up_world is not None else 0.0, fb[1], fb[2])
+
+
+def attitude_rate_cmd(q, target_forward_world, max_rate_rad_s, target_up_world=None, target_omega_world=None):
     """Return bounded dimensionless body rate [-1, 1]^3 and alignment error (rad)."""
     target_dir = normalize(target_forward_world)
     if target_dir == ZERO:
@@ -106,11 +113,13 @@ def attitude_rate_cmd(q, target_forward_world, max_rate_rad_s, target_up_world=N
             if hypot(uy, uz) > 1e-4:
                 roll_err = atan2(-uy, uz)
                 roll_cmd = clamp(1.8 * roll_err / max_rate_rad_s, -0.6, 0.6)
-    return bounded((roll_cmd, rate_xy_z[1], rate_xy_z[2])), theta
+    ff = _ff_omega_body(q, target_omega_world, target_up_world)
+    inv_max = 1.0 / max(1e-4, max_rate_rad_s)
+    return bounded((roll_cmd + ff[0] * inv_max, rate_xy_z[1] + ff[1] * inv_max, rate_xy_z[2] + ff[2] * inv_max)), theta
 
 
 def attitude_torque_cmd(q, omega_body, target_forward_world, inertia_diag, max_torque_nm,
-                        max_omega_rad_s, target_up_world=None):
+                        max_omega_rad_s, target_up_world=None, target_omega_world=None):
     """Return bounded dimensionless body torque [-1, 1]^3 and alignment error (rad)."""
     target_dir = normalize(target_forward_world)
     if target_dir == ZERO:
@@ -140,7 +149,11 @@ def attitude_torque_cmd(q, omega_body, target_forward_world, inertia_diag, max_t
         w_mag = min(max_omega_rad_s, (2.0 * 0.72 * a_rot_min * e_norm) ** 0.5)
     else:
         w_mag = min(max_omega_rad_s, 3.0 * e_norm)
-    w_des = scale(normalize(full_err), w_mag) if e_norm > 1e-5 else ZERO
+    ff = _ff_omega_body(q, target_omega_world, target_up_world)
+    w_des = add(scale(normalize(full_err), w_mag) if e_norm > 1e-5 else ZERO, ff)
+    w_norm = norm(w_des)
+    if w_norm > max_omega_rad_s:
+        w_des = scale(w_des, max_omega_rad_s / w_norm)
     t_scale = max(1.0, float(max_torque_nm))
     raw = tuple(inertia_diag[i] * (w_des[i] - omega_body[i]) * 4.5 / t_scale for i in range(3))
     return bounded(raw), theta

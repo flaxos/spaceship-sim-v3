@@ -516,11 +516,12 @@ class ShipActor:
                     DT, self.motion, self.systems, target_state,
                     arrival_radius=float(self.manifest["objective"].get("radius_m", self.manifest["objective"].get("safe_radius_m", 25.0))),
                     arrival_speed=float(self.manifest["objective"].get("speed_mps", self.manifest["objective"].get("safe_speed_mps", 0.5))),
+                    gravity_sources=world.gravity_sources,
                 )
                 if assist_ev:
                     events.append(self.event(tick, "assist_fault", session=self.pilot.owner, seat="helm", extra={"detail": assist_ev}))
                     self.add_alert(tick, "WARNING", f"assist_{assist_ev}", f"Assist faulted: {assist_ev}")
-                    if assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout"):
+                    if assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout", "no_gravity_source"):
                         self.pilot.latch(tick, assist_ev)
             else:
                 req_throttle = self.pilot.throttle
@@ -594,6 +595,26 @@ class ShipActor:
         if impact_ev:
             self.add_alert(tick, "WARNING", impact_ev, "Collar approach speed exceeded safe capture limit")
             events.append(self.event(tick, impact_ev, session=self.pilot.owner, seat="helm"))
+
+        if world.gravity_sources and not self.docking.latched:
+            for src in world.gravity_sources:
+                if src.mu <= 0.0 or src.radius_m <= 0.0:
+                    continue
+                r_vec = sub(self.motion.position, src.position_m)
+                r = norm(r_vec)
+                if r <= src.radius_m:
+                    r_hat = normalize(r_vec, fallback=(1.0, 0.0, 0.0))
+                    self.motion.position = add(src.position_m, scale(r_hat, src.radius_m + 1.0))
+                    v_rad = dot(self.motion.velocity, r_hat)
+                    if v_rad < 0.0:
+                        self.motion.velocity = sub(self.motion.velocity, scale(r_hat, 1.15 * v_rad))
+                    self.pilot.latch(tick, "gravity_impact")
+                    self.assist.abort("gravity_impact")
+                    self.apply_incoming_hit(tick, 0.40, targeted=False, label=f"Surface impact ({src.id})", events=events)
+                    self.add_alert(tick, "CRITICAL", "gravity_impact", f"Surface collision with {src.id}")
+                    events.append(self.event(tick, "gravity_impact", session=self.pilot.owner, seat="helm", extra={"body_id": src.id}))
+                elif r <= src.radius_m * 1.25:
+                    self.add_alert(tick, "WARNING", "gravity_proximity", f"Low altitude proximity: {src.id}")
 
         for r in reasons:
             if r not in self.reasons and r in ("drive_exhausted", "rcs_exhausted", "thermal_trip", "thermal_derate", "power_limited", "cap"):

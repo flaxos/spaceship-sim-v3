@@ -76,7 +76,7 @@ class HttpJsonTranslator:
         "Translate ship bridge intent into a JSON array of 1..8 actions using ONLY allowed kinds: "
         "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive), "
         "ops (action=sensor_mode|set_policy|fire_forward|launch_countermeasure), eng_policy, service, "
-        "cruise_skip, cut, assist (mode=HOLD_ATTITUDE|KILL_VELOCITY|GOTO_TARGET|DOCK_ALIGN|FLIP_RETROGRADE|ALIGN_TARGET), "
+        "cruise_skip, cut, assist (mode=HOLD_ATTITUDE|KILL_VELOCITY|GOTO_TARGET|DOCK_ALIGN|FLIP_RETROGRADE|ALIGN_TARGET|ORBIT_HOLD), "
         "fire, sas, dock_latch, undock. Output strict JSON array with no prose."
     )
 

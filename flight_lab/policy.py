@@ -1,13 +1,25 @@
 """Deterministic Command Policy engine for Ops/Command authorization and defense."""
 import math
 
-from .motion import ZERO, angle_between_vectors, bounded, norm, normalize, rotate, rotate_inv, scale, sub
+from .motion import ZERO, add, angle_between_vectors, bounded, clamp, norm, normalize, rotate, rotate_inv, scale, sub
 
 FIXED_BORE_CONE_RAD = 0.045  # ~2.58 deg hard-fixed forward nose cone (0 deg gimbal)
+RAILGUN_SLUG_SPEED_MPS = 6000.0
 
 
-def forward_boresight(motion, tracks, preferred_id=None):
-    """Return (target_id, err_rad, err_deg, aligned) strictly against public sensor tracks."""
+def ballistic_lead_position(ship_pos, ship_vel, target_pos, target_vel=ZERO, slug_speed=RAILGUN_SLUG_SPEED_MPS):
+    """Solve two-iteration inertial intercept position for unguided fixed-forward railgun slugs."""
+    rel_v = sub(target_vel, ship_vel)
+    est_pos = target_pos
+    for _ in range(2):
+        dist = norm(sub(est_pos, ship_pos))
+        t_flight = clamp(dist / max(1.0, float(slug_speed)), 0.0, 4.0)
+        est_pos = add(target_pos, scale(rel_v, t_flight))
+    return est_pos
+
+
+def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS):
+    """Return (target_id, err_rad, err_deg, aligned) with ballistic lead strictly against public sensor tracks."""
     tid = preferred_id if (preferred_id and preferred_id in tracks and not tracks[preferred_id].get("lost")) else None
     if tid is None:
         for cid, tr in tracks.items():
@@ -20,7 +32,10 @@ def forward_boresight(motion, tracks, preferred_id=None):
     if tr.get("position_m") is None:
         return tid, None, None, False
     fwd = rotate(motion.q, (1.0, 0.0, 0.0))
-    rel = sub(tuple(tr["position_m"]), motion.position)
+    t_pos = tuple(tr["position_m"])
+    t_vel = tuple(tr.get("velocity_mps") or ZERO)
+    aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, lead_speed)
+    rel = sub(aim_pos, motion.position)
     err_rad = angle_between_vectors(fwd, rel)
     return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= FIXED_BORE_CONE_RAD
 

@@ -1,12 +1,15 @@
 """Deterministic fixed-step flight-assist controller behind pilot authority."""
 import math
 
+from .gravity import dominant_source, gravity_accel
 from .motion import (
     ZERO,
+    add,
     attitude_rate_cmd,
     attitude_torque_cmd,
     bounded,
     clamp,
+    cross,
     dot,
     norm,
     normalize,
@@ -15,6 +18,7 @@ from .motion import (
     scale,
     sub,
 )
+from .policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
 
 ASSIST_MODES = frozenset({
     "MANUAL",
@@ -24,18 +28,22 @@ ASSIST_MODES = frozenset({
     "DOCK_ALIGN",
     "FLIP_RETROGRADE",
     "ALIGN_TARGET",
+    "ORBIT_HOLD",
 })
 MAX_RATE_RAD_S = math.pi / 6.0
 
 
-def _rot_cmd(motion, systems, fwd_world, up_world=None):
+def _rot_cmd(motion, systems, fwd_world, up_world=None, target_omega_world=None):
     if getattr(systems, "physics_model", "kinematic") == "expanse_v1":
         return attitude_torque_cmd(
             motion.q, motion.omega_body, fwd_world,
             motion.inertia_diag, systems.rcs_torque_nm, MAX_RATE_RAD_S,
-            target_up_world=up_world,
+            target_up_world=up_world, target_omega_world=target_omega_world,
         )
-    return attitude_rate_cmd(motion.q, fwd_world, MAX_RATE_RAD_S, target_up_world=up_world)
+    return attitude_rate_cmd(
+        motion.q, fwd_world, MAX_RATE_RAD_S,
+        target_up_world=up_world, target_omega_world=target_omega_world,
+    )
 
 
 class FlightAssist:
@@ -85,7 +93,7 @@ class FlightAssist:
         self.eta_s = None
         self.fault_reason = reason
 
-    def compute(self, dt, motion, systems, target_state, *, arrival_radius=25.0, arrival_speed=0.5):
+    def compute(self, dt, motion, systems, target_state, *, arrival_radius=25.0, arrival_speed=0.5, gravity_sources=()):
         """Return (throttle, translation, rate, event_reason_or_none)."""
         if self.mode == "MANUAL":
             return 0.0, ZERO, ZERO, None
@@ -94,6 +102,9 @@ class FlightAssist:
         if self.max_ticks and self.active_ticks > self.max_ticks:
             self.fault("timeout")
             return 0.0, ZERO, ZERO, "timeout"
+
+        if self.mode == "ORBIT_HOLD":
+            return self._compute_orbit_hold(dt, motion, systems, gravity_sources)
 
         if self.target_id and target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
             self.fault("target_lost")
@@ -148,22 +159,30 @@ class FlightAssist:
             return 0.0, ZERO, rate, None
 
         if self.mode == "ALIGN_TARGET":
-            rate, err = _rot_cmd(motion, systems, r_hat)
-            settled = err <= 0.045 and norm(motion.omega_body) <= 0.04
+            aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, RAILGUN_SLUG_SPEED_MPS)
+            aim_rel = sub(aim_pos, motion.position)
+            r_lead = normalize(aim_rel, fallback=r_hat)
+            r_sq = dot(aim_rel, aim_rel)
+            omega_los = scale(cross(aim_rel, sub(t_vel, motion.velocity)), 1.0 / max(1.0, r_sq)) if r_sq > 1.0 else ZERO
+            rate, err = _rot_cmd(motion, systems, r_lead, target_omega_world=omega_los)
+            omega_err = norm(sub(motion.omega_body, rotate_inv(motion.q, omega_los)))
+            settled = err <= 0.045 and omega_err <= 0.04
             self.phase = "BORE_LOCK" if settled else "ALIGN"
-            if err < 0.015 and norm(motion.omega_body) < 0.02:
+            if err < 0.015 and omega_err < 0.02 and norm(omega_los) < 0.005:
                 rate = ZERO
             self.eta_s = max(0.0, err / max(0.1, MAX_RATE_RAD_S))
             self.est_fuel_kg = 0.0
             return 0.0, ZERO, rate, None
 
+        g_vec = gravity_accel(motion.position, gravity_sources) if gravity_sources else ZERO
+
         if self.mode == "KILL_VELOCITY":
-            if speed <= 0.04:
+            if speed <= 0.04 and norm(g_vec) < 0.02:
                 self.phase = "HOLD"
                 self.eta_s = 0.0
                 self.est_fuel_kg = 0.0
                 return 0.0, ZERO, ZERO, None
-            if speed <= 1.25 and rcs_avail > 0.0:
+            if speed <= 1.25 and rcs_avail > 0.0 and norm(g_vec) < 0.15:
                 self.phase = "BRAKE"
                 v_body = rotate_inv(motion.q, v_rel)
                 rcs_cmd = bounded(scale(v_body, -2.5))
@@ -178,10 +197,12 @@ class FlightAssist:
             if systems.remaining_dv_mps < speed - 0.5:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
-            brake_dir = scale(normalize(v_rel), -1.0)
+            a_des = sub(scale(v_rel, -1.0), g_vec) if g_vec != ZERO else scale(v_rel, -1.0)
+            brake_dir = normalize(a_des, fallback=scale(normalize(v_rel), -1.0))
             rate, err = _rot_cmd(motion, systems, brake_dir)
             self.phase = "ALIGN" if err > 0.1 else "BRAKE"
-            throttle = clamp(speed / max(0.1, systems.max_acceleration(dt) * 2.0), 0.15, 1.0) if err < 0.09 else 0.0
+            a_req_mag = norm(a_des) if g_vec != ZERO else speed / 2.0
+            throttle = clamp(a_req_mag / max(0.1, systems.max_acceleration(dt)), 0.15, 1.0) if (err < 0.09 and (speed > 0.04 or norm(g_vec) > 0.05)) else 0.0
             self.eta_s = speed / max(0.05, systems.max_acceleration(dt))
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
             return throttle, ZERO, rate, None
@@ -191,9 +212,9 @@ class FlightAssist:
             self.phase = "HOLD"
             self.eta_s = 0.0
             self.est_fuel_kg = 0.0
-            if speed > 0.02 and rcs_avail > 0.0:
-                v_body = rotate_inv(motion.q, v_rel)
-                return 0.0, bounded(scale(v_body, -2.0)), ZERO, None
+            if (speed > 0.02 or norm(g_vec) > 0.01) and rcs_avail > 0.0:
+                a_hover = sub(scale(v_rel, -2.0), scale(g_vec, 0.25))
+                return 0.0, bounded(rotate_inv(motion.q, a_hover)), ZERO, None
             return 0.0, ZERO, ZERO, None
 
         # Close-range precision RCS approach (also used by DOCK_ALIGN).
@@ -209,6 +230,8 @@ class FlightAssist:
             desired_along = clamp(0.10 * max(0.0, d - 2.0), 0.0, 1.4 if self.mode == "DOCK_ALIGN" else 1.5)
             desired_v = scale(r_hat, desired_along)
             dv_world = sub(desired_v, v_rel)
+            if g_vec != ZERO:
+                dv_world = sub(dv_world, scale(g_vec, 0.45))
             if norm(dv_world) > 0.02 and rcs_avail <= 0.0 and drive_avail <= 0.0:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
@@ -241,7 +264,7 @@ class FlightAssist:
                 self.eta_s = d / max(0.5, v_along)
                 return 0.0, ZERO, rate, None
             self.phase = "BRAKE"
-            a_req = (v_along ** 2) / (2.0 * max(5.0, d - 12.0))
+            a_req = (v_along ** 2) / (2.0 * max(5.0, d - 12.0)) - dot(g_vec, brake_dir)
             throttle = clamp(a_req / a_max, 0.08, 1.0)
             self.eta_s = speed / max(0.05, a_max * throttle)
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
@@ -286,6 +309,70 @@ class FlightAssist:
         self.eta_s = d / max(0.5, v_along) if v_along > 0.5 else None
         self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
         return 0.0, rcs_cmd, rate, None
+
+    def _compute_orbit_hold(self, dt, motion, systems, gravity_sources):
+        """Circularize into a Keplerian orbit around target_id or dominant GravitySource."""
+        src = dominant_source(motion.position, gravity_sources, target_id=self.target_id, allow_outside_soi=True)
+        if src is None:
+            self.fault("no_gravity_source")
+            return 0.0, ZERO, ZERO, "no_gravity_source"
+
+        drive_avail, rcs_avail, _ = systems.available_limits(dt)
+        r_vec = sub(motion.position, src.position_m)
+        r = max(1.0, norm(r_vec))
+        r_hat = scale(r_vec, 1.0 / r)
+        r_floor = max(src.radius_m * 1.45, 500.0)
+        v_radial = dot(motion.velocity, r_hat)
+        v_tan_vec = sub(motion.velocity, scale(r_hat, v_radial))
+        v_tan = norm(v_tan_vec)
+        if v_tan > 0.5:
+            t_hat = scale(v_tan_vec, 1.0 / v_tan)
+        else:
+            ref = (0.0, 1.0, 0.0) if abs(r_hat[2]) > 0.9 else (0.0, 0.0, 1.0)
+            t_hat = normalize(cross(ref, r_hat), fallback=(1.0, 0.0, 0.0))
+
+        if r > src.soi_radius_m * 0.95:
+            # Outside SOI: approach capture radius with tangential bias
+            approach_v = min(80.0, math.sqrt(src.mu / max(r_floor, src.radius_m * 3.0)))
+            v_target = add(scale(r_hat, -approach_v * 0.7), scale(t_hat, approach_v * 0.7))
+        else:
+            v_circ = math.sqrt(src.mu / max(r, r_floor))
+            v_rad_bias = clamp((r_floor - r) * 0.08, 0.0, 25.0)
+            v_target = add(scale(t_hat, v_circ), scale(r_hat, v_rad_bias))
+
+        dv_vec = sub(v_target, motion.velocity)
+        dv_mag = norm(dv_vec)
+        a_max = max(0.01, systems.max_acceleration(dt))
+        self.eta_s = dv_mag / a_max if dv_mag > 0.25 else 0.0
+        self.est_fuel_kg = (dv_mag * systems.mass_kg) / systems.main_ve
+
+        if dv_mag <= 0.25 and r >= r_floor and r <= src.soi_radius_m:
+            rate, _ = _rot_cmd(motion, systems, t_hat)
+            self.phase = "HOLD"
+            return 0.0, ZERO, rate, None
+
+        rcs_max_accel = (systems.rcs_max_n * rcs_avail) / max(1.0, systems.mass_kg)
+        if dv_mag <= 2.5 and r >= r_floor and r <= src.soi_radius_m and rcs_avail > 0.0 and rcs_max_accel > 0.05:
+            rate, _ = _rot_cmd(motion, systems, t_hat)
+            self.phase = "TRIM"
+            return 0.0, bounded(scale(rotate_inv(motion.q, dv_vec), 2.5)), rate, None
+
+        if drive_avail <= 0.0:
+            reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
+            self.fault(reason)
+            return 0.0, ZERO, ZERO, reason
+        if systems.remaining_dv_mps < dv_mag * 0.85:
+            self.fault("insufficient_fuel")
+            return 0.0, ZERO, ZERO, "insufficient_fuel"
+
+        burn_dir = normalize(dv_vec, fallback=t_hat)
+        rate, err = _rot_cmd(motion, systems, burn_dir)
+        if err > 0.10:
+            self.phase = "ALIGN"
+            return 0.0, ZERO, rate, None
+        self.phase = "BURN"
+        throttle = clamp(dv_mag / max(0.25, a_max * 2.0), 0.18, 1.0)
+        return throttle, ZERO, rate, None
 
     def snapshot_dict(self):
         return {

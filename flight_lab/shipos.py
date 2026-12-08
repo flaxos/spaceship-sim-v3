@@ -4,7 +4,7 @@ import shlex
 
 HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
-    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | hold | killvel | goto <target> | abort | "
+    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | orbit [body] | hold | killvel | goto <target> | abort | "
     "fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
@@ -49,6 +49,8 @@ def parse_line(line):
         return ("assist", {"mode": "FLIP_RETROGRADE", "target_id": None}, "helm")
     if cmd == "align" and len(args) <= 1:
         return ("assist", {"mode": "ALIGN_TARGET", "target_id": args[0] if args else None}, "helm")
+    if cmd == "orbit" and len(args) <= 1:
+        return ("assist", {"mode": "ORBIT_HOLD", "target_id": args[0] if args else None}, "helm")
     if cmd == "fire" and not args:
         return ("fire", {}, "helm")
     if cmd == "cruise" and len(args) == 1:
@@ -339,6 +341,11 @@ def parse_phrase(line):
         elif re.search(r"cruise\s*(?:at|rate)?\s*(4|8)x?", low):
             rt = int(re.search(r"cruise\s*(?:at|rate)?\s*(4|8)x?", low).group(1))
             actions.append({"kind": "cruise_skip", "params": {"rate": rt}, "required_seat": "helm", "summary": f"Safe cruise -> {rt}x"})
+            matched = True
+        elif any(k in low for k in ("hold orbit", "enter orbit", "orbit hold", "circularize")):
+            m_orb = re.search(r"(?:orbit|around)\s+([a-z0-9_]+)", low)
+            bid = m_orb.group(1) if m_orb and m_orb.group(1) not in ("hold", "orbit", "now") else None
+            actions.append({"kind": "assist", "params": {"mode": "ORBIT_HOLD", "target_id": bid}, "required_seat": "helm", "summary": f"Assist ORBIT_HOLD{' ' + bid if bid else ''}"})
             matched = True
         elif any(k in low for k in ("kill vel", "kill velocity", "match speed", "brake")):
             actions.append({"kind": "assist", "params": {"mode": "KILL_VELOCITY", "target_id": None}, "required_seat": "helm", "summary": "Assist KILL_VELOCITY"})

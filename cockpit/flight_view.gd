@@ -16,7 +16,14 @@ var _rad_port: MeshInstance3D
 var _rad_stbd: MeshInstance3D
 var _rad_mat: StandardMaterial3D
 var _plume_mat: StandardMaterial3D
-var _rcs_puff: MeshInstance3D
+var _rcs_jets: Dictionary = {}
+var _hull_corvette: Node3D
+var _hull_tug: Node3D
+var _hull_courier: Node3D
+var _hull_dmg_mat: StandardMaterial3D
+var _tether_beam: MeshInstance3D
+var _tether_mat: StandardMaterial3D
+var _gravity_nodes: Array[Dictionary] = []
 var _cockpit_rig: Node3D
 var _throttle_lever: Node3D
 var _stick_yoke: Node3D
@@ -48,13 +55,14 @@ func _ready() -> void:
 
 	_camera = Camera3D.new()
 	_camera.fov = 67.0
-	_camera.near = 0.045
-	_camera.far = 30_000.0
+	_camera.near = 0.08
+	_camera.far = 36_000.0
 	add_child(_camera)
 	_camera.make_current()
 	_make_stars()
 	_make_beacon()
 	_make_berth()
+	_make_gravity_and_tether()
 	_make_ship_and_contact()
 	_make_cockpit_rig()
 
@@ -133,6 +141,8 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_berth.visible = true
 			else:
 				_berth.visible = false
+		_update_gravity_bodies(pose, snapshot)
+		_update_tether_beam(pose, snapshot)
 		_update_contact_marker(pose, snapshot)
 		_update_projectiles(pose, snapshot)
 	_update_drive_audio(snapshot)
@@ -191,10 +201,100 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		if _rad_mat != null:
 			_rad_mat.albedo_color = Color("2a3448").lerp(Color("fd826b"), heat_t)
 
-	if _rcs_puff != null:
+	var hid := str(snapshot.get("hull_id", "lab_courier"))
+	if _hull_corvette != null:
+		_hull_corvette.visible = (hid == "corvette_escort")
+	if _hull_tug != null:
+		_hull_tug.visible = (hid == "heavy_tug")
+	if _hull_courier != null:
+		_hull_courier.visible = (hid != "corvette_escort" and hid != "heavy_tug")
+	if _hull_dmg_mat != null:
+		var subs: Variant = snapshot.get("subsystems", {})
+		var dmg_col := Color("7e8ca8")
+		if subs is Dictionary:
+			var worst := 0
+			for sk in ["drive_a", "drive_b", "reactor", "pd_turret"]:
+				var st := str(subs.get(sk, {}).get("status", "NOMINAL"))
+				if st in ["OFFLINE", "DESTROYED"]:
+					worst = maxi(worst, 2)
+				elif st == "DEGRADED":
+					worst = maxi(worst, 1)
+			dmg_col = Color("fd826b") if worst >= 2 else (Color("ffb275") if worst == 1 else Color("7e8ca8"))
+		_hull_dmg_mat.albedo_color = dmg_col
+
+	if not _rcs_jets.is_empty():
 		var rcs: Array = snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
-		var active_rcs := (absf(float(rcs[0])) + absf(float(rcs[1])) + absf(float(rcs[2]))) > 0.5
-		_rcs_puff.visible = active_rcs
+		var omega: Array = snapshot.get("omega_body_rad_s", snapshot.get("rate_rad_s", [0.0, 0.0, 0.0]))
+		var fx := float(rcs[0]) if rcs.size() >= 1 else 0.0
+		var fy := float(rcs[1]) if rcs.size() >= 2 else 0.0
+		var fz := float(rcs[2]) if rcs.size() >= 3 else 0.0
+		var ox := float(omega[0]) if omega.size() >= 1 else 0.0
+		var oy := float(omega[1]) if omega.size() >= 2 else 0.0
+		var oz := float(omega[2]) if omega.size() >= 3 else 0.0
+		_rcs_jets["fore"].visible = fx < -0.5 or absf(oy) > 0.03 or absf(oz) > 0.03
+		_rcs_jets["aft"].visible = fx > 0.5
+		_rcs_jets["stbd"].visible = fy > 0.5 or oz < -0.03
+		_rcs_jets["port"].visible = fy < -0.5 or oz > 0.03
+		_rcs_jets["ventral"].visible = fz > 0.5 or oy < -0.03 or absf(ox) > 0.03
+		_rcs_jets["dorsal"].visible = fz < -0.5 or oy > 0.03 or absf(ox) > 0.03
+
+
+func _update_gravity_bodies(pose: Dictionary, snapshot: Dictionary) -> void:
+	var gravs: Array = snapshot.get("gravity_sources", [])
+	var max_d := 22_000.0
+	var idx := 0
+	for g in gravs:
+		if not (g is Dictionary) or idx >= _gravity_nodes.size():
+			continue
+		var mu := float(g.get("mu", 0.0))
+		if mu <= 0.0:
+			continue
+		var gp_arr: Array = g.get("position_m", [0.0, 0.0, 0.0])
+		if gp_arr.size() != 3:
+			continue
+		var gp_g := Vector3(-float(gp_arr[1]), float(gp_arr[2]), -float(gp_arr[0]))
+		var rel: Vector3 = gp_g - pose.position
+		var dist := maxf(rel.length(), 1.0)
+		var vis_scale := minf(1.0, max_d / dist)
+		var pos := rel * vis_scale
+		var vis_r := maxf(1.5, float(g.get("radius_m", 1500.0)) * vis_scale)
+		var vis_soi := maxf(vis_r * 1.5, float(g.get("soi_radius_m", 32_000.0)) * vis_scale)
+		var node: Dictionary = _gravity_nodes[idx]
+		node.root.position = pos
+		node.body.scale = Vector3.ONE * vis_r
+		node.ring.scale = Vector3(vis_soi, 1.0, vis_soi)
+		node.root.visible = true
+		idx += 1
+	for j in range(idx, _gravity_nodes.size()):
+		_gravity_nodes[j].root.visible = false
+
+
+func _update_tether_beam(pose: Dictionary, snapshot: Dictionary) -> void:
+	if _tether_beam == null:
+		return
+	_tether_beam.visible = false
+	if str(snapshot.get("tether_state", "FREE")) != "ATTACHED":
+		return
+	var tid := str(snapshot.get("tether_target", ""))
+	var tracks: Dictionary = snapshot.get("tracks", {})
+	if not tracks.has(tid) or tracks[tid].get("lost", false):
+		return
+	var tp_arr: Variant = tracks[tid].get("position_m")
+	if not (tp_arr is Array and tp_arr.size() == 3):
+		return
+	var tp_g := Vector3(-float(tp_arr[1]), float(tp_arr[2]), -float(tp_arr[0]))
+	var rel: Vector3 = tp_g - pose.position
+	var length := rel.length()
+	if length <= 0.4 or length > 500.0:
+		return
+	var mid := rel * 0.5
+	var dir := rel / length
+	var q_tether := Quaternion.IDENTITY if dir.y > 0.999 else (Quaternion(Vector3.RIGHT, PI) if dir.y < -0.999 else Quaternion(Vector3.UP, dir))
+	_tether_beam.transform = Transform3D(Basis(q_tether).scaled(Vector3(1.0, length, 1.0)), mid)
+	var ratio := clampf(float(snapshot.get("tether_tension_n", 0.0)) / maxf(1.0, float(snapshot.get("tether_max_n", 450.0))), 0.0, 1.0)
+	if _tether_mat != null:
+		_tether_mat.albedo_color = Color("8de4dd").lerp(Color("fd826b"), ratio)
+	_tether_beam.visible = true
 
 
 func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
@@ -234,7 +334,6 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			var pr: Array = projs[i]
 			var p_g := Vector3(-float(pr[1]), float(pr[2]), -float(pr[0]))
 			mi.position = p_g - pose.position
-			mi.quaternion = pose.orientation
 			mi.visible = true
 		else:
 			mi.visible = false
@@ -397,15 +496,88 @@ func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, q
 	return smat
 
 
+func _make_gravity_and_tether() -> void:
+	var body_mesh := SphereMesh.new()
+	body_mesh.radius = 1.0
+	body_mesh.height = 2.0
+	body_mesh.radial_segments = 24
+	body_mesh.rings = 12
+	var body_mat := StandardMaterial3D.new()
+	body_mat.albedo_color = Color("6b6257")
+	body_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 0.996
+	ring_mesh.outer_radius = 1.004
+	ring_mesh.rings = 48
+	ring_mesh.ring_segments = 6
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.albedo_color = Color(0.55, 0.88, 0.86, 0.45)
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	for _i in range(4):
+		var groot := Node3D.new()
+		groot.visible = false
+		add_child(groot)
+		var binst := MeshInstance3D.new()
+		binst.mesh = body_mesh
+		binst.material_override = body_mat
+		groot.add_child(binst)
+		var rinst := MeshInstance3D.new()
+		rinst.mesh = ring_mesh
+		rinst.material_override = ring_mat
+		groot.add_child(rinst)
+		_gravity_nodes.push_back({"root": groot, "body": binst, "ring": rinst})
+
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.08
+	cyl.bottom_radius = 0.08
+	cyl.height = 1.0
+	_tether_mat = StandardMaterial3D.new()
+	_tether_mat.albedo_color = Color("8de4dd")
+	_tether_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_tether_beam = MeshInstance3D.new()
+	_tether_beam.mesh = cyl
+	_tether_beam.material_override = _tether_mat
+	_tether_beam.visible = false
+	add_child(_tether_beam)
+
+
 func _make_ship_and_contact() -> void:
 	_ship_rig = Node3D.new()
 	_ship_rig.visible = false
 	add_child(_ship_rig)
-	_unshaded_box(_ship_rig, Vector3(1.1, 0.9, 3.2), Vector3.ZERO, Color("7e8ca8"))
-	_unshaded_box(_ship_rig, Vector3(0.7, 0.55, 1.0), Vector3(0.0, 0.0, -2.0), Color("b3a1de"))
-	# Fixed hull-mounted spinal railgun (0 deg gimbal, bolted dead-ahead along fuselage nose)
-	_unshaded_box(_ship_rig, Vector3(0.14, 0.14, 2.5), Vector3(0.0, 0.40, -1.65), Color("8de4dd"))
+	_hull_dmg_mat = StandardMaterial3D.new()
+	_hull_dmg_mat.albedo_color = Color("7e8ca8")
+	_hull_dmg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var core_box := BoxMesh.new()
+	core_box.size = Vector3(1.1, 0.9, 3.2)
+	var core_mi := MeshInstance3D.new()
+	core_mi.mesh = core_box
+	core_mi.material_override = _hull_dmg_mat
+	_ship_rig.add_child(core_mi)
 	_unshaded_box(_ship_rig, Vector3(0.9, 0.85, 0.65), Vector3(0.0, 0.0, 1.85), Color("333b53"))
+
+	_hull_courier = Node3D.new()
+	_ship_rig.add_child(_hull_courier)
+	_unshaded_box(_hull_courier, Vector3(0.7, 0.55, 1.1), Vector3(0.0, 0.0, -2.05), Color("b3a1de"))
+	_unshaded_box(_hull_courier, Vector3(0.12, 0.12, 2.2), Vector3(0.0, 0.36, -1.45), Color("8de4dd"))
+
+	_hull_corvette = Node3D.new()
+	_hull_corvette.visible = false
+	_ship_rig.add_child(_hull_corvette)
+	_unshaded_box(_hull_corvette, Vector3(0.85, 0.65, 1.4), Vector3(0.0, 0.0, -2.2), Color("fd826b"))
+	# Fixed hull-mounted spinal railgun (0 deg gimbal, bolted dead-ahead along fuselage nose)
+	_unshaded_box(_hull_corvette, Vector3(0.16, 0.16, 2.9), Vector3(0.0, 0.42, -1.85), Color("8de4dd"))
+	_unshaded_box(_hull_corvette, Vector3(1.85, 0.18, 1.1), Vector3(0.0, -0.1, 0.9), Color("334461"))
+
+	_hull_tug = Node3D.new()
+	_hull_tug.visible = false
+	_ship_rig.add_child(_hull_tug)
+	_unshaded_box(_hull_tug, Vector3(2.5, 0.7, 1.6), Vector3(0.0, 0.0, -1.6), Color("ffb275"))
+	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(-1.1, 0.0, -0.6), Color("7e8ca8"))
+	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(1.1, 0.0, -0.6), Color("7e8ca8"))
 
 	var rmesh := BoxMesh.new()
 	rmesh.size = Vector3(1.2, 0.06, 1.8)
@@ -438,8 +610,14 @@ func _make_ship_and_contact() -> void:
 	_drive_plume.visible = false
 	_ship_rig.add_child(_drive_plume)
 
-	_rcs_puff = _unshaded_box(_ship_rig, Vector3(1.8, 0.16, 0.16), Vector3(0.0, 0.0, -1.6), Color("8de4dd"))
-	_rcs_puff.visible = false
+	_rcs_jets["fore"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.0, -2.65), Color("8de4dd"))
+	_rcs_jets["aft"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.3, 2.2), Color("8de4dd"))
+	_rcs_jets["port"] = _unshaded_box(_ship_rig, Vector3(0.7, 0.14, 0.14), Vector3(-1.05, 0.0, -1.2), Color("8de4dd"))
+	_rcs_jets["stbd"] = _unshaded_box(_ship_rig, Vector3(0.7, 0.14, 0.14), Vector3(1.05, 0.0, -1.2), Color("8de4dd"))
+	_rcs_jets["dorsal"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.7, 0.14), Vector3(0.0, 0.85, -1.2), Color("8de4dd"))
+	_rcs_jets["ventral"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.7, 0.14), Vector3(0.0, -0.85, -1.2), Color("8de4dd"))
+	for j in _rcs_jets.values():
+		j.visible = false
 
 	var target := BoxMesh.new()
 	target.size = Vector3(3.2, 2.2, 6.0)
@@ -456,10 +634,11 @@ func _make_ship_and_contact() -> void:
 	p_mat.albedo_color = Color("8de4dd")
 	p_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for _i in range(8):
-		var sbox := BoxMesh.new()
-		sbox.size = Vector3(0.28, 0.28, 12.0)
+		var psph := SphereMesh.new()
+		psph.radius = 0.55
+		psph.height = 1.1
 		var pmi := MeshInstance3D.new()
-		pmi.mesh = sbox
+		pmi.mesh = psph
 		pmi.material_override = p_mat
 		pmi.visible = false
 		add_child(pmi)

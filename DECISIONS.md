@@ -19,6 +19,7 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 | ADR-012 | S7/S8 | **Implemented locally (pending UAT / Astra review)** | Enclosed 3D cockpit canopy + `SubViewport` panel mounts + Godot LAN (`--host`/`--token`) (S7), plus declarative `hulls/*.json`, Velocity Verlet gravity, connected `sector_01`, safe cruise compression, and dock checkpoints (S8). |
 | ADR-013 | S9 | **Implemented locally (pending UAT / Astra review)** | Multi-ship fleet (`ShipActor` per hull on identical `60 Hz` rules), strict per-ship Fog-of-War snapshot & event filtering, shared sequence/token binding across `select_ship`, continuous mid-burn save/restore, and stdlib-only advisory `nl_bridge` hook. |
 | ADR-014 | S10 | **Implemented locally (pending UAT / Astra review)** | Horizon Wire `v=3` (`hello` static metadata + safe `replaceable`-coalescing keyframe/delta streaming), non-blocking off-tick local-LLM HTTP `nl_bridge` adapter (`nl_proposal` deterministic replay injection), symmetric ship-to-ship tether reaction, and `LOST` contact beacon FOW closure. |
+| ADR-015 | S11 | **Implemented locally (pending UAT / Astra review)** | Orbital autopilot `ORBIT_HOLD` + gravity feedforward assist & planetoid surface impact safety (`gravity.py`, `assist.py`, `fleet.py`), 2-iteration `6 km/s` ballistic lead solver in `forward_boresight` & `ALIGN_TARGET`, functional `[O]` HUD orbital frames, and client-side 3D planetoids/hull silhouettes/6-DOF RCS plumes/tow cable (`flight_view.gd`, `instruments.gd`). |
 
 ---
 

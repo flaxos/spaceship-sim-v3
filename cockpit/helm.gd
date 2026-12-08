@@ -300,6 +300,9 @@ func _input(event: InputEvent) -> void:
 					var tgt: Variant = _ops._selected_target if _ops != null else _buffer.latest.get("beacon_id", null)
 					_send_assist("ALIGN_TARGET", tgt)
 					return
+				KEY_J:
+					_send_assist("ORBIT_HOLD", null)
+					return
 				KEY_P:
 					_send("fire", {}, _key_id)
 					return

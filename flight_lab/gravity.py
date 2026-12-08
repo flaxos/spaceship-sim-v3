@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from .motion import ZERO, add, dot, scale, sub
+from .motion import ZERO, add, cross, dot, norm, scale, sub
 
 
 @dataclass(frozen=True)
@@ -74,3 +74,61 @@ def circular_orbit_speed(radius_m, mu):
     if radius_m <= 0.0 or mu <= 0.0:
         return 0.0
     return math.sqrt(mu / radius_m)
+
+
+def dominant_source(position, sources, target_id=None, *, allow_outside_soi=False):
+    """Return strongest active GravitySource inside SOI (or matching target_id / nearest if allowed)."""
+    active = [s for s in sources if s.mu > 0.0]
+    if not active:
+        return None
+    if target_id:
+        for s in active:
+            if s.id == target_id:
+                return s
+    best, best_score = None, -1.0
+    for s in active:
+        r = math.hypot(*sub(position, s.position_m))
+        if r <= s.soi_radius_m:
+            r_eff = max(r, s.radius_m)
+            score = s.mu / (r_eff * r_eff)
+            if score > best_score:
+                best, best_score = s, score
+    if best is not None or not allow_outside_soi:
+        return best
+    return min(active, key=lambda s: max(0.0, math.hypot(*sub(position, s.position_m)) - s.soi_radius_m))
+
+
+def orbital_summary(position, velocity, src):
+    """Compute circular speed, escape speed, energy, eccentricity, and periapsis/apoapsis vs src."""
+    r_vec = sub(position, src.position_m)
+    r = max(1.0, math.hypot(*r_vec))
+    r_hat = scale(r_vec, 1.0 / r)
+    v_rad = dot(velocity, r_hat)
+    v_tan = math.hypot(*sub(velocity, scale(r_hat, v_rad)))
+    v2 = dot(velocity, velocity)
+    v_circ = math.sqrt(src.mu / max(r, src.radius_m))
+    v_esc = math.sqrt(2.0) * v_circ
+    energy = 0.5 * v2 - src.mu / max(r, src.radius_m)
+    h_vec = cross(r_vec, velocity)
+    h2 = dot(h_vec, h_vec)
+    ecc = math.sqrt(max(0.0, 1.0 + (2.0 * energy * h2) / (src.mu * src.mu)))
+    r_p = (h2 / src.mu) / (1.0 + ecc) if h2 > 0.0 else 0.0
+    if energy < -1e-6 and ecc < 0.999999:
+        a = -src.mu / (2.0 * energy)
+        r_a = a * (1.0 + ecc)
+    else:
+        r_a = None
+    return {
+        "body_id": src.id,
+        "radius_m": r,
+        "surface_radius_m": src.radius_m,
+        "soi_radius_m": src.soi_radius_m,
+        "v_circ_mps": v_circ,
+        "v_esc_mps": v_esc,
+        "v_radial_mps": v_rad,
+        "v_tan_mps": v_tan,
+        "energy_j_kg": energy,
+        "eccentricity": ecc,
+        "periapsis_m": r_p,
+        "apoapsis_m": r_a,
+    }

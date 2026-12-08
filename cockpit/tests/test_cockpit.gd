@@ -263,24 +263,37 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._eng_screen_mat.albedo_color.r < 0.2 and fv._ops_screen_mat.albedo_color.r < 0.2, "HUD blackout dims console Eng/Ops monitors")
 	_check(fv._shipos_screen_panel.visible, "ShipOS 3D console screen remains live on HUD blackout")
 	fv.show_flight(
-		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		{"position": Vector3(-12000.0, 0.0, -42000.0), "orientation": Quaternion.IDENTITY, "beacon": Vector3(-12000.0, 0.0, -44000.0), "relative_velocity": Vector3(0, 0, -280)},
 		{
 			"v": 2, "epoch": "e", "session": "s", "tick": 1, "revision": 1,
+			"hull_id": "heavy_tug",
 			"armed": false, "mode": "manual", "dwell_ticks": 0, "finished": false,
-			"position_m": [0.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0],
-			"beacon_position_m": [2000.0, 0.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
-			"delivered": 0.0, "requested": 0.0, "available": 1.0,
-			"rcs_delivered_n": [0.0, 0.0, 0.0], "reasons": [],
-			"drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 0.0, "closing_mps": 0.0,
+			"position_m": [42000.0, 12000.0, 0.0], "velocity_mps": [280.0, 0.0, 0.0],
+			"beacon_position_m": [44000.0, 12000.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
+			"requested": 0.0, "available": 1.0, "delivered": 0.0, "delivered_n": 0.0,
+			"rcs_requested": [0.0, 1.0, 0.0], "rcs_delivered_n": [0.0, 200.0, 0.0], "reasons": [],
+			"omega_body_rad_s": [0.0, 0.0, 0.0],
+			"drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 280.0, "closing_mps": 0.0,
+			"tether_state": "ATTACHED", "tether_target": "opfor", "tether_tension_n": 210.0, "tether_max_n": 450.0,
+			"boresight_target_id": "opfor", "boresight_err_deg": 4.2, "boresight_aligned": false, "railgun_ammo": 12,
+			"gravity_sources": [{"id": "ceres_rock", "position_m": [42000.0, 22000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
+			"subsystems": {"drive_a": {"status": "NOMINAL"}, "drive_b": {"status": "DEGRADED"}, "reactor": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}},
 			"tracks": {
-				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [2500.0, 0.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
+				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "lock_quality": "LOCKED", "position_m": [42018.0, 12000.0, 0.0], "velocity_mps": [0.0, 140.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
 				"silent": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [3000.0, 0.0, 0.0]},
 			},
-			"projectiles": [[1000.0, 0.0, 0.0]],
-			"salvos": [[500.0, 0.0, 0.0]],
+			"projectiles": [[43000.0, 12000.0, 0.0]],
+			"salvos": [[42500.0, 12000.0, 0.0]],
 		},
 		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 0.0, "rate": [0.0, 0.0, 0.0]}, "mapping": "", "activity": ""}
 	)
 	_check(fv._track_rigs[0].visible and not fv._track_rigs[1].visible, "3D track rig renders visible vessel and hides lost Fog-of-War contact")
 	_check(fv._salvo_meshes[0].visible and fv._proj_meshes[0].visible, "3D projectiles and salvos render cleanly")
+	_check(fv._hull_tug.visible and not fv._hull_corvette.visible, "hull-specific 3D silhouette toggles cleanly")
+	_check(fv._gravity_nodes[0].root.visible, "3D gravity body & SOI ring render cleanly")
+	_check(fv._tether_beam.visible, "3D tow tether beam renders when ATTACHED")
+	_check(fv._rcs_jets["stbd"].visible, "6-DOF RCS thruster plume activates on lateral force")
+	fv.instruments.orbit_frame = "BODY_ORBIT"
+	fv.instruments.queue_redraw()
+	await process_frame
 	fv.queue_free()

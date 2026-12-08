@@ -181,18 +181,37 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			_label("FIXED RAIL (0° GMB) · %d SLUGS" % ammo, nose + Vector2(-84, 68), 10, MUTED, true)
 	if _pose.is_empty():
 		return
+	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
+	var ship_vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
+	var gravs: Array = _snapshot.get("gravity_sources", [])
 	var marker_bounds := Rect2(127, 143, view.x - 254, dashboard_y - 170)
 	var beacon: Vector3 = _pose.beacon - _pose.position
 	if not beacon.is_zero_approx():
 		var target := _project(beacon, marker_bounds, nose)
 		_marker(target, AMBER, "BEACON", false)
-	var relative_velocity: Vector3 = _pose.relative_velocity
-	if relative_velocity.length_squared() > 0.000001:
-		var velocity := _project(relative_velocity, marker_bounds, nose)
-		_marker(velocity, TEAL, "REL VEL", true)
-		if _snapshot.get("speed_mps", 0.0) > 1.0:
-			var retro := _project(-relative_velocity, marker_bounds, nose)
-			_marker(retro, LAVENDER, "RETRO FLIP", true)
+	var vel_vec: Vector3 = _pose.relative_velocity
+	var vel_label := "REL VEL"
+	var retro_label := "RETRO FLIP"
+	if orbit_frame == "SECTOR_INERTIAL":
+		vel_vec = _sim_to_godot_vec(ship_vel)
+		vel_label = "SEC VEL"
+		retro_label = "SEC RETRO"
+	elif orbit_frame == "BODY_ORBIT":
+		var dom := _dominant_gravity_source(ship_pos, gravs)
+		if not dom.is_empty():
+			var gp := _to_vec3(dom.get("position_m", [0.0, 0.0, 0.0]))
+			var b_dir := _sim_to_godot_vec(gp - ship_pos)
+			if not b_dir.is_zero_approx():
+				_marker(_project(b_dir, marker_bounds, nose), LAVENDER, str(dom.get("id", "BODY")).to_upper(), false)
+		vel_vec = _sim_to_godot_vec(ship_vel)
+		vel_label = "ORB PRO"
+		retro_label = "ORB RET"
+	if vel_vec.length_squared() > 0.000001:
+		var velocity := _project(vel_vec, marker_bounds, nose)
+		_marker(velocity, TEAL, vel_label, true)
+		if vel_vec.length() > 1.0:
+			var retro := _project(-vel_vec, marker_bounds, nose)
+			_marker(retro, LAVENDER, retro_label, true)
 	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
@@ -202,6 +221,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		draw_circle(nose + Vector2(lat, 0.0), 4.0, box_color)
 		_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
 	var tracks: Dictionary = _snapshot.get("tracks", {})
+	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		if tr.get("kind") in ["ship", "hostile"]:
@@ -218,46 +238,113 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					_marker(tproj, col, "%s [%s]" % [str(tid).to_upper(), qual], false)
 					if qual == "COARSE":
 						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
-	var gravs: Array = _snapshot.get("gravity_sources", [])
+					if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
+						var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
+						var tp := _to_vec3(p_raw)
+						var t_flight := clampf((tp - ship_pos).length() / 6000.0, 0.0, 4.0)
+						var lead_sim := tp + (tv - ship_vel) * t_flight
+						var lead_g := _sim_to_godot_vec(lead_sim)
+						var lead_dir: Vector3 = lead_g - _pose.position
+						if not lead_dir.is_zero_approx():
+							var lproj := _project(lead_dir, marker_bounds, nose)
+							draw_line(tproj.at, lproj.at, Color(col.r, col.g, col.b, 0.45), 1.0, true)
+							draw_arc(lproj.at, 7.0, 0.0, TAU, 16, col, 1.4, true)
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
 
 
+func _to_vec3(arr: Variant) -> Vector3:
+	if arr is Array and arr.size() == 3:
+		return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+	return Vector3.ZERO
+
+
+func _sim_to_godot_vec(v: Vector3) -> Vector3:
+	return Vector3(-v.y, v.z, -v.x)
+
+
+func _dominant_gravity_source(pos: Vector3, gravs: Array) -> Dictionary:
+	var best: Dictionary = {}
+	var best_score := -1.0
+	for g in gravs:
+		if g is Dictionary:
+			var mu := float(g.get("mu", 0.0))
+			if mu <= 0.0:
+				continue
+			var gp := _to_vec3(g.get("position_m", [0.0, 0.0, 0.0]))
+			var r := (pos - gp).length()
+			if r <= float(g.get("soi_radius_m", 0.0)):
+				var re := maxf(r, float(g.get("radius_m", 1.0)))
+				var sc := mu / (re * re)
+				if sc > best_score:
+					best_score = sc
+					best = g
+	return best
+
+
 func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 	# Purely client-side visual trajectory predictor using public snapshot & static gravity_sources
-	var p_raw: Array = _snapshot.get("position_m", [0.0, 0.0, 0.0])
-	var v_raw: Array = _snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
-	var pos := Vector3(float(p_raw[0]), float(p_raw[1]), float(p_raw[2]))
-	var vel := Vector3(float(v_raw[0]), float(v_raw[1]), float(v_raw[2]))
-	if vel.length_squared() < 0.25:
+	var pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
+	var vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
+	var ref_vel := _to_vec3(_snapshot.get("beacon_velocity_mps", [0.0, 0.0, 0.0])) if orbit_frame == "TARGET_REL" else Vector3.ZERO
+	var dt_pred := 6.0 if orbit_frame == "BODY_ORBIT" else 8.0
+	var steps := 16 if orbit_frame == "BODY_ORBIT" else 6
+	var frame_vel := vel - ref_vel
+	var orbit_tag := ""
+	if orbit_frame == "BODY_ORBIT":
+		var dom := _dominant_gravity_source(pos, gravs)
+		if not dom.is_empty():
+			var gp := _to_vec3(dom.get("position_m", [0.0, 0.0, 0.0]))
+			var mu := float(dom.get("mu", 0.0))
+			var rv := pos - gp
+			var r := maxf(rv.length(), float(dom.get("radius_m", 1.0)))
+			var v_circ := sqrt(mu / r)
+			var energy := 0.5 * vel.length_squared() - mu / r
+			var h_sq := rv.cross(vel).length_squared()
+			var ecc := sqrt(maxf(0.0, 1.0 + (2.0 * energy * h_sq) / (mu * mu)))
+			if energy < -1e-6 and ecc < 0.999999:
+				var sma := -mu / (2.0 * energy)
+				var rp_km := (sma * (1.0 - ecc)) / 1000.0
+				var ra_km := (sma * (1.0 + ecc)) / 1000.0
+				orbit_tag = " · v %.1f/%.1fm/s · PE %.1f AP %.1fkm" % [vel.length(), v_circ, rp_km, ra_km]
+			else:
+				orbit_tag = " · v %.1f/%.1fm/s · ESCAPE" % [vel.length(), v_circ]
+	if frame_vel.length_squared() < 0.04 and gravs.is_empty():
+		_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(28, 118), 10, LAVENDER, true)
 		return
 	var cur_p := pos
 	var cur_v := vel
 	var pts: PackedVector2Array = []
-	for _step in range(5):
-		var acc := Vector3.ZERO
-		for g in gravs:
-			if g is Dictionary:
-				var gp_arr: Array = g.get("position_m", [0.0, 0.0, 0.0])
-				var gp := Vector3(float(gp_arr[0]), float(gp_arr[1]), float(gp_arr[2]))
-				var rel_g := gp - cur_p
-				var r := rel_g.length()
-				var mu := float(g.get("mu", 0.0))
-				if mu > 0.0 and r <= float(g.get("soi_radius_m", 0.0)) and r > 1.0:
-					var re := maxf(r, float(g.get("radius_m", 1.0)))
-					acc += rel_g * (mu / (re * re * r))
-		cur_v += acc * 8.0
-		cur_p += cur_v * 8.0
-		var disp_sim := cur_p - pos
-		var disp_g := Vector3(-disp_sim.y, disp_sim.z, -disp_sim.x)
+	for step_i in range(steps):
+		var acc0 := _gravity_acc_at(cur_p, gravs)
+		var p_next := cur_p + cur_v * dt_pred + 0.5 * acc0 * (dt_pred * dt_pred)
+		var acc1 := _gravity_acc_at(p_next, gravs)
+		cur_v += 0.5 * (acc0 + acc1) * dt_pred
+		cur_p = p_next
+		var disp_sim := (cur_p - ref_vel * (float(step_i + 1) * dt_pred)) - pos
+		var disp_g := _sim_to_godot_vec(disp_sim)
 		if disp_g.length_squared() > 1.0:
 			var pr := _project(disp_g, bounds, nose)
 			if not pr.behind:
 				pts.push_back(pr.at)
-				draw_circle(pr.at, 3.0, LAVENDER)
+				draw_circle(pr.at, 2.5, LAVENDER)
 	if pts.size() >= 2:
-		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.65), 1.2)
-	_label("FRAME %s [O]" % orbit_frame, Vector2(28, 118), 10, LAVENDER, true)
+		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.7), 1.3)
+	_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(28, 118), 10, LAVENDER, true)
+
+
+func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
+	var acc := Vector3.ZERO
+	for g in gravs:
+		if g is Dictionary:
+			var gp := _to_vec3(g.get("position_m", [0.0, 0.0, 0.0]))
+			var rel_g := gp - pos
+			var r := rel_g.length()
+			var mu := float(g.get("mu", 0.0))
+			if mu > 0.0 and r <= float(g.get("soi_radius_m", 0.0)) and r > 1.0:
+				var re := maxf(r, float(g.get("radius_m", 1.0)))
+				acc += rel_g * (mu / (re * re * r))
+	return acc
 
 
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
@@ -415,7 +502,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
-		_label("B FLIP  N ALIGN  P RAIL  O FRM  %s(Y)  V HUD" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		_label("B FLIP  N ALIGN  J ORB  P RAIL  O FRM  %s(Y)" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
