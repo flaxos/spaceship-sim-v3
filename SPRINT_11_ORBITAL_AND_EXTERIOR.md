@@ -1,6 +1,6 @@
 # Sprint 11 · Orbital Autopilot, Ballistic Lead & 3D Exterior / HUD Fidelity
 
-Status: **ACTIVE SPRINT (Horizon Stage 3 · `ORBIT_HOLD` orbital stationkeeping & gravity surface impact safety, gravity-compensated assist, ballistic railgun lead solver for high-speed intercepts, functional `[O]` HUD orbital frames & lead pipper, and 3D exterior hulls/planetoids/6-DOF RCS plumes/tow cable per [DECISIONS.md](DECISIONS.md) `ADR-015` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **IMPLEMENTED LOCALLY (`2b4da97`; Horizon Stage 3 · `ORBIT_HOLD` orbital stationkeeping & gravity surface impact safety, gravity-compensated assist, ballistic railgun lead + LOS angular-rate feedforward for high-speed intercepts, functional `[O]` HUD orbital frames & lead pipper, and 3D exterior hulls/planetoids/6-DOF RCS plumes/tow cable per [DECISIONS.md](DECISIONS.md) `ADR-015` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md); human UAT / HOTAS / Astra contract review pending).**
 
 ## 1. Outcome & Scope
 Close the remaining orbital flight, fast-target gunnery, and 3D cockpit/exterior fidelity gaps purely within authoritative Python + GDScript without changing the NDJSON wire schema or adding external dependencies:
