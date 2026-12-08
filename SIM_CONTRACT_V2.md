@@ -1,0 +1,63 @@
+# Simulation & Wire Contract Addendum (`v=2` Active & `v=3` Phase 2 Target)
+
+Pairs with [SIM_CONTRACT.md](SIM_CONTRACT.md) (Sprint 1 frozen `v=1` baseline). Part 1 documents the exact **`v=2`** runtime implemented in [simulation.py](flight_lab/simulation.py), [wire.py](flight_lab/wire.py), [systems.py](flight_lab/systems.py), [stations.py](flight_lab/stations.py), [docking.py](flight_lab/docking.py), [sensors.py](flight_lab/sensors.py), and [policy.py](flight_lab/policy.py). Part 2 defines the additive **`v=3` (`Sprint 6–8`)** Phase 2 extension locked under [ADR-008..012](DECISIONS.md) (not yet implemented in code).
+
+---
+
+## Part 1 · Active `v=2` Runtime Contract (`Sprints 2–5`)
+
+### 1.1 Fixed `60 Hz` Tick Order (`Simulation.step`)
+`flight_lab_01` continues running [engine.py](flight_lab/engine.py) (`v=1`) untouched. All other scenarios run [simulation.py](flight_lab/simulation.py) (`v=2`) at `DT = 1/60 s` (`HZ = 60`) in a single deterministic pass:
+1. Advance `self.tick += 1`; update contact positions (`contacts[*].position_m += velocity_mps * DT`), update berth pose if attached, trigger scheduled scenario `faults` (`thermal_spike`, `hud_trip`), advance hostile cooldowns & active `salvos`, and refresh initial `self.tracks` via [sensors.py](flight_lab/sensors.py).
+2. Arbitrate disconnects, backlog/wall expiry (`wall_expired`), authenticators (`auth`), seat management (`claim`, `release`, `switch_seat`, `handoff_offer`, `handoff_accept`), ShipOS parser actions (`parse_line`), and pilot/crew requests inside `StationManager.resolve(...)`.
+3. Apply accepted discrete actions (`abort_assist`, `manual_input_takeover`, `assist`, `_apply_engineering`, `_apply_ops`, `dock_latch`, `undock`, `alert_ack`, `shipos_*`). Mutations affecting `breaker` (`sensors`), `bus_split`, `sensor_mode`, or `SILENT_COAST` immediately call `_refresh_tracks()`.
+4. Step `CommandPolicy.step(...)` (`SILENT_COAST`, `DEFEND_POINT` PD intercept, `EVADE_INCOMING` RCS vector, `ENGAGE_AUTHORIZED` fire & target hit events) independently of Helm manual arming (`evade_rcs` applies to thrusters only when `pilot.armed` and `not docking.latched`).
+5. Compute propulsion availability (`ShipSystems.available_limits(DT)`), resolve either `docked_latched` pose lock, `pilot.armed` flight (`FlightAssist` or manual inputs + `evade_rcs`), or cut/unarmed zero-thrust integration (`Motion.advance`), then debit propellant, thermal balance, and PD capacitor (`step_after_forces`).
+6. Evaluate `DockingController.evaluate`, emit threshold transitions into `self.reasons`, and evaluate scenario `objective` (`beacon_dwell`, `rescue_hold`, `dock_or_abort`, `encounter_survive_or_neutralize`). Snapshot reads remain pure.
+
+### 1.2 Coupled Systems & Propellant Laws ([systems.py](flight_lab/systems.py))
+- **Dynamic mass (`kg`):** `mass_kg = dry_mass_kg + max(0.0, main_fuel_kg) + max(0.0, rcs_fuel_kg)` (`850 + 120 + 30 = 1000.0 kg` nominal). Δv estimate follows Tsiolkovsky: `main_ve * ln(mass_kg / (dry_mass_kg + rcs_fuel_kg))`.
+- **Power bus (`reactor_max_mw = 10.0`):** `usable_mw = max(0.0, reactor_max_mw * reactor_cap - avionics_mw)` (`avionics_mw = 0.5`). Splits normalize across `VALID_BUS_KEYS = ("drive", "rcs", "coolant", "sensors", "pd")`.
+- **Thermal model:** `t_warn_k = 650.0`, `t_trip_k = 850.0`, `t_reset_k = 550.0`. Cooling scales by `bus_coolant_mw` and `radiator_mode` (`BALANCED | DRIVE_PRIORITY | COOL_PURGE`). Exceeding `t_trip_k` latches `thermal_trip = True` until cooled below `t_reset_k` and explicitly reset (`breaker drive reset` / `bank <a|b> reset`).
+- **Dual drive banks (`a`, `b`):** `VALID_BANK_STATES = {"NOMINAL", "DEGRADED", "TRIPPED", "ISOLATED"}`. Each contributes `0.5` rated thrust (`500 N` nominal; total `1,000 N`).
+
+### 1.3 Wire `v=2` Framing & Message Schema ([wire.py](flight_lab/wire.py))
+Shared NDJSON limits from `v=1` remain enforced (`MAX_LINE_BYTES = 16 KiB`, strict UTF-8 JSON object without duplicate keys, finite floats only, unknown/missing field rejection, `15`-tick / `250 ms` dead-man watchdog, stalled-reader drop).
+
+- **Client requests (`ENVELOPE_FIELDS | V2_EXTRA_FIELDS[type]`):**
+  - Core motion & authority: `claim(seat)`, `release(seat)`, `switch_seat(seat)`, `handoff_offer(seat, to_session)`, `handoff_accept(seat)`, `auth(token)`, `input(DEMAND)`, `arm(DEMAND)`, `cut()`.
+  - Assist & docking: `assist(mode, target_id)`, `abort_assist()`, `dock_latch()`, `undock()`.
+  - Station & backup: `shipos(line)`, `engineering(action, params)`, `ops(action, params)`, `alert_ack(target)`.
+- **Public snapshot contract (`Simulation.snapshot()`):**
+  - Motion & frame: `v=2`, `epoch`, `tick`, `revision`, `sim_time_s`, `fixture`, `seed`, `ship_id`, `position_m`, `velocity_mps`, `q` (`[w,x,y,z]`), `rate_rad_s`, `beacon_id`, `beacon_position_m`, `beacon_velocity_mps`, `range_m`, `closing_mps`, `speed_mps`, `dwell_ticks`.
+  - Seats & propulsion: `mode`, `owner`, `seat_owners`, `enabled_seats`, `solo_mode`, `armed`, `neutral_ready`, `last_applied_seq`, `requested`, `available`, `delivered`, `delivered_n`, `rcs_requested`, `rcs_delivered_n`, `drive_s`, `rcs_s`, `reasons`.
+  - Systems (`systems.snapshot_dict()`): `mass_kg`, `dry_mass_kg`, `main_fuel_kg`, `rcs_fuel_kg`, `remaining_dv_mps`, `reactor_cap`, `reactor_mw`, `bus_split`, `bus_drive_mw`, `bus_coolant_mw`, `bus_sensors_mw`, `bus_pd_mw`, `radiator_mode`, `drive_temp_k`, `t_warn_k`, `t_trip_k`, `thermal_limit`, `thermal_trip`, `overdrive`, `hud_bus_online`, `sensors_online`, `pd_capacitor_mj`, `pd_ammo`, `banks`.
+  - Assist, Docking, Sensors & Policy: `assist_mode`, `plan_id`, `assist_phase`, `target_id`, `eta_s`, `est_fuel_kg`, `assist_fault`, `dock_state`, `berth_id`, `berth_position_m`, `dock_metrics`, `sensor_mode`, `sensor_health`, `tracks`, `salvos`, `policy`, `policy_target`, `policy_authorizer`, `policy_seat`, `policy_status`, `policy_shots`, `policy_intercepts`, `alerts`, `finished`, `outcome`, `debrief`.
+- **Per-peer private projection fields (`Server._view`):** `held_seats`, `role` (compatibility alias `"pilot"` when holding `"helm"`, `"observer"` otherwise), and per-session `acks`. All connected stations see identical public ship state on identical `revision`.
+
+---
+
+## Part 2 · Target `v=3` Phase 2 Extension (`Sprints 6–8`, Proposed Specs)
+
+> **Backwards-compatibility rule:** `flight_lab_01` stays `v=1`; existing S2–S5 scenario manifests (`flight_lab_02`, `last_berth_01`, `tutorial_01`, `rescue_01`, `encounter_01`) continue loading with `v=2` deterministic behavior unless updated or launched under an explicit Phase 2 manifest/hull (`"protocol_version": 3`).
+
+### 2.1 Rotational Inertia & Torch Kinematics (`ADR-008`)
+- **State additions in `Motion`:** `angular_velocity_body` (`ω_b` in `rad/s`), `inertia_diag_kg_m2` (`[Ix, Iy, Iz]`), and derived instantaneous acceleration magnitude `accel_g = |a_world| / 9.80665`.
+- **Rotation law (`dt = 1/60 s`):**
+  - Given dimensionless pilot/assist rate demand `u_rot ∈ [-1,1]^3` and `sas_enabled`:
+    - When `sas_enabled == True` and `|u_rot| < eps`, torque opposes `ω_b` smoothly up to `max_rcs_torque_nm` until stopped (`|ω_b| < 1e-4 rad/s`).
+    - Otherwise target body rate `ω_target = u_rot * max_rate_rad_s` drives bounded PID torque `τ_cmd`, clamped by available `rcs_avail` and actual remaining `rcs_fuel_kg` via `dm_rot = (|τ_actual| / rcs_moment_arm_m) * dt / rcs_ve`.
+    - Semi-implicit Euler update in body frame: `ω̇_b = I^{-1} (τ_actual - ω_b × (I ω_b))`, `ω_b' = ω_b + ω̇_b dt`, followed by exact unit-quaternion increment `q' = normalize(q ⊗ dq(ω_avg * dt))`.
+- **Expanse Torch Scale (`hull` overrideable):** High-Isp torch hulls scale rated thrust (`0.5G–2.5G`, e.g., `10–25 kN` on `1,000 kg` or proportional for larger `hulls/*.json`) with tuned `main_ve` (`15,000–40,000 m/s`) for `20–150 km` brachistochrone legs without changing the fixed `60 Hz` authority loop.
+
+### 2.2 Subsystems, Thermal Stealth & Tethers (`ADR-009`, `ADR-011`)
+- **Symmetric subsystem table (player & trackable NPC hulls):** Replaces `hp` integer counters with named physical subsystems:
+  - `drive_a`, `drive_b`, `reactor`, `radiators`, `sensors`, `pd_turret`, `rcs_quad` — each holding `health ∈ [0.0, 1.0]`, `status ∈ {NOMINAL, DEGRADED, OFFLINE, DESTROYED}`, `temp_k`, and `stress`.
+  - Hull `mission_kill` evaluates true when `drive_a == DESTROYED and drive_b == DESTROYED` or `reactor == DESTROYED`; NPC surrender/disable ends active combat without an HP counter.
+- **Retractable radiators & heat soak:** `radiator_deployed: bool`. Retracting lowers IR emission multiplier dramatically (enabling `SILENT_COAST` cold running) while routing rejected reactor/drive heat into `heatsink_temp_k` (capped by `heatsink_max_k`, triggering `heat_soak_trip` if not vented/deployed in time).
+- **Physical tow/salvage tether:** `tether_request(target_id)` / `tether_release()` wires a finite-length elastic-damped constraint (`length_m`, `max_tension_n`) when inside capture envelope, transmitting tow force to both hulls and altering effective mass/torque during `rescue_01` recovery burns.
+
+### 2.3 Wire `v=3` Additions (`Sprints 6–8`)
+- **New requests (`V3_EXTRA_FIELDS`):** `sas_toggle(enabled)`, `radiator_deploy(deployed)`, `tether(action, target_id)`, `eng_policy(policy)`, `chat(text)`, `phrase_draft(line)`, `phrase_confirm(draft_id)`, `sector_order(action, params)`, `cruise_skip(confirm)`.
+- **New snapshot fields (`v=3`):** `hull_id`, `omega_body_rad_s`, `accel_g`, `crew_stress`, `sas_enabled`, `radiator_deployed`, `heatsink_temp_k`, `ir_signature_kw`, `subsystems`, `tether_state`, `eng_policy`, `chat_log`, `draft_plan`, `sector_state`, `contract_state`, `orbit_ref`.
+- **Replay parity guarantee:** `v=3` deterministic logs replay bit-for-bit across `flight_lab.replay` and `30/120 FPS` attached Godot clients identically to `v=1` and `v=2`.
