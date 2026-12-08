@@ -4,11 +4,12 @@ import uuid
 
 from .assist import FlightAssist
 from .docking import Berth, DockingController
-from .motion import ZERO, add, bounded, clamp, norm, normalize, rotate, rotate_inv, scale, sub
-from .policy import CommandPolicy
+from .motion import ZERO, add, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
+from .policy import CommandPolicy, forward_boresight
 from .scenarios import load_scenario
 from .sensors import SensorSuite
-from .shipos import HELP_TEXT, format_status
+from .shipos import HELP_TEXT, build_draft_plan, format_status
+from .standby import EngineeringStandby
 from .stations import StationManager
 from .subsystems import SubsystemSet
 from .systems import DriveBank, ShipSystems
@@ -57,6 +58,8 @@ class Simulation:
             physics_model=str(ship_cfg.get("physics_model", "kinematic")),
             rcs_torque_nm=float(ship_cfg.get("rcs_torque_nm", 240.0)),
             max_safe_g=float(ship_cfg.get("max_safe_g", 1.5)),
+            railgun_ammo=int(ship_cfg.get("railgun_ammo", 12)),
+            railgun_recoil_ns=float(ship_cfg.get("railgun_recoil_ns", 180.0)),
             banks=banks,
             **(dict(bus_split=dict(bus_split)) if bus_split else {}),
         )
@@ -80,6 +83,12 @@ class Simulation:
         self.docking = DockingController(berth)
         self.sensors = SensorSuite(seed=self.seed)
         self.policy = CommandPolicy()
+        self.eng_standby = EngineeringStandby()
+        self.chat_log = []
+        self.chat_seq = 0
+        self.draft_seq = 0
+        self.draft_plans = {}
+        self.last_draft = None
 
         self.contacts = []
         for idx, c in enumerate(self.manifest["contacts"]):
@@ -100,6 +109,8 @@ class Simulation:
         self.faults = [dict(f, triggered=False) for f in self.manifest.get("faults", ())]
         self.salvos = []
         self.salvo_seq = 0
+        self.projectiles = []
+        self.proj_seq = 0
         self.countermeasures = []
         self.cm_seq = 0
         self.player_hit_seq = 0
@@ -157,6 +168,49 @@ class Simulation:
         for c in self.contacts:
             if c["id"] == cid:
                 return c
+        return None
+
+    def _resolve_target_id(self, mode, target_id):
+        if target_id:
+            return target_id
+        if mode == "ALIGN_TARGET":
+            if self.policy.target_id:
+                return self.policy.target_id
+            for cid, tr in self.tracks.items():
+                if tr.get("hostile") and not tr.get("lost"):
+                    return cid
+        return self._primary_target_id()
+
+    def _fire_forward_railgun(self, session, seat, events):
+        """Launch a ballistic spinal slug strictly along fixed hull +X nose (0 deg gimbal)."""
+        if self.docking.latched:
+            return "docked_latched"
+        if self.subsystems.node("pd_turret").status == "DESTROYED":
+            return "weapon_destroyed"
+        if self.systems.railgun_ammo <= 0:
+            return "out_of_ammo"
+        if self.systems.pd_capacitor_mj < 2.5:
+            return "capacitor_low"
+        if self.policy.engage_cooldown_ticks > 0:
+            return "weapon_cycling"
+        self.systems.railgun_ammo -= 1
+        self.systems.pd_capacitor_mj -= 2.5
+        self.policy.engage_cooldown_ticks = 35
+        self.policy.shots_fired += 1
+        self.proj_seq += 1
+        fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
+        vel = add(self.motion.velocity, scale(fwd, 6000.0))
+        self.projectiles.append({
+            "id": f"slug_{self.proj_seq}",
+            "position_m": list(self.motion.position),
+            "velocity_mps": list(vel),
+            "ttl": 90,
+            "damage": 0.65,
+            "active": True,
+        })
+        dv = -self.systems.railgun_recoil_ns / max(1.0, self.systems.mass_kg)
+        self.motion.velocity = add(self.motion.velocity, scale(fwd, dv))
+        events.append(self._event("railgun_fired", session=session, seat=seat, extra={"slug_id": f"slug_{self.proj_seq}"}))
         return None
 
     def _step_environment(self, events):
@@ -245,6 +299,42 @@ class Simulation:
                 events.append(self._event("salvo_impact", extra={"subsystem": hit_key}))
         self.salvos = [s for s in self.salvos if s["active"]]
 
+        # Advance unguided ballistic forward railgun slugs along their fixed launch ray
+        for p in self.projectiles:
+            if not p["active"]:
+                continue
+            prev_pos = tuple(p["position_m"])
+            new_pos = tuple(prev_pos[i] + p["velocity_mps"][i] * DT for i in range(3))
+            p["position_m"] = list(new_pos)
+            p["ttl"] -= 1
+            seg = sub(new_pos, prev_pos)
+            seg_sq = dot(seg, seg)
+            for c in self.contacts:
+                subs = c.get("subsystems")
+                if not (c.get("hostile") and subs and not subs.mission_kill()):
+                    continue
+                c_pos = tuple(c["position_m"])
+                t = clamp(dot(sub(c_pos, prev_pos), seg) / max(1e-9, seg_sq), 0.0, 1.0)
+                closest = add(prev_pos, scale(seg, t))
+                if norm(sub(c_pos, closest)) <= 55.0:
+                    p["active"] = False
+                    hit_key, hit_node = subs.apply_hit(self.npc_hit_seq + 1, damage=p["damage"], targeted=True)
+                    self.npc_hit_seq += 1
+                    events.append(self._event("target_subsystem_hit", extra={
+                        "target_id": c["id"], "subsystem": hit_key, "status": hit_node["status"],
+                    }))
+                    if subs.node("drive_a").status in ("OFFLINE", "DESTROYED") or subs.node("drive_b").status in ("OFFLINE", "DESTROYED"):
+                        c["velocity_mps"] = [v * 0.5 for v in c["velocity_mps"]]
+                    if subs.mission_kill():
+                        c["hostile"] = False
+                        c["velocity_mps"] = [0.0, 0.0, 0.0]
+                        self._add_alert("INFO", "target_neutralized", f"Contact {c['id']} mission-killed ({hit_key} {hit_node['status']})")
+                        events.append(self._event("target_neutralized", extra={"target_id": c["id"], "subsystem": hit_key}))
+                    break
+            if p["ttl"] <= 0:
+                p["active"] = False
+        self.projectiles = [p for p in self.projectiles if p["active"]]
+
     def _event(self, reason, session=None, seat=None, extra=None):
         ev = {
             "v": VERSION_V2, "type": "event", "epoch": self.epoch,
@@ -287,9 +377,9 @@ class Simulation:
                     events.append(self._event("manual_takeover", session=self.pilot.owner, seat="helm"))
             elif kind == "assist":
                 mode = act["mode"].upper()
-                target_id = act["target_id"] or self._primary_target_id()
+                target_id = self._resolve_target_id(mode, act["target_id"])
                 ack = ack_lookup.get((act["session"], act["seq"]))
-                if mode in ("GOTO_TARGET", "DOCK_ALIGN"):
+                if mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
                     tr = self.tracks.get(target_id)
                     if tr is None or tr.get("lost"):
                         if ack:
@@ -303,6 +393,11 @@ class Simulation:
                     continue
                 events.append(self._event("assist_engaged", session=act["session"], seat="helm",
                                           extra={"assist_mode": self.assist.mode, "target_id": target_id}))
+            elif kind == "fire":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = self._fire_forward_railgun(act["session"], "helm", events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
             elif kind == "engineering":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 err = self._apply_engineering(act["action"], act["params"], act["session"])
@@ -314,7 +409,7 @@ class Simulation:
                                               extra={"action": act["action"]}))
             elif kind == "ops":
                 ack = ack_lookup.get((act["session"], act["seq"]))
-                err = self._apply_ops(act["action"], act["params"], act["session"])
+                err = self._apply_ops(act["action"], act["params"], act["session"], events)
                 if err:
                     if ack:
                         ack.update(status="denied", reason=err)
@@ -373,10 +468,92 @@ class Simulation:
                 lines = [f"[{a['id']}] {a['severity']} {a['code']}: {a['text']} ({'ACK' if a['acked'] else 'NEW'})" for a in self.alerts]
                 events.append(self._event("shipos_reply", session=act["session"],
                                           extra={"seq": act["seq"], "text": "\n".join(lines) if lines else "No active alerts"}))
+            elif kind == "eng_claimed":
+                yielded = self.eng_standby.yield_on_human_claim()
+                if yielded:
+                    self._add_alert("INFO", "eng_standby_yielded", f"Standby {yielded} yielded to Engineering")
+                    events.append(self._event("eng_standby_yielded", session=act["session"], seat="engineering",
+                                              extra={"previous": yielded}))
+            elif kind == "eng_policy":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    pol = self.eng_standby.set_policy(act["policy"], act["seat"])
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    events.append(self._event("eng_policy_changed", session=act["session"], seat=act["seat"],
+                                              extra={"eng_policy": pol}))
+            elif kind == "chat":
+                self.chat_seq += 1
+                entry = {"id": self.chat_seq, "tick": self.tick, "session": act["session"],
+                         "seat": act["seat"], "text": act["text"]}
+                self.chat_log.append(entry)
+                if len(self.chat_log) > 24:
+                    self.chat_log.pop(0)
+                events.append(self._event("chat", session=act["session"], seat=act["seat"],
+                                          extra={"text": act["text"]}))
+            elif kind == "phrase_draft":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    draft = build_draft_plan(
+                        self.draft_seq + 1, act["line"], self.pilot.held_seats(act["session"]), self.systems,
+                    )
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    self.draft_seq += 1
+                    self.draft_plans[act["session"]] = draft
+                    self.last_draft = draft
+                    req_str = ", ".join(draft["required_seats"]) if draft["required_seats"] else "none"
+                    blk = f" | MISSING SEATS: {', '.join(draft['blocked_seats'])}" if draft["blocked_seats"] else ""
+                    reply_txt = (
+                        f"DRAFT #{draft['draft_id']}: {draft['summary']}\n"
+                        f"SEATS [{req_str}] | {draft['impact']}{blk}\n"
+                        "Confirm with [ENTER] / `confirm` or cancel with [ESC] / `cancel`"
+                    )
+                    events.append(self._event("shipos_reply", session=act["session"],
+                                              extra={"seq": act["seq"], "text": reply_txt, "draft_id": draft["draft_id"]}))
+            elif kind == "phrase_confirm":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                sess = act["session"]
+                draft = self.draft_plans.get(sess)
+                want_id = act.get("draft_id")
+                if draft is None or (want_id is not None and draft["draft_id"] != want_id):
+                    if ack:
+                        ack.update(status="denied", reason="no_active_draft")
+                elif not act["accept"]:
+                    self.draft_plans.pop(sess, None)
+                    if self.last_draft and self.last_draft["draft_id"] == draft["draft_id"]:
+                        self.last_draft = None
+                    events.append(self._event("shipos_reply", session=sess,
+                                              extra={"seq": act["seq"], "text": f"DRAFT #{draft['draft_id']} cancelled"}))
+                else:
+                    err = self._execute_draft(sess, draft, events)
+                    if err:
+                        if ack:
+                            ack.update(status="denied", reason=err)
+                    else:
+                        self.draft_plans.pop(sess, None)
+                        if self.last_draft and self.last_draft["draft_id"] == draft["draft_id"]:
+                            self.last_draft = None
+                        events.append(self._event("shipos_reply", session=sess,
+                                                  extra={"seq": act["seq"], "text": f"EXECUTED #{draft['draft_id']}: {draft['summary']}"}))
 
-        # Compute ops policy + tether + propulsion + integrate
+        for s in disconnected:
+            self.draft_plans.pop(s, None)
+
+        # Compute engineering standby + ops policy + tether + propulsion + integrate
+        for sev, code, txt in self.eng_standby.step(self.tick, self.systems, self.policy.policy):
+            self._add_alert(sev, code, txt)
+            events.append(self._event(code, extra={"detail": txt}))
+        if self.eng_standby.policy != "MANUAL":
+            self._refresh_tracks()
+        _, _, _, bore_aligned = forward_boresight(self.motion, self.tracks, self.policy.target_id)
         evade_rcs, pol_events, target_hits = self.policy.step(
             DT, self.motion, self.systems, self.sensors, self.tracks, self.salvos, self.countermeasures,
+            bore_aligned=bore_aligned,
         )
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
@@ -385,22 +562,8 @@ class Simulation:
         for pe in pol_events:
             events.append(self._event(pe["reason"], extra=pe))
         for hit in target_hits:
-            tc = self._find_contact(hit["target_id"])
-            subs = tc.get("subsystems") if tc else None
-            if tc and subs and not subs.mission_kill():
-                hit_key, hit_node = subs.apply_hit(self.npc_hit_seq + 1, damage=hit["damage"], targeted=True)
-                self.npc_hit_seq += 1
-                events.append(self._event("target_subsystem_hit", extra={
-                    "target_id": tc["id"], "subsystem": hit_key, "status": hit_node["status"],
-                }))
-                # Degrade hostile velocity when propulsion takes heavy damage
-                if subs.node("drive_a").status in ("OFFLINE", "DESTROYED") or subs.node("drive_b").status in ("OFFLINE", "DESTROYED"):
-                    tc["velocity_mps"] = [v * 0.5 for v in tc["velocity_mps"]]
-                if subs.mission_kill():
-                    tc["hostile"] = False
-                    tc["velocity_mps"] = [0.0, 0.0, 0.0]
-                    self._add_alert("INFO", "target_neutralized", f"Contact {tc['id']} mission-killed ({hit_key} {hit_node['status']})")
-                    events.append(self._event("target_neutralized", extra={"target_id": tc["id"], "subsystem": hit_key}))
+            if hit.get("action") == "fire_forward":
+                self._fire_forward_railgun(self.policy.authorizer, "ops", events)
 
         tether_tc = self._find_contact(self.tether.target_id) if self.tether.target_id else None
         tether_force_world, tether_ev = self.tether.step(DT, self.motion, tether_tc)
@@ -528,6 +691,8 @@ class Simulation:
                 self.systems.set_breaker(params["target"], params["state"])
             elif action == "overdrive":
                 self.systems.overdrive = bool(params["enabled"])
+            elif action == "eng_policy":
+                self.eng_standby.set_policy(params["policy"], "engineering")
             else:
                 return f"unknown_engineering_action:{action}"
         except (KeyError, TypeError, ValueError) as err:
@@ -537,7 +702,95 @@ class Simulation:
         self.crew_changes.append({"tick": self.tick, "seat": "engineering", "session": session, "action": action})
         return None
 
-    def _apply_ops(self, action, params, session):
+    def _execute_draft(self, session, draft, events):
+        """Authorize every action in a confirmed draft atomically, then apply cleanly."""
+        held = self.pilot.held_seats(session)
+        # Pre-check permissions before applying partial state changes
+        for item in draft["actions"]:
+            kind = item["kind"]
+            req = item.get("required_seat")
+            if kind == "eng_policy":
+                if not self.pilot.can_set_eng_policy(session):
+                    return "wrong_seat" if held else "unowned"
+                continue
+            if req:
+                eff = self.pilot._effective_seat(req)
+                if self.pilot.seats.get(eff) != session:
+                    return "wrong_seat" if held else "unowned"
+            if kind == "assist":
+                if self.docking.latched:
+                    return "docked_latched"
+                if not self.pilot.armed:
+                    return "cut"
+                mode = item["params"]["mode"].upper()
+                tid = self._resolve_target_id(mode, item["params"].get("target_id"))
+                if mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
+                    tr = self.tracks.get(tid)
+                    if tr is None or tr.get("lost"):
+                        return "target_lost"
+            elif kind == "fire":
+                if self.docking.latched:
+                    return "docked_latched"
+            elif kind == "dock_latch":
+                if not self.docking.last_metrics["corridor_ok"]:
+                    return "outside_dock_corridor"
+
+        # Apply validated steps
+        for item in draft["actions"]:
+            kind = item["kind"]
+            params = item["params"]
+            if kind == "engineering":
+                err = self._apply_engineering(item["action"], params, session)
+                if err:
+                    return err
+                events.append(self._event("engineering_change", session=session, seat="engineering",
+                                          extra={"action": item["action"]}))
+            elif kind == "ops":
+                err = self._apply_ops(item["action"], params, session, events)
+                if err:
+                    return err
+                events.append(self._event("policy_change", session=session, seat="ops",
+                                          extra={"action": item["action"]}))
+            elif kind == "eng_policy":
+                seat = "engineering" if self.pilot.seats.get("engineering") == session else "helm"
+                pol = self.eng_standby.set_policy(params["policy"], seat)
+                events.append(self._event("eng_policy_changed", session=session, seat=seat,
+                                          extra={"eng_policy": pol}))
+            elif kind == "cut":
+                self.pilot.latch(self.tick, "cut")
+                if self.assist.abort("cut"):
+                    events.append(self._event("assist_aborted", extra={"detail": "cut"}))
+                events.append(self._event("cut", session=session, seat="helm"))
+            elif kind == "assist":
+                tid = self._resolve_target_id(params["mode"].upper(), params.get("target_id"))
+                self.assist.engage(params["mode"], tid)
+                events.append(self._event("assist_engaged", session=session, seat="helm",
+                                          extra={"assist_mode": self.assist.mode, "target_id": tid}))
+            elif kind == "fire":
+                err = self._fire_forward_railgun(session, "helm", events)
+                if err:
+                    return err
+            elif kind == "sas":
+                self.systems.sas_enabled = bool(params["enabled"])
+                events.append(self._event("sas_changed", session=session, seat="helm",
+                                          extra={"sas_enabled": self.systems.sas_enabled}))
+            elif kind == "dock_latch":
+                ok, reason = self.docking.try_latch(self.motion)
+                if not ok:
+                    return reason
+                self.pilot.latch(self.tick, "docked_latched")
+                self.assist.abort("docked_latched")
+                events.append(self._event("docked_latched", session=session, seat="helm"))
+            elif kind == "undock":
+                ok, reason = self.docking.undock()
+                if not ok:
+                    return reason
+                self.pilot.latch(self.tick, "cut")
+                events.append(self._event("undocked", session=session, seat="helm"))
+        return None
+
+    def _apply_ops(self, action, params, session, events=None):
+        ev_out = events if events is not None else []
         try:
             if action == "sensor_mode":
                 self.sensors.set_mode(params["mode"])
@@ -552,6 +805,8 @@ class Simulation:
                 if self.policy.policy == "SILENT_COAST" and self.sensors.mode != "PASSIVE":
                     self.sensors.set_mode("PASSIVE")
                     self._refresh_tracks()
+            elif action == "fire_forward":
+                return self._fire_forward_railgun(session, "ops", ev_out)
             elif action == "launch_countermeasure":
                 if self.systems.cm_ammo <= 0:
                     return "out_of_countermeasures"
@@ -639,6 +894,7 @@ class Simulation:
         distance, speed, closing = self.motion.relative(t_pos, t_vel)
         p = self.pilot
         self.subsystems.apply_player_sync(self.systems, self.sensors)
+        bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(self.motion, self.tracks, self.policy.target_id)
         snap = {
             "v": VERSION_V2,
             "type": "snapshot",
@@ -687,12 +943,20 @@ class Simulation:
             "ir_signature_kw": self.systems.ir_signature_kw(self.delivered),
             "tracks": self.tracks,
             "salvos": [list(s["position_m"]) for s in self.salvos if s["active"]],
+            "projectiles": [list(pr["position_m"]) for pr in self.projectiles if pr["active"]],
+            "boresight_target_id": bore_tid,
+            "boresight_err_deg": bore_err_deg,
+            "boresight_aligned": bore_aligned,
             "countermeasures": [list(cm["position_m"]) for cm in self.countermeasures if cm["active"]],
             "subsystems": self.subsystems.snapshot_dict(),
+            "chat_log": list(self.chat_log),
+            "draft_plan": self.last_draft,
+            "draft_plans": dict(self.draft_plans),
         }
         snap.update(self.systems.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
         snap.update(self.docking.snapshot_dict())
         snap.update(self.tether.snapshot_dict())
         snap.update(self.policy.snapshot_dict())
+        snap.update(self.eng_standby.snapshot_dict())
         return snap

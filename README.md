@@ -28,11 +28,12 @@ The amber diamond marks the beacon. The reticle marks your nose. The cyan veloci
 | ] / [, 1 / 0 | Raise/lower throttle by 10 points, full/idle |
 | Space, Enter, Backspace | Cut, claim or neutral re-arm, release |
 | G / H / K / X | Engage `GOTO_TARGET` / `HOLD_ATTITUDE` / `KILL_VELOCITY` assist, abort assist (`flight_lab_02`+) |
+| B / N / P | RCS `FLIP_RETROGRADE` (`B`), RCS `ALIGN_TARGET` nose lock (`N`), fire fixed forward railgun (`P`, 0° gimbal) |
 | L / U | Hard-latch docking collar / undock (`last_berth_01`) |
 | Y / T / M | Toggle `SAS` angular damping (`Y`), attach/detach tow tether (`T`), launch countermeasure (`M` when Ops held) |
-| `~` / F1 | Toggle ShipOS emergency command drawer (`flight_lab_02`+) |
-| F3 / F6, F4 / F7 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`) & Ops (`F7`) panels |
-| F8, V, C | HOTAS calibration panel (`F8`), cycle HUD declutter (`V`), cycle camera view (`C`) |
+| `~` / F1 | Toggle ShipOS command, crew chat (`say ...`), standby & phrase-plan (`plan ...` / `[ENTER]` / `[ESC]`) drawer |
+| F3 / F6, F4 / F7 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`) & Ops (`F7` + 3D holomap) panels |
+| F8, V, C, Z | HOTAS calibration (`F8`), cycle HUD declutter (`V`), cycle camera (`HELM`/`CONSOLE_LOOK`/`ORBIT`/`TARGET`), cycle 3D map zoom (`Z`) |
 | F2, F5 | Select configured stick or keyboard (`F2`), restart server and cockpit (`F5`) |
 
 To try the capped variant, run `make cockpit CEILING=0.3`. Press **]** six times from idle. The drive panel should show 60% wanted, 30% delivered and 300 N. Use the uncapped fixture for the timed approach.
@@ -64,11 +65,12 @@ make flight-smoke ARGS="--approach --graphical"
 make crew-smoke
 make scenario-smoke
 make expanse-smoke
+make bridge-smoke
 python3 -m flight_lab.replay --summary build/pilot/server.jsonl
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
 
-The Python suite exercises analytic motion, systems conservation, assist takeover, stations, docking, sensors, Command Policy, ShipOS parity, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
+The Python suite exercises analytic motion, systems conservation, assist takeover, stations, docking, sensors, Command Policy, Engineering Standby, ShipOS chat/phrase confirmation, Expanse RCS flip-and-burn, fixed-forward (0° gimbal) railgun ballistics, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`; `expanse-smoke` verifies rigid RCS inertia, radiator thermal stealth, countermeasures, and subsystem mission-kills; `bridge-smoke` verifies enclosed 3D `SubViewport` console monitors (`CONSOLE_LOOK`), 3D `Ops` holomap zoom, standby policies & human claim yield, crew chat/phrase confirmation, Expanse `FLIP_RETROGRADE`, and zero-gimbal fixed-forward railgun engagement with 30/120 FPS parity. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
 
 ```sh
 mkdir -p build/pilot

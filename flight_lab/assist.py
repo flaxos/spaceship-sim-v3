@@ -16,7 +16,15 @@ from .motion import (
     sub,
 )
 
-ASSIST_MODES = frozenset({"MANUAL", "HOLD_ATTITUDE", "KILL_VELOCITY", "GOTO_TARGET", "DOCK_ALIGN"})
+ASSIST_MODES = frozenset({
+    "MANUAL",
+    "HOLD_ATTITUDE",
+    "KILL_VELOCITY",
+    "GOTO_TARGET",
+    "DOCK_ALIGN",
+    "FLIP_RETROGRADE",
+    "ALIGN_TARGET",
+})
 MAX_RATE_RAD_S = math.pi / 6.0
 
 
@@ -87,11 +95,15 @@ class FlightAssist:
             self.fault("timeout")
             return 0.0, ZERO, ZERO, "timeout"
 
-        if target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN"):
+        if self.target_id and target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
             self.fault("target_lost")
             return 0.0, ZERO, ZERO, "target_lost"
 
-        if target_state is not None and target_state.get("lost", False):
+        if target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
+            self.fault("target_lost")
+            return 0.0, ZERO, ZERO, "target_lost"
+
+        if target_state is not None and target_state.get("lost", False) and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
             self.fault("target_lost")
             return 0.0, ZERO, ZERO, "target_lost"
 
@@ -112,6 +124,36 @@ class FlightAssist:
             if err < 0.02 and norm(motion.omega_body) < 0.02:
                 rate = ZERO
             self.eta_s = 0.0
+            self.est_fuel_kg = 0.0
+            return 0.0, ZERO, rate, None
+
+        if self.mode == "FLIP_RETROGRADE":
+            if speed <= 0.25:
+                fwd = rotate(motion.q, (1.0, 0.0, 0.0))
+                rate, _ = _rot_cmd(motion, systems, fwd)
+                if norm(motion.omega_body) < 0.02:
+                    rate = ZERO
+                self.phase = "HOLD"
+                self.eta_s = 0.0
+                self.est_fuel_kg = 0.0
+                return 0.0, ZERO, rate, None
+            retro_dir = scale(normalize(v_rel), -1.0)
+            rate, err = _rot_cmd(motion, systems, retro_dir)
+            settled = err <= 0.08 and norm(motion.omega_body) <= 0.04
+            self.phase = "HOLD" if settled else "FLIP"
+            if err < 0.02 and norm(motion.omega_body) < 0.02:
+                rate = ZERO
+            self.eta_s = max(0.0, err / max(0.1, MAX_RATE_RAD_S))
+            self.est_fuel_kg = 0.0
+            return 0.0, ZERO, rate, None
+
+        if self.mode == "ALIGN_TARGET":
+            rate, err = _rot_cmd(motion, systems, r_hat)
+            settled = err <= 0.045 and norm(motion.omega_body) <= 0.04
+            self.phase = "BORE_LOCK" if settled else "ALIGN"
+            if err < 0.015 and norm(motion.omega_body) < 0.02:
+                rate = ZERO
+            self.eta_s = max(0.0, err / max(0.1, MAX_RATE_RAD_S))
             self.est_fuel_kg = 0.0
             return 0.0, ZERO, rate, None
 

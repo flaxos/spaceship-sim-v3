@@ -164,6 +164,17 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	draw_line(nose + Vector2(0, 28), nose + Vector2(0, 36), soft, 1.4, true)
 	draw_circle(nose, 2.0, INK, true, -1, true)
 	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
+	if _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
+		var ammo := int(_snapshot.get("railgun_ammo", 0))
+		if _snapshot.get("boresight_target_id") != null:
+			var aligned := bool(_snapshot.get("boresight_aligned", false))
+			var bore_err := float(_snapshot.get("boresight_err_deg", 0.0))
+			var bcol := TEAL if aligned else AMBER
+			draw_arc(nose, 10.0, 0.0, TAU, 24, bcol, 1.4, true)
+			_label("FIXED RAIL (0° GMB) · %s %.1f° · %d" % ["BORE LOCK" if aligned else "RCS AIM NOSE", bore_err, ammo],
+				nose + Vector2(-115, 68), 10, bcol, true)
+		else:
+			_label("FIXED RAIL (0° GMB) · %d SLUGS" % ammo, nose + Vector2(-84, 68), 10, MUTED, true)
 	if _pose.is_empty():
 		return
 	var marker_bounds := Rect2(127, 143, view.x - 254, dashboard_y - 170)
@@ -175,6 +186,9 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	if relative_velocity.length_squared() > 0.000001:
 		var velocity := _project(relative_velocity, marker_bounds, nose)
 		_marker(velocity, TEAL, "REL VEL", true)
+		if _snapshot.get("speed_mps", 0.0) > 1.0:
+			var retro := _project(-relative_velocity, marker_bounds, nose)
+			_marker(retro, LAVENDER, "RETRO FLIP", true)
 	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
@@ -348,7 +362,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
-		_label("G GOTO  K KILL  %s(Y)  T TETH  V HUD  ~ CLI" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		_label("B FLIP  N ALIGN  P RAIL  G GOTO  K KILL  %s(Y)  V HUD" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)

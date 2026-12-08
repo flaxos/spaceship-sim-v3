@@ -80,6 +80,10 @@ class ShipSystems:
     pd_capacitor_max_mj: float = 12.0
     pd_ammo: int = 24
     cm_ammo: int = 8
+    weapon_mount: str = "FIXED_FORWARD"
+    weapon_gimbal_deg: float = 0.0
+    railgun_ammo: int = 12
+    railgun_recoil_ns: float = 180.0
     banks: dict = field(default_factory=lambda: {
         "a": DriveBank("a", "NOMINAL", 0.5, 1.0),
         "b": DriveBank("b", "NOMINAL", 0.5, 1.0),
@@ -312,5 +316,8 @@ class ShipSystems:
             "pd_capacitor_mj": self.pd_capacitor_mj,
             "pd_ammo": self.pd_ammo,
             "cm_ammo": self.cm_ammo,
+            "weapon_mount": self.weapon_mount,
+            "weapon_gimbal_deg": self.weapon_gimbal_deg,
+            "railgun_ammo": self.railgun_ammo,
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }

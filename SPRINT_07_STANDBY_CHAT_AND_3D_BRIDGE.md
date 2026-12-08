@@ -1,13 +1,13 @@
 # Sprint 7 · Engineering Standby, ShipOS Chat/Phrasing & 3D Enclosed Bridge
 
-Status: **ALIGNED SPECIFICATION (Phase 2 Wave 2 · depends on Sprint 6 telemetry, per [DECISIONS.md](DECISIONS.md) `ADR-010`–`ADR-012`).**
+Status: **IMPLEMENTED LOCALLY — Python unit, `test_cockpit.gd` & headless `bridge-smoke` pass; human & physical HOTAS UAT pending (see [TEST_EVIDENCE.md](TEST_EVIDENCE.md)).**
 
 ## 1. Outcome & Scope
 Close the solo-delegation, crew-communication, tactical visualization, and 3D cockpit immersion gaps identified in the GDD/V2 alignment audit:
 - **Solo Engineering Standby Policies:** A lone `Helm` pilot can delegate thermal/power/radiator management to deterministic Python standby modes rather than tabbing to `F6` mid-2G maneuver.
 - **ShipOS Crew Chat & Forgiving Phrase Preview:** Crewmates exchange synced bridge messages (`say ...`) inside `ShipOS`, and pilots can type natural operational phrases (*"coolant purge and cap drive 60%"*) that compile locally into an inspectable **preview plan (`[ENTER]` confirm)** before touching ship state.
 - **3D Tactical Sensor Map (`Ops`):** Replace HUD-only contact diamonds with a spatial 3D holomap displaying honest track uncertainty spheres/ellipsoids, extrapolated velocity vectors, stealth radiator/plume IR rings, and salvo intercept arcs.
-- **Enclosed 3D Cockpit Canopy & Physical `SubViewport` Panels:** Mount the exact Godot `Control` panels (`engineering_panel.gd`, `ops_panel.gd`, `shipos_panel.gd`) onto 3D cockpit console screens inside an actual canopy shell + exterior hull silhouette while preserving hotkeys and LAN station clients.
+- **Enclosed 3D Cockpit Canopy & Physical `SubViewport` Panels:** Mount the exact Godot `Control` panels (`engineering_panel.gd`, `ops_panel.gd`, `shipos_panel.gd`) onto 3D cockpit console screens inside an actual canopy shell + exterior hull silhouette (with articulated radiators, plume, RCS puffs, fixed nose railgun barrel, and projectile tracers) while preserving hotkeys (`B` RCS flip retrograde, `N` RCS align target, `P` fixed forward 0°-gimbal railgun) and LAN station clients.
 
 ## 2. Architecture & Build Order
 

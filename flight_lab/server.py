@@ -290,7 +290,8 @@ class FlightServer:
         if self.version >= 2:
             held = self.flight.pilot.held_seats(peer.session)
             role = "pilot" if "helm" in held else (held[0] if held else "observer")
-            return {**current, "session": peer.session, "role": role, "held_seats": held}
+            draft = self.flight.draft_plans.get(peer.session) if hasattr(self.flight, "draft_plans") else current.get("draft_plan")
+            return {**current, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 

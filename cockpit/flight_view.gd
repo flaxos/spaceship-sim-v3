@@ -1,14 +1,33 @@
 extends Node3D
 
 const Instruments = preload("res://instruments.gd")
+const EngineeringPanel = preload("res://engineering_panel.gd")
+const OpsPanel = preload("res://ops_panel.gd")
+const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
 var camera_mode := "HELM_COCKPIT"
 var _camera: Camera3D
 var _beacon: Node3D
 var _berth: Node3D
-var _ship_mesh: MeshInstance3D
+var _ship_rig: Node3D
+var _drive_plume: MeshInstance3D
+var _rad_port: MeshInstance3D
+var _rad_stbd: MeshInstance3D
+var _rad_mat: StandardMaterial3D
+var _plume_mat: StandardMaterial3D
+var _rcs_puff: MeshInstance3D
+var _cockpit_rig: Node3D
+var _throttle_lever: Node3D
+var _stick_yoke: Node3D
+var _throttle_bar_mat: StandardMaterial3D
+var _eng_screen_panel: Control
+var _ops_screen_panel: Control
+var _shipos_screen_panel: Control
+var _eng_screen_mat: StandardMaterial3D
+var _ops_screen_mat: StandardMaterial3D
 var _contact_marker: MeshInstance3D
+var _proj_meshes: Array[MeshInstance3D] = []
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
@@ -34,6 +53,7 @@ func _ready() -> void:
 	_make_beacon()
 	_make_berth()
 	_make_ship_and_contact()
+	_make_cockpit_rig()
 
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -60,10 +80,13 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		# Camera modes only alter client presentation; Python remains authoritative.
 		if camera_mode == "ORBIT_EXTERIOR":
 			_camera.quaternion = pose.orientation
-			_camera.position = pose.orientation * Vector3(3.5, 2.2, 8.5) + jitter
-			if _ship_mesh != null:
-				_ship_mesh.quaternion = pose.orientation
-				_ship_mesh.visible = true
+			_camera.position = pose.orientation * Vector3(3.8, 2.3, 9.2) + jitter
+			if _ship_rig != null:
+				_ship_rig.quaternion = pose.orientation
+				_ship_rig.position = jitter
+				_ship_rig.visible = true
+			if _cockpit_rig != null:
+				_cockpit_rig.visible = false
 		elif camera_mode == "TARGET_TRACK":
 			var look_dir: Vector3 = (pose.beacon - pose.position).normalized()
 			if look_dir.length_squared() > 0.001:
@@ -71,13 +94,31 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			else:
 				_camera.quaternion = pose.orientation
 				_camera.position = jitter
-			if _ship_mesh != null:
-				_ship_mesh.visible = false
+			if _ship_rig != null:
+				_ship_rig.visible = false
+			if _cockpit_rig != null:
+				_cockpit_rig.visible = false
+		elif camera_mode == "CONSOLE_LOOK":
+			_camera.quaternion = (pose.orientation * Quaternion(Vector3.RIGHT, -0.34)).normalized()
+			_camera.position = pose.orientation * Vector3(0.0, -0.18, 0.05) + jitter
+			if _ship_rig != null:
+				_ship_rig.visible = false
+			if _cockpit_rig != null:
+				_cockpit_rig.quaternion = pose.orientation
+				_cockpit_rig.position = jitter
+				_cockpit_rig.visible = true
 		else:
 			_camera.quaternion = pose.orientation
 			_camera.position = jitter
-			if _ship_mesh != null:
-				_ship_mesh.visible = false
+			if _ship_rig != null:
+				_ship_rig.visible = false
+			if _cockpit_rig != null:
+				_cockpit_rig.quaternion = pose.orientation
+				_cockpit_rig.position = jitter
+				_cockpit_rig.visible = true
+
+		_update_ship_visuals(snapshot, local)
+
 		# A camera-relative origin keeps distant flight geometry precise. Only snapshots move it.
 		_beacon.position = pose.beacon - pose.position
 		_beacon.visible = true
@@ -90,8 +131,67 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			else:
 				_berth.visible = false
 		_update_contact_marker(pose, snapshot)
+		_update_projectiles(pose, snapshot)
 	_update_drive_audio(snapshot)
+	update_monitors(snapshot)
 	instruments.update_flight(pose, snapshot, local)
+
+
+func update_monitors(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	var hud_online: bool = snapshot.get("hud_bus_online", true)
+	if _eng_screen_mat != null:
+		_eng_screen_mat.albedo_color = Color.WHITE if hud_online else Color(0.09, 0.09, 0.12)
+	if _ops_screen_mat != null:
+		_ops_screen_mat.albedo_color = Color.WHITE if hud_online else Color(0.09, 0.09, 0.12)
+	if _eng_screen_panel != null:
+		_eng_screen_panel.update_state(snapshot)
+	if _ops_screen_panel != null:
+		_ops_screen_panel.update_state(snapshot)
+	if _shipos_screen_panel != null:
+		_shipos_screen_panel.update_state(snapshot)
+
+
+func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
+	var delivered := float(snapshot.get("delivered", 0.0))
+	var overdrive := bool(snapshot.get("overdrive", false))
+	var temp_k := float(snapshot.get("drive_temp_k", 300.0))
+	var rad_dep := bool(snapshot.get("radiator_deployed", true))
+	var heat_t := clampf((temp_k - 300.0) / 550.0, 0.0, 1.0)
+
+	if _throttle_lever != null:
+		var demand: Dictionary = local.get("demand", {})
+		var req := float(demand.get("throttle", snapshot.get("requested", 0.0)))
+		_throttle_lever.rotation.x = lerpf(0.38, -0.46, clampf(req, 0.0, 1.0))
+	if _throttle_bar_mat != null:
+		_throttle_bar_mat.albedo_color = Color("333b53").lerp(Color("ffb275"), delivered)
+	if _stick_yoke != null:
+		var demand2: Dictionary = local.get("demand", {})
+		var rate: Array = demand2.get("rate", [0.0, 0.0, 0.0])
+		if rate.size() == 3:
+			_stick_yoke.rotation = Vector3(-float(rate[1]) * 0.25, 0.0, -float(rate[0]) * 0.25)
+
+	if _drive_plume != null:
+		_drive_plume.visible = delivered > 0.01
+		_drive_plume.scale = Vector3(1.0, 0.3 + delivered * 2.4, 1.0)
+		_drive_plume.position = Vector3(0.0, 0.0, 2.2 + delivered * 1.1)
+		if _plume_mat != null:
+			_plume_mat.albedo_color = Color("d8f8ff") if overdrive else Color("ffb275")
+
+	if _rad_port != null and _rad_stbd != null:
+		var ext := 1.45 if rad_dep else 0.56
+		_rad_port.position = Vector3(-ext, 0.0, 0.5)
+		_rad_stbd.position = Vector3(ext, 0.0, 0.5)
+		_rad_port.scale = Vector3(1.0 if rad_dep else 0.22, 1.0, 1.0)
+		_rad_stbd.scale = Vector3(1.0 if rad_dep else 0.22, 1.0, 1.0)
+		if _rad_mat != null:
+			_rad_mat.albedo_color = Color("2a3448").lerp(Color("fd826b"), heat_t)
+
+	if _rcs_puff != null:
+		var rcs: Array = snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
+		var active_rcs := (absf(float(rcs[0])) + absf(float(rcs[1])) + absf(float(rcs[2]))) > 0.5
+		_rcs_puff.visible = active_rcs
 
 
 func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
@@ -107,6 +207,20 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 			_contact_marker.visible = true
 			return
 	_contact_marker.visible = false
+
+
+func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
+	var projs: Array = snapshot.get("projectiles", [])
+	for i in range(_proj_meshes.size()):
+		var mi := _proj_meshes[i]
+		if i < projs.size() and projs[i] is Array and projs[i].size() == 3:
+			var pr: Array = projs[i]
+			var p_g := Vector3(-float(pr[1]), float(pr[2]), -float(pr[0]))
+			mi.position = p_g - pose.position
+			mi.quaternion = pose.orientation
+			mi.visible = true
+		else:
+			mi.visible = false
 
 
 func _update_drive_audio(snapshot: Dictionary) -> void:
@@ -168,17 +282,137 @@ func _make_stars() -> void:
 	add_child(_stars)
 
 
-func _make_ship_and_contact() -> void:
-	var hull := BoxMesh.new()
-	hull.size = Vector3(1.4, 1.1, 3.6)
-	_ship_mesh = MeshInstance3D.new()
-	_ship_mesh.mesh = hull
-	_ship_mesh.visible = false
+func _unshaded_box(parent: Node3D, size: Vector3, pos: Vector3, color: Color, rot_euler: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var b := BoxMesh.new()
+	b.size = size
+	m.mesh = b
+	m.position = pos
+	m.rotation = rot_euler
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.material_override = mat
+	parent.add_child(m)
+	return m
+
+
+func _make_cockpit_rig() -> void:
+	_cockpit_rig = Node3D.new()
+	add_child(_cockpit_rig)
+	var frame_col := Color("161e2e")
+	var trim_col := Color("334461")
+	# Outer canopy frame struts kept clear of central HUD sight cone
+	_unshaded_box(_cockpit_rig, Vector3(0.04, 1.10, 0.04), Vector3(-0.92, 0.10, -1.05), frame_col, Vector3(0.0, 0.0, -0.18))
+	_unshaded_box(_cockpit_rig, Vector3(0.04, 1.10, 0.04), Vector3(0.92, 0.10, -1.05), frame_col, Vector3(0.0, 0.0, 0.18))
+	_unshaded_box(_cockpit_rig, Vector3(1.75, 0.04, 0.05), Vector3(0.0, 0.62, -1.05), frame_col)
+	_unshaded_box(_cockpit_rig, Vector3(1.96, 0.05, 0.08), Vector3(0.0, -0.33, -1.02), trim_col)
+	# Lower console cowl desk
+	_unshaded_box(_cockpit_rig, Vector3(1.85, 0.16, 0.56), Vector3(0.0, -0.54, -0.78), Color("0f1522"), Vector3(0.32, 0.0, 0.0))
+
+	# 3 SubViewport physical monitor panels mounted on console deck
+	_shipos_screen_panel = ShipOSPanel.new()
+	var sp_res := _mount_viewport_screen(_cockpit_rig, _shipos_screen_panel, Vector2i(560, 300),
+		Vector2(0.38, 0.21), Vector3(-0.48, -0.43, -0.78), Vector3(-0.55, 0.24, 0.0))
+	_engineering_screen_setup(_cockpit_rig)
+	_ops_screen_setup(_cockpit_rig)
+	var _unused_sp := sp_res
+
+	# Animated throttle quadrant & stick yoke
+	_throttle_lever = Node3D.new()
+	_throttle_lever.position = Vector3(-0.22, -0.46, -0.56)
+	_cockpit_rig.add_child(_throttle_lever)
+	_unshaded_box(_throttle_lever, Vector3(0.03, 0.14, 0.03), Vector3(0.0, 0.07, 0.0), trim_col)
+	var tbar := _unshaded_box(_throttle_lever, Vector3(0.08, 0.03, 0.04), Vector3(0.0, 0.14, 0.0), Color("333b53"))
+	_throttle_bar_mat = tbar.material_override
+
+	_stick_yoke = Node3D.new()
+	_stick_yoke.position = Vector3(0.22, -0.48, -0.56)
+	_cockpit_rig.add_child(_stick_yoke)
+	_unshaded_box(_stick_yoke, Vector3(0.03, 0.15, 0.03), Vector3(0.0, 0.075, 0.0), trim_col)
+	_unshaded_box(_stick_yoke, Vector3(0.05, 0.04, 0.05), Vector3(0.0, 0.15, 0.0), Color("8de4dd"))
+
+
+func _engineering_screen_setup(parent: Node3D) -> void:
+	_eng_screen_panel = EngineeringPanel.new()
+	_eng_screen_mat = _mount_viewport_screen(parent, _eng_screen_panel, Vector2i(520, 360),
+		Vector2(0.36, 0.22), Vector3(0.0, -0.46, -0.82), Vector3(-0.58, 0.0, 0.0))
+
+
+func _ops_screen_setup(parent: Node3D) -> void:
+	_ops_screen_panel = OpsPanel.new()
+	_ops_screen_mat = _mount_viewport_screen(parent, _ops_screen_panel, Vector2i(520, 450),
+		Vector2(0.38, 0.24), Vector3(0.48, -0.43, -0.78), Vector3(-0.55, -0.24, 0.0))
+
+
+func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, quad_size: Vector2,
+		pos: Vector3, rot: Vector3) -> StandardMaterial3D:
+	var vp := SubViewport.new()
+	vp.size = px_size
+	vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	vp.add_child(panel)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	parent.add_child(vp)
+	panel.visible = true
+	panel.set_deferred("visible", true)
+
+	var bezel := _unshaded_box(parent, Vector3(quad_size.x + 0.02, quad_size.y + 0.02, 0.02), pos, Color("202b40"), rot)
+	var quad := QuadMesh.new()
+	quad.size = quad_size
+	var screen := MeshInstance3D.new()
+	screen.mesh = quad
+	screen.position = Vector3(0.0, 0.0, 0.012)
 	var smat := StandardMaterial3D.new()
-	smat.albedo_color = Color("b3a1de")
 	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_ship_mesh.material_override = smat
-	add_child(_ship_mesh)
+	smat.albedo_texture = vp.get_texture()
+	screen.material_override = smat
+	bezel.add_child(screen)
+	return smat
+
+
+func _make_ship_and_contact() -> void:
+	_ship_rig = Node3D.new()
+	_ship_rig.visible = false
+	add_child(_ship_rig)
+	_unshaded_box(_ship_rig, Vector3(1.1, 0.9, 3.2), Vector3.ZERO, Color("7e8ca8"))
+	_unshaded_box(_ship_rig, Vector3(0.7, 0.55, 1.0), Vector3(0.0, 0.0, -2.0), Color("b3a1de"))
+	# Fixed hull-mounted spinal railgun (0 deg gimbal, bolted dead-ahead along fuselage nose)
+	_unshaded_box(_ship_rig, Vector3(0.14, 0.14, 2.5), Vector3(0.0, 0.40, -1.65), Color("8de4dd"))
+	_unshaded_box(_ship_rig, Vector3(0.9, 0.85, 0.65), Vector3(0.0, 0.0, 1.85), Color("333b53"))
+
+	var rmesh := BoxMesh.new()
+	rmesh.size = Vector3(1.2, 0.06, 1.8)
+	_rad_mat = StandardMaterial3D.new()
+	_rad_mat.albedo_color = Color("2a3448")
+	_rad_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_rad_port = MeshInstance3D.new()
+	_rad_port.mesh = rmesh
+	_rad_port.material_override = _rad_mat
+	_rad_port.position = Vector3(-1.45, 0.0, 0.5)
+	_ship_rig.add_child(_rad_port)
+
+	_rad_stbd = MeshInstance3D.new()
+	_rad_stbd.mesh = rmesh
+	_rad_stbd.material_override = _rad_mat
+	_rad_stbd.position = Vector3(1.45, 0.0, 0.5)
+	_ship_rig.add_child(_rad_stbd)
+
+	var pcone := CylinderMesh.new()
+	pcone.top_radius = 0.36
+	pcone.bottom_radius = 0.02
+	pcone.height = 1.8
+	_plume_mat = StandardMaterial3D.new()
+	_plume_mat.albedo_color = Color("ffb275")
+	_plume_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_drive_plume = MeshInstance3D.new()
+	_drive_plume.mesh = pcone
+	_drive_plume.rotation.x = PI / 2.0
+	_drive_plume.material_override = _plume_mat
+	_drive_plume.visible = false
+	_ship_rig.add_child(_drive_plume)
+
+	_rcs_puff = _unshaded_box(_ship_rig, Vector3(1.8, 0.16, 0.16), Vector3(0.0, 0.0, -1.6), Color("8de4dd"))
+	_rcs_puff.visible = false
 
 	var target := BoxMesh.new()
 	target.size = Vector3(3.2, 2.2, 6.0)
@@ -190,6 +424,19 @@ func _make_ship_and_contact() -> void:
 	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_contact_marker.material_override = cmat
 	add_child(_contact_marker)
+
+	var p_mat := StandardMaterial3D.new()
+	p_mat.albedo_color = Color("8de4dd")
+	p_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for _i in range(8):
+		var sbox := BoxMesh.new()
+		sbox.size = Vector3(0.28, 0.28, 12.0)
+		var pmi := MeshInstance3D.new()
+		pmi.mesh = sbox
+		pmi.material_override = p_mat
+		pmi.visible = false
+		add_child(pmi)
+		_proj_meshes.push_back(pmi)
 
 
 func _make_berth() -> void:

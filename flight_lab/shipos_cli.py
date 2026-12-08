@@ -57,21 +57,15 @@ class ShipOSClient:
         if ack["status"] == "denied":
             raise PermissionError(f"auth denied: {ack['reason']}")
 
-    def run_line(self, line):
+    def send_packet(self, kind, **fields):
         self.seq += 1
         req_seq = self.seq
         self.sock.sendall(send_frame({
-            "v": VERSION_V2,
-            "type": "shipos",
-            "epoch": self.epoch,
-            "session": self.session,
-            "seq": req_seq,
-            "seen_tick": self.latest["tick"],
-            "line": line,
+            "v": VERSION_V2, "type": kind, "epoch": self.epoch, "session": self.session,
+            "seq": req_seq, "seen_tick": self.latest["tick"], **fields,
         }))
         self._pump_until(lambda: any(a["seq"] == req_seq for a in self.acks))
         ack = next(a for a in self.acks if a["seq"] == req_seq)
-        # Drain any immediate events/snapshot emitted on the same tick.
         self.sock.settimeout(0.05)
         try:
             while True:
@@ -82,6 +76,9 @@ class ShipOSClient:
             self.sock.settimeout(2.0)
         replies = [e for e in self.events if e.get("seq") == req_seq and e.get("reason") == "shipos_reply"]
         return ack, replies[-1] if replies else None
+
+    def run_line(self, line):
+        return self.send_packet("shipos", line=line)
 
 
 def main():

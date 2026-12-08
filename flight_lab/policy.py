@@ -1,5 +1,28 @@
 """Deterministic Command Policy engine for Ops/Command authorization and defense."""
-from .motion import ZERO, bounded, norm, normalize, rotate_inv, scale, sub
+import math
+
+from .motion import ZERO, angle_between_vectors, bounded, norm, normalize, rotate, rotate_inv, scale, sub
+
+FIXED_BORE_CONE_RAD = 0.045  # ~2.58 deg hard-fixed forward nose cone (0 deg gimbal)
+
+
+def forward_boresight(motion, tracks, preferred_id=None):
+    """Return (target_id, err_rad, err_deg, aligned) strictly against public sensor tracks."""
+    tid = preferred_id if (preferred_id and preferred_id in tracks and not tracks[preferred_id].get("lost")) else None
+    if tid is None:
+        for cid, tr in tracks.items():
+            if tr.get("hostile") and not tr.get("lost"):
+                tid = cid
+                break
+    if tid is None:
+        return None, None, None, False
+    tr = tracks[tid]
+    if tr.get("position_m") is None:
+        return tid, None, None, False
+    fwd = rotate(motion.q, (1.0, 0.0, 0.0))
+    rel = sub(tuple(tr["position_m"]), motion.position)
+    err_rad = angle_between_vectors(fwd, rel)
+    return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= FIXED_BORE_CONE_RAD
 
 VALID_POLICIES = frozenset({
     "SILENT_COAST",
@@ -37,7 +60,7 @@ class CommandPolicy:
         self.last_status = f"authorized:{upper.lower()}"
         return True, self.last_status
 
-    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=()):
+    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False):
         """Evaluate active policy & countermeasure spoofs -> (evade_rcs_body, events, target_damage_dealt)."""
         evade_rcs = ZERO
         events = []
@@ -101,28 +124,25 @@ class CommandPolicy:
                     evade_rcs = bounded(rotate_inv(motion.q, scale(normalize(perp), 1.0)))
                     self.last_status = "evading_threat"
 
-        # Authorized offensive burst when target track locked & capacitor ready
+        # Authorized offensive burst requires strict forward hull boresight alignment (0 deg gimbal).
         if self.policy == "ENGAGE_AUTHORIZED" and self.target_id:
             track = tracks.get(self.target_id)
             if not track or track.get("lost"):
                 self.last_status = "no_sensor_lock"
             elif track.get("lock_quality") != "LOCKED":
                 self.last_status = "coarse_lock_hold"
+            elif not bore_aligned:
+                self.last_status = "off_boresight_align_nose"
             elif self.engage_cooldown_ticks == 0:
                 d = track["range_m"] or 99999.0
-                if d <= 2600.0:
-                    if systems.pd_ammo <= 0:
+                if d <= 3200.0:
+                    if systems.railgun_ammo <= 0:
                         self.last_status = "out_of_ammo"
-                    elif systems.pd_capacitor_mj < 3.5:
+                    elif systems.pd_capacitor_mj < 2.5:
                         self.last_status = "capacitor_low"
                     else:
-                        systems.pd_ammo -= 1
-                        systems.pd_capacitor_mj -= 3.5
-                        self.engage_cooldown_ticks = 45
-                        self.shots_fired += 1
-                        target_hits.append({"target_id": self.target_id, "damage": 0.65})
+                        target_hits.append({"action": "fire_forward", "target_id": self.target_id, "damage": 0.65})
                         self.last_status = "salvo_launched"
-                        events.append({"reason": "salvo_launched", "target_id": self.target_id})
 
         return evade_rcs, events, target_hits
 

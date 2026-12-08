@@ -47,3 +47,13 @@ Pass a JSON profile by absolute path, for example `make cockpit ARGS="-- --devic
 ```
 
 Axis bindings accept a unique Godot device name or numeric ID. Signed channels use a calibrated centre between min and max. Throttle uses its idle and full endpoints. Missing or ambiguous devices leave the keyboard available. With a real stick and throttle, record each model, raw axis extrema, centre, idle, low/mid/full thrust and the unplug/replug result before accepting the profile.
+
+## Phase 2 Expanse RCS, Bridge & Fixed Forward Weapons (`flight_lab_02`–`expanse_transit_01`)
+
+- **Propulsion split:** In `expanse_v1` scenarios (`expanse_transit_01`, `encounter_01`), the main torch drive pushes strictly forward along hull `+X`. RCS thrusters handle 3-axis fine translation positioning (`W/S/A/D/R/F`) and rigid-body rotational torque (`↑/↓/←/→/Q/E`) with `SAS` rate damping (`Y`). Any manual flight input during assist exits cleanly to `MANUAL` (`manual_takeover`).
+- **Expanse flip-and-burn & nose alignment:**
+  - `B` (`FLIP_RETROGRADE` / ShipOS `flip`): Uses RCS torque only to flip nose 180° opposite relative velocity so the pilot can light the main drive on manual throttle to decelerate.
+  - `N` (`ALIGN_TARGET` / ShipOS `align [target]`): Uses RCS torque only against public `tracks` bearing to point the nose onto the selected contact.
+  - `G` (`GOTO_TARGET`), `H` (`HOLD_ATTITUDE`), `K` (`KILL_VELOCITY`), `X` (`abort_assist`), `L` / `U` (`dock_latch` / `undock`), `T` (`tether`).
+- **Fixed forward guns / railgun (0° gimbal):** Offensive spinal weapons (`weapon_mount: FIXED_FORWARD`, `weapon_gimbal_deg: 0.0`) are bolted strictly along nose `+X` with zero turret gimbaling. Press `P` (or ShipOS `fire` / Ops `FIRE RAIL`) to launch kinetic slugs straight along nose orientation with Newtonian `-X` recoil; `ENGAGE_AUTHORIZED` refuses to shoot when off boresight (`off_boresight_align_nose`) until Helm rotates nose onto target (`boresight_err_deg <= ~2.6°`).
+- **Bridge cameras, Engineering Standby & ShipOS:** Cycle `C` through `HELM_COCKPIT -> CONSOLE_LOOK -> ORBIT_EXTERIOR -> TARGET_TRACK`; cycle `Z` (`5 / 25 / 100 km`) on the 3D `Ops` tactical holomap (`F7`); press `~` / `F1` for ShipOS (`say <msg>`, `plan <phrase>` + `confirm`/`cancel` or `[ENTER]`/`[ESC]`, `standby <manual|thermal|combat|silent|limp>`).

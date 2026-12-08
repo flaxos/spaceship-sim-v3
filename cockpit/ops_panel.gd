@@ -1,5 +1,7 @@
 extends PanelContainer
 
+const OpsMap3D = preload("res://ops_map_3d.gd")
+
 signal seat_toggle_requested(seat: String, claim: bool)
 signal ops_requested(action: String, params: Dictionary)
 
@@ -7,6 +9,7 @@ var _status_lbl: Label
 var _sensor_lbl: Label
 var _policy_lbl: Label
 var _tracks_lbl: Label
+var _map: Control
 var _claim_btn: Button
 var _held := false
 var _selected_target := "corsair_01"
@@ -83,11 +86,27 @@ func _ready() -> void:
 	cm_btn.text = "LAUNCH CM"
 	cm_btn.pressed.connect(func() -> void: ops_requested.emit("launch_countermeasure", {}))
 	pol_row.add_child(cm_btn)
+	var fire_btn := Button.new()
+	fire_btn.text = "FIRE RAIL"
+	fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
+	pol_row.add_child(fire_btn)
+	var zoom_btn := Button.new()
+	zoom_btn.text = "MAP ZOOM"
+	zoom_btn.pressed.connect(func() -> void: cycle_map_zoom())
+	pol_row.add_child(zoom_btn)
 
 	_tracks_lbl = Label.new()
 	_tracks_lbl.text = "TRACKS: —"
 	_tracks_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	vbox.add_child(_tracks_lbl)
+
+	_map = OpsMap3D.new()
+	vbox.add_child(_map)
+
+
+func cycle_map_zoom() -> void:
+	if _map != null:
+		_map.cycle_zoom()
 
 
 func update_state(snapshot: Dictionary) -> void:
@@ -104,11 +123,16 @@ func update_state(snapshot: Dictionary) -> void:
 		float(snapshot.get("sensor_health", 1.0)) * 100.0,
 		float(snapshot.get("bus_sensors_mw", 0.0)),
 	]
-	_policy_lbl.text = "POLICY: %s (%s) · PD %.1fMJ · AMMO %d · CM %d · IR %.1fkW" % [
+	var bore_s := "BORE —"
+	if snapshot.get("boresight_err_deg") != null:
+		bore_s = "BORE %.1f° (%s)" % [float(snapshot.get("boresight_err_deg", 0.0)), "LOCK" if snapshot.get("boresight_aligned", false) else "RCS ALIGN"]
+	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · PD %.1fMJ · CM %d · IR %.1fkW" % [
 		str(snapshot.get("policy", "TRACK_ONLY")),
 		str(snapshot.get("policy_status", "")),
+		int(snapshot.get("railgun_ammo", 0)),
+		float(snapshot.get("weapon_gimbal_deg", 0.0)),
+		bore_s,
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
-		int(snapshot.get("pd_ammo", 0)),
 		int(snapshot.get("cm_ammo", 0)),
 		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
@@ -125,3 +149,5 @@ func update_state(snapshot: Dictionary) -> void:
 			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
 		lines.push_back("%s [%s] %s%s" % [tid, str(tr.get("lock_quality", "")), rng, sub_tag])
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")
+	if _map != null:
+		_map.update_map(snapshot)

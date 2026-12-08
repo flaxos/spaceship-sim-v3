@@ -2,7 +2,7 @@ PYTHON ?= python3
 GODOT ?= godot
 CEILING ?= 1.0
 
-.PHONY: cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke
+.PHONY: cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke bridge-smoke
 
 cockpit:
 	$(PYTHON) -m flight_lab.launch --godot "$(GODOT)" --ceiling "$(CEILING)" $(ARGS)
@@ -21,3 +21,6 @@ scenario-smoke:
 
 expanse-smoke:
 	$(PYTHON) -m tools.expanse_smoke --godot "$(GODOT)" $(ARGS)
+
+bridge-smoke:
+	$(PYTHON) -m tools.bridge_smoke --godot "$(GODOT)" $(ARGS)

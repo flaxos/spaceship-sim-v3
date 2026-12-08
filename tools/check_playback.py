@@ -208,7 +208,7 @@ def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="play
         script.append({"disconnect": True, "marker": "reconnecting"})
     script.extend([
         {"wait": {"role": "observer", "online": True, "stale": False}, "marker": "rejoined"},
-        {"wait_min": {"tick": target_tick}, "marker": "observed_end", "quit": True},
+        {"wait_min": {"tick": target_tick}, "timeout_ms": max(15_000, int(target_tick * 1000 / 60) + 10_000), "marker": "observed_end", "quit": True},
     ])
     keys_path = folder / "keys.json"
     keys_path.write_text(json.dumps(script, indent=2), encoding="utf-8")

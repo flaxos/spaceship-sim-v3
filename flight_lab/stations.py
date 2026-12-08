@@ -27,6 +27,15 @@ class StationManager:
     def held_seats(self, session):
         return [seat for seat, holder in self.seats.items() if holder == session]
 
+    def can_set_eng_policy(self, session):
+        if "engineering" not in self.seats:
+            return False
+        if self.seats.get("engineering") == session:
+            return True
+        if self.seats.get("helm") == session and (self.seats.get("engineering") is None or self.solo_mode):
+            return True
+        return False
+
     def latch(self, tick, reason):
         self.armed = False
         self.neutral_tick = None
@@ -168,10 +177,40 @@ class StationManager:
                     actions.append({"kind": "alert_ack", "session": session, "seq": msg["seq"], "target": msg["target"]})
                 continue
 
+            if kind == "eng_policy":
+                if not self.can_set_eng_policy(session):
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                    ack.update(status="accepted", reason="eng_policy")
+                    actions.append({"kind": "eng_policy", "session": session, "seq": msg["seq"],
+                                    "seat": seat, "policy": msg["policy"]})
+                continue
+
+            if kind == "chat":
+                held = self.held_seats(session)
+                seat = held[0] if held else "observer"
+                ack.update(status="accepted", reason="chat")
+                actions.append({"kind": "chat", "session": session, "seq": msg["seq"],
+                                "seat": seat, "text": msg["text"].strip()})
+                continue
+
+            if kind == "phrase_draft":
+                ack.update(status="accepted", reason="phrase_draft")
+                actions.append({"kind": "phrase_draft", "session": session, "seq": msg["seq"],
+                                "line": msg["line"].strip()})
+                continue
+
+            if kind == "phrase_confirm":
+                ack.update(status="accepted", reason="phrase_confirm")
+                actions.append({"kind": "phrase_confirm", "session": session, "seq": msg["seq"],
+                                "draft_id": msg["draft_id"], "accept": bool(msg["accept"])})
+                continue
+
             # Helm-scoped flight, assist, and docking commands
             if self.seats.get("helm") != session:
                 ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
-            elif kind in ("dock_latch", "undock"):
+            elif kind in ("dock_latch", "undock", "fire"):
                 ack.update(status="accepted", reason=kind)
                 actions.append({"kind": kind, "session": session, "seq": msg["seq"]})
             elif kind == "sas":
@@ -204,6 +243,8 @@ class StationManager:
                 if seat == "helm":
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
+                elif seat == "engineering":
+                    actions.append({"kind": "eng_claimed", "session": session})
                 ack.update(status="accepted", reason="claimed")
                 event("claimed", session=session, seat=seat)
         elif kind == "switch_seat":
@@ -219,6 +260,8 @@ class StationManager:
                 if seat == "helm":
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
+                elif seat == "engineering":
+                    actions.append({"kind": "eng_claimed", "session": session})
                 ack.update(status="accepted", reason="claimed")
                 event("claimed", session=session, seat=seat)
         elif kind == "release":
@@ -251,6 +294,8 @@ class StationManager:
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
                     actions.append({"kind": "abort_assist", "reason": "handoff"})
+                elif seat == "engineering":
+                    actions.append({"kind": "eng_claimed", "session": session})
                 ack.update(status="accepted", reason="handoff_accepted")
                 event("handoff_accepted", session=session, seat=seat)
 
@@ -279,6 +324,35 @@ class StationManager:
             self._resolve_seat_cmd(tick, session, synth, ack, helm_batch, vacate_seat, event, actions, expired)
             return
 
+        if cmd_kind == "chat":
+            held = self.held_seats(session)
+            seat = held[0] if held else "observer"
+            ack.update(status="accepted", reason="chat")
+            actions.append({"kind": "chat", "session": session, "seq": msg["seq"],
+                            "seat": seat, "text": params["text"]})
+            return
+
+        if cmd_kind == "eng_policy":
+            if not self.can_set_eng_policy(session):
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            else:
+                seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                ack.update(status="accepted", reason="eng_policy")
+                actions.append({"kind": "eng_policy", "session": session, "seq": msg["seq"],
+                                "seat": seat, "policy": params["policy"]})
+            return
+
+        if cmd_kind == "phrase_draft":
+            ack.update(status="accepted", reason="phrase_draft")
+            actions.append({"kind": "phrase_draft", "session": session, "seq": msg["seq"], "line": params["line"]})
+            return
+
+        if cmd_kind == "phrase_confirm":
+            ack.update(status="accepted", reason="phrase_confirm")
+            actions.append({"kind": "phrase_confirm", "session": session, "seq": msg["seq"],
+                            "draft_id": None, "accept": bool(params["accept"])})
+            return
+
         eff_seat = self._effective_seat(req_seat)
         if self.seats.get(eff_seat) != session:
             ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -292,7 +366,7 @@ class StationManager:
         elif cmd_kind in ("assist", "abort_assist"):
             synth = dict(msg, type=cmd_kind, **params)
             helm_batch.append((synth, ack))
-        elif cmd_kind in ("dock_latch", "undock"):
+        elif cmd_kind in ("dock_latch", "undock", "fire"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
         elif cmd_kind in ("sas", "tether"):

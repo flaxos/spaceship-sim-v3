@@ -33,6 +33,7 @@ var _notice := ""
 var _notice_until_us := 0
 var _station := "helm"
 var _token := ""
+var _last_shipos_line := ""
 
 
 func _ready() -> void:
@@ -56,7 +57,16 @@ func _ready() -> void:
 	add_child(shipos_layer)
 	_shipos = ShipOSPanel.new()
 	_shipos.position = Vector2(28, 102)
-	_shipos.command_submitted.connect(func(line: String) -> void: _send("shipos", {"line": line}))
+	_shipos.command_submitted.connect(func(line: String) -> void:
+		_last_shipos_line = line
+		_send("shipos", {"line": line})
+	)
+	_shipos.chat_submitted.connect(func(text: String) -> void: _send("chat", {"text": text}))
+	_shipos.draft_requested.connect(func(line: String) -> void: _send("phrase_draft", {"line": line}))
+	_shipos.draft_confirmed.connect(func(did: Variant, accept: bool) -> void:
+		if did != null:
+			_send("phrase_confirm", {"draft_id": int(did), "accept": accept})
+	)
 	_shipos.panel_closed.connect(func() -> void: _pilot.clear_demand())
 	shipos_layer.add_child(_shipos)
 	_engineering = EngineeringPanel.new()
@@ -66,6 +76,9 @@ func _ready() -> void:
 	)
 	_engineering.engineering_requested.connect(func(act: String, p: Dictionary) -> void:
 		_send("engineering", {"action": act, "params": p})
+	)
+	_engineering.standby_requested.connect(func(pol: String) -> void:
+		_send("eng_policy", {"policy": pol})
 	)
 	shipos_layer.add_child(_engineering)
 	_calibration = CalibrationPanel.new()
@@ -120,10 +133,21 @@ func _ready() -> void:
 		_key_script.synthetic_focus_changed.connect(_set_focus)
 		_key_script.reconnect_requested.connect(_link.reconnect)
 		_key_script.capture_requested.connect(_capture)
-		_key_script.shipos_requested.connect(func(line: String) -> void: _send("shipos", {"line": line}))
+		_key_script.shipos_requested.connect(func(line: String) -> void:
+			_last_shipos_line = line
+			_send("shipos", {"line": line})
+		)
 		_key_script.assist_requested.connect(_send_assist)
 		_key_script.engineering_requested.connect(func(act: String, p: Dictionary) -> void: _send("engineering", {"action": act, "params": p}))
 		_key_script.ops_requested.connect(func(act: String, p: Dictionary) -> void: _send("ops", {"action": act, "params": p}))
+		_key_script.standby_requested.connect(func(pol: String) -> void: _send("eng_policy", {"policy": pol}))
+		_key_script.chat_requested.connect(func(txt: String) -> void: _send("chat", {"text": txt}))
+		_key_script.phrase_requested.connect(func(line: String) -> void: _send("phrase_draft", {"line": line}))
+		_key_script.confirm_requested.connect(func(accept: bool) -> void:
+			if _shipos != null and _shipos._active_draft_id != null:
+				_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": accept})
+		)
+		_key_script.fire_requested.connect(func() -> void: _send("fire", {}))
 		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
 		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
 		_key_script.finished.connect(_leave)
@@ -157,6 +181,8 @@ func _process(_delta: float) -> void:
 		_engineering.update_state(_buffer.latest)
 	if _ops != null and not _buffer.latest.is_empty():
 		_ops.update_state(_buffer.latest)
+	if _shipos != null and not _buffer.latest.is_empty():
+		_shipos.update_state(_buffer.latest)
 	if _calibration != null:
 		_calibration.refresh()
 	if _key_script != null:
@@ -164,6 +190,9 @@ func _process(_delta: float) -> void:
 		state["stale"] = _stale
 		state["online"] = _link.online
 		state["focused"] = _focused
+		state["camera_mode"] = _view.camera_mode
+		if _ops != null and _ops._map != null:
+			state["map_zoom"] = _ops._map.zoom_idx
 		_key_script.advance(now, state)
 
 
@@ -190,25 +219,17 @@ func _input(event: InputEvent) -> void:
 			var held_ops: Array = _buffer.latest.get("held_seats", [])
 			_send("release" if "ops" in held_ops else "claim", {"seat": "ops"}, _key_id)
 			return
-		if raw_code == KEY_C:
-			var cams := ["HELM_COCKPIT", "ORBIT_EXTERIOR", "TARGET_TRACK"]
-			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
-			_view.camera_mode = cams[cidx]
-			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
-			return
 		if raw_code == KEY_F8 and _calibration != null:
 			_calibration.visible = not _calibration.visible
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_V:
-			var modes := ["FULL", "TACTICAL", "MINIMAL"]
-			var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
-			_view.instruments.declutter_mode = modes[idx]
-			_notify("HUD: %s" % modes[idx], 1_000_000)
-			return
 		if raw_code == KEY_F3 and _link.version >= 2 and _link.online:
 			var held: Array = _buffer.latest.get("held_seats", [])
 			_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
+			return
+		if raw_code == KEY_ESCAPE and _shipos != null and _shipos._active_draft_id != null:
+			_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": false})
+			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_SPACE:
 			_key_id += 1
@@ -219,6 +240,21 @@ func _input(event: InputEvent) -> void:
 			_leave(42)
 			return
 		if _shipos != null and _shipos.has_text_focus():
+			return
+		if raw_code == KEY_C:
+			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
+			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
+			_view.camera_mode = cams[cidx]
+			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
+			return
+		if raw_code == KEY_Z and _ops != null:
+			_ops.cycle_map_zoom()
+			return
+		if raw_code == KEY_V:
+			var modes := ["FULL", "TACTICAL", "MINIMAL"]
+			var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
+			_view.instruments.declutter_mode = modes[idx]
+			_notify("HUD: %s" % modes[idx], 1_000_000)
 			return
 		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []) and raw_code == KEY_M:
 			_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
@@ -242,6 +278,16 @@ func _input(event: InputEvent) -> void:
 					return
 				KEY_K:
 					_send_assist("KILL_VELOCITY", null)
+					return
+				KEY_B:
+					_send_assist("FLIP_RETROGRADE", null)
+					return
+				KEY_N:
+					var tgt: Variant = _ops._selected_target if _ops != null else _buffer.latest.get("beacon_id", null)
+					_send_assist("ALIGN_TARGET", tgt)
+					return
+				KEY_P:
+					_send("fire", {}, _key_id)
 					return
 				KEY_X:
 					_send("abort_assist", {})
@@ -401,7 +447,7 @@ func _on_server_event(event: Dictionary) -> void:
 		return
 	if event.reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof"]:
+	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "target_subsystem_hit", "target_neutralized"]:
 		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
 
 
@@ -438,6 +484,13 @@ func _on_closed(reason: String) -> void:
 func _on_ack(ack: Dictionary) -> void:
 	_trace("ack", ack)
 	if _shipos != null and ack.request_type == "shipos" and ack.status == "denied":
+		if ack.reason == "unknown_shipos_command" and not _last_shipos_line.is_empty():
+			var retry := _last_shipos_line
+			_last_shipos_line = ""
+			_send("phrase_draft", {"line": retry})
+			return
+		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
+	if _shipos != null and ack.request_type == "phrase_draft" and ack.status == "denied":
 		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
 	if ack.status == "denied" and ack.request_type != "input":
 		_notify("%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")])

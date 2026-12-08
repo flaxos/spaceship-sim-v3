@@ -29,6 +29,11 @@ V2_EXTRA_FIELDS = {
     "undock": frozenset(),
     "sas": frozenset({"enabled"}),
     "tether": frozenset({"action", "target_id"}),
+    "eng_policy": frozenset({"policy"}),
+    "chat": frozenset({"text"}),
+    "phrase_draft": frozenset({"line"}),
+    "phrase_confirm": frozenset({"draft_id", "accept"}),
+    "fire": frozenset(),
     "ops": frozenset({"action", "params"}),
     "alert_ack": frozenset({"target"}),
 }
@@ -186,6 +191,18 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_tether"
             if record["target_id"] is not None and not _valid_identity(record["target_id"]):
                 return "invalid_target"
+        elif message_type == "eng_policy":
+            if not _valid_identity(record["policy"]):
+                return "invalid_eng_policy"
+        elif message_type == "chat":
+            if not isinstance(record["text"], str) or not record["text"].strip() or len(record["text"]) > 160:
+                return "invalid_chat"
+        elif message_type == "phrase_draft":
+            if not isinstance(record["line"], str) or not record["line"].strip() or len(record["line"]) > 256:
+                return "invalid_phrase"
+        elif message_type == "phrase_confirm":
+            if type(record["draft_id"]) is not int or record["draft_id"] < 1 or not isinstance(record["accept"], bool):
+                return "invalid_confirm"
         elif message_type in ("engineering", "ops"):
             if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
                 return "invalid_action"

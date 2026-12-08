@@ -2,12 +2,14 @@ extends PanelContainer
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal engineering_requested(action: String, params: Dictionary)
+signal standby_requested(policy: String)
 
 var _status_lbl: Label
 var _helm_lbl: Label
 var _reactor_lbl: Label
 var _temp_lbl: Label
 var _banks_lbl: Label
+var _standby_lbl: Label
 var _claim_btn: Button
 var _overdrive_btn: Button
 var _reactor_cap := 1.0
@@ -140,6 +142,27 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: engineering_requested.emit("breaker", {"target": tgt, "state": st}))
 		brk_row.add_child(btn)
 
+	_standby_lbl = Label.new()
+	_standby_lbl.text = "STANDBY: MANUAL"
+	_standby_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	vbox.add_child(_standby_lbl)
+
+	var sby_row := HBoxContainer.new()
+	sby_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(sby_row)
+	for sp in [
+		["MANUAL", "MANUAL"],
+		["THERMAL SAFE", "THERMAL_SAFE"],
+		["COMBAT PWR", "COMBAT_POWER"],
+		["SILENT SOAK", "SILENT_SOAK"],
+		["SAFE LIMP", "SAFE_LIMP"],
+	]:
+		var btn := Button.new()
+		btn.text = sp[0]
+		var pol_id: String = sp[1]
+		btn.pressed.connect(func() -> void: standby_requested.emit(pol_id))
+		sby_row.add_child(btn)
+
 
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
@@ -179,3 +202,8 @@ func update_state(snapshot: Dictionary) -> void:
 	]
 	_overdrive = bool(snapshot.get("overdrive", false))
 	_overdrive_btn.text = "OVERDRIVE: ON" if _overdrive else "OVERDRIVE: OFF"
+	if _standby_lbl != null:
+		_standby_lbl.text = "STANDBY: %s (%s)" % [
+			str(snapshot.get("eng_policy", "MANUAL")),
+			str(snapshot.get("eng_policy_note", "")),
+		]

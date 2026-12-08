@@ -4,16 +4,36 @@ const Frame = preload("res://frame.gd")
 const SnapshotBuffer = preload("res://snapshot_buffer.gd")
 const Pilot = preload("res://pilot_input.gd")
 const LocalLink = preload("res://local_link.gd")
+const OpsMap3D = preload("res://ops_map_3d.gd")
+const ShipOSPanel = preload("res://shipos_panel.gd")
+const FlightView = preload("res://flight_view.gd")
 
 const TOL := 1e-5
 var _failures: PackedStringArray = []
+var _frames := 0
+var _map_node: Control
+var _shipos_node: Control
+var _view_node: Node3D
 
 
-func _init() -> void:
+func _initialize() -> void:
 	_test_frame_basis_and_rotations()
 	_test_snapshot_buffer()
 	_test_pilot_input()
 	_test_local_link_guards()
+	_map_node = OpsMap3D.new()
+	root.add_child(_map_node)
+	_shipos_node = ShipOSPanel.new()
+	root.add_child(_shipos_node)
+	_view_node = FlightView.new()
+	root.add_child(_view_node)
+
+
+func _process(_delta: float) -> bool:
+	_frames += 1
+	if _frames < 2:
+		return false
+	_test_ops_map_and_panels_and_view()
 	if _failures.is_empty():
 		print("test_cockpit: all native reference checks passed")
 		quit(0)
@@ -21,6 +41,7 @@ func _init() -> void:
 		for message in _failures:
 			push_error(message)
 		quit(1)
+	return true
 
 
 func _check(condition: bool, message: String) -> void:
@@ -171,3 +192,44 @@ func _test_local_link_guards() -> void:
 	var link2 := LocalLink.new()
 	_check(link2._record('{"v":2,"type":"hello","epoch":"e","session":"s","tick":0,"revision":0,"role":"observer","fixture":"flight_lab_02","seed":0,"held_seats":[],"enabled_seats":["helm"],"solo_mode":true,"auth_required":false}'),
 		"accept v2 hello")
+
+
+func _test_ops_map_and_panels_and_view() -> void:
+	var m := _map_node
+	_check(absf(OpsMap3D.ZOOM_STEPS[m.zoom_idx] - 25_000.0) < 1.0, "default 25 km map scale")
+	_check(absf(m.cycle_zoom() - 100_000.0) < 1.0, "cycle map zoom to 100 km")
+	_check(absf(m.cycle_zoom() - 5_000.0) < 1.0, "cycle map zoom to 5 km")
+	m.update_map({
+		"position_m": [0.0, 0.0, 0.0],
+		"q": [1.0, 0.0, 0.0, 0.0],
+		"ir_signature_kw": 25.0,
+		"tracks": {
+			"c_lost": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [999.0, 0.0, 0.0], "uncertainty_m": 0.0},
+			"c_ok": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [1500.0, 200.0, 0.0], "uncertainty_m": 250.0},
+		},
+		"projectiles": [[800.0, 0.0, 0.0]],
+		"salvos": [],
+	})
+	_check("LOCKED 1" in m._hud_lbl.text, "3D holomap hides lost contact and counts active track")
+	m.queue_free()
+
+	var sp := _shipos_node
+	var seen := {"chat": "", "draft": ""}
+	sp.chat_submitted.connect(func(txt: String) -> void: seen.chat = txt)
+	sp.draft_requested.connect(func(line: String) -> void: seen.draft = line)
+	sp._on_submit("say Holding vector")
+	sp._on_submit("plan cap power 60 and purge cooling")
+	_check(seen.chat == "Holding vector", "ShipOS emits chat_submitted on say")
+	_check(seen.draft == "cap power 60 and purge cooling", "ShipOS emits draft_requested on plan")
+	sp.update_state({
+		"chat_log": [{"id": 1, "seat": "ops", "text": "Target aligned"}],
+		"draft_plan": {"draft_id": 7, "summary": "Reactor cap 60%", "required_seats": ["engineering"], "blocked_seats": []},
+	})
+	_check(sp._active_draft_id == 7 and sp._draft_box.visible, "ShipOS shows active draft banner")
+	sp.queue_free()
+
+	var fv := _view_node
+	fv.update_monitors({"v": 2, "hud_bus_online": false, "seat_owners": {}, "held_seats": [], "banks": {"a": {"status": "NOMINAL", "heat_multiplier": 1.0}, "b": {"status": "NOMINAL", "heat_multiplier": 1.0}}, "bus_split": {}, "tracks": {}, "chat_log": [], "draft_plan": null})
+	_check(fv._eng_screen_mat.albedo_color.r < 0.2 and fv._ops_screen_mat.albedo_color.r < 0.2, "HUD blackout dims console Eng/Ops monitors")
+	_check(fv._shipos_screen_panel.visible, "ShipOS 3D console screen remains live on HUD blackout")
+	fv.queue_free()

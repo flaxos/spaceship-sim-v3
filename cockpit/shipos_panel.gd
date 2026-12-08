@@ -1,15 +1,22 @@
 extends PanelContainer
 
 signal command_submitted(line: String)
+signal chat_submitted(text: String)
+signal draft_requested(line: String)
+signal draft_confirmed(draft_id: Variant, accept: bool)
 signal panel_closed
 
 var _log: RichTextLabel
 var _input: LineEdit
+var _draft_box: PanelContainer
+var _draft_lbl: Label
+var _active_draft_id: Variant = null
+var _last_chat_id := 0
 
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(560, 260)
+	custom_minimum_size = Vector2(560, 300)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.024, 0.039, 0.071, 0.96)
 	style.border_color = Color("ffb275")
@@ -25,7 +32,7 @@ func _ready() -> void:
 	var header := HBoxContainer.new()
 	vbox.add_child(header)
 	var title := Label.new()
-	title.text = "SHIPOS // EMERGENCY & BACKUP TERMINAL  [F1 / ~ TO CLOSE]"
+	title.text = "SHIPOS // TERMINAL, CREW CHAT & PHRASE PLAN  [F1 / ~ TO CLOSE]"
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
@@ -38,15 +45,41 @@ func _ready() -> void:
 		["ALERTS", "alerts"],
 		["HOLD", "hold"],
 		["KILLVEL", "killvel"],
-		["ABORT", "abort"],
+		["THERMAL SBY", "standby thermal"],
 		["CUT", "cut"],
-		["RESET HUD", "breaker hud reset"],
+		["RST HUD", "breaker hud reset"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
 		var cmd: String = pair[1]
 		btn.pressed.connect(func() -> void: command_submitted.emit(cmd))
 		actions.add_child(btn)
+
+	_draft_box = PanelContainer.new()
+	_draft_box.visible = false
+	var dstyle := StyleBoxFlat.new()
+	dstyle.bg_color = Color(0.06, 0.09, 0.14, 0.95)
+	dstyle.border_color = Color("8de4dd")
+	dstyle.set_border_width_all(1)
+	dstyle.set_content_margin_all(6)
+	_draft_box.add_theme_stylebox_override("panel", dstyle)
+	vbox.add_child(_draft_box)
+
+	var drow := HBoxContainer.new()
+	drow.add_theme_constant_override("separation", 6)
+	_draft_box.add_child(drow)
+	_draft_lbl = Label.new()
+	_draft_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_draft_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
+	drow.add_child(_draft_lbl)
+	var ok_btn := Button.new()
+	ok_btn.text = "CONFIRM"
+	ok_btn.pressed.connect(func() -> void: draft_confirmed.emit(_active_draft_id, true))
+	drow.add_child(ok_btn)
+	var no_btn := Button.new()
+	no_btn.text = "CANCEL"
+	no_btn.pressed.connect(func() -> void: draft_confirmed.emit(_active_draft_id, false))
+	drow.add_child(no_btn)
 
 	_log = RichTextLabel.new()
 	_log.custom_minimum_size = Vector2(0, 145)
@@ -56,7 +89,7 @@ func _ready() -> void:
 	vbox.add_child(_log)
 
 	_input = LineEdit.new()
-	_input.placeholder_text = "Type command (help, status, goto approach_beacon, power 60, cut)..."
+	_input.placeholder_text = "Command, `say <msg>`, or phrase (e.g. cap power 60 and purge cooling)..."
 	_input.text_submitted.connect(_on_submit)
 	vbox.add_child(_input)
 
@@ -82,10 +115,48 @@ func append_line(text: String, color_hex: String = "8de4dd") -> void:
 	_log.pop()
 
 
+func update_state(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	for msg in snapshot.get("chat_log", []):
+		if msg is Dictionary:
+			var cid := int(msg.get("id", 0))
+			if cid > _last_chat_id:
+				_last_chat_id = cid
+				append_line("[%s] %s" % [str(msg.get("seat", "crew")).to_upper(), str(msg.get("text", ""))], "b3a1de")
+	var draft: Variant = snapshot.get("draft_plan")
+	if draft is Dictionary and not draft.is_empty():
+		_active_draft_id = int(draft.get("draft_id", 0))
+		var req: Array = draft.get("required_seats", [])
+		var blk: Array = draft.get("blocked_seats", [])
+		var blk_s := (" · BLOCKED: " + ",".join(blk)) if not blk.is_empty() else ""
+		_draft_lbl.text = "DRAFT #%d: %s  [SEATS: %s%s]" % [_active_draft_id, str(draft.get("summary", "")), ",".join(req), blk_s]
+		_draft_box.visible = true
+	else:
+		_active_draft_id = null
+		_draft_box.visible = false
+
+
 func _on_submit(text: String) -> void:
 	var trimmed := text.strip_edges()
 	_input.clear()
 	if trimmed.is_empty():
+		if _active_draft_id != null:
+			draft_confirmed.emit(_active_draft_id, true)
 		return
 	append_line("> " + trimmed, "f2ecdf")
-	command_submitted.emit(trimmed)
+	var low := trimmed.to_lower()
+	if low == "confirm" and _active_draft_id != null:
+		draft_confirmed.emit(_active_draft_id, true)
+	elif low == "cancel" and _active_draft_id != null:
+		draft_confirmed.emit(_active_draft_id, false)
+	elif low.begins_with("say "):
+		var body := trimmed.substr(4).strip_edges()
+		if not body.is_empty():
+			chat_submitted.emit(body)
+	elif low.begins_with("plan "):
+		var phrase := trimmed.substr(5).strip_edges()
+		if not phrase.is_empty():
+			draft_requested.emit(phrase)
+	else:
+		command_submitted.emit(trimmed)

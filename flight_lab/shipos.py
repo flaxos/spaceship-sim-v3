@@ -1,11 +1,13 @@
-"""ShipOS command parser and deterministic readout formatter."""
+"""ShipOS command parser, deterministic phrase-to-plan compiler, and status formatter."""
+import re
 import shlex
 
 HELP_TEXT = (
-    "ShipOS commands: help | status | alerts | ack <all|id> | claim <seat> | release <seat> | "
-    "arm | cut | sas <on|off> | hold | killvel | goto <target> | abort | dock | undock | tether <attach|detach> [id] | "
-    "power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | radiator <deploy|retract> | "
-    "bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
+    "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | confirm | cancel | "
+    "claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | hold | killvel | goto <target> | abort | "
+    "fire | dock | undock | tether <attach|detach> [id] | "
+    "standby <manual|thermal|combat|silent|limp> | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
+    "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
     "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | chaff"
 )
 
@@ -40,6 +42,12 @@ def parse_line(line):
         return ("cut", {}, "helm")
     if cmd == "hold" and not args:
         return ("assist", {"mode": "HOLD_ATTITUDE", "target_id": None}, "helm")
+    if cmd == "flip" and not args:
+        return ("assist", {"mode": "FLIP_RETROGRADE", "target_id": None}, "helm")
+    if cmd == "align" and len(args) <= 1:
+        return ("assist", {"mode": "ALIGN_TARGET", "target_id": args[0] if args else None}, "helm")
+    if cmd == "fire" and not args:
+        return ("fire", {}, "helm")
     if cmd == "killvel" and not args:
         return ("assist", {"mode": "KILL_VELOCITY", "target_id": None}, "helm")
     if cmd == "goto" and len(args) == 1:
@@ -98,6 +106,30 @@ def parse_line(line):
         return ("engineering", {"action": "radiator_deploy", "params": {"deployed": val}}, "engineering")
     if cmd in ("chaff", "flare", "cm") and not args:
         return ("ops", {"action": "launch_countermeasure", "params": {}}, "ops")
+    if cmd == "say" and args:
+        raw_tail = line.strip()[len(tokens[0]):].strip()
+        if not raw_tail or len(raw_tail) > 160:
+            raise ValueError("invalid_chat_length")
+        return ("chat", {"text": raw_tail}, None)
+    if cmd == "standby" and len(args) == 1:
+        mapping = {
+            "manual": "MANUAL", "off": "MANUAL",
+            "thermal": "THERMAL_SAFE", "thermal_safe": "THERMAL_SAFE",
+            "combat": "COMBAT_POWER", "combat_power": "COMBAT_POWER",
+            "silent": "SILENT_SOAK", "silent_soak": "SILENT_SOAK",
+            "limp": "SAFE_LIMP", "safe_limp": "SAFE_LIMP",
+        }
+        pol = mapping.get(args[0].lower())
+        if pol is None:
+            raise ValueError("invalid_shipos_args")
+        return ("eng_policy", {"policy": pol}, None)
+    if cmd == "plan" and args:
+        raw_tail = line.strip()[len(tokens[0]):].strip()
+        return ("phrase_draft", {"line": raw_tail}, None)
+    if cmd == "confirm" and not args:
+        return ("phrase_confirm", {"accept": True}, None)
+    if cmd == "cancel" and not args:
+        return ("phrase_confirm", {"accept": False}, None)
     if cmd == "sensor" and len(args) == 1:
         mode = args[0].upper()
         if mode not in ("PASSIVE", "ACTIVE"):
@@ -106,6 +138,210 @@ def parse_line(line):
     if cmd == "policy" and len(args) in (1, 2):
         return ("ops", {"action": "set_policy", "params": {"policy": args[0].upper(), "target_id": args[1] if len(args) == 2 else None}}, "ops")
     raise ValueError("unknown_shipos_command")
+
+
+def parse_phrase(line):
+    """Deterministically compile natural bridge phrasing into structured draft actions."""
+    if not isinstance(line, str) or not line.strip() or len(line) > 256:
+        raise ValueError("invalid_phrase_length")
+    clauses = [c.strip() for c in re.split(r"(?:\band\b|\bthen\b|[,;])+", line.strip(), flags=re.IGNORECASE) if c.strip()]
+    actions = []
+    for clause in clauses:
+        low = clause.lower().strip()
+        matched = False
+
+        # Engineering & thermal phrases
+        m = re.search(r"(?:cap|set|limit)?\s*(?:power|drive|reactor)\s*(?:at|to)?\s*(\d+(?:\.\d+)?)\s*%?", low)
+        if m:
+            pct = float(m.group(1))
+            if not 0.0 <= pct <= 100.0:
+                raise ValueError("invalid_phrase_power")
+            actions.append({
+                "kind": "engineering",
+                "action": "reactor_cap",
+                "params": {"fraction": pct / 100.0},
+                "required_seat": "engineering",
+                "summary": f"Reactor cap {pct:.0f}%",
+            })
+            matched = True
+        if any(k in low for k in ("purge cool", "coolant purge", "max cool", "purge")):
+            actions.append({
+                "kind": "engineering",
+                "action": "radiator_mode",
+                "params": {"mode": "COOL_PURGE"},
+                "required_seat": "engineering",
+                "summary": "Coolant -> COOL_PURGE",
+            })
+            matched = True
+        elif "balanced cool" in low:
+            actions.append({
+                "kind": "engineering",
+                "action": "radiator_mode",
+                "params": {"mode": "BALANCED"},
+                "required_seat": "engineering",
+                "summary": "Coolant -> BALANCED",
+            })
+            matched = True
+        if any(k in low for k in ("retract rad", "hide rad", "stealth cool", "go dark")):
+            actions.append({
+                "kind": "engineering",
+                "action": "radiator_deploy",
+                "params": {"deployed": False},
+                "required_seat": "engineering",
+                "summary": "Retract radiators (IR stealth)",
+            })
+            matched = True
+        elif any(k in low for k in ("deploy rad", "extend rad", "vent heat", "open rad")):
+            actions.append({
+                "kind": "engineering",
+                "action": "radiator_deploy",
+                "params": {"deployed": True},
+                "required_seat": "engineering",
+                "summary": "Deploy radiators",
+            })
+            matched = True
+        for key, pol in (("thermal safe", "THERMAL_SAFE"), ("combat power", "COMBAT_POWER"), ("silent soak", "SILENT_SOAK"), ("safe limp", "SAFE_LIMP")):
+            if key in low:
+                actions.append({
+                    "kind": "eng_policy",
+                    "params": {"policy": pol},
+                    "required_seat": None,
+                    "summary": f"Engineering standby -> {pol}",
+                })
+                matched = True
+
+        # Ops tactical & sensor phrases
+        if any(k in low for k in ("go silent", "silent coast", "run silent")):
+            actions.append({
+                "kind": "ops",
+                "action": "set_policy",
+                "params": {"policy": "SILENT_COAST"},
+                "required_seat": "ops",
+                "summary": "Ops policy -> SILENT_COAST",
+            })
+            matched = True
+        elif any(k in low for k in ("defend us", "defend point", "point defense", "shoot incoming")):
+            actions.append({
+                "kind": "ops",
+                "action": "set_policy",
+                "params": {"policy": "DEFEND_POINT"},
+                "required_seat": "ops",
+                "summary": "Ops policy -> DEFEND_POINT",
+            })
+            matched = True
+        elif "evade" in low:
+            actions.append({
+                "kind": "ops",
+                "action": "set_policy",
+                "params": {"policy": "EVADE_INCOMING"},
+                "required_seat": "ops",
+                "summary": "Ops policy -> EVADE_INCOMING",
+            })
+            matched = True
+        m_eng = re.search(r"engage\s+([a-z0-9_]+)", low)
+        if m_eng:
+            tid = m_eng.group(1)
+            actions.append({
+                "kind": "ops",
+                "action": "set_policy",
+                "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": tid},
+                "required_seat": "ops",
+                "summary": f"Engage authorized target {tid}",
+            })
+            matched = True
+        if any(k in low for k in ("active sensor", "active radar", "ping")):
+            actions.append({
+                "kind": "ops",
+                "action": "sensor_mode",
+                "params": {"mode": "ACTIVE"},
+                "required_seat": "ops",
+                "summary": "Sensors -> ACTIVE",
+            })
+            matched = True
+        elif any(k in low for k in ("passive sensor", "sensors passive")):
+            actions.append({
+                "kind": "ops",
+                "action": "sensor_mode",
+                "params": {"mode": "PASSIVE"},
+                "required_seat": "ops",
+                "summary": "Sensors -> PASSIVE",
+            })
+            matched = True
+        if any(k in low for k in ("chaff", "flare", "countermeasure")):
+            actions.append({
+                "kind": "ops",
+                "action": "launch_countermeasure",
+                "params": {},
+                "required_seat": "ops",
+                "summary": "Launch countermeasure",
+            })
+            matched = True
+
+        # Helm flight & docking phrases
+        m_goto = re.search(r"(?:go\s+to|goto|fly\s+to|intercept)\s+([a-z0-9_]+)", low)
+        if m_goto:
+            tid = m_goto.group(1)
+            actions.append({
+                "kind": "assist",
+                "params": {"mode": "GOTO_TARGET", "target_id": tid},
+                "required_seat": "helm",
+                "summary": f"Assist GOTO {tid}",
+            })
+            matched = True
+        elif any(k in low for k in ("all stop", "cut thrust", "emergency stop", "hard cut")):
+            actions.append({"kind": "cut", "params": {}, "required_seat": "helm", "summary": "Hard CUT thrust"})
+            matched = True
+        elif any(k in low for k in ("flip retrograde", "retrograde flip", "flip and burn", "flip nose", "flip around")) or low == "flip":
+            actions.append({"kind": "assist", "params": {"mode": "FLIP_RETROGRADE", "target_id": None}, "required_seat": "helm", "summary": "RCS flip retrograde"})
+            matched = True
+        elif re.search(r"(?:align|point\s+nose|nose\s+on|aim)\s*(?:at|on|to)?\s*([a-z0-9_]+)?", low) and any(w in low for w in ("align", "point nose", "nose on", "aim")):
+            m_al = re.search(r"(?:align|point\s+nose|nose\s+on|aim(?:\s+at|\s+on|\s+to)?)\s+([a-z0-9_]+)", low)
+            tid = m_al.group(1) if m_al and m_al.group(1) not in ("target", "railgun", "guns", "nose") else None
+            actions.append({"kind": "assist", "params": {"mode": "ALIGN_TARGET", "target_id": tid}, "required_seat": "helm", "summary": f"RCS align nose{' ' + tid if tid else ''}"})
+            matched = True
+        elif any(k in low for k in ("fire railgun", "fire gun", "fire guns", "fire forward", "shoot")) or low == "fire":
+            actions.append({"kind": "fire", "params": {}, "required_seat": "helm", "summary": "Fire fixed forward railgun"})
+            matched = True
+        elif any(k in low for k in ("kill vel", "kill velocity", "match speed", "brake")):
+            actions.append({"kind": "assist", "params": {"mode": "KILL_VELOCITY", "target_id": None}, "required_seat": "helm", "summary": "Assist KILL_VELOCITY"})
+            matched = True
+        elif any(k in low for k in ("hold attitude", "hold steady", "hold here")):
+            actions.append({"kind": "assist", "params": {"mode": "HOLD_ATTITUDE", "target_id": None}, "required_seat": "helm", "summary": "Assist HOLD_ATTITUDE"})
+            matched = True
+        elif "undock" in low:
+            actions.append({"kind": "undock", "params": {}, "required_seat": "helm", "summary": "Undock"})
+            matched = True
+        elif "dock" in low or "latch" in low:
+            actions.append({"kind": "dock_latch", "params": {}, "required_seat": "helm", "summary": "Latch docking collar"})
+            matched = True
+        elif "sas off" in low:
+            actions.append({"kind": "sas", "params": {"enabled": False}, "required_seat": "helm", "summary": "SAS -> OFF"})
+            matched = True
+        elif "sas on" in low:
+            actions.append({"kind": "sas", "params": {"enabled": True}, "required_seat": "helm", "summary": "SAS -> ON"})
+            matched = True
+
+        if not matched:
+            raise ValueError(f"unrecognized_phrase:{clause}")
+
+    if not actions:
+        raise ValueError("unrecognized_phrase")
+    return actions
+
+
+def build_draft_plan(draft_id, line, held_seats, systems):
+    actions = parse_phrase(line)
+    req_seats = sorted({a["required_seat"] for a in actions if a["required_seat"]})
+    blocked = [s for s in req_seats if s not in held_seats]
+    return {
+        "draft_id": int(draft_id),
+        "source_line": line.strip(),
+        "actions": actions,
+        "required_seats": req_seats,
+        "blocked_seats": blocked,
+        "impact": f"Fuel {systems.main_fuel_kg:.1f}kg (dV {systems.remaining_dv_mps:.0f}m/s), Temp {systems.drive_temp_k:.0f}K",
+        "summary": " -> ".join(a["summary"] for a in actions),
+    }
 
 
 def format_status(snapshot):
@@ -117,7 +353,7 @@ def format_status(snapshot):
         f"SHIP {snapshot['ship_id']} | SCENARIO {snapshot['fixture']} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s)",
         f"SEATS {seats} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
-        f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STATUS {reasons}",
-        f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')}",
+        f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
+        f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')} | STATUS {reasons}",
     ]
     return "\n".join(lines)
