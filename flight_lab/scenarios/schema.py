@@ -3,6 +3,8 @@ import json
 import math
 from pathlib import Path
 
+from ..ai import VALID_AI_PROFILES
+
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
 VALID_SEATS = frozenset({"helm", "engineering", "ops"})
 VALID_OBJECTIVES = frozenset({
@@ -91,6 +93,10 @@ def validate_manifest(data):
             raise ValueError(f"invalid contact {c!r}")
         if "velocity_mps" in c and not _is_vec3(c["velocity_mps"]):
             raise ValueError(f"invalid contact velocity {c['id']}")
+        if "ai_profile" in c and c["ai_profile"] not in VALID_AI_PROFILES:
+            raise ValueError(f"invalid contact ai_profile {c['ai_profile']!r}")
+        if "gravity_bound" in c and not isinstance(c["gravity_bound"], bool):
+            raise ValueError(f"invalid contact gravity_bound {c['id']}")
         contact_ids.add(c["id"])
 
     berth = data.get("berth")

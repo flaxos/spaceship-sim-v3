@@ -1,0 +1,95 @@
+{
+  "scenario_id": "orbital_skirmish_01",
+  "title": "Ceres Orbit Patrol · Keplerian Raider & Escort PD Skirmish",
+  "seed": 12,
+  "enabled_seats": ["helm", "engineering", "ops"],
+  "continuous_save": true,
+  "ship": {
+    "id": "lab_ship",
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "position_m": [18000.0, -800.0, 0.0],
+    "velocity_mps": [13.2, 297.85, 0.0],
+    "q": [1.0, 0.0, 0.0, 0.0]
+  },
+  "berth": {
+    "id": "ceres_orbit_hub",
+    "position_m": [18000.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 298.1424, 0.0],
+    "forward_world": [-1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "gravity_sources": [
+    {
+      "id": "ceres_rock",
+      "position_m": [0.0, 0.0, 0.0],
+      "mu": 1600000000.0,
+      "radius_m": 1500.0,
+      "soi_radius_m": 32000.0
+    }
+  ],
+  "contacts": [
+    {
+      "id": "ceres_orbit_hub",
+      "kind": "berth",
+      "gravity_bound": true,
+      "position_m": [18000.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 298.1424, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.6
+    },
+    {
+      "id": "escort_wingman",
+      "kind": "ship",
+      "hostile": false,
+      "gravity_bound": true,
+      "ai_profile": "escort_friendly",
+      "escort_target_id": "lab_ship",
+      "ai_max_accel": 6.5,
+      "pd_ammo": 16,
+      "position_m": [17760.0, -640.0, 0.0],
+      "velocity_mps": [10.6, 297.8, 0.0],
+      "forward_world": [0.0, 1.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.4,
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0,
+        "rcs_quad": 1.0
+      }
+    },
+    {
+      "id": "raider_corsair",
+      "kind": "hostile",
+      "hostile": true,
+      "gravity_bound": true,
+      "ai_profile": "raider_expanse",
+      "ai_max_accel": 5.5,
+      "standoff_m": 1900.0,
+      "cm_ammo": 4,
+      "position_m": [18000.0, 1400.0, 0.0],
+      "velocity_mps": [-23.0, 297.2, 0.0],
+      "forward_world": [0.0, -1.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.8,
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0,
+        "rcs_quad": 1.0
+      }
+    }
+  ],
+  "objective": {
+    "type": "encounter_survive_or_neutralize",
+    "hostile_id": "raider_corsair",
+    "safe_id": "ceres_orbit_hub",
+    "safe_radius_m": 120.0,
+    "safe_speed_mps": 3.0,
+    "dwell_ticks": 180
+  }
+}

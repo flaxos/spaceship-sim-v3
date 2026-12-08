@@ -86,9 +86,9 @@ class CommandPolicy:
         if self.engage_cooldown_ticks > 0:
             self.engage_cooldown_ticks -= 1
 
-        # Countermeasure decoys spoof incoming salvos within capture radius
+        # Countermeasure decoys spoof incoming salvos within capture radius (friendly CM only)
         for cm in countermeasures:
-            if not cm.get("active", True):
+            if not cm.get("active", True) or cm.get("hostile", False):
                 continue
             for s in salvor_list:
                 if s.get("active", True) and norm(sub(s["position_m"], cm["position_m"])) <= 350.0:

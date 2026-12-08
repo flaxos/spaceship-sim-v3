@@ -5,14 +5,19 @@ const SnapshotBuffer = preload("res://snapshot_buffer.gd")
 const Pilot = preload("res://pilot_input.gd")
 const LocalLink = preload("res://local_link.gd")
 const OpsMap3D = preload("res://ops_map_3d.gd")
+const OpsPanel = preload("res://ops_panel.gd")
+const EngineeringPanel = preload("res://engineering_panel.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 const FlightView = preload("res://flight_view.gd")
 
 const TOL := 1e-5
 var _failures: PackedStringArray = []
 var _frames := 0
+var _started := false
 var _map_node: Control
 var _shipos_node: Control
+var _ops_node: Control
+var _eng_node: Control
 var _view_node: Node3D
 
 
@@ -25,15 +30,25 @@ func _initialize() -> void:
 	root.add_child(_map_node)
 	_shipos_node = ShipOSPanel.new()
 	root.add_child(_shipos_node)
+	_ops_node = OpsPanel.new()
+	root.add_child(_ops_node)
+	_eng_node = EngineeringPanel.new()
+	root.add_child(_eng_node)
 	_view_node = FlightView.new()
 	root.add_child(_view_node)
 
 
 func _process(_delta: float) -> bool:
 	_frames += 1
-	if _frames < 2:
+	if _frames < 2 or _started:
 		return false
-	_test_ops_map_and_panels_and_view()
+	_started = true
+	_run_async_suite()
+	return false
+
+
+func _run_async_suite() -> void:
+	await _test_ops_map_and_panels_and_view()
 	if _failures.is_empty():
 		print("test_cockpit: all native reference checks passed")
 		quit(0)
@@ -41,7 +56,6 @@ func _process(_delta: float) -> bool:
 		for message in _failures:
 			push_error(message)
 		quit(1)
-	return true
 
 
 func _check(condition: bool, message: String) -> void:
@@ -274,25 +288,66 @@ func _test_ops_map_and_panels_and_view() -> void:
 			"rcs_requested": [0.0, 1.0, 0.0], "rcs_delivered_n": [0.0, 200.0, 0.0], "reasons": [],
 			"omega_body_rad_s": [0.0, 0.0, 0.0],
 			"drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 280.0, "closing_mps": 0.0,
+			"berth_id": "ceres_orbit_hub", "berth_position_m": [42500.0, 12000.0, 0.0],
 			"tether_state": "ATTACHED", "tether_target": "opfor", "tether_tension_n": 210.0, "tether_max_n": 450.0,
 			"boresight_target_id": "opfor", "boresight_err_deg": 4.2, "boresight_aligned": false, "railgun_ammo": 12,
 			"gravity_sources": [{"id": "ceres_rock", "position_m": [42000.0, 22000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
 			"subsystems": {"drive_a": {"status": "NOMINAL"}, "drive_b": {"status": "DEGRADED"}, "reactor": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}},
 			"tracks": {
 				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "lock_quality": "LOCKED", "position_m": [42018.0, 12000.0, 0.0], "velocity_mps": [0.0, 140.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
+				"ceres_orbit_hub": {"kind": "berth", "hostile": false, "lost": false, "lock_quality": "LOCKED", "position_m": [42500.0, 12000.0, 0.0], "velocity_mps": [0.0, 290.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
 				"silent": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [3000.0, 0.0, 0.0]},
 			},
 			"projectiles": [[43000.0, 12000.0, 0.0]],
 			"salvos": [[42500.0, 12000.0, 0.0]],
+			"countermeasures": [[42150.0, 12050.0, 0.0]],
 		},
 		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 0.0, "rate": [0.0, 0.0, 0.0]}, "mapping": "", "activity": ""}
 	)
 	_check(fv._track_rigs[0].visible and not fv._track_rigs[1].visible, "3D track rig renders visible vessel and hides lost Fog-of-War contact")
-	_check(fv._salvo_meshes[0].visible and fv._proj_meshes[0].visible, "3D projectiles and salvos render cleanly")
+	_check(fv._salvo_meshes[0].visible and fv._proj_meshes[0].visible and fv._cm_meshes[0].visible, "3D projectiles, salvos, and CM flares render cleanly")
+	_check(fv._berth.visible, "3D berth collar aligns and renders cleanly")
 	_check(fv._hull_tug.visible and not fv._hull_corvette.visible, "hull-specific 3D silhouette toggles cleanly")
 	_check(fv._gravity_nodes[0].root.visible, "3D gravity body & SOI ring render cleanly")
 	_check(fv._tether_beam.visible, "3D tow tether beam renders when ATTACHED")
 	_check(fv._rcs_jets["stbd"].visible, "6-DOF RCS thruster plume activates on lateral force")
+
+	var op := _ops_node
+	var ops_events := {"tgt": "", "req": ""}
+	op.target_selected.connect(func(tid: String) -> void: ops_events.tgt = tid)
+	op.sector_action_requested.connect(func(rtype: String, _p: Dictionary) -> void: ops_events.req = rtype)
+	op.update_state({
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
+			"escort_a": {"kind": "ship", "hostile": false, "lost": false, "range_m": 400.0},
+			"raider_1": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 1800.0},
+			"raider_2": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 2200.0},
+		}, "contracts": {"haul_salvage": {"id": "haul_salvage"}}, "berth_id": "ceres_orbit_hub", "cruise_rate": 4,
+	})
+	_check(op._selected_target == "raider_1", "OpsPanel initializes target to first hostile without auto-overwriting")
+	var cycled_t: String = op.cycle_target()
+	op.update_state({
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
+			"escort_a": {"kind": "ship", "hostile": false, "lost": false, "range_m": 400.0},
+			"raider_1": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 1800.0},
+			"raider_2": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 2200.0},
+		}, "contracts": {},
+	})
+	_check(op._selected_target == cycled_t and ops_events.tgt == cycled_t, "OpsPanel preserves player-selected target across updates")
+	op.sector_action_requested.emit("cruise_skip", {"rate": 4})
+	_check(ops_events.req == "cruise_skip", "OpsPanel emits sector_action_requested cleanly")
+	op.queue_free()
+
+	var eng := _eng_node
+	var svc_seen := {"act": ""}
+	eng.service_requested.connect(func(act: String) -> void: svc_seen.act = act)
+	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
+	_check("READY AT CERES_ORBIT_HUB" in eng._dock_svc_lbl.text, "EngineeringPanel displays berth services readiness on latch")
+	eng.service_requested.emit("repair")
+	_check(svc_seen.act == "repair", "EngineeringPanel emits berth service requests cleanly")
+	eng.queue_free()
+
+	fv.selected_target_id = "opfor"
+	fv.instruments.selected_target_id = "opfor"
 	fv.instruments.orbit_frame = "BODY_ORBIT"
 	fv.instruments.queue_redraw()
 	await process_frame

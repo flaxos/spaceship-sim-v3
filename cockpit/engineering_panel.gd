@@ -3,6 +3,7 @@ extends PanelContainer
 signal seat_toggle_requested(seat: String, claim: bool)
 signal engineering_requested(action: String, params: Dictionary)
 signal standby_requested(policy: String)
+signal service_requested(action: String)
 
 var _status_lbl: Label
 var _helm_lbl: Label
@@ -10,6 +11,7 @@ var _reactor_lbl: Label
 var _temp_lbl: Label
 var _banks_lbl: Label
 var _standby_lbl: Label
+var _dock_svc_lbl: Label
 var _claim_btn: Button
 var _overdrive_btn: Button
 var _reactor_cap := 1.0
@@ -19,7 +21,7 @@ var _overdrive := false
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(520, 320)
+	custom_minimum_size = Vector2(540, 360)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
 	style.border_color = Color("8de4dd")
@@ -163,6 +165,21 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: standby_requested.emit(pol_id))
 		sby_row.add_child(btn)
 
+	_dock_svc_lbl = Label.new()
+	_dock_svc_lbl.text = "BERTH SERVICES: FREE (LATCH AT BERTH TO SERVICE)"
+	_dock_svc_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+	vbox.add_child(_dock_svc_lbl)
+
+	var svc_row := HBoxContainer.new()
+	svc_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(svc_row)
+	for svc_pair in [["REFUEL", "refuel"], ["COOLANT", "coolant"], ["REPAIR", "repair"], ["REARM", "rearm"]]:
+		var sbtn := Button.new()
+		sbtn.text = svc_pair[0]
+		var svc_act: String = svc_pair[1]
+		sbtn.pressed.connect(func() -> void: service_requested.emit(svc_act))
+		svc_row.add_child(sbtn)
+
 
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
@@ -207,3 +224,12 @@ func update_state(snapshot: Dictionary) -> void:
 			str(snapshot.get("eng_policy", "MANUAL")),
 			str(snapshot.get("eng_policy_note", "")),
 		]
+	if _dock_svc_lbl != null:
+		var dst := str(snapshot.get("dock_state", "FREE"))
+		var svc_v: Variant = snapshot.get("active_service")
+		if svc_v is Dictionary:
+			_dock_svc_lbl.text = "BERTH SERVICE: %s (%dt REMAINING)" % [str(svc_v.get("action", "")).to_upper(), int(svc_v.get("remaining_ticks", 0))]
+		elif dst == "HARD_LATCH":
+			_dock_svc_lbl.text = "BERTH SERVICES READY AT %s:" % str(snapshot.get("berth_id", "BERTH")).to_upper()
+		else:
+			_dock_svc_lbl.text = "BERTH SERVICES (%s · LATCH TO SERVICE):" % dst

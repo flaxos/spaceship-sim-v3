@@ -4,20 +4,29 @@ const OpsMap3D = preload("res://ops_map_3d.gd")
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal ops_requested(action: String, params: Dictionary)
+signal target_selected(target_id: String)
+signal sector_action_requested(req_type: String, params: Dictionary)
 
 var _status_lbl: Label
 var _sensor_lbl: Label
 var _policy_lbl: Label
 var _tracks_lbl: Label
+var _sector_lbl: Label
 var _map: Control
 var _claim_btn: Button
 var _held := false
-var _selected_target := "corsair_01"
+var _selected_target := ""
+var _known_targets: Array = []
+var _known_berths: Array = []
+var _known_contracts: Array = []
+var _cur_berth := ""
+var _cur_contract := ""
+var _cur_cruise := 1
 
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(520, 290)
+	custom_minimum_size = Vector2(560, 340)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
 	style.border_color = Color("fd826b")
@@ -100,8 +109,60 @@ func _ready() -> void:
 	_tracks_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	vbox.add_child(_tracks_lbl)
 
+	_sector_lbl = Label.new()
+	_sector_lbl.text = "TGT: —  |  CRUISE: 1x"
+	_sector_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	vbox.add_child(_sector_lbl)
+
+	var sec_row := HBoxContainer.new()
+	sec_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(sec_row)
+	var tgt_btn := Button.new()
+	tgt_btn.text = "CYCLE TGT"
+	tgt_btn.pressed.connect(func() -> void: cycle_target())
+	sec_row.add_child(tgt_btn)
+	var bth_btn := Button.new()
+	bth_btn.text = "BERTH >"
+	bth_btn.pressed.connect(func() -> void:
+		if not _known_berths.is_empty():
+			var bidx := (_known_berths.find(_cur_berth) + 1) % _known_berths.size()
+			sector_action_requested.emit("select_berth", {"berth_id": _known_berths[bidx]})
+	)
+	sec_row.add_child(bth_btn)
+	var con_btn := Button.new()
+	con_btn.text = "CONTRACT"
+	con_btn.pressed.connect(func() -> void:
+		if not _known_contracts.is_empty():
+			var cidx := (_known_contracts.find(_cur_contract) + 1) % _known_contracts.size()
+			sector_action_requested.emit("contract", {"contract_id": _known_contracts[cidx]})
+	)
+	sec_row.add_child(con_btn)
+	for rate_val in [1, 4, 8]:
+		var cr_btn := Button.new()
+		cr_btn.text = "%dx" % rate_val
+		var rv: int = rate_val
+		cr_btn.pressed.connect(func() -> void: sector_action_requested.emit("cruise_skip", {"rate": rv}))
+		sec_row.add_child(cr_btn)
+	var save_btn := Button.new()
+	save_btn.text = "SAVE"
+	save_btn.pressed.connect(func() -> void: sector_action_requested.emit("sector_save", {}))
+	sec_row.add_child(save_btn)
+
 	_map = OpsMap3D.new()
 	vbox.add_child(_map)
+
+
+func set_selected_target(tid: String) -> void:
+	_selected_target = tid
+
+
+func cycle_target() -> String:
+	if _known_targets.is_empty():
+		return _selected_target
+	var idx := (_known_targets.find(_selected_target) + 1) % _known_targets.size()
+	_selected_target = str(_known_targets[idx])
+	target_selected.emit(_selected_target)
+	return _selected_target
 
 
 func cycle_map_zoom() -> void:
@@ -138,16 +199,47 @@ func update_state(snapshot: Dictionary) -> void:
 	]
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var lines := PackedStringArray()
+	var targets: Array = []
+	var berths: Array = []
+	var first_hostile := ""
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
-		if tr.get("hostile", false):
-			_selected_target = str(tid)
+		var s_tid := str(tid)
+		if not tr.get("lost", false):
+			targets.push_back(s_tid)
+			if tr.get("hostile", false) and first_hostile.is_empty():
+				first_hostile = s_tid
+		if str(tr.get("kind", "")) == "berth":
+			berths.push_back(s_tid)
 		var rng := "LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
 		var sub_tag := ""
 		if tr.get("subsystems") is Dictionary:
 			var subs: Dictionary = tr.subsystems
 			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
-		lines.push_back("%s [%s] %s%s" % [tid, str(tr.get("lock_quality", "")), rng, sub_tag])
+		lines.push_back("%s%s [%s] %s%s" % ["*" if s_tid == _selected_target else "", tid, str(tr.get("lock_quality", "")), rng, sub_tag])
+	_known_targets = targets
+	_known_berths = berths
+	if (_selected_target.is_empty() or not (_selected_target in _known_targets)) and not _known_targets.is_empty():
+		_selected_target = first_hostile if not first_hostile.is_empty() else str(_known_targets[0])
+	_known_contracts.clear()
+	var cons: Variant = snapshot.get("contracts")
+	if cons is Dictionary:
+		for cid in cons:
+			_known_contracts.push_back(str(cid))
+	elif cons is Array:
+		for item in cons:
+			if item is Dictionary and item.has("id"):
+				_known_contracts.push_back(str(item.id))
+	_cur_berth = str(snapshot.get("berth_id", "")) if snapshot.get("berth_id") != null else ""
+	_cur_contract = str(snapshot.get("active_contract_id", "")) if snapshot.get("active_contract_id") != null else ""
+	_cur_cruise = int(snapshot.get("cruise_rate", 1))
+	if _sector_lbl != null:
+		_sector_lbl.text = "TGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx" % [
+			_selected_target if not _selected_target.is_empty() else "—",
+			_cur_berth if not _cur_berth.is_empty() else "—",
+			_cur_contract if not _cur_contract.is_empty() else "—",
+			_cur_cruise,
+		]
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")
 	if _map != null:
 		_map.update_map(snapshot)

@@ -118,6 +118,40 @@ def check_encounter_v3(godot, output):
     return {"ticks": ticks, "outcome": last["outcome"]}
 
 
+def check_orbital_skirmish(godot, output):
+    # Exercises Sprint 11+12 orbital skirmish_01: [J] ORBIT_HOLD, [O] BODY_ORBIT HUD frame,
+    # [Tab] target selection, fixed-forward ballistic lead ALIGN_TARGET vs maneuvering Expanse AI,
+    # decoy CM flares, escort PD interception, and 30/120 FPS replay parity.
+    script = entry() + [
+        press("J"),
+        press("J", False, wait={"assist_mode": "ORBIT_HOLD"}, marker="orbit_hold_engaged"),
+        press("O"),
+        press("O", False, wait={"orbit_frame": "SECTOR_INERTIAL"}),
+        press("O"),
+        press("O", False, wait={"orbit_frame": "BODY_ORBIT"}, marker="body_orbit_hud"),
+        press("Tab"),
+        press("Tab", False),
+        {"shipos": "claim ops"},
+        {"ops": {"action": "sensor_mode", "params": {"mode": "ACTIVE"}}},
+        {"assist": {"mode": "ALIGN_TARGET", "target_id": "raider_corsair"}},
+        {"ops": {"action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": "raider_corsair"}}},
+        {"wait": {"finished": True, "outcome": "VICTORY"}, "marker": "orbital_skirmish_victory"},
+        press("Space"),
+        press("Space", False, wait={"armed": False}),
+        {"shipos": "release ops"},
+        press("Backspace"),
+        press("Backspace", False),
+        {"wait": {"role": "observer"}, "quit": True},
+    ]
+    folder, ticks = run_keys(output, "orbital_skirmish", script, godot, timeout=60, scenario="orbital_skirmish_01")
+    last = read_rows(folder / "server.jsonl")[-1]["snapshot"]
+    if last.get("outcome") != "VICTORY":
+        raise ValueError(f"Expected VICTORY in orbital_skirmish_01, got {last.get('outcome')}")
+    replayed = replay(folder / "server.jsonl")
+    parity = check_playback(godot, folder / "server.jsonl", output, tag="orbital-playback")
+    return {"ticks": replayed, "outcome": last["outcome"], "parity": parity}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
@@ -129,6 +163,7 @@ def main():
         "clean_worktree": not __import__("subprocess").check_output(["git", "status", "--porcelain"], cwd=ROOT),
         "expanse_transit": check_expanse_transit(args.godot, out),
         "encounter_v3": check_encounter_v3(args.godot, out),
+        "orbital_skirmish": check_orbital_skirmish(args.godot, out),
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

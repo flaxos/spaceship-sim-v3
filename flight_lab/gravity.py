@@ -56,6 +56,18 @@ def gravity_accel(position, sources):
     return (gx, gy, gz)
 
 
+def verlet_step(position, velocity, ext_accel, sources, dt):
+    """Symplectic Velocity Verlet step under constant external acceleration and gravity sources."""
+    g0 = gravity_accel(position, sources)
+    a0 = add(ext_accel, g0)
+    v_half = tuple(v + 0.5 * a * dt for v, a in zip(velocity, a0))
+    next_pos = tuple(p + vh * dt for p, vh in zip(position, v_half))
+    g1 = gravity_accel(next_pos, sources)
+    a1 = add(ext_accel, g1)
+    next_vel = tuple(vh + 0.5 * a * dt for vh, a in zip(v_half, a1))
+    return next_pos, next_vel
+
+
 def specific_orbital_energy(position, velocity, sources):
     """Specific mechanical energy v^2/2 - sum(mu/r) inside active SOIs."""
     v2 = dot(velocity, velocity)

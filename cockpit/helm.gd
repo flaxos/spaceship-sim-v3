@@ -34,6 +34,7 @@ var _notice_until_us := 0
 var _station := "helm"
 var _token := ""
 var _target_ship := ""
+var _selected_target_id := ""
 var _last_shipos_line := ""
 
 
@@ -81,6 +82,9 @@ func _ready() -> void:
 	_engineering.standby_requested.connect(func(pol: String) -> void:
 		_send("eng_policy", {"policy": pol})
 	)
+	_engineering.service_requested.connect(func(act: String) -> void:
+		_send("service", {"action": act, "params": {}})
+	)
 	shipos_layer.add_child(_engineering)
 	_calibration = CalibrationPanel.new()
 	_calibration.position = Vector2(410, 140)
@@ -94,6 +98,13 @@ func _ready() -> void:
 	)
 	_ops.ops_requested.connect(func(act: String, p: Dictionary) -> void:
 		_send("ops", {"action": act, "params": p})
+	)
+	_ops.target_selected.connect(func(tid: String) -> void:
+		_set_selected_target(tid)
+		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
+	)
+	_ops.sector_action_requested.connect(func(req_type: String, p: Dictionary) -> void:
+		_send(req_type, p, _key_id)
 	)
 	shipos_layer.add_child(_ops)
 	_link.opened.connect(_on_hello)
@@ -172,6 +183,9 @@ func _process(_delta: float) -> void:
 		_suspend("Telemetry stale")
 	_link.poll(now)
 	_refresh(now)
+	var active_tgt := _active_target("")
+	_view.selected_target_id = active_tgt
+	_view.instruments.selected_target_id = active_tgt
 	var pose_time := now
 	if _stale or not _link.online:
 		pose_time = _buffer.received_us + SnapshotBuffer.STALE_US
@@ -249,6 +263,18 @@ func _input(event: InputEvent) -> void:
 			return
 		if _shipos != null and _shipos.has_text_focus():
 			return
+		if raw_code == KEY_TAB and _link.version >= 2 and not _buffer.latest.is_empty():
+			var new_tgt := _cycle_target()
+			if not new_tgt.is_empty():
+				_notify("TARGET: %s" % new_tgt.to_upper(), 1_400_000)
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F9 and _link.version >= 2 and _link.online:
+			_send("sector_save", {}, _key_id)
+			return
+		if raw_code == KEY_F10 and _link.version >= 2 and _link.online:
+			_cycle_ship()
+			return
 		if raw_code == KEY_C:
 			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
 			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
@@ -274,18 +300,26 @@ func _input(event: InputEvent) -> void:
 			_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
 			return
 		if _link.version >= 2 and _focused and _is_pilot():
+			if raw_code == KEY_PERIOD:
+				_step_cruise(1)
+				return
+			if raw_code == KEY_COMMA:
+				_step_cruise(-1)
+				return
 			if raw_code == KEY_Y:
 				var cur_sas: bool = _buffer.latest.get("sas_enabled", true)
 				_send("sas", {"enabled": not cur_sas}, _key_id)
 				return
 			if raw_code == KEY_T:
 				var tethered := str(_buffer.latest.get("tether_state", "FREE")) == "ATTACHED"
-				_send("tether", {"action": "detach" if tethered else "attach", "target_id": null}, _key_id)
+				var t_tgt: Variant = null if tethered else (_selected_target_id if not _selected_target_id.is_empty() else null)
+				_send("tether", {"action": "detach" if tethered else "attach", "target_id": t_tgt}, _key_id)
 				return
 		if _link.version >= 2 and _focused and _is_pilot() and _buffer.latest.get("armed", false):
 			match raw_code:
 				KEY_G:
-					_send_assist("GOTO_TARGET", _buffer.latest.get("beacon_id", "approach_beacon"))
+					var g_tgt := _active_target(str(_buffer.latest.get("beacon_id", "approach_beacon")))
+					_send_assist("GOTO_TARGET", g_tgt if not g_tgt.is_empty() else "approach_beacon")
 					return
 				KEY_H:
 					_send_assist("HOLD_ATTITUDE", null)
@@ -297,8 +331,8 @@ func _input(event: InputEvent) -> void:
 					_send_assist("FLIP_RETROGRADE", null)
 					return
 				KEY_N:
-					var tgt: Variant = _ops._selected_target if _ops != null else _buffer.latest.get("beacon_id", null)
-					_send_assist("ALIGN_TARGET", tgt)
+					var tgt := _active_target(str(_buffer.latest.get("beacon_id", "")))
+					_send_assist("ALIGN_TARGET", tgt if not tgt.is_empty() else null)
 					return
 				KEY_J:
 					_send_assist("ORBIT_HOLD", null)
@@ -605,6 +639,69 @@ func _leave(exit_code: int) -> void:
 			_send("release")
 	_link.disconnect_link()
 	get_tree().quit(exit_code)
+
+
+func _set_selected_target(tid: String) -> void:
+	_selected_target_id = tid
+	if _view != null:
+		_view.selected_target_id = tid
+		if _view.instruments != null:
+			_view.instruments.selected_target_id = tid
+	if _ops != null:
+		_ops.set_selected_target(tid)
+
+
+func _available_targets() -> Array:
+	var out: Array = []
+	var tracks: Dictionary = _buffer.latest.get("tracks", {})
+	for tid in tracks:
+		var tr: Dictionary = tracks[tid]
+		if not tr.get("lost", false):
+			out.push_back(str(tid))
+	var bid := str(_buffer.latest.get("beacon_id", ""))
+	if not bid.is_empty() and not (bid in out):
+		out.push_back(bid)
+	return out
+
+
+func _active_target(fallback: String = "") -> String:
+	var avail := _available_targets()
+	if not _selected_target_id.is_empty() and (_selected_target_id in avail or avail.is_empty()):
+		return _selected_target_id
+	if _ops != null and not _ops._selected_target.is_empty():
+		return _ops._selected_target
+	if not avail.is_empty():
+		return str(avail[0])
+	return fallback
+
+
+func _cycle_target() -> String:
+	var avail := _available_targets()
+	if avail.is_empty():
+		return _selected_target_id
+	var idx := (avail.find(_selected_target_id) + 1) % avail.size()
+	_set_selected_target(str(avail[idx]))
+	return _selected_target_id
+
+
+func _step_cruise(delta_dir: int) -> void:
+	var rates := [1, 4, 8]
+	var cur := int(_buffer.latest.get("cruise_rate", 1))
+	var idx := rates.find(cur)
+	if idx < 0:
+		idx = 0
+	var next_idx := clampi(idx + delta_dir, 0, rates.size() - 1)
+	if next_idx != idx:
+		_send("cruise_skip", {"rate": rates[next_idx]}, _key_id)
+
+
+func _cycle_ship() -> void:
+	var fids: Array = _buffer.latest.get("fleet_ids", [])
+	if fids.size() <= 1:
+		return
+	var cur := str(_buffer.latest.get("ship_id", ""))
+	var idx := (fids.find(cur) + 1) % fids.size()
+	_send("select_ship", {"ship_id": str(fids[idx])}, _key_id)
 
 
 func _command_line() -> Dictionary:

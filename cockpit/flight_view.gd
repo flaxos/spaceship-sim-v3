@@ -7,6 +7,7 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
 var camera_mode := "HELM_COCKPIT"
+var selected_target_id := ""
 var _camera: Camera3D
 var _beacon: Node3D
 var _berth: Node3D
@@ -38,6 +39,7 @@ var _track_rigs: Array[Node3D] = []
 var _track_mats: Array[StandardMaterial3D] = []
 var _proj_meshes: Array[MeshInstance3D] = []
 var _salvo_meshes: Array[MeshInstance3D] = []
+var _cm_meshes: Array[MeshInstance3D] = []
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
@@ -138,6 +140,16 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			if berth_raw is Array and berth_raw.size() == 3:
 				var berth_g := Vector3(-float(berth_raw[1]), float(berth_raw[2]), -float(berth_raw[0]))
 				_berth.position = berth_g - pose.position
+				var b_tr: Dictionary = snapshot.get("tracks", {}).get(str(snapshot.get("berth_id", "")), {})
+				var b_fw: Variant = b_tr.get("forward_world")
+				if b_fw is Array and b_fw.size() == 3:
+					var fg := Vector3(-float(b_fw[1]), float(b_fw[2]), -float(b_fw[0]))
+					if fg.length_squared() > 0.001:
+						var b_uw: Variant = b_tr.get("up_world")
+						var ug := Vector3(-float(b_uw[1]), float(b_uw[2]), -float(b_uw[0])) if (b_uw is Array and b_uw.size() == 3) else Vector3.UP
+						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
+							ug = Vector3.RIGHT
+						_berth.look_at_from_position(_berth.position, _berth.position + fg, ug)
 				_berth.visible = true
 			else:
 				_berth.visible = false
@@ -302,12 +314,13 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 	var idx := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
-		if tr.get("kind") in ["ship", "hostile"] and not tr.get("lost", false):
+		if tr.get("kind") in ["ship", "hostile", "salvage"] and not tr.get("lost", false):
 			if idx < _track_rigs.size():
 				var rig := _track_rigs[idx]
 				var p_raw: Array = tr.position_m
 				var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
 				rig.position = p_g - pose.position
+				rig.scale = Vector3.ONE * (1.25 if str(tid) == selected_target_id else 1.0)
 				var fw: Variant = tr.get("forward_world")
 				if fw is Array and fw.size() == 3:
 					var fg := Vector3(-float(fw[1]), float(fw[2]), -float(fw[0]))
@@ -317,7 +330,7 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
 							ug = Vector3.RIGHT
 						rig.look_at_from_position(rig.position, rig.position + fg, ug)
-				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else Color("8de4dd")
+				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("ffb275") if tr.get("kind") == "salvage" else Color("8de4dd"))
 				rig.visible = true
 				idx += 1
 	for j in range(idx, _track_rigs.size()):
@@ -347,6 +360,16 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			sm.visible = true
 		else:
 			sm.visible = false
+	var cms: Array = snapshot.get("countermeasures", [])
+	for i in range(_cm_meshes.size()):
+		var cm_m := _cm_meshes[i]
+		if i < cms.size() and cms[i] is Array and cms[i].size() == 3:
+			var cr: Array = cms[i]
+			var c_g := Vector3(-float(cr[1]), float(cr[2]), -float(cr[0]))
+			cm_m.position = c_g - pose.position
+			cm_m.visible = true
+		else:
+			cm_m.visible = false
 
 
 func _update_drive_audio(snapshot: Dictionary) -> void:
@@ -658,6 +681,20 @@ func _make_ship_and_contact() -> void:
 		add_child(smi)
 		_salvo_meshes.push_back(smi)
 
+	var cm_mat := StandardMaterial3D.new()
+	cm_mat.albedo_color = Color("fff1b9")
+	cm_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for _i in range(8):
+		var cmb := SphereMesh.new()
+		cmb.radius = 0.9
+		cmb.height = 1.8
+		var cmi := MeshInstance3D.new()
+		cmi.mesh = cmb
+		cmi.material_override = cm_mat
+		cmi.visible = false
+		add_child(cmi)
+		_cm_meshes.push_back(cmi)
+
 	for _i in range(8):
 		var trig := Node3D.new()
 		trig.visible = false
@@ -699,6 +736,17 @@ func _make_berth() -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	inst.material_override = mat
 	_berth.add_child(inst)
+	var gate_mat := StandardMaterial3D.new()
+	gate_mat.albedo_color = Color("ffb275")
+	gate_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for gx in [-2.2, 2.2]:
+		var rail := BoxMesh.new()
+		rail.size = Vector3(0.22, 0.22, 4.0)
+		var rmi := MeshInstance3D.new()
+		rmi.mesh = rail
+		rmi.position = Vector3(gx, 0.0, -1.8)
+		rmi.material_override = gate_mat
+		_berth.add_child(rmi)
 
 
 func _make_beacon() -> void:

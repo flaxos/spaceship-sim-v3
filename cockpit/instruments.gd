@@ -14,6 +14,7 @@ const PANEL := Color(0.028, 0.043, 0.078, 0.96)
 var camera: Camera3D
 var declutter_mode := "FULL"
 var orbit_frame := "TARGET_REL"
+var selected_target_id := ""
 var _snapshot: Dictionary = {}
 var _pose: Dictionary = {}
 var _local: Dictionary = {}
@@ -222,20 +223,28 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
 	var tracks: Dictionary = _snapshot.get("tracks", {})
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
+	var beacon_id := str(_snapshot.get("beacon_id", ""))
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
-		if tr.get("kind") in ["ship", "hostile"]:
+		var kind := str(tr.get("kind", ""))
+		if kind in ["ship", "hostile", "salvage", "berth"]:
 			if tr.get("lost", false):
-				_label("%s TRACK LOST" % str(tid).to_upper(), Vector2(140, 162), 12, WARNING, true)
+				if kind in ["ship", "hostile"]:
+					_label("%s TRACK LOST" % str(tid).to_upper(), Vector2(140, 162), 12, WARNING, true)
 			else:
+				if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
+					continue
 				var p_raw: Array = tr.position_m
 				var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
 				var dir: Vector3 = p_g - _pose.position
 				if not dir.is_zero_approx():
 					var tproj := _project(dir, marker_bounds, nose)
 					var qual := str(tr.get("lock_quality", "LOCKED"))
-					var col := WARNING if tr.get("hostile", false) else TEAL
-					_marker(tproj, col, "%s [%s]" % [str(tid).to_upper(), qual], false)
+					var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
+					var prefix := "* " if str(tid) == selected_target_id else ""
+					_marker(tproj, col, "%s%s [%s]" % [prefix, str(tid).to_upper(), qual], false)
+					if str(tid) == selected_target_id and not tproj.edge:
+						draw_rect(Rect2(tproj.at - Vector2(15, 15), Vector2(30, 30)), Color(INK.r, INK.g, INK.b, 0.8), false, 1.3)
 					if qual == "COARSE":
 						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
 					if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
@@ -249,8 +258,44 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 							var lproj := _project(lead_dir, marker_bounds, nose)
 							draw_line(tproj.at, lproj.at, Color(col.r, col.g, col.b, 0.45), 1.0, true)
 							draw_arc(lproj.at, 7.0, 0.0, TAU, 16, col, 1.4, true)
+	for cm_pos in _snapshot.get("countermeasures", []):
+		if cm_pos is Array and cm_pos.size() == 3:
+			var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
+			if not cm_dir.is_zero_approx():
+				var cproj := _project(cm_dir, marker_bounds, nose)
+				if not cproj.behind and not cproj.edge:
+					draw_circle(cproj.at, 4.0, AMBER)
+	if declutter_mode != "MINIMAL":
+		_draw_target_cpa(view, ship_pos, ship_vel, tracks)
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
+
+
+func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
+	var tid := selected_target_id
+	if tid.is_empty() or not tracks.has(tid):
+		return
+	var tr: Dictionary = tracks[tid]
+	if tr.get("lost", false) or not (tr.get("position_m") is Array):
+		return
+	var tp := _to_vec3(tr.position_m)
+	var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
+	var rel_p := tp - ship_pos
+	var rel_v := tv - ship_vel
+	var dist_m := rel_p.length()
+	var v_rel := rel_v.length()
+	var cls := -rel_p.dot(rel_v) / maxf(1.0, dist_m)
+	var v2 := rel_v.length_squared()
+	var t_cpa := clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0
+	var d_cpa := (rel_p + rel_v * t_cpa).length()
+	var box := Rect2(view.x - 274.0, 92.0, 246.0, 62.0)
+	_round_panel(box, PANEL, 10)
+	var col := WARNING if tr.get("hostile", false) else TEAL
+	_label("TGT %s · %s" % [tid.to_upper(), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m],
+		box.position + Vector2(10, 20), 11, col, true, 228)
+	_label("VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls], box.position + Vector2(10, 37), 10, INK, true, 228)
+	var cpa_s := "CPA %.0fm %s" % [d_cpa, "AT %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)"]
+	_label(cpa_s, box.position + Vector2(10, 52), 10, AMBER if d_cpa <= 150.0 else LAVENDER, true, 228)
 
 
 func _to_vec3(arr: Variant) -> Vector3:
@@ -502,7 +547,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
-		_label("B FLIP  N ALIGN  J ORB  P RAIL  O FRM  %s(Y)" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		_label("B FLP · N ALN · J ORB · TAB TGT · ,/. CRS · %s" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
