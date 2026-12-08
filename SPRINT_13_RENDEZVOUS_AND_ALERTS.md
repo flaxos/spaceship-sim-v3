@@ -1,6 +1,6 @@
 # Sprint 13 · Hill Orbital Rendezvous/Docking, Decoy Sensor Spoofing & Cockpit Alerts / Systems HUD
 
-Status: **ACTIVE SPRINT (Horizon Stage 5 · Clohessy-Wiltshire / Hill orbital rendezvous & docking compensation (`g_rel`) inside `GOTO_TARGET` / `DOCK_ALIGN`, active decoy countermeasure sensor track spoofing (`COARSE` + uncertainty bloom), HUD unacked alert strip, live subsystem health pills, orbital surface altitude / low-altitude sink caution, and `[I]` `DOCK_ALIGN` + `[;]` / `ShipOSPanel` alert acknowledgment per [DECISIONS.md](DECISIONS.md) `ADR-017` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **IMPLEMENTED LOCALLY (`7d0e2b4`; Horizon Stage 5 · Clohessy-Wiltshire / Hill orbital rendezvous & docking compensation (`g_rel`) inside `GOTO_TARGET` / `DOCK_ALIGN`, active decoy countermeasure sensor track spoofing (`COARSE` + uncertainty bloom), HUD unacked alert strip, live subsystem health pills, orbital surface altitude / low-altitude sink caution, and `[I]` `DOCK_ALIGN` + `[;]` / `ShipOSPanel` alert acknowledgment per [DECISIONS.md](DECISIONS.md) `ADR-017` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md); human UAT / HOTAS / Astra contract review pending).**
 
 ## 1. Outcome & Scope
 Close the remaining orbital docking/rendezvous accuracy, sensor warfare, and cockpit situational-awareness gaps purely within authoritative Python + GDScript without changing the NDJSON wire schema or adding external dependencies:
