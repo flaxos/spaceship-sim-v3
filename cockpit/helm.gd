@@ -275,6 +275,10 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_F10 and _link.version >= 2 and _link.online:
 			_cycle_ship()
 			return
+		if raw_code == KEY_SEMICOLON and _link.version >= 2 and _link.online:
+			_send("alert_ack", {"target": "all"}, _key_id)
+			_notify("ALERTS ACKNOWLEDGED", 1_000_000)
+			return
 		if raw_code == KEY_C:
 			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
 			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
@@ -336,6 +340,10 @@ func _input(event: InputEvent) -> void:
 					return
 				KEY_J:
 					_send_assist("ORBIT_HOLD", null)
+					return
+				KEY_I:
+					var d_tgt := _active_target(str(_buffer.latest.get("berth_id", "berth_alpha")))
+					_send_assist("DOCK_ALIGN", d_tgt if not d_tgt.is_empty() else "berth_alpha")
 					return
 				KEY_P:
 					_send("fire", {}, _key_id)

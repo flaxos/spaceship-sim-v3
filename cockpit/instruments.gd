@@ -267,8 +267,48 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					draw_circle(cproj.at, 4.0, AMBER)
 	if declutter_mode != "MINIMAL":
 		_draw_target_cpa(view, ship_pos, ship_vel, tracks)
+		_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
+
+
+func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
+	var alerts: Variant = _snapshot.get("alerts")
+	var y_al := 132.0
+	if alerts is Array:
+		var unread: Array = []
+		for a in alerts:
+			if a is Dictionary and not bool(a.get("acked", false)):
+				unread.push_back(a)
+		var shown := mini(unread.size(), 2)
+		for i in range(shown):
+			var al: Dictionary = unread[unread.size() - 1 - i]
+			var sev := str(al.get("severity", "INFO")).to_upper()
+			var col := WARNING if sev in ["WARNING", "CRITICAL", "ERROR"] else AMBER
+			_round_panel(Rect2(28, y_al, 318, 22), PANEL, 6)
+			_label("[!] %s ([;] ACK)" % str(al.get("text", al.get("code", "ALERT"))), Vector2(36, y_al + 15), 10, col, true, 302)
+			y_al += 26.0
+	var dom := _dominant_gravity_source(ship_pos, gravs)
+	if not dom.is_empty():
+		var gp := _to_vec3(dom.get("position_m", [0.0, 0.0, 0.0]))
+		var r_v := ship_pos - gp
+		var r_m := r_v.length()
+		var rad_m := float(dom.get("radius_m", 1.0))
+		if r_m <= rad_m * 1.35 and r_v.dot(ship_vel) < -2.0:
+			_round_panel(Rect2(28, y_al, 260, 22), PANEL, 6)
+			_label("LOW ALT %.0fm · RADIAL SINK" % maxf(0.0, r_m - rad_m), Vector2(36, y_al + 15), 10, WARNING, true, 244)
+	var subs: Variant = _snapshot.get("subsystems")
+	if subs is Dictionary and not subs.is_empty():
+		var bx := view.x - 274.0
+		var by := 162.0
+		_round_panel(Rect2(bx, by, 246.0, 24.0), PANEL, 6)
+		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"]]
+		var cx := bx + 8.0
+		for pair in pairs:
+			var st := str(subs.get(pair[0], {}).get("status", "NOMINAL"))
+			var scol := WARNING if st in ["OFFLINE", "DESTROYED"] else (AMBER if st == "DEGRADED" else TEAL)
+			_label(pair[1], Vector2(cx, by + 16), 10, scol, true)
+			cx += 33.5
 
 
 func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
@@ -347,13 +387,15 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 			var energy := 0.5 * vel.length_squared() - mu / r
 			var h_sq := rv.cross(vel).length_squared()
 			var ecc := sqrt(maxf(0.0, 1.0 + (2.0 * energy * h_sq) / (mu * mu)))
+			var rad_s := float(dom.get("radius_m", 1.0))
+			var alt_km := maxf(0.0, r - rad_s) / 1000.0
 			if energy < -1e-6 and ecc < 0.999999:
 				var sma := -mu / (2.0 * energy)
 				var rp_km := (sma * (1.0 - ecc)) / 1000.0
 				var ra_km := (sma * (1.0 + ecc)) / 1000.0
-				orbit_tag = " · v %.1f/%.1fm/s · PE %.1f AP %.1fkm" % [vel.length(), v_circ, rp_km, ra_km]
+				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · PE %.1f AP %.1f" % [alt_km, vel.length(), v_circ, rp_km, ra_km]
 			else:
-				orbit_tag = " · v %.1f/%.1fm/s · ESCAPE" % [vel.length(), v_circ]
+				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · ESCAPE" % [alt_km, vel.length(), v_circ]
 	if frame_vel.length_squared() < 0.04 and gravs.is_empty():
 		_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(28, 118), 10, LAVENDER, true)
 		return
@@ -547,7 +589,12 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
-		_label("B FLP · N ALN · J ORB · TAB TGT · ,/. CRS · %s" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		var att_s := ""
+		if not _pose.is_empty() and _pose.get("orientation") is Quaternion:
+			var ori: Quaternion = _pose.get("orientation")
+			var eul: Vector3 = ori.get_euler()
+			att_s = "H%03d P%+02d  " % [int(posmod(rad_to_deg(eul.y), 360.0)), int(rad_to_deg(eul.x))]
+		_label("%sI DCK · N ALN · J ORB · ; ACK · TAB TGT · %s" % [att_s, sas_tag], at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)

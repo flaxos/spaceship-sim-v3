@@ -268,8 +268,15 @@ func _test_ops_map_and_panels_and_view() -> void:
 	sp.update_state({
 		"chat_log": [{"id": 1, "seat": "ops", "text": "Target aligned"}],
 		"draft_plan": {"draft_id": 7, "summary": "Reactor cap 60%", "required_seats": ["engineering"], "blocked_seats": []},
+		"alerts": [
+			{"id": 1, "severity": "WARNING", "code": "incoming_salvo", "text": "Incoming salvo from raider", "acked": false},
+			{"id": 2, "severity": "INFO", "code": "escort_pd", "text": "Escort intercepted salvo", "acked": false},
+		],
 	})
 	_check(sp._active_draft_id == 7 and sp._draft_box.visible, "ShipOS shows active draft banner")
+	_check("2 UNREAD" in sp._alert_lbl.text, "ShipOS displays unread alert counter")
+	sp.update_state({"alerts": [{"id": 1, "acked": true}, {"id": 2, "acked": true}]})
+	_check("CLEAR" in sp._alert_lbl.text, "ShipOS updates alert badge to CLEAR when acknowledged")
 	sp.queue_free()
 
 	var fv := _view_node
@@ -289,10 +296,12 @@ func _test_ops_map_and_panels_and_view() -> void:
 			"omega_body_rad_s": [0.0, 0.0, 0.0],
 			"drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 280.0, "closing_mps": 0.0,
 			"berth_id": "ceres_orbit_hub", "berth_position_m": [42500.0, 12000.0, 0.0],
+			"dock_state": "CORRIDOR", "dock_metrics": {"lateral_m": 0.25, "angle_deg": 1.1, "corridor_ok": true},
+			"alerts": [{"id": 1, "severity": "WARNING", "code": "gravity_proximity", "text": "Low altitude warning", "acked": false}],
 			"tether_state": "ATTACHED", "tether_target": "opfor", "tether_tension_n": 210.0, "tether_max_n": 450.0,
 			"boresight_target_id": "opfor", "boresight_err_deg": 4.2, "boresight_aligned": false, "railgun_ammo": 12,
-			"gravity_sources": [{"id": "ceres_rock", "position_m": [42000.0, 22000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
-			"subsystems": {"drive_a": {"status": "NOMINAL"}, "drive_b": {"status": "DEGRADED"}, "reactor": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}},
+			"gravity_sources": [{"id": "ceres_rock", "position_m": [42000.0, 13800.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
+			"subsystems": {"drive_a": {"status": "NOMINAL"}, "drive_b": {"status": "DEGRADED"}, "reactor": {"status": "NOMINAL"}, "radiators": {"status": "NOMINAL"}, "sensors": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}, "rcs_quad": {"status": "NOMINAL"}},
 			"tracks": {
 				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "lock_quality": "LOCKED", "position_m": [42018.0, 12000.0, 0.0], "velocity_mps": [0.0, 140.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
 				"ceres_orbit_hub": {"kind": "berth", "hostile": false, "lost": false, "lock_quality": "LOCKED", "position_m": [42500.0, 12000.0, 0.0], "velocity_mps": [0.0, 290.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},

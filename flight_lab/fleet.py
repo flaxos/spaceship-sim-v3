@@ -207,7 +207,7 @@ class ShipActor:
             "subsystems": self.subsystems,
         }
 
-    def refresh_tracks(self, tick, contacts, other_ships=()):
+    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=()):
         obs = list(contacts)
         for other in other_ships:
             if other.ship_id == self.ship_id:
@@ -215,7 +215,10 @@ class ShipActor:
             item = other.as_contact()
             item["hostile"] = (other.faction != self.faction) and not other.subsystems.mission_kill()
             obs.append(item)
-        self.tracks = self.sensors.update(tick, self.motion.position, self.motion.velocity, self.systems, obs)
+        self.tracks = self.sensors.update(
+            tick, self.motion.position, self.motion.velocity, self.systems, obs,
+            countermeasures=countermeasures,
+        )
         return self.tracks
 
     def resolve_target_id(self, mode, target_id, default_target_id):
@@ -467,7 +470,7 @@ class ShipActor:
             self.add_alert(tick, sev, code, txt)
             events.append(self.event(tick, code, extra={"detail": txt}))
         if self.eng_standby.policy != "MANUAL":
-            self.refresh_tracks(tick, world.contacts, world.ships.values())
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures)
 
         _, _, _, bore_aligned = forward_boresight(self.motion, self.tracks, self.policy.target_id)
         engage_range = 12000.0 if (multi_ship and self.systems.physics_model == "expanse_v1") else 3200.0
@@ -478,7 +481,7 @@ class ShipActor:
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
                 self.systems.set_radiator_deploy(False)
-            self.refresh_tracks(tick, world.contacts, world.ships.values())
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures)
         for pe in pol_events:
             events.append(self.event(tick, pe["reason"], extra=pe))
         for hit in target_hits:

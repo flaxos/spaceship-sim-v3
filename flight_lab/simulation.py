@@ -237,7 +237,7 @@ class Simulation:
     def _refresh_all_tracks(self):
         all_ships = tuple(self.ships.values())
         for ship in all_ships:
-            ship.refresh_tracks(self.tick, self.contacts, all_ships)
+            ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures)
 
     def _step_environment(self, events):
         living_ships = tuple(self.ships.values())
@@ -259,7 +259,7 @@ class Simulation:
                         "hostile": bool(c.get("hostile", False)),
                         "position_m": list(c["position_m"]),
                         "velocity_mps": [c["velocity_mps"][0] - 8.0, c["velocity_mps"][1] + 12.0, c["velocity_mps"][2]],
-                        "ttl": 180,
+                        "ttl": 120,
                         "active": True,
                     })
                     events.append(self.primary_ship.event(self.tick, "cm_deployed", extra={"contact_id": c["id"]}))
@@ -651,7 +651,7 @@ class Simulation:
 
     def _apply_ship_actions(self, ship, actions, ack_lookup, events):
         def refresh_this():
-            ship.refresh_tracks(self.tick, self.contacts, self.ships.values())
+            ship.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures)
 
         default_target = self.primary_target_id(ship)
         for act in actions:

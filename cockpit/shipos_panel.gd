@@ -10,6 +10,7 @@ var _log: RichTextLabel
 var _input: LineEdit
 var _draft_box: PanelContainer
 var _draft_lbl: Label
+var _alert_lbl: Label
 var _active_draft_id: Variant = null
 var _last_chat_id := 0
 
@@ -43,6 +44,7 @@ func _ready() -> void:
 	for pair in [
 		["STATUS", "status"],
 		["ALERTS", "alerts"],
+		["ACK ALL", "ack all"],
 		["HOLD", "hold"],
 		["KILLVEL", "killvel"],
 		["THERMAL SBY", "standby thermal"],
@@ -54,6 +56,11 @@ func _ready() -> void:
 		var cmd: String = pair[1]
 		btn.pressed.connect(func() -> void: command_submitted.emit(cmd))
 		actions.add_child(btn)
+
+	_alert_lbl = Label.new()
+	_alert_lbl.text = "ALERTS: NONE"
+	_alert_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	vbox.add_child(_alert_lbl)
 
 	_draft_box = PanelContainer.new()
 	_draft_box.visible = false
@@ -135,6 +142,18 @@ func update_state(snapshot: Dictionary) -> void:
 	else:
 		_active_draft_id = null
 		_draft_box.visible = false
+	if _alert_lbl != null:
+		var unread: Array = []
+		for al in snapshot.get("alerts", []):
+			if al is Dictionary and not bool(al.get("acked", false)):
+				unread.push_back(al)
+		if unread.is_empty():
+			_alert_lbl.text = "ALERTS: CLEAR"
+			_alert_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+		else:
+			var top: Dictionary = unread[-1]
+			_alert_lbl.text = "ALERTS: %d UNREAD · %s" % [unread.size(), str(top.get("text", top.get("code", "")))]
+			_alert_lbl.add_theme_color_override("font_color", Color("fd826b"))
 
 
 func _on_submit(text: String) -> void:

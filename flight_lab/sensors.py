@@ -48,7 +48,7 @@ class SensorSuite:
             base = max(base, 5500.0)
         return clamp(base, 450.0, 12000.0)
 
-    def update(self, tick, ship_pos, ship_vel, systems, contacts):
+    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=()):
         """Return track dict keyed by contact id; degraded/unpowered sensors obscure truth."""
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
         eff = bus_frac * self.health if systems.sensors_online else 0.0
@@ -90,6 +90,16 @@ class SensorSuite:
                 quality = "COARSE"
                 unc_m = max(12.0, (1.0 - eff) * 140.0 + dist_m * (0.025 if self.mode == "PASSIVE" else 0.008))
                 vel_noise = unc_m * 0.04
+
+            if not is_nav_aid and countermeasures:
+                for cm in countermeasures:
+                    if not cm.get("active", True):
+                        continue
+                    if cm.get("owner_ship") == cid and norm(sub(tuple(cm["position_m"]), cpos)) <= 700.0:
+                        quality = "COARSE"
+                        unc_m = max(unc_m, 75.0)
+                        vel_noise = max(vel_noise, 8.0)
+                        break
 
             est_pos = add(cpos, self._noise_vec(tick, idx, unc_m))
             est_vel = add(cvel, self._noise_vec(tick, idx + 17, vel_noise))
