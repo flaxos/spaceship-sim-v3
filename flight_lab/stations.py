@@ -125,7 +125,13 @@ class StationManager:
                     ack["reason"] = "stale_tick"
                 elif backlog:
                     ack["reason"] = "backlog"
-                elif self.join_token is not None and msg["type"] != "auth" and session not in self.authenticated:
+                elif msg["type"] == "auth":
+                    if self.join_token is not None and msg["token"] != self.join_token:
+                        ack["reason"] = "invalid_token"
+                    else:
+                        self.authenticated.add(session)
+                        ack.update(status="accepted", reason="authenticated")
+                elif self.join_token is not None and session not in self.authenticated:
                     ack["reason"] = "auth_required"
                 else:
                     records.append((session, msg, ack))
@@ -133,14 +139,6 @@ class StationManager:
         helm_batch = []
         for session, msg, ack in records:
             kind = msg["type"]
-            if kind == "auth":
-                if self.join_token is not None and msg["token"] != self.join_token:
-                    ack["reason"] = "invalid_token"
-                else:
-                    self.authenticated.add(session)
-                    ack.update(status="accepted", reason="authenticated")
-                continue
-
             if kind == "shipos":
                 self._resolve_shipos(tick, session, msg, ack, helm_batch, vacate_seat, event, acks, actions, expired, docked_latched)
                 continue

@@ -24,6 +24,16 @@ class StationTests(unittest.TestCase):
         ])
         self.assertEqual([a["status"] for a in acks], ["accepted", "accepted"])
 
+        # Same-tick ordered auth + claim: auth(seq=1) authorizes claim(seq=2); claim before auth still fails
+        acks, _ = sim.step([
+            self._cmd(sim, "s_same_ok", 1, "auth", token="sec123"),
+            self._cmd(sim, "s_same_ok", 2, "claim", seat="engineering"),
+            self._cmd(sim, "s_same_bad", 1, "auth", token="wrong"),
+            self._cmd(sim, "s_same_bad", 2, "claim", seat="engineering"),
+        ])
+        self.assertEqual([a["reason"] for a in acks], ["authenticated", "claimed", "invalid_token", "auth_required"])
+        sim.step(disconnected=["s_same_ok"])
+
         # Exclusive claims + crew separation
         acks, _ = sim.step([
             self._cmd(sim, "s_helm", 4, "claim", seat="helm"),
