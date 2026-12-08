@@ -1,6 +1,6 @@
 # Sprint 12 · Autonomous NPC Tactics, Keplerian Contacts & Interactive Cockpit Controls
 
-Status: **ACTIVE SPRINT (Horizon Stage 4 · deterministic NPC tactical AI (`raider_expanse` & `escort_friendly`), `gravity_bound` Keplerian contact kinematics, `orbital_skirmish_01` orbital combat scenario, full interactive Cockpit target/cruise/service/contract/fleet controls (`Tab`, `,`/`.`, `F9`, `F10`, `EngineeringPanel`, `OpsPanel`), client-side CPA intercept HUD telemetry, and 3D berth collar + countermeasure flare visuals per [DECISIONS.md](DECISIONS.md) `ADR-016` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **IMPLEMENTED LOCALLY (`b376e77`; Horizon Stage 4 · deterministic NPC tactical AI (`raider_expanse` & `escort_friendly`), `gravity_bound` Keplerian contact kinematics, `orbital_skirmish_01` orbital combat scenario, full interactive Cockpit target/cruise/service/contract/fleet controls (`Tab`, `,`/`.`, `F9`, `F10`, `EngineeringPanel`, `OpsPanel`), client-side CPA intercept HUD telemetry, and 3D berth collar + countermeasure flare visuals per [DECISIONS.md](DECISIONS.md) `ADR-016` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md); human UAT / HOTAS / Astra contract review pending).**
 
 ## 1. Outcome & Scope
 Close the remaining tactical simulation depth and cockpit interactivity gaps purely within authoritative Python + GDScript without changing the NDJSON wire schema or adding external dependencies:
