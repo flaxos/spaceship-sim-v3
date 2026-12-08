@@ -169,7 +169,10 @@ class FlightAssist:
             return 0.0, ZERO, rate, None
 
         if self.mode == "ALIGN_TARGET":
-            aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, RAILGUN_SLUG_SPEED_MPS)
+            aim_pos = ballistic_lead_position(
+                motion.position, motion.velocity, t_pos, t_vel, RAILGUN_SLUG_SPEED_MPS,
+                gravity_sources=gravity_sources,
+            )
             aim_rel = sub(aim_pos, motion.position)
             r_lead = normalize(aim_rel, fallback=r_hat)
             r_sq = dot(aim_rel, aim_rel)

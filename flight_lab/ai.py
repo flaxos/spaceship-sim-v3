@@ -1,6 +1,7 @@
 """Deterministic fixed-tick NPC tactical AI controllers (zero LLM/randomness dependencies)."""
 import math
 
+from .gravity import segment_occluded_by_gravity
 from .motion import ZERO, add, clamp, dot, norm, normalize, scale, sub
 
 VALID_AI_PROFILES = frozenset({"raider_expanse", "escort_friendly"})
@@ -30,7 +31,7 @@ def _clamp_vec(vec, max_mag):
     return scale(vec, max_mag / m)
 
 
-def _threat_projectiles(contact_pos, contact_vel, contact_id, projectiles):
+def _threat_objects(contact_pos, contact_vel, contact_id, projectiles, outbound_salvos=()):
     closest = None
     best_t = 999.0
     for p in projectiles:
@@ -49,10 +50,22 @@ def _threat_projectiles(contact_pos, contact_vel, contact_id, projectiles):
             if miss <= 145.0 and t_cpa < best_t:
                 best_t = t_cpa
                 closest = (rel_v, miss, t_cpa)
+    for s in outbound_salvos:
+        if not s.get("active", True) or s.get("target_id") != contact_id:
+            continue
+        s_pos = tuple(s["position_m"])
+        s_vel = tuple(s["velocity_mps"])
+        rel_p = sub(contact_pos, s_pos)
+        if norm(rel_p) <= 1500.0:
+            rel_v = sub(s_vel, contact_vel)
+            t_est = norm(rel_p) / max(30.0, norm(rel_v))
+            if t_est < best_t:
+                best_t = t_est
+                closest = (rel_v if norm(rel_v) > 1.0 else rel_p, 0.0, t_est)
     return closest
 
 
-def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt, tick):
+def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt, tick, *, outbound_salvos=()):
     """Compute deterministic (accel_world, forward_world, deploy_cm, pd_salvo_id) for an AI contact."""
     profile = contact.get("ai_profile")
     if profile not in VALID_AI_PROFILES:
@@ -68,29 +81,49 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
     if profile == "raider_expanse":
         if subs and subs.mission_kill():
             return ZERO, contact.get("forward_world"), False, None
-        if not living_ships:
-            return ZERO, contact.get("forward_world"), False, None
-        target = min(living_ships, key=lambda s: norm(sub(s.motion.position, pos)))
-        r = sub(target.motion.position, pos)
-        dist = max(1.0, norm(r))
-        r_hat = scale(r, 1.0 / dist)
-        fwd = list(r_hat) if rcs_frac > 0.0 else contact.get("forward_world")
+        visible_targets = [
+            s for s in living_ships
+            if not gravity_sources or segment_occluded_by_gravity(pos, s.motion.position, gravity_sources) is None
+        ]
 
         deploy_cm = False
-        threat = _threat_projectiles(pos, vel, contact["id"], projectiles)
+        pd_salvo_id = None
+        if pd_frac > 0.0 and contact.get("pd_ammo", 0) > 0 and contact.get("ai_pd_cooldown", 0) == 0:
+            close_torps = [
+                s for s in outbound_salvos
+                if s.get("active", True) and s.get("target_id") == contact["id"]
+                and norm(sub(tuple(s["position_m"]), pos)) <= 900.0
+            ]
+            if close_torps:
+                best_torp = min(close_torps, key=lambda s: norm(sub(tuple(s["position_m"]), pos)))
+                pd_salvo_id = best_torp["id"]
+
+        threat = _threat_objects(pos, vel, contact["id"], projectiles, outbound_salvos)
         if threat is not None:
             rel_v, _, _ = threat
             if contact.get("ai_cm_cooldown", 0) == 0 and contact.get("cm_ammo", 0) > 0:
                 deploy_cm = True
             if rcs_frac > 0.0:
-                rv_hat = normalize(rel_v, fallback=r_hat)
+                fallback_v = visible_targets[0].motion.position if visible_targets else add(pos, (1.0, 0.0, 0.0))
+                r_fb = normalize(sub(fallback_v, pos), fallback=(1.0, 0.0, 0.0))
+                fwd_ev = list(r_fb) if visible_targets else contact.get("forward_world")
+                rv_hat = normalize(rel_v, fallback=r_fb)
                 sign = -1.0 if (tick // 90) % 2 else 1.0
                 jink_dir = normalize((-rv_hat[1] * sign, rv_hat[0] * sign, 0.28), fallback=(0.0, 1.0, 0.0))
                 evade_acc = scale(jink_dir, min(max_accel * max(0.35, drive_frac) + 2.0 * rcs_frac, 5.5))
-                return evade_acc, fwd, deploy_cm, None
+                return evade_acc, fwd_ev, deploy_cm, pd_salvo_id
+
+        if not visible_targets:
+            return ZERO, contact.get("forward_world"), deploy_cm, pd_salvo_id
+
+        target = min(visible_targets, key=lambda s: norm(sub(s.motion.position, pos)))
+        r = sub(target.motion.position, pos)
+        dist = max(1.0, norm(r))
+        r_hat = scale(r, 1.0 / dist)
+        fwd = list(r_hat) if rcs_frac > 0.0 else contact.get("forward_world")
 
         if drive_frac <= 0.0:
-            return ZERO, fwd, deploy_cm, None
+            return ZERO, fwd, deploy_cm, pd_salvo_id
 
         standoff = float(contact.get("standoff_m", 1800.0))
         tangent = normalize((-r_hat[1], r_hat[0], 0.12), fallback=(0.0, 1.0, 0.0))
@@ -102,7 +135,7 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
             v_des = add(target.motion.velocity, add(scale(r_hat, radial_corr), scale(tangent, 60.0)))
         dv_err = sub(v_des, vel)
         accel = _clamp_vec(scale(dv_err, 0.25), max_accel * drive_frac)
-        return accel, fwd, deploy_cm, None
+        return accel, fwd, deploy_cm, pd_salvo_id
 
     # profile == "escort_friendly"
     if subs and subs.mission_kill():

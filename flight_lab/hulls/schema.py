@@ -52,6 +52,11 @@ def validate_hull(data):
     for hkey in ("pd_turrets", "cm_racks", "tether_winch"):
         if hkey not in hp or type(hp[hkey]) is not int or hp[hkey] < 0:
             raise ValueError(f"invalid hull hardpoints.{hkey}")
+    for opt_hkey in ("railguns", "torpedo_tubes"):
+        if opt_hkey in hp and (type(hp[opt_hkey]) is not int or hp[opt_hkey] < 0):
+            raise ValueError(f"invalid hull hardpoints.{opt_hkey}")
+    if "torpedo_ammo_cap" in data and (type(data["torpedo_ammo_cap"]) is not int or data["torpedo_ammo_cap"] < 0):
+        raise ValueError("invalid hull torpedo_ammo_cap")
     seats = data["enabled_seats"]
     if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
         raise ValueError(f"invalid hull enabled_seats {seats!r}")

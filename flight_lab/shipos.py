@@ -9,7 +9,7 @@ HELP_TEXT = (
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
-    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | chaff"
+    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | torpedo [target] | chaff"
 )
 
 
@@ -130,6 +130,8 @@ def parse_line(line):
         return ("engineering", {"action": "radiator_deploy", "params": {"deployed": val}}, "engineering")
     if cmd in ("chaff", "flare", "cm") and not args:
         return ("ops", {"action": "launch_countermeasure", "params": {}}, "ops")
+    if cmd in ("torpedo", "torp") and len(args) <= 1:
+        return ("ops", {"action": "launch_torpedo", "params": {"target_id": args[0] if args else None}}, "ops")
     if cmd == "say" and args:
         raw_tail = line.strip()[len(tokens[0]):].strip()
         if not raw_tail or len(raw_tail) > 160:
@@ -300,6 +302,17 @@ def parse_phrase(line):
                 "summary": "Launch countermeasure",
             })
             matched = True
+        if any(k in low for k in ("torpedo", "launch torp", "fire torp")):
+            m_trp = re.search(r"(?:torpedo|torp)\s*(?:at|on)?\s*([a-z0-9_]+)?", low)
+            tid = m_trp.group(1) if m_trp and m_trp.group(1) not in (None, "at", "on", "now") else None
+            actions.append({
+                "kind": "ops",
+                "action": "launch_torpedo",
+                "params": {"target_id": tid},
+                "required_seat": "ops",
+                "summary": f"Launch torpedo{' -> ' + tid if tid else ''}",
+            })
+            matched = True
 
         # Helm flight & docking phrases
         m_goto = re.search(r"(?:go\s+to|goto|fly\s+to|intercept)\s+([a-z0-9_]+)", low)
@@ -317,6 +330,11 @@ def parse_phrase(line):
             matched = True
         elif any(k in low for k in ("flip retrograde", "retrograde flip", "flip and burn", "flip nose", "flip around")) or low == "flip":
             actions.append({"kind": "assist", "params": {"mode": "FLIP_RETROGRADE", "target_id": None}, "required_seat": "helm", "summary": "RCS flip retrograde"})
+            matched = True
+        elif any(k in low for k in ("dock align", "rendezvous", "align berth")):
+            m_da = re.search(r"(?:dock\s*align|rendezvous|align\s*berth)\s*(?:at|to|with)?\s*([a-z0-9_]+)?", low)
+            tid = m_da.group(1) if m_da and m_da.group(1) not in (None, "at", "to", "with") else None
+            actions.append({"kind": "assist", "params": {"mode": "DOCK_ALIGN", "target_id": tid}, "required_seat": "helm", "summary": f"Assist DOCK_ALIGN{' ' + tid if tid else ''}"})
             matched = True
         elif re.search(r"(?:align|point\s+nose|nose\s+on|aim)\s*(?:at|on|to)?\s*([a-z0-9_]+)?", low) and any(w in low for w in ("align", "point nose", "nose on", "aim")):
             m_al = re.search(r"(?:align|point\s+nose|nose\s+on|aim(?:\s+at|\s+on|\s+to)?)\s+([a-z0-9_]+)", low)

@@ -1,6 +1,7 @@
 """Deterministic emissions, sensor degradation, and honest track uncertainty."""
 import math
 
+from .gravity import segment_occluded_by_gravity
 from .motion import ZERO, add, clamp, norm, scale, sub
 
 
@@ -48,8 +49,8 @@ class SensorSuite:
             base = max(base, 5500.0)
         return clamp(base, 450.0, 12000.0)
 
-    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=()):
-        """Return track dict keyed by contact id; degraded/unpowered sensors obscure truth."""
+    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=(), gravity_sources=()):
+        """Return track dict keyed by contact id; degraded/unpowered/occluded sensors obscure truth."""
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
         eff = bus_frac * self.health if systems.sensors_online else 0.0
         range_mult = 3.0 if self.mode == "ACTIVE" else 1.0
@@ -64,15 +65,17 @@ class SensorSuite:
             emission = float(contact.get("emission", 1.0))
             detect_range = max_range * clamp(emission, 0.35, 2.5)
             # Static beacons/berths remain registered nav aids inside nominal sensor power,
-            # while low-emission / hostile contacts depend strictly on sensor power & mode.
+            # while solid gravity bodies still mask direct line of sight cleanly.
             is_nav_aid = contact.get("kind") in ("beacon", "berth")
+            occluded = segment_occluded_by_gravity(ship_pos, cpos, gravity_sources) is not None
 
-            if eff <= 0.05 or (not is_nav_aid and dist_m > detect_range):
+            if eff <= 0.05 or occluded or (not is_nav_aid and dist_m > detect_range):
                 tracks[cid] = {
                     "id": cid,
                     "kind": contact.get("kind", "contact"),
                     "lock_quality": "LOST",
                     "lost": True,
+                    "occluded": occluded,
                     "position_m": list(self.tracks[cid]["position_m"]) if cid in self.tracks else list(ship_pos),
                     "velocity_mps": list(ZERO),
                     "uncertainty_m": 9999.0,
@@ -108,6 +111,7 @@ class SensorSuite:
                 "kind": contact.get("kind", "contact"),
                 "lock_quality": quality,
                 "lost": False,
+                "occluded": False,
                 "position_m": list(est_pos),
                 "velocity_mps": list(est_vel),
                 "uncertainty_m": unc_m,

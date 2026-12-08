@@ -181,6 +181,7 @@ class SectorController:
         elif kind == "rearm":
             systems.pd_ammo = systems.pd_ammo_cap
             systems.railgun_ammo = systems.railgun_ammo_cap
+            systems.torpedo_ammo = systems.torpedo_ammo_cap
             systems.cm_ammo = systems.cm_ammo_cap
             systems.pd_capacitor_mj = systems.pd_capacitor_max_mj
 

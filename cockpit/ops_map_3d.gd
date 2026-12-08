@@ -3,6 +3,7 @@ extends Control
 const ZOOM_STEPS := [5_000.0, 25_000.0, 100_000.0]
 
 var zoom_idx := 1
+var selected_target_id := ""
 var _viewport_box: SubViewportContainer
 var _viewport: SubViewport
 var _cam: Camera3D
@@ -98,9 +99,11 @@ func cycle_zoom() -> float:
 	return ZOOM_STEPS[zoom_idx]
 
 
-func update_map(snapshot: Dictionary) -> void:
+func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	if snapshot.is_empty() or _tracks_root == null:
 		return
+	if not sel_target.is_empty():
+		selected_target_id = sel_target
 	var max_range: float = ZOOM_STEPS[zoom_idx]
 	var scale_world := 3.4 / max_range
 	var q_arr: Array = snapshot.get("q", [1.0, 0.0, 0.0, 0.0])
@@ -130,13 +133,14 @@ func update_map(snapshot: Dictionary) -> void:
 		if mp.length() > 3.5:
 			mp = mp.normalized() * 3.5
 
+		var is_sel := str(tid) == selected_target_id
 		var pip := MeshInstance3D.new()
 		var box := BoxMesh.new()
-		box.size = Vector3.ONE * 0.16
+		box.size = Vector3.ONE * (0.26 if is_sel else 0.16)
 		pip.mesh = box
 		pip.position = mp
 		var pmat := StandardMaterial3D.new()
-		pmat.albedo_color = Color("fd826b") if tr.get("hostile", false) else Color("ffb275")
+		pmat.albedo_color = Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
 		pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		pip.material_override = pmat
 		_tracks_root.add_child(pip)
@@ -158,12 +162,14 @@ func update_map(snapshot: Dictionary) -> void:
 
 	for p_pos in snapshot.get("projectiles", []):
 		if p_pos is Array and p_pos.size() == 3:
-			var pg := Vector3(-float(p_pos[1]), float(p_pos[2]), -float(p_pos[0])) - sp
+			var pg := (Vector3(-float(p_pos[1]), float(p_pos[2]), -float(p_pos[0])) - sp) * scale_world
+			if pg.length() > 3.5:
+				pg = pg.normalized() * 3.5
 			var pp_pip := MeshInstance3D.new()
 			var pb := BoxMesh.new()
 			pb.size = Vector3(0.06, 0.06, 0.24)
 			pp_pip.mesh = pb
-			pp_pip.position = pg * scale_world
+			pp_pip.position = pg
 			var pmat2 := StandardMaterial3D.new()
 			pmat2.albedo_color = Color("8de4dd")
 			pmat2.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -172,13 +178,15 @@ func update_map(snapshot: Dictionary) -> void:
 
 	for s_pos in snapshot.get("salvos", []):
 		if s_pos is Array and s_pos.size() == 3:
-			var sg := Vector3(-float(s_pos[1]), float(s_pos[2]), -float(s_pos[0])) - sp
+			var sg := (Vector3(-float(s_pos[1]), float(s_pos[2]), -float(s_pos[0])) - sp) * scale_world
+			if sg.length() > 3.5:
+				sg = sg.normalized() * 3.5
 			var sm_pip := MeshInstance3D.new()
 			var sb := SphereMesh.new()
 			sb.radius = 0.08
 			sb.height = 0.16
 			sm_pip.mesh = sb
-			sm_pip.position = sg * scale_world
+			sm_pip.position = sg
 			var smat := StandardMaterial3D.new()
 			smat.albedo_color = Color(1.0, 0.2, 0.2)
 			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

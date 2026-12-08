@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from .motion import ZERO, add, cross, dot, norm, scale, sub
+from .motion import ZERO, add, clamp, cross, dot, norm, scale, sub
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,24 @@ def verlet_step(position, velocity, ext_accel, sources, dt):
     a1 = add(ext_accel, g1)
     next_vel = tuple(vh + 0.5 * a * dt for vh, a in zip(v_half, a1))
     return next_pos, next_vel
+
+
+def segment_occluded_by_gravity(p1, p2, sources):
+    """Return obstructing GravitySource when segment p1->p2 intersects a solid planetoid sphere."""
+    if not sources:
+        return None
+    d = sub(p2, p1)
+    d2 = dot(d, d)
+    if d2 <= 1e-9:
+        return None
+    for src in sources:
+        if src.mu <= 0.0 or src.radius_m <= 0.0:
+            continue
+        t = clamp(dot(sub(src.position_m, p1), d) / d2, 0.0, 1.0)
+        closest = add(p1, scale(d, t))
+        if norm(sub(closest, src.position_m)) <= src.radius_m:
+            return src
+    return None
 
 
 def specific_orbital_energy(position, velocity, sources):

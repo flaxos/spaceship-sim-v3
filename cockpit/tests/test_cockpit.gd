@@ -249,12 +249,12 @@ func _test_ops_map_and_panels_and_view() -> void:
 			"c_lost": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [999.0, 0.0, 0.0], "uncertainty_m": 0.0},
 			"c_ok": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [1500.0, 200.0, 0.0], "uncertainty_m": 250.0},
 		},
-		"projectiles": [[800.0, 0.0, 0.0]],
+		"projectiles": [[800.0, 0.0, 0.0], [90000.0, 0.0, 0.0]],
 		"salvos": [],
 		"gravity_sources": [{"id": "ceres_rock", "position_m": [4000.0, 1000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
 		"cruise_rate": 4,
-	})
-	_check("LOCKED 1" in m._hud_lbl.text and "4x" in m._hud_lbl.text, "3D holomap hides lost contact and shows cruise rate")
+	}, "c_ok")
+	_check("LOCKED 1" in m._hud_lbl.text and "4x" in m._hud_lbl.text and m.selected_target_id == "c_ok", "3D holomap hides lost contact, highlights target, and shows cruise rate")
 	m.queue_free()
 
 	var sp := _shipos_node
@@ -299,13 +299,13 @@ func _test_ops_map_and_panels_and_view() -> void:
 			"dock_state": "CORRIDOR", "dock_metrics": {"lateral_m": 0.25, "angle_deg": 1.1, "corridor_ok": true},
 			"alerts": [{"id": 1, "severity": "WARNING", "code": "gravity_proximity", "text": "Low altitude warning", "acked": false}],
 			"tether_state": "ATTACHED", "tether_target": "opfor", "tether_tension_n": 210.0, "tether_max_n": 450.0,
-			"boresight_target_id": "opfor", "boresight_err_deg": 4.2, "boresight_aligned": false, "railgun_ammo": 12,
+			"boresight_target_id": "opfor", "boresight_err_deg": 4.2, "boresight_aligned": false, "railgun_ammo": 12, "torpedo_ammo": 6,
 			"gravity_sources": [{"id": "ceres_rock", "position_m": [42000.0, 13800.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
 			"subsystems": {"drive_a": {"status": "NOMINAL"}, "drive_b": {"status": "DEGRADED"}, "reactor": {"status": "NOMINAL"}, "radiators": {"status": "NOMINAL"}, "sensors": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}, "rcs_quad": {"status": "NOMINAL"}},
 			"tracks": {
-				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "lock_quality": "LOCKED", "position_m": [42018.0, 12000.0, 0.0], "velocity_mps": [0.0, 140.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
-				"ceres_orbit_hub": {"kind": "berth", "hostile": false, "lost": false, "lock_quality": "LOCKED", "position_m": [42500.0, 12000.0, 0.0], "velocity_mps": [0.0, 290.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
-				"silent": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [3000.0, 0.0, 0.0]},
+				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "occluded": false, "lock_quality": "LOCKED", "position_m": [42018.0, 12000.0, 0.0], "velocity_mps": [0.0, 140.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
+				"ceres_orbit_hub": {"kind": "berth", "hostile": false, "lost": false, "occluded": false, "lock_quality": "LOCKED", "position_m": [42500.0, 12000.0, 0.0], "velocity_mps": [0.0, 290.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
+				"silent": {"kind": "hostile", "hostile": true, "lost": true, "occluded": true, "position_m": [3000.0, 0.0, 0.0]},
 			},
 			"projectiles": [[43000.0, 12000.0, 0.0]],
 			"salvos": [[42500.0, 12000.0, 0.0]],
@@ -326,13 +326,14 @@ func _test_ops_map_and_panels_and_view() -> void:
 	op.target_selected.connect(func(tid: String) -> void: ops_events.tgt = tid)
 	op.sector_action_requested.connect(func(rtype: String, _p: Dictionary) -> void: ops_events.req = rtype)
 	op.update_state({
-		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "torpedo_ammo": 6, "tracks": {
 			"escort_a": {"kind": "ship", "hostile": false, "lost": false, "range_m": 400.0},
 			"raider_1": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 1800.0},
-			"raider_2": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 2200.0},
+			"raider_2": {"kind": "hostile", "hostile": true, "lost": true, "occluded": true, "range_m": null},
 		}, "contracts": {"haul_salvage": {"id": "haul_salvage"}}, "berth_id": "ceres_orbit_hub", "cruise_rate": 4,
 	})
 	_check(op._selected_target == "raider_1", "OpsPanel initializes target to first hostile without auto-overwriting")
+	_check("TRP 6" in op._policy_lbl.text and "[OCCLUDED]" in op._tracks_lbl.text, "OpsPanel renders torpedo ammo and occluded track state")
 	var cycled_t: String = op.cycle_target()
 	op.update_state({
 		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
@@ -349,6 +350,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 	var eng := _eng_node
 	var svc_seen := {"act": ""}
 	eng.service_requested.connect(func(act: String) -> void: svc_seen.act = act)
+	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "active_service": {"kind": "refuel", "ticks_left": 75}, "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
+	_check("REFUEL (75t REMAINING)" in eng._dock_svc_lbl.text, "EngineeringPanel displays active service kind and ticks_left cleanly")
 	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
 	_check("READY AT CERES_ORBIT_HUB" in eng._dock_svc_lbl.text, "EngineeringPanel displays berth services readiness on latch")
 	eng.service_requested.emit("repair")

@@ -18,6 +18,7 @@
   "weapon_mount": "FIXED_FORWARD",
   "weapon_gimbal_deg": 0.0,
   "railgun_ammo_cap": 16,
+  "torpedo_ammo_cap": 4,
   "banks": {
     "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
     "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
@@ -25,6 +26,7 @@
   "hardpoints": {
     "pd_turrets": 1,
     "railguns": 1,
+    "torpedo_tubes": 1,
     "cm_racks": 8,
     "tether_winch": 1
   },

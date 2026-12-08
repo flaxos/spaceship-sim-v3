@@ -1,24 +1,29 @@
 """Deterministic Command Policy engine for Ops/Command authorization and defense."""
 import math
 
+from .gravity import gravity_accel
 from .motion import ZERO, add, angle_between_vectors, bounded, clamp, norm, normalize, rotate, rotate_inv, scale, sub
 
 FIXED_BORE_CONE_RAD = 0.045  # ~2.58 deg hard-fixed forward nose cone (0 deg gimbal)
 RAILGUN_SLUG_SPEED_MPS = 6000.0
 
 
-def ballistic_lead_position(ship_pos, ship_vel, target_pos, target_vel=ZERO, slug_speed=RAILGUN_SLUG_SPEED_MPS):
-    """Solve two-iteration inertial intercept position for unguided fixed-forward railgun slugs."""
+def ballistic_lead_position(ship_pos, ship_vel, target_pos, target_vel=ZERO, slug_speed=RAILGUN_SLUG_SPEED_MPS, *, gravity_sources=()):
+    """Solve two-iteration inertial/tidal intercept position for unguided fixed-forward railgun slugs."""
     rel_v = sub(target_vel, ship_vel)
     est_pos = target_pos
     for _ in range(2):
         dist = norm(sub(est_pos, ship_pos))
         t_flight = clamp(dist / max(1.0, float(slug_speed)), 0.0, 4.0)
         est_pos = add(target_pos, scale(rel_v, t_flight))
+        if gravity_sources:
+            g_tgt = gravity_accel(est_pos, gravity_sources)
+            g_mid = gravity_accel(scale(add(ship_pos, est_pos), 0.5), gravity_sources)
+            est_pos = add(est_pos, scale(sub(g_tgt, g_mid), 0.5 * t_flight * t_flight))
     return est_pos
 
 
-def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS):
+def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=()):
     """Return (target_id, err_rad, err_deg, aligned) with ballistic lead strictly against public sensor tracks."""
     tid = preferred_id if (preferred_id and preferred_id in tracks and not tracks[preferred_id].get("lost")) else None
     if tid is None:
@@ -34,7 +39,7 @@ def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_S
     fwd = rotate(motion.q, (1.0, 0.0, 0.0))
     t_pos = tuple(tr["position_m"])
     t_vel = tuple(tr.get("velocity_mps") or ZERO)
-    aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, lead_speed)
+    aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, lead_speed, gravity_sources=gravity_sources)
     rel = sub(aim_pos, motion.position)
     err_rad = angle_between_vectors(fwd, rel)
     return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= FIXED_BORE_CONE_RAD
@@ -57,6 +62,7 @@ class CommandPolicy:
         self.last_status = "nominal"
         self.pd_cooldown_ticks = 0
         self.engage_cooldown_ticks = 0
+        self.torpedo_cooldown_ticks = 0
         self.shots_fired = 0
         self.intercepts = 0
 
@@ -75,7 +81,7 @@ class CommandPolicy:
         self.last_status = f"authorized:{upper.lower()}"
         return True, self.last_status
 
-    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False, engage_range_m=3200.0):
+    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False, engage_range_m=3200.0, faction=None):
         """Evaluate active policy & countermeasure spoofs -> (evade_rcs_body, events, target_damage_dealt)."""
         evade_rcs = ZERO
         events = []
@@ -85,10 +91,15 @@ class CommandPolicy:
             self.pd_cooldown_ticks -= 1
         if self.engage_cooldown_ticks > 0:
             self.engage_cooldown_ticks -= 1
+        if self.torpedo_cooldown_ticks > 0:
+            self.torpedo_cooldown_ticks -= 1
 
-        # Countermeasure decoys spoof incoming salvos within capture radius (friendly CM only)
+        # Countermeasure decoys spoof incoming salvos within capture radius (same faction / friendly CM only)
         for cm in countermeasures:
-            if not cm.get("active", True) or cm.get("hostile", False):
+            if not cm.get("active", True):
+                continue
+            cm_ok = (cm.get("faction") == faction) if (faction is not None and "faction" in cm) else (not cm.get("hostile", False))
+            if not cm_ok:
                 continue
             for s in salvor_list:
                 if s.get("active", True) and norm(sub(s["position_m"], cm["position_m"])) <= 350.0:

@@ -99,6 +99,15 @@ func _ready() -> void:
 	fire_btn.text = "FIRE RAIL"
 	fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
 	pol_row.add_child(fire_btn)
+	var torp_btn := Button.new()
+	torp_btn.text = "FIRE TORP"
+	torp_btn.pressed.connect(func() -> void:
+		var p := {}
+		if not _selected_target.is_empty():
+			p["target_id"] = _selected_target
+		ops_requested.emit("launch_torpedo", p)
+	)
+	pol_row.add_child(torp_btn)
 	var zoom_btn := Button.new()
 	zoom_btn.text = "MAP ZOOM"
 	zoom_btn.pressed.connect(func() -> void: cycle_map_zoom())
@@ -187,12 +196,13 @@ func update_state(snapshot: Dictionary) -> void:
 	var bore_s := "BORE —"
 	if snapshot.get("boresight_err_deg") != null:
 		bore_s = "BORE %.1f° (%s)" % [float(snapshot.get("boresight_err_deg", 0.0)), "LOCK" if snapshot.get("boresight_aligned", false) else "RCS ALIGN"]
-	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · PD %.1fMJ · CM %d · IR %.1fkW" % [
+	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d · PD %.1fMJ · CM %d · IR %.1fkW" % [
 		str(snapshot.get("policy", "TRACK_ONLY")),
 		str(snapshot.get("policy_status", "")),
 		int(snapshot.get("railgun_ammo", 0)),
 		float(snapshot.get("weapon_gimbal_deg", 0.0)),
 		bore_s,
+		int(snapshot.get("torpedo_ammo", 0)),
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		int(snapshot.get("cm_ammo", 0)),
 		float(snapshot.get("ir_signature_kw", 0.0)),
@@ -211,12 +221,14 @@ func update_state(snapshot: Dictionary) -> void:
 				first_hostile = s_tid
 		if str(tr.get("kind", "")) == "berth":
 			berths.push_back(s_tid)
-		var rng := "LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
+		var is_occ := bool(tr.get("occluded", false))
+		var qual_s := "OCCLUDED" if is_occ else str(tr.get("lock_quality", ""))
+		var rng := "OCC" if is_occ else ("LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))])
 		var sub_tag := ""
 		if tr.get("subsystems") is Dictionary:
 			var subs: Dictionary = tr.subsystems
 			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
-		lines.push_back("%s%s [%s] %s%s" % ["*" if s_tid == _selected_target else "", tid, str(tr.get("lock_quality", "")), rng, sub_tag])
+		lines.push_back("%s%s [%s] %s%s" % ["*" if s_tid == _selected_target else "", tid, qual_s, rng, sub_tag])
 	_known_targets = targets
 	_known_berths = berths
 	if (_selected_target.is_empty() or not (_selected_target in _known_targets)) and not _known_targets.is_empty():
@@ -242,4 +254,4 @@ func update_state(snapshot: Dictionary) -> void:
 		]
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")
 	if _map != null:
-		_map.update_map(snapshot)
+		_map.update_map(snapshot, _selected_target)

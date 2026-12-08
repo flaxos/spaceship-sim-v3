@@ -84,6 +84,7 @@ class ShipSystems:
     weapon_gimbal_deg: float = 0.0
     railgun_ammo: int = 12
     railgun_recoil_ns: float = 180.0
+    torpedo_ammo: int = 4
     hull_id: str = "lab_ship"
     role_class: str = "courier"
     main_fuel_cap_kg: float = 120.0
@@ -92,8 +93,9 @@ class ShipSystems:
     pd_ammo_cap: int = 24
     cm_ammo_cap: int = 8
     railgun_ammo_cap: int = 12
+    torpedo_ammo_cap: int = 4
     hardpoints: dict = field(default_factory=lambda: {
-        "pd_turrets": 1, "railguns": 1, "cm_racks": 8, "tether_winch": 1,
+        "pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1,
     })
     banks: dict = field(default_factory=lambda: {
         "a": DriveBank("a", "NOMINAL", 0.5, 1.0),
@@ -108,6 +110,7 @@ class ShipSystems:
         self.pd_ammo_cap = max(int(self.pd_ammo_cap), int(self.pd_ammo))
         self.cm_ammo_cap = max(int(self.cm_ammo_cap), int(self.cm_ammo))
         self.railgun_ammo_cap = max(int(self.railgun_ammo_cap), int(self.railgun_ammo))
+        self.torpedo_ammo_cap = max(int(self.torpedo_ammo_cap), int(self.torpedo_ammo))
 
     @property
     def mass_kg(self):
@@ -337,6 +340,8 @@ class ShipSystems:
             "weapon_gimbal_deg": self.weapon_gimbal_deg,
             "railgun_ammo": self.railgun_ammo,
             "railgun_ammo_cap": self.railgun_ammo_cap,
+            "torpedo_ammo": self.torpedo_ammo,
+            "torpedo_ammo_cap": self.torpedo_ammo_cap,
             "pd_ammo_cap": self.pd_ammo_cap,
             "cm_ammo_cap": self.cm_ammo_cap,
             "hull_id": self.hull_id,

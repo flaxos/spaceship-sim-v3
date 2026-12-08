@@ -300,9 +300,14 @@ func _input(event: InputEvent) -> void:
 			_view.instruments.declutter_mode = modes[idx]
 			_notify("HUD: %s" % modes[idx], 1_000_000)
 			return
-		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []) and raw_code == KEY_M:
-			_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
-			return
+		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []):
+			if raw_code == KEY_M:
+				_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
+				return
+			if raw_code == KEY_SLASH and _buffer.latest.get("armed", false):
+				var trp_tgt := _active_target("")
+				_send("ops", {"action": "launch_torpedo", "params": {"target_id": trp_tgt if not trp_tgt.is_empty() else null}}, _key_id)
+				return
 		if _link.version >= 2 and _focused and _is_pilot():
 			if raw_code == KEY_PERIOD:
 				_step_cruise(1)
@@ -508,7 +513,7 @@ func _on_server_event(event: Dictionary) -> void:
 		return
 	if event.reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved"]:
+	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved"]:
 		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
 
 

@@ -18,6 +18,7 @@
   "weapon_mount": "FIXED_FORWARD",
   "weapon_gimbal_deg": 0.0,
   "railgun_ammo_cap": 24,
+  "torpedo_ammo_cap": 8,
   "bus_split": {
     "drive": 0.52,
     "rcs": 0.14,
@@ -32,6 +33,7 @@
   "hardpoints": {
     "pd_turrets": 2,
     "railguns": 1,
+    "torpedo_tubes": 2,
     "cm_racks": 16,
     "tether_winch": 0
   },

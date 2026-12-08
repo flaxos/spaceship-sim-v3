@@ -228,7 +228,7 @@ func update_state(snapshot: Dictionary) -> void:
 		var dst := str(snapshot.get("dock_state", "FREE"))
 		var svc_v: Variant = snapshot.get("active_service")
 		if svc_v is Dictionary:
-			_dock_svc_lbl.text = "BERTH SERVICE: %s (%dt REMAINING)" % [str(svc_v.get("action", "")).to_upper(), int(svc_v.get("remaining_ticks", 0))]
+			_dock_svc_lbl.text = "BERTH SERVICE: %s (%dt REMAINING)" % [str(svc_v.get("kind", "")).to_upper(), int(svc_v.get("ticks_left", 0))]
 		elif dst == "HARD_LATCH":
 			_dock_svc_lbl.text = "BERTH SERVICES READY AT %s:" % str(snapshot.get("berth_id", "BERTH")).to_upper()
 		else:

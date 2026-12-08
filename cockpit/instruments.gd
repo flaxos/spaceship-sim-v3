@@ -171,15 +171,16 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
 	if _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
 		var ammo := int(_snapshot.get("railgun_ammo", 0))
+		var trp_ammo := int(_snapshot.get("torpedo_ammo", 0))
 		if _snapshot.get("boresight_target_id") != null:
 			var aligned := bool(_snapshot.get("boresight_aligned", false))
 			var bore_err := float(_snapshot.get("boresight_err_deg", 0.0))
 			var bcol := TEAL if aligned else AMBER
 			draw_arc(nose, 10.0, 0.0, TAU, 24, bcol, 1.4, true)
-			_label("FIXED RAIL (0° GMB) · %s %.1f° · %d" % ["BORE LOCK" if aligned else "RCS AIM NOSE", bore_err, ammo],
-				nose + Vector2(-115, 68), 10, bcol, true)
+			_label("FIXED RAIL (0° GMB) · %s %.1f° · %d  |  TRP %d" % ["BORE LOCK" if aligned else "RCS AIM NOSE", bore_err, ammo, trp_ammo],
+				nose + Vector2(-132, 68), 10, bcol, true)
 		else:
-			_label("FIXED RAIL (0° GMB) · %d SLUGS" % ammo, nose + Vector2(-84, 68), 10, MUTED, true)
+			_label("FIXED RAIL (0° GMB) · %d SLUGS  |  TRP %d" % [ammo, trp_ammo], nose + Vector2(-105, 68), 10, MUTED, true)
 	if _pose.is_empty():
 		return
 	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
@@ -224,13 +225,16 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var tracks: Dictionary = _snapshot.get("tracks", {})
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	var beacon_id := str(_snapshot.get("beacon_id", ""))
+	var lost_y := 162.0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		var kind := str(tr.get("kind", ""))
 		if kind in ["ship", "hostile", "salvage", "berth"]:
 			if tr.get("lost", false):
-				if kind in ["ship", "hostile"]:
-					_label("%s TRACK LOST" % str(tid).to_upper(), Vector2(140, 162), 12, WARNING, true)
+				var is_occ := bool(tr.get("occluded", false))
+				if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 212.0:
+					_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(140, lost_y), 12, AMBER if is_occ else WARNING, true)
+					lost_y += 16.0
 			else:
 				if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
 					continue

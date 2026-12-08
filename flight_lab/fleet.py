@@ -84,6 +84,7 @@ class ShipActor:
         pd_cap = int(hull["hardpoints"].get("pd_turrets", 1) * 24) if hull else 24
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
+        trp_cap = int(hull.get("torpedo_ammo_cap", 0)) if hull else int(ship_cfg.get("torpedo_ammo", 4))
         self.systems = ShipSystems(
             ceiling=ceiling,
             dry_mass_kg=float(_h("dry_mass_kg", 850.0)),
@@ -108,9 +109,11 @@ class ShipActor:
             railgun_ammo=int(ship_cfg.get("railgun_ammo", rg_cap)),
             railgun_ammo_cap=rg_cap,
             railgun_recoil_ns=float(ship_cfg.get("railgun_recoil_ns", 180.0)),
+            torpedo_ammo=int(ship_cfg.get("torpedo_ammo", trp_cap)),
+            torpedo_ammo_cap=trp_cap,
             hull_id=hull["hull_id"] if hull else "lab_ship",
             role_class=hull["role_class"] if hull else "courier",
-            hardpoints=dict(hull["hardpoints"]) if hull else {"pd_turrets": 1, "railguns": 1, "cm_racks": 8, "tether_winch": 1},
+            hardpoints=dict(hull["hardpoints"]) if hull else {"pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1},
             banks=banks,
             **(dict(bus_split=dict(bus_split)) if bus_split else {}),
         )
@@ -207,7 +210,7 @@ class ShipActor:
             "subsystems": self.subsystems,
         }
 
-    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=()):
+    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=()):
         obs = list(contacts)
         for other in other_ships:
             if other.ship_id == self.ship_id:
@@ -217,7 +220,7 @@ class ShipActor:
             obs.append(item)
         self.tracks = self.sensors.update(
             tick, self.motion.position, self.motion.velocity, self.systems, obs,
-            countermeasures=countermeasures,
+            countermeasures=countermeasures, gravity_sources=gravity_sources,
         )
         return self.tracks
 
@@ -267,6 +270,57 @@ class ShipActor:
         dv = -self.systems.railgun_recoil_ns / max(1.0, self.systems.mass_kg)
         self.motion.velocity = add(self.motion.velocity, scale(fwd, dv))
         events.append(self.event(tick, "railgun_fired", session=session, seat=seat, extra={"slug_id": slug_id}))
+        return None
+
+    def launch_forward_torpedo(self, tick, session, seat, target_id, events, world):
+        """Eject a guided torpedo cold along hull +X nose toward an active sensor track."""
+        if self.docking.latched:
+            return "docked_latched"
+        if self.systems.hardpoints.get("torpedo_tubes", 0) < 1 and self.systems.torpedo_ammo_cap == 0:
+            return "no_torpedo_tubes"
+        if self.systems.torpedo_ammo <= 0:
+            return "out_of_torpedoes"
+        if self.systems.pd_capacitor_mj < 1.5:
+            return "capacitor_low"
+        if self.policy.torpedo_cooldown_ticks > 0:
+            return "weapon_cycling"
+        if not self.systems.sensors_online or self.sensors.health <= 0.05:
+            return "no_sensor_lock"
+        tid = self.resolve_target_id("ALIGN_TARGET", target_id, world.primary_target_id(self))
+        tr = self.tracks.get(tid) if tid else None
+        if tr is None or tr.get("lost"):
+            return "target_lost"
+        if tr.get("kind") in ("beacon", "berth"):
+            return "invalid_torpedo_target"
+        self.systems.torpedo_ammo -= 1
+        self.systems.pd_capacitor_mj -= 1.5
+        self.policy.torpedo_cooldown_ticks = 45
+        world.salvo_seq += 1
+        fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
+        vel = add(self.motion.velocity, scale(fwd, 45.0))
+        sid = f"torp_{world.salvo_seq}"
+        salvo = {
+            "id": sid,
+            "owner_ship": self.ship_id,
+            "faction": self.faction,
+            "target_id": tid,
+            "guided": True,
+            "arm_ticks": 15,
+            "ttl": 720,
+            "damage": 0.60,
+            "position_m": list(self.motion.position),
+            "velocity_mps": list(vel),
+            "gravity_bound": bool(world.gravity_sources),
+            "active": True,
+        }
+        target_ship = world.ships.get(tid)
+        if target_ship is not None and target_ship.ship_id != self.ship_id:
+            target_ship.salvos.append(salvo)
+            target_ship.add_alert(tick, "WARNING", "incoming_salvo", f"Incoming torpedo from {self.ship_id}")
+            events.append(target_ship.event(tick, "incoming_salvo", extra={"salvo_id": sid}))
+        else:
+            world.outbound_salvos.append(salvo)
+        events.append(self.event(tick, "torpedo_launched", session=session, seat=seat, extra={"salvo_id": sid, "target_id": tid}))
         return None
 
     def apply_incoming_hit(self, tick, damage, *, targeted=False, label="Salvo impact", events=()):
@@ -337,6 +391,8 @@ class ShipActor:
                     refresh_cb()
             elif action == "fire_forward":
                 return self.fire_forward_railgun(tick, session, "ops", ev_out, world)
+            elif action == "launch_torpedo":
+                return self.launch_forward_torpedo(tick, session, "ops", params.get("target_id"), ev_out, world)
             elif action == "launch_countermeasure":
                 if self.systems.cm_ammo <= 0:
                     return "out_of_countermeasures"
@@ -347,6 +403,7 @@ class ShipActor:
                 world.countermeasures.append({
                     "id": f"cm_{world.cm_seq}",
                     "owner_ship": self.ship_id,
+                    "faction": self.faction,
                     "position_m": list(self.motion.position),
                     "velocity_mps": list(vel),
                     "ttl": 360,
@@ -470,18 +527,21 @@ class ShipActor:
             self.add_alert(tick, sev, code, txt)
             events.append(self.event(tick, code, extra={"detail": txt}))
         if self.eng_standby.policy != "MANUAL":
-            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures)
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
 
-        _, _, _, bore_aligned = forward_boresight(self.motion, self.tracks, self.policy.target_id)
+        _, _, _, bore_aligned = forward_boresight(
+            self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
+        )
         engage_range = 12000.0 if (multi_ship and self.systems.physics_model == "expanse_v1") else 3200.0
         evade_rcs, pol_events, target_hits = self.policy.step(
             DT, self.motion, self.systems, self.sensors, self.tracks,
             self.salvos, world.countermeasures, bore_aligned=bore_aligned, engage_range_m=engage_range,
+            faction=self.faction,
         )
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
                 self.systems.set_radiator_deploy(False)
-            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures)
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
         for pe in pol_events:
             events.append(self.event(tick, pe["reason"], extra=pe))
         for hit in target_hits:
@@ -668,6 +728,16 @@ class ShipActor:
                 out.append(list(cm["position_m"]))
         return out
 
+    def _visible_salvos(self, world):
+        max_vis = max(6500.0, 4500.0 * (3.0 if self.sensors.mode == "ACTIVE" else 1.0) * max(0.2, self.sensors.health))
+        out = [list(s["position_m"]) for s in self.salvos if s.get("active", True)]
+        for s in world.outbound_salvos:
+            if not s.get("active", True):
+                continue
+            if s.get("owner_ship") == self.ship_id or (self.systems.sensors_online and norm(sub(tuple(s["position_m"]), self.motion.position)) <= max_vis):
+                out.append(list(s["position_m"]))
+        return out
+
     def snapshot_dict(self, world):
         """Return strictly Fog-of-War scoped snapshot containing ONLY this ship's internals + tracks."""
         primary_id = world.primary_target_id(self)
@@ -689,7 +759,9 @@ class ShipActor:
         distance, speed, closing = self.motion.relative(t_pos, t_vel)
         p = self.pilot
         self.subsystems.apply_player_sync(self.systems, self.sensors)
-        bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(self.motion, self.tracks, self.policy.target_id)
+        bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(
+            self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
+        )
         snap = {
             "v": VERSION_V2,
             "type": "snapshot",
@@ -739,7 +811,7 @@ class ShipActor:
             "sensor_health": self.sensors.health,
             "ir_signature_kw": self.systems.ir_signature_kw(self.delivered),
             "tracks": self.tracks,
-            "salvos": [list(s["position_m"]) for s in self.salvos if s["active"]],
+            "salvos": self._visible_salvos(world),
             "projectiles": self._visible_projectiles(world.projectiles),
             "boresight_target_id": bore_tid,
             "boresight_err_deg": bore_err_deg,
@@ -788,6 +860,7 @@ class ShipActor:
             "pd_ammo": self.systems.pd_ammo,
             "pd_capacitor_mj": self.systems.pd_capacitor_mj,
             "railgun_ammo": self.systems.railgun_ammo,
+            "torpedo_ammo": self.systems.torpedo_ammo,
             "cm_ammo": self.systems.cm_ammo,
             "sensors_health": self.sensors.health,
             "sensor_mode": self.sensors.mode,
@@ -810,6 +883,7 @@ class ShipActor:
                     "policy": self.policy.policy, "target_id": self.policy.target_id,
                     "pd_cooldown_ticks": self.policy.pd_cooldown_ticks,
                     "engage_cooldown_ticks": self.policy.engage_cooldown_ticks,
+                    "torpedo_cooldown_ticks": self.policy.torpedo_cooldown_ticks,
                     "shots_fired": self.policy.shots_fired,
                     "intercepts": self.policy.intercepts,
                 },
@@ -850,6 +924,8 @@ class ShipActor:
         self.systems.pd_ammo = int(data["pd_ammo"])
         self.systems.pd_capacitor_mj = float(data.get("pd_capacitor_mj", self.systems.pd_capacitor_mj))
         self.systems.railgun_ammo = int(data["railgun_ammo"])
+        if "torpedo_ammo" in data:
+            self.systems.torpedo_ammo = int(data["torpedo_ammo"])
         self.systems.cm_ammo = int(data["cm_ammo"])
         for k, st in data.get("banks", {}).items():
             if k in self.systems.banks:
@@ -882,6 +958,7 @@ class ShipActor:
             self.policy.target_id = p["target_id"]
             self.policy.pd_cooldown_ticks = int(p["pd_cooldown_ticks"])
             self.policy.engage_cooldown_ticks = int(p["engage_cooldown_ticks"])
+            self.policy.torpedo_cooldown_ticks = int(p.get("torpedo_cooldown_ticks", 0))
             self.policy.shots_fired = int(p["shots_fired"])
             self.policy.intercepts = int(p["intercepts"])
         if "eng_standby" in data:
