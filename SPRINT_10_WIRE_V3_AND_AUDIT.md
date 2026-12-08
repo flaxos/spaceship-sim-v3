@@ -1,6 +1,6 @@
 # Sprint 10 · Horizon Wire `v=3`, Async `nl_bridge` Adapter & Fleet Audit Hardening
 
-Status: **ACTIVE SPRINT (Horizon Stage 2 · Wire `v=3` static `hello` metadata & keyframe/delta compression, non-blocking opt-in local-LLM HTTP adapter for `nl_bridge`, standalone companion station layout polish, and independent Sprint 9 timing/authority/Fog-of-War audit fixes per [DECISIONS.md](DECISIONS.md) `ADR-014` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **IMPLEMENTED LOCALLY (Horizon Stage 2 · automated `make flight-test`, `test_cockpit.gd`, and all 7 native headless smoke suites including `--wire-v3` `fleet-smoke` verified on `efcac38`; human/HOTAS/live-LLM UAT & Astra review pending, per [DECISIONS.md](DECISIONS.md) `ADR-014` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
 
 ## 1. Outcome & Scope
 Complete the pure-Python + GDScript Horizon engineering runway without adding external runtime dependencies, non-Godot UI stacks, or unauthenticated network listeners:
