@@ -192,6 +192,8 @@ func _test_local_link_guards() -> void:
 	var link2 := LocalLink.new()
 	_check(link2._record('{"v":2,"type":"hello","epoch":"e","session":"s","tick":0,"revision":0,"role":"observer","fixture":"flight_lab_02","seed":0,"held_seats":[],"enabled_seats":["helm"],"solo_mode":true,"auth_required":false}'),
 		"accept v2 hello")
+	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":1,"revision":1,"seq":1,"request_type":"select_ship","status":"accepted","reason":"ship_selected"}'),
+		"accept select_ship ack")
 
 
 func _test_ops_map_and_panels_and_view() -> void:
@@ -234,4 +236,25 @@ func _test_ops_map_and_panels_and_view() -> void:
 	fv.update_monitors({"v": 2, "hud_bus_online": false, "seat_owners": {}, "held_seats": [], "banks": {"a": {"status": "NOMINAL", "heat_multiplier": 1.0}, "b": {"status": "NOMINAL", "heat_multiplier": 1.0}}, "bus_split": {}, "tracks": {}, "chat_log": [], "draft_plan": null})
 	_check(fv._eng_screen_mat.albedo_color.r < 0.2 and fv._ops_screen_mat.albedo_color.r < 0.2, "HUD blackout dims console Eng/Ops monitors")
 	_check(fv._shipos_screen_panel.visible, "ShipOS 3D console screen remains live on HUD blackout")
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		{
+			"v": 2, "epoch": "e", "session": "s", "tick": 1, "revision": 1,
+			"armed": false, "mode": "manual", "dwell_ticks": 0, "finished": false,
+			"position_m": [0.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0],
+			"beacon_position_m": [2000.0, 0.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
+			"delivered": 0.0, "requested": 0.0, "available": 1.0,
+			"rcs_delivered_n": [0.0, 0.0, 0.0], "reasons": [],
+			"drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 0.0, "closing_mps": 0.0,
+			"tracks": {
+				"opfor": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [2500.0, 0.0, 0.0], "forward_world": [-1.0, 0.0, 0.0], "up_world": [0.0, 0.0, 1.0]},
+				"silent": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [3000.0, 0.0, 0.0]},
+			},
+			"projectiles": [[1000.0, 0.0, 0.0]],
+			"salvos": [[500.0, 0.0, 0.0]],
+		},
+		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 0.0, "rate": [0.0, 0.0, 0.0]}, "mapping": "", "activity": ""}
+	)
+	_check(fv._track_rigs[0].visible and not fv._track_rigs[1].visible, "3D track rig renders visible vessel and hides lost Fog-of-War contact")
+	_check(fv._salvo_meshes[0].visible and fv._proj_meshes[0].visible, "3D projectiles and salvos render cleanly")
 	fv.queue_free()

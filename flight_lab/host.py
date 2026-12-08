@@ -57,17 +57,20 @@ def main():
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
         host, port = server.address
+        seats = list(getattr(sim.pilot, "enabled_seats", ("helm",)))
+        fleet = list(getattr(sim, "ship_ids", (getattr(sim.systems, "hull_id", "lab_ship"),)))
         info = {
             "host": host, "port": port, "scenario": args.scenario, "crew": args.crew,
-            "v": server.version, "seats": list(getattr(sim.pilot, "enabled_seats", ("helm",))),
+            "v": server.version, "seats": seats, "ships": fleet,
         }
         print(json.dumps(info), flush=True)
         token_flag = f" --token {token}" if token else ""
+        ship_hint = f" [--ship <{'|'.join(fleet)}>]" if len(fleet) > 1 else ""
         print(
-            f"Host ready [{args.scenario}] on {host}:{port}\n"
-            f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{token_flag}\n"
-            f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{token_flag}\n"
-            f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{token_flag}\n"
+            f"Host ready [{args.scenario}] on {host}:{port} (ships: {', '.join(fleet)})\n"
+            f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{ship_hint}{token_flag}\n"
+            f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{ship_hint}{token_flag}\n"
+            f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}\n"
             f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{token_flag}",
             file=sys.stderr, flush=True,
         )

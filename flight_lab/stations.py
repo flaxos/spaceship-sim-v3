@@ -8,14 +8,15 @@ def neutral(message):
 
 
 class StationManager:
-    def __init__(self, epoch, enabled_seats=("helm",), solo_mode=True, join_token=None):
+    def __init__(self, epoch, enabled_seats=("helm",), solo_mode=True, join_token=None, *,
+                 shared_sequences=None, shared_authenticated=None):
         self.epoch = epoch
         self.enabled_seats = tuple(enabled_seats)
         self.solo_mode = solo_mode
         self.join_token = join_token
         self.seats = {seat: None for seat in self.enabled_seats}
-        self.authenticated = set()
-        self.sequences = {}
+        self.authenticated = shared_authenticated if shared_authenticated is not None else set()
+        self.sequences = shared_sequences if shared_sequences is not None else {}
         self.last_applied_seq = None
         self.handoff_offers = {}
         self.latch(0, "unowned")
@@ -52,7 +53,7 @@ class StationManager:
         return "helm"
 
     def resolve(self, tick, commands, disconnected=(), *, wall_expired=False, backlog=False,
-                assist_active=False, docked_latched=False, cruise_rate=1):
+                assist_active=False, docked_latched=False, cruise_rate=1, pop_auth=True):
         """Authenticate, enforce seat ownership, and return (acks, events, actions)."""
         acks, events, actions = [], [], []
 
@@ -80,8 +81,9 @@ class StationManager:
                                reason=reason, seat=seat))
 
         for session in disconnected:
-            self.sequences.pop(session, None)
-            self.authenticated.discard(session)
+            if pop_auth:
+                self.sequences.pop(session, None)
+                self.authenticated.discard(session)
             for seat in list(self.enabled_seats):
                 if self.seats[seat] == session:
                     vacate_seat(seat, "disconnect")

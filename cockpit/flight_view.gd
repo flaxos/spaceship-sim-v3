@@ -27,7 +27,10 @@ var _shipos_screen_panel: Control
 var _eng_screen_mat: StandardMaterial3D
 var _ops_screen_mat: StandardMaterial3D
 var _contact_marker: MeshInstance3D
+var _track_rigs: Array[Node3D] = []
+var _track_mats: Array[StandardMaterial3D] = []
 var _proj_meshes: Array[MeshInstance3D] = []
+var _salvo_meshes: Array[MeshInstance3D] = []
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
@@ -195,18 +198,32 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 
 
 func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
-	if _contact_marker == null:
-		return
 	var tracks: Dictionary = snapshot.get("tracks", {})
+	var idx := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		if tr.get("kind") in ["ship", "hostile"] and not tr.get("lost", false):
-			var p_raw: Array = tr.position_m
-			var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
-			_contact_marker.position = p_g - pose.position
-			_contact_marker.visible = true
-			return
-	_contact_marker.visible = false
+			if idx < _track_rigs.size():
+				var rig := _track_rigs[idx]
+				var p_raw: Array = tr.position_m
+				var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
+				rig.position = p_g - pose.position
+				var fw: Variant = tr.get("forward_world")
+				if fw is Array and fw.size() == 3:
+					var fg := Vector3(-float(fw[1]), float(fw[2]), -float(fw[0]))
+					if fg.length_squared() > 0.001:
+						var uw: Variant = tr.get("up_world")
+						var ug := Vector3(-float(uw[1]), float(uw[2]), -float(uw[0])) if (uw is Array and uw.size() == 3) else Vector3.UP
+						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
+							ug = Vector3.RIGHT
+						rig.look_at_from_position(rig.position, rig.position + fg, ug)
+				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else Color("8de4dd")
+				rig.visible = true
+				idx += 1
+	for j in range(idx, _track_rigs.size()):
+		_track_rigs[j].visible = false
+	if _contact_marker != null:
+		_contact_marker.visible = false
 
 
 func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
@@ -221,6 +238,16 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			mi.visible = true
 		else:
 			mi.visible = false
+	var salvos: Array = snapshot.get("salvos", [])
+	for i in range(_salvo_meshes.size()):
+		var sm := _salvo_meshes[i]
+		if i < salvos.size() and salvos[i] is Array and salvos[i].size() == 3:
+			var sr: Array = salvos[i]
+			var s_g := Vector3(-float(sr[1]), float(sr[2]), -float(sr[0]))
+			sm.position = s_g - pose.position
+			sm.visible = true
+		else:
+			sm.visible = false
 
 
 func _update_drive_audio(snapshot: Dictionary) -> void:
@@ -437,6 +464,43 @@ func _make_ship_and_contact() -> void:
 		pmi.visible = false
 		add_child(pmi)
 		_proj_meshes.push_back(pmi)
+
+	var sv_mat := StandardMaterial3D.new()
+	sv_mat.albedo_color = Color("ffb275")
+	sv_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for _i in range(8):
+		var sb := SphereMesh.new()
+		sb.radius = 0.75
+		sb.height = 1.5
+		var smi := MeshInstance3D.new()
+		smi.mesh = sb
+		smi.material_override = sv_mat
+		smi.visible = false
+		add_child(smi)
+		_salvo_meshes.push_back(smi)
+
+	for _i in range(8):
+		var trig := Node3D.new()
+		trig.visible = false
+		add_child(trig)
+		var hmat := StandardMaterial3D.new()
+		hmat.albedo_color = Color("fd826b")
+		hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var body_mesh := BoxMesh.new()
+		body_mesh.size = Vector3(1.8, 1.4, 5.2)
+		var bmi := MeshInstance3D.new()
+		bmi.mesh = body_mesh
+		bmi.material_override = hmat
+		trig.add_child(bmi)
+		var nose_mesh := BoxMesh.new()
+		nose_mesh.size = Vector3(0.7, 0.7, 2.2)
+		var nmi := MeshInstance3D.new()
+		nmi.mesh = nose_mesh
+		nmi.position = Vector3(0.0, 0.0, -3.2)
+		nmi.material_override = hmat
+		trig.add_child(nmi)
+		_track_rigs.push_back(trig)
+		_track_mats.push_back(hmat)
 
 
 func _make_berth() -> void:

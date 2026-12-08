@@ -51,6 +51,8 @@ def launch(args):
                 extra = []
                 if args.station:
                     extra.extend(["--station", args.station])
+                if args.ship:
+                    extra.extend(["--ship", args.ship])
                 if args.join_token:
                     extra.extend(["--token", args.join_token])
                 command.extend(["--", "--port", str(port), *extra, *client_options])
@@ -84,6 +86,7 @@ def main():
     parser.add_argument("--join-token")
     parser.add_argument("--crew", action="store_true")
     parser.add_argument("--station", choices=["helm", "engineering", "ops"])
+    parser.add_argument("--ship", help="initial ship_id to bind in multi-ship fleet scenarios")
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
     parser.add_argument("--headless", action="store_true")

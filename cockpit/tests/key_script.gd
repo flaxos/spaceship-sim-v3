@@ -18,6 +18,7 @@ signal service_requested(action: String)
 signal contract_requested(contract_id: String)
 signal dock_requested(action: String)
 signal seat_requested(action: String, seat: String)
+signal select_ship_requested(ship_id: String)
 signal finished(exit_code: int)
 
 var note := ""
@@ -100,6 +101,8 @@ func advance(now_us: int, state: Dictionary) -> void:
 	if step.has("seat"):
 		var st: Dictionary = step.seat
 		seat_requested.emit(str(st.action), str(st.seat))
+	if step.has("ship"):
+		select_ship_requested.emit(str(step.ship))
 	if step.has("key"):
 		var event := InputEventKey.new()
 		event.physical_keycode = _keycode(step.key)

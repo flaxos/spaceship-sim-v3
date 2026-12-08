@@ -18,6 +18,13 @@
   "weapon_mount": "FIXED_FORWARD",
   "weapon_gimbal_deg": 0.0,
   "railgun_ammo_cap": 24,
+  "bus_split": {
+    "drive": 0.52,
+    "rcs": 0.14,
+    "coolant": 0.14,
+    "sensors": 0.10,
+    "pd": 0.10
+  },
   "banks": {
     "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
     "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}

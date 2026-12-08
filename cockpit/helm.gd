@@ -33,6 +33,7 @@ var _notice := ""
 var _notice_until_us := 0
 var _station := "helm"
 var _token := ""
+var _target_ship := ""
 var _last_shipos_line := ""
 
 
@@ -116,6 +117,8 @@ func _ready() -> void:
 			_ops.visible = true
 	if options.has("token"):
 		_token = options["token"]
+	if options.has("ship"):
+		_target_ship = options["ship"]
 	if options.has("device-profile"):
 		_pilot.load_profile(options["device-profile"])
 	for id in Input.get_connected_joypads():
@@ -153,6 +156,7 @@ func _ready() -> void:
 		_key_script.contract_requested.connect(func(cid: String) -> void: _send("contract", {"contract_id": cid}))
 		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
 		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
+		_key_script.select_ship_requested.connect(func(sid: String) -> void: _send("select_ship", {"ship_id": sid}))
 		_key_script.finished.connect(_leave)
 	_link.port = int(options.get("port", 0))
 	if _link.port == 0:
@@ -449,6 +453,8 @@ func _on_hello(hello: Dictionary) -> void:
 	_trace("hello", hello)
 	if not _token.is_empty():
 		_link.send("auth", int(hello.tick), {"token": _token})
+	if not _target_ship.is_empty() and _link.version >= 2:
+		_link.send("select_ship", int(hello.tick), {"ship_id": _target_ship})
 
 
 func _on_server_event(event: Dictionary) -> void:
@@ -592,7 +598,7 @@ func _command_line() -> Dictionary:
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "token", "trace", "fps", "device-profile", "key-script"]:
+		if key not in ["port", "host", "station", "ship", "token", "trace", "fps", "device-profile", "key-script"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

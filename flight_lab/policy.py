@@ -60,7 +60,7 @@ class CommandPolicy:
         self.last_status = f"authorized:{upper.lower()}"
         return True, self.last_status
 
-    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False):
+    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False, engage_range_m=3200.0):
         """Evaluate active policy & countermeasure spoofs -> (evade_rcs_body, events, target_damage_dealt)."""
         evade_rcs = ZERO
         events = []
@@ -135,7 +135,7 @@ class CommandPolicy:
                 self.last_status = "off_boresight_align_nose"
             elif self.engage_cooldown_ticks == 0:
                 d = track["range_m"] or 99999.0
-                if d <= 3200.0:
+                if d <= engage_range_m:
                     if systems.railgun_ammo <= 0:
                         self.last_status = "out_of_ammo"
                     elif systems.pd_capacitor_mj < 2.5:

@@ -130,6 +130,7 @@ class FlightServer:
         self.pending = []
         self.disconnected = []
         self.last_refresh_at = None
+        self.ship_refresh_at = {}
         self.in_backlog = False
         self.stopping = False
 
@@ -293,10 +294,19 @@ class FlightServer:
 
     def _view(self, peer, current):
         if self.version >= 2:
-            held = self.flight.pilot.held_seats(peer.session)
+            base = current
+            if "fleet" in current and hasattr(self.flight, "peer_ship"):
+                bound_sid = self.flight.peer_ship(peer.session)
+                base = dict(current["fleet"].get(bound_sid, current))
+            elif "fleet" in current:
+                base = dict(current)
+                base.pop("fleet", None)
+            held = self.flight.held_seats_for(peer.session) if hasattr(self.flight, "held_seats_for") else self.flight.pilot.held_seats(peer.session)
             role = "pilot" if "helm" in held else (held[0] if held else "observer")
-            draft = self.flight.draft_plans.get(peer.session) if hasattr(self.flight, "draft_plans") else current.get("draft_plan")
-            return {**current, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
+            draft = self.flight.draft_for(peer.session, base) if hasattr(self.flight, "draft_for") else (
+                self.flight.draft_plans.get(peer.session) if hasattr(self.flight, "draft_plans") else base.get("draft_plan")
+            )
+            return {**base, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 
@@ -306,10 +316,19 @@ class FlightServer:
         tick = self.flight.tick
         if self.timing is not None:
             self.timing.add(tick, time.perf_counter() - started, debt_s)
-        if self.flight.last_refresh_tick is None:
-            self.last_refresh_at = None
-        elif self.flight.last_refresh_tick == tick:
-            self.last_refresh_at = now
+        if hasattr(self.flight, "last_refresh_ticks"):
+            for sid, lrt in self.flight.last_refresh_ticks().items():
+                if lrt is None:
+                    self.ship_refresh_at.pop(sid, None)
+                elif lrt == tick:
+                    self.ship_refresh_at[sid] = now
+            primary_sid = getattr(self.flight, "primary_ship_id", "lab_ship")
+            self.last_refresh_at = self.ship_refresh_at.get(primary_sid)
+        else:
+            if self.flight.last_refresh_tick is None:
+                self.last_refresh_at = None
+            elif self.flight.last_refresh_tick == tick:
+                self.last_refresh_at = now
 
         urgent = force_urgent or bool(events) or any(
             ack["status"] == "denied" or ack["request_type"] not in ("input",)
@@ -332,9 +351,13 @@ class FlightServer:
             peer = self.peers.get(item.session)
             if peer is not None:
                 self._queue(peer, ack)
+        has_fleet = len(getattr(self.flight, "ships", ())) > 1 and hasattr(self.flight, "peer_ship")
         for event in events:
+            ev_ship = event.get("ship_id")
+            is_global = event.get("visibility") == "global"
             for peer in tuple(self.peers.values()):
-                self._queue(peer, event)
+                if not has_fleet or is_global or ev_ship is None or self.flight.peer_ship(peer.session) == ev_ship:
+                    self._queue(peer, event)
         if publish:
             for peer in tuple(self.peers.values()):
                 self._queue(peer, self._view(peer, current), replaceable=not urgent)
@@ -342,12 +365,15 @@ class FlightServer:
         if self.trace is not None:
             rejected = [{"session": item.session, "raw": item.raw_rejected}
                         for item in pending if item.raw_rejected is not None]
+            trace_wall = bool(wall_expired)
             row = {
                 "tick": tick, "monotonic_s": now, "debt_s": debt_s, "commands": commands,
-                "disconnected": disconnected, "wall_expired": wall_expired, "backlog": backlog,
+                "disconnected": disconnected, "wall_expired": trace_wall, "backlog": backlog,
                 "acks": acks, "wire_acks": wire_acks, "rejected": rejected, "events": events,
                 "snapshot": current,
             }
+            if isinstance(wall_expired, (set, list, tuple)):
+                row["wall_expired_ships"] = sorted(wall_expired)
             if self.version >= 2:
                 row["ceiling"] = getattr(self.flight, "ceiling", 1.0)
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
@@ -364,7 +390,10 @@ class FlightServer:
             peer.pending_requests = 0
         commands = [(item.session, item.record) for item in pending if item.wire_rejection is None]
         if wall_expired is None:
-            wall_expired = self.last_refresh_at is not None and now - self.last_refresh_at >= SAFETY_TIMEOUT_S
+            if len(getattr(self.flight, "ships", ())) > 1:
+                wall_expired = sorted(sid for sid, ts in self.ship_refresh_at.items() if now - ts >= SAFETY_TIMEOUT_S)
+            else:
+                wall_expired = self.last_refresh_at is not None and now - self.last_refresh_at >= SAFETY_TIMEOUT_S
         if backlog is None:
             backlog = debt_s >= SAFETY_TIMEOUT_S
         if backlog and not self.in_backlog:

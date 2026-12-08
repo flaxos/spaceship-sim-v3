@@ -3,8 +3,8 @@ import re
 import shlex
 
 HELP_TEXT = (
-    "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | confirm | cancel | "
-    "claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | hold | killvel | goto <target> | abort | "
+    "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
+    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | hold | killvel | goto <target> | abort | "
     "fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
@@ -37,6 +37,8 @@ def parse_line(line):
     if cmd in ("claim", "release", "switch") and len(args) == 1:
         kind = "switch_seat" if cmd == "switch" else cmd
         return (kind, {"seat": args[0].lower()}, None)
+    if cmd == "ship" and len(args) == 1:
+        return ("select_ship", {"ship_id": args[0]}, None)
     if cmd == "arm" and not args:
         return ("arm_neutral", {}, "helm")
     if cmd == "cut" and not args:
@@ -143,7 +145,7 @@ def parse_line(line):
         if pol is None:
             raise ValueError("invalid_shipos_args")
         return ("eng_policy", {"policy": pol}, None)
-    if cmd == "plan" and args:
+    if cmd in ("plan", "ask") and args:
         raw_tail = line.strip()[len(tokens[0]):].strip()
         return ("phrase_draft", {"line": raw_tail}, None)
     if cmd == "confirm" and not args:
@@ -365,19 +367,25 @@ def parse_phrase(line):
     return actions
 
 
-def build_draft_plan(draft_id, line, held_seats, systems):
-    actions = parse_phrase(line)
-    req_seats = sorted({a["required_seat"] for a in actions if a["required_seat"]})
+def build_plan_from_actions(draft_id, source_line, actions, held_seats, systems, *, advisor="deterministic"):
+    """Build an immutable preview draft plan from validated structured actions."""
+    req_seats = sorted({a["required_seat"] for a in actions if a.get("required_seat")})
     blocked = [s for s in req_seats if s not in held_seats]
     return {
         "draft_id": int(draft_id),
-        "source_line": line.strip(),
+        "source_line": source_line.strip(),
         "actions": actions,
         "required_seats": req_seats,
         "blocked_seats": blocked,
         "impact": f"Fuel {systems.main_fuel_kg:.1f}kg (dV {systems.remaining_dv_mps:.0f}m/s), Temp {systems.drive_temp_k:.0f}K",
         "summary": " -> ".join(a["summary"] for a in actions),
+        "advisor": advisor,
     }
+
+
+def build_draft_plan(draft_id, line, held_seats, systems):
+    actions = parse_phrase(line)
+    return build_plan_from_actions(draft_id, line, actions, held_seats, systems)
 
 
 def format_status(snapshot):

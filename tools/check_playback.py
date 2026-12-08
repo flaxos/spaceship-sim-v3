@@ -60,7 +60,8 @@ class PlaybackServer(FlightServer):
                 self.pending.append(Pending(mapped_session, mapped_cmd, None, None))
             for old_session in row["disconnected"]:
                 self.disconnected.append(self.session_map[old_session])
-            super()._advance(now, debt_s, wall_expired=row["wall_expired"], backlog=row["backlog"])
+            w_exp = row["wall_expired_ships"] if "wall_expired_ships" in row else row["wall_expired"]
+            super()._advance(now, debt_s, wall_expired=w_exp, backlog=row["backlog"])
             return
         super()._advance(now, debt_s)
 
@@ -87,12 +88,13 @@ def _ordered_sessions(rows):
 def _make_flight(first_snap, ceiling):
     if first_snap.get("v", 1) >= 2:
         hid = first_snap.get("hull_id")
+        multi = len(first_snap.get("fleet_ids", ())) > 1
         return Simulation(
             scenario_id=first_snap["fixture"],
             ceiling=ceiling,
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
-            hull_id=hid if hid not in (None, "lab_ship") else None,
+            hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
         )
     return Flight(ceiling=ceiling)
 
@@ -107,9 +109,10 @@ def _run_headless(ref_rows, ceiling, ref_sessions):
             for old_s, cmd in row["commands"]
         ]
         disconnected = [session_map[old_s] for old_s in row["disconnected"]]
+        w_exp = row["wall_expired_ships"] if "wall_expired_ships" in row else row["wall_expired"]
         acks, events = flight.step(
             commands, disconnected,
-            wall_expired=row["wall_expired"], backlog=row["backlog"],
+            wall_expired=w_exp, backlog=row["backlog"],
         )
         rows.append({
             "tick": flight.tick,

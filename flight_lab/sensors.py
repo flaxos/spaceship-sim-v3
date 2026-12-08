@@ -4,6 +4,18 @@ import math
 from .motion import ZERO, add, clamp, norm, scale, sub
 
 
+def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE"):
+    """Map ship thermal/radar output into SensorSuite's detection multiplier [0.35, 2.5]."""
+    ir_kw = systems.ir_signature_kw(delivered_drive)
+    if sensor_mode == "ACTIVE":
+        base = max(2.0, 0.85 + ir_kw * 0.08)
+    elif not systems.radiator_deployed and delivered_drive <= 0.01:
+        base = 0.35
+    else:
+        base = 0.85 + ir_kw * 0.08
+    return clamp(base, 0.35, 2.5)
+
+
 class SensorSuite:
     def __init__(self, seed=0):
         self.seed = int(seed)
@@ -66,7 +78,7 @@ class SensorSuite:
                     "uncertainty_m": 9999.0,
                     "range_m": None,
                     "hostile": bool(contact.get("hostile", False)),
-                    "subsystems": contact["subsystems"].snapshot_dict() if "subsystems" in contact else None,
+                    "subsystems": None,
                 }
                 continue
 
@@ -93,7 +105,7 @@ class SensorSuite:
                 "hostile": bool(contact.get("hostile", False)),
                 "forward_world": contact.get("forward_world"),
                 "up_world": contact.get("up_world"),
-                "subsystems": contact["subsystems"].snapshot_dict() if "subsystems" in contact else None,
+                "subsystems": contact["subsystems"].snapshot_dict() if ("subsystems" in contact and quality == "LOCKED") else None,
             }
         self.tracks = tracks
         return tracks

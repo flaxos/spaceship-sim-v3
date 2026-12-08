@@ -102,6 +102,9 @@ func _header(width: float) -> void:
 	_round_panel(Rect2(width - size.x - 55.0, 22, size.x + 27.0, 34), PANEL, 12)
 	_label(marker, Vector2(width - size.x - 42.0, 44), 16, color, true)
 	var action: String = _local.action
+	if _snapshot.get("fleet_ids", []).size() > 1:
+		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]
+		action = ship_tag + action
 	var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
 	if _snapshot.get("finished", false):

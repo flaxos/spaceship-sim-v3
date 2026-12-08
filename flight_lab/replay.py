@@ -63,6 +63,7 @@ def replay(path, *, join_token=None, return_summary=False):
 
     if version >= 2:
         hid = first_snap.get("hull_id")
+        multi = len(first_snap.get("fleet_ids", ())) > 1
         flight = Simulation(
             scenario_id=first_snap["fixture"],
             epoch=first_snap["epoch"],
@@ -70,7 +71,7 @@ def replay(path, *, join_token=None, return_summary=False):
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
             join_token=token,
-            hull_id=hid if hid not in (None, "lab_ship") else None,
+            hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
         )
     else:
         flight = Flight(epoch=first_snap["epoch"], ceiling=first_snap["available"])
@@ -79,8 +80,9 @@ def replay(path, *, join_token=None, return_summary=False):
     min_fuel = first_snap.get("main_fuel_kg", first_snap.get("drive_s", 0.0))
     timeline = []
     for row in rows:
+        w_exp = row["wall_expired_ships"] if "wall_expired_ships" in row else row["wall_expired"]
         result = flight.step(row["commands"], row["disconnected"],
-                             wall_expired=row["wall_expired"], backlog=row["backlog"])
+                             wall_expired=w_exp, backlog=row["backlog"])
         check_boundary(flight, row, *result)
         snap = row["snapshot"]
         peak_temp = max(peak_temp, snap.get("drive_temp_k", 0.0))

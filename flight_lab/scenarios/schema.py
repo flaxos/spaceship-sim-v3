@@ -11,6 +11,8 @@ VALID_OBJECTIVES = frozenset({
     "rescue_hold",
     "encounter_survive_or_neutralize",
     "sector_sandbox",
+    "fleet_coop",
+    "fleet_skirmish",
 })
 
 
@@ -27,31 +29,58 @@ def _is_vec3(val):
     )
 
 
+def _validate_ship_cfg(ship, label="ship"):
+    if not isinstance(ship, dict) or not _is_vec3(ship.get("position_m")) or not _is_vec3(ship.get("velocity_mps")):
+        raise ValueError(f"invalid {label} kinematics")
+    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg", "main_max_n", "main_ve", "rcs_max_n", "rcs_torque_nm", "max_safe_g"):
+        if num_key in ship:
+            val = ship[num_key]
+            if type(val) not in (int, float) or not math.isfinite(val) or val < 0:
+                raise ValueError(f"invalid {label} {num_key}")
+    if "physics_model" in ship and ship["physics_model"] not in ("kinematic", "expanse_v1"):
+        raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
+    if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
+        raise ValueError(f"invalid {label} inertia_diag")
+    if "enabled_seats" in ship:
+        s_seats = ship["enabled_seats"]
+        if not isinstance(s_seats, list) or "helm" not in s_seats or not set(s_seats) <= VALID_SEATS:
+            raise ValueError(f"invalid {label} enabled_seats: {s_seats!r}")
+
+
 def validate_manifest(data):
     """Validate scenario dict against required schema before simulation tick 0."""
     if not isinstance(data, dict):
         raise ValueError("manifest must be a JSON object")
-    required = ("scenario_id", "seed", "enabled_seats", "ship", "contacts", "objective")
+    required = ("scenario_id", "seed", "enabled_seats", "contacts", "objective")
     for key in required:
         if key not in data:
             raise ValueError(f"missing scenario key {key}")
+    if "ship" not in data and "ships" not in data:
+        raise ValueError("missing scenario key ship")
 
     seats = data["enabled_seats"]
     if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
         raise ValueError(f"invalid enabled_seats: {seats!r}")
 
-    ship = data["ship"]
-    if not isinstance(ship, dict) or not _is_vec3(ship.get("position_m")) or not _is_vec3(ship.get("velocity_mps")):
-        raise ValueError("invalid ship kinematics")
-    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg", "main_max_n", "main_ve", "rcs_max_n", "rcs_torque_nm", "max_safe_g"):
-        if num_key in ship:
-            val = ship[num_key]
-            if type(val) not in (int, float) or not math.isfinite(val) or val < 0:
-                raise ValueError(f"invalid ship {num_key}")
-    if "physics_model" in ship and ship["physics_model"] not in ("kinematic", "expanse_v1"):
-        raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
-    if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
-        raise ValueError("invalid ship inertia_diag")
+    ships = data.get("ships")
+    ship_ids = set()
+    factions = set()
+    if ships is not None:
+        if not isinstance(ships, list) or not ships:
+            raise ValueError("ships must be a non-empty list")
+        for idx, scfg in enumerate(ships):
+            _validate_ship_cfg(scfg, f"ships[{idx}]")
+            sid = scfg.get("id")
+            if not isinstance(sid, str) or not sid or sid in ship_ids:
+                raise ValueError(f"invalid or duplicate ship id {sid!r}")
+            ship_ids.add(sid)
+            factions.add(str(scfg.get("faction", "alpha")))
+    if "ship" in data:
+        _validate_ship_cfg(data["ship"], "ship")
+        if ships is None:
+            sid = data["ship"].get("id", "lab_ship")
+            ship_ids.add(sid)
+            factions.add(str(data["ship"].get("faction", "alpha")))
 
     contacts = data["contacts"]
     if not isinstance(contacts, list) or not contacts:
@@ -89,6 +118,16 @@ def validate_manifest(data):
     if obj["type"] == "sector_sandbox":
         if berth is None or obj.get("berth_id") not in contact_ids:
             raise ValueError("sector_sandbox requires valid berth and berth_id in contacts")
+    if obj["type"] == "fleet_coop":
+        if len(ship_ids) < 2:
+            raise ValueError("fleet_coop requires at least two ships")
+        if obj.get("hostile_id") and obj["hostile_id"] not in contact_ids:
+            raise ValueError("fleet_coop hostile_id missing from contacts")
+    if obj["type"] == "fleet_skirmish":
+        if len(ship_ids) < 2 or len(factions) < 2:
+            raise ValueError("fleet_skirmish requires opposing ship factions")
+    if "continuous_save" in data and not isinstance(data["continuous_save"], bool):
+        raise ValueError("continuous_save must be boolean")
     for g in data.get("gravity_sources", ()):
         if not isinstance(g, dict) or not g.get("id") or not _is_vec3(g.get("position_m")):
             raise ValueError(f"invalid gravity source {g!r}")
