@@ -20,7 +20,7 @@ Planning review only. [Pinned V2 source](https://github.com/flaxos/Flaxos-Spaces
 
 ## Local V2 probes
 
-All three are **NOT RUN** under planning-only scope. No seed override specified, no exit code, elapsed time, result metrics or evidence files. Commands below are prospective. Keep any future logs private and use a fresh evidence directory per run.
+All three local V2 runtime probes (`test_rendezvous.py` and `07_docking_test`) were never executed during V3 bootstrap and are now formally **Superseded / Reference-Only** by Flax's 2026-12-08 alignment decision (`de20f5e777775e86283725200f261bc6d743c078` remains untouched as historical reference; V3's own clean-worktree `flight_lab` suite `90aae2d`/`af9043e` serves as the active baseline). Commands below remain archived for historical reference only.
 
 | Scenario and participant | Entry and intended command | Evidence needed |
 |---|---|---|

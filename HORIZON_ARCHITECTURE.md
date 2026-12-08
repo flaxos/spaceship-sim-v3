@@ -51,11 +51,13 @@ Scaling from 1 ship on loopback/LAN to friendly multi-ship missions or PvP requi
 
 ## 5. 3D cockpit, exterior art & mobile/Android companion path
 
-1. **In-world 3D cockpit consoles:**
-   - Because `Engineering`, `ShipOS`, and `Ops` are built in Godot as clean self-contained `Control` scenes (`Sprints 2–5`), Horizon mounts those exact scenes onto 3D cockpit `MeshInstance3D` + `SubViewport` displays while keeping flat/popout station views functional.
-   - Add exterior ship hulls, articulated RCS plumes, radiator glow driven directly by authoritative `drive_temp_k`, and station structures without altering the `local_link` snapshot contract.
-2. **Mobile / Android station path:**
-   - Keep `cockpit/` rendering in `GL Compatibility`, avoid desktop-only OS hooks in shared station `Control` panels, and size touch targets cleanly in future station layouts so a companion Android build (`Engineering` / `ShipOS` / `Ops` on a tablet over local Wi-Fi + join token) can connect as a normal authenticated station client without duplicating simulation code.
+1. **In-world 3D cockpit consoles (Phase 2 priority before browser/mobile):**
+   - Because `Engineering`, `Ops`, and `ShipOS` are built in Godot as clean self-contained `Control` scenes (`Sprints 2–5`), build an enclosed 3D cockpit shell & exterior ship silhouette first and mount those exact scenes onto physical `SubViewport` cockpit monitors while keeping flat/popout station views functional. Keep Godot LAN (`--host`/`--token`) as the crew client until live friend play proves a browser or mobile tablet station is needed.
+   - Add exterior ship hulls, articulated RCS plumes, retractable radiator heat-soak states and radiator glow driven directly by authoritative thermal/emission snapshots without altering the `local_link` snapshot contract.
+2. **Belt Sector sandbox before multi-ship PvP & full save/load:**
+   - First link missions into a connected local Belt Sector (named outposts/depots, `20–150 km` brachistochrone torch corridors + optional orbital gravity wells, refuel/repair persistence on hard docking latch, salvage/tow tethers, and `hulls/*.json`) before staging multi-ship PvP and serialized mid-mission checkpoints.
+3. **Mobile / browser companion station path (later):**
+   - Keep `cockpit/` rendering in `GL Compatibility`, avoid desktop-only OS hooks in shared station `Control` panels, and size touch targets cleanly so either an Android companion build or a lightweight web station client (`Engineering`/`Ops`/`ShipOS`) can connect later over local Wi-Fi + join token without duplicating simulation code.
 
 ## 6. Staged expansion rule
 
