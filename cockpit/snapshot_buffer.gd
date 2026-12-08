@@ -20,7 +20,9 @@ func clear() -> void:
 func accept(snapshot: Dictionary, now_us: int) -> bool:
 	if not latest.is_empty() and snapshot.revision <= latest.revision:
 		return false
-	if _poses.is_empty() or stale(now_us):
+	var ship_changed := not latest.is_empty() and str(latest.get("ship_id", "")) != str(snapshot.get("ship_id", ""))
+	var cruise_changed := not latest.is_empty() and int(latest.get("cruise_rate", 1)) != int(snapshot.get("cruise_rate", 1))
+	if _poses.is_empty() or stale(now_us) or ship_changed or cruise_changed:
 		_poses.clear()
 		_clock_origin_us = now_us
 		_clock_origin_s = snapshot.sim_time_s
@@ -49,7 +51,8 @@ func display_pose(now_us: int) -> Dictionary:
 		return {}
 	if stale(now_us):
 		return _poses.back()
-	var render_time := _clock_origin_s + (now_us - _clock_origin_us) / 1_000_000.0 - DISPLAY_DELAY_S
+	var rate := maxi(1, int(latest.get("cruise_rate", 1)))
+	var render_time := _clock_origin_s + ((now_us - _clock_origin_us) / 1_000_000.0 - DISPLAY_DELAY_S) * float(rate)
 	var newest: Dictionary = _poses.back()
 	render_time = minf(render_time, newest.time)
 	while _poses.size() > 2 and _poses[1].time <= render_time:

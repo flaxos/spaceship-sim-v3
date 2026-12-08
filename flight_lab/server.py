@@ -2,6 +2,8 @@
 
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import copy
 from dataclasses import dataclass, field
 import json
 import math
@@ -16,13 +18,21 @@ import uuid
 
 from .wire import (
     FrameError,
+    KEYFRAME_INTERVAL,
     LineBuffer,
+    V3_STATIC_SCENARIO_KEYS,
+    V3_STATIC_SHIP_KEYS,
     VERSION,
+    VERSION_V2,
+    VERSION_V3,
     invalid_command_for_simulation,
     invalid_command_reason,
+    make_v3_delta,
+    make_v3_keyframe,
     request_sequence,
     request_type,
     send_frame,
+    strip_static_snapshot,
 )
 
 
@@ -43,6 +53,7 @@ class Outbound:
     data: bytes
     replaceable: bool
     offset: int = 0
+    full_snap: dict | None = None
 
 
 @dataclass
@@ -55,6 +66,8 @@ class Peer:
     pending_requests: int = 0
     send_progress_at: float = 0.0
     has_stepped: bool = False
+    last_sent_snap: dict | None = None
+    deltas_since_keyframe: int = 0
 
 
 @dataclass
@@ -66,7 +79,8 @@ class Pending:
 
 
 class Timing:
-    def __init__(self):
+    def __init__(self, *, wire_version=VERSION):
+        self.wire_version = int(wire_version)
         self.ticks = 0
         self.cost_s = 0.0
         self.cost_samples = deque(maxlen=TIMING_SAMPLE_TICKS)
@@ -74,6 +88,30 @@ class Timing:
         self.backlog_ticks = 0
         self.window_debt_s = 0.0
         self.windows = deque(maxlen=TIMING_SAMPLE_TICKS // TICK_HZ)
+        self.wire_keyframes = 0
+        self.wire_deltas = 0
+        self.wire_bytes_sent = 0
+        self.wire_full_equiv_bytes = 0
+
+    def add_wire(self, wire_bytes, full_bytes, *, is_delta):
+        if is_delta:
+            self.wire_deltas += 1
+        else:
+            self.wire_keyframes += 1
+        self.wire_bytes_sent += int(wire_bytes)
+        self.wire_full_equiv_bytes += int(full_bytes)
+
+    def wire_summary(self):
+        saved = self.wire_full_equiv_bytes - self.wire_bytes_sent
+        pct = (100.0 * saved / self.wire_full_equiv_bytes) if self.wire_full_equiv_bytes > 0 else 0.0
+        return {
+            "wire_version": self.wire_version,
+            "keyframes": self.wire_keyframes,
+            "deltas": self.wire_deltas,
+            "wire_bytes_sent": self.wire_bytes_sent,
+            "wire_full_equiv_bytes": self.wire_full_equiv_bytes,
+            "wire_bytes_saved_pct": round(pct, 2),
+        }
 
     def add(self, tick, cost_s, debt_s):
         self.ticks += 1
@@ -91,7 +129,7 @@ class Timing:
         windows = list(self.windows)
         if self.ticks % TICK_HZ:
             windows.append({"end_tick": end_tick, "max_debt_s": self.window_debt_s})
-        return {
+        out = {
             "host": platform.node(),
             "platform": platform.platform(),
             "machine": platform.machine(),
@@ -106,15 +144,28 @@ class Timing:
             "debt_window_ticks": TICK_HZ,
             "debt_windows": windows,
         }
+        if self.wire_keyframes or self.wire_deltas:
+            out["wire"] = self.wire_summary()
+        return out
 
 
 class FlightServer:
-    def __init__(self, flight, port=0, *, bind_host=HOST, trace=None, stats=None):
+    def __init__(self, flight, port=0, *, bind_host=HOST, trace=None, stats=None,
+                 wire_version=None, async_nl_translator=None):
         self.flight = flight
-        self.version = getattr(flight, "protocol_version", VERSION)
+        self.version = int(wire_version) if wire_version is not None else getattr(flight, "protocol_version", VERSION)
+        if self.version >= VERSION_V3 and getattr(flight, "protocol_version", VERSION) < VERSION_V2:
+            raise ValueError("Wire v=3 requires Simulation protocol_version >= 2")
+        self.static_meta = self._build_static_meta() if self.version >= VERSION_V3 else None
+        self.async_nl_translator = async_nl_translator
+        self._nl_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nl-bridge") if async_nl_translator is not None else None
+        self._nl_futures = deque()
+        if async_nl_translator is not None and hasattr(flight, "defer_async_nl"):
+            flight.defer_async_nl = True
         self.trace = trace
         self.stats = stats
-        self.timing = Timing() if stats is not None else None
+        self.timing = Timing(wire_version=self.version) if stats is not None else None
+        self._wire_metrics = Timing(wire_version=self.version)
         self.selector = selectors.DefaultSelector()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -134,6 +185,27 @@ class FlightServer:
         self.in_backlog = False
         self.stopping = False
 
+    def wire_stats(self):
+        return self._wire_metrics.wire_summary()
+
+    def _build_static_meta(self):
+        current = self.flight.snapshot()
+        scenario_meta = {k: copy.deepcopy(current[k]) for k in V3_STATIC_SCENARIO_KEYS if k in current}
+        ships_meta = {}
+        if hasattr(self.flight, "ships"):
+            for sid in self.flight.ships:
+                s_snap = self.flight.snapshot_for(sid)
+                ships_meta[sid] = {k: copy.deepcopy(s_snap[k]) for k in V3_STATIC_SHIP_KEYS if k in s_snap}
+        else:
+            sid = current.get("ship_id", "lab_ship")
+            ships_meta[sid] = {k: copy.deepcopy(current[k]) for k in V3_STATIC_SHIP_KEYS if k in current}
+        return {"scenario": scenario_meta, "ships": ships_meta}
+
+    def _stamp_v(self, record):
+        if record.get("v") == self.version:
+            return record
+        return {**record, "v": self.version}
+
     @property
     def address(self):
         return self.listener.getsockname()
@@ -144,8 +216,62 @@ class FlightServer:
     def __exit__(self, *_exc):
         for peer in tuple(self.peers.values()):
             self._drop(peer)
+        if self._nl_executor is not None:
+            self._nl_executor.shutdown(wait=False, cancel_futures=True)
         self.selector.close()
         self.listener.close()
+
+    def _run_nl_job(self, prompt, context):
+        return self.async_nl_translator(prompt, context)
+
+    def _submit_nl_jobs(self):
+        jobs = getattr(self.flight, "pending_nl_jobs", None)
+        if not jobs or self._nl_executor is None:
+            return
+        while jobs:
+            job = jobs.pop(0)
+            if len(self._nl_futures) >= 8:
+                self.pending.append(Pending(
+                    job["session"],
+                    {
+                        "v": self.flight.protocol_version, "type": "nl_result",
+                        "epoch": self.flight.epoch, "session": job["session"],
+                        "seq": job["seq"], "ship_id": job["ship_id"],
+                        "prompt": job["prompt"], "actions": None, "error": "nl_queue_full",
+                    },
+                    None, None,
+                ))
+                continue
+            fut = self._nl_executor.submit(self._run_nl_job, job["prompt"], job["context"])
+            self._nl_futures.append((job, fut))
+
+    def _collect_nl_results(self):
+        if not self._nl_futures:
+            return
+        remaining = deque()
+        while self._nl_futures:
+            job, fut = self._nl_futures.popleft()
+            if not fut.done():
+                remaining.append((job, fut))
+                continue
+            actions, error = None, None
+            try:
+                actions = fut.result()
+            except ValueError as err:
+                error = str(err)
+            except Exception:
+                error = "nl_bridge_internal_error"
+            self.pending.append(Pending(
+                job["session"],
+                {
+                    "v": self.flight.protocol_version, "type": "nl_result",
+                    "epoch": self.flight.epoch, "session": job["session"],
+                    "seq": job["seq"], "ship_id": job["ship_id"],
+                    "prompt": job["prompt"], "actions": actions, "error": error,
+                },
+                None, None,
+            ))
+        self._nl_futures = remaining
 
     def stop(self):
         self.stopping = True
@@ -211,8 +337,11 @@ class FlightServer:
                 hello["enabled_seats"] = current.get("enabled_seats", ["helm"])
                 hello["solo_mode"] = current.get("solo_mode", True)
                 hello["auth_required"] = bool(getattr(self.flight.pilot, "join_token", None))
+            if self.version >= VERSION_V3:
+                hello["keyframe_interval"] = KEYFRAME_INTERVAL
+                hello["static_meta"] = self.static_meta
             self._queue(peer, hello)
-            self._queue(peer, self._view(peer, current))
+            self._queue_view(peer, current, replaceable=False)
 
     def _read(self, peer):
         remaining = SOCKET_IO_BYTES
@@ -242,10 +371,10 @@ class FlightServer:
         except (FrameError, OSError):
             self._drop(peer)
 
-    def _queue(self, peer, record, *, replaceable=False):
+    def _queue(self, peer, record, *, replaceable=False, full_snap=None):
         data = send_frame(record)
         had_output = bool(peer.output)
-        if record["type"] == "snapshot":
+        if record["type"] in ("snapshot", "snapshot_delta"):
             for queued in peer.output:
                 if queued.replaceable and queued.offset == 0:
                     peer.output.remove(queued)
@@ -254,7 +383,60 @@ class FlightServer:
         if peer.output_bytes + len(data) > MAX_QUEUED_BYTES:
             self._drop(peer)
             return
-        peer.output.append(Outbound(data, replaceable))
+        peer.output.append(Outbound(data, replaceable, full_snap=full_snap))
+        peer.output_bytes += len(data)
+        if not had_output:
+            peer.send_progress_at = time.monotonic()
+            self.selector.modify(peer.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, peer)
+
+    def _queue_view(self, peer, current, *, replaceable=False):
+        view = self._view(peer, current)
+        if self.version < VERSION_V3:
+            self._queue(peer, view, replaceable=replaceable)
+            return
+        # Remove any unsent replaceable snapshot BEFORE resolving committed delta baseline.
+        for queued in peer.output:
+            if queued.replaceable and queued.offset == 0:
+                peer.output.remove(queued)
+                peer.output_bytes -= len(queued.data)
+                break
+        base_snap = peer.last_sent_snap
+        for queued in reversed(peer.output):
+            if queued.full_snap is not None:
+                base_snap = queued.full_snap
+                break
+        wire_target = strip_static_snapshot(view, self.static_meta)
+        wire_target["v"] = self.version
+        key_rec = make_v3_keyframe(wire_target)
+        key_bytes = send_frame(key_rec)
+        full_len = len(send_frame(view))
+        force_key = (
+            base_snap is None
+            or base_snap.get("ship_id") != wire_target.get("ship_id")
+            or peer.deltas_since_keyframe >= KEYFRAME_INTERVAL
+        )
+        if not force_key:
+            delta_rec = make_v3_delta(base_snap, wire_target)
+            delta_bytes = send_frame(delta_rec)
+            if len(delta_bytes) < len(key_bytes):
+                rec, data, is_delta = delta_rec, delta_bytes, True
+                peer.deltas_since_keyframe += 1
+            else:
+                rec, data, is_delta = key_rec, key_bytes, False
+                peer.deltas_since_keyframe = 0
+        else:
+            rec, data, is_delta = key_rec, key_bytes, False
+            peer.deltas_since_keyframe = 0
+
+        self._wire_metrics.add_wire(len(data), full_len, is_delta=is_delta)
+        if self.timing is not None:
+            self.timing.add_wire(len(data), full_len, is_delta=is_delta)
+
+        had_output = bool(peer.output)
+        if peer.output_bytes + len(data) > MAX_QUEUED_BYTES:
+            self._drop(peer)
+            return
+        peer.output.append(Outbound(data, replaceable, full_snap=wire_target))
         peer.output_bytes += len(data)
         if not had_output:
             peer.send_progress_at = time.monotonic()
@@ -276,6 +458,8 @@ class FlightServer:
                 if queued.offset == len(queued.data):
                     peer.output.popleft()
                     peer.output_bytes -= len(queued.data)
+                    if queued.full_snap is not None:
+                        peer.last_sent_snap = queued.full_snap
         except BlockingIOError:
             return
         except OSError:
@@ -306,7 +490,7 @@ class FlightServer:
             draft = self.flight.draft_for(peer.session, base) if hasattr(self.flight, "draft_for") else (
                 self.flight.draft_plans.get(peer.session) if hasattr(self.flight, "draft_plans") else base.get("draft_plan")
             )
-            return {**base, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
+            return {**base, "v": self.version, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 
@@ -340,6 +524,8 @@ class FlightServer:
         wire_acks = []
         for item in pending:
             if item.wire_rejection is None:
+                if item.record.get("type") == "nl_result":
+                    continue
                 ack = next(engine_acks)
             else:
                 ack = {
@@ -350,17 +536,17 @@ class FlightServer:
                 wire_acks.append(ack)
             peer = self.peers.get(item.session)
             if peer is not None:
-                self._queue(peer, ack)
+                self._queue(peer, self._stamp_v(ack))
         has_fleet = len(getattr(self.flight, "ships", ())) > 1 and hasattr(self.flight, "peer_ship")
         for event in events:
             ev_ship = event.get("ship_id")
             is_global = event.get("visibility") == "global"
             for peer in tuple(self.peers.values()):
                 if not has_fleet or is_global or ev_ship is None or self.flight.peer_ship(peer.session) == ev_ship:
-                    self._queue(peer, event)
+                    self._queue(peer, self._stamp_v(event))
         if publish:
             for peer in tuple(self.peers.values()):
-                self._queue(peer, self._view(peer, current), replaceable=not urgent)
+                self._queue_view(peer, current, replaceable=not urgent)
 
         if self.trace is not None:
             rejected = [{"session": item.session, "raw": item.raw_rejected}
@@ -376,9 +562,12 @@ class FlightServer:
                 row["wall_expired_ships"] = sorted(wall_expired)
             if self.version >= 2:
                 row["ceiling"] = getattr(self.flight, "ceiling", 1.0)
+                if getattr(self.flight, "defer_async_nl", False):
+                    row["defer_async_nl"] = True
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
     def _advance(self, now, debt_s, *, wall_expired=None, backlog=None):
+        self._collect_nl_results()
         for peer in tuple(self.peers.values()):
             if peer.output and now - peer.send_progress_at >= STALL_TIMEOUT_S:
                 self._drop(peer)
@@ -401,6 +590,7 @@ class FlightServer:
                   file=sys.stderr, flush=True)
         self.in_backlog = backlog
         self._step_once(now, debt_s, pending, commands, disconnected, wall_expired, backlog)
+        self._submit_nl_jobs()
         sector = getattr(self.flight, "sector", None)
         if not getattr(self, "_playback_mode", False) and sector is not None and sector.cruise_rate > 1:
             extra = sector.cruise_rate - 1
@@ -414,6 +604,7 @@ def main():
     from contextlib import ExitStack
 
     from .engine import Flight
+    from .nl_bridge import HttpJsonTranslator
     from .simulation import Simulation
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -427,6 +618,11 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
+    parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
+    parser.add_argument("--nl-model", default="llama3.2", help="model name for local-LLM advisory endpoint")
+    parser.add_argument("--nl-timeout", type=float, default=3.0, help="HTTP timeout (s) for advisory translator")
+    parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--trace", help="write a replayable JSON Lines record per tick")
     parser.add_argument("--stats", help="write a timing summary at shutdown")
     parser.add_argument("--ticks", type=int, help="stop after this many simulation ticks")
@@ -439,7 +635,7 @@ def main():
     if args.load_save:
         flight = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=args.join_token)
         flight.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull:
+    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull and not args.wire_v3:
         flight = Flight(ceiling=args.ceiling)
     else:
         flight = Simulation(
@@ -452,10 +648,18 @@ def main():
             sector_save_path=args.sector_save,
         )
 
+    nl_translator = HttpJsonTranslator(
+        args.nl_endpoint, model=args.nl_model, timeout_s=args.nl_timeout, allow_remote=args.allow_remote_nl,
+    ) if args.nl_endpoint else None
+
     with ExitStack() as resources:
         trace = resources.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
         stats = resources.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
-        server = resources.enter_context(FlightServer(flight, args.port, bind_host=args.bind, trace=trace, stats=stats))
+        server = resources.enter_context(
+            FlightServer(flight, args.port, bind_host=args.bind, trace=trace, stats=stats,
+                         wire_version=VERSION_V3 if args.wire_v3 else None,
+                         async_nl_translator=nl_translator)
+        )
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
         host, port = server.address

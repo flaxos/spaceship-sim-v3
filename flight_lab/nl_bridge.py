@@ -1,11 +1,146 @@
 """Stdlib-only advisory natural-language translator boundary (never mutates ticks or authority)."""
+import json
 import math
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from .assist import ASSIST_MODES
 from .policy import VALID_POLICIES
 from .sector import VALID_CRUISE_RATES, VALID_SERVICES
 from .shipos import build_plan_from_actions, parse_phrase
 from .standby import ENG_POLICIES
+
+VALID_NL_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1")
+
+
+def summarize_bridge_context(snap):
+    """Build a strictly fogged read-only context dictionary for advisory phrasing models."""
+    visible_tracks = {}
+    for tid, tr in snap.get("tracks", {}).items():
+        if not tr.get("lost"):
+            visible_tracks[tid] = {
+                "kind": tr.get("kind"),
+                "hostile": bool(tr.get("hostile", False)),
+                "lock_quality": tr.get("lock_quality"),
+                "range_m": tr.get("range_m"),
+            }
+    return {
+        "ship_id": snap.get("ship_id"),
+        "hull_id": snap.get("hull_id"),
+        "faction": snap.get("faction"),
+        "held_seats": list(snap.get("held_seats", ())),
+        "enabled_seats": list(snap.get("enabled_seats", ())),
+        "reactor_cap": snap.get("reactor_cap"),
+        "drive_temp_k": snap.get("drive_temp_k"),
+        "radiator_deployed": snap.get("radiator_deployed"),
+        "radiator_mode": snap.get("radiator_mode"),
+        "sensor_mode": snap.get("sensor_mode"),
+        "policy": snap.get("policy"),
+        "eng_policy": snap.get("eng_policy"),
+        "dock_state": snap.get("dock_state"),
+        "cruise_rate": snap.get("cruise_rate"),
+        "berth_ids": list(snap.get("berth_ids", ())),
+        "tracks": visible_tracks,
+    }
+
+
+def _extract_json_array(raw):
+    """Extract a JSON list (or {'actions': [...]}) cleanly from raw model text or object."""
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict) and isinstance(raw.get("actions"), list):
+        return raw["actions"]
+    if not isinstance(raw, str):
+        raise ValueError("invalid_nl_bridge_json")
+    text = raw.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError as err:
+        raise ValueError("invalid_nl_bridge_json") from err
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict) and isinstance(parsed.get("actions"), list):
+        return parsed["actions"]
+    raise ValueError("invalid_nl_bridge_json")
+
+
+class HttpJsonTranslator:
+    """Opt-in stdlib HTTP translator for local Ollama (/api/chat) or OpenAI (/v1/chat/completions) servers."""
+
+    SYSTEM_PROMPT = (
+        "Translate ship bridge intent into a JSON array of 1..8 actions using ONLY allowed kinds: "
+        "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive), "
+        "ops (action=sensor_mode|set_policy|fire_forward|launch_countermeasure), eng_policy, service, "
+        "cruise_skip, cut, assist (mode=HOLD_ATTITUDE|KILL_VELOCITY|GOTO_TARGET|DOCK_ALIGN|FLIP_RETROGRADE|ALIGN_TARGET), "
+        "fire, sas, dock_latch, undock. Output strict JSON array with no prose."
+    )
+
+    def __init__(self, endpoint, *, model="llama3.2", timeout_s=3.0, allow_remote=False):
+        parsed = urllib.parse.urlparse(str(endpoint))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("invalid_nl_bridge_endpoint")
+        if not allow_remote and parsed.hostname.lower() not in VALID_NL_LOOPBACK_HOSTS:
+            raise ValueError("unsafe_nl_bridge_remote_endpoint")
+        if not math.isfinite(float(timeout_s)) or float(timeout_s) <= 0.0:
+            raise ValueError("invalid_nl_bridge_timeout")
+        self.endpoint = str(endpoint)
+        self.model = str(model)
+        self.timeout_s = float(timeout_s)
+        self.allow_remote = bool(allow_remote)
+
+    def __call__(self, prompt, context):
+        path = urllib.parse.urlparse(self.endpoint).path.lower()
+        user_msg = json.dumps({"prompt": prompt, "context": context}, separators=(",", ":"))
+        if "/api/chat" in path:
+            payload = {
+                "model": self.model,
+                "stream": False,
+                "format": "json",
+                "messages": [
+                    {"role": "system", "content": self.SYSTEM_PROMPT},
+                    {"role": "user", "content": user_msg},
+                ],
+            }
+        else:
+            payload = {
+                "model": self.model,
+                "temperature": 0.0,
+                "messages": [
+                    {"role": "system", "content": self.SYSTEM_PROMPT},
+                    {"role": "user", "content": user_msg},
+                ],
+            }
+        req = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                body = resp.read().decode("utf-8")
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            raise ValueError("nl_bridge_http_error") from err
+        try:
+            parsed = json.loads(body)
+        except ValueError as err:
+            raise ValueError("invalid_nl_bridge_json") from err
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("message"), dict) and "content" in parsed["message"]:
+                return _extract_json_array(parsed["message"]["content"])
+            if "response" in parsed:
+                return _extract_json_array(parsed["response"])
+            choices = parsed.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                msg = choices[0].get("message", {})
+                if isinstance(msg, dict) and "content" in msg:
+                    return _extract_json_array(msg["content"])
+        return _extract_json_array(parsed)
 
 ALLOWED_DRAFT_KINDS = frozenset({
     "engineering",

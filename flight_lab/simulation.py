@@ -1,14 +1,15 @@
 """Authoritative fixed-step simulation for Sprints 2-9 (single-ship and Horizon fleet Fog-of-War)."""
 import json
 from pathlib import Path
+import shlex
 import uuid
 
 from .fleet import DT, HZ, ShipActor
 from .gravity import GravitySource
 from .motion import ZERO, add, clamp, dot, norm, normalize, scale, sub
-from .nl_bridge import translate_intent
+from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .scenarios import load_scenario
-from .shipos import HELP_TEXT, format_status
+from .shipos import HELP_TEXT, build_plan_from_actions, format_status
 from .subsystems import SubsystemSet
 from .wire import VERSION_V2
 
@@ -38,6 +39,8 @@ class Simulation:
         self.solo_mode = solo_mode
         self.sector_save_path = sector_save_path
         self.translator = translator
+        self.defer_async_nl = False
+        self.pending_nl_jobs = []
         self.tick = 0
 
         self.gravity_sources = [GravitySource.from_dict(g) for g in self.manifest.get("gravity_sources", ())]
@@ -396,35 +399,73 @@ class Simulation:
                 ack.update(status="accepted", reason="ship_selected")
         return ack
 
+    @staticmethod
+    def _extract_select_ship(msg):
+        if msg.get("type") == "select_ship":
+            return msg
+        if msg.get("type") == "shipos":
+            line = msg.get("line", "")
+            try:
+                toks = shlex.split(line.strip())
+            except ValueError:
+                toks = line.strip().split()
+            if len(toks) == 2 and toks[0].lower() == "ship":
+                return dict(msg, type="select_ship", ship_id=toks[1])
+        return None
+
+    def _step_tethers(self):
+        for ship in self.ships.values():
+            ship.pending_tether_force = ZERO
+            ship.precomputed_tether = None
+        for ship in self.ships.values():
+            tid = ship.tether.target_id
+            if not tid:
+                continue
+            target_ship = self.ships.get(tid)
+            if target_ship is ship:
+                target_ship = None
+            tc = target_ship.as_contact() if target_ship is not None else self.find_entity(tid, exclude_ship=ship.ship_id)
+            f_self, ev_tether = ship.tether.step(DT, ship.motion, tc)
+            ship.precomputed_tether = (f_self, ev_tether)
+            if target_ship is not None and f_self != ZERO and not target_ship.docking.latched:
+                target_ship.pending_tether_force = add(target_ship.pending_tether_force, scale(f_self, -1.0))
+
     def _dispatch_commands(self, commands, disconnected, wall_expired_ships, backlog):
+        nl_results = [(s, m) for s, m in commands if m.get("type") == "nl_result"]
+        if nl_results:
+            commands = [(s, m) for s, m in commands if m.get("type") != "nl_result"]
+
+        def attach_nl(actions_list):
+            for sess, res in nl_results:
+                if res.get("epoch") != self.epoch:
+                    continue
+                tship = self.ships.get(res.get("ship_id", self.primary_ship_id))
+                if tship is not None:
+                    actions_list.append((tship, [{
+                        "kind": "nl_result", "session": sess, "seq": res.get("seq"),
+                        "prompt": res.get("prompt", ""), "actions": res.get("actions"),
+                        "error": res.get("error"),
+                    }]))
+            return actions_list
+
         if len(self.ships) == 1:
             ship = self.primary_ship
-            ship_cmds = []
-            extra_acks = []
-            for session, msg in commands:
-                if msg.get("type") == "select_ship":
-                    extra_acks.append((session, msg["seq"], self._resolve_select_ship(session, msg, ship, disconnected, backlog)))
-                elif msg.get("type") == "shipos" and msg.get("line", "").strip().lower().startswith("ship "):
-                    parts = msg["line"].strip().split(None, 1)
-                    fake = dict(msg, type="select_ship", ship_id=parts[1] if len(parts) > 1 else "")
-                    extra_acks.append((session, msg["seq"], self._resolve_select_ship(session, fake, ship, disconnected, backlog)))
-                else:
-                    ship_cmds.append((session, msg))
-            if not extra_acks:
+            if not any(self._extract_select_ship(m) for _, m in commands):
                 acks, events, actions = ship.pilot.resolve(
-                    self.tick, ship_cmds, disconnected,
+                    self.tick, commands, disconnected,
                     wall_expired=(ship.ship_id in wall_expired_ships), backlog=backlog,
                     assist_active=(ship.assist.mode != "MANUAL"),
                     docked_latched=ship.docking.latched,
                     cruise_rate=ship.sector.cruise_rate,
                 )
-                return acks, events, [(ship, actions)]
-            # Ordered flush when select_ship appears in single-ship commands
+                return acks, events, attach_nl([(ship, actions)] if actions else [])
+            # Ordered flush when select_ship (or ShipOS `ship <id>`) appears in single-ship commands
             acks, events, actions_by_ship = [], [], []
             buf = []
             first = True
             for session, msg in commands:
-                if msg.get("type") == "select_ship":
+                sel = self._extract_select_ship(msg)
+                if sel is not None:
                     if buf or first:
                         a, e, act = ship.pilot.resolve(
                             self.tick, buf, disconnected if first else (),
@@ -437,7 +478,7 @@ class Simulation:
                         acks.extend(a); events.extend(e)
                         if act: actions_by_ship.append((ship, act))
                         buf.clear(); first = False
-                    acks.append(self._resolve_select_ship(session, msg, ship, disconnected, backlog))
+                    acks.append(self._resolve_select_ship(session, sel, ship, disconnected, backlog))
                 else:
                     buf.append((session, msg))
             if buf or first:
@@ -454,7 +495,7 @@ class Simulation:
             for sess in disconnected:
                 self._shared_sequences.pop(sess, None)
                 self._shared_authenticated.discard(sess)
-            return acks, events, actions_by_ship
+            return acks, events, attach_nl(actions_by_ship)
 
         # Multi-ship: resolve initial disconnects/expired/backlog once per ship, keeping exact command order across ship switches
         acks = []
@@ -484,15 +525,11 @@ class Simulation:
         pending_by_ship = {}
         for session, msg in commands:
             cur_sid = self.peer_ship(session)
-            is_switch = (msg.get("type") == "select_ship") or (
-                msg.get("type") == "shipos" and len(msg.get("line", "").strip().split()) == 2
-                and msg.get("line", "").strip().lower().startswith("ship ")
-            )
-            if is_switch:
+            sel = self._extract_select_ship(msg)
+            if sel is not None:
                 for p_sid in list(pending_by_ship):
                     flush_ship(p_sid, pending_by_ship.pop(p_sid))
-                req_msg = msg if msg.get("type") == "select_ship" else dict(msg, ship_id=msg["line"].strip().split()[1])
-                acks.append(self._resolve_select_ship(session, req_msg, self.ships[cur_sid], disconnected, backlog))
+                acks.append(self._resolve_select_ship(session, sel, self.ships[cur_sid], disconnected, backlog))
             else:
                 pending_by_ship.setdefault(cur_sid, []).append((session, msg))
 
@@ -505,7 +542,7 @@ class Simulation:
             self._shared_sequences.pop(sess, None)
             self._shared_authenticated.discard(sess)
             self.session_ships.pop(sess, None)
-        return acks, events, actions_by_ship
+        return acks, events, attach_nl(actions_by_ship)
 
     def step(self, commands=(), disconnected=(), *, wall_expired=False, backlog=False):
         self.tick += 1
@@ -531,6 +568,7 @@ class Simulation:
             for ship in self.ships.values():
                 ship.draft_plans.pop(s, None)
 
+        self._step_tethers()
         multi = len(self.ships) > 1
         for sid, ship in self.ships.items():
             ship.step_dynamics(self.tick, self, events, alerts_before[sid], multi_ship=multi)
@@ -700,25 +738,49 @@ class Simulation:
                 events.append(ship.event(self.tick, "chat", session=act["session"], seat=act["seat"], extra={"text": act["text"]}))
             elif kind == "phrase_draft":
                 ack = ack_lookup.get((act["session"], act["seq"]))
-                try:
-                    draft = translate_intent(
-                        ship.draft_seq + 1, act["line"], ship.pilot.held_seats(act["session"]), ship.systems,
-                        context={"ship_id": ship.ship_id, "tracks": list(ship.tracks)}, translator=self.translator,
-                    )
-                except ValueError as err:
-                    if ack: ack.update(status="denied", reason=str(err))
+                line = act["line"]
+                if not isinstance(line, str) or not line.strip() or len(line) > 256:
+                    if ack: ack.update(status="denied", reason="invalid_phrase_length")
+                elif self.defer_async_nl and (act.get("use_nl") or self.translator is not None):
+                    self.pending_nl_jobs.append({
+                        "ship_id": ship.ship_id,
+                        "session": act["session"],
+                        "seq": act["seq"],
+                        "prompt": line.strip(),
+                        "context": summarize_bridge_context(self.snapshot_for(ship.ship_id)),
+                    })
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={
+                        "seq": act["seq"], "text": "nl_bridge: querying local advisor...",
+                    }))
                 else:
-                    ship.draft_seq += 1
-                    ship.draft_plans[act["session"]] = draft
-                    ship.last_draft = draft
-                    req_str = ", ".join(draft["required_seats"]) if draft["required_seats"] else "none"
-                    blk = f" | MISSING SEATS: {', '.join(draft['blocked_seats'])}" if draft["blocked_seats"] else ""
-                    reply_txt = (
-                        f"DRAFT #{draft['draft_id']}: {draft['summary']}\n"
-                        f"SEATS [{req_str}] | {draft['impact']}{blk}\n"
-                        "Confirm with [ENTER] / `confirm` or cancel with [ESC] / `cancel`"
-                    )
-                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": reply_txt, "draft_id": draft["draft_id"]}))
+                    try:
+                        draft = translate_intent(
+                            ship.draft_seq + 1, line, ship.pilot.held_seats(act["session"]), ship.systems,
+                            context=summarize_bridge_context(self.snapshot_for(ship.ship_id)), translator=self.translator,
+                        )
+                    except ValueError as err:
+                        if ack: ack.update(status="denied", reason=str(err))
+                    else:
+                        self._store_draft(ship, act["session"], act["seq"], draft, events)
+            elif kind == "nl_result":
+                sess = act["session"]
+                if act.get("error"):
+                    events.append(ship.event(self.tick, "shipos_reply", session=sess, extra={
+                        "seq": act.get("seq"), "text": f"nl_bridge refused/unavailable: {act['error']}",
+                    }))
+                else:
+                    try:
+                        validated = validate_translator_actions(act.get("actions"))
+                        draft = build_plan_from_actions(
+                            ship.draft_seq + 1, act["prompt"], validated,
+                            ship.pilot.held_seats(sess), ship.systems, advisor="nl_bridge",
+                        )
+                    except ValueError as err:
+                        events.append(ship.event(self.tick, "shipos_reply", session=sess, extra={
+                            "seq": act.get("seq"), "text": f"nl_bridge rejected proposal: {err}",
+                        }))
+                    else:
+                        self._store_draft(ship, sess, act.get("seq"), draft, events)
             elif kind == "phrase_confirm":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 sess = act["session"]
@@ -740,6 +802,21 @@ class Simulation:
                         if ship.last_draft and ship.last_draft["draft_id"] == draft["draft_id"]:
                             ship.last_draft = None
                         events.append(ship.event(self.tick, "shipos_reply", session=sess, extra={"seq": act["seq"], "text": f"EXECUTED #{draft['draft_id']}: {draft['summary']}"}))
+
+    def _store_draft(self, ship, session, seq, draft, events):
+        ship.draft_seq += 1
+        ship.draft_plans[session] = draft
+        ship.last_draft = draft
+        req_str = ", ".join(draft["required_seats"]) if draft["required_seats"] else "none"
+        blk = f" | MISSING SEATS: {', '.join(draft['blocked_seats'])}" if draft["blocked_seats"] else ""
+        reply_txt = (
+            f"DRAFT #{draft['draft_id']}: {draft['summary']}\n"
+            f"SEATS [{req_str}] | {draft['impact']}{blk}\n"
+            "Confirm with [ENTER] / `confirm` or cancel with [ESC] / `cancel`"
+        )
+        events.append(ship.event(self.tick, "shipos_reply", session=session, extra={
+            "seq": seq, "text": reply_txt, "draft_id": draft["draft_id"],
+        }))
 
     def _evaluate_objective(self, events):
         if self.finished:

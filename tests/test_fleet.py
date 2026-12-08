@@ -195,3 +195,47 @@ class FleetAndHorizonTests(unittest.TestCase):
                 2, "hack server", ["helm", "engineering", "ops"], unint.systems,
                 translator=lambda _p, _ctx: [{"kind": "eval_shell", "params": {}}],
             )
+
+    def test_s10_audit_fow_lost_hostile_beacon_symmetric_tether_and_shipos_ship(self):
+        # 1. LOST non-ship hostile contact must not leak ground-truth live position/velocity into beacon_* / range_m / speed_mps
+        fow = Simulation("fleet_coop_01", epoch="fow10", solo_mode=True)
+        fow.contacts[1]["position_m"] = [9200.0, 50.0, 0.0]
+        fow.contacts[1]["velocity_mps"] = [-22.0, 3.0, 0.0]
+        fow.step()
+        s_lost = fow.snapshot_for("vanguard")
+        self.assertTrue(s_lost["tracks"]["raider_corvette"]["lost"])
+        self.assertNotEqual(s_lost["beacon_position_m"], fow.contacts[1]["position_m"])
+        self.assertEqual(s_lost["beacon_velocity_mps"], [0.0, 0.0, 0.0])
+
+        # 2. Heavy tug towing allied ShipActor applies equal-and-opposite force to towed ShipActor via Verlet
+        coop = Simulation("fleet_coop_01", epoch="tow10", solo_mode=True)
+        coop.ships["mule_tug"].motion.position = (12.0, 0.0, 0.0)
+        coop.ships["mule_tug"].motion.velocity = (0.0, 0.0, 0.0)
+        coop.ships["vanguard"].motion.position = (0.0, 0.0, 0.0)
+        coop.ships["vanguard"].motion.velocity = (0.0, 0.0, 0.0)
+        coop.step([
+            self._cmd(coop, "mt", 1, "select_ship", ship_id="mule_tug"),
+            self._cmd(coop, "mt", 2, "claim", seat="helm"),
+        ])
+        coop.step([self._cmd(coop, "mt", 3, "input")])
+        coop.step([self._cmd(coop, "mt", 4, "arm")])
+        acks, _ = coop.step([self._cmd(coop, "mt", 5, "tether", action="attach", target_id="vanguard")])
+        self.assertEqual(acks[0]["status"], "accepted")
+        coop.step([self._cmd(coop, "mt", 6, "input", throttle=0.8, translation=[0.0, 0.0, 0.0], rate=[0.0, 0.0, 0.0])])
+        for _ in range(45):
+            coop.step()
+        self.assertGreater(coop.ships["vanguard"].motion.velocity[0], 0.05)
+        coop_ckpt = coop.export_checkpoint(continuous=True)
+        coop_resumed = Simulation.from_checkpoint(coop_ckpt, epoch="tow10", solo_mode=True, resume_armed=True)
+        self.assertAlmostEqual(coop_resumed.ships["mule_tug"].tether.rest_length_m, coop.ships["mule_tug"].tether.rest_length_m, places=9)
+
+        # 3. Single-ship shipos 'ship <id>' resolves exactly once on a shared command tick
+        lb = Simulation("last_berth_01", epoch="lb10", solo_mode=True)
+        acks, _ = lb.step([
+            self._cmd(lb, "p", 1, "claim", seat="helm"),
+            self._cmd(lb, "p", 2, "shipos", line="ship unknown_hull"),
+            self._cmd(lb, "p", 3, "shipos", line="status"),
+        ])
+        self.assertEqual(len(acks), 3)
+        self.assertEqual(acks[1]["reason"], "release_seats_first")
+        self.assertEqual(acks[2]["status"], "accepted")

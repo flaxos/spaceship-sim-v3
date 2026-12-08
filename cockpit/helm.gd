@@ -104,17 +104,17 @@ func _ready() -> void:
 	get_window().focus_entered.connect(func() -> void: _set_focus(true))
 	get_window().focus_exited.connect(func() -> void: _set_focus(false))
 	get_window().close_requested.connect(func() -> void: _leave(0))
+	get_window().size_changed.connect(_layout_companion_panels)
 	Input.joy_connection_changed.connect(_on_device)
 	if options.has("host"):
 		_link.host = options["host"]
 	if options.has("station"):
 		_station = options["station"]
 		if _station == "engineering":
-			_engineering.position = Vector2(360, 120)
 			_engineering.visible = true
 		elif _station == "ops":
-			_ops.position = Vector2(360, 120)
 			_ops.visible = true
+		_layout_companion_panels()
 	if options.has("token"):
 		_token = options["token"]
 	if options.has("ship"):
@@ -577,6 +577,20 @@ func _capture(path: String) -> void:
 	var image := get_viewport().get_texture().get_image()
 	if image != null:
 		image.save_png(path)
+
+
+func _layout_companion_panels() -> void:
+	if _station not in ["engineering", "ops"]:
+		return
+	var panel: Control = _engineering if _station == "engineering" else _ops
+	if panel == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		panel.position = Vector2(360, 120)
+		return
+	var psz := panel.get_combined_minimum_size()
+	panel.position = Vector2(maxf(12.0, (vp.x - psz.x) * 0.5), maxf(86.0, (vp.y - psz.y) * 0.48))
 
 
 func _leave(exit_code: int) -> void:

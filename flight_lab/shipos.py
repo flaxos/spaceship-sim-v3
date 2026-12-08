@@ -147,7 +147,7 @@ def parse_line(line):
         return ("eng_policy", {"policy": pol}, None)
     if cmd in ("plan", "ask") and args:
         raw_tail = line.strip()[len(tokens[0]):].strip()
-        return ("phrase_draft", {"line": raw_tail}, None)
+        return ("phrase_draft", {"line": raw_tail, "use_nl": (cmd == "ask")}, None)
     if cmd == "confirm" and not args:
         return ("phrase_confirm", {"accept": True}, None)
     if cmd == "cancel" and not args:

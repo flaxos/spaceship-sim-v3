@@ -148,6 +148,8 @@ class ShipActor:
         self.last_draft = None
         self.salvos = []
         self.tracks = {}
+        self.pending_tether_force = ZERO
+        self.precomputed_tether = None
 
         self.requested = 0.0
         self.available, _, _ = self.systems.available_limits(DT)
@@ -483,8 +485,14 @@ class ShipActor:
             if hit.get("action") == "fire_forward":
                 self.fire_forward_railgun(tick, self.policy.authorizer, "ops", events, world)
 
-        tether_tc = world.find_entity(self.tether.target_id, exclude_ship=self.ship_id) if self.tether.target_id else None
-        tether_force_world, tether_ev = self.tether.step(DT, self.motion, tether_tc)
+        if self.precomputed_tether is not None:
+            tether_force_world, tether_ev = self.precomputed_tether
+            self.precomputed_tether = None
+        else:
+            tether_tc = world.find_entity(self.tether.target_id, exclude_ship=self.ship_id) if self.tether.target_id else None
+            tether_force_world, tether_ev = self.tether.step(DT, self.motion, tether_tc)
+        tether_force_world = add(tether_force_world, self.pending_tether_force)
+        self.pending_tether_force = ZERO
         if tether_ev:
             self.add_alert(tick, "WARNING", tether_ev, "Tow tether tension limit exceeded — cable snapped!")
             events.append(self.event(tick, tether_ev, session=self.pilot.owner, seat="helm"))
@@ -645,7 +653,7 @@ class ShipActor:
             if tr and not tr.get("lost"):
                 t_pos = tuple(tr["position_m"])
                 t_vel = tuple(tr["velocity_mps"])
-            elif tr and tr.get("lost") and c.get("kind") == "ship":
+            elif tr and tr.get("lost"):
                 t_pos = tuple(tr["position_m"])
                 t_vel = ZERO
             else:
@@ -782,7 +790,8 @@ class ShipActor:
                     "intercepts": self.policy.intercepts,
                 },
                 "eng_standby": self.eng_standby.policy,
-                "tether": {"state": self.tether.state, "target_id": self.tether.target_id},
+                "tether": {"state": self.tether.state, "target_id": self.tether.target_id, "rest_length_m": self.tether.rest_length_m},
+                "active_service": dict(self.sector.active_service) if self.sector.active_service else None,
                 "salvos": [dict(s) for s in self.salvos],
                 "pilot": {
                     "armed": self.pilot.armed,
@@ -856,6 +865,10 @@ class ShipActor:
         if "tether" in data:
             self.tether.state = data["tether"]["state"]
             self.tether.target_id = data["tether"]["target_id"]
+            if "rest_length_m" in data["tether"]:
+                self.tether.rest_length_m = float(data["tether"]["rest_length_m"])
+        if "active_service" in data:
+            self.sector.active_service = dict(data["active_service"]) if data["active_service"] else None
         if "salvos" in data:
             self.salvos = [dict(s) for s in data["salvos"]]
         if resume_armed and "pilot" in data:

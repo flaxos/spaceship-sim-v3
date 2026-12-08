@@ -89,7 +89,7 @@ func _ready() -> void:
 	vbox.add_child(_log)
 
 	_input = LineEdit.new()
-	_input.placeholder_text = "Command, `say <msg>`, or phrase (e.g. cap power 60 and purge cooling)..."
+	_input.placeholder_text = "Command, `say <msg>`, `plan <phrase>`, or `ask <local LLM>`..."
 	_input.text_submitted.connect(_on_submit)
 	vbox.add_child(_input)
 

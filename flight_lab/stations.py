@@ -371,7 +371,8 @@ class StationManager:
 
         if cmd_kind == "phrase_draft":
             ack.update(status="accepted", reason="phrase_draft")
-            actions.append({"kind": "phrase_draft", "session": session, "seq": msg["seq"], "line": params["line"]})
+            actions.append({"kind": "phrase_draft", "session": session, "seq": msg["seq"],
+                            "line": params["line"], "use_nl": bool(params.get("use_nl", False))})
             return
 
         if cmd_kind == "phrase_confirm":

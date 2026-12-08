@@ -18,6 +18,7 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 | ADR-011 | S6/S7 | **Implemented locally (pending UAT / Astra review)** | Retractable stealth radiators / heatsink soak, countermeasures, physical salvage/tow tethers (S6), and 3D `Ops` tactical sensor map (`ops_map_3d.gd`, S7). |
 | ADR-012 | S7/S8 | **Implemented locally (pending UAT / Astra review)** | Enclosed 3D cockpit canopy + `SubViewport` panel mounts + Godot LAN (`--host`/`--token`) (S7), plus declarative `hulls/*.json`, Velocity Verlet gravity, connected `sector_01`, safe cruise compression, and dock checkpoints (S8). |
 | ADR-013 | S9 | **Implemented locally (pending UAT / Astra review)** | Multi-ship fleet (`ShipActor` per hull on identical `60 Hz` rules), strict per-ship Fog-of-War snapshot & event filtering, shared sequence/token binding across `select_ship`, continuous mid-burn save/restore, and stdlib-only advisory `nl_bridge` hook. |
+| ADR-014 | S10 | **Implemented locally (pending UAT / Astra review)** | Horizon Wire `v=3` (`hello` static metadata + safe `replaceable`-coalescing keyframe/delta streaming), non-blocking off-tick local-LLM HTTP `nl_bridge` adapter (`nl_proposal` deterministic replay injection), symmetric ship-to-ship tether reaction, and `LOST` contact beacon FOW closure. |
 
 ---
 

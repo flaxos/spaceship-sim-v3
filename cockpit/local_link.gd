@@ -13,6 +13,8 @@ const CONNECT_TIMEOUT_US := 2_000_000
 const IDENTITY_FIELDS := ["v", "type", "epoch", "session", "tick", "revision"]
 const HELLO_FIELDS_V1 := ["role", "fixture", "seed"]
 const HELLO_EXTRA_V2 := ["held_seats", "enabled_seats", "solo_mode", "auth_required"]
+const HELLO_EXTRA_V3 := ["held_seats", "enabled_seats", "solo_mode", "auth_required", "keyframe_interval", "static_meta"]
+const DELTA_FIELDS_V3 := ["base_revision", "ship_id", "changed"]
 const ACK_FIELDS := ["seq", "request_type", "status", "reason"]
 const EVENT_FIELDS_V1 := ["seq", "reason"]
 const SNAPSHOT_FIELDS := [
@@ -35,6 +37,9 @@ var _outgoing := PackedByteArray()
 var _last_attempt_us := -RETRY_US
 var _seq := 0
 var _key_tokens := RegEx.new()
+var _static_meta: Dictionary = {}
+var _v3_state: Dictionary = {}
+var _keyframe_interval := 60
 
 
 func _init() -> void:
@@ -118,6 +123,8 @@ func _drop(reason: String) -> void:
 	_seq = 0
 	_incoming.clear()
 	_outgoing.clear()
+	_static_meta.clear()
+	_v3_state.clear()
 	closed.emit(reason)
 
 
@@ -152,7 +159,7 @@ func _record(line: String) -> bool:
 	var record: Dictionary = decoded
 	if not record.has_all(IDENTITY_FIELDS):
 		return false
-	if not _whole(record.v, 1) or int(record.v) not in [1, 2] or not record.type is String:
+	if not _whole(record.v, 1) or int(record.v) not in [1, 2, 3] or not record.type is String:
 		return false
 	var rec_version := int(record.v)
 	if rec_version == 1:
@@ -179,12 +186,20 @@ func _record(line: String) -> bool:
 		return false
 	if record.type == "hello" and not online:
 		var expected_hello: Array = HELLO_FIELDS_V1.duplicate()
-		if rec_version >= 2:
+		if rec_version == 2:
 			expected_hello.append_array(HELLO_EXTRA_V2)
+		elif rec_version >= 3:
+			expected_hello.append_array(HELLO_EXTRA_V3)
 		if not _exact_fields(record, expected_hello):
 			return false
 		if record.role != "observer" or not record.fixture is String or not _whole(record.seed):
 			return false
+		if rec_version >= 3:
+			if not _whole(record.keyframe_interval, 1) or not record.static_meta is Dictionary:
+				return false
+			_static_meta = record.static_meta.duplicate(true)
+			_keyframe_interval = int(record.keyframe_interval)
+			_v3_state.clear()
 		version = rec_version
 		epoch = record.epoch
 		session = record.session
@@ -193,8 +208,34 @@ func _record(line: String) -> bool:
 		return true
 	if not online or rec_version != version or record.epoch != epoch or record.session != session:
 		return false
-	if record.type == "snapshot" and _valid_snapshot(record):
-		snapshot_received.emit(record)
+	if record.type == "snapshot":
+		var full := _restore_static_v3(record) if rec_version >= 3 else record
+		if _valid_snapshot(full):
+			if rec_version >= 3:
+				_v3_state = full.duplicate(true)
+			snapshot_received.emit(full)
+			return true
+		return false
+	if record.type == "snapshot_delta" and rec_version >= 3:
+		if not _exact_fields(record, DELTA_FIELDS_V3):
+			return false
+		if _v3_state.is_empty() or not _whole(record.base_revision) or not record.ship_id is String or not record.changed is Dictionary:
+			return false
+		if int(_v3_state.get("revision", -1)) != int(record.base_revision) or str(_v3_state.get("ship_id", "")) != str(record.ship_id):
+			return false
+		var merged := _apply_dict_delta(_v3_state, record.changed)
+		merged["v"] = rec_version
+		merged["type"] = "snapshot"
+		merged["epoch"] = record.epoch
+		merged["session"] = record.session
+		merged["tick"] = record.tick
+		merged["revision"] = record.revision
+		merged["ship_id"] = record.ship_id
+		merged = _restore_static_v3(merged)
+		if not _valid_snapshot(merged):
+			return false
+		_v3_state = merged.duplicate(true)
+		snapshot_received.emit(merged)
 		return true
 	if record.type == "ack" and _exact_fields(record, ACK_FIELDS):
 		if not _whole(record.seq, 1) or not record.reason is String:
@@ -246,6 +287,43 @@ func _valid_snapshot(record: Dictionary) -> bool:
 		if not reason is String:
 			return false
 	return true
+
+
+func _restore_static_v3(record: Dictionary) -> Dictionary:
+	var out := record.duplicate(true)
+	out.erase("keyframe")
+	var sc: Variant = _static_meta.get("scenario", {})
+	if sc is Dictionary:
+		for k in sc:
+			if not out.has(k):
+				var v: Variant = sc[k]
+				out[k] = v.duplicate(true) if (v is Dictionary or v is Array) else v
+	var sid := str(out.get("ship_id", ""))
+	var ships: Variant = _static_meta.get("ships", {})
+	if ships is Dictionary and ships.get(sid) is Dictionary:
+		var sh: Dictionary = ships[sid]
+		for k in sh:
+			if not out.has(k):
+				var v: Variant = sh[k]
+				out[k] = v.duplicate(true) if (v is Dictionary or v is Array) else v
+	return out
+
+
+func _apply_dict_delta(base_d: Dictionary, changed_d: Dictionary) -> Dictionary:
+	var out := base_d.duplicate(true)
+	var dels: Variant = changed_d.get("__del__")
+	if dels is Array:
+		for dk in dels:
+			out.erase(dk)
+	for k in changed_d:
+		if k == "__del__":
+			continue
+		var dv: Variant = changed_d[k]
+		if dv is Dictionary and out.get(k) is Dictionary:
+			out[k] = _apply_dict_delta(out[k], dv)
+		else:
+			out[k] = dv.duplicate(true) if (dv is Dictionary or dv is Array) else dv
+	return out
 
 
 func _exact_fields(record: Dictionary, fields: Array) -> bool:

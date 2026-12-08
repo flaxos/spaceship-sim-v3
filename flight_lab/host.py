@@ -8,9 +8,11 @@ import signal
 import sys
 
 from .engine import Flight
+from .nl_bridge import HttpJsonTranslator
 from .scenarios import VALID_SCENARIOS
 from .server import FlightServer
 from .simulation import Simulation
+from .wire import VERSION_V3
 
 
 def main():
@@ -24,6 +26,11 @@ def main():
     parser.add_argument("--join-token", help="explicit secret token; auto-generated if binding beyond 127.0.0.1")
     parser.add_argument("--crew", action="store_true", help="enforce separate sessions per seat")
     parser.add_argument("--ceiling", type=float, default=1.0)
+    parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
+    parser.add_argument("--nl-model", default="llama3.2", help="model name for local-LLM advisory endpoint")
+    parser.add_argument("--nl-timeout", type=float, default=3.0, help="HTTP timeout (s) for advisory translator")
+    parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--trace")
     parser.add_argument("--stats")
@@ -37,7 +44,7 @@ def main():
     if args.load_save:
         sim = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=token)
         sim.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull:
+    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull and not args.wire_v3:
         sim = Flight(ceiling=args.ceiling)
     else:
         sim = Simulation(
@@ -50,10 +57,18 @@ def main():
             sector_save_path=args.sector_save,
         )
 
+    nl_translator = HttpJsonTranslator(
+        args.nl_endpoint, model=args.nl_model, timeout_s=args.nl_timeout, allow_remote=args.allow_remote_nl,
+    ) if args.nl_endpoint else None
+
     with ExitStack() as stack:
         trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
         stats_f = stack.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
-        server = stack.enter_context(FlightServer(sim, args.port, bind_host=args.bind, trace=trace_f, stats=stats_f))
+        server = stack.enter_context(
+            FlightServer(sim, args.port, bind_host=args.bind, trace=trace_f, stats=stats_f,
+                         wire_version=VERSION_V3 if args.wire_v3 else None,
+                         async_nl_translator=nl_translator)
+        )
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
         host, port = server.address
@@ -67,11 +82,11 @@ def main():
         token_flag = f" --token {token}" if token else ""
         ship_hint = f" [--ship <{'|'.join(fleet)}>]" if len(fleet) > 1 else ""
         print(
-            f"Host ready [{args.scenario}] on {host}:{port} (ships: {', '.join(fleet)})\n"
+            f"Host ready [{args.scenario}] on {host}:{port} (v={server.version}, ships: {', '.join(fleet)})\n"
             f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{ship_hint}{token_flag}\n"
             f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{ship_hint}{token_flag}\n"
             f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}\n"
-            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{token_flag}",
+            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}",
             file=sys.stderr, flush=True,
         )
         server.run(args.ticks)

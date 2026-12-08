@@ -3,15 +3,18 @@ import argparse
 import json
 import socket
 import sys
+import time
 
-from .wire import LineBuffer, VERSION_V2, send_frame
+from .wire import LineBuffer, VERSION_V2, apply_v3_frame, send_frame
 
 
 class ShipOSClient:
-    def __init__(self, host, port, token=None, timeout=2.0):
+    def __init__(self, host, port, token=None, timeout=2.0, *, ship_id=None):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = LineBuffer()
+        self.version = VERSION_V2
+        self.static_meta = {}
         self.epoch = None
         self.session = None
         self.seq = 0
@@ -21,6 +24,10 @@ class ShipOSClient:
         self._pump_until(lambda: self.latest is not None)
         if token:
             self.send_auth(token)
+        if ship_id and self.version >= 2:
+            ack, _ = self.send_packet("select_ship", ship_id=ship_id)
+            if ack["status"] != "accepted":
+                raise ValueError(f"select_ship denied: {ack['reason']}")
 
     def close(self):
         self.sock.close()
@@ -32,10 +39,15 @@ class ShipOSClient:
         for record, _ in self.buf.feed(data):
             kind = record["type"]
             if kind == "hello":
+                self.version = int(record.get("v", VERSION_V2))
+                self.static_meta = record.get("static_meta", {})
                 self.epoch = record["epoch"]
                 self.session = record["session"]
-            elif kind == "snapshot":
-                self.latest = record
+            elif kind in ("snapshot", "snapshot_delta"):
+                if self.version >= 3:
+                    self.latest = apply_v3_frame(self.latest, record, self.static_meta)
+                elif kind == "snapshot":
+                    self.latest = record
             elif kind == "ack":
                 self.acks.append(record)
             elif kind == "event":
@@ -48,7 +60,7 @@ class ShipOSClient:
     def send_auth(self, token):
         self.seq += 1
         self.sock.sendall(send_frame({
-            "v": VERSION_V2, "type": "auth", "epoch": self.epoch, "session": self.session,
+            "v": self.version, "type": "auth", "epoch": self.epoch, "session": self.session,
             "seq": self.seq, "seen_tick": self.latest["tick"], "token": token,
         }))
         target = self.seq
@@ -61,16 +73,17 @@ class ShipOSClient:
         self.seq += 1
         req_seq = self.seq
         self.sock.sendall(send_frame({
-            "v": VERSION_V2, "type": kind, "epoch": self.epoch, "session": self.session,
+            "v": self.version, "type": kind, "epoch": self.epoch, "session": self.session,
             "seq": req_seq, "seen_tick": self.latest["tick"], **fields,
         }))
         self._pump_until(lambda: any(a["seq"] == req_seq for a in self.acks))
         ack = next(a for a in self.acks if a["seq"] == req_seq)
-        self.sock.settimeout(0.05)
+        drain_until = time.monotonic() + 0.035
+        self.sock.settimeout(0.02)
         try:
-            while True:
+            while time.monotonic() < drain_until:
                 self._pump_once()
-        except TimeoutError:
+        except (TimeoutError, ConnectionError):
             pass
         finally:
             self.sock.settimeout(2.0)
@@ -86,10 +99,11 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--token")
+    parser.add_argument("--ship", help="initial ship_id to bind in fleet scenarios")
     parser.add_argument("--cmd", action="append", help="execute one non-interactive command and print result")
     args = parser.parse_args()
 
-    client = ShipOSClient(args.host, args.port, token=args.token)
+    client = ShipOSClient(args.host, args.port, token=args.token, ship_id=args.ship)
     try:
         if args.cmd:
             for line in args.cmd:

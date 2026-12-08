@@ -138,6 +138,17 @@ func _test_snapshot_buffer() -> void:
 	var stale := buf.display_pose(1_100_000 + SnapshotBuffer.STALE_US)
 	_check_vec(stale.position, Vector3(0, 0, -1.0), "stale pose freezes at newest without extrapolation")
 
+	# Verify SnapshotBuffer resets interpolation cleanly across ship_id switches & scales cruise_rate
+	var sa := _snapshot(10, 1.0, [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+	sa["ship_id"] = "rocinante"
+	sa["cruise_rate"] = 1
+	var sb := _snapshot(11, 1.1, [1.0, 0.0, 0.0, 0.0], [5000.0, 0.0, 0.0])
+	sb["ship_id"] = "opfor_corvette"
+	sb["cruise_rate"] = 1
+	var sbuf := SnapshotBuffer.new()
+	_check(sbuf.accept(sa, 2_000_000) and sbuf.accept(sb, 2_050_000), "accept cross-ship switch")
+	_check_vec(sbuf.display_pose(2_050_000).position, Vector3(0, 0, -5000.0), "ship_id change snaps without ghost interpolation")
+
 
 func _test_pilot_input() -> void:
 	var pilot := Pilot.new()
@@ -194,6 +205,21 @@ func _test_local_link_guards() -> void:
 		"accept v2 hello")
 	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":1,"revision":1,"seq":1,"request_type":"select_ship","status":"accepted","reason":"ship_selected"}'),
 		"accept select_ship ack")
+
+	# Wire v=3 static hello metadata + keyframe + delta reconstruction & base mismatch guard
+	var link3 := LocalLink.new()
+	var hello3 := '{"v":3,"type":"hello","epoch":"e3","session":"s3","tick":0,"revision":0,"role":"observer","fixture":"sector_01","seed":7,"held_seats":[],"enabled_seats":["helm"],"solo_mode":true,"auth_required":false,"keyframe_interval":60,"static_meta":{"scenario":{"fixture":"sector_01","seed":7,"gravity_sources":[{"id":"ceres","position_m":[0,0,0],"mu":1.0,"radius_m":10.0,"soi_radius_m":50.0}]},"ships":{"lab_ship":{"hull_id":"lab_courier","dry_mass_kg":850.0}}}}'
+	_check(link3._record(hello3), "accept v3 hello with static_meta")
+	var box3 := {"snap": {}}
+	link3.snapshot_received.connect(func(snap: Dictionary) -> void: box3.snap = snap)
+	var key3 := '{"v":3,"type":"snapshot","keyframe":true,"epoch":"e3","session":"s3","tick":3,"revision":3,"sim_time_s":0.05,"role":"observer","ship_id":"lab_ship","position_m":[0.0,0.0,0.0],"velocity_mps":[0.0,0.0,0.0],"q":[1.0,0.0,0.0,0.0],"rate_rad_s":[0.0,0.0,0.0],"beacon_id":"b1","beacon_position_m":[100.0,0.0,0.0],"beacon_velocity_mps":[0.0,0.0,0.0],"mode":"manual","armed":false,"neutral_ready":false,"last_applied_seq":null,"owner":null,"requested":0.0,"available":1.0,"delivered":0.0,"delivered_n":0.0,"rcs_requested":[0.0,0.0,0.0],"rcs_delivered_n":[0.0,0.0,0.0],"drive_s":120.0,"rcs_s":60.0,"reasons":[],"range_m":100.0,"closing_mps":0.0,"speed_mps":0.0,"dwell_ticks":0,"finished":false,"tracks":{"a":{"range_m":100.0,"lost":false},"stale_c":{"range_m":200.0,"lost":false}}}'
+	_check(link3._record(key3), "accept v3 keyframe missing static fields")
+	_check(box3.snap.get("fixture") == "sector_01" and float(box3.snap.get("dry_mass_kg", 0.0)) == 850.0, "rehydrate static hello fields into v3 snapshot")
+	var delta3 := '{"v":3,"type":"snapshot_delta","epoch":"e3","session":"s3","tick":6,"revision":6,"base_revision":3,"ship_id":"lab_ship","changed":{"sim_time_s":0.1,"position_m":[12.5,0.0,0.0],"tracks":{"__del__":["stale_c"],"a":{"range_m":87.5}}}}'
+	_check(link3._record(delta3), "accept v3 delta with nested track diff and __del__")
+	_check(absf(float(box3.snap.position_m[0]) - 12.5) < 1e-6 and not box3.snap.tracks.has("stale_c") and absf(float(box3.snap.tracks.a.range_m) - 87.5) < 1e-6, "v3 delta updates nested tracks and position")
+	var bad_delta := '{"v":3,"type":"snapshot_delta","epoch":"e3","session":"s3","tick":9,"revision":9,"base_revision":99,"ship_id":"lab_ship","changed":{"sim_time_s":0.15}}'
+	_check(not link3._record(bad_delta), "reject v3 delta with mismatched base_revision")
 
 
 func _test_ops_map_and_panels_and_view() -> void:

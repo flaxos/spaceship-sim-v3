@@ -73,6 +73,8 @@ def replay(path, *, join_token=None, return_summary=False):
             join_token=token,
             hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
         )
+        if rows[0].get("defer_async_nl"):
+            flight.defer_async_nl = True
     else:
         flight = Flight(epoch=first_snap["epoch"], ceiling=first_snap["available"])
 

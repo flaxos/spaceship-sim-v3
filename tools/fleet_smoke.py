@@ -57,11 +57,11 @@ def check_fleet_skirmish(godot, output):
 
     server_cmd = [
         sys.executable, "-m", "flight_lab.host",
-        "--scenario", "skirmish_pvp_01", "--crew", "--join-token", token,
+        "--scenario", "skirmish_pvp_01", "--crew", "--wire-v3", "--join-token", token,
         "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
     ]
     env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
-    print("Running fleet-smoke (2-ship skirmish_pvp_01 + Fog-of-War + fixed railgun + parity)", flush=True)
+    print("Running fleet-smoke (2-ship skirmish_pvp_01 + Wire v=3 + Fog-of-War + fixed railgun + parity)", flush=True)
     with running(server_cmd, folder / "server.log") as srv:
         port = _wait_for_port(folder / "server.log", srv)
         procs = []
@@ -107,11 +107,99 @@ def check_fleet_skirmish(godot, output):
     last = read_rows(server_trace)[-1]["snapshot"]
     if last["outcome"] != "VICTORY_ALPHA":
         raise ValueError(f"Expected VICTORY_ALPHA, got {last['outcome']}")
-    parity = check_playback(godot, server_trace, output, tag="fleet-playback")
+    parity = check_playback(godot, server_trace, output, tag="fleet-playback", wire_version=3)
+    timing = json.loads((folder / "timing.json").read_text(encoding="utf-8"))
+    wire = timing.get("wire", {})
+    if wire.get("wire_version") != 3 or wire.get("wire_bytes_saved_pct", 0.0) <= 35.0:
+        raise ValueError(f"Expected Wire v=3 compression savings, got {wire}")
     return {
         "ticks": replayed,
         "outcome": last["outcome"],
         "fleet_ids": last["fleet_ids"],
+        "wire": wire,
+        "parity": parity,
+    }
+
+
+def check_fleet_coop(godot, output):
+    folder = output / "fleet_coop"
+    folder.mkdir(parents=True, exist_ok=True)
+    server_trace = folder / "server.jsonl"
+    token = "coop10"
+
+    vanguard_helm = entry() + [
+        {"wait": {"tracks.raider_corvette.lost": False, "tracks.raider_corvette.lock_quality": "LOCKED"}},
+        {"assist": {"mode": "ALIGN_TARGET", "target_id": "raider_corvette"}},
+        {"wait": {"finished": True}, "marker": "coop_victory"},
+        {"after_ms": 200, "quit": True},
+    ]
+    vanguard_ops = [
+        {"wait": {"role": "observer", "online": True}},
+        {"wait": {"armed": True}, "seat": {"action": "claim", "seat": "ops"}},
+        {"wait": {"role": "ops"}},
+        {"ops": {"action": "sensor_mode", "params": {"mode": "ACTIVE"}}},
+        {"wait": {"tracks.raider_corvette.lost": False, "tracks.raider_corvette.lock_quality": "LOCKED"}},
+        {"ops": {"action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": "raider_corvette"}}},
+        {"wait": {"finished": True}},
+        {"after_ms": 200, "quit": True},
+    ]
+    mule_helm = [
+        {"wait": {"role": "observer", "ship_id": "mule_tug"}},
+        press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
+        press("Enter"), press("Enter", False, wait={"armed": True}, marker="mule_armed"),
+        {"shipos": "say Heavy tug holding escort screen"},
+        {"wait": {"finished": True}, "marker": "mule_coop_end"},
+        {"after_ms": 200, "quit": True},
+    ]
+
+    for name, data in [("vanguard_helm.json", vanguard_helm), ("vanguard_ops.json", vanguard_ops), ("mule_helm.json", mule_helm)]:
+        (folder / name).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    server_cmd = [
+        sys.executable, "-m", "flight_lab.host",
+        "--scenario", "fleet_coop_01", "--crew", "--wire-v3", "--join-token", token,
+        "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
+    ]
+    env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
+    print("Running fleet-coop (vanguard + mule_tug over Wire v=3 + parity)", flush=True)
+    with running(server_cmd, folder / "server.log") as srv:
+        port = _wait_for_port(folder / "server.log", srv)
+        procs = [
+            running([
+                godot, "--headless", "--path", str(ROOT / "cockpit"),
+                "--", "--port", str(port), "--fps", "60", "--station", st, "--ship", ship,
+                "--token", token, "--key-script", str(folder / kf), "--trace", str(folder / tf),
+            ], folder / lf, env)
+            for st, ship, kf, tf, lf in [
+                ("helm", "vanguard", "vanguard_helm.json", "vanguard_helm.jsonl", "vanguard_helm.log"),
+                ("ops", "vanguard", "vanguard_ops.json", "vanguard_ops.jsonl", "vanguard_ops.log"),
+                ("helm", "mule_tug", "mule_helm.json", "mule_helm.jsonl", "mule_helm.log"),
+            ]
+        ]
+        with procs[0] as p0, procs[1] as p1, procs[2] as p2:
+            for name, p in [("vanguard_helm", p0), ("vanguard_ops", p1), ("mule_helm", p2)]:
+                rc = p.wait(timeout=45)
+                if rc != 0:
+                    raise RuntimeError(f"fleet_coop {name} exited {rc}; see {folder}/{name}.log")
+
+    for lf in ("vanguard_helm.log", "vanguard_ops.log", "mule_helm.log"):
+        if "SCRIPT ERROR" in (folder / lf).read_text(encoding="utf-8"):
+            raise ValueError(f"{lf} reported script errors")
+
+    replayed = replay(server_trace)
+    last = read_rows(server_trace)[-1]["snapshot"]
+    if last["outcome"] != "VICTORY":
+        raise ValueError(f"Expected fleet_coop VICTORY, got {last['outcome']}")
+    parity = check_playback(godot, server_trace, output, tag="fleet-coop-playback", wire_version=3)
+    timing = json.loads((folder / "timing.json").read_text(encoding="utf-8"))
+    wire = timing.get("wire", {})
+    if wire.get("wire_version") != 3 or wire.get("wire_bytes_saved_pct", 0.0) <= 35.0:
+        raise ValueError(f"Expected Wire v=3 compression savings in fleet_coop, got {wire}")
+    return {
+        "ticks": replayed,
+        "outcome": last["outcome"],
+        "fleet_ids": last["fleet_ids"],
+        "wire": wire,
         "parity": parity,
     }
 
@@ -127,6 +215,7 @@ def main():
         "sha": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "clean_worktree": not subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT),
         "fleet_skirmish": check_fleet_skirmish(args.godot, output),
+        "fleet_coop": check_fleet_coop(args.godot, output),
     }
     (output / "summary.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(res, indent=2))

@@ -44,8 +44,8 @@ class PlaybackServer(FlightServer):
 
     _playback_mode = True
 
-    def __init__(self, flight, ref_rows, session_map, *, trace=None, stats=None):
-        super().__init__(flight, port=0, trace=trace, stats=stats)
+    def __init__(self, flight, ref_rows, session_map, *, trace=None, stats=None, wire_version=None):
+        super().__init__(flight, port=0, trace=trace, stats=stats, wire_version=wire_version)
         self.ref_rows = ref_rows
         self.session_map = session_map
         self._index = 0
@@ -85,22 +85,25 @@ def _ordered_sessions(rows):
     return sessions
 
 
-def _make_flight(first_snap, ceiling):
+def _make_flight(first_snap, ceiling, defer_async_nl=False):
     if first_snap.get("v", 1) >= 2:
         hid = first_snap.get("hull_id")
         multi = len(first_snap.get("fleet_ids", ())) > 1
-        return Simulation(
+        sim = Simulation(
             scenario_id=first_snap["fixture"],
             ceiling=ceiling,
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
             hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
         )
+        if defer_async_nl:
+            sim.defer_async_nl = True
+        return sim
     return Flight(ceiling=ceiling)
 
 
 def _run_headless(ref_rows, ceiling, ref_sessions):
-    flight = _make_flight(ref_rows[0]["snapshot"], ceiling)
+    flight = _make_flight(ref_rows[0]["snapshot"], ceiling, defer_async_nl=bool(ref_rows[0].get("defer_async_nl", False)))
     session_map = {old: uuid.uuid4().hex for old in ref_sessions}
     rows = []
     for row in ref_rows:
@@ -203,7 +206,7 @@ def _is_published(row):
     ))
 
 
-def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="playback"):
+def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="playback", wire_version=None):
     folder = output / f"{tag}-{fps}"
     folder.mkdir()
     published = [r["tick"] for r in ref_rows if _is_published(r)]
@@ -231,7 +234,7 @@ def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="play
     print(f"Running {tag}-{fps}", flush=True)
     with (server_trace.open("w", encoding="utf-8") as strace,
           stats_path.open("w", encoding="utf-8") as stats_file,
-          PlaybackServer(_make_flight(ref_rows[0]["snapshot"], ceiling), ref_rows, session_map, trace=strace, stats=stats_file) as server):
+          PlaybackServer(_make_flight(ref_rows[0]["snapshot"], ceiling, defer_async_nl=bool(ref_rows[0].get("defer_async_nl", False))), ref_rows, session_map, trace=strace, stats=stats_file, wire_version=wire_version) as server):
         port = server.address[1]
         cmd = [
             godot, "--headless", "--path", str(ROOT / "cockpit"),
@@ -276,7 +279,7 @@ def _run_attached(godot, fps, ref_rows, ceiling, ref_sessions, output, tag="play
     return read_rows(server_trace), replayed, len(displays)
 
 
-def check_playback(godot, trace_path, output, tag="playback"):
+def check_playback(godot, trace_path, output, tag="playback", wire_version=None):
     ref_rows = read_rows(trace_path)
     if not ref_rows:
         raise ValueError("empty reference trace")
@@ -287,10 +290,10 @@ def check_playback(godot, trace_path, output, tag="playback"):
     headless_rows = _run_headless(ref_rows, ceiling, ref_sessions)
     _compare_traces("headless", headless_rows, ref_rows, ref_epoch, ref_sessions)
 
-    rows_30, count_30, displays_30 = _run_attached(godot, 30, ref_rows, ceiling, ref_sessions, output, tag=tag)
+    rows_30, count_30, displays_30 = _run_attached(godot, 30, ref_rows, ceiling, ref_sessions, output, tag=tag, wire_version=wire_version)
     _compare_traces("attached-30fps", rows_30, ref_rows, ref_epoch, ref_sessions)
 
-    rows_120, count_120, displays_120 = _run_attached(godot, 120, ref_rows, ceiling, ref_sessions, output, tag=tag)
+    rows_120, count_120, displays_120 = _run_attached(godot, 120, ref_rows, ceiling, ref_sessions, output, tag=tag, wire_version=wire_version)
     _compare_traces("attached-120fps", rows_120, ref_rows, ref_epoch, ref_sessions)
     _compare_traces("30fps-vs-120fps", rows_120, rows_30, rows_30[0]["snapshot"]["epoch"], _ordered_sessions([
         {

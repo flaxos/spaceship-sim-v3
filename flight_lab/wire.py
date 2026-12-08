@@ -1,11 +1,21 @@
-"""Version 1 and Version 2 of the local flight lab's newline-delimited JSON protocol."""
+"""Version 1, 2, and 3 (Horizon keyframe/delta) of the flight lab's NDJSON protocol."""
 
+import copy
 import json
 import math
 
 
 VERSION = 1
 VERSION_V2 = 2
+VERSION_V3 = 3
+KEYFRAME_INTERVAL = 60
+V3_STATIC_SCENARIO_KEYS = ("fixture", "seed", "gravity_sources", "berth_ids", "fleet_ids")
+V3_STATIC_SHIP_KEYS = (
+    "hull_id", "role_class", "faction", "enabled_seats", "solo_mode",
+    "dry_mass_kg", "t_warn_k", "t_trip_k", "heatsink_max_k",
+    "tether_max_n", "weapon_mount", "weapon_gimbal_deg", "physics_model",
+)
+V3_DELTA_HEADER_KEYS = frozenset({"v", "type", "epoch", "session", "tick", "revision", "ship_id", "keyframe"})
 MAX_LINE_BYTES = 16 * 1024
 REQUEST_TYPES = frozenset({"claim", "release", "input", "cut", "arm"})
 ENVELOPE_FIELDS = frozenset({"v", "type", "epoch", "session", "seq", "seen_tick"})
@@ -104,7 +114,7 @@ def _valid_vector(value):
 
 def request_type(record, version=VERSION):
     value = record.get("type")
-    allowed = REQUEST_TYPES_V2 if version == VERSION_V2 else REQUEST_TYPES
+    allowed = REQUEST_TYPES_V2 if version >= VERSION_V2 else REQUEST_TYPES
     return value if isinstance(value, str) and value in allowed else None
 
 
@@ -148,7 +158,7 @@ def invalid_command_reason(record, version=VERSION):
     message_type = request_type(record, version)
     if message_type is None:
         return "unknown_request"
-    extra = V2_EXTRA_FIELDS[message_type] if version == VERSION_V2 else (
+    extra = V2_EXTRA_FIELDS[message_type] if version >= VERSION_V2 else (
         DEMAND_FIELDS if message_type in ("input", "arm") else frozenset()
     )
     expected = ENVELOPE_FIELDS | extra
@@ -171,7 +181,7 @@ def invalid_command_reason(record, version=VERSION):
             return "invalid_translation"
         if not _valid_vector(record["rate"]):
             return "invalid_rate"
-    elif version == VERSION_V2:
+    elif version >= VERSION_V2:
         if message_type in ("claim", "release", "switch_seat", "handoff_accept"):
             if not _valid_identity(record["seat"]):
                 return "invalid_seat"
@@ -245,3 +255,122 @@ def invalid_command_for_simulation(record, reason, version=VERSION):
         "seq": seq, "seen_tick": seen_tick if _valid_tick(seen_tick) else None,
         "request_type": request_type(record, version), "reason": reason,
     }
+
+
+def _strict_equal(a, b):
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
+
+def strip_static_snapshot(snap, static_meta):
+    """Strip unchanging scenario & hull keys already sent once in v=3 hello."""
+    out = dict(snap)
+    sc = static_meta.get("scenario", {})
+    for k in V3_STATIC_SCENARIO_KEYS:
+        if k in out and k in sc and _strict_equal(out[k], sc[k]):
+            del out[k]
+    sid = out.get("ship_id")
+    sh = static_meta.get("ships", {}).get(sid, {})
+    for k in V3_STATIC_SHIP_KEYS:
+        if k in out and k in sh and _strict_equal(out[k], sh[k]):
+            del out[k]
+    return out
+
+
+def restore_static_snapshot(snap, static_meta):
+    """Re-hydrate full snapshot dictionary using static metadata from v=3 hello."""
+    out = copy.deepcopy(snap)
+    sc = static_meta.get("scenario", {})
+    for k, v in sc.items():
+        if k not in out:
+            out[k] = copy.deepcopy(v)
+    sid = out.get("ship_id")
+    sh = static_meta.get("ships", {}).get(sid, {})
+    for k, v in sh.items():
+        if k not in out:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def diff_dict(prev_d, next_d):
+    """Compute recursive sparse JSON-safe diff mapping (using '__del__' for removed keys)."""
+    changed = {}
+    deleted = [k for k in prev_d if k not in next_d]
+    if deleted:
+        changed["__del__"] = deleted
+    for k, nv in next_d.items():
+        if k == "__del__":
+            raise ValueError("reserved delta key '__del__'")
+        if k not in prev_d:
+            changed[k] = copy.deepcopy(nv)
+        else:
+            pv = prev_d[k]
+            if isinstance(pv, dict) and isinstance(nv, dict):
+                sub = diff_dict(pv, nv)
+                if sub:
+                    changed[k] = sub
+            elif not _strict_equal(pv, nv):
+                changed[k] = copy.deepcopy(nv)
+    return changed
+
+
+def apply_dict_delta(base_d, changed_d):
+    """Apply recursive sparse diff cleanly onto a copy of base_d."""
+    out = copy.deepcopy(base_d)
+    for dk in changed_d.get("__del__", ()):
+        out.pop(dk, None)
+    for k, dv in changed_d.items():
+        if k == "__del__":
+            continue
+        if isinstance(dv, dict) and isinstance(out.get(k), dict) and "__del__" not in out[k]:
+            out[k] = apply_dict_delta(out[k], dv)
+        else:
+            out[k] = copy.deepcopy(dv)
+    return out
+
+
+def make_v3_keyframe(wire_snap):
+    return {**wire_snap, "v": VERSION_V3, "type": "snapshot", "keyframe": True}
+
+
+def make_v3_delta(prev_wire_snap, next_wire_snap):
+    prev_body = {k: v for k, v in prev_wire_snap.items() if k not in V3_DELTA_HEADER_KEYS}
+    next_body = {k: v for k, v in next_wire_snap.items() if k not in V3_DELTA_HEADER_KEYS}
+    return {
+        "v": VERSION_V3,
+        "type": "snapshot_delta",
+        "epoch": next_wire_snap["epoch"],
+        "session": next_wire_snap["session"],
+        "tick": next_wire_snap["tick"],
+        "revision": next_wire_snap["revision"],
+        "base_revision": prev_wire_snap["revision"],
+        "ship_id": next_wire_snap["ship_id"],
+        "changed": diff_dict(prev_body, next_body),
+    }
+
+
+def apply_v3_frame(prev_full_snap, record, static_meta):
+    """Reconstruct complete authoritative snapshot dict from a v=3 keyframe or delta."""
+    rtype = record.get("type")
+    if rtype == "snapshot":
+        clean = {k: v for k, v in record.items() if k != "keyframe"}
+        return restore_static_snapshot(clean, static_meta)
+    if rtype == "snapshot_delta":
+        if prev_full_snap is None:
+            raise ValueError("delta_without_keyframe")
+        if record.get("base_revision") != prev_full_snap.get("revision") or record.get("ship_id") != prev_full_snap.get("ship_id"):
+            raise ValueError("delta_baseline_mismatch")
+        prev_stripped = strip_static_snapshot(prev_full_snap, static_meta)
+        merged = apply_dict_delta(prev_stripped, record["changed"])
+        merged.update({
+            "v": record["v"],
+            "type": "snapshot",
+            "epoch": record["epoch"],
+            "session": record["session"],
+            "tick": record["tick"],
+            "revision": record["revision"],
+            "ship_id": record["ship_id"],
+        })
+        return restore_static_snapshot(merged, static_meta)
+    raise ValueError(f"unexpected_frame_type:{rtype}")
