@@ -1,6 +1,6 @@
 # Sprint 14 · Planetoid LOS Occlusion, Gravity-Curved Ballistics, Torpedo Salvos & Cockpit Sync
 
-Status: **IMPLEMENTED LOCALLY (`Sprint 14`; Horizon Stage 6 · planetoid line-of-sight radar/IR occlusion, Verlet gravity-curved railgun projectiles + tidal gravity lead solver, symmetric ship/NPC forward-launched guided torpedoes with CM/PD counterplay, ShipOS/OpsPanel/Helm torpedo controls, `EngineeringPanel` service countdown fix, and `OpsMap3D` target/edge scaling per [DECISIONS.md](DECISIONS.md) `ADR-018` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md); human UAT / HOTAS / Astra contract review pending).**
+Status: **IMPLEMENTED LOCALLY (`9317c60`; Horizon Stage 6 · planetoid line-of-sight radar/IR occlusion, Verlet gravity-curved railgun projectiles + tidal gravity lead solver, symmetric ship/NPC forward-launched guided torpedoes with CM/PD counterplay, ShipOS/OpsPanel/Helm torpedo controls, `EngineeringPanel` service countdown fix, and `OpsMap3D` target/edge scaling per [DECISIONS.md](DECISIONS.md) `ADR-018` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md); human UAT / HOTAS / Astra contract review pending).**
 
 ## 1. Outcome & Scope
 Close the remaining hard-sci-fi orbital combat, sensor line-of-sight, and tactical cockpit gaps cleanly inside authoritative Python + GDScript without breaking Wire `v=1`/`v=2`/`v=3` framing or adding external dependencies:
