@@ -33,7 +33,7 @@ The amber diamond marks the beacon. The reticle marks your nose. The cyan veloci
 | Y / T / M | Toggle `SAS` angular damping (`Y`), attach/detach tow tether (`T`), launch countermeasure (`M` when Ops held) |
 | `~` / F1 | Toggle ShipOS command, crew chat (`say ...`), standby & phrase-plan (`plan ...` / `[ENTER]` / `[ESC]`) drawer |
 | F3 / F6, F4 / F7 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`) & Ops (`F7` + 3D holomap) panels |
-| F8, V, C, Z | HOTAS calibration (`F8`), cycle HUD declutter (`V`), cycle camera (`HELM`/`CONSOLE_LOOK`/`ORBIT`/`TARGET`), cycle 3D map zoom (`Z`) |
+| F8, V, C, Z, O | HOTAS calibration (`F8`), cycle HUD declutter (`V`), cycle camera (`HELM`/`CONSOLE_LOOK`/`ORBIT`/`TARGET`), cycle 3D map zoom (`Z`), cycle orbital frame (`O`) |
 | F2, F5 | Select configured stick or keyboard (`F2`), restart server and cockpit (`F5`) |
 
 To try the capped variant, run `make cockpit CEILING=0.3`. Press **]** six times from idle. The drive panel should show 60% wanted, 30% delivered and 300 N. Use the uncapped fixture for the timed approach.
@@ -48,6 +48,7 @@ Select any validated scenario via `ARGS="--scenario <id>"`:
 - `rescue_01` — Sprint 5/6 moving-target intercept, rescue dwell, and physical salvage/tow tether
 - `encounter_01` — Sprint 5/6 three-seat (`helm`, `engineering`, `ops`) contested transit with sensor tracks, countermeasures, stealth radiators, and subsystem mission-kills
 - `expanse_transit_01` — Sprint 6 rigid-body rotational inertia + `SAS`, `60 km` `1.2G` brachistochrone torch flip-and-burn, retractable radiator heatsink, and G-stress
+- `sector_01` — Sprint 8 connected multi-station Belt Sector (`tycho_depot`, `ceres_relay`, `pallas_refinery`, `dead_rock_salvage`, `raider_patrol`) with localized `ceres_rock` orbital gravity, safe `4x`/`8x` cruise compression, timed dock services, contracts, `--hull <lab_courier|heavy_tug|corvette_escort>`, and `--sector-save`/`--load-save` checkpoints
 
 Run a local or token-authenticated LAN host and print ready-to-paste `Helm`, `Engineering`, `Ops`, and `ShipOS CLI` launch commands:
 
@@ -66,11 +67,12 @@ make crew-smoke
 make scenario-smoke
 make expanse-smoke
 make bridge-smoke
+make sector-smoke
 python3 -m flight_lab.replay --summary build/pilot/server.jsonl
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
 
-The Python suite exercises analytic motion, systems conservation, assist takeover, stations, docking, sensors, Command Policy, Engineering Standby, ShipOS chat/phrase confirmation, Expanse RCS flip-and-burn, fixed-forward (0° gimbal) railgun ballistics, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`; `expanse-smoke` verifies rigid RCS inertia, radiator thermal stealth, countermeasures, and subsystem mission-kills; `bridge-smoke` verifies enclosed 3D `SubViewport` console monitors (`CONSOLE_LOOK`), 3D `Ops` holomap zoom, standby policies & human claim yield, crew chat/phrase confirmation, Expanse `FLIP_RETROGRADE`, and zero-gimbal fixed-forward railgun engagement with 30/120 FPS parity. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
+The Python suite exercises analytic motion, systems conservation, assist takeover, stations, docking, sensors, Command Policy, Engineering Standby, ShipOS chat/phrase confirmation, Expanse RCS flip-and-burn, fixed-forward (0° gimbal) railgun ballistics, declarative hull capability checks, symplectic Velocity Verlet gravity, Belt Sector contracts/cruise/checkpoints, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`; `expanse-smoke` verifies rigid RCS inertia, radiator thermal stealth, countermeasures, and subsystem mission-kills; `bridge-smoke` verifies enclosed 3D `SubViewport` console monitors (`CONSOLE_LOOK`), 3D `Ops` holomap zoom, standby policies & human claim yield, crew chat/phrase confirmation, Expanse `FLIP_RETROGRADE`, and zero-gimbal fixed-forward railgun engagement with 30/120 FPS parity; `sector-smoke` verifies three-seat `sector_01`, declarative hulls, Velocity Verlet gravity, `4x` safe cruise skip with alert/input drop, berth services, contracts, checkpoints, and 30/120 FPS parity. Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
 
 ```sh
 mkdir -p build/pilot

@@ -1,0 +1,32 @@
+{
+  "hull_id": "heavy_tug",
+  "title": "Belt Salvage Tug",
+  "role_class": "tug",
+  "dry_mass_kg": 2400.0,
+  "inertia_diag_kg_m2": [1400.0, 3200.0, 3200.0],
+  "main_fuel_cap_kg": 450.0,
+  "rcs_fuel_cap_kg": 120.0,
+  "main_max_n": 24000.0,
+  "main_ve": 28000.0,
+  "rcs_max_n": 900.0,
+  "rcs_torque_nm": 1200.0,
+  "rcs_ve": 1400.0,
+  "max_safe_g": 1.2,
+  "reactor_max_mw": 14.0,
+  "heatsink_max_k": 520.0,
+  "radiator_area_m2": 26.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 0,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 0,
+    "railguns": 0,
+    "cm_racks": 4,
+    "tether_winch": 1
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

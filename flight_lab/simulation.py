@@ -1,12 +1,17 @@
-"""Authoritative fixed-step simulation for Sprints 2-5 (coupled systems, assist, crew, scenarios)."""
+"""Authoritative fixed-step simulation for Sprints 2-8 (systems, assist, crew, Expanse flight, hulls, Belt Sector)."""
+import json
 import math
+from pathlib import Path
 import uuid
 
 from .assist import FlightAssist
 from .docking import Berth, DockingController
+from .gravity import GravitySource, gravity_accel
+from .hulls import load_hull, validate_scenario_capabilities
 from .motion import ZERO, add, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .policy import CommandPolicy, forward_boresight
 from .scenarios import load_scenario
+from .sector import SectorController
 from .sensors import SensorSuite
 from .shipos import HELP_TEXT, build_draft_plan, format_status
 from .standby import EngineeringStandby
@@ -24,45 +29,86 @@ class Simulation:
     protocol_version = VERSION_V2
 
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
-                 epoch=None, solo_mode=True, join_token=None):
+                 epoch=None, solo_mode=True, join_token=None, hull_id=None, sector_save_path=None):
         self.manifest = load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
         self.seed = int(self.manifest["seed"] if seed is None else seed)
         self.epoch = uuid.uuid4().hex if epoch is None else epoch
         self.ceiling = ceiling
         self.solo_mode = solo_mode
+        self.sector_save_path = sector_save_path
         self.tick = 0
 
         ship_cfg = self.manifest["ship"]
+        chosen_hull = hull_id or ship_cfg.get("hull_id")
+        hull = None
+        if chosen_hull and chosen_hull != "lab_ship":
+            hull = load_hull(chosen_hull)
+            validate_scenario_capabilities(hull, self.manifest)
+
         from .motion import Motion
-        inertia_diag = tuple(float(x) for x in ship_cfg.get("inertia_diag", (420.0, 950.0, 950.0)))
+        def _h(key, default):
+            if hull is not None and key in hull:
+                return hull[key]
+            if key in ship_cfg:
+                return ship_cfg[key]
+            return default
+
+        inertia_diag = tuple(float(x) for x in _h("inertia_diag", hull["inertia_diag_kg_m2"] if hull else (420.0, 950.0, 950.0)))
         self.motion = Motion(
             position=tuple(float(x) for x in ship_cfg["position_m"]),
             velocity=tuple(float(x) for x in ship_cfg["velocity_mps"]),
             inertia_diag=inertia_diag,
         )
+        hbanks = hull["banks"] if hull else {}
         banks = {
-            "a": DriveBank("a", ship_cfg.get("bank_a_status", "NOMINAL"), 0.5, float(ship_cfg.get("bank_a_heat_multiplier", 1.0))),
-            "b": DriveBank("b", ship_cfg.get("bank_b_status", "NOMINAL"), 0.5, float(ship_cfg.get("bank_b_heat_multiplier", 1.0))),
+            "a": DriveBank("a", ship_cfg.get("bank_a_status", "NOMINAL"),
+                           float(hbanks.get("a", {}).get("rated_fraction", 0.5)),
+                           float(ship_cfg.get("bank_a_heat_multiplier", hbanks.get("a", {}).get("heat_multiplier", 1.0)))),
+            "b": DriveBank("b", ship_cfg.get("bank_b_status", "NOMINAL"),
+                           float(hbanks.get("b", {}).get("rated_fraction", 0.5)),
+                           float(ship_cfg.get("bank_b_heat_multiplier", hbanks.get("b", {}).get("heat_multiplier", 1.0)))),
         }
         bus_split = ship_cfg.get("bus_split")
+        main_cap = float(hull["main_fuel_cap_kg"]) if hull else float(ship_cfg.get("main_fuel_kg", 120.0))
+        rcs_cap = float(hull["rcs_fuel_cap_kg"]) if hull else float(ship_cfg.get("rcs_fuel_kg", 30.0))
+        default_main = float(hull["main_fuel_cap_kg"]) if hull else 120.0
+        default_rcs = float(hull["rcs_fuel_cap_kg"]) if hull else 30.0
+        pd_cap = int(hull["hardpoints"].get("pd_turrets", 1) * 24) if hull else 24
+        cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
+        rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
         self.systems = ShipSystems(
             ceiling=ceiling,
-            dry_mass_kg=float(ship_cfg.get("dry_mass_kg", 850.0)),
-            main_fuel_kg=float(ship_cfg.get("main_fuel_kg", 120.0)),
-            rcs_fuel_kg=float(ship_cfg.get("rcs_fuel_kg", 30.0)),
-            main_max_n=float(ship_cfg.get("main_max_n", 1000.0)),
-            rcs_max_n=float(ship_cfg.get("rcs_max_n", 100.0)),
-            main_ve=float(ship_cfg.get("main_ve", 1000.0)),
-            rcs_ve=float(ship_cfg.get("rcs_ve", 200.0)),
-            physics_model=str(ship_cfg.get("physics_model", "kinematic")),
-            rcs_torque_nm=float(ship_cfg.get("rcs_torque_nm", 240.0)),
-            max_safe_g=float(ship_cfg.get("max_safe_g", 1.5)),
-            railgun_ammo=int(ship_cfg.get("railgun_ammo", 12)),
+            dry_mass_kg=float(_h("dry_mass_kg", 850.0)),
+            main_fuel_kg=min(main_cap, float(ship_cfg.get("main_fuel_kg", default_main))),
+            rcs_fuel_kg=min(rcs_cap, float(ship_cfg.get("rcs_fuel_kg", default_rcs))),
+            main_fuel_cap_kg=main_cap,
+            rcs_fuel_cap_kg=rcs_cap,
+            main_max_n=float(_h("main_max_n", 1000.0)),
+            rcs_max_n=float(_h("rcs_max_n", 100.0)),
+            main_ve=float(_h("main_ve", 1000.0)),
+            rcs_ve=float(_h("rcs_ve", 200.0)),
+            physics_model=str(ship_cfg.get("physics_model", "expanse_v1" if hull else "kinematic")),
+            rcs_torque_nm=float(_h("rcs_torque_nm", 240.0)),
+            max_safe_g=float(_h("max_safe_g", 1.5)),
+            reactor_max_mw=float(_h("reactor_max_mw", 10.0)),
+            heatsink_max_k=float(_h("heatsink_max_k", 480.0)),
+            radiator_area_m2=float(hull["radiator_area_m2"]) if hull else 18.0,
+            pd_ammo=pd_cap if hull else 24,
+            pd_ammo_cap=pd_cap,
+            cm_ammo=cm_cap if hull else 8,
+            cm_ammo_cap=cm_cap,
+            railgun_ammo=int(ship_cfg.get("railgun_ammo", rg_cap)),
+            railgun_ammo_cap=rg_cap,
             railgun_recoil_ns=float(ship_cfg.get("railgun_recoil_ns", 180.0)),
+            hull_id=hull["hull_id"] if hull else "lab_ship",
+            role_class=hull["role_class"] if hull else "courier",
+            hardpoints=dict(hull["hardpoints"]) if hull else {"pd_turrets": 1, "railguns": 1, "cm_racks": 8, "tether_winch": 1},
             banks=banks,
             **(dict(bus_split=dict(bus_split)) if bus_split else {}),
         )
+        self.gravity_sources = [GravitySource.from_dict(g) for g in self.manifest.get("gravity_sources", ())]
+        self.sector = SectorController(self.manifest)
         self.subsystems = SubsystemSet(seed=self.seed, initial=ship_cfg.get("subsystems"))
         self.tether = TetherController()
         self.pilot = StationManager(
@@ -162,6 +208,8 @@ class Simulation:
             return obj["berth_id"]
         if obj["type"] == "encounter_survive_or_neutralize":
             return obj["safe_id"]
+        if obj["type"] == "sector_sandbox":
+            return self.docking.berth.id if self.docking.berth else obj["berth_id"]
         return obj["target_id"]
 
     def _find_contact(self, cid):
@@ -185,6 +233,8 @@ class Simulation:
         """Launch a ballistic spinal slug strictly along fixed hull +X nose (0 deg gimbal)."""
         if self.docking.latched:
             return "docked_latched"
+        if self.systems.hardpoints.get("railguns", 1) < 1 and self.systems.railgun_ammo_cap == 0:
+            return "no_railgun"
         if self.subsystems.node("pd_turret").status == "DESTROYED":
             return "weapon_destroyed"
         if self.systems.railgun_ammo <= 0:
@@ -363,6 +413,7 @@ class Simulation:
             wall_expired=wall_expired, backlog=backlog,
             assist_active=(self.assist.mode != "MANUAL"),
             docked_latched=self.docking.latched,
+            cruise_rate=self.sector.cruise_rate,
         )
         events = env_events + events
         ack_lookup = {(a["session"], a["seq"]): a for a in acks}
@@ -442,8 +493,11 @@ class Simulation:
             elif kind == "tether":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 if act["action"] == "attach":
-                    tid = act.get("target_id") or self._primary_target_id()
-                    ok, reason = self.tether.try_attach(self.motion, self._find_contact(tid))
+                    if self.systems.hardpoints.get("tether_winch", 1) < 1:
+                        ok, reason = False, "no_tether_winch"
+                    else:
+                        tid = act.get("target_id") or self._primary_target_id()
+                        ok, reason = self.tether.try_attach(self.motion, self._find_contact(tid))
                 else:
                     ok, reason = self.tether.detach()
                 if not ok:
@@ -452,6 +506,66 @@ class Simulation:
                 else:
                     events.append(self._event(reason, session=act["session"], seat="helm",
                                               extra={"target_id": self.tether.target_id}))
+            elif kind == "cruise_skip":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                has_input = (self.pilot.throttle > 0.0 or any(self.pilot.translation) or any(self.pilot.rate))
+                try:
+                    res = self.sector.set_cruise_rate(
+                        act["rate"], self.systems, self.assist, self.docking,
+                        self.salvos, self.tracks, has_input,
+                    )
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    rate_val, deny_reason = res if isinstance(res, tuple) else (res, None)
+                    if deny_reason:
+                        if ack:
+                            ack.update(status="denied", reason=deny_reason)
+                    else:
+                        events.append(self._event("cruise_changed", session=act["session"], seat="helm",
+                                                  extra={"cruise_rate": rate_val}))
+            elif kind == "service":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    svc = self.sector.start_service(act["action"], self.docking)
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    events.append(self._event("service_started", session=act["session"], seat=act["seat"],
+                                              extra={"service": svc["kind"]}))
+            elif kind == "select_berth":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    bid = self.sector.select_berth(act["berth_id"], self.contacts, self.docking)
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    events.append(self._event("berth_selected", session=act["session"], seat="helm",
+                                              extra={"berth_id": bid}))
+            elif kind == "contract":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    c = self.sector.accept_contract(act["contract_id"], self.tick)
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    events.append(self._event("contract_accepted", session=act["session"], seat="helm",
+                                              extra={"contract_id": c["id"]}))
+            elif kind == "sector_save":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    ckpt = self.export_checkpoint()
+                except ValueError as err:
+                    if ack:
+                        ack.update(status="denied", reason=str(err))
+                else:
+                    if self.sector_save_path:
+                        Path(self.sector_save_path).write_text(json.dumps(ckpt, indent=2) + "\n", encoding="utf-8")
+                    events.append(self._event("sector_saved", session=act["session"], extra={"tick": self.tick}))
             elif kind == "alert_ack":
                 tgt = act["target"]
                 for a in self.alerts:
@@ -544,6 +658,11 @@ class Simulation:
         for s in disconnected:
             self.draft_plans.pop(s, None)
 
+        alerts_before = len(self.alerts) + sum(1 for e in events if e["reason"] in ("incoming_salvo", "thermal_spike", "heat_soak_warning", "tether_snapped"))
+        done_svc = self.sector.step_service(DT, self.docking, self.systems, self.subsystems, self.sensors)
+        if done_svc:
+            events.append(self._event("service_completed", extra={"service": done_svc}))
+
         # Compute engineering standby + ops policy + tether + propulsion + integrate
         for sev, code, txt in self.eng_standby.step(self.tick, self.systems, self.policy.policy):
             self._add_alert(sev, code, txt)
@@ -631,7 +750,8 @@ class Simulation:
                 rot_demand = norm(rot_torque_cmd)
                 rot_actual = min(rot_demand, rcs_avail)
                 body_torque = scale(rot_torque_cmd, self.systems.rcs_torque_nm * rot_actual / rot_demand) if rot_demand > 1e-9 else ZERO
-                self.motion.advance_rigid(DT, prop_world, self.systems.mass_kg, body_torque)
+                accel_fn = (lambda pos: gravity_accel(pos, self.gravity_sources)) if self.gravity_sources else None
+                self.motion.advance_verlet(DT, prop_world, self.systems.mass_kg, body_torque, accel_fn=accel_fn)
                 self.angular_rate = self.motion.omega_body
                 self.systems.step_after_forces(DT, self.delivered, rcs_actual, rcs_rot_norm=rot_actual, accel_g=accel_g)
             else:
@@ -650,7 +770,8 @@ class Simulation:
             self.rcs_force = ZERO
             accel_g = norm(tether_force_world) / (max(1.0, self.systems.mass_kg) * 9.80665)
             if self.systems.physics_model == "expanse_v1":
-                self.motion.advance_rigid(DT, tether_force_world, self.systems.mass_kg, ZERO)
+                accel_fn = (lambda pos: gravity_accel(pos, self.gravity_sources)) if self.gravity_sources else None
+                self.motion.advance_verlet(DT, tether_force_world, self.systems.mass_kg, ZERO, accel_fn=accel_fn)
                 self.angular_rate = self.motion.omega_body
             else:
                 self.angular_rate = ZERO
@@ -671,6 +792,22 @@ class Simulation:
             if r not in self.reasons and r in ("drive_exhausted", "rcs_exhausted", "thermal_trip", "thermal_derate", "power_limited", "cap"):
                 events.append(self._event(r, session=self.pilot.owner))
         self.reasons = reasons
+
+        contract_res = self.sector.evaluate_contracts(self.tick, DT, self.docking, self.tether, self.contacts, self.motion)
+        if contract_res:
+            ev_name, cid = contract_res
+            events.append(self._event(ev_name, session=self.pilot.owner, extra={"contract_id": cid}))
+
+        new_alerts = (
+            (len(self.alerts) > alerts_before)
+            or any(e["reason"] in ("incoming_salvo", "thermal_spike", "heat_soak_warning", "tether_snapped", "expired", "cut", "disconnect", "backlog", "manual_takeover") for e in events)
+        )
+        has_input = (self.pilot.throttle > 0.0 or any(self.pilot.translation) or any(self.pilot.rate))
+        drop_reason = self.sector.maybe_drop_cruise(
+            self.systems, self.assist, self.docking, self.salvos, self.tracks, has_input, new_alerts=new_alerts,
+        )
+        if drop_reason:
+            events.append(self._event("cruise_changed", extra={"cruise_rate": 1, "detail": drop_reason}))
 
         self._evaluate_objective(events)
         return acks, events
@@ -731,6 +868,11 @@ class Simulation:
             elif kind == "fire":
                 if self.docking.latched:
                     return "docked_latched"
+            elif kind == "service":
+                if not self.pilot.can_set_eng_policy(session):
+                    return "wrong_seat" if held else "unowned"
+                if not self.docking.latched:
+                    return "not_docked"
             elif kind == "dock_latch":
                 if not self.docking.last_metrics["corridor_ok"]:
                     return "outside_dock_corridor"
@@ -756,6 +898,25 @@ class Simulation:
                 pol = self.eng_standby.set_policy(params["policy"], seat)
                 events.append(self._event("eng_policy_changed", session=session, seat=seat,
                                           extra={"eng_policy": pol}))
+            elif kind == "service":
+                seat = "engineering" if self.pilot.seats.get("engineering") == session else "helm"
+                try:
+                    svc = self.sector.start_service(params["action"], self.docking)
+                except ValueError as err:
+                    return str(err)
+                events.append(self._event("service_started", session=session, seat=seat,
+                                          extra={"service": svc["kind"]}))
+            elif kind == "cruise_skip":
+                has_input = (self.pilot.throttle > 0.0 or any(self.pilot.translation) or any(self.pilot.rate))
+                res = self.sector.set_cruise_rate(
+                    params["rate"], self.systems, self.assist, self.docking,
+                    self.salvos, self.tracks, has_input,
+                )
+                rate_val, deny_reason = res if isinstance(res, tuple) else (res, None)
+                if deny_reason:
+                    return deny_reason
+                events.append(self._event("cruise_changed", session=session, seat="helm",
+                                          extra={"cruise_rate": rate_val}))
             elif kind == "cut":
                 self.pilot.latch(self.tick, "cut")
                 if self.assist.abort("cut"):
@@ -886,6 +1047,107 @@ class Simulation:
             }
             events.append(self._event("finished", session=self.pilot.owner, extra={"outcome": self.outcome}))
 
+    def export_checkpoint(self):
+        """Serialize deterministic ship & sector state only while docked/latched or safe stationary."""
+        if not self.docking.latched and (self.pilot.armed or norm(self.motion.velocity) > 1.0):
+            raise ValueError("checkpoint_requires_dock_or_safe_rest")
+        return {
+            "version": 1,
+            "scenario_id": self.fixture,
+            "hull_id": self.systems.hull_id,
+            "seed": self.seed,
+            "tick": self.tick,
+            "position_m": list(self.motion.position),
+            "velocity_mps": list(self.motion.velocity),
+            "q": list(self.motion.q),
+            "omega_body": list(self.motion.omega_body),
+            "main_fuel_kg": self.systems.main_fuel_kg,
+            "rcs_fuel_kg": self.systems.rcs_fuel_kg,
+            "drive_temp_k": self.systems.drive_temp_k,
+            "heatsink_temp_k": self.systems.heatsink_temp_k,
+            "thermal_trip": self.systems.thermal_trip,
+            "radiator_deployed": self.systems.radiator_deployed,
+            "radiator_mode": self.systems.radiator_mode,
+            "reactor_cap": self.systems.reactor_cap,
+            "bus_split": dict(self.systems.bus_split),
+            "pd_ammo": self.systems.pd_ammo,
+            "railgun_ammo": self.systems.railgun_ammo,
+            "cm_ammo": self.systems.cm_ammo,
+            "sensors_health": self.sensors.health,
+            "sensor_mode": self.sensors.mode,
+            "banks": {k: b.status for k, b in self.systems.banks.items()},
+            "subsystems": {k: {"health": n.health, "status": n.status} for k, n in self.subsystems.nodes.items()},
+            "contacts": [
+                {
+                    "id": c["id"], "position_m": list(c["position_m"]), "velocity_mps": list(c["velocity_mps"]),
+                    "hostile": bool(c.get("hostile", False)),
+                    **({"subsystems": {sk: {"health": sn.health, "status": sn.status} for sk, sn in c["subsystems"].nodes.items()}} if "subsystems" in c else {}),
+                }
+                for c in self.contacts
+            ],
+            "active_berth_id": self.docking.berth.id if self.docking.berth else None,
+            "dock_latched": self.docking.latched,
+            "completed_contracts": list(self.sector.completed_contracts),
+            "active_contract_id": self.sector.active_contract_id,
+            "contracts": self.sector.contracts,
+        }
+
+    @classmethod
+    def from_checkpoint(cls, data_or_path, *, solo_mode=True, join_token=None, epoch=None):
+        data = json.loads(Path(data_or_path).read_text(encoding="utf-8")) if isinstance(data_or_path, (str, Path)) else data_or_path
+        sim = cls(
+            scenario_id=data["scenario_id"],
+            seed=int(data.get("seed", 0)),
+            epoch=epoch,
+            solo_mode=solo_mode,
+            join_token=join_token,
+            hull_id=data.get("hull_id"),
+        )
+        sim.tick = int(data.get("tick", 0))
+        sim.motion.position = tuple(float(x) for x in data["position_m"])
+        sim.motion.velocity = tuple(float(x) for x in data["velocity_mps"])
+        sim.motion.q = tuple(float(x) for x in data["q"])
+        sim.motion.omega_body = tuple(float(x) for x in data.get("omega_body", ZERO))
+        sim.systems.main_fuel_kg = float(data["main_fuel_kg"])
+        sim.systems.rcs_fuel_kg = float(data["rcs_fuel_kg"])
+        sim.systems.drive_temp_k = float(data["drive_temp_k"])
+        sim.systems.heatsink_temp_k = float(data["heatsink_temp_k"])
+        sim.systems.thermal_trip = bool(data["thermal_trip"])
+        sim.systems.radiator_deployed = bool(data["radiator_deployed"])
+        sim.systems.radiator_mode = str(data["radiator_mode"])
+        sim.systems.reactor_cap = float(data["reactor_cap"])
+        sim.systems.set_bus_split(data["bus_split"])
+        sim.systems.pd_ammo = int(data["pd_ammo"])
+        sim.systems.railgun_ammo = int(data["railgun_ammo"])
+        sim.systems.cm_ammo = int(data["cm_ammo"])
+        for k, st in data.get("banks", {}).items():
+            if k in sim.systems.banks:
+                sim.systems.banks[k].status = st
+        if "sensors_health" in data:
+            sim.sensors.health = float(data["sensors_health"])
+        if "sensor_mode" in data:
+            sim.sensors.set_mode(data["sensor_mode"])
+        sim.subsystems = SubsystemSet(seed=sim.seed, initial=data.get("subsystems"))
+        for saved_c in data.get("contacts", ()):
+            live_c = sim._find_contact(saved_c["id"])
+            if live_c:
+                live_c["position_m"] = list(saved_c["position_m"])
+                live_c["velocity_mps"] = list(saved_c["velocity_mps"])
+                live_c["hostile"] = bool(saved_c.get("hostile", False))
+                if "subsystems" in saved_c:
+                    live_c["subsystems"] = SubsystemSet(seed=sim.seed, initial=saved_c["subsystems"])
+        if data.get("active_berth_id") and data["active_berth_id"] in sim.sector.berth_ids:
+            sim.sector.select_berth(data["active_berth_id"], sim.contacts, sim.docking)
+        if data.get("dock_latched") and sim.docking.berth is not None:
+            sim.docking.state = "HARD_LATCH"
+            sim.docking.evaluate(sim.motion)
+        sim.sector.completed_contracts = list(data.get("completed_contracts", []))
+        sim.sector.active_contract_id = data.get("active_contract_id")
+        if data.get("contracts"):
+            sim.sector.contracts = {k: dict(v) for k, v in data["contracts"].items()}
+        sim._refresh_tracks()
+        return sim
+
     def snapshot(self):
         primary_id = self._primary_target_id()
         c = self._find_contact(primary_id)
@@ -952,6 +1214,8 @@ class Simulation:
             "chat_log": list(self.chat_log),
             "draft_plan": self.last_draft,
             "draft_plans": dict(self.draft_plans),
+            "gravity_sources": [g.to_dict() for g in self.gravity_sources],
+            "berth_ids": list(self.sector.berth_ids),
         }
         snap.update(self.systems.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
@@ -959,4 +1223,5 @@ class Simulation:
         snap.update(self.tether.snapshot_dict())
         snap.update(self.policy.snapshot_dict())
         snap.update(self.eng_standby.snapshot_dict())
+        snap.update(self.sector.snapshot_dict())
         return snap

@@ -18,6 +18,12 @@ def launch(args):
             "--port", "0", "--ceiling", str(args.ceiling),
             "--scenario", args.scenario, "--bind", args.bind,
         ]
+        if args.hull:
+            command.extend(["--hull", args.hull])
+        if args.sector_save:
+            command.extend(["--sector-save", args.sector_save])
+        if args.load_save:
+            command.extend(["--load-save", args.load_save])
         if args.crew:
             command.append("--crew")
         if args.join_token:
@@ -70,6 +76,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
     parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
+    parser.add_argument("--hull")
+    parser.add_argument("--sector-save")
+    parser.add_argument("--load-save")
     parser.add_argument("--ceiling", type=float, default=1.0)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--join-token")

@@ -52,7 +52,7 @@ class StationManager:
         return "helm"
 
     def resolve(self, tick, commands, disconnected=(), *, wall_expired=False, backlog=False,
-                assist_active=False, docked_latched=False):
+                assist_active=False, docked_latched=False, cruise_rate=1):
         """Authenticate, enforce seat ownership, and return (acks, events, actions)."""
         acks, events, actions = [], [], []
 
@@ -94,10 +94,10 @@ class StationManager:
                 if self.seats[seat] is not None:
                     vacate_seat(seat, "backlog")
 
-        # Dead-man watchdog applies to live manual flight; autonomous assist supervises its own faults
-        # while still honoring disconnect, backlog, and immediate Space cut.
+        # Dead-man watchdog applies to live manual flight; scale tick window cleanly with safe cruise rate.
+        stale_limit = 15 * max(1, int(cruise_rate))
         manual_watch = self.armed and not assist_active
-        expired = manual_watch and (wall_expired or (self.last_refresh_tick is not None and tick - self.last_refresh_tick >= 15))
+        expired = manual_watch and (wall_expired or (self.last_refresh_tick is not None and tick - self.last_refresh_tick >= stale_limit))
         if expired:
             self.latch(tick, "expired")
             actions.append({"kind": "abort_assist", "reason": "expired"})
@@ -121,7 +121,7 @@ class StationManager:
                     ack["reason"] = msg["reason"]
                 elif msg["seen_tick"] >= tick:
                     ack["reason"] = "future_tick"
-                elif msg["type"] not in ("cut", "auth") and tick - 1 - msg["seen_tick"] > 15:
+                elif msg["type"] not in ("cut", "auth") and tick - 1 - msg["seen_tick"] > stale_limit:
                     ack["reason"] = "stale_tick"
                 elif backlog:
                     ack["reason"] = "backlog"
@@ -207,12 +207,39 @@ class StationManager:
                                 "draft_id": msg["draft_id"], "accept": bool(msg["accept"])})
                 continue
 
+            if kind == "service":
+                if not self.can_set_eng_policy(session):
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                    ack.update(status="accepted", reason="service")
+                    actions.append({"kind": "service", "session": session, "seq": msg["seq"],
+                                    "seat": seat, "action": msg["action"], "params": msg["params"]})
+                continue
+
+            if kind == "sector_save":
+                if not self.held_seats(session):
+                    ack["reason"] = "unowned"
+                else:
+                    ack.update(status="accepted", reason="sector_save")
+                    actions.append({"kind": "sector_save", "session": session, "seq": msg["seq"]})
+                continue
+
             # Helm-scoped flight, assist, and docking commands
             if self.seats.get("helm") != session:
                 ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
             elif kind in ("dock_latch", "undock", "fire"):
                 ack.update(status="accepted", reason=kind)
                 actions.append({"kind": kind, "session": session, "seq": msg["seq"]})
+            elif kind == "cruise_skip":
+                ack.update(status="accepted", reason="cruise_skip")
+                actions.append({"kind": "cruise_skip", "session": session, "seq": msg["seq"], "rate": int(msg["rate"])})
+            elif kind == "select_berth":
+                ack.update(status="accepted", reason="select_berth")
+                actions.append({"kind": "select_berth", "session": session, "seq": msg["seq"], "berth_id": msg["berth_id"]})
+            elif kind == "contract":
+                ack.update(status="accepted", reason="contract")
+                actions.append({"kind": "contract", "session": session, "seq": msg["seq"], "contract_id": msg["contract_id"]})
             elif kind == "sas":
                 ack.update(status="accepted", reason="sas")
                 actions.append({"kind": "sas", "session": session, "seq": msg["seq"], "enabled": bool(msg["enabled"])})
@@ -353,6 +380,24 @@ class StationManager:
                             "draft_id": None, "accept": bool(params["accept"])})
             return
 
+        if cmd_kind == "service":
+            if not self.can_set_eng_policy(session):
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            else:
+                seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                ack.update(status="accepted", reason="service")
+                actions.append({"kind": "service", "session": session, "seq": msg["seq"],
+                                "seat": seat, "action": params["action"], "params": params["params"]})
+            return
+
+        if cmd_kind == "sector_save":
+            if not self.held_seats(session):
+                ack["reason"] = "unowned"
+            else:
+                ack.update(status="accepted", reason="sector_save")
+                actions.append({"kind": "sector_save", "session": session, "seq": msg["seq"]})
+            return
+
         eff_seat = self._effective_seat(req_seat)
         if self.seats.get(eff_seat) != session:
             ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -369,6 +414,9 @@ class StationManager:
         elif cmd_kind in ("dock_latch", "undock", "fire"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
+        elif cmd_kind in ("cruise_skip", "select_berth", "contract"):
+            ack.update(status="accepted", reason=cmd_kind)
+            actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})
         elif cmd_kind in ("sas", "tether"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})

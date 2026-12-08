@@ -1,6 +1,6 @@
 # Sprint 8 · Belt Sector Sandbox, Declarative Hulls & Persistence
 
-Status: **ALIGNED SPECIFICATION (Phase 2 Wave 3 · bridges single scenarios into connected *Expanse* sector play, per [DECISIONS.md](DECISIONS.md) `ADR-012` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **IMPLEMENTED LOCALLY (Phase 2 Wave 3 · automated `flight-test`, `test_cockpit.gd`, and headless `make sector-smoke` pass; human/HOTAS UAT & Astra timing review pending, per [DECISIONS.md](DECISIONS.md) `ADR-012` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
 
 ## 1. Outcome & Scope
 Transform discrete resettable exercises into a repeatable **multi-station Belt Sector sandbox** across distinct player/NPC hull classes while keeping every physics & seat-authority invariant intact:

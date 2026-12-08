@@ -6,7 +6,8 @@ HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | confirm | cancel | "
     "claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | hold | killvel | goto <target> | abort | "
     "fire | dock | undock | tether <attach|detach> [id] | "
-    "standby <manual|thermal|combat|silent|limp> | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
+    "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
+    "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
     "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | chaff"
 )
@@ -48,6 +49,25 @@ def parse_line(line):
         return ("assist", {"mode": "ALIGN_TARGET", "target_id": args[0] if args else None}, "helm")
     if cmd == "fire" and not args:
         return ("fire", {}, "helm")
+    if cmd == "cruise" and len(args) == 1:
+        try:
+            rate = int(args[0])
+        except ValueError as err:
+            raise ValueError("invalid_shipos_args") from err
+        if rate not in (1, 4, 8):
+            raise ValueError("invalid_shipos_args")
+        return ("cruise_skip", {"rate": rate}, "helm")
+    if cmd == "service" and len(args) == 1:
+        act = args[0].lower()
+        if act not in ("refuel", "coolant", "repair", "rearm"):
+            raise ValueError("invalid_shipos_args")
+        return ("service", {"action": act, "params": {}}, "engineering")
+    if cmd == "berth" and len(args) == 1:
+        return ("select_berth", {"berth_id": args[0]}, "helm")
+    if cmd == "contract" and len(args) == 1:
+        return ("contract", {"contract_id": args[0]}, "helm")
+    if cmd == "save" and not args:
+        return ("sector_save", {}, None)
     if cmd == "killvel" and not args:
         return ("assist", {"mode": "KILL_VELOCITY", "target_id": None}, "helm")
     if cmd == "goto" and len(args) == 1:
@@ -301,6 +321,22 @@ def parse_phrase(line):
             matched = True
         elif any(k in low for k in ("fire railgun", "fire gun", "fire guns", "fire forward", "shoot")) or low == "fire":
             actions.append({"kind": "fire", "params": {}, "required_seat": "helm", "summary": "Fire fixed forward railgun"})
+            matched = True
+        elif any(k in low for k in ("refuel ship", "refuel")) or "service refuel" in low:
+            actions.append({"kind": "service", "params": {"action": "refuel", "params": {}}, "required_seat": None, "summary": "Dock service -> refuel"})
+            matched = True
+        elif any(k in low for k in ("repair ship", "repair systems")) or "service repair" in low:
+            actions.append({"kind": "service", "params": {"action": "repair", "params": {}}, "required_seat": None, "summary": "Dock service -> repair"})
+            matched = True
+        elif "rearm" in low:
+            actions.append({"kind": "service", "params": {"action": "rearm", "params": {}}, "required_seat": None, "summary": "Dock service -> rearm"})
+            matched = True
+        elif any(k in low for k in ("drop cruise", "cruise 1")) or low in ("cruise 1x", "1x"):
+            actions.append({"kind": "cruise_skip", "params": {"rate": 1}, "required_seat": "helm", "summary": "Cruise -> 1x"})
+            matched = True
+        elif re.search(r"cruise\s*(?:at|rate)?\s*(4|8)x?", low):
+            rt = int(re.search(r"cruise\s*(?:at|rate)?\s*(4|8)x?", low).group(1))
+            actions.append({"kind": "cruise_skip", "params": {"rate": rt}, "required_seat": "helm", "summary": f"Safe cruise -> {rt}x"})
             matched = True
         elif any(k in low for k in ("kill vel", "kill velocity", "match speed", "brake")):
             actions.append({"kind": "assist", "params": {"mode": "KILL_VELOCITY", "target_id": None}, "required_seat": "helm", "summary": "Assist KILL_VELOCITY"})

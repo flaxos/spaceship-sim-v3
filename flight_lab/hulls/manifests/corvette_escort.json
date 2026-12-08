@@ -1,0 +1,32 @@
+{
+  "hull_id": "corvette_escort",
+  "title": "Tachi-Class Belt Escort",
+  "role_class": "escort",
+  "dry_mass_kg": 1100.0,
+  "inertia_diag_kg_m2": [520.0, 1250.0, 1250.0],
+  "main_fuel_cap_kg": 220.0,
+  "rcs_fuel_cap_kg": 60.0,
+  "main_max_n": 30000.0,
+  "main_ve": 32000.0,
+  "rcs_max_n": 750.0,
+  "rcs_torque_nm": 900.0,
+  "rcs_ve": 1400.0,
+  "max_safe_g": 2.2,
+  "reactor_max_mw": 18.0,
+  "heatsink_max_k": 560.0,
+  "radiator_area_m2": 30.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 24,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 2,
+    "railguns": 1,
+    "cm_racks": 16,
+    "tether_winch": 0
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

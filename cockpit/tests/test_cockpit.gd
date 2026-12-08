@@ -209,8 +209,10 @@ func _test_ops_map_and_panels_and_view() -> void:
 		},
 		"projectiles": [[800.0, 0.0, 0.0]],
 		"salvos": [],
+		"gravity_sources": [{"id": "ceres_rock", "position_m": [4000.0, 1000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
+		"cruise_rate": 4,
 	})
-	_check("LOCKED 1" in m._hud_lbl.text, "3D holomap hides lost contact and counts active track")
+	_check("LOCKED 1" in m._hud_lbl.text and "4x" in m._hud_lbl.text, "3D holomap hides lost contact and shows cruise rate")
 	m.queue_free()
 
 	var sp := _shipos_node

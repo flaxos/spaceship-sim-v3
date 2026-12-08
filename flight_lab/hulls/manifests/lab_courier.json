@@ -1,0 +1,32 @@
+{
+  "hull_id": "lab_courier",
+  "title": "Flight Lab Courier",
+  "role_class": "courier",
+  "dry_mass_kg": 850.0,
+  "inertia_diag_kg_m2": [420.0, 950.0, 950.0],
+  "main_fuel_cap_kg": 180.0,
+  "rcs_fuel_cap_kg": 45.0,
+  "main_max_n": 14000.0,
+  "main_ve": 25000.0,
+  "rcs_max_n": 400.0,
+  "rcs_torque_nm": 450.0,
+  "rcs_ve": 1200.0,
+  "max_safe_g": 1.5,
+  "reactor_max_mw": 10.0,
+  "heatsink_max_k": 480.0,
+  "radiator_area_m2": 18.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 16,
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 1,
+    "railguns": 1,
+    "cm_racks": 8,
+    "tether_winch": 1
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

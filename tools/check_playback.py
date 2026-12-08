@@ -42,6 +42,8 @@ EXACT_SNAPSHOT_FIELDS = (
 class PlaybackServer(FlightServer):
     """Feed recorded tick-indexed pilot sessions while real clients observe."""
 
+    _playback_mode = True
+
     def __init__(self, flight, ref_rows, session_map, *, trace=None, stats=None):
         super().__init__(flight, port=0, trace=trace, stats=stats)
         self.ref_rows = ref_rows
@@ -58,6 +60,8 @@ class PlaybackServer(FlightServer):
                 self.pending.append(Pending(mapped_session, mapped_cmd, None, None))
             for old_session in row["disconnected"]:
                 self.disconnected.append(self.session_map[old_session])
+            super()._advance(now, debt_s, wall_expired=row["wall_expired"], backlog=row["backlog"])
+            return
         super()._advance(now, debt_s)
 
 
@@ -82,11 +86,13 @@ def _ordered_sessions(rows):
 
 def _make_flight(first_snap, ceiling):
     if first_snap.get("v", 1) >= 2:
+        hid = first_snap.get("hull_id")
         return Simulation(
             scenario_id=first_snap["fixture"],
             ceiling=ceiling,
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
+            hull_id=hid if hid not in (None, "lab_ship") else None,
         )
     return Flight(ceiling=ceiling)
 

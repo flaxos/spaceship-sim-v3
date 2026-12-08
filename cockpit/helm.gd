@@ -148,6 +148,9 @@ func _ready() -> void:
 				_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": accept})
 		)
 		_key_script.fire_requested.connect(func() -> void: _send("fire", {}))
+		_key_script.cruise_requested.connect(func(r: int) -> void: _send("cruise_skip", {"rate": r}))
+		_key_script.service_requested.connect(func(act: String) -> void: _send("service", {"action": act, "params": {}}))
+		_key_script.contract_requested.connect(func(cid: String) -> void: _send("contract", {"contract_id": cid}))
 		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
 		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
 		_key_script.finished.connect(_leave)
@@ -191,6 +194,7 @@ func _process(_delta: float) -> void:
 		state["online"] = _link.online
 		state["focused"] = _focused
 		state["camera_mode"] = _view.camera_mode
+		state["orbit_frame"] = _view.instruments.orbit_frame
 		if _ops != null and _ops._map != null:
 			state["map_zoom"] = _ops._map.zoom_idx
 		_key_script.advance(now, state)
@@ -249,6 +253,12 @@ func _input(event: InputEvent) -> void:
 			return
 		if raw_code == KEY_Z and _ops != null:
 			_ops.cycle_map_zoom()
+			return
+		if raw_code == KEY_O:
+			var frames := ["TARGET_REL", "SECTOR_INERTIAL", "BODY_ORBIT"]
+			var oidx := (frames.find(_view.instruments.orbit_frame) + 1) % frames.size()
+			_view.instruments.orbit_frame = frames[oidx]
+			_notify("FRAME: %s" % frames[oidx], 1_000_000)
 			return
 		if raw_code == KEY_V:
 			var modes := ["FULL", "TACTICAL", "MINIMAL"]
@@ -447,7 +457,7 @@ func _on_server_event(event: Dictionary) -> void:
 		return
 	if event.reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "target_subsystem_hit", "target_neutralized"]:
+	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved"]:
 		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
 
 

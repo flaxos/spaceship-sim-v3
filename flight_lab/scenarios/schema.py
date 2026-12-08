@@ -10,6 +10,7 @@ VALID_OBJECTIVES = frozenset({
     "dock_or_abort",
     "rescue_hold",
     "encounter_survive_or_neutralize",
+    "sector_sandbox",
 })
 
 
@@ -85,6 +86,16 @@ def validate_manifest(data):
             raise ValueError("encounter objective references missing contact")
         if "ops" not in seats:
             raise ValueError("encounter scenario requires ops seat")
+    if obj["type"] == "sector_sandbox":
+        if berth is None or obj.get("berth_id") not in contact_ids:
+            raise ValueError("sector_sandbox requires valid berth and berth_id in contacts")
+    for g in data.get("gravity_sources", ()):
+        if not isinstance(g, dict) or not g.get("id") or not _is_vec3(g.get("position_m")):
+            raise ValueError(f"invalid gravity source {g!r}")
+        for fk in ("mu", "radius_m", "soi_radius_m"):
+            v = g.get(fk)
+            if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+                raise ValueError(f"invalid gravity {fk}")
     return data
 
 

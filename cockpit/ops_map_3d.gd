@@ -185,6 +185,25 @@ func update_map(snapshot: Dictionary) -> void:
 			sm_pip.material_override = smat
 			_tracks_root.add_child(sm_pip)
 
-	_hud_lbl.text = "3D HOLOMAP · SCALE %.0f km · IR %.1f kW · LOCKED %d  [Z ZOOM]" % [
-		max_range / 1000.0, ir_kw, active_count,
+	for g in snapshot.get("gravity_sources", []):
+		if g is Dictionary and g.get("position_m") is Array:
+			var gp_a: Array = g.position_m
+			var gg := (Vector3(-float(gp_a[1]), float(gp_a[2]), -float(gp_a[0])) - sp) * scale_world
+			if gg.length() <= 4.0:
+				var gw := MeshInstance3D.new()
+				var gs := SphereMesh.new()
+				gs.radius = clampf(float(g.get("radius_m", 1000.0)) * scale_world, 0.12, 0.45)
+				gs.height = gs.radius * 2.0
+				gw.mesh = gs
+				gw.position = gg
+				var gmat := StandardMaterial3D.new()
+				gmat.albedo_color = Color(0.7, 0.63, 0.87, 0.45)
+				gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				gw.material_override = gmat
+				_tracks_root.add_child(gw)
+
+	var cr_s := " · %dx" % int(snapshot.get("cruise_rate", 1)) if int(snapshot.get("cruise_rate", 1)) > 1 else ""
+	_hud_lbl.text = "3D HOLOMAP · SCALE %.0f km · IR %.1f kW · LOCKED %d%s  [Z ZOOM]" % [
+		max_range / 1000.0, ir_kw, active_count, cr_s,
 	]

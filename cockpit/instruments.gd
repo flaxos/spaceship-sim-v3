@@ -13,6 +13,7 @@ const PANEL := Color(0.028, 0.043, 0.078, 0.96)
 
 var camera: Camera3D
 var declutter_mode := "FULL"
+var orbit_frame := "TARGET_REL"
 var _snapshot: Dictionary = {}
 var _pose: Dictionary = {}
 var _local: Dictionary = {}
@@ -214,6 +215,46 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					_marker(tproj, col, "%s [%s]" % [str(tid).to_upper(), qual], false)
 					if qual == "COARSE":
 						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
+	var gravs: Array = _snapshot.get("gravity_sources", [])
+	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
+		_draw_trajectory_arc(nose, marker_bounds, gravs)
+
+
+func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
+	# Purely client-side visual trajectory predictor using public snapshot & static gravity_sources
+	var p_raw: Array = _snapshot.get("position_m", [0.0, 0.0, 0.0])
+	var v_raw: Array = _snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
+	var pos := Vector3(float(p_raw[0]), float(p_raw[1]), float(p_raw[2]))
+	var vel := Vector3(float(v_raw[0]), float(v_raw[1]), float(v_raw[2]))
+	if vel.length_squared() < 0.25:
+		return
+	var cur_p := pos
+	var cur_v := vel
+	var pts: PackedVector2Array = []
+	for _step in range(5):
+		var acc := Vector3.ZERO
+		for g in gravs:
+			if g is Dictionary:
+				var gp_arr: Array = g.get("position_m", [0.0, 0.0, 0.0])
+				var gp := Vector3(float(gp_arr[0]), float(gp_arr[1]), float(gp_arr[2]))
+				var rel_g := gp - cur_p
+				var r := rel_g.length()
+				var mu := float(g.get("mu", 0.0))
+				if mu > 0.0 and r <= float(g.get("soi_radius_m", 0.0)) and r > 1.0:
+					var re := maxf(r, float(g.get("radius_m", 1.0)))
+					acc += rel_g * (mu / (re * re * r))
+		cur_v += acc * 8.0
+		cur_p += cur_v * 8.0
+		var disp_sim := cur_p - pos
+		var disp_g := Vector3(-disp_sim.y, disp_sim.z, -disp_sim.x)
+		if disp_g.length_squared() > 1.0:
+			var pr := _project(disp_g, bounds, nose)
+			if not pr.behind:
+				pts.push_back(pr.at)
+				draw_circle(pr.at, 3.0, LAVENDER)
+	if pts.size() >= 2:
+		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.65), 1.2)
+	_label("FRAME %s [O]" % orbit_frame, Vector2(28, 118), 10, LAVENDER, true)
 
 
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
@@ -322,6 +363,15 @@ func _motion_panel(at: Vector2, width: float) -> void:
 		_label("TETHER %s  ·  TENS %.0f / %.0f N" % [
 			tether_state, float(_snapshot.get("tether_tension_n", 0.0)), float(_snapshot.get("tether_max_n", 450.0)),
 		], at + Vector2(17, 172), 10, AMBER if tether_state == "ATTACHED" else WARNING, true, width - 28)
+	elif _snapshot.get("active_service") is Dictionary:
+		var svc: Dictionary = _snapshot.active_service
+		_label("SERVICE %s (%ds) · HARD LATCH" % [
+			str(svc.get("kind", "")).to_upper(), int(ceili(float(svc.get("ticks_left", 0)) / 60.0)),
+		], at + Vector2(17, 172), 10, TEAL, true, width - 28)
+	elif _snapshot.get("active_contract_id") != null:
+		_label("CONTRACT: %s · CRUISE %dx" % [
+			str(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
+		], at + Vector2(17, 172), 10, AMBER if int(_snapshot.get("cruise_rate", 1)) > 1 else LAVENDER, true, width - 28)
 	elif _snapshot.get("berth_id") != null and (range_m <= 150.0 or dock_state != "FREE"):
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
@@ -362,7 +412,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 			_label("RCS W/S  A/D  R/F    THROTTLE [ ]", at + Vector2(17, 146), 12, MUTED, true)
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
-		_label("B FLIP  N ALIGN  P RAIL  G GOTO  K KILL  %s(Y)  V HUD" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
+		_label("B FLIP  N ALIGN  P RAIL  O FRM  %s(Y)  V HUD" % sas_tag, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
 	else:
 		var device_label: String = _local.mapping
 		_label("F2  %s" % device_label, at + Vector2(17, 172), 10, LAVENDER, true, width - 29)
@@ -372,7 +422,13 @@ func _footer(view: Vector2) -> void:
 	var base := view.y - 18.0
 	_label("ENTER  CLAIM / ARM     SPACE  CUT     BACKSPACE  RELEASE     0 / 1  IDLE / FULL     F5  RESTART",
 		Vector2(30, base), 12, MUTED, true, view.x - 360)
-	var identity := "%s  ·  T%06d" % [_snapshot.get("fixture", "LOCAL LINK"), _snapshot.get("tick", 0)]
+	var hull_s := ""
+	var hid := str(_snapshot.get("hull_id", ""))
+	if not hid.is_empty() and hid != "lab_ship":
+		hull_s = "%s · " % hid.to_upper()
+	var cr := int(_snapshot.get("cruise_rate", 1))
+	var cr_s := " %dx" % cr if cr > 1 else ""
+	var identity := "%s%s%s  ·  T%06d" % [hull_s, _snapshot.get("fixture", "LOCAL LINK"), cr_s, _snapshot.get("tick", 0)]
 	var width := _mono.get_string_size(identity, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	_label(identity, Vector2(view.x - width - 30, base), 11, LAVENDER, true)
 

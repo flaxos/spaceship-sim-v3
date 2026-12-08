@@ -84,6 +84,17 @@ class ShipSystems:
     weapon_gimbal_deg: float = 0.0
     railgun_ammo: int = 12
     railgun_recoil_ns: float = 180.0
+    hull_id: str = "lab_ship"
+    role_class: str = "courier"
+    main_fuel_cap_kg: float = 120.0
+    rcs_fuel_cap_kg: float = 30.0
+    radiator_area_m2: float = 18.0
+    pd_ammo_cap: int = 24
+    cm_ammo_cap: int = 8
+    railgun_ammo_cap: int = 12
+    hardpoints: dict = field(default_factory=lambda: {
+        "pd_turrets": 1, "railguns": 1, "cm_racks": 8, "tether_winch": 1,
+    })
     banks: dict = field(default_factory=lambda: {
         "a": DriveBank("a", "NOMINAL", 0.5, 1.0),
         "b": DriveBank("b", "NOMINAL", 0.5, 1.0),
@@ -92,6 +103,11 @@ class ShipSystems:
     def __post_init__(self):
         self.reactor_cap = clamp(float(self.reactor_cap), 0.0, 1.0)
         self.ceiling = clamp(float(self.ceiling), 0.0, 1.0)
+        self.main_fuel_cap_kg = max(float(self.main_fuel_cap_kg), float(self.main_fuel_kg))
+        self.rcs_fuel_cap_kg = max(float(self.rcs_fuel_cap_kg), float(self.rcs_fuel_kg))
+        self.pd_ammo_cap = max(int(self.pd_ammo_cap), int(self.pd_ammo))
+        self.cm_ammo_cap = max(int(self.cm_ammo_cap), int(self.cm_ammo))
+        self.railgun_ammo_cap = max(int(self.railgun_ammo_cap), int(self.railgun_ammo))
 
     @property
     def mass_kg(self):
@@ -184,7 +200,8 @@ class ShipSystems:
         cool_power = clamp(self.bus_mw("coolant") / self.coolant_full_mw, 0.25, 1.5)
         mode_mult = {"BALANCED": 1.0, "DRIVE_PRIORITY": 1.35, "COOL_PURGE": 1.9}[self.radiator_mode]
         excess = max(0.0, self.drive_temp_k - self.ambient_k)
-        full_cool = (0.35 + 0.008 * excess) * cool_power * mode_mult * max(0.1, self.radiator_health)
+        rad_scale = max(0.2, self.radiator_area_m2 / 18.0)
+        full_cool = (0.35 + 0.008 * excess) * cool_power * mode_mult * rad_scale * max(0.1, self.radiator_health)
         if self.radiator_deployed:
             self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate - full_cool) * dt)
             self.heatsink_temp_k = max(295.0, self.heatsink_temp_k - (0.6 + 0.02 * (self.heatsink_temp_k - 295.0)) * mode_mult * dt)
@@ -319,5 +336,13 @@ class ShipSystems:
             "weapon_mount": self.weapon_mount,
             "weapon_gimbal_deg": self.weapon_gimbal_deg,
             "railgun_ammo": self.railgun_ammo,
+            "railgun_ammo_cap": self.railgun_ammo_cap,
+            "pd_ammo_cap": self.pd_ammo_cap,
+            "cm_ammo_cap": self.cm_ammo_cap,
+            "hull_id": self.hull_id,
+            "role_class": self.role_class,
+            "main_fuel_cap_kg": self.main_fuel_cap_kg,
+            "rcs_fuel_cap_kg": self.rcs_fuel_cap_kg,
+            "hardpoints": dict(self.hardpoints),
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }

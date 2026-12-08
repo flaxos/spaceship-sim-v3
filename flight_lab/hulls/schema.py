@@ -1,0 +1,81 @@
+"""Strict JSON schema validation and manifest loader for declarative ship hulls."""
+import json
+import math
+from pathlib import Path
+
+MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
+VALID_ROLES = frozenset({"courier", "tug", "escort"})
+VALID_SEATS = frozenset({"helm", "engineering", "ops"})
+REQUIRED_FIELDS = (
+    "hull_id", "role_class", "dry_mass_kg", "inertia_diag_kg_m2",
+    "main_fuel_cap_kg", "rcs_fuel_cap_kg", "main_max_n", "main_ve",
+    "rcs_max_n", "rcs_torque_nm", "max_safe_g", "reactor_max_mw",
+    "heatsink_max_k", "radiator_area_m2", "banks", "hardpoints", "enabled_seats",
+)
+
+
+def _list_hulls():
+    return tuple(sorted(p.stem for p in MANIFEST_DIR.glob("*.json")))
+
+
+VALID_HULLS = _list_hulls()
+
+
+def _pos_num(v, *, allow_zero=False):
+    return type(v) in (int, float) and math.isfinite(v) and (v >= 0.0 if allow_zero else v > 0.0)
+
+
+def validate_hull(data):
+    """Validate declarative ship hull manifest before tick 0."""
+    if not isinstance(data, dict):
+        raise ValueError("hull manifest must be a JSON object")
+    for key in REQUIRED_FIELDS:
+        if key not in data:
+            raise ValueError(f"missing hull key {key}")
+    if data["role_class"] not in VALID_ROLES:
+        raise ValueError(f"invalid hull role_class {data['role_class']!r}")
+    for key in (
+        "dry_mass_kg", "main_fuel_cap_kg", "rcs_fuel_cap_kg", "main_max_n", "main_ve",
+        "rcs_max_n", "rcs_torque_nm", "max_safe_g", "reactor_max_mw", "heatsink_max_k", "radiator_area_m2",
+    ):
+        if not _pos_num(data[key]):
+            raise ValueError(f"invalid hull positive field {key}")
+    inertia = data["inertia_diag_kg_m2"]
+    if not isinstance(inertia, list) or len(inertia) != 3 or not all(_pos_num(x) for x in inertia):
+        raise ValueError("invalid hull inertia_diag_kg_m2")
+    banks = data["banks"]
+    if not isinstance(banks, dict) or not {"a", "b"} <= set(banks):
+        raise ValueError("hull banks must define 'a' and 'b'")
+    hp = data["hardpoints"]
+    if not isinstance(hp, dict):
+        raise ValueError("hull hardpoints must be an object")
+    for hkey in ("pd_turrets", "cm_racks", "tether_winch"):
+        if hkey not in hp or type(hp[hkey]) is not int or hp[hkey] < 0:
+            raise ValueError(f"invalid hull hardpoints.{hkey}")
+    seats = data["enabled_seats"]
+    if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
+        raise ValueError(f"invalid hull enabled_seats {seats!r}")
+    return data
+
+
+def load_hull(hull_id):
+    path = MANIFEST_DIR / f"{hull_id}.json"
+    if not path.exists():
+        raise ValueError(f"unknown hull {hull_id!r}")
+    return validate_hull(json.loads(path.read_text(encoding="utf-8")))
+
+
+def validate_scenario_capabilities(hull, manifest):
+    """Ensure scenario seats and contract objectives fit the selected hull capabilities."""
+    validate_hull(hull)
+    hull_seats = set(hull["enabled_seats"])
+    req_seats = set(manifest.get("enabled_seats", ["helm"]))
+    if not req_seats <= hull_seats:
+        missing = sorted(req_seats - hull_seats)
+        raise ValueError(f"hull {hull['hull_id']} lacks required seats {missing}")
+    hp = hull["hardpoints"]
+    obj_type = manifest.get("objective", {}).get("type")
+    if obj_type == "rescue_hold" and hp.get("tether_winch", 0) < 1:
+        raise ValueError(f"hull {hull['hull_id']} lacks tether_winch required for rescue_hold")
+    if obj_type == "encounter_survive_or_neutralize" and (hp.get("pd_turrets", 0) < 1 and hp.get("railguns", 0) < 1):
+        raise ValueError(f"hull {hull['hull_id']} lacks offensive/PD hardpoints for encounter")

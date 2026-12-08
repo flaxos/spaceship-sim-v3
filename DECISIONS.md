@@ -16,7 +16,7 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 | ADR-009 | S6 | **Implemented locally (pending UAT / Astra review)** | Replaced abstract NPC `hp` with symmetric physical subsystem mission-kills (`drive`, `reactor`, `sensors`, `pd_turret`, `radiators`, `rcs_quad`) + `accel_g` stress. |
 | ADR-010 | S7 | **Implemented locally (pending UAT / Astra review)** | Keep 3 seats (`Helm+Nav`, `Engineering`, `Ops`), deterministic `Engineering Standby Policies`, ShipOS chat & confirmed phrase preview, plus manual Expanse RCS `FLIP_RETROGRADE`/`ALIGN_TARGET` and hull-fixed (0° gimbal) spinal railgun (`FIXED_FORWARD`). |
 | ADR-011 | S6/S7 | **Implemented locally (pending UAT / Astra review)** | Retractable stealth radiators / heatsink soak, countermeasures, physical salvage/tow tethers (S6), and 3D `Ops` tactical sensor map (`ops_map_3d.gd`, S7). |
-| ADR-012 | S7+/H | **Partial (S7 3D cockpit implemented locally; S8 Belt Sector spec ready)** | Enclosed 3D cockpit canopy + exterior hull + `SubViewport` panel mounts + Godot LAN (`--host`/`--token`) implemented locally; Belt Sector sandbox + multi-hull `hulls/*.json` staged for Sprint 8. |
+| ADR-012 | S7/S8 | **Implemented locally (pending UAT / Astra review)** | Enclosed 3D cockpit canopy + `SubViewport` panel mounts + Godot LAN (`--host`/`--token`) (S7), plus declarative `hulls/*.json`, Velocity Verlet gravity, connected `sector_01`, safe cruise compression, and dock checkpoints (S8). |
 
 ---
 
@@ -70,7 +70,7 @@ Tracks cross-sprint rules and architectural choices. **Accepted** decisions gove
 
 ## Phase 2 / Sprint 6–8 Implementation & Aligned Direction (`ADR-008` through `ADR-012`)
 
-- **Status:** Sprints 6–7 (`ADR-008` through `ADR-011`, `ADR-012` 3D enclosed cockpit `SubViewport` panels, Expanse RCS flip/align, and fixed 0°-gimbal forward railgun) implemented locally (pending human & physical HOTAS UAT); Sprint 8 (`Belt Sector`, declarative `hulls/*.json`) and Horizon remain aligned specifications.
+- **Status:** Sprints 6–8 (`ADR-008` through `ADR-012`, covering rigid-body Expanse torch & RCS flip/align, fixed 0°-gimbal forward railgun, standby policies, chat/phrase preview, 3D Ops holomap, 3D enclosed cockpit `SubViewport` panels, declarative `hulls/*.json`, Velocity Verlet localized gravity, `sector_01`, timed dock services, `4x`/`8x` safe cruise skip, and sector checkpoints) are implemented locally on `v=2` (pending human/HOTAS UAT & Astra timing/physics review); Horizon multi-ship PvP and companion specs remain aligned runway architecture.
 - **`ADR-008` (Hybrid *Expanse* scale & torque physics):** Keep `flight_lab_01` intact (`1,000 kg / 1,000 N`) as the Sprint 1 benchmark fixture. Next physics slice adds rigid-body rotational inertia tensor + RCS torque arm + propellant consumption for rotation + toggleable `SAS` damping, alongside `0.5G–2.5G` torch sectors (`20–150 km` flip-and-burn leg feeding `1–4 km` terminal RCS/docking).
 - **`ADR-009` (Symmetric subsystem mission-kills):** Remove `hp` counters (`corsair_01` `hp=2`) and fixed salvo penalties in favor of component health/states (`drive`, `reactor/power`, `sensors`, `PD turret`) across both player and NPC hulls plus G-load/thermal hull stress.
 - **`ADR-010` (3-seat solo standby + ShipOS phrase confirm):** Keep 3 seats (`Helm` owns Nav/burn execution), add deterministic **Engineering Standby Policies** (`THERMAL_SAFE`, `COMBAT_POWER`), synced ShipOS crew chat (`say ...`), and forgiving local command-phrase preview/confirm (`[ENTER]`) ahead of any Horizon optional LLM sidecar.

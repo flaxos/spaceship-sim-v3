@@ -13,6 +13,9 @@ signal chat_requested(text: String)
 signal phrase_requested(line: String)
 signal confirm_requested(accept: bool)
 signal fire_requested
+signal cruise_requested(rate: int)
+signal service_requested(action: String)
+signal contract_requested(contract_id: String)
 signal dock_requested(action: String)
 signal seat_requested(action: String, seat: String)
 signal finished(exit_code: int)
@@ -86,6 +89,12 @@ func advance(now_us: int, state: Dictionary) -> void:
 		confirm_requested.emit(bool(step.confirm_draft))
 	if step.get("fire", false):
 		fire_requested.emit()
+	if step.has("cruise"):
+		cruise_requested.emit(int(step.cruise))
+	if step.has("service"):
+		service_requested.emit(str(step.service))
+	if step.has("contract"):
+		contract_requested.emit(str(step.contract))
 	if step.has("dock"):
 		dock_requested.emit(str(step.dock))
 	if step.has("seat"):

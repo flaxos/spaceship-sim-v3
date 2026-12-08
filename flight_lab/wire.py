@@ -34,6 +34,11 @@ V2_EXTRA_FIELDS = {
     "phrase_draft": frozenset({"line"}),
     "phrase_confirm": frozenset({"draft_id", "accept"}),
     "fire": frozenset(),
+    "cruise_skip": frozenset({"rate"}),
+    "service": frozenset({"action", "params"}),
+    "select_berth": frozenset({"berth_id"}),
+    "contract": frozenset({"contract_id"}),
+    "sector_save": frozenset(),
     "ops": frozenset({"action", "params"}),
     "alert_ack": frozenset({"target"}),
 }
@@ -203,6 +208,18 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "phrase_confirm":
             if type(record["draft_id"]) is not int or record["draft_id"] < 1 or not isinstance(record["accept"], bool):
                 return "invalid_confirm"
+        elif message_type == "cruise_skip":
+            if type(record["rate"]) is not int or record["rate"] not in (1, 4, 8):
+                return "invalid_cruise_rate"
+        elif message_type == "service":
+            if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
+                return "invalid_service"
+        elif message_type == "select_berth":
+            if not _valid_identity(record["berth_id"]):
+                return "invalid_berth"
+        elif message_type == "contract":
+            if not _valid_identity(record["contract_id"]):
+                return "invalid_contract"
         elif message_type in ("engineering", "ops"):
             if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
                 return "invalid_action"

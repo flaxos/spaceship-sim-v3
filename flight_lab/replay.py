@@ -62,6 +62,7 @@ def replay(path, *, join_token=None, return_summary=False):
     token = join_token if join_token is not None else (_find_join_token(rows) if version >= 2 else None)
 
     if version >= 2:
+        hid = first_snap.get("hull_id")
         flight = Simulation(
             scenario_id=first_snap["fixture"],
             epoch=first_snap["epoch"],
@@ -69,6 +70,7 @@ def replay(path, *, join_token=None, return_summary=False):
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
             join_token=token,
+            hull_id=hid if hid not in (None, "lab_ship") else None,
         )
     else:
         flight = Flight(epoch=first_snap["epoch"], ceiling=first_snap["available"])

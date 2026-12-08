@@ -167,13 +167,7 @@ class Motion:
             q = product(self.q, dq)
             self.q = scale(q, 1 / hypot(*q))
 
-    def advance_rigid(self, dt, world_force, mass, body_torque):
-        """Advance linear world motion and Euler rigid-body rotation in body frame."""
-        acceleration = scale(world_force, 1.0 / mass)
-        self.position = tuple(p + v*dt + a*dt*dt/2
-                              for p, v, a in zip(self.position, self.velocity, acceleration))
-        self.velocity = tuple(v + a*dt for v, a in zip(self.velocity, acceleration))
-
+    def _integrate_rotation(self, dt, body_torque):
         ix, iy, iz = self.inertia_diag
         wx, wy, wz = self.omega_body
         iw = (ix * wx, iy * wy, iz * wz)
@@ -194,6 +188,28 @@ class Motion:
             dq = (cos(half_angle), *scale(w_avg, sin(half_angle) / speed))
             q = product(self.q, dq)
             self.q = scale(q, 1.0 / hypot(*q))
+
+    def advance_rigid(self, dt, world_force, mass, body_torque):
+        """Advance linear world motion and Euler rigid-body rotation in body frame."""
+        acceleration = scale(world_force, 1.0 / mass)
+        self.position = tuple(p + v*dt + a*dt*dt/2
+                              for p, v, a in zip(self.position, self.velocity, acceleration))
+        self.velocity = tuple(v + a*dt for v, a in zip(self.velocity, acceleration))
+        self._integrate_rotation(dt, body_torque)
+
+    def advance_verlet(self, dt, world_force, mass, body_torque, accel_fn=None):
+        """Symplectic Velocity Verlet linear integration + Euler rigid-body rotation."""
+        if accel_fn is None:
+            return self.advance_rigid(dt, world_force, mass, body_torque)
+        thrust_acc = scale(world_force, 1.0 / mass)
+        g0 = accel_fn(self.position)
+        a0 = add(thrust_acc, g0)
+        v_half = tuple(v + 0.5 * a * dt for v, a in zip(self.velocity, a0))
+        self.position = tuple(p + vh * dt for p, vh in zip(self.position, v_half))
+        g1 = accel_fn(self.position)
+        a1 = add(thrust_acc, g1)
+        self.velocity = tuple(vh + 0.5 * a * dt for vh, a in zip(v_half, a1))
+        self._integrate_rotation(dt, body_torque)
 
     def relative(self, target_position, target_velocity=ZERO):
         displacement = tuple(t - p for t, p in zip(target_position, self.position))

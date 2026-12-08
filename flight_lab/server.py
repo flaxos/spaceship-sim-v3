@@ -152,15 +152,20 @@ class FlightServer:
     def run(self, max_ticks=None):
         started = time.monotonic()
         starting_tick = self.flight.tick
+        wall_step = 0
         try:
             while not self.stopping:
-                boundary = self.flight.tick - starting_tick + 1
-                deadline = started + boundary / TICK_HZ
-                self._poll(max(0.0, deadline - time.monotonic()))
-                now = time.monotonic()
-                if now >= deadline and not self.stopping:
+                wall_step += 1
+                deadline = started + wall_step / TICK_HZ
+                while True:
+                    wait_s = max(0.0, deadline - time.monotonic())
+                    self._poll(wait_s)
+                    now = time.monotonic()
+                    if now >= deadline or self.stopping:
+                        break
+                if not self.stopping:
                     self._advance(now, now - deadline)
-                    if max_ticks is not None and boundary >= max_ticks:
+                    if max_ticks is not None and (self.flight.tick - starting_tick) >= max_ticks:
                         self._poll(0)
                         break
         finally:
@@ -295,23 +300,7 @@ class FlightServer:
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 
-    def _advance(self, now, debt_s):
-        for peer in tuple(self.peers.values()):
-            if peer.output and now - peer.send_progress_at >= STALL_TIMEOUT_S:
-                self._drop(peer)
-
-        pending, self.pending = self.pending, []
-        disconnected, self.disconnected = self.disconnected, []
-        for peer in self.peers.values():
-            peer.has_stepped = True
-            peer.pending_requests = 0
-        commands = [(item.session, item.record) for item in pending if item.wire_rejection is None]
-        wall_expired = self.last_refresh_at is not None and now - self.last_refresh_at >= SAFETY_TIMEOUT_S
-        backlog = debt_s >= SAFETY_TIMEOUT_S
-        if backlog and not self.in_backlog:
-            print(f"flight lab backlog {debt_s * 1000:.1f} ms at tick {self.flight.tick + 1}",
-                  file=sys.stderr, flush=True)
-        self.in_backlog = backlog
+    def _step_once(self, now, debt_s, pending, commands, disconnected, wall_expired, backlog, *, force_urgent=False):
         started = time.perf_counter() if self.timing is not None else None
         acks, events = self.flight.step(commands, disconnected, wall_expired=wall_expired, backlog=backlog)
         tick = self.flight.tick
@@ -322,7 +311,7 @@ class FlightServer:
         elif self.flight.last_refresh_tick == tick:
             self.last_refresh_at = now
 
-        urgent = bool(events) or any(
+        urgent = force_urgent or bool(events) or any(
             ack["status"] == "denied" or ack["request_type"] not in ("input",)
             for ack in acks
         ) or any(item.wire_rejection is not None for item in pending)
@@ -363,6 +352,34 @@ class FlightServer:
                 row["ceiling"] = getattr(self.flight, "ceiling", 1.0)
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
+    def _advance(self, now, debt_s, *, wall_expired=None, backlog=None):
+        for peer in tuple(self.peers.values()):
+            if peer.output and now - peer.send_progress_at >= STALL_TIMEOUT_S:
+                self._drop(peer)
+
+        pending, self.pending = self.pending, []
+        disconnected, self.disconnected = self.disconnected, []
+        for peer in self.peers.values():
+            peer.has_stepped = True
+            peer.pending_requests = 0
+        commands = [(item.session, item.record) for item in pending if item.wire_rejection is None]
+        if wall_expired is None:
+            wall_expired = self.last_refresh_at is not None and now - self.last_refresh_at >= SAFETY_TIMEOUT_S
+        if backlog is None:
+            backlog = debt_s >= SAFETY_TIMEOUT_S
+        if backlog and not self.in_backlog:
+            print(f"flight lab backlog {debt_s * 1000:.1f} ms at tick {self.flight.tick + 1}",
+                  file=sys.stderr, flush=True)
+        self.in_backlog = backlog
+        self._step_once(now, debt_s, pending, commands, disconnected, wall_expired, backlog)
+        sector = getattr(self.flight, "sector", None)
+        if not getattr(self, "_playback_mode", False) and sector is not None and sector.cruise_rate > 1:
+            extra = sector.cruise_rate - 1
+            for idx in range(extra):
+                if sector.cruise_rate <= 1 or self.stopping or getattr(self.flight, "finished", False):
+                    break
+                self._step_once(now, 0.0, (), [], [], False, False, force_urgent=(idx == extra - 1))
+
 
 def main():
     from contextlib import ExitStack
@@ -375,6 +392,9 @@ def main():
     parser.add_argument("--bind", default=HOST, help="bind address (defaults to 127.0.0.1)")
     parser.add_argument("--join-token", help="session auth token (required when binding beyond 127.0.0.1)")
     parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
+    parser.add_argument("--hull", help="optional declarative hull manifest ID (e.g. lab_courier, heavy_tug, corvette_escort)")
+    parser.add_argument("--sector-save", help="optional JSON checkpoint output path for sector saves")
+    parser.add_argument("--load-save", help="resume from a previously saved sector checkpoint JSON")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
@@ -387,7 +407,10 @@ def main():
     if args.bind != HOST and not args.join_token:
         parser.error("--join-token is required when binding beyond 127.0.0.1")
 
-    if args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None:
+    if args.load_save:
+        flight = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=args.join_token)
+        flight.sector_save_path = args.sector_save
+    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull:
         flight = Flight(ceiling=args.ceiling)
     else:
         flight = Simulation(
@@ -396,6 +419,8 @@ def main():
             seed=args.seed,
             solo_mode=not args.crew,
             join_token=args.join_token,
+            hull_id=args.hull,
+            sector_save_path=args.sector_save,
         )
 
     with ExitStack() as resources:
