@@ -509,12 +509,15 @@ func _on_hello(hello: Dictionary) -> void:
 
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
+	var reason := str(event.get("reason", ""))
+	if _view != null and reason in ["railgun_fired", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept"]:
+		_view.trigger_fx(reason)
 	if _shipos == null:
 		return
-	if event.reason == "shipos_reply" and event.has("text"):
+	if reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif event.reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved"]:
-		_shipos.append_line("EVENT: %s" % event.reason, "ffb275")
+	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded"]:
+		_shipos.append_line("EVENT: %s" % reason, "ffb275")
 
 
 func _on_snapshot(snapshot: Dictionary) -> void:

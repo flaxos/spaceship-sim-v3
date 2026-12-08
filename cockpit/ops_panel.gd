@@ -22,6 +22,8 @@ var _known_contracts: Array = []
 var _cur_berth := ""
 var _cur_contract := ""
 var _cur_cruise := 1
+var _wingmen: Array = []
+var _wingman_order := "MANUAL"
 
 
 func _ready() -> void:
@@ -157,6 +159,22 @@ func _ready() -> void:
 	save_btn.pressed.connect(func() -> void: sector_action_requested.emit("sector_save", {}))
 	sec_row.add_child(save_btn)
 
+	var wng_esc_btn := Button.new()
+	wng_esc_btn.text = "WNG ESC"
+	wng_esc_btn.pressed.connect(func() -> void:
+		if not _wingmen.is_empty():
+			ops_requested.emit("fleet_order", {"ship_id": _wingmen[0], "order": "ESCORT"})
+	)
+	sec_row.add_child(wng_esc_btn)
+
+	var wng_man_btn := Button.new()
+	wng_man_btn.text = "WNG MAN"
+	wng_man_btn.pressed.connect(func() -> void:
+		if not _wingmen.is_empty():
+			ops_requested.emit("fleet_order", {"ship_id": _wingmen[0], "order": "MANUAL"})
+	)
+	sec_row.add_child(wng_man_btn)
+
 	_map = OpsMap3D.new()
 	vbox.add_child(_map)
 
@@ -245,12 +263,25 @@ func update_state(snapshot: Dictionary) -> void:
 	_cur_berth = str(snapshot.get("berth_id", "")) if snapshot.get("berth_id") != null else ""
 	_cur_contract = str(snapshot.get("active_contract_id", "")) if snapshot.get("active_contract_id") != null else ""
 	_cur_cruise = int(snapshot.get("cruise_rate", 1))
+	_wingmen.clear()
+	var my_id := str(snapshot.get("ship_id", ""))
+	var fids: Variant = snapshot.get("fleet_ids")
+	if fids is Array:
+		for fid in fids:
+			var sfid := str(fid)
+			if sfid != my_id:
+				var ftr: Dictionary = tracks.get(sfid, {})
+				if not bool(ftr.get("hostile", false)):
+					_wingmen.push_back(sfid)
+	_wingman_order = str(snapshot.get("fleet_order", "MANUAL"))
 	if _sector_lbl != null:
-		_sector_lbl.text = "TGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx" % [
+		var wng_tag := "  |  WNG: %s" % _wingmen[0].to_upper() if not _wingmen.is_empty() else ""
+		_sector_lbl.text = "TGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s" % [
 			_selected_target if not _selected_target.is_empty() else "—",
 			_cur_berth if not _cur_berth.is_empty() else "—",
 			_cur_contract if not _cur_contract.is_empty() else "—",
 			_cur_cruise,
+			wng_tag,
 		]
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")
 	if _map != null:

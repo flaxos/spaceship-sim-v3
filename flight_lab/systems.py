@@ -45,7 +45,9 @@ class ShipSystems:
     max_safe_g: float = 1.5
     sas_enabled: bool = True
     crew_stress: float = 0.0
+    g_loc_active: bool = False
     last_accel_g: float = 0.0
+    active_patch: dict | None = None
     reactor_max_mw: float = 10.0
     reactor_cap: float = 1.0
     reactor_health: float = 1.0
@@ -164,8 +166,12 @@ class ShipSystems:
         fuel_rcs = (self.rcs_fuel_kg * self.rcs_ve) / (self.rcs_max_n * dt)
 
         drive_avail = min(self.ceiling, bank_cap, power_drive, thermal_cap, fuel_drive)
+        if self.g_loc_active:
+            drive_avail = min(drive_avail, 0.25)
         rcs_avail = min(power_rcs, fuel_rcs, clamp(self.rcs_health, 0.0, 1.0))
 
+        if self.g_loc_active:
+            reasons.append("g_loc")
         if self.thermal_trip:
             reasons.append("heat_soak_trip" if self.heatsink_temp_k >= self.heatsink_max_k else "thermal_trip")
         elif thermal_cap < 1.0:
@@ -226,6 +232,10 @@ class ShipSystems:
             self.crew_stress = clamp(self.crew_stress + 0.045 * (accel_g - self.max_safe_g) * dt, 0.0, 1.0)
         else:
             self.crew_stress = clamp(self.crew_stress - 0.06 * dt, 0.0, 1.0)
+        if self.crew_stress >= 0.99:
+            self.g_loc_active = True
+        elif self.crew_stress <= 0.65:
+            self.g_loc_active = False
 
         # Recharge point-defense capacitor from allocated PD bus MW.
         pd_mw = self.bus_mw("pd")
@@ -333,6 +343,9 @@ class ShipSystems:
             "sas_enabled": self.sas_enabled,
             "accel_g": self.last_accel_g,
             "crew_stress": self.crew_stress,
+            "g_loc_active": self.g_loc_active,
+            "main_max_n": self.main_max_n,
+            "active_patch": dict(self.active_patch) if self.active_patch else None,
             "pd_capacitor_mj": self.pd_capacitor_mj,
             "pd_ammo": self.pd_ammo,
             "cm_ammo": self.cm_ammo,

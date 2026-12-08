@@ -345,22 +345,55 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(op._selected_target == cycled_t and ops_events.tgt == cycled_t, "OpsPanel preserves player-selected target across updates")
 	op.sector_action_requested.emit("cruise_skip", {"rate": 4})
 	_check(ops_events.req == "cruise_skip", "OpsPanel emits sector_action_requested cleanly")
+	var ops_cmd := {"act": "", "ship": "", "ord": ""}
+	op.ops_requested.connect(func(act: String, p: Dictionary) -> void:
+		ops_cmd.act = act
+		ops_cmd.ship = str(p.get("ship_id", ""))
+		ops_cmd.ord = str(p.get("order", ""))
+	)
+	op.update_state({
+		"v": 2, "ship_id": "vanguard", "fleet_ids": ["vanguard", "mule_tug"],
+		"held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
+			"mule_tug": {"kind": "ship", "hostile": false, "lost": false, "range_m": 600.0},
+		},
+	})
+	_check("WNG: MULE_TUG" in op._sector_lbl.text, "OpsPanel detects allied wingman in fleet_ids")
+	op.ops_requested.emit("fleet_order", {"ship_id": op._wingmen[0], "order": "ESCORT"})
+	_check(ops_cmd.act == "fleet_order" and ops_cmd.ship == "mule_tug" and ops_cmd.ord == "ESCORT", "OpsPanel emits wingman fleet_order cleanly")
 	op.queue_free()
 
 	var eng := _eng_node
 	var svc_seen := {"act": ""}
+	var patch_seen := {"act": "", "tgt": ""}
 	eng.service_requested.connect(func(act: String) -> void: svc_seen.act = act)
-	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "active_service": {"kind": "refuel", "ticks_left": 75}, "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
+	eng.engineering_requested.connect(func(act: String, p: Dictionary) -> void:
+		patch_seen.act = act
+		patch_seen.tgt = str(p.get("target", ""))
+	)
+	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "active_service": {"kind": "refuel", "ticks_left": 75}, "active_patch": {"target": "sensors", "ticks_left": 45, "total_ticks": 90}, "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
 	_check("REFUEL (75t REMAINING)" in eng._dock_svc_lbl.text, "EngineeringPanel displays active service kind and ticks_left cleanly")
-	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
+	_check("FIELD PATCH: SENSORS (45t REMAINING)" in eng._patch_lbl.text, "EngineeringPanel displays active field patch countdown cleanly")
+	eng.update_state({"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH", "berth_id": "ceres_orbit_hub", "subsystems": {"sensors": {"status": "DEGRADED", "health": 0.4}}, "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}}})
 	_check("READY AT CERES_ORBIT_HUB" in eng._dock_svc_lbl.text, "EngineeringPanel displays berth services readiness on latch")
+	_check("SENSORS" in eng._patch_lbl.text, "EngineeringPanel highlights damaged field-patchable subsystem")
 	eng.service_requested.emit("repair")
 	_check(svc_seen.act == "repair", "EngineeringPanel emits berth service requests cleanly")
+	eng.engineering_requested.emit("field_patch", {"target": "sensors"})
+	_check(patch_seen.act == "field_patch" and patch_seen.tgt == "sensors", "EngineeringPanel emits field_patch request cleanly")
 	eng.queue_free()
+
+	fv.trigger_fx("railgun_fired")
+	_check(fv._fx_beam.visible, "FlightView activates 3D muzzle flash on railgun_fired")
+	fv.trigger_fx("pd_intercept")
+	_check(fv._fx_beam.visible and fv._fx_mat.albedo_color.is_equal_approx(Color("8de4dd")), "FlightView switches 3D beam flash color on PD intercept")
 
 	fv.selected_target_id = "opfor"
 	fv.instruments.selected_target_id = "opfor"
 	fv.instruments.orbit_frame = "BODY_ORBIT"
-	fv.instruments.queue_redraw()
+	fv.instruments.update_flight(
+		{"position": Vector3.ZERO, "velocity": Vector3.ZERO, "forward": Vector3(0, 0, -1), "up": Vector3.UP, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -300.0), "relative_velocity": Vector3.ZERO},
+		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {}, "alerts": []},
+		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 1.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "activity": "", "mapping": ""}
+	)
 	await process_frame
 	fv.queue_free()

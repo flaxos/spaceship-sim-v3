@@ -153,6 +153,8 @@ class ShipActor:
         self.tracks = {}
         self.pending_tether_force = ZERO
         self.precomputed_tether = None
+        self.fleet_order = "MANUAL"
+        self.fleet_order_target = None
 
         self.requested = 0.0
         self.available, _, _ = self.systems.available_limits(DT)
@@ -364,6 +366,16 @@ class ShipActor:
                 self.systems.overdrive = bool(params["enabled"])
             elif action == "eng_policy":
                 self.eng_standby.set_policy(params["policy"], "engineering")
+            elif action == "field_patch":
+                target = str(params["target"]).lower()
+                if target not in self.subsystems.nodes:
+                    return f"unknown_subsystem:{target}"
+                node = self.subsystems.nodes[target]
+                if node.health <= 0.0 or node.status == "DESTROYED":
+                    return f"subsystem_destroyed:{target}"
+                if node.status == "NOMINAL" and node.health >= 0.75:
+                    return f"subsystem_already_nominal:{target}"
+                self.systems.active_patch = {"target": target, "ticks_left": 90, "total_ticks": 90}
             else:
                 return f"unknown_engineering_action:{action}"
         except (KeyError, TypeError, ValueError) as err:
@@ -393,6 +405,35 @@ class ShipActor:
                 return self.fire_forward_railgun(tick, session, "ops", ev_out, world)
             elif action == "launch_torpedo":
                 return self.launch_forward_torpedo(tick, session, "ops", params.get("target_id"), ev_out, world)
+            elif action == "fleet_order":
+                target_ship_id = params.get("ship_id")
+                order = str(params.get("order", "MANUAL")).upper()
+                if order not in ("MANUAL", "ESCORT", "DOCK"):
+                    return f"unknown_fleet_order:{order}"
+                if not target_ship_id or target_ship_id not in world.ships:
+                    return f"unknown_ship:{target_ship_id}"
+                ally = world.ships[target_ship_id]
+                if ally.ship_id == self.ship_id:
+                    return "cannot_order_self"
+                if ally.faction != self.faction:
+                    return "wrong_faction"
+                if ally.pilot.owner is not None and order != "MANUAL":
+                    return "wingman_helm_claimed"
+                target_id = params.get("target_id") or (self.ship_id if order == "ESCORT" else world.primary_target_id(ally))
+                if order == "MANUAL":
+                    ally.fleet_order = "MANUAL"
+                    ally.fleet_order_target = None
+                    ally.assist.abort("fleet_order_manual")
+                else:
+                    mode = "DOCK_ALIGN" if order == "DOCK" else "GOTO_TARGET"
+                    tr = ally.tracks.get(target_id)
+                    if tr is None or tr.get("lost"):
+                        return "target_lost"
+                    ally.fleet_order = order
+                    ally.fleet_order_target = target_id
+                    ally.assist.engage(mode, target_id, max_ticks=0)
+                ally.add_alert(tick, "INFO", "fleet_order", f"Wingman order {order} -> {ally.fleet_order_target or 'MANUAL'}")
+                ev_out.append(ally.event(tick, "fleet_order_changed", session=session, seat="ops", extra={"order": order, "target_id": ally.fleet_order_target}))
             elif action == "launch_countermeasure":
                 if self.systems.cm_ammo <= 0:
                     return "out_of_countermeasures"
@@ -517,11 +558,58 @@ class ShipActor:
                 events.append(self.event(tick, "undocked", session=session, seat="helm"))
         return None
 
+    def _step_field_patch(self, tick, world, events):
+        patch = self.systems.active_patch
+        if patch is None:
+            return
+        if self.subsystems.node("reactor").status == "DESTROYED":
+            self.systems.active_patch = None
+            return
+        patch["ticks_left"] -= 1
+        if patch["ticks_left"] > 0:
+            return
+        target = patch["target"]
+        self.systems.active_patch = None
+        node = self.subsystems.nodes.get(target)
+        if node is None or node.health <= 0.0:
+            return
+        node.health = min(0.75, max(node.health, 0.75))
+        node.stress = clamp(node.stress - 0.35, 0.0, 1.0)
+        node.restore()
+        if target == "sensors":
+            self.sensors.health = node.health
+            self.systems.sensors_online = True
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
+        elif target == "radiators":
+            self.systems.radiator_health = node.health
+        elif target == "rcs_quad":
+            self.systems.rcs_health = node.health
+        elif target == "reactor":
+            self.systems.reactor_health = node.health
+            self.systems.hud_bus_online = True
+        elif target == "pd_turret":
+            self.systems.pd_capacitor_mj = max(self.systems.pd_capacitor_mj, 4.0)
+        elif target in ("drive_a", "drive_b"):
+            bkey = target[-1]
+            bank = self.systems.banks[bkey]
+            if bank.status != "ISOLATED" and not self.systems.thermal_trip and self.systems.drive_temp_k <= self.systems.t_reset_k:
+                bank.status = "NOMINAL"
+        self.add_alert(tick, "INFO", "field_patch_complete", f"Field patch stabilized {target.upper()} ({node.status})")
+        events.append(self.event(tick, "field_patch_complete", session=self.pilot.seats.get("engineering"), seat="engineering", extra={"target": target, "status": node.status}))
+
     def step_dynamics(self, tick, world, events, alerts_before, *, multi_ship=False):
-        """Advance standby, ops policy, tether, propulsion, Verlet integration, docking, and cruise."""
+        """Advance standby, field patch, ops policy, tether, propulsion, Verlet integration, docking, and cruise."""
         done_svc = self.sector.step_service(DT, self.docking, self.systems, self.subsystems, self.sensors)
         if done_svc:
             events.append(self.event(tick, "service_completed", extra={"service": done_svc}))
+        self._step_field_patch(tick, world, events)
+
+        if self.fleet_order != "MANUAL" and self.pilot.owner is not None:
+            self.fleet_order = "MANUAL"
+            self.fleet_order_target = None
+            self.assist.abort("fleet_order_yielded")
+            self.add_alert(tick, "INFO", "fleet_order_yielded", "Wingman order yielded to human Helm")
+            events.append(self.event(tick, "fleet_order_yielded", session=self.pilot.owner, seat="helm"))
 
         for sev, code, txt in self.eng_standby.step(tick, self.systems, self.policy.policy):
             self.add_alert(tick, sev, code, txt)
@@ -563,6 +651,12 @@ class ShipActor:
         drive_avail, rcs_avail, sys_reasons = self.systems.available_limits(DT)
         self.available = drive_avail
 
+        ai_wingman = (
+            not self.docking.latched
+            and self.pilot.owner is None
+            and self.fleet_order != "MANUAL"
+            and not self.subsystems.mission_kill()
+        )
         if self.docking.latched:
             self.requested = 0.0
             self.delivered = 0.0
@@ -572,19 +666,28 @@ class ShipActor:
             self.docking.hold_latched_pose(self.motion, DT)
             self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=0.0)
             reasons = ["docked_latched"]
-        elif self.pilot.armed:
-            if self.assist.mode != "MANUAL":
+        elif self.pilot.armed or ai_wingman:
+            if ai_wingman or self.assist.mode != "MANUAL":
                 target_state = self.tracks.get(self.assist.target_id) if self.assist.target_id else None
+                arr_rad = 120.0 if (ai_wingman and self.fleet_order == "ESCORT") else float(
+                    self.manifest["objective"].get("radius_m", self.manifest["objective"].get("safe_radius_m", 25.0))
+                )
+                arr_spd = 1.5 if (ai_wingman and self.fleet_order == "ESCORT") else float(
+                    self.manifest["objective"].get("speed_mps", self.manifest["objective"].get("safe_speed_mps", 0.5))
+                )
                 req_throttle, req_trans, req_rate, assist_ev = self.assist.compute(
                     DT, self.motion, self.systems, target_state,
-                    arrival_radius=float(self.manifest["objective"].get("radius_m", self.manifest["objective"].get("safe_radius_m", 25.0))),
-                    arrival_speed=float(self.manifest["objective"].get("speed_mps", self.manifest["objective"].get("safe_speed_mps", 0.5))),
+                    arrival_radius=arr_rad,
+                    arrival_speed=arr_spd,
                     gravity_sources=world.gravity_sources,
                 )
                 if assist_ev:
                     events.append(self.event(tick, "assist_fault", session=self.pilot.owner, seat="helm", extra={"detail": assist_ev}))
                     self.add_alert(tick, "WARNING", f"assist_{assist_ev}", f"Assist faulted: {assist_ev}")
-                    if assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout", "no_gravity_source"):
+                    if ai_wingman:
+                        self.fleet_order = "MANUAL"
+                        self.fleet_order_target = None
+                    elif assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout", "no_gravity_source"):
                         self.pilot.latch(tick, assist_ev)
             else:
                 req_throttle = self.pilot.throttle
@@ -632,7 +735,15 @@ class ShipActor:
                 self.systems.step_after_forces(DT, self.delivered, rcs_actual, accel_g=accel_g)
 
             reasons = list(sys_reasons)
-            if self.delivered < self.requested and "cap" not in reasons and "thermal_derate" not in reasons and "power_limited" not in reasons and "bank_limited" not in reasons and "drive_exhausted" not in reasons:
+            if (
+                self.delivered < self.requested
+                and "cap" not in reasons
+                and "thermal_derate" not in reasons
+                and "power_limited" not in reasons
+                and "bank_limited" not in reasons
+                and "drive_exhausted" not in reasons
+                and "g_loc" not in reasons
+            ):
                 reasons.append("cap")
         else:
             self.requested = 0.0
@@ -679,9 +790,21 @@ class ShipActor:
                 elif r <= src.radius_m * 1.25:
                     self.add_alert(tick, "WARNING", "gravity_proximity", f"Low altitude proximity: {src.id}")
 
+        if self.systems.g_loc_active:
+            self.available = min(self.available, 0.25)
+            if not self.docking.latched and "g_loc" not in reasons:
+                reasons.append("g_loc")
+        elif "g_loc" in reasons:
+            reasons.remove("g_loc")
+            self.available, _, _ = self.systems.available_limits(DT)
+
         for r in reasons:
-            if r not in self.reasons and r in ("drive_exhausted", "rcs_exhausted", "thermal_trip", "thermal_derate", "power_limited", "cap"):
+            if r not in self.reasons and r in ("drive_exhausted", "rcs_exhausted", "thermal_trip", "thermal_derate", "power_limited", "cap", "g_loc"):
                 events.append(self.event(tick, r, session=self.pilot.owner))
+        if self.systems.g_loc_active:
+            self.add_alert(tick, "CRITICAL", "g_loc", "Crew G-LOC: main drive throttled for recovery")
+        elif self.systems.crew_stress >= 0.75:
+            self.add_alert(tick, "WARNING", "g_stress_high", f"High-G crew stress {self.systems.crew_stress * 100:.0f}% — trim burn")
         self.reasons = reasons
 
         contract_res = self.sector.evaluate_contracts(tick, DT, self.docking, self.tether, world.contacts, self.motion)
@@ -823,6 +946,8 @@ class ShipActor:
             "draft_plans": dict(self.draft_plans),
             "gravity_sources": [g.to_dict() for g in world.gravity_sources],
             "berth_ids": list(self.sector.berth_ids),
+            "fleet_order": self.fleet_order,
+            "fleet_order_target": self.fleet_order_target,
         }
         snap.update(self.systems.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
@@ -868,6 +993,11 @@ class ShipActor:
             "subsystems": {k: {"health": n.health, "status": n.status} for k, n in self.subsystems.nodes.items()},
             "active_berth_id": self.docking.berth.id if self.docking.berth else None,
             "dock_latched": self.docking.latched,
+            "crew_stress": self.systems.crew_stress,
+            "g_loc_active": self.systems.g_loc_active,
+            "active_patch": dict(self.systems.active_patch) if self.systems.active_patch else None,
+            "fleet_order": self.fleet_order,
+            "fleet_order_target": self.fleet_order_target,
             "completed_contracts": list(self.sector.completed_contracts),
             "active_contract_id": self.sector.active_contract_id,
             "contracts": self.sector.contracts,
@@ -920,6 +1050,11 @@ class ShipActor:
         self.systems.sensors_online = bool(data.get("sensors_online", True))
         self.systems.sas_enabled = bool(data.get("sas_enabled", True))
         self.systems.overdrive = bool(data.get("overdrive", False))
+        self.systems.crew_stress = float(data.get("crew_stress", 0.0))
+        self.systems.g_loc_active = bool(data.get("g_loc_active", False))
+        self.systems.active_patch = dict(data["active_patch"]) if data.get("active_patch") else None
+        self.fleet_order = str(data.get("fleet_order", "MANUAL"))
+        self.fleet_order_target = data.get("fleet_order_target")
         self.systems.set_bus_split(data["bus_split"])
         self.systems.pd_ammo = int(data["pd_ammo"])
         self.systems.pd_capacitor_mj = float(data.get("pd_capacitor_mj", self.systems.pd_capacitor_mj))

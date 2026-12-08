@@ -12,7 +12,7 @@ KEYFRAME_INTERVAL = 60
 V3_STATIC_SCENARIO_KEYS = ("fixture", "seed", "gravity_sources", "berth_ids", "fleet_ids")
 V3_STATIC_SHIP_KEYS = (
     "hull_id", "role_class", "faction", "enabled_seats", "solo_mode",
-    "dry_mass_kg", "t_warn_k", "t_trip_k", "heatsink_max_k",
+    "dry_mass_kg", "main_max_n", "t_warn_k", "t_trip_k", "heatsink_max_k",
     "tether_max_n", "weapon_mount", "weapon_gimbal_deg", "torpedo_ammo_cap", "physics_model",
 )
 V3_DELTA_HEADER_KEYS = frozenset({"v", "type", "epoch", "session", "tick", "revision", "ship_id", "keyframe"})

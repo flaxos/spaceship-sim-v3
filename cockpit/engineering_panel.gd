@@ -12,6 +12,7 @@ var _temp_lbl: Label
 var _banks_lbl: Label
 var _standby_lbl: Label
 var _dock_svc_lbl: Label
+var _patch_lbl: Label
 var _claim_btn: Button
 var _overdrive_btn: Button
 var _reactor_cap := 1.0
@@ -180,6 +181,21 @@ func _ready() -> void:
 		sbtn.pressed.connect(func() -> void: service_requested.emit(svc_act))
 		svc_row.add_child(sbtn)
 
+	_patch_lbl = Label.new()
+	_patch_lbl.text = "FIELD PATCH: READY (DAMAGED UP TO 75% · DESTROYED REQUIRES DOCK)"
+	_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+	vbox.add_child(_patch_lbl)
+
+	var patch_row := HBoxContainer.new()
+	patch_row.add_theme_constant_override("separation", 4)
+	vbox.add_child(patch_row)
+	for p_pair in [["DA", "drive_a"], ["DB", "drive_b"], ["RC", "reactor"], ["RD", "radiators"], ["SN", "sensors"], ["PD", "pd_turret"], ["CS", "rcs_quad"]]:
+		var pbtn := Button.new()
+		pbtn.text = "PT %s" % p_pair[0]
+		var pkey: String = p_pair[1]
+		pbtn.pressed.connect(func() -> void: engineering_requested.emit("field_patch", {"target": pkey}))
+		patch_row.add_child(pbtn)
+
 
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
@@ -233,3 +249,23 @@ func update_state(snapshot: Dictionary) -> void:
 			_dock_svc_lbl.text = "BERTH SERVICES READY AT %s:" % str(snapshot.get("berth_id", "BERTH")).to_upper()
 		else:
 			_dock_svc_lbl.text = "BERTH SERVICES (%s · LATCH TO SERVICE):" % dst
+	if _patch_lbl != null:
+		var patch_v: Variant = snapshot.get("active_patch")
+		if patch_v is Dictionary:
+			_patch_lbl.text = "FIELD PATCH: %s (%dt REMAINING)" % [str(patch_v.get("target", "")).to_upper(), int(patch_v.get("ticks_left", 0))]
+			_patch_lbl.add_theme_color_override("font_color", Color("ffb275"))
+		else:
+			var dmg_list := PackedStringArray()
+			var subs_v: Variant = snapshot.get("subsystems")
+			if subs_v is Dictionary:
+				for sk in subs_v:
+					var sdict: Dictionary = subs_v[sk]
+					var st := str(sdict.get("status", "NOMINAL"))
+					if st in ["DEGRADED", "OFFLINE"] or (st == "NOMINAL" and float(sdict.get("health", 1.0)) < 0.749):
+						dmg_list.push_back(str(sk).to_upper())
+			if not dmg_list.is_empty():
+				_patch_lbl.text = "FIELD PATCH READY (%s · CAP 75%%)" % ", ".join(dmg_list)
+				_patch_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+			else:
+				_patch_lbl.text = "FIELD PATCH: NOMINAL (DESTROYED REQUIRES DOCK)"
+				_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))

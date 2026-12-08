@@ -45,6 +45,9 @@ var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
 var _tones: Dictionary = {}
 var _jitter_phase := 0.0
+var _fx_beam: MeshInstance3D
+var _fx_mat: StandardMaterial3D
+var _fx_ticks := 0
 
 
 func _ready() -> void:
@@ -157,6 +160,10 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_tether_beam(pose, snapshot)
 		_update_contact_marker(pose, snapshot)
 		_update_projectiles(pose, snapshot)
+	if _fx_ticks > 0:
+		_fx_ticks -= 1
+	if _fx_beam != null:
+		_fx_beam.visible = _fx_ticks > 0
 	_update_drive_audio(snapshot)
 	update_monitors(snapshot)
 	instruments.update_flight(pose, snapshot, local)
@@ -176,6 +183,24 @@ func update_monitors(snapshot: Dictionary) -> void:
 		_ops_screen_panel.update_state(snapshot)
 	if _shipos_screen_panel != null:
 		_shipos_screen_panel.update_state(snapshot)
+
+
+func trigger_fx(reason: String) -> void:
+	if _fx_beam == null or _fx_mat == null:
+		return
+	match reason:
+		"railgun_fired":
+			_fx_mat.albedo_color = Color("fff1b9")
+			_fx_ticks = 6
+		"torpedo_launched":
+			_fx_mat.albedo_color = Color("ffb275")
+			_fx_ticks = 10
+		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
+			_fx_mat.albedo_color = Color("8de4dd")
+			_fx_ticks = 8
+		_:
+			return
+	_fx_beam.visible = true
 
 
 func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
@@ -641,6 +666,24 @@ func _make_ship_and_contact() -> void:
 	_rcs_jets["ventral"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.7, 0.14), Vector3(0.0, -0.85, -1.2), Color("8de4dd"))
 	for j in _rcs_jets.values():
 		j.visible = false
+
+	var fx_mesh := CylinderMesh.new()
+	fx_mesh.top_radius = 0.08
+	fx_mesh.bottom_radius = 0.24
+	fx_mesh.height = 18.0
+	_fx_mat = StandardMaterial3D.new()
+	_fx_mat.albedo_color = Color("fff1b9")
+	_fx_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_fx_beam = MeshInstance3D.new()
+	_fx_beam.mesh = fx_mesh
+	_fx_beam.rotation.x = PI / 2.0
+	_fx_beam.position = Vector3(0.0, -0.35, -10.5)
+	_fx_beam.material_override = _fx_mat
+	_fx_beam.visible = false
+	if _camera != null:
+		_camera.add_child(_fx_beam)
+	else:
+		add_child(_fx_beam)
 
 	var target := BoxMesh.new()
 	target.size = Vector3(3.2, 2.2, 6.0)

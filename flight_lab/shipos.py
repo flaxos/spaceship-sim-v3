@@ -8,8 +8,8 @@ HELP_TEXT = (
     "fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
-    "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | "
-    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | torpedo [target] | chaff"
+    "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
+    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
 )
 
 
@@ -132,6 +132,10 @@ def parse_line(line):
         return ("ops", {"action": "launch_countermeasure", "params": {}}, "ops")
     if cmd in ("torpedo", "torp") and len(args) <= 1:
         return ("ops", {"action": "launch_torpedo", "params": {"target_id": args[0] if args else None}}, "ops")
+    if cmd == "patch" and len(args) == 1:
+        return ("engineering", {"action": "field_patch", "params": {"target": args[0].lower()}}, "engineering")
+    if cmd == "wingman" and len(args) in (2, 3):
+        return ("ops", {"action": "fleet_order", "params": {"ship_id": args[0], "order": args[1].upper(), "target_id": args[2] if len(args) == 3 else None}}, "ops")
     if cmd == "say" and args:
         raw_tail = line.strip()[len(tokens[0]):].strip()
         if not raw_tail or len(raw_tail) > 160:
@@ -235,6 +239,17 @@ def parse_phrase(line):
                     "summary": f"Engineering standby -> {pol}",
                 })
                 matched = True
+        m_pat = re.search(r"(?:field\s+patch|field\s+repair|patch)\s+(drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad)", low)
+        if m_pat:
+            sub_k = m_pat.group(1)
+            actions.append({
+                "kind": "engineering",
+                "action": "field_patch",
+                "params": {"target": sub_k},
+                "required_seat": "engineering",
+                "summary": f"Field patch {sub_k}",
+            })
+            matched = True
 
         # Ops tactical & sensor phrases
         if any(k in low for k in ("go silent", "silent coast", "run silent")):

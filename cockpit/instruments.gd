@@ -47,6 +47,7 @@ func _draw() -> void:
 	var dashboard_y := view.y - 224.0
 	var hud_online: bool = _snapshot.get("hud_bus_online", true)
 	_cockpit_frame(view, dashboard_y)
+	_draw_g_stress_vignette(view)
 	_header(view.x)
 	if hud_online:
 		_sight(view, dashboard_y)
@@ -68,6 +69,25 @@ func _draw() -> void:
 	if token != _last_shown:
 		_last_shown = token
 		telemetry_drawn.emit(_snapshot)
+
+
+func _draw_g_stress_vignette(view: Vector2) -> void:
+	if _snapshot.get("v", 1) < 2:
+		return
+	var stress: float = float(_snapshot.get("crew_stress", 0.0))
+	var g_loc: bool = bool(_snapshot.get("g_loc_active", false))
+	if not g_loc and stress < 0.75:
+		return
+	var alpha := 0.34 if g_loc else clampf((stress - 0.75) * 1.1, 0.08, 0.24)
+	var band := 26.0 if g_loc else 18.0
+	var tint := Color(WARNING.r, WARNING.g, WARNING.b, alpha) if g_loc else Color(AMBER.r, AMBER.g, AMBER.b, alpha)
+	draw_rect(Rect2(0.0, 0.0, view.x, band), tint, true)
+	draw_rect(Rect2(0.0, view.y - band, view.x, band), tint, true)
+	draw_rect(Rect2(0.0, band, band, view.y - band * 2.0), tint, true)
+	draw_rect(Rect2(view.x - band, band, band, view.y - band * 2.0), tint, true)
+	if g_loc:
+		_round_panel(Rect2(view.x * 0.5 - 165.0, 88.0, 330.0, 26.0), PANEL, 6)
+		_label("G-LOC THRESHOLD · DRIVE THROTTLED TO 25%", Vector2(view.x * 0.5 - 150.0, 105.0), 11, WARNING, true)
 
 
 func _hud_blackout(view: Vector2, dashboard_y: float) -> void:
@@ -512,15 +532,19 @@ func _drive_panel(at: Vector2, width: float) -> void:
 	_label(reason, at + Vector2(17, 146), 13, WARNING if delivered + 0.001 < requested or _snapshot.get("thermal_trip", false) else AMBER, true, width - 28)
 	if _snapshot.get("v", 1) >= 2:
 		var temp_k: float = _snapshot.get("drive_temp_k", 300.0)
-		var temp_col := WARNING if temp_k >= _snapshot.get("t_warn_k", 650.0) else MUTED
+		var stress: float = float(_snapshot.get("crew_stress", 0.0))
+		var g_loc: bool = bool(_snapshot.get("g_loc_active", false))
+		var temp_col := WARNING if (g_loc or stress >= 0.75 or temp_k >= _snapshot.get("t_warn_k", 650.0)) else (AMBER if stress >= 0.50 else MUTED)
 		var g_val: float = _snapshot.get("accel_g", 0.0)
 		var rad_s := "" if _snapshot.get("radiator_deployed", true) else " RAD:RET"
-		_label("FUEL %.1fkg (dV %.0f)  TEMP %.0fK%s  %.2fG  BUS %.0f%%" % [
+		var stress_s := " G-LOC" if g_loc else (" STR %.0f%%" % [stress * 100.0] if stress >= 0.15 else "")
+		_label("FUEL %.0fkg (dV %.0f) %.0fK%s %.2fG%s BUS %.0f%%" % [
 			_snapshot.get("main_fuel_kg", 0.0),
 			_snapshot.get("remaining_dv_mps", 0.0),
 			temp_k,
 			rad_s,
 			g_val,
+			stress_s,
 			_snapshot.get("reactor_cap", 1.0) * 100.0,
 		], at + Vector2(17, 172), 10, temp_col, true, width - 28)
 	else:
@@ -536,10 +560,12 @@ func _motion_panel(at: Vector2, width: float) -> void:
 	_label("RANGE", at + Vector2(17, 99), 11, MUTED, true)
 	_label("RELATIVE SPEED", at + Vector2(17, 126), 11, MUTED, true)
 	_label("CLOSING RATE", at + Vector2(width * 0.53, 126), 11, MUTED, true)
+	var closing_mps: float = float(_snapshot.get("closing_mps", 0.0))
 	_label(_value("speed_mps", "%.2f m/s", _snapshot.get("speed_mps", 0)), at + Vector2(16, 153), 20, TEAL, true)
-	_label(_value("closing_mps", "%+.2f m/s", _snapshot.get("closing_mps", 0)), at + Vector2(width * 0.53, 153), 20, AMBER, true)
+	_label(_value("closing_mps", "%+.2f m/s", closing_mps), at + Vector2(width * 0.53, 153), 20, AMBER, true)
 	var dock_state := str(_snapshot.get("dock_state", "FREE"))
 	var tether_state := str(_snapshot.get("tether_state", "FREE"))
+	var berth_id: Variant = _snapshot.get("berth_id")
 	if tether_state != "FREE":
 		_label("TETHER %s  ·  TENS %.0f / %.0f N" % [
 			tether_state, float(_snapshot.get("tether_tension_n", 0.0)), float(_snapshot.get("tether_max_n", 450.0)),
@@ -549,16 +575,26 @@ func _motion_panel(at: Vector2, width: float) -> void:
 		_label("SERVICE %s (%ds) · HARD LATCH" % [
 			str(svc.get("kind", "")).to_upper(), int(ceili(float(svc.get("ticks_left", 0)) / 60.0)),
 		], at + Vector2(17, 172), 10, TEAL, true, width - 28)
-	elif _snapshot.get("active_contract_id") != null:
-		_label("CONTRACT: %s · CRUISE %dx" % [
-			str(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
-		], at + Vector2(17, 172), 10, AMBER if int(_snapshot.get("cruise_rate", 1)) > 1 else LAVENDER, true, width - 28)
-	elif _snapshot.get("berth_id") != null and (range_m <= 150.0 or dock_state != "FREE"):
+	elif berth_id != null and (range_m <= 150.0 or dock_state != "FREE"):
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
 		_label("DOCK %s · LAT %.2fm · ANG %.1f°" % [
 			dock_state, float(dm.get("lateral_m", 0.0)), float(dm.get("angle_deg", 0.0)),
 		], at + Vector2(17, 172), 10, TEAL if ok or dock_state == "HARD_LATCH" else AMBER, true, width - 28)
+	elif _snapshot.get("v", 1) >= 2 and closing_mps > 2.0 and dock_state != "HARD_LATCH":
+		# Client-side Brachistochrone turn-over stopping estimate using static main_max_n & mass_kg
+		var mass_kg := maxf(float(_snapshot.get("mass_kg", 1000.0)), 1.0)
+		var max_n := float(_snapshot.get("main_max_n", 420.0))
+		var a_brake := maxf(max_n / mass_kg, 0.05)
+		var d_stop := (closing_mps * closing_mps) / (2.0 * a_brake)
+		if range_m <= d_stop * 1.15:
+			_label("BRK %.0fm · FLIP & BRAKE!" % d_stop, at + Vector2(17, 172), 10, WARNING, true, width - 28)
+		else:
+			_label("BRK %.0fm · MRG %+.0fm · FLIP" % [d_stop, range_m - d_stop], at + Vector2(17, 172), 10, AMBER if range_m <= d_stop * 1.6 else TEAL, true, width - 28)
+	elif _snapshot.get("active_contract_id") != null:
+		_label("CONTRACT: %s · CRUISE %dx" % [
+			str(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
+		], at + Vector2(17, 172), 10, AMBER if int(_snapshot.get("cruise_rate", 1)) > 1 else LAVENDER, true, width - 28)
 	else:
 		_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
 
