@@ -1,6 +1,6 @@
 # Sprint 16 · Opt-In Google Antigravity SDK Advisory Bridge & External TCP AI Crewmate Sidecar
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT SMOKE VERIFICATION (`Horizon Stage 8`; opt-in lazy-imported Google Antigravity SDK backend for `nl_bridge` structured `draft_plan` proposals alongside a standalone `Engineering`/`Ops` TCP crewmate agent connected exclusively via `ShipOSClient`, keeping core Python/Godot dependencies at zero per [DECISIONS.md](DECISIONS.md) `ADR-020` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
+Status: **CLEAN-COMMIT VERIFIED ON `b62341d` (`87` unit tests + `test_cockpit.gd` + all 7 native headless smoke suites PASS with `clean_worktree: true`; live Gemini/Ollama Antigravity SDK UAT, human playtesting, graphical `--approach`, HOTAS & independent Astra review remain `NOT RUN / PENDING`; zero-dependency stdlib core preserved per [DECISIONS.md](DECISIONS.md) `ADR-020` & [HORIZON_ARCHITECTURE.md](HORIZON_ARCHITECTURE.md)).**
 
 ## 1. Outcome & Scope
 Integrate the Google Antigravity (`google-antigravity`) Python SDK cleanly at the external advisory & crewmate boundary without introducing mandatory runtime dependencies, mutating simulation ticks, bypassing seat authority, or breaking Wire `v=1`/`v=2`/`v=3` and deterministic offline replay:
