@@ -262,3 +262,87 @@ class WireV3AndNlBridgeTests(unittest.TestCase):
             finally:
                 cli.close()
                 th.join(timeout=3.0)
+
+    def test_multiship_interleaved_acks_routed_to_owning_session(self):
+        sim = Simulation("skirmish_pvp_01", epoch="ackroute", solo_mode=True)
+        with FlightServer(sim, port=0, wire_version=VERSION_V3) as srv:
+            port = srv.address[1]
+            sock_a = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+            sock_b = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+            sock_a.settimeout(0.2)
+            sock_b.settimeout(0.2)
+            buf_a, buf_b = LineBuffer(), LineBuffer()
+
+            def _drain(sock, buf):
+                out = []
+                while True:
+                    try:
+                        data = sock.recv(16384)
+                    except TimeoutError:
+                        break
+                    if not data:
+                        break
+                    for rec, _ in buf.feed(data):
+                        out.append(rec)
+                return out
+
+            try:
+                frames_a, frames_b = [], []
+                deadline = time.monotonic() + 2.0
+                while (len(frames_a) < 2 or len(frames_b) < 2) and time.monotonic() < deadline:
+                    srv._poll(0.02)
+                    frames_a.extend(_drain(sock_a, buf_a))
+                    frames_b.extend(_drain(sock_b, buf_b))
+                sess_a = next(r["session"] for r in frames_a if r.get("type") == "hello")
+                sess_b = next(r["session"] for r in frames_b if r.get("type") == "hello")
+
+                # Bind sock_b to opfor_corvette while sock_a stays on rocinante.
+                sock_b.sendall(send_frame({
+                    "v": VERSION_V3, "type": "select_ship", "epoch": sim.epoch,
+                    "session": sess_b, "seq": 1, "seen_tick": sim.tick, "ship_id": "opfor_corvette",
+                }))
+                for _ in range(3):
+                    srv._poll(0.01)
+                    srv._advance(time.monotonic(), 0.0)
+                    srv._poll(0.01)
+                _drain(sock_a, buf_a)
+                _drain(sock_b, buf_b)
+
+                # Interleave same-tick commands across two ships in exact arrival order:
+                # roci(seq=1), opfor(seq=2), roci(seq=2), opfor(seq=3), roci(seq=3).
+                # Simulation resolves per ship, reordering acks relative to arrival.
+                interleaved = [
+                    (sock_a, {"v": VERSION_V3, "type": "claim", "epoch": sim.epoch,
+                              "session": sess_a, "seq": 1, "seen_tick": sim.tick, "seat": "helm"}),
+                    (sock_b, {"v": VERSION_V3, "type": "claim", "epoch": sim.epoch,
+                              "session": sess_b, "seq": 2, "seen_tick": sim.tick, "seat": "helm"}),
+                    (sock_a, {"v": VERSION_V3, "type": "input", "epoch": sim.epoch,
+                              "session": sess_a, "seq": 2, "seen_tick": sim.tick,
+                              "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}),
+                    (sock_b, {"v": VERSION_V3, "type": "input", "epoch": sim.epoch,
+                              "session": sess_b, "seq": 3, "seen_tick": sim.tick,
+                              "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}),
+                    (sock_a, {"v": VERSION_V3, "type": "arm", "epoch": sim.epoch,
+                              "session": sess_a, "seq": 3, "seen_tick": sim.tick,
+                              "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}),
+                ]
+                for idx, (sock, payload) in enumerate(interleaved, start=1):
+                    sock.sendall(send_frame(payload))
+                    deadline = time.monotonic() + 1.0
+                    while len(srv.pending) < idx and time.monotonic() < deadline:
+                        srv._poll(0.005)
+                self.assertEqual([p.session for p in srv.pending], [sess_a, sess_b, sess_a, sess_b, sess_a])
+
+                srv._advance(time.monotonic(), 0.0)
+                for _ in range(4):
+                    srv._poll(0.01)
+
+                acks_a = [r for r in _drain(sock_a, buf_a) if r.get("type") == "ack"]
+                acks_b = [r for r in _drain(sock_b, buf_b) if r.get("type") == "ack"]
+                self.assertEqual({a["seq"] for a in acks_a}, {1, 2, 3})
+                self.assertEqual({a["seq"] for a in acks_b}, {2, 3})
+                self.assertTrue(all(a["session"] == sess_a for a in acks_a), f"Misrouted acks on sock_a: {acks_a}")
+                self.assertTrue(all(a["session"] == sess_b for a in acks_b), f"Misrouted acks on sock_b: {acks_b}")
+            finally:
+                sock_a.close()
+                sock_b.close()

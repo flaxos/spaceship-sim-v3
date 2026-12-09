@@ -524,21 +524,20 @@ class FlightServer:
         ) or any(item.wire_rejection is not None for item in pending)
         publish = urgent or tick % PUBLICATION_TICKS == 0
         current = self.flight.snapshot() if publish or self.trace is not None else None
-        engine_acks = iter(acks)
         wire_acks = []
         for item in pending:
-            if item.wire_rejection is None:
-                if item.record.get("type") == "nl_result":
-                    continue
-                ack = next(engine_acks)
-            else:
+            if item.wire_rejection is not None:
                 ack = {
                     "v": self.version, "type": "ack", "epoch": self.flight.epoch, "session": item.session,
                     "seq": item.record["seq"], "request_type": item.record["type"], "tick": tick,
                     "revision": current["revision"], "status": "denied", "reason": item.wire_rejection,
                 }
                 wire_acks.append(ack)
-            peer = self.peers.get(item.session)
+                peer = self.peers.get(item.session)
+                if peer is not None:
+                    self._queue(peer, self._stamp_v(ack))
+        for ack in acks:
+            peer = self.peers.get(ack.get("session"))
             if peer is not None:
                 self._queue(peer, self._stamp_v(ack))
         has_fleet = len(getattr(self.flight, "ships", ())) > 1 and hasattr(self.flight, "peer_ship")
