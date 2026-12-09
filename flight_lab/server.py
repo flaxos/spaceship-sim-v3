@@ -228,6 +228,7 @@ class FlightServer:
         jobs = getattr(self.flight, "pending_nl_jobs", None)
         if not jobs or self._nl_executor is None:
             return
+        nl_advisor = getattr(self.async_nl_translator, "advisor_name", "nl_bridge")
         while jobs:
             job = jobs.pop(0)
             if len(self._nl_futures) >= 8:
@@ -238,6 +239,7 @@ class FlightServer:
                         "epoch": self.flight.epoch, "session": job["session"],
                         "seq": job["seq"], "ship_id": job["ship_id"],
                         "prompt": job["prompt"], "actions": None, "error": "nl_queue_full",
+                        "advisor": nl_advisor,
                     },
                     None, None,
                 ))
@@ -248,6 +250,7 @@ class FlightServer:
     def _collect_nl_results(self):
         if not self._nl_futures:
             return
+        nl_advisor = getattr(self.async_nl_translator, "advisor_name", "nl_bridge")
         remaining = deque()
         while self._nl_futures:
             job, fut = self._nl_futures.popleft()
@@ -268,6 +271,7 @@ class FlightServer:
                     "epoch": self.flight.epoch, "session": job["session"],
                     "seq": job["seq"], "ship_id": job["ship_id"],
                     "prompt": job["prompt"], "actions": actions, "error": error,
+                    "advisor": nl_advisor,
                 },
                 None, None,
             ))
@@ -604,7 +608,7 @@ def main():
     from contextlib import ExitStack
 
     from .engine import Flight
-    from .nl_bridge import HttpJsonTranslator
+    from .nl_bridge import create_nl_translator
     from .simulation import Simulation
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -619,9 +623,13 @@ def main():
     parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
     parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http", help="advisory ShipOS ask provider")
+    parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini", help="Antigravity SDK backend")
     parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
-    parser.add_argument("--nl-model", default="llama3.2", help="model name for local-LLM advisory endpoint")
-    parser.add_argument("--nl-timeout", type=float, default=3.0, help="HTTP timeout (s) for advisory translator")
+    parser.add_argument("--nl-model", default=None, help="model name for local-LLM or Antigravity advisory endpoint")
+    parser.add_argument("--nl-litert-model", help="local .litertlm checkpoint path when using --nl-backend litert")
+    parser.add_argument("--nl-vertex", action="store_true", help="use Gemini Enterprise Agent Platform (Vertex AI)")
+    parser.add_argument("--nl-timeout", type=float, default=3.0, help="timeout (s) for advisory translator")
     parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--trace", help="write a replayable JSON Lines record per tick")
     parser.add_argument("--stats", help="write a timing summary at shutdown")
@@ -648,9 +656,16 @@ def main():
             sector_save_path=args.sector_save,
         )
 
-    nl_translator = HttpJsonTranslator(
-        args.nl_endpoint, model=args.nl_model, timeout_s=args.nl_timeout, allow_remote=args.allow_remote_nl,
-    ) if args.nl_endpoint else None
+    nl_translator = create_nl_translator(
+        provider=args.nl_provider,
+        endpoint=args.nl_endpoint,
+        model=args.nl_model,
+        timeout_s=args.nl_timeout,
+        allow_remote=args.allow_remote_nl,
+        backend=args.nl_backend,
+        litert_model_path=args.nl_litert_model,
+        vertex=args.nl_vertex,
+    ) if (args.nl_endpoint or args.nl_provider == "antigravity") else None
 
     with ExitStack() as resources:
         trace = resources.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None

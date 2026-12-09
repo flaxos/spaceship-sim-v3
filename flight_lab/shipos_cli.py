@@ -57,6 +57,24 @@ class ShipOSClient:
         while not pred():
             self._pump_once()
 
+    def poll(self, timeout=0.05):
+        """Drain waiting telemetry/events bounded strictly by wall-clock timeout."""
+        prev = self.sock.gettimeout()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        try:
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    break
+                self.sock.settimeout(min(rem, 0.015))
+                try:
+                    self._pump_once()
+                except TimeoutError:
+                    break
+        finally:
+            self.sock.settimeout(prev)
+        return self.latest
+
     def send_auth(self, token):
         self.seq += 1
         self.sock.sendall(send_frame({
@@ -70,6 +88,7 @@ class ShipOSClient:
             raise PermissionError(f"auth denied: {ack['reason']}")
 
     def send_packet(self, kind, **fields):
+        self.poll(0.005)
         self.seq += 1
         req_seq = self.seq
         self.sock.sendall(send_frame({

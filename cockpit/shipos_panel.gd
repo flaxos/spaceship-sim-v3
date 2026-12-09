@@ -136,8 +136,10 @@ func update_state(snapshot: Dictionary) -> void:
 		_active_draft_id = int(draft.get("draft_id", 0))
 		var req: Array = draft.get("required_seats", [])
 		var blk: Array = draft.get("blocked_seats", [])
+		var adv := str(draft.get("advisor", ""))
+		var adv_s := (" [%s]" % adv.to_upper()) if (not adv.is_empty() and adv != "deterministic") else ""
 		var blk_s := (" · BLOCKED: " + ",".join(blk)) if not blk.is_empty() else ""
-		_draft_lbl.text = "DRAFT #%d: %s  [SEATS: %s%s]" % [_active_draft_id, str(draft.get("summary", "")), ",".join(req), blk_s]
+		_draft_lbl.text = "DRAFT #%d%s: %s  [SEATS: %s%s]" % [_active_draft_id, adv_s, str(draft.get("summary", "")), ",".join(req), blk_s]
 		_draft_box.visible = true
 	else:
 		_active_draft_id = null

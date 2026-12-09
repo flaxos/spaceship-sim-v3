@@ -267,13 +267,14 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(seen.draft == "cap power 60 and purge cooling", "ShipOS emits draft_requested on plan")
 	sp.update_state({
 		"chat_log": [{"id": 1, "seat": "ops", "text": "Target aligned"}],
-		"draft_plan": {"draft_id": 7, "summary": "Reactor cap 60%", "required_seats": ["engineering"], "blocked_seats": []},
+		"draft_plan": {"draft_id": 7, "advisor": "antigravity_sdk", "summary": "Reactor cap 60%", "required_seats": ["engineering"], "blocked_seats": []},
 		"alerts": [
 			{"id": 1, "severity": "WARNING", "code": "incoming_salvo", "text": "Incoming salvo from raider", "acked": false},
 			{"id": 2, "severity": "INFO", "code": "escort_pd", "text": "Escort intercepted salvo", "acked": false},
 		],
 	})
 	_check(sp._active_draft_id == 7 and sp._draft_box.visible, "ShipOS shows active draft banner")
+	_check("[ANTIGRAVITY_SDK]" in sp._draft_lbl.text, "ShipOS displays advisor tag in draft banner")
 	_check("2 UNREAD" in sp._alert_lbl.text, "ShipOS displays unread alert counter")
 	sp.update_state({"alerts": [{"id": 1, "acked": true}, {"id": 2, "acked": true}]})
 	_check("CLEAR" in sp._alert_lbl.text, "ShipOS updates alert badge to CLEAR when acknowledged")

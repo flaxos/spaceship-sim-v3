@@ -26,6 +26,15 @@ def summarize_bridge_context(snap):
                 "lock_quality": tr.get("lock_quality"),
                 "range_m": tr.get("range_m"),
             }
+    subsystems = {}
+    for k, v in (snap.get("subsystems") or {}).items():
+        if isinstance(v, dict):
+            subsystems[k] = {"status": v.get("status"), "health": v.get("health")}
+    unread_alerts = [
+        {"id": a.get("id"), "severity": a.get("severity"), "code": a.get("code"), "text": a.get("text")}
+        for a in (snap.get("alerts") or [])
+        if isinstance(a, dict) and not a.get("acked")
+    ][-4:]
     return {
         "ship_id": snap.get("ship_id"),
         "hull_id": snap.get("hull_id"),
@@ -42,6 +51,16 @@ def summarize_bridge_context(snap):
         "dock_state": snap.get("dock_state"),
         "cruise_rate": snap.get("cruise_rate"),
         "berth_ids": list(snap.get("berth_ids", ())),
+        "subsystems": subsystems,
+        "active_patch": snap.get("active_patch"),
+        "crew_stress": snap.get("crew_stress"),
+        "g_loc_active": bool(snap.get("g_loc_active", False)),
+        "railgun_ammo": snap.get("railgun_ammo"),
+        "torpedo_ammo": snap.get("torpedo_ammo"),
+        "cm_ammo": snap.get("cm_ammo"),
+        "fleet_ids": list(snap.get("fleet_ids", ())),
+        "fleet_order": snap.get("fleet_order"),
+        "unread_alerts": unread_alerts,
         "tracks": visible_tracks,
     }
 
@@ -72,6 +91,7 @@ def _extract_json_array(raw):
 class HttpJsonTranslator:
     """Opt-in stdlib HTTP translator for local Ollama (/api/chat) or OpenAI (/v1/chat/completions) servers."""
 
+    advisor_name = "nl_bridge"
     SYSTEM_PROMPT = (
         "Translate ship bridge intent into a JSON array of 1..8 actions using ONLY allowed kinds: "
         "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive|field_patch), "
@@ -80,7 +100,7 @@ class HttpJsonTranslator:
         "fire, sas, dock_latch, undock. Output strict JSON array with no prose."
     )
 
-    def __init__(self, endpoint, *, model="llama3.2", timeout_s=3.0, allow_remote=False):
+    def __init__(self, endpoint, *, model=None, timeout_s=3.0, allow_remote=False):
         parsed = urllib.parse.urlparse(str(endpoint))
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("invalid_nl_bridge_endpoint")
@@ -89,7 +109,7 @@ class HttpJsonTranslator:
         if not math.isfinite(float(timeout_s)) or float(timeout_s) <= 0.0:
             raise ValueError("invalid_nl_bridge_timeout")
         self.endpoint = str(endpoint)
-        self.model = str(model)
+        self.model = str(model or "llama3.2")
         self.timeout_s = float(timeout_s)
         self.allow_remote = bool(allow_remote)
 
@@ -238,6 +258,43 @@ def translate_intent(draft_id, prompt, held_seats, systems, *, context=None, tra
     if translator is None:
         actions = parse_phrase(prompt)
         return build_plan_from_actions(draft_id, prompt, actions, held_seats, systems, advisor="deterministic")
+    advisor = getattr(translator, "advisor_name", "nl_bridge")
     raw = translator(prompt.strip(), dict(context or {}))
     actions = validate_translator_actions(raw)
-    return build_plan_from_actions(draft_id, prompt, actions, held_seats, systems, advisor="nl_bridge")
+    return build_plan_from_actions(draft_id, prompt, actions, held_seats, systems, advisor=advisor)
+
+
+def create_nl_translator(
+    *,
+    provider="http",
+    endpoint=None,
+    model=None,
+    timeout_s=3.0,
+    allow_remote=False,
+    backend="gemini",
+    litert_model_path=None,
+    vertex=False,
+    project=None,
+    location=None,
+):
+    """Instantiate an opt-in off-tick advisory translator cleanly."""
+    prov = str(provider).lower()
+    if prov == "http":
+        if not endpoint:
+            return None
+        return HttpJsonTranslator(endpoint, model=model, timeout_s=timeout_s, allow_remote=allow_remote)
+    if prov == "antigravity":
+        from .agy_bridge import AntigravityTranslator
+
+        return AntigravityTranslator(
+            backend=backend,
+            model=model,
+            endpoint=endpoint,
+            litert_model_path=litert_model_path,
+            vertex=vertex,
+            project=project,
+            location=location,
+            timeout_s=timeout_s,
+            allow_remote=allow_remote,
+        )
+    raise ValueError(f"unknown_nl_provider:{provider}")

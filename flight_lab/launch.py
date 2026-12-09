@@ -28,8 +28,20 @@ def launch(args):
             command.append("--crew")
         if args.wire_v3:
             command.append("--wire-v3")
+        if args.nl_provider != "http":
+            command.extend(["--nl-provider", args.nl_provider])
+        if args.nl_backend != "gemini":
+            command.extend(["--nl-backend", args.nl_backend])
         if args.nl_endpoint:
-            command.extend(["--nl-endpoint", args.nl_endpoint, "--nl-model", args.nl_model])
+            command.extend(["--nl-endpoint", args.nl_endpoint])
+        if args.nl_model:
+            command.extend(["--nl-model", args.nl_model])
+        if args.nl_litert_model:
+            command.extend(["--nl-litert-model", args.nl_litert_model])
+        if args.nl_vertex:
+            command.append("--nl-vertex")
+        if args.allow_remote_nl:
+            command.append("--allow-remote-nl")
         if args.join_token:
             command.extend(["--join-token", args.join_token])
         for flag, filename in (("--trace", args.server_trace), ("--stats", args.stats)):
@@ -90,8 +102,13 @@ def main():
     parser.add_argument("--join-token")
     parser.add_argument("--crew", action="store_true")
     parser.add_argument("--wire-v3", action="store_true")
+    parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http")
+    parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini")
     parser.add_argument("--nl-endpoint")
-    parser.add_argument("--nl-model", default="llama3.2")
+    parser.add_argument("--nl-model", default=None)
+    parser.add_argument("--nl-litert-model")
+    parser.add_argument("--nl-vertex", action="store_true")
+    parser.add_argument("--allow-remote-nl", action="store_true")
     parser.add_argument("--station", choices=["helm", "engineering", "ops"])
     parser.add_argument("--ship", help="initial ship_id to bind in multi-ship fleet scenarios")
     parser.add_argument("--server-trace")

@@ -8,7 +8,7 @@ import signal
 import sys
 
 from .engine import Flight
-from .nl_bridge import HttpJsonTranslator
+from .nl_bridge import create_nl_translator
 from .scenarios import VALID_SCENARIOS
 from .server import FlightServer
 from .simulation import Simulation
@@ -27,9 +27,13 @@ def main():
     parser.add_argument("--crew", action="store_true", help="enforce separate sessions per seat")
     parser.add_argument("--ceiling", type=float, default=1.0)
     parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http", help="advisory ShipOS ask provider")
+    parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini", help="Antigravity SDK backend")
     parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
-    parser.add_argument("--nl-model", default="llama3.2", help="model name for local-LLM advisory endpoint")
-    parser.add_argument("--nl-timeout", type=float, default=3.0, help="HTTP timeout (s) for advisory translator")
+    parser.add_argument("--nl-model", default=None, help="model name for local-LLM or Antigravity advisory endpoint")
+    parser.add_argument("--nl-litert-model", help="local .litertlm checkpoint path when using --nl-backend litert")
+    parser.add_argument("--nl-vertex", action="store_true", help="use Gemini Enterprise Agent Platform (Vertex AI)")
+    parser.add_argument("--nl-timeout", type=float, default=3.0, help="timeout (s) for advisory translator")
     parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--trace")
@@ -57,9 +61,16 @@ def main():
             sector_save_path=args.sector_save,
         )
 
-    nl_translator = HttpJsonTranslator(
-        args.nl_endpoint, model=args.nl_model, timeout_s=args.nl_timeout, allow_remote=args.allow_remote_nl,
-    ) if args.nl_endpoint else None
+    nl_translator = create_nl_translator(
+        provider=args.nl_provider,
+        endpoint=args.nl_endpoint,
+        model=args.nl_model,
+        timeout_s=args.nl_timeout,
+        allow_remote=args.allow_remote_nl,
+        backend=args.nl_backend,
+        litert_model_path=args.nl_litert_model,
+        vertex=args.nl_vertex,
+    ) if (args.nl_endpoint or args.nl_provider == "antigravity") else None
 
     with ExitStack() as stack:
         trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
@@ -81,12 +92,16 @@ def main():
         print(json.dumps(info), flush=True)
         token_flag = f" --token {token}" if token else ""
         ship_hint = f" [--ship <{'|'.join(fleet)}>]" if len(fleet) > 1 else ""
+        ai_hint = (
+            f"\n  AI Crewmate: python3 -m tools.agy_crew_agent --host {host} --port {port} --seat engineering{ship_hint}{token_flag}"
+            if ("engineering" in seats or "ops" in seats) else ""
+        )
         print(
             f"Host ready [{args.scenario}] on {host}:{port} (v={server.version}, ships: {', '.join(fleet)})\n"
             f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{ship_hint}{token_flag}\n"
             f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{ship_hint}{token_flag}\n"
             f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}\n"
-            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}",
+            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}{ai_hint}",
             file=sys.stderr, flush=True,
         )
         server.run(args.ticks)

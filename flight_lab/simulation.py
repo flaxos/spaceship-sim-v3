@@ -611,7 +611,7 @@ class Simulation:
                     actions_list.append((tship, [{
                         "kind": "nl_result", "session": sess, "seq": res.get("seq"),
                         "prompt": res.get("prompt", ""), "actions": res.get("actions"),
-                        "error": res.get("error"),
+                        "error": res.get("error"), "advisor": res.get("advisor", "nl_bridge"),
                     }]))
             return actions_list
 
@@ -940,7 +940,8 @@ class Simulation:
                         validated = validate_translator_actions(act.get("actions"))
                         draft = build_plan_from_actions(
                             ship.draft_seq + 1, act["prompt"], validated,
-                            ship.pilot.held_seats(sess), ship.systems, advisor="nl_bridge",
+                            ship.pilot.held_seats(sess), ship.systems,
+                            advisor=act.get("advisor") or "nl_bridge",
                         )
                     except ValueError as err:
                         events.append(ship.event(self.tick, "shipos_reply", session=sess, extra={
