@@ -1,6 +1,6 @@
 # Sprint 26 · Multi-Crewed Squadron Server, Match Lobby & Underway Tender Resupply (`ADR-030`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-030`; enables multiple human crews across 2–4 ships on one Fog-of-War server via an in-game Lobby, plus live ship-to-ship underway fuel, coolant, ammo & repair transfers).**
+Status: **IMPLEMENTED LOCALLY (`b997f3c`, verified through `7fc18ba` / `84540b2`) — AUTOMATED, HEADLESS 4-CLIENT `fleet_coop` SMOKE & WIRE `v=3` FOW ISOLATION PASS (`ADR-030`; HOTAS, Human UAT, Live SDK UAT & Astra review pending).**
 
 ## 1. Outcome & Scope
 Turn multi-ship co-op into a true signature *Expanse* experience where separate crewed ships depend on each other under combat pressure:

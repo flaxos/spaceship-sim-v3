@@ -1,6 +1,6 @@
 # Sprint 27 · `Command` Theater C2 Holotable & Symmetric `2v2` Multi-Crew Skirmish (`ADR-031`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-031`; adds Layer-3 Squadron Command & Control over Wire v=3 optical/radio datalinks plus full symmetric 2v2 multi-crewed ship skirmish validation).**
+Status: **IMPLEMENTED LOCALLY (`7104cc0`, `7fc18ba`, `84540b2`) — AUTOMATED, HEADLESS `2v2` SYMMETRIC `fleet-smoke` & DESKTOP VULKAN C2 VISUALS PASS (`ADR-031`; HOTAS, Human UAT, Live SDK UAT & Astra review pending).**
 
 ## 1. Outcome & Scope
 Give the Squadron Commander (or solo fleet skipper) real operational control across multiple player-crewed and AI ships without stripping individual Helmmates of agency:

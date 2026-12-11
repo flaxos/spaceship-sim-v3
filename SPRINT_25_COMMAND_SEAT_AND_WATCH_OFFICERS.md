@@ -1,6 +1,6 @@
 # Sprint 25 · 4th `Command` Station Seat & AI Watch-Officers per Seat (`ADR-029`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-029`; adds the 4th `command` station seat for tactical oversight, comms/IFF, DC/juice coordination, and autonomous per-seat AI watch-officers across empty stations on any ship).**
+Status: **IMPLEMENTED LOCALLY (`78813a3`, verified through `7fc18ba` / `84540b2`) — AUTOMATED, HEADLESS CREW/SCENARIO SMOKES & DESKTOP VULKAN VISUALS PASS (`ADR-029`; HOTAS, Human UAT, Live SDK UAT & Astra review pending).**
 
 ## 1. Outcome & Scope
 Allow solo players and 2–3 player partial crews to operate larger multi-station hulls seamlessly while carving out a genuine Command & Damage Control layer:
