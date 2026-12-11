@@ -2,6 +2,7 @@ extends Node3D
 
 const AssetLoader = preload("res://asset_loader.gd")
 const CombatVfx = preload("res://vfx/combat_vfx.gd")
+const SoundEngine = preload("res://sound_engine.gd")
 const PlumeShader = preload("res://shaders/epstein_plume.gdshader")
 const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
 const Instruments = preload("res://instruments.gd")
@@ -11,6 +12,7 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
 var combat_vfx: Node3D
+var sound_engine: Node
 var camera_mode := "HELM_COCKPIT"
 var selected_target_id := ""
 var freelook_yaw := 0.0
@@ -20,6 +22,7 @@ var _world_env: WorldEnvironment
 var _sun_light: DirectionalLight3D
 var _rim_light: DirectionalLight3D
 var _bridge_key_light: OmniLight3D
+var _bridge_alert_light: OmniLight3D
 var _beacon: Node3D
 var _berth: Node3D
 var _berth_drum: Node3D
@@ -132,9 +135,13 @@ func _ready() -> void:
 	instruments.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(instruments)
 	instruments.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sound_engine = SoundEngine.new()
+	add_child(sound_engine)
 	_player = AudioStreamPlayer.new()
+	_player.bus = "CockpitAlerts"
 	add_child(_player)
 	_drive_player = AudioStreamPlayer.new()
+	_drive_player.bus = "HullVibration"
 	_drive_player.stream = _drive_loop()
 	_drive_player.volume_db = -60.0
 	add_child(_drive_player)
@@ -228,13 +235,13 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_projectiles(pose, snapshot)
 		if combat_vfx != null:
 			combat_vfx.update_vfx(snapshot, pose)
-	if combat_vfx != null:
-		combat_vfx.update_vfx(snapshot, pose)
 	if _fx_ticks > 0:
 		_fx_ticks -= 1
 	if _fx_beam != null:
 		_fx_beam.visible = _fx_ticks > 0
 	_update_drive_audio(snapshot)
+	if sound_engine != null:
+		sound_engine.update_audio(snapshot)
 	update_monitors(snapshot)
 	instruments.update_flight(pose, snapshot, local)
 
@@ -258,6 +265,8 @@ func update_monitors(snapshot: Dictionary) -> void:
 func trigger_fx(reason: String) -> void:
 	if combat_vfx != null:
 		combat_vfx.trigger_fx(reason)
+	if sound_engine != null:
+		sound_engine.trigger_fx(reason)
 	if _fx_beam == null or _fx_mat == null:
 		return
 	match reason:
@@ -381,6 +390,28 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 	_set_annunciator("BREACH", breaches > 0 or fires > 0, Color("ff4c44"))
 	_set_annunciator("G-LOC", bool(snapshot.get("g_loc_active", false)) or float(snapshot.get("crew_stress", 0.0)) >= 0.7, Color("fd826b"))
 	_set_annunciator("RED", alert_c in ["YELLOW", "RED"], Color("ff3b30") if alert_c == "RED" else Color("ffb275"))
+	if _bridge_key_light != null:
+		if alert_c == "RED":
+			_bridge_key_light.light_color = Color("5a2832")
+			_bridge_key_light.light_energy = 0.65
+		elif alert_c == "YELLOW":
+			_bridge_key_light.light_color = Color("f2b370")
+			_bridge_key_light.light_energy = 1.05
+		else:
+			_bridge_key_light.light_color = Color("a7c6ee")
+			_bridge_key_light.light_energy = 1.45
+	if _bridge_alert_light != null:
+		if alert_c == "RED":
+			_bridge_alert_light.visible = true
+			_bridge_alert_light.light_color = Color("ff2e24")
+			_bridge_alert_light.light_energy = 1.2 + 0.5 * sin(_vfx_time * 5.0)
+		elif alert_c == "YELLOW":
+			_bridge_alert_light.visible = true
+			_bridge_alert_light.light_color = Color("ffb275")
+			_bridge_alert_light.light_energy = 0.75
+		else:
+			_bridge_alert_light.visible = false
+			_bridge_alert_light.light_energy = 0.0
 
 	var pdcs: Array = snapshot.get("pdc_turrets", [])
 	for i in range(_pdc_turret_nodes.size()):
@@ -714,6 +745,14 @@ func _make_cockpit_rig() -> void:
 	_bridge_key_light.light_energy = 1.45
 	_bridge_key_light.omni_range = 3.8
 	_cockpit_rig.add_child(_bridge_key_light)
+
+	_bridge_alert_light = OmniLight3D.new()
+	_bridge_alert_light.position = Vector3(0.0, 0.56, -0.70)
+	_bridge_alert_light.light_color = Color("ff2e24")
+	_bridge_alert_light.light_energy = 0.0
+	_bridge_alert_light.omni_range = 4.2
+	_bridge_alert_light.visible = false
+	_cockpit_rig.add_child(_bridge_alert_light)
 
 	if _bridge_corvette == null:
 		# Fallback pillars when GLB models are absent

@@ -937,5 +937,36 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._belt_multimesh.visible and fv._belt_multimesh.multimesh.instance_count == 240,
 		"Asteroid debris MultiMesh ring renders around gravity body")
 
+	# Sprint 30: 5 AudioServer buses, vacuum decompression CockpitAlerts LPF, suit/G-heartbeat & RED alert bridge light
+	_check(fv.sound_engine != null and fv.sound_engine.alert_lpf != null, "SoundEngine initializes AudioServer buses and CockpitAlerts LPF")
+	var bnames: Array[String] = fv.sound_engine.get_bus_names()
+	for expected_bus in ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]:
+		_check(expected_bus in bnames, "AudioServer exposes bus " + expected_bus)
+	var s30_press := s29_vfx.duplicate()
+	s30_press["compartments"] = {"breach_count": 0, "fire_count": 0, "mean_pressure_kpa": 101.3, "decks": [{"id": "bridge", "pressure_kpa": 101.3}]}
+	s30_press["alert_condition"] = "GREEN"
+	s30_press["accel_g"] = 0.2
+	s30_press["crew_stress"] = 0.0
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s30_press, s28_local
+	)
+	_check(fv.sound_engine.lpf_cutoff_hz >= 17500.0, "Pressurized 101.3 kPa bridge leaves CockpitAlerts LPF open (~18 kHz)")
+	_check(not fv._bridge_alert_light.visible and fv._bridge_key_light.light_color.b > 0.7, "GREEN alert sets calm slate bridge key lighting")
+	var s30_vac := s30_press.duplicate()
+	s30_vac["compartments"] = {"breach_count": 1, "fire_count": 0, "mean_pressure_kpa": 12.0, "decks": [{"id": "bridge", "pressure_kpa": 0.0}]}
+	s30_vac["alert_condition"] = "RED"
+	s30_vac["accel_g"] = 4.8
+	s30_vac["crew_stress"] = 0.85
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s30_vac, s28_local
+	)
+	_check(fv.sound_engine.lpf_cutoff_hz <= 400.0, "Bridge vacuum (0 kPa) sweeps CockpitAlerts LPF down to ~320 Hz")
+	_check(fv.sound_engine.suit_gain_db > -20.0 and fv.sound_engine.heartbeat_gain_db > -25.0,
+		"Vacuum decompression and 4.8G strain activate suit breathing and G-strain heartbeat")
+	_check(fv._bridge_alert_light.visible and fv._bridge_alert_light.light_color.r > 0.85,
+		"RED Battle-Stations alert activates crimson overhead bridge lighting")
+
 	await process_frame
 	fv.queue_free()

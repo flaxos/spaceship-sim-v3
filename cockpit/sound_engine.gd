@@ -1,0 +1,165 @@
+extends Node
+## Sprint 30 spatial audio & vacuum decompression acoustic engine.
+## Manages 5 AudioServer buses and sweeps CockpitAlerts low-pass cutoff with deck pressure_kpa.
+
+const BUS_NAMES := ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]
+
+var alert_lpf: AudioEffectLowPassFilter
+var pressure_kpa := 101.3
+var lpf_cutoff_hz := 18000.0
+var suit_gain_db := -60.0
+var heartbeat_gain_db := -60.0
+var hull_hum_db := -60.0
+var alert_condition := "GREEN"
+var last_cue := ""
+
+var _hum_player: AudioStreamPlayer
+var _suit_player: AudioStreamPlayer
+var _heart_player: AudioStreamPlayer
+var _fx_players: Dictionary = {}
+var _prev_alert := "GREEN"
+
+
+func _ready() -> void:
+	_ensure_buses()
+	_hum_player = _make_loop_player("res://assets/audio/epstein_hum.wav", "HullVibration")
+	_suit_player = _make_loop_player("res://assets/audio/suit_breath.wav", "SuitAndRadio")
+	_heart_player = _make_loop_player("res://assets/audio/heartbeat_g.wav", "SuitAndRadio")
+	for k in [
+		["railgun_fired", "res://assets/audio/railgun_thump.wav", "HullVibration"],
+		["pdc_strafe", "res://assets/audio/pdc_burst.wav", "HullVibration"],
+		["pd_intercept", "res://assets/audio/pdc_burst.wav", "HullVibration"],
+		["escort_pd_intercept", "res://assets/audio/pdc_burst.wav", "HullVibration"],
+		["npc_pd_intercept", "res://assets/audio/pdc_burst.wav", "HullVibration"],
+		["torpedo_launched", "res://assets/audio/torp_launch.wav", "HullVibration"],
+		["hull_impact", "res://assets/audio/hull_impact.wav", "HullVibration"],
+		["rcs", "res://assets/audio/rcs_hiss.wav", "HullVibration"],
+		["alert_klaxon", "res://assets/audio/alert_klaxon.wav", "CockpitAlerts"],
+	]:
+		var p := AudioStreamPlayer.new()
+		p.bus = str(k[2])
+		p.stream = _load_wav(str(k[1]), false)
+		add_child(p)
+		_fx_players[str(k[0])] = p
+
+
+func _ensure_buses() -> void:
+	for bname in BUS_NAMES:
+		if bname == "Master":
+			continue
+		if AudioServer.get_bus_index(bname) == -1:
+			var idx := AudioServer.bus_count
+			AudioServer.add_bus(idx)
+			AudioServer.set_bus_name(idx, bname)
+			AudioServer.set_bus_send(idx, "Master")
+	var alerts_idx := AudioServer.get_bus_index("CockpitAlerts")
+	if alerts_idx != -1:
+		alert_lpf = null
+		for i in range(AudioServer.get_bus_effect_count(alerts_idx)):
+			var fx := AudioServer.get_bus_effect(alerts_idx, i)
+			if fx is AudioEffectLowPassFilter:
+				alert_lpf = fx as AudioEffectLowPassFilter
+				break
+		if alert_lpf == null:
+			alert_lpf = AudioEffectLowPassFilter.new()
+			alert_lpf.cutoff_hz = 18000.0
+			AudioServer.add_bus_effect(alerts_idx, alert_lpf, 0)
+
+
+func _load_wav(res_path: String, looped: bool) -> AudioStreamWAV:
+	if not FileAccess.file_exists(res_path):
+		return null
+	var abs_p := ProjectSettings.globalize_path(res_path)
+	var wav := AudioStreamWAV.load_from_file(abs_p)
+	if wav != null and looped:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		var sample_count: int = wav.data.size() / 2
+		if sample_count > 0:
+			wav.loop_end = sample_count
+	return wav
+
+
+func _make_loop_player(res_path: String, bus_name: String) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.bus = bus_name
+	p.volume_db = -60.0
+	p.stream = _load_wav(res_path, true)
+	add_child(p)
+	return p
+
+
+func get_bus_names() -> Array[String]:
+	var out: Array[String] = []
+	for i in range(AudioServer.bus_count):
+		out.push_back(AudioServer.get_bus_name(i))
+	return out
+
+
+func _bridge_pressure_kpa(snapshot: Dictionary) -> float:
+	var comps: Variant = snapshot.get("compartments")
+	if not (comps is Dictionary):
+		return 101.3
+	var cdict := comps as Dictionary
+	var decks: Variant = cdict.get("decks")
+	if decks is Array:
+		for d in (decks as Array):
+			if d is Dictionary and str((d as Dictionary).get("id", "")) == "bridge":
+				return float((d as Dictionary).get("pressure_kpa", 101.3))
+	return float(cdict.get("mean_pressure_kpa", 101.3))
+
+
+func update_audio(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	pressure_kpa = clampf(_bridge_pressure_kpa(snapshot), 0.0, 120.0)
+	# Sweep CockpitAlerts LPF cutoff from 18000 Hz (>= 80 kPa) down to 320 Hz (<= 5 kPa vacuum).
+	var t_atmo := clampf((pressure_kpa - 5.0) / 75.0, 0.0, 1.0)
+	lpf_cutoff_hz = lerpf(320.0, 18000.0, t_atmo * t_atmo)
+	if alert_lpf != null:
+		alert_lpf.cutoff_hz = lpf_cutoff_hz
+
+	var delivered := float(snapshot.get("delivered", 0.0))
+	hull_hum_db = lerpf(-28.0, -6.0, delivered) if delivered > 0.01 else -60.0
+
+	alert_condition = str(snapshot.get("alert_condition", "GREEN"))
+	var vac_mode := pressure_kpa < 25.0
+	suit_gain_db = -14.0 if vac_mode else (-22.0 if alert_condition == "RED" else -60.0)
+
+	var accel_g := absf(float(snapshot.get("accel_g", 0.0)))
+	var stress := float(snapshot.get("crew_stress", 0.0))
+	var g_loc := bool(snapshot.get("g_loc_active", false))
+	if g_loc or stress >= 0.45 or accel_g >= 2.2:
+		var g_t := clampf(maxf(stress, (accel_g - 1.5) / 4.5), 0.25, 1.0)
+		heartbeat_gain_db = lerpf(-24.0, -8.0, g_t)
+	else:
+		heartbeat_gain_db = -60.0
+
+	if alert_condition == "RED" and _prev_alert != "RED":
+		trigger_fx("alert_klaxon")
+	_prev_alert = alert_condition
+
+	if DisplayServer.get_name() == "headless":
+		return
+	_sync_loop_player(_hum_player, hull_hum_db, delivered > 0.01, lerpf(0.85, 1.18, delivered))
+	_sync_loop_player(_suit_player, suit_gain_db, suit_gain_db > -50.0, 1.0)
+	_sync_loop_player(_heart_player, heartbeat_gain_db, heartbeat_gain_db > -50.0, 1.0)
+
+
+func _sync_loop_player(p: AudioStreamPlayer, vol_db: float, active: bool, pitch: float) -> void:
+	if p == null or p.stream == null:
+		return
+	p.volume_db = vol_db
+	p.pitch_scale = pitch
+	if active and not p.playing:
+		p.play()
+	elif not active and p.playing:
+		p.stop()
+
+
+func trigger_fx(reason: String) -> void:
+	last_cue = reason
+	if DisplayServer.get_name() == "headless":
+		return
+	var p: AudioStreamPlayer = _fx_players.get(reason)
+	if p != null and p.stream != null:
+		p.play()
