@@ -73,12 +73,12 @@ class SensorSuite:
             base = max(base, 5500.0)
         return clamp(base, 450.0, 12000.0)
 
-    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=(), gravity_sources=()):
+    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=(), gravity_sources=(), *, sensor_scale=1.0):
         """Return track dict keyed by contact id; degraded/unpowered/occluded sensors obscure truth."""
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
         eff = bus_frac * self.health if systems.sensors_online else 0.0
         range_mult = 10.0 if self.ping_active_ticks > 0 else (3.0 if self.mode == "ACTIVE" else 1.0)
-        max_range = 4500.0 * range_mult * max(0.0, eff)
+        max_range = 4500.0 * range_mult * max(0.0, eff) * float(sensor_scale)
 
         tracks = {}
         for idx, contact in enumerate(contacts):

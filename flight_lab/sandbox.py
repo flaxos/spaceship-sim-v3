@@ -70,7 +70,9 @@ class LivingBeltSandbox:
             "distress_rescue": 580,
             "convoy_resupply": 540,
         }[kind]
-        reward = max(350, base_pay + rep_bonus + esc_bonus + jitter)
+        bal = getattr(world, "balance", None)
+        p_scale = float(bal.get("payout_scale", 1.0)) if isinstance(bal, dict) else 1.0
+        reward = max(350, int(round((base_pay + rep_bonus + esc_bonus + jitter) * p_scale)))
 
         titles = {
             "bounty_duel": f"Bounty: {hostile_id or 'raider'}",

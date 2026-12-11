@@ -1144,6 +1144,7 @@ func _start_embedded_server(cfg: Dictionary) -> void:
 		"--scenario", str(cfg.get("scenario", "campaign_m01")),
 		"--hull", str(cfg.get("hull", "corvette_escort")),
 		"--loadout", str(cfg.get("loadout", "standard")),
+		"--difficulty", str(cfg.get("difficulty", "spacer")),
 		"--seed", str(int(cfg.get("seed", 330))),
 		"--ready-file", rf,
 	])

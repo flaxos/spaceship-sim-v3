@@ -210,7 +210,7 @@ class ShipSystems:
         drive_avail, _, _ = self.available_limits(dt)
         return (self.main_max_n * drive_avail) / max(1.0, self.mass_kg)
 
-    def step_after_forces(self, dt, delivered_drive, rcs_actual_norm, *, rcs_rot_norm=0.0, accel_g=0.0):
+    def step_after_forces(self, dt, delivered_drive, rcs_actual_norm, *, rcs_rot_norm=0.0, accel_g=0.0, g_stress_scale=1.0):
         """Debit propellants and integrate drive/heatsink thermal, G-stress, and PD capacitor."""
         drive_burn_kg = (self.main_max_n * delivered_drive * dt) / self.main_ve
         rot_force_eq = (self.rcs_torque_nm / max(0.1, self.rcs_moment_arm_m)) * max(0.0, rcs_rot_norm)
@@ -255,7 +255,7 @@ class ShipSystems:
         self.last_accel_g = float(accel_g)
         eff_max_g = self.effective_max_safe_g()
         if accel_g > eff_max_g:
-            self.crew_stress = clamp(self.crew_stress + 0.045 * (accel_g - eff_max_g) * dt, 0.0, 1.0)
+            self.crew_stress = clamp(self.crew_stress + 0.045 * float(g_stress_scale) * (accel_g - eff_max_g) * dt, 0.0, 1.0)
         else:
             self.crew_stress = clamp(self.crew_stress - 0.06 * dt, 0.0, 1.0)
         if self.crew_stress >= 0.99 or self.stim_load >= 0.99:

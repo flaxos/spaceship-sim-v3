@@ -632,6 +632,7 @@ class FlightServer:
 def main():
     from contextlib import ExitStack
 
+    from .balance import VALID_DIFFICULTIES
     from .engine import Flight
     from .nl_bridge import create_nl_translator
     from .simulation import Simulation
@@ -646,6 +647,7 @@ def main():
     parser.add_argument("--sector-save", help="optional JSON checkpoint output path for sector saves")
     parser.add_argument("--load-save", help="resume from a previously saved sector checkpoint JSON")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--difficulty", choices=VALID_DIFFICULTIES, default="spacer", help="combat/stealth/economy difficulty preset")
     parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
     parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
@@ -671,7 +673,7 @@ def main():
     if args.load_save:
         flight = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=args.join_token)
         flight.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3:
+    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3 and args.difficulty == "spacer":
         flight = Flight(ceiling=args.ceiling)
     else:
         flight = Simulation(
@@ -684,6 +686,7 @@ def main():
             loadout_id=args.loadout,
             sector_save_path=args.sector_save,
             comms_delay=args.comms_delay,
+            difficulty=args.difficulty,
         )
 
     nl_translator = create_nl_translator(

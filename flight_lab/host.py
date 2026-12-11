@@ -7,6 +7,7 @@ import secrets
 import signal
 import sys
 
+from .balance import VALID_DIFFICULTIES
 from .engine import Flight
 from .nl_bridge import create_nl_translator
 from .scenarios import VALID_SCENARIOS
@@ -38,6 +39,7 @@ def main():
     parser.add_argument("--nl-timeout", type=float, default=3.0, help="timeout (s) for advisory translator")
     parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--difficulty", choices=VALID_DIFFICULTIES, default="spacer")
     parser.add_argument("--trace")
     parser.add_argument("--stats")
     parser.add_argument("--ticks", type=int)
@@ -50,7 +52,7 @@ def main():
     if args.load_save:
         sim = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=token)
         sim.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3:
+    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3 and args.difficulty == "spacer":
         sim = Flight(ceiling=args.ceiling)
     else:
         sim = Simulation(
@@ -63,6 +65,7 @@ def main():
             loadout_id=args.loadout,
             sector_save_path=args.sector_save,
             comms_delay=args.comms_delay,
+            difficulty=args.difficulty,
         )
 
     nl_translator = create_nl_translator(

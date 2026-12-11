@@ -5,6 +5,7 @@ import shlex
 import uuid
 
 from .ai import step_npc_contact
+from .balance import get_difficulty
 from .fleet import DT, HZ, ShipActor
 from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
@@ -38,9 +39,11 @@ class Simulation:
 
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
                  epoch=None, solo_mode=True, join_token=None, hull_id=None, loadout_id=None,
-                 sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0):
+                 sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0,
+                 difficulty=None):
         self.manifest = load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
+        self.difficulty, self.balance = get_difficulty(difficulty if difficulty is not None else self.manifest.get("difficulty", "spacer"))
         self.seed = int(self.manifest["seed"] if seed is None else seed)
         self.epoch = uuid.uuid4().hex if epoch is None else epoch
         self.ceiling = ceiling
@@ -406,13 +409,15 @@ class Simulation:
 
     def _refresh_all_tracks(self):
         all_ships = tuple(self.ships.values())
+        s_scale = float(self.balance.get("sensor_range_scale", 1.0))
         for ship in all_ships:
-            ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources)
+            ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources, sensor_scale=s_scale)
 
     def _apply_contact_hit(self, c, owner_ship, damage, *, targeted, preferred_subsystem=None, events):
         subs = c.get("subsystems")
+        scaled_dmg = float(damage) * float(self.balance.get("outgoing_damage_scale", 1.0))
         hit_key, hit_node = subs.apply_hit(
-            self.npc_hit_seq + 1, damage=damage, targeted=targeted, preferred_subsystem=preferred_subsystem,
+            self.npc_hit_seq + 1, damage=scaled_dmg, targeted=targeted, preferred_subsystem=preferred_subsystem,
         )
         self.npc_hit_seq += 1
         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
@@ -730,7 +735,8 @@ class Simulation:
                     self.hostile_cooldown -= 1
                 else:
                     pd_ok = not subs or subs.node("pd_turret").status != "DESTROYED"
-                    self.hostile_cooldown = 240 if (not subs or subs.node("reactor").status == "NOMINAL") else 360
+                    base_cd = 240 if (not subs or subs.node("reactor").status == "NOMINAL") else 360
+                    self.hostile_cooldown = max(30, int(round(base_cd * float(self.balance.get("hostile_cooldown_scale", 1.0)))))
                     if pd_ok:
                         self.salvo_seq += 1
                         base_vel = tuple(c["velocity_mps"]) if (c.get("gravity_bound", False) or c.get("ai_profile")) else ZERO
@@ -756,8 +762,11 @@ class Simulation:
                 hit_rad = 40.0 if s.get("guided", False) else 35.0
                 if norm(sub(tuple(s["position_m"]), ship.motion.position)) <= hit_rad:
                     s["active"] = False
+                    inc_dmg = float(s.get("damage", 0.45))
+                    if ship.faction == "alpha":
+                        inc_dmg *= float(self.balance.get("incoming_damage_scale", 1.0))
                     ship.apply_incoming_hit(
-                        self.tick, float(s.get("damage", 0.45)),
+                        self.tick, inc_dmg,
                         targeted=bool(s.get("target_subsystem")),
                         preferred_subsystem=s.get("target_subsystem"),
                         label="Torpedo impact" if s.get("guided", False) else "Salvo hit", events=events,
@@ -1913,6 +1922,7 @@ class Simulation:
             ckpt["fleet_c2"] = self.fleet_c2.export_state()
         ckpt["narrative"] = self.narrative.export_state()
         ckpt["transfer_completed_count"] = self.transfer_completed_count
+        ckpt["difficulty"] = self.difficulty
         if self.sandbox is not None:
             ckpt["sandbox"] = self.sandbox.export_state()
         return ckpt
@@ -1930,6 +1940,7 @@ class Simulation:
             loadout_id=data.get("loadout_id") if not data.get("ships") else None,
             comms_delay=bool(data.get("comms_delay", False)),
             comms_scale_mps=float(data.get("comms_scale_mps", 15000.0)),
+            difficulty=data.get("difficulty", "spacer"),
         )
         sim.tick = int(data.get("tick", 0))
         sim.theater_enabled = bool(data.get("theater_enabled", sim.theater_enabled))

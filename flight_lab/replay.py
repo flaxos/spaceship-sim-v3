@@ -75,6 +75,7 @@ def replay(path, *, join_token=None, return_summary=False):
             loadout_id=rows[0].get("loadout_id"),
             comms_delay=bool(rows[0].get("comms_delay", False)),
             comms_scale_mps=float(rows[0].get("comms_scale_mps", 15000.0)),
+            difficulty=first_snap.get("difficulty", "spacer"),
         )
         if rows[0].get("defer_async_nl"):
             flight.defer_async_nl = True

@@ -23,6 +23,8 @@ def launch(args):
             command.extend(["--hull", args.hull])
         if args.loadout:
             command.extend(["--loadout", args.loadout])
+        if args.difficulty != "spacer":
+            command.extend(["--difficulty", args.difficulty])
         if args.sector_save:
             command.extend(["--sector-save", args.sector_save])
         if args.load_save:
@@ -114,6 +116,7 @@ def main():
     parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
     parser.add_argument("--hull")
     parser.add_argument("--loadout")
+    parser.add_argument("--difficulty", choices=["rookie", "spacer", "belter_hardcore"], default="spacer")
     parser.add_argument("--sector-save")
     parser.add_argument("--load-save")
     parser.add_argument("--ceiling", type=float, default=1.0)

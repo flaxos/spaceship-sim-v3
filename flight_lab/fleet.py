@@ -273,7 +273,7 @@ class ShipActor:
             "subsystems": self.subsystems,
         }
 
-    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=()):
+    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=(), *, sensor_scale=1.0):
         obs = list(contacts)
         for other in other_ships:
             if other.ship_id == self.ship_id:
@@ -284,8 +284,19 @@ class ShipActor:
         self.tracks = self.sensors.update(
             tick, self.motion.position, self.motion.velocity, self.systems, obs,
             countermeasures=countermeasures, gravity_sources=gravity_sources,
+            sensor_scale=sensor_scale,
         )
         return self.tracks
+
+    def _bal(self, world, key):
+        bal = getattr(world, "balance", None)
+        return float(bal.get(key, 1.0)) if isinstance(bal, dict) else 1.0
+
+    def _refresh_world_tracks(self, tick, world):
+        self.refresh_tracks(
+            tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources,
+            sensor_scale=self._bal(world, "sensor_range_scale"),
+        )
 
     def resolve_target_id(self, mode, target_id, default_target_id):
         if target_id:
@@ -952,7 +963,7 @@ class ShipActor:
             self.add_alert(tick, sev, code, txt)
             events.append(self.event(tick, code, extra={"detail": txt}))
         if self.eng_standby.policy != "MANUAL":
-            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
+            self._refresh_world_tracks(tick, world)
 
         _, _, _, bore_aligned = forward_boresight(
             self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
@@ -972,7 +983,7 @@ class ShipActor:
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
                 self.systems.set_radiator_deploy(False)
-            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
+            self._refresh_world_tracks(tick, world)
         for pe in pol_events:
             events.append(self.event(tick, pe["reason"], extra=pe))
         for pe in pdc_events:
@@ -1092,12 +1103,12 @@ class ShipActor:
                 accel_fn = (lambda pos: gravity_accel(pos, world.gravity_sources)) if world.gravity_sources else None
                 self.motion.advance_verlet(DT, prop_world, self.systems.mass_kg, body_torque, accel_fn=accel_fn)
                 self.angular_rate = self.motion.omega_body
-                self.systems.step_after_forces(DT, self.delivered, rcs_actual, rcs_rot_norm=rot_actual, accel_g=accel_g)
+                self.systems.step_after_forces(DT, self.delivered, rcs_actual, rcs_rot_norm=rot_actual, accel_g=accel_g, g_stress_scale=self._bal(world, "g_stress_scale"))
             else:
                 self.angular_rate = scale(req_rate, math.pi / 6.0)
                 total_body = add(body_prop, rotate_inv(self.motion.q, tether_force_world)) if tether_force_world != ZERO else body_prop
                 self.motion.advance(DT, total_body, self.systems.mass_kg, self.angular_rate)
-                self.systems.step_after_forces(DT, self.delivered, rcs_actual, accel_g=accel_g)
+                self.systems.step_after_forces(DT, self.delivered, rcs_actual, accel_g=accel_g, g_stress_scale=self._bal(world, "g_stress_scale"))
 
             reasons = list(sys_reasons)
             if (
@@ -1124,7 +1135,7 @@ class ShipActor:
                 self.angular_rate = ZERO
                 body_tether = rotate_inv(self.motion.q, tether_force_world) if tether_force_world != ZERO else ZERO
                 self.motion.advance(DT, body_tether, self.systems.mass_kg, ZERO)
-            self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=accel_g)
+            self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=accel_g, g_stress_scale=self._bal(world, "g_stress_scale"))
             reasons = [self.pilot.reason] if self.pilot.reason else []
             for r in sys_reasons:
                 if r not in reasons:
@@ -1373,6 +1384,8 @@ class ShipActor:
             snap.update(world.narrative.snapshot_for(self))
         if getattr(world, "sandbox", None) is not None:
             snap.update(world.sandbox.snapshot_dict())
+        if hasattr(world, "difficulty"):
+            snap["difficulty"] = str(world.difficulty)
         snap.update(self.systems.snapshot_dict())
         snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
