@@ -1,6 +1,6 @@
 # Sprint 36 · Release Candidate `v1.0.0` Hardening, Profiling, Packaging & Astra Audit (`ADR-040`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-040`; executes performance profiling, 24-hour multi-crew soak determinism, standalone Linux/Windows client+dedicated-server packaging, and independent GPT-6.2 Astra release audit for `v1.0.0`).**
+Status: **RELEASE CANDIDATE `v1.0.0-rc1` HARDENING & PACKAGING VERIFIED LOCALLY (`4d714eb` / `bb22b67`) — INDEPENDENT ASTRA AUDIT, HUMAN UAT & FINAL `v1.0.0` TAG STILL `NOT RUN / PENDING` (`ADR-040`).**
 
 ## 1. Outcome & Scope
 Ship a crisp, deterministic, stable **Version 1.0.0** release cleanly separating production runtime from development harnesses:

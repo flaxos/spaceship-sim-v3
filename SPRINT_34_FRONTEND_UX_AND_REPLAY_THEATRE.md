@@ -1,6 +1,6 @@
 # Sprint 34 · Front-End UX, Drydock Hangar, HOTAS Wizard & 3D Replay Theatre (`ADR-038`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-038`; unifies launching, Campaign Star Map, Squadron Lobby, 3D Drydock Outfitting, Keybind/Dual-VKB Visual Wizard, Accessibility Settings, and a 3D Mission Replay Theatre inside Godot without CLI flags).**
+Status: **IMPLEMENTED LOCALLY IN `v1.0.0-rc1` (`524d078`, menu polish `f089461`, SubViewport perf `bb22b67`) — PHYSICAL DUAL-VKB HARDWARE & INTERACTIVE HUMAN UAT PENDING (`ADR-038`).**
 
 ## 1. Outcome & Scope
 Make *Spaceship Sim V3* effortless to pick up and joyously tactile from double-click launch through post-action review:

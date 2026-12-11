@@ -8,9 +8,12 @@ From this folder with Python 3.12, Godot 4.4 and Make available, run:
 
 ```sh
 make cockpit
+godot --path cockpit -- --menu 1 --menu-tab drydock
 ```
 
-The launcher opens a private loopback server on an OS-assigned port and starts the cockpit (`--single-window` on desktop Linux X11; pass `ARGS="--rendering-driver vulkan"` if NVIDIA OpenGL triggers XCB queue aborts). Press **Enter** to claim the seat, release the key, then press **Enter** again when the helm invites you to arm. Press **Space** for an immediate latched cut. Ordinary idle (**0**) lets you rotate and use RCS while you coast. **F5** restarts the exercise with a fresh ship and session. Closing the window ends the local run. Use `GODOT=/path/to/godot` to select an executable.
+Or launch directly into the zero-CLI `MainMenu` (`godot --path cockpit -- --menu 1`) to select Campaign Missions `1–14` (*Iron in the Dust*), Living Belt Sandbox (`sector_sandbox_v2`), Skirmish/Training drills, `3D Drydock Hangar`, graphical Dual-VKB `HOTAS Wizard`, `Settings` (`DEFAULT`/`HIGH_CONTRAST`/`TRITANOPIA` palettes, UI font scaling, 5 audio buses), `Rookie | Spacer | Belter Hardcore` difficulty, or open any saved `server.jsonl` trace inside the `3D Replay Theatre` (`--replay <trace.jsonl>` with `TRUE` vs `FOW` vision toggle).
+
+The CLI launcher opens a private loopback server on an OS-assigned port and starts the cockpit (`--single-window` on desktop Linux X11; pass `ARGS="--rendering-driver vulkan"` if NVIDIA OpenGL triggers XCB queue aborts). Press **Enter** to claim the seat, release the key, then press **Enter** again when the helm invites you to arm. Press **Space** for an immediate latched cut. Ordinary idle (**0**) lets you rotate and use RCS while you coast. **F5** restarts the exercise with a fresh ship and session. Closing the window ends the local run. Use `GODOT=/path/to/godot` to select an executable.
 
 ## First approach
 
@@ -57,12 +60,13 @@ Select any validated scenario via `ARGS="--scenario <id>"`:
 Run a local or token-authenticated LAN host (optionally with Horizon Wire `v=3` compression `--wire-v3`, ship binding `--ship <id>`, or opt-in loopback/Antigravity LLM advisor `--nl-endpoint http://127.0.0.1:11434/api/chat --nl-model llama3.2` or `--nl-provider antigravity --nl-backend gemini|local_openai|litert`) and optionally attach an external AI crewmate over standard TCP (`--seat engineering|ops`, never `helm`):
 
 ```sh
-python3 -m flight_lab.host --scenario encounter_01 --crew --wire-v3 --join-token local-crew-secret
+python3 -m flight_lab.dedicated --scenario squadron_2v2_01 --crew --difficulty spacer --join-token local-crew-secret --ready-file build/ded_ready.json
+python3 -m flight_lab.host --scenario encounter_01 --crew --wire-v3 --difficulty spacer --join-token local-crew-secret
 python3 -m flight_lab.shipos_cli --host 127.0.0.1 --port <port> [--ship <ship_id>] --token local-crew-secret
 python3 -m tools.agy_crew_agent --host 127.0.0.1 --port <port> --seat engineering [--ship <ship_id>] --token local-crew-secret
 ```
 
-## Verification
+## Verification & release hardening (`v1.0.0-rc1`)
 
 ```sh
 make flight-test
@@ -74,9 +78,14 @@ make expanse-smoke
 make bridge-smoke
 make sector-smoke
 make fleet-smoke
+python3 -m tools.balance_benchmark
+python3 -m tools.soak_benchmark --ticks 36000 --gpu-bench
+python3 -m tools.package_release --verify-clean-room
 python3 -m flight_lab.replay --summary build/pilot/server.jsonl
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
+
+Human & Dual-VKB acceptance steps are documented in [UAT_PLAYBOOK.md](UAT_PLAYBOOK.md).
 
 The Python suite exercises analytic motion, systems conservation, assist takeover, `ORBIT_HOLD` circularization & gravity surface impact safety, Hill orbital rendezvous/docking (`g_rel` in `GOTO_TARGET`/`DOCK_ALIGN`), planetoid solid-body LOS occlusion (`gravity.py`, `sensors.py`, `ai.py`), gravity-curved railgun projectiles + tidal lead solver, deterministic NPC tactical AI (`raider_expanse` / `escort_friendly`), active decoy CM sensor spoofing, symmetric ship/NPC forward-ejected guided torpedoes with CM/PD counterplay, underway Engineering `field_patch` (`0.75` cap & checkpoint parity), Expanse high-G `crew_stress` / `g_loc_active` hysteresis & `0.25` drive cap, opt-in same-faction `fleet_order` wingman autonomy & human claim yield, opt-in lazy-imported `google-antigravity` SDK `nl_bridge` structured drafts + external TCP `Engineering`/`Ops` AI crewmate sidecar (`agy_bridge.py`, `tools/agy_crew_agent.py`, `test_agy_sdk_bridge.py`), `gravity_bound` Keplerian stations, docking, sensors, Command Policy, Engineering Standby, ShipOS chat/phrase confirmation, Expanse RCS flip-and-burn, fixed-forward (0° gimbal) `6000 m/s` ballistic railgun lead & LOS angular-rate tracking, declarative hull capability checks, symplectic Velocity Verlet gravity, Belt Sector contracts/cruise/checkpoints, multi-ship Fog-of-War isolation, symmetric ship-to-ship tow tethers, continuous mid-burn checkpoints, Horizon Wire `v=3` lossless keyframe/delta streaming, non-blocking async local-LLM `nl_bridge` translation, and wire framing. `flight-smoke` covers Sprint 1, Sprint 2 (`flight_lab_02`), and Sprint 4 (`tutorial_01` + HUD-out ShipOS drill) with 30/120 FPS replay parity; `crew-smoke` runs two live Godot clients (`helm` + `engineering`) on `last_berth_01`; `scenario-smoke` verifies `rescue_01` and three-seat `encounter_01` via `flight_lab.host`; `expanse-smoke` verifies rigid RCS inertia, radiator thermal stealth, countermeasures, subsystem mission-kills, and `orbital_skirmish_01` (`ORBIT_HOLD`, `[O]` `BODY_ORBIT`, `[Tab]`, maneuvering Expanse AI, decoy CM sensor spoofing, escort PD, 30/120 FPS parity); `bridge-smoke` verifies enclosed 3D `SubViewport` console monitors (`CONSOLE_LOOK`), 3D `Ops` holomap zoom, standby policies & human claim yield, crew chat/phrase confirmation, Expanse `FLIP_RETROGRADE`, and zero-gimbal fixed-forward railgun engagement with 30/120 FPS parity; `sector-smoke` verifies three-seat `sector_01`, declarative hulls, Velocity Verlet gravity, `4x` safe cruise skip with alert/input drop, berth services, contracts, checkpoints, and 30/120 FPS parity; `fleet-smoke` verifies both two-ship `skirmish_pvp_01` (`rocinante` + `--ship opfor_corvette`) and two-ship cooperative `fleet_coop_01` (`vanguard` + `--ship mule_tug`) over Wire `v=3` keyframe/delta streaming (`--wire-v3`), Fog-of-War isolation, wire compression ratios, and 30/120 FPS parity (`test_cockpit.gd` additionally verifies `[O]` orbital HUD prediction frames, ballistic lead pipper, `OpsPanel` target lock preservation / `TRP` ammo / `[OCCLUDED]` / sector actions / wingman order controls, `EngineeringPanel` berth services & `field_patch` countdowns, `ShipOSPanel` unread alert counters & draft advisor badge `[ANTIGRAVITY_SDK]`, `OpsMap3D` target highlight & clamping, HUD alerts/subsystem pills/altitude cautions/G-LOC vignette/`BRK` flip margin, hull-specific 3D silhouettes, planetoid/SOI visuals, 6-DOF RCS plumes, transient 3D weapon/PD beam flash, 3D tow cable, oriented berth collar, and CM flare spheres). Graphical mode needs a local display. Each smoke invocation writes a new directory under `build/` with server, cockpit, timing and replay evidence. To record a pilot session, create a fresh directory and run:
 

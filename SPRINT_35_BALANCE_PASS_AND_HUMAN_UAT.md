@@ -1,6 +1,6 @@
 # Sprint 35 · Full Combat, Economy & Flight-Feel Balance + Physical & Crew UAT (`ADR-039`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-039`; tunes combat lethality, stealth/PING curves, PDC vs salvo ratios, fuel/salvage economy, and difficulty tiers through live human, Dual-VKB hardware, and multi-crew LAN playtests).**
+Status: **BALANCE SUITE & `UAT_PLAYBOOK.md` IMPLEMENTED LOCALLY IN `v1.0.0-rc1` (`6cfa322`, verified at `bb22b67`) — PHYSICAL DUAL-VKB & HUMAN SOLO/CREW/LAN UAT STILL `NOT RUN / PENDING` (`ADR-039`).**
 
 ## 1. Outcome & Scope
 Close the "Automated proof is not UAT; UAT is not fun" invariant permanently before freezing `v1.0.0`:
