@@ -94,6 +94,9 @@ func _ready() -> void:
 	_engineering.service_requested.connect(func(act: String) -> void:
 		_send("service", {"action": act, "params": {}})
 	)
+	_engineering.loadout_requested.connect(func(lid: String) -> void:
+		_send("loadout", {"loadout_id": lid}, _key_id)
+	)
 	shipos_layer.add_child(_engineering)
 	_calibration = CalibrationPanel.new()
 	_calibration.position = Vector2(410, 140)
@@ -603,13 +606,17 @@ func _on_hello(hello: Dictionary) -> void:
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
 	var reason := str(event.get("reason", ""))
-	if _view != null and reason in ["railgun_fired", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept"]:
+	if _view != null and reason in ["railgun_fired", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "sector_jumped"]:
 		_view.trigger_fx(reason)
+	if reason == "sector_jumped":
+		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
+	elif reason == "loadout_installed":
+		_notify("LOADOUT: %s" % str(event.get("loadout_id", "")).to_upper(), 2_200_000)
 	if _shipos == null:
 		return
 	if reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded", "heading_commanded", "course_plotted", "course_executed", "course_cleared"]:
+	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "sector_jumped", "loadout_installed", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded", "heading_commanded", "course_plotted", "course_executed", "course_cleared"]:
 		_shipos.append_line("EVENT: %s" % reason, "ffb275")
 
 

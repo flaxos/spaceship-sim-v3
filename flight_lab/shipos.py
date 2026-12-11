@@ -7,8 +7,8 @@ HELP_TEXT = (
     "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
     "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | addwpt <x,y,z> | avoid | clearwpt | exec | clearplot | "
     "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
-    "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
-    "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
+    "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | loadout <preset> | "
+    "berth <id> | contract <id> | theater | jump <sector> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
     "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | "
@@ -129,6 +129,12 @@ def parse_line(line):
         return ("select_berth", {"berth_id": args[0]}, "helm")
     if cmd == "contract" and len(args) == 1:
         return ("contract", {"contract_id": args[0]}, "helm")
+    if cmd == "theater" and not args:
+        return ("theater", {}, None)
+    if cmd == "jump" and len(args) == 1:
+        return ("theater_jump", {"sector_id": args[0].lower()}, "helm")
+    if cmd == "loadout" and len(args) == 1:
+        return ("loadout", {"loadout_id": args[0].lower()}, "engineering")
     if cmd == "save" and not args:
         return ("sector_save", {}, None)
     if cmd == "killvel" and not args:
@@ -560,6 +566,14 @@ def parse_phrase(line):
         elif "rearm" in low:
             actions.append({"kind": "service", "params": {"action": "rearm", "params": {}}, "required_seat": None, "summary": "Dock service -> rearm"})
             matched = True
+        elif (m_ldt := re.search(r"(?:install|equip|fit|loadout)\s+(standard|aux_fuel_tank|cargo_pod|jammer_pod|heavy_rail|torp_salvo_rack)", low)):
+            lid = m_ldt.group(1)
+            actions.append({"kind": "loadout", "params": {"loadout_id": lid}, "required_seat": None, "summary": f"Drydock loadout -> {lid}"})
+            matched = True
+        elif (m_jmp := re.search(r"(?:jump|transit)\s+(?:to\s+)?(tycho_yards|ceres_ring|pallas_smelters|vesta_shadows|ganymede_patrol)", low)):
+            sid = m_jmp.group(1)
+            actions.append({"kind": "theater_jump", "params": {"sector_id": sid}, "required_seat": "helm", "summary": f"Gate jump -> {sid}"})
+            matched = True
         elif any(k in low for k in ("drop cruise", "cruise 1")) or low in ("cruise 1x", "1x"):
             actions.append({"kind": "cruise_skip", "params": {"rate": 1}, "required_seat": "helm", "summary": "Cruise -> 1x"})
             matched = True
@@ -635,8 +649,9 @@ def format_status(snapshot):
         f"JUICE {snapshot.get('juice_doses', 0)}/{snapshot.get('juice_doses_cap', 3)}"
         f"{'*' if snapshot.get('juice_active') else ''} (STIM {snapshot.get('stim_load', 0.0)*100:.0f}%)"
     )
+    sec_str = f" | SECTOR {snapshot.get('sector_id')}" if snapshot.get("theater_enabled") else ""
     lines = [
-        f"SHIP {snapshot['ship_id']} | SCENARIO {snapshot['fixture']} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s)",
+        f"SHIP {snapshot['ship_id']} ({snapshot.get('hull_id', 'lab_ship')}/{snapshot.get('loadout_id', 'standard')}) | SCENARIO {snapshot['fixture']}{sec_str} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s) | CR {snapshot.get('credits', 0)}",
         f"SEATS {seats} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
         f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",

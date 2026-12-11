@@ -1,0 +1,42 @@
+{
+  "hull_id": "bastion_gunship",
+  "title": "Bastion Twin-Rail Heavy Gunship",
+  "role_class": "gunship",
+  "dry_mass_kg": 3200.0,
+  "inertia_diag_kg_m2": [1850.0, 4400.0, 4400.0],
+  "main_fuel_cap_kg": 520.0,
+  "rcs_fuel_cap_kg": 140.0,
+  "main_max_n": 52000.0,
+  "main_ve": 33000.0,
+  "rcs_max_n": 1250.0,
+  "rcs_torque_nm": 1750.0,
+  "rcs_ve": 1500.0,
+  "max_safe_g": 1.6,
+  "reactor_max_mw": 28.0,
+  "heatsink_max_k": 620.0,
+  "radiator_area_m2": 44.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 48,
+  "torpedo_ammo_cap": 12,
+  "cargo_cap_kg": 600.0,
+  "bus_split": {
+    "drive": 0.44,
+    "rcs": 0.12,
+    "coolant": 0.16,
+    "sensors": 0.10,
+    "pd": 0.18
+  },
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 4,
+    "railguns": 2,
+    "torpedo_tubes": 4,
+    "cm_racks": 24,
+    "tether_winch": 1
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

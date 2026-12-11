@@ -21,6 +21,9 @@ var _rcs_jets: Dictionary = {}
 var _hull_corvette: Node3D
 var _hull_tug: Node3D
 var _hull_courier: Node3D
+var _hull_kestrel: Node3D
+var _hull_morrigan: Node3D
+var _hull_bastion: Node3D
 var _hull_dmg_mat: StandardMaterial3D
 var _tether_beam: MeshInstance3D
 var _tether_mat: StandardMaterial3D
@@ -201,6 +204,9 @@ func trigger_fx(reason: String) -> void:
 		"pdc_strafe":
 			_fx_mat.albedo_color = Color("ffb275")
 			_fx_ticks = 5
+		"sector_jumped":
+			_fx_mat.albedo_color = Color("b3a1de")
+			_fx_ticks = 14
 		_:
 			return
 	_fx_beam.visible = true
@@ -246,8 +252,14 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_hull_corvette.visible = (hid == "corvette_escort")
 	if _hull_tug != null:
 		_hull_tug.visible = (hid == "heavy_tug")
+	if _hull_kestrel != null:
+		_hull_kestrel.visible = (hid == "kestrel_recon")
+	if _hull_morrigan != null:
+		_hull_morrigan.visible = (hid == "morrigan_patrol")
+	if _hull_bastion != null:
+		_hull_bastion.visible = (hid == "bastion_gunship")
 	if _hull_courier != null:
-		_hull_courier.visible = (hid != "corvette_escort" and hid != "heavy_tug")
+		_hull_courier.visible = (hid not in ["corvette_escort", "heavy_tug", "kestrel_recon", "morrigan_patrol", "bastion_gunship"])
 	if _hull_dmg_mat != null:
 		var subs: Variant = snapshot.get("subsystems", {})
 		var dmg_col := Color("7e8ca8")
@@ -342,7 +354,7 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 	var idx := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
-		if tr.get("kind") in ["ship", "hostile", "salvage"] and not tr.get("lost", false):
+		if tr.get("kind") in ["ship", "hostile", "salvage", "gate"] and not tr.get("lost", false):
 			if idx < _track_rigs.size():
 				var rig := _track_rigs[idx]
 				var p_raw: Array = tr.position_m
@@ -358,7 +370,8 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
 							ug = Vector3.RIGHT
 						rig.look_at_from_position(rig.position, rig.position + fg, ug)
-				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("ffb275") if tr.get("kind") == "salvage" else Color("8de4dd"))
+				var tkind := str(tr.get("kind", "ship"))
+				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if tkind == "gate" else (Color("ffb275") if tkind == "salvage" else Color("8de4dd")))
 				rig.visible = true
 				idx += 1
 	for j in range(idx, _track_rigs.size()):
@@ -570,7 +583,7 @@ func _make_gravity_and_tether() -> void:
 	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-	for _i in range(4):
+	for _i in range(6):
 		var groot := Node3D.new()
 		groot.visible = false
 		add_child(groot)
@@ -632,6 +645,28 @@ func _make_ship_and_contact() -> void:
 	_unshaded_box(_hull_tug, Vector3(2.5, 0.7, 1.6), Vector3(0.0, 0.0, -1.6), Color("ffb275"))
 	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(-1.1, 0.0, -0.6), Color("7e8ca8"))
 	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(1.1, 0.0, -0.6), Color("7e8ca8"))
+
+	_hull_kestrel = Node3D.new()
+	_hull_kestrel.visible = false
+	_ship_rig.add_child(_hull_kestrel)
+	_unshaded_box(_hull_kestrel, Vector3(0.55, 0.42, 1.35), Vector3(0.0, 0.0, -2.15), Color("8de4dd"))
+	_unshaded_box(_hull_kestrel, Vector3(1.65, 0.10, 1.25), Vector3(0.0, 0.0, -0.45), Color("b3a1de"))
+	_unshaded_box(_hull_kestrel, Vector3(0.10, 0.45, 0.65), Vector3(0.0, 0.55, -0.95), Color("7ce8ff"))
+
+	_hull_morrigan = Node3D.new()
+	_hull_morrigan.visible = false
+	_ship_rig.add_child(_hull_morrigan)
+	_unshaded_box(_hull_morrigan, Vector3(0.68, 0.48, 1.45), Vector3(0.0, 0.0, -2.15), Color("62f5a8"))
+	_unshaded_box(_hull_morrigan, Vector3(2.15, 0.14, 0.85), Vector3(0.0, -0.05, 0.65), Color("334461"))
+	_unshaded_box(_hull_morrigan, Vector3(0.14, 0.14, 2.4), Vector3(0.0, 0.38, -1.65), Color("ffb275"))
+
+	_hull_bastion = Node3D.new()
+	_hull_bastion.visible = false
+	_ship_rig.add_child(_hull_bastion)
+	_unshaded_box(_hull_bastion, Vector3(1.55, 1.15, 1.85), Vector3(0.0, 0.0, -2.35), Color("fd826b"))
+	_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(-0.34, 0.48, -1.95), Color("8de4dd"))
+	_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(0.34, 0.48, -1.95), Color("8de4dd"))
+	_unshaded_box(_hull_bastion, Vector3(2.85, 0.35, 2.2), Vector3(0.0, 0.0, 0.35), Color("334461"))
 
 	var rmesh := BoxMesh.new()
 	rmesh.size = Vector3(1.2, 0.06, 1.8)

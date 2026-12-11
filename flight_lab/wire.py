@@ -51,6 +51,8 @@ V2_EXTRA_FIELDS = {
     "select_berth": frozenset({"berth_id"}),
     "contract": frozenset({"contract_id"}),
     "sector_save": frozenset(),
+    "theater_jump": frozenset({"sector_id"}),
+    "loadout": frozenset({"loadout_id"}),
     "select_ship": frozenset({"ship_id"}),
     "ops": frozenset({"action", "params"}),
     "alert_ack": frozenset({"target"}),
@@ -269,6 +271,12 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "contract":
             if not _valid_identity(record["contract_id"]):
                 return "invalid_contract"
+        elif message_type == "theater_jump":
+            if not _valid_identity(record["sector_id"]):
+                return "invalid_sector"
+        elif message_type == "loadout":
+            if not _valid_identity(record["loadout_id"]):
+                return "invalid_loadout"
         elif message_type == "select_ship":
             if not _valid_identity(record["ship_id"]):
                 return "invalid_ship"

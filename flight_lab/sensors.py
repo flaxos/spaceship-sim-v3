@@ -90,9 +90,9 @@ class SensorSuite:
             em_clamped = clamp(emission, 0.35, 2.5)
             detect_range = max_range * em_clamped
             bearing_range = 4500.0 * 7.5 * max(0.0, eff) * em_clamped
-            # Static beacons/berths remain registered nav aids inside nominal sensor power,
+            # Static beacons/berths/gates remain registered nav aids inside nominal sensor power,
             # while solid gravity bodies still mask direct line of sight cleanly.
-            is_nav_aid = contact.get("kind") in ("beacon", "berth")
+            is_nav_aid = contact.get("kind") in ("beacon", "berth", "gate")
             occluded = segment_occluded_by_gravity(ship_pos, cpos, gravity_sources) is not None
             iff_mode = str(contact.get("iff_mode", "COALITION")).upper()
             iff_code = str(contact.get("iff_code", ""))

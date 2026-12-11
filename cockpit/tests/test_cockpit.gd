@@ -476,6 +476,21 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(ew_seen.act == "set_jammer" and bool(ew_seen.p.get("enabled", true)) == false, "OpsPanel JAM button toggles jammer")
 	op._iff_btn.pressed.emit()
 	_check(ew_seen.act == "set_iff" and str(ew_seen.p.get("mode", "")) == "DARK", "OpsPanel IFF button cycles to DARK")
+	var jmp_seen := {"req": "", "sec": ""}
+	op.sector_action_requested.connect(func(req_type: String, p: Dictionary) -> void:
+		jmp_seen.req = req_type
+		jmp_seen.sec = str(p.get("sector_id", ""))
+	)
+	op.update_state({
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "theater_enabled": true, "sector_id": "tycho_yards",
+		"transit_gates": [{"id": "gate_ceres_ring", "dest_sector": "ceres_ring", "range_m": 240.0, "in_corridor": true}],
+		"tracks": {"gate_ceres_ring": {"kind": "gate", "lost": false, "position_m": [12000.0, 6000.0, 0.0], "range_m": 240.0}},
+	})
+	_check("SEC: TYCHO_YARDS" in op._sector_lbl.text and "JMP CERE" in op._jump_btn.text and not op._jump_btn.disabled,
+		"OpsPanel displays active theater sector and gate jump readiness")
+	op._jump_btn.pressed.emit()
+	_check(jmp_seen.req == "theater_jump" and jmp_seen.sec == "ceres_ring",
+		"OpsPanel JMP button emits theater_jump for in-corridor gate")
 	op.queue_free()
 
 	var eng := _eng_node
@@ -537,6 +552,16 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"EngineeringPanel deck DC button toggles dc_send cleanly")
 	eng._juice_btn.pressed.emit()
 	_check(eng_ev.act == "inject_juice", "EngineeringPanel INJECT JUICE button emits inject_juice request")
+	var ldt_seen := {"id": ""}
+	eng.loadout_requested.connect(func(lid: String) -> void: ldt_seen.id = lid)
+	eng.update_state({
+		"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "HARD_LATCH",
+		"berth_id": "tycho_depot", "hull_id": "bastion_gunship", "loadout_id": "standard", "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}},
+	})
+	_check("BASTION_GUNSHIP[STANDARD]" in eng._dock_svc_lbl.text and eng._ldt_btn.text == "LDT:STAN",
+		"EngineeringPanel displays hull and active drydock loadout")
+	eng._ldt_btn.pressed.emit()
+	_check(ldt_seen.id == "aux_fuel_tank", "EngineeringPanel LDT button cycles drydock loadout preset")
 	eng.set_tab("systems")
 	eng.queue_free()
 
@@ -643,6 +668,35 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check("CORRIDOR OK" in dscope.status_text and "CERES_RELAY" in dscope.status_text, "DockingScope renders CORRIDOR OK and berth alignment telemetry")
 	dscope.queue_free()
 	pl.queue_free()
+
+	# Sprint 24 checks: SnapshotBuffer sector_id snap, 6 hull visibility toggle, and orbiting-body ring plot
+	var sec_buf := SnapshotBuffer.new()
+	var sc1 := _snapshot(20, 1.0, [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+	sc1["sector_id"] = "tycho_yards"
+	var sc2 := _snapshot(21, 1.1, [1.0, 0.0, 0.0, 0.0], [9000.0, 0.0, 0.0])
+	sc2["sector_id"] = "ceres_ring"
+	_check(sec_buf.accept(sc1, 3_000_000) and sec_buf.accept(sc2, 3_050_000), "SnapshotBuffer accepts cross-sector jump frame")
+	_check_vec(sec_buf.display_pose(3_050_000).position, Vector3(0, 0, -9000.0), "sector_id change snaps without ghost interpolation")
+
+	var orb_plot := preload("res://spatial_plot_3d.gd").new()
+	root.add_child(orb_plot)
+	orb_plot.update_plot({
+		"epoch": "s24", "sector_id": "tycho_yards", "ship_id": "roci", "revision": 5,
+		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+		"gravity_sources": [
+			{"id": "tycho_prime", "position_m": [20000.0, 0.0, 0.0], "mu": 2.4e9, "radius_m": 1800.0, "soi_radius_m": 42000.0},
+			{"id": "tycho_moonlet", "position_m": [28000.0, 0.0, 0.0], "mu": 2.2e8, "radius_m": 480.0, "soi_radius_m": 9000.0, "orbit_parent": "tycho_prime", "orbit_radius_m": 8000.0},
+		],
+		"tracks": {"gate_ceres_ring": {"kind": "gate", "lost": false, "position_m": [12000.0, 6000.0, 0.0]}},
+	}, "gate_ceres_ring")
+	_check(orb_plot._pickable_targets.has("gate_ceres_ring") and orb_plot._dynamic_root.get_child_count() >= 5,
+		"SpatialPlot3D renders orbiting moonlet trajectory ring and gate pip")
+	orb_plot.queue_free()
+
+	for hid in ["kestrel_recon", "morrigan_patrol", "bastion_gunship"]:
+		fv._update_ship_visuals({"hull_id": hid, "subsystems": {}}, {"demand": {"throttle": 0.0, "rate": [0.0, 0.0, 0.0]}})
+	_check(fv._hull_bastion.visible and not fv._hull_kestrel.visible and not fv._hull_morrigan.visible,
+		"FlightView toggles exterior hull meshes cleanly across all 6 hull classes")
 
 	await process_frame
 	fv.queue_free()

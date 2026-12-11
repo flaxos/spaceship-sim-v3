@@ -277,13 +277,14 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 		_track_pts3d[str(tid)] = mp
 
 		var is_sel := str(tid) == selected_target_id
+		var is_gate := (str(tr.get("kind", "")) == "gate")
 		var pip := MeshInstance3D.new()
 		var box := BoxMesh.new()
 		box.size = Vector3.ONE * (0.26 if is_sel else 0.16)
 		pip.mesh = box
 		pip.position = mp
 		var pmat := StandardMaterial3D.new()
-		pmat.albedo_color = Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
+		pmat.albedo_color = Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if is_gate else Color("ffb275")))
 		pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		pip.material_override = pmat
 		_tracks_root.add_child(pip)
@@ -336,8 +337,34 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 			sm_pip.material_override = smat
 			_tracks_root.add_child(sm_pip)
 
-	for g in snapshot.get("gravity_sources", []):
+	var gravs_arr: Array = snapshot.get("gravity_sources", [])
+	var grav_parents: Dictionary = {}
+	for g0 in gravs_arr:
+		if g0 is Dictionary and g0.get("id") != null and g0.get("position_m") is Array:
+			grav_parents[str(g0.id)] = g0.position_m
+	for g in gravs_arr:
 		if g is Dictionary and g.get("position_m") is Array:
+			var op_v: Variant = g.get("orbit_parent")
+			var or_m := float(g.get("orbit_radius_m", 0.0))
+			if op_v != null and or_m > 0.0 and grav_parents.has(str(op_v)):
+				var pp_a: Array = grav_parents[str(op_v)]
+				var p_center := (Vector3(-float(pp_a[1]), float(pp_a[2]), -float(pp_a[0])) - sp) * scale_world
+				var orb_r := or_m * scale_world
+				if orb_r >= 0.22 and orb_r <= 4.5 and p_center.length() <= 4.5:
+					var om := MeshInstance3D.new()
+					var otor := TorusMesh.new()
+					otor.inner_radius = maxf(0.05, orb_r - 0.015)
+					otor.outer_radius = orb_r + 0.015
+					otor.rings = 48
+					otor.ring_segments = 4
+					om.mesh = otor
+					om.position = p_center
+					var omat := StandardMaterial3D.new()
+					omat.albedo_color = Color(0.55, 0.88, 0.86, 0.34)
+					omat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					omat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					om.material_override = omat
+					_tracks_root.add_child(om)
 			var gp_a: Array = g.position_m
 			var gg := (Vector3(-float(gp_a[1]), float(gp_a[2]), -float(gp_a[0])) - sp) * scale_world
 			if gg.length() <= 4.0:

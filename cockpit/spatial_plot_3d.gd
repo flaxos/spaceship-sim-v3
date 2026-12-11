@@ -253,8 +253,9 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 			str(pc_chk.get("range_m", 0.0)),
 		]
 	var ping_ticks := int(snapshot.get("sensor_ping_ticks", 0))
-	var sig := "%s/%s/%s/%d/%d/%s/%d/%d" % [
+	var sig := "%s/%s/%s/%s/%d/%d/%s/%d/%d" % [
 		str(snapshot.get("epoch", "")),
+		str(snapshot.get("sector_id", "")),
 		str(snapshot.get("ship_id", "")),
 		str(snapshot.get("revision", -1)),
 		zoom_idx,
@@ -333,8 +334,16 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		var rp_clamped := rp.normalized() * 3.45 if rp.length() > 3.45 else rp
 		_pickable_targets[str(tid)] = rp_clamped
 		var is_sel := (str(tid) == selected_target_id)
-		var col := Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
+		var is_gate := (str(tr.get("kind", "")) == "gate")
+		var col := Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if is_gate else Color("ffb275")))
 		_draw_contact_stem(rp, col, 0.22 if is_sel else 0.14)
+		if is_gate and rp.length() <= 3.55:
+			var gring := TorusMesh.new()
+			gring.inner_radius = 0.14
+			gring.outer_radius = 0.17
+			gring.rings = 18
+			gring.ring_segments = 4
+			_add_unshaded(_dynamic_root, gring, rp, Color("b3a1de"))
 
 	# Active LIDAR ping sweep ring expanding outward across holotable
 	if ping_ticks > 0:
@@ -350,11 +359,29 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 	var pc: Variant = snapshot.get("plotted_course")
 	var hazard_body_id := str(pc.get("hazard_body", "")) if (pc is Dictionary and pc.get("hazard_body") != null) else ""
 
-	# Gravity bodies (planetoid spheres + equator rings; red highlight on hazard)
+	# Gravity bodies (planetoid spheres + equator rings + moving orbital trajectory rings)
 	var gravs: Variant = snapshot.get("gravity_sources", [])
 	if gravs is Array:
+		var grav_by_id: Dictionary = {}
+		for g0 in gravs:
+			if g0 is Dictionary and g0.get("id") != null and g0.get("position_m") is Array:
+				grav_by_id[str(g0.id)] = g0.position_m
 		for g in gravs:
 			if g is Dictionary and float(g.get("mu", 0.0)) > 0.0 and float(g.get("radius_m", 0.0)) > 0.0:
+				var op_v: Variant = g.get("orbit_parent")
+				var or_m := float(g.get("orbit_radius_m", 0.0))
+				if op_v != null and or_m > 0.0 and grav_by_id.has(str(op_v)):
+					var pp_arr: Array = grav_by_id[str(op_v)]
+					if pp_arr.size() == 3:
+						var p_g := (Frame.to_godot(Vector3(float(pp_arr[0]), float(pp_arr[1]), float(pp_arr[2]))) - sp) * scale_w
+						var orb_vis := or_m * scale_w
+						if orb_vis >= 0.22 and orb_vis <= 4.5 and p_g.length() <= 4.5:
+							var orbit_ring := TorusMesh.new()
+							orbit_ring.inner_radius = maxf(0.05, orb_vis - 0.015)
+							orbit_ring.outer_radius = orb_vis + 0.015
+							orbit_ring.rings = 48
+							orbit_ring.ring_segments = 4
+							_add_unshaded(_dynamic_root, orbit_ring, p_g, Color(0.55, 0.88, 0.86, 0.34))
 				var gpa: Variant = g.get("position_m")
 				if gpa is Array and gpa.size() == 3:
 					var gp := (Frame.to_godot(Vector3(float(gpa[0]), float(gpa[1]), float(gpa[2]))) - sp) * scale_w
@@ -441,6 +468,14 @@ func _resolve_range_scale(snapshot: Dictionary, sp: Vector3) -> float:
 			var d_t := (Frame.to_godot(Vector3(float(tp[0]), float(tp[1]), float(tp[2]))) - sp).length() * 1.2
 			if d_t <= 250_000.0:
 				max_d = maxf(max_d, d_t)
+	var gravs: Variant = snapshot.get("gravity_sources")
+	if gravs is Array:
+		for g in gravs:
+			if g is Dictionary and float(g.get("mu", 0.0)) > 0.0 and g.get("position_m") is Array and (g.position_m as Array).size() == 3:
+				var gp: Array = g.position_m
+				var d_g := ((Frame.to_godot(Vector3(float(gp[0]), float(gp[1]), float(gp[2]))) - sp).length() + float(g.get("orbit_radius_m", 0.0))) * 1.15
+				if d_g <= 250_000.0:
+					max_d = maxf(max_d, d_g)
 	return clampf(max_d, 750.0, 250_000.0)
 
 

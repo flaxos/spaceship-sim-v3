@@ -12,6 +12,12 @@ class GravitySource:
     mu: float
     radius_m: float
     soi_radius_m: float
+    velocity_mps: tuple = ZERO
+    orbit_parent: str | None = None
+    orbit_radius_m: float = 0.0
+    orbit_phase_rad: float = 0.0
+    orbit_omega_rad_s: float = 0.0
+    orbit_inclination_rad: float = 0.0
 
     @classmethod
     def from_dict(cls, cfg):
@@ -21,16 +27,118 @@ class GravitySource:
             mu=float(cfg["mu"]),
             radius_m=float(cfg["radius_m"]),
             soi_radius_m=float(cfg["soi_radius_m"]),
+            velocity_mps=tuple(float(x) for x in cfg.get("velocity_mps", ZERO)),
+            orbit_parent=str(cfg["orbit_parent"]) if cfg.get("orbit_parent") else None,
+            orbit_radius_m=float(cfg.get("orbit_radius_m", 0.0)),
+            orbit_phase_rad=float(cfg.get("orbit_phase_rad", 0.0)),
+            orbit_omega_rad_s=float(cfg.get("orbit_omega_rad_s", 0.0)),
+            orbit_inclination_rad=float(cfg.get("orbit_inclination_rad", 0.0)),
         )
 
     def to_dict(self):
-        return {
+        out = {
             "id": self.id,
             "position_m": list(self.position_m),
+            "velocity_mps": list(self.velocity_mps),
             "mu": self.mu,
             "radius_m": self.radius_m,
             "soi_radius_m": self.soi_radius_m,
         }
+        if self.orbit_parent is not None:
+            out.update({
+                "orbit_parent": self.orbit_parent,
+                "orbit_radius_m": self.orbit_radius_m,
+                "orbit_phase_rad": self.orbit_phase_rad,
+                "orbit_omega_rad_s": self.orbit_omega_rad_s,
+                "orbit_inclination_rad": self.orbit_inclination_rad,
+            })
+        return out
+
+
+def _circular_orbit_state(parent_pos, parent_vel, parent_mu, orbit_radius_m, orbit_phase_rad, orbit_omega_rad_s, orbit_inclination_rad, sim_time_s):
+    omega = float(orbit_omega_rad_s)
+    r = float(orbit_radius_m)
+    if omega == 0.0 and parent_mu > 0.0 and r > 0.0:
+        omega = math.sqrt(parent_mu / (r * r * r))
+    theta = float(orbit_phase_rad) + omega * float(sim_time_s)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    inc = float(orbit_inclination_rad)
+    cos_i, sin_i = math.cos(inc), math.sin(inc)
+    rel_pos = (r * cos_t, r * sin_t * cos_i, r * sin_t * sin_i)
+    v_mag = r * omega
+    rel_vel = (-v_mag * sin_t, v_mag * cos_t * cos_i, v_mag * cos_t * sin_i)
+    return add(parent_pos, rel_pos), add(parent_vel, rel_vel), omega
+
+
+def step_ephemeris(sources, sim_time_s):
+    """Advance analytical parent-child circular Keplerian orbits deterministically at `sim_time_s`."""
+    if not sources:
+        return []
+    by_id = {s.id: s for s in sources}
+    resolved = {}
+
+    def resolve(src, depth=0):
+        if src.id in resolved:
+            return resolved[src.id]
+        if depth > 4:
+            raise ValueError(f"invalid_orbit_parent:{src.id}")
+        if not src.orbit_parent:
+            resolved[src.id] = src
+            return src
+        parent = by_id.get(src.orbit_parent)
+        if parent is None or parent.id == src.id:
+            raise ValueError(f"invalid_orbit_parent:{src.orbit_parent}")
+        p_upd = resolve(parent, depth + 1)
+        pos, vel, omega = _circular_orbit_state(
+            p_upd.position_m,
+            p_upd.velocity_mps,
+            p_upd.mu,
+            src.orbit_radius_m,
+            src.orbit_phase_rad,
+            src.orbit_omega_rad_s,
+            src.orbit_inclination_rad,
+            sim_time_s,
+        )
+        upd = GravitySource(
+            id=src.id,
+            position_m=pos,
+            mu=src.mu,
+            radius_m=src.radius_m,
+            soi_radius_m=src.soi_radius_m,
+            velocity_mps=vel,
+            orbit_parent=src.orbit_parent,
+            orbit_radius_m=src.orbit_radius_m,
+            orbit_phase_rad=src.orbit_phase_rad,
+            orbit_omega_rad_s=omega,
+            orbit_inclination_rad=src.orbit_inclination_rad,
+        )
+        resolved[src.id] = upd
+        return upd
+
+    return [resolve(s) for s in sources]
+
+
+def step_orbiting_contact(contact, sources_by_id, sim_time_s):
+    """Update an orbiting berth/salvage/beacon contact analytically around its `orbit_parent`."""
+    parent_id = contact.get("orbit_parent")
+    if not parent_id:
+        return False
+    parent = sources_by_id.get(parent_id)
+    if parent is None:
+        return False
+    pos, vel, _ = _circular_orbit_state(
+        parent.position_m,
+        parent.velocity_mps,
+        parent.mu,
+        float(contact.get("orbit_radius_m", 0.0)),
+        float(contact.get("orbit_phase_rad", 0.0)),
+        float(contact.get("orbit_omega_rad_s", 0.0)),
+        float(contact.get("orbit_inclination_rad", 0.0)),
+        sim_time_s,
+    )
+    contact["position_m"] = list(pos)
+    contact["velocity_mps"] = list(vel)
+    return True
 
 
 def gravity_accel(position, sources):
@@ -56,13 +164,13 @@ def gravity_accel(position, sources):
     return (gx, gy, gz)
 
 
-def verlet_step(position, velocity, ext_accel, sources, dt):
+def verlet_step(position, velocity, ext_accel, sources, dt, *, sources_next=None):
     """Symplectic Velocity Verlet step under constant external acceleration and gravity sources."""
     g0 = gravity_accel(position, sources)
     a0 = add(ext_accel, g0)
     v_half = tuple(v + 0.5 * a * dt for v, a in zip(velocity, a0))
     next_pos = tuple(p + vh * dt for p, vh in zip(position, v_half))
-    g1 = gravity_accel(next_pos, sources)
+    g1 = gravity_accel(next_pos, sources_next if sources_next is not None else sources)
     a1 = add(ext_accel, g1)
     next_vel = tuple(vh + 0.5 * a * dt for vh, a in zip(v_half, a1))
     return next_pos, next_vel
@@ -126,8 +234,9 @@ def segment_clearance_hazard(p1, p2, sources, *, margin_factor=1.15, avoid_facto
 
 
 def specific_orbital_energy(position, velocity, sources):
-    """Specific mechanical energy v^2/2 - sum(mu/r) inside active SOIs."""
-    v2 = dot(velocity, velocity)
+    """Specific mechanical energy v^2/2 - sum(mu/r) inside active SOIs (relative if single moving body)."""
+    rel_vel = sub(velocity, sources[0].velocity_mps) if (len(sources) == 1 and sources[0].velocity_mps != ZERO) else velocity
+    v2 = dot(rel_vel, rel_vel)
     pot = 0.0
     for src in sources:
         if src.mu <= 0.0:
@@ -172,13 +281,14 @@ def orbital_summary(position, velocity, src):
     r_vec = sub(position, src.position_m)
     r = max(1.0, math.hypot(*r_vec))
     r_hat = scale(r_vec, 1.0 / r)
-    v_rad = dot(velocity, r_hat)
-    v_tan = math.hypot(*sub(velocity, scale(r_hat, v_rad)))
-    v2 = dot(velocity, velocity)
+    rel_v = sub(velocity, src.velocity_mps)
+    v_rad = dot(rel_v, r_hat)
+    v_tan = math.hypot(*sub(rel_v, scale(r_hat, v_rad)))
+    v2 = dot(rel_v, rel_v)
     v_circ = math.sqrt(src.mu / max(r, src.radius_m))
     v_esc = math.sqrt(2.0) * v_circ
     energy = 0.5 * v2 - src.mu / max(r, src.radius_m)
-    h_vec = cross(r_vec, velocity)
+    h_vec = cross(r_vec, rel_v)
     h2 = dot(h_vec, h_vec)
     ecc = math.sqrt(max(0.0, 1.0 + (2.0 * energy * h2) / (src.mu * src.mu)))
     r_p = (h2 / src.mu) / (1.0 + ecc) if h2 > 0.0 else 0.0

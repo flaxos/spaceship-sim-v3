@@ -93,9 +93,13 @@ class ShipSystems:
     weapon_gimbal_deg: float = 0.0
     railgun_ammo: int = 12
     railgun_recoil_ns: float = 180.0
+    railgun_damage: float = 0.65
     torpedo_ammo: int = 4
     hull_id: str = "lab_ship"
     role_class: str = "courier"
+    loadout_id: str = "standard"
+    cargo_cap_kg: float = 200.0
+    cargo_kg: float = 0.0
     main_fuel_cap_kg: float = 120.0
     rcs_fuel_cap_kg: float = 30.0
     radiator_area_m2: float = 18.0
@@ -123,11 +127,11 @@ class ShipSystems:
 
     @property
     def mass_kg(self):
-        return self.dry_mass_kg + max(0.0, self.main_fuel_kg) + max(0.0, self.rcs_fuel_kg)
+        return self.dry_mass_kg + max(0.0, self.cargo_kg) + max(0.0, self.main_fuel_kg) + max(0.0, self.rcs_fuel_kg)
 
     @property
     def remaining_dv_mps(self):
-        dry_plus_rcs = self.dry_mass_kg + max(0.0, self.rcs_fuel_kg)
+        dry_plus_rcs = self.dry_mass_kg + max(0.0, self.cargo_kg) + max(0.0, self.rcs_fuel_kg)
         if self.main_fuel_kg <= 0.0 or dry_plus_rcs <= 0.0:
             return 0.0
         return self.main_ve * math.log(self.mass_kg / dry_plus_rcs)
@@ -401,12 +405,16 @@ class ShipSystems:
             "weapon_gimbal_deg": self.weapon_gimbal_deg,
             "railgun_ammo": self.railgun_ammo,
             "railgun_ammo_cap": self.railgun_ammo_cap,
+            "railgun_damage": self.railgun_damage,
             "torpedo_ammo": self.torpedo_ammo,
             "torpedo_ammo_cap": self.torpedo_ammo_cap,
             "pd_ammo_cap": self.pd_ammo_cap,
             "cm_ammo_cap": self.cm_ammo_cap,
             "hull_id": self.hull_id,
             "role_class": self.role_class,
+            "loadout_id": self.loadout_id,
+            "cargo_cap_kg": self.cargo_cap_kg,
+            "cargo_kg": self.cargo_kg,
             "main_fuel_cap_kg": self.main_fuel_cap_kg,
             "rcs_fuel_cap_kg": self.rcs_fuel_cap_kg,
             "hardpoints": dict(self.hardpoints),

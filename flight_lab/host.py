@@ -19,6 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=VALID_SCENARIOS, default="last_berth_01")
     parser.add_argument("--hull", help="optional declarative hull manifest ID")
+    parser.add_argument("--loadout", help="optional drydock loadout preset ID")
     parser.add_argument("--sector-save", help="checkpoint output file for docked/rest saves")
     parser.add_argument("--load-save", help="resume host from checkpoint JSON")
     parser.add_argument("--bind", default="127.0.0.1")
@@ -49,7 +50,7 @@ def main():
     if args.load_save:
         sim = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=token)
         sim.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull and not args.wire_v3:
+    elif args.scenario == "flight_lab_01" and args.bind == "127.0.0.1" and not args.crew and not token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3:
         sim = Flight(ceiling=args.ceiling)
     else:
         sim = Simulation(
@@ -59,6 +60,7 @@ def main():
             solo_mode=not args.crew,
             join_token=token,
             hull_id=args.hull,
+            loadout_id=args.loadout,
             sector_save_path=args.sector_save,
             comms_delay=args.comms_delay,
         )

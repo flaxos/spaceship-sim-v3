@@ -6,22 +6,24 @@ import uuid
 
 from .ai import step_npc_contact
 from .fleet import DT, HZ, ShipActor
-from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, verlet_step
-from .motion import ZERO, add, clamp, dot, norm, normalize, scale, sub
+from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
+from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .scenarios import load_scenario
 from .sensors import ship_emission
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
 from .subsystems import SubsystemSet
+from .theater import THEATER_SECTORS, get_theater_sector
 from .wire import VERSION_V2
 
 
 def _make_ship_actor(ship_cfg, manifest, *, epoch, seed, ceiling, solo_mode, join_token,
-                     hull_id_override, sector_save_path, shared_sequences, shared_authenticated, index):
+                     hull_id_override, loadout_id_override, sector_save_path, shared_sequences, shared_authenticated, index):
     return ShipActor(
         ship_cfg, manifest,
         epoch=epoch, seed=seed, ceiling=ceiling, solo_mode=solo_mode,
         join_token=join_token, hull_id_override=hull_id_override,
+        loadout_id_override=loadout_id_override,
         sector_save_path=sector_save_path, shared_sequences=shared_sequences,
         shared_authenticated=shared_authenticated, index=index,
     )
@@ -31,7 +33,7 @@ class Simulation:
     protocol_version = VERSION_V2
 
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
-                 epoch=None, solo_mode=True, join_token=None, hull_id=None,
+                 epoch=None, solo_mode=True, join_token=None, hull_id=None, loadout_id=None,
                  sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0):
         self.manifest = load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
@@ -48,6 +50,15 @@ class Simulation:
         self.comms_seq = 0
         self.pending_comms = []
         self.tick = 0
+        self.theater_enabled = bool(self.manifest.get("theater_sector"))
+        self.sector_id = str(self.manifest.get("theater_sector") or self.fixture)
+        self.sector_title = str(
+            THEATER_SECTORS[self.sector_id]["title"]
+            if self.sector_id in THEATER_SECTORS
+            else self.manifest.get("title", self.fixture)
+        )
+        self.sector_jumps = 0
+        self.theater_cache = {}
 
         self.gravity_sources = [GravitySource.from_dict(g) for g in self.manifest.get("gravity_sources", ())]
         self._shared_sequences = {}
@@ -61,6 +72,7 @@ class Simulation:
                 scfg, self.manifest,
                 epoch=self.epoch, seed=self.seed, ceiling=ceiling, solo_mode=solo_mode,
                 join_token=join_token, hull_id_override=(hull_id if idx == 0 else None),
+                loadout_id_override=(loadout_id if idx == 0 else None),
                 sector_save_path=sector_save_path,
                 shared_sequences=self._shared_sequences,
                 shared_authenticated=self._shared_authenticated,
@@ -69,31 +81,7 @@ class Simulation:
             self.ships[actor.ship_id] = actor
         self.primary_ship_id = next(iter(self.ships))
 
-        self.contacts = []
-        for idx, c in enumerate(self.manifest["contacts"]):
-            item = {
-                "id": c["id"],
-                "kind": c.get("kind", "beacon"),
-                "position_m": [float(x) for x in c["position_m"]],
-                "velocity_mps": [float(x) for x in c.get("velocity_mps", ZERO)],
-                "mass_kg": float(c.get("mass_kg", 900.0)),
-                "emission": float(c.get("emission", 1.0)),
-                "hostile": bool(c.get("hostile", False)),
-                "forward_world": c.get("forward_world"),
-                "up_world": c.get("up_world"),
-                "gravity_bound": bool(c.get("gravity_bound", False)),
-                "ai_profile": c.get("ai_profile"),
-                "ai_max_accel": float(c.get("ai_max_accel", 6.0)),
-                "standoff_m": float(c.get("standoff_m", 1800.0)),
-                "escort_target_id": c.get("escort_target_id"),
-                "cm_ammo": int(c.get("cm_ammo", 0)),
-                "pd_ammo": int(c.get("pd_ammo", 0)),
-                "ai_cm_cooldown": 0,
-                "ai_pd_cooldown": 0,
-            }
-            if c.get("hostile") or "subsystems" in c:
-                item["subsystems"] = SubsystemSet(seed=self.seed + idx, initial=c.get("subsystems"))
-            self.contacts.append(item)
+        self.contacts = [self._build_contact(c, idx) for idx, c in enumerate(self.manifest["contacts"])]
 
         self.faults = [dict(f, triggered=False) for f in self.manifest.get("faults", ())]
         self.salvo_seq = 0
@@ -108,7 +96,161 @@ class Simulation:
         self.outcome = "IN_PROGRESS"
         self.debrief = None
 
+        self._sync_ephemeris(0.0)
         self._refresh_all_tracks()
+
+    def _build_contact(self, c, idx):
+        item = {
+            "id": c["id"],
+            "kind": c.get("kind", "beacon"),
+            "position_m": [float(x) for x in c["position_m"]],
+            "velocity_mps": [float(x) for x in c.get("velocity_mps", ZERO)],
+            "mass_kg": float(c.get("mass_kg", 900.0)),
+            "emission": float(c.get("emission", 1.0)),
+            "hostile": bool(c.get("hostile", False)),
+            "forward_world": c.get("forward_world"),
+            "up_world": c.get("up_world"),
+            "gravity_bound": bool(c.get("gravity_bound", False)),
+            "ai_profile": c.get("ai_profile"),
+            "ai_max_accel": float(c.get("ai_max_accel", 6.0)),
+            "standoff_m": float(c.get("standoff_m", 1800.0)),
+            "escort_target_id": c.get("escort_target_id"),
+            "cm_ammo": int(c.get("cm_ammo", 0)),
+            "pd_ammo": int(c.get("pd_ammo", 0)),
+            "ai_cm_cooldown": 0,
+            "ai_pd_cooldown": 0,
+        }
+        for ek in ("dest_sector", "jump_radius_m", "orbit_parent", "orbit_radius_m", "orbit_phase_rad", "orbit_omega_rad_s", "orbit_inclination_rad"):
+            if ek in c:
+                item[ek] = c[ek]
+        if c.get("hostile") or "subsystems" in c:
+            item["subsystems"] = SubsystemSet(seed=self.seed + idx, initial=c.get("subsystems"))
+        return item
+
+    def _sync_ephemeris(self, sim_time_s):
+        if self.gravity_sources:
+            self.gravity_sources = step_ephemeris(self.gravity_sources, sim_time_s)
+        by_id = {g.id: g for g in self.gravity_sources}
+        for c in self.contacts:
+            if c.get("orbit_parent"):
+                step_orbiting_contact(c, by_id, sim_time_s)
+        for ship in self.ships.values():
+            if ship.docking.berth is not None:
+                bc = self._find_contact(ship.docking.berth.id)
+                if bc:
+                    ship.docking.berth.position_m = tuple(bc["position_m"])
+                    ship.docking.berth.velocity_mps = tuple(bc["velocity_mps"])
+
+    def transit_gates_for(self, ship):
+        gates = []
+        for c in self.contacts:
+            if c.get("kind") != "gate" or not c.get("dest_sector"):
+                continue
+            gpos = tuple(c["position_m"])
+            rng = norm(sub(gpos, ship.motion.position))
+            rad = float(c.get("jump_radius_m", 600.0))
+            gates.append({
+                "id": str(c["id"]),
+                "dest_sector": str(c["dest_sector"]),
+                "position_m": list(gpos),
+                "jump_radius_m": rad,
+                "range_m": round(rng, 1),
+                "in_corridor": rng <= rad,
+            })
+        return gates
+
+    def _snapshot_sector_cache(self):
+        saved = {}
+        for c in self.contacts:
+            if "subsystems" in c or c.get("hostile") or c.get("kind") == "salvage":
+                saved[c["id"]] = {
+                    "hostile": bool(c.get("hostile", False)),
+                    "position_m": list(c["position_m"]),
+                    "velocity_mps": list(c["velocity_mps"]),
+                    **({"subsystems": {k: {"health": n.health, "status": n.status} for k, n in c["subsystems"].nodes.items()}} if "subsystems" in c else {}),
+                }
+        self.theater_cache[self.sector_id] = saved
+
+    def _apply_sector_cache(self, sector_id):
+        cached = self.theater_cache.get(sector_id)
+        if not isinstance(cached, dict):
+            return
+        for c in self.contacts:
+            st = cached.get(c["id"])
+            if not isinstance(st, dict):
+                continue
+            if "hostile" in st:
+                c["hostile"] = bool(st["hostile"])
+            if "position_m" in st:
+                c["position_m"] = list(st["position_m"])
+            if "velocity_mps" in st:
+                c["velocity_mps"] = list(st["velocity_mps"])
+            if "subsystems" in st:
+                c["subsystems"] = SubsystemSet(seed=self.seed, initial=st["subsystems"])
+
+    def jump_sector(self, ship, dest_sector, session, events):
+        if not self.theater_enabled:
+            return "theater_unavailable"
+        dest_key = str(dest_sector or "").lower()
+        if dest_key not in THEATER_SECTORS:
+            return f"unknown_sector:{dest_sector}"
+        if dest_key == self.sector_id:
+            return "already_in_sector"
+        if ship.docking.latched:
+            return "docked_latched"
+        gate = next((c for c in self.contacts if c.get("kind") == "gate" and c.get("dest_sector") == dest_key), None)
+        if gate is None:
+            return f"no_transit_gate:{dest_key}"
+        rng = norm(sub(ship.motion.position, tuple(gate["position_m"])))
+        if rng > float(gate.get("jump_radius_m", 600.0)):
+            return "outside_gate_corridor"
+        if norm(ship.motion.velocity) > 45.0:
+            return "gate_speed_too_high"
+
+        from_sector = self.sector_id
+        self._snapshot_sector_cache()
+        sec_data = get_theater_sector(dest_key)
+        self.sector_id = sec_data["sector_id"]
+        self.sector_title = sec_data["title"]
+        self.gravity_sources = [GravitySource.from_dict(g) for g in sec_data.get("gravity_sources", ())]
+        self.contacts = [self._build_contact(c, idx) for idx, c in enumerate(sec_data["contacts"])]
+        self._apply_sector_cache(self.sector_id)
+        self._sync_ephemeris(self.tick * DT)
+
+        self.projectiles.clear()
+        self.outbound_salvos.clear()
+        self.countermeasures.clear()
+        self.pending_comms.clear()
+        self.sector_jumps += 1
+
+        ret_gate = next((c for c in self.contacts if c.get("kind") == "gate" and c.get("dest_sector") == from_sector), None)
+        if ret_gate is not None:
+            gp = tuple(float(x) for x in ret_gate["position_m"])
+            inward = normalize(scale(gp, -1.0), fallback=(1.0, 0.0, 0.0))
+            spawn_pos = add(gp, scale(inward, 220.0))
+        else:
+            spawn_pos = tuple(float(x) for x in sec_data.get("spawn_position_m", ZERO))
+
+        for s in self.ships.values():
+            s.salvos.clear()
+            s.assist.abort("sector_transit")
+            s.tether.detach()
+            s.sector.reset_for_sector(self.contacts, s.docking)
+            s.motion.position = spawn_pos
+            s.motion.velocity = ZERO
+            s.motion.omega_body = ZERO
+            s.motion.q = IDENTITY
+            s.pilot.latch(self.tick, "cut")
+        self._refresh_all_tracks()
+        ship.add_alert(self.tick, "INFO", "sector_jumped", f"Gate transit complete: {from_sector.upper()} -> {self.sector_id.upper()}")
+        events.append(ship.event(
+            self.tick,
+            "sector_jumped",
+            session=session,
+            seat="helm",
+            extra={"from_sector": from_sector, "to_sector": self.sector_id, "sector_jumps": self.sector_jumps},
+        ))
+        return None
 
     @property
     def primary_ship(self):
@@ -432,6 +574,7 @@ class Simulation:
 
     def _step_environment(self, events):
         self._step_comms(events)
+        self._sync_ephemeris(self.tick * DT)
         living_ships = tuple(self.ships.values())
         for c in self.contacts:
             ai_acc = ZERO
@@ -487,7 +630,9 @@ class Simulation:
             if c.get("ai_pd_cooldown", 0) > 0:
                 c["ai_pd_cooldown"] -= 1
 
-            if c.get("gravity_bound", False) and self.gravity_sources:
+            if c.get("orbit_parent"):
+                pass
+            elif c.get("gravity_bound", False) and self.gravity_sources:
                 pos, vel = verlet_step(
                     tuple(c["position_m"]), tuple(c["velocity_mps"]), ai_acc, self.gravity_sources, DT,
                 )
@@ -1091,6 +1236,33 @@ class Simulation:
                     if self.sector_save_path:
                         Path(self.sector_save_path).write_text(json.dumps(ckpt, indent=2) + "\n", encoding="utf-8")
                     events.append(ship.event(self.tick, "sector_saved", session=act["session"], extra={"tick": self.tick}))
+            elif kind == "theater_jump":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = self.jump_sector(ship, act["sector_id"], act["session"], events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
+            elif kind == "loadout":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = ship.apply_drydock_loadout(act["loadout_id"])
+                if err:
+                    if ack: ack.update(status="denied", reason=err)
+                else:
+                    ship.add_alert(self.tick, "INFO", "loadout_installed", f"Drydock loadout -> {ship.systems.loadout_id.upper()} ({ship.systems.mass_kg:.0f}kg)")
+                    events.append(ship.event(
+                        self.tick,
+                        "loadout_installed",
+                        session=act["session"],
+                        seat=act["seat"],
+                        extra={"loadout_id": ship.systems.loadout_id, "dry_mass_kg": ship.systems.dry_mass_kg},
+                    ))
+            elif kind == "shipos_theater":
+                gates = self.transit_gates_for(ship)
+                gstr = ", ".join(
+                    f"{g['dest_sector']}({g['range_m']:.0f}m{' [READY]' if g['in_corridor'] else ''})"
+                    for g in gates
+                ) or "none"
+                txt = f"SECTOR {self.sector_id.upper()} ({self.sector_title}) | JUMPS {self.sector_jumps} | HULL {ship.systems.hull_id} [{ship.systems.loadout_id}] | CREDITS {ship.sector.credits} | GATES: {gstr}"
+                events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": txt}))
             elif kind == "alert_ack":
                 tgt = act["target"]
                 for a in ship.alerts:
@@ -1320,9 +1492,14 @@ class Simulation:
         p_state = self.primary_ship.export_state(continuous=allow_cont)
         ckpt = {
             **p_state,
-            "version": 2 if (allow_cont or len(self.ships) > 1) else 1,
+            "version": 2 if (allow_cont or len(self.ships) > 1 or self.theater_enabled) else 1,
             "continuous": allow_cont,
             "scenario_id": self.fixture,
+            "loadout_id": self.primary_ship.systems.loadout_id,
+            "theater_enabled": self.theater_enabled,
+            "sector_id": self.sector_id,
+            "sector_jumps": self.sector_jumps,
+            "theater_cache": dict(self.theater_cache),
             "seed": self.seed,
             "tick": self.tick,
             "finished": self.finished,
@@ -1368,10 +1545,25 @@ class Simulation:
             solo_mode=solo_mode,
             join_token=join_token,
             hull_id=data.get("hull_id") if not data.get("ships") else None,
+            loadout_id=data.get("loadout_id") if not data.get("ships") else None,
             comms_delay=bool(data.get("comms_delay", False)),
             comms_scale_mps=float(data.get("comms_scale_mps", 15000.0)),
         )
         sim.tick = int(data.get("tick", 0))
+        sim.theater_enabled = bool(data.get("theater_enabled", sim.theater_enabled))
+        saved_sector = data.get("sector_id")
+        if sim.theater_enabled and saved_sector and saved_sector in THEATER_SECTORS and saved_sector != sim.sector_id:
+            sec_data = get_theater_sector(saved_sector)
+            sim.sector_id = sec_data["sector_id"]
+            sim.sector_title = sec_data["title"]
+            sim.gravity_sources = [GravitySource.from_dict(g) for g in sec_data.get("gravity_sources", ())]
+            sim.contacts = [sim._build_contact(c, idx) for idx, c in enumerate(sec_data["contacts"])]
+            for s in sim.ships.values():
+                s.sector.reset_for_sector(sim.contacts, s.docking)
+        sim.sector_jumps = int(data.get("sector_jumps", 0))
+        if isinstance(data.get("theater_cache"), dict):
+            sim.theater_cache = dict(data["theater_cache"])
+        sim._sync_ephemeris(sim.tick * DT)
         sim.finished = bool(data.get("finished", False))
         sim.outcome = str(data.get("outcome", "IN_PROGRESS"))
         sim.hostile_cooldown = int(data.get("hostile_cooldown", sim.hostile_cooldown))

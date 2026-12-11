@@ -7,7 +7,7 @@ from .assist import FlightAssist
 from .compartments import CompartmentGraph
 from .docking import Berth, DockingController
 from .gravity import gravity_accel
-from .hulls import load_hull, validate_scenario_capabilities
+from .hulls import apply_loadout_to_hull, load_hull, validate_scenario_capabilities
 from .motion import ZERO, Motion, add, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .nl_bridge import translate_intent
 from .pdc import PdcBattery
@@ -30,7 +30,7 @@ class ShipActor:
     """Authoritative per-ship simulation state sharing identical rules across every hull in a fleet."""
 
     def __init__(self, ship_cfg, manifest, *, epoch, seed, ceiling=1.0, solo_mode=True,
-                 join_token=None, hull_id_override=None, sector_save_path=None,
+                 join_token=None, hull_id_override=None, loadout_id_override=None, sector_save_path=None,
                  shared_sequences=None, shared_authenticated=None, index=0):
         self.ship_id = str(ship_cfg.get("id", "lab_ship"))
         self.faction = str(ship_cfg.get("faction", "alpha"))
@@ -40,11 +40,37 @@ class ShipActor:
         self.sector_save_path = sector_save_path
 
         chosen_hull = hull_id_override or ship_cfg.get("hull_id")
-        hull = None
+        raw_hull = None
         if chosen_hull and chosen_hull != "lab_ship":
-            hull = load_hull(chosen_hull)
+            raw_hull = load_hull(chosen_hull)
             per_ship_manifest = dict(manifest, enabled_seats=ship_cfg.get("enabled_seats", manifest["enabled_seats"]))
-            validate_scenario_capabilities(hull, per_ship_manifest)
+            validate_scenario_capabilities(raw_hull, per_ship_manifest)
+
+        chosen_loadout = str(
+            loadout_id_override
+            or ship_cfg.get("loadout")
+            or (raw_hull.get("default_loadout") if raw_hull else None)
+            or "standard"
+        ).lower()
+        self.base_hull = dict(raw_hull) if raw_hull is not None else {
+            "hull_id": "lab_ship",
+            "role_class": "courier",
+            "dry_mass_kg": float(ship_cfg.get("dry_mass_kg", 850.0)),
+            "inertia_diag_kg_m2": list(ship_cfg.get("inertia_diag", (420.0, 950.0, 950.0))),
+            "main_fuel_cap_kg": float(ship_cfg.get("main_fuel_kg", 120.0)),
+            "rcs_fuel_cap_kg": float(ship_cfg.get("rcs_fuel_kg", 30.0)),
+            "cargo_cap_kg": 200.0,
+            "railgun_ammo_cap": int(ship_cfg.get("railgun_ammo", 12)),
+            "torpedo_ammo_cap": int(ship_cfg.get("torpedo_ammo", 4)),
+            "railgun_recoil_ns": float(ship_cfg.get("railgun_recoil_ns", 180.0)),
+            "railgun_damage": 0.65,
+            "avionics_mw": 0.5,
+            "jammer_mw": 1.2,
+            "hardpoints": {"pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1},
+        }
+        hull = apply_loadout_to_hull(raw_hull, chosen_loadout) if raw_hull is not None else (
+            apply_loadout_to_hull(self.base_hull, chosen_loadout) if chosen_loadout != "standard" else None
+        )
 
         def _h(key, default):
             if hull is not None and key in hull:
@@ -56,6 +82,8 @@ class ShipActor:
         inertia_diag = tuple(float(x) for x in _h(
             "inertia_diag", hull["inertia_diag_kg_m2"] if hull else (420.0, 950.0, 950.0)
         ))
+        if raw_hull is None and hull is not None:
+            inertia_diag = tuple(float(x) for x in hull["inertia_diag_kg_m2"])
         q_init = ship_cfg.get("q", (1.0, 0.0, 0.0, 0.0))
         q_norm = norm(q_init)
         q_tup = tuple(float(x) / q_norm for x in q_init) if q_norm > 0.0 else (1.0, 0.0, 0.0, 0.0)
@@ -65,7 +93,7 @@ class ShipActor:
             q=q_tup,
             inertia_diag=inertia_diag,
         )
-        hbanks = hull["banks"] if hull else {}
+        hbanks = hull["banks"] if hull and "banks" in hull else {}
         banks = {
             "a": DriveBank(
                 "a", ship_cfg.get("bank_a_status", "NOMINAL"),
@@ -83,7 +111,9 @@ class ShipActor:
         rcs_cap = float(hull["rcs_fuel_cap_kg"]) if hull else float(ship_cfg.get("rcs_fuel_kg", 30.0))
         default_main = float(hull["main_fuel_cap_kg"]) if hull else 120.0
         default_rcs = float(hull["rcs_fuel_cap_kg"]) if hull else 30.0
-        pd_cap = int(hull["hardpoints"].get("pd_turrets", 1) * 24) if hull else 24
+        pd_t = int(hull["hardpoints"].get("pd_turrets", 1)) if hull else 1
+        pd_cap = (48 if pd_t >= 4 else pd_t * 24) if hull else 24
+        pd_cap_mj = 18.0 if (hull and pd_t >= 4) else 12.0
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
         trp_cap = int(hull.get("torpedo_ammo_cap", 0)) if hull else int(ship_cfg.get("torpedo_ammo", 4))
@@ -98,23 +128,31 @@ class ShipActor:
             rcs_max_n=float(_h("rcs_max_n", 100.0)),
             main_ve=float(_h("main_ve", 1000.0)),
             rcs_ve=float(_h("rcs_ve", 200.0)),
-            physics_model=str(ship_cfg.get("physics_model", "expanse_v1" if hull else "kinematic")),
+            physics_model=str(ship_cfg.get("physics_model", "expanse_v1" if raw_hull else "kinematic")),
             rcs_torque_nm=float(_h("rcs_torque_nm", 240.0)),
             max_safe_g=float(_h("max_safe_g", 1.5)),
             reactor_max_mw=float(_h("reactor_max_mw", 10.0)),
             heatsink_max_k=float(_h("heatsink_max_k", 480.0)),
-            radiator_area_m2=float(hull["radiator_area_m2"]) if hull else 18.0,
+            radiator_area_m2=float(hull.get("radiator_area_m2", 18.0)) if hull else 18.0,
+            avionics_mw=float(hull.get("avionics_mw", 0.5)) if hull else 0.5,
+            jammer_mw=float(hull.get("jammer_mw", 1.2)) if hull else 1.2,
+            pd_capacitor_mj=pd_cap_mj,
+            pd_capacitor_max_mj=pd_cap_mj,
             pd_ammo=pd_cap if hull else 24,
             pd_ammo_cap=pd_cap,
             cm_ammo=cm_cap if hull else 8,
             cm_ammo_cap=cm_cap,
-            railgun_ammo=int(ship_cfg.get("railgun_ammo", rg_cap)),
+            railgun_ammo=min(rg_cap, int(ship_cfg.get("railgun_ammo", rg_cap))) if hull else int(ship_cfg.get("railgun_ammo", rg_cap)),
             railgun_ammo_cap=rg_cap,
-            railgun_recoil_ns=float(ship_cfg.get("railgun_recoil_ns", 180.0)),
-            torpedo_ammo=int(ship_cfg.get("torpedo_ammo", trp_cap)),
+            railgun_recoil_ns=float(hull.get("railgun_recoil_ns", ship_cfg.get("railgun_recoil_ns", 180.0))) if hull else float(ship_cfg.get("railgun_recoil_ns", 180.0)),
+            railgun_damage=float(hull.get("railgun_damage", 0.65)) if hull else 0.65,
+            torpedo_ammo=min(trp_cap, int(ship_cfg.get("torpedo_ammo", trp_cap))) if hull else int(ship_cfg.get("torpedo_ammo", trp_cap)),
             torpedo_ammo_cap=trp_cap,
             hull_id=hull["hull_id"] if hull else "lab_ship",
             role_class=hull["role_class"] if hull else "courier",
+            loadout_id=hull.get("loadout_id", chosen_loadout) if hull else chosen_loadout,
+            cargo_cap_kg=float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0,
+            cargo_kg=min(float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0, float(ship_cfg.get("cargo_kg", 0.0))),
             hardpoints=dict(hull["hardpoints"]) if hull else {"pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1},
             banks=banks,
             **(dict(bus_split=dict(bus_split)) if bus_split else {}),
@@ -297,7 +335,7 @@ class ShipActor:
             return "weapon_cycling"
         self.systems.railgun_ammo -= 1
         self.systems.pd_capacitor_mj -= 2.5
-        self.policy.engage_cooldown_ticks = 35
+        self.policy.engage_cooldown_ticks = 24 if self.systems.hardpoints.get("railguns", 1) >= 2 else 35
         self.policy.shots_fired += 1
         world.proj_seq += 1
         fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
@@ -310,7 +348,7 @@ class ShipActor:
             "position_m": list(self.motion.position),
             "velocity_mps": list(vel),
             "ttl": 90,
-            "damage": 0.65,
+            "damage": float(self.systems.railgun_damage),
             "target_subsystem": self.target_subsystem,
             "active": True,
         })
@@ -662,6 +700,11 @@ class ShipActor:
                     return "wrong_seat" if held else "unowned"
                 if not self.docking.latched:
                     return "not_docked"
+            elif kind == "loadout":
+                if not self.pilot.can_set_eng_policy(session):
+                    return "wrong_seat" if held else "unowned"
+                if not self.docking.latched:
+                    return "not_docked"
             elif kind == "dock_latch":
                 if not self.docking.last_metrics["corridor_ok"]:
                     return "outside_dock_corridor"
@@ -729,6 +772,18 @@ class ShipActor:
                     return reason
                 self.pilot.latch(tick, "cut")
                 events.append(self.event(tick, "undocked", session=session, seat="helm"))
+            elif kind == "theater_jump":
+                err = world.jump_sector(self, params["sector_id"], session, events)
+                if err:
+                    return err
+            elif kind == "loadout":
+                seat = "engineering" if self.pilot.seats.get("engineering") == session else "helm"
+                err = self.apply_drydock_loadout(params["loadout_id"])
+                if err:
+                    return err
+                events.append(self.event(tick, "loadout_installed", session=session, seat=seat, extra={
+                    "loadout_id": self.systems.loadout_id, "dry_mass_kg": self.systems.dry_mass_kg,
+                }))
         return None
 
     def _step_field_patch(self, tick, world, events):
@@ -983,7 +1038,7 @@ class ShipActor:
                 if r <= src.radius_m:
                     r_hat = normalize(r_vec, fallback=(1.0, 0.0, 0.0))
                     self.motion.position = add(src.position_m, scale(r_hat, src.radius_m + 1.0))
-                    v_rad = dot(self.motion.velocity, r_hat)
+                    v_rad = dot(sub(self.motion.velocity, src.velocity_mps), r_hat)
                     if v_rad < 0.0:
                         self.motion.velocity = sub(self.motion.velocity, scale(r_hat, 1.15 * v_rad))
                     self.pilot.latch(tick, "gravity_impact")
@@ -1176,6 +1231,12 @@ class ShipActor:
             "draft_plans": dict(self.draft_plans),
             "gravity_sources": [g.to_dict() for g in world.gravity_sources],
             "berth_ids": list(self.sector.berth_ids),
+            "inertia_diag_kg_m2": [round(float(x), 2) for x in self.motion.inertia_diag],
+            "theater_enabled": bool(getattr(world, "theater_enabled", False)),
+            "sector_id": str(getattr(world, "sector_id", world.fixture)),
+            "sector_title": str(getattr(world, "sector_title", world.manifest.get("title", world.fixture))),
+            "sector_jumps": int(getattr(world, "sector_jumps", 0)),
+            "transit_gates": world.transit_gates_for(self) if hasattr(world, "transit_gates_for") else [],
             "fleet_order": self.fleet_order,
             "fleet_order_target": self.fleet_order_target,
             "iff_mode": self.iff_mode,
@@ -1194,10 +1255,43 @@ class ShipActor:
         snap.update(self.sector.snapshot_dict())
         return snap
 
+    def apply_drydock_loadout(self, loadout_id: str, *, require_docked: bool = True) -> str | None:
+        """Install a declarative drydock loadout module preset, updating mass, inertia, and caps cleanly."""
+        if require_docked and (not self.docking.latched or self.docking.berth is None):
+            return "not_docked"
+        try:
+            eff = apply_loadout_to_hull(self.base_hull, loadout_id)
+        except ValueError as err:
+            return str(err)
+        self.systems.loadout_id = str(eff["loadout_id"])
+        self.systems.dry_mass_kg = float(eff["dry_mass_kg"])
+        self.motion.inertia_diag = tuple(float(x) for x in eff["inertia_diag_kg_m2"])
+        self.systems.main_fuel_cap_kg = float(eff["main_fuel_cap_kg"])
+        self.systems.rcs_fuel_cap_kg = float(eff["rcs_fuel_cap_kg"])
+        self.systems.cargo_cap_kg = float(eff.get("cargo_cap_kg", 200.0))
+        self.systems.railgun_ammo_cap = int(eff.get("railgun_ammo_cap", 0))
+        self.systems.torpedo_ammo_cap = int(eff.get("torpedo_ammo_cap", 0))
+        self.systems.cm_ammo_cap = int(eff["hardpoints"].get("cm_racks", self.systems.cm_ammo_cap))
+        self.systems.hardpoints = dict(eff["hardpoints"])
+        self.systems.avionics_mw = float(eff.get("avionics_mw", 0.5))
+        self.systems.jammer_mw = float(eff.get("jammer_mw", 1.2))
+        self.systems.railgun_damage = float(eff.get("railgun_damage", 0.65))
+        self.systems.railgun_recoil_ns = float(eff.get("railgun_recoil_ns", 180.0))
+        # Clamp existing consumables to new caps cleanly without granting free refills.
+        self.systems.main_fuel_kg = min(self.systems.main_fuel_kg, self.systems.main_fuel_cap_kg)
+        self.systems.rcs_fuel_kg = min(self.systems.rcs_fuel_kg, self.systems.rcs_fuel_cap_kg)
+        self.systems.cargo_kg = min(self.systems.cargo_kg, self.systems.cargo_cap_kg)
+        self.systems.railgun_ammo = min(self.systems.railgun_ammo, self.systems.railgun_ammo_cap)
+        self.systems.torpedo_ammo = min(self.systems.torpedo_ammo, self.systems.torpedo_ammo_cap)
+        self.systems.cm_ammo = min(self.systems.cm_ammo, self.systems.cm_ammo_cap)
+        return None
+
     def export_state(self, *, continuous=False):
         data = {
             "ship_id": self.ship_id,
             "hull_id": self.systems.hull_id,
+            "loadout_id": self.systems.loadout_id,
+            "cargo_kg": self.systems.cargo_kg,
             "position_m": list(self.motion.position),
             "velocity_mps": list(self.motion.velocity),
             "q": list(self.motion.q),
@@ -1239,7 +1333,9 @@ class ShipActor:
             "compartments": self.compartments.export_state(),
             "active_berth_id": self.docking.berth.id if self.docking.berth else None,
             "dock_latched": self.docking.latched,
+            "dock_latched_offset_m": list(self.docking.latched_offset_m) if self.docking.latched_offset_m is not None else None,
             "crew_stress": self.systems.crew_stress,
+            "credits": int(self.sector.credits),
             "g_loc_active": self.systems.g_loc_active,
             "juice_doses": self.systems.juice_doses,
             "juice_doses_cap": self.systems.juice_doses_cap,
@@ -1289,6 +1385,10 @@ class ShipActor:
         return data
 
     def restore_state(self, data, contacts, *, resume_armed=False):
+        if data.get("loadout_id") and str(data["loadout_id"]).lower() != self.systems.loadout_id:
+            self.apply_drydock_loadout(str(data["loadout_id"]), require_docked=False)
+        if "cargo_kg" in data:
+            self.systems.cargo_kg = clamp(float(data["cargo_kg"]), 0.0, self.systems.cargo_cap_kg)
         self.motion.position = tuple(float(x) for x in data["position_m"])
         self.motion.velocity = tuple(float(x) for x in data["velocity_mps"])
         self.motion.q = tuple(float(x) for x in data["q"])
@@ -1358,7 +1458,14 @@ class ShipActor:
             self.sector.select_berth(data["active_berth_id"], contacts, self.docking)
         if data.get("dock_latched") and self.docking.berth is not None:
             self.docking.state = "HARD_LATCH"
+            off = data.get("dock_latched_offset_m")
+            if isinstance(off, list) and len(off) == 3:
+                self.docking.latched_offset_m = tuple(float(x) for x in off)
+            else:
+                self.docking.latched_offset_m = sub(self.motion.position, self.docking.berth.position_m)
             self.docking.evaluate(self.motion)
+        if "credits" in data:
+            self.sector.credits = int(data["credits"])
         self.sector.completed_contracts = list(data.get("completed_contracts", []))
         self.sector.active_contract_id = data.get("active_contract_id")
         if data.get("contracts"):

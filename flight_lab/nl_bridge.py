@@ -7,10 +7,12 @@ import urllib.parse
 import urllib.request
 
 from .assist import ASSIST_MODES
+from .hulls import VALID_LOADOUTS
 from .policy import VALID_POLICIES
 from .sector import VALID_CRUISE_RATES, VALID_SERVICES
 from .shipos import build_plan_from_actions, parse_phrase
 from .standby import ENG_POLICIES
+from .theater import VALID_THEATER_SECTORS
 
 VALID_NL_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1")
 
@@ -38,6 +40,13 @@ def summarize_bridge_context(snap):
     return {
         "ship_id": snap.get("ship_id"),
         "hull_id": snap.get("hull_id"),
+        "loadout_id": snap.get("loadout_id", "standard"),
+        "sector_id": snap.get("sector_id", snap.get("fixture")),
+        "theater_enabled": bool(snap.get("theater_enabled", False)),
+        "credits": int(snap.get("credits", 0)),
+        "cargo_kg": float(snap.get("cargo_kg", 0.0)),
+        "cargo_cap_kg": float(snap.get("cargo_cap_kg", 200.0)),
+        "transit_gates": list(snap.get("transit_gates", ())),
         "faction": snap.get("faction"),
         "held_seats": list(snap.get("held_seats", ())),
         "enabled_seats": list(snap.get("enabled_seats", ())),
@@ -177,6 +186,8 @@ ALLOWED_DRAFT_KINDS = frozenset({
     "ops",
     "eng_policy",
     "service",
+    "loadout",
+    "theater_jump",
     "cruise_skip",
     "cut",
     "assist",
@@ -190,6 +201,7 @@ SEAT_FOR_KIND = {
     "engineering": "engineering",
     "ops": "ops",
     "assist": "helm",
+    "theater_jump": "helm",
     "cut": "helm",
     "fire": "helm",
     "sas": "helm",
@@ -255,6 +267,12 @@ def validate_translator_actions(raw_actions):
         elif kind == "service":
             if str(params.get("action", "")).lower() not in VALID_SERVICES:
                 raise ValueError("invalid_nl_bridge_service")
+        elif kind == "loadout":
+            if str(params.get("loadout_id", "")).lower() not in VALID_LOADOUTS:
+                raise ValueError("invalid_nl_bridge_loadout")
+        elif kind == "theater_jump":
+            if str(params.get("sector_id", "")).lower() not in VALID_THEATER_SECTORS:
+                raise ValueError("invalid_nl_bridge_sector")
         elif kind == "cruise_skip":
             rt = params.get("rate")
             if type(rt) is not int or rt not in VALID_CRUISE_RATES:

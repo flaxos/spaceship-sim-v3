@@ -26,6 +26,7 @@ class DockingController:
         self.berth = berth
         self.state = "FREE"  # FREE | CORRIDOR | SOFT_CAPTURE | HARD_LATCH
         self.capture_ticks = 0
+        self.latched_offset_m = None
         self.last_metrics = {
             "axial_m": 0.0,
             "lateral_m": 0.0,
@@ -104,6 +105,7 @@ class DockingController:
         if not self.last_metrics["corridor_ok"]:
             return False, "outside_dock_corridor"
         self.state = "HARD_LATCH"
+        self.latched_offset_m = sub(motion.position, self.berth.position_m)
         motion.velocity = self.berth.velocity_mps
         return True, "docked_latched"
 
@@ -112,12 +114,16 @@ class DockingController:
             return False, "not_latched"
         self.state = "FREE"
         self.capture_ticks = 0
+        self.latched_offset_m = None
         return True, "undocked"
 
     def hold_latched_pose(self, motion, dt):
         if self.state == "HARD_LATCH" and self.berth is not None:
             motion.velocity = self.berth.velocity_mps
-            motion.position = tuple(p + v * dt for p, v in zip(motion.position, motion.velocity))
+            if self.latched_offset_m is not None:
+                motion.position = tuple(bp + off for bp, off in zip(self.berth.position_m, self.latched_offset_m))
+            else:
+                motion.position = tuple(p + v * dt for p, v in zip(motion.position, motion.velocity))
 
     def snapshot_dict(self):
         return {

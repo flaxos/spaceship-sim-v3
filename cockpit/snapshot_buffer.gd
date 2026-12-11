@@ -21,8 +21,9 @@ func accept(snapshot: Dictionary, now_us: int) -> bool:
 	if not latest.is_empty() and snapshot.revision <= latest.revision:
 		return false
 	var ship_changed := not latest.is_empty() and str(latest.get("ship_id", "")) != str(snapshot.get("ship_id", ""))
+	var sector_changed := not latest.is_empty() and str(latest.get("sector_id", "")) != str(snapshot.get("sector_id", ""))
 	var cruise_changed := not latest.is_empty() and int(latest.get("cruise_rate", 1)) != int(snapshot.get("cruise_rate", 1))
-	if _poses.is_empty() or stale(now_us) or ship_changed or cruise_changed:
+	if _poses.is_empty() or stale(now_us) or ship_changed or sector_changed or cruise_changed:
 		_poses.clear()
 		_clock_origin_us = now_us
 		_clock_origin_s = snapshot.sim_time_s

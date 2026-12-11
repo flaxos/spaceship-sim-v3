@@ -14,12 +14,12 @@ ALLOWED_CREW_SEATS = ("engineering", "ops")
 SEAT_ALLOWED_VERBS = {
     "engineering": frozenset({
         "status", "alerts", "ack", "say", "power", "split", "coolant",
-        "radiator", "bank", "breaker", "patch", "overdrive", "service", "standby",
-        "vent", "pressurize", "hatch", "dc", "juice",
+        "radiator", "bank", "breaker", "patch", "overdrive", "service", "loadout", "standby",
+        "vent", "pressurize", "hatch", "dc", "juice", "theater",
     }),
     "ops": frozenset({
         "status", "alerts", "ack", "say", "sensor", "ping", "targetsub", "policy",
-        "chaff", "torpedo", "wingman", "pdc", "jammer", "iff",
+        "chaff", "torpedo", "wingman", "pdc", "jammer", "iff", "theater",
     }),
 }
 CREW_TOOL_NAMES = (

@@ -234,6 +234,16 @@ class StationManager:
                     actions.append({"kind": "sector_save", "session": session, "seq": msg["seq"]})
                 continue
 
+            if kind == "loadout":
+                if not self.can_set_eng_policy(session):
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                    ack.update(status="accepted", reason="loadout")
+                    actions.append({"kind": "loadout", "session": session, "seq": msg["seq"],
+                                    "seat": seat, "loadout_id": msg["loadout_id"]})
+                continue
+
             # Helm-scoped flight, assist, and docking commands
             if self.seats.get("helm") != session:
                 ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -249,6 +259,9 @@ class StationManager:
             elif kind == "contract":
                 ack.update(status="accepted", reason="contract")
                 actions.append({"kind": "contract", "session": session, "seq": msg["seq"], "contract_id": msg["contract_id"]})
+            elif kind == "theater_jump":
+                ack.update(status="accepted", reason="theater_jump")
+                actions.append({"kind": "theater_jump", "session": session, "seq": msg["seq"], "sector_id": msg["sector_id"]})
             elif kind == "sas":
                 ack.update(status="accepted", reason="sas")
                 actions.append({"kind": "sas", "session": session, "seq": msg["seq"], "enabled": bool(msg["enabled"])})
@@ -342,7 +355,7 @@ class StationManager:
             ack["reason"] = str(err)
             return
 
-        if cmd_kind in ("help", "status", "alerts"):
+        if cmd_kind in ("help", "status", "alerts", "theater"):
             ack.update(status="accepted", reason="shipos")
             actions.append({"kind": f"shipos_{cmd_kind}", "session": session, "seq": msg["seq"]})
             return
@@ -408,6 +421,16 @@ class StationManager:
                 actions.append({"kind": "sector_save", "session": session, "seq": msg["seq"]})
             return
 
+        if cmd_kind == "loadout":
+            if not self.can_set_eng_policy(session):
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            else:
+                seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                ack.update(status="accepted", reason="loadout")
+                actions.append({"kind": "loadout", "session": session, "seq": msg["seq"],
+                                "seat": seat, "loadout_id": params["loadout_id"]})
+            return
+
         if cmd_kind == "engineering" and params.get("action") == "inject_juice":
             if not self.held_seats(session):
                 ack["reason"] = "unowned"
@@ -446,7 +469,7 @@ class StationManager:
         elif cmd_kind in ("dock_latch", "undock", "fire"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
-        elif cmd_kind in ("cruise_skip", "select_berth", "contract"):
+        elif cmd_kind in ("cruise_skip", "select_berth", "contract", "theater_jump"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})
         elif cmd_kind in ("sas", "tether"):

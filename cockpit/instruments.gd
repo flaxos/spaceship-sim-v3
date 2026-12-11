@@ -803,8 +803,12 @@ func _footer(view: Vector2) -> void:
 		Vector2(30, base), 11, MUTED, true, view.x - 360)
 	var hull_s := ""
 	var hid := str(_snapshot.get("hull_id", ""))
+	var lid := str(_snapshot.get("loadout_id", "standard"))
+	var sec_s := "%s · " % str(_snapshot.get("sector_id", "")).to_upper() if bool(_snapshot.get("theater_enabled", false)) else ""
 	if not hid.is_empty() and hid != "lab_ship":
-		hull_s = "%s · " % hid.to_upper()
+		hull_s = "%s%s[%s] · " % [sec_s, hid.to_upper(), lid.to_upper()] if lid != "standard" else "%s%s · " % [sec_s, hid.to_upper()]
+	elif not sec_s.is_empty():
+		hull_s = sec_s
 	var cr := int(_snapshot.get("cruise_rate", 1))
 	var cr_s := " %dx" % cr if cr > 1 else ""
 	var identity := "%s%s%s  ·  T%06d" % [hull_s, _snapshot.get("fixture", "LOCAL LINK"), cr_s, _snapshot.get("tick", 0)]

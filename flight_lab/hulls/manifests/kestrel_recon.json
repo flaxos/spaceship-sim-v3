@@ -1,0 +1,42 @@
+{
+  "hull_id": "kestrel_recon",
+  "title": "Kestrel Stealth Recon & EW Boat",
+  "role_class": "recon",
+  "dry_mass_kg": 680.0,
+  "inertia_diag_kg_m2": [310.0, 720.0, 720.0],
+  "main_fuel_cap_kg": 170.0,
+  "rcs_fuel_cap_kg": 55.0,
+  "main_max_n": 17500.0,
+  "main_ve": 34000.0,
+  "rcs_max_n": 520.0,
+  "rcs_torque_nm": 620.0,
+  "rcs_ve": 1450.0,
+  "max_safe_g": 2.0,
+  "reactor_max_mw": 13.5,
+  "heatsink_max_k": 640.0,
+  "radiator_area_m2": 20.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 8,
+  "torpedo_ammo_cap": 2,
+  "cargo_cap_kg": 150.0,
+  "bus_split": {
+    "drive": 0.44,
+    "rcs": 0.14,
+    "coolant": 0.14,
+    "sensors": 0.18,
+    "pd": 0.10
+  },
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 1,
+    "railguns": 1,
+    "torpedo_tubes": 1,
+    "cm_racks": 14,
+    "tether_winch": 0
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

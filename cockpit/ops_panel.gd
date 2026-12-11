@@ -97,9 +97,12 @@ var _iff_mode := "COALITION"
 var _known_targets: Array = []
 var _known_berths: Array = []
 var _known_contracts: Array = []
+var _known_gates: Array = []
+var _cur_sector := ""
 var _cur_berth := ""
 var _cur_contract := ""
 var _cur_cruise := 1
+var _jump_btn: Button
 var _wingmen: Array = []
 var _wingman_order := "MANUAL"
 
@@ -341,6 +344,21 @@ func _ready() -> void:
 	var save_btn := _btn("SAVE", Color("62f5a8"))
 	save_btn.pressed.connect(func() -> void: sector_action_requested.emit("sector_save", {}))
 	sec_row.add_child(save_btn)
+	_jump_btn = _btn("JMP>", Color("b3a1de"))
+	_jump_btn.disabled = true
+	_jump_btn.pressed.connect(func() -> void:
+		if not _known_gates.is_empty():
+			var tgt_sec := ""
+			for g in _known_gates:
+				if g is Dictionary and bool(g.get("in_corridor", false)):
+					tgt_sec = str(g.get("dest_sector", ""))
+					break
+			if tgt_sec.is_empty() and _known_gates[0] is Dictionary:
+				tgt_sec = str(_known_gates[0].get("dest_sector", ""))
+			if not tgt_sec.is_empty():
+				sector_action_requested.emit("theater_jump", {"sector_id": tgt_sec})
+	)
+	sec_row.add_child(_jump_btn)
 
 	var wng_row := HBoxContainer.new()
 	wng_row.add_theme_constant_override("separation", 4)
@@ -576,6 +594,20 @@ func update_state(snapshot: Dictionary) -> void:
 	_cur_berth = str(snapshot.get("berth_id", "")) if snapshot.get("berth_id") != null else ""
 	_cur_contract = str(snapshot.get("active_contract_id", "")) if snapshot.get("active_contract_id") != null else ""
 	_cur_cruise = int(snapshot.get("cruise_rate", 1))
+	_cur_sector = str(snapshot.get("sector_id", ""))
+	_known_gates.clear()
+	var gates_v: Variant = snapshot.get("transit_gates")
+	var gate_ready_txt := ""
+	if gates_v is Array:
+		for g in gates_v:
+			if g is Dictionary and g.get("dest_sector") != null:
+				_known_gates.push_back(g)
+				if bool(g.get("in_corridor", false)) and gate_ready_txt.is_empty():
+					gate_ready_txt = str(g.get("dest_sector", "")).to_upper()
+	if _jump_btn != null:
+		_jump_btn.disabled = _known_gates.is_empty()
+		_jump_btn.text = "JMP %s" % gate_ready_txt.left(4) if not gate_ready_txt.is_empty() else "JMP>"
+		_jump_btn.add_theme_color_override("font_color", Color("62f5a8") if not gate_ready_txt.is_empty() else Color("b3a1de"))
 	_wingmen.clear()
 	var my_id := str(snapshot.get("ship_id", ""))
 	var fids: Variant = snapshot.get("fleet_ids")
@@ -591,7 +623,9 @@ func update_state(snapshot: Dictionary) -> void:
 	_wingman_order = str(snapshot.get("fleet_order", "MANUAL"))
 	if _sector_lbl != null:
 		var wng_tag := "  |  WNG: %s" % _wingmen[0].to_upper() if not _wingmen.is_empty() else ""
-		_sector_lbl.text = "TGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s" % [
+		var sec_tag := "SEC: %s  |  " % _cur_sector.to_upper() if bool(snapshot.get("theater_enabled", false)) and not _cur_sector.is_empty() else ""
+		_sector_lbl.text = "%sTGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s" % [
+			sec_tag,
 			_selected_target if not _selected_target.is_empty() else "—",
 			_cur_berth if not _cur_berth.is_empty() else "—",
 			_cur_contract if not _cur_contract.is_empty() else "—",

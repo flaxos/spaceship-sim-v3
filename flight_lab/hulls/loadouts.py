@@ -1,0 +1,131 @@
+"""Declarative drydock loadout presets adjusting hull mass, inertia, caps, EW, and ordnance."""
+
+from __future__ import annotations
+
+import copy
+
+
+LOADOUT_PRESETS = {
+    "standard": {
+        "title": "Standard Baseline Fit",
+        "dry_mass_delta_kg": 0.0,
+        "inertia_scale": 1.0,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.0,
+    },
+    "aux_fuel_tank": {
+        "title": "Auxiliary Deuterium Tank",
+        "dry_mass_delta_kg": 140.0,
+        "inertia_scale": 1.08,
+        "main_fuel_cap_delta_kg": 120.0,
+        "rcs_fuel_cap_delta_kg": 30.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.0,
+    },
+    "cargo_pod": {
+        "title": "External Salvage Cargo Pod",
+        "dry_mass_delta_kg": 180.0,
+        "inertia_scale": 1.12,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 400.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.0,
+    },
+    "jammer_pod": {
+        "title": "Wideband EM/IR EW Pod",
+        "dry_mass_delta_kg": 90.0,
+        "inertia_scale": 1.04,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 6,
+        "jammer_mw": 0.85,
+        "avionics_mw_delta": 0.15,
+    },
+    "heavy_rail": {
+        "title": "High-Impulse Rail Capacitor & Sabot Drum",
+        "requires_hardpoint": "railguns",
+        "dry_mass_delta_kg": 260.0,
+        "inertia_scale": 1.15,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 12,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "railgun_damage": 0.85,
+        "railgun_recoil_ns": 220.0,
+        "avionics_mw_delta": 0.50,
+    },
+    "torp_salvo_rack": {
+        "title": "Conformal Torpedo Salvo Rack",
+        "requires_hardpoint": "torpedo_tubes",
+        "dry_mass_delta_kg": 210.0,
+        "inertia_scale": 1.10,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 6,
+        "torpedo_tubes_delta": 2,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.20,
+    },
+}
+VALID_LOADOUTS = tuple(LOADOUT_PRESETS.keys())
+
+
+def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
+    """Return a copy of `hull_dict` with validated drydock loadout modifiers applied."""
+    lid = str(loadout_id or "standard").lower()
+    preset = LOADOUT_PRESETS.get(lid)
+    if preset is None:
+        raise ValueError(f"unknown_loadout:{loadout_id}")
+
+    out = copy.deepcopy(hull_dict)
+    hp = dict(out.get("hardpoints") or {})
+    req_hp = preset.get("requires_hardpoint")
+    if req_hp and int(hp.get(req_hp, 0)) < 1:
+        raise ValueError(f"loadout_incompatible_hull:{lid}")
+
+    out["loadout_id"] = lid
+    out["dry_mass_kg"] = round(float(out.get("dry_mass_kg", 850.0)) + float(preset["dry_mass_delta_kg"]), 2)
+    iscale = float(preset["inertia_scale"])
+    inertia = out.get("inertia_diag_kg_m2", [420.0, 950.0, 950.0])
+    out["inertia_diag_kg_m2"] = [round(float(x) * iscale, 2) for x in inertia]
+    out["main_fuel_cap_kg"] = round(float(out.get("main_fuel_cap_kg", 120.0)) + float(preset["main_fuel_cap_delta_kg"]), 2)
+    out["rcs_fuel_cap_kg"] = round(float(out.get("rcs_fuel_cap_kg", 30.0)) + float(preset["rcs_fuel_cap_delta_kg"]), 2)
+    out["cargo_cap_kg"] = round(float(out.get("cargo_cap_kg", 200.0)) + float(preset["cargo_cap_delta_kg"]), 2)
+    out["railgun_ammo_cap"] = max(0, int(out.get("railgun_ammo_cap", 0)) + int(preset["railgun_ammo_cap_delta"]))
+    out["torpedo_ammo_cap"] = max(0, int(out.get("torpedo_ammo_cap", 0)) + int(preset["torpedo_ammo_cap_delta"]))
+
+    hp["torpedo_tubes"] = max(0, int(hp.get("torpedo_tubes", 0)) + int(preset["torpedo_tubes_delta"]))
+    hp["cm_racks"] = max(0, int(hp.get("cm_racks", 0)) + int(preset["cm_racks_delta"]))
+    out["hardpoints"] = hp
+
+    out["avionics_mw"] = round(float(out.get("avionics_mw", 0.5)) + float(preset["avionics_mw_delta"]), 3)
+    if "jammer_mw" in preset:
+        out["jammer_mw"] = float(preset["jammer_mw"])
+    if "railgun_damage" in preset:
+        out["railgun_damage"] = float(preset["railgun_damage"])
+    if "railgun_recoil_ns" in preset:
+        out["railgun_recoil_ns"] = float(preset["railgun_recoil_ns"])
+    return out

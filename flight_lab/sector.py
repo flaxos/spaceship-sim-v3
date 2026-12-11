@@ -49,6 +49,7 @@ class SectorController:
         self.contracts = {c["id"]: dict(c, status="AVAILABLE", accepted_tick=None) for c in manifest.get("contracts", DEFAULT_CONTRACTS if self.enabled else ())}
         self.active_contract_id = None
         self.completed_contracts = []
+        self.credits = 0
         self.active_service = None
         self.cruise_rate = 1
         self.cruise_reason = "manual_1x"
@@ -107,6 +108,20 @@ class SectorController:
             self.cruise_reason = reason
             return reason
         return None
+
+    def reset_for_sector(self, contacts, docking):
+        """Update berth roster after a theater sector transition while preserving contracts & credits."""
+        self.berth_ids = [c["id"] for c in contacts if c.get("kind") == "berth"]
+        self.active_service = None
+        self.cruise_rate = 1
+        self.cruise_reason = "sector_transit"
+        docking.state = "FREE"
+        docking.capture_ticks = 0
+        docking.latched_offset_m = None
+        if self.berth_ids:
+            self.select_berth(self.berth_ids[0], contacts, docking)
+        else:
+            docking.berth = None
 
     def select_berth(self, berth_id, contacts, docking):
         if berth_id not in self.berth_ids:
@@ -231,6 +246,7 @@ class SectorController:
             c["status"] = "COMPLETED"
             if c["id"] not in self.completed_contracts:
                 self.completed_contracts.append(c["id"])
+                self.credits += 500
             cid = c["id"]
             self.active_contract_id = None
             return ("contract_completed", cid)
@@ -248,5 +264,6 @@ class SectorController:
             "active_service": dict(self.active_service) if self.active_service else None,
             "active_contract_id": self.active_contract_id,
             "completed_contracts": list(self.completed_contracts),
+            "credits": int(self.credits),
             "contracts": {k: dict(v) for k, v in self.contracts.items()},
         }

@@ -1,0 +1,42 @@
+{
+  "hull_id": "morrigan_patrol",
+  "title": "Morrigan Fast Patrol Interceptor",
+  "role_class": "patrol",
+  "dry_mass_kg": 760.0,
+  "inertia_diag_kg_m2": [360.0, 820.0, 820.0],
+  "main_fuel_cap_kg": 165.0,
+  "rcs_fuel_cap_kg": 60.0,
+  "main_max_n": 26500.0,
+  "main_ve": 30000.0,
+  "rcs_max_n": 720.0,
+  "rcs_torque_nm": 860.0,
+  "rcs_ve": 1400.0,
+  "max_safe_g": 2.8,
+  "reactor_max_mw": 15.0,
+  "heatsink_max_k": 520.0,
+  "radiator_area_m2": 22.0,
+  "weapon_mount": "FIXED_FORWARD",
+  "weapon_gimbal_deg": 0.0,
+  "railgun_ammo_cap": 16,
+  "torpedo_ammo_cap": 4,
+  "cargo_cap_kg": 120.0,
+  "bus_split": {
+    "drive": 0.54,
+    "rcs": 0.16,
+    "coolant": 0.12,
+    "sensors": 0.08,
+    "pd": 0.10
+  },
+  "banks": {
+    "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
+    "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}
+  },
+  "hardpoints": {
+    "pd_turrets": 2,
+    "railguns": 1,
+    "torpedo_tubes": 1,
+    "cm_racks": 12,
+    "tether_winch": 0
+  },
+  "enabled_seats": ["helm", "engineering", "ops"]
+}

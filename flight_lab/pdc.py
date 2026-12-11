@@ -105,10 +105,23 @@ class PdcBattery:
             self.turrets: list[PdcTurret] = []
         elif count == 1:
             self.turrets = [PdcTurret("dorsal", (0.0, 0.0, 1.0))]
-        else:
+        elif count == 2:
             self.turrets = [
                 PdcTurret("dorsal", (0.0, 0.0, 1.0)),
                 PdcTurret("ventral", (0.0, 0.0, -1.0)),
+            ]
+        elif count == 3:
+            self.turrets = [
+                PdcTurret("dorsal_fore", normalize((0.15, 0.0, 1.0))),
+                PdcTurret("dorsal_aft", normalize((-0.15, 0.0, 1.0))),
+                PdcTurret("ventral", (0.0, 0.0, -1.0)),
+            ]
+        else:
+            self.turrets = [
+                PdcTurret("dorsal_fore", normalize((0.15, 0.0, 1.0))),
+                PdcTurret("dorsal_aft", normalize((-0.15, 0.0, 1.0))),
+                PdcTurret("ventral_fore", normalize((0.15, 0.0, -1.0))),
+                PdcTurret("ventral_aft", normalize((-0.15, 0.0, -1.0))),
             ]
         self.mode = "INTERCEPT"
         self.last_status = "nominal"
@@ -133,8 +146,10 @@ class PdcBattery:
                 t.last_status = "OFFLINE"
             return []
         if pd_status == "DEGRADED" and len(self.turrets) >= 2:
-            self.turrets[1].last_status = "OFFLINE"
-            return [self.turrets[0]]
+            keep = max(1, len(self.turrets) // 2)
+            for t in self.turrets[keep:]:
+                t.last_status = "OFFLINE"
+            return list(self.turrets[:keep])
         return list(self.turrets)
 
     @staticmethod

@@ -1,11 +1,13 @@
 extends PanelContainer
 
 const EngMeters = preload("res://eng_meters.gd")
+const LOADOUT_CYCLE := ["standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"]
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal engineering_requested(action: String, params: Dictionary)
 signal standby_requested(policy: String)
 signal service_requested(action: String)
+signal loadout_requested(loadout_id: String)
 
 var _status_lbl: Label
 var _helm_lbl: Label
@@ -34,6 +36,8 @@ var _active_tab := "systems"
 var _reactor_cap := 1.0
 var _held := false
 var _overdrive := false
+var _cur_loadout := "standard"
+var _ldt_btn: Button
 
 
 func _ready() -> void:
@@ -263,6 +267,12 @@ func _ready() -> void:
 		var svc_act: String = svc_pair[1]
 		svbtn.pressed.connect(func() -> void: service_requested.emit(svc_act))
 		svc_row.add_child(svbtn)
+	_ldt_btn = _btn("LDT>", Color("b3a1de"))
+	_ldt_btn.pressed.connect(func() -> void:
+		var idx := (LOADOUT_CYCLE.find(_cur_loadout) + 1) % LOADOUT_CYCLE.size()
+		loadout_requested.emit(str(LOADOUT_CYCLE[idx]))
+	)
+	svc_row.add_child(_ldt_btn)
 
 	_patch_lbl = Label.new()
 	_patch_lbl.text = "FIELD PATCH: READY (CAP 75%)"
@@ -484,15 +494,19 @@ func update_state(snapshot: Dictionary) -> void:
 		var sb: Button = _sby_btns[pol_id]
 		sb.add_theme_color_override("font_color", Color("62f5a8") if pol_id == cur_pol else Color("f2ecdf"))
 
+	_cur_loadout = str(snapshot.get("loadout_id", "standard"))
+	var hull_tag := "%s[%s]" % [str(snapshot.get("hull_id", "lab_ship")).to_upper(), _cur_loadout.to_upper()]
+	if _ldt_btn != null:
+		_ldt_btn.text = "LDT:%s" % _cur_loadout.to_upper().left(4)
 	if _dock_svc_lbl != null:
 		var dst := str(snapshot.get("dock_state", "FREE"))
 		var svc_v: Variant = snapshot.get("active_service")
 		if svc_v is Dictionary:
-			_dock_svc_lbl.text = "BERTH SERVICE: %s (%dt REMAINING)" % [str(svc_v.get("kind", "")).to_upper(), int(svc_v.get("ticks_left", 0))]
+			_dock_svc_lbl.text = "%s · %s (%dt REMAINING)" % [hull_tag, str(svc_v.get("kind", "")).to_upper(), int(svc_v.get("ticks_left", 0))]
 		elif dst == "HARD_LATCH":
-			_dock_svc_lbl.text = "BERTH SERVICES READY AT %s:" % str(snapshot.get("berth_id", "BERTH")).to_upper()
+			_dock_svc_lbl.text = "%s · READY AT %s:" % [hull_tag, str(snapshot.get("berth_id", "BERTH")).to_upper()]
 		else:
-			_dock_svc_lbl.text = "BERTH SERVICES (%s · LATCH TO SERVICE):" % dst
+			_dock_svc_lbl.text = "%s · %s (LATCH TO FIT):" % [hull_tag, dst]
 
 	var patch_v: Variant = snapshot.get("active_patch")
 	var patching_tgt := str(patch_v.get("target", "")) if patch_v is Dictionary else ""

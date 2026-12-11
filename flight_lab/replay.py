@@ -72,6 +72,7 @@ def replay(path, *, join_token=None, return_summary=False):
             solo_mode=first_snap.get("solo_mode", True),
             join_token=token,
             hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
+            loadout_id=rows[0].get("loadout_id"),
             comms_delay=bool(rows[0].get("comms_delay", False)),
             comms_scale_mps=float(rows[0].get("comms_scale_mps", 15000.0)),
         )

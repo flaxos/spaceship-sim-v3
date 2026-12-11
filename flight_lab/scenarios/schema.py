@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 
 from ..ai import VALID_AI_PROFILES
+from ..hulls import VALID_LOADOUTS
+from ..theater import VALID_THEATER_SECTORS
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
 VALID_SEATS = frozenset({"helm", "engineering", "ops"})
@@ -43,6 +45,8 @@ def _validate_ship_cfg(ship, label="ship"):
         raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
     if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
         raise ValueError(f"invalid {label} inertia_diag")
+    if "loadout" in ship and str(ship["loadout"]).lower() not in VALID_LOADOUTS:
+        raise ValueError(f"invalid {label} loadout {ship['loadout']!r}")
     if "enabled_seats" in ship:
         s_seats = ship["enabled_seats"]
         if not isinstance(s_seats, list) or "helm" not in s_seats or not set(s_seats) <= VALID_SEATS:
@@ -97,6 +101,13 @@ def validate_manifest(data):
             raise ValueError(f"invalid contact ai_profile {c['ai_profile']!r}")
         if "gravity_bound" in c and not isinstance(c["gravity_bound"], bool):
             raise ValueError(f"invalid contact gravity_bound {c['id']}")
+        if "orbit_parent" in c and (not isinstance(c["orbit_parent"], str) or not c["orbit_parent"]):
+            raise ValueError(f"invalid contact orbit_parent {c['id']}")
+        for fk in ("orbit_radius_m", "orbit_phase_rad", "orbit_omega_rad_s", "orbit_inclination_rad", "jump_radius_m"):
+            if fk in c and (type(c[fk]) not in (int, float) or not math.isfinite(c[fk])):
+                raise ValueError(f"invalid contact {fk} {c['id']}")
+        if c.get("kind") == "gate" and c.get("dest_sector") not in VALID_THEATER_SECTORS:
+            raise ValueError(f"invalid gate dest_sector {c['id']}")
         contact_ids.add(c["id"])
 
     berth = data.get("berth")
@@ -134,13 +145,31 @@ def validate_manifest(data):
             raise ValueError("fleet_skirmish requires opposing ship factions")
     if "continuous_save" in data and not isinstance(data["continuous_save"], bool):
         raise ValueError("continuous_save must be boolean")
+    if "theater_sector" in data and data["theater_sector"] not in VALID_THEATER_SECTORS:
+        raise ValueError(f"invalid theater_sector {data['theater_sector']!r}")
+    grav_ids = set()
     for g in data.get("gravity_sources", ()):
         if not isinstance(g, dict) or not g.get("id") or not _is_vec3(g.get("position_m")):
             raise ValueError(f"invalid gravity source {g!r}")
+        if "velocity_mps" in g and not _is_vec3(g["velocity_mps"]):
+            raise ValueError(f"invalid gravity velocity_mps {g['id']}")
         for fk in ("mu", "radius_m", "soi_radius_m"):
             v = g.get(fk)
             if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
                 raise ValueError(f"invalid gravity {fk}")
+        if "orbit_parent" in g:
+            if not isinstance(g["orbit_parent"], str) or not g["orbit_parent"]:
+                raise ValueError(f"invalid gravity orbit_parent {g['id']}")
+            r_orb = g.get("orbit_radius_m")
+            if type(r_orb) not in (int, float) or not math.isfinite(r_orb) or r_orb <= 0.0:
+                raise ValueError(f"invalid gravity orbit_radius_m {g['id']}")
+        for ok in ("orbit_phase_rad", "orbit_omega_rad_s", "orbit_inclination_rad"):
+            if ok in g and (type(g[ok]) not in (int, float) or not math.isfinite(g[ok])):
+                raise ValueError(f"invalid gravity {ok} {g['id']}")
+        grav_ids.add(g["id"])
+    for g in data.get("gravity_sources", ()):
+        if "orbit_parent" in g and (g["orbit_parent"] not in grav_ids or g["orbit_parent"] == g["id"]):
+            raise ValueError(f"unknown gravity orbit_parent {g['orbit_parent']!r}")
     return data
 
 

@@ -417,6 +417,8 @@ class FlightServer:
         force_key = (
             base_snap is None
             or base_snap.get("ship_id") != wire_target.get("ship_id")
+            or base_snap.get("sector_id") != wire_target.get("sector_id")
+            or base_snap.get("loadout_id") != wire_target.get("loadout_id")
             or peer.deltas_since_keyframe >= KEYFRAME_INTERVAL
         )
         if not force_key:
@@ -581,6 +583,8 @@ class FlightServer:
                 if getattr(self.flight, "comms_delay", False):
                     row["comms_delay"] = True
                     row["comms_scale_mps"] = getattr(self.flight, "comms_scale_mps", 15000.0)
+                if hasattr(self.flight, "primary_ship") and getattr(self.flight.primary_ship.systems, "loadout_id", "standard") != "standard":
+                    row["loadout_id"] = self.flight.primary_ship.systems.loadout_id
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
     def _advance(self, now, debt_s, *, wall_expired=None, backlog=None):
@@ -629,7 +633,8 @@ def main():
     parser.add_argument("--bind", default=HOST, help="bind address (defaults to 127.0.0.1)")
     parser.add_argument("--join-token", help="session auth token (required when binding beyond 127.0.0.1)")
     parser.add_argument("--scenario", "--fixture", dest="scenario", default="flight_lab_01")
-    parser.add_argument("--hull", help="optional declarative hull manifest ID (e.g. lab_courier, heavy_tug, corvette_escort)")
+    parser.add_argument("--hull", help="optional declarative hull manifest ID (e.g. lab_courier, heavy_tug, corvette_escort, kestrel_recon, morrigan_patrol, bastion_gunship)")
+    parser.add_argument("--loadout", help="optional drydock loadout preset (e.g. standard, aux_fuel_tank, cargo_pod, jammer_pod, heavy_rail, torp_salvo_rack)")
     parser.add_argument("--sector-save", help="optional JSON checkpoint output path for sector saves")
     parser.add_argument("--load-save", help="resume from a previously saved sector checkpoint JSON")
     parser.add_argument("--seed", type=int)
@@ -657,7 +662,7 @@ def main():
     if args.load_save:
         flight = Simulation.from_checkpoint(args.load_save, solo_mode=not args.crew, join_token=args.join_token)
         flight.sector_save_path = args.sector_save
-    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull and not args.wire_v3:
+    elif args.scenario == "flight_lab_01" and args.bind == HOST and not args.crew and not args.join_token and args.seed is None and not args.hull and not args.loadout and not args.wire_v3:
         flight = Flight(ceiling=args.ceiling)
     else:
         flight = Simulation(
@@ -667,6 +672,7 @@ def main():
             solo_mode=not args.crew,
             join_token=args.join_token,
             hull_id=args.hull,
+            loadout_id=args.loadout,
             sector_save_path=args.sector_save,
             comms_delay=args.comms_delay,
         )

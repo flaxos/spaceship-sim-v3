@@ -1,0 +1,94 @@
+{
+  "scenario_id": "belt_theater_01",
+  "title": "Belt Theater 01 · Five-Sector Connected Operations",
+  "seed": 24,
+  "theater_sector": "tycho_yards",
+  "continuous_save": true,
+  "enabled_seats": ["helm", "engineering", "ops"],
+  "ship": {
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0]
+  },
+  "gravity_sources": [
+    {
+      "id": "tycho_prime",
+      "position_m": [28000.0, 12000.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "mu": 600000000.0,
+      "radius_m": 1800.0,
+      "soi_radius_m": 24000.0
+    },
+    {
+      "id": "tycho_moonlet",
+      "position_m": [37500.0, 12000.0, 0.0],
+      "mu": 80000000.0,
+      "radius_m": 420.0,
+      "soi_radius_m": 4000.0,
+      "orbit_parent": "tycho_prime",
+      "orbit_radius_m": 9500.0,
+      "orbit_phase_rad": 0.0
+    }
+  ],
+  "berth": {
+    "id": "tycho_depot",
+    "position_m": [1800.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "forward_world": [-1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "contacts": [
+    {
+      "id": "tycho_depot",
+      "kind": "berth",
+      "position_m": [1800.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.6
+    },
+    {
+      "id": "tycho_drydock",
+      "kind": "berth",
+      "position_m": [32800.0, 12000.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "orbit_parent": "tycho_prime",
+      "orbit_radius_m": 4800.0,
+      "orbit_phase_rad": 1.2,
+      "emission": 1.9
+    },
+    {
+      "id": "tycho_salvage_01",
+      "kind": "salvage",
+      "position_m": [4200.0, -2400.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "mass_kg": 1050.0,
+      "emission": 1.3
+    },
+    {
+      "id": "gate_ceres_ring",
+      "kind": "gate",
+      "dest_sector": "ceres_ring",
+      "jump_radius_m": 600.0,
+      "position_m": [12000.0, 6000.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 2.4
+    },
+    {
+      "id": "gate_pallas_smelters",
+      "kind": "gate",
+      "dest_sector": "pallas_smelters",
+      "jump_radius_m": 600.0,
+      "position_m": [-9500.0, 5200.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 2.4
+    }
+  ],
+  "objective": {
+    "type": "sector_sandbox",
+    "berth_id": "tycho_depot"
+  }
+}

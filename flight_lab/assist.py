@@ -557,7 +557,7 @@ class FlightAssist:
             if dom is not None:
                 rt_mag = max(norm(sub(t_pos, dom.position_m)), dom.radius_m)
                 v_circ_t = math.sqrt(dom.mu / rt_mag) if rt_mag <= dom.soi_radius_m else 0.0
-                if v_circ_t > 0.0 and norm(t_vel) >= 0.45 * v_circ_t:
+                if v_circ_t > 0.0 and norm(sub(t_vel, dom.velocity_mps)) >= 0.45 * v_circ_t:
                     g_rel = sub(g_vec, gravity_accel(t_pos, gravity_sources))
 
         is_dock_berth = self.mode == "DOCK_ALIGN" and target_state is not None and target_state.get("forward_world") is not None
@@ -768,8 +768,9 @@ class FlightAssist:
         r = max(1.0, norm(r_vec))
         r_hat = scale(r_vec, 1.0 / r)
         r_floor = max(src.radius_m * 1.45, 500.0)
-        v_radial = dot(motion.velocity, r_hat)
-        v_tan_vec = sub(motion.velocity, scale(r_hat, v_radial))
+        rel_v = sub(motion.velocity, src.velocity_mps)
+        v_radial = dot(rel_v, r_hat)
+        v_tan_vec = sub(rel_v, scale(r_hat, v_radial))
         v_tan = norm(v_tan_vec)
         if v_tan > 0.5:
             t_hat = scale(v_tan_vec, 1.0 / v_tan)
@@ -780,12 +781,13 @@ class FlightAssist:
         if r > src.soi_radius_m * 0.95:
             # Outside SOI: approach capture radius with tangential bias
             approach_v = min(80.0, math.sqrt(src.mu / max(r_floor, src.radius_m * 3.0)))
-            v_target = add(scale(r_hat, -approach_v * 0.7), scale(t_hat, approach_v * 0.7))
+            v_target_rel = add(scale(r_hat, -approach_v * 0.7), scale(t_hat, approach_v * 0.7))
         else:
             v_circ = math.sqrt(src.mu / max(r, r_floor))
             v_rad_bias = clamp((r_floor - r) * 0.08, 0.0, 25.0)
-            v_target = add(scale(t_hat, v_circ), scale(r_hat, v_rad_bias))
+            v_target_rel = add(scale(t_hat, v_circ), scale(r_hat, v_rad_bias))
 
+        v_target = add(v_target_rel, src.velocity_mps)
         dv_vec = sub(v_target, motion.velocity)
         dv_mag = norm(dv_vec)
         a_max = max(0.01, systems.max_acceleration(dt))
