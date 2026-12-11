@@ -205,7 +205,8 @@ func _ready() -> void:
 	vp.add_child(env)
 
 	var cam := Camera3D.new()
-	cam.look_at_from_position(Vector3(6.2, 2.8, 7.0), Vector3.ZERO, Vector3.UP)
+	cam.fov = 48.0
+	cam.look_at_from_position(Vector3(4.2, 1.9, 5.0), Vector3(0.0, 0.05, 0.0), Vector3.UP)
 	vp.add_child(cam)
 
 	var rim_l := DirectionalLight3D.new()

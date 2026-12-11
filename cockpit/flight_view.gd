@@ -7,6 +7,7 @@ const PlumeShader = preload("res://shaders/epstein_plume.gdshader")
 const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
+const CockpitGlassShader = preload("res://shaders/cockpit_glass.gdshader")
 const Instruments = preload("res://instruments.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
@@ -29,6 +30,10 @@ var _sun_light: DirectionalLight3D
 var _rim_light: DirectionalLight3D
 var _bridge_key_light: OmniLight3D
 var _bridge_alert_light: OmniLight3D
+var _bridge_console_light: OmniLight3D
+var _bridge_vac_strobe_light: OmniLight3D
+var _mfd_glass_mat: ShaderMaterial
+var _canopy_glass_mat: ShaderMaterial
 var _beacon: Node3D
 var _berth: Node3D
 var _berth_drum: Node3D
@@ -390,14 +395,24 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 	if _throttle_lever != null:
 		var demand: Dictionary = local.get("demand", {})
 		var req := float(demand.get("throttle", snapshot.get("requested", 0.0)))
-		_throttle_lever.rotation.x = lerpf(0.38, -0.46, clampf(req, 0.0, 1.0))
+		var trans: Array = demand.get("translation", [0.0, 0.0, 0.0])
+		var lat_t := float(trans[1]) if trans.size() >= 2 else 0.0
+		_throttle_lever.rotation = Vector3(
+			lerpf(0.38, -0.46, clampf(req, 0.0, 1.0)),
+			0.0,
+			clampf(-lat_t * 0.22, -0.26, 0.26)
+		)
 	if _throttle_bar_mat != null:
-		_throttle_bar_mat.albedo_color = Color("333b53").lerp(Color("ffb275"), delivered)
+		var tcol := Color("243146").lerp(Color("ffb275"), delivered)
+		_throttle_bar_mat.albedo_color = tcol
+		_throttle_bar_mat.emission_enabled = delivered > 0.02
+		_throttle_bar_mat.emission = Color("8de4dd") if overdrive else Color("ffb275")
+		_throttle_bar_mat.emission_energy_multiplier = (3.4 if overdrive else 2.2) * delivered
 	if _stick_yoke != null:
 		var demand2: Dictionary = local.get("demand", {})
 		var rate: Array = demand2.get("rate", [0.0, 0.0, 0.0])
 		if rate.size() == 3:
-			_stick_yoke.rotation = Vector3(-float(rate[1]) * 0.25, 0.0, -float(rate[0]) * 0.25)
+			_stick_yoke.rotation = Vector3(-float(rate[1]) * 0.25, -float(rate[2]) * 0.22, -float(rate[0]) * 0.25)
 
 	if _drive_plume != null:
 		_drive_plume.visible = delivered > 0.01
@@ -418,16 +433,16 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_plume_light.omni_range = 20.0 + delivered * 24.0
 
 	if _rad_port != null and _rad_stbd != null:
-		var ext := 1.45 if rad_dep else 0.56
-		_rad_port.position = Vector3(-ext, 0.0, 0.5)
-		_rad_stbd.position = Vector3(ext, 0.0, 0.5)
+		var ext := 1.12 if rad_dep else 0.48
+		_rad_port.position = Vector3(-ext, -0.04, 0.48)
+		_rad_stbd.position = Vector3(ext, -0.04, 0.48)
 		_rad_port.scale = Vector3(1.0 if rad_dep else 0.22, 1.0, 1.0)
 		_rad_stbd.scale = Vector3(1.0 if rad_dep else 0.22, 1.0, 1.0)
 		if _rad_mat != null:
-			_rad_mat.albedo_color = Color("2a3448").lerp(Color("fd826b"), heat_t)
-			_rad_mat.emission_enabled = heat_t > 0.02
-			_rad_mat.emission = Color("ff4a1a").lerp(Color("ffd29a"), heat_t)
-			_rad_mat.emission_energy_multiplier = heat_t * 3.5
+			_rad_mat.albedo_color = Color("222d3e").lerp(Color("a8432b"), heat_t)
+			_rad_mat.emission_enabled = heat_t > 0.04
+			_rad_mat.emission = Color("b82c12").lerp(Color("ff8c42"), heat_t)
+			_rad_mat.emission_energy_multiplier = heat_t * 1.35
 
 	var hid := str(snapshot.get("hull_id", "lab_courier"))
 	if _hull_corvette != null:
@@ -472,6 +487,13 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 
 	var warn_k := float(snapshot.get("t_warn_k", 650.0))
 	var alert_c := str(snapshot.get("alert_condition", "GREEN"))
+	var mean_p := float(comps.get("mean_pressure_kpa", 101.3))
+	var decompressing := (breaches > 0 or mean_p < 70.0)
+	var hud_online := bool(snapshot.get("hud_bus_online", true))
+	var sun_fwd := 0.0
+	if _sun_light != null and _cockpit_rig != null:
+		sun_fwd = maxf(0.0, (_cockpit_rig.quaternion * Vector3.FORWARD).dot((_sun_light.basis.z).normalized()))
+
 	_set_annunciator("THERM", temp_k >= warn_k or bool(snapshot.get("thermal_trip", false)), Color("ffb275"))
 	_set_annunciator("BREACH", breaches > 0 or fires > 0, Color("ff4c44"))
 	_set_annunciator("G-LOC", bool(snapshot.get("g_loc_active", false)) or float(snapshot.get("crew_stress", 0.0)) >= 0.7, Color("fd826b"))
@@ -479,25 +501,63 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 	if _bridge_key_light != null:
 		if alert_c == "RED":
 			_bridge_key_light.light_color = Color("5a2832")
-			_bridge_key_light.light_energy = 0.65
+			_bridge_key_light.light_energy = 0.65 + sun_fwd * 0.35
 		elif alert_c == "YELLOW":
 			_bridge_key_light.light_color = Color("f2b370")
-			_bridge_key_light.light_energy = 1.05
+			_bridge_key_light.light_energy = 1.05 + sun_fwd * 0.40
 		else:
-			_bridge_key_light.light_color = Color("a7c6ee")
-			_bridge_key_light.light_energy = 1.45
+			_bridge_key_light.light_color = Color("a7c6ee").lerp(Color("ffebd1"), sun_fwd * 0.35)
+			_bridge_key_light.light_energy = 1.45 + sun_fwd * 0.50
 	if _bridge_alert_light != null:
 		if alert_c == "RED":
 			_bridge_alert_light.visible = true
 			_bridge_alert_light.light_color = Color("ff2e24")
-			_bridge_alert_light.light_energy = 1.2 + 0.5 * sin(_vfx_time * 5.0)
+			_bridge_alert_light.light_energy = 1.4 + 0.65 * sin(_vfx_time * 5.0)
 		elif alert_c == "YELLOW":
 			_bridge_alert_light.visible = true
 			_bridge_alert_light.light_color = Color("ffb275")
-			_bridge_alert_light.light_energy = 0.75
+			_bridge_alert_light.light_energy = 0.80
 		else:
 			_bridge_alert_light.visible = false
 			_bridge_alert_light.light_energy = 0.0
+	if _bridge_console_light != null:
+		if not hud_online:
+			_bridge_console_light.light_energy = 0.08
+			_bridge_console_light.light_color = Color("3a4258")
+		else:
+			var base_c := Color("62d2e8") if alert_c != "RED" else Color("ff7a52")
+			if overdrive:
+				base_c = base_c.lerp(Color("b690ff"), 0.45)
+			elif delivered > 0.05:
+				base_c = base_c.lerp(Color("9ceeff"), delivered * 0.35)
+			_bridge_console_light.light_color = base_c
+			_bridge_console_light.light_energy = 0.82 + delivered * 0.55 + sun_fwd * 0.25
+	if _bridge_vac_strobe_light != null:
+		_bridge_vac_strobe_light.visible = decompressing
+		if decompressing:
+			var pulse := 0.5 + 0.5 * sin(_vfx_time * 9.5)
+			_bridge_vac_strobe_light.light_color = Color("ff9e3b").lerp(Color("ff3b30"), pulse)
+			_bridge_vac_strobe_light.light_energy = 0.75 + 1.55 * pulse
+		else:
+			_bridge_vac_strobe_light.light_energy = 0.0
+	if _mfd_glass_mat != null or _canopy_glass_mat != null:
+		var a_str := 0.0
+		var a_col := Vector3(0.42, 0.78, 0.92)
+		if alert_c == "RED":
+			a_str = 0.75 + 0.25 * sin(_vfx_time * 5.0)
+			a_col = Vector3(1.0, 0.22, 0.18)
+		elif decompressing:
+			a_str = 0.65 + 0.35 * sin(_vfx_time * 9.5)
+			a_col = Vector3(1.0, 0.62, 0.24)
+		elif alert_c == "YELLOW":
+			a_str = 0.42
+			a_col = Vector3(1.0, 0.72, 0.38)
+		if _mfd_glass_mat != null:
+			_mfd_glass_mat.set_shader_parameter("alert_tint", a_col)
+			_mfd_glass_mat.set_shader_parameter("alert_strength", a_str)
+		if _canopy_glass_mat != null:
+			_canopy_glass_mat.set_shader_parameter("alert_tint", a_col)
+			_canopy_glass_mat.set_shader_parameter("alert_strength", a_str)
 
 	var pdcs: Array = snapshot.get("pdc_turrets", [])
 	for i in range(_pdc_turret_nodes.size()):
@@ -573,7 +633,7 @@ func _update_gravity_bodies(pose: Dictionary, snapshot: Dictionary) -> void:
 			var lead_g: Dictionary = _gravity_nodes[0]
 			_belt_multimesh.position = lead_g.root.position
 			var ring_scale: float = maxf(6.0, lead_g.body.scale.x * 2.2)
-			_belt_multimesh.scale = Vector3(ring_scale, ring_scale * 0.18, ring_scale)
+			_belt_multimesh.scale = Vector3.ONE * ring_scale
 			_belt_multimesh.visible = true
 		else:
 			_belt_multimesh.visible = false
@@ -799,11 +859,63 @@ func _mount_glb_into(parent: Node3D, res_path: String, fallback_nodes: Array = [
 	return inst
 
 
+func _pbr_part(parent: Node3D, mesh: Mesh, pos: Vector3, rot: Vector3, color: Color,
+		metallic: float = 0.55, roughness: float = 0.42, emission: Color = Color.BLACK,
+		emission_energy: float = 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.metallic = metallic
+	mat.roughness = roughness
+	if emission_energy > 0.0:
+		mat.emission_enabled = true
+		mat.emission = emission
+		mat.emission_energy_multiplier = emission_energy
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+func _make_pbr_box(parent: Node3D, size: Vector3, pos: Vector3, color: Color,
+		rot: Vector3 = Vector3.ZERO, metallic: float = 0.55, roughness: float = 0.42,
+		emission: Color = Color.BLACK, emission_energy: float = 0.0) -> MeshInstance3D:
+	var b := BoxMesh.new()
+	b.size = size
+	return _pbr_part(parent, b, pos, rot, color, metallic, roughness, emission, emission_energy)
+
+
+func _make_pbr_cyl(parent: Node3D, r_top: float, r_bot: float, height: float, pos: Vector3,
+		color: Color, rot: Vector3 = Vector3.ZERO, metallic: float = 0.60, roughness: float = 0.38,
+		segs: int = 16) -> MeshInstance3D:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bot
+	c.height = height
+	c.radial_segments = segs
+	return _pbr_part(parent, c, pos, rot, color, metallic, roughness)
+
+
 func _make_cockpit_rig() -> void:
 	_cockpit_rig = Node3D.new()
 	add_child(_cockpit_rig)
 	var frame_col := Color("161e2e")
 	var trim_col := Color("334461")
+
+	if CockpitGlassShader != null:
+		_mfd_glass_mat = ShaderMaterial.new()
+		_mfd_glass_mat.shader = CockpitGlassShader
+		_mfd_glass_mat.set_shader_parameter("center_alpha", 0.028)
+		_mfd_glass_mat.set_shader_parameter("edge_alpha", 0.14)
+		_mfd_glass_mat.set_shader_parameter("fresnel_power", 3.0)
+
+		_canopy_glass_mat = ShaderMaterial.new()
+		_canopy_glass_mat.shader = CockpitGlassShader
+		_canopy_glass_mat.set_shader_parameter("center_alpha", 0.0)
+		_canopy_glass_mat.set_shader_parameter("edge_alpha", 0.13)
+		_canopy_glass_mat.set_shader_parameter("fresnel_power", 4.6)
 
 	_bridge_corvette = AssetLoader.load_glb_instance("res://assets/models/bridge_corvette.glb", true)
 	if _bridge_corvette != null:
@@ -832,22 +944,53 @@ func _make_cockpit_rig() -> void:
 	_bridge_alert_light.visible = false
 	_cockpit_rig.add_child(_bridge_alert_light)
 
+	_bridge_console_light = OmniLight3D.new()
+	_bridge_console_light.position = Vector3(0.0, -0.30, -0.60)
+	_bridge_console_light.light_color = Color("62d2e8")
+	_bridge_console_light.light_energy = 0.85
+	_bridge_console_light.omni_range = 2.6
+	_cockpit_rig.add_child(_bridge_console_light)
+
+	_bridge_vac_strobe_light = OmniLight3D.new()
+	_bridge_vac_strobe_light.position = Vector3(-0.42, 0.48, -0.68)
+	_bridge_vac_strobe_light.light_color = Color("ff9e3b")
+	_bridge_vac_strobe_light.light_energy = 0.0
+	_bridge_vac_strobe_light.omni_range = 3.6
+	_bridge_vac_strobe_light.visible = false
+	_cockpit_rig.add_child(_bridge_vac_strobe_light)
+
 	if _bridge_corvette == null:
-		# Fallback pillars when GLB models are absent
-		_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(-1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, -0.10))
-		_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, 0.10))
-		_unshaded_box(_cockpit_rig, Vector3(2.28, 0.025, 0.04), Vector3(0.0, 0.66, -1.05), frame_col)
-		_unshaded_box(_cockpit_rig, Vector3(2.04, 0.04, 0.07), Vector3(0.0, -0.35, -1.02), trim_col)
-	# Lower console cowl desk & 4 physical canopy warning annunciator LEDs
-	_unshaded_box(_cockpit_rig, Vector3(1.92, 0.15, 0.56), Vector3(0.0, -0.54, -0.78), Color("0f1522"), Vector3(0.32, 0.0, 0.0))
+		# Fallback pillars & cowl only when GLB bridge assets are absent
+		_make_pbr_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(-1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, -0.10))
+		_make_pbr_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, 0.10))
+		_make_pbr_box(_cockpit_rig, Vector3(2.28, 0.025, 0.04), Vector3(0.0, 0.66, -1.05), frame_col)
+		_make_pbr_box(_cockpit_rig, Vector3(2.04, 0.04, 0.07), Vector3(0.0, -0.35, -1.02), trim_col)
+		_make_pbr_box(_cockpit_rig, Vector3(1.92, 0.15, 0.56), Vector3(0.0, -0.54, -0.78), Color("111928"), Vector3(0.32, 0.0, 0.0))
+
+	# Subtle outer canopy perimeter anti-glare glass wings (clear of central HUD sightline |X| < 0.72)
+	if _canopy_glass_mat != null:
+		var side_glass := QuadMesh.new()
+		side_glass.size = Vector2(0.38, 0.96)
+		for side_x in [-1.0, 1.0]:
+			var gm := MeshInstance3D.new()
+			gm.mesh = side_glass
+			gm.position = Vector3(side_x * 0.94, 0.16, -1.00)
+			gm.rotation = Vector3(0.0, -side_x * 0.24, side_x * 0.12)
+			gm.material_override = _canopy_glass_mat
+			_cockpit_rig.add_child(gm)
+
+	# Recessed metallic overhead annunciator strip housing + 4 physical backlit warning LEDs
+	_make_pbr_box(_cockpit_rig, Vector3(1.00, 0.042, 0.048), Vector3(0.0, 0.575, -1.015), Color("161e2c"), Vector3.ZERO, 0.72, 0.34)
 	var ann_defs := [
 		["THERM", -0.36], ["BREACH", -0.12], ["G-LOC", 0.12], ["RED", 0.36],
 	]
 	for ad in ann_defs:
-		var bar := _unshaded_box(_cockpit_rig, Vector3(0.11, 0.018, 0.024), Vector3(float(ad[1]), 0.57, -1.00), Color("1f293c"))
+		var ax := float(ad[1])
+		_make_pbr_box(_cockpit_rig, Vector3(0.128, 0.028, 0.020), Vector3(ax, 0.57, -1.005), Color("0d131e"), Vector3.ZERO, 0.65, 0.40)
+		var bar := _unshaded_box(_cockpit_rig, Vector3(0.11, 0.018, 0.024), Vector3(ax, 0.57, -0.996), Color("1f293c"))
 		_annunciator_mats[str(ad[0])] = bar.material_override as StandardMaterial3D
 
-	# 3 SubViewport physical monitor panels mounted on console deck
+	# 3 SubViewport physical monitor panels mounted inside chamfered PBR curved-glass bezels
 	_shipos_screen_panel = ShipOSPanel.new()
 	var sp_res := _mount_viewport_screen(_cockpit_rig, _shipos_screen_panel, Vector2i(560, 300),
 		Vector2(0.38, 0.21), Vector3(-0.48, -0.43, -0.78), Vector3(-0.55, 0.24, 0.0))
@@ -855,19 +998,56 @@ func _make_cockpit_rig() -> void:
 	_ops_screen_setup(_cockpit_rig)
 	var _unused_sp := sp_res
 
-	# Animated throttle quadrant & stick yoke
-	_throttle_lever = Node3D.new()
-	_throttle_lever.position = Vector3(-0.22, -0.46, -0.56)
-	_cockpit_rig.add_child(_throttle_lever)
-	_unshaded_box(_throttle_lever, Vector3(0.03, 0.14, 0.03), Vector3(0.0, 0.07, 0.0), trim_col)
-	var tbar := _unshaded_box(_throttle_lever, Vector3(0.08, 0.03, 0.04), Vector3(0.0, 0.14, 0.0), Color("333b53"))
-	_throttle_bar_mat = tbar.material_override
+	# Sculpted Left Angled VKB Omni-Throttle Rig (gimbal base, dust boot, 42-deg neck, contoured grip, glowing power bar)
+	var base_dark := Color("141a24")
+	var gunmetal := Color("2e3a4e")
+	var grip_poly := Color("1a2230")
+	var brass_acc := Color("b88b4a")
+	var cyan_led := Color("6ef0ff")
 
+	_make_pbr_box(_cockpit_rig, Vector3(0.12, 0.024, 0.13), Vector3(-0.24, -0.475, -0.52), base_dark, Vector3.ZERO, 0.72, 0.36)
+	_make_pbr_box(_cockpit_rig, Vector3(0.12, 0.024, 0.13), Vector3(0.24, -0.475, -0.52), base_dark, Vector3.ZERO, 0.72, 0.36)
+	for sx in [-0.24, 0.24]:
+		for bi in range(4):
+			var br := 0.036 - float(bi) * 0.0045
+			_make_pbr_cyl(_cockpit_rig, br * 0.88, br, 0.011, Vector3(sx, -0.456 + float(bi) * 0.010, -0.52), base_dark, Vector3.ZERO, 0.14, 0.80, 16)
+
+	_throttle_lever = Node3D.new()
+	_throttle_lever.position = Vector3(-0.24, -0.418, -0.52)
+	_cockpit_rig.add_child(_throttle_lever)
+	# Angled 42-deg Omni-Throttle shaft & gimbal knuckle pivoting cleanly above stationary dust boot
+	_make_pbr_cyl(_throttle_lever, 0.012, 0.014, 0.044, Vector3(0.0, 0.018, 0.0), gunmetal, Vector3.ZERO, 0.82, 0.28, 16)
+	_make_pbr_cyl(_throttle_lever, 0.014, 0.014, 0.064, Vector3(0.022, 0.056, 0.0), gunmetal, Vector3(0.0, 0.0, -0.72), 0.76, 0.32, 16)
+	# Contoured angled ergonomic grip + palm shelf + rotary thumb wheel
+	var tgrip := CapsuleMesh.new()
+	tgrip.radius = 0.021
+	tgrip.height = 0.115
+	_pbr_part(_throttle_lever, tgrip, Vector3(0.044, 0.084, 0.0), Vector3(0.12, 0.0, -0.68), grip_poly, 0.22, 0.74)
+	_make_pbr_box(_throttle_lever, Vector3(0.055, 0.012, 0.036), Vector3(0.016, 0.060, 0.006), gunmetal, Vector3(0.0, 0.0, -0.68), 0.65, 0.42)
+	_make_pbr_cyl(_throttle_lever, 0.013, 0.013, 0.014, Vector3(0.068, 0.108, 0.012), brass_acc, Vector3(PI / 2.0, 0.0, 0.0), 0.85, 0.28, 16)
+	# Illuminated throttle authority bar (preserves _throttle_bar_mat live telemetry drive)
+	var tbar := _make_pbr_box(_throttle_lever, Vector3(0.062, 0.014, 0.018), Vector3(0.046, 0.104, -0.020), Color("243146"), Vector3(0.0, 0.0, -0.68), 0.30, 0.32)
+	_throttle_bar_mat = tbar.material_override as StandardMaterial3D
+	_make_pbr_box(_throttle_lever, Vector3(0.016, 0.010, 0.016), Vector3(0.064, 0.118, 0.0), cyan_led, Vector3(0.0, 0.0, -0.68), 0.2, 0.3, cyan_led, 1.4)
+	_make_pbr_cyl(_throttle_lever, 0.008, 0.008, 0.012, Vector3(0.038, 0.112, 0.014), Color("ffb275"), Vector3(0.2, 0.0, -0.68), 0.6, 0.35, 12)
+
+	# Sculpted Right VKB Gladiator Flight Stick pivoting cleanly above stationary dust boot
 	_stick_yoke = Node3D.new()
-	_stick_yoke.position = Vector3(0.22, -0.48, -0.56)
+	_stick_yoke.position = Vector3(0.24, -0.418, -0.52)
 	_cockpit_rig.add_child(_stick_yoke)
-	_unshaded_box(_stick_yoke, Vector3(0.03, 0.15, 0.03), Vector3(0.0, 0.075, 0.0), trim_col)
-	_unshaded_box(_stick_yoke, Vector3(0.05, 0.04, 0.05), Vector3(0.0, 0.15, 0.0), Color("8de4dd"))
+	_make_pbr_cyl(_stick_yoke, 0.011, 0.013, 0.046, Vector3(0.0, 0.018, 0.0), gunmetal, Vector3.ZERO, 0.82, 0.28, 16)
+	var sgrip := CapsuleMesh.new()
+	sgrip.radius = 0.020
+	sgrip.height = 0.118
+	_pbr_part(_stick_yoke, sgrip, Vector3(0.0, 0.080, 0.005), Vector3(0.14, 0.0, 0.0), grip_poly, 0.22, 0.74)
+	# Ergonomic palm shelf + forward dual-stage metallic trigger + red weapon pickle + cyan POV castle hat
+	_make_pbr_box(_stick_yoke, Vector3(0.048, 0.012, 0.034), Vector3(0.014, 0.044, 0.014), gunmetal, Vector3(0.14, 0.0, 0.0), 0.65, 0.42)
+	_make_pbr_box(_stick_yoke, Vector3(0.010, 0.028, 0.018), Vector3(0.0, 0.096, -0.022), Color("8898b2"), Vector3(-0.35, 0.0, 0.0), 0.88, 0.24)
+	_make_pbr_cyl(_stick_yoke, 0.007, 0.007, 0.010, Vector3(-0.014, 0.124, 0.004), Color("ff4438"), Vector3(0.3, 0.0, 0.0), 0.35, 0.35, 12)
+	var hat_cap := _make_pbr_box(_stick_yoke, Vector3(0.020, 0.012, 0.020), Vector3(0.006, 0.136, 0.012), Color("28344a"), Vector3(0.15, 0.0, 0.0), 0.60, 0.35)
+	var hat_ring := _make_pbr_box(_stick_yoke, Vector3(0.024, 0.004, 0.024), Vector3(0.006, 0.130, 0.012), cyan_led, Vector3(0.15, 0.0, 0.0), 0.2, 0.3, cyan_led, 1.5)
+	_make_pbr_cyl(_stick_yoke, 0.006, 0.006, 0.012, Vector3(0.014, 0.118, 0.012), brass_acc, Vector3(0.1, 0.0, -0.4), 0.82, 0.30, 12)
+	var _unused_hat := [hat_cap, hat_ring]
 
 
 func _engineering_screen_setup(parent: Node3D) -> void:
@@ -894,17 +1074,39 @@ func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, q
 	panel.visible = true
 	panel.set_deferred("visible", true)
 
-	var bezel := _unshaded_box(parent, Vector3(quad_size.x + 0.02, quad_size.y + 0.02, 0.02), pos, Color("202b40"), rot)
+	# Ruggedized anodized PBR MFD chassis with chamfered bezel rails, softkey pips & anti-glare cover glass
+	var bezel := _make_pbr_box(parent, Vector3(quad_size.x + 0.028, quad_size.y + 0.028, 0.022), pos, Color("172133"), rot, 0.72, 0.34)
+	var rail_col := Color("2d3c56")
+	var bw := quad_size.x + 0.030
+	var bh := quad_size.y + 0.030
+	_make_pbr_box(bezel, Vector3(bw, 0.011, 0.014), Vector3(0.0, bh * 0.5 - 0.003, 0.012), rail_col, Vector3(0.24, 0.0, 0.0), 0.78, 0.30)
+	_make_pbr_box(bezel, Vector3(bw, 0.013, 0.014), Vector3(0.0, -bh * 0.5 + 0.003, 0.012), rail_col, Vector3(-0.24, 0.0, 0.0), 0.78, 0.30)
+	_make_pbr_box(bezel, Vector3(0.011, bh, 0.014), Vector3(-bw * 0.5 + 0.003, 0.0, 0.012), rail_col, Vector3(0.0, -0.24, 0.0), 0.78, 0.30)
+	_make_pbr_box(bezel, Vector3(0.011, bh, 0.014), Vector3(bw * 0.5 - 0.003, 0.0, 0.012), rail_col, Vector3(0.0, 0.24, 0.0), 0.78, 0.30)
+	for ki in range(3):
+		var kx := (float(ki) - 1.0) * (quad_size.x * 0.26)
+		_make_pbr_box(bezel, Vector3(0.024, 0.005, 0.006), Vector3(kx, -bh * 0.5 + 0.004, 0.019),
+			Color("5fd4e8"), Vector3.ZERO, 0.2, 0.3, Color("5fd4e8"), 1.2)
+
 	var quad := QuadMesh.new()
 	quad.size = quad_size
 	var screen := MeshInstance3D.new()
 	screen.mesh = quad
-	screen.position = Vector3(0.0, 0.0, 0.012)
+	screen.position = Vector3(0.0, 0.0, 0.0125)
 	var smat := StandardMaterial3D.new()
 	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	smat.albedo_texture = vp.get_texture()
 	screen.material_override = smat
 	bezel.add_child(screen)
+
+	if _mfd_glass_mat != null:
+		var gquad := QuadMesh.new()
+		gquad.size = quad_size + Vector2(0.006, 0.006)
+		var glass := MeshInstance3D.new()
+		glass.mesh = gquad
+		glass.position = Vector3(0.0, 0.0, 0.0165)
+		glass.material_override = _mfd_glass_mat
+		bezel.add_child(glass)
 	return smat
 
 
@@ -977,8 +1179,8 @@ func _make_gravity_and_tether() -> void:
 	primary_mm.instance_count = 240
 	for k in range(240):
 		var ang := (float(k) / 240.0) * TAU + rock_rng.randf_range(-0.04, 0.04)
-		var rad := rock_rng.randf_range(0.75, 1.38)
-		var y_off := rock_rng.randf_range(-0.18, 0.18)
+		var rad := rock_rng.randf_range(0.78, 1.38)
+		var y_off := rock_rng.randf_range(-0.055, 0.055)
 		var basis := Basis.from_euler(Vector3(rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU)))
 		basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.008, 0.024))
 		primary_mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
@@ -993,8 +1195,8 @@ func _make_gravity_and_tether() -> void:
 		mm.instance_count = 40
 		for k in range(40):
 			var ang := (float(vi * 40 + k) / 280.0) * TAU + rock_rng.randf_range(-0.06, 0.06)
-			var rad := rock_rng.randf_range(0.78, 1.36)
-			var y_off := rock_rng.randf_range(-0.16, 0.16)
+			var rad := rock_rng.randf_range(0.80, 1.36)
+			var y_off := rock_rng.randf_range(-0.050, 0.050)
 			var basis := Basis.from_euler(Vector3(rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU)))
 			basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.010, 0.030))
 			mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
@@ -1110,10 +1312,11 @@ func _make_ship_and_contact() -> void:
 		_pdc_turret_nodes.push_back({"root": troot, "muzzle": muz})
 
 	var rmesh := BoxMesh.new()
-	rmesh.size = Vector3(1.2, 0.06, 1.8)
+	rmesh.size = Vector3(0.76, 0.024, 1.18)
 	_rad_mat = StandardMaterial3D.new()
-	_rad_mat.albedo_color = Color("2a3448")
-	_rad_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_rad_mat.albedo_color = Color("222d3e")
+	_rad_mat.metallic = 0.68
+	_rad_mat.roughness = 0.36
 	_rad_port = MeshInstance3D.new()
 	_rad_port.mesh = rmesh
 	_rad_port.material_override = _rad_mat

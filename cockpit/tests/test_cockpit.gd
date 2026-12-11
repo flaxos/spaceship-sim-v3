@@ -1105,5 +1105,27 @@ func _test_ops_map_and_panels_and_view() -> void:
 	fv.apply_graphics_tier("forward_plus")
 	_check(fv.graphics_tier == "high", "apply_graphics_tier maps legacy forward_plus to high")
 
+	# Sprint 39 (ADR-043): Curved glass MFD/canopy shader, sculpted Dual-VKB HOTAS rig & reactive interior bounce/strobe lights
+	_check(fv._mfd_glass_mat != null and fv._canopy_glass_mat != null,
+		"Sprint 39 cockpit_glass.gdshader compiles for curved MFD & canopy perimeter glass")
+	_check(fv._throttle_lever.get_child_count() >= 8 and fv._stick_yoke.get_child_count() >= 8,
+		"Sprint 39 sculpted multi-axis Dual-VKB Omni-Throttle & Gladiator stick rigs built")
+	_check(fv._bridge_console_light != null and fv._bridge_vac_strobe_light != null,
+		"Sprint 39 console bounce light & decompression emergency strobe initialized")
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s30_press, s28_local
+	)
+	_check(not fv._bridge_vac_strobe_light.visible and fv._bridge_console_light.light_energy > 0.7,
+		"Nominal pressurized cabin keeps vac strobe off and console bounce light active")
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s30_vac, s28_local
+	)
+	_check(fv._bridge_vac_strobe_light.visible and fv._bridge_vac_strobe_light.light_energy > 0.5,
+		"Decompression breach triggers dedicated cockpit vac emergency strobe")
+	_check(float(fv._mfd_glass_mat.get_shader_parameter("alert_strength")) > 0.4,
+		"Condition RED shifts curved MFD glass anti-glare alert glint")
+
 	await process_frame
 	fv.queue_free()

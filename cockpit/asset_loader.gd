@@ -74,9 +74,10 @@ static func _enhance_pbr_material(mat: Material, res_path: String) -> void:
 		sm.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_BLUE
 	if emi != null and not sm.emission_enabled:
 		sm.emission_enabled = true
+		sm.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 		sm.emission = Color.WHITE
 		sm.emission_texture = emi
-		sm.emission_energy_multiplier = 1.8 if prefix == "station_pbr" else 1.35
+		sm.emission_energy_multiplier = 1.65 if prefix == "station_pbr" else 1.25
 
 
 static func _apply_lods_and_pbr(root: Node, res_path: String) -> void:
