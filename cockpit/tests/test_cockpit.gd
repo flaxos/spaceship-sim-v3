@@ -913,5 +913,29 @@ func _test_ops_map_and_panels_and_view() -> void:
 	)
 	_check(fv._bridge_courier.visible and not fv._bridge_corvette.visible, "Lab Courier hull selects bridge_courier interior")
 
+	# Sprint 29: Forward+ ACES/Glow, Epstein plume shader + OmniLight3D, planetoid shader, GPUParticles3D VFX & Belt MultiMesh
+	_check(fv._world_env != null and fv._world_env.environment.tonemap_mode == Environment.TONE_MAPPER_ACES and fv._world_env.environment.glow_enabled,
+		"WorldEnvironment uses ACES tonemapping and selective HDR bloom")
+	_check(fv._plume_shader_mat != null and fv._planetoid_shader_mat != null, "Epstein plume and planetoid shaders compile cleanly")
+	_check(fv._plume_light != null and fv._belt_multimesh != null and fv.combat_vfx != null,
+		"Plume OmniLight3D, Belt debris MultiMesh, and CombatVfx GPUParticles3D initialize")
+	var s29_vfx := s28_base.duplicate()
+	s29_vfx["delivered"] = 1.0
+	s29_vfx["overdrive"] = true
+	s29_vfx["rcs_delivered_n"] = [0.0, 120.0, 0.0]
+	s29_vfx["salvos"] = [[100.0, 0.0, 0.0]]
+	s29_vfx["gravity_sources"] = [{"id": "vesta", "position_m": [4000.0, 0.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}]
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s29_vfx, s28_local
+	)
+	fv.trigger_fx("railgun_fired")
+	_check(fv._plume_light.visible and fv._plume_light.light_energy > 4.0, "Overdrive torch scales plume OmniLight3D energy")
+	_check(float(fv._plume_shader_mat.get_shader_parameter("overdrive")) > 0.5, "Overdrive shifts Epstein plume shader parameter")
+	_check(fv.combat_vfx.active_rcs and fv.combat_vfx.active_torp and fv.combat_vfx.active_breach and fv.combat_vfx.last_event == "railgun_fired",
+		"CombatVfx triggers GPU emitters on RCS, salvo, breach, and railgun events")
+	_check(fv._belt_multimesh.visible and fv._belt_multimesh.multimesh.instance_count == 240,
+		"Asteroid debris MultiMesh ring renders around gravity body")
+
 	await process_frame
 	fv.queue_free()

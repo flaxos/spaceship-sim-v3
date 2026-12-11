@@ -1,12 +1,16 @@
 extends Node3D
 
 const AssetLoader = preload("res://asset_loader.gd")
+const CombatVfx = preload("res://vfx/combat_vfx.gd")
+const PlumeShader = preload("res://shaders/epstein_plume.gdshader")
+const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
 const Instruments = preload("res://instruments.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
+var combat_vfx: Node3D
 var camera_mode := "HELM_COCKPIT"
 var selected_target_id := ""
 var freelook_yaw := 0.0
@@ -26,6 +30,11 @@ var _rad_port: MeshInstance3D
 var _rad_stbd: MeshInstance3D
 var _rad_mat: StandardMaterial3D
 var _plume_mat: StandardMaterial3D
+var _plume_shader_mat: ShaderMaterial
+var _plume_light: OmniLight3D
+var _planetoid_shader_mat: ShaderMaterial
+var _belt_multimesh: MultiMeshInstance3D
+var _vfx_time := 0.0
 var _rcs_jets: Dictionary = {}
 var _hull_corvette: Node3D
 var _hull_tug: Node3D
@@ -79,12 +88,18 @@ func _ready() -> void:
 	night.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	night.ambient_light_color = Color("3a4d6d")
 	night.ambient_light_energy = 0.72
+	night.tonemap_mode = Environment.TONE_MAPPER_ACES
+	night.glow_enabled = true
+	night.glow_hdr_threshold = 1.05
+	night.glow_intensity = 0.55
+	night.glow_bloom = 0.22
 	_world_env.environment = night
 	add_child(_world_env)
 
 	_sun_light = DirectionalLight3D.new()
 	_sun_light.light_color = Color("fff2dd")
 	_sun_light.light_energy = 1.65
+	_sun_light.shadow_enabled = DisplayServer.get_name() != "headless"
 	_sun_light.rotation_degrees = Vector3(-28.0, -42.0, 0.0)
 	add_child(_sun_light)
 
@@ -93,6 +108,9 @@ func _ready() -> void:
 	_rim_light.light_energy = 0.45
 	_rim_light.rotation_degrees = Vector3(24.0, 138.0, 0.0)
 	add_child(_rim_light)
+
+	combat_vfx = CombatVfx.new()
+	add_child(combat_vfx)
 
 	_camera = Camera3D.new()
 	_camera.fov = 67.0
@@ -123,6 +141,9 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_vfx_time += delta
+	if _plume_shader_mat != null:
+		_plume_shader_mat.set_shader_parameter("time_sec", _vfx_time)
 	if _berth_drum != null and _berth != null and _berth.visible:
 		_berth_drum.rotate_z(delta * 0.45)
 	for td in _track_drums:
@@ -205,6 +226,10 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_tether_beam(pose, snapshot)
 		_update_contact_marker(pose, snapshot)
 		_update_projectiles(pose, snapshot)
+		if combat_vfx != null:
+			combat_vfx.update_vfx(snapshot, pose)
+	if combat_vfx != null:
+		combat_vfx.update_vfx(snapshot, pose)
 	if _fx_ticks > 0:
 		_fx_ticks -= 1
 	if _fx_beam != null:
@@ -231,6 +256,8 @@ func update_monitors(snapshot: Dictionary) -> void:
 
 
 func trigger_fx(reason: String) -> void:
+	if combat_vfx != null:
+		combat_vfx.trigger_fx(reason)
 	if _fx_beam == null or _fx_mat == null:
 		return
 	match reason:
@@ -279,6 +306,21 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_drive_plume.position = Vector3(0.0, 0.0, 2.2 + delivered * 1.1)
 		if _plume_mat != null:
 			_plume_mat.albedo_color = Color("d8f8ff") if overdrive else Color("ffb275")
+		if _plume_shader_mat != null:
+			_plume_shader_mat.set_shader_parameter("throttle", delivered)
+			_plume_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
+	if _plume_light != null:
+		_plume_light.visible = delivered > 0.01
+		_plume_light.light_energy = delivered * (5.2 if overdrive else 3.2)
+		_plume_light.light_color = Color("b6a4ff") if overdrive else Color("8fd8ff")
+		if _plume_shader_mat != null:
+			_plume_shader_mat.set_shader_parameter("throttle", clampf(delivered, 0.0, 1.0))
+			_plume_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
+	if _plume_light != null:
+		_plume_light.visible = delivered > 0.01
+		_plume_light.light_energy = delivered * (5.2 if overdrive else 3.2)
+		_plume_light.light_color = Color("c59dff") if overdrive else Color("7ed6ff")
+		_plume_light.omni_range = 18.0 + delivered * 22.0
 
 	if _rad_port != null and _rad_stbd != null:
 		var ext := 1.45 if rad_dep else 0.56
@@ -408,6 +450,24 @@ func _update_gravity_bodies(pose: Dictionary, snapshot: Dictionary) -> void:
 		idx += 1
 	for j in range(idx, _gravity_nodes.size()):
 		_gravity_nodes[j].root.visible = false
+	if _belt_multimesh != null:
+		if idx > 0:
+			var g0: Dictionary = _gravity_nodes[0]
+			var belt_scale: float = maxf(18.0, g0.ring.scale.x * 0.42)
+			_belt_multimesh.position = g0.root.position
+			_belt_multimesh.scale = Vector3(belt_scale, maxf(4.0, belt_scale * 0.08), belt_scale)
+			_belt_multimesh.visible = true
+		else:
+			_belt_multimesh.visible = false
+	if _belt_multimesh != null:
+		if idx > 0:
+			var lead_g: Dictionary = _gravity_nodes[0]
+			_belt_multimesh.position = lead_g.root.position
+			var ring_scale: float = maxf(6.0, lead_g.body.scale.x * 1.8)
+			_belt_multimesh.scale = Vector3(ring_scale, ring_scale * 0.25, ring_scale)
+			_belt_multimesh.visible = true
+		else:
+			_belt_multimesh.visible = false
 
 
 func _update_tether_beam(pose: Dictionary, snapshot: Dictionary) -> void:
@@ -736,9 +796,17 @@ func _make_gravity_and_tether() -> void:
 	body_mesh.height = 2.0
 	body_mesh.radial_segments = 24
 	body_mesh.rings = 12
-	var body_mat := StandardMaterial3D.new()
-	body_mat.albedo_color = Color("6b6257")
-	body_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var p_shader: Shader = load("res://shaders/planetoid_surface.gdshader")
+	var body_mat: Material
+	if p_shader != null:
+		_planetoid_shader_mat = ShaderMaterial.new()
+		_planetoid_shader_mat.shader = p_shader
+		body_mat = _planetoid_shader_mat
+	else:
+		var std_body_mat := StandardMaterial3D.new()
+		std_body_mat.albedo_color = Color("6b6257")
+		std_body_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		body_mat = std_body_mat
 
 	var ring_mesh := TorusMesh.new()
 	ring_mesh.inner_radius = 0.996
@@ -763,6 +831,31 @@ func _make_gravity_and_tether() -> void:
 		rinst.material_override = ring_mat
 		groot.add_child(rinst)
 		_gravity_nodes.push_back({"root": groot, "body": binst, "ring": rinst})
+
+	# Procedural Belt debris ring (240 asteroid fragments in a single MultiMesh draw call)
+	var rock_mesh := BoxMesh.new()
+	rock_mesh.size = Vector3(0.018, 0.012, 0.015)
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color("6b655d")
+	rock_mat.roughness = 0.9
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = rock_mesh
+	mm.instance_count = 240
+	var rock_rng := RandomNumberGenerator.new()
+	rock_rng.seed = 2901
+	for k in range(240):
+		var ang := (float(k) / 240.0) * TAU + rock_rng.randf_range(-0.04, 0.04)
+		var rad := rock_rng.randf_range(0.75, 1.35)
+		var y_off := rock_rng.randf_range(-0.18, 0.18)
+		var basis := Basis.from_euler(Vector3(rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU)))
+		basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.5, 1.6))
+		mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
+	_belt_multimesh = MultiMeshInstance3D.new()
+	_belt_multimesh.multimesh = mm
+	_belt_multimesh.material_override = rock_mat
+	_belt_multimesh.visible = false
+	add_child(_belt_multimesh)
 
 	var cyl := CylinderMesh.new()
 	cyl.top_radius = 0.08
@@ -898,9 +991,23 @@ func _make_ship_and_contact() -> void:
 	_drive_plume = MeshInstance3D.new()
 	_drive_plume.mesh = pcone
 	_drive_plume.rotation.x = PI / 2.0
-	_drive_plume.material_override = _plume_mat
+	var ep_shader: Shader = load("res://shaders/epstein_plume.gdshader")
+	if ep_shader != null:
+		_plume_shader_mat = ShaderMaterial.new()
+		_plume_shader_mat.shader = ep_shader
+		_drive_plume.material_override = _plume_shader_mat
+	else:
+		_drive_plume.material_override = _plume_mat
 	_drive_plume.visible = false
 	_ship_rig.add_child(_drive_plume)
+
+	_plume_light = OmniLight3D.new()
+	_plume_light.position = Vector3(0.0, 0.0, 2.8)
+	_plume_light.omni_range = 18.0
+	_plume_light.light_color = Color("8fd8ff")
+	_plume_light.light_energy = 0.0
+	_plume_light.visible = false
+	_ship_rig.add_child(_plume_light)
 
 	_rcs_jets["fore"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.0, -2.65), Color("8de4dd"))
 	_rcs_jets["aft"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.3, 2.2), Color("8de4dd"))
