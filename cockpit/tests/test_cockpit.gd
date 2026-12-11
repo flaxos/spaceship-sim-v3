@@ -323,6 +323,17 @@ func _test_ops_map_and_panels_and_view() -> void:
 	}, "c_ok")
 	_check("LOCKED 1" in m._hud_lbl.text and "BRG 1" in m._hud_lbl.text and "PING" in m._hud_lbl.text and "4x" in m._hud_lbl.text and m.selected_target_id == "c_ok",
 		"3D holomap hides lost contact, shows BEARING_ONLY + PING sweep, highlights target, and shows cruise rate")
+	var m_picked := {"id": ""}
+	m.contact_picked.connect(func(tid: String) -> void: m_picked.id = tid)
+	var m_drag := InputEventMouseMotion.new()
+	m_drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	m_drag.relative = Vector2(20.0, -10.0)
+	m._gui_input(m_drag)
+	_check(m._custom_cam and "ORB" in m._hud_lbl.text, "OpsMap3D mouse drag enables custom ORB orbit")
+	m.cycle_view()
+	_check(not m._custom_cam and "TOP" in m._hud_lbl.text, "OpsMap3D cycle_view switches to TOP and clears custom orbit")
+	var c_ok_proj: Vector2 = m._cam.unproject_position(m._track_pts3d["c_ok"])
+	_check(m.pick_at(c_ok_proj) == "c_ok" and m_picked.id == "c_ok", "OpsMap3D pick_at selects projected 3D holomap contact")
 	m.queue_free()
 
 	var sp := _shipos_node
@@ -437,6 +448,12 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(ops_cmd.act == "fleet_order" and ops_cmd.ship == "mule_tug" and ops_cmd.ord == "ESCORT", "OpsPanel emits wingman fleet_order cleanly")
 	op._cycle_target_subsys()
 	_check(ops_cmd.act == "target_subsystem", "OpsPanel subsystem target cycler emits target_subsystem")
+	_check(op._roster_rows.has("mule_tug") and op._sub_btns.has("pd_turret") and op._wng_btns.size() == 3,
+		"OpsPanel builds clickable contact roster, direct subsystem buttons, and wingman order row")
+	op._wng_btns[1].pressed.emit()
+	_check(ops_cmd.act == "fleet_order" and ops_cmd.ord == "DOCK", "OpsPanel WNG DCK button emits DOCK order cleanly")
+	op._sub_btns["sensors"].pressed.emit()
+	_check(ops_cmd.act == "target_subsystem" and op._target_subsys == "sensors", "OpsPanel direct subsystem button targets selected subsystem")
 	op.queue_free()
 
 	var eng := _eng_node
@@ -457,6 +474,13 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(svc_seen.act == "repair", "EngineeringPanel emits berth service requests cleanly")
 	eng.engineering_requested.emit("field_patch", {"target": "sensors"})
 	_check(patch_seen.act == "field_patch" and patch_seen.tgt == "sensors", "EngineeringPanel emits field_patch request cleanly")
+	_check("DRV " in eng._meters.summary_text and eng._sub_btns.has("sensors") and eng._sub_btns.has("drive_a"),
+		"EngineeringPanel updates EngMeters telemetry and interactive hull subsystem schematic")
+	patch_seen.act = ""
+	patch_seen.tgt = ""
+	eng._sub_btns["drive_b"].pressed.emit()
+	_check(patch_seen.act == "field_patch" and patch_seen.tgt == "drive_b",
+		"EngineeringPanel hull schematic button triggers field_patch for clicked node")
 	eng.queue_free()
 
 	fv.trigger_fx("railgun_fired")

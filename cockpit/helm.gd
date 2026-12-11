@@ -24,6 +24,7 @@ var _ops: Control
 var _helm_nav: Control
 var _helm_plot: Control
 var _cic_dock: HBoxContainer
+var _dock_btns: Dictionary = {}
 var _cic_panels_enabled := true
 var _key_script: RefCounted
 var _trace_file: FileAccess
@@ -159,6 +160,7 @@ func _ready() -> void:
 		var tag: String = pair[1]
 		btn.pressed.connect(func() -> void: _handle_dock_action(tag))
 		_cic_dock.add_child(btn)
+		_dock_btns[tag] = btn
 	shipos_layer.add_child(_cic_dock)
 	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
@@ -289,11 +291,11 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F6 and _link.version >= 2 and _engineering != null:
-			_engineering.visible = not _engineering.visible
+			_toggle_station_panel("engineering")
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F7 and _link.version >= 2 and _ops != null:
-			_ops.visible = not _ops.visible
+			_toggle_station_panel("ops")
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F4 and _link.version >= 2 and _link.online:
@@ -713,9 +715,32 @@ func _layout_cic_panels() -> void:
 		_helm_nav.position = Vector2(18.0, 102.0)
 	if _helm_plot != null:
 		_helm_plot.position = Vector2(maxf(260.0, vp.x - 314.0), 102.0)
+	if _station == "helm":
+		var drawer_y := 96.0 if vp.y < 740.0 else 100.0
+		if _ops != null:
+			var osz := _ops.get_combined_minimum_size()
+			_ops.position = Vector2(maxf(256.0, vp.x - osz.x - 18.0), drawer_y)
+		if _engineering != null:
+			var esz := _engineering.get_combined_minimum_size()
+			_engineering.position = Vector2(maxf(256.0, vp.x - esz.x - 18.0), drawer_y)
 	if _cic_dock != null:
 		var cx_dock := (minf(vp.x * 0.42, 468.0) - 148.0) if vp.x >= 1100.0 else maxf(220.0, vp.x * 0.5 - 148.0)
 		_cic_dock.position = Vector2(maxf(224.0, cx_dock), 66.0)
+
+
+func _toggle_station_panel(which: String) -> void:
+	if which == "ops" and _ops != null:
+		var next_vis := not _ops.visible
+		_ops.visible = next_vis
+		if next_vis and _engineering != null:
+			_engineering.visible = false
+	elif which == "engineering" and _engineering != null:
+		var next_vis := not _engineering.visible
+		_engineering.visible = next_vis
+		if next_vis and _ops != null:
+			_ops.visible = false
+	_layout_cic_panels()
+	_sync_cic_panels()
 
 
 func _sync_cic_panels() -> void:
@@ -723,10 +748,25 @@ func _sync_cic_panels() -> void:
 		return
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
 	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
+	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible)
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
-	_helm_plot.visible = show_wings and not _buffer.latest.is_empty()
+	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	for tag in _dock_btns:
+		var b: Button = _dock_btns[tag]
+		var active := false
+		if tag == "cic":
+			active = _cic_panels_enabled
+		elif tag == "eng" and _engineering != null:
+			active = _engineering.visible
+		elif tag == "ops" and _ops != null:
+			active = _ops.visible
+		elif tag == "shipos" and _shipos != null:
+			active = _shipos.visible
+		elif tag == "hotas" and _calibration != null:
+			active = _calibration.visible
+		b.add_theme_color_override("font_color", Color("62f5a8") if active else Color("a0a9bc"))
 	if not _buffer.latest.is_empty():
 		var tgt := _active_target("")
 		if _helm_nav.visible:
@@ -742,10 +782,10 @@ func _handle_dock_action(tag: String) -> void:
 			_sync_cic_panels()
 		"eng":
 			if _link.version >= 2 and _engineering != null:
-				_engineering.visible = not _engineering.visible
+				_toggle_station_panel("engineering")
 		"ops":
 			if _link.version >= 2 and _ops != null:
-				_ops.visible = not _ops.visible
+				_toggle_station_panel("ops")
 		"shipos":
 			if _shipos != null:
 				_shipos.toggle_open()

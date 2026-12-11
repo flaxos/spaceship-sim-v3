@@ -2,11 +2,72 @@ extends PanelContainer
 
 const OpsMap3D = preload("res://ops_map_3d.gd")
 const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
+const SUBSYS_BTNS := [
+	["AUTO", ""],
+	["DA", "drive_a"],
+	["RC", "reactor"],
+	["PD", "pd_turret"],
+	["SN", "sensors"],
+	["RD", "radiators"],
+	["CS", "rcs_quad"],
+]
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal ops_requested(action: String, params: Dictionary)
 signal target_selected(target_id: String)
 signal sector_action_requested(req_type: String, params: Dictionary)
+
+
+class _BoreGauge extends Control:
+	var bore_err_deg := -1.0
+	var bore_aligned := false
+	var rail_ammo := 0
+	var rail_cap := 24
+	var torp_ammo := 0
+	var torp_cap := 4
+	var cm_ammo := 0
+	var pd_mj := 0.0
+	var _mono: Font
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(308, 28)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var f := SystemFont.new()
+		f.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
+		_mono = f
+
+	func update_fc(snapshot: Dictionary) -> void:
+		var be: Variant = snapshot.get("boresight_err_deg")
+		bore_err_deg = float(be) if be != null else -1.0
+		bore_aligned = bool(snapshot.get("boresight_aligned", false))
+		rail_ammo = int(snapshot.get("railgun_ammo", 0))
+		rail_cap = maxi(1, int(snapshot.get("railgun_ammo_cap", 24)))
+		torp_ammo = int(snapshot.get("torpedo_ammo", 0))
+		torp_cap = maxi(1, int(snapshot.get("torpedo_ammo_cap", 4)))
+		cm_ammo = int(snapshot.get("cm_ammo", 0))
+		pd_mj = float(snapshot.get("pd_capacitor_mj", 0.0))
+		queue_redraw()
+
+	func _draw() -> void:
+		var w := size.x if size.x > 10.0 else custom_minimum_size.x
+		var h := size.y if size.y > 10.0 else custom_minimum_size.y
+		draw_rect(Rect2(0.0, 0.0, w, h), Color(0.04, 0.065, 0.115, 0.92), true)
+		var bar_w := w * 0.48
+		draw_rect(Rect2(6.0, 15.0, bar_w, 7.0), Color(0.11, 0.16, 0.25, 1.0), true)
+		if bore_err_deg >= 0.0:
+			var align_frac := 1.0 - clampf(bore_err_deg / 30.0, 0.0, 1.0)
+			var bcol := Color("62f5a8") if bore_aligned else (Color("ffb275") if bore_err_deg <= 10.0 else Color("fd826b"))
+			draw_rect(Rect2(6.0, 15.0, bar_w * align_frac, 7.0), bcol, true)
+			if _mono != null:
+				draw_string(_mono, Vector2(6.0, 11.0), "BORE %.1f° %s" % [bore_err_deg, "LOCK" if bore_aligned else "ALIGN"], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
+		else:
+			if _mono != null:
+				draw_string(_mono, Vector2(6.0, 11.0), "BORE — NO LOCK", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("a0a9bc"))
+		if _mono != null:
+			var rx := bar_w + 14.0
+			draw_string(_mono, Vector2(rx, 11.0), "RL %d/%d  TRP %d/%d" % [rail_ammo, rail_cap, torp_ammo, torp_cap], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("8de4dd"))
+			draw_string(_mono, Vector2(rx, 23.0), "PD %.1fMJ  CM %d" % [pd_mj, cm_ammo], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
+
 
 var _status_lbl: Label
 var _sensor_lbl: Label
@@ -14,6 +75,13 @@ var _policy_lbl: Label
 var _tracks_lbl: Label
 var _sector_lbl: Label
 var _map: Control
+var _bore_gauge: _BoreGauge
+var _roster_box: VBoxContainer
+var _roster_rows: Dictionary = {}
+var _roster_keys_sig := ""
+var _sub_btns: Dictionary = {}
+var _pol_btns: Dictionary = {}
+var _wng_btns: Array[Button] = []
 var _claim_btn: Button
 var _ping_btn: Button
 var _sub_btn: Button
@@ -32,133 +100,200 @@ var _wingman_order := "MANUAL"
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(560, 340)
+	custom_minimum_size = Vector2(720, 424)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
 	style.border_color = Color("fd826b")
 	style.set_border_width_all(2)
 	style.set_corner_radius_all(12)
-	style.set_content_margin_all(12)
+	style.set_content_margin_all(8)
 	add_theme_stylebox_override("panel", style)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
+	vbox.add_theme_constant_override("separation", 5)
 	add_child(vbox)
 
+	# Top station header + sensor quick controls
 	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 4)
 	vbox.add_child(top)
 	_status_lbl = Label.new()
-	_status_lbl.text = "OPS / TACTICAL // STANDBY  [F7 TO CLOSE]"
+	_status_lbl.text = "OPS / TACTICAL // STANDBY [F7]"
+	_status_lbl.add_theme_font_size_override("font_size", 11)
 	_status_lbl.add_theme_color_override("font_color", Color("fd826b"))
 	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_lbl.clip_text = true
 	top.add_child(_status_lbl)
-
-	_claim_btn = Button.new()
-	_claim_btn.text = "CLAIM OPS"
+	for mode_name in ["PASSIVE", "ACTIVE"]:
+		var mbtn := _btn(mode_name, Color("8de4dd"))
+		var m: String = mode_name
+		mbtn.pressed.connect(func() -> void: ops_requested.emit("sensor_mode", {"mode": m}))
+		top.add_child(mbtn)
+	_ping_btn = _btn("LIDAR PING", Color("7ce8ff"))
+	_ping_btn.pressed.connect(func() -> void: ops_requested.emit("sensor_ping", {}))
+	top.add_child(_ping_btn)
+	_claim_btn = _btn("CLAIM OPS", Color("f2ecdf"))
 	_claim_btn.pressed.connect(func() -> void: seat_toggle_requested.emit("ops", not _held))
 	top.add_child(_claim_btn)
 
-	var sen_row := HBoxContainer.new()
-	sen_row.add_theme_constant_override("separation", 6)
-	vbox.add_child(sen_row)
+	# Compact sensor & policy telemetry summaries
 	_sensor_lbl = Label.new()
 	_sensor_lbl.text = "SENSORS: PASSIVE (100%)"
-	_sensor_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sen_row.add_child(_sensor_lbl)
-	for mode_name in ["PASSIVE", "ACTIVE"]:
-		var btn := Button.new()
-		btn.text = mode_name
-		btn.focus_mode = Control.FOCUS_NONE
-		var m: String = mode_name
-		btn.pressed.connect(func() -> void: ops_requested.emit("sensor_mode", {"mode": m}))
-		sen_row.add_child(btn)
-	_ping_btn = Button.new()
-	_ping_btn.text = "LIDAR PING"
-	_ping_btn.focus_mode = Control.FOCUS_NONE
-	_ping_btn.add_theme_color_override("font_color", Color("7ce8ff"))
-	_ping_btn.pressed.connect(func() -> void: ops_requested.emit("sensor_ping", {}))
-	sen_row.add_child(_ping_btn)
-	_sub_btn = Button.new()
-	_sub_btn.text = "SUB: AUTO"
-	_sub_btn.focus_mode = Control.FOCUS_NONE
-	_sub_btn.add_theme_color_override("font_color", Color("ffb275"))
-	_sub_btn.pressed.connect(func() -> void: _cycle_target_subsys())
-	sen_row.add_child(_sub_btn)
+	_sensor_lbl.add_theme_font_size_override("font_size", 10)
+	_sensor_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+	_sensor_lbl.clip_text = true
+	vbox.add_child(_sensor_lbl)
 
 	_policy_lbl = Label.new()
 	_policy_lbl.text = "POLICY: TRACK_ONLY"
+	_policy_lbl.add_theme_font_size_override("font_size", 10)
 	_policy_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	_policy_lbl.clip_text = true
 	vbox.add_child(_policy_lbl)
 
+	# Two-column Rocinante Tactical CIC body
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 8)
+	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(cols)
+
+	# Left column: 3D Holomap + Fire-Control/Subsystem Matrix + Action Bars
+	var left_col := VBoxContainer.new()
+	left_col.custom_minimum_size = Vector2(312, 0)
+	left_col.add_theme_constant_override("separation", 4)
+	cols.add_child(left_col)
+
+	_map = OpsMap3D.new()
+	_map.contact_picked.connect(func(tid: String) -> void:
+		_selected_target = tid
+		target_selected.emit(tid)
+	)
+	left_col.add_child(_map)
+
+	_bore_gauge = _BoreGauge.new()
+	left_col.add_child(_bore_gauge)
+
+	var sub_row := HBoxContainer.new()
+	sub_row.add_theme_constant_override("separation", 3)
+	left_col.add_child(sub_row)
+	_sub_btn = _btn("SUB: AUTO", Color("ffb275"))
+	_sub_btn.pressed.connect(func() -> void: _cycle_target_subsys())
+	sub_row.add_child(_sub_btn)
+	for sp in SUBSYS_BTNS:
+		var sbtn := _btn(sp[0], Color("a0a9bc"))
+		sbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var skey: String = sp[1]
+		sbtn.pressed.connect(func() -> void:
+			_target_subsys = skey
+			ops_requested.emit("target_subsystem", {"subsystem": "auto" if skey.is_empty() else skey})
+		)
+		sub_row.add_child(sbtn)
+		_sub_btns[skey] = sbtn
+
 	var pol_row := HBoxContainer.new()
-	pol_row.add_theme_constant_override("separation", 6)
-	vbox.add_child(pol_row)
+	pol_row.add_theme_constant_override("separation", 3)
+	left_col.add_child(pol_row)
 	for pair in [
 		["SILENT", "SILENT_COAST"],
 		["TRACK", "TRACK_ONLY"],
 		["EVADE", "EVADE_INCOMING"],
-		["DEFEND PD", "DEFEND_POINT"],
+		["DEF PD", "DEFEND_POINT"],
 		["ENGAGE", "ENGAGE_AUTHORIZED"],
 	]:
-		var btn := Button.new()
-		btn.text = pair[0]
+		var pbtn := _btn(pair[0], Color("f2ecdf"))
+		pbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var pname: String = pair[1]
-		btn.pressed.connect(func() -> void:
+		pbtn.pressed.connect(func() -> void:
 			var params := {"policy": pname}
 			if pname == "ENGAGE_AUTHORIZED":
 				params["target_id"] = _selected_target
 			ops_requested.emit("set_policy", params)
 		)
-		pol_row.add_child(btn)
-	var cm_btn := Button.new()
-	cm_btn.text = "LAUNCH CM"
-	cm_btn.pressed.connect(func() -> void: ops_requested.emit("launch_countermeasure", {}))
-	pol_row.add_child(cm_btn)
-	var fire_btn := Button.new()
-	fire_btn.text = "FIRE RAIL"
+		pol_row.add_child(pbtn)
+		_pol_btns[pname] = pbtn
+
+	var wpn_row := HBoxContainer.new()
+	wpn_row.add_theme_constant_override("separation", 3)
+	left_col.add_child(wpn_row)
+	var fire_btn := _btn("FIRE RAIL", Color("fff1b9"))
+	fire_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
-	pol_row.add_child(fire_btn)
-	var torp_btn := Button.new()
-	torp_btn.text = "FIRE TORP"
+	wpn_row.add_child(fire_btn)
+	var torp_btn := _btn("FIRE TORP", Color("fd826b"))
+	torp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	torp_btn.pressed.connect(func() -> void:
 		var p := {}
 		if not _selected_target.is_empty():
 			p["target_id"] = _selected_target
 		ops_requested.emit("launch_torpedo", p)
 	)
-	pol_row.add_child(torp_btn)
-	var zoom_btn := Button.new()
-	zoom_btn.text = "MAP ZOOM"
+	wpn_row.add_child(torp_btn)
+	var cm_btn := _btn("CM", Color("ffb275"))
+	cm_btn.pressed.connect(func() -> void: ops_requested.emit("launch_countermeasure", {}))
+	wpn_row.add_child(cm_btn)
+	var zoom_btn := _btn("ZOOM", Color("8de4dd"))
 	zoom_btn.pressed.connect(func() -> void: cycle_map_zoom())
-	pol_row.add_child(zoom_btn)
+	wpn_row.add_child(zoom_btn)
+	var view_btn := _btn("VIEW", Color("8de4dd"))
+	view_btn.pressed.connect(func() -> void:
+		if _map != null and _map.has_method("cycle_view"):
+			_map.cycle_view()
+	)
+	wpn_row.add_child(view_btn)
+
+	# Right column: Clickable Contact & Threat Roster + Sector / Wingman Controls
+	var right_col := VBoxContainer.new()
+	right_col.custom_minimum_size = Vector2(380, 0)
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right_col.add_theme_constant_override("separation", 4)
+	cols.add_child(right_col)
+
+	var r_hdr := Label.new()
+	r_hdr.text = "CONTACT & THREAT ROSTER (CLICK LOCK)"
+	r_hdr.add_theme_font_size_override("font_size", 10)
+	r_hdr.add_theme_color_override("font_color", Color("8de4dd"))
+	right_col.add_child(r_hdr)
+
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(376, 178)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	right_col.add_child(scroll)
+
+	_roster_box = VBoxContainer.new()
+	_roster_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roster_box.add_theme_constant_override("separation", 3)
+	scroll.add_child(_roster_box)
 
 	_tracks_lbl = Label.new()
 	_tracks_lbl.text = "TRACKS: —"
+	_tracks_lbl.add_theme_font_size_override("font_size", 9)
 	_tracks_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	vbox.add_child(_tracks_lbl)
+	_tracks_lbl.clip_text = true
+	right_col.add_child(_tracks_lbl)
 
 	_sector_lbl = Label.new()
 	_sector_lbl.text = "TGT: —  |  CRUISE: 1x"
+	_sector_lbl.add_theme_font_size_override("font_size", 10)
 	_sector_lbl.add_theme_color_override("font_color", Color("ffb275"))
-	vbox.add_child(_sector_lbl)
+	_sector_lbl.clip_text = true
+	right_col.add_child(_sector_lbl)
 
 	var sec_row := HBoxContainer.new()
-	sec_row.add_theme_constant_override("separation", 6)
-	vbox.add_child(sec_row)
-	var tgt_btn := Button.new()
-	tgt_btn.text = "CYCLE TGT"
+	sec_row.add_theme_constant_override("separation", 3)
+	right_col.add_child(sec_row)
+	var tgt_btn := _btn("TGT>", Color("8de4dd"))
 	tgt_btn.pressed.connect(func() -> void: cycle_target())
 	sec_row.add_child(tgt_btn)
-	var bth_btn := Button.new()
-	bth_btn.text = "BERTH >"
+	var bth_btn := _btn("BERTH>", Color("ffb275"))
 	bth_btn.pressed.connect(func() -> void:
 		if not _known_berths.is_empty():
 			var bidx := (_known_berths.find(_cur_berth) + 1) % _known_berths.size()
 			sector_action_requested.emit("select_berth", {"berth_id": _known_berths[bidx]})
 	)
 	sec_row.add_child(bth_btn)
-	var con_btn := Button.new()
-	con_btn.text = "CONTRACT"
+	var con_btn := _btn("CON>", Color("ffb275"))
 	con_btn.pressed.connect(func() -> void:
 		if not _known_contracts.is_empty():
 			var cidx := (_known_contracts.find(_cur_contract) + 1) % _known_contracts.size()
@@ -166,34 +301,36 @@ func _ready() -> void:
 	)
 	sec_row.add_child(con_btn)
 	for rate_val in [1, 4, 8]:
-		var cr_btn := Button.new()
-		cr_btn.text = "%dx" % rate_val
+		var cr_btn := _btn("%dx" % rate_val, Color("a0a9bc"))
 		var rv: int = rate_val
 		cr_btn.pressed.connect(func() -> void: sector_action_requested.emit("cruise_skip", {"rate": rv}))
 		sec_row.add_child(cr_btn)
-	var save_btn := Button.new()
-	save_btn.text = "SAVE"
+	var save_btn := _btn("SAVE", Color("62f5a8"))
 	save_btn.pressed.connect(func() -> void: sector_action_requested.emit("sector_save", {}))
 	sec_row.add_child(save_btn)
 
-	var wng_esc_btn := Button.new()
-	wng_esc_btn.text = "WNG ESC"
-	wng_esc_btn.pressed.connect(func() -> void:
-		if not _wingmen.is_empty():
-			ops_requested.emit("fleet_order", {"ship_id": _wingmen[0], "order": "ESCORT"})
-	)
-	sec_row.add_child(wng_esc_btn)
+	var wng_row := HBoxContainer.new()
+	wng_row.add_theme_constant_override("separation", 4)
+	right_col.add_child(wng_row)
+	for wpair in [["WNG ESC", "ESCORT"], ["WNG DCK", "DOCK"], ["WNG MAN", "MANUAL"]]:
+		var wbtn := _btn(wpair[0], Color("8de4dd"))
+		wbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var word: String = wpair[1]
+		wbtn.pressed.connect(func() -> void:
+			if not _wingmen.is_empty():
+				ops_requested.emit("fleet_order", {"ship_id": _wingmen[0], "order": word})
+		)
+		wng_row.add_child(wbtn)
+		_wng_btns.push_back(wbtn)
 
-	var wng_man_btn := Button.new()
-	wng_man_btn.text = "WNG MAN"
-	wng_man_btn.pressed.connect(func() -> void:
-		if not _wingmen.is_empty():
-			ops_requested.emit("fleet_order", {"ship_id": _wingmen[0], "order": "MANUAL"})
-	)
-	sec_row.add_child(wng_man_btn)
 
-	_map = OpsMap3D.new()
-	vbox.add_child(_map)
+func _btn(caption: String, col: Color = Color("f2ecdf")) -> Button:
+	var b := Button.new()
+	b.text = caption
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 10)
+	b.add_theme_color_override("font_color", col)
+	return b
 
 
 func set_selected_target(tid: String) -> void:
@@ -220,6 +357,40 @@ func _cycle_target_subsys() -> void:
 	ops_requested.emit("target_subsystem", {"subsystem": "auto" if _target_subsys.is_empty() else _target_subsys})
 
 
+func _sync_roster_buttons(roster_items: Array) -> void:
+	var ksig := ""
+	for it in roster_items:
+		ksig += str(it.id) + ","
+	if ksig != _roster_keys_sig:
+		_roster_keys_sig = ksig
+		_roster_rows.clear()
+		for child in _roster_box.get_children():
+			child.queue_free()
+		for it in roster_items:
+			var rbtn := _btn("", Color("f2ecdf"))
+			rbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			rbtn.clip_text = true
+			rbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var tid: String = str(it.id)
+			rbtn.pressed.connect(func() -> void:
+				var tr_ok: bool = bool(rbtn.get_meta("pickable", false))
+				if tr_ok:
+					_selected_target = tid
+					target_selected.emit(tid)
+			)
+			_roster_box.add_child(rbtn)
+			_roster_rows[tid] = rbtn
+	for it in roster_items:
+		var tid: String = str(it.id)
+		if not _roster_rows.has(tid):
+			continue
+		var rbtn: Button = _roster_rows[tid]
+		rbtn.set_meta("pickable", bool(it.pickable))
+		rbtn.disabled = not bool(it.pickable)
+		rbtn.text = str(it.line)
+		rbtn.add_theme_color_override("font_color", it.color)
+
+
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
 		return
@@ -228,11 +399,12 @@ func update_state(snapshot: Dictionary) -> void:
 	var owners: Dictionary = snapshot.get("seat_owners", {})
 	var ops_owner: Variant = owners.get("ops")
 	_claim_btn.text = "RELEASE OPS" if _held else "CLAIM OPS"
-	_status_lbl.text = "OPS // %s" % ("HELD BY YOU" if _held else "OCCUPIED" if ops_owner != null else "OPEN")
-	_sensor_lbl.text = "SENSORS: %s (HLTH %.0f%%  BUS %.2f MW)" % [
+	_status_lbl.text = "OPS CIC // %s" % ("HELD BY YOU" if _held else "OCCUPIED" if ops_owner != null else "OPEN")
+	_sensor_lbl.text = "SENSORS: %s (HLTH %.0f%% · BUS %.2f MW · IR %.1fkW)" % [
 		str(snapshot.get("sensor_mode", "PASSIVE")),
 		float(snapshot.get("sensor_health", 1.0)) * 100.0,
 		float(snapshot.get("bus_sensors_mw", 0.0)),
+		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
 	if _ping_btn != null:
 		var pt := int(snapshot.get("sensor_ping_ticks", 0))
@@ -246,8 +418,9 @@ func update_state(snapshot: Dictionary) -> void:
 	var bore_s := "BORE —"
 	if snapshot.get("boresight_err_deg") != null:
 		bore_s = "BORE %.1f° (%s)" % [float(snapshot.get("boresight_err_deg", 0.0)), "LOCK" if snapshot.get("boresight_aligned", false) else "RCS ALIGN"]
-	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d · PD %.1fMJ · CM %d · IR %.1fkW" % [
-		str(snapshot.get("policy", "TRACK_ONLY")),
+	var cur_pol := str(snapshot.get("policy", "TRACK_ONLY"))
+	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d · PD %.1fMJ · CM %d" % [
+		cur_pol,
 		str(snapshot.get("policy_status", "")),
 		int(snapshot.get("railgun_ammo", 0)),
 		float(snapshot.get("weapon_gimbal_deg", 0.0)),
@@ -255,17 +428,29 @@ func update_state(snapshot: Dictionary) -> void:
 		int(snapshot.get("torpedo_ammo", 0)),
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		int(snapshot.get("cm_ammo", 0)),
-		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
+	for pname in _pol_btns:
+		var pb: Button = _pol_btns[pname]
+		pb.add_theme_color_override("font_color", Color("62f5a8") if pname == cur_pol else Color("f2ecdf"))
+	if _bore_gauge != null:
+		_bore_gauge.update_fc(snapshot)
+
+	var ship_p_arr: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
+	var ship_v_arr: Array = snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
+	var ship_p := Vector3(float(ship_p_arr[0]), float(ship_p_arr[1]), float(ship_p_arr[2])) if ship_p_arr.size() == 3 else Vector3.ZERO
+	var ship_v := Vector3(float(ship_v_arr[0]), float(ship_v_arr[1]), float(ship_v_arr[2])) if ship_v_arr.size() == 3 else Vector3.ZERO
+
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var lines := PackedStringArray()
 	var targets: Array = []
 	var berths: Array = []
 	var first_hostile := ""
+	var roster_items: Array = []
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		var s_tid := str(tid)
-		if not tr.get("lost", false):
+		var is_lost := bool(tr.get("lost", false))
+		if not is_lost:
 			targets.push_back(s_tid)
 			if tr.get("hostile", false) and first_hostile.is_empty():
 				first_hostile = s_tid
@@ -275,21 +460,52 @@ func update_state(snapshot: Dictionary) -> void:
 		var is_brg := bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3
 		var qual_s := "OCCLUDED" if is_occ else ("BRG" if is_brg else str(tr.get("lock_quality", "")))
 		var rng := "OCC" if is_occ else ""
+		var cls_txt := ""
 		if is_brg:
 			var bu: Array = tr.bearing_unit
 			var bdeg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
 			rng = "%03d° (%s)" % [bdeg, str(tr.get("emission_band", "IR"))]
 		elif not is_occ:
-			rng = "LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
+			rng = "LOST" if is_lost or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
+			if not is_lost and tr.get("position_m") is Array and tr.position_m.size() == 3 and tr.get("velocity_mps") is Array and tr.velocity_mps.size() == 3:
+				var tp := Vector3(float(tr.position_m[0]), float(tr.position_m[1]), float(tr.position_m[2]))
+				var tv := Vector3(float(tr.velocity_mps[0]), float(tr.velocity_mps[1]), float(tr.velocity_mps[2]))
+				var rel_p := tp - ship_p
+				var d_m := maxf(1.0, rel_p.length())
+				var cls := -rel_p.dot(tv - ship_v) / d_m
+				cls_txt = " · CLS %+.0f" % cls
 		var sub_tag := ""
 		if tr.get("subsystems") is Dictionary:
 			var subs: Dictionary = tr.subsystems
 			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
-		lines.push_back("%s%s [%s] %s%s" % ["*" if s_tid == _selected_target else "", tid, qual_s, rng, sub_tag])
+		var prefix := "*" if s_tid == _selected_target else ""
+		lines.push_back("%s%s [%s] %s%s" % [prefix, tid, qual_s, rng, sub_tag])
+		var rcol := Color("f2ecdf") if s_tid == _selected_target else (Color("a0a9bc") if is_occ else (Color("ffb275") if is_brg else (Color("fd826b") if tr.get("hostile", false) else Color("8de4dd"))))
+		roster_items.push_back({
+			"id": s_tid,
+			"pickable": not is_lost,
+			"line": "%s%s [%s] %s%s" % [prefix, s_tid.to_upper(), qual_s, rng, cls_txt],
+			"color": rcol,
+		})
 	_known_targets = targets
 	_known_berths = berths
 	if (_selected_target.is_empty() or not (_selected_target in _known_targets)) and not _known_targets.is_empty():
 		_selected_target = first_hostile if not first_hostile.is_empty() else str(_known_targets[0])
+	_sync_roster_buttons(roster_items)
+
+	# Color-code direct target-subsystem selector buttons using locked target subsystem telemetry
+	var sel_tr: Dictionary = tracks.get(_selected_target, {})
+	var sel_subs: Variant = sel_tr.get("subsystems")
+	for skey in _sub_btns:
+		var sbtn: Button = _sub_btns[skey]
+		var col := Color("a0a9bc")
+		if skey == _target_subsys:
+			col = Color("62f5a8") if skey.is_empty() else Color("ffb275")
+		elif not skey.is_empty() and sel_subs is Dictionary and sel_subs.has(skey):
+			var st := str(sel_subs[skey].get("status", "NOMINAL"))
+			col = Color("fd826b") if st in ["OFFLINE", "DESTROYED"] else (Color("ffb275") if st == "DEGRADED" else Color("8de4dd"))
+		sbtn.add_theme_color_override("font_color", col)
+
 	_known_contracts.clear()
 	var cons: Variant = snapshot.get("contracts")
 	if cons is Dictionary:
@@ -312,6 +528,8 @@ func update_state(snapshot: Dictionary) -> void:
 				var ftr: Dictionary = tracks.get(sfid, {})
 				if not bool(ftr.get("hostile", false)):
 					_wingmen.push_back(sfid)
+	for wb in _wng_btns:
+		wb.disabled = _wingmen.is_empty()
 	_wingman_order = str(snapshot.get("fleet_order", "MANUAL"))
 	if _sector_lbl != null:
 		var wng_tag := "  |  WNG: %s" % _wingmen[0].to_upper() if not _wingmen.is_empty() else ""

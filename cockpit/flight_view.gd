@@ -509,13 +509,13 @@ func _make_cockpit_rig() -> void:
 
 func _engineering_screen_setup(parent: Node3D) -> void:
 	_eng_screen_panel = EngineeringPanel.new()
-	_eng_screen_mat = _mount_viewport_screen(parent, _eng_screen_panel, Vector2i(520, 360),
+	_eng_screen_mat = _mount_viewport_screen(parent, _eng_screen_panel, Vector2i(700, 424),
 		Vector2(0.36, 0.22), Vector3(0.0, -0.46, -0.82), Vector3(-0.58, 0.0, 0.0))
 
 
 func _ops_screen_setup(parent: Node3D) -> void:
 	_ops_screen_panel = OpsPanel.new()
-	_ops_screen_mat = _mount_viewport_screen(parent, _ops_screen_panel, Vector2i(520, 450),
+	_ops_screen_mat = _mount_viewport_screen(parent, _ops_screen_panel, Vector2i(720, 424),
 		Vector2(0.38, 0.24), Vector3(0.48, -0.43, -0.78), Vector3(-0.55, -0.24, 0.0))
 
 

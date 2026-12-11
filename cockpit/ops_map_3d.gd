@@ -1,8 +1,12 @@
 extends Control
 
 const ZOOM_STEPS := [5_000.0, 25_000.0, 100_000.0]
+const VIEW_MODES := ["ISO", "TOP", "SIDE"]
+
+signal contact_picked(target_id: String)
 
 var zoom_idx := 1
+var view_idx := 0
 var selected_target_id := ""
 var _viewport_box: SubViewportContainer
 var _viewport: SubViewport
@@ -12,12 +16,23 @@ var _ir_halo: MeshInstance3D
 var _ship_arrow: MeshInstance3D
 var _tracks_root: Node3D
 var _hud_lbl: Label
+var _last_snapshot: Dictionary = {}
+var _track_pts3d: Dictionary = {}
+var _cam_yaw := 0.606
+var _cam_pitch := 0.614
+var _custom_cam := false
+var _dragging := false
+var _press_pos := Vector2.ZERO
+var _drag_dist := 0.0
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(496, 154)
+	custom_minimum_size = Vector2(308, 178)
+	focus_mode = Control.FOCUS_NONE
+	mouse_filter = Control.MOUSE_FILTER_STOP
 	_viewport_box = SubViewportContainer.new()
 	_viewport_box.stretch = true
+	_viewport_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_viewport_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_viewport_box)
 
@@ -25,7 +40,7 @@ func _ready() -> void:
 	_viewport.own_world_3d = true
 	_viewport.transparent_bg = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
-	_viewport.size = Vector2i(496, 154)
+	_viewport.size = Vector2i(308, 178)
 	_viewport_box.add_child(_viewport)
 
 	var env_node := WorldEnvironment.new()
@@ -36,9 +51,8 @@ func _ready() -> void:
 	_viewport.add_child(env_node)
 
 	_cam = Camera3D.new()
-	_cam.position = Vector3(0.0, 4.4, 5.2)
-	_cam.look_at_from_position(Vector3(0.0, 4.4, 5.2), Vector3.ZERO, Vector3.UP)
 	_viewport.add_child(_cam)
+	_apply_camera_view()
 
 	_root3d = Node3D.new()
 	_viewport.add_child(_root3d)
@@ -87,10 +101,11 @@ func _ready() -> void:
 	_root3d.add_child(_tracks_root)
 
 	_hud_lbl = Label.new()
-	_hud_lbl.position = Vector2(8, 6)
-	_hud_lbl.add_theme_font_size_override("font_size", 11)
+	_hud_lbl.position = Vector2(7, 5)
+	_hud_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_lbl.add_theme_font_size_override("font_size", 10)
 	_hud_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	_hud_lbl.text = "3D HOLOMAP · SCALE 25 km"
+	_hud_lbl.text = "3D HOLOMAP · 25 km · ISO"
 	add_child(_hud_lbl)
 
 
@@ -99,9 +114,105 @@ func cycle_zoom() -> float:
 	return ZOOM_STEPS[zoom_idx]
 
 
+func cycle_view() -> String:
+	view_idx = (view_idx + 1) % VIEW_MODES.size()
+	_custom_cam = false
+	_apply_camera_view()
+	if not _last_snapshot.is_empty():
+		update_map(_last_snapshot, selected_target_id)
+	return VIEW_MODES[view_idx]
+
+
+func pick_at(local_pos: Vector2) -> String:
+	if _cam == null or _viewport == null or _track_pts3d.is_empty():
+		return ""
+	var vp_sz := Vector2(_viewport.size)
+	var vp_pos := local_pos
+	if size.x > 1.0 and size.y > 1.0:
+		vp_pos = Vector2(local_pos.x * vp_sz.x / size.x, local_pos.y * vp_sz.y / size.y)
+	var best_id := ""
+	var best_dist := 22.0
+	for tid in _track_pts3d:
+		var p3: Vector3 = _track_pts3d[tid]
+		if _cam.is_position_behind(p3):
+			continue
+		var proj := _cam.unproject_position(p3)
+		var d := proj.distance_to(vp_pos)
+		if d < best_dist:
+			best_dist = d
+			best_id = str(tid)
+	if not best_id.is_empty():
+		selected_target_id = best_id
+		contact_picked.emit(best_id)
+	return best_id
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_dragging = true
+				_press_pos = mb.position
+				_drag_dist = 0.0
+			else:
+				var was_click := _dragging and _drag_dist < 6.0
+				_dragging = false
+				if was_click:
+					pick_at(mb.position)
+			accept_event()
+		elif mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var delta := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
+			zoom_idx = posmod(zoom_idx + delta, ZOOM_STEPS.size())
+			if not _last_snapshot.is_empty():
+				update_map(_last_snapshot, selected_target_id)
+			accept_event()
+	elif event is InputEventMouseMotion and (_dragging or (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0):
+		var mm := event as InputEventMouseMotion
+		_drag_dist += mm.relative.length()
+		if _drag_dist < 5.0 and not _custom_cam:
+			return
+		if not _custom_cam:
+			var m: String = VIEW_MODES[view_idx]
+			if m == "TOP":
+				_cam_yaw = 0.0
+				_cam_pitch = 1.48
+			elif m == "SIDE":
+				_cam_yaw = PI * 0.5
+				_cam_pitch = 0.10
+			else:
+				_cam_yaw = 0.606
+				_cam_pitch = 0.614
+			_custom_cam = true
+		_cam_yaw -= mm.relative.x * 0.012
+		_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.012, -1.35, 1.48)
+		_apply_camera_view()
+		if not _last_snapshot.is_empty():
+			update_map(_last_snapshot, selected_target_id)
+		accept_event()
+
+
+func _apply_camera_view() -> void:
+	if _cam == null:
+		return
+	if _custom_cam:
+		var cp := cos(_cam_pitch)
+		var eye := Vector3(sin(_cam_yaw) * cp, sin(_cam_pitch), cos(_cam_yaw) * cp) * 6.8
+		_cam.look_at_from_position(eye, Vector3.ZERO, Vector3.UP)
+		return
+	var mode: String = VIEW_MODES[view_idx]
+	if mode == "TOP":
+		_cam.look_at_from_position(Vector3(0.0, 6.8, 0.02), Vector3.ZERO, Vector3.FORWARD)
+	elif mode == "SIDE":
+		_cam.look_at_from_position(Vector3(6.6, 0.65, 0.0), Vector3.ZERO, Vector3.UP)
+	else:
+		_cam.look_at_from_position(Vector3(3.4, 4.2, 4.9), Vector3.ZERO, Vector3.UP)
+
+
 func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	if snapshot.is_empty() or _tracks_root == null:
 		return
+	_last_snapshot = snapshot
 	if not sel_target.is_empty():
 		selected_target_id = sel_target
 	var max_range: float = ZOOM_STEPS[zoom_idx]
@@ -117,6 +228,7 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 
 	for child in _tracks_root.get_children():
 		child.queue_free()
+	_track_pts3d.clear()
 
 	var ship_p: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
 	var sp := Vector3(-float(ship_p[1]), float(ship_p[2]), -float(ship_p[0]))
@@ -162,6 +274,7 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 		var mp := rp * scale_world
 		if mp.length() > 3.5:
 			mp = mp.normalized() * 3.5
+		_track_pts3d[str(tid)] = mp
 
 		var is_sel := str(tid) == selected_target_id
 		var pip := MeshInstance3D.new()
@@ -262,6 +375,7 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	var cr_s := " · %dx" % int(snapshot.get("cruise_rate", 1)) if int(snapshot.get("cruise_rate", 1)) > 1 else ""
 	var p_s := " · PING" if ping_ticks > 0 else ""
 	var brg_s := " · BRG %d" % brg_count if brg_count > 0 else ""
-	_hud_lbl.text = "3D HOLOMAP · SCALE %.0f km · IR %.1f kW · LOCKED %d%s%s%s  [Z ZOOM]" % [
-		max_range / 1000.0, ir_kw, active_count, brg_s, p_s, cr_s,
+	var vtag := " · ORB" if _custom_cam else (" · %s" % VIEW_MODES[view_idx])
+	_hud_lbl.text = "HOLOMAP · %.0fkm · IR %.1fkW · LOCKED %d%s%s%s%s [Z]" % [
+		max_range / 1000.0, ir_kw, active_count, brg_s, p_s, cr_s, vtag,
 	]
