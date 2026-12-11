@@ -17,9 +17,20 @@ var _dock_svc_lbl: Label
 var _patch_lbl: Label
 var _claim_btn: Button
 var _overdrive_btn: Button
+var _sys_tab_btn: Button
+var _decks_tab_btn: Button
+var _atmo_lbl: Label
+var _vent_all_btn: Button
+var _press_all_btn: Button
+var _juice_btn: Button
+var _juice_footer_lbl: Label
+var _sys_body: HBoxContainer
+var _decks_body: VBoxContainer
 var _meters: Control
 var _sub_btns: Dictionary = {}
 var _sby_btns: Dictionary = {}
+var _deck_cards: Dictionary = {}
+var _active_tab := "systems"
 var _reactor_cap := 1.0
 var _held := false
 var _overdrive := false
@@ -51,6 +62,12 @@ func _ready() -> void:
 	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_lbl.clip_text = true
 	top.add_child(_status_lbl)
+	_sys_tab_btn = _btn("SYSTEMS", Color("62f5a8"))
+	_sys_tab_btn.pressed.connect(func() -> void: set_tab("systems"))
+	top.add_child(_sys_tab_btn)
+	_decks_tab_btn = _btn("DECKS & DC", Color("f2ecdf"))
+	_decks_tab_btn.pressed.connect(func() -> void: set_tab("decks"))
+	top.add_child(_decks_tab_btn)
 	_claim_btn = _btn("CLAIM ENG", Color("f2ecdf"))
 	_claim_btn.pressed.connect(func() -> void: seat_toggle_requested.emit("engineering", not _held))
 	top.add_child(_claim_btn)
@@ -59,6 +76,7 @@ func _ready() -> void:
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 8)
 	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_sys_body = cols
 	vbox.add_child(cols)
 
 	# Left column: Visual Gauges + Reactor/Thermal/Bus/Breaker controls
@@ -253,6 +271,158 @@ func _ready() -> void:
 	_patch_lbl.clip_text = true
 	right_col.add_child(_patch_lbl)
 
+	# Tab 2: Internal Compartment Cutaway, Bulkhead Isolation, Damage Control & G-Juice
+	_decks_body = VBoxContainer.new()
+	_decks_body.visible = false
+	_decks_body.add_theme_constant_override("separation", 6)
+	_decks_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(_decks_body)
+
+	var atmo_bar := HBoxContainer.new()
+	atmo_bar.add_theme_constant_override("separation", 5)
+	_decks_body.add_child(atmo_bar)
+	_atmo_lbl = Label.new()
+	_atmo_lbl.text = "ATMO PRESSURIZED (101 kPa) · VAC 0 · FIRE 0"
+	_atmo_lbl.add_theme_font_size_override("font_size", 10)
+	_atmo_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_atmo_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_atmo_lbl.clip_text = true
+	atmo_bar.add_child(_atmo_lbl)
+	_vent_all_btn = _btn("VENT ALL (COMBAT VAC)", Color("7ce8ff"))
+	_vent_all_btn.pressed.connect(func() -> void: engineering_requested.emit("vent_comp", {"target": "all", "vent": true}))
+	atmo_bar.add_child(_vent_all_btn)
+	_press_all_btn = _btn("PRESS ALL", Color("62f5a8"))
+	_press_all_btn.pressed.connect(func() -> void: engineering_requested.emit("vent_comp", {"target": "all", "vent": false}))
+	atmo_bar.add_child(_press_all_btn)
+	_juice_btn = _btn("INJECT JUICE (3/3)", Color("ffb275"))
+	_juice_btn.pressed.connect(func() -> void: engineering_requested.emit("inject_juice", {}))
+	atmo_bar.add_child(_juice_btn)
+
+	var topo_lbl := Label.new()
+	topo_lbl.text = "BULKHEAD ADJACENCY: [BRIDGE] <-> [OPS] <-> [MAG | CARGO] <-> [ENG] <-> [DRIVE] · VACUUM = ZERO SPALL/FIRE"
+	topo_lbl.add_theme_font_size_override("font_size", 9)
+	topo_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+	topo_lbl.clip_text = true
+	_decks_body.add_child(topo_lbl)
+
+	var deck_grid := GridContainer.new()
+	deck_grid.columns = 3
+	deck_grid.add_theme_constant_override("h_separation", 6)
+	deck_grid.add_theme_constant_override("v_separation", 6)
+	deck_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_decks_body.add_child(deck_grid)
+
+	for spec in [
+		["bridge", "BRIDGE", "Sensors (SN) · Crew 1"],
+		["ops_deck", "OPS DECK", "PD Turret (PD) · Crew 2"],
+		["magazine", "MAGAZINE", "Ordnance · Crew 1"],
+		["cargo_bay", "CARGO BAY", "RCS Quad (CS) · Crew 1"],
+		["engineering", "ENGINEERING", "Reactor/Rad (-30% Patch in VAC)"],
+		["drive_bay", "DRIVE BAY", "Epstein Drives A/B"],
+	]:
+		var cid: String = spec[0]
+		var card_panel := PanelContainer.new()
+		card_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		card_panel.custom_minimum_size = Vector2(220, 122)
+		var cstyle := StyleBoxFlat.new()
+		cstyle.bg_color = Color(0.036, 0.056, 0.098, 0.96)
+		cstyle.border_color = Color("3a5378")
+		cstyle.set_border_width_all(1)
+		cstyle.set_corner_radius_all(8)
+		cstyle.set_content_margin_all(7)
+		card_panel.add_theme_stylebox_override("panel", cstyle)
+		deck_grid.add_child(card_panel)
+
+		var cvbox := VBoxContainer.new()
+		cvbox.add_theme_constant_override("separation", 3)
+		card_panel.add_child(cvbox)
+
+		var hdr_lbl := Label.new()
+		hdr_lbl.text = "%s · NOMINAL" % spec[1]
+		hdr_lbl.add_theme_font_size_override("font_size", 10)
+		hdr_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+		hdr_lbl.clip_text = true
+		cvbox.add_child(hdr_lbl)
+
+		var telem_lbl := Label.new()
+		telem_lbl.text = "101 kPa · 21% O2 · 295 K"
+		telem_lbl.add_theme_font_size_override("font_size", 10)
+		telem_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
+		telem_lbl.clip_text = true
+		cvbox.add_child(telem_lbl)
+
+		var sys_lbl := Label.new()
+		sys_lbl.text = spec[2]
+		sys_lbl.add_theme_font_size_override("font_size", 9)
+		sys_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+		sys_lbl.clip_text = true
+		cvbox.add_child(sys_lbl)
+
+		var act_row := HBoxContainer.new()
+		act_row.add_theme_constant_override("separation", 4)
+		cvbox.add_child(act_row)
+		var vbtn := _btn("VENT", Color("7ce8ff"))
+		vbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vbtn.pressed.connect(func() -> void:
+			var cur: Dictionary = _deck_cards.get(cid, {})
+			var is_vac_or_vent: bool = bool(cur.get("is_vac", false)) or bool(cur.get("vent_open", false))
+			engineering_requested.emit("vent_comp", {"target": cid, "vent": not is_vac_or_vent})
+		)
+		act_row.add_child(vbtn)
+		var hbtn := _btn("SEAL", Color("8de4dd"))
+		hbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hbtn.pressed.connect(func() -> void:
+			var cur: Dictionary = _deck_cards.get(cid, {})
+			engineering_requested.emit("hatch_seal", {"target": cid, "sealed": not bool(cur.get("sealed", false))})
+		)
+		act_row.add_child(hbtn)
+		var dbtn := _btn("SEND DC", Color("62f5a8"))
+		dbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		dbtn.pressed.connect(func() -> void:
+			var cur: Dictionary = _deck_cards.get(cid, {})
+			var target := "none" if bool(cur.get("has_dc", false)) else cid
+			engineering_requested.emit("dc_send", {"target": target})
+		)
+		act_row.add_child(dbtn)
+
+		_deck_cards[cid] = {
+			"panel": card_panel,
+			"style": cstyle,
+			"hdr": hdr_lbl,
+			"telem": telem_lbl,
+			"sys": sys_lbl,
+			"vent_btn": vbtn,
+			"hatch_btn": hbtn,
+			"dc_btn": dbtn,
+			"title": spec[1],
+			"base_sys": spec[2],
+			"is_vac": false,
+			"vent_open": false,
+			"sealed": false,
+			"has_dc": false,
+		}
+
+	_juice_footer_lbl = Label.new()
+	_juice_footer_lbl.text = "G-JUICE READY (3/3) · MAX SAFE 1.50G · STIM 0% · DC EFFICIENCY 100%"
+	_juice_footer_lbl.add_theme_font_size_override("font_size", 10)
+	_juice_footer_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	_juice_footer_lbl.clip_text = true
+	_decks_body.add_child(_juice_footer_lbl)
+	set_tab(_active_tab)
+
+
+func set_tab(tab_name: String) -> void:
+	_active_tab = "decks" if tab_name == "decks" else "systems"
+	if _sys_body != null:
+		_sys_body.visible = (_active_tab == "systems")
+	if _decks_body != null:
+		_decks_body.visible = (_active_tab == "decks")
+	if _sys_tab_btn != null:
+		_sys_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "systems" else Color("f2ecdf"))
+	if _decks_tab_btn != null:
+		_decks_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "decks" else Color("f2ecdf"))
+
 
 func _btn(caption: String, col: Color = Color("f2ecdf")) -> Button:
 	var b := Button.new()
@@ -359,3 +529,92 @@ func update_state(snapshot: Dictionary) -> void:
 			else:
 				_patch_lbl.text = "FIELD PATCH: NOMINAL (DESTROYED REQUIRES DOCK)"
 				_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+
+	var comps_v: Variant = snapshot.get("compartments")
+	var eng_vac := false
+	if comps_v is Dictionary:
+		if _atmo_lbl != null:
+			var astatus := str(comps_v.get("atmo_status", "PRESSURIZED"))
+			var mean_p := float(comps_v.get("mean_pressure_kpa", 101.3))
+			var vcnt := int(comps_v.get("vacuum_count", 0))
+			var fcnt := int(comps_v.get("fire_count", 0))
+			var bcnt := int(comps_v.get("breach_count", 0))
+			var dcd := str(comps_v.get("dc_deck", ""))
+			_atmo_lbl.text = "ATMO %s (%.0fkPa) · VAC %d · FIRE %d · BREACH %d · DC %s" % [
+				astatus, mean_p, vcnt, fcnt, bcnt, ("NONE" if dcd.is_empty() else dcd.to_upper())
+			]
+			var acol := Color("fd826b") if (fcnt > 0 or bcnt > 0) else (Color("7ce8ff") if vcnt > 0 else Color("8de4dd"))
+			_atmo_lbl.add_theme_color_override("font_color", acol)
+		var decks_v: Variant = comps_v.get("decks")
+		if decks_v is Array:
+			for raw_d in decks_v:
+				if not (raw_d is Dictionary):
+					continue
+				var deck: Dictionary = raw_d
+				var cid := str(deck.get("id", ""))
+				if not _deck_cards.has(cid):
+					continue
+				var card: Dictionary = _deck_cards[cid]
+				var p_kpa := float(deck.get("pressure_kpa", 101.3))
+				var o2 := float(deck.get("o2_pct", 21.0))
+				var tmp := float(deck.get("temp_k", 295.0))
+				var fire := float(deck.get("fire_level", 0.0))
+				var br := float(deck.get("breach_rate", 0.0))
+				var leak := float(deck.get("coolant_leak", 0.0))
+				var is_vac := bool(deck.get("vacuum", false))
+				var vent_open := bool(deck.get("vent_open", false))
+				var press_on := bool(deck.get("pressurizing", false))
+				var sealed := bool(deck.get("hatch_sealed", false))
+				var has_dc := bool(deck.get("dc_team", false))
+				var st_tag := str(deck.get("state", "NOMINAL"))
+				if cid == "engineering":
+					eng_vac = is_vac
+				card["is_vac"] = is_vac
+				card["vent_open"] = vent_open
+				card["sealed"] = sealed
+				card["has_dc"] = has_dc
+				var bcol := Color("fd826b") if st_tag in ["FIRE", "BREACH"] else (Color("7ce8ff") if st_tag == "VAC" else (Color("62f5a8") if has_dc else Color("3a5378")))
+				var cstyle: StyleBoxFlat = card["style"]
+				cstyle.border_color = bcol
+				var hdr_lbl: Label = card["hdr"]
+				hdr_lbl.text = "%s · %s%s%s" % [
+					str(card.get("title", cid.to_upper())),
+					st_tag,
+					" · SEALED" if sealed else "",
+					" · [DC]" if has_dc else "",
+				]
+				hdr_lbl.add_theme_color_override("font_color", bcol if st_tag != "NOMINAL" else Color("8de4dd"))
+				var telem_lbl: Label = card["telem"]
+				telem_lbl.text = "%.0f kPa · %.0f%% O2 · %.0f K" % [p_kpa, o2, tmp]
+				var sys_lbl: Label = card["sys"]
+				if fire > 0.02 or br > 0.02 or leak > 0.02:
+					sys_lbl.text = "FIRE %.0f%% · BREACH %.0f%% · LEAK %.0f%%" % [fire * 100.0, br * 100.0, leak * 100.0]
+					sys_lbl.add_theme_color_override("font_color", Color("ffb275"))
+				else:
+					sys_lbl.text = str(card.get("base_sys", ""))
+					sys_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+				var vbtn: Button = card["vent_btn"]
+				vbtn.text = "PRESS" if (is_vac or vent_open) else ("FILL.." if press_on else "VENT")
+				var hbtn: Button = card["hatch_btn"]
+				hbtn.text = "OPEN" if sealed else "SEAL"
+				hbtn.add_theme_color_override("font_color", Color("ffb275") if sealed else Color("8de4dd"))
+				var dbtn: Button = card["dc_btn"]
+				dbtn.text = "RECALL" if has_dc else "SEND DC"
+				dbtn.add_theme_color_override("font_color", Color("62f5a8") if has_dc else Color("f2ecdf"))
+
+	var doses := int(snapshot.get("juice_doses", 3))
+	var doses_cap := int(snapshot.get("juice_doses_cap", 3))
+	var j_act := bool(snapshot.get("juice_active", false))
+	var j_ticks := int(snapshot.get("juice_active_ticks", 0))
+	var eff_g := float(snapshot.get("effective_max_safe_g", 1.5))
+	var stim := float(snapshot.get("stim_load", 0.0))
+	if _juice_btn != null:
+		_juice_btn.text = "JUICE ON (%d)" % doses if j_act else "INJECT JUICE (%d/%d)" % [doses, doses_cap]
+		_juice_btn.add_theme_color_override("font_color", Color("62f5a8") if j_act else (Color("a0a9bc") if doses <= 0 else Color("ffb275")))
+	if _juice_footer_lbl != null:
+		var j_state := "ACTIVE %.1fs" % [float(j_ticks) / 60.0] if j_act else ("DEPLETED (REARM/REPAIR AT DOCK)" if doses <= 0 else "STANDBY")
+		_juice_footer_lbl.text = "G-JUICE %s (%d/%d) · MAX SAFE %.2fG · STIM %.0f%% · REPAIR RATE %s" % [
+			j_state, doses, doses_cap, eff_g, stim * 100.0, "70% (ENG VAC)" if eng_vac else "100% (PRESS)",
+		]
+		var jcol := Color("fd826b") if stim >= 0.72 else (Color("62f5a8") if j_act else Color("ffb275"))
+		_juice_footer_lbl.add_theme_color_override("font_color", jcol)

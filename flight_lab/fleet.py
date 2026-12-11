@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 
 from .assist import FlightAssist
+from .compartments import CompartmentGraph
 from .docking import Berth, DockingController
 from .gravity import gravity_accel
 from .hulls import load_hull, validate_scenario_capabilities
@@ -119,6 +120,7 @@ class ShipActor:
         )
         self.sector = SectorController(manifest)
         self.subsystems = SubsystemSet(seed=self.seed + index * 31, initial=ship_cfg.get("subsystems"))
+        self.compartments = CompartmentGraph()
         self.tether = TetherController()
         seats = ship_cfg.get("enabled_seats", manifest["enabled_seats"])
         self.pilot = StationManager(
@@ -378,10 +380,32 @@ class ShipActor:
         elif hit_key == "reactor":
             self.systems.reactor_health = max(0.55, self.systems.reactor_health - 0.25)
             self.systems.hud_bus_online = False
-        detail = f"{label}: {hit_key.upper()} ({hit_node['status']})" if hit_key else label
+        pen = self.compartments.apply_penetration(hit_key or "cargo_bay", damage, tick=tick)
+        if pen["spall_bonus"] > 0.0 and hit_key in self.subsystems.nodes:
+            node = self.subsystems.nodes[hit_key]
+            spall_dmg = max(0.0, float(damage) * float(pen["spall_bonus"]))
+            node.health = clamp(node.health - spall_dmg, 0.0, 1.0)
+            node.stress = clamp(node.stress + spall_dmg * 0.5, 0.0, 1.0)
+            if node.health <= 0.0:
+                node.status = "DESTROYED"
+            elif node.health < 0.70:
+                node.status = "DEGRADED"
+            hit_node = node.to_dict()
+        atmo_note = "SPALL+FIRE" if pen["pressurized"] else "VAC-CLEAN"
+        deck_lbl = str(pen["label"]).upper()
+        detail = f"{label}: {hit_key.upper()} ({hit_node['status']}) · {deck_lbl} {atmo_note}" if hit_key else label
         self.add_alert(tick, "CRITICAL", "salvo_impact", detail)
         if isinstance(events, list):
-            events.append(self.event(tick, "salvo_impact", extra={"subsystem": hit_key}))
+            events.append(self.event(
+                tick,
+                "salvo_impact",
+                extra={
+                    "subsystem": hit_key,
+                    "compartment": pen["deck"],
+                    "pressurized": pen["pressurized"],
+                    "spall_bonus": pen["spall_bonus"],
+                },
+            ))
         return hit_key, hit_node
 
     def apply_engineering(self, tick, action, params, session, refresh_cb):
@@ -411,7 +435,48 @@ class ShipActor:
                     return f"subsystem_destroyed:{target}"
                 if node.status == "NOMINAL" and node.health >= 0.75:
                     return f"subsystem_already_nominal:{target}"
-                self.systems.active_patch = {"target": target, "ticks_left": 90, "total_ticks": 90}
+                self.systems.active_patch = {
+                    "target": target,
+                    "ticks_left": 90,
+                    "total_ticks": 90,
+                    "work_left": 90.0,
+                }
+            elif action == "vent_comp":
+                target = str(params["target"]).lower()
+                vent = bool(params["vent"])
+                ok, code, changed = self.compartments.set_vent(target, vent)
+                if not ok:
+                    return code
+                verb_txt = "Venting" if vent else "Pressurizing"
+                self.add_alert(tick, "INFO", "comp_vent", f"{verb_txt} {', '.join(c.upper() for c in changed)}")
+            elif action == "hatch_seal":
+                target = str(params["target"]).lower()
+                sealed = bool(params["sealed"])
+                ok, code, changed = self.compartments.set_hatch(target, sealed)
+                if not ok:
+                    return code
+                verb_txt = "Sealed" if sealed else "Opened"
+                self.add_alert(tick, "INFO", "comp_hatch", f"{verb_txt} hatch on {', '.join(c.upper() for c in changed)}")
+            elif action == "dc_send":
+                target = str(params["target"]).lower()
+                ok, code = self.compartments.send_dc(target)
+                if not ok:
+                    return code
+                dc_msg = "Recalled damage control team" if target in ("none", "standdown", "recall", "") else f"Dispatched DC team to {target.upper()}"
+                self.add_alert(tick, "INFO", "dc_dispatched", dc_msg)
+            elif action == "inject_juice":
+                ok, code = self.systems.inject_juice()
+                if not ok:
+                    return code
+                if code == "stim_overdose_gloc":
+                    self.add_alert(tick, "CRITICAL", "stim_overdose", "STIM OVERDOSE: crew toxicity induced G-LOC!")
+                else:
+                    self.add_alert(
+                        tick,
+                        "INFO",
+                        "juice_injected",
+                        f"G-Juice injected ({self.systems.juice_doses} left, max {self.systems.effective_max_safe_g():.2f}G)",
+                    )
             else:
                 return f"unknown_engineering_action:{action}"
         except (KeyError, TypeError, ValueError) as err:
@@ -623,7 +688,10 @@ class ShipActor:
         if self.subsystems.node("reactor").status == "DESTROYED":
             self.systems.active_patch = None
             return
-        patch["ticks_left"] -= 1
+        work_step = self.compartments.engineering_vacuum_penalty()
+        work_left = float(patch.get("work_left", patch.get("ticks_left", 0))) - work_step
+        patch["work_left"] = max(0.0, work_left)
+        patch["ticks_left"] = max(0, int(math.ceil(patch["work_left"])))
         if patch["ticks_left"] > 0:
             return
         target = patch["target"]
@@ -657,7 +725,9 @@ class ShipActor:
 
     def step_dynamics(self, tick, world, events, alerts_before, *, multi_ship=False):
         """Advance standby, field patch, ops policy, tether, propulsion, Verlet integration, docking, and cruise."""
-        done_svc = self.sector.step_service(DT, self.docking, self.systems, self.subsystems, self.sensors)
+        done_svc = self.sector.step_service(
+            DT, self.docking, self.systems, self.subsystems, self.sensors, compartments=self.compartments,
+        )
         if done_svc:
             events.append(self.event(tick, "service_completed", extra={"service": done_svc}))
         self._step_field_patch(tick, world, events)
@@ -826,6 +896,12 @@ class ShipActor:
             for r in sys_reasons:
                 if r not in reasons:
                     reasons.append(r)
+
+        comp_summary = self.compartments.step(DT, self.subsystems, self.systems)
+        if comp_summary["fire_count"] > 0 and "comp_fire" not in reasons:
+            reasons.append("comp_fire")
+        if comp_summary["breach_count"] > 0 and "hull_breach" not in reasons:
+            reasons.append("hull_breach")
 
         impact_ev = self.docking.evaluate(self.motion)
         if impact_ev:
@@ -1010,6 +1086,7 @@ class ShipActor:
             "boresight_aligned": bore_aligned,
             "countermeasures": self._visible_cms(world.countermeasures),
             "subsystems": self.subsystems.snapshot_dict(),
+            "compartments": self.compartments.snapshot_dict(),
             "chat_log": list(self.chat_log),
             "draft_plan": self.last_draft,
             "draft_plans": dict(self.draft_plans),
@@ -1063,10 +1140,16 @@ class ShipActor:
             "target_subsystem": self.target_subsystem,
             "banks": {k: b.status for k, b in self.systems.banks.items()},
             "subsystems": {k: {"health": n.health, "status": n.status} for k, n in self.subsystems.nodes.items()},
+            "compartments": self.compartments.export_state(),
             "active_berth_id": self.docking.berth.id if self.docking.berth else None,
             "dock_latched": self.docking.latched,
             "crew_stress": self.systems.crew_stress,
             "g_loc_active": self.systems.g_loc_active,
+            "juice_doses": self.systems.juice_doses,
+            "juice_doses_cap": self.systems.juice_doses_cap,
+            "juice_active_ticks": self.systems.juice_active_ticks,
+            "stim_load": self.systems.stim_load,
+            "stim_cooldown_ticks": self.systems.stim_cooldown_ticks,
             "active_patch": dict(self.systems.active_patch) if self.systems.active_patch else None,
             "fleet_order": self.fleet_order,
             "fleet_order_target": self.fleet_order_target,
@@ -1131,7 +1214,14 @@ class ShipActor:
         self.systems.overdrive = bool(data.get("overdrive", False))
         self.systems.crew_stress = float(data.get("crew_stress", 0.0))
         self.systems.g_loc_active = bool(data.get("g_loc_active", False))
+        self.systems.juice_doses = int(data.get("juice_doses", self.systems.juice_doses_cap))
+        self.systems.juice_doses_cap = int(data.get("juice_doses_cap", self.systems.juice_doses_cap))
+        self.systems.juice_active_ticks = int(data.get("juice_active_ticks", 0))
+        self.systems.stim_load = float(data.get("stim_load", 0.0))
+        self.systems.stim_cooldown_ticks = int(data.get("stim_cooldown_ticks", 0))
         self.systems.active_patch = dict(data["active_patch"]) if data.get("active_patch") else None
+        if isinstance(data.get("compartments"), dict):
+            self.compartments.restore_state(data["compartments"])
         self.fleet_order = str(data.get("fleet_order", "MANUAL"))
         self.fleet_order_target = data.get("fleet_order_target")
         self.systems.set_bus_split(data["bus_split"])

@@ -48,6 +48,11 @@ class ShipSystems:
     g_loc_active: bool = False
     last_accel_g: float = 0.0
     active_patch: dict | None = None
+    juice_doses: int = 3
+    juice_doses_cap: int = 3
+    juice_active_ticks: int = 0
+    stim_load: float = 0.0
+    stim_cooldown_ticks: int = 0
     reactor_max_mw: float = 10.0
     reactor_cap: float = 1.0
     reactor_health: float = 1.0
@@ -227,14 +232,22 @@ class ShipSystems:
                 if bank.status in ("NOMINAL", "DEGRADED"):
                     bank.status = "TRIPPED"
 
+        if self.juice_active_ticks > 0:
+            self.juice_active_ticks -= 1
+        if self.stim_cooldown_ticks > 0:
+            self.stim_cooldown_ticks -= 1
+        decay_rate = 0.012 if self.juice_active_ticks > 0 else 0.030
+        self.stim_load = clamp(self.stim_load - decay_rate * dt, 0.0, 1.0)
+
         self.last_accel_g = float(accel_g)
-        if accel_g > self.max_safe_g:
-            self.crew_stress = clamp(self.crew_stress + 0.045 * (accel_g - self.max_safe_g) * dt, 0.0, 1.0)
+        eff_max_g = self.effective_max_safe_g()
+        if accel_g > eff_max_g:
+            self.crew_stress = clamp(self.crew_stress + 0.045 * (accel_g - eff_max_g) * dt, 0.0, 1.0)
         else:
             self.crew_stress = clamp(self.crew_stress - 0.06 * dt, 0.0, 1.0)
-        if self.crew_stress >= 0.99:
+        if self.crew_stress >= 0.99 or self.stim_load >= 0.99:
             self.g_loc_active = True
-        elif self.crew_stress <= 0.65:
+        elif self.crew_stress <= 0.65 and self.stim_load <= 0.65:
             self.g_loc_active = False
 
         # Recharge point-defense capacitor from allocated PD bus MW.
@@ -311,6 +324,22 @@ class ShipSystems:
         else:
             raise ValueError(f"unknown breaker {target}")
 
+    def effective_max_safe_g(self) -> float:
+        return float(self.max_safe_g) * (1.75 if self.juice_active_ticks > 0 else 1.0)
+
+    def inject_juice(self) -> tuple[bool, str]:
+        if self.juice_doses <= 0:
+            return False, "juice_empty"
+        self.juice_doses -= 1
+        self.juice_active_ticks = max(self.juice_active_ticks, 240)
+        self.stim_load = clamp(self.stim_load + 0.36, 0.0, 1.0)
+        self.stim_cooldown_ticks = 20
+        if self.stim_load >= 0.99:
+            self.crew_stress = max(self.crew_stress, 0.99)
+            self.g_loc_active = True
+            return True, "stim_overdose_gloc"
+        return True, "juice_injected"
+
     def snapshot_dict(self):
         return {
             "physics_model": self.physics_model,
@@ -342,8 +371,16 @@ class ShipSystems:
             "sensors_online": self.sensors_online,
             "sas_enabled": self.sas_enabled,
             "accel_g": self.last_accel_g,
+            "max_safe_g": self.max_safe_g,
+            "effective_max_safe_g": round(self.effective_max_safe_g(), 2),
             "crew_stress": self.crew_stress,
             "g_loc_active": self.g_loc_active,
+            "juice_doses": int(self.juice_doses),
+            "juice_doses_cap": int(self.juice_doses_cap),
+            "juice_active": bool(self.juice_active_ticks > 0),
+            "juice_active_ticks": int(self.juice_active_ticks),
+            "stim_load": round(float(self.stim_load), 3),
+            "stim_cooldown_ticks": int(self.stim_cooldown_ticks),
             "main_max_n": self.main_max_n,
             "active_patch": dict(self.active_patch) if self.active_patch else None,
             "pd_capacitor_mj": self.pd_capacitor_mj,

@@ -159,6 +159,8 @@ class Simulation:
     @property
     def delivered(self): return self.primary_ship.delivered
     @property
+    def compartments(self): return self.primary_ship.compartments
+    @property
     def rcs_requested(self): return self.primary_ship.rcs_requested
     @property
     def rcs_force(self): return self.primary_ship.rcs_force

@@ -52,9 +52,13 @@ def summarize_bridge_context(snap):
         "cruise_rate": snap.get("cruise_rate"),
         "berth_ids": list(snap.get("berth_ids", ())),
         "subsystems": subsystems,
+        "compartments": snap.get("compartments", {}),
         "active_patch": snap.get("active_patch"),
         "crew_stress": snap.get("crew_stress"),
         "g_loc_active": bool(snap.get("g_loc_active", False)),
+        "juice_doses": snap.get("juice_doses"),
+        "juice_active": bool(snap.get("juice_active", False)),
+        "stim_load": snap.get("stim_load"),
         "railgun_ammo": snap.get("railgun_ammo"),
         "torpedo_ammo": snap.get("torpedo_ammo"),
         "cm_ammo": snap.get("cm_ammo"),
@@ -94,7 +98,7 @@ class HttpJsonTranslator:
     advisor_name = "nl_bridge"
     SYSTEM_PROMPT = (
         "Translate ship bridge intent into a JSON array of 1..8 actions using ONLY allowed kinds: "
-        "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive|field_patch), "
+        "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive|field_patch|vent_comp|hatch_seal|dc_send|inject_juice), "
         "ops (action=sensor_mode|sensor_ping|target_subsystem|set_policy|fire_forward|launch_countermeasure|launch_torpedo|fleet_order), eng_policy, service, "
         "cruise_skip, cut, assist (mode=HOLD_ATTITUDE|KILL_VELOCITY|GOTO_TARGET|DOCK_ALIGN|FLIP_RETROGRADE|ALIGN_TARGET|ORBIT_HOLD), "
         "fire, sas, dock_latch, undock. Output strict JSON array with no prose."
@@ -211,8 +215,14 @@ def validate_translator_actions(raw_actions):
         }
         if kind == "engineering":
             action = item.get("action")
-            if action not in ("reactor_cap", "bus_split", "radiator_mode", "radiator_deploy", "bank_state", "breaker", "overdrive", "field_patch"):
+            if action not in (
+                "reactor_cap", "bus_split", "radiator_mode", "radiator_deploy",
+                "bank_state", "breaker", "overdrive", "field_patch",
+                "vent_comp", "hatch_seal", "dc_send", "inject_juice",
+            ):
                 raise ValueError(f"unsafe_nl_bridge_action:engineering.{action}")
+            if action == "inject_juice":
+                entry["required_seat"] = None
             if action == "reactor_cap":
                 frac = params.get("fraction")
                 if type(frac) not in (int, float) or not math.isfinite(frac) or not 0.0 <= float(frac) <= 1.0:

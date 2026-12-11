@@ -15,6 +15,7 @@ SEAT_ALLOWED_VERBS = {
     "engineering": frozenset({
         "status", "alerts", "ack", "say", "power", "split", "coolant",
         "radiator", "bank", "breaker", "patch", "overdrive", "service", "standby",
+        "vent", "pressurize", "hatch", "dc", "juice",
     }),
     "ops": frozenset({
         "status", "alerts", "ack", "say", "sensor", "ping", "targetsub", "policy",

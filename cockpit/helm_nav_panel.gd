@@ -6,12 +6,14 @@ signal heading_requested(heading_deg: float, pitch_deg: float, roll_deg: float)
 signal assist_preset_requested(mode: String, target_id: Variant)
 signal abort_requested
 signal sas_toggle_requested
+signal juice_requested
 
 var navball: Control
 var _att_lbl: Label
 var _hdg_val_lbl: Label
 var _pit_val_lbl: Label
 var _sas_btn: Button
+var _juice_btn: Button
 var _cmd_hdg := 0.0
 var _cmd_pit := 0.0
 var _cur_hdg := 0.0
@@ -108,6 +110,10 @@ func _ready() -> void:
 	_sas_btn = _btn("SAS ON")
 	_sas_btn.pressed.connect(func() -> void: sas_toggle_requested.emit())
 	cmd_row.add_child(_sas_btn)
+	_juice_btn = _btn("JCE 3")
+	_juice_btn.add_theme_color_override("font_color", Color("ffb275"))
+	_juice_btn.pressed.connect(func() -> void: juice_requested.emit())
+	cmd_row.add_child(_juice_btn)
 
 	var p_row1 := HBoxContainer.new()
 	p_row1.add_theme_constant_override("separation", 4)
@@ -169,6 +175,11 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	_cur_sas = bool(snapshot.get("sas_enabled", true))
 	_sas_btn.text = "SAS ON" if _cur_sas else "SAS OFF"
 	_sas_btn.add_theme_color_override("font_color", Color("8de4dd") if _cur_sas else Color("ffb275"))
+	if _juice_btn != null:
+		var doses := int(snapshot.get("juice_doses", 3))
+		var j_act := bool(snapshot.get("juice_active", false))
+		_juice_btn.text = "JCE*" if j_act else "JCE %d" % doses
+		_juice_btn.add_theme_color_override("font_color", Color("62f5a8") if j_act else (Color("a0a9bc") if doses <= 0 else Color("ffb275")))
 	if navball != null:
 		navball.update_state(snapshot, selected_target)
 

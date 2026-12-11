@@ -131,6 +131,9 @@ func _ready() -> void:
 		var cur_sas: bool = _buffer.latest.get("sas_enabled", true)
 		_send("sas", {"enabled": not cur_sas}, _key_id)
 	)
+	_helm_nav.juice_requested.connect(func() -> void:
+		_send("engineering", {"action": "inject_juice", "params": {}}, _key_id)
+	)
 	shipos_layer.add_child(_helm_nav)
 
 	_helm_plot = HelmPlotPanel.new()
@@ -234,6 +237,15 @@ func _ready() -> void:
 		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
 		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
 		_key_script.select_ship_requested.connect(func(sid: String) -> void: _send("select_ship", {"ship_id": sid}))
+		_key_script.panel_tab_requested.connect(func(tab: String) -> void:
+			if _engineering != null:
+				_engineering.set_tab(tab)
+				_engineering.visible = true
+				if _ops != null:
+					_ops.visible = false
+				_layout_cic_panels()
+				_sync_cic_panels()
+		)
 		_key_script.finished.connect(_leave)
 	_link.port = int(options.get("port", 0))
 	if _link.port == 0:

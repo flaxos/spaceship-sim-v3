@@ -150,6 +150,15 @@ class StationManager:
                 continue
 
             if kind == "engineering":
+                action_name = msg.get("action")
+                if action_name == "inject_juice":
+                    if not self.held_seats(session):
+                        ack["reason"] = "unowned"
+                    else:
+                        ack.update(status="accepted", reason="engineering")
+                        actions.append({"kind": "engineering", "session": session, "seq": msg["seq"],
+                                        "action": action_name, "params": msg["params"]})
+                    continue
                 req_seat = self._effective_seat("engineering")
                 if self.seats.get(req_seat) != session:
                     ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -397,6 +406,14 @@ class StationManager:
             else:
                 ack.update(status="accepted", reason="sector_save")
                 actions.append({"kind": "sector_save", "session": session, "seq": msg["seq"]})
+            return
+
+        if cmd_kind == "engineering" and params.get("action") == "inject_juice":
+            if not self.held_seats(session):
+                ack["reason"] = "unowned"
+            else:
+                ack.update(status="accepted", reason="engineering")
+                actions.append({"kind": "engineering", "session": session, "seq": msg["seq"], **params})
             return
 
         eff_seat = self._effective_seat(req_seat)

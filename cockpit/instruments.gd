@@ -446,6 +446,24 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var scol := WARNING if st in ["OFFLINE", "DESTROYED"] else (AMBER if st == "DEGRADED" else TEAL)
 			_label(pair[1], Vector2(cx, by + 16), 10, scol, true)
 			cx += 33.5
+		var comps_v: Variant = _snapshot.get("compartments")
+		var py := by + 28.0
+		if comps_v is Dictionary and not comps_v.is_empty():
+			_round_panel(Rect2(bx, py, 246.0, 22.0), PANEL, 6)
+			var astatus := str(comps_v.get("atmo_status", "PRESSURIZED"))
+			var fcnt := int(comps_v.get("fire_count", 0))
+			var bcnt := int(comps_v.get("breach_count", 0))
+			var vcnt := int(comps_v.get("vacuum_count", 0))
+			var acol := WARNING if (fcnt > 0 or bcnt > 0) else (Color("7ce8ff") if vcnt > 0 else TEAL)
+			var atxt := "ATMO %s" % astatus if astatus in ["PRESSURIZED", "VACUUM"] else "%s (%dV/%dF)" % [astatus, vcnt, fcnt]
+			_label(atxt, Vector2(bx + 8.0, py + 15.0), 10, acol, true, 140.0)
+			var doses := int(_snapshot.get("juice_doses", 3))
+			var j_act := bool(_snapshot.get("juice_active", false))
+			var stim := float(_snapshot.get("stim_load", 0.0))
+			var eff_g := float(_snapshot.get("effective_max_safe_g", 1.5))
+			var jtxt := "JCE %.1fG*" % eff_g if j_act else ("STIM %.0f%%" % [stim * 100.0] if stim >= 0.45 else "JCE %d" % doses)
+			var jcol := WARNING if stim >= 0.72 else (Color("62f5a8") if j_act else AMBER)
+			_label(jtxt, Vector2(bx + 152.0, py + 15.0), 10, jcol, true, 88.0)
 
 
 func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:

@@ -481,6 +481,41 @@ func _test_ops_map_and_panels_and_view() -> void:
 	eng._sub_btns["drive_b"].pressed.emit()
 	_check(patch_seen.act == "field_patch" and patch_seen.tgt == "drive_b",
 		"EngineeringPanel hull schematic button triggers field_patch for clicked node")
+	eng.set_tab("decks")
+	_check(not eng._sys_body.visible and eng._decks_body.visible,
+		"EngineeringPanel switches cleanly between SYSTEMS and DECKS & DC tabs")
+	eng.update_state({
+		"v": 2, "held_seats": ["engineering"], "seat_owners": {"engineering": "s"}, "dock_state": "FREE",
+		"juice_doses": 2, "juice_doses_cap": 3, "juice_active": true, "juice_active_ticks": 180,
+		"effective_max_safe_g": 2.4, "stim_load": 0.36, "banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}},
+		"compartments": {
+			"atmo_status": "FIRE", "mean_pressure_kpa": 56.2, "vacuum_count": 2, "fire_count": 1, "breach_count": 1, "dc_deck": "magazine",
+			"decks": [
+				{"id": "bridge", "pressure_kpa": 0.0, "o2_pct": 0.0, "temp_k": 265.0, "fire_level": 0.0, "breach_rate": 0.0, "coolant_leak": 0.0, "vacuum": true, "vent_open": true, "pressurizing": false, "hatch_sealed": true, "dc_team": false, "state": "VAC"},
+				{"id": "magazine", "pressure_kpa": 78.0, "o2_pct": 14.0, "temp_k": 355.0, "fire_level": 0.45, "breach_rate": 0.38, "coolant_leak": 0.0, "vacuum": false, "vent_open": false, "pressurizing": false, "hatch_sealed": false, "dc_team": true, "state": "FIRE"},
+				{"id": "engineering", "pressure_kpa": 0.0, "o2_pct": 0.0, "temp_k": 265.0, "fire_level": 0.0, "breach_rate": 0.0, "coolant_leak": 0.0, "vacuum": true, "vent_open": true, "pressurizing": false, "hatch_sealed": true, "dc_team": false, "state": "VAC"},
+			],
+		},
+	})
+	_check("FIRE" in eng._atmo_lbl.text and "JUICE ON (2)" in eng._juice_btn.text and "70% (ENG VAC)" in eng._juice_footer_lbl.text,
+		"EngineeringPanel DECKS & DC tab renders deck hazards, G-juice status, and vacuum repair rate")
+	var eng_ev := {"act": "", "params": {}}
+	eng.engineering_requested.connect(func(act: String, p: Dictionary) -> void:
+		eng_ev.act = act
+		eng_ev.params = p
+	)
+	eng._deck_cards["magazine"]["vent_btn"].pressed.emit()
+	_check(eng_ev.act == "vent_comp" and eng_ev.params.get("target") == "magazine" and bool(eng_ev.params.get("vent")) == true,
+		"EngineeringPanel deck VENT button emits vent_comp request cleanly")
+	eng._deck_cards["magazine"]["hatch_btn"].pressed.emit()
+	_check(eng_ev.act == "hatch_seal" and bool(eng_ev.params.get("sealed")) == true,
+		"EngineeringPanel deck SEAL button emits hatch_seal request cleanly")
+	eng._deck_cards["magazine"]["dc_btn"].pressed.emit()
+	_check(eng_ev.act == "dc_send" and str(eng_ev.params.get("target")) == "none",
+		"EngineeringPanel deck DC button toggles dc_send cleanly")
+	eng._juice_btn.pressed.emit()
+	_check(eng_ev.act == "inject_juice", "EngineeringPanel INJECT JUICE button emits inject_juice request")
+	eng.set_tab("systems")
 	eng.queue_free()
 
 	fv.trigger_fx("railgun_fired")
@@ -493,24 +528,27 @@ func _test_ops_map_and_panels_and_view() -> void:
 	fv.instruments.orbit_frame = "BODY_ORBIT"
 	fv.instruments.update_flight(
 		{"position": Vector3.ZERO, "velocity": Vector3.ZERO, "forward": Vector3(0, 0, -1), "up": Vector3.UP, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -300.0), "relative_velocity": Vector3.ZERO},
-		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "heading_deg": 45.0, "pitch_deg": 10.0, "roll_deg": 0.0, "commanded_heading": {"heading_deg": 90.0, "pitch_deg": 0.0, "roll_deg": 0.0}, "plotted_course": {"active": true, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 32.0, "peak_g": 0.1, "flip_range_m": 300.0, "flip_point_m": [300.0, 0.0, 0.0], "eta_s": 54.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [600.0, 0.0, 0.0]]}, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {}, "alerts": []},
+		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "heading_deg": 45.0, "pitch_deg": 10.0, "roll_deg": 0.0, "commanded_heading": {"heading_deg": 90.0, "pitch_deg": 0.0, "roll_deg": 0.0}, "plotted_course": {"active": true, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 32.0, "peak_g": 0.1, "flip_range_m": 300.0, "flip_point_m": [300.0, 0.0, 0.0], "eta_s": 54.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [600.0, 0.0, 0.0]]}, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "juice_doses": 2, "juice_active": true, "effective_max_safe_g": 2.4, "stim_load": 0.36, "compartments": {"atmo_status": "PARTIAL VAC", "vacuum_count": 2, "fire_count": 0, "breach_count": 0}, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {"sensors": {"status": "NOMINAL"}}, "alerts": []},
 		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 1.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "activity": "", "mapping": ""}
 	)
 	var nav := _nav_node
-	var nav_seen := {"hdg": -1.0, "mode": ""}
+	var nav_seen := {"hdg": -1.0, "mode": "", "juice": false}
 	nav.heading_requested.connect(func(h: float, _p: float, _r: float) -> void: nav_seen.hdg = h)
 	nav.assist_preset_requested.connect(func(m: String, _t: Variant) -> void: nav_seen.mode = m)
+	nav.juice_requested.connect(func() -> void: nav_seen.juice = true)
 	nav.update_state({
 		"heading_deg": 90.0, "pitch_deg": -15.0, "roll_deg": 5.0, "sas_enabled": true,
+		"juice_doses": 2, "juice_active": true,
 		"q": [0.7071, 0.0, 0.0, -0.7071], "velocity_mps": [12.0, -4.0, 1.0],
 		"position_m": [0.0, 0.0, 0.0], "beacon_position_m": [600.0, 4.0, 0.0],
 		"commanded_heading": {"heading_deg": 120.0, "pitch_deg": 10.0, "roll_deg": 0.0},
 		"tracks": {},
 	}, "")
-	_check("HDG 090" in nav._att_lbl.text and "PIT -15" in nav._att_lbl.text, "HelmNavPanel updates heading/pitch telemetry")
+	_check("HDG 090" in nav._att_lbl.text and "PIT -15" in nav._att_lbl.text and nav._juice_btn.text == "JCE*", "HelmNavPanel updates heading/pitch telemetry and juice indicator")
 	nav.heading_requested.emit(120.0, 10.0, 0.0)
 	nav.assist_preset_requested.emit("ALIGN_PROGRADE", null)
-	_check(absf(nav_seen.hdg - 120.0) < 0.1 and nav_seen.mode == "ALIGN_PROGRADE", "HelmNavPanel emits heading and preset signals")
+	nav._juice_btn.pressed.emit()
+	_check(absf(nav_seen.hdg - 120.0) < 0.1 and nav_seen.mode == "ALIGN_PROGRADE" and nav_seen.juice, "HelmNavPanel emits heading, preset, and juice signals")
 	nav.queue_free()
 
 	var pl := _plot_node

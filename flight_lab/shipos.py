@@ -10,6 +10,7 @@ HELP_TEXT = (
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
+    "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
     "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
 )
 
@@ -190,6 +191,19 @@ def parse_line(line):
         return ("ops", {"action": "launch_torpedo", "params": {"target_id": args[0] if args else None}}, "ops")
     if cmd == "patch" and len(args) == 1:
         return ("engineering", {"action": "field_patch", "params": {"target": args[0].lower()}}, "engineering")
+    if cmd in ("vent", "depressurize") and len(args) == 1:
+        return ("engineering", {"action": "vent_comp", "params": {"target": args[0].lower(), "vent": True}}, "engineering")
+    if cmd in ("pressurize", "press", "repressurize") and len(args) == 1:
+        return ("engineering", {"action": "vent_comp", "params": {"target": args[0].lower(), "vent": False}}, "engineering")
+    if cmd == "hatch" and len(args) == 2:
+        sealed = {"seal": True, "close": True, "lock": True, "open": False, "unseal": False}.get(args[1].lower())
+        if sealed is None:
+            raise ValueError("invalid_shipos_args")
+        return ("engineering", {"action": "hatch_seal", "params": {"target": args[0].lower(), "sealed": sealed}}, "engineering")
+    if cmd == "dc" and len(args) == 1:
+        return ("engineering", {"action": "dc_send", "params": {"target": args[0].lower()}}, "engineering")
+    if cmd == "juice" and not args:
+        return ("engineering", {"action": "inject_juice", "params": {}}, None)
     if cmd == "wingman" and len(args) in (2, 3):
         return ("ops", {"action": "fleet_order", "params": {"ship_id": args[0], "order": args[1].upper(), "target_id": args[2] if len(args) == 3 else None}}, "ops")
     if cmd == "say" and args:
@@ -309,6 +323,62 @@ def parse_phrase(line):
                 "params": {"target": sub_k},
                 "required_seat": "engineering",
                 "summary": f"Field patch {sub_k}",
+            })
+            matched = True
+        m_vent = re.search(r"(?:vent|depressurize)\s+(bridge|ops_deck|magazine|engineering|drive_bay|cargo_bay|all|ship|decks)", low)
+        if m_vent or any(k in low for k in ("combat vacuum", "vent all", "depressurize ship")):
+            tgt = m_vent.group(1) if m_vent else "all"
+            if tgt in ("ship", "decks"):
+                tgt = "all"
+            actions.append({
+                "kind": "engineering",
+                "action": "vent_comp",
+                "params": {"target": tgt, "vent": True},
+                "required_seat": "engineering",
+                "summary": f"Vent {tgt.upper()} to vacuum",
+            })
+            matched = True
+        m_press = re.search(r"(?:repressurize|pressurize|press)\s+(bridge|ops_deck|magazine|engineering|drive_bay|cargo_bay|all|ship|decks)", low)
+        if m_press:
+            tgt = "all" if m_press.group(1) in ("ship", "decks") else m_press.group(1)
+            actions.append({
+                "kind": "engineering",
+                "action": "vent_comp",
+                "params": {"target": tgt, "vent": False},
+                "required_seat": "engineering",
+                "summary": f"Pressurize {tgt.upper()}",
+            })
+            matched = True
+        m_hatch = re.search(r"(seal|close|open|unseal)\s+(bridge|ops_deck|magazine|engineering|drive_bay|cargo_bay|all)\s*(?:hatch|bulkhead)?", low)
+        if m_hatch:
+            sealed = m_hatch.group(1) in ("seal", "close")
+            tgt = m_hatch.group(2)
+            actions.append({
+                "kind": "engineering",
+                "action": "hatch_seal",
+                "params": {"target": tgt, "sealed": sealed},
+                "required_seat": "engineering",
+                "summary": f"{'Seal' if sealed else 'Open'} {tgt} hatch",
+            })
+            matched = True
+        m_dc = re.search(r"(?:send\s+dc|dc\s+team|dc)\s+(?:to\s+)?(bridge|ops_deck|magazine|engineering|drive_bay|cargo_bay|none)", low)
+        if m_dc:
+            tgt = m_dc.group(1)
+            actions.append({
+                "kind": "engineering",
+                "action": "dc_send",
+                "params": {"target": tgt},
+                "required_seat": "engineering",
+                "summary": f"DC team -> {tgt.upper()}",
+            })
+            matched = True
+        if any(k in low for k in ("inject juice", "the juice", "high-g juice", "high g juice")) or re.search(r"\bjuice\b", low):
+            actions.append({
+                "kind": "engineering",
+                "action": "inject_juice",
+                "params": {},
+                "required_seat": None,
+                "summary": "Inject G-Juice",
             })
             matched = True
 
@@ -494,11 +564,22 @@ def format_status(snapshot):
     reasons = ", ".join(snapshot["reasons"]) if snapshot["reasons"] else "nominal"
     seats = ", ".join(f"{k}:{'CLAIMED' if v else 'OPEN'}" for k, v in snapshot["seat_owners"].items())
     rad = "DEPLOYED" if snapshot.get("radiator_deployed", True) else f"RETRACTED (SINK {snapshot.get('heatsink_temp_k', 295.0):.0f}K)"
+    comp = snapshot.get("compartments", {})
+    atmo_str = (
+        f"{comp.get('atmo_status', 'PRESSURIZED')} "
+        f"({comp.get('mean_pressure_kpa', 101.3):.0f}kPa, VAC {comp.get('vacuum_count', 0)}, "
+        f"FIRE {comp.get('fire_count', 0)}, DC {comp.get('dc_deck') or 'NONE'})"
+    )
+    juice_str = (
+        f"JUICE {snapshot.get('juice_doses', 0)}/{snapshot.get('juice_doses_cap', 3)}"
+        f"{'*' if snapshot.get('juice_active') else ''} (STIM {snapshot.get('stim_load', 0.0)*100:.0f}%)"
+    )
     lines = [
         f"SHIP {snapshot['ship_id']} | SCENARIO {snapshot['fixture']} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s)",
         f"SEATS {seats} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
         f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
+        f"ATMO {atmo_str} | {juice_str}",
         f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')} | STATUS {reasons}",
     ]
     return "\n".join(lines)

@@ -144,7 +144,7 @@ class SectorController:
         self.active_service = {"kind": act, "berth_id": docking.berth.id, "ticks_left": ticks, "total_ticks": ticks}
         return dict(self.active_service)
 
-    def step_service(self, dt, docking, systems, subsystems, sensors):
+    def step_service(self, dt, docking, systems, subsystems, sensors, compartments=None):
         """Advance docked timed repair/refuel/coolant/rearm. Returns completed service name or None."""
         if self.active_service is None:
             return None
@@ -178,6 +178,20 @@ class SectorController:
             systems.sensors_online = True
             for b in systems.banks.values():
                 b.status = "NOMINAL"
+            systems.juice_doses = systems.juice_doses_cap
+            systems.juice_active_ticks = 0
+            systems.stim_load = 0.0
+            systems.stim_cooldown_ticks = 0
+            systems.crew_stress = 0.0
+            systems.g_loc_active = False
+            if compartments is not None:
+                for comp in compartments.compartments.values():
+                    comp.fire_level = max(0.0, comp.fire_level - 0.50 * dt)
+                    comp.breach_rate = max(0.0, comp.breach_rate - 0.50 * dt)
+                    comp.coolant_leak = max(0.0, comp.coolant_leak - 0.50 * dt)
+                    comp.temp_k = 295.0
+                if svc["ticks_left"] <= 1:
+                    compartments.repair_all()
         elif kind == "rearm":
             systems.pd_ammo = systems.pd_ammo_cap
             systems.railgun_ammo = systems.railgun_ammo_cap
