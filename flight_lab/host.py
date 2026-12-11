@@ -80,7 +80,7 @@ def main():
     ) if (args.nl_endpoint or args.nl_provider == "antigravity") else None
 
     with ExitStack() as stack:
-        trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8")) if args.trace else None
+        trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8", buffering=1024 * 1024)) if args.trace else None
         stats_f = stack.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
         server = stack.enter_context(
             FlightServer(sim, args.port, bind_host=args.bind, trace=trace_f, stats=stats_f,

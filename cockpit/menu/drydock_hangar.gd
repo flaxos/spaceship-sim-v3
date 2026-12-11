@@ -166,7 +166,7 @@ func _ready() -> void:
 
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
-	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	vp.size = Vector2i(640, 360)
 	svc.add_child(vp)
 
@@ -233,7 +233,9 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if visible and _turntable_pivot != null:
+	if not is_visible_in_tree():
+		return
+	if _turntable_pivot != null:
 		_turntable_pivot.rotate_y(delta * 0.55)
 
 
