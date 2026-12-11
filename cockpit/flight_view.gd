@@ -66,6 +66,9 @@ var _ops_screen_panel: Control
 var _shipos_screen_panel: Control
 var _eng_screen_mat: StandardMaterial3D
 var _ops_screen_mat: StandardMaterial3D
+var _monitor_viewports: Array[SubViewport] = []
+var _last_monitor_update_usec: int = 0
+var _last_monitor_hud_online: bool = true
 var _contact_marker: MeshInstance3D
 var _track_rigs: Array[Node3D] = []
 var _track_mats: Array[StandardMaterial3D] = []
@@ -253,6 +256,11 @@ func update_monitors(snapshot: Dictionary) -> void:
 	if snapshot.is_empty():
 		return
 	var hud_online: bool = snapshot.get("hud_bus_online", true)
+	var now_usec := Time.get_ticks_usec()
+	if _last_monitor_update_usec != 0 and hud_online == _last_monitor_hud_online and (now_usec - _last_monitor_update_usec) < 66_000:
+		return
+	_last_monitor_update_usec = now_usec
+	_last_monitor_hud_online = hud_online
 	if _eng_screen_mat != null:
 		_eng_screen_mat.albedo_color = Color.WHITE if hud_online else Color(0.09, 0.09, 0.12)
 	if _ops_screen_mat != null:
@@ -263,6 +271,9 @@ func update_monitors(snapshot: Dictionary) -> void:
 		_ops_screen_panel.update_state(snapshot)
 	if _shipos_screen_panel != null:
 		_shipos_screen_panel.update_state(snapshot)
+	for vp in _monitor_viewports:
+		if vp != null:
+			vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func trigger_fx(reason: String) -> void:
@@ -811,7 +822,8 @@ func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, q
 		pos: Vector3, rot: Vector3) -> StandardMaterial3D:
 	var vp := SubViewport.new()
 	vp.size = px_size
-	vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_monitor_viewports.append(vp)
 	vp.add_child(panel)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	parent.add_child(vp)
