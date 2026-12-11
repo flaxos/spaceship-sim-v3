@@ -415,7 +415,7 @@ class FlightServer:
         wire_target["v"] = self.version
         key_rec = make_v3_keyframe(wire_target)
         key_bytes = send_frame(key_rec)
-        full_len = len(send_frame(view))
+        full_len = len(json.dumps(view, separators=(",", ":"), allow_nan=False).encode("utf-8")) + 1
         force_key = (
             base_snap is None
             or base_snap.get("ship_id") != wire_target.get("ship_id")

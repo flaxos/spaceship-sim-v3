@@ -346,3 +346,21 @@ class WireV3AndNlBridgeTests(unittest.TestCase):
             finally:
                 sock_a.close()
                 sock_b.close()
+
+    def test_v3_queue_view_measures_unstripped_baseline_above_max_line(self):
+        sim = Simulation("squadron_2v2_01", epoch="v3huge", solo_mode=False)
+        sim.narrative.briefing = "B" * 5200
+        with FlightServer(sim, port=0, wire_version=VERSION_V3) as srv:
+            sock = socket.create_connection(("127.0.0.1", srv.address[1]), timeout=5.0)
+            try:
+                deadline = time.monotonic() + 2.0
+                while not srv.peers and time.monotonic() < deadline:
+                    srv._poll(0.01)
+                self.assertTrue(srv.peers)
+                peer = next(iter(srv.peers.values()))
+                snap = sim.snapshot()
+                srv._queue_view(peer, snap, replaceable=False)
+                self.assertGreater(srv.wire_stats()["wire_full_equiv_bytes"], 16384)
+                self.assertLess(srv.wire_stats()["wire_bytes_sent"], 16384)
+            finally:
+                sock.close()
