@@ -968,5 +968,40 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._bridge_alert_light.visible and fv._bridge_alert_light.light_color.r > 0.85,
 		"RED Battle-Stations alert activates crimson overhead bridge lighting")
 
+	var r31: bool = link_c2._record('{"v":2,"type":"ack","epoch":"e27","session":"s27","tick":2,"revision":2,"seq":9,"request_type":"hail_reply","status":"accepted","reason":"hail_reply"}')
+	_check(r31, "LocalLink accepts hail_reply ack")
+
+	var cp31 := preload("res://comms_panel.gd").new()
+	root.add_child(cp31)
+	var hail_seen := {"hid": "", "cid": ""}
+	cp31.hail_reply_requested.connect(func(hid: String, cid: String) -> void:
+		hail_seen.hid = hid
+		hail_seen.cid = cid
+	)
+	cp31.update_state({
+		"narrative_briefing": "Syndicate Patrol Guard",
+		"active_hail": {
+			"id": "patrol_check", "sender": "PALLAS_CUTTER", "text": "Cut drive and prepare to be boarded.",
+			"ticks_left": 180, "timeout_ticks": 300,
+			"choices": [{"id": "bluff", "label": "Bluff Merchant IFF"}, {"id": "defy", "label": "Run Dark"}],
+		},
+		"comms_history": [{"id": "patrol_check", "sender": "PALLAS_CUTTER", "text": "Cut drive", "tick": 42, "choice": null}],
+		"black_boxes": [{"id": "bb_1", "title": "Freighter Log", "summary": "Drive tripped at 14:02", "method": "tether"}],
+		"reputation": {"tycho_union": 10, "ceres_combine": 5, "pallas_syndicate": -5, "coalition_navy": 0},
+	})
+	_check(cp31._hail_box.visible and "PALLAS_CUTTER" in cp31._hail_sender_lbl.text, "CommsPanel shows active timed hail")
+	_check("TU:10" in cp31._rep_lbl.text and "PS:-5" in cp31._rep_lbl.text, "CommsPanel displays faction reputation")
+	_check(cp31.focus_mode == Control.FOCUS_NONE and (cp31._choice_btns[0] as Button).focus_mode == Control.FOCUS_NONE,
+		"CommsPanel keeps FOCUS_NONE so flight keys stay free")
+	(cp31._choice_btns[0] as Button).pressed.emit()
+	_check(hail_seen.hid == "patrol_check" and hail_seen.cid == "bluff", "CommsPanel choice emits hail_reply_requested")
+	cp31._set_tab("BBOX")
+	cp31.update_state({
+		"black_boxes": [{"id": "bb_1", "title": "Freighter Log", "summary": "Drive tripped at 14:02", "method": "tether"}],
+		"reputation": {"tycho_union": 10, "ceres_combine": 5, "pallas_syndicate": -5, "coalition_navy": 0},
+	})
+	_check("Freighter Log" in cp31._log_lbl.text, "CommsPanel BLACK BOX tab displays recovered logs")
+	cp31.queue_free()
+
 	await process_frame
 	fv.queue_free()

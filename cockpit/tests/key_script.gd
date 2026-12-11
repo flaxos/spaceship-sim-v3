@@ -26,6 +26,7 @@ signal lobby_ready_requested(ready: bool)
 signal service_transfer_requested(params: Dictionary)
 signal c2_order_requested(payload: Dictionary)
 signal c2_response_requested(order_id: String, decision: String)
+signal hail_reply_requested(hail_id: String, choice: String)
 signal finished(exit_code: int)
 
 var note := ""
@@ -134,6 +135,9 @@ func advance(now_us: int, state: Dictionary) -> void:
 				if first_v is Dictionary:
 					oid = str(first_v.get("order_id", ""))
 		c2_response_requested.emit(oid, str(cr.get("decision", "ACCEPT")))
+	if step.has("hail_reply"):
+		var hr: Dictionary = step.hail_reply
+		hail_reply_requested.emit(str(hr.get("hail_id", "ACTIVE")), str(hr.get("choice", "1")))
 	if step.has("panel_tab"):
 		panel_tab_requested.emit(str(step.panel_tab))
 	if step.has("key"):

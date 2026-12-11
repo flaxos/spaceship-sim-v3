@@ -254,7 +254,7 @@ func _record(line: String) -> bool:
 		if record.request_type not in [
 			"auth", "claim", "release", "switch_seat", "handoff_offer", "handoff_accept",
 			"input", "cut", "arm", "assist", "set_heading", "plot_course", "abort_assist", "shipos",
-			"engineering", "ops", "command", "watch_officer", "lobby_ready", "c2_order", "c2_response",
+			"engineering", "ops", "command", "watch_officer", "lobby_ready", "c2_order", "c2_response", "hail_reply",
 			"dock_latch", "undock", "sas", "tether",
 			"eng_policy", "chat", "phrase_draft", "phrase_confirm", "fire",
 			"cruise_skip", "service", "select_berth", "contract", "sector_save", "theater_jump", "loadout", "select_ship", "alert_ack",

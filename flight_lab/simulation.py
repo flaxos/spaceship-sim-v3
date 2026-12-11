@@ -9,6 +9,7 @@ from .fleet import DT, HZ, ShipActor
 from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
 from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
+from .narrative import NarrativeDirector
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .scenarios import load_scenario
 from .sensors import ship_emission
@@ -47,7 +48,7 @@ class Simulation:
         self.translator = translator
         self.defer_async_nl = False
         self.pending_nl_jobs = []
-        self.comms_delay = bool(comms_delay)
+        self.comms_delay = bool(comms_delay or self.manifest.get("comms_delay", False))
         self.comms_scale_mps = max(100.0, float(comms_scale_mps))
         self.comms_seq = 0
         self.pending_comms = []
@@ -70,6 +71,7 @@ class Simulation:
         self.active_transfers = []
         self.transfer_seq = 0
         self.fleet_c2 = FleetC2Manager()
+        self.narrative = NarrativeDirector(self.manifest)
 
         ship_cfgs = self.manifest.get("ships") or [dict(self.manifest["ship"], id=self.manifest["ship"].get("id", "lab_ship"), faction="alpha")]
         self.ships = {}
@@ -84,6 +86,12 @@ class Simulation:
                 shared_authenticated=self._shared_authenticated,
                 index=idx,
             )
+            if scfg.get("initial_hud_blackout"):
+                actor.systems.hud_bus_online = False
+            if scfg.get("initial_bank_b_status"):
+                actor.systems.banks["b"].status = str(scfg["initial_bank_b_status"]).upper()
+            if "initial_main_fuel_kg" in scfg:
+                actor.systems.main_fuel_kg = float(scfg["initial_main_fuel_kg"])
             self.ships[actor.ship_id] = actor
         self.primary_ship_id = next(iter(self.ships))
 
@@ -1243,6 +1251,7 @@ class Simulation:
             ship.step_dynamics(self.tick, self, events, alerts_before[sid], multi_ship=multi)
         self._step_transfers(events)
         self.fleet_c2.step(self.tick, self, events)
+        self.narrative.step(self.tick, self.ships, self.contacts, self, events)
 
         self._evaluate_objective(events)
         return acks, events
@@ -1390,6 +1399,13 @@ class Simulation:
             elif kind == "c2_response":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 err = self.fleet_c2.respond(self.tick, ship, act["session"], act["seat"], act["order_id"], act["decision"], self, events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
+            elif kind == "hail_reply":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = self.narrative.apply_hail_reply(
+                    self.tick, ship, act["session"], act["seat"], act["hail_id"], act["choice"], self, events
+                )
                 if err and ack:
                     ack.update(status="denied", reason=err)
             elif kind == "seat_claimed":
@@ -1800,6 +1816,7 @@ class Simulation:
             ckpt["active_transfers"] = [dict(x) for x in self.active_transfers]
             ckpt["transfer_seq"] = self.transfer_seq
             ckpt["fleet_c2"] = self.fleet_c2.export_state()
+        ckpt["narrative"] = self.narrative.export_state()
         return ckpt
 
     @classmethod
@@ -1868,6 +1885,8 @@ class Simulation:
             sim.transfer_seq = int(data.get("transfer_seq", 0))
         if isinstance(data.get("fleet_c2"), dict):
             sim.fleet_c2.restore_state(data["fleet_c2"])
+        if isinstance(data.get("narrative"), dict):
+            sim.narrative.restore_state(data["narrative"])
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

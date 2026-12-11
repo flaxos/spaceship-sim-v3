@@ -9,6 +9,7 @@ const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const CommandPanel = preload("res://command_panel.gd")
+const CommsPanel = preload("res://comms_panel.gd")
 const LobbyPanel = preload("res://lobby_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
@@ -25,6 +26,7 @@ var _engineering: Control
 var _calibration: Control
 var _ops: Control
 var _command: Control
+var _comms: Control
 var _lobby: Control
 var _helm_nav: Control
 var _helm_plot: Control
@@ -147,6 +149,14 @@ func _ready() -> void:
 	)
 	shipos_layer.add_child(_command)
 
+	_comms = CommsPanel.new()
+	_comms.visible = false
+	_comms.position = Vector2(568, 102)
+	_comms.hail_reply_requested.connect(func(hid: String, cid: String) -> void:
+		_send("hail_reply", {"hail_id": hid, "choice": cid}, _key_id)
+	)
+	shipos_layer.add_child(_comms)
+
 	_lobby = LobbyPanel.new()
 	_lobby.position = Vector2(312, 160)
 	_lobby.connect_requested.connect(func(h: String, p: int, tok: String) -> void:
@@ -213,7 +223,7 @@ func _ready() -> void:
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
 	for pair in [
-		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["LBY", "lobby"], ["SOS", "shipos"],
+		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["COM", "comms"], ["LBY", "lobby"], ["SOS", "shipos"],
 		["HOT", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
 	]:
 		var btn := Button.new()
@@ -303,7 +313,11 @@ func _ready() -> void:
 		_key_script.service_transfer_requested.connect(func(pr: Dictionary) -> void: _send("service", {"action": "transfer", "params": pr}))
 		_key_script.c2_order_requested.connect(func(pl: Dictionary) -> void: _send("c2_order", pl))
 		_key_script.c2_response_requested.connect(func(oid: String, dec: String) -> void: _send("c2_response", {"order_id": oid, "decision": dec}))
+		_key_script.hail_reply_requested.connect(func(hid: String, ch: String) -> void: _send("hail_reply", {"hail_id": hid, "choice": ch}))
 		_key_script.panel_tab_requested.connect(func(tab: String) -> void:
+			if tab.to_lower() == "comms" and _comms != null:
+				_toggle_station_panel("comms")
+				return
 			if _engineering != null:
 				_engineering.set_tab(tab)
 				_engineering.visible = true
@@ -348,6 +362,8 @@ func _process(_delta: float) -> void:
 		_ops.update_state(_buffer.latest)
 	if _command != null and _command.visible and not _buffer.latest.is_empty():
 		_command.update_state(_buffer.latest)
+	if _comms != null and _comms.visible and not _buffer.latest.is_empty():
+		_comms.update_state(_buffer.latest)
 	if _lobby != null and _lobby.visible and not _buffer.latest.is_empty():
 		_lobby.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
@@ -392,6 +408,10 @@ func _input(event: InputEvent) -> void:
 		var raw_code := Pilot.event_key(event)
 		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
 			_shipos.toggle_open()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F2 and _link.version >= 2 and _comms != null:
+			_toggle_station_panel("comms")
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F6 and _link.version >= 2 and _engineering != null:
@@ -846,6 +866,9 @@ func _layout_cic_panels() -> void:
 		if _command != null:
 			var csz := _command.get_combined_minimum_size()
 			_command.position = Vector2(maxf(256.0, vp.x - csz.x - 18.0), drawer_y)
+		if _comms != null:
+			var msz := _comms.get_combined_minimum_size()
+			_comms.position = Vector2(maxf(256.0, vp.x - msz.x - 18.0), drawer_y)
 	if _lobby != null:
 		var lsz := _lobby.get_combined_minimum_size()
 		_lobby.position = Vector2(maxf(12.0, (vp.x - lsz.x) * 0.5), maxf(88.0, (vp.y - lsz.y) * 0.48))
@@ -863,6 +886,8 @@ func _toggle_station_panel(which: String) -> void:
 				_engineering.visible = false
 			if _command != null:
 				_command.visible = false
+			if _comms != null:
+				_comms.visible = false
 	elif which == "engineering" and _engineering != null:
 		var next_vis := not _engineering.visible
 		_engineering.visible = next_vis
@@ -871,6 +896,8 @@ func _toggle_station_panel(which: String) -> void:
 				_ops.visible = false
 			if _command != null:
 				_command.visible = false
+			if _comms != null:
+				_comms.visible = false
 	elif which == "command" and _command != null:
 		var next_vis := not _command.visible
 		_command.visible = next_vis
@@ -879,6 +906,18 @@ func _toggle_station_panel(which: String) -> void:
 				_ops.visible = false
 			if _engineering != null:
 				_engineering.visible = false
+			if _comms != null:
+				_comms.visible = false
+	elif which == "comms" and _comms != null:
+		var next_vis := not _comms.visible
+		_comms.visible = next_vis
+		if next_vis:
+			if _ops != null:
+				_ops.visible = false
+			if _engineering != null:
+				_engineering.visible = false
+			if _command != null:
+				_command.visible = false
 	_layout_cic_panels()
 	_sync_cic_panels()
 
@@ -889,7 +928,7 @@ func _sync_cic_panels() -> void:
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
 	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
 	var lobby_open := _lobby != null and _lobby.visible
-	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible)
+	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
@@ -900,6 +939,7 @@ func _sync_cic_panels() -> void:
 		if show_scope:
 			_dock_scope.update_scope(_buffer.latest)
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	var hail_waiting: bool = not _buffer.latest.is_empty() and _buffer.latest.get("active_hail", null) != null
 	for tag in _dock_btns:
 		var b: Button = _dock_btns[tag]
 		var active := false
@@ -911,13 +951,16 @@ func _sync_cic_panels() -> void:
 			active = _ops.visible
 		elif tag == "cmd" and _command != null:
 			active = _command.visible
+		elif tag == "comms" and _comms != null:
+			active = _comms.visible
 		elif tag == "lobby" and _lobby != null:
 			active = _lobby.visible
 		elif tag == "shipos" and _shipos != null:
 			active = _shipos.visible
 		elif tag == "hotas" and _calibration != null:
 			active = _calibration.visible
-		b.add_theme_color_override("font_color", Color("62f5a8") if active else Color("a0a9bc"))
+		var bcol := Color("62f5a8") if active else (Color("ffb275") if (tag == "comms" and hail_waiting) else Color("a0a9bc"))
+		b.add_theme_color_override("font_color", bcol)
 	if not _buffer.latest.is_empty():
 		var tgt := _active_target("")
 		if _helm_nav.visible:
@@ -940,6 +983,9 @@ func _handle_dock_action(tag: String) -> void:
 		"cmd":
 			if _link.version >= 2 and _command != null:
 				_toggle_station_panel("command")
+		"comms":
+			if _link.version >= 2 and _comms != null:
+				_toggle_station_panel("comms")
 		"lobby":
 			if _lobby != null:
 				_lobby.visible = not _lobby.visible

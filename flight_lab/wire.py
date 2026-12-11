@@ -9,7 +9,7 @@ VERSION = 1
 VERSION_V2 = 2
 VERSION_V3 = 3
 KEYFRAME_INTERVAL = 60
-V3_STATIC_SCENARIO_KEYS = ("fixture", "seed", "gravity_sources", "berth_ids", "fleet_ids")
+V3_STATIC_SCENARIO_KEYS = ("fixture", "seed", "gravity_sources", "berth_ids", "fleet_ids", "narrative_briefing")
 V3_STATIC_SHIP_KEYS = (
     "hull_id", "role_class", "faction", "enabled_seats", "solo_mode",
     "dry_mass_kg", "main_max_n", "t_warn_k", "t_trip_k", "heatsink_max_k",
@@ -61,6 +61,7 @@ V2_EXTRA_FIELDS = {
     "alert_ack": frozenset({"target"}),
     "c2_order": frozenset({"target_ship", "kind"}),
     "c2_response": frozenset({"order_id", "decision"}),
+    "hail_reply": frozenset({"hail_id", "choice"}),
 }
 V2_OPTIONAL_FIELDS = {
     "plot_course": frozenset({"via"}),
@@ -326,6 +327,12 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_c2_order"
             if not _valid_identity(record["decision"]) or record["decision"].upper() not in ("ACCEPT", "OVERRIDE"):
                 return "invalid_c2_decision"
+        elif message_type == "hail_reply":
+            if not isinstance(record["hail_id"], str) or not record["hail_id"].strip() or len(record["hail_id"]) > 64:
+                return "invalid_hail"
+            ch = record["choice"]
+            if not ((isinstance(ch, str) and ch.strip() and len(ch) <= 64) or (type(ch) is int and 1 <= ch <= 12)):
+                return "invalid_hail_choice"
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"

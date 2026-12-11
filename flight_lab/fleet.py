@@ -561,6 +561,8 @@ class ShipActor:
                     return "capacitor_low"
                 self.systems.pd_capacitor_mj -= 1.0
                 self.sensors.start_ping(180, 300)
+                if hasattr(world, "narrative") and world.narrative is not None:
+                    world.narrative.note_ping()
                 refresh_cb()
                 self.add_alert(tick, "INFO", "sensor_ping", "LIDAR ping emitted (3.0s sweep)")
                 ev_out.append(self.event(tick, "sensor_ping", session=session, seat="ops"))
@@ -1362,6 +1364,8 @@ class ShipActor:
         }
         if hasattr(world, "fleet_c2"):
             snap.update(world.fleet_c2.snapshot_for(self, world))
+        if hasattr(world, "narrative") and world.narrative is not None:
+            snap.update(world.narrative.snapshot_for(self))
         snap.update(self.systems.snapshot_dict())
         snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())

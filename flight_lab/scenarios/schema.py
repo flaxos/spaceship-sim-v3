@@ -17,6 +17,7 @@ VALID_OBJECTIVES = frozenset({
     "sector_sandbox",
     "fleet_coop",
     "fleet_skirmish",
+    "campaign_mission",
 })
 
 
@@ -51,6 +52,14 @@ def _validate_ship_cfg(ship, label="ship"):
         s_seats = ship["enabled_seats"]
         if not isinstance(s_seats, list) or "helm" not in s_seats or not set(s_seats) <= VALID_SEATS:
             raise ValueError(f"invalid {label} enabled_seats: {s_seats!r}")
+    if "initial_hud_blackout" in ship and not isinstance(ship["initial_hud_blackout"], bool):
+        raise ValueError(f"invalid {label} initial_hud_blackout")
+    if "initial_bank_b_status" in ship and str(ship["initial_bank_b_status"]).upper() not in ("NOMINAL", "DEGRADED", "OFFLINE", "DESTROYED"):
+        raise ValueError(f"invalid {label} initial_bank_b_status")
+    if "initial_main_fuel_kg" in ship:
+        val = ship["initial_main_fuel_kg"]
+        if type(val) not in (int, float) or not math.isfinite(val) or val < 0:
+            raise ValueError(f"invalid {label} initial_main_fuel_kg")
 
 
 def validate_manifest(data):

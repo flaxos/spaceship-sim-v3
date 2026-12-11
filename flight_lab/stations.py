@@ -260,6 +260,19 @@ class StationManager:
                     })
                 continue
 
+            if kind == "hail_reply":
+                held = self.held_seats(session)
+                allowed_seat = next((s for s in ("command", "ops", "helm") if s in held), None)
+                if allowed_seat is None:
+                    ack["reason"] = "wrong_seat" if held else "unowned"
+                else:
+                    ack.update(status="accepted", reason="hail_reply")
+                    actions.append({
+                        "kind": "hail_reply", "session": session, "seq": msg["seq"],
+                        "seat": allowed_seat, "hail_id": msg["hail_id"], "choice": msg["choice"],
+                    })
+                continue
+
             if kind == "lobby_ready":
                 ack.update(status="accepted", reason="lobby_ready")
                 actions.append({"kind": "lobby_ready", "session": session, "seq": msg["seq"], "ready": bool(msg["ready"])})
@@ -565,6 +578,16 @@ class StationManager:
             else:
                 ack.update(status="accepted", reason="c2_response")
                 actions.append({"kind": "c2_response", "session": session, "seq": msg["seq"], "seat": allowed_seat, **params})
+            return
+
+        if cmd_kind == "hail_reply":
+            held = self.held_seats(session)
+            allowed_seat = next((s for s in ("command", "ops", "helm") if s in held), None)
+            if allowed_seat is None:
+                ack["reason"] = "wrong_seat" if held else "unowned"
+            else:
+                ack.update(status="accepted", reason="hail_reply")
+                actions.append({"kind": "hail_reply", "session": session, "seq": msg["seq"], "seat": allowed_seat, **params})
             return
 
         if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):

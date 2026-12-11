@@ -346,6 +346,12 @@ def parse_line(line):
             else:
                 payload["radius_m"] = val
         return ("c2_order", payload, None)
+    if cmd in ("hail_reply", "reply"):
+        if len(args) == 1:
+            return ("hail_reply", {"hail_id": "ACTIVE", "choice": args[0]}, None)
+        if len(args) == 2:
+            return ("hail_reply", {"hail_id": args[0], "choice": args[1]}, None)
+        raise ValueError("invalid_shipos_args")
     raise ValueError("unknown_shipos_command")
 
 
