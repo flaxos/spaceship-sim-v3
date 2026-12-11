@@ -48,8 +48,8 @@ class Sprint28AssetManifestTests(unittest.TestCase):
             gltf = _read_glb_json(path)
             self.assertGreater(len(gltf.get("nodes", [])), 0, f"{fname} has no glTF nodes")
             self.assertGreater(len(gltf.get("meshes", [])), 0, f"{fname} has no glTF meshes")
-        self.assertLessEqual(total_bytes, 250 * 1024 * 1024)
-        self.assertLessEqual(total_bytes, 10 * 1024 * 1024)
+        # ADR-041 high-poly LOD0-2 asset budget (<= 75 MiB total models + textures)
+        self.assertLessEqual(total_bytes, 75 * 1024 * 1024)
 
     def test_belt_station_exposes_centrifuge_drum_node(self) -> None:
         gltf = _read_glb_json(MODELS_DIR / "belt_station.glb")

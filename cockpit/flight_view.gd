@@ -741,14 +741,14 @@ func _make_cockpit_rig() -> void:
 	var frame_col := Color("161e2e")
 	var trim_col := Color("334461")
 
-	_bridge_corvette = AssetLoader.load_glb_instance("res://assets/models/bridge_corvette.glb")
+	_bridge_corvette = AssetLoader.load_glb_instance("res://assets/models/bridge_corvette.glb", true)
 	if _bridge_corvette != null:
 		_cockpit_rig.add_child(_bridge_corvette)
-	_bridge_tug = AssetLoader.load_glb_instance("res://assets/models/bridge_tug.glb")
+	_bridge_tug = AssetLoader.load_glb_instance("res://assets/models/bridge_tug.glb", true)
 	if _bridge_tug != null:
 		_bridge_tug.visible = false
 		_cockpit_rig.add_child(_bridge_tug)
-	_bridge_courier = AssetLoader.load_glb_instance("res://assets/models/bridge_courier.glb")
+	_bridge_courier = AssetLoader.load_glb_instance("res://assets/models/bridge_courier.glb", true)
 	if _bridge_courier != null:
 		_bridge_courier.visible = false
 		_cockpit_rig.add_child(_bridge_courier)
@@ -886,30 +886,48 @@ func _make_gravity_and_tether() -> void:
 		groot.add_child(rinst)
 		_gravity_nodes.push_back({"root": groot, "body": binst, "ring": rinst})
 
-	# Procedural Belt debris ring (240 asteroid fragments in a single MultiMesh draw call)
-	var rock_mesh := BoxMesh.new()
-	rock_mesh.size = Vector3(0.018, 0.012, 0.015)
-	var rock_mat := StandardMaterial3D.new()
-	rock_mat.albedo_color = Color("6b655d")
-	rock_mat.roughness = 0.9
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = rock_mesh
-	mm.instance_count = 240
+	# Procedural Belt debris ring across 8 high-poly sculpted cratered asteroid variants
+	var asteroid_meshes: Array[Mesh] = []
+	for ai in range(1, 9):
+		var am := AssetLoader.extract_mesh("res://assets/models/asteroid_%02d.glb" % ai, "_LOD1")
+		if am != null:
+			asteroid_meshes.push_back(am)
+	if asteroid_meshes.is_empty():
+		var fb_rock := BoxMesh.new()
+		fb_rock.size = Vector3(0.018, 0.012, 0.015)
+		asteroid_meshes.push_back(fb_rock)
 	var rock_rng := RandomNumberGenerator.new()
 	rock_rng.seed = 2901
+	var primary_mm := MultiMesh.new()
+	primary_mm.transform_format = MultiMesh.TRANSFORM_3D
+	primary_mm.mesh = asteroid_meshes[0]
+	primary_mm.instance_count = 240
 	for k in range(240):
 		var ang := (float(k) / 240.0) * TAU + rock_rng.randf_range(-0.04, 0.04)
-		var rad := rock_rng.randf_range(0.75, 1.35)
+		var rad := rock_rng.randf_range(0.75, 1.38)
 		var y_off := rock_rng.randf_range(-0.18, 0.18)
 		var basis := Basis.from_euler(Vector3(rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU)))
-		basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.5, 1.6))
-		mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
+		basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.008, 0.024))
+		primary_mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
 	_belt_multimesh = MultiMeshInstance3D.new()
-	_belt_multimesh.multimesh = mm
-	_belt_multimesh.material_override = rock_mat
+	_belt_multimesh.multimesh = primary_mm
 	_belt_multimesh.visible = false
 	add_child(_belt_multimesh)
+	for vi in range(1, asteroid_meshes.size()):
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = asteroid_meshes[vi]
+		mm.instance_count = 40
+		for k in range(40):
+			var ang := (float(vi * 40 + k) / 280.0) * TAU + rock_rng.randf_range(-0.06, 0.06)
+			var rad := rock_rng.randf_range(0.78, 1.36)
+			var y_off := rock_rng.randf_range(-0.16, 0.16)
+			var basis := Basis.from_euler(Vector3(rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU), rock_rng.randf_range(0, TAU)))
+			basis = basis.scaled(Vector3.ONE * rock_rng.randf_range(0.010, 0.030))
+			mm.set_instance_transform(k, Transform3D(basis, Vector3(cos(ang) * rad, y_off, sin(ang) * rad)))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		_belt_multimesh.add_child(mmi)
 
 	var cyl := CylinderMesh.new()
 	cyl.top_radius = 0.08

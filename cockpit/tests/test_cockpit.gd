@@ -1068,5 +1068,25 @@ func _test_ops_map_and_panels_and_view() -> void:
 	if FileAccess.file_exists(trace_p):
 		DirAccess.remove_absolute(trace_p)
 
+	# Sprint 37 (ADR-041): verify high-poly LOD0-LOD2 visibility ranges & 8 asteroid meshes
+	var AssetLoader37 := preload("res://asset_loader.gd")
+	var corv37 := AssetLoader37.load_glb_instance("res://assets/models/corvette_escort.glb")
+	_check(corv37 != null, "Sprint 37 corvette_escort.glb loads via GLTFDocument")
+	var lod0_37 := corv37.find_child("*_LOD0", true, false) as MeshInstance3D
+	var lod1_37 := corv37.find_child("*_LOD1", true, false) as MeshInstance3D
+	var lod2_37 := corv37.find_child("*_LOD2", true, false) as MeshInstance3D
+	_check(lod0_37 != null and lod1_37 != null and lod2_37 != null, "Sprint 37 corvette exposes LOD0/LOD1/LOD2")
+	_check(absf(lod0_37.visibility_range_end - 150.0) < 0.1 and absf(lod1_37.visibility_range_end - 1200.0) < 0.1,
+		"Sprint 37 LOD visibility ranges configured (0..150..1200..36000)")
+	corv37.free()
+	var corv_dd := AssetLoader37.load_glb_instance("res://assets/models/corvette_escort.glb", true)
+	var dd_lod1 := corv_dd.find_child("*_LOD1", true, false) as MeshInstance3D
+	_check(dd_lod1 != null and not dd_lod1.visible, "Drydock force_lod0 hides LOD1/LOD2")
+	corv_dd.free()
+	var ast_mesh := AssetLoader37.extract_mesh("res://assets/models/asteroid_01.glb", "_LOD1")
+	_check(ast_mesh != null, "Sprint 37 sculpted asteroid_01.glb extracts LOD1 mesh cleanly")
+	_check(fv._belt_multimesh != null and fv._belt_multimesh.get_child_count() == 7,
+		"Belt debris ring loads all 8 high-poly asteroid variants (parent + 7 children)")
+
 	await process_frame
 	fv.queue_free()

@@ -1,0 +1,128 @@
+{
+  "corvette_escort.glb": {
+    "bytes": 1628636,
+    "lod0_tris": 43400,
+    "lod1_tris": 7200,
+    "lod2_tris": 1785
+  },
+  "heavy_tug.glb": {
+    "bytes": 1203880,
+    "lod0_tris": 23712,
+    "lod1_tris": 7398,
+    "lod2_tris": 1757
+  },
+  "lab_courier.glb": {
+    "bytes": 1595184,
+    "lod0_tris": 43400,
+    "lod1_tris": 6598,
+    "lod2_tris": 1597
+  },
+  "kestrel_recon.glb": {
+    "bytes": 1311024,
+    "lod0_tris": 36336,
+    "lod1_tris": 6500,
+    "lod2_tris": 1598
+  },
+  "morrigan_patrol.glb": {
+    "bytes": 1562740,
+    "lod0_tris": 43400,
+    "lod1_tris": 6800,
+    "lod2_tris": 1686
+  },
+  "bastion_gunship.glb": {
+    "bytes": 1970320,
+    "lod0_tris": 51398,
+    "lod1_tris": 8200,
+    "lod2_tris": 2061
+  },
+  "freighter_hull.glb": {
+    "bytes": 1511848,
+    "lod0_tris": 43400,
+    "lod1_tris": 6400,
+    "lod2_tris": 1598
+  },
+  "wreck_hulk.glb": {
+    "bytes": 799584,
+    "lod0_tris": 20800,
+    "lod1_tris": 4200,
+    "lod2_tris": 1200
+  },
+  "nav_beacon.glb": {
+    "bytes": 794724,
+    "lod0_tris": 21040,
+    "lod1_tris": 4800,
+    "lod2_tris": 1250
+  },
+  "belt_station.glb": {
+    "bytes": 2289176,
+    "lod0_tris": 64688,
+    "lod1_tris": 11500,
+    "lod2_tris": 2798
+  },
+  "bridge_corvette.glb": {
+    "bytes": 1108564,
+    "lod0_tris": 27168,
+    "lod1_tris": 7198,
+    "lod2_tris": 2000
+  },
+  "bridge_tug.glb": {
+    "bytes": 1106480,
+    "lod0_tris": 27168,
+    "lod1_tris": 7198,
+    "lod2_tris": 2000
+  },
+  "bridge_courier.glb": {
+    "bytes": 1105956,
+    "lod0_tris": 27168,
+    "lod1_tris": 7198,
+    "lod2_tris": 2000
+  },
+  "asteroid_01.glb": {
+    "bytes": 260044,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_02.glb": {
+    "bytes": 258128,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_03.glb": {
+    "bytes": 254288,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_04.glb": {
+    "bytes": 261900,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_05.glb": {
+    "bytes": 253232,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_06.glb": {
+    "bytes": 260912,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_07.glb": {
+    "bytes": 252148,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  },
+  "asteroid_08.glb": {
+    "bytes": 257524,
+    "lod0_tris": 7680,
+    "lod1_tris": 1200,
+    "lod2_tris": 360
+  }
+}

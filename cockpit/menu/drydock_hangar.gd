@@ -280,7 +280,7 @@ func select_hull(hid: String) -> void:
 		for ch in _turntable_pivot.get_children():
 			_turntable_pivot.remove_child(ch)
 			ch.free()
-		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid)
+		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid, true)
 		if inst != null:
 			inst.scale = Vector3.ONE * 1.45
 			_turntable_pivot.add_child(inst)
