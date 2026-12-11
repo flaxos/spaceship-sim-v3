@@ -1,5 +1,6 @@
 extends Node3D
 
+const AssetLoader = preload("res://asset_loader.gd")
 const Instruments = preload("res://instruments.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
@@ -8,10 +9,18 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 var instruments: Control
 var camera_mode := "HELM_COCKPIT"
 var selected_target_id := ""
+var freelook_yaw := 0.0
+var freelook_pitch := 0.0
 var _camera: Camera3D
+var _world_env: WorldEnvironment
+var _sun_light: DirectionalLight3D
+var _rim_light: DirectionalLight3D
+var _bridge_key_light: OmniLight3D
 var _beacon: Node3D
 var _berth: Node3D
+var _berth_drum: Node3D
 var _ship_rig: Node3D
+var _hull_fallback_core: Node3D
 var _drive_plume: MeshInstance3D
 var _rad_port: MeshInstance3D
 var _rad_stbd: MeshInstance3D
@@ -25,10 +34,17 @@ var _hull_kestrel: Node3D
 var _hull_morrigan: Node3D
 var _hull_bastion: Node3D
 var _hull_dmg_mat: StandardMaterial3D
+var _hull_scorch_mat: StandardMaterial3D
+var _hull_glb_meshes: Array[MeshInstance3D] = []
+var _pdc_turret_nodes: Array[Dictionary] = []
 var _tether_beam: MeshInstance3D
 var _tether_mat: StandardMaterial3D
 var _gravity_nodes: Array[Dictionary] = []
 var _cockpit_rig: Node3D
+var _bridge_corvette: Node3D
+var _bridge_tug: Node3D
+var _bridge_courier: Node3D
+var _annunciator_mats: Dictionary = {}
 var _throttle_lever: Node3D
 var _stick_yoke: Node3D
 var _throttle_bar_mat: StandardMaterial3D
@@ -40,6 +56,8 @@ var _ops_screen_mat: StandardMaterial3D
 var _contact_marker: MeshInstance3D
 var _track_rigs: Array[Node3D] = []
 var _track_mats: Array[StandardMaterial3D] = []
+var _track_models: Array[Dictionary] = []
+var _track_drums: Array[Node3D] = []
 var _proj_meshes: Array[MeshInstance3D] = []
 var _salvo_meshes: Array[MeshInstance3D] = []
 var _cm_meshes: Array[MeshInstance3D] = []
@@ -54,12 +72,27 @@ var _fx_ticks := 0
 
 
 func _ready() -> void:
-	var environment_node := WorldEnvironment.new()
+	_world_env = WorldEnvironment.new()
 	var night := Environment.new()
 	night.background_mode = Environment.BG_COLOR
 	night.background_color = Color("060b17")
-	environment_node.environment = night
-	add_child(environment_node)
+	night.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	night.ambient_light_color = Color("3a4d6d")
+	night.ambient_light_energy = 0.72
+	_world_env.environment = night
+	add_child(_world_env)
+
+	_sun_light = DirectionalLight3D.new()
+	_sun_light.light_color = Color("fff2dd")
+	_sun_light.light_energy = 1.65
+	_sun_light.rotation_degrees = Vector3(-28.0, -42.0, 0.0)
+	add_child(_sun_light)
+
+	_rim_light = DirectionalLight3D.new()
+	_rim_light.light_color = Color("7aa8e8")
+	_rim_light.light_energy = 0.45
+	_rim_light.rotation_degrees = Vector3(24.0, 138.0, 0.0)
+	add_child(_rim_light)
 
 	_camera = Camera3D.new()
 	_camera.fov = 67.0
@@ -89,6 +122,14 @@ func _ready() -> void:
 	add_child(_drive_player)
 
 
+func _process(delta: float) -> void:
+	if _berth_drum != null and _berth != null and _berth.visible:
+		_berth_drum.rotate_z(delta * 0.45)
+	for td in _track_drums:
+		if td != null and td.is_visible_in_tree():
+			td.rotate_z(delta * 0.45)
+
+
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
 	if not pose.is_empty():
 		var delivered: float = float(snapshot.get("delivered", 0.0))
@@ -96,6 +137,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		if delivered > 0.01 and DisplayServer.get_name() != "headless":
 			_jitter_phase += 0.37
 			jitter = Vector3(sin(_jitter_phase * 2.1), cos(_jitter_phase * 1.7), 0.0) * (0.005 * delivered)
+		var fl_q := Quaternion.from_euler(Vector3(clampf(freelook_pitch, -0.48, 0.48), clampf(freelook_yaw, -0.72, 0.72), 0.0))
 		# Camera modes only alter client presentation; Python remains authoritative.
 		if camera_mode == "ORBIT_EXTERIOR":
 			_camera.quaternion = pose.orientation
@@ -118,7 +160,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			if _cockpit_rig != null:
 				_cockpit_rig.visible = false
 		elif camera_mode == "CONSOLE_LOOK":
-			_camera.quaternion = (pose.orientation * Quaternion(Vector3.RIGHT, -0.34)).normalized()
+			_camera.quaternion = (pose.orientation * Quaternion(Vector3.RIGHT, -0.34) * fl_q).normalized()
 			_camera.position = pose.orientation * Vector3(0.0, -0.18, 0.05) + jitter
 			if _ship_rig != null:
 				_ship_rig.visible = false
@@ -127,7 +169,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_cockpit_rig.position = jitter
 				_cockpit_rig.visible = true
 		else:
-			_camera.quaternion = pose.orientation
+			_camera.quaternion = (pose.orientation * fl_q).normalized()
 			_camera.position = jitter
 			if _ship_rig != null:
 				_ship_rig.visible = false
@@ -246,6 +288,9 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_rad_stbd.scale = Vector3(1.0 if rad_dep else 0.22, 1.0, 1.0)
 		if _rad_mat != null:
 			_rad_mat.albedo_color = Color("2a3448").lerp(Color("fd826b"), heat_t)
+			_rad_mat.emission_enabled = heat_t > 0.02
+			_rad_mat.emission = Color("ff4a1a").lerp(Color("ffd29a"), heat_t)
+			_rad_mat.emission_energy_multiplier = heat_t * 3.5
 
 	var hid := str(snapshot.get("hull_id", "lab_courier"))
 	if _hull_corvette != null:
@@ -260,19 +305,63 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_hull_bastion.visible = (hid == "bastion_gunship")
 	if _hull_courier != null:
 		_hull_courier.visible = (hid not in ["corvette_escort", "heavy_tug", "kestrel_recon", "morrigan_patrol", "bastion_gunship"])
+	if _bridge_tug != null:
+		_bridge_tug.visible = (hid == "heavy_tug")
+	if _bridge_courier != null:
+		_bridge_courier.visible = (hid in ["lab_courier", "kestrel_recon"])
+	if _bridge_corvette != null:
+		_bridge_corvette.visible = not ((_bridge_tug != null and _bridge_tug.visible) or (_bridge_courier != null and _bridge_courier.visible))
+
+	var subs: Variant = snapshot.get("subsystems", {})
+	var comps: Dictionary = snapshot.get("compartments", {}) if snapshot.get("compartments") is Dictionary else {}
+	var breaches := int(comps.get("breach_count", 0))
+	var fires := int(comps.get("fire_count", 0))
+	var worst := 0
+	if subs is Dictionary:
+		for sk in ["drive_a", "drive_b", "reactor", "pd_turret"]:
+			var st := str(subs.get(sk, {}).get("status", "NOMINAL"))
+			if st in ["OFFLINE", "DESTROYED"]:
+				worst = maxi(worst, 2)
+			elif st == "DEGRADED":
+				worst = maxi(worst, 1)
 	if _hull_dmg_mat != null:
-		var subs: Variant = snapshot.get("subsystems", {})
-		var dmg_col := Color("7e8ca8")
-		if subs is Dictionary:
-			var worst := 0
-			for sk in ["drive_a", "drive_b", "reactor", "pd_turret"]:
-				var st := str(subs.get(sk, {}).get("status", "NOMINAL"))
-				if st in ["OFFLINE", "DESTROYED"]:
-					worst = maxi(worst, 2)
-				elif st == "DEGRADED":
-					worst = maxi(worst, 1)
-			dmg_col = Color("fd826b") if worst >= 2 else (Color("ffb275") if worst == 1 else Color("7e8ca8"))
-		_hull_dmg_mat.albedo_color = dmg_col
+		_hull_dmg_mat.albedo_color = Color("fd826b") if worst >= 2 else (Color("ffb275") if worst == 1 else Color("7e8ca8"))
+	if _hull_scorch_mat != null:
+		var scorch_alpha := clampf(float(worst) * 0.22 + float(mini(breaches + fires, 3)) * 0.14, 0.0, 0.62)
+		_hull_scorch_mat.albedo_color = Color(0.24, 0.09, 0.06, scorch_alpha)
+		_hull_scorch_mat.emission_enabled = (worst >= 2 or breaches > 0 or fires > 0)
+		_hull_scorch_mat.emission = Color("ff5c2b")
+		_hull_scorch_mat.emission_energy_multiplier = 1.6 if (breaches > 0 or fires > 0) else 0.7
+
+	var warn_k := float(snapshot.get("t_warn_k", 650.0))
+	var alert_c := str(snapshot.get("alert_condition", "GREEN"))
+	_set_annunciator("THERM", temp_k >= warn_k or bool(snapshot.get("thermal_trip", false)), Color("ffb275"))
+	_set_annunciator("BREACH", breaches > 0 or fires > 0, Color("ff4c44"))
+	_set_annunciator("G-LOC", bool(snapshot.get("g_loc_active", false)) or float(snapshot.get("crew_stress", 0.0)) >= 0.7, Color("fd826b"))
+	_set_annunciator("RED", alert_c in ["YELLOW", "RED"], Color("ff3b30") if alert_c == "RED" else Color("ffb275"))
+
+	var pdcs: Array = snapshot.get("pdc_turrets", [])
+	for i in range(_pdc_turret_nodes.size()):
+		var slot: Dictionary = _pdc_turret_nodes[i]
+		var tnode: Node3D = slot.root
+		if i < pdcs.size() and pdcs[i] is Dictionary:
+			var pd: Dictionary = pdcs[i]
+			var nb: Array = pd.get("normal_body", [0.0, 0.0, 1.0])
+			var ab: Array = pd.get("aim_body", [1.0, 0.0, 0.0])
+			var n_g := Vector3(-float(nb[1]), float(nb[2]), -float(nb[0])) if nb.size() == 3 else Vector3.UP
+			if n_g.length_squared() < 0.001:
+				n_g = Vector3.UP
+			n_g = n_g.normalized()
+			tnode.position = n_g * 0.78 + Vector3(0.0, 0.0, -0.35 if i < 2 else 0.45)
+			var a_g := Vector3(-float(ab[1]), float(ab[2]), -float(ab[0])) if ab.size() == 3 else Vector3.FORWARD
+			if a_g.length_squared() > 0.001:
+				var up_ref := n_g if absf(a_g.normalized().dot(n_g)) < 0.96 else Vector3.RIGHT
+				tnode.look_at_from_position(tnode.position, tnode.position + a_g.normalized(), up_ref)
+			var muzzle: MeshInstance3D = slot.muzzle
+			muzzle.visible = int(pd.get("burst_ticks", 0)) > 0
+			tnode.visible = true
+		else:
+			tnode.visible = false
 
 	if not _rcs_jets.is_empty():
 		var rcs: Array = snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
@@ -372,6 +461,19 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 						rig.look_at_from_position(rig.position, rig.position + fg, ug)
 				var tkind := str(tr.get("kind", "ship"))
 				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if tkind == "gate" else (Color("ffb275") if tkind == "salvage" else Color("8de4dd")))
+				if idx < _track_models.size():
+					var tmods: Dictionary = _track_models[idx]
+					var active_key := "corvette"
+					if tkind == "salvage":
+						active_key = "wreck"
+					elif tkind == "berth" or "station" in str(tid) or "depot" in str(tid) or "yards" in str(tid):
+						active_key = "station"
+					elif "tug" in str(tid) or "freight" in str(tid) or "hauler" in str(tid):
+						active_key = "freighter"
+					for mkey in tmods:
+						var mnode: Node3D = tmods[mkey]
+						if mnode != null:
+							mnode.visible = (mkey == active_key)
 				rig.visible = true
 				idx += 1
 	for j in range(idx, _track_rigs.size()):
@@ -490,18 +592,83 @@ func _unshaded_box(parent: Node3D, size: Vector3, pos: Vector3, color: Color, ro
 	return m
 
 
+func _set_annunciator(key: String, active: bool, active_col: Color) -> void:
+	if not _annunciator_mats.has(key):
+		return
+	var amat: StandardMaterial3D = _annunciator_mats[key]
+	if active:
+		amat.albedo_color = active_col
+		amat.emission_enabled = true
+		amat.emission = active_col
+		amat.emission_energy_multiplier = 2.4
+	else:
+		amat.albedo_color = Color("1f293c")
+		amat.emission_enabled = false
+
+
+func _mount_glb_into(parent: Node3D, res_path: String, fallback_nodes: Array = [],
+		collect_meshes: bool = false, overlay_mat: StandardMaterial3D = null) -> Node3D:
+	var inst := AssetLoader.load_glb_instance(res_path)
+	if inst == null:
+		return null
+	for fb in fallback_nodes:
+		if fb is Node3D:
+			(fb as Node3D).visible = false
+	parent.add_child(inst)
+	if collect_meshes or overlay_mat != null:
+		var stack: Array[Node] = [inst]
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is MeshInstance3D:
+				var mi := cur as MeshInstance3D
+				if collect_meshes:
+					_hull_glb_meshes.push_back(mi)
+				if overlay_mat != null:
+					mi.material_overlay = overlay_mat
+			for ch in cur.get_children():
+				stack.push_back(ch)
+	return inst
+
+
 func _make_cockpit_rig() -> void:
 	_cockpit_rig = Node3D.new()
 	add_child(_cockpit_rig)
 	var frame_col := Color("161e2e")
 	var trim_col := Color("334461")
-	# Sleek MCRN CIC lower console bridge frame & sensor bulkhead (clear of flanking panels & center wall)
-	_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(-1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, -0.10))
-	_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, 0.10))
-	_unshaded_box(_cockpit_rig, Vector3(2.28, 0.025, 0.04), Vector3(0.0, 0.66, -1.05), frame_col)
-	_unshaded_box(_cockpit_rig, Vector3(2.04, 0.04, 0.07), Vector3(0.0, -0.35, -1.02), trim_col)
-	# Lower console cowl desk
+
+	_bridge_corvette = AssetLoader.load_glb_instance("res://assets/models/bridge_corvette.glb")
+	if _bridge_corvette != null:
+		_cockpit_rig.add_child(_bridge_corvette)
+	_bridge_tug = AssetLoader.load_glb_instance("res://assets/models/bridge_tug.glb")
+	if _bridge_tug != null:
+		_bridge_tug.visible = false
+		_cockpit_rig.add_child(_bridge_tug)
+	_bridge_courier = AssetLoader.load_glb_instance("res://assets/models/bridge_courier.glb")
+	if _bridge_courier != null:
+		_bridge_courier.visible = false
+		_cockpit_rig.add_child(_bridge_courier)
+
+	_bridge_key_light = OmniLight3D.new()
+	_bridge_key_light.position = Vector3(0.0, 0.42, -0.35)
+	_bridge_key_light.light_color = Color("a7c6ee")
+	_bridge_key_light.light_energy = 1.45
+	_bridge_key_light.omni_range = 3.8
+	_cockpit_rig.add_child(_bridge_key_light)
+
+	if _bridge_corvette == null:
+		# Fallback pillars when GLB models are absent
+		_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(-1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, -0.10))
+		_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, 0.10))
+		_unshaded_box(_cockpit_rig, Vector3(2.28, 0.025, 0.04), Vector3(0.0, 0.66, -1.05), frame_col)
+		_unshaded_box(_cockpit_rig, Vector3(2.04, 0.04, 0.07), Vector3(0.0, -0.35, -1.02), trim_col)
+	# Lower console cowl desk & 4 physical canopy warning annunciator LEDs
 	_unshaded_box(_cockpit_rig, Vector3(1.92, 0.15, 0.56), Vector3(0.0, -0.54, -0.78), Color("0f1522"), Vector3(0.32, 0.0, 0.0))
+	var ann_defs := [
+		["THERM", -0.36], ["BREACH", -0.12], ["G-LOC", 0.12], ["RED", 0.36],
+	]
+	for ad in ann_defs:
+		var bar := _unshaded_box(_cockpit_rig, Vector3(0.11, 0.018, 0.024), Vector3(float(ad[1]), 0.57, -1.00), Color("1f293c"))
+		_annunciator_mats[str(ad[0])] = bar.material_override as StandardMaterial3D
 
 	# 3 SubViewport physical monitor panels mounted on console deck
 	_shipos_screen_panel = ShipOSPanel.new()
@@ -618,55 +785,91 @@ func _make_ship_and_contact() -> void:
 	_hull_dmg_mat = StandardMaterial3D.new()
 	_hull_dmg_mat.albedo_color = Color("7e8ca8")
 	_hull_dmg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_hull_scorch_mat = StandardMaterial3D.new()
+	_hull_scorch_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_hull_scorch_mat.albedo_color = Color(0.24, 0.09, 0.06, 0.0)
+	_hull_scorch_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	_hull_fallback_core = Node3D.new()
+	_ship_rig.add_child(_hull_fallback_core)
 	var core_box := BoxMesh.new()
 	core_box.size = Vector3(1.1, 0.9, 3.2)
 	var core_mi := MeshInstance3D.new()
 	core_mi.mesh = core_box
 	core_mi.material_override = _hull_dmg_mat
-	_ship_rig.add_child(core_mi)
-	_unshaded_box(_ship_rig, Vector3(0.9, 0.85, 0.65), Vector3(0.0, 0.0, 1.85), Color("333b53"))
+	_hull_fallback_core.add_child(core_mi)
+	_unshaded_box(_hull_fallback_core, Vector3(0.9, 0.85, 0.65), Vector3(0.0, 0.0, 1.85), Color("333b53"))
 
 	_hull_courier = Node3D.new()
 	_ship_rig.add_child(_hull_courier)
-	_unshaded_box(_hull_courier, Vector3(0.7, 0.55, 1.1), Vector3(0.0, 0.0, -2.05), Color("b3a1de"))
-	_unshaded_box(_hull_courier, Vector3(0.12, 0.12, 2.2), Vector3(0.0, 0.36, -1.45), Color("8de4dd"))
+	var courier_fb := [
+		_unshaded_box(_hull_courier, Vector3(0.7, 0.55, 1.1), Vector3(0.0, 0.0, -2.05), Color("b3a1de")),
+		_unshaded_box(_hull_courier, Vector3(0.12, 0.12, 2.2), Vector3(0.0, 0.36, -1.45), Color("8de4dd")),
+	]
+	if _mount_glb_into(_hull_courier, "res://assets/models/lab_courier.glb", courier_fb, true, _hull_scorch_mat) != null:
+		_hull_fallback_core.visible = false
 
 	_hull_corvette = Node3D.new()
 	_hull_corvette.visible = false
 	_ship_rig.add_child(_hull_corvette)
-	_unshaded_box(_hull_corvette, Vector3(0.85, 0.65, 1.4), Vector3(0.0, 0.0, -2.2), Color("fd826b"))
-	# Fixed hull-mounted spinal railgun (0 deg gimbal, bolted dead-ahead along fuselage nose)
-	_unshaded_box(_hull_corvette, Vector3(0.16, 0.16, 2.9), Vector3(0.0, 0.42, -1.85), Color("8de4dd"))
-	_unshaded_box(_hull_corvette, Vector3(1.85, 0.18, 1.1), Vector3(0.0, -0.1, 0.9), Color("334461"))
+	var corvette_fb := [
+		_unshaded_box(_hull_corvette, Vector3(0.85, 0.65, 1.4), Vector3(0.0, 0.0, -2.2), Color("fd826b")),
+		_unshaded_box(_hull_corvette, Vector3(0.16, 0.16, 2.9), Vector3(0.0, 0.42, -1.85), Color("8de4dd")),
+		_unshaded_box(_hull_corvette, Vector3(1.85, 0.18, 1.1), Vector3(0.0, -0.1, 0.9), Color("334461")),
+	]
+	_mount_glb_into(_hull_corvette, "res://assets/models/corvette_escort.glb", corvette_fb, true, _hull_scorch_mat)
 
 	_hull_tug = Node3D.new()
 	_hull_tug.visible = false
 	_ship_rig.add_child(_hull_tug)
-	_unshaded_box(_hull_tug, Vector3(2.5, 0.7, 1.6), Vector3(0.0, 0.0, -1.6), Color("ffb275"))
-	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(-1.1, 0.0, -0.6), Color("7e8ca8"))
-	_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(1.1, 0.0, -0.6), Color("7e8ca8"))
+	var tug_fb := [
+		_unshaded_box(_hull_tug, Vector3(2.5, 0.7, 1.6), Vector3(0.0, 0.0, -1.6), Color("ffb275")),
+		_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(-1.1, 0.0, -0.6), Color("7e8ca8")),
+		_unshaded_box(_hull_tug, Vector3(0.35, 0.35, 2.8), Vector3(1.1, 0.0, -0.6), Color("7e8ca8")),
+	]
+	_mount_glb_into(_hull_tug, "res://assets/models/heavy_tug.glb", tug_fb, true, _hull_scorch_mat)
 
 	_hull_kestrel = Node3D.new()
 	_hull_kestrel.visible = false
 	_ship_rig.add_child(_hull_kestrel)
-	_unshaded_box(_hull_kestrel, Vector3(0.55, 0.42, 1.35), Vector3(0.0, 0.0, -2.15), Color("8de4dd"))
-	_unshaded_box(_hull_kestrel, Vector3(1.65, 0.10, 1.25), Vector3(0.0, 0.0, -0.45), Color("b3a1de"))
-	_unshaded_box(_hull_kestrel, Vector3(0.10, 0.45, 0.65), Vector3(0.0, 0.55, -0.95), Color("7ce8ff"))
+	var kestrel_fb := [
+		_unshaded_box(_hull_kestrel, Vector3(0.55, 0.42, 1.35), Vector3(0.0, 0.0, -2.15), Color("8de4dd")),
+		_unshaded_box(_hull_kestrel, Vector3(1.65, 0.10, 1.25), Vector3(0.0, 0.0, -0.45), Color("b3a1de")),
+		_unshaded_box(_hull_kestrel, Vector3(0.10, 0.45, 0.65), Vector3(0.0, 0.55, -0.95), Color("7ce8ff")),
+	]
+	_mount_glb_into(_hull_kestrel, "res://assets/models/kestrel_recon.glb", kestrel_fb, true, _hull_scorch_mat)
 
 	_hull_morrigan = Node3D.new()
 	_hull_morrigan.visible = false
 	_ship_rig.add_child(_hull_morrigan)
-	_unshaded_box(_hull_morrigan, Vector3(0.68, 0.48, 1.45), Vector3(0.0, 0.0, -2.15), Color("62f5a8"))
-	_unshaded_box(_hull_morrigan, Vector3(2.15, 0.14, 0.85), Vector3(0.0, -0.05, 0.65), Color("334461"))
-	_unshaded_box(_hull_morrigan, Vector3(0.14, 0.14, 2.4), Vector3(0.0, 0.38, -1.65), Color("ffb275"))
+	var morrigan_fb := [
+		_unshaded_box(_hull_morrigan, Vector3(0.68, 0.48, 1.45), Vector3(0.0, 0.0, -2.15), Color("62f5a8")),
+		_unshaded_box(_hull_morrigan, Vector3(2.15, 0.14, 0.85), Vector3(0.0, -0.05, 0.65), Color("334461")),
+		_unshaded_box(_hull_morrigan, Vector3(0.14, 0.14, 2.4), Vector3(0.0, 0.38, -1.65), Color("ffb275")),
+	]
+	_mount_glb_into(_hull_morrigan, "res://assets/models/morrigan_patrol.glb", morrigan_fb, true, _hull_scorch_mat)
 
 	_hull_bastion = Node3D.new()
 	_hull_bastion.visible = false
 	_ship_rig.add_child(_hull_bastion)
-	_unshaded_box(_hull_bastion, Vector3(1.55, 1.15, 1.85), Vector3(0.0, 0.0, -2.35), Color("fd826b"))
-	_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(-0.34, 0.48, -1.95), Color("8de4dd"))
-	_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(0.34, 0.48, -1.95), Color("8de4dd"))
-	_unshaded_box(_hull_bastion, Vector3(2.85, 0.35, 2.2), Vector3(0.0, 0.0, 0.35), Color("334461"))
+	var bastion_fb := [
+		_unshaded_box(_hull_bastion, Vector3(1.55, 1.15, 1.85), Vector3(0.0, 0.0, -2.35), Color("fd826b")),
+		_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(-0.34, 0.48, -1.95), Color("8de4dd")),
+		_unshaded_box(_hull_bastion, Vector3(0.20, 0.20, 3.4), Vector3(0.34, 0.48, -1.95), Color("8de4dd")),
+		_unshaded_box(_hull_bastion, Vector3(2.85, 0.35, 2.2), Vector3(0.0, 0.0, 0.35), Color("334461")),
+	]
+	_mount_glb_into(_hull_bastion, "res://assets/models/bastion_gunship.glb", bastion_fb, true, _hull_scorch_mat)
+
+	# 4 articulated PDC rotary turrets driven by snapshot.pdc_turrets
+	for _i in range(4):
+		var troot := Node3D.new()
+		troot.visible = false
+		_ship_rig.add_child(troot)
+		_unshaded_box(troot, Vector3(0.22, 0.16, 0.24), Vector3.ZERO, Color("202b40"))
+		_unshaded_box(troot, Vector3(0.07, 0.07, 0.46), Vector3(0.0, 0.04, -0.30), Color("8de4dd"))
+		var muz := _unshaded_box(troot, Vector3(0.14, 0.14, 0.24), Vector3(0.0, 0.04, -0.58), Color("fff1b9"))
+		muz.visible = false
+		_pdc_turret_nodes.push_back({"root": troot, "muzzle": muz})
 
 	var rmesh := BoxMesh.new()
 	rmesh.size = Vector3(1.2, 0.06, 1.8)
@@ -799,6 +1002,27 @@ func _make_ship_and_contact() -> void:
 		nmi.position = Vector3(0.0, 0.0, -3.2)
 		nmi.material_override = hmat
 		trig.add_child(nmi)
+
+		var fb_track := [bmi, nmi]
+		var t_corv := _mount_glb_into(trig, "res://assets/models/morrigan_patrol.glb", fb_track)
+		var t_frt := _mount_glb_into(trig, "res://assets/models/freighter_hull.glb", [])
+		if t_frt != null:
+			t_frt.visible = false
+		var t_wrk := _mount_glb_into(trig, "res://assets/models/wreck_hulk.glb", [])
+		if t_wrk != null:
+			t_wrk.visible = false
+		var t_sta := _mount_glb_into(trig, "res://assets/models/belt_station.glb", [])
+		if t_sta != null:
+			t_sta.visible = false
+			var tdrum := t_sta.find_child("CentrifugeDrum", true, false) as Node3D
+			if tdrum != null:
+				_track_drums.push_back(tdrum)
+		_track_models.push_back({
+			"corvette": t_corv,
+			"freighter": t_frt,
+			"wreck": t_wrk,
+			"station": t_sta,
+		})
 		_track_rigs.push_back(trig)
 		_track_mats.push_back(hmat)
 
@@ -820,6 +1044,7 @@ func _make_berth() -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	inst.material_override = mat
 	_berth.add_child(inst)
+	var berth_fb: Array = [inst]
 	var gate_mat := StandardMaterial3D.new()
 	gate_mat.albedo_color = Color("ffb275")
 	gate_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -831,6 +1056,10 @@ func _make_berth() -> void:
 		rmi.position = Vector3(gx, 0.0, -1.8)
 		rmi.material_override = gate_mat
 		_berth.add_child(rmi)
+		berth_fb.push_back(rmi)
+	var station_glb := _mount_glb_into(_berth, "res://assets/models/belt_station.glb", berth_fb)
+	if station_glb != null:
+		_berth_drum = station_glb.find_child("CentrifugeDrum", true, false) as Node3D
 
 
 func _make_beacon() -> void:
@@ -842,15 +1071,18 @@ func _make_beacon() -> void:
 	core.height = 2.5
 	core.radial_segments = 16
 	core.rings = 8
-	_add_beacon_mesh(core, Color("fff1b9"))
+	var fb0 := _add_beacon_mesh(core, Color("fff1b9"))
 	var ring := TorusMesh.new()
 	ring.inner_radius = 4.7
 	ring.outer_radius = 5.0
 	ring.rings = 48
 	ring.ring_segments = 8
-	_add_beacon_mesh(ring, Color("ffaf70"))
-	_add_beacon_mesh(ring, Color("ffaf70")).rotation.x = PI / 2.0
-	_add_beacon_mesh(ring, Color("ffaf70")).rotation.z = PI / 2.0
+	var fb1 := _add_beacon_mesh(ring, Color("ffaf70"))
+	var fb2 := _add_beacon_mesh(ring, Color("ffaf70"))
+	fb2.rotation.x = PI / 2.0
+	var fb3 := _add_beacon_mesh(ring, Color("ffaf70"))
+	fb3.rotation.z = PI / 2.0
+	_mount_glb_into(_beacon, "res://assets/models/nav_beacon.glb", [fb0, fb1, fb2, fb3])
 
 
 func _add_beacon_mesh(mesh: PrimitiveMesh, color: Color) -> MeshInstance3D:

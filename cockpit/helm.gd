@@ -49,6 +49,7 @@ var _token := ""
 var _target_ship := ""
 var _selected_target_id := ""
 var _last_shipos_line := ""
+var _freelook_dragging := false
 
 
 func _ready() -> void:
@@ -369,6 +370,22 @@ func _process(_delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if _view == null:
 		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			if mb.double_click and mb.pressed:
+				_view.freelook_yaw = 0.0
+				_view.freelook_pitch = 0.0
+				_freelook_dragging = false
+				get_viewport().set_input_as_handled()
+				return
+			_freelook_dragging = mb.pressed
+	elif event is InputEventMouseMotion and _freelook_dragging and _view.camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
+		var mm := event as InputEventMouseMotion
+		_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * 0.0045, -0.72, 0.72)
+		_view.freelook_pitch = clampf(_view.freelook_pitch - mm.relative.y * 0.0045, -0.48, 0.48)
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventJoypadMotion and _trace_file != null:
 		_trace("joy_motion", {"device": event.device, "axis": event.axis, "raw": event.axis_value})
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -445,6 +462,8 @@ func _input(event: InputEvent) -> void:
 			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
 			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
 			_view.camera_mode = cams[cidx]
+			_view.freelook_yaw = 0.0
+			_view.freelook_pitch = 0.0
 			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
 			return
 		if raw_code == KEY_Z and _ops != null:
@@ -869,8 +888,9 @@ func _sync_cic_panels() -> void:
 		return
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
 	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
+	var lobby_open := _lobby != null and _lobby.visible
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible)
-	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min
+	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:

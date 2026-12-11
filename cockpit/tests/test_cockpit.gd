@@ -844,5 +844,74 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(c2_resp_seen.oid == "c2_9" and c2_resp_seen.dec == "ACCEPT", "HelmPlotPanel ACCEPT emits c2_response_requested cleanly")
 	hplot27.queue_free()
 
+	# Sprint 28: glTF .glb AssetLoader, CentrifugeDrum spin, PDC turret tracking, incandescent rads, scorch & 3D bridges
+	var asset_loader_cls: Variant = preload("res://asset_loader.gd")
+	var expected_glbs := [
+		"corvette_escort.glb", "heavy_tug.glb", "lab_courier.glb",
+		"kestrel_recon.glb", "morrigan_patrol.glb", "bastion_gunship.glb",
+		"freighter_hull.glb", "wreck_hulk.glb", "nav_beacon.glb", "belt_station.glb",
+		"bridge_corvette.glb", "bridge_tug.glb", "bridge_courier.glb",
+	]
+	for fname in expected_glbs:
+		var mnode: Node3D = asset_loader_cls.load_glb_instance("res://assets/models/" + fname)
+		_check(mnode != null, "AssetLoader loads " + fname)
+		if fname == "belt_station.glb" and mnode != null:
+			_check(mnode.find_child("CentrifugeDrum", true, false) != null, "belt_station.glb contains CentrifugeDrum node")
+		if mnode != null:
+			mnode.free()
+	_check(fv._berth_drum != null, "FlightView mounts CentrifugeDrum on berth station")
+	if fv._berth_drum != null:
+		var z0: float = fv._berth_drum.rotation.z
+		fv._berth.visible = true
+		fv._process(0.25)
+		_check(not is_equal_approx(fv._berth_drum.rotation.z, z0), "CentrifugeDrum spins during FlightView _process")
+	fv.freelook_yaw = 0.35
+	fv.freelook_pitch = -0.15
+	fv.camera_mode = "HELM_COCKPIT"
+	var s28_local := {"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 0.65, "rate": [0, 0, 0]}, "mapping": "", "activity": ""}
+	var s28_base := {
+		"v": 3, "epoch": "e28", "session": "s28", "tick": 12, "revision": 12,
+		"hull_id": "corvette_escort",
+		"armed": true, "mode": "manual", "dwell_ticks": 0, "finished": false,
+		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0],
+		"beacon_position_m": [2000.0, 0.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
+		"requested": 0.65, "available": 1.0, "delivered": 0.65, "delivered_n": 100.0, "overdrive": false,
+		"reasons": [], "drive_s": 120.0, "rcs_s": 60.0, "range_m": 2000.0, "speed_mps": 0.0, "closing_mps": 0.0,
+		"drive_temp_k": 790.0, "t_warn_k": 650.0, "radiator_deployed": true,
+		"alert_condition": "RED", "crew_stress": 0.8,
+		"compartments": {"breach_count": 1, "fire_count": 0, "mean_pressure_kpa": 48.0, "decks": []},
+		"subsystems": {"drive_a": {"status": "DESTROYED"}, "drive_b": {"status": "NOMINAL"}, "reactor": {"status": "NOMINAL"}, "pd_turret": {"status": "NOMINAL"}},
+		"pdc_turrets": [{"mount_id": "dorsal_1", "normal_body": [0.0, 0.0, 1.0], "aim_body": [0.7, 0.7, 0.1], "burst_ticks": 3}],
+		"tracks": {}, "gravity_sources": [],
+	}
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s28_base, s28_local
+	)
+	_check(fv._rad_mat.emission_enabled and fv._rad_mat.emission_energy_multiplier > 1.0, "High drive_temp_k drives incandescent radiator emission")
+	_check(fv._hull_scorch_mat.emission_enabled and fv._hull_scorch_mat.albedo_color.a > 0.2, "Breach/subsystem destruction activates hull scorch overlay")
+	_check(fv._pdc_turret_nodes[0].root.visible and fv._pdc_turret_nodes[0].muzzle.visible, "Articulated PDC turret tracks aim_body and flashes on burst_ticks")
+	_check(fv._annunciator_mats["THERM"].emission_enabled and fv._annunciator_mats["BREACH"].emission_enabled and fv._annunciator_mats["RED"].emission_enabled,
+		"3D canopy warning annunciators illuminate under thermal/breach/RED conditions")
+	_check(fv._bridge_corvette.visible and not fv._bridge_tug.visible and not fv._bridge_courier.visible,
+		"Corvette hull selects bridge_corvette interior")
+	_check(not fv._camera.quaternion.is_equal_approx(Quaternion.IDENTITY), "Mouse freelook rotates camera relative to ship orientation")
+	fv.freelook_yaw = 0.0
+	fv.freelook_pitch = 0.0
+	var s28_tug := s28_base.duplicate()
+	s28_tug["hull_id"] = "heavy_tug"
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s28_tug, s28_local
+	)
+	_check(fv._bridge_tug.visible and not fv._bridge_corvette.visible, "Heavy Tug hull selects bridge_tug interior")
+	var s28_cour := s28_base.duplicate()
+	s28_cour["hull_id"] = "lab_courier"
+	fv.show_flight(
+		{"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -2000), "relative_velocity": Vector3.ZERO},
+		s28_cour, s28_local
+	)
+	_check(fv._bridge_courier.visible and not fv._bridge_corvette.visible, "Lab Courier hull selects bridge_courier interior")
+
 	await process_frame
 	fv.queue_free()
