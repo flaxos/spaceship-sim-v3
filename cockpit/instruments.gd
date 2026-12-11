@@ -117,11 +117,25 @@ func _header(width: float) -> void:
 			seats_tag += "  /  " + ("ENG:OK" if so.get("engineering") != null else "ENG:OPEN")
 		if so.has("ops"):
 			seats_tag += "  /  " + ("OPS:OK" if so.get("ops") != null else "OPS:OPEN")
-	var marker := "%s  /  %s  /  %s%s" % [condition, role, state, seats_tag] if live or stale else condition
+		if so.has("command"):
+			seats_tag += "  /  " + ("CMD:OK" if so.get("command") != null else "CMD:OPEN")
+	var cond_tag := ""
+	var ac := str(_snapshot.get("alert_condition", "GREEN")).to_upper()
+	if ac != "GREEN":
+		cond_tag += " [%s]" % ac
+	var wo_map: Variant = _snapshot.get("watch_officers")
+	if wo_map is Dictionary:
+		var wo_cnt := 0
+		for sk in wo_map:
+			if wo_map[sk] is Dictionary and bool(wo_map[sk].get("active", false)):
+				wo_cnt += 1
+		if wo_cnt > 0:
+			cond_tag += " [WO:%d]" % wo_cnt
+	var marker := "%s  /  %s  /  %s%s%s" % [condition, role, state, seats_tag, cond_tag] if live or stale else condition
 	var color := WARNING if stale else TEAL if live else AMBER
-	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
-	_round_panel(Rect2(width - size.x - 55.0, 22, size.x + 27.0, 34), PANEL, 12)
-	_label(marker, Vector2(width - size.x - 42.0, 44), 16, color, true)
+	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
+	_round_panel(Rect2(width - size.x - 52.0, 22, size.x + 24.0, 34), PANEL, 12)
+	_label(marker, Vector2(width - size.x - 40.0, 44), 14, color, true)
 	var action: String = _local.action
 	if _snapshot.get("fleet_ids", []).size() > 1:
 		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]

@@ -884,6 +884,24 @@ class Simulation:
                 return dict(msg, type="select_ship", ship_id=toks[1])
         return None
 
+    def _step_watch_officers(self, events):
+        for ship in self.ships.values():
+            def refresh_this(s=ship):
+                s.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures, self.gravity_sources)
+
+            planned = ship.watch_officers.step_plan(self.tick, ship, self)
+            for act in planned:
+                akind = act["kind"]
+                if akind == "engineering":
+                    ship.apply_engineering(self.tick, act["action"], act["params"], None, refresh_this)
+                elif akind == "ops":
+                    ship.apply_ops(self.tick, act["action"], act["params"], None, events, self, refresh_this)
+                elif akind == "command":
+                    ship.apply_command(self.tick, act["action"], act["params"], None, events, self, refresh_this)
+                elif akind == "helm_watch_assist":
+                    ship.assist.engage(act["mode"], act.get("target_id"), max_ticks=0)
+                events.append(ship.event(self.tick, "watch_officer_action", seat=act["seat"], extra={"summary": act["summary"]}))
+
     def _step_tethers(self):
         for ship in self.ships.values():
             ship.pending_tether_force = ZERO
@@ -1039,6 +1057,7 @@ class Simulation:
             for ship in self.ships.values():
                 ship.draft_plans.pop(s, None)
 
+        self._step_watch_officers(events)
         self._step_tethers()
         multi = len(self.ships) > 1
         for sid, ship in self.ships.items():
@@ -1155,6 +1174,33 @@ class Simulation:
                     if ack: ack.update(status="denied", reason=err)
                 else:
                     events.append(ship.event(self.tick, "policy_change", session=act["session"], seat="ops", extra={"action": act["action"]}))
+            elif kind == "command":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = ship.apply_command(self.tick, act["action"], act["params"], act["session"], events, self, refresh_this)
+                if err:
+                    if ack: ack.update(status="denied", reason=err)
+                else:
+                    events.append(ship.event(self.tick, "command_action", session=act["session"], seat="command", extra={"action": act["action"]}))
+            elif kind == "watch_officer":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                try:
+                    res = ship.watch_officers.configure(act["seat"], act["enabled"], act.get("doctrine"))
+                except ValueError as err:
+                    if ack: ack.update(status="denied", reason=str(err))
+                else:
+                    mode_s = f"ON ({res['doctrine']})" if res["enabled"] else "OFF"
+                    ship.add_alert(self.tick, "INFO", "watch_officer", f"Watch-Officer {act['seat'].upper()} -> {mode_s}")
+                    events.append(ship.event(self.tick, "watch_officer_changed", session=act["session"], extra={
+                        "target_seat": act["seat"], "enabled": res["enabled"], "doctrine": res["doctrine"],
+                    }))
+            elif kind == "seat_claimed":
+                c_seat = act["seat"]
+                prior = ship.watch_officers.on_human_claim(c_seat)
+                if c_seat == "helm" and ship.fleet_order == "MANUAL":
+                    ship.assist.abort("human_claim")
+                if prior:
+                    ship.add_alert(self.tick, "INFO", "watch_officer_yielded", f"{c_seat.upper()} Watch-Officer yielded to human")
+                    events.append(ship.event(self.tick, "watch_officer_yielded", session=act["session"], seat=c_seat, extra={"doctrine": prior}))
             elif kind == "dock_latch":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 ok, reason = ship.docking.try_latch(ship.motion)

@@ -8,7 +8,7 @@ from ..hulls import VALID_LOADOUTS
 from ..theater import VALID_THEATER_SECTORS
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
-VALID_SEATS = frozenset({"helm", "engineering", "ops"})
+VALID_SEATS = frozenset({"helm", "engineering", "ops", "command"})
 VALID_OBJECTIVES = frozenset({
     "beacon_dwell",
     "dock_or_abort",

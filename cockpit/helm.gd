@@ -8,6 +8,7 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
+const CommandPanel = preload("res://command_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
@@ -22,6 +23,7 @@ var _shipos: Control
 var _engineering: Control
 var _calibration: Control
 var _ops: Control
+var _command: Control
 var _helm_nav: Control
 var _helm_plot: Control
 var _dock_scope: Control
@@ -120,6 +122,19 @@ func _ready() -> void:
 	)
 	shipos_layer.add_child(_ops)
 
+	_command = CommandPanel.new()
+	_command.position = Vector2(568, 102)
+	_command.seat_toggle_requested.connect(func(seat: String, claim: bool) -> void:
+		_send("claim" if claim else "release", {"seat": seat})
+	)
+	_command.command_requested.connect(func(act: String, p: Dictionary) -> void:
+		_send("command", {"action": act, "params": p}, _key_id)
+	)
+	_command.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void:
+		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
+	)
+	shipos_layer.add_child(_command)
+
 	_helm_nav = HelmNavPanel.new()
 	_helm_nav.heading_requested.connect(func(hdg: float, pit: float, rol: float) -> void:
 		_pilot.clear_demand()
@@ -162,7 +177,7 @@ func _ready() -> void:
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
 	for pair in [
-		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["SHIPOS", "shipos"],
+		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["SHIPOS", "shipos"],
 		["HOTAS", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
 	]:
 		var btn := Button.new()
@@ -196,6 +211,8 @@ func _ready() -> void:
 			_engineering.visible = true
 		elif _station == "ops":
 			_ops.visible = true
+		elif _station == "command":
+			_command.visible = true
 		_layout_companion_panels()
 	_layout_cic_panels()
 	if options.has("token"):
@@ -226,6 +243,8 @@ func _ready() -> void:
 		_key_script.assist_requested.connect(_send_assist)
 		_key_script.engineering_requested.connect(func(act: String, p: Dictionary) -> void: _send("engineering", {"action": act, "params": p}))
 		_key_script.ops_requested.connect(func(act: String, p: Dictionary) -> void: _send("ops", {"action": act, "params": p}))
+		_key_script.command_requested.connect(func(act: String, p: Dictionary) -> void: _send("command", {"action": act, "params": p}))
+		_key_script.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void: _send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}))
 		_key_script.standby_requested.connect(func(pol: String) -> void: _send("eng_policy", {"policy": pol}))
 		_key_script.chat_requested.connect(func(txt: String) -> void: _send("chat", {"text": txt}))
 		_key_script.phrase_requested.connect(func(line: String) -> void: _send("phrase_draft", {"line": line}))
@@ -283,6 +302,8 @@ func _process(_delta: float) -> void:
 		_engineering.update_state(_buffer.latest)
 	if _ops != null and not _buffer.latest.is_empty():
 		_ops.update_state(_buffer.latest)
+	if _command != null and not _buffer.latest.is_empty():
+		_command.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
 	_sync_cic_panels()
@@ -317,6 +338,10 @@ func _input(event: InputEvent) -> void:
 			return
 		if raw_code == KEY_F7 and _link.version >= 2 and _ops != null:
 			_toggle_station_panel("ops")
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F12 and _link.version >= 2 and _command != null:
+			_toggle_station_panel("command")
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F4 and _link.version >= 2 and _link.online:
@@ -750,22 +775,39 @@ func _layout_cic_panels() -> void:
 		if _engineering != null:
 			var esz := _engineering.get_combined_minimum_size()
 			_engineering.position = Vector2(maxf(256.0, vp.x - esz.x - 18.0), drawer_y)
+		if _command != null:
+			var csz := _command.get_combined_minimum_size()
+			_command.position = Vector2(maxf(256.0, vp.x - csz.x - 18.0), drawer_y)
 	if _cic_dock != null:
-		var cx_dock := (minf(vp.x * 0.42, 468.0) - 148.0) if vp.x >= 1100.0 else maxf(220.0, vp.x * 0.5 - 148.0)
-		_cic_dock.position = Vector2(maxf(224.0, cx_dock), 66.0)
+		var cx_dock := (minf(vp.x * 0.42, 468.0) - 166.0) if vp.x >= 1100.0 else maxf(218.0, vp.x * 0.5 - 166.0)
+		_cic_dock.position = Vector2(maxf(218.0, cx_dock), 66.0)
 
 
 func _toggle_station_panel(which: String) -> void:
 	if which == "ops" and _ops != null:
 		var next_vis := not _ops.visible
 		_ops.visible = next_vis
-		if next_vis and _engineering != null:
-			_engineering.visible = false
+		if next_vis:
+			if _engineering != null:
+				_engineering.visible = false
+			if _command != null:
+				_command.visible = false
 	elif which == "engineering" and _engineering != null:
 		var next_vis := not _engineering.visible
 		_engineering.visible = next_vis
-		if next_vis and _ops != null:
-			_ops.visible = false
+		if next_vis:
+			if _ops != null:
+				_ops.visible = false
+			if _command != null:
+				_command.visible = false
+	elif which == "command" and _command != null:
+		var next_vis := not _command.visible
+		_command.visible = next_vis
+		if next_vis:
+			if _ops != null:
+				_ops.visible = false
+			if _engineering != null:
+				_engineering.visible = false
 	_layout_cic_panels()
 	_sync_cic_panels()
 
@@ -775,7 +817,7 @@ func _sync_cic_panels() -> void:
 		return
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
 	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
-	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible)
+	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible)
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
@@ -795,6 +837,8 @@ func _sync_cic_panels() -> void:
 			active = _engineering.visible
 		elif tag == "ops" and _ops != null:
 			active = _ops.visible
+		elif tag == "cmd" and _command != null:
+			active = _command.visible
 		elif tag == "shipos" and _shipos != null:
 			active = _shipos.visible
 		elif tag == "hotas" and _calibration != null:
@@ -819,6 +863,9 @@ func _handle_dock_action(tag: String) -> void:
 		"ops":
 			if _link.version >= 2 and _ops != null:
 				_toggle_station_panel("ops")
+		"cmd":
+			if _link.version >= 2 and _command != null:
+				_toggle_station_panel("command")
 		"shipos":
 			if _shipos != null:
 				_shipos.toggle_open()
@@ -841,9 +888,9 @@ func _handle_dock_action(tag: String) -> void:
 
 
 func _layout_companion_panels() -> void:
-	if _station not in ["engineering", "ops"]:
+	if _station not in ["engineering", "ops", "command"]:
 		return
-	var panel: Control = _engineering if _station == "engineering" else _ops
+	var panel: Control = _engineering if _station == "engineering" else (_ops if _station == "ops" else _command)
 	if panel == null:
 		return
 	var vp := get_viewport().get_visible_rect().size

@@ -13,7 +13,9 @@ HELP_TEXT = (
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
     "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | "
     "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
-    "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
+    "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
+    "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
+    "watch <seat> <on|off> [conservative|aggressive|stealth]"
 )
 
 
@@ -268,6 +270,29 @@ def parse_line(line):
         if len(args) == 2:
             p["code"] = args[1]
         return ("ops", {"action": "set_iff", "params": p}, "ops")
+    if cmd == "alert" and len(args) == 1:
+        cond = args[0].upper()
+        if cond not in ("GREEN", "YELLOW", "RED"):
+            raise ValueError("invalid_shipos_args")
+        return ("command", {"action": "battle_stations", "params": {"condition": cond}}, "command")
+    if cmd == "dcprio" and len(args) == 1:
+        return ("command", {"action": "dc_priority", "params": {"deck": None if args[0].lower() in ("none", "clear") else args[0].lower()}}, "command")
+    if cmd == "hail" and len(args) >= 2:
+        msg_txt = " ".join(args[1:])[:140]
+        return ("command", {"action": "hail", "params": {"target_id": args[0], "text": msg_txt}}, "command")
+    if cmd == "override" and len(args) == 2:
+        t_seat = args[0].lower()
+        val = {"on": True, "off": False}.get(args[1].lower())
+        if t_seat not in ("engineering", "ops") or val is None:
+            raise ValueError("invalid_shipos_args")
+        return ("command", {"action": "override_delegate", "params": {"seat": t_seat, "enabled": val}}, "command")
+    if cmd == "watch" and len(args) in (2, 3):
+        w_seat = args[0].lower()
+        val = {"on": True, "off": False}.get(args[1].lower())
+        doc = args[2].upper() if len(args) == 3 else "CONSERVATIVE"
+        if w_seat not in ("helm", "engineering", "ops", "command") or val is None or doc not in ("CONSERVATIVE", "AGGRESSIVE", "STEALTH"):
+            raise ValueError("invalid_shipos_args")
+        return ("watch_officer", {"seat": w_seat, "enabled": val, "doctrine": doc}, None)
     raise ValueError("unknown_shipos_command")
 
 
@@ -652,7 +677,7 @@ def format_status(snapshot):
     sec_str = f" | SECTOR {snapshot.get('sector_id')}" if snapshot.get("theater_enabled") else ""
     lines = [
         f"SHIP {snapshot['ship_id']} ({snapshot.get('hull_id', 'lab_ship')}/{snapshot.get('loadout_id', 'standard')}) | SCENARIO {snapshot['fixture']}{sec_str} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s) | CR {snapshot.get('credits', 0)}",
-        f"SEATS {seats} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
+        f"SEATS {seats} | ALERT {snapshot.get('alert_condition', 'GREEN')} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
         f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
         f"ATMO {atmo_str} | {juice_str}",

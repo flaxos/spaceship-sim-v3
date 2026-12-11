@@ -2,7 +2,7 @@
   "scenario_id": "skirmish_pvp_01",
   "title": "Belt Skirmish · Multi-Ship Fog-of-War & Fixed-Railgun Duel",
   "seed": 6,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
   "continuous_save": true,
   "ships": [
     {

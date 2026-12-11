@@ -55,6 +55,8 @@ V2_EXTRA_FIELDS = {
     "loadout": frozenset({"loadout_id"}),
     "select_ship": frozenset({"ship_id"}),
     "ops": frozenset({"action", "params"}),
+    "command": frozenset({"action", "params"}),
+    "watch_officer": frozenset({"seat", "enabled", "doctrine"}),
     "alert_ack": frozenset({"target"}),
 }
 V2_OPTIONAL_FIELDS = {
@@ -280,9 +282,16 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "select_ship":
             if not _valid_identity(record["ship_id"]):
                 return "invalid_ship"
-        elif message_type in ("engineering", "ops"):
+        elif message_type in ("engineering", "ops", "command"):
             if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
                 return "invalid_action"
+        elif message_type == "watch_officer":
+            if not _valid_identity(record["seat"]) or record["seat"].lower() not in ("helm", "engineering", "ops", "command"):
+                return "invalid_seat"
+            if not isinstance(record["enabled"], bool):
+                return "invalid_watch_officer"
+            if not _valid_identity(record["doctrine"]) or record["doctrine"].upper() not in ("CONSERVATIVE", "AGGRESSIVE", "STEALTH"):
+                return "invalid_doctrine"
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"

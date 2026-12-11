@@ -38,5 +38,5 @@
     "cm_racks": 12,
     "tether_winch": 0
   },
-  "enabled_seats": ["helm", "engineering", "ops"]
+  "enabled_seats": ["helm", "engineering", "ops", "command"]
 }

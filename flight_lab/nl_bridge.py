@@ -79,6 +79,9 @@ def summarize_bridge_context(snap):
         "pending_comms_count": len(snap.get("pending_comms", ())),
         "fleet_ids": list(snap.get("fleet_ids", ())),
         "fleet_order": snap.get("fleet_order"),
+        "alert_condition": snap.get("alert_condition", "GREEN"),
+        "dc_priority_deck": snap.get("dc_priority_deck"),
+        "watch_officers": snap.get("watch_officers", {}),
         "unread_alerts": unread_alerts,
         "tracks": visible_tracks,
     }

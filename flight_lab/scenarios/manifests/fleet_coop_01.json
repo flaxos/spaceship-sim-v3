@@ -2,7 +2,7 @@
   "scenario_id": "fleet_coop_01",
   "title": "Belt Fleet Coop · Escort & Heavy Tug Salvage Response",
   "seed": 5,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
   "continuous_save": true,
   "ships": [
     {

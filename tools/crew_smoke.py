@@ -144,6 +144,66 @@ def run_crew_smoke(godot, output):
     }
 
 
+def run_command_watch_smoke(godot, output):
+    folder = output / "command_watch"
+    folder.mkdir(parents=True, exist_ok=True)
+    server_trace = folder / "server.jsonl"
+    token = "cmdwatch25"
+
+    helm_script = entry() + [
+        {"wait": {"alert_condition": "RED"}, "marker": "saw_cmd_red"},
+        {"wait": {"watch_officers.ops.active": True, "sensor_mode": "ACTIVE"}, "marker": "saw_watch_active"},
+        {"wait": {"watch_officers.ops.active": False, "role": "pilot"}, "marker": "saw_watch_yield"},
+        {"after_ms": 200, "quit": True},
+    ]
+    cmd_script = [
+        {"wait": {"role": "observer", "online": True}},
+        {"wait": {"armed": True}, "seat": {"action": "claim", "seat": "command"}},
+        {"wait": {"role": "command"}, "marker": "cmd_claimed"},
+        {"command": {"action": "battle_stations", "params": {"condition": "RED"}}},
+        {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
+        {"wait": {"watch_officers.ops.active": True, "sensor_mode": "ACTIVE"}, "marker": "wo_ops_active"},
+        {"seat": {"action": "release", "seat": "command"}},
+        {"wait": {"role": "observer"}},
+        {"seat": {"action": "claim", "seat": "ops"}},
+        {"wait": {"role": "ops", "watch_officers.ops.active": False}, "marker": "wo_ops_yielded"},
+        {"after_ms": 200, "quit": True},
+    ]
+    (folder / "helm_keys.json").write_text(json.dumps(helm_script, indent=2), encoding="utf-8")
+    (folder / "cmd_keys.json").write_text(json.dumps(cmd_script, indent=2), encoding="utf-8")
+
+    server_cmd = [
+        sys.executable, "-m", "flight_lab.server",
+        "--scenario", "encounter_01", "--crew", "--wire-v3", "--join-token", token,
+        "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
+    ]
+    env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
+    print("Running crew-smoke (Helm + Command Watch-Officer & human yield)", flush=True)
+    with running(server_cmd, folder / "server.log") as srv:
+        port = _wait_for_port(folder / "server.log", srv)
+        helm_cmd = [
+            godot, "--headless", "--path", str(ROOT / "cockpit"),
+            "--", "--port", str(port), "--fps", "60", "--station", "helm",
+            "--token", token, "--key-script", str(folder / "helm_keys.json"), "--trace", str(folder / "helm.jsonl"),
+        ]
+        cmd_cmd = [
+            godot, "--headless", "--path", str(ROOT / "cockpit"),
+            "--", "--port", str(port), "--fps", "60", "--station", "command",
+            "--token", token, "--key-script", str(folder / "cmd_keys.json"), "--trace", str(folder / "cmd.jsonl"),
+        ]
+        with running(helm_cmd, folder / "helm.log", env) as p_h, running(cmd_cmd, folder / "cmd.log", env) as p_c:
+            if p_h.wait(timeout=45):
+                raise RuntimeError(f"Helm command_watch failed; see {folder / 'helm.log'}")
+            if p_c.wait(timeout=45):
+                raise RuntimeError(f"Command command_watch failed; see {folder / 'cmd.log'}")
+    for name in ("helm.log", "cmd.log"):
+        if "SCRIPT ERROR" in (folder / name).read_text(encoding="utf-8"):
+            raise ValueError(f"{name} reported script errors")
+    replayed = replay(server_trace)
+    shared = _compare_shared_public_truth(folder / "helm.jsonl", folder / "cmd.jsonl")
+    return {"ticks": replayed, "shared_displayed_revisions": shared}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
@@ -155,6 +215,7 @@ def main():
         "sha": __import__("subprocess").check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "clean_worktree": not __import__("subprocess").check_output(["git", "status", "--porcelain"], cwd=ROOT),
         "crew": run_crew_smoke(args.godot, output),
+        "command_watch": run_command_watch_smoke(args.godot, output),
     }
     (output / "summary.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(res, indent=2))

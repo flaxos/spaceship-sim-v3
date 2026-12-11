@@ -20,6 +20,7 @@ from .stations import StationManager
 from .subsystems import SUBSYSTEM_KEYS, SubsystemSet
 from .systems import DriveBank, ShipSystems
 from .tether import TetherController
+from .watch_officer import WatchOfficerRoster
 from .wire import VERSION_V2
 
 HZ = 60
@@ -203,6 +204,11 @@ class ShipActor:
         self.fleet_order = "MANUAL"
         self.fleet_order_target = None
         self.target_subsystem = None
+        self.alert_condition = str(ship_cfg.get("alert_condition", "GREEN")).upper()
+        if self.alert_condition not in ("GREEN", "YELLOW", "RED"):
+            self.alert_condition = "GREEN"
+        self.dc_priority_deck = None
+        self.watch_officers = WatchOfficerRoster(self.pilot.enabled_seats)
 
         self.requested = 0.0
         self.available, _, _ = self.systems.available_limits(DT)
@@ -668,6 +674,89 @@ class ShipActor:
         self.crew_changes.append({"tick": tick, "seat": "ops", "session": session, "action": action})
         return None
 
+    def apply_command(self, tick, action, params, session, events, world, refresh_cb):
+        ev_out = events if events is not None else []
+        try:
+            if action == "battle_stations":
+                cond = str(params["condition"]).upper()
+                if cond not in ("GREEN", "YELLOW", "RED"):
+                    return f"unknown_alert_condition:{cond}"
+                self.alert_condition = cond
+                sev = "CRITICAL" if cond == "RED" else ("WARNING" if cond == "YELLOW" else "INFO")
+                self.add_alert(tick, sev, "battle_stations", f"Condition {cond} ordered by Command")
+                ev_out.append(self.event(tick, "alert_condition_changed", session=session, seat="command", extra={"alert_condition": cond}))
+            elif action == "dc_priority":
+                raw = params.get("deck")
+                if raw is None or str(raw).lower() in ("", "none", "clear"):
+                    self.dc_priority_deck = None
+                    self.add_alert(tick, "INFO", "dc_priority", "Command cleared DC deck priority")
+                else:
+                    dk = str(raw).lower()
+                    if dk not in self.compartments.compartments:
+                        return f"unknown_deck:{dk}"
+                    self.dc_priority_deck = dk
+                    self.compartments.send_dc(dk)
+                    self.add_alert(tick, "INFO", "dc_priority", f"Command prioritized DC -> {dk.upper()}")
+                ev_out.append(self.event(tick, "dc_priority_changed", session=session, seat="command", extra={"deck": self.dc_priority_deck}))
+            elif action == "set_iff":
+                return self.apply_ops(tick, "set_iff", params, session, ev_out, world, refresh_cb)
+            elif action == "hail":
+                tgt_id = str(params.get("target_id") or "")
+                txt = " ".join(str(params.get("text") or "").split())[:140]
+                if not txt:
+                    return "empty_hail"
+                tgt_ship = world.ships.get(tgt_id)
+                if getattr(world, "comms_delay", False) and tgt_id:
+                    world.enqueue_comms(
+                        "chat" if tgt_ship is not None else "relay_chat",
+                        self.ship_id,
+                        tgt_id,
+                        {"session": session, "seat": "command", "text": f"HAIL: {txt}"},
+                        summary=f"HAIL -> {tgt_id.upper()}",
+                        events=ev_out,
+                    )
+                elif tgt_ship is not None and tgt_ship.ship_id != self.ship_id:
+                    tgt_ship.chat_seq += 1
+                    tgt_ship.chat_log.append({
+                        "id": tgt_ship.chat_seq, "tick": tick, "session": session,
+                        "seat": "command", "text": f"[HAIL {self.ship_id.upper()}] {txt}",
+                    })
+                    if len(tgt_ship.chat_log) > 24:
+                        tgt_ship.chat_log.pop(0)
+                    tgt_ship.add_alert(tick, "INFO", "hail_received", f"Hail from {self.ship_id.upper()}: {txt[:48]}")
+                self.chat_seq += 1
+                self.chat_log.append({
+                    "id": self.chat_seq, "tick": tick, "session": session,
+                    "seat": "command", "text": f"HAIL->{tgt_id.upper() or 'ALL'}: {txt}",
+                })
+                if len(self.chat_log) > 24:
+                    self.chat_log.pop(0)
+                ev_out.append(self.event(tick, "hail_sent", session=session, seat="command", extra={"target_id": tgt_id, "text": txt}))
+            elif action == "override_delegate":
+                t_seat = str(params.get("seat", "")).lower()
+                enabled = bool(params.get("enabled", False))
+                if t_seat not in ("engineering", "ops") or t_seat not in self.pilot.seats:
+                    return f"invalid_override_seat:{t_seat}"
+                if enabled and self.pilot.seats.get(t_seat) is not None:
+                    return "seat_claimed_by_human"
+                self.pilot.command_overrides[t_seat] = enabled
+                self.add_alert(tick, "INFO", "override_delegate", f"Command {t_seat.upper()} override {'ACTIVE' if enabled else 'RELEASED'}")
+                ev_out.append(self.event(tick, "override_delegate_changed", session=session, seat="command", extra={"target_seat": t_seat, "enabled": enabled}))
+            elif action == "set_watch_officer":
+                st = str(params.get("seat", "")).lower()
+                en = bool(params.get("enabled", False))
+                doc = params.get("doctrine")
+                res = self.watch_officers.configure(st, en, doc)
+                ev_out.append(self.event(tick, "watch_officer_changed", session=session, seat="command", extra={
+                    "target_seat": st, "enabled": res["enabled"], "doctrine": res["doctrine"],
+                }))
+            else:
+                return f"unknown_command_action:{action}"
+        except (KeyError, TypeError, ValueError) as err:
+            return str(err)
+        self.crew_changes.append({"tick": tick, "seat": "command", "session": session, "action": action})
+        return None
+
     def execute_draft(self, tick, session, draft, events, world, default_target_id, refresh_cb):
         held = self.pilot.held_seats(session)
         for item in draft["actions"]:
@@ -908,6 +997,14 @@ class ShipActor:
             and self.fleet_order != "MANUAL"
             and not self.subsystems.mission_kill()
         )
+        ai_helm_watch = (
+            not self.docking.latched
+            and self.pilot.owner is None
+            and self.fleet_order == "MANUAL"
+            and self.watch_officers.is_active("helm")
+            and not self.subsystems.mission_kill()
+        )
+        ai_piloted = ai_wingman or ai_helm_watch
         if self.docking.latched:
             self.requested = 0.0
             self.delivered = 0.0
@@ -917,8 +1014,8 @@ class ShipActor:
             self.docking.hold_latched_pose(self.motion, DT)
             self.systems.step_after_forces(DT, 0.0, 0.0, accel_g=0.0)
             reasons = ["docked_latched"]
-        elif self.pilot.armed or ai_wingman:
-            if ai_wingman or self.assist.mode != "MANUAL":
+        elif self.pilot.armed or ai_piloted:
+            if ai_piloted or self.assist.mode != "MANUAL":
                 target_state = self.tracks.get(self.assist.target_id) if self.assist.target_id else None
                 arr_rad = 120.0 if (ai_wingman and self.fleet_order == "ESCORT") else float(
                     self.manifest["objective"].get("radius_m", self.manifest["objective"].get("safe_radius_m", 25.0))
@@ -938,7 +1035,7 @@ class ShipActor:
                     if ai_wingman:
                         self.fleet_order = "MANUAL"
                         self.fleet_order_target = None
-                    elif assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout", "no_gravity_source"):
+                    elif not ai_helm_watch and assist_ev in ("insufficient_fuel", "thermal_trip", "power_unavailable", "target_lost", "timeout", "no_gravity_source"):
                         self.pilot.latch(tick, assist_ev)
             else:
                 req_throttle = self.pilot.throttle
@@ -1239,9 +1336,10 @@ class ShipActor:
             "transit_gates": world.transit_gates_for(self) if hasattr(world, "transit_gates_for") else [],
             "fleet_order": self.fleet_order,
             "fleet_order_target": self.fleet_order_target,
-            "iff_mode": self.iff_mode,
-            "iff_code": self.iff_code,
-            "iff_compromised": bool(self.iff_compromised),
+            "alert_condition": self.alert_condition,
+            "dc_priority_deck": self.dc_priority_deck,
+            "command_overrides": dict(self.pilot.command_overrides),
+            "watch_officers": self.watch_officers.snapshot_dict(self.pilot.seats),
             "comms_delay": bool(world.comms_delay),
             "pending_comms": world.visible_comms_for(self.ship_id),
         }
@@ -1345,6 +1443,10 @@ class ShipActor:
             "active_patch": dict(self.systems.active_patch) if self.systems.active_patch else None,
             "fleet_order": self.fleet_order,
             "fleet_order_target": self.fleet_order_target,
+            "alert_condition": self.alert_condition,
+            "dc_priority_deck": self.dc_priority_deck,
+            "command_overrides": dict(self.pilot.command_overrides),
+            "watch_officers": self.watch_officers.export_state(),
             "completed_contracts": list(self.sector.completed_contracts),
             "active_contract_id": self.sector.active_contract_id,
             "contracts": self.sector.contracts,
@@ -1421,6 +1523,16 @@ class ShipActor:
             self.compartments.restore_state(data["compartments"])
         self.fleet_order = str(data.get("fleet_order", "MANUAL"))
         self.fleet_order_target = data.get("fleet_order_target")
+        if "alert_condition" in data and str(data["alert_condition"]).upper() in ("GREEN", "YELLOW", "RED"):
+            self.alert_condition = str(data["alert_condition"]).upper()
+        if "dc_priority_deck" in data:
+            self.dc_priority_deck = data["dc_priority_deck"]
+        if isinstance(data.get("command_overrides"), dict):
+            for k in ("engineering", "ops"):
+                if k in data["command_overrides"]:
+                    self.pilot.command_overrides[k] = bool(data["command_overrides"][k])
+        if isinstance(data.get("watch_officers"), dict):
+            self.watch_officers.restore_state(data["watch_officers"])
         self.systems.set_bus_split(data["bus_split"])
         self.systems.pd_ammo = int(data["pd_ammo"])
         self.systems.pd_capacitor_mj = float(data.get("pd_capacitor_mj", self.systems.pd_capacitor_mj))

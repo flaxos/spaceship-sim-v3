@@ -698,5 +698,41 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._hull_bastion.visible and not fv._hull_kestrel.visible and not fv._hull_morrigan.visible,
 		"FlightView toggles exterior hull meshes cleanly across all 6 hull classes")
 
+	# Sprint 25 checks: 4th Command role acceptance, CommandPanel signals & Watch-Officer state
+	var link_cmd := LocalLink.new()
+	_check(link_cmd._record('{"v":2,"type":"hello","epoch":"e2","session":"s2","tick":0,"revision":0,"role":"observer","fixture":"encounter_01","seed":2,"held_seats":[],"enabled_seats":["helm","engineering","ops","command"],"solo_mode":false,"auth_required":false}'),
+		"LocalLink accepts 4-seat v2 hello")
+	_check(link_cmd._record('{"v":2,"type":"snapshot","epoch":"e2","session":"s2","tick":6,"revision":6,"sim_time_s":0.1,"fixture":"encounter_01","seed":2,"role":"command","ship_id":"lab_ship","position_m":[0,0,0],"velocity_mps":[0,0,0],"q":[1,0,0,0],"rate_rad_s":[0,0,0],"beacon_id":"b","beacon_position_m":[10,0,0],"beacon_velocity_mps":[0,0,0],"mode":"manual","armed":false,"neutral_ready":false,"last_applied_seq":null,"owner":null,"requested":0,"available":1,"delivered":0,"delivered_n":0,"rcs_requested":[0,0,0],"rcs_delivered_n":[0,0,0],"drive_s":100,"rcs_s":50,"reasons":[],"range_m":10,"closing_mps":0,"speed_mps":0,"dwell_ticks":0,"finished":false}'),
+		"LocalLink accepts v2 command role cleanly")
+	var cmd_panel := preload("res://command_panel.gd").new()
+	root.add_child(cmd_panel)
+	var cmd_seen := {"act": "", "wo_seat": "", "wo_doc": ""}
+	cmd_panel.command_requested.connect(func(a: String, _p: Dictionary) -> void: cmd_seen.act = a)
+	cmd_panel.watch_officer_requested.connect(func(st: String, _en: bool, doc: String) -> void:
+		cmd_seen.wo_seat = st
+		cmd_seen.wo_doc = doc
+	)
+	cmd_panel.update_state({
+		"held_seats": ["command"],
+		"seat_owners": {"helm": null, "engineering": null, "ops": "s_ops", "command": "s_cmd"},
+		"alert_condition": "RED",
+		"dc_priority_deck": "reactor",
+		"iff_mode": "MERCHANT",
+		"command_overrides": {"engineering": true, "ops": false},
+		"watch_officers": {
+			"helm": {"enabled": false, "doctrine": "CONSERVATIVE", "active": false, "last_action": ""},
+			"engineering": {"enabled": true, "doctrine": "STEALTH", "active": true, "last_action": "retract_radiators"},
+			"ops": {"enabled": false, "doctrine": "AGGRESSIVE", "active": false, "last_action": "HUMAN"},
+			"command": {"enabled": false, "doctrine": "CONSERVATIVE", "active": false, "last_action": ""},
+		},
+	})
+	_check("RED" in cmd_panel._status_lbl.text and "WO:1" in cmd_panel._status_lbl.text and cmd_panel._wo_rows["engineering"].tog.text == "AI ON" and cmd_panel._wo_rows["ops"].st.text == "HUMAN",
+		"CommandPanel updates alert condition, override, and per-seat Watch-Officer status")
+	cmd_panel._alert_btns["YELLOW"].pressed.emit()
+	cmd_panel._wo_rows["helm"].doc.pressed.emit()
+	_check(cmd_seen.act == "battle_stations" and cmd_seen.wo_seat == "helm" and cmd_seen.wo_doc == "AGGRESSIVE",
+		"CommandPanel emits command_requested and watch_officer_requested cleanly")
+	cmd_panel.queue_free()
+
 	await process_frame
 	fv.queue_free()

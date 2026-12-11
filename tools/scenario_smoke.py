@@ -12,17 +12,18 @@ from .crew_smoke import _wait_for_port
 from .flight_smoke import ROOT, entry, press, read_rows, run_keys, running
 
 
-def _compare_three_clients(helm_trace, eng_trace, ops_trace):
+def _compare_four_clients(helm_trace, eng_trace, ops_trace, cmd_trace):
     h = {int(r["revision"]): r for r in read_rows(helm_trace) if r["event"] == "display"}
     e = {int(r["revision"]): r for r in read_rows(eng_trace) if r["event"] == "display"}
     o = {int(r["revision"]): r for r in read_rows(ops_trace) if r["event"] == "display"}
-    common = sorted(set(h) & set(e) & set(o))
+    c = {int(r["revision"]): r for r in read_rows(cmd_trace) if r["event"] == "display"}
+    common = sorted(set(h) & set(e) & set(o) & set(c))
     if not common:
-        raise ValueError("3-seat clients shared zero displayed revisions")
+        raise ValueError("4-seat clients shared zero displayed revisions")
     for rev in common:
-        for f in ("position_m", "velocity_mps", "q", "policy", "sensor_mode", "seat_owners", "reactor_cap"):
-            if not (h[rev][f] == e[rev][f] == o[rev][f]):
-                raise ValueError(f"3-seat divergence at rev {rev} {f}")
+        for f in ("position_m", "velocity_mps", "q", "policy", "sensor_mode", "seat_owners", "reactor_cap", "alert_condition"):
+            if not (h[rev][f] == e[rev][f] == o[rev][f] == c[rev][f]):
+                raise ValueError(f"4-seat divergence at rev {rev} {f}")
     return len(common)
 
 
@@ -81,8 +82,17 @@ def check_encounter_three_seats(godot, output):
         {"wait": {"finished": True}, "marker": "ops_victory"},
         {"after_ms": 200, "quit": True},
     ]
+    cmd_script = [
+        {"wait": {"role": "observer", "online": True}},
+        {"wait": {"armed": True}, "seat": {"action": "claim", "seat": "command"}},
+        {"wait": {"role": "command"}, "marker": "cmd_claimed"},
+        {"command": {"action": "battle_stations", "params": {"condition": "RED"}}},
+        {"wait": {"alert_condition": "RED"}, "marker": "cmd_alert_red"},
+        {"wait": {"finished": True}, "marker": "cmd_victory"},
+        {"after_ms": 200, "quit": True},
+    ]
 
-    for name, data in [("helm_keys.json", helm_script), ("eng_keys.json", eng_script), ("ops_keys.json", ops_script)]:
+    for name, data in [("helm_keys.json", helm_script), ("eng_keys.json", eng_script), ("ops_keys.json", ops_script), ("cmd_keys.json", cmd_script)]:
         (folder / name).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     server_cmd = [
@@ -91,7 +101,7 @@ def check_encounter_three_seats(godot, output):
         "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
     ]
     env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
-    print("Running scenario-smoke (3-seat encounter_01 via flight_lab.host)", flush=True)
+    print("Running scenario-smoke (4-seat encounter_01 via flight_lab.host)", flush=True)
 
     with running(server_cmd, folder / "server.log") as srv:
         port = _wait_for_port(folder / "server.log", srv)
@@ -100,6 +110,7 @@ def check_encounter_three_seats(godot, output):
             ("helm", "helm_keys.json", "helm.jsonl", "helm.log"),
             ("engineering", "eng_keys.json", "eng.jsonl", "eng.log"),
             ("ops", "ops_keys.json", "ops.jsonl", "ops.log"),
+            ("command", "cmd_keys.json", "cmd.jsonl", "cmd.log"),
         ]:
             cmd = [
                 godot, "--headless", "--path", str(ROOT / "cockpit"),
@@ -107,12 +118,12 @@ def check_encounter_three_seats(godot, output):
                 "--token", token, "--key-script", str(folder / kf), "--trace", str(folder / tf),
             ]
             procs.append((st, lf, running(cmd, folder / lf, env)))
-        with procs[0][2] as p0, procs[1][2] as p1, procs[2][2] as p2:
-            for name, p in [("helm", p0), ("engineering", p1), ("ops", p2)]:
+        with procs[0][2] as p0, procs[1][2] as p1, procs[2][2] as p2, procs[3][2] as p3:
+            for name, p in [("helm", p0), ("engineering", p1), ("ops", p2), ("command", p3)]:
                 if p.wait(timeout=45):
-                    raise RuntimeError(f"3-seat {name} failed; see {folder}/{name}.log")
+                    raise RuntimeError(f"4-seat {name} failed; see {folder}/{name}.log")
 
-    for lf in ("helm.log", "eng.log", "ops.log"):
+    for lf in ("helm.log", "eng.log", "ops.log", "cmd.log"):
         if "SCRIPT ERROR" in (folder / lf).read_text(encoding="utf-8"):
             raise ValueError(f"{lf} reported script errors")
 
@@ -120,7 +131,7 @@ def check_encounter_three_seats(godot, output):
     rows = read_rows(server_trace)
     if rows[-1]["snapshot"]["outcome"] != "VICTORY":
         raise ValueError(f"encounter did not reach VICTORY: {rows[-1]['snapshot']['outcome']}")
-    shared = _compare_three_clients(folder / "helm.jsonl", folder / "eng.jsonl", folder / "ops.jsonl")
+    shared = _compare_four_clients(folder / "helm.jsonl", folder / "eng.jsonl", folder / "ops.jsonl", folder / "cmd.jsonl")
     parity = check_playback(godot, server_trace, output, tag="encounter-playback")
     return {
         "ticks": replayed,

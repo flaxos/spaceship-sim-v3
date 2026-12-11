@@ -15,6 +15,7 @@ class StationManager:
         self.solo_mode = solo_mode
         self.join_token = join_token
         self.seats = {seat: None for seat in self.enabled_seats}
+        self.command_overrides = {"engineering": False, "ops": False}
         self.authenticated = shared_authenticated if shared_authenticated is not None else set()
         self.sequences = shared_sequences if shared_sequences is not None else {}
         self.last_applied_seq = None
@@ -33,9 +34,38 @@ class StationManager:
             return False
         if self.seats.get("engineering") == session:
             return True
+        if self.seats.get("command") == session and self.seats.get("engineering") is None and self.command_overrides.get("engineering", False):
+            return True
         if self.seats.get("helm") == session and (self.seats.get("engineering") is None or self.solo_mode):
             return True
         return False
+
+    def _has_seat_or_override(self, session, required_seat):
+        req_seat = self._effective_seat(required_seat)
+        if self.seats.get(req_seat) == session:
+            return True
+        if required_seat in ("engineering", "ops") and "command" in self.seats and self.seats.get("command") == session:
+            if self.seats.get(required_seat) is None and self.command_overrides.get(required_seat, False):
+                return True
+        return False
+
+    def can_configure_watch(self, session, target_seat):
+        tgt = str(target_seat).lower()
+        if tgt not in self.seats:
+            return False, "unknown_seat"
+        cmd_holder = self.seats.get("command")
+        if cmd_holder is not None:
+            if cmd_holder == session:
+                return True, None
+            return False, ("wrong_seat" if self.held_seats(session) else "unowned")
+        helm_holder = self.seats.get("helm")
+        if helm_holder is not None:
+            if helm_holder == session:
+                return True, None
+            return False, ("wrong_seat" if self.held_seats(session) else "unowned")
+        if self.seats.get(tgt) not in (None, session):
+            return False, "occupied"
+        return True, None
 
     def latch(self, tick, reason):
         self.armed = False
@@ -72,6 +102,9 @@ class StationManager:
                 return
             self.seats[seat] = None
             self.handoff_offers.pop(seat, None)
+            if seat == "command":
+                self.command_overrides["engineering"] = False
+                self.command_overrides["ops"] = False
             if seat == "helm":
                 self.last_applied_seq = seq_override
                 self.latch(tick, "unowned")
@@ -159,8 +192,7 @@ class StationManager:
                         actions.append({"kind": "engineering", "session": session, "seq": msg["seq"],
                                         "action": action_name, "params": msg["params"]})
                     continue
-                req_seat = self._effective_seat("engineering")
-                if self.seats.get(req_seat) != session:
+                if not self._has_seat_or_override(session, "engineering"):
                     ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
                 else:
                     ack.update(status="accepted", reason="engineering")
@@ -169,13 +201,33 @@ class StationManager:
                 continue
 
             if kind == "ops":
-                req_seat = self._effective_seat("ops")
-                if self.seats.get(req_seat) != session:
+                if not self._has_seat_or_override(session, "ops"):
                     ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
                 else:
                     ack.update(status="accepted", reason="ops")
                     actions.append({"kind": "ops", "session": session, "seq": msg["seq"],
                                     "action": msg["action"], "params": msg["params"]})
+                continue
+
+            if kind == "command":
+                req_seat = self._effective_seat("command")
+                if self.seats.get(req_seat) != session:
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    ack.update(status="accepted", reason="command")
+                    actions.append({"kind": "command", "session": session, "seq": msg["seq"],
+                                    "action": msg["action"], "params": msg["params"]})
+                continue
+
+            if kind == "watch_officer":
+                ok_wo, err_wo = self.can_configure_watch(session, msg["seat"])
+                if not ok_wo:
+                    ack["reason"] = err_wo
+                else:
+                    ack.update(status="accepted", reason="watch_officer")
+                    actions.append({"kind": "watch_officer", "session": session, "seq": msg["seq"],
+                                    "seat": str(msg["seat"]).lower(), "enabled": bool(msg["enabled"]),
+                                    "doctrine": str(msg["doctrine"]).upper()})
                 continue
 
             if kind == "alert_ack":
@@ -289,11 +341,14 @@ class StationManager:
                 ack["reason"] = "already_seated"
             else:
                 self.seats[seat] = session
+                if seat in self.command_overrides:
+                    self.command_overrides[seat] = False
                 if seat == "helm":
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
                 elif seat == "engineering":
                     actions.append({"kind": "eng_claimed", "session": session})
+                actions.append({"kind": "seat_claimed", "seat": seat, "session": session})
                 ack.update(status="accepted", reason="claimed")
                 event("claimed", session=session, seat=seat)
         elif kind == "switch_seat":
@@ -306,11 +361,14 @@ class StationManager:
                     if old_seat != seat:
                         vacate_seat(old_seat, "released")
                 self.seats[seat] = session
+                if seat in self.command_overrides:
+                    self.command_overrides[seat] = False
                 if seat == "helm":
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
                 elif seat == "engineering":
                     actions.append({"kind": "eng_claimed", "session": session})
+                actions.append({"kind": "seat_claimed", "seat": seat, "session": session})
                 ack.update(status="accepted", reason="claimed")
                 event("claimed", session=session, seat=seat)
         elif kind == "release":
@@ -339,12 +397,15 @@ class StationManager:
             else:
                 self.handoff_offers.pop(seat, None)
                 self.seats[seat] = session
+                if seat in self.command_overrides:
+                    self.command_overrides[seat] = False
                 if seat == "helm":
                     self.latch(tick, "cut")
                     self.last_applied_seq = msg["seq"]
                     actions.append({"kind": "abort_assist", "reason": "handoff"})
                 elif seat == "engineering":
                     actions.append({"kind": "eng_claimed", "session": session})
+                actions.append({"kind": "seat_claimed", "seat": seat, "session": session})
                 ack.update(status="accepted", reason="handoff_accepted")
                 event("handoff_accepted", session=session, seat=seat)
 
@@ -439,6 +500,31 @@ class StationManager:
                 actions.append({"kind": "engineering", "session": session, "seq": msg["seq"], **params})
             return
 
+        if cmd_kind == "watch_officer":
+            ok_wo, err_wo = self.can_configure_watch(session, params["seat"])
+            if not ok_wo:
+                ack["reason"] = err_wo
+            else:
+                ack.update(status="accepted", reason="watch_officer")
+                actions.append({"kind": "watch_officer", "session": session, "seq": msg["seq"], **params})
+            return
+
+        if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):
+            if cmd_kind == "service":
+                ack.update(status="accepted", reason="service")
+                actions.append({"kind": "service", "session": session, "seq": msg["seq"],
+                                "seat": req_seat, "action": params["action"], "params": params["params"]})
+                return
+            if cmd_kind == "loadout":
+                ack.update(status="accepted", reason="loadout")
+                actions.append({"kind": "loadout", "session": session, "seq": msg["seq"],
+                                "seat": req_seat, "loadout_id": params["loadout_id"]})
+                return
+            if cmd_kind in ("engineering", "ops"):
+                ack.update(status="accepted", reason=cmd_kind)
+                actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})
+                return
+
         eff_seat = self._effective_seat(req_seat)
         if self.seats.get(eff_seat) != session:
             ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -481,6 +567,9 @@ class StationManager:
         elif cmd_kind == "ops":
             ack.update(status="accepted", reason="ops")
             actions.append({"kind": "ops", "session": session, "seq": msg["seq"], **params})
+        elif cmd_kind == "command":
+            ack.update(status="accepted", reason="command")
+            actions.append({"kind": "command", "session": session, "seq": msg["seq"], **params})
 
     def _resolve_helm_batch(self, tick, batch, expired, event, actions, docked_latched):
         cuts = [msg for msg, _ in batch if msg["type"] == "cut"]

@@ -4,7 +4,7 @@
   "seed": 24,
   "theater_sector": "tycho_yards",
   "continuous_save": true,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
   "ship": {
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",

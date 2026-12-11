@@ -98,13 +98,17 @@ def main():
         ship_hint = f" [--ship <{'|'.join(fleet)}>]" if len(fleet) > 1 else ""
         ai_hint = (
             f"\n  AI Crewmate: python3 -m tools.agy_crew_agent --host {host} --port {port} --seat engineering{ship_hint}{token_flag}"
-            if ("engineering" in seats or "ops" in seats) else ""
+            if ("engineering" in seats or "ops" in seats or "command" in seats) else ""
+        )
+        cmd_hint = (
+            f"\n  Command:     godot --path cockpit -- --host {host} --port {port} --station command{ship_hint}{token_flag}"
+            if "command" in seats else ""
         )
         print(
             f"Host ready [{args.scenario}] on {host}:{port} (v={server.version}, ships: {', '.join(fleet)})\n"
             f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{ship_hint}{token_flag}\n"
             f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{ship_hint}{token_flag}\n"
-            f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}\n"
+            f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}{cmd_hint}\n"
             f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}{ai_hint}",
             file=sys.stderr, flush=True,
         )

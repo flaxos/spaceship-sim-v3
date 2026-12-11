@@ -10,7 +10,7 @@ import time
 from flight_lab.nl_bridge import summarize_bridge_context
 from flight_lab.shipos_cli import ShipOSClient
 
-ALLOWED_CREW_SEATS = ("engineering", "ops")
+ALLOWED_CREW_SEATS = ("engineering", "ops", "command")
 SEAT_ALLOWED_VERBS = {
     "engineering": frozenset({
         "status", "alerts", "ack", "say", "power", "split", "coolant",
@@ -20,6 +20,10 @@ SEAT_ALLOWED_VERBS = {
     "ops": frozenset({
         "status", "alerts", "ack", "say", "sensor", "ping", "targetsub", "policy",
         "chaff", "torpedo", "wingman", "pdc", "jammer", "iff", "theater",
+    }),
+    "command": frozenset({
+        "status", "alerts", "ack", "say", "alert", "dcprio", "hail", "override",
+        "watch", "iff", "juice", "theater",
     }),
 }
 CREW_TOOL_NAMES = (
