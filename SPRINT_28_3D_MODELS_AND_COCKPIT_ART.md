@@ -1,6 +1,6 @@
 # Sprint 28 · High-End 3D Hull Models, Articulated Hardpoints & 3D Bridges (`ADR-032`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-032`; replaces unshaded primitive geometry with procedural/Blender glTF-2.0 `.glb` PBR ship hulls, articulated tracking PDCs & glowing radiators, spinning Belt stations, and role-specific 3D bridge interiors with freelook).**
+Status: **IMPLEMENTED LOCALLY (`c11f978`, verified through `d549469`) — PROCEDURAL BLENDER `.glb` ASSETS (`0.272 MiB`), `GLTFDocument` LOADER, `CentrifugeDrum`, PDCs & 3D BRIDGES VERIFIED (`ADR-032`; HOTAS, Human UAT & Astra review pending).**
 
 ## 1. Outcome & Scope
 Deliver unmistakable hard-sci-fi spacecraft craft and lived-in bridge interiors while honoring `flax-lab`'s storage discipline (`<= 250 MiB` compressed asset ceiling):

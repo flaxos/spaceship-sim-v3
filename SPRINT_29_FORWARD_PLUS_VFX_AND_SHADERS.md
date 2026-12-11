@@ -1,6 +1,6 @@
 # Sprint 29 · Dual-Tier `Vulkan Forward+` Lighting, Torch Plume Shaders & GPU VFX (`ADR-033`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-033`; delivers dramatic hard-solar PBR lighting, volumetric shader Epstein torch plumes illuminating nearby geometry, GPU particle RCS/rail/PDC/breach VFX, and procedural asteroid rings, with clean `GL Compatibility` fallback).**
+Status: **IMPLEMENTED LOCALLY (`f869535`, verified through `d549469`) — `Vulkan Forward+` ACES/BLOOM (`139.9 FPS`, `gpu_ms 0.530 ms`), SHADERS, GPU VFX & `GL Compatibility` (`opengl3`) VERIFIED (`ADR-033`; HOTAS, Human UAT & Astra review pending).**
 
 ## 1. Outcome & Scope
 Turn combat and orbital flight into a true visual spectacle without sacrificing low-latency HUD crispness or headless CI reliability:
