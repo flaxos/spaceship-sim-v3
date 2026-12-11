@@ -1,6 +1,6 @@
 # Sprint 18 · Multi-Leg Waypoint Routing, Planetoid Hazard Avoidance, Interactive 3D Holotable & Dual-VKB Role Binding
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-022`; extends the Sprint 17 *Rocinante* CIC navigation deck with authoritative multi-leg `via` waypoints, planetoid safety-shell hazard warnings + tangent `AVOID` doglegs, interactive `SpatialPlot3D` mouse-orbit/zoom & planetoid spheres, and Dual-VKB GUID/role binding with explicit reconnect disambiguation in `F8`). Physical Dual-VKB hardware plug-in verification, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
+Status: **CLEAN-COMMIT VERIFIED (`ac73309` + ledger; `ADR-022`; extends the Sprint 17 *Rocinante* CIC navigation deck with authoritative multi-leg `via` waypoints, planetoid safety-shell hazard warnings + tangent `AVOID` doglegs, interactive `SpatialPlot3D` mouse-orbit/zoom & planetoid spheres, and Dual-VKB GUID/role binding with explicit reconnect disambiguation in `F8`). Physical Dual-VKB hardware plug-in verification, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
 
 ## 1. Outcome & Scope
 Close the real-world navigation, spatial interaction, and hardware-readiness gaps right behind Sprint 17 without weakening Python simulation authority or desktop X11 stability:
