@@ -1,6 +1,6 @@
 # Sprint 17 · Rocinante CIC Helm Bridge, 3D Spatial Awareness, Heading Director & Course Plotter
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-021`; transforms the Helm display from a minimal fighter canopy into an interactive multi-system MCRN/Rocinante CIC navigation deck with authoritative 3D heading director, Brachistochrone/Flyby/Orbit/Dock course plotter, 3D-projected vector Navball, 3D Spatial Plot hologram, top 360° compass tape, and CIC system dock strip).**
+Status: **CLEAN-COMMIT VERIFIED (`33cfebb` + ledger; `ADR-021`; transforms the Helm display from a minimal fighter canopy into an interactive multi-system MCRN/Rocinante CIC navigation deck with authoritative 3D heading director, Brachistochrone/Flyby/Orbit/Dock course plotter, 3D-projected vector Navball, 3D Spatial Plot hologram, top 360° compass tape, and CIC system dock strip). Human UAT, physical dual-VKB HOTAS verification, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
 
 ## 1. Outcome & Scope
 Give the pilot complete 3D spatial orientation and multi-system Helm navigation/course planning on one bridge without compromising Python simulation authority, neutral-arm / `Space` hard-cut guarantees, manual stick/keyboard override, or deterministic replay:
