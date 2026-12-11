@@ -7,7 +7,7 @@ HELP_TEXT = (
     "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
     "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | addwpt <x,y,z> | avoid | clearwpt | exec | clearplot | "
     "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
-    "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | loadout <preset> | "
+    "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm|transfer|abort_transfer> | loadout <preset> | "
     "berth <id> | contract <id> | theater | jump <sector> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
@@ -122,11 +122,28 @@ def parse_line(line):
         if rate not in (1, 4, 8):
             raise ValueError("invalid_shipos_args")
         return ("cruise_skip", {"rate": rate}, "helm")
-    if cmd == "service" and len(args) == 1:
+    if cmd == "service" and len(args) >= 1:
         act = args[0].lower()
-        if act not in ("refuel", "coolant", "repair", "rearm"):
-            raise ValueError("invalid_shipos_args")
-        return ("service", {"action": act, "params": {}}, "engineering")
+        if act == "transfer" and len(args) in (3, 4):
+            tgt_ship = args[1]
+            res_name = args[2].lower()
+            if res_name not in ("main_fuel", "rcs", "coolant", "rail", "torp", "spare"):
+                raise ValueError("invalid_shipos_args")
+            p = {"target_ship": tgt_ship, "resource": res_name}
+            if len(args) == 4:
+                try:
+                    amt = float(args[3])
+                except ValueError as err:
+                    raise ValueError("invalid_shipos_args") from err
+                if amt <= 0.0:
+                    raise ValueError("invalid_shipos_args")
+                p["amount"] = amt
+            return ("service", {"action": "transfer", "params": p}, "engineering")
+        if act == "abort_transfer" and len(args) == 1:
+            return ("service", {"action": "abort_transfer", "params": {}}, "engineering")
+        if len(args) == 1 and act in ("refuel", "coolant", "repair", "rearm"):
+            return ("service", {"action": act, "params": {}}, "engineering")
+        raise ValueError("invalid_shipos_args")
     if cmd == "berth" and len(args) == 1:
         return ("select_berth", {"berth_id": args[0]}, "helm")
     if cmd == "contract" and len(args) == 1:

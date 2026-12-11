@@ -230,6 +230,11 @@ class StationManager:
                                     "doctrine": str(msg["doctrine"]).upper()})
                 continue
 
+            if kind == "lobby_ready":
+                ack.update(status="accepted", reason="lobby_ready")
+                actions.append({"kind": "lobby_ready", "session": session, "seq": msg["seq"], "ready": bool(msg["ready"])})
+                continue
+
             if kind == "alert_ack":
                 if not self.held_seats(session):
                     ack["reason"] = "unowned"

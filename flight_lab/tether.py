@@ -1,5 +1,118 @@
-"""Physical damped salvage/tow tether controller between ship and drifting vessel."""
+"""Physical damped salvage/tow tether & ship-to-ship underway umbilical transfer."""
 from .motion import ZERO, dot, norm, normalize, scale, sub
+
+VALID_TRANSFER_RESOURCES = ("main_fuel", "rcs", "coolant", "rail", "torp", "spare")
+UMBILICAL_MAX_RANGE_M = 45.0
+
+
+def step_umbilical_transfer(dt: float, xfer: dict, donor, receiver, dist_m: float) -> tuple[bool, str | None]:
+    """Advance one 60 Hz umbilical resupply step with exact conservation. Returns (active, reason)."""
+    if dist_m > UMBILICAL_MAX_RANGE_M:
+        return False, "umbilical_snapped"
+    res = str(xfer.get("resource", "")).lower()
+    if res not in VALID_TRANSFER_RESOURCES:
+        return False, "unknown_transfer_resource"
+    donor_sys = donor.systems
+    recv_sys = receiver.systems
+    pump_scale = 1.5 if donor_sys.role_class == "tug" else 1.0
+    rem = float(xfer.get("remaining", 0.0))
+
+    if res == "main_fuel":
+        cap_room = max(0.0, donor_sys.main_fuel_kg)
+        recv_room = max(0.0, recv_sys.main_fuel_cap_kg - recv_sys.main_fuel_kg)
+        rate = 12.0 * pump_scale * dt
+        step_amt = min(rate, rem, cap_room, recv_room)
+        if step_amt <= 1e-6:
+            reason = "completed" if rem <= 1e-4 else ("receiver_full" if recv_room <= 1e-6 else "donor_empty")
+            return False, reason
+        donor_sys.main_fuel_kg -= step_amt
+        recv_sys.main_fuel_kg += step_amt
+        xfer["transferred"] = float(xfer.get("transferred", 0.0)) + step_amt
+        xfer["remaining"] = max(0.0, rem - step_amt)
+        return (True, None) if xfer["remaining"] > 1e-4 else (False, "completed")
+
+    if res == "rcs":
+        cap_room = max(0.0, donor_sys.rcs_fuel_kg)
+        recv_room = max(0.0, recv_sys.rcs_fuel_cap_kg - recv_sys.rcs_fuel_kg)
+        rate = 6.0 * pump_scale * dt
+        step_amt = min(rate, rem, cap_room, recv_room)
+        if step_amt <= 1e-6:
+            reason = "completed" if rem <= 1e-4 else ("receiver_full" if recv_room <= 1e-6 else "donor_empty")
+            return False, reason
+        donor_sys.rcs_fuel_kg -= step_amt
+        recv_sys.rcs_fuel_kg += step_amt
+        xfer["transferred"] = float(xfer.get("transferred", 0.0)) + step_amt
+        xfer["remaining"] = max(0.0, rem - step_amt)
+        return (True, None) if xfer["remaining"] > 1e-4 else (False, "completed")
+
+    if res == "coolant":
+        recv_drop = min(18.0 * pump_scale * dt, max(0.0, recv_sys.drive_temp_k - recv_sys.ambient_k))
+        donor_room = max(0.0, (donor_sys.heatsink_max_k - 15.0) - donor_sys.heatsink_temp_k)
+        step_amt = min(recv_drop, rem, donor_room * 1.5)
+        if step_amt <= 1e-5:
+            reason = "completed" if rem <= 1e-4 else ("donor_heatsink_full" if donor_room <= 1e-4 else "receiver_cooled")
+            return False, reason
+        recv_sys.drive_temp_k -= step_amt
+        donor_sys.heatsink_temp_k += step_amt * (2.0 / 3.0)
+        xfer["transferred"] = float(xfer.get("transferred", 0.0)) + step_amt
+        xfer["remaining"] = max(0.0, rem - step_amt)
+        return (True, None) if xfer["remaining"] > 1e-4 else (False, "completed")
+
+    if res == "rail":
+        if donor_sys.railgun_ammo <= 0:
+            return False, "donor_empty"
+        if recv_sys.railgun_ammo >= recv_sys.railgun_ammo_cap:
+            return False, "receiver_full"
+        xfer["pulse_ticks"] = int(xfer.get("pulse_ticks", 0)) + 1
+        if xfer["pulse_ticks"] >= 15:
+            xfer["pulse_ticks"] = 0
+            donor_sys.railgun_ammo -= 1
+            recv_sys.railgun_ammo += 1
+            xfer["transferred"] = float(xfer.get("transferred", 0.0)) + 1.0
+            xfer["remaining"] = max(0.0, rem - 1.0)
+        return (True, None) if xfer["remaining"] > 0.5 else (False, "completed")
+
+    if res == "torp":
+        if donor_sys.torpedo_ammo <= 0:
+            return False, "donor_empty"
+        if recv_sys.torpedo_ammo >= recv_sys.torpedo_ammo_cap:
+            return False, "receiver_full"
+        xfer["pulse_ticks"] = int(xfer.get("pulse_ticks", 0)) + 1
+        if xfer["pulse_ticks"] >= 30:
+            xfer["pulse_ticks"] = 0
+            donor_sys.torpedo_ammo -= 1
+            recv_sys.torpedo_ammo += 1
+            xfer["transferred"] = float(xfer.get("transferred", 0.0)) + 1.0
+            xfer["remaining"] = max(0.0, rem - 1.0)
+        return (True, None) if xfer["remaining"] > 0.5 else (False, "completed")
+
+    # res == "spare"
+    if donor_sys.spare_parts <= 0:
+        return False, "donor_empty"
+    dmg_key = None
+    dmg_node = None
+    worst_h = 0.90
+    for key, node in receiver.subsystems.nodes.items():
+        if node.status != "DESTROYED" and node.health > 0.0 and node.health < worst_h:
+            worst_h = node.health
+            dmg_key = key
+            dmg_node = node
+    if dmg_node is None and recv_sys.spare_parts >= recv_sys.spare_parts_cap:
+        return False, "receiver_full"
+    xfer["pulse_ticks"] = int(xfer.get("pulse_ticks", 0)) + 1
+    if xfer["pulse_ticks"] >= 20:
+        xfer["pulse_ticks"] = 0
+        donor_sys.spare_parts -= 1
+        if dmg_node is not None:
+            dmg_node.health = min(0.90, dmg_node.health + 0.20)
+            dmg_node.restore()
+            if hasattr(receiver, "sync_repaired_subsystem"):
+                receiver.sync_repaired_subsystem(dmg_key, dmg_node)
+        else:
+            recv_sys.spare_parts += 1
+        xfer["transferred"] = float(xfer.get("transferred", 0.0)) + 1.0
+        xfer["remaining"] = max(0.0, rem - 1.0)
+    return (True, None) if xfer["remaining"] > 0.5 else (False, "completed")
 
 
 class TetherController:

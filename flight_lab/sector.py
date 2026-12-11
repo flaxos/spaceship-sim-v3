@@ -199,6 +199,7 @@ class SectorController:
             systems.stim_cooldown_ticks = 0
             systems.crew_stress = 0.0
             systems.g_loc_active = False
+            systems.spare_parts = systems.spare_parts_cap
             if compartments is not None:
                 for comp in compartments.compartments.values():
                     comp.fire_level = max(0.0, comp.fire_level - 0.50 * dt)

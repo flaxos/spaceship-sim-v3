@@ -103,6 +103,12 @@ func reconnect() -> void:
 	_drop("Reconnecting")
 
 
+func connect_to(new_host: String, new_port: int) -> void:
+	host = new_host
+	port = new_port
+	_drop("Connecting")
+
+
 func _flush() -> void:
 	if _peer == null or _outgoing.is_empty():
 		return
@@ -190,7 +196,12 @@ func _record(line: String) -> bool:
 			expected_hello.append_array(HELLO_EXTRA_V2)
 		elif rec_version >= 3:
 			expected_hello.append_array(HELLO_EXTRA_V3)
-		if not _exact_fields(record, expected_hello):
+		var ok_exact := _exact_fields(record, expected_hello)
+		if not ok_exact and rec_version >= 3:
+			var with_sq := expected_hello.duplicate()
+			with_sq.append("squadron_state")
+			ok_exact = _exact_fields(record, with_sq)
+		if not ok_exact:
 			return false
 		if record.role != "observer" or not record.fixture is String or not _whole(record.seed):
 			return false

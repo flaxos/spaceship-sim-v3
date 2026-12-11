@@ -87,6 +87,8 @@ def launch(args):
                     extra.extend(["--ship", args.ship])
                 if args.join_token:
                     extra.extend(["--token", args.join_token])
+                if args.lobby:
+                    extra.extend(["--lobby", "1"])
                 command.extend(["--", "--port", str(port), *extra, *client_options])
                 print(f"Flight lab [{args.scenario}] on {args.bind}:{port} (ceiling {args.ceiling:.0%})", flush=True)
                 with subprocess.Popen(command, env=client_env) as client:
@@ -129,6 +131,7 @@ def main():
     parser.add_argument("--allow-remote-nl", action="store_true")
     parser.add_argument("--station", choices=["helm", "engineering", "ops", "command"])
     parser.add_argument("--ship", help="initial ship_id to bind in multi-ship fleet scenarios")
+    parser.add_argument("--lobby", action="store_true", help="open Squadron Lobby overlay on startup")
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
     parser.add_argument("--headless", action="store_true")

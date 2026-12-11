@@ -57,6 +57,7 @@ V2_EXTRA_FIELDS = {
     "ops": frozenset({"action", "params"}),
     "command": frozenset({"action", "params"}),
     "watch_officer": frozenset({"seat", "enabled", "doctrine"}),
+    "lobby_ready": frozenset({"ready"}),
     "alert_ack": frozenset({"target"}),
 }
 V2_OPTIONAL_FIELDS = {
@@ -292,6 +293,9 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_watch_officer"
             if not _valid_identity(record["doctrine"]) or record["doctrine"].upper() not in ("CONSERVATIVE", "AGGRESSIVE", "STEALTH"):
                 return "invalid_doctrine"
+        elif message_type == "lobby_ready":
+            if not isinstance(record["ready"], bool):
+                return "invalid_lobby_ready"
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"

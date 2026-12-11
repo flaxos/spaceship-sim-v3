@@ -127,10 +127,22 @@ def check_fleet_coop(godot, output):
     server_trace = folder / "server.jsonl"
     token = "coop10"
 
+    # 4 simultaneous Godot clients (vanguard Helm + Ops, mule_tug Helm + Engineering):
+    # vanguard burns briefly toward mule_tug and brakes to <= 26 m, mule_tug tethers vanguard,
+    # mule_tug Eng pumps fuel across the live umbilical, then vanguard engages & mission-kills raider_corvette.
     vanguard_helm = entry() + [
+        {"assist": {"mode": "ALIGN_TARGET", "target_id": "mule_tug"}},
+        {"wait": {"assist_phase": "BORE_LOCK"}, "timeout_ms": 8000, "marker": "van_aligned_tug"},
+        press("1"),
+        {"wait_max": {"tracks.mule_tug.range_m": 163.2}, "timeout_ms": 8000, **press("1", False)},
+        press("0"), press("0", False),
+        {"assist": {"mode": "KILL_VELOCITY", "target_id": "mule_tug"}},
+        {"wait": {"assist_mode": "KILL_VELOCITY"}, "timeout_ms": 5000},
+        {"wait": {"transfer_manifold.connected_ship": "mule_tug"}, "timeout_ms": 28000, "marker": "van_tether_seen"},
+        {"wait": {"transfer_manifold.connected_ship": None}, "timeout_ms": 15000, "marker": "van_transfer_done"},
         {"wait": {"tracks.raider_corvette.lost": False, "tracks.raider_corvette.lock_quality": "LOCKED"}},
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "raider_corvette"}},
-        {"wait": {"finished": True}, "marker": "coop_victory"},
+        {"wait": {"finished": True}, "timeout_ms": 20000, "marker": "coop_victory"},
         {"after_ms": 200, "quit": True},
     ]
     vanguard_ops = [
@@ -138,21 +150,41 @@ def check_fleet_coop(godot, output):
         {"wait": {"armed": True}, "seat": {"action": "claim", "seat": "ops"}},
         {"wait": {"role": "ops"}},
         {"ops": {"action": "sensor_mode", "params": {"mode": "ACTIVE"}}},
+        {"wait": {"transfer_manifold.connected_ship": "mule_tug"}, "timeout_ms": 28000},
+        {"wait": {"transfer_manifold.connected_ship": None}, "timeout_ms": 15000},
         {"wait": {"tracks.raider_corvette.lost": False, "tracks.raider_corvette.lock_quality": "LOCKED"}},
         {"ops": {"action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": "raider_corvette"}}},
-        {"wait": {"finished": True}},
+        {"wait": {"finished": True}, "timeout_ms": 20000},
         {"after_ms": 200, "quit": True},
     ]
     mule_helm = [
         {"wait": {"role": "observer", "ship_id": "mule_tug"}},
+        {"lobby_ready": True},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="mule_armed"),
-        {"shipos": "say Heavy tug holding escort screen"},
-        {"wait": {"finished": True}, "marker": "mule_coop_end"},
+        {"wait_max": {"tracks.vanguard.range_m": 28.0}, "timeout_ms": 24000, "marker": "van_in_range"},
+        {"after_ms": 5500, "shipos": "tether attach vanguard"},
+        {"wait": {"tether_state": "ATTACHED"}, "timeout_ms": 10000, "marker": "mule_tethered"},
+        {"after_ms": 1200, "wait": {"transfer_manifold.active": None}, "timeout_ms": 15000, "shipos": "tether detach"},
+        {"wait": {"finished": True}, "timeout_ms": 25000, "marker": "mule_coop_end"},
+        {"after_ms": 200, "quit": True},
+    ]
+    mule_eng = [
+        {"wait": {"role": "observer", "ship_id": "mule_tug"}},
+        {"seat": {"action": "claim", "seat": "engineering"}},
+        {"wait": {"role": "engineering"}, "marker": "mule_eng_claimed"},
+        {"wait": {"transfer_manifold.connected_ship": "vanguard"}, "timeout_ms": 30000},
+        {"service_transfer": {"target_ship": "vanguard", "resource": "main_fuel", "amount": 1.2}, "marker": "mule_pumping"},
+        {"wait": {"finished": True}, "timeout_ms": 25000},
         {"after_ms": 200, "quit": True},
     ]
 
-    for name, data in [("vanguard_helm.json", vanguard_helm), ("vanguard_ops.json", vanguard_ops), ("mule_helm.json", mule_helm)]:
+    for name, data in [
+        ("vanguard_helm.json", vanguard_helm),
+        ("vanguard_ops.json", vanguard_ops),
+        ("mule_helm.json", mule_helm),
+        ("mule_eng.json", mule_eng),
+    ]:
         (folder / name).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     server_cmd = [
@@ -161,7 +193,7 @@ def check_fleet_coop(godot, output):
         "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
     ]
     env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
-    print("Running fleet-coop (vanguard + mule_tug over Wire v=3 + parity)", flush=True)
+    print("Running fleet-coop (4-client vanguard + mule_tug umbilical over Wire v=3 + parity)", flush=True)
     with running(server_cmd, folder / "server.log") as srv:
         port = _wait_for_port(folder / "server.log", srv)
         procs = [
@@ -174,20 +206,26 @@ def check_fleet_coop(godot, output):
                 ("helm", "vanguard", "vanguard_helm.json", "vanguard_helm.jsonl", "vanguard_helm.log"),
                 ("ops", "vanguard", "vanguard_ops.json", "vanguard_ops.jsonl", "vanguard_ops.log"),
                 ("helm", "mule_tug", "mule_helm.json", "mule_helm.jsonl", "mule_helm.log"),
+                ("engineering", "mule_tug", "mule_eng.json", "mule_eng.jsonl", "mule_eng.log"),
             ]
         ]
-        with procs[0] as p0, procs[1] as p1, procs[2] as p2:
-            for name, p in [("vanguard_helm", p0), ("vanguard_ops", p1), ("mule_helm", p2)]:
-                rc = p.wait(timeout=45)
+        with procs[0] as p0, procs[1] as p1, procs[2] as p2, procs[3] as p3:
+            for name, p in [("vanguard_helm", p0), ("vanguard_ops", p1), ("mule_helm", p2), ("mule_eng", p3)]:
+                rc = p.wait(timeout=60)
                 if rc != 0:
                     raise RuntimeError(f"fleet_coop {name} exited {rc}; see {folder}/{name}.log")
 
-    for lf in ("vanguard_helm.log", "vanguard_ops.log", "mule_helm.log"):
+    for lf in ("vanguard_helm.log", "vanguard_ops.log", "mule_helm.log", "mule_eng.log"):
         if "SCRIPT ERROR" in (folder / lf).read_text(encoding="utf-8"):
             raise ValueError(f"{lf} reported script errors")
 
+    # Verify umbilical transfer actually increased vanguard main_fuel cleanly
+    srv_rows = read_rows(server_trace)
+    if not any(any(ev.get("reason") == "transfer_completed" for ev in r.get("events", [])) for r in srv_rows):
+        raise ValueError("Missing transfer_completed event in 4-client fleet_coop server trace")
+
     replayed = replay(server_trace)
-    last = read_rows(server_trace)[-1]["snapshot"]
+    last = srv_rows[-1]["snapshot"]
     if last["outcome"] != "VICTORY":
         raise ValueError(f"Expected fleet_coop VICTORY, got {last['outcome']}")
     parity = check_playback(godot, server_trace, output, tag="fleet-coop-playback", wire_version=3)
@@ -197,6 +235,7 @@ def check_fleet_coop(godot, output):
         raise ValueError(f"Expected Wire v=3 compression savings in fleet_coop, got {wire}")
     return {
         "ticks": replayed,
+        "clients": 4,
         "outcome": last["outcome"],
         "fleet_ids": last["fleet_ids"],
         "wire": wire,

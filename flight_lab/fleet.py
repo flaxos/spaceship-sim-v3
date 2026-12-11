@@ -118,6 +118,8 @@ class ShipActor:
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
         trp_cap = int(hull.get("torpedo_ammo_cap", 0)) if hull else int(ship_cfg.get("torpedo_ammo", 4))
+        role_cls = hull["role_class"] if hull else "courier"
+        spare_cap = 10 if role_cls == "tug" else 3
         self.systems = ShipSystems(
             ceiling=ceiling,
             dry_mass_kg=float(_h("dry_mass_kg", 850.0)),
@@ -143,6 +145,8 @@ class ShipActor:
             pd_ammo_cap=pd_cap,
             cm_ammo=cm_cap if hull else 8,
             cm_ammo_cap=cm_cap,
+            spare_parts=min(spare_cap, int(ship_cfg.get("spare_parts", spare_cap))),
+            spare_parts_cap=spare_cap,
             railgun_ammo=min(rg_cap, int(ship_cfg.get("railgun_ammo", rg_cap))) if hull else int(ship_cfg.get("railgun_ammo", rg_cap)),
             railgun_ammo_cap=rg_cap,
             railgun_recoil_ns=float(hull.get("railgun_recoil_ns", ship_cfg.get("railgun_recoil_ns", 180.0))) if hull else float(ship_cfg.get("railgun_recoil_ns", 180.0)),
@@ -875,6 +879,28 @@ class ShipActor:
                 }))
         return None
 
+    def sync_repaired_subsystem(self, target, node, tick=None, world=None):
+        """Propagate subsystem repair health back to owning component state (sensors/reactor/rcs/radiators/banks)."""
+        if target == "sensors":
+            self.sensors.health = node.health
+            self.systems.sensors_online = True
+            if world is not None and tick is not None:
+                self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
+        elif target == "radiators":
+            self.systems.radiator_health = node.health
+        elif target == "rcs_quad":
+            self.systems.rcs_health = node.health
+        elif target == "reactor":
+            self.systems.reactor_health = node.health
+            self.systems.hud_bus_online = True
+        elif target == "pd_turret":
+            self.systems.pd_capacitor_mj = max(self.systems.pd_capacitor_mj, 4.0)
+        elif target in ("drive_a", "drive_b"):
+            bkey = target[-1]
+            bank = self.systems.banks[bkey]
+            if bank.status != "ISOLATED" and not self.systems.thermal_trip and self.systems.drive_temp_k <= self.systems.t_reset_k:
+                bank.status = "NOMINAL"
+
     def _step_field_patch(self, tick, world, events):
         patch = self.systems.active_patch
         if patch is None:
@@ -896,24 +922,7 @@ class ShipActor:
         node.health = min(0.75, max(node.health, 0.75))
         node.stress = clamp(node.stress - 0.35, 0.0, 1.0)
         node.restore()
-        if target == "sensors":
-            self.sensors.health = node.health
-            self.systems.sensors_online = True
-            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
-        elif target == "radiators":
-            self.systems.radiator_health = node.health
-        elif target == "rcs_quad":
-            self.systems.rcs_health = node.health
-        elif target == "reactor":
-            self.systems.reactor_health = node.health
-            self.systems.hud_bus_online = True
-        elif target == "pd_turret":
-            self.systems.pd_capacitor_mj = max(self.systems.pd_capacitor_mj, 4.0)
-        elif target in ("drive_a", "drive_b"):
-            bkey = target[-1]
-            bank = self.systems.banks[bkey]
-            if bank.status != "ISOLATED" and not self.systems.thermal_trip and self.systems.drive_temp_k <= self.systems.t_reset_k:
-                bank.status = "NOMINAL"
+        self.sync_repaired_subsystem(target, node, tick=tick, world=world)
         self.add_alert(tick, "INFO", "field_patch_complete", f"Field patch stabilized {target.upper()} ({node.status})")
         events.append(self.event(tick, "field_patch_complete", session=self.pilot.seats.get("engineering"), seat="engineering", extra={"target": target, "status": node.status}))
 
@@ -1340,6 +1349,8 @@ class ShipActor:
             "dc_priority_deck": self.dc_priority_deck,
             "command_overrides": dict(self.pilot.command_overrides),
             "watch_officers": self.watch_officers.snapshot_dict(self.pilot.seats),
+            "squadron_state": world.squadron_state_for(self.faction, None) if hasattr(world, "squadron_state_for") else {"ships": [], "ready_count": 0, "you_ready": False},
+            "transfer_manifold": world.transfer_manifold_for(self.ship_id) if hasattr(world, "transfer_manifold_for") else {"connected_ship": None, "active": None},
             "comms_delay": bool(world.comms_delay),
             "pending_comms": world.visible_comms_for(self.ship_id),
         }
@@ -1416,6 +1427,7 @@ class ShipActor:
             "railgun_ammo": self.systems.railgun_ammo,
             "torpedo_ammo": self.systems.torpedo_ammo,
             "cm_ammo": self.systems.cm_ammo,
+            "spare_parts": int(self.systems.spare_parts),
             "sensors_health": self.sensors.health,
             "sensor_mode": self.sensors.mode,
             "sensor_ping_ticks": self.sensors.ping_active_ticks,
@@ -1540,6 +1552,8 @@ class ShipActor:
         if "torpedo_ammo" in data:
             self.systems.torpedo_ammo = int(data["torpedo_ammo"])
         self.systems.cm_ammo = int(data["cm_ammo"])
+        if "spare_parts" in data:
+            self.systems.spare_parts = min(self.systems.spare_parts_cap, max(0, int(data["spare_parts"])))
         for k, st in data.get("banks", {}).items():
             if k in self.systems.banks:
                 self.systems.banks[k].status = st

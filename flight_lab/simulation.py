@@ -13,6 +13,7 @@ from .scenarios import load_scenario
 from .sensors import ship_emission
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
 from .subsystems import SubsystemSet
+from .tether import VALID_TRANSFER_RESOURCES, step_umbilical_transfer
 from .theater import THEATER_SECTORS, get_theater_sector
 from .wire import VERSION_V2
 
@@ -64,6 +65,9 @@ class Simulation:
         self._shared_sequences = {}
         self._shared_authenticated = set()
         self.session_ships = {}
+        self.session_ready = {}
+        self.active_transfers = []
+        self.transfer_seq = 0
 
         ship_cfgs = self.manifest.get("ships") or [dict(self.manifest["ship"], id=self.manifest["ship"].get("id", "lab_ship"), faction="alpha")]
         self.ships = {}
@@ -902,6 +906,178 @@ class Simulation:
                     ship.assist.engage(act["mode"], act.get("target_id"), max_ticks=0)
                 events.append(ship.event(self.tick, "watch_officer_action", seat=act["seat"], extra={"summary": act["summary"]}))
 
+    def squadron_state_for(self, viewer_faction, session=None):
+        ships_out = []
+        ready_total = sum(1 for v in self.session_ready.values() if v)
+        for sid, s in self.ships.items():
+            seats_map = {}
+            doc_map = {}
+            for st in s.pilot.enabled_seats:
+                if s.pilot.seats.get(st) is not None:
+                    seats_map[st] = "HUMAN"
+                elif s.watch_officers.is_enabled(st):
+                    seats_map[st] = "AI"
+                else:
+                    seats_map[st] = "OPEN"
+                if viewer_faction is None or s.faction == viewer_faction:
+                    doc_map[st] = s.watch_officers.doctrine(st)
+            ships_out.append({
+                "ship_id": sid,
+                "hull_id": s.systems.hull_id,
+                "role_class": s.systems.role_class,
+                "faction": s.faction,
+                "enabled_seats": list(s.pilot.enabled_seats),
+                "seats": seats_map,
+                "doctrines": doc_map,
+            })
+        return {
+            "ships": ships_out,
+            "ready_count": ready_total,
+            "you_ready": bool(self.session_ready.get(session, False)) if session else False,
+        }
+
+    def _find_allied_tether_pair(self, ship_a_id, ship_b_id):
+        sa = self.ships.get(ship_a_id)
+        sb = self.ships.get(ship_b_id)
+        if sa is None or sb is None or sa is sb or sa.faction != sb.faction:
+            return None, None
+        dist_m = norm(sub(sa.motion.position, sb.motion.position))
+        if sa.tether.state == "ATTACHED" and sa.tether.target_id == ship_b_id:
+            return sa, dist_m
+        if sb.tether.state == "ATTACHED" and sb.tether.target_id == ship_a_id:
+            return sb, dist_m
+        return None, None
+
+    def connected_allied_partner(self, ship_id):
+        s = self.ships.get(ship_id)
+        if s is None:
+            return None, 0.0
+        for other_id in self.ships:
+            if other_id == ship_id:
+                continue
+            holder, dist_m = self._find_allied_tether_pair(ship_id, other_id)
+            if holder is not None:
+                return other_id, dist_m
+        return None, 0.0
+
+    def start_umbilical_transfer(self, donor, target_ship_id, resource, amount=None, *, session=None, events=None):
+        if target_ship_id not in self.ships:
+            return f"unknown_ship:{target_ship_id}"
+        if target_ship_id == donor.ship_id:
+            return "cannot_transfer_self"
+        recv = self.ships[target_ship_id]
+        if recv.faction != donor.faction:
+            return "wrong_faction"
+        res = str(resource or "").lower()
+        if res not in VALID_TRANSFER_RESOURCES:
+            return f"unknown_transfer_resource:{resource}"
+        holder, dist_m = self._find_allied_tether_pair(donor.ship_id, target_ship_id)
+        if holder is None:
+            return "tether_not_connected"
+        defaults = {"main_fuel": 40.0, "rcs": 12.0, "coolant": 60.0, "rail": 4.0, "torp": 2.0, "spare": 1.0}
+        amt = float(amount) if amount is not None else defaults[res]
+        if amt <= 0.0:
+            return "invalid_transfer_amount"
+        self.active_transfers = [
+            x for x in self.active_transfers
+            if not (x["donor"] == donor.ship_id and x["receiver"] == target_ship_id and x["resource"] == res)
+        ]
+        self.transfer_seq += 1
+        xfer = {
+            "id": f"xfer_{self.transfer_seq}",
+            "donor": donor.ship_id,
+            "receiver": target_ship_id,
+            "resource": res,
+            "requested": amt,
+            "remaining": amt,
+            "transferred": 0.0,
+            "pulse_ticks": 0,
+        }
+        self.active_transfers.append(xfer)
+        for sh in (donor, recv):
+            sh.add_alert(self.tick, "INFO", "transfer_started", f"Umbilical {res.upper()}: {donor.ship_id} -> {recv.ship_id}")
+            if isinstance(events, list):
+                events.append(sh.event(self.tick, "transfer_started", session=session, extra={
+                    "transfer_id": xfer["id"], "donor": donor.ship_id, "receiver": recv.ship_id, "resource": res, "requested": amt,
+                }))
+        return None
+
+    def abort_umbilical_transfer(self, ship_id, reason="aborted", events=None):
+        kept = []
+        stopped = []
+        for x in self.active_transfers:
+            if x["donor"] == ship_id or x["receiver"] == ship_id:
+                stopped.append(x)
+            else:
+                kept.append(x)
+        self.active_transfers = kept
+        for x in stopped:
+            for sid in (x["donor"], x["receiver"]):
+                sh = self.ships.get(sid)
+                if sh is not None:
+                    sh.add_alert(self.tick, "WARNING" if "snap" in reason else "INFO", "transfer_aborted",
+                                 f"Umbilical {x['resource'].upper()} halted ({reason})")
+                    if isinstance(events, list):
+                        events.append(sh.event(self.tick, "transfer_aborted", extra={
+                            "transfer_id": x["id"], "resource": x["resource"], "detail": reason,
+                        }))
+        return len(stopped)
+
+    def _step_transfers(self, events):
+        if not self.active_transfers:
+            return
+        remaining = []
+        for x in self.active_transfers:
+            donor = self.ships.get(x["donor"])
+            recv = self.ships.get(x["receiver"])
+            if donor is None or recv is None:
+                continue
+            holder, dist_m = self._find_allied_tether_pair(x["donor"], x["receiver"])
+            if holder is None:
+                snapped = donor.tether.state == "SNAPPED" or recv.tether.state == "SNAPPED"
+                why = "umbilical_snapped" if snapped else "tether_detached"
+                for sh in (donor, recv):
+                    sh.add_alert(self.tick, "CRITICAL" if snapped else "INFO", "transfer_aborted",
+                                 f"Umbilical {x['resource'].upper()} lost ({why})")
+                    events.append(sh.event(self.tick, "transfer_aborted", extra={
+                        "transfer_id": x["id"], "resource": x["resource"], "detail": why,
+                    }))
+                continue
+            keep, reason = step_umbilical_transfer(DT, x, donor, recv, dist_m)
+            if keep:
+                remaining.append(x)
+            else:
+                ev_kind = "transfer_completed" if reason == "completed" else "transfer_aborted"
+                for sh in (donor, recv):
+                    sh.add_alert(self.tick, "INFO" if reason == "completed" else "WARNING", ev_kind,
+                                 f"Umbilical {x['resource'].upper()} {reason} ({x['transferred']:.1f})")
+                    events.append(sh.event(self.tick, ev_kind, extra={
+                        "transfer_id": x["id"], "resource": x["resource"],
+                        "transferred": round(float(x["transferred"]), 3), "detail": reason,
+                    }))
+        self.active_transfers = remaining
+
+    def transfer_manifold_for(self, ship_id):
+        partner, dist_m = self.connected_allied_partner(ship_id)
+        active = None
+        for x in self.active_transfers:
+            if x["donor"] == ship_id or x["receiver"] == ship_id:
+                active = {
+                    "id": x["id"],
+                    "donor": x["donor"],
+                    "receiver": x["receiver"],
+                    "resource": x["resource"],
+                    "requested": round(float(x["requested"]), 2),
+                    "remaining": round(float(x["remaining"]), 2),
+                    "transferred": round(float(x["transferred"]), 2),
+                }
+                break
+        return {
+            "connected_ship": partner,
+            "distance_m": round(float(dist_m), 2) if partner else None,
+            "active": active,
+        }
+
     def _step_tethers(self):
         for ship in self.ships.values():
             ship.pending_tether_force = ZERO
@@ -1031,6 +1207,7 @@ class Simulation:
             self._shared_sequences.pop(sess, None)
             self._shared_authenticated.discard(sess)
             self.session_ships.pop(sess, None)
+            self.session_ready.pop(sess, None)
         return acks, events, attach_nl(actions_by_ship)
 
     def step(self, commands=(), disconnected=(), *, wall_expired=False, backlog=False):
@@ -1062,6 +1239,7 @@ class Simulation:
         multi = len(self.ships) > 1
         for sid, ship in self.ships.items():
             ship.step_dynamics(self.tick, self, events, alerts_before[sid], multi_ship=multi)
+        self._step_transfers(events)
 
         self._evaluate_objective(events)
         return acks, events
@@ -1193,6 +1371,11 @@ class Simulation:
                     events.append(ship.event(self.tick, "watch_officer_changed", session=act["session"], extra={
                         "target_seat": act["seat"], "enabled": res["enabled"], "doctrine": res["doctrine"],
                     }))
+            elif kind == "lobby_ready":
+                self.session_ready[act["session"]] = bool(act["ready"])
+                events.append(ship.event(self.tick, "lobby_ready_changed", session=act["session"], extra={
+                    "ready": bool(act["ready"]), "visibility": "global",
+                }))
             elif kind == "seat_claimed":
                 c_seat = act["seat"]
                 prior = ship.watch_officers.on_human_claim(c_seat)
@@ -1228,9 +1411,15 @@ class Simulation:
                         ok, reason = False, "no_tether_winch"
                     else:
                         tid = act.get("target_id") or default_target
-                        ok, reason = ship.tether.try_attach(ship.motion, self.find_entity(tid, exclude_ship=ship.ship_id))
+                        target_s = self.ships.get(tid)
+                        if target_s is not None and target_s.faction == ship.faction and target_s is not ship:
+                            ok, reason = ship.tether.try_attach(ship.motion, target_s.as_contact(), max_range_m=35.0, max_speed_mps=1.2)
+                        else:
+                            ok, reason = ship.tether.try_attach(ship.motion, self.find_entity(tid, exclude_ship=ship.ship_id))
                 else:
                     ok, reason = ship.tether.detach()
+                    if ok:
+                        self.abort_umbilical_transfer(ship.ship_id, reason="tether_detached", events=events)
                 if not ok:
                     if ack: ack.update(status="denied", reason=reason)
                 else:
@@ -1250,12 +1439,25 @@ class Simulation:
                         events.append(ship.event(self.tick, "cruise_changed", session=act["session"], seat="helm", extra={"cruise_rate": rate_val}))
             elif kind == "service":
                 ack = ack_lookup.get((act["session"], act["seq"]))
-                try:
-                    svc = ship.sector.start_service(act["action"], ship.docking)
-                except ValueError as err:
-                    if ack: ack.update(status="denied", reason=str(err))
+                s_act = str(act["action"]).lower()
+                if s_act == "transfer":
+                    pr = act.get("params") or {}
+                    err = self.start_umbilical_transfer(
+                        ship, pr.get("target_ship"), pr.get("resource"), pr.get("amount"),
+                        session=act["session"], events=events,
+                    )
+                    if err and ack:
+                        ack.update(status="denied", reason=err)
+                elif s_act == "abort_transfer":
+                    if self.abort_umbilical_transfer(ship.ship_id, reason="aborted_by_crew", events=events) == 0:
+                        if ack: ack.update(status="denied", reason="no_active_transfer")
                 else:
-                    events.append(ship.event(self.tick, "service_started", session=act["session"], seat=act["seat"], extra={"service": svc["kind"]}))
+                    try:
+                        svc = ship.sector.start_service(act["action"], ship.docking)
+                    except ValueError as err:
+                        if ack: ack.update(status="denied", reason=str(err))
+                    else:
+                        events.append(ship.event(self.tick, "service_started", session=act["session"], seat=act["seat"], extra={"service": svc["kind"]}))
             elif kind == "select_berth":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 try:
@@ -1579,6 +1781,8 @@ class Simulation:
             ckpt["projectiles"] = [dict(p) for p in self.projectiles]
             ckpt["outbound_salvos"] = [dict(s) for s in self.outbound_salvos]
             ckpt["countermeasures"] = [dict(cm) for cm in self.countermeasures]
+            ckpt["active_transfers"] = [dict(x) for x in self.active_transfers]
+            ckpt["transfer_seq"] = self.transfer_seq
         return ckpt
 
     @classmethod
@@ -1642,6 +1846,9 @@ class Simulation:
             sim.outbound_salvos = [dict(s) for s in data["outbound_salvos"]]
         if "countermeasures" in data:
             sim.countermeasures = [dict(cm) for cm in data["countermeasures"]]
+        if "active_transfers" in data:
+            sim.active_transfers = [dict(x) for x in data["active_transfers"]]
+            sim.transfer_seq = int(data.get("transfer_seq", 0))
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

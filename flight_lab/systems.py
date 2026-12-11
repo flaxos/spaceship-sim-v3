@@ -107,6 +107,8 @@ class ShipSystems:
     cm_ammo_cap: int = 8
     railgun_ammo_cap: int = 12
     torpedo_ammo_cap: int = 4
+    spare_parts: int = 4
+    spare_parts_cap: int = 8
     hardpoints: dict = field(default_factory=lambda: {
         "pd_turrets": 1, "railguns": 1, "torpedo_tubes": 1, "cm_racks": 8, "tether_winch": 1,
     })
@@ -410,6 +412,8 @@ class ShipSystems:
             "torpedo_ammo_cap": self.torpedo_ammo_cap,
             "pd_ammo_cap": self.pd_ammo_cap,
             "cm_ammo_cap": self.cm_ammo_cap,
+            "spare_parts": int(self.spare_parts),
+            "spare_parts_cap": int(self.spare_parts_cap),
             "hull_id": self.hull_id,
             "role_class": self.role_class,
             "loadout_id": self.loadout_id,

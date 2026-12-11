@@ -41,7 +41,7 @@ TICK_HZ = 60
 PUBLICATION_TICKS = 3
 SAFETY_TIMEOUT_S = 0.250
 STALL_TIMEOUT_S = 1.0
-MAX_PEERS = 8
+MAX_PEERS = 16
 MAX_PENDING_REQUESTS = 128
 MAX_QUEUED_BYTES = 128 * 1024
 SOCKET_IO_BYTES = 32 * 1024
@@ -344,6 +344,8 @@ class FlightServer:
             if self.version >= VERSION_V3:
                 hello["keyframe_interval"] = KEYFRAME_INTERVAL
                 hello["static_meta"] = self.static_meta
+                if hasattr(self.flight, "squadron_state_for"):
+                    hello["squadron_state"] = self.flight.squadron_state_for(None, None)
             self._queue(peer, hello)
             self._queue_view(peer, current, replaceable=False)
 
@@ -496,7 +498,12 @@ class FlightServer:
             draft = self.flight.draft_for(peer.session, base) if hasattr(self.flight, "draft_for") else (
                 self.flight.draft_plans.get(peer.session) if hasattr(self.flight, "draft_plans") else base.get("draft_plan")
             )
-            return {**base, "v": self.version, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
+            out = {**base, "v": self.version, "session": peer.session, "role": role, "held_seats": held, "draft_plan": draft}
+            if "squadron_state" in out and isinstance(out["squadron_state"], dict) and hasattr(self.flight, "session_ready"):
+                sq = dict(out["squadron_state"])
+                sq["you_ready"] = bool(self.flight.session_ready.get(peer.session, False))
+                out["squadron_state"] = sq
+            return out
         role = "pilot" if self.flight.owner == peer.session else "observer"
         return {**current, "session": peer.session, "role": role}
 

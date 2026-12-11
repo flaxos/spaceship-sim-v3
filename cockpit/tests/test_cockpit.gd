@@ -734,5 +734,56 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"CommandPanel emits command_requested and watch_officer_requested cleanly")
 	cmd_panel.queue_free()
 
+	# Sprint 26 checks: Wire v=3 squadron_state hello, LobbyPanel & EngineeringPanel umbilical manifold
+	var link_sq := LocalLink.new()
+	_check(link_sq._record('{"v":3,"type":"hello","epoch":"e26","session":"s26","tick":0,"revision":0,"role":"observer","fixture":"fleet_coop_01","seed":5,"held_seats":[],"enabled_seats":["helm","engineering","ops","command"],"solo_mode":false,"auth_required":false,"keyframe_interval":60,"static_meta":{"scenario":{"fixture":"fleet_coop_01"},"ships":{}},"squadron_state":{"ships":[{"ship_id":"vanguard","hull_id":"corvette_escort","faction":"alpha","enabled_seats":["helm","engineering"],"seats":{"helm":"HUMAN","engineering":"AI"}}],"ready_count":1,"you_ready":false}}'),
+		"LocalLink accepts Wire v=3 hello with squadron_state cleanly")
+	var lobby := preload("res://lobby_panel.gd").new()
+	root.add_child(lobby)
+	var lby_seen := {"ship": "", "seat": "", "wo": false, "ready": false}
+	lobby.select_ship_requested.connect(func(sid: String) -> void: lby_seen.ship = sid)
+	lobby.seat_toggle_requested.connect(func(st: String, _c: bool) -> void: lby_seen.seat = st)
+	lobby.watch_officer_requested.connect(func(_st: String, _en: bool, _d: String) -> void: lby_seen.wo = true)
+	lobby.ready_toggled.connect(func(r: bool) -> void: lby_seen.ready = r)
+	lobby.update_state({
+		"ship_id": "vanguard",
+		"held_seats": [],
+		"squadron_state": {
+			"ready_count": 1,
+			"you_ready": false,
+			"ships": [
+				{"ship_id": "vanguard", "hull_id": "corvette_escort", "faction": "alpha", "enabled_seats": ["helm", "engineering"], "seats": {"helm": "OPEN", "engineering": "AI"}, "doctrines": {"helm": "CONSERVATIVE", "engineering": "STEALTH"}},
+				{"ship_id": "mule_tug", "hull_id": "heavy_tug", "faction": "alpha", "enabled_seats": ["helm", "engineering"], "seats": {"helm": "OPEN", "engineering": "OPEN"}, "doctrines": {"helm": "CONSERVATIVE", "engineering": "CONSERVATIVE"}},
+			],
+		},
+	})
+	_check(lobby._roster_box.get_child_count() == 2 and "READY CREW: 1" in lobby._ready_lbl.text,
+		"LobbyPanel renders squadron ships, seat states, and ready summary cleanly")
+	lobby._ready_btn.pressed.emit()
+	_check(lby_seen.ready, "LobbyPanel emits ready_toggled cleanly")
+	lobby.queue_free()
+
+	var eng_umb := EngineeringPanel.new()
+	root.add_child(eng_umb)
+	var umb_seen := {"tgt": "", "res": "", "abort": false}
+	eng_umb.service_transfer_requested.connect(func(t: String, r: String) -> void:
+		umb_seen.tgt = t
+		umb_seen.res = r
+	)
+	eng_umb.service_abort_transfer_requested.connect(func() -> void: umb_seen.abort = true)
+	eng_umb.update_state({
+		"v": 2, "hull_id": "heavy_tug", "spare_parts": 10, "spare_parts_cap": 10,
+		"transfer_manifold": {"connected_ship": "vanguard", "distance_m": 14.2, "active": {"donor": "mule_tug", "receiver": "vanguard", "resource": "main_fuel", "requested": 40.0, "transferred": 12.0}},
+	})
+	_check(eng_umb._umb_row.visible and "VANGUARD" in eng_umb._umb_lbl.text and "12.0/40" in eng_umb._umb_lbl.text,
+		"EngineeringPanel displays umbilical transfer manifold cleanly")
+	(eng_umb._umb_row.get_child(0) as Button).pressed.emit()
+	_check(umb_seen.tgt == "vanguard" and umb_seen.res == "main_fuel", "EngineeringPanel emits service_transfer_requested cleanly")
+	eng_umb.queue_free()
+
+	var ks := preload("res://tests/key_script.gd").new()
+	_check(ks._matches_max({"tracks": {"v": {"range_m": 28.5}}}, {"tracks.v.range_m": 32.0}), "KeyScript _matches_max accepts values <= threshold")
+	_check(not ks._matches_max({"tracks": {"v": {"range_m": 38.5}}}, {"tracks.v.range_m": 32.0}), "KeyScript _matches_max rejects values > threshold")
+
 	await process_frame
 	fv.queue_free()

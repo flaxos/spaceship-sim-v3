@@ -9,6 +9,7 @@ const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const CommandPanel = preload("res://command_panel.gd")
+const LobbyPanel = preload("res://lobby_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
@@ -24,6 +25,7 @@ var _engineering: Control
 var _calibration: Control
 var _ops: Control
 var _command: Control
+var _lobby: Control
 var _helm_nav: Control
 var _helm_plot: Control
 var _dock_scope: Control
@@ -99,6 +101,12 @@ func _ready() -> void:
 	_engineering.loadout_requested.connect(func(lid: String) -> void:
 		_send("loadout", {"loadout_id": lid}, _key_id)
 	)
+	_engineering.service_transfer_requested.connect(func(tgt: String, res_name: String) -> void:
+		_send("service", {"action": "transfer", "params": {"target_ship": tgt, "resource": res_name}}, _key_id)
+	)
+	_engineering.service_abort_transfer_requested.connect(func() -> void:
+		_send("service", {"action": "abort_transfer", "params": {}}, _key_id)
+	)
 	shipos_layer.add_child(_engineering)
 	_calibration = CalibrationPanel.new()
 	_calibration.position = Vector2(410, 140)
@@ -134,6 +142,27 @@ func _ready() -> void:
 		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
 	)
 	shipos_layer.add_child(_command)
+
+	_lobby = LobbyPanel.new()
+	_lobby.position = Vector2(312, 160)
+	_lobby.connect_requested.connect(func(h: String, p: int, tok: String) -> void:
+		_token = tok
+		_link.connect_to(h, p)
+	)
+	_lobby.select_ship_requested.connect(func(sid: String) -> void:
+		_target_ship = sid
+		_send("select_ship", {"ship_id": sid}, _key_id)
+	)
+	_lobby.seat_toggle_requested.connect(func(st: String, claim: bool) -> void:
+		_send("claim" if claim else "release", {"seat": st}, _key_id)
+	)
+	_lobby.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void:
+		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
+	)
+	_lobby.ready_toggled.connect(func(rdy: bool) -> void:
+		_send("lobby_ready", {"ready": rdy}, _key_id)
+	)
+	shipos_layer.add_child(_lobby)
 
 	_helm_nav = HelmNavPanel.new()
 	_helm_nav.heading_requested.connect(func(hdg: float, pit: float, rol: float) -> void:
@@ -177,8 +206,8 @@ func _ready() -> void:
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
 	for pair in [
-		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["SHIPOS", "shipos"],
-		["HOTAS", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
+		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["LBY", "lobby"], ["SOS", "shipos"],
+		["HOT", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
@@ -219,6 +248,10 @@ func _ready() -> void:
 		_token = options["token"]
 	if options.has("ship"):
 		_target_ship = options["ship"]
+	if options.has("lobby") and _lobby != null:
+		_lobby.visible = true
+	if _lobby != null:
+		_lobby.set_connection_info(_link.host, int(options.get("port", 0)), _token)
 	if options.has("device-profile"):
 		_pilot.load_profile(options["device-profile"])
 	for id in Input.get_connected_joypads():
@@ -259,6 +292,8 @@ func _ready() -> void:
 		_key_script.dock_requested.connect(func(act: String) -> void: _send(act, {}))
 		_key_script.seat_requested.connect(func(act: String, st: String) -> void: _send(act, {"seat": st}))
 		_key_script.select_ship_requested.connect(func(sid: String) -> void: _send("select_ship", {"ship_id": sid}))
+		_key_script.lobby_ready_requested.connect(func(rdy: bool) -> void: _send("lobby_ready", {"ready": rdy}))
+		_key_script.service_transfer_requested.connect(func(pr: Dictionary) -> void: _send("service", {"action": "transfer", "params": pr}))
 		_key_script.panel_tab_requested.connect(func(tab: String) -> void:
 			if _engineering != null:
 				_engineering.set_tab(tab)
@@ -304,6 +339,8 @@ func _process(_delta: float) -> void:
 		_ops.update_state(_buffer.latest)
 	if _command != null and not _buffer.latest.is_empty():
 		_command.update_state(_buffer.latest)
+	if _lobby != null and not _buffer.latest.is_empty():
+		_lobby.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
 	_sync_cic_panels()
@@ -386,6 +423,10 @@ func _input(event: InputEvent) -> void:
 			_send("sector_save", {}, _key_id)
 			return
 		if raw_code == KEY_F10 and _link.version >= 2 and _link.online:
+			if event.shift_pressed and _lobby != null:
+				_lobby.visible = not _lobby.visible
+				get_viewport().set_input_as_handled()
+				return
 			_cycle_ship()
 			return
 		if raw_code == KEY_SEMICOLON and _link.version >= 2 and _link.online:
@@ -778,6 +819,9 @@ func _layout_cic_panels() -> void:
 		if _command != null:
 			var csz := _command.get_combined_minimum_size()
 			_command.position = Vector2(maxf(256.0, vp.x - csz.x - 18.0), drawer_y)
+	if _lobby != null:
+		var lsz := _lobby.get_combined_minimum_size()
+		_lobby.position = Vector2(maxf(12.0, (vp.x - lsz.x) * 0.5), maxf(88.0, (vp.y - lsz.y) * 0.48))
 	if _cic_dock != null:
 		var cx_dock := (minf(vp.x * 0.42, 468.0) - 166.0) if vp.x >= 1100.0 else maxf(218.0, vp.x * 0.5 - 166.0)
 		_cic_dock.position = Vector2(maxf(218.0, cx_dock), 66.0)
@@ -839,6 +883,8 @@ func _sync_cic_panels() -> void:
 			active = _ops.visible
 		elif tag == "cmd" and _command != null:
 			active = _command.visible
+		elif tag == "lobby" and _lobby != null:
+			active = _lobby.visible
 		elif tag == "shipos" and _shipos != null:
 			active = _shipos.visible
 		elif tag == "hotas" and _calibration != null:
@@ -866,6 +912,10 @@ func _handle_dock_action(tag: String) -> void:
 		"cmd":
 			if _link.version >= 2 and _command != null:
 				_toggle_station_panel("command")
+		"lobby":
+			if _lobby != null:
+				_lobby.visible = not _lobby.visible
+				_sync_cic_panels()
 		"shipos":
 			if _shipos != null:
 				_shipos.toggle_open()
@@ -983,7 +1033,7 @@ func _command_line() -> Dictionary:
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "ship", "token", "trace", "fps", "device-profile", "key-script"]:
+		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

@@ -22,6 +22,8 @@ signal dock_requested(action: String)
 signal seat_requested(action: String, seat: String)
 signal select_ship_requested(ship_id: String)
 signal panel_tab_requested(tab: String)
+signal lobby_ready_requested(ready: bool)
+signal service_transfer_requested(params: Dictionary)
 signal finished(exit_code: int)
 
 var note := ""
@@ -49,6 +51,8 @@ func load_steps(path: String, now_us: int) -> bool:
 			return false
 		if step.has("wait_min") and not step.wait_min is Dictionary:
 			return false
+		if step.has("wait_max") and not step.wait_max is Dictionary:
+			return false
 	_steps = decoded
 	_started_us = now_us
 	return true
@@ -61,9 +65,9 @@ func advance(now_us: int, state: Dictionary) -> void:
 	var elapsed_ms := (now_us - _started_us) / 1000.0
 	if elapsed_ms < float(step.get("after_ms", 0)):
 		return
-	if not _matches(state, step.get("wait", {})) or not _matches_min(state, step.get("wait_min", {})):
+	if not _matches(state, step.get("wait", {})) or not _matches_min(state, step.get("wait_min", {})) or not _matches_max(state, step.get("wait_max", {})):
 		if elapsed_ms > float(step.get("after_ms", 0)) + float(step.get("timeout_ms", 10_000)):
-			note = "Key script stalled at step %d waiting for %s" % [_index, step.get("wait_min", step.get("wait", {}))]
+			note = "Key script stalled at step %d waiting for %s" % [_index, step.get("wait_max", step.get("wait_min", step.get("wait", {})))]
 			push_error(note)
 			_failed = true
 			finished.emit(1)
@@ -112,6 +116,10 @@ func advance(now_us: int, state: Dictionary) -> void:
 		seat_requested.emit(str(st.action), str(st.seat))
 	if step.has("ship"):
 		select_ship_requested.emit(str(step.ship))
+	if step.has("lobby_ready"):
+		lobby_ready_requested.emit(bool(step.lobby_ready))
+	if step.has("service_transfer"):
+		service_transfer_requested.emit(step.service_transfer as Dictionary)
 	if step.has("panel_tab"):
 		panel_tab_requested.emit(str(step.panel_tab))
 	if step.has("key"):
@@ -166,6 +174,20 @@ func _matches_min(state: Dictionary, expected: Dictionary) -> bool:
 		if not (actual is float or actual is int) or not (wanted is float or wanted is int):
 			return false
 		if actual + 1e-6 < wanted:
+			return false
+	return true
+
+
+func _matches_max(state: Dictionary, expected: Dictionary) -> bool:
+	for key in expected:
+		var found := _lookup(state, str(key))
+		if not found[0]:
+			return false
+		var actual: Variant = found[1]
+		var wanted: Variant = expected[key]
+		if not (actual is float or actual is int) or not (wanted is float or wanted is int):
+			return false
+		if actual - 1e-6 > wanted:
 			return false
 	return true
 

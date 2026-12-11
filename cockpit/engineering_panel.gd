@@ -8,6 +8,8 @@ signal engineering_requested(action: String, params: Dictionary)
 signal standby_requested(policy: String)
 signal service_requested(action: String)
 signal loadout_requested(loadout_id: String)
+signal service_transfer_requested(target_ship: String, resource: String)
+signal service_abort_transfer_requested
 
 var _status_lbl: Label
 var _helm_lbl: Label
@@ -38,6 +40,9 @@ var _held := false
 var _overdrive := false
 var _cur_loadout := "standard"
 var _ldt_btn: Button
+var _umb_lbl: Label
+var _umb_row: HBoxContainer
+var _umb_partner := ""
 
 
 func _ready() -> void:
@@ -280,6 +285,31 @@ func _ready() -> void:
 	_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 	_patch_lbl.clip_text = true
 	right_col.add_child(_patch_lbl)
+
+	_umb_lbl = Label.new()
+	_umb_lbl.text = "UMBILICAL: DISCONNECTED"
+	_umb_lbl.visible = false
+	_umb_lbl.add_theme_font_size_override("font_size", 10)
+	_umb_lbl.add_theme_color_override("font_color", Color("7ce8ff"))
+	_umb_lbl.clip_text = true
+	right_col.add_child(_umb_lbl)
+
+	_umb_row = HBoxContainer.new()
+	_umb_row.visible = false
+	_umb_row.add_theme_constant_override("separation", 3)
+	right_col.add_child(_umb_row)
+	for res_pair in [["FUEL", "main_fuel"], ["RCS", "rcs"], ["COOL", "coolant"], ["RAIL", "rail"], ["TORP", "torp"], ["SPR", "spare"]]:
+		var rbtn := _btn(res_pair[0], Color("7ce8ff"))
+		rbtn.custom_minimum_size = Vector2(38, 0)
+		var res_id: String = res_pair[1]
+		rbtn.pressed.connect(func() -> void:
+			if not _umb_partner.is_empty():
+				service_transfer_requested.emit(_umb_partner, res_id)
+		)
+		_umb_row.add_child(rbtn)
+	var abt_btn := _btn("ABT", Color("fd826b"))
+	abt_btn.pressed.connect(func() -> void: service_abort_transfer_requested.emit())
+	_umb_row.add_child(abt_btn)
 
 	# Tab 2: Internal Compartment Cutaway, Bulkhead Isolation, Damage Control & G-Juice
 	_decks_body = VBoxContainer.new()
@@ -543,6 +573,34 @@ func update_state(snapshot: Dictionary) -> void:
 			else:
 				_patch_lbl.text = "FIELD PATCH: NOMINAL (DESTROYED REQUIRES DOCK)"
 				_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
+
+	var umb_v: Variant = snapshot.get("transfer_manifold")
+	var umb_ok := false
+	_umb_partner = ""
+	if umb_v is Dictionary and umb_v.get("connected_ship") != null:
+		_umb_partner = str(umb_v.get("connected_ship", ""))
+		umb_ok = not _umb_partner.is_empty()
+		var umb_dist: Variant = umb_v.get("distance_m")
+		var act_v: Variant = umb_v.get("active")
+		if _umb_lbl != null:
+			if act_v is Dictionary:
+				var ad: Dictionary = act_v
+				_umb_lbl.text = "UMB %s->%s %s %.1f/%.0f (%.1fm)" % [
+					str(ad.get("donor", "")).left(8).to_upper(), str(ad.get("receiver", "")).left(8).to_upper(),
+					str(ad.get("resource", "")).to_upper(), float(ad.get("transferred", 0.0)), float(ad.get("requested", 0.0)),
+					float(umb_dist) if umb_dist != null else 0.0,
+				]
+				_umb_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+			else:
+				_umb_lbl.text = "UMBILICAL -> %s (%.1fm) · SPR %d/%d" % [
+					_umb_partner.to_upper(), float(umb_dist) if umb_dist != null else 0.0,
+					int(snapshot.get("spare_parts", 0)), int(snapshot.get("spare_parts_cap", 4)),
+				]
+				_umb_lbl.add_theme_color_override("font_color", Color("7ce8ff"))
+	if _umb_lbl != null:
+		_umb_lbl.visible = umb_ok
+	if _umb_row != null:
+		_umb_row.visible = umb_ok
 
 	var comps_v: Variant = snapshot.get("compartments")
 	var eng_vac := false
