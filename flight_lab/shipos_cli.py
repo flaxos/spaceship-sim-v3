@@ -19,6 +19,7 @@ class ShipOSClient:
         self.session = None
         self.seq = 0
         self.latest = None
+        self._last_rx_at = 0.0
         self.events = []
         self.acks = []
         self._pump_until(lambda: self.latest is not None)
@@ -48,6 +49,7 @@ class ShipOSClient:
                     self.latest = apply_v3_frame(self.latest, record, self.static_meta)
                 elif kind == "snapshot":
                     self.latest = record
+                self._last_rx_at = time.monotonic()
             elif kind == "ack":
                 self.acks.append(record)
             elif kind == "event":
@@ -88,7 +90,7 @@ class ShipOSClient:
             raise PermissionError(f"auth denied: {ack['reason']}")
 
     def send_packet(self, kind, **fields):
-        self.poll(0.005)
+        self.poll(0.06 if (time.monotonic() - self._last_rx_at) > 0.12 else 0.005)
         self.seq += 1
         req_seq = self.seq
         self.sock.sendall(send_frame({
