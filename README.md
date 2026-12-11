@@ -32,7 +32,7 @@ The amber diamond marks the beacon. The reticle marks your nose. The cyan veloci
 | L / U | Hard-latch docking collar / undock (`last_berth_01`, `orbital_skirmish_01`) |
 | Y / T / M / ; | Toggle `SAS` (`Y`), attach/detach tow tether (`T`), launch countermeasure (`M` ops), ack all alerts (`;`) |
 | `~` / F1 | Toggle ShipOS command, crew chat (`say ...`), standby & phrase-plan (`plan ...` / `[ENTER]` / `[ESC]`) drawer |
-| F3 / F6, F4 / F7, F11 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`), Ops (`F7`) & CIC Helm Nav/Plot (`F11`; drag 3D holotable to orbit, `ADD WPT`/`AVOID`/`CLR WPT`) |
+| F3 / F6, F4 / F7, F11 | Claim/release `Engineering` (`F3`) & `Ops` (`F4`); toggle Engineering (`F6`), Ops (`F7` `LIDAR PING`/`SUBSYS`) & CIC Helm Nav/Plot (`F11`; drag 3D holotable to orbit, `PING`, `ADD WPT`/`AVOID`/`CLR WPT`) |
 | F8, V, C, Z, O | HOTAS Dual-VKB role binding & curves (`F8`), cycle HUD declutter (`V`), cycle camera (`HELM`/`CONSOLE_LOOK`/`ORBIT`/`TARGET`), cycle 3D map zoom (`Z`), cycle orbital frame (`O`) |
 | Tab, `,`/`.`, F9, F10 | Cycle locked target (`Tab`), step safe cruise `1x/4x/8x` (`,`/`.`), quick save checkpoint (`F9`), cycle fleet ship (`F10`) |
 | F2, F5 | Select configured stick or keyboard (`F2`), restart server and cockpit (`F5`) |

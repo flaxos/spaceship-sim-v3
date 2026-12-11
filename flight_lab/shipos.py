@@ -10,7 +10,7 @@ HELP_TEXT = (
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
-    "overdrive <on|off> | sensor <passive|active> | policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
+    "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
 )
 
 
@@ -221,6 +221,11 @@ def parse_line(line):
         if mode not in ("PASSIVE", "ACTIVE"):
             raise ValueError("invalid_shipos_args")
         return ("ops", {"action": "sensor_mode", "params": {"mode": mode}}, "ops")
+    if cmd == "ping" and not args:
+        return ("ops", {"action": "sensor_ping", "params": {}}, "ops")
+    if cmd == "targetsub" and len(args) == 1:
+        sub = args[0].lower()
+        return ("ops", {"action": "target_subsystem", "params": {"subsystem": sub}}, "ops")
     if cmd == "policy" and len(args) in (1, 2):
         return ("ops", {"action": "set_policy", "params": {"policy": args[0].upper(), "target_id": args[1] if len(args) == 2 else None}}, "ops")
     raise ValueError("unknown_shipos_command")

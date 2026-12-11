@@ -15,7 +15,7 @@ from .sensors import SensorSuite, ship_emission
 from .shipos import HELP_TEXT, format_status
 from .standby import EngineeringStandby
 from .stations import StationManager
-from .subsystems import SubsystemSet
+from .subsystems import SUBSYSTEM_KEYS, SubsystemSet
 from .systems import DriveBank, ShipSystems
 from .tether import TetherController
 from .wire import VERSION_V2
@@ -155,6 +155,7 @@ class ShipActor:
         self.precomputed_tether = None
         self.fleet_order = "MANUAL"
         self.fleet_order_target = None
+        self.target_subsystem = None
 
         self.requested = 0.0
         self.available, _, _ = self.systems.available_limits(DT)
@@ -208,7 +209,7 @@ class ShipActor:
             "forward_world": list(rotate(self.motion.q, (1.0, 0.0, 0.0))),
             "up_world": list(rotate(self.motion.q, (0.0, 0.0, 1.0))),
             "mass_kg": self.systems.mass_kg,
-            "emission": ship_emission(self.systems, self.delivered, self.sensors.mode),
+            "emission": ship_emission(self.systems, self.delivered, self.sensors.mode, ping_active=(self.sensors.ping_active_ticks > 0)),
             "subsystems": self.subsystems,
         }
 
@@ -298,6 +299,7 @@ class ShipActor:
             "velocity_mps": list(vel),
             "ttl": 90,
             "damage": 0.65,
+            "target_subsystem": self.target_subsystem,
             "active": True,
         })
         dv = -self.systems.railgun_recoil_ns / max(1.0, self.systems.mass_kg)
@@ -341,6 +343,7 @@ class ShipActor:
             "arm_ticks": 15,
             "ttl": 720,
             "damage": 0.60,
+            "target_subsystem": self.target_subsystem,
             "position_m": list(self.motion.position),
             "velocity_mps": list(vel),
             "gravity_bound": bool(world.gravity_sources),
@@ -356,10 +359,12 @@ class ShipActor:
         events.append(self.event(tick, "torpedo_launched", session=session, seat=seat, extra={"salvo_id": sid, "target_id": tid}))
         return None
 
-    def apply_incoming_hit(self, tick, damage, *, targeted=False, label="Salvo impact", events=()):
+    def apply_incoming_hit(self, tick, damage, *, targeted=False, preferred_subsystem=None, label="Salvo impact", events=()):
         """Apply physical damage to this ship's symmetric subsystems cleanly."""
         self.player_hit_seq += 1
-        hit_key, hit_node = self.subsystems.apply_hit(self.player_hit_seq, damage=damage, targeted=targeted)
+        hit_key, hit_node = self.subsystems.apply_hit(
+            self.player_hit_seq, damage=damage, targeted=targeted, preferred_subsystem=preferred_subsystem,
+        )
         if hit_key == "sensors":
             self.sensors.health = max(0.35, self.sensors.health - 0.35)
         elif hit_key == "radiators":
@@ -422,6 +427,28 @@ class ShipActor:
             if action == "sensor_mode":
                 self.sensors.set_mode(params["mode"])
                 refresh_cb()
+            elif action == "sensor_ping":
+                if not self.systems.sensors_online or self.sensors.health <= 0.05:
+                    return "no_sensor_lock"
+                if self.sensors.ping_cooldown_ticks > 0:
+                    return "ping_cooling"
+                if self.systems.pd_capacitor_mj < 1.0:
+                    return "capacitor_low"
+                self.systems.pd_capacitor_mj -= 1.0
+                self.sensors.start_ping(180, 300)
+                refresh_cb()
+                self.add_alert(tick, "INFO", "sensor_ping", "LIDAR ping emitted (3.0s sweep)")
+                ev_out.append(self.event(tick, "sensor_ping", session=session, seat="ops"))
+            elif action == "target_subsystem":
+                raw_sub = params.get("subsystem")
+                if raw_sub is None or str(raw_sub).lower() in ("", "auto", "none"):
+                    self.target_subsystem = None
+                else:
+                    s_key = str(raw_sub).lower()
+                    if s_key not in SUBSYSTEM_KEYS:
+                        return f"unknown_subsystem:{s_key}"
+                    self.target_subsystem = s_key
+                ev_out.append(self.event(tick, "target_subsystem_set", session=session, seat="ops", extra={"subsystem": self.target_subsystem}))
             elif action == "set_policy":
                 ok, status = self.policy.set_policy(
                     params["policy"], session, "ops",
@@ -634,6 +661,10 @@ class ShipActor:
         if done_svc:
             events.append(self.event(tick, "service_completed", extra={"service": done_svc}))
         self._step_field_patch(tick, world, events)
+        was_ping = self.sensors.ping_active_ticks > 0
+        self.sensors.step_ping()
+        if was_ping and self.sensors.ping_active_ticks == 0:
+            self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
 
         if self.fleet_order != "MANUAL" and self.pilot.owner is not None:
             self.fleet_order = "MANUAL"
@@ -967,7 +998,10 @@ class ShipActor:
             "alerts": list(self.alerts),
             "sensor_mode": self.sensors.mode,
             "sensor_health": self.sensors.health,
-            "ir_signature_kw": self.systems.ir_signature_kw(self.delivered),
+            "sensor_ping_ticks": self.sensors.ping_active_ticks,
+            "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
+            "target_subsystem": self.target_subsystem,
+            "ir_signature_kw": self.systems.ir_signature_kw(self.delivered) + (22.0 if self.sensors.ping_active_ticks > 0 else 0.0),
             "tracks": self.tracks,
             "salvos": self._visible_salvos(world),
             "projectiles": self._visible_projectiles(world.projectiles),
@@ -1024,6 +1058,9 @@ class ShipActor:
             "cm_ammo": self.systems.cm_ammo,
             "sensors_health": self.sensors.health,
             "sensor_mode": self.sensors.mode,
+            "sensor_ping_ticks": self.sensors.ping_active_ticks,
+            "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
+            "target_subsystem": self.target_subsystem,
             "banks": {k: b.status for k, b in self.systems.banks.items()},
             "subsystems": {k: {"health": n.health, "status": n.status} for k, n in self.subsystems.nodes.items()},
             "active_berth_id": self.docking.berth.id if self.docking.berth else None,
@@ -1111,6 +1148,12 @@ class ShipActor:
             self.sensors.health = float(data["sensors_health"])
         if "sensor_mode" in data:
             self.sensors.set_mode(data["sensor_mode"])
+        if "sensor_ping_ticks" in data:
+            self.sensors.ping_active_ticks = int(data["sensor_ping_ticks"])
+        if "sensor_ping_cooldown_ticks" in data:
+            self.sensors.ping_cooldown_ticks = int(data["sensor_ping_cooldown_ticks"])
+        if "target_subsystem" in data:
+            self.target_subsystem = data["target_subsystem"]
         self.subsystems = SubsystemSet(seed=self.seed, initial=data.get("subsystems"))
         if data.get("active_berth_id") and data["active_berth_id"] in self.sector.berth_ids:
             self.sector.select_berth(data["active_berth_id"], contacts, self.docking)

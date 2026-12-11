@@ -141,6 +141,9 @@ func _ready() -> void:
 		_set_selected_target(tid)
 		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
 	)
+	_helm_plot.ping_requested.connect(func() -> void:
+		_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
+	)
 	shipos_layer.add_child(_helm_plot)
 
 	_cic_dock = HBoxContainer.new()

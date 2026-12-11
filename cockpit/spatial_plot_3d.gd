@@ -191,7 +191,8 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
 			str(pc_chk.get("range_m", 0.0)),
 		]
-	var sig := "%s/%s/%s/%d/%d/%s/%d" % [
+	var ping_ticks := int(snapshot.get("sensor_ping_ticks", 0))
+	var sig := "%s/%s/%s/%d/%d/%s/%d/%d" % [
 		str(snapshot.get("epoch", "")),
 		str(snapshot.get("ship_id", "")),
 		str(snapshot.get("revision", -1)),
@@ -199,6 +200,7 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		view_idx,
 		str(_custom_cam),
 		(snapshot.get("gravity_sources", []) as Array).size() if snapshot.get("gravity_sources") is Array else 0,
+		ping_ticks / 6 if ping_ticks > 0 else 0,
 	] + "|" + selected_target_id + "|" + pc_sig
 	if sig == _last_sig:
 		return
@@ -242,11 +244,19 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		var b_g := Frame.to_godot(Vector3(float(bp[0]), float(bp[1]), float(bp[2]))) - sp
 		_draw_contact_stem(b_g * scale_w, Color("ffb275"), 0.17)
 
-	# Visible tracks + elevation stems
+	# Visible tracks + elevation stems & passive IR BEARING_ONLY directional rays
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var visible_cnt := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
+		if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+			var bu: Array = tr.bearing_unit
+			var b_g := Frame.to_godot(Vector3(float(bu[0]), float(bu[1]), float(bu[2]))).normalized()
+			var bcol := Color("fd826b") if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else Color("ffb275")
+			var ray_end := b_g * 3.3
+			_draw_segment(_dynamic_root, Vector3.ZERO, ray_end, Color(bcol.r, bcol.g, bcol.b, 0.55), 0.024)
+			_add_unshaded_box(_dynamic_root, Vector3.ONE * 0.13, ray_end, bcol, Vector3(0.7, 0.7, 0.0))
+			continue
 		if tr.get("lost", false) or not (tr.get("position_m") is Array):
 			continue
 		visible_cnt += 1
@@ -255,6 +265,17 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		var is_sel := (str(tid) == selected_target_id)
 		var col := Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
 		_draw_contact_stem(rp, col, 0.22 if is_sel else 0.14)
+
+	# Active LIDAR ping sweep ring expanding outward across holotable
+	if ping_ticks > 0:
+		var prog := 1.0 - clampf(float(ping_ticks) / 180.0, 0.0, 1.0)
+		var ping_r := lerpf(0.28, 3.45, prog)
+		var p_ring := TorusMesh.new()
+		p_ring.inner_radius = maxf(0.18, ping_r - 0.04)
+		p_ring.outer_radius = ping_r
+		p_ring.rings = 48
+		p_ring.ring_segments = 4
+		_add_unshaded(_dynamic_root, p_ring, Vector3.ZERO, Color(0.49, 0.91, 1.0, 0.85))
 
 	var pc: Variant = snapshot.get("plotted_course")
 	var hazard_body_id := str(pc.get("hazard_body", "")) if (pc is Dictionary and pc.get("hazard_body") != null) else ""

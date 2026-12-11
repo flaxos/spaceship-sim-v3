@@ -95,7 +95,7 @@ class HttpJsonTranslator:
     SYSTEM_PROMPT = (
         "Translate ship bridge intent into a JSON array of 1..8 actions using ONLY allowed kinds: "
         "engineering (action=reactor_cap|bus_split|radiator_mode|radiator_deploy|bank_state|breaker|overdrive|field_patch), "
-        "ops (action=sensor_mode|set_policy|fire_forward|launch_countermeasure|launch_torpedo|fleet_order), eng_policy, service, "
+        "ops (action=sensor_mode|sensor_ping|target_subsystem|set_policy|fire_forward|launch_countermeasure|launch_torpedo|fleet_order), eng_policy, service, "
         "cruise_skip, cut, assist (mode=HOLD_ATTITUDE|KILL_VELOCITY|GOTO_TARGET|DOCK_ALIGN|FLIP_RETROGRADE|ALIGN_TARGET|ORBIT_HOLD), "
         "fire, sas, dock_latch, undock. Output strict JSON array with no prose."
     )
@@ -220,7 +220,7 @@ def validate_translator_actions(raw_actions):
             entry["action"] = action
         elif kind == "ops":
             action = item.get("action")
-            if action not in ("sensor_mode", "set_policy", "fire_forward", "launch_countermeasure", "launch_torpedo", "fleet_order"):
+            if action not in ("sensor_mode", "sensor_ping", "target_subsystem", "set_policy", "fire_forward", "launch_countermeasure", "launch_torpedo", "fleet_order"):
                 raise ValueError(f"unsafe_nl_bridge_action:ops.{action}")
             if action == "set_policy" and str(params.get("policy", "")).upper() not in VALID_POLICIES:
                 raise ValueError("invalid_nl_bridge_policy")

@@ -122,8 +122,38 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	var sp := Vector3(-float(ship_p[1]), float(ship_p[2]), -float(ship_p[0]))
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var active_count := 0
+	var brg_count := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
+		if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+			brg_count += 1
+			var bu: Array = tr.bearing_unit
+			var b_dir := Vector3(-float(bu[1]), float(bu[2]), -float(bu[0])).normalized()
+			var r_end := b_dir * 3.45
+			var ray := MeshInstance3D.new()
+			var rb := BoxMesh.new()
+			rb.size = Vector3(0.025, 3.45, 0.025)
+			ray.mesh = rb
+			var r_q := Quaternion.IDENTITY if b_dir.y > 0.999 else (Quaternion(Vector3.RIGHT, PI) if b_dir.y < -0.999 else Quaternion(Vector3.UP, b_dir))
+			ray.transform = Transform3D(Basis(r_q), r_end * 0.5)
+			var rmat := StandardMaterial3D.new()
+			var rcol := Color("fd826b") if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else Color("ffb275")
+			rmat.albedo_color = Color(rcol.r, rcol.g, rcol.b, 0.65)
+			rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			ray.material_override = rmat
+			_tracks_root.add_child(ray)
+			var tip := MeshInstance3D.new()
+			var tb := BoxMesh.new()
+			tb.size = Vector3.ONE * 0.14
+			tip.mesh = tb
+			tip.position = r_end
+			var tmat := StandardMaterial3D.new()
+			tmat.albedo_color = rcol
+			tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			tip.material_override = tmat
+			_tracks_root.add_child(tip)
+			continue
 		if tr.get("lost", false):
 			continue
 		active_count += 1
@@ -211,7 +241,27 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 				gw.material_override = gmat
 				_tracks_root.add_child(gw)
 
+	var ping_ticks := int(snapshot.get("sensor_ping_ticks", 0))
+	if ping_ticks > 0:
+		var p_prog := 1.0 - clampf(float(ping_ticks) / 180.0, 0.0, 1.0)
+		var p_rad := lerpf(0.28, 3.45, p_prog)
+		var pring := MeshInstance3D.new()
+		var ptor := TorusMesh.new()
+		ptor.inner_radius = maxf(0.18, p_rad - 0.04)
+		ptor.outer_radius = p_rad
+		ptor.rings = 48
+		ptor.ring_segments = 4
+		pring.mesh = ptor
+		var pmat3 := StandardMaterial3D.new()
+		pmat3.albedo_color = Color(0.49, 0.91, 1.0, 0.85)
+		pmat3.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		pmat3.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pring.material_override = pmat3
+		_tracks_root.add_child(pring)
+
 	var cr_s := " · %dx" % int(snapshot.get("cruise_rate", 1)) if int(snapshot.get("cruise_rate", 1)) > 1 else ""
-	_hud_lbl.text = "3D HOLOMAP · SCALE %.0f km · IR %.1f kW · LOCKED %d%s  [Z ZOOM]" % [
-		max_range / 1000.0, ir_kw, active_count, cr_s,
+	var p_s := " · PING" if ping_ticks > 0 else ""
+	var brg_s := " · BRG %d" % brg_count if brg_count > 0 else ""
+	_hud_lbl.text = "3D HOLOMAP · SCALE %.0f km · IR %.1f kW · LOCKED %d%s%s%s  [Z ZOOM]" % [
+		max_range / 1000.0, ir_kw, active_count, brg_s, p_s, cr_s,
 	]

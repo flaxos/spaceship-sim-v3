@@ -73,12 +73,14 @@ class SubsystemSet:
             return True
         return False
 
-    def apply_hit(self, hit_seq, damage=0.55, *, targeted=False):
+    def apply_hit(self, hit_seq, damage=0.55, *, targeted=False, preferred_subsystem=None):
         """Apply kinetic/thermal hit deterministically to an active subsystem -> (key, node_dict)."""
         active = [k for k in VITAL_PRIORITY if self.nodes[k].status != "DESTROYED"]
         if not active:
             return None, None
-        if targeted:
+        if targeted and preferred_subsystem and preferred_subsystem in active:
+            target_key = preferred_subsystem
+        elif targeted:
             # Focus fire prioritizes currently damaged vital subsystems, else deterministic vital pick.
             vitals = [k for k in ("drive_a", "reactor", "pd_turret", "drive_b") if k in active]
             pool = vitals or active

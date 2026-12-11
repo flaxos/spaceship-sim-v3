@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const OpsMap3D = preload("res://ops_map_3d.gd")
+const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal ops_requested(action: String, params: Dictionary)
@@ -14,8 +15,11 @@ var _tracks_lbl: Label
 var _sector_lbl: Label
 var _map: Control
 var _claim_btn: Button
+var _ping_btn: Button
+var _sub_btn: Button
 var _held := false
 var _selected_target := ""
+var _target_subsys := ""
 var _known_targets: Array = []
 var _known_berths: Array = []
 var _known_contracts: Array = []
@@ -64,9 +68,22 @@ func _ready() -> void:
 	for mode_name in ["PASSIVE", "ACTIVE"]:
 		var btn := Button.new()
 		btn.text = mode_name
+		btn.focus_mode = Control.FOCUS_NONE
 		var m: String = mode_name
 		btn.pressed.connect(func() -> void: ops_requested.emit("sensor_mode", {"mode": m}))
 		sen_row.add_child(btn)
+	_ping_btn = Button.new()
+	_ping_btn.text = "LIDAR PING"
+	_ping_btn.focus_mode = Control.FOCUS_NONE
+	_ping_btn.add_theme_color_override("font_color", Color("7ce8ff"))
+	_ping_btn.pressed.connect(func() -> void: ops_requested.emit("sensor_ping", {}))
+	sen_row.add_child(_ping_btn)
+	_sub_btn = Button.new()
+	_sub_btn.text = "SUB: AUTO"
+	_sub_btn.focus_mode = Control.FOCUS_NONE
+	_sub_btn.add_theme_color_override("font_color", Color("ffb275"))
+	_sub_btn.pressed.connect(func() -> void: _cycle_target_subsys())
+	sen_row.add_child(_sub_btn)
 
 	_policy_lbl = Label.new()
 	_policy_lbl.text = "POLICY: TRACK_ONLY"
@@ -197,6 +214,12 @@ func cycle_map_zoom() -> void:
 		_map.cycle_zoom()
 
 
+func _cycle_target_subsys() -> void:
+	var idx := (SUBSYS_CYCLE.find(_target_subsys) + 1) % SUBSYS_CYCLE.size()
+	_target_subsys = str(SUBSYS_CYCLE[idx])
+	ops_requested.emit("target_subsystem", {"subsystem": "auto" if _target_subsys.is_empty() else _target_subsys})
+
+
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
 		return
@@ -211,6 +234,15 @@ func update_state(snapshot: Dictionary) -> void:
 		float(snapshot.get("sensor_health", 1.0)) * 100.0,
 		float(snapshot.get("bus_sensors_mw", 0.0)),
 	]
+	if _ping_btn != null:
+		var pt := int(snapshot.get("sensor_ping_ticks", 0))
+		var cd := int(snapshot.get("sensor_ping_cooldown_ticks", 0))
+		_ping_btn.text = "PING SWEEP" if pt > 0 else ("PING %ds" % int(ceili(float(cd) / 60.0)) if cd > 0 else "LIDAR PING")
+	if snapshot.has("target_subsystem"):
+		var ts: Variant = snapshot.get("target_subsystem")
+		_target_subsys = str(ts) if ts != null else ""
+	if _sub_btn != null:
+		_sub_btn.text = "SUB: %s" % (_target_subsys.to_upper() if not _target_subsys.is_empty() else "AUTO")
 	var bore_s := "BORE —"
 	if snapshot.get("boresight_err_deg") != null:
 		bore_s = "BORE %.1f° (%s)" % [float(snapshot.get("boresight_err_deg", 0.0)), "LOCK" if snapshot.get("boresight_aligned", false) else "RCS ALIGN"]
@@ -240,8 +272,15 @@ func update_state(snapshot: Dictionary) -> void:
 		if str(tr.get("kind", "")) == "berth":
 			berths.push_back(s_tid)
 		var is_occ := bool(tr.get("occluded", false))
-		var qual_s := "OCCLUDED" if is_occ else str(tr.get("lock_quality", ""))
-		var rng := "OCC" if is_occ else ("LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))])
+		var is_brg := bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3
+		var qual_s := "OCCLUDED" if is_occ else ("BRG" if is_brg else str(tr.get("lock_quality", "")))
+		var rng := "OCC" if is_occ else ""
+		if is_brg:
+			var bu: Array = tr.bearing_unit
+			var bdeg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
+			rng = "%03d° (%s)" % [bdeg, str(tr.get("emission_band", "IR"))]
+		elif not is_occ:
+			rng = "LOST" if tr.get("lost", false) or tr.get("range_m") == null else "%.0fm (±%.0fm)" % [float(tr.range_m), float(tr.get("uncertainty_m", 0.0))]
 		var sub_tag := ""
 		if tr.get("subsystems") is Dictionary:
 			var subs: Dictionary = tr.subsystems

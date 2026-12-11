@@ -5,8 +5,10 @@ from .gravity import segment_occluded_by_gravity
 from .motion import ZERO, add, clamp, norm, scale, sub
 
 
-def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE"):
+def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE", ping_active=False):
     """Map ship thermal/radar output into SensorSuite's detection multiplier [0.35, 2.5]."""
+    if ping_active:
+        return 2.5
     ir_kw = systems.ir_signature_kw(delivered_drive)
     if sensor_mode == "ACTIVE":
         base = max(2.0, 0.85 + ir_kw * 0.08)
@@ -23,6 +25,18 @@ class SensorSuite:
         self.mode = "PASSIVE"  # PASSIVE | ACTIVE
         self.health = 1.0
         self.tracks = {}
+        self.ping_active_ticks = 0
+        self.ping_cooldown_ticks = 0
+
+    def start_ping(self, active_ticks=180, cooldown_ticks=300):
+        self.ping_active_ticks = max(1, int(active_ticks))
+        self.ping_cooldown_ticks = max(self.ping_active_ticks, int(cooldown_ticks))
+
+    def step_ping(self):
+        if self.ping_active_ticks > 0:
+            self.ping_active_ticks -= 1
+        if self.ping_cooldown_ticks > 0:
+            self.ping_cooldown_ticks -= 1
 
     def set_mode(self, mode):
         upper = str(mode).upper()
@@ -45,7 +59,9 @@ class SensorSuite:
         """Return how far an enemy passive sensor sees our ship (reduced steeply when stealth-soaked)."""
         sig_kw = systems.ir_signature_kw(delivered_drive)
         base = 900.0 + sig_kw * 140.0
-        if self.mode == "ACTIVE":
+        if self.ping_active_ticks > 0:
+            base = max(base, 9500.0)
+        elif self.mode == "ACTIVE":
             base = max(base, 5500.0)
         return clamp(base, 450.0, 12000.0)
 
@@ -53,7 +69,7 @@ class SensorSuite:
         """Return track dict keyed by contact id; degraded/unpowered/occluded sensors obscure truth."""
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
         eff = bus_frac * self.health if systems.sensors_online else 0.0
-        range_mult = 3.0 if self.mode == "ACTIVE" else 1.0
+        range_mult = 10.0 if self.ping_active_ticks > 0 else (3.0 if self.mode == "ACTIVE" else 1.0)
         max_range = 4500.0 * range_mult * max(0.0, eff)
 
         tracks = {}
@@ -63,11 +79,39 @@ class SensorSuite:
             cvel = tuple(contact.get("velocity_mps", ZERO))
             dist_m = norm(sub(cpos, ship_pos))
             emission = float(contact.get("emission", 1.0))
-            detect_range = max_range * clamp(emission, 0.35, 2.5)
+            em_clamped = clamp(emission, 0.35, 2.5)
+            detect_range = max_range * em_clamped
+            bearing_range = 4500.0 * 7.5 * max(0.0, eff) * em_clamped
             # Static beacons/berths remain registered nav aids inside nominal sensor power,
             # while solid gravity bodies still mask direct line of sight cleanly.
             is_nav_aid = contact.get("kind") in ("beacon", "berth")
             occluded = segment_occluded_by_gravity(ship_pos, cpos, gravity_sources) is not None
+
+            if eff > 0.05 and not occluded and not is_nav_aid and dist_m > detect_range and dist_m <= bearing_range:
+                rel = sub(cpos, ship_pos)
+                raw_dir = scale(rel, 1.0 / max(1e-6, dist_m))
+                jitter = self._noise_vec(tick, idx + 31, max(0.0, (1.0 - eff) * 0.14))
+                b_dir = add(raw_dir, jitter)
+                b_n = max(1e-6, norm(b_dir))
+                b_unit = [round(c / b_n, 4) for c in b_dir]
+                band = "TORCH" if emission >= 1.7 else ("MED" if emission >= 0.9 else "LOW")
+                tracks[cid] = {
+                    "id": cid,
+                    "kind": contact.get("kind", "contact"),
+                    "lock_quality": "BEARING_ONLY",
+                    "lost": True,
+                    "bearing_only": True,
+                    "occluded": False,
+                    "bearing_unit": b_unit,
+                    "emission_band": band,
+                    "position_m": list(self.tracks[cid]["position_m"]) if cid in self.tracks else list(ship_pos),
+                    "velocity_mps": list(ZERO),
+                    "uncertainty_m": 9999.0,
+                    "range_m": None,
+                    "hostile": bool(contact.get("hostile", False)),
+                    "subsystems": None,
+                }
+                continue
 
             if eff <= 0.05 or occluded or (not is_nav_aid and dist_m > detect_range):
                 tracks[cid] = {
@@ -75,6 +119,7 @@ class SensorSuite:
                     "kind": contact.get("kind", "contact"),
                     "lock_quality": "LOST",
                     "lost": True,
+                    "bearing_only": False,
                     "occluded": occluded,
                     "position_m": list(self.tracks[cid]["position_m"]) if cid in self.tracks else list(ship_pos),
                     "velocity_mps": list(ZERO),
@@ -85,7 +130,11 @@ class SensorSuite:
                 }
                 continue
 
-            if eff >= 0.75 and (is_nav_aid or self.mode == "ACTIVE" or dist_m <= detect_range * 0.65):
+            if self.ping_active_ticks > 0 and eff >= 0.50:
+                quality = "LOCKED"
+                unc_m = 0.0 if eff >= 0.75 else max(0.0, (1.0 - eff) * 16.0)
+                vel_noise = 0.0
+            elif eff >= 0.75 and (is_nav_aid or self.mode == "ACTIVE" or dist_m <= detect_range * 0.65):
                 quality = "LOCKED"
                 unc_m = 0.0 if is_nav_aid and eff >= 0.75 else max(0.0, (1.0 - eff) * 20.0)
                 vel_noise = 0.0
@@ -111,6 +160,7 @@ class SensorSuite:
                 "kind": contact.get("kind", "contact"),
                 "lock_quality": quality,
                 "lost": False,
+                "bearing_only": False,
                 "occluded": False,
                 "position_m": list(est_pos),
                 "velocity_mps": list(est_vel),

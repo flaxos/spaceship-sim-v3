@@ -240,9 +240,11 @@ class Simulation:
         for ship in all_ships:
             ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources)
 
-    def _apply_contact_hit(self, c, owner_ship, damage, *, targeted, events):
+    def _apply_contact_hit(self, c, owner_ship, damage, *, targeted, preferred_subsystem=None, events):
         subs = c.get("subsystems")
-        hit_key, hit_node = subs.apply_hit(self.npc_hit_seq + 1, damage=damage, targeted=targeted)
+        hit_key, hit_node = subs.apply_hit(
+            self.npc_hit_seq + 1, damage=damage, targeted=targeted, preferred_subsystem=preferred_subsystem,
+        )
         self.npc_hit_seq += 1
         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
             "target_id": c["id"], "subsystem": hit_key, "status": hit_node["status"],
@@ -452,7 +454,9 @@ class Simulation:
                 if norm(sub(tuple(s["position_m"]), ship.motion.position)) <= hit_rad:
                     s["active"] = False
                     ship.apply_incoming_hit(
-                        self.tick, float(s.get("damage", 0.45)), targeted=False,
+                        self.tick, float(s.get("damage", 0.45)),
+                        targeted=bool(s.get("target_subsystem")),
+                        preferred_subsystem=s.get("target_subsystem"),
                         label="Torpedo impact" if s.get("guided", False) else "Salvo hit", events=events,
                     )
             ship.salvos[:] = [s for s in ship.salvos if s["active"]]
@@ -469,7 +473,12 @@ class Simulation:
             if tc and tc.get("subsystems") and not tc["subsystems"].mission_kill():
                 if norm(sub(tuple(s["position_m"]), t_pos)) <= 42.0:
                     s["active"] = False
-                    self._apply_contact_hit(tc, owner_s, float(s.get("damage", 0.60)), targeted=False, events=events)
+                    self._apply_contact_hit(
+                        tc, owner_s, float(s.get("damage", 0.60)),
+                        targeted=bool(s.get("target_subsystem")),
+                        preferred_subsystem=s.get("target_subsystem"),
+                        events=events,
+                    )
         self.outbound_salvos = [s for s in self.outbound_salvos if s["active"]]
 
         self._step_projectiles(events)
@@ -508,7 +517,10 @@ class Simulation:
                 if norm(sub(c_pos, add(prev_pos, scale(seg, t)))) <= 55.0:
                     p["active"] = False
                     hit_done = True
-                    self._apply_contact_hit(c, owner_ship, p["damage"], targeted=True, events=events)
+                    self._apply_contact_hit(
+                        c, owner_ship, p["damage"], targeted=True,
+                        preferred_subsystem=p.get("target_subsystem"), events=events,
+                    )
                     break
 
             if not hit_done:
@@ -519,7 +531,9 @@ class Simulation:
                     if norm(sub(target.motion.position, add(prev_pos, scale(seg, t)))) <= 55.0:
                         p["active"] = False
                         hit_key, hit_node = target.apply_incoming_hit(
-                            self.tick, p["damage"], targeted=True, label=f"Railgun impact ({owner_ship.ship_id})", events=events,
+                            self.tick, p["damage"], targeted=True,
+                            preferred_subsystem=p.get("target_subsystem"),
+                            label=f"Railgun impact ({owner_ship.ship_id})", events=events,
                         )
                         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
                             "target_id": target.ship_id, "subsystem": hit_key, "status": hit_node["status"],

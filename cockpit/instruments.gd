@@ -209,6 +209,17 @@ func _draw_compass_tape(width: float) -> void:
 			var bdiff := fmod(b_hdg - hdg + 540.0, 360.0) - 180.0
 			var bx_bug := clampf(cx + bdiff * px_per_deg, rect.position.x + 6.0, rect.end.x - 6.0)
 			draw_circle(Vector2(bx_bug, 28.0), 3.0, AMBER)
+	# Passive IR BEARING_ONLY contact triangles on compass tape
+	var tracks: Dictionary = _snapshot.get("tracks", {})
+	for tid in tracks:
+		var tr: Dictionary = tracks[tid]
+		if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+			var bu: Array = tr.bearing_unit
+			var b_hdg := fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0)
+			var brg_diff := fmod(b_hdg - hdg + 540.0, 360.0) - 180.0
+			var brg_x := clampf(cx + brg_diff * px_per_deg, rect.position.x + 6.0, rect.end.x - 6.0)
+			var bcol := WARNING if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else AMBER
+			_line([Vector2(brg_x, 32.0), Vector2(brg_x - 3.5, 38.0), Vector2(brg_x + 3.5, 38.0), Vector2(brg_x, 32.0)], bcol, 1.4)
 	# Fixed center heading readout pill
 	_round_panel(Rect2(cx - 48.0, 46.0, 96.0, 17.0), Color(0.05, 0.08, 0.14, 0.96), 4)
 	_label("HDG %03d P%+02d" % [int(round(hdg)) % 360, int(round(pit))], Vector2(cx - 42.0, 58.0), 10, TEAL, true)
@@ -300,7 +311,14 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		var tr: Dictionary = tracks[tid]
 		var kind := str(tr.get("kind", ""))
 		if kind in ["ship", "hostile", "salvage", "berth"]:
-			if tr.get("lost", false):
+			if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+				if (kind in ["ship", "hostile"]) and lost_y <= 250.0:
+					var bu: Array = tr.bearing_unit
+					var brg_deg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
+					var bcol := WARNING if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else AMBER
+					_label("%s BRG %03d° (%s)" % [str(tid).to_upper(), brg_deg, str(tr.get("emission_band", "IR"))], Vector2(lost_x, lost_y), 11, bcol, true)
+					lost_y += 15.0
+			elif tr.get("lost", false):
 				var is_occ := bool(tr.get("occluded", false))
 				if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 250.0:
 					_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)

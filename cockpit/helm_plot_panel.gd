@@ -4,6 +4,7 @@ const SpatialPlot3D = preload("res://spatial_plot_3d.gd")
 
 signal course_requested(payload: Dictionary)
 signal target_selected(target_id: String)
+signal ping_requested
 
 const ARRIVAL_MODES := ["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"]
 const THR_STEPS := [0.25, 0.50, 0.75, 1.0]
@@ -16,6 +17,7 @@ var _mode_btn: Button
 var _src_btn: Button
 var _axis_btn: Button
 var _avoid_btn: Button
+var _ping_btn: Button
 var _thr_btns: Array[Button] = []
 
 var _use_custom_xyz := false
@@ -69,6 +71,10 @@ func _ready() -> void:
 				plot_3d.update_plot(_last_snapshot, _selected_target)
 	)
 	top.add_child(view_btn)
+	_ping_btn = _btn("PING")
+	_ping_btn.add_theme_color_override("font_color", Color("7ce8ff"))
+	_ping_btn.pressed.connect(func() -> void: ping_requested.emit())
+	top.add_child(_ping_btn)
 
 	plot_3d = SpatialPlot3D.new()
 	plot_3d.custom_minimum_size = Vector2(278, 152)
@@ -250,7 +256,14 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 			str(pc_chk.get("leg_index", 0)),
 			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
 		]
-	var sig := "%s/%s/%s|%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target, pc_sig]
+	if _ping_btn != null:
+		var pt := int(snapshot.get("sensor_ping_ticks", 0))
+		var cd := int(snapshot.get("sensor_ping_cooldown_ticks", 0))
+		_ping_btn.text = "SWP" if pt > 0 else ("%ds" % int(ceili(float(cd) / 60.0)) if cd > 0 else "PING")
+	var sig := "%s/%s/%s|%s|%s|%d" % [
+		str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)),
+		selected_target, pc_sig, int(snapshot.get("sensor_ping_ticks", 0)) / 6,
+	]
 	if sig == _last_sig:
 		return
 	_last_sig = sig

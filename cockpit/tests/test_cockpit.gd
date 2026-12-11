@@ -310,8 +310,10 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"position_m": [0.0, 0.0, 0.0],
 		"q": [1.0, 0.0, 0.0, 0.0],
 		"ir_signature_kw": 25.0,
+		"sensor_ping_ticks": 90,
 		"tracks": {
-			"c_lost": {"kind": "hostile", "hostile": true, "lost": true, "position_m": [999.0, 0.0, 0.0], "uncertainty_m": 0.0},
+			"c_lost": {"kind": "hostile", "hostile": true, "lost": true, "bearing_only": false, "position_m": [999.0, 0.0, 0.0], "uncertainty_m": 0.0},
+			"c_brg": {"kind": "hostile", "hostile": true, "lost": true, "bearing_only": true, "bearing_unit": [0.0, -1.0, 0.0], "emission_band": "TORCH"},
 			"c_ok": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [1500.0, 200.0, 0.0], "uncertainty_m": 250.0},
 		},
 		"projectiles": [[800.0, 0.0, 0.0], [90000.0, 0.0, 0.0]],
@@ -319,7 +321,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"gravity_sources": [{"id": "ceres_rock", "position_m": [4000.0, 1000.0, 0.0], "mu": 1.6e9, "radius_m": 1500.0, "soi_radius_m": 32000.0}],
 		"cruise_rate": 4,
 	}, "c_ok")
-	_check("LOCKED 1" in m._hud_lbl.text and "4x" in m._hud_lbl.text and m.selected_target_id == "c_ok", "3D holomap hides lost contact, highlights target, and shows cruise rate")
+	_check("LOCKED 1" in m._hud_lbl.text and "BRG 1" in m._hud_lbl.text and "PING" in m._hud_lbl.text and "4x" in m._hud_lbl.text and m.selected_target_id == "c_ok",
+		"3D holomap hides lost contact, shows BEARING_ONLY + PING sweep, highlights target, and shows cruise rate")
 	m.queue_free()
 
 	var sp := _shipos_node
@@ -392,14 +395,20 @@ func _test_ops_map_and_panels_and_view() -> void:
 	op.target_selected.connect(func(tid: String) -> void: ops_events.tgt = tid)
 	op.sector_action_requested.connect(func(rtype: String, _p: Dictionary) -> void: ops_events.req = rtype)
 	op.update_state({
-		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "torpedo_ammo": 6, "tracks": {
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "torpedo_ammo": 6,
+		"sensor_ping_ticks": 120, "sensor_ping_cooldown_ticks": 240, "target_subsystem": "pd_turret",
+		"tracks": {
 			"escort_a": {"kind": "ship", "hostile": false, "lost": false, "range_m": 400.0},
 			"raider_1": {"kind": "hostile", "hostile": true, "lost": false, "range_m": 1800.0},
 			"raider_2": {"kind": "hostile", "hostile": true, "lost": true, "occluded": true, "range_m": null},
+			"far_ir": {"kind": "hostile", "hostile": true, "lost": true, "bearing_only": true, "bearing_unit": [1.0, 0.0, 0.0], "emission_band": "TORCH"},
 		}, "contracts": {"haul_salvage": {"id": "haul_salvage"}}, "berth_id": "ceres_orbit_hub", "cruise_rate": 4,
 	})
 	_check(op._selected_target == "raider_1", "OpsPanel initializes target to first hostile without auto-overwriting")
-	_check("TRP 6" in op._policy_lbl.text and "[OCCLUDED]" in op._tracks_lbl.text, "OpsPanel renders torpedo ammo and occluded track state")
+	_check("TRP 6" in op._policy_lbl.text and "[OCCLUDED]" in op._tracks_lbl.text and "[BRG]" in op._tracks_lbl.text,
+		"OpsPanel renders torpedo ammo, occluded track, and BEARING_ONLY contact state")
+	_check("PING SWEEP" in op._ping_btn.text and "PD_TURRET" in op._sub_btn.text,
+		"OpsPanel updates LIDAR PING sweep label and target_subsystem button")
 	var cycled_t: String = op.cycle_target()
 	op.update_state({
 		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"}, "tracks": {
@@ -426,6 +435,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check("WNG: MULE_TUG" in op._sector_lbl.text, "OpsPanel detects allied wingman in fleet_ids")
 	op.ops_requested.emit("fleet_order", {"ship_id": op._wingmen[0], "order": "ESCORT"})
 	_check(ops_cmd.act == "fleet_order" and ops_cmd.ship == "mule_tug" and ops_cmd.ord == "ESCORT", "OpsPanel emits wingman fleet_order cleanly")
+	op._cycle_target_subsys()
+	_check(ops_cmd.act == "target_subsystem", "OpsPanel subsystem target cycler emits target_subsystem")
 	op.queue_free()
 
 	var eng := _eng_node
@@ -479,7 +490,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 	nav.queue_free()
 
 	var pl := _plot_node
-	var plot_seen := {"exec": false, "via_cnt": 0}
+	var plot_seen := {"exec": false, "via_cnt": 0, "ping": false}
+	pl.ping_requested.connect(func() -> void: plot_seen.ping = true)
 	pl.course_requested.connect(func(p: Dictionary) -> void:
 		plot_seen.exec = bool(p.get("execute", false))
 		plot_seen.via_cnt = (p.get("via", []) as Array).size() if p.get("via") is Array else 0
@@ -498,15 +510,20 @@ func _test_ops_map_and_panels_and_view() -> void:
 	pl.update_state({
 		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [10.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
 		"beacon_id": "nav_beacon", "beacon_position_m": [600.0, 4.0, 0.0],
+		"sensor_ping_ticks": 120,
 		"gravity_sources": [{"id": "ceres_rock", "position_m": [300.0, 0.0, 0.0], "mu": 1.6e9, "radius_m": 150.0, "soi_radius_m": 4000.0}],
-		"tracks": {"nav_beacon": {"kind": "beacon", "lost": false, "position_m": [600.0, 4.0, 0.0]}},
+		"tracks": {
+			"nav_beacon": {"kind": "beacon", "lost": false, "position_m": [600.0, 4.0, 0.0]},
+			"far_contact": {"kind": "hostile", "hostile": true, "lost": true, "bearing_only": true, "bearing_unit": [0.0, 1.0, 0.0], "emission_band": "TORCH"},
+		},
 		"plotted_course": {"active": false, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 48.0, "peak_g": 0.10, "flip_range_m": 300.0, "flip_point_m": [300.0, 2.0, 0.0], "eta_s": 56.0, "feasibility_note": "PLANETOID_HAZARD", "hazard_body": "ceres_rock", "suggested_via_m": [300.0, 250.0, 0.0], "via_waypoints_m": [[180.0, 120.0, 0.0]], "leg_index": 0, "leg_count": 2, "waypoints_m": [[0.0, 0.0, 0.0], [180.0, 120.0, 0.0], [600.0, 4.0, 0.0]]},
 	}, "nav_beacon")
 	_check("HAZARD: CERES_ROCK" in pl._plan_lbl.text and "L1/2" in pl._plan_lbl.text and not pl._avoid_btn.disabled,
 		"HelmPlotPanel displays hazard warning, leg counter, and enables AVOID")
-	_check("TRK 1" in pl.plot_3d._hud_lbl.text, "SpatialPlot3D updates track counter cleanly with gravity bodies and waypoints")
+	_check("TRK 1" in pl.plot_3d._hud_lbl.text and pl._ping_btn.text == "SWP", "SpatialPlot3D renders track/bearing/ping and HelmPlotPanel shows SWP")
 	pl.course_requested.emit(pl.build_payload(true))
-	_check(plot_seen.exec and plot_seen.via_cnt == 1, "HelmPlotPanel emits multi-leg course_requested with via array")
+	pl._ping_btn.pressed.emit()
+	_check(plot_seen.exec and plot_seen.via_cnt == 1 and plot_seen.ping, "HelmPlotPanel emits multi-leg course_requested and ping_requested")
 	pl.queue_free()
 
 	await process_frame
