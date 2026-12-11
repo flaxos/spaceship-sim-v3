@@ -5,7 +5,7 @@ import shlex
 HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
     "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
-    "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | exec | clearplot | "
+    "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | addwpt <x,y,z> | avoid | clearwpt | exec | clearplot | "
     "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
@@ -90,6 +90,19 @@ def parse_line(line):
         return ("plot_course_exec", {}, "helm")
     if cmd == "clearplot" and not args:
         return ("plot_course", {"destination": None, "target_id": None, "max_throttle": 1.0, "arrival_mode": "RENDEZVOUS", "execute": False}, "helm")
+    if cmd == "addwpt" and len(args) == 1 and "," in args[0]:
+        parts = args[0].split(",")
+        if len(parts) != 3:
+            raise ValueError("invalid_shipos_args")
+        try:
+            wpt = [float(p) for p in parts]
+        except ValueError as err:
+            raise ValueError("invalid_shipos_args") from err
+        return ("plot_course_addwpt", {"waypoint": wpt}, "helm")
+    if cmd == "avoid" and not args:
+        return ("plot_course_avoid", {}, "helm")
+    if cmd == "clearwpt" and not args:
+        return ("plot_course_clearwpt", {}, "helm")
     if cmd == "align" and len(args) <= 1:
         return ("assist", {"mode": "ALIGN_TARGET", "target_id": args[0] if args else None}, "helm")
     if cmd == "orbit" and len(args) <= 1:

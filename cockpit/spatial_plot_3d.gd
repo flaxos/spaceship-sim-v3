@@ -19,10 +19,18 @@ var _vel_shaft: MeshInstance3D
 var _dynamic_root: Node3D
 var _hud_lbl: Label
 var _last_sig := ""
+var _last_snapshot: Dictionary = {}
+var _cam_yaw := 0.606
+var _cam_pitch := 0.614
+var _custom_cam := false
+var _dragging := false
+var _visible_cnt := 0
 
 
 func _ready() -> void:
 	custom_minimum_size = Vector2(276, 178)
+	focus_mode = Control.FOCUS_NONE
+	mouse_filter = Control.MOUSE_FILTER_STOP
 	_viewport_box = SubViewportContainer.new()
 	_viewport_box.stretch = true
 	_viewport_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -102,13 +110,53 @@ func cycle_zoom() -> float:
 
 func cycle_view() -> String:
 	view_idx = (view_idx + 1) % VIEW_MODES.size()
+	_custom_cam = false
 	_last_sig = ""
 	_apply_camera_view()
 	return VIEW_MODES[view_idx]
 
 
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_dragging = mb.pressed
+			accept_event()
+		elif mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var delta := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
+			zoom_idx = posmod(zoom_idx + delta, ZOOM_STEPS.size())
+			_last_sig = ""
+			if not _last_snapshot.is_empty():
+				update_plot(_last_snapshot, selected_target_id)
+			accept_event()
+	elif event is InputEventMouseMotion and (_dragging or (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0):
+		if not _custom_cam:
+			var m: String = VIEW_MODES[view_idx]
+			if m == "TOP":
+				_cam_yaw = 0.0
+				_cam_pitch = 1.48
+			elif m == "SIDE":
+				_cam_yaw = PI * 0.5
+				_cam_pitch = 0.10
+			else:
+				_cam_yaw = 0.606
+				_cam_pitch = 0.614
+			_custom_cam = true
+		var mm := event as InputEventMouseMotion
+		_cam_yaw -= mm.relative.x * 0.012
+		_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.012, -1.35, 1.48)
+		_apply_camera_view()
+		_refresh_hud_label(float(_last_snapshot.get("_plot_max_range", 750.0)) if not _last_snapshot.is_empty() else 750.0)
+		accept_event()
+
+
 func _apply_camera_view() -> void:
 	if _cam == null:
+		return
+	if _custom_cam:
+		var cp := cos(_cam_pitch)
+		var eye := Vector3(sin(_cam_yaw) * cp, sin(_cam_pitch), cos(_cam_yaw) * cp) * 6.2
+		_cam.look_at_from_position(eye, Vector3.ZERO, Vector3.UP)
 		return
 	var mode: String = VIEW_MODES[view_idx]
 	if mode == "TOP":
@@ -119,18 +167,39 @@ func _apply_camera_view() -> void:
 		_cam.look_at_from_position(Vector3(3.4, 4.2, 4.9), Vector3.ZERO, Vector3.UP)
 
 
+func _refresh_hud_label(max_range: float) -> void:
+	if _hud_lbl == null:
+		return
+	var scale_str := ("AUTO %.1fkm" % [max_range / 1000.0]) if zoom_idx == 0 else ("%.0fkm" % [max_range / 1000.0])
+	var vtag: String = "ORB" if _custom_cam else str(VIEW_MODES[view_idx])
+	_hud_lbl.text = "SPATIAL %s · %s · TRK %d" % [scale_str, vtag, _visible_cnt]
+
+
 func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 	if snapshot.is_empty() or _dynamic_root == null:
 		return
 	if not sel_target.is_empty():
 		selected_target_id = sel_target
-	var sig := "%s/%s/%s/%d/%d" % [
+	_last_snapshot = snapshot
+	var pc_chk: Variant = snapshot.get("plotted_course")
+	var pc_sig := ""
+	if pc_chk is Dictionary:
+		pc_sig = "%s/%s/%s/%d/%s" % [
+			str(pc_chk.get("active", false)),
+			str(pc_chk.get("hazard_body", "")),
+			str(pc_chk.get("leg_index", 0)),
+			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
+			str(pc_chk.get("range_m", 0.0)),
+		]
+	var sig := "%s/%s/%s/%d/%d/%s/%d" % [
 		str(snapshot.get("epoch", "")),
 		str(snapshot.get("ship_id", "")),
 		str(snapshot.get("revision", -1)),
 		zoom_idx,
 		view_idx,
-	] + "|" + selected_target_id + "|" + str(snapshot.get("plotted_course") != null)
+		str(_custom_cam),
+		(snapshot.get("gravity_sources", []) as Array).size() if snapshot.get("gravity_sources") is Array else 0,
+	] + "|" + selected_target_id + "|" + pc_sig
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -187,9 +256,43 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		var col := Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
 		_draw_contact_stem(rp, col, 0.22 if is_sel else 0.14)
 
-	# Plotted course trajectory waypoints & flip marker
 	var pc: Variant = snapshot.get("plotted_course")
+	var hazard_body_id := str(pc.get("hazard_body", "")) if (pc is Dictionary and pc.get("hazard_body") != null) else ""
+
+	# Gravity bodies (planetoid spheres + equator rings; red highlight on hazard)
+	var gravs: Variant = snapshot.get("gravity_sources", [])
+	if gravs is Array:
+		for g in gravs:
+			if g is Dictionary and float(g.get("mu", 0.0)) > 0.0 and float(g.get("radius_m", 0.0)) > 0.0:
+				var gpa: Variant = g.get("position_m")
+				if gpa is Array and gpa.size() == 3:
+					var gp := (Frame.to_godot(Vector3(float(gpa[0]), float(gpa[1]), float(gpa[2]))) - sp) * scale_w
+					if gp.length() <= 3.6:
+						var is_haz := (not hazard_body_id.is_empty() and str(g.get("id", "")) == hazard_body_id)
+						var r_vis := clampf(float(g.get("radius_m", 100.0)) * scale_w, 0.14, 2.2)
+						var sm := SphereMesh.new()
+						sm.radius = r_vis
+						sm.height = r_vis * 2.0
+						sm.radial_segments = 16
+						sm.rings = 8
+						var scol := Color(0.95, 0.42, 0.34, 0.72) if is_haz else Color(0.45, 0.58, 0.78, 0.65)
+						_add_unshaded(_dynamic_root, sm, gp, scol)
+						var eq := TorusMesh.new()
+						eq.inner_radius = r_vis * 1.06
+						eq.outer_radius = r_vis * 1.12
+						eq.rings = 24
+						eq.ring_segments = 4
+						_add_unshaded(_dynamic_root, eq, gp, Color("fd826b") if is_haz else Color("8de4dd"))
+
+	# Plotted course trajectory waypoints, intermediate vias & flip marker
 	if pc is Dictionary:
+		var vias: Variant = pc.get("via_waypoints_m")
+		if vias is Array:
+			for vwp in vias:
+				if vwp is Array and vwp.size() == 3:
+					var vg_p := (Frame.to_godot(Vector3(float(vwp[0]), float(vwp[1]), float(vwp[2]))) - sp) * scale_w
+					if vg_p.length() <= 3.55:
+						_draw_contact_stem(vg_p, Color("7ce8ff"), 0.16)
 		var wps: Variant = pc.get("waypoints_m")
 		if wps is Array and wps.size() >= 2:
 			var active_c := bool(pc.get("active", false))
@@ -201,10 +304,10 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 						vg = vg.normalized() * 3.5
 					pts_g.push_back(vg)
 			for i in range(pts_g.size() - 1):
-				var leg_col := Color("62f5a8") if i < 4 else Color("ffb275")
+				var leg_col := Color("fd826b") if not hazard_body_id.is_empty() else (Color("62f5a8") if i < 4 else Color("ffb275"))
 				if not active_c:
 					leg_col = Color(leg_col.r, leg_col.g, leg_col.b, 0.72)
-				_draw_segment(_dynamic_root, pts_g[i], pts_g[i + 1], leg_col, 0.045)
+				_draw_segment(_dynamic_root, pts_g[i], pts_g[i + 1], leg_col, 0.048)
 			var dest_p := pts_g[pts_g.size() - 1]
 			_draw_contact_stem(dest_p, Color("62f5a8"), 0.18)
 			var dest_ring := TorusMesh.new()
@@ -219,8 +322,9 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 			if fg.length() <= 3.5:
 				_add_unshaded_box(_dynamic_root, Vector3.ONE * 0.18, fg, Color("ffb275"), Vector3(0.7, 0.7, 0.0))
 
-	var scale_str := ("AUTO %.1fkm" % [max_range / 1000.0]) if zoom_idx == 0 else ("%.0fkm" % [max_range / 1000.0])
-	_hud_lbl.text = "SPATIAL %s · %s · TRK %d" % [scale_str, VIEW_MODES[view_idx], visible_cnt]
+	_visible_cnt = visible_cnt
+	_last_snapshot["_plot_max_range"] = max_range
+	_refresh_hud_label(max_range)
 
 
 func _resolve_range_scale(snapshot: Dictionary, sp: Vector3) -> float:
@@ -231,9 +335,14 @@ func _resolve_range_scale(snapshot: Dictionary, sp: Vector3) -> float:
 	if bp is Array and bp.size() == 3:
 		max_d = maxf(max_d, (Frame.to_godot(Vector3(float(bp[0]), float(bp[1]), float(bp[2]))) - sp).length() * 1.25)
 	var pc: Variant = snapshot.get("plotted_course")
-	if pc is Dictionary and pc.get("destination_m") is Array and pc.destination_m.size() == 3:
-		var d: Array = pc.destination_m
-		max_d = maxf(max_d, (Frame.to_godot(Vector3(float(d[0]), float(d[1]), float(d[2]))) - sp).length() * 1.25)
+	if pc is Dictionary:
+		if pc.get("destination_m") is Array and pc.destination_m.size() == 3:
+			var d: Array = pc.destination_m
+			max_d = maxf(max_d, (Frame.to_godot(Vector3(float(d[0]), float(d[1]), float(d[2]))) - sp).length() * 1.25)
+		if pc.get("via_waypoints_m") is Array:
+			for vwp in pc.via_waypoints_m:
+				if vwp is Array and vwp.size() == 3:
+					max_d = maxf(max_d, (Frame.to_godot(Vector3(float(vwp[0]), float(vwp[1]), float(vwp[2]))) - sp).length() * 1.25)
 	for tid in snapshot.get("tracks", {}):
 		var tr: Dictionary = snapshot.tracks[tid]
 		if not tr.get("lost", false) and tr.get("position_m") is Array and tr.position_m.size() == 3:

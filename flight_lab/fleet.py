@@ -237,7 +237,7 @@ class ShipActor:
                     return cid
         return default_target_id
 
-    def apply_course_action(self, tick, session, act, events):
+    def apply_course_action(self, tick, session, act, events, *, gravity_sources=()):
         dest = act.get("destination")
         tid = act.get("target_id")
         if dest is None and tid is None:
@@ -254,6 +254,8 @@ class ShipActor:
             destination_m=dest, target_id=tid, target_state=tr,
             max_throttle=act.get("max_throttle", 1.0),
             arrival_mode=act.get("arrival_mode", "RENDEZVOUS"),
+            via_waypoints=act.get("via") or (),
+            gravity_sources=gravity_sources,
             dt=DT,
         )
         execute = bool(act.get("execute", False))
@@ -262,6 +264,7 @@ class ShipActor:
         events.append(self.event(tick, ev_reason, session=session, seat="helm", extra={
             "target_id": plan["target_id"], "arrival_mode": plan["arrival_mode"],
             "range_m": plan["range_m"], "dv_mps": plan["dv_mps"],
+            "leg_count": plan["leg_count"], "hazard_body": plan["hazard_body"],
         }))
         return None
 
@@ -1045,6 +1048,8 @@ class ShipActor:
                     "course_destination_m": list(self.assist.course_destination_m) if self.assist.course_destination_m else None,
                     "course_max_throttle": self.assist.course_max_throttle,
                     "course_arrival_mode": self.assist.course_arrival_mode,
+                    "course_via_waypoints": [list(w) for w in self.assist.course_via_waypoints],
+                    "course_leg_index": self.assist.course_leg_index,
                 },
                 "policy": {
                     "policy": self.policy.policy, "target_id": self.policy.target_id,
@@ -1129,6 +1134,8 @@ class ShipActor:
             self.assist.course_destination_m = tuple(float(x) for x in a["course_destination_m"]) if a.get("course_destination_m") else None
             self.assist.course_max_throttle = float(a.get("course_max_throttle", 1.0))
             self.assist.course_arrival_mode = str(a.get("course_arrival_mode", "RENDEZVOUS"))
+            self.assist.course_via_waypoints = [tuple(float(x) for x in w) for w in a.get("course_via_waypoints", ())]
+            self.assist.course_leg_index = int(a.get("course_leg_index", 0))
         if "policy" in data:
             p = data["policy"]
             self.policy.policy = p["policy"]

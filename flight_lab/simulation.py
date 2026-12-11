@@ -780,7 +780,7 @@ class Simulation:
                 }))
             elif kind == "plot_course":
                 ack = ack_lookup.get((act["session"], act["seq"]))
-                err = ship.apply_course_action(self.tick, act["session"], act, events)
+                err = ship.apply_course_action(self.tick, act["session"], act, events, gravity_sources=self.gravity_sources)
                 if err and ack:
                     ack.update(status="denied", reason=err)
             elif kind == "plot_course_exec":
@@ -792,10 +792,45 @@ class Simulation:
                     err = ship.apply_course_action(self.tick, act["session"], {
                         "destination": pc.get("destination_m"),
                         "target_id": pc.get("target_id"),
+                        "via": pc.get("via_waypoints_m", []),
                         "max_throttle": pc.get("max_throttle", 1.0),
                         "arrival_mode": pc.get("arrival_mode", "RENDEZVOUS"),
                         "execute": True,
-                    }, events)
+                    }, events, gravity_sources=self.gravity_sources)
+                    if err and ack:
+                        ack.update(status="denied", reason=err)
+            elif kind in ("plot_course_addwpt", "plot_course_avoid", "plot_course_clearwpt"):
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                if ship.assist.plotted_course is None:
+                    if ack: ack.update(status="denied", reason="no_plotted_course")
+                else:
+                    pc = ship.assist.plotted_course
+                    vias = list(pc.get("via_waypoints_m", []))
+                    err = None
+                    if kind == "plot_course_addwpt":
+                        if len(vias) >= 4:
+                            err = "max_waypoints"
+                        else:
+                            vias.append(act["waypoint"])
+                    elif kind == "plot_course_avoid":
+                        sugg = pc.get("suggested_via_m")
+                        if not sugg:
+                            err = "no_hazard"
+                        elif len(vias) >= 4:
+                            err = "max_waypoints"
+                        else:
+                            vias.append(sugg)
+                    else:
+                        vias = []
+                    if err is None:
+                        err = ship.apply_course_action(self.tick, act["session"], {
+                            "destination": None if pc.get("target_id") else pc.get("destination_m"),
+                            "target_id": pc.get("target_id"),
+                            "via": vias,
+                            "max_throttle": pc.get("max_throttle", 1.0),
+                            "arrival_mode": pc.get("arrival_mode", "RENDEZVOUS"),
+                            "execute": False,
+                        }, events, gravity_sources=self.gravity_sources)
                     if err and ack:
                         ack.update(status="denied", reason=err)
             elif kind == "fire":

@@ -422,6 +422,10 @@ class StationManager:
                 self.last_refresh_tick = tick
                 ack.update(status="accepted", reason="plot_course_exec")
                 actions.append({"kind": "plot_course_exec", "session": session, "seq": msg["seq"]})
+        elif cmd_kind in ("plot_course_addwpt", "plot_course_avoid", "plot_course_clearwpt"):
+            self.last_applied_seq = msg["seq"]
+            ack.update(status="accepted", reason=cmd_kind)
+            actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"], **params})
         elif cmd_kind in ("dock_latch", "undock", "fire"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
@@ -462,6 +466,7 @@ class StationManager:
                 actions.append({
                     "kind": "plot_course", "session": self.owner, "seq": msg["seq"],
                     "destination": msg["destination"], "target_id": msg["target_id"],
+                    "via": msg.get("via"),
                     "max_throttle": float(msg["max_throttle"]),
                     "arrival_mode": str(msg["arrival_mode"]).upper(),
                     "execute": False,
@@ -525,6 +530,7 @@ class StationManager:
                     actions.append({
                         "kind": "plot_course", "session": self.owner, "seq": msg["seq"],
                         "destination": msg["destination"], "target_id": msg["target_id"],
+                        "via": msg.get("via"),
                         "max_throttle": float(msg["max_throttle"]),
                         "arrival_mode": str(msg["arrival_mode"]).upper(),
                         "execute": True,

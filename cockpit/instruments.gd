@@ -355,6 +355,7 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 	if not (wps is Array) or wps.size() < 2:
 		return
 	var active_c := bool(pc.get("active", false))
+	var has_haz := pc.get("hazard_body") != null and str(pc.get("hazard_body")) != ""
 	var pts: PackedVector2Array = []
 	for wp in wps:
 		if wp is Array and wp.size() == 3:
@@ -365,8 +366,20 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 				if not pr.behind:
 					pts.push_back(pr.at)
 	if pts.size() >= 2:
-		var lcol := Color("62f5a8") if active_c else Color(0.95, 0.72, 0.35, 0.78)
-		_line(Array(pts), lcol, 1.8 if active_c else 1.3)
+		var lcol := WARNING if has_haz else (Color("62f5a8") if active_c else Color(0.95, 0.72, 0.35, 0.78))
+		_line(Array(pts), lcol, 2.0 if (active_c or has_haz) else 1.3)
+	var vias: Variant = pc.get("via_waypoints_m")
+	if vias is Array:
+		for i in range(vias.size()):
+			var vw: Variant = vias[i]
+			if vw is Array and vw.size() == 3:
+				var vdir := _sim_to_godot_vec(Vector3(float(vw[0]), float(vw[1]), float(vw[2])) - ship_pos)
+				if vdir.length_squared() > 1.0:
+					var vpr := _project(vdir, bounds, nose)
+					if not vpr.behind:
+						var vc := Color("7ce8ff")
+						_line([vpr.at + Vector2(0, -6), vpr.at + Vector2(6, 0), vpr.at + Vector2(0, 6), vpr.at + Vector2(-6, 0), vpr.at + Vector2(0, -6)], vc, 1.4)
+						_label("W%d" % (i + 1), vpr.at + Vector2(8, 3), 9, vc, true)
 	var fp: Variant = pc.get("flip_point_m")
 	if fp is Array and fp.size() == 3 and str(pc.get("arrival_mode", "RENDEZVOUS")) != "FLYBY":
 		var fdir := _sim_to_godot_vec(Vector3(float(fp[0]), float(fp[1]), float(fp[2])) - ship_pos)

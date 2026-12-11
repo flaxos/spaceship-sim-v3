@@ -86,6 +86,45 @@ def segment_occluded_by_gravity(p1, p2, sources):
     return None
 
 
+def segment_clearance_hazard(p1, p2, sources, *, margin_factor=1.15, avoid_factor=1.45):
+    """Check if segment p1->p2 pierces any gravity body safety shell and suggest a tangent bypass."""
+    if not sources:
+        return None, None, None
+    d = sub(p2, p1)
+    d2 = dot(d, d)
+    if d2 <= 1e-9:
+        return None, None, None
+    worst = None
+    worst_ratio = float("inf")
+    worst_clearance = None
+    worst_closest = None
+    for src in sources:
+        if src.mu <= 0.0 or src.radius_m <= 0.0:
+            continue
+        t = clamp(dot(sub(src.position_m, p1), d) / d2, 0.0, 1.0)
+        closest = add(p1, scale(d, t))
+        dist = norm(sub(closest, src.position_m))
+        ratio = dist / src.radius_m
+        if dist < src.radius_m * margin_factor and ratio < worst_ratio:
+            worst = src
+            worst_ratio = ratio
+            worst_clearance = dist - src.radius_m
+            worst_closest = closest
+    if worst is None:
+        return None, None, None
+    radial = sub(worst_closest, worst.position_m)
+    rad_n = norm(radial)
+    if rad_n > 1.0:
+        dir_away = scale(radial, 1.0 / rad_n)
+    else:
+        perp = cross(d, (0.0, 0.0, 1.0))
+        if norm(perp) <= 1e-6:
+            perp = cross(d, (0.0, 1.0, 0.0))
+        dir_away = scale(perp, 1.0 / max(1e-6, norm(perp)))
+    via = add(worst.position_m, scale(dir_away, worst.radius_m * avoid_factor))
+    return worst, round(worst_clearance, 2), [round(c, 2) for c in via]
+
+
 def specific_orbital_energy(position, velocity, sources):
     """Specific mechanical energy v^2/2 - sum(mu/r) inside active SOIs."""
     v2 = dot(velocity, velocity)

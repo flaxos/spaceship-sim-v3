@@ -4,9 +4,11 @@ signal profile_saved(path: String)
 signal panel_closed
 
 var _status_lbl: Label
+var _roles_lbl: Label
 var _axes_lbl: Label
 var _dz_lbl: Label
 var _curve_lbl: Label
+var _confirm_btn: Button
 var _pilot_ref: RefCounted
 var _deadzone := 0.05
 var _curve := 1.0
@@ -21,7 +23,7 @@ func bind(pilot: RefCounted, save_path: String) -> void:
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(460, 220)
+	custom_minimum_size = Vector2(520, 290)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
 	style.border_color = Color("b3a1de")
@@ -31,18 +33,19 @@ func _ready() -> void:
 	add_theme_stylebox_override("panel", style)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
+	vbox.add_theme_constant_override("separation", 7)
 	add_child(vbox)
 
 	var top := HBoxContainer.new()
 	vbox.add_child(top)
 	var title := Label.new()
-	title.text = "HOTAS CALIBRATION & CURVES  [F8 TO CLOSE]"
+	title.text = "HOTAS DUAL-VKB ROLES & CURVES  [F8 TO CLOSE]"
 	title.add_theme_color_override("font_color", Color("b3a1de"))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
 	var close_btn := Button.new()
 	close_btn.text = "CLOSE"
+	close_btn.focus_mode = Control.FOCUS_NONE
 	close_btn.pressed.connect(func() -> void:
 		visible = false
 		panel_closed.emit()
@@ -52,6 +55,48 @@ func _ready() -> void:
 	_status_lbl = Label.new()
 	_status_lbl.text = "Detected joypads: 0"
 	vbox.add_child(_status_lbl)
+
+	_roles_lbl = Label.new()
+	_roles_lbl.text = "Roles: FLT — | THR —"
+	_roles_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	vbox.add_child(_roles_lbl)
+
+	var role_row := HBoxContainer.new()
+	role_row.add_theme_constant_override("separation", 4)
+	vbox.add_child(role_row)
+	for pair in [["NEXT FLT", "flight_stick"], ["NEXT THR", "throttle"]]:
+		var b := _rbtn(pair[0])
+		var role_k: String = pair[1]
+		b.pressed.connect(func() -> void: _cycle_role(role_k))
+		role_row.add_child(b)
+	var swap_b := _rbtn("SWAP ROLES")
+	swap_b.pressed.connect(func() -> void:
+		if _pilot_ref != null:
+			_pilot_ref.swap_roles()
+			refresh()
+	)
+	role_row.add_child(swap_b)
+	var preset_b := _rbtn("DUAL VKB PRESET")
+	preset_b.pressed.connect(func() -> void:
+		if _pilot_ref != null:
+			var devs: Array[Dictionary] = _pilot_ref.connected_devices()
+			if devs.size() >= 2:
+				var f_id := int(_pilot_ref.role_assignments.get("flight_stick", -1))
+				var t_id := int(_pilot_ref.role_assignments.get("throttle", -1))
+				if f_id < 0 or t_id < 0 or f_id == t_id:
+					f_id = int(devs[0].id)
+					t_id = int(devs[1].id)
+				_pilot_ref.build_dual_vkb_profile(f_id, t_id)
+				refresh()
+	)
+	role_row.add_child(preset_b)
+	_confirm_btn = _rbtn("CONFIRM ROLES")
+	_confirm_btn.pressed.connect(func() -> void:
+		if _pilot_ref != null:
+			_pilot_ref.confirm_roles()
+			refresh()
+	)
+	role_row.add_child(_confirm_btn)
 
 	_axes_lbl = Label.new()
 	_axes_lbl.text = "Raw axes: —"
@@ -104,11 +149,31 @@ func _ready() -> void:
 func refresh() -> void:
 	if not visible or _pilot_ref == null:
 		return
-	var pads := Input.get_connected_joypads()
+	var devs: Array[Dictionary] = _pilot_ref.connected_devices()
 	var names := PackedStringArray()
-	for id in pads:
-		names.push_back("%d:%s" % [id, Input.get_joy_name(id)])
+	for d in devs:
+		var tag := ""
+		if d.role == "flight_stick":
+			tag = " [FLT]"
+		elif d.role == "throttle":
+			tag = " [THR]"
+		var g_short := (" %s" % str(d.guid).left(8)) if not str(d.guid).is_empty() else ""
+		names.push_back("%d:%s%s%s" % [int(d.id), str(d.name), g_short, tag])
 	_status_lbl.text = "Joypads: %s" % (", ".join(names) if not names.is_empty() else "None detected (keyboard active)")
+	var f_id := int(_pilot_ref.role_assignments.get("flight_stick", -1))
+	var t_id := int(_pilot_ref.role_assignments.get("throttle", -1))
+	if _pilot_ref.needs_role_confirm:
+		_roles_lbl.text = "CONFIRM NEEDED: FLT %s | THR %s (%s)" % [
+			str(f_id) if f_id >= 0 else "UNSET",
+			str(t_id) if t_id >= 0 else "UNSET",
+			str(_pilot_ref.role_ambiguity_reason),
+		]
+		_roles_lbl.add_theme_color_override("font_color", Color("fd826b"))
+		_confirm_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	else:
+		_roles_lbl.text = "Roles: FLT %s | THR %s" % [str(f_id) if f_id >= 0 else "—", str(t_id) if t_id >= 0 else "—"]
+		_roles_lbl.add_theme_color_override("font_color", Color("ffb275"))
+		_confirm_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	var raw: Dictionary = _pilot_ref.raw_activity()
 	var items := PackedStringArray()
 	for k in raw:
@@ -116,3 +181,26 @@ func refresh() -> void:
 	_axes_lbl.text = "Raw: %s" % (" ".join(items) if not items.is_empty() else _pilot_ref.mapping_label())
 	_dz_lbl.text = "DEADZONE: %.2f" % _deadzone
 	_curve_lbl.text = "CURVE EXP: %.2f" % _curve
+
+
+func _cycle_role(role: String) -> void:
+	if _pilot_ref == null:
+		return
+	var devs: Array[Dictionary] = _pilot_ref.connected_devices()
+	if devs.is_empty():
+		return
+	var cur := int(_pilot_ref.role_assignments.get(role, -1))
+	var ids: Array[int] = []
+	for d in devs:
+		ids.push_back(int(d.id))
+	var next_idx := 0 if cur not in ids else (ids.find(cur) + 1) % ids.size()
+	_pilot_ref.assign_role(role, ids[next_idx])
+	refresh()
+
+
+func _rbtn(caption: String) -> Button:
+	var b := Button.new()
+	b.text = caption
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 10)
+	return b

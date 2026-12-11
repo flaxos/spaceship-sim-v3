@@ -251,3 +251,107 @@ class HelmCicNavTests(unittest.TestCase):
                     th.join(timeout=5.0)
             replayed = replay(trace_path)
             self.assertEqual(replayed, 160)
+
+    def test_multi_leg_waypoints_planetoid_hazard_avoidance_and_checkpoint_replay(self):
+        from flight_lab.wire import VERSION_V2, invalid_command_reason
+
+        # 1. Wire optional 'via' validation (accepted when <= 4 finite 3-vectors, rejected otherwise)
+        base = {
+            "v": VERSION_V2, "type": "plot_course", "epoch": "w18", "session": "s1", "seq": 1, "seen_tick": 0,
+            "destination": [5000.0, 0.0, 0.0], "target_id": None, "max_throttle": 1.0,
+            "arrival_mode": "RENDEZVOUS", "execute": False,
+        }
+        self.assertIsNone(invalid_command_reason(base, version=VERSION_V2))
+        self.assertIsNone(invalid_command_reason(dict(base, via=[[1000.0, 2000.0, 0.0]]), version=VERSION_V2))
+        self.assertEqual(invalid_command_reason(dict(base, via=[[0, 0, 0]] * 5), version=VERSION_V2), "invalid_via")
+        self.assertEqual(invalid_command_reason(dict(base, via=[[1.0, 2.0]]), version=VERSION_V2), "invalid_via")
+        self.assertEqual(invalid_command_reason(dict(base, via="bad"), version=VERSION_V2), "invalid_via")
+
+        # 2. Planetoid hazard detection & automatic tangent dogleg avoidance on sector_01
+        sec = Simulation("sector_01", epoch="haz18", solo_mode=True)
+        ship = sec.primary_ship
+        # Position ceres_rock cleanly between ship and direct destination (42000, 22000, 0) with radius 1500
+        ship.motion.position = (36000.0, 22000.0, 0.0)
+        ship.motion.velocity = (0.0, 0.0, 0.0)
+        sec.step([("p1", {"v": 2, "type": "claim", "epoch": "haz18", "session": "p1", "seq": 1, "seen_tick": sec.tick, "seat": "helm"})])
+        acks_hz, _ = sec.step([("p1", {
+            "v": 2, "type": "plot_course", "epoch": "haz18", "session": "p1", "seq": 2, "seen_tick": sec.tick,
+            "destination": [48000.0, 22000.0, 0.0], "target_id": None,
+            "max_throttle": 0.75, "arrival_mode": "RENDEZVOUS", "execute": False,
+        })])
+        self.assertEqual(acks_hz[0]["status"], "accepted")
+        hz_plan = sec.snapshot_for("lab_ship")["plotted_course"]
+        self.assertEqual(hz_plan["hazard_body"], "ceres_rock")
+        self.assertEqual(hz_plan["feasibility_note"], "PLANETOID_HAZARD")
+        self.assertFalse(hz_plan["feasible"])
+        self.assertIsNotNone(hz_plan["suggested_via_m"])
+
+        # ShipOS 'avoid' inserts tangent dogleg waypoint, clearing hazard!
+        acks_av, _ = sec.step([("p1", {
+            "v": 2, "type": "shipos", "epoch": "haz18", "session": "p1", "seq": 3, "seen_tick": sec.tick, "line": "avoid",
+        })])
+        self.assertEqual(acks_av[0]["status"], "accepted")
+        av_plan = sec.snapshot_for("lab_ship")["plotted_course"]
+        self.assertIsNone(av_plan["hazard_body"])
+        self.assertTrue(av_plan["feasible"])
+        self.assertEqual(av_plan["leg_count"], 2)
+        self.assertEqual(len(av_plan["via_waypoints_m"]), 1)
+
+        # 3. Multi-leg execution on tutorial_01 (via waypoint -> leg progression -> mid-leg checkpoint -> arrival)
+        sim = Simulation("tutorial_01", epoch="mleg", solo_mode=True)
+        _claim_and_arm(sim, "p1")
+        acks_ml, _ = sim.step([("p1", {
+            "v": 2, "type": "plot_course", "epoch": "mleg", "session": "p1", "seq": 4, "seen_tick": sim.tick,
+            "destination": [420.0, 80.0, 0.0], "target_id": None,
+            "via": [[180.0, 120.0, 0.0]],
+            "max_throttle": 1.0, "arrival_mode": "RENDEZVOUS", "execute": True,
+        })])
+        self.assertEqual(acks_ml[0]["status"], "accepted")
+        self.assertEqual(sim.snapshot_for("lab_ship")["plotted_course"]["leg_count"], 2)
+
+        saw_leg_1 = False
+        mid_ckpt = None
+        for idx in range(5, 7200):
+            if idx % 10 == 0:
+                sim.step([("p1", {"v": 2, "type": "input", "epoch": "mleg", "session": "p1", "seq": idx, "seen_tick": sim.tick,
+                                  "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]})])
+            else:
+                sim.step([])
+            cur = sim.snapshot_for("lab_ship")
+            if cur["plotted_course"] and cur["plotted_course"]["leg_index"] == 1 and not saw_leg_1:
+                saw_leg_1 = True
+                mid_ckpt = sim.export_checkpoint(continuous=True)
+            d_end = sum((a - b) ** 2 for a, b in zip(sim.primary_ship.motion.position, (420.0, 80.0, 0.0))) ** 0.5
+            if d_end <= 25.0 and cur["speed_mps"] < 0.5:
+                break
+        self.assertTrue(saw_leg_1)
+        self.assertIsNotNone(mid_ckpt)
+        self.assertLessEqual(d_end, 25.0)
+        restored = Simulation.from_checkpoint(mid_ckpt, resume_armed=True)
+        self.assertEqual(restored.snapshot_for("lab_ship")["plotted_course"]["leg_index"], 1)
+        self.assertEqual(len(restored.snapshot_for("lab_ship")["plotted_course"]["via_waypoints_m"]), 1)
+
+        # 4. Live TCP Wire v=3 ShipOS addwpt / clearwpt / exec + replay()
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path = Path(tmp) / "wpt_nav.jsonl"
+            sim_w = Simulation("tutorial_01", epoch="wpt18", solo_mode=True)
+            with trace_path.open("w", encoding="utf-8") as tf, FlightServer(sim_w, port=0, trace=tf, wire_version=VERSION_V3) as srv:
+                th = threading.Thread(target=srv.run, kwargs={"max_ticks": 160}, daemon=True)
+                th.start()
+                cli = ShipOSClient("127.0.0.1", srv.address[1])
+                try:
+                    cli.run_line("claim helm")
+                    for line in ("plot nav_beacon 80 rendezvous", "addwpt 200,80,0", "clearwpt", "addwpt 250,40,0"):
+                        ack, _ = cli.run_line(line)
+                        self.assertEqual(ack["status"], "accepted", f"Command {line!r} failed: {ack}")
+                    cli.send_packet("input", throttle=0.0, translation=[0.0, 0.0, 0.0], rate=[0.0, 0.0, 0.0])
+                    ack_arm, _ = cli.run_line("arm")
+                    self.assertEqual(ack_arm["status"], "accepted", f"Command 'arm' failed: {ack_arm}")
+                    ack_ex, _ = cli.run_line("exec")
+                    self.assertEqual(ack_ex["status"], "accepted", f"Command 'exec' failed: {ack_ex}")
+                    snap_live = cli.latest
+                    self.assertEqual(snap_live["plotted_course"]["leg_count"], 2)
+                finally:
+                    cli.close()
+                    th.join(timeout=5.0)
+            self.assertEqual(replay(trace_path), 160)

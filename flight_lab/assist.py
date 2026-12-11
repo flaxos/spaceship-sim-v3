@@ -1,7 +1,7 @@
 """Deterministic fixed-step flight-assist controller behind pilot authority."""
 import math
 
-from .gravity import dominant_source, gravity_accel
+from .gravity import dominant_source, gravity_accel, segment_clearance_hazard
 from .motion import (
     ZERO,
     add,
@@ -79,6 +79,8 @@ class FlightAssist:
         self.course_destination_m = None
         self.course_max_throttle = 1.0
         self.course_arrival_mode = "RENDEZVOUS"
+        self.course_via_waypoints = []
+        self.course_leg_index = 0
 
     def engage(self, mode, target_id=None, max_ticks=24_000):
         upper = str(mode).upper()
@@ -102,6 +104,8 @@ class FlightAssist:
             self.course_destination_m = None
             self.course_max_throttle = 1.0
             self.course_arrival_mode = "RENDEZVOUS"
+            self.course_via_waypoints = []
+            self.course_leg_index = 0
         if self.plotted_course is not None:
             self.plotted_course = dict(self.plotted_course, active=False)
 
@@ -119,8 +123,9 @@ class FlightAssist:
     def compute_course_plan(
         self, motion, systems, *, destination_m=None, target_id=None,
         target_state=None, max_throttle=1.0, arrival_mode="RENDEZVOUS", dt=1.0 / 60.0,
+        via_waypoints=(), gravity_sources=(),
     ):
-        """Compute deterministic 3D CIC burn & flip-point preview without mutating sim state."""
+        """Compute deterministic 3D CIC multi-leg burn, hazard & flip preview without mutating sim state."""
         if target_state is not None:
             dest = tuple(float(x) for x in target_state["position_m"])
             t_vel = tuple(float(x) for x in target_state.get("velocity_mps", ZERO))
@@ -135,69 +140,140 @@ class FlightAssist:
         if arr_mode not in ("RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"):
             raise ValueError(f"unknown arrival_mode {arrival_mode}")
 
-        rel_r = sub(dest, motion.position)
-        range_m = norm(rel_r)
-        r_hat = normalize(rel_r, fallback=rotate(motion.q, (1.0, 0.0, 0.0)))
-        v_rel = sub(motion.velocity, t_vel)
-        v_along = dot(v_rel, r_hat)
-        v_lat = sub(v_rel, scale(r_hat, v_along))
-
+        via_list = [tuple(float(c) for c in wp) for wp in (via_waypoints or ())[:4]]
         a_max = max(0.01, systems.max_acceleration(dt))
         a_plan = max(0.01, a_max * thr)
         flip_overhead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
 
-        if arr_mode == "FLYBY":
-            v_pos = max(0.0, v_along)
-            v_end = math.sqrt(v_pos * v_pos + 2.0 * a_plan * range_m)
-            dv_mps = max(0.0, v_end - v_along) + norm(v_lat) * 0.5
-            flip_dist = range_m
-            flip_range_m = 0.0
-            flip_time_s = max(0.0, (v_end - v_along) / a_plan)
-            eta_s = flip_time_s
+        vertices = [motion.position, *via_list, dest]
+        total_range = 0.0
+        total_dv = 0.0
+        total_eta = 0.0
+        cur_vel = motion.velocity
+        final_flip_point = dest
+        final_flip_range = 0.0
+        final_flip_time = 0.0
+
+        for idx in range(len(vertices) - 1):
+            p0 = vertices[idx]
+            p1 = vertices[idx + 1]
+            is_last = idx == len(vertices) - 2
+            end_vel = t_vel if is_last else ZERO
+            leg_mode = arr_mode if is_last else "FLYBY"
+            rel_r = sub(p1, p0)
+            seg_len = norm(rel_r)
+            total_range += seg_len
+            r_hat = normalize(rel_r, fallback=rotate(motion.q, (1.0, 0.0, 0.0)))
+            v_rel = sub(cur_vel, end_vel)
+            v_along = dot(v_rel, r_hat)
+            v_lat = sub(v_rel, scale(r_hat, v_along))
+
+            if leg_mode == "FLYBY":
+                v_pos = max(0.0, v_along)
+                v_end = math.sqrt(v_pos * v_pos + 2.0 * a_plan * seg_len)
+                seg_dv = max(0.0, v_end - v_along) + norm(v_lat) * 0.5
+                seg_t = max(0.0, (v_end - v_along) / a_plan)
+                total_dv += seg_dv
+                total_eta += seg_t
+                cur_vel = scale(r_hat, v_end)
+                if is_last:
+                    final_flip_point = p1
+                    final_flip_range = 0.0
+                    final_flip_time = round(total_eta, 1)
+            else:
+                v_close = max(0.0, v_along)
+                d_stop_now = (v_close * v_close) / (2.0 * a_plan)
+                flip_dist = clamp(0.5 * (seg_len - d_stop_now), 0.0, seg_len)
+                flip_rem = max(0.0, seg_len - flip_dist)
+                v_turn = math.sqrt(max(0.0, v_close * v_close + 2.0 * a_plan * flip_dist))
+                seg_dv = max(0.0, v_turn - v_along) + v_turn + norm(v_lat)
+                seg_flip_t = max(0.0, (v_turn - v_along) / a_plan)
+                seg_eta = seg_flip_t + (flip_overhead if seg_len > 35.0 else 0.0) + (v_turn / a_plan)
+                total_dv += seg_dv
+                total_eta += seg_eta
+                if is_last:
+                    final_flip_point = add(p0, scale(r_hat, flip_dist))
+                    final_flip_range = flip_rem
+                    final_flip_time = seg_flip_t if not via_list else (total_eta - (v_turn / a_plan))
+
+        if not via_list:
+            waypoints_m = []
+            rel_r0 = sub(dest, motion.position)
+            r_hat0 = normalize(rel_r0, fallback=rotate(motion.q, (1.0, 0.0, 0.0)))
+            v_rel0 = sub(motion.velocity, t_vel)
+            v_lat0 = sub(v_rel0, scale(r_hat0, dot(v_rel0, r_hat0)))
+            lat_bow = scale(normalize(v_lat0, fallback=ZERO), min(total_range * 0.06, norm(v_lat0) * 4.0)) if norm(v_lat0) > 0.25 else ZERO
+            for i in range(9):
+                t = i / 8.0
+                base = add(motion.position, scale(rel_r0, t))
+                if lat_bow != ZERO:
+                    base = add(base, scale(lat_bow, 4.0 * t * (1.0 - t)))
+                waypoints_m.append([round(c, 2) for c in base])
+            if arr_mode != "FLYBY" and total_range > 1.0:
+                waypoints_m[4] = [round(c, 2) for c in final_flip_point]
         else:
-            v_close = max(0.0, v_along)
-            d_stop_now = (v_close * v_close) / (2.0 * a_plan)
-            flip_dist = clamp(0.5 * (range_m - d_stop_now), 0.0, range_m)
-            flip_range_m = max(0.0, range_m - flip_dist)
-            v_turn = math.sqrt(max(0.0, v_close * v_close + 2.0 * a_plan * flip_dist))
-            dv_mps = max(0.0, v_turn - v_along) + v_turn + norm(v_lat)
-            flip_time_s = max(0.0, (v_turn - v_along) / a_plan)
-            eta_s = flip_time_s + (flip_overhead if range_m > 35.0 else 0.0) + (v_turn / a_plan)
+            waypoints_m = []
+            for idx in range(len(vertices) - 1):
+                p0 = vertices[idx]
+                p1 = vertices[idx + 1]
+                is_last = idx == len(vertices) - 2
+                steps = 4 if is_last else 3
+                for s in range(steps):
+                    t = s / float(steps)
+                    pt = add(p0, scale(sub(p1, p0), t))
+                    waypoints_m.append([round(c, 2) for c in pt])
+                if is_last and arr_mode != "FLYBY" and norm(sub(p1, p0)) > 1.0 and len(waypoints_m) >= 2:
+                    waypoints_m[-2] = [round(c, 2) for c in final_flip_point]
+            waypoints_m.append([round(c, 2) for c in vertices[-1]])
 
-        flip_point_m = list(add(motion.position, scale(r_hat, flip_dist)))
-        est_fuel_kg = min(systems.main_fuel_kg, (dv_mps * systems.mass_kg) / max(1.0, systems.main_ve)) if dv_mps > 0.0 else 0.0
+        worst_hazard = None
+        worst_clearance = None
+        suggested_via = None
+        if gravity_sources:
+            for idx in range(len(vertices) - 1):
+                src, clr_m, sugg = segment_clearance_hazard(vertices[idx], vertices[idx + 1], gravity_sources)
+                if src is not None and (worst_clearance is None or clr_m < worst_clearance):
+                    worst_hazard = src
+                    worst_clearance = clr_m
+                    suggested_via = sugg
+
+        est_fuel_kg = min(systems.main_fuel_kg, (total_dv * systems.mass_kg) / max(1.0, systems.main_ve)) if total_dv > 0.0 else 0.0
         drive_avail, _, _ = systems.available_limits(dt)
-        feasible = (systems.remaining_dv_mps >= dv_mps * 0.95) and (drive_avail > 0.0 or systems.main_fuel_kg > 0.0)
-        feasibility_note = "NOMINAL" if feasible else ("INSUFFICIENT_DV" if systems.remaining_dv_mps < dv_mps * 0.95 else "DRIVE_UNAVAILABLE")
-
-        waypoints_m = []
-        lat_bow = scale(normalize(v_lat, fallback=ZERO), min(range_m * 0.06, norm(v_lat) * 4.0)) if norm(v_lat) > 0.25 else ZERO
-        for i in range(9):
-            t = i / 8.0
-            base = add(motion.position, scale(rel_r, t))
-            if lat_bow != ZERO:
-                base = add(base, scale(lat_bow, 4.0 * t * (1.0 - t)))
-            waypoints_m.append([round(c, 2) for c in base])
-        if arr_mode != "FLYBY" and range_m > 1.0:
-            waypoints_m[4] = [round(c, 2) for c in flip_point_m]
+        dv_ok = (systems.remaining_dv_mps >= total_dv * 0.95) and (drive_avail > 0.0 or systems.main_fuel_kg > 0.0)
+        hazard_ok = worst_hazard is None
+        feasible = dv_ok and hazard_ok
+        if not hazard_ok:
+            feasibility_note = "PLANETOID_HAZARD"
+        elif dv_ok:
+            feasibility_note = "NOMINAL"
+        elif systems.remaining_dv_mps < total_dv * 0.95:
+            feasibility_note = "INSUFFICIENT_DV"
+        else:
+            feasibility_note = "DRIVE_UNAVAILABLE"
 
         return {
             "destination_m": [round(c, 2) for c in dest],
             "target_id": target_id,
             "arrival_mode": arr_mode,
             "max_throttle": round(thr, 3),
-            "range_m": round(range_m, 2),
+            "range_m": round(total_range, 2),
             "burn_accel_mps2": round(a_plan, 3),
             "peak_g": round(a_plan / 9.80665, 3),
-            "flip_point_m": [round(c, 2) for c in flip_point_m],
-            "flip_range_m": round(flip_range_m, 2),
-            "flip_time_s": round(flip_time_s, 1),
-            "eta_s": round(eta_s, 1),
-            "dv_mps": round(dv_mps, 2),
+            "flip_point_m": [round(c, 2) for c in final_flip_point],
+            "flip_range_m": round(final_flip_range, 2),
+            "flip_time_s": round(max(0.0, final_flip_time), 1),
+            "eta_s": round(total_eta, 1),
+            "dv_mps": round(total_dv, 2),
             "est_fuel_kg": round(est_fuel_kg, 2),
             "feasible": bool(feasible),
             "feasibility_note": feasibility_note,
             "waypoints_m": waypoints_m,
+            "via_waypoints_m": [[round(c, 2) for c in wp] for wp in via_list],
+            "leg_index": 0,
+            "leg_count": len(via_list) + 1,
+            "hazard_body": worst_hazard.id if worst_hazard else None,
+            "hazard_clearance_m": worst_clearance,
+            "suggested_via_m": suggested_via,
             "active": False,
         }
 
@@ -205,19 +281,26 @@ class FlightAssist:
         saved = dict(plan)
         saved["active"] = bool(execute)
         dest = tuple(float(c) for c in saved["destination_m"])
+        via_wps = [tuple(float(c) for c in wp) for wp in saved.get("via_waypoints_m", ())]
+        leg_idx = int(saved.get("leg_index", 0))
         thr = clamp(float(saved.get("max_throttle", 1.0)), 0.1, 1.0)
         arr_mode = str(saved.get("arrival_mode", "RENDEZVOUS")).upper()
         tid = saved.get("target_id")
         if execute:
-            if arr_mode == "ORBIT":
-                self.engage("ORBIT_HOLD", tid)
-            elif arr_mode == "DOCK":
-                self.engage("DOCK_ALIGN", tid or "berth_alpha")
-            else:
+            if via_wps or arr_mode not in ("ORBIT", "DOCK"):
                 self.engage("PLOT_COURSE", tid)
                 self.course_destination_m = dest
                 self.course_max_throttle = thr
                 self.course_arrival_mode = arr_mode
+                self.course_via_waypoints = via_wps
+                self.course_leg_index = leg_idx
+            elif arr_mode == "ORBIT":
+                self.engage("ORBIT_HOLD", tid)
+            else:
+                self.engage("DOCK_ALIGN", tid or "berth_alpha")
+        else:
+            self.course_via_waypoints = via_wps
+            self.course_leg_index = leg_idx
         self.plotted_course = saved
 
     def clear_course(self):
@@ -225,6 +308,8 @@ class FlightAssist:
         self.course_destination_m = None
         self.course_max_throttle = 1.0
         self.course_arrival_mode = "RENDEZVOUS"
+        self.course_via_waypoints = []
+        self.course_leg_index = 0
         if self.mode == "PLOT_COURSE":
             self.abort("course_cleared")
 
@@ -297,6 +382,72 @@ class FlightAssist:
             return 0.0, ZERO, ZERO, "target_lost"
 
         drive_avail, rcs_avail, _ = systems.available_limits(dt)
+        if self.mode == "PLOT_COURSE" and self.course_leg_index < len(self.course_via_waypoints):
+            via_pt = self.course_via_waypoints[self.course_leg_index]
+            r_via = sub(via_pt, motion.position)
+            d_via = norm(r_via)
+            hat_via = normalize(r_via, fallback=(1.0, 0.0, 0.0))
+            v_along_via = dot(motion.velocity, hat_via)
+            pass_r = max(arrival_radius * 2.5, 65.0)
+            if d_via <= pass_r or (self.active_ticks > 15 and v_along_via < 0.0 and d_via < max(arrival_radius * 4.5, 140.0)):
+                self.course_leg_index += 1
+                if self.plotted_course is not None:
+                    self.plotted_course = dict(self.plotted_course, leg_index=self.course_leg_index)
+                if self.course_leg_index >= len(self.course_via_waypoints):
+                    if self.course_arrival_mode == "ORBIT":
+                        prev_pc = self.plotted_course
+                        tid_or = self.target_id
+                        self.engage("ORBIT_HOLD", tid_or)
+                        if prev_pc is not None:
+                            self.plotted_course = dict(prev_pc, active=True, leg_index=self.course_leg_index)
+                        return self._compute_orbit_hold(dt, motion, systems, gravity_sources)
+                    if self.course_arrival_mode == "DOCK":
+                        prev_pc = self.plotted_course
+                        tid_dk = self.target_id or "berth_alpha"
+                        self.engage("DOCK_ALIGN", tid_dk)
+                        if prev_pc is not None:
+                            self.plotted_course = dict(prev_pc, active=True, leg_index=self.course_leg_index)
+            else:
+                v_lat_via = sub(motion.velocity, scale(hat_via, v_along_via))
+                a_max = max(0.01, systems.max_acceleration(dt))
+                thr_cap = clamp(self.course_max_throttle, 0.1, 1.0)
+                a_safe = a_max * 0.85 * thr_cap
+                if d_via > 2500.0:
+                    via_cruise = math.sqrt(d_via * a_safe * 0.70)
+                else:
+                    via_cruise = clamp(math.sqrt(max(d_via, 20.0) * a_safe * 0.25), 3.5, 20.0)
+                next_pt = (
+                    self.course_via_waypoints[self.course_leg_index + 1]
+                    if self.course_leg_index + 1 < len(self.course_via_waypoints)
+                    else (target_state["position_m"] if target_state else self.course_destination_m)
+                )
+                pre_dir = normalize(sub(next_pt, via_pt), fallback=hat_via) if next_pt is not None else hat_via
+                if dot(hat_via, pre_dir) < 0.85:
+                    via_cruise = min(via_cruise, 5.5)
+                if v_along_via < via_cruise - 0.8:
+                    if drive_avail <= 0.0:
+                        reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
+                        self.fault(reason)
+                        return 0.0, ZERO, ZERO, reason
+                    aim_world = normalize(sub(r_via, scale(v_lat_via, 6.0)), fallback=hat_via)
+                    rate, err = _rot_cmd(motion, systems, aim_world)
+                    self.eta_s = d_via / max(1.0, max(v_along_via, 2.0))
+                    self.est_fuel_kg = (max(0.0, via_cruise - v_along_via) * systems.mass_kg) / max(1.0, systems.main_ve)
+                    if err > 0.10:
+                        self.phase = "ALIGN"
+                        return 0.0, ZERO, rate, None
+                    self.phase = "BURN"
+                    heat_margin = min(thr_cap, 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55)
+                    throttle = clamp((via_cruise - v_along_via) / max(0.5, a_max * 2.0), min(0.25, heat_margin), heat_margin)
+                    return throttle, ZERO, rate, None
+                # Coast at via_cruise while trimming lateral error and pre-aligning toward the next leg vertex
+                rate, _ = _rot_cmd(motion, systems, pre_dir)
+                self.phase = "COAST"
+                rcs_cmd = bounded(scale(rotate_inv(motion.q, v_lat_via), -1.8)) if (norm(v_lat_via) > 0.15 and rcs_avail > 0.0) else ZERO
+                self.eta_s = d_via / max(1.0, max(v_along_via, 2.0))
+                self.est_fuel_kg = 0.0
+                return 0.0, rcs_cmd, rate, None
+
         t_pos = target_state["position_m"] if target_state else motion.position
         t_vel = target_state["velocity_mps"] if target_state else ZERO
         r = sub(t_pos, motion.position)
@@ -446,8 +597,8 @@ class FlightAssist:
                 return 0.0, bounded(rotate_inv(motion.q, a_hover)), rate, None
             return 0.0, ZERO, rate, None
 
-        # Close-range precision RCS approach (also used by DOCK_ALIGN).
-        close_threshold = 80.0 if is_dock_berth else (50.0 if self.mode == "DOCK_ALIGN" else 35.0)
+        # Close-range precision RCS approach (also used by DOCK_ALIGN and PLOT_COURSE capture).
+        close_threshold = 80.0 if is_dock_berth else (75.0 if self.mode == "PLOT_COURSE" else (50.0 if self.mode == "DOCK_ALIGN" else 35.0))
         if (d <= close_threshold and speed <= 1.6) or (self.mode == "DOCK_ALIGN" and d <= 20.0 and speed <= 2.0) or (is_dock_berth and d <= 220.0 and speed <= 3.5 and rcs_avail > 0.0):
             if is_dock_berth:
                 b_fwd = target_state["forward_world"]
@@ -519,9 +670,11 @@ class FlightAssist:
         a_max = max(0.01, systems.max_acceleration(dt))
         a_safe = a_max * 0.85 * thr_cap
         flip_lead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
-        d_stop = (max(0.0, v_along) ** 2) / (2.0 * a_safe) + max(0.0, v_along) * flip_lead + 20.0
+        v_lat_mag = norm(v_lat)
+        v_brake = speed if (self.mode == "PLOT_COURSE" and v_lat_mag > 0.6) else max(0.0, v_along)
+        d_stop = (v_brake ** 2) / (2.0 * a_safe) + v_brake * flip_lead + 20.0
 
-        if v_along > 0.5 and d <= d_stop:
+        if (v_along > 0.5 and d <= d_stop) or (self.mode == "PLOT_COURSE" and speed > 1.2 and v_lat_mag > 0.8 and d <= 120.0):
             # Must brake now!
             if drive_avail <= 0.0:
                 reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
@@ -531,7 +684,9 @@ class FlightAssist:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
             brake_dir = scale(normalize(v_rel), -1.0)
-            a_req = (v_along ** 2) / (2.0 * max(5.0, d - 12.0))
+            a_req = (v_brake ** 2) / (2.0 * max(5.0, d - 12.0))
+            if self.mode == "PLOT_COURSE" and v_lat_mag > 0.8:
+                a_req = max(a_req, speed * 0.5)
             if g_rel != ZERO:
                 brake_vec = sub(scale(brake_dir, a_req), g_rel)
                 brake_dir = normalize(brake_vec, fallback=brake_dir)
@@ -592,7 +747,10 @@ class FlightAssist:
         rate, flip_err = _rot_cmd(motion, systems, flip_dir)
         self.phase = "FLIP" if (speed > 0.5 and flip_err > 0.12) else "COAST"
         rcs_cmd = ZERO
-        if norm(v_lat) > 0.04 and rcs_avail > 0.0:
+        if v_along < clamp(0.08 * d, 0.5, 1.6) and speed <= 2.2 and rcs_avail > 0.0:
+            desired_v = scale(r_hat, clamp(0.10 * d, 0.8, 2.2))
+            rcs_cmd = bounded(scale(rotate_inv(motion.q, sub(desired_v, v_rel)), 2.0))
+        elif norm(v_lat) > 0.04 and rcs_avail > 0.0:
             rcs_cmd = bounded(scale(rotate_inv(motion.q, v_lat), -2.0))
         self.eta_s = d / max(0.5, v_along) if v_along > 0.5 else None
         self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve

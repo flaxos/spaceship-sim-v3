@@ -55,6 +55,9 @@ V2_EXTRA_FIELDS = {
     "ops": frozenset({"action", "params"}),
     "alert_ack": frozenset({"target"}),
 }
+V2_OPTIONAL_FIELDS = {
+    "plot_course": frozenset({"via"}),
+}
 REQUEST_TYPES_V2 = frozenset(V2_EXTRA_FIELDS)
 
 
@@ -163,10 +166,11 @@ def invalid_command_reason(record, version=VERSION):
     extra = V2_EXTRA_FIELDS[message_type] if version >= VERSION_V2 else (
         DEMAND_FIELDS if message_type in ("input", "arm") else frozenset()
     )
-    expected = ENVELOPE_FIELDS | extra
-    if record.keys() - expected:
+    optional = V2_OPTIONAL_FIELDS.get(message_type, frozenset()) if version >= VERSION_V2 else frozenset()
+    required = ENVELOPE_FIELDS | extra
+    if record.keys() - (required | optional):
         return "unknown_fields"
-    if expected - record.keys():
+    if required - record.keys():
         return "missing_fields"
     if not _valid_identity(record["epoch"]):
         return "invalid_epoch"
@@ -212,6 +216,16 @@ def invalid_command_reason(record, version=VERSION):
                 and all(_number_in_range(c, -1e8, 1e8) for c in dest)
             ):
                 return "invalid_destination"
+            via = record.get("via")
+            if via is not None and not (
+                isinstance(via, list) and len(via) <= 4
+                and all(
+                    isinstance(wp, list) and len(wp) == 3
+                    and all(_number_in_range(c, -1e8, 1e8) for c in wp)
+                    for wp in via
+                )
+            ):
+                return "invalid_via"
             if record["target_id"] is not None and not _valid_identity(record["target_id"]):
                 return "invalid_target"
             if not _number_in_range(record["max_throttle"], 0.1, 1.0):

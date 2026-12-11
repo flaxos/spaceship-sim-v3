@@ -549,6 +549,14 @@ func _switch_input() -> void:
 func _on_device(id: int, connected: bool) -> void:
 	_pilot.resolve_devices()
 	_trace("device", {"id": id, "connected": connected, "name": Input.get_joy_name(id), "guid": Input.get_joy_guid(id)})
+	if _calibration != null and _calibration.visible:
+		_calibration.refresh()
+	if _pilot.needs_role_confirm:
+		if _pilot.device_active:
+			_pilot.device_active = false
+			_suspend("HOTAS roles ambiguous")
+		_notify("HOTAS roles ambiguous — press F8 to assign Right Flight / Left Throttle", 3_500_000)
+		return
 	if _pilot.device_active and not _pilot.device_issue.is_empty():
 		_pilot.device_active = false
 		_suspend("HOTAS unavailable")

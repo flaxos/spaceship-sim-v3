@@ -213,6 +213,59 @@ func _test_pilot_input() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(saved_path))
 
+	# Dual-VKB HOTAS role binding, USB ID swap persistence via GUID, and identical-stick ambiguity guard
+	var mock_state := {
+		"ids": [0, 1],
+		"names": {0: "VKB-Sim Gladiator EVO", 1: "VKB-Sim Gladiator EVO"},
+		"guids": {0: "guid_vkb_r_flt", 1: "guid_vkb_l_thr"},
+		"axes": {0: [0.5, -0.25, 0.0, 0.0], 1: [0.0, -1.0, 0.4, 0.0]},
+	}
+	var dual := Pilot.new()
+	dual._joy_provider = func(q: String, id: int, ax: int) -> Variant:
+		if q == "ids":
+			return mock_state.ids
+		if q == "name":
+			return mock_state.names.get(id, "")
+		if q == "guid":
+			return mock_state.guids.get(id, "")
+		if q == "axis":
+			var arr: Array = mock_state.axes.get(id, [0.0, 0.0, 0.0, 0.0])
+			return arr[ax] if ax < arr.size() else 0.0
+		return null
+	var vkb_prof := dual.build_dual_vkb_profile(0, 1)
+	_check(dual.device_issue.is_empty() and dual._bindings.roll.id == 0 and dual._bindings.throttle.id == 1,
+		"Dual-VKB profile binds right flight (0) and left throttle (1)")
+	dual.device_active = true
+	var d_dual := dual.demand()
+	_check(absf(d_dual.throttle - 1.0) < 0.05 and d_dual.rate[0] > 0.25,
+		"Dual-VKB demand routes stick roll & inverted left throttle separately")
+	# Simulate USB ID swap (0 <-> 1) with persistent unique GUIDs -> roles follow hardware GUID automatically
+	mock_state.names = {0: "VKB-Sim Gladiator EVO", 1: "VKB-Sim Gladiator EVO"}
+	mock_state.guids = {0: "guid_vkb_l_thr", 1: "guid_vkb_r_flt"}
+	dual.resolve_devices()
+	_check(dual.device_issue.is_empty() and dual._bindings.roll.id == 1 and dual._bindings.throttle.id == 0,
+		"Dual-VKB GUIDs keep roles bound stably after USB ID swap")
+	# Identical duplicate GUIDs after disconnect -> require explicit choice instead of guessing
+	mock_state.guids = {0: "guid_same", 1: "guid_same"}
+	var dup_path := "user://test_dual_vkb_dup.json"
+	var df := FileAccess.open(dup_path, FileAccess.WRITE)
+	df.store_string(JSON.stringify(vkb_prof))
+	df.close()
+	var dup_pilot := Pilot.new()
+	dup_pilot._joy_provider = dual._joy_provider
+	dup_pilot.load_profile(dup_path)
+	_check(dup_pilot.needs_role_confirm and dup_pilot.device_issue.begins_with("Ambiguous device") and dup_pilot._bindings.is_empty(),
+		"Duplicate-GUID sticks trigger explicit role choice rather than guessing")
+	dup_pilot.assign_role("flight_stick", 1)
+	dup_pilot.assign_role("throttle", 0)
+	dup_pilot.confirm_roles()
+	_check(not dup_pilot.needs_role_confirm and dup_pilot._bindings.roll.id == 1 and dup_pilot._bindings.throttle.id == 0,
+		"Explicit role confirmation binds duplicate Dual-VKB sticks cleanly")
+	dup_pilot.swap_roles()
+	_check(dup_pilot._bindings.roll.id == 0 and dup_pilot._bindings.throttle.id == 1,
+		"swap_roles swaps flight_stick and throttle assignments cleanly")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dup_path))
+
 
 func _test_local_link_guards() -> void:
 	var link := LocalLink.new()
@@ -426,21 +479,34 @@ func _test_ops_map_and_panels_and_view() -> void:
 	nav.queue_free()
 
 	var pl := _plot_node
-	var plot_seen := {"exec": false}
-	pl.course_requested.connect(func(p: Dictionary) -> void: plot_seen.exec = bool(p.get("execute", false)))
+	var plot_seen := {"exec": false, "via_cnt": 0}
+	pl.course_requested.connect(func(p: Dictionary) -> void:
+		plot_seen.exec = bool(p.get("execute", false))
+		plot_seen.via_cnt = (p.get("via", []) as Array).size() if p.get("via") is Array else 0
+	)
 	pl.plot_3d.cycle_zoom()
 	_check(absf(pl.plot_3d.ZOOM_STEPS[pl.plot_3d.zoom_idx] - 1_000.0) < 1.0, "SpatialPlot3D cycles AUTO -> 1 km")
 	pl.plot_3d.cycle_view()
 	_check(pl.plot_3d.VIEW_MODES[pl.plot_3d.view_idx] == "TOP", "SpatialPlot3D cycles ISO -> TOP")
+	var drag_mm := InputEventMouseMotion.new()
+	drag_mm.button_mask = MOUSE_BUTTON_MASK_LEFT
+	drag_mm.relative = Vector2(24.0, -12.0)
+	pl.plot_3d._gui_input(drag_mm)
+	_check(pl.plot_3d._custom_cam and "ORB" in pl.plot_3d._hud_lbl.text, "SpatialPlot3D mouse drag switches cleanly to custom ORB orbit")
+	pl.plot_3d.cycle_view()
+	_check(not pl.plot_3d._custom_cam, "SpatialPlot3D cycle_view resets custom ORB orbit cleanly")
 	pl.update_state({
 		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [10.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
 		"beacon_id": "nav_beacon", "beacon_position_m": [600.0, 4.0, 0.0],
+		"gravity_sources": [{"id": "ceres_rock", "position_m": [300.0, 0.0, 0.0], "mu": 1.6e9, "radius_m": 150.0, "soi_radius_m": 4000.0}],
 		"tracks": {"nav_beacon": {"kind": "beacon", "lost": false, "position_m": [600.0, 4.0, 0.0]}},
-		"plotted_course": {"active": false, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 48.0, "peak_g": 0.10, "flip_range_m": 300.0, "flip_point_m": [300.0, 2.0, 0.0], "eta_s": 56.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 2.0, 0.0], [600.0, 4.0, 0.0]]},
+		"plotted_course": {"active": false, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 48.0, "peak_g": 0.10, "flip_range_m": 300.0, "flip_point_m": [300.0, 2.0, 0.0], "eta_s": 56.0, "feasibility_note": "PLANETOID_HAZARD", "hazard_body": "ceres_rock", "suggested_via_m": [300.0, 250.0, 0.0], "via_waypoints_m": [[180.0, 120.0, 0.0]], "leg_index": 0, "leg_count": 2, "waypoints_m": [[0.0, 0.0, 0.0], [180.0, 120.0, 0.0], [600.0, 4.0, 0.0]]},
 	}, "nav_beacon")
-	_check("STAGED RENDEZVOUS" in pl._plan_lbl.text and "TRK 1" in pl.plot_3d._hud_lbl.text, "HelmPlotPanel & SpatialPlot3D render staged course and tracks")
+	_check("HAZARD: CERES_ROCK" in pl._plan_lbl.text and "L1/2" in pl._plan_lbl.text and not pl._avoid_btn.disabled,
+		"HelmPlotPanel displays hazard warning, leg counter, and enables AVOID")
+	_check("TRK 1" in pl.plot_3d._hud_lbl.text, "SpatialPlot3D updates track counter cleanly with gravity bodies and waypoints")
 	pl.course_requested.emit(pl.build_payload(true))
-	_check(plot_seen.exec, "HelmPlotPanel emits course_requested")
+	_check(plot_seen.exec and plot_seen.via_cnt == 1, "HelmPlotPanel emits multi-leg course_requested with via array")
 	pl.queue_free()
 
 	await process_frame

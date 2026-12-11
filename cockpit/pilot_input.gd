@@ -5,16 +5,47 @@ const MOVEMENT_KEYS := [
 	KEY_W, KEY_S, KEY_A, KEY_D, KEY_R, KEY_F, KEY_BRACKETLEFT, KEY_BRACKETRIGHT, KEY_0, KEY_1,
 ]
 const DEVICE_AXES := ["roll", "pitch", "yaw", "forward", "left", "up", "throttle"]
+const FLIGHT_AXES := ["roll", "pitch", "yaw"]
+const THROTTLE_AXES := ["throttle", "forward", "left", "up"]
 const NEUTRAL := {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}
 
 var throttle := 0.0
 var device_active := false
 var device_issue := "No HOTAS profile"
 var profile_issue := "No HOTAS profile"
+var role_assignments := {"flight_stick": -1, "throttle": -1}
+var _confirmed_role_guids := {"flight_stick": "", "throttle": ""}
+var needs_role_confirm := false
+var role_ambiguity_reason := ""
+var _joy_provider: Callable = Callable()
 var _down: Dictionary = {}
 var _blocked: Dictionary = {}
 var _profile: Dictionary = {}
 var _bindings: Dictionary = {}
+
+
+func _joy_ids() -> Array:
+	if _joy_provider.is_valid():
+		return _joy_provider.call("ids", -1, 0)
+	return Array(Input.get_connected_joypads())
+
+
+func _joy_name(id: int) -> String:
+	if _joy_provider.is_valid():
+		return str(_joy_provider.call("name", id, 0))
+	return Input.get_joy_name(id)
+
+
+func _joy_guid(id: int) -> String:
+	if _joy_provider.is_valid():
+		return str(_joy_provider.call("guid", id, 0))
+	return Input.get_joy_guid(id)
+
+
+func _joy_axis(id: int, axis: int) -> float:
+	if _joy_provider.is_valid():
+		return float(_joy_provider.call("axis", id, axis))
+	return Input.get_joy_axis(id, axis)
 
 
 static func event_key(event: InputEventKey) -> int:
@@ -67,6 +98,108 @@ func demand() -> Dictionary:
 		Vector3(_pair(KEY_E, KEY_Q), _pair(KEY_DOWN, KEY_UP), _pair(KEY_LEFT, KEY_RIGHT)))
 
 
+func connected_devices() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for raw_id in _joy_ids():
+		var jid := int(raw_id)
+		var rtag := ""
+		if role_assignments["flight_stick"] == jid:
+			rtag = "flight_stick"
+		elif role_assignments["throttle"] == jid:
+			rtag = "throttle"
+		out.push_back({
+			"id": jid,
+			"name": _joy_name(jid),
+			"guid": _joy_guid(jid),
+			"role": rtag,
+		})
+	return out
+
+
+func assign_role(role: String, joy_id: int) -> void:
+	if role not in ["flight_stick", "throttle"]:
+		return
+	var other := "throttle" if role == "flight_stick" else "flight_stick"
+	role_assignments[role] = joy_id
+	_confirmed_role_guids[role] = _joy_guid(joy_id) if joy_id >= 0 else ""
+	if joy_id >= 0 and role_assignments[other] == joy_id:
+		role_assignments[other] = -1
+		_confirmed_role_guids[other] = ""
+
+
+func swap_roles() -> void:
+	var tmp_id: int = role_assignments["flight_stick"]
+	role_assignments["flight_stick"] = role_assignments["throttle"]
+	role_assignments["throttle"] = tmp_id
+	var tmp_g: String = _confirmed_role_guids["flight_stick"]
+	_confirmed_role_guids["flight_stick"] = _confirmed_role_guids["throttle"]
+	_confirmed_role_guids["throttle"] = tmp_g
+	confirm_roles()
+
+
+func confirm_roles() -> void:
+	for ch in _profile:
+		var b: Dictionary = _profile[ch]
+		var r := str(b.get("role", ""))
+		if r in ["flight_stick", "throttle"]:
+			var jid := int(role_assignments.get(r, -1))
+			if jid >= 0 and (jid in _joy_ids()):
+				b["device"] = _joy_name(jid)
+				var g := _joy_guid(jid)
+				if not g.is_empty():
+					b["guid"] = g
+				else:
+					b.erase("guid")
+				_confirmed_role_guids[r] = g
+	needs_role_confirm = false
+	role_ambiguity_reason = ""
+	resolve_devices()
+
+
+func build_dual_vkb_profile(flight_id: int, throttle_id: int) -> Dictionary:
+	if flight_id < 0 or throttle_id < 0 or flight_id == throttle_id:
+		return {}
+	var pads := _joy_ids()
+	if (flight_id not in pads) or (throttle_id not in pads):
+		return {}
+	var flt_name := _joy_name(flight_id)
+	var flt_guid := _joy_guid(flight_id)
+	var thr_name := _joy_name(throttle_id)
+	var thr_guid := _joy_guid(throttle_id)
+	var flt_base := {"device": flt_name, "role": "flight_stick", "deadzone": 0.06, "curve": 1.25}
+	if not flt_guid.is_empty():
+		flt_base["guid"] = flt_guid
+	var thr_base := {"device": thr_name, "role": "throttle", "deadzone": 0.06, "curve": 1.15}
+	if not thr_guid.is_empty():
+		thr_base["guid"] = thr_guid
+	var prof := {
+		"roll": flt_base.duplicate(),
+		"pitch": flt_base.duplicate(),
+		"yaw": flt_base.duplicate(),
+		"left": thr_base.duplicate(),
+		"throttle": thr_base.duplicate(),
+		"forward": thr_base.duplicate(),
+		"up": thr_base.duplicate(),
+	}
+	prof["roll"]["axis"] = 0
+	prof["pitch"]["axis"] = 1
+	prof["pitch"]["invert"] = true
+	prof["yaw"]["axis"] = 2
+	prof["left"]["axis"] = 0
+	prof["throttle"]["axis"] = 1
+	prof["throttle"]["min"] = -1.0
+	prof["throttle"]["max"] = 1.0
+	prof["throttle"]["invert"] = true
+	prof["forward"]["axis"] = 2
+	prof["up"]["axis"] = 3
+	_profile = prof
+	profile_issue = ""
+	assign_role("flight_stick", flight_id)
+	assign_role("throttle", throttle_id)
+	confirm_roles()
+	return _profile.duplicate(true)
+
+
 func load_profile(path: String) -> void:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
@@ -90,20 +223,71 @@ func load_profile(path: String) -> void:
 
 func resolve_devices() -> void:
 	_bindings.clear()
+	needs_role_confirm = false
+	role_ambiguity_reason = ""
 	device_issue = profile_issue
-	for name in _profile:
-		var binding: Dictionary = _profile[name]
-		var matches: Array[int] = []
-		for id in Input.get_connected_joypads():
-			if binding.device == id or binding.device == Input.get_joy_name(id):
-				matches.push_back(id)
-		if matches.size() != 1:
-			device_issue = "%s · %s" % ["Missing device" if matches.is_empty() else "Ambiguous device", binding.device]
-			_bindings.clear()
-			return
-		_bindings[name] = binding.duplicate()
-		_bindings[name].id = matches[0]
-		_bindings[name].axis = int(binding.axis)
+	if _profile.is_empty() or not profile_issue.is_empty():
+		return
+	var pads := _joy_ids()
+	for r_k in ["flight_stick", "throttle"]:
+		if int(role_assignments.get(r_k, -1)) >= 0 and not (int(role_assignments[r_k]) in pads):
+			role_assignments[r_k] = -1
+	for ch in _profile:
+		var binding: Dictionary = _profile[ch]
+		var ch_role := str(binding.get("role", ""))
+		var b_guid := str(binding.get("guid", ""))
+		var chosen := -1
+
+		# 1. Unique hardware GUID match persists cleanly across USB numeric ID swaps.
+		if not b_guid.is_empty():
+			var guid_matches: Array[int] = []
+			for raw_id in pads:
+				var jid := int(raw_id)
+				if _joy_guid(jid) == b_guid:
+					guid_matches.push_back(jid)
+			if guid_matches.size() == 1:
+				chosen = guid_matches[0]
+				if ch_role in ["flight_stick", "throttle"]:
+					role_assignments[ch_role] = chosen
+
+		# 2. Explicit user-confirmed role assignment disambiguates duplicate names/GUIDs.
+		if chosen < 0 and ch_role in ["flight_stick", "throttle"]:
+			var assigned_id := int(role_assignments.get(ch_role, -1))
+			if assigned_id >= 0 and (assigned_id in pads):
+				if _device_matches(binding.device, assigned_id):
+					if _confirmed_role_guids.get(ch_role, "") == _joy_guid(assigned_id) or not needs_role_confirm:
+						chosen = assigned_id
+
+		# 3. Fallback to unique ID / unique name matching (fail-safe on ambiguous identical sticks).
+		if chosen < 0:
+			var matches: Array[int] = []
+			for raw_id in pads:
+				var jid := int(raw_id)
+				if _device_matches(binding.device, jid):
+					matches.push_back(jid)
+			if matches.is_empty():
+				device_issue = "Missing device · %s" % binding.device
+				_bindings.clear()
+				return
+			if matches.size() > 1:
+				needs_role_confirm = true
+				role_ambiguity_reason = "Ambiguous duplicate devices for %s — confirm Flight/Throttle roles in F8" % str(binding.device)
+				device_issue = "Ambiguous device · %s" % binding.device
+				_bindings.clear()
+				return
+			chosen = matches[0]
+
+		_bindings[ch] = binding.duplicate()
+		_bindings[ch].id = chosen
+		_bindings[ch].axis = int(binding.axis)
+
+
+func _device_matches(binding_device: Variant, joy_id: int) -> bool:
+	if binding_device is String:
+		return str(binding_device) == _joy_name(joy_id)
+	if binding_device is int or binding_device is float:
+		return int(binding_device) == joy_id
+	return false
 
 
 func mapping_label() -> String:
@@ -121,7 +305,7 @@ func raw_activity() -> Dictionary:
 	var values := {}
 	for name in _bindings:
 		var binding: Dictionary = _bindings[name]
-		values[name] = Input.get_joy_axis(binding.id, binding.axis)
+		values[name] = _joy_axis(binding.id, binding.axis)
 	return values
 
 
@@ -159,7 +343,7 @@ func _device_axis(name: String) -> float:
 	if not _bindings.has(name):
 		return 0.0
 	var binding: Dictionary = _bindings[name]
-	return calibrate(Input.get_joy_axis(binding.id, binding.axis), binding, name == "throttle")
+	return calibrate(_joy_axis(binding.id, binding.axis), binding, name == "throttle")
 
 
 static func calibrate(raw: float, binding: Dictionary, throttle_axis: bool) -> float:
@@ -193,8 +377,12 @@ func _valid_binding(binding: Variant) -> bool:
 	if not binding is Dictionary or not binding.has_all(["device", "axis"]):
 		return false
 	for field in binding:
-		if field not in ["device", "axis", "min", "max", "center", "invert", "deadzone", "curve"]:
+		if field not in ["device", "axis", "min", "max", "center", "invert", "deadzone", "curve", "guid", "role"]:
 			return false
+	if binding.has("guid") and (not (binding.guid is String) or binding.guid.is_empty()):
+		return false
+	if binding.has("role") and str(binding.role) not in ["flight_stick", "throttle"]:
+		return false
 	if not ((binding.device is String and not binding.device.is_empty()) or _integral(binding.device, 0, 255)):
 		return false
 	if not _integral(binding.axis, 0, JOY_AXIS_MAX - 1) or not binding.get("invert", false) is bool:

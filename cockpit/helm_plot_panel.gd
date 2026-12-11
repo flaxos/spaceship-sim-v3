@@ -15,6 +15,7 @@ var _plan_lbl: Label
 var _mode_btn: Button
 var _src_btn: Button
 var _axis_btn: Button
+var _avoid_btn: Button
 var _thr_btns: Array[Button] = []
 
 var _use_custom_xyz := false
@@ -24,12 +25,13 @@ var _max_thr := 1.0
 var _arrival_idx := 0
 var _selected_target := ""
 var _avail_targets: Array = []
+var _via_waypoints: Array = []
 var _last_snapshot: Dictionary = {}
 var _last_sig := ""
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(296, 396)
+	custom_minimum_size = Vector2(296, 422)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.025, 0.040, 0.074, 0.94)
 	style.border_color = Color("3a5378")
@@ -151,6 +153,36 @@ func _ready() -> void:
 	_plan_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
 	vbox.add_child(_plan_lbl)
 
+	var wpt_row := HBoxContainer.new()
+	wpt_row.add_theme_constant_override("separation", 4)
+	vbox.add_child(wpt_row)
+	var add_wpt := _btn("ADD WPT")
+	add_wpt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	add_wpt.add_theme_color_override("font_color", Color("7ce8ff"))
+	add_wpt.pressed.connect(func() -> void:
+		if _via_waypoints.size() < 4:
+			_via_waypoints.push_back(_current_waypoint_coord())
+			course_requested.emit(build_payload(false))
+	)
+	wpt_row.add_child(add_wpt)
+	_avoid_btn = _btn("AVOID")
+	_avoid_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_avoid_btn.disabled = true
+	_avoid_btn.pressed.connect(func() -> void:
+		var pc: Variant = _last_snapshot.get("plotted_course")
+		if pc is Dictionary and pc.get("suggested_via_m") is Array and pc.suggested_via_m.size() == 3 and _via_waypoints.size() < 4:
+			var wp: Array = pc.suggested_via_m
+			_via_waypoints.push_back([float(wp[0]), float(wp[1]), float(wp[2])])
+			course_requested.emit(build_payload(false))
+	)
+	wpt_row.add_child(_avoid_btn)
+	var clr_wpt := _btn("CLR WPT")
+	clr_wpt.pressed.connect(func() -> void:
+		_via_waypoints.clear()
+		course_requested.emit(build_payload(false))
+	)
+	wpt_row.add_child(clr_wpt)
+
 	var act_row := HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 5)
 	vbox.add_child(act_row)
@@ -165,12 +197,28 @@ func _ready() -> void:
 	exec_btn.pressed.connect(func() -> void: course_requested.emit(build_payload(true)))
 	act_row.add_child(exec_btn)
 	var clr_btn := _btn("CLEAR")
-	clr_btn.pressed.connect(func() -> void: course_requested.emit({
-		"destination": null, "target_id": null, "max_throttle": 1.0, "arrival_mode": "RENDEZVOUS", "execute": false,
-	}))
+	clr_btn.pressed.connect(func() -> void:
+		_via_waypoints.clear()
+		course_requested.emit({
+			"destination": null, "target_id": null, "via": [], "max_throttle": 1.0, "arrival_mode": "RENDEZVOUS", "execute": false,
+		})
+	)
 	act_row.add_child(clr_btn)
 	_sync_dest_ui()
 	_sync_profile_ui()
+
+
+func _current_waypoint_coord() -> Array:
+	if _use_custom_xyz:
+		return [_custom_dest.x, _custom_dest.y, _custom_dest.z]
+	var tracks: Dictionary = _last_snapshot.get("tracks", {})
+	if tracks.has(_selected_target) and tracks[_selected_target].get("position_m") is Array:
+		var tp: Array = tracks[_selected_target].position_m
+		return [snappedf(float(tp[0]), 10.0), snappedf(float(tp[1]), 10.0), snappedf(float(tp[2]), 10.0)]
+	var bp: Variant = _last_snapshot.get("beacon_position_m")
+	if _selected_target == str(_last_snapshot.get("beacon_id", "")) and bp is Array and bp.size() == 3:
+		return [snappedf(float(bp[0]), 10.0), snappedf(float(bp[1]), 10.0), snappedf(float(bp[2]), 10.0)]
+	return [_custom_dest.x, _custom_dest.y, _custom_dest.z]
 
 
 func build_payload(execute: bool) -> Dictionary:
@@ -183,6 +231,7 @@ func build_payload(execute: bool) -> Dictionary:
 	return {
 		"destination": dest,
 		"target_id": tid,
+		"via": _via_waypoints.duplicate(true),
 		"max_throttle": _max_thr,
 		"arrival_mode": ARRIVAL_MODES[_arrival_idx],
 		"execute": execute,
@@ -192,7 +241,16 @@ func build_payload(execute: bool) -> Dictionary:
 func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	if snapshot.is_empty():
 		return
-	var sig := "%s/%s/%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target]
+	var pc_chk: Variant = snapshot.get("plotted_course")
+	var pc_sig := str(pc_chk != null)
+	if pc_chk is Dictionary:
+		pc_sig = "%s/%s/%s/%d" % [
+			str(pc_chk.get("active", false)),
+			str(pc_chk.get("hazard_body", "")),
+			str(pc_chk.get("leg_index", 0)),
+			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
+		]
+	var sig := "%s/%s/%s|%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target, pc_sig]
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -212,22 +270,42 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 
 	var pc: Variant = snapshot.get("plotted_course")
 	if pc is Dictionary:
+		var vias: Variant = pc.get("via_waypoints_m")
+		if vias is Array:
+			_via_waypoints = vias.duplicate(true)
 		var st_tag := "LIVE" if bool(pc.get("active", false)) else "STAGED"
 		var tgt_name := str(pc.get("target_id", "")) if pc.get("target_id") != null else "XYZ"
-		_plan_lbl.text = "%s %s -> %s · %.0fm · %s\ndV %.1fm/s · %.2fG · FLIP %.0fm · ETA %.0fs" % [
-			st_tag,
-			str(pc.get("arrival_mode", "")),
-			tgt_name.to_upper(),
-			float(pc.get("range_m", 0.0)),
-			str(pc.get("feasibility_note", "NOMINAL")),
-			float(pc.get("dv_mps", 0.0)),
-			float(pc.get("peak_g", 0.0)),
-			float(pc.get("flip_range_m", 0.0)),
-			float(pc.get("eta_s", 0.0)),
-		]
-		_plan_lbl.add_theme_color_override("font_color", Color("62f5a8") if bool(pc.get("active", false)) else Color("ffb275"))
+		var l_cnt := maxi(1, int(pc.get("leg_count", 1)))
+		var l_idx := mini(l_cnt, int(pc.get("leg_index", 0)) + 1)
+		var leg_txt := (" · L%d/%d" % [l_idx, l_cnt]) if l_cnt > 1 else ""
+		var haz_body: Variant = pc.get("hazard_body")
+		if haz_body != null and str(haz_body) != "":
+			_avoid_btn.disabled = false
+			_avoid_btn.add_theme_color_override("font_color", Color("fd826b"))
+			_plan_lbl.text = "%s %s -> %s%s · HAZARD: %s\nCLICK AVOID OR STAGE BYPASS · ETA %.0fs" % [
+				st_tag, str(pc.get("arrival_mode", "")), tgt_name.to_upper(), leg_txt, str(haz_body).to_upper(), float(pc.get("eta_s", 0.0)),
+			]
+			_plan_lbl.add_theme_color_override("font_color", Color("fd826b"))
+		else:
+			_avoid_btn.disabled = true
+			_avoid_btn.add_theme_color_override("font_color", Color("a0a9bc"))
+			_plan_lbl.text = "%s %s -> %s%s · %.0fm · %s\ndV %.1fm/s · %.2fG · FLIP %.0fm · ETA %.0fs" % [
+				st_tag,
+				str(pc.get("arrival_mode", "")),
+				tgt_name.to_upper(),
+				leg_txt,
+				float(pc.get("range_m", 0.0)),
+				str(pc.get("feasibility_note", "NOMINAL")),
+				float(pc.get("dv_mps", 0.0)),
+				float(pc.get("peak_g", 0.0)),
+				float(pc.get("flip_range_m", 0.0)),
+				float(pc.get("eta_s", 0.0)),
+			]
+			_plan_lbl.add_theme_color_override("font_color", Color("62f5a8") if bool(pc.get("active", false)) else Color("ffb275"))
 	else:
-		_plan_lbl.text = "PLAN: PRESS PLOT TO PREVIEW BURN & FLIP\nTHR %.0f%% · MODE %s" % [_max_thr * 100.0, ARRIVAL_MODES[_arrival_idx]]
+		_avoid_btn.disabled = true
+		_avoid_btn.add_theme_color_override("font_color", Color("a0a9bc"))
+		_plan_lbl.text = "PLAN: PLOT OR ADD WPT (%d/4)\nTHR %.0f%% · MODE %s" % [_via_waypoints.size(), _max_thr * 100.0, ARRIVAL_MODES[_arrival_idx]]
 		_plan_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 
 	_sync_dest_ui()
