@@ -70,6 +70,7 @@ class Simulation:
         self.session_ready = {}
         self.active_transfers = []
         self.transfer_seq = 0
+        self.transfer_completed_count = 0
         self.fleet_c2 = FleetC2Manager()
         self.narrative = NarrativeDirector(self.manifest)
 
@@ -1058,6 +1059,8 @@ class Simulation:
                 remaining.append(x)
             else:
                 ev_kind = "transfer_completed" if reason == "completed" else "transfer_aborted"
+                if reason == "completed":
+                    self.transfer_completed_count += 1
                 for sh in (donor, recv):
                     sh.add_alert(self.tick, "INFO" if reason == "completed" else "WARNING", ev_kind,
                                  f"Umbilical {x['resource'].upper()} {reason} ({x['transferred']:.1f})")
@@ -1683,6 +1686,91 @@ class Simulation:
             "seq": seq, "text": reply_txt, "draft_id": draft["draft_id"],
         }))
 
+    def _campaign_condition_met(self, cond, p_ship):
+        kind = cond["kind"]
+        if kind == "dock_berth":
+            bid = cond.get("berth_id")
+            tether_req = cond.get("tether_target_id")
+            for s in self.ships.values():
+                if s.docking.latched and s.docking.berth and (not bid or s.docking.berth.id == bid):
+                    if tether_req and not (s.tether.state == "ATTACHED" and s.tether.target_id == tether_req):
+                        continue
+                    return True
+            if tether_req and bid:
+                berth_c = self._find_contact(bid)
+                tgt_c = self._find_contact(tether_req)
+                if berth_c and tgt_c and norm(sub(tuple(tgt_c["position_m"]), tuple(berth_c["position_m"]))) <= 250.0:
+                    return any(s.docking.latched and s.docking.berth and s.docking.berth.id == bid for s in self.ships.values())
+            return False
+        if kind == "neutralize_contacts":
+            cids = cond.get("contact_ids") or ()
+            if not cids:
+                return False
+            allow_pacified = bool(cond.get("allow_pacified", False))
+            for cid in cids:
+                c = self._find_contact(cid)
+                if c is None:
+                    continue
+                if allow_pacified and not c.get("hostile", False):
+                    continue
+                subs = c.get("subsystems")
+                if not (subs and subs.mission_kill()):
+                    return False
+            return True
+        if kind == "dwell_target":
+            c = self._find_contact(cond["target_id"])
+            if c is None:
+                return False
+            dist_m, speed_mps, _ = p_ship.motion.relative(tuple(c["position_m"]), tuple(c.get("velocity_mps", ZERO)))
+            if dist_m <= float(cond.get("radius_m", 120.0)) and speed_mps < float(cond.get("speed_mps", 5.0)):
+                p_ship.dwell_ticks += 1
+            else:
+                p_ship.dwell_ticks = 0
+            return p_ship.dwell_ticks >= int(cond.get("dwell_ticks", 60))
+        if kind == "tether_contact":
+            tid = cond["target_id"]
+            return any(s.tether.state == "ATTACHED" and s.tether.target_id == tid for s in self.ships.values())
+        if kind == "recover_black_box":
+            return str(cond["black_box_id"]) in self.narrative.recovered_black_boxes
+        if kind == "transfer_completed":
+            return self.transfer_completed_count >= int(cond.get("min_count", 1))
+        if kind == "flag_set":
+            return bool(self.narrative.flags.get(str(cond["flag"])))
+        if kind == "survive_ticks":
+            return self.tick >= int(cond["ticks"])
+        return False
+
+    def _evaluate_campaign_mission(self, obj, p_ship):
+        if self.narrative.pending_outcome:
+            self.finished = True
+            self.outcome = self.narrative.pending_outcome
+            return
+        fail_cfg = obj.get("failure_conditions") or {}
+        if fail_cfg.get("fail_if_all_ships_lost", True) and all(s.subsystems.mission_kill() for s in self.ships.values()):
+            self.finished = True
+            self.outcome = "DEFEAT"
+            return
+        for fflag in fail_cfg.get("fail_on_flags", ()):
+            if self.narrative.flags.get(str(fflag)):
+                self.finished = True
+                self.outcome = "FAILED"
+                return
+        if fail_cfg.get("fail_on_flag") and self.narrative.flags.get(str(fail_cfg["fail_on_flag"])):
+            self.finished = True
+            self.outcome = "FAILED"
+            return
+        if "deadline_s" in fail_cfg and self.tick * DT > float(fail_cfg["deadline_s"]):
+            self.finished = True
+            self.outcome = "FAILED_DEADLINE"
+            return
+        vcs = obj.get("victory_conditions") or ()
+        mode = str(obj.get("victory_mode", "any")).lower()
+        results = [self._campaign_condition_met(vc, p_ship) for vc in vcs]
+        won = all(results) if mode == "all" else any(results)
+        if won:
+            self.finished = True
+            self.outcome = str(obj.get("victory_outcome", "VICTORY"))
+
     def _evaluate_objective(self, events):
         if self.finished:
             return
@@ -1748,6 +1836,8 @@ class Simulation:
             elif not alive_factions:
                 self.finished = True
                 self.outcome = "DRAW"
+        elif otype == "campaign_mission":
+            self._evaluate_campaign_mission(obj, p_ship)
 
         if self.finished:
             self.debrief = {
@@ -1817,6 +1907,7 @@ class Simulation:
             ckpt["transfer_seq"] = self.transfer_seq
             ckpt["fleet_c2"] = self.fleet_c2.export_state()
         ckpt["narrative"] = self.narrative.export_state()
+        ckpt["transfer_completed_count"] = self.transfer_completed_count
         return ckpt
 
     @classmethod
@@ -1887,6 +1978,7 @@ class Simulation:
             sim.fleet_c2.restore_state(data["fleet_c2"])
         if isinstance(data.get("narrative"), dict):
             sim.narrative.restore_state(data["narrative"])
+        sim.transfer_completed_count = int(data.get("transfer_completed_count", 0))
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

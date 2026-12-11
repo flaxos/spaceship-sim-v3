@@ -152,6 +152,24 @@ def validate_manifest(data):
     if obj["type"] == "fleet_skirmish":
         if len(ship_ids) < 2 or len(factions) < 2:
             raise ValueError("fleet_skirmish requires opposing ship factions")
+    if obj["type"] == "campaign_mission":
+        vcs = obj.get("victory_conditions")
+        if not isinstance(vcs, list) or not vcs:
+            raise ValueError("campaign_mission requires non-empty victory_conditions list")
+        valid_kinds = {
+            "dock_berth", "neutralize_contacts", "dwell_target",
+            "tether_contact", "recover_black_box", "transfer_completed",
+            "flag_set", "survive_ticks",
+        }
+        for vc in vcs:
+            if not isinstance(vc, dict) or vc.get("kind") not in valid_kinds:
+                raise ValueError(f"invalid campaign_mission victory condition {vc!r}")
+            for cref in ("berth_id", "target_id", "tether_target_id"):
+                if vc.get(cref) and vc[cref] not in contact_ids:
+                    raise ValueError(f"campaign_mission condition references missing contact {vc[cref]!r}")
+            for cid in vc.get("contact_ids", ()):
+                if cid not in contact_ids:
+                    raise ValueError(f"campaign_mission condition references missing contact {cid!r}")
     if "continuous_save" in data and not isinstance(data["continuous_save"], bool):
         raise ValueError("continuous_save must be boolean")
     if "theater_sector" in data and data["theater_sector"] not in VALID_THEATER_SECTORS:
