@@ -1,6 +1,6 @@
 # Sprint 19 · Passive IR `BEARING_ONLY` Contacts, Active LIDAR `PING` Sweep, Subsystem Targeting & 3D Holotable Pulse
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-023`; upgrades long-range sector sensing and tactical fire control with Fog-of-War-honest passive `BEARING_ONLY` IR directional lines, capacitor-costed active LIDAR `PING` sweep pulses with signature trade-off, called-shot `target_subsystem` railgun/torpedo precision, top compass bearing ticks, 3D expanding holotable ping rings, and `OpsPanel` / `HelmPlotPanel` / ShipOS controls). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
+Status: **CLEAN-COMMIT VERIFIED (`2e6591c`; `ADR-023`; upgrades long-range sector sensing and tactical fire control with Fog-of-War-honest passive `BEARING_ONLY` IR directional lines, capacitor-costed active LIDAR `PING` sweep pulses with signature trade-off, called-shot `target_subsystem` railgun/torpedo precision, top compass bearing ticks, 3D expanding holotable ping rings, and `OpsPanel` / `HelmPlotPanel` / ShipOS controls). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
 
 ## 1. Outcome & Scope
 Make long-range Expanse belt awareness and tactical combat genuinely sensor- and system-driven without violating Python truth ownership or Fog-of-War honesty:
