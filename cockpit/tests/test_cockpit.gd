@@ -548,6 +548,38 @@ func _test_ops_map_and_panels_and_view() -> void:
 	pl.course_requested.emit(pl.build_payload(true))
 	pl._ping_btn.pressed.emit()
 	_check(plot_seen.exec and plot_seen.via_cnt == 1 and plot_seen.ping, "HelmPlotPanel emits multi-leg course_requested and ping_requested")
+	_check("RENDEZVOUS" in pl._burn_timeline.summary_text and "FLIP" in pl._burn_timeline.summary_text, "BurnTimeline renders flip fraction and delta-v summary")
+	var pick_events := {"tgt": "", "coord": Vector3.ZERO, "wpt": false}
+	pl.plot_3d.target_picked.connect(func(tid: String) -> void: pick_events.tgt = tid)
+	pl.plot_3d.coord_picked.connect(func(pos: Vector3, wpt: bool) -> void:
+		pick_events.coord = pos
+		pick_events.wpt = wpt
+	)
+	var nb_proj: Vector2 = pl.plot_3d._cam.unproject_position(pl.plot_3d._pickable_targets["nav_beacon"])
+	var hit_tgt: Dictionary = pl.plot_3d.pick_at(nb_proj, false)
+	_check(hit_tgt.get("kind", "") == "target" and pick_events.tgt == "nav_beacon", "SpatialPlot3D pick_at selects clicked 3D target and updates HelmPlotPanel")
+	var plane_hit: Dictionary = pl.plot_3d.pick_at(Vector2(110.0, 124.0), true)
+	_check(plane_hit.get("kind", "") == "coord" and pick_events.wpt and pl._via_waypoints.size() == 2, "SpatialPlot3D Shift/right-click appends via waypoint to HelmPlotPanel")
+	var flyby_bt := preload("res://burn_timeline.gd").new()
+	root.add_child(flyby_bt)
+	flyby_bt.update_timeline({"remaining_dv_mps": 40.0, "crew_stress": 0.99, "g_loc_active": true, "plotted_course": {"arrival_mode": "FLYBY", "feasibility_note": "INSUFFICIENT_FUEL", "range_m": 600.0, "flip_range_m": 0.0, "dv_mps": 90.0, "peak_g": 0.5, "eta_s": 40.0, "active": false}})
+	_check("FLIP 100%" in flyby_bt.summary_text and "G-LOC" in flyby_bt.summary_text and "INSUFFICIENT_FUEL" in flyby_bt.summary_text,
+		"BurnTimeline reports FLYBY 100%, G-LOC, and INSUFFICIENT_FUEL warning")
+	flyby_bt.queue_free()
+	var dscope := preload("res://docking_scope.gd").new()
+	root.add_child(dscope)
+	_check(not dscope.should_show({"dock_state": "FREE", "assist_mode": "manual", "position_m": [0.0, 0.0, 0.0], "berth_position_m": [600.0, 0.0, 0.0]}),
+		"DockingScope stays hidden beyond 250 m when FREE")
+	var dock_snap := {
+		"dock_state": "CORRIDOR", "berth_id": "ceres_relay", "assist_mode": "DOCK_ALIGN",
+		"position_m": [200.0, 0.0, 0.0], "velocity_mps": [0.1, 0.02, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+		"berth_position_m": [202.0, 0.2, 0.0], "tracks": {"ceres_relay": {"velocity_mps": [0.0, 0.0, 0.0]}},
+		"dock_metrics": {"axial_m": 2.0, "lateral_m": 0.2, "angle_deg": 1.2, "roll_deg": 2.0, "closing_mps": 0.1, "lateral_mps": 0.02, "corridor_ok": true},
+	}
+	_check(dscope.should_show(dock_snap), "DockingScope activates inside terminal corridor or DOCK_ALIGN")
+	dscope.update_scope(dock_snap)
+	_check("CORRIDOR OK" in dscope.status_text and "CERES_RELAY" in dscope.status_text, "DockingScope renders CORRIDOR OK and berth alignment telemetry")
+	dscope.queue_free()
 	pl.queue_free()
 
 	await process_frame

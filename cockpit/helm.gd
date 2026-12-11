@@ -10,6 +10,7 @@ const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
+const DockingScope = preload("res://docking_scope.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -23,6 +24,7 @@ var _calibration: Control
 var _ops: Control
 var _helm_nav: Control
 var _helm_plot: Control
+var _dock_scope: Control
 var _cic_dock: HBoxContainer
 var _dock_btns: Dictionary = {}
 var _cic_panels_enabled := true
@@ -146,6 +148,10 @@ func _ready() -> void:
 		_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
 	)
 	shipos_layer.add_child(_helm_plot)
+
+	_dock_scope = DockingScope.new()
+	_dock_scope.visible = false
+	shipos_layer.add_child(_dock_scope)
 
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
@@ -715,6 +721,8 @@ func _layout_cic_panels() -> void:
 		_helm_nav.position = Vector2(18.0, 102.0)
 	if _helm_plot != null:
 		_helm_plot.position = Vector2(maxf(260.0, vp.x - 314.0), 102.0)
+	if _dock_scope != null:
+		_dock_scope.position = Vector2(vp.x * 0.5 - 107.0, maxf(104.0, vp.y - 446.0))
 	if _station == "helm":
 		var drawer_y := 96.0 if vp.y < 740.0 else 100.0
 		if _ops != null:
@@ -752,6 +760,12 @@ func _sync_cic_panels() -> void:
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
+	if _dock_scope != null:
+		var shipos_open := _shipos != null and _shipos.visible
+		var show_scope: bool = (_station == "helm") and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
+		_dock_scope.visible = show_scope
+		if show_scope:
+			_dock_scope.update_scope(_buffer.latest)
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
 	for tag in _dock_btns:
 		var b: Button = _dock_btns[tag]

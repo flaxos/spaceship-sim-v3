@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const SpatialPlot3D = preload("res://spatial_plot_3d.gd")
+const BurnTimeline = preload("res://burn_timeline.gd")
 
 signal course_requested(payload: Dictionary)
 signal target_selected(target_id: String)
@@ -10,6 +11,7 @@ const ARRIVAL_MODES := ["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"]
 const THR_STEPS := [0.25, 0.50, 0.75, 1.0]
 
 var plot_3d: Control
+var _burn_timeline: Control
 var _dst_lbl: Label
 var _xyz_lbl: Label
 var _plan_lbl: Label
@@ -77,7 +79,23 @@ func _ready() -> void:
 	top.add_child(_ping_btn)
 
 	plot_3d = SpatialPlot3D.new()
-	plot_3d.custom_minimum_size = Vector2(278, 152)
+	plot_3d.custom_minimum_size = Vector2(278, 134)
+	plot_3d.target_picked.connect(func(tid: String) -> void:
+		_use_custom_xyz = false
+		_selected_target = tid
+		target_selected.emit(tid)
+		_sync_dest_ui()
+		course_requested.emit(build_payload(false))
+	)
+	plot_3d.coord_picked.connect(func(sim_pos: Vector3, add_waypoint: bool) -> void:
+		if add_waypoint and _via_waypoints.size() < 4:
+			_via_waypoints.push_back([sim_pos.x, sim_pos.y, sim_pos.z])
+		else:
+			_use_custom_xyz = true
+			_custom_dest = sim_pos
+			_sync_dest_ui()
+		course_requested.emit(build_payload(false))
+	)
 	vbox.add_child(plot_3d)
 
 	var dst_row := HBoxContainer.new()
@@ -158,6 +176,9 @@ func _ready() -> void:
 	_plan_lbl.add_theme_font_size_override("font_size", 10)
 	_plan_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
 	vbox.add_child(_plan_lbl)
+
+	_burn_timeline = BurnTimeline.new()
+	vbox.add_child(_burn_timeline)
 
 	var wpt_row := HBoxContainer.new()
 	wpt_row.add_theme_constant_override("separation", 4)
@@ -322,6 +343,8 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 		_plan_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 
 	_sync_dest_ui()
+	if _burn_timeline != null:
+		_burn_timeline.update_timeline(snapshot)
 	if plot_3d != null:
 		plot_3d.update_plot(snapshot, _selected_target)
 

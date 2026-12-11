@@ -5,6 +5,9 @@ const Frame = preload("res://frame.gd")
 const ZOOM_STEPS := [0.0, 1_000.0, 5_000.0, 25_000.0, 100_000.0, 250_000.0]
 const VIEW_MODES := ["ISO", "TOP", "SIDE"]
 
+signal target_picked(target_id: String)
+signal coord_picked(sim_pos: Vector3, add_waypoint: bool)
+
 var zoom_idx := 0
 var view_idx := 0
 var selected_target_id := ""
@@ -20,10 +23,15 @@ var _dynamic_root: Node3D
 var _hud_lbl: Label
 var _last_sig := ""
 var _last_snapshot: Dictionary = {}
+var _last_ship_pos_sim := Vector3.ZERO
+var _last_scale_w := 0.004
+var _pickable_targets: Dictionary = {}
 var _cam_yaw := 0.606
 var _cam_pitch := 0.614
 var _custom_cam := false
 var _dragging := false
+var _press_pos := Vector2.ZERO
+var _drag_dist := 0.0
 var _visible_cnt := 0
 
 
@@ -116,11 +124,61 @@ func cycle_view() -> String:
 	return VIEW_MODES[view_idx]
 
 
+func pick_at(local_pos: Vector2, as_waypoint: bool = false) -> Dictionary:
+	if _cam == null or _viewport == null:
+		return {}
+	var vp_sz := Vector2(_viewport.size)
+	var vp_pos := local_pos
+	if size.x > 1.0 and size.y > 1.0:
+		vp_pos = Vector2(local_pos.x * vp_sz.x / size.x, local_pos.y * vp_sz.y / size.y)
+	if not as_waypoint and not _pickable_targets.is_empty():
+		var best_id := ""
+		var best_d := 22.0
+		for tid in _pickable_targets:
+			var p3: Vector3 = _pickable_targets[tid]
+			if _cam.is_position_behind(p3):
+				continue
+			var d := _cam.unproject_position(p3).distance_to(vp_pos)
+			if d < best_d:
+				best_d = d
+				best_id = str(tid)
+		if not best_id.is_empty():
+			selected_target_id = best_id
+			target_picked.emit(best_id)
+			return {"kind": "target", "target_id": best_id}
+	var orig := _cam.project_ray_origin(vp_pos)
+	var rdir := _cam.project_ray_normal(vp_pos)
+	if absf(rdir.y) <= 1e-4:
+		return {}
+	var t := -orig.y / rdir.y
+	if t <= 0.0:
+		return {}
+	var hit := orig + rdir * t
+	if hit.length() > 3.45:
+		hit = hit.normalized() * 3.45
+	var sim_off := Vector3(-hit.z, -hit.x, hit.y) / maxf(1e-6, _last_scale_w)
+	var sim_pt := _last_ship_pos_sim + sim_off
+	sim_pt = Vector3(snappedf(sim_pt.x, 10.0), snappedf(sim_pt.y, 10.0), snappedf(sim_pt.z, 10.0))
+	coord_picked.emit(sim_pt, as_waypoint)
+	return {"kind": "coord", "position_m": [sim_pt.x, sim_pt.y, sim_pt.z], "add_waypoint": as_waypoint}
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			_dragging = mb.pressed
+			if mb.pressed:
+				_dragging = true
+				_press_pos = mb.position
+				_drag_dist = 0.0
+			else:
+				var was_click := _dragging and _drag_dist < 5.0
+				_dragging = false
+				if was_click:
+					pick_at(mb.position, mb.shift_pressed)
+			accept_event()
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			pick_at(mb.position, true)
 			accept_event()
 		elif mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
 			var delta := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
@@ -130,6 +188,10 @@ func _gui_input(event: InputEvent) -> void:
 				update_plot(_last_snapshot, selected_target_id)
 			accept_event()
 	elif event is InputEventMouseMotion and (_dragging or (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0):
+		var mm := event as InputEventMouseMotion
+		_drag_dist += mm.relative.length()
+		if _drag_dist < 5.0 and not _custom_cam:
+			return
 		if not _custom_cam:
 			var m: String = VIEW_MODES[view_idx]
 			if m == "TOP":
@@ -142,7 +204,6 @@ func _gui_input(event: InputEvent) -> void:
 				_cam_yaw = 0.606
 				_cam_pitch = 0.614
 			_custom_cam = true
-		var mm := event as InputEventMouseMotion
 		_cam_yaw -= mm.relative.x * 0.012
 		_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.012, -1.35, 1.48)
 		_apply_camera_view()
@@ -207,7 +268,8 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 	_last_sig = sig
 
 	var pos_arr: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
-	var sp := Frame.to_godot(Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))) if pos_arr.size() == 3 else Vector3.ZERO
+	_last_ship_pos_sim = Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2])) if pos_arr.size() == 3 else Vector3.ZERO
+	var sp := Frame.to_godot(_last_ship_pos_sim)
 
 	# Orient own ship cone
 	var q_arr: Array = snapshot.get("q", [1.0, 0.0, 0.0, 0.0])
@@ -234,15 +296,21 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 	# Clear previous dynamic pips
 	for child in _dynamic_root.get_children():
 		child.queue_free()
+	_pickable_targets.clear()
 
 	var max_range := _resolve_range_scale(snapshot, sp)
 	var scale_w := 3.2 / max_range
+	_last_scale_w = scale_w
 
 	# Beacon pip + vertical stem to plane
 	var bp: Variant = snapshot.get("beacon_position_m")
 	if bp is Array and bp.size() == 3:
-		var b_g := Frame.to_godot(Vector3(float(bp[0]), float(bp[1]), float(bp[2]))) - sp
-		_draw_contact_stem(b_g * scale_w, Color("ffb275"), 0.17)
+		var b_g := (Frame.to_godot(Vector3(float(bp[0]), float(bp[1]), float(bp[2]))) - sp) * scale_w
+		var b_clamped := b_g.normalized() * 3.45 if b_g.length() > 3.45 else b_g
+		var bid := str(snapshot.get("beacon_id", ""))
+		if not bid.is_empty():
+			_pickable_targets[bid] = b_clamped
+		_draw_contact_stem(b_g, Color("ffb275"), 0.17)
 
 	# Visible tracks + elevation stems & passive IR BEARING_ONLY directional rays
 	var tracks: Dictionary = snapshot.get("tracks", {})
@@ -262,6 +330,8 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		visible_cnt += 1
 		var tp: Array = tr.position_m
 		var rp := (Frame.to_godot(Vector3(float(tp[0]), float(tp[1]), float(tp[2]))) - sp) * scale_w
+		var rp_clamped := rp.normalized() * 3.45 if rp.length() > 3.45 else rp
+		_pickable_targets[str(tid)] = rp_clamped
 		var is_sel := (str(tid) == selected_target_id)
 		var col := Color("f2ecdf") if is_sel else (Color("fd826b") if tr.get("hostile", false) else Color("ffb275"))
 		_draw_contact_stem(rp, col, 0.22 if is_sel else 0.14)
