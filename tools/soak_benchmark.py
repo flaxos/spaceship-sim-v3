@@ -36,6 +36,9 @@ func _run_bench() -> void:
 
 \tvar fv := FlightView.new()
 \tvp.add_child(fv)
+\tvar quality := "__QUALITY__"
+\tif fv.has_method("apply_graphics_tier"):
+\t\tfv.apply_graphics_tier(quality)
 \tvar sim_snap: Dictionary = {
 \t\t"v": 3, "epoch": "bench", "session": "g1", "revision": 1, "tick": 100,
 \t\t"fixture": "campaign_m14", "ship_id": "rocinante", "hull_id": "corvette_escort",
@@ -86,6 +89,7 @@ func _run_bench() -> void:
 \tvar wall_ms := float(Time.get_ticks_usec() - t0) / (measured * 1000.0)
 \tvar fps := 1000.0 / maxf(0.001, wall_ms)
 \tprint("GPU_BENCH:" + JSON.stringify({
+\t\t"quality": quality,
 \t\t"resolution": "1920x1080",
 \t\t"frames": int(measured),
 \t\t"wall_ms": snappedf(wall_ms, 0.001),
@@ -179,10 +183,10 @@ def run_soak(ticks: int = 36000) -> dict:
     }
 
 
-def run_gpu_bench(godot_bin: str = "godot") -> dict:
+def run_gpu_bench(godot_bin: str = "godot", quality: str = "high") -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         gd_path = Path(tmp) / "gpu_bench.gd"
-        gd_path.write_text(_GPU_BENCH_GD, encoding="utf-8")
+        gd_path.write_text(_GPU_BENCH_GD.replace("__QUALITY__", quality), encoding="utf-8")
         env = dict(os.environ, XDG_DATA_HOME=str(Path(tmp) / "xdg"))
         env.setdefault("DISPLAY", ":0.0")
         if sys.platform.startswith("linux") and env.get("XDG_SESSION_TYPE", "x11") != "wayland":
@@ -192,7 +196,7 @@ def run_gpu_bench(godot_bin: str = "godot") -> dict:
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
         )
         out = proc.stdout + "\n" + proc.stderr
-        if proc.returncode != 0 or "SCRIPT ERROR" in out:
+        if proc.returncode != 0 or "SCRIPT ERROR" in out or "SHADER ERROR" in out:
             raise RuntimeError(f"GPU bench failed (rc={proc.returncode}): {out}")
         for line in proc.stdout.splitlines():
             if line.startswith("GPU_BENCH:"):
@@ -205,18 +209,20 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=36000, help="simulation ticks to soak (36000 = 10 min @ 60Hz)")
     parser.add_argument("--sim-hours", type=float, default=None, help="override ticks by simulated hours (e.g. 24)")
     parser.add_argument("--gpu-bench", action="store_true", help="also run 1080p Vulkan Forward+ RTX 3060 frame benchmark")
+    parser.add_argument("--quality", choices=("high", "ultra", "compat"), default="high", help="rendering tier for GPU benchmark (ADR-042)")
     parser.add_argument("--godot", default="godot")
     args = parser.parse_args()
 
     ticks = int(args.sim_hours * 216000) if args.sim_hours is not None else int(args.ticks)
     report = {"soak": run_soak(ticks)}
     if args.gpu_bench:
-        report["gpu"] = run_gpu_bench(args.godot)
+        report["gpu"] = run_gpu_bench(args.godot, quality=args.quality)
     print(json.dumps(report, indent=2))
     assert report["soak"]["tick_p99_ms"] <= 8.0, f"tick p99 exceeded 8.0 ms: {report['soak']['tick_p99_ms']}"
     assert report["soak"]["mem_growth_mib"] <= 8.0, f"memory growth too high: {report['soak']['mem_growth_mib']}"
     if "gpu" in report:
-        assert report["gpu"]["fps"] >= 120.0, f"RTX 3060 FPS < 120: {report['gpu']}"
+        min_fps = 90.0 if args.quality == "ultra" else (60.0 if args.quality == "compat" else 120.0)
+        assert report["gpu"]["fps"] >= min_fps, f"RTX 3060 FPS < {min_fps} ({args.quality}): {report['gpu']}"
 
 
 if __name__ == "__main__":

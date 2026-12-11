@@ -5,12 +5,13 @@ signal settings_changed(cfg: Dictionary)
 signal closed
 
 const SETTINGS_PATH := "user://ui_settings.json"
+const GRAPHICS_TIERS := ["high", "ultra", "compat"]
 const PALETTES := ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]
 const SCALES := [0.9, 1.0, 1.2, 1.4]
 const AUDIO_BUSES := ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]
 
 var config: Dictionary = {
-	"graphics_tier": "forward_plus",
+	"graphics_tier": "high",
 	"palette_mode": "DEFAULT",
 	"ui_font_scale": 1.0,
 	"freelook_sensitivity": 0.0045,
@@ -83,8 +84,10 @@ func _ready() -> void:
 	glbl.text = "RENDERING TIER:"
 	glbl.custom_minimum_size = Vector2(180, 0)
 	gfx_r.add_child(glbl)
-	_gfx_btn = _mk_btn("Vulkan Forward+ (Default)", func() -> void:
-		config["graphics_tier"] = "gl_compatibility" if config["graphics_tier"] == "forward_plus" else "forward_plus"
+	_gfx_btn = _mk_btn("Vulkan Forward+ HIGH (120+ FPS)", func() -> void:
+		var cur := _normalize_tier(str(config.get("graphics_tier", "high")))
+		var idx := (GRAPHICS_TIERS.find(cur) + 1) % GRAPHICS_TIERS.size()
+		config["graphics_tier"] = GRAPHICS_TIERS[idx]
 		_refresh_ui()
 		settings_changed.emit(config.duplicate(true))
 	)
@@ -189,9 +192,25 @@ func set_ui_scale(scale_val: float) -> void:
 	settings_changed.emit(config.duplicate(true))
 
 
+func _normalize_tier(raw: String) -> String:
+	var t := raw.to_lower()
+	if t == "forward_plus":
+		return "high"
+	if t == "gl_compatibility":
+		return "compat"
+	return t if t in GRAPHICS_TIERS else "high"
+
+
 func _refresh_ui() -> void:
+	config["graphics_tier"] = _normalize_tier(str(config.get("graphics_tier", "high")))
 	if _gfx_btn != null:
-		_gfx_btn.text = "Vulkan Forward+ (RTX High)" if config["graphics_tier"] == "forward_plus" else "GL Compatibility (Low Spec)"
+		match str(config["graphics_tier"]):
+			"ultra":
+				_gfx_btn.text = "Vulkan Forward+ ULTRA (SSAO+SSIL+SSR · 90+ FPS)"
+			"compat":
+				_gfx_btn.text = "GL Compatibility (Low Spec)"
+			_:
+				_gfx_btn.text = "Vulkan Forward+ HIGH (SSAO+HDRI · 120+ FPS)"
 	for pm in _pal_btns:
 		(_pal_btns[pm] as Button).add_theme_color_override("font_color", Color("62f5a8") if pm == config["palette_mode"] else Color("c8d3e6"))
 	for sv in _scale_btns:

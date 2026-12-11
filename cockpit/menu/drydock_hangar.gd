@@ -6,6 +6,7 @@ signal selection_confirmed(hull_id: String, loadout_id: String)
 signal back_requested
 
 const AssetLoader = preload("res://asset_loader.gd")
+const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 
 const HULL_SPECS := {
 	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 0, "torp": 2, "winch": 0},
@@ -170,30 +171,54 @@ func _ready() -> void:
 	vp.size = Vector2i(640, 360)
 	svc.add_child(vp)
 
+	var key_l := DirectionalLight3D.new()
+	key_l.rotation_degrees = Vector3(-32, 38, 0)
+	key_l.light_color = Color("fff2dd")
+	key_l.light_energy = 2.6
+	vp.add_child(key_l)
+
 	var env := WorldEnvironment.new()
 	var e_res := Environment.new()
-	e_res.background_mode = Environment.BG_COLOR
-	e_res.background_color = Color(0.015, 0.022, 0.042)
-	e_res.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	e_res.ambient_light_color = Color(0.32, 0.42, 0.56)
-	e_res.ambient_light_energy = 1.2
+	var sky := Sky.new()
+	var smat := ShaderMaterial.new()
+	smat.shader = DeepSpaceSkyShader
+	smat.set_shader_parameter("sun_dir", (key_l.basis.z).normalized())
+	smat.set_shader_parameter("milky_way_intensity", 0.72)
+	smat.set_shader_parameter("sun_intensity", 3.0)
+	sky.sky_material = smat
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
+	e_res.background_mode = Environment.BG_SKY
+	e_res.sky = sky
+	e_res.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	e_res.ambient_light_sky_contribution = 0.72
+	e_res.ambient_light_color = Color(0.32, 0.44, 0.60)
+	e_res.ambient_light_energy = 0.85
+	e_res.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	e_res.tonemap_mode = Environment.TONE_MAPPER_ACES
+	e_res.tonemap_exposure = 1.08
+	e_res.glow_enabled = DisplayServer.get_name() != "headless"
+	e_res.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	e_res.glow_hdr_threshold = 1.15
+	e_res.glow_intensity = 0.55
+	e_res.glow_bloom = 0.20
 	env.environment = e_res
 	vp.add_child(env)
 
 	var cam := Camera3D.new()
-	cam.look_at_from_position(Vector3(6.5, 3.0, 7.5), Vector3.ZERO, Vector3.UP)
+	cam.look_at_from_position(Vector3(6.2, 2.8, 7.0), Vector3.ZERO, Vector3.UP)
 	vp.add_child(cam)
 
-	var key_l := DirectionalLight3D.new()
-	key_l.rotation_degrees = Vector3(-35, 35, 0)
-	key_l.light_energy = 2.4
-	vp.add_child(key_l)
-
 	var rim_l := DirectionalLight3D.new()
-	rim_l.rotation_degrees = Vector3(20, -140, 0)
+	rim_l.rotation_degrees = Vector3(22, -142, 0)
 	rim_l.light_color = Color("8de4dd")
-	rim_l.light_energy = 1.2
+	rim_l.light_energy = 1.35
 	vp.add_child(rim_l)
+
+	var fill_l := DirectionalLight3D.new()
+	fill_l.rotation_degrees = Vector3(60, 120, 0)
+	fill_l.light_color = Color("ffb275")
+	fill_l.light_energy = 0.45
+	vp.add_child(fill_l)
 
 	_turntable_root = Node3D.new()
 	vp.add_child(_turntable_root)

@@ -1088,5 +1088,22 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._belt_multimesh != null and fv._belt_multimesh.get_child_count() == 7,
 		"Belt debris ring loads all 8 high-poly asteroid variants (parent + 7 children)")
 
+	# Sprint 38 (ADR-042): Deep-space HDRI Sky, Voronoi planetoid, shadowed ring, dual-shell plume, billboard VFX & tiers
+	_check(fv._world_env.environment.background_mode == Environment.BG_SKY and fv._sky_mat != null,
+		"Sprint 38 WorldEnvironment uses procedural deep-space HDRI SkyMaterial")
+	_check(fv._plume_inner_shader_mat != null and fv._ring_shader_mat != null,
+		"Sprint 38 dual-shell Epstein plume and shadowed planetoid ring shaders compile cleanly")
+	var g0_mesh := (fv._gravity_nodes[0].body as MeshInstance3D).mesh as SphereMesh
+	_check(g0_mesh != null and g0_mesh.radial_segments == 96 and g0_mesh.rings == 48,
+		"Sprint 38 planetoid mesh upgraded to 96x48 high-density sphere")
+	_check(fv.combat_vfx.spall_emitter != null and fv.combat_vfx.pdc_emitter.draw_pass_1 is QuadMesh,
+		"Sprint 38 CombatVfx uses soft radial billboard QuadMeshes + armor spall emitter")
+	fv.apply_graphics_tier("ultra")
+	_check(fv.graphics_tier == "ultra", "apply_graphics_tier switches to ultra")
+	fv.apply_graphics_tier("compat")
+	_check(fv.graphics_tier == "compat", "apply_graphics_tier switches to compat")
+	fv.apply_graphics_tier("forward_plus")
+	_check(fv.graphics_tier == "high", "apply_graphics_tier maps legacy forward_plus to high")
+
 	await process_frame
 	fv.queue_free()

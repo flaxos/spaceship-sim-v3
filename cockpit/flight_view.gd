@@ -5,6 +5,8 @@ const CombatVfx = preload("res://vfx/combat_vfx.gd")
 const SoundEngine = preload("res://sound_engine.gd")
 const PlumeShader = preload("res://shaders/epstein_plume.gdshader")
 const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
+const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
+const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
 const Instruments = preload("res://instruments.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
@@ -14,12 +16,15 @@ var instruments: Control
 var combat_vfx: Node3D
 var sound_engine: Node
 var camera_mode := "HELM_COCKPIT"
+var graphics_tier := "high"
 var selected_target_id := ""
 var freelook_yaw := 0.0
 var freelook_pitch := 0.0
 var freelook_sensitivity := 0.0045
 var _camera: Camera3D
 var _world_env: WorldEnvironment
+var _sky_mat: ShaderMaterial
+var _cam_attrs: CameraAttributesPractical
 var _sun_light: DirectionalLight3D
 var _rim_light: DirectionalLight3D
 var _bridge_key_light: OmniLight3D
@@ -35,8 +40,10 @@ var _rad_stbd: MeshInstance3D
 var _rad_mat: StandardMaterial3D
 var _plume_mat: StandardMaterial3D
 var _plume_shader_mat: ShaderMaterial
+var _plume_inner_shader_mat: ShaderMaterial
 var _plume_light: OmniLight3D
 var _planetoid_shader_mat: ShaderMaterial
+var _ring_shader_mat: ShaderMaterial
 var _belt_multimesh: MultiMeshInstance3D
 var _vfx_time := 0.0
 var _rcs_jets: Dictionary = {}
@@ -88,31 +95,51 @@ var _fx_ticks := 0
 
 
 func _ready() -> void:
-	_world_env = WorldEnvironment.new()
-	var night := Environment.new()
-	night.background_mode = Environment.BG_COLOR
-	night.background_color = Color("060b17")
-	night.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	night.ambient_light_color = Color("3a4d6d")
-	night.ambient_light_energy = 0.72
-	night.tonemap_mode = Environment.TONE_MAPPER_ACES
-	night.glow_enabled = true
-	night.glow_hdr_threshold = 1.05
-	night.glow_intensity = 0.55
-	night.glow_bloom = 0.22
-	_world_env.environment = night
-	add_child(_world_env)
-
 	_sun_light = DirectionalLight3D.new()
-	_sun_light.light_color = Color("fff2dd")
-	_sun_light.light_energy = 1.65
+	_sun_light.light_color = Color("fff3df")
+	_sun_light.light_energy = 2.15
 	_sun_light.shadow_enabled = DisplayServer.get_name() != "headless"
+	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	_sun_light.directional_shadow_max_distance = 180.0
 	_sun_light.rotation_degrees = Vector3(-28.0, -42.0, 0.0)
 	add_child(_sun_light)
+	var sun_dir := (_sun_light.basis.z).normalized()
+
+	_world_env = WorldEnvironment.new()
+	var night := Environment.new()
+	var sky := Sky.new()
+	_sky_mat = ShaderMaterial.new()
+	_sky_mat.shader = DeepSpaceSkyShader
+	_sky_mat.set_shader_parameter("sun_dir", sun_dir)
+	sky.sky_material = _sky_mat
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
+	night.background_mode = Environment.BG_SKY
+	night.sky = sky
+	night.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	night.ambient_light_sky_contribution = 0.65
+	night.ambient_light_color = Color("3a4d6d")
+	night.ambient_light_energy = 0.62
+	night.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	night.tonemap_mode = Environment.TONE_MAPPER_ACES
+	night.tonemap_exposure = 1.05
+	night.glow_enabled = true
+	night.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	night.glow_hdr_threshold = 1.10
+	night.glow_intensity = 0.62
+	night.glow_bloom = 0.24
+	night.set_glow_level(1, 0.45)
+	night.set_glow_level(2, 0.70)
+	night.set_glow_level(3, 0.55)
+	night.set_glow_level(4, 0.25)
+	_world_env.environment = night
+	_cam_attrs = CameraAttributesPractical.new()
+	_cam_attrs.exposure_multiplier = 1.0
+	_world_env.camera_attributes = _cam_attrs
+	add_child(_world_env)
 
 	_rim_light = DirectionalLight3D.new()
 	_rim_light.light_color = Color("7aa8e8")
-	_rim_light.light_energy = 0.45
+	_rim_light.light_energy = 0.55
 	_rim_light.rotation_degrees = Vector3(24.0, 138.0, 0.0)
 	add_child(_rim_light)
 
@@ -131,6 +158,7 @@ func _ready() -> void:
 	_make_gravity_and_tether()
 	_make_ship_and_contact()
 	_make_cockpit_rig()
+	apply_graphics_tier(graphics_tier)
 
 	var canvas := CanvasLayer.new()
 	add_child(canvas)
@@ -151,10 +179,58 @@ func _ready() -> void:
 	add_child(_drive_player)
 
 
+func apply_graphics_tier(tier: String) -> void:
+	var t := tier.to_lower()
+	if t == "forward_plus":
+		t = "high"
+	elif t == "gl_compatibility":
+		t = "compat"
+	if t not in ["high", "ultra", "compat"]:
+		t = "high"
+	graphics_tier = t
+	if _world_env == null or _world_env.environment == null:
+		return
+	var env := _world_env.environment
+	var is_headless := DisplayServer.get_name() == "headless"
+	var vp := get_viewport()
+	if t == "ultra":
+		env.ssao_enabled = not is_headless
+		env.ssao_radius = 1.2
+		env.ssao_intensity = 1.6
+		env.ssil_enabled = not is_headless
+		env.ssil_intensity = 0.65
+		env.ssr_enabled = not is_headless
+		env.ssr_max_steps = 48
+		env.glow_enabled = true
+		if vp != null and not is_headless:
+			vp.msaa_3d = Viewport.MSAA_4X
+			vp.use_taa = true
+	elif t == "high":
+		env.ssao_enabled = not is_headless
+		env.ssao_radius = 1.0
+		env.ssao_intensity = 1.2
+		env.ssil_enabled = false
+		env.ssr_enabled = false
+		env.glow_enabled = true
+		if vp != null and not is_headless:
+			vp.msaa_3d = Viewport.MSAA_2X
+			vp.use_taa = false
+	else:
+		env.ssao_enabled = false
+		env.ssil_enabled = false
+		env.ssr_enabled = false
+		env.glow_enabled = false
+		if vp != null and not is_headless:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+			vp.use_taa = false
+
+
 func _process(delta: float) -> void:
 	_vfx_time += delta
 	if _plume_shader_mat != null:
 		_plume_shader_mat.set_shader_parameter("time_sec", _vfx_time)
+	if _plume_inner_shader_mat != null:
+		_plume_inner_shader_mat.set_shader_parameter("time_sec", _vfx_time)
 	if _berth_drum != null and _berth != null and _berth.visible:
 		_berth_drum.rotate_z(delta * 0.45)
 	for td in _track_drums:
@@ -330,20 +406,16 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		if _plume_mat != null:
 			_plume_mat.albedo_color = Color("d8f8ff") if overdrive else Color("ffb275")
 		if _plume_shader_mat != null:
-			_plume_shader_mat.set_shader_parameter("throttle", delivered)
-			_plume_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
-	if _plume_light != null:
-		_plume_light.visible = delivered > 0.01
-		_plume_light.light_energy = delivered * (5.2 if overdrive else 3.2)
-		_plume_light.light_color = Color("b6a4ff") if overdrive else Color("8fd8ff")
-		if _plume_shader_mat != null:
 			_plume_shader_mat.set_shader_parameter("throttle", clampf(delivered, 0.0, 1.0))
 			_plume_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
+		if _plume_inner_shader_mat != null:
+			_plume_inner_shader_mat.set_shader_parameter("throttle", clampf(delivered, 0.0, 1.0))
+			_plume_inner_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
 	if _plume_light != null:
 		_plume_light.visible = delivered > 0.01
-		_plume_light.light_energy = delivered * (5.2 if overdrive else 3.2)
+		_plume_light.light_energy = delivered * (5.6 if overdrive else 3.6)
 		_plume_light.light_color = Color("c59dff") if overdrive else Color("7ed6ff")
-		_plume_light.omni_range = 18.0 + delivered * 22.0
+		_plume_light.omni_range = 20.0 + delivered * 24.0
 
 	if _rad_port != null and _rad_stbd != null:
 		var ext := 1.45 if rad_dep else 0.56
@@ -486,30 +558,22 @@ func _update_gravity_bodies(pose: Dictionary, snapshot: Dictionary) -> void:
 		var vis_scale := minf(1.0, max_d / dist)
 		var pos := rel * vis_scale
 		var vis_r := maxf(1.5, float(g.get("radius_m", 1500.0)) * vis_scale)
-		var vis_soi := maxf(vis_r * 1.5, float(g.get("soi_radius_m", 32_000.0)) * vis_scale)
+		var vis_ring := vis_r * 2.6
 		var node: Dictionary = _gravity_nodes[idx]
 		node.root.position = pos
 		node.body.scale = Vector3.ONE * vis_r
-		node.ring.scale = Vector3(vis_soi, 1.0, vis_soi)
+		node.ring.scale = Vector3(vis_ring, maxf(0.12, vis_r * 0.015), vis_ring)
+		node.ring.rotation = Vector3(0.22, 0.0, -0.10)
 		node.root.visible = true
 		idx += 1
 	for j in range(idx, _gravity_nodes.size()):
 		_gravity_nodes[j].root.visible = false
 	if _belt_multimesh != null:
 		if idx > 0:
-			var g0: Dictionary = _gravity_nodes[0]
-			var belt_scale: float = maxf(18.0, g0.ring.scale.x * 0.42)
-			_belt_multimesh.position = g0.root.position
-			_belt_multimesh.scale = Vector3(belt_scale, maxf(4.0, belt_scale * 0.08), belt_scale)
-			_belt_multimesh.visible = true
-		else:
-			_belt_multimesh.visible = false
-	if _belt_multimesh != null:
-		if idx > 0:
 			var lead_g: Dictionary = _gravity_nodes[0]
 			_belt_multimesh.position = lead_g.root.position
-			var ring_scale: float = maxf(6.0, lead_g.body.scale.x * 1.8)
-			_belt_multimesh.scale = Vector3(ring_scale, ring_scale * 0.25, ring_scale)
+			var ring_scale: float = maxf(6.0, lead_g.body.scale.x * 2.2)
+			_belt_multimesh.scale = Vector3(ring_scale, ring_scale * 0.18, ring_scale)
 			_belt_multimesh.visible = true
 		else:
 			_belt_multimesh.visible = false
@@ -845,16 +909,17 @@ func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, q
 
 
 func _make_gravity_and_tether() -> void:
+	var sun_dir := (_sun_light.basis.z).normalized() if _sun_light != null else Vector3(0.58, 0.46, 0.67)
 	var body_mesh := SphereMesh.new()
 	body_mesh.radius = 1.0
 	body_mesh.height = 2.0
-	body_mesh.radial_segments = 24
-	body_mesh.rings = 12
-	var p_shader: Shader = load("res://shaders/planetoid_surface.gdshader")
+	body_mesh.radial_segments = 96
+	body_mesh.rings = 48
 	var body_mat: Material
-	if p_shader != null:
+	if PlanetoidShader != null:
 		_planetoid_shader_mat = ShaderMaterial.new()
-		_planetoid_shader_mat.shader = p_shader
+		_planetoid_shader_mat.shader = PlanetoidShader
+		_planetoid_shader_mat.set_shader_parameter("sun_dir", sun_dir)
 		body_mat = _planetoid_shader_mat
 	else:
 		var std_body_mat := StandardMaterial3D.new()
@@ -863,14 +928,22 @@ func _make_gravity_and_tether() -> void:
 		body_mat = std_body_mat
 
 	var ring_mesh := TorusMesh.new()
-	ring_mesh.inner_radius = 0.996
-	ring_mesh.outer_radius = 1.004
-	ring_mesh.rings = 48
-	ring_mesh.ring_segments = 6
-	var ring_mat := StandardMaterial3D.new()
-	ring_mat.albedo_color = Color(0.55, 0.88, 0.86, 0.45)
-	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mesh.inner_radius = 0.72
+	ring_mesh.outer_radius = 1.02
+	ring_mesh.rings = 96
+	ring_mesh.ring_segments = 8
+	var ring_mat: Material
+	if PlanetoidRingShader != null:
+		_ring_shader_mat = ShaderMaterial.new()
+		_ring_shader_mat.shader = PlanetoidRingShader
+		_ring_shader_mat.set_shader_parameter("sun_dir", sun_dir)
+		ring_mat = _ring_shader_mat
+	else:
+		var fallback_rm := StandardMaterial3D.new()
+		fallback_rm.albedo_color = Color(0.55, 0.88, 0.86, 0.45)
+		fallback_rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fallback_rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ring_mat = fallback_rm
 
 	for _i in range(6):
 		var groot := Node3D.new()
@@ -1054,20 +1127,39 @@ func _make_ship_and_contact() -> void:
 	_ship_rig.add_child(_rad_stbd)
 
 	var pcone := CylinderMesh.new()
-	pcone.top_radius = 0.36
-	pcone.bottom_radius = 0.02
-	pcone.height = 1.8
+	pcone.top_radius = 0.48
+	pcone.bottom_radius = 0.03
+	pcone.height = 2.2
+	pcone.radial_segments = 32
+	pcone.rings = 8
+	pcone.cap_top = false
+	pcone.cap_bottom = false
 	_plume_mat = StandardMaterial3D.new()
 	_plume_mat.albedo_color = Color("ffb275")
 	_plume_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_drive_plume = MeshInstance3D.new()
 	_drive_plume.mesh = pcone
 	_drive_plume.rotation.x = PI / 2.0
-	var ep_shader: Shader = load("res://shaders/epstein_plume.gdshader")
-	if ep_shader != null:
+	if PlumeShader != null:
 		_plume_shader_mat = ShaderMaterial.new()
-		_plume_shader_mat.shader = ep_shader
+		_plume_shader_mat.shader = PlumeShader
+		_plume_shader_mat.set_shader_parameter("shell_layer", 0.0)
 		_drive_plume.material_override = _plume_shader_mat
+		var inner_cone := CylinderMesh.new()
+		inner_cone.top_radius = 0.22
+		inner_cone.bottom_radius = 0.01
+		inner_cone.height = 1.95
+		inner_cone.radial_segments = 24
+		inner_cone.rings = 6
+		inner_cone.cap_top = false
+		inner_cone.cap_bottom = false
+		_plume_inner_shader_mat = ShaderMaterial.new()
+		_plume_inner_shader_mat.shader = PlumeShader
+		_plume_inner_shader_mat.set_shader_parameter("shell_layer", 1.0)
+		var inner_mi := MeshInstance3D.new()
+		inner_mi.mesh = inner_cone
+		inner_mi.material_override = _plume_inner_shader_mat
+		_drive_plume.add_child(inner_mi)
 	else:
 		_drive_plume.material_override = _plume_mat
 	_drive_plume.visible = false
@@ -1081,14 +1173,33 @@ func _make_ship_and_contact() -> void:
 	_plume_light.visible = false
 	_ship_rig.add_child(_plume_light)
 
-	_rcs_jets["fore"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.0, -2.65), Color("8de4dd"))
-	_rcs_jets["aft"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.14, 0.65), Vector3(0.0, 0.3, 2.2), Color("8de4dd"))
-	_rcs_jets["port"] = _unshaded_box(_ship_rig, Vector3(0.7, 0.14, 0.14), Vector3(-1.05, 0.0, -1.2), Color("8de4dd"))
-	_rcs_jets["stbd"] = _unshaded_box(_ship_rig, Vector3(0.7, 0.14, 0.14), Vector3(1.05, 0.0, -1.2), Color("8de4dd"))
-	_rcs_jets["dorsal"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.7, 0.14), Vector3(0.0, 0.85, -1.2), Color("8de4dd"))
-	_rcs_jets["ventral"] = _unshaded_box(_ship_rig, Vector3(0.14, 0.7, 0.14), Vector3(0.0, -0.85, -1.2), Color("8de4dd"))
-	for j in _rcs_jets.values():
-		j.visible = false
+	var rcs_mat := StandardMaterial3D.new()
+	rcs_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rcs_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rcs_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	rcs_mat.albedo_color = Color(0.62, 0.94, 1.0, 0.72)
+	var rcs_cone := CylinderMesh.new()
+	rcs_cone.top_radius = 0.02
+	rcs_cone.bottom_radius = 0.14
+	rcs_cone.height = 0.78
+	rcs_cone.radial_segments = 14
+	var rcs_defs := {
+		"fore": [Vector3(0.0, 0.0, -2.65), Vector3(-PI / 2.0, 0.0, 0.0)],
+		"aft": [Vector3(0.0, 0.3, 2.2), Vector3(PI / 2.0, 0.0, 0.0)],
+		"port": [Vector3(-1.05, 0.0, -1.2), Vector3(0.0, 0.0, PI / 2.0)],
+		"stbd": [Vector3(1.05, 0.0, -1.2), Vector3(0.0, 0.0, -PI / 2.0)],
+		"dorsal": [Vector3(0.0, 0.85, -1.2), Vector3(0.0, 0.0, 0.0)],
+		"ventral": [Vector3(0.0, -0.85, -1.2), Vector3(PI, 0.0, 0.0)],
+	}
+	for rk in rcs_defs:
+		var rmi := MeshInstance3D.new()
+		rmi.mesh = rcs_cone
+		rmi.material_override = rcs_mat
+		rmi.position = rcs_defs[rk][0]
+		rmi.rotation = rcs_defs[rk][1]
+		rmi.visible = false
+		_ship_rig.add_child(rmi)
+		_rcs_jets[rk] = rmi
 
 	var fx_mesh := CylinderMesh.new()
 	fx_mesh.top_radius = 0.08

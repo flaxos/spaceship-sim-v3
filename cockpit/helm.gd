@@ -1120,6 +1120,8 @@ func _leave(exit_code: int) -> void:
 func _apply_ui_settings(cfg: Dictionary) -> void:
 	if _view != null:
 		_view.freelook_sensitivity = clampf(float(cfg.get("freelook_sensitivity", 0.0045)), 0.001, 0.015)
+		if _view.has_method("apply_graphics_tier"):
+			_view.apply_graphics_tier(str(cfg.get("graphics_tier", "high")))
 		if _view.instruments != null:
 			_view.instruments.set_palette_mode(str(cfg.get("palette_mode", "DEFAULT")))
 			_view.instruments.set_ui_scale(float(cfg.get("ui_font_scale", 1.0)))
