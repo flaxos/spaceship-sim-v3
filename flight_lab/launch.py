@@ -1,6 +1,7 @@
 """Start one private server and its cockpit. F5 resets both to a fresh epoch."""
 import argparse
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -59,6 +60,17 @@ def launch(args):
                 command = [args.godot, "--path", str(ROOT / "cockpit")]
                 if args.headless:
                     command.append("--headless")
+                else:
+                    command.append("--single-window")
+                if args.rendering_driver:
+                    command.extend(["--rendering-driver", args.rendering_driver])
+                client_env = dict(os.environ)
+                if (
+                    not args.headless
+                    and sys.platform.startswith("linux")
+                    and client_env.get("XDG_SESSION_TYPE", "x11") != "wayland"
+                ):
+                    client_env.setdefault("__GL_THREADED_OPTIMIZATIONS", "0")
                 client_options = list(args.client)
                 if generation > 1 and "--trace" in client_options:
                     index = client_options.index("--trace") + 1
@@ -73,7 +85,7 @@ def launch(args):
                     extra.extend(["--token", args.join_token])
                 command.extend(["--", "--port", str(port), *extra, *client_options])
                 print(f"Flight lab [{args.scenario}] on {args.bind}:{port} (ceiling {args.ceiling:.0%})", flush=True)
-                with subprocess.Popen(command) as client:
+                with subprocess.Popen(command, env=client_env) as client:
                     try:
                         result = client.wait()
                     finally:
@@ -114,6 +126,12 @@ def main():
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument(
+        "--rendering-driver",
+        choices=["opengl3", "vulkan"],
+        default=None,
+        help="Optional Godot rendering driver override, e.g. vulkan on Linux/NVIDIA X11",
+    )
     parser.add_argument("client", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.client[:1] == ["--"]:
