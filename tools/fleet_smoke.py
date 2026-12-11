@@ -1,6 +1,7 @@
 """Sprint 9 native Godot + Python verification for Horizon fleet, Fog-of-War, and fixed-railgun PvP."""
 import argparse
 from datetime import datetime
+import gc
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,7 @@ def check_fleet_2v2(godot, output):
     # PROPOSED non-overriding C2 order and ACCEPTs it before both Alpha ships neutralize Beta -> VICTORY_ALPHA.
     roci_script = entry() + [
         {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
+        {"wait_min": {"tick": 130}},
         {"c2_order": {"target_ship": "morrigan_a", "kind": "WAYPOINT", "position_m": [1100.0, -320.0, 0.0]}, "marker": "alpha_c2_issued"},
         {"wait": {"tracks.opfor_lead.lost": False, "tracks.opfor_lead.lock_quality": "LOCKED"}, "timeout_ms": 15000, "marker": "roci_locked_opfor"},
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_lead"}},
@@ -277,6 +279,7 @@ def check_fleet_2v2(godot, output):
         {"wait": {"role": "observer", "ship_id": "opfor_lead"}},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_lead_armed"),
+        {"wait_min": {"tick": 130}},
         {"c2_order": {"target_ship": "opfor_wing", "kind": "HOLD_ELLIPSE", "position_m": [4550.0, -320.0, 0.0]}, "marker": "beta_c2_issued"},
         press("1"),
         {"after_ms": 180, **press("1", False)},
@@ -322,7 +325,7 @@ def check_fleet_2v2(godot, output):
         procs = [
             running([
                 godot, "--headless", "--path", str(ROOT / "cockpit"),
-                "--", "--port", str(port), "--fps", "60", "--station", "helm", "--ship", ship,
+                "--", "--port", str(port), "--fps", "30", "--station", "helm", "--ship", ship,
                 "--token", token, "--key-script", str(folder / kf), "--trace", str(folder / tf),
             ], folder / lf, env)
             for ship, kf, tf, lf in specs
@@ -390,12 +393,17 @@ def main():
     args = parser.parse_args()
     output = (args.output or ROOT / "build" / ("fleet-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))).resolve()
     output.mkdir(parents=True, exist_ok=False)
+    skirmish = check_fleet_skirmish(args.godot, output)
+    gc.collect()
+    coop = check_fleet_coop(args.godot, output)
+    gc.collect()
+    fleet_2v2 = check_fleet_2v2(args.godot, output)
     res = {
         "sha": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "clean_worktree": not subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT),
-        "fleet_skirmish": check_fleet_skirmish(args.godot, output),
-        "fleet_coop": check_fleet_coop(args.godot, output),
-        "fleet_2v2": check_fleet_2v2(args.godot, output),
+        "fleet_skirmish": skirmish,
+        "fleet_coop": coop,
+        "fleet_2v2": fleet_2v2,
     }
     (output / "summary.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(res, indent=2))

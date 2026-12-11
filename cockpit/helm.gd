@@ -341,18 +341,18 @@ func _process(_delta: float) -> void:
 		"mapping": _pilot.mapping_label(),
 		"activity": _device_activity(),
 	})
-	if _engineering != null and not _buffer.latest.is_empty():
+	if _engineering != null and _engineering.visible and not _buffer.latest.is_empty():
 		_engineering.update_state(_buffer.latest)
-	if _ops != null and not _buffer.latest.is_empty():
+	if _ops != null and _ops.visible and not _buffer.latest.is_empty():
 		_ops.update_state(_buffer.latest)
-	if _command != null and not _buffer.latest.is_empty():
+	if _command != null and _command.visible and not _buffer.latest.is_empty():
 		_command.update_state(_buffer.latest)
-	if _lobby != null and not _buffer.latest.is_empty():
+	if _lobby != null and _lobby.visible and not _buffer.latest.is_empty():
 		_lobby.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
 	_sync_cic_panels()
-	if _calibration != null:
+	if _calibration != null and _calibration.visible:
 		_calibration.refresh()
 	if _key_script != null:
 		var state := _displayed.duplicate()
