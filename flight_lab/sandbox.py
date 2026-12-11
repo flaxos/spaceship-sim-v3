@@ -73,11 +73,11 @@ class LivingBeltSandbox:
         reward = max(350, base_pay + rep_bonus + esc_bonus + jitter)
 
         titles = {
-            "bounty_duel": f"Bounty Duel: Neutralize {hostile_id or 'raider'} ({faction.replace('_', ' ').title()})",
-            "stealth_blockade": f"Stealth Blockade Run -> {dest_berth}",
-            "gravity_salvage": f"Gravity Salvage: Tow {target_id} -> {dest_berth}",
-            "distress_rescue": f"Distress Rescue: Clear threat & dock {dest_berth}",
-            "convoy_resupply": f"Convoy Resupply -> {dest_berth}",
+            "bounty_duel": f"Bounty: {hostile_id or 'raider'}",
+            "stealth_blockade": f"Blockade -> {dest_berth}",
+            "gravity_salvage": f"Salvage {target_id} -> {dest_berth}",
+            "distress_rescue": f"Rescue -> {dest_berth}",
+            "convoy_resupply": f"Resupply -> {dest_berth}",
         }
         cid = f"lb_{seq:03d}_{kind}"
         contract = {
@@ -86,15 +86,18 @@ class LivingBeltSandbox:
             "faction": faction,
             "title": titles[kind],
             "dest_berth": dest_berth,
-            "hostile_id": hostile_id,
-            "target_id": target_id,
             "reward_credits": int(reward),
-            "escalation": int(self.escalation_level),
-            "baseline_transfers": int(getattr(world, "transfer_completed_count", 0)),
             "deadline_s": 3600.0,
             "status": "AVAILABLE",
             "accepted_tick": None,
         }
+        if kind in ("bounty_duel", "distress_rescue") and hostile_id:
+            contract["hostile_id"] = hostile_id
+        if kind == "gravity_salvage":
+            contract["target_id"] = target_id
+        xfer_cnt = int(getattr(world, "transfer_completed_count", 0))
+        if xfer_cnt > 0:
+            contract["baseline_transfers"] = xfer_cnt
         return contract
 
     def populate_initial(self, world) -> None:

@@ -12,7 +12,7 @@ from flight_lab.sandbox import CONTRACT_ARCHETYPES
 from flight_lab.scenarios import VALID_SCENARIOS, load_scenario
 from flight_lab.server import FlightServer
 from flight_lab.simulation import Simulation
-from flight_lab.wire import VERSION_V3
+from flight_lab.wire import VERSION_V3, send_frame
 
 
 def _cmd(sim: Simulation, session: str, seq: int, kind: str, **fields):
@@ -139,6 +139,10 @@ class Sprint33CampaignFinaleAndSandboxTests(unittest.TestCase):
         self.assertEqual(ca, cb)
         self.assertNotEqual(ca, cc)
         self.assertEqual(set(c["kind"] for c in ca.values()), set(CONTRACT_ARCHETYPES))
+        self.assertLessEqual(len(send_frame(sim_a.snapshot())), 15000)
+        for _ in range(30):
+            sim_b.step()
+        self.assertLessEqual(len(send_frame(sim_b.snapshot())), 15000)
 
         # Accept and complete a bounty_duel contract -> awards scaled credits, increments escalation & replenishes board
         bounty = next(c for c in ca.values() if c["kind"] == "bounty_duel")

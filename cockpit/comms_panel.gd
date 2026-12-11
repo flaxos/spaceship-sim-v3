@@ -186,7 +186,8 @@ func update_state(snapshot: Dictionary) -> void:
 			for hv in hist:
 				if hv is Dictionary:
 					var hd: Dictionary = hv
-					var ch_str := str(hd.get("choice", ""))
+					var ch_v: Variant = hd.get("choice", null)
+					var ch_str := "" if ch_v == null else str(ch_v)
 					var tail := (" -> " + ch_str) if not ch_str.is_empty() else " [OPEN]"
 					lines.append("T%d %s: %s%s" % [int(hd.get("tick", 0)), str(hd.get("sender", "")), str(hd.get("text", "")), tail])
 	_log_lbl.text = "\n".join(lines)
