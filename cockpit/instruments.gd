@@ -151,33 +151,80 @@ func _header(width: float) -> void:
 		var eta: Variant = _snapshot.get("eta_s")
 		if eta != null:
 			assist_label += " · ETA %.0fs" % float(eta)
-		var aw := _mono.get_string_size(assist_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var aw := _mono.get_string_size(assist_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var ax := width * 0.5 - (aw + 28.0) * 0.5
-		_round_panel(Rect2(ax, 97, aw + 28.0, 28), PANEL, 10)
-		_label(assist_label, Vector2(ax + 14, 116), 13, TEAL, true)
+		_round_panel(Rect2(ax, 97, aw + 28.0, 26), PANEL, 10)
+		_label(assist_label, Vector2(ax + 14, 114), 12, TEAL, true)
 	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true):
 		var hint := _tutorial_hint()
 		if not hint.is_empty():
-			var hw := _mono.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var hw := _mono.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 			var hx := width * 0.5 - (hw + 24.0) * 0.5
 			_round_panel(Rect2(hx, 97, hw + 24.0, 26), PANEL, 8)
-			_label(hint, Vector2(hx + 12, 114), 12, AMBER, true)
+			_label(hint, Vector2(hx + 12, 114), 11, AMBER, true)
+	if _snapshot.get("hud_bus_online", true) and declutter_mode != "MINIMAL":
+		_draw_compass_tape(width)
+
+
+func _draw_compass_tape(width: float) -> void:
+	if _snapshot.is_empty():
+		return
+	var cx := minf(width * 0.42, 468.0) if width >= 1100.0 else (width * 0.5)
+	var tape_w := 228.0
+	var rect := Rect2(cx - tape_w * 0.5, 22.0, tape_w, 42.0)
+	_round_panel(rect, PANEL, 8)
+	var hdg := float(_snapshot.get("heading_deg", 0.0))
+	var pit := float(_snapshot.get("pitch_deg", 0.0))
+	if not _pose.is_empty() and _pose.get("orientation") is Quaternion and not _snapshot.has("heading_deg"):
+		var q_arr: Array = _snapshot.get("q", [1.0, 0.0, 0.0, 0.0])
+		if q_arr.size() == 4:
+			var ori: Quaternion = _pose.orientation
+			var fw := ori * Vector3.FORWARD
+			hdg = fposmod(rad_to_deg(atan2(fw.x, -fw.z)), 360.0)
+	var px_per_deg := tape_w / 100.0
+	var center_tick := snappedf(hdg, 15.0)
+	for k in range(-3, 4):
+		var deg_val := fposmod(center_tick + float(k) * 15.0, 360.0)
+		var diff := fmod(deg_val - hdg + 540.0, 360.0) - 180.0
+		var x := cx + diff * px_per_deg
+		if x >= rect.position.x + 10.0 and x <= rect.end.x - 10.0:
+			draw_line(Vector2(x, 26.0), Vector2(x, 33.0), MUTED, 1.0)
+			if int(round(deg_val)) % 30 == 0:
+				_label("%03d" % [int(round(deg_val)) % 360], Vector2(x - 10.0, 44.0), 9, MUTED, true)
+	# Commanded heading bug on compass tape
+	var cmd: Variant = _snapshot.get("commanded_heading")
+	if cmd is Dictionary:
+		var ch := float(cmd.get("heading_deg", 0.0))
+		var cdiff := fmod(ch - hdg + 540.0, 360.0) - 180.0
+		var cx_cmd := clampf(cx + cdiff * px_per_deg, rect.position.x + 6.0, rect.end.x - 6.0)
+		_line([Vector2(cx_cmd - 4.0, 24.0), Vector2(cx_cmd + 4.0, 24.0), Vector2(cx_cmd, 31.0), Vector2(cx_cmd - 4.0, 24.0)], Color("62f5a8"), 1.6)
+	# Beacon heading bug on compass tape
+	var bp: Variant = _snapshot.get("beacon_position_m")
+	var sp: Variant = _snapshot.get("position_m")
+	if bp is Array and sp is Array and bp.size() == 3 and sp.size() == 3:
+		var dx := float(bp[0]) - float(sp[0])
+		var dy := float(bp[1]) - float(sp[1])
+		if dx * dx + dy * dy > 1.0:
+			var b_hdg := fposmod(rad_to_deg(atan2(-dy, dx)), 360.0)
+			var bdiff := fmod(b_hdg - hdg + 540.0, 360.0) - 180.0
+			var bx_bug := clampf(cx + bdiff * px_per_deg, rect.position.x + 6.0, rect.end.x - 6.0)
+			draw_circle(Vector2(bx_bug, 28.0), 3.0, AMBER)
+	# Fixed center heading readout pill
+	_round_panel(Rect2(cx - 48.0, 46.0, 96.0, 17.0), Color(0.05, 0.08, 0.14, 0.96), 4)
+	_label("HDG %03d P%+02d" % [int(round(hdg)) % 360, int(round(pit))], Vector2(cx - 42.0, 58.0), 10, TEAL, true)
 
 
 func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
-	var frame := Color("101624")
-	_fill_poly([Vector2.ZERO, Vector2(view.x, 0), Vector2(view.x, 88), Vector2(view.x - 118, 84),
-		Vector2(view.x * 0.71, 44), Vector2(view.x * 0.31, 44), Vector2(137, 88), Vector2(0, 93)], frame)
-	_fill_poly([Vector2(0, 70), Vector2(38, 105), Vector2(68, dashboard_y - 55), Vector2(170, dashboard_y),
-		Vector2(0, dashboard_y + 18)], frame)
-	_fill_poly([Vector2(view.x, 70), Vector2(view.x - 38, 105), Vector2(view.x - 68, dashboard_y - 55),
-		Vector2(view.x - 170, dashboard_y), Vector2(view.x, dashboard_y + 18)], frame)
-	_fill_poly([Vector2(0, dashboard_y + 20), Vector2(172, dashboard_y - 15), Vector2(view.x - 172, dashboard_y - 15),
-		Vector2(view.x, dashboard_y + 20), Vector2(view.x, view.y), Vector2(0, view.y)], frame)
-	_line([Vector2(38, 105), Vector2(68, dashboard_y - 55), Vector2(172, dashboard_y - 15),
-		Vector2(view.x - 172, dashboard_y - 15), Vector2(view.x - 68, dashboard_y - 55), Vector2(view.x - 38, 105)], APERTURE, 2)
-	draw_line(Vector2(235, 30), Vector2(view.x - 316, 30), Color("272f45"), 1.0)
-	draw_line(Vector2(235, 30), Vector2(290, 30), LAVENDER, 2.0)
+	# MCRN CIC tactical sensor-wall framing (open center & flanking console sightlines)
+	var edge := Color("0d1321")
+	_fill_poly([Vector2.ZERO, Vector2(view.x, 0), Vector2(view.x, 86), Vector2(view.x - 90, 50),
+		Vector2(90, 50), Vector2(0, 86)], edge)
+	_fill_poly([Vector2(0, dashboard_y + 12), Vector2(40, dashboard_y - 14), Vector2(view.x - 40, dashboard_y - 14),
+		Vector2(view.x, dashboard_y + 12), Vector2(view.x, view.y), Vector2(0, view.y)], edge)
+	_line([Vector2(18, 86), Vector2(90, 50), Vector2(view.x - 90, 50), Vector2(view.x - 18, 86)], APERTURE, 1.5)
+	_line([Vector2(18, dashboard_y - 10), Vector2(view.x - 18, dashboard_y - 10)], APERTURE, 1.5)
+	draw_line(Vector2(235, 16), Vector2(view.x - 316, 16), Color("272f45"), 1.0)
+	draw_line(Vector2(235, 16), Vector2(290, 16), LAVENDER, 2.0)
 
 
 func _sight(view: Vector2, dashboard_y: float) -> void:
@@ -206,7 +253,9 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
 	var ship_vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
 	var gravs: Array = _snapshot.get("gravity_sources", [])
-	var marker_bounds := Rect2(127, 143, view.x - 254, dashboard_y - 170)
+	var pad_l := 258.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
+	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
+	var marker_bounds := Rect2(pad_l, 128, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - 150))
 	var beacon: Vector3 = _pose.beacon - _pose.position
 	if not beacon.is_zero_approx():
 		var target := _project(beacon, marker_bounds, nose)
@@ -245,16 +294,17 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var tracks: Dictionary = _snapshot.get("tracks", {})
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	var beacon_id := str(_snapshot.get("beacon_id", ""))
-	var lost_y := 162.0
+	var lost_x := 258.0 if view.x >= 1100.0 else 140.0
+	var lost_y := 196.0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		var kind := str(tr.get("kind", ""))
 		if kind in ["ship", "hostile", "salvage", "berth"]:
 			if tr.get("lost", false):
 				var is_occ := bool(tr.get("occluded", false))
-				if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 212.0:
-					_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(140, lost_y), 12, AMBER if is_occ else WARNING, true)
-					lost_y += 16.0
+				if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 250.0:
+					_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)
+					lost_y += 15.0
 			else:
 				if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
 					continue
@@ -294,11 +344,43 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
+	_draw_plotted_course_overlay(nose, marker_bounds, ship_pos)
+
+
+func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector3) -> void:
+	var pc: Variant = _snapshot.get("plotted_course")
+	if not (pc is Dictionary):
+		return
+	var wps: Variant = pc.get("waypoints_m")
+	if not (wps is Array) or wps.size() < 2:
+		return
+	var active_c := bool(pc.get("active", false))
+	var pts: PackedVector2Array = []
+	for wp in wps:
+		if wp is Array and wp.size() == 3:
+			var disp := Vector3(float(wp[0]), float(wp[1]), float(wp[2])) - ship_pos
+			var disp_g := _sim_to_godot_vec(disp)
+			if disp_g.length_squared() > 1.0:
+				var pr := _project(disp_g, bounds, nose)
+				if not pr.behind:
+					pts.push_back(pr.at)
+	if pts.size() >= 2:
+		var lcol := Color("62f5a8") if active_c else Color(0.95, 0.72, 0.35, 0.78)
+		_line(Array(pts), lcol, 1.8 if active_c else 1.3)
+	var fp: Variant = pc.get("flip_point_m")
+	if fp is Array and fp.size() == 3 and str(pc.get("arrival_mode", "RENDEZVOUS")) != "FLYBY":
+		var fdir := _sim_to_godot_vec(Vector3(float(fp[0]), float(fp[1]), float(fp[2])) - ship_pos)
+		if fdir.length_squared() > 1.0:
+			var fpr := _project(fdir, bounds, nose)
+			if not fpr.behind:
+				_line([fpr.at + Vector2(0, -7), fpr.at + Vector2(7, 0), fpr.at + Vector2(0, 7), fpr.at + Vector2(-7, 0), fpr.at + Vector2(0, -7)], AMBER, 1.5)
+				_label("FLIP", fpr.at + Vector2(9, 4), 9, AMBER, true)
 
 
 func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
+	var x_in := 258.0 if view.x >= 1100.0 else 28.0
 	var alerts: Variant = _snapshot.get("alerts")
-	var y_al := 132.0
+	var y_al := 136.0
 	if alerts is Array:
 		var unread: Array = []
 		for a in alerts:
@@ -309,8 +391,8 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var al: Dictionary = unread[unread.size() - 1 - i]
 			var sev := str(al.get("severity", "INFO")).to_upper()
 			var col := WARNING if sev in ["WARNING", "CRITICAL", "ERROR"] else AMBER
-			_round_panel(Rect2(28, y_al, 318, 22), PANEL, 6)
-			_label("[!] %s ([;] ACK)" % str(al.get("text", al.get("code", "ALERT"))), Vector2(36, y_al + 15), 10, col, true, 302)
+			_round_panel(Rect2(x_in, y_al, 310, 22), PANEL, 6)
+			_label("[!] %s ([;] ACK)" % str(al.get("text", al.get("code", "ALERT"))), Vector2(x_in + 8, y_al + 15), 10, col, true, 294)
 			y_al += 26.0
 	var dom := _dominant_gravity_source(ship_pos, gravs)
 	if not dom.is_empty():
@@ -319,12 +401,12 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		var r_m := r_v.length()
 		var rad_m := float(dom.get("radius_m", 1.0))
 		if r_m <= rad_m * 1.35 and r_v.dot(ship_vel) < -2.0:
-			_round_panel(Rect2(28, y_al, 260, 22), PANEL, 6)
-			_label("LOW ALT %.0fm · RADIAL SINK" % maxf(0.0, r_m - rad_m), Vector2(36, y_al + 15), 10, WARNING, true, 244)
+			_round_panel(Rect2(x_in, y_al, 260, 22), PANEL, 6)
+			_label("LOW ALT %.0fm · RADIAL SINK" % maxf(0.0, r_m - rad_m), Vector2(x_in + 8, y_al + 15), 10, WARNING, true, 244)
 	var subs: Variant = _snapshot.get("subsystems")
 	if subs is Dictionary and not subs.is_empty():
-		var bx := view.x - 274.0
-		var by := 162.0
+		var bx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
+		var by := 196.0 if view.x >= 1100.0 else 162.0
 		_round_panel(Rect2(bx, by, 246.0, 24.0), PANEL, 6)
 		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"]]
 		var cx := bx + 8.0
@@ -352,7 +434,9 @@ func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, track
 	var v2 := rel_v.length_squared()
 	var t_cpa := clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0
 	var d_cpa := (rel_p + rel_v * t_cpa).length()
-	var box := Rect2(view.x - 274.0, 92.0, 246.0, 62.0)
+	var cx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
+	var cy := 128.0 if view.x >= 1100.0 else 92.0
+	var box := Rect2(cx, cy, 246.0, 62.0)
 	_round_panel(box, PANEL, 10)
 	var col := WARNING if tr.get("hostile", false) else TEAL
 	_label("TGT %s · %s" % [tid.to_upper(), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m],
@@ -420,8 +504,9 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · PE %.1f AP %.1f" % [alt_km, vel.length(), v_circ, rp_km, ra_km]
 			else:
 				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · ESCAPE" % [alt_km, vel.length(), v_circ]
+	var fx := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
 	if frame_vel.length_squared() < 0.04 and gravs.is_empty():
-		_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(28, 118), 10, LAVENDER, true)
+		_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(fx, 114), 10, LAVENDER, true)
 		return
 	var cur_p := pos
 	var cur_v := vel
@@ -441,7 +526,8 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 				draw_circle(pr.at, 2.5, LAVENDER)
 	if pts.size() >= 2:
 		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.7), 1.3)
-	_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(28, 118), 10, LAVENDER, true)
+	var fx2 := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
+	_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(fx2, 114), 10, LAVENDER, true)
 
 
 func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
@@ -630,7 +716,9 @@ func _control_panel(at: Vector2, width: float) -> void:
 	if _snapshot.get("v", 1) >= 2:
 		var sas_tag := "SAS" if _snapshot.get("sas_enabled", true) else "RAW"
 		var att_s := ""
-		if not _pose.is_empty() and _pose.get("orientation") is Quaternion:
+		if _snapshot.has("heading_deg"):
+			att_s = "H%03d P%+02d  " % [int(round(float(_snapshot.get("heading_deg", 0.0)))) % 360, int(round(float(_snapshot.get("pitch_deg", 0.0))))]
+		elif not _pose.is_empty() and _pose.get("orientation") is Quaternion:
 			var ori: Quaternion = _pose.get("orientation")
 			var eul: Vector3 = ori.get_euler()
 			att_s = "H%03d P%+02d  " % [int(posmod(rad_to_deg(eul.y), 360.0)), int(rad_to_deg(eul.x))]
@@ -642,8 +730,8 @@ func _control_panel(at: Vector2, width: float) -> void:
 
 func _footer(view: Vector2) -> void:
 	var base := view.y - 18.0
-	_label("ENTER  CLAIM / ARM     SPACE  CUT     BACKSPACE  RELEASE     0 / 1  IDLE / FULL     F5  RESTART",
-		Vector2(30, base), 12, MUTED, true, view.x - 360)
+	_label("ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET",
+		Vector2(30, base), 11, MUTED, true, view.x - 360)
 	var hull_s := ""
 	var hid := str(_snapshot.get("hull_id", ""))
 	if not hid.is_empty() and hid != "lab_ship":

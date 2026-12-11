@@ -32,6 +32,8 @@ V2_EXTRA_FIELDS = {
     "arm": DEMAND_FIELDS,
     "cut": frozenset(),
     "assist": frozenset({"mode", "target_id"}),
+    "set_heading": frozenset({"heading_deg", "pitch_deg", "roll_deg"}),
+    "plot_course": frozenset({"destination", "target_id", "max_throttle", "arrival_mode", "execute"}),
     "abort_assist": frozenset(),
     "shipos": frozenset({"line"}),
     "engineering": frozenset({"action", "params"}),
@@ -196,6 +198,28 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_assist"
             if record["target_id"] is not None and not _valid_identity(record["target_id"]):
                 return "invalid_target"
+        elif message_type == "set_heading":
+            if (
+                not _number_in_range(record["heading_deg"], -360.0, 360.0)
+                or not _number_in_range(record["pitch_deg"], -90.0, 90.0)
+                or not _number_in_range(record["roll_deg"], -180.0, 180.0)
+            ):
+                return "invalid_heading"
+        elif message_type == "plot_course":
+            dest = record["destination"]
+            if dest is not None and not (
+                isinstance(dest, list) and len(dest) == 3
+                and all(_number_in_range(c, -1e8, 1e8) for c in dest)
+            ):
+                return "invalid_destination"
+            if record["target_id"] is not None and not _valid_identity(record["target_id"]):
+                return "invalid_target"
+            if not _number_in_range(record["max_throttle"], 0.1, 1.0):
+                return "invalid_throttle"
+            if str(record["arrival_mode"]).upper() not in ("RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"):
+                return "invalid_arrival_mode"
+            if not isinstance(record["execute"], bool):
+                return "invalid_execute"
         elif message_type == "shipos":
             if not isinstance(record["line"], str) or not record["line"].strip() or len(record["line"]) > 256:
                 return "invalid_shipos"

@@ -11,6 +11,7 @@ from .motion import (
     clamp,
     cross,
     dot,
+    heading_pitch_roll_to_axes,
     norm,
     normalize,
     rotate,
@@ -27,8 +28,11 @@ ASSIST_MODES = frozenset({
     "GOTO_TARGET",
     "DOCK_ALIGN",
     "FLIP_RETROGRADE",
+    "ALIGN_PROGRADE",
     "ALIGN_TARGET",
     "ORBIT_HOLD",
+    "SET_HEADING",
+    "PLOT_COURSE",
 })
 MAX_RATE_RAD_S = math.pi / 6.0
 
@@ -70,6 +74,11 @@ class FlightAssist:
         self.fault_reason = ""
         self.max_ticks = 0
         self.active_ticks = 0
+        self.commanded_heading = None
+        self.plotted_course = None
+        self.course_destination_m = None
+        self.course_max_throttle = 1.0
+        self.course_arrival_mode = "RENDEZVOUS"
 
     def engage(self, mode, target_id=None, max_ticks=24_000):
         upper = str(mode).upper()
@@ -80,13 +89,144 @@ class FlightAssist:
             return
         self.plan_id += 1
         self.mode = upper
-        self.phase = "ALIGN"
+        self.phase = "SLEW" if upper == "SET_HEADING" else "ALIGN"
         self.target_id = target_id
         self.eta_s = None
         self.est_fuel_kg = 0.0
         self.fault_reason = ""
         self.max_ticks = max_ticks
         self.active_ticks = 0
+        if upper != "SET_HEADING":
+            self.commanded_heading = None
+        if upper != "PLOT_COURSE":
+            self.course_destination_m = None
+            self.course_max_throttle = 1.0
+            self.course_arrival_mode = "RENDEZVOUS"
+        if self.plotted_course is not None:
+            self.plotted_course = dict(self.plotted_course, active=False)
+
+    def engage_heading(self, heading_deg, pitch_deg, roll_deg=0.0, max_ticks=24_000):
+        h = float(heading_deg) % 360.0
+        p = clamp(float(pitch_deg), -90.0, 90.0)
+        r = ((float(roll_deg) + 180.0) % 360.0) - 180.0
+        self.engage("SET_HEADING", None, max_ticks=max_ticks)
+        self.commanded_heading = {
+            "heading_deg": round(h, 2),
+            "pitch_deg": round(p, 2),
+            "roll_deg": round(r, 2),
+        }
+
+    def compute_course_plan(
+        self, motion, systems, *, destination_m=None, target_id=None,
+        target_state=None, max_throttle=1.0, arrival_mode="RENDEZVOUS", dt=1.0 / 60.0,
+    ):
+        """Compute deterministic 3D CIC burn & flip-point preview without mutating sim state."""
+        if target_state is not None:
+            dest = tuple(float(x) for x in target_state["position_m"])
+            t_vel = tuple(float(x) for x in target_state.get("velocity_mps", ZERO))
+        elif destination_m is not None:
+            dest = tuple(float(x) for x in destination_m)
+            t_vel = ZERO
+        else:
+            raise ValueError("missing_destination")
+
+        thr = clamp(float(max_throttle), 0.1, 1.0)
+        arr_mode = str(arrival_mode or "RENDEZVOUS").upper()
+        if arr_mode not in ("RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"):
+            raise ValueError(f"unknown arrival_mode {arrival_mode}")
+
+        rel_r = sub(dest, motion.position)
+        range_m = norm(rel_r)
+        r_hat = normalize(rel_r, fallback=rotate(motion.q, (1.0, 0.0, 0.0)))
+        v_rel = sub(motion.velocity, t_vel)
+        v_along = dot(v_rel, r_hat)
+        v_lat = sub(v_rel, scale(r_hat, v_along))
+
+        a_max = max(0.01, systems.max_acceleration(dt))
+        a_plan = max(0.01, a_max * thr)
+        flip_overhead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
+
+        if arr_mode == "FLYBY":
+            v_pos = max(0.0, v_along)
+            v_end = math.sqrt(v_pos * v_pos + 2.0 * a_plan * range_m)
+            dv_mps = max(0.0, v_end - v_along) + norm(v_lat) * 0.5
+            flip_dist = range_m
+            flip_range_m = 0.0
+            flip_time_s = max(0.0, (v_end - v_along) / a_plan)
+            eta_s = flip_time_s
+        else:
+            v_close = max(0.0, v_along)
+            d_stop_now = (v_close * v_close) / (2.0 * a_plan)
+            flip_dist = clamp(0.5 * (range_m - d_stop_now), 0.0, range_m)
+            flip_range_m = max(0.0, range_m - flip_dist)
+            v_turn = math.sqrt(max(0.0, v_close * v_close + 2.0 * a_plan * flip_dist))
+            dv_mps = max(0.0, v_turn - v_along) + v_turn + norm(v_lat)
+            flip_time_s = max(0.0, (v_turn - v_along) / a_plan)
+            eta_s = flip_time_s + (flip_overhead if range_m > 35.0 else 0.0) + (v_turn / a_plan)
+
+        flip_point_m = list(add(motion.position, scale(r_hat, flip_dist)))
+        est_fuel_kg = min(systems.main_fuel_kg, (dv_mps * systems.mass_kg) / max(1.0, systems.main_ve)) if dv_mps > 0.0 else 0.0
+        drive_avail, _, _ = systems.available_limits(dt)
+        feasible = (systems.remaining_dv_mps >= dv_mps * 0.95) and (drive_avail > 0.0 or systems.main_fuel_kg > 0.0)
+        feasibility_note = "NOMINAL" if feasible else ("INSUFFICIENT_DV" if systems.remaining_dv_mps < dv_mps * 0.95 else "DRIVE_UNAVAILABLE")
+
+        waypoints_m = []
+        lat_bow = scale(normalize(v_lat, fallback=ZERO), min(range_m * 0.06, norm(v_lat) * 4.0)) if norm(v_lat) > 0.25 else ZERO
+        for i in range(9):
+            t = i / 8.0
+            base = add(motion.position, scale(rel_r, t))
+            if lat_bow != ZERO:
+                base = add(base, scale(lat_bow, 4.0 * t * (1.0 - t)))
+            waypoints_m.append([round(c, 2) for c in base])
+        if arr_mode != "FLYBY" and range_m > 1.0:
+            waypoints_m[4] = [round(c, 2) for c in flip_point_m]
+
+        return {
+            "destination_m": [round(c, 2) for c in dest],
+            "target_id": target_id,
+            "arrival_mode": arr_mode,
+            "max_throttle": round(thr, 3),
+            "range_m": round(range_m, 2),
+            "burn_accel_mps2": round(a_plan, 3),
+            "peak_g": round(a_plan / 9.80665, 3),
+            "flip_point_m": [round(c, 2) for c in flip_point_m],
+            "flip_range_m": round(flip_range_m, 2),
+            "flip_time_s": round(flip_time_s, 1),
+            "eta_s": round(eta_s, 1),
+            "dv_mps": round(dv_mps, 2),
+            "est_fuel_kg": round(est_fuel_kg, 2),
+            "feasible": bool(feasible),
+            "feasibility_note": feasibility_note,
+            "waypoints_m": waypoints_m,
+            "active": False,
+        }
+
+    def stage_course(self, plan, *, execute=False):
+        saved = dict(plan)
+        saved["active"] = bool(execute)
+        dest = tuple(float(c) for c in saved["destination_m"])
+        thr = clamp(float(saved.get("max_throttle", 1.0)), 0.1, 1.0)
+        arr_mode = str(saved.get("arrival_mode", "RENDEZVOUS")).upper()
+        tid = saved.get("target_id")
+        if execute:
+            if arr_mode == "ORBIT":
+                self.engage("ORBIT_HOLD", tid)
+            elif arr_mode == "DOCK":
+                self.engage("DOCK_ALIGN", tid or "berth_alpha")
+            else:
+                self.engage("PLOT_COURSE", tid)
+                self.course_destination_m = dest
+                self.course_max_throttle = thr
+                self.course_arrival_mode = arr_mode
+        self.plotted_course = saved
+
+    def clear_course(self):
+        self.plotted_course = None
+        self.course_destination_m = None
+        self.course_max_throttle = 1.0
+        self.course_arrival_mode = "RENDEZVOUS"
+        if self.mode == "PLOT_COURSE":
+            self.abort("course_cleared")
 
     def abort(self, reason="manual_takeover"):
         if self.mode != "MANUAL":
@@ -94,6 +234,9 @@ class FlightAssist:
             self.phase = "IDLE"
             self.eta_s = None
             self.fault_reason = reason
+            self.commanded_heading = None
+            if self.plotted_course is not None:
+                self.plotted_course = dict(self.plotted_course, active=False)
             return True
         return False
 
@@ -102,6 +245,9 @@ class FlightAssist:
         self.phase = "FAULTED"
         self.eta_s = None
         self.fault_reason = reason
+        self.commanded_heading = None
+        if self.plotted_course is not None:
+            self.plotted_course = dict(self.plotted_course, active=False)
 
     def compute(self, dt, motion, systems, target_state, *, arrival_radius=25.0, arrival_speed=0.5, gravity_sources=()):
         """Return (throttle, translation, rate, event_reason_or_none)."""
@@ -116,15 +262,37 @@ class FlightAssist:
         if self.mode == "ORBIT_HOLD":
             return self._compute_orbit_hold(dt, motion, systems, gravity_sources)
 
-        if self.target_id and target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
+        if self.mode == "SET_HEADING":
+            if not self.commanded_heading:
+                self.fault("missing_heading")
+                return 0.0, ZERO, ZERO, "missing_heading"
+            fwd, up = heading_pitch_roll_to_axes(
+                self.commanded_heading["heading_deg"],
+                self.commanded_heading["pitch_deg"],
+                self.commanded_heading.get("roll_deg", 0.0),
+            )
+            rate, err = _rot_cmd(motion, systems, fwd, up)
+            up_err = norm(sub(rotate(motion.q, (0.0, 0.0, 1.0)), up))
+            settled = err <= 0.015 and up_err <= 0.012 and norm(motion.omega_body) <= 0.025
+            self.phase = "LOCKED" if settled else "SLEW"
+            if err < 0.006 and up_err < 0.006 and norm(motion.omega_body) < 0.015:
+                rate = ZERO
+            self.eta_s = max(0.0, max(err, up_err) / max(0.1, MAX_RATE_RAD_S))
+            self.est_fuel_kg = 0.0
+            return 0.0, ZERO, rate, None
+
+        if self.mode == "PLOT_COURSE" and target_state is None and self.course_destination_m is not None:
+            target_state = {"position_m": list(self.course_destination_m), "velocity_mps": list(ZERO), "lost": False}
+
+        if self.target_id and target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET", "PLOT_COURSE"):
             self.fault("target_lost")
             return 0.0, ZERO, ZERO, "target_lost"
 
-        if target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
+        if target_state is None and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET", "PLOT_COURSE"):
             self.fault("target_lost")
             return 0.0, ZERO, ZERO, "target_lost"
 
-        if target_state is not None and target_state.get("lost", False) and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET"):
+        if target_state is not None and target_state.get("lost", False) and self.mode in ("GOTO_TARGET", "DOCK_ALIGN", "ALIGN_TARGET", "PLOT_COURSE"):
             self.fault("target_lost")
             return 0.0, ZERO, ZERO, "target_lost"
 
@@ -162,6 +330,17 @@ class FlightAssist:
             rate, err = _rot_cmd(motion, systems, retro_dir)
             settled = err <= 0.08 and norm(motion.omega_body) <= 0.04
             self.phase = "HOLD" if settled else "FLIP"
+            if err < 0.02 and norm(motion.omega_body) < 0.02:
+                rate = ZERO
+            self.eta_s = max(0.0, err / max(0.1, MAX_RATE_RAD_S))
+            self.est_fuel_kg = 0.0
+            return 0.0, ZERO, rate, None
+
+        if self.mode == "ALIGN_PROGRADE":
+            pro_dir = normalize(v_rel) if speed > 0.25 else (r_hat if d > 1.0 else rotate(motion.q, (1.0, 0.0, 0.0)))
+            rate, err = _rot_cmd(motion, systems, pro_dir)
+            settled = err <= 0.06 and norm(motion.omega_body) <= 0.04
+            self.phase = "HOLD" if settled else "ALIGN"
             if err < 0.02 and norm(motion.omega_body) < 0.02:
                 rate = ZERO
             self.eta_s = max(0.0, err / max(0.1, MAX_RATE_RAD_S))
@@ -313,9 +492,32 @@ class FlightAssist:
             self.est_fuel_kg = (norm(dv_world) * systems.mass_kg) / systems.rcs_ve
             return 0.0, rcs_cmd, rate, None
 
+        if self.mode == "PLOT_COURSE" and self.course_arrival_mode == "FLYBY":
+            if d <= arrival_radius or (self.active_ticks > 20 and v_along < 0.0 and d < max(arrival_radius * 4.0, 120.0)):
+                self.phase = "PASS"
+                self.eta_s = 0.0
+                self.est_fuel_kg = 0.0
+                return 0.0, ZERO, ZERO, None
+            if drive_avail <= 0.0:
+                reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
+                self.fault(reason)
+                return 0.0, ZERO, ZERO, reason
+            thr_cap = clamp(self.course_max_throttle, 0.1, 1.0)
+            aim_world = normalize(sub(r, scale(v_lat, 6.0)), fallback=r_hat)
+            rate, err = _rot_cmd(motion, systems, aim_world)
+            self.eta_s = d / max(1.0, max(v_along, 2.0))
+            self.est_fuel_kg = (max(0.0, 15.0 - v_along) * systems.mass_kg) / max(1.0, systems.main_ve)
+            if err > 0.09:
+                self.phase = "ALIGN"
+                return 0.0, ZERO, rate, None
+            self.phase = "BURN"
+            heat_margin = 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55
+            return min(thr_cap, heat_margin), ZERO, rate, None
+
         # Far transit: align -> burn -> coast/flip -> brake
+        thr_cap = clamp(self.course_max_throttle, 0.1, 1.0) if self.mode == "PLOT_COURSE" else 1.0
         a_max = max(0.01, systems.max_acceleration(dt))
-        a_safe = a_max * 0.85
+        a_safe = a_max * 0.85 * thr_cap
         flip_lead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
         d_stop = (max(0.0, v_along) ** 2) / (2.0 * a_safe) + max(0.0, v_along) * flip_lead + 20.0
 
@@ -358,12 +560,12 @@ class FlightAssist:
                 return 0.0, ZERO, ZERO, reason
             # Aim slightly ahead to compensate lateral drift and uncompensated radial gravity
             aim_world = normalize(sub(r, scale(v_lat, 6.0)), fallback=r_hat)
-            heat_margin = 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55
-            throttle = clamp((cruise_target - v_along) / max(0.5, a_max * 2.0), 0.25, heat_margin)
+            heat_margin = min(thr_cap, 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55)
+            throttle = clamp((cruise_target - v_along) / max(0.5, a_max * 2.0), min(0.25, heat_margin), heat_margin)
             if g_rel != ZERO:
                 burn_vec = sub(scale(aim_world, throttle * a_max), g_rel)
                 aim_world = normalize(burn_vec, fallback=aim_world)
-                throttle = clamp(norm(burn_vec) / a_max, 0.25, heat_margin)
+                throttle = clamp(norm(burn_vec) / a_max, min(0.25, heat_margin), heat_margin)
             rate, err = _rot_cmd(motion, systems, aim_world)
             dv_needed = max(0.0, cruise_target - v_along) + cruise_target
             if systems.remaining_dv_mps < dv_needed * 0.5:
@@ -469,4 +671,6 @@ class FlightAssist:
             "eta_s": self.eta_s,
             "est_fuel_kg": self.est_fuel_kg,
             "assist_fault": self.fault_reason,
+            "commanded_heading": dict(self.commanded_heading) if self.commanded_heading else None,
+            "plotted_course": dict(self.plotted_course) if self.plotted_course else None,
         }

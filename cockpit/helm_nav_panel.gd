@@ -1,0 +1,181 @@
+extends PanelContainer
+
+const Navball = preload("res://navball.gd")
+
+signal heading_requested(heading_deg: float, pitch_deg: float, roll_deg: float)
+signal assist_preset_requested(mode: String, target_id: Variant)
+signal abort_requested
+signal sas_toggle_requested
+
+var navball: Control
+var _att_lbl: Label
+var _hdg_val_lbl: Label
+var _pit_val_lbl: Label
+var _sas_btn: Button
+var _cmd_hdg := 0.0
+var _cmd_pit := 0.0
+var _cur_hdg := 0.0
+var _cur_pit := 0.0
+var _cur_sas := true
+var _selected_target := ""
+var _beacon_id := "approach_beacon"
+
+
+func _ready() -> void:
+	custom_minimum_size = Vector2(226, 396)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.025, 0.040, 0.074, 0.94)
+	style.border_color = Color("3a5378")
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(10)
+	style.set_content_margin_all(8)
+	add_theme_stylebox_override("panel", style)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 5)
+	add_child(vbox)
+
+	var title := Label.new()
+	title.text = "CIC HEADING & ATTITUDE"
+	title.add_theme_font_size_override("font_size", 11)
+	title.add_theme_color_override("font_color", Color("8de4dd"))
+	vbox.add_child(title)
+
+	_att_lbl = Label.new()
+	_att_lbl.text = "HDG 000°  PIT +00°  ROL +00°"
+	_att_lbl.add_theme_font_size_override("font_size", 11)
+	_att_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
+	vbox.add_child(_att_lbl)
+
+	var nb_wrap := CenterContainer.new()
+	vbox.add_child(nb_wrap)
+	navball = Navball.new()
+	navball.custom_minimum_size = Vector2(166, 166)
+	nb_wrap.add_child(navball)
+
+	var hdg_row := HBoxContainer.new()
+	hdg_row.add_theme_constant_override("separation", 3)
+	vbox.add_child(hdg_row)
+	_hdg_val_lbl = Label.new()
+	_hdg_val_lbl.text = "HDG 000"
+	_hdg_val_lbl.custom_minimum_size = Vector2(56, 0)
+	_hdg_val_lbl.add_theme_font_size_override("font_size", 10)
+	_hdg_val_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	hdg_row.add_child(_hdg_val_lbl)
+	for delta in [-15.0, -5.0, 5.0, 15.0]:
+		var btn := _btn("%+.0f" % delta)
+		var d: float = delta
+		btn.pressed.connect(func() -> void:
+			_cmd_hdg = fposmod(_cmd_hdg + d, 360.0)
+			_sync_dial_labels()
+		)
+		hdg_row.add_child(btn)
+
+	var pit_row := HBoxContainer.new()
+	pit_row.add_theme_constant_override("separation", 3)
+	vbox.add_child(pit_row)
+	_pit_val_lbl = Label.new()
+	_pit_val_lbl.text = "PIT +00"
+	_pit_val_lbl.custom_minimum_size = Vector2(56, 0)
+	_pit_val_lbl.add_theme_font_size_override("font_size", 10)
+	_pit_val_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	pit_row.add_child(_pit_val_lbl)
+	for delta in [-15.0, -5.0, 5.0, 15.0]:
+		var btn := _btn("%+.0f" % delta)
+		var d: float = delta
+		btn.pressed.connect(func() -> void:
+			_cmd_pit = clampf(_cmd_pit + d, -90.0, 90.0)
+			_sync_dial_labels()
+		)
+		pit_row.add_child(btn)
+
+	var cmd_row := HBoxContainer.new()
+	cmd_row.add_theme_constant_override("separation", 4)
+	vbox.add_child(cmd_row)
+	var slew_btn := _btn("SLEW HDG")
+	slew_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slew_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	slew_btn.pressed.connect(func() -> void: heading_requested.emit(_cmd_hdg, _cmd_pit, 0.0))
+	cmd_row.add_child(slew_btn)
+	var sync_btn := _btn("CUR")
+	sync_btn.pressed.connect(func() -> void:
+		_cmd_hdg = snappedf(_cur_hdg, 1.0)
+		_cmd_pit = clampf(snappedf(_cur_pit, 1.0), -90.0, 90.0)
+		_sync_dial_labels()
+	)
+	cmd_row.add_child(sync_btn)
+	_sas_btn = _btn("SAS ON")
+	_sas_btn.pressed.connect(func() -> void: sas_toggle_requested.emit())
+	cmd_row.add_child(_sas_btn)
+
+	var p_row1 := HBoxContainer.new()
+	p_row1.add_theme_constant_override("separation", 4)
+	vbox.add_child(p_row1)
+	for pair in [["PRO", "ALIGN_PROGRADE"], ["RET", "FLIP_RETROGRADE"], ["TGT", "ALIGN_TARGET"], ["HOLD", "HOLD_ATTITUDE"]]:
+		var btn := _btn(pair[0])
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var m: String = pair[1]
+		btn.pressed.connect(func() -> void:
+			var tid: Variant = (_selected_target if not _selected_target.is_empty() else _beacon_id) if m == "ALIGN_TARGET" else null
+			assist_preset_requested.emit(m, tid)
+		)
+		p_row1.add_child(btn)
+
+	var p_row2 := HBoxContainer.new()
+	p_row2.add_theme_constant_override("separation", 4)
+	vbox.add_child(p_row2)
+	var nrm_up := _btn("+NRM")
+	nrm_up.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nrm_up.pressed.connect(func() -> void:
+		_cmd_pit = 90.0
+		_sync_dial_labels()
+		heading_requested.emit(_cmd_hdg, 90.0, 0.0)
+	)
+	p_row2.add_child(nrm_up)
+	var nrm_dn := _btn("-NRM")
+	nrm_dn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nrm_dn.pressed.connect(func() -> void:
+		_cmd_pit = -90.0
+		_sync_dial_labels()
+		heading_requested.emit(_cmd_hdg, -90.0, 0.0)
+	)
+	p_row2.add_child(nrm_dn)
+	var kv_btn := _btn("KILL V")
+	kv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kv_btn.pressed.connect(func() -> void: assist_preset_requested.emit("KILL_VELOCITY", null))
+	p_row2.add_child(kv_btn)
+	var ab_btn := _btn("ABORT")
+	ab_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ab_btn.add_theme_color_override("font_color", Color("fd826b"))
+	ab_btn.pressed.connect(func() -> void: abort_requested.emit())
+	p_row2.add_child(ab_btn)
+
+
+func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
+	if snapshot.is_empty():
+		return
+	if not selected_target.is_empty():
+		_selected_target = selected_target
+	_beacon_id = str(snapshot.get("beacon_id", "approach_beacon"))
+	_cur_hdg = float(snapshot.get("heading_deg", 0.0))
+	_cur_pit = float(snapshot.get("pitch_deg", 0.0))
+	var cur_rol := float(snapshot.get("roll_deg", 0.0))
+	_att_lbl.text = "HDG %03d°  PIT %+03d°  ROL %+03d°" % [int(round(_cur_hdg)) % 360, int(round(_cur_pit)), int(round(cur_rol))]
+	_cur_sas = bool(snapshot.get("sas_enabled", true))
+	_sas_btn.text = "SAS ON" if _cur_sas else "SAS OFF"
+	_sas_btn.add_theme_color_override("font_color", Color("8de4dd") if _cur_sas else Color("ffb275"))
+	if navball != null:
+		navball.update_state(snapshot, selected_target)
+
+
+func _sync_dial_labels() -> void:
+	_hdg_val_lbl.text = "HDG %03d" % (int(round(_cmd_hdg)) % 360)
+	_pit_val_lbl.text = "PIT %+03d" % int(round(_cmd_pit))
+
+
+func _btn(caption: String) -> Button:
+	var b := Button.new()
+	b.text = caption
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 10)
+	return b

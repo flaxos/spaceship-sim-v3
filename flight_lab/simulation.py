@@ -772,6 +772,32 @@ class Simulation:
                     continue
                 events.append(ship.event(self.tick, "assist_engaged", session=act["session"], seat="helm",
                                          extra={"assist_mode": ship.assist.mode, "target_id": target_id}))
+            elif kind == "set_heading":
+                ship.assist.engage_heading(act["heading_deg"], act["pitch_deg"], act.get("roll_deg", 0.0))
+                events.append(ship.event(self.tick, "heading_commanded", session=act["session"], seat="helm", extra={
+                    "heading_deg": ship.assist.commanded_heading["heading_deg"],
+                    "pitch_deg": ship.assist.commanded_heading["pitch_deg"],
+                }))
+            elif kind == "plot_course":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = ship.apply_course_action(self.tick, act["session"], act, events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
+            elif kind == "plot_course_exec":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                if ship.assist.plotted_course is None:
+                    if ack: ack.update(status="denied", reason="no_plotted_course")
+                else:
+                    pc = ship.assist.plotted_course
+                    err = ship.apply_course_action(self.tick, act["session"], {
+                        "destination": pc.get("destination_m"),
+                        "target_id": pc.get("target_id"),
+                        "max_throttle": pc.get("max_throttle", 1.0),
+                        "arrival_mode": pc.get("arrival_mode", "RENDEZVOUS"),
+                        "execute": True,
+                    }, events)
+                    if err and ack:
+                        ack.update(status="denied", reason=err)
             elif kind == "fire":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 err = ship.fire_forward_railgun(self.tick, act["session"], "helm", events, self)

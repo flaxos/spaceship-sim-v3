@@ -7,7 +7,7 @@ from .assist import FlightAssist
 from .docking import Berth, DockingController
 from .gravity import gravity_accel
 from .hulls import load_hull, validate_scenario_capabilities
-from .motion import ZERO, Motion, add, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
+from .motion import ZERO, Motion, add, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .nl_bridge import translate_intent
 from .policy import CommandPolicy, forward_boresight
 from .sector import SectorController
@@ -236,6 +236,34 @@ class ShipActor:
                 if tr.get("hostile") and not tr.get("lost"):
                     return cid
         return default_target_id
+
+    def apply_course_action(self, tick, session, act, events):
+        dest = act.get("destination")
+        tid = act.get("target_id")
+        if dest is None and tid is None:
+            self.assist.clear_course()
+            events.append(self.event(tick, "course_cleared", session=session, seat="helm"))
+            return None
+        tr = None
+        if tid:
+            tr = self.tracks.get(tid)
+            if tr is None or tr.get("lost"):
+                return "target_lost"
+        plan = self.assist.compute_course_plan(
+            self.motion, self.systems,
+            destination_m=dest, target_id=tid, target_state=tr,
+            max_throttle=act.get("max_throttle", 1.0),
+            arrival_mode=act.get("arrival_mode", "RENDEZVOUS"),
+            dt=DT,
+        )
+        execute = bool(act.get("execute", False))
+        self.assist.stage_course(plan, execute=execute)
+        ev_reason = "course_executed" if execute else "course_plotted"
+        events.append(self.event(tick, ev_reason, session=session, seat="helm", extra={
+            "target_id": plan["target_id"], "arrival_mode": plan["arrival_mode"],
+            "range_m": plan["range_m"], "dv_mps": plan["dv_mps"],
+        }))
+        return None
 
     def fire_forward_railgun(self, tick, session, seat, events, world):
         """Launch a ballistic spinal slug strictly along fixed hull +X nose (0 deg gimbal)."""
@@ -880,6 +908,7 @@ class ShipActor:
             t_pos = ZERO
             t_vel = ZERO
         distance, speed, closing = self.motion.relative(t_pos, t_vel)
+        hdg_deg, pit_deg, rol_deg = attitude_euler_deg(self.motion.q)
         p = self.pilot
         self.subsystems.apply_player_sync(self.systems, self.sensors)
         bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(
@@ -900,6 +929,9 @@ class ShipActor:
             "position_m": list(self.motion.position),
             "velocity_mps": list(self.motion.velocity),
             "q": list(self.motion.q),
+            "heading_deg": round(hdg_deg, 2),
+            "pitch_deg": round(pit_deg, 2),
+            "roll_deg": round(rol_deg, 2),
             "rate_rad_s": list(self.angular_rate),
             "omega_body_rad_s": list(self.motion.omega_body),
             "beacon_id": primary_id,
@@ -1008,6 +1040,11 @@ class ShipActor:
                     "mode": self.assist.mode, "phase": self.assist.phase,
                     "plan_id": self.assist.plan_id, "target_id": self.assist.target_id,
                     "active_ticks": self.assist.active_ticks, "max_ticks": self.assist.max_ticks,
+                    "commanded_heading": dict(self.assist.commanded_heading) if self.assist.commanded_heading else None,
+                    "plotted_course": dict(self.assist.plotted_course) if self.assist.plotted_course else None,
+                    "course_destination_m": list(self.assist.course_destination_m) if self.assist.course_destination_m else None,
+                    "course_max_throttle": self.assist.course_max_throttle,
+                    "course_arrival_mode": self.assist.course_arrival_mode,
                 },
                 "policy": {
                     "policy": self.policy.policy, "target_id": self.policy.target_id,
@@ -1087,6 +1124,11 @@ class ShipActor:
             self.assist.target_id = a["target_id"]
             self.assist.active_ticks = int(a["active_ticks"])
             self.assist.max_ticks = int(a["max_ticks"])
+            self.assist.commanded_heading = dict(a["commanded_heading"]) if a.get("commanded_heading") else None
+            self.assist.plotted_course = dict(a["plotted_course"]) if a.get("plotted_course") else None
+            self.assist.course_destination_m = tuple(float(x) for x in a["course_destination_m"]) if a.get("course_destination_m") else None
+            self.assist.course_max_throttle = float(a.get("course_max_throttle", 1.0))
+            self.assist.course_arrival_mode = str(a.get("course_arrival_mode", "RENDEZVOUS"))
         if "policy" in data:
             p = data["policy"]
             self.policy.policy = p["policy"]

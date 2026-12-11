@@ -1,0 +1,25 @@
+# Sprint 17 · Rocinante CIC Helm Bridge, 3D Spatial Awareness, Heading Director & Course Plotter
+
+Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-021`; transforms the Helm display from a minimal fighter canopy into an interactive multi-system MCRN/Rocinante CIC navigation deck with authoritative 3D heading director, Brachistochrone/Flyby/Orbit/Dock course plotter, 3D-projected vector Navball, 3D Spatial Plot hologram, top 360° compass tape, and CIC system dock strip).**
+
+## 1. Outcome & Scope
+Give the pilot complete 3D spatial orientation and multi-system Helm navigation/course planning on one bridge without compromising Python simulation authority, neutral-arm / `Space` hard-cut guarantees, manual stick/keyboard override, or deterministic replay:
+
+- **Authoritative Heading Director & Euler Compass (`flight_lab/motion.py`, `flight_lab/assist.py`, `flight_lab/wire.py`, `flight_lab/stations.py`, `flight_lab/fleet.py`, `flight_lab/simulation.py`, `flight_lab/shipos.py`):**
+  1. `attitude_euler_deg(q)` and `heading_pitch_roll_to_axes(heading_deg, pitch_deg, roll_deg)` convert cleanly between unit quaternions and clockwise navigation angles (`000° = +X`, `090° = -Y` starboard, `180° = -X`, `270° = +Y` port, `pitch_deg ∈ [-90, 90]`, `roll_deg ∈ (-180, 180]`), exported every tick as `heading_deg`, `pitch_deg`, `roll_deg`.
+  2. Adds `ALIGN_PROGRADE`, `SET_HEADING`, and `PLOT_COURSE` to `ASSIST_MODES` alongside strict `V2_EXTRA_FIELDS` wire types `set_heading(heading_deg, pitch_deg, roll_deg)` and `plot_course(destination, target_id, max_throttle, arrival_mode, execute)`.
+  3. Staging/previewing or clearing a plotted course (`execute=False`) works safely while `cut` or docked; executing (`execute=True` or `set_heading`) obeys `armed`, `!docked_latched`, and same-tick `Space` hard-cut precedence. Any manual flight key/HOTAS motion cancels `SET_HEADING` / `PLOT_COURSE` cleanly with `manual_takeover`.
+  4. `compute_course_plan()` predicts `range_m`, `burn_accel_mps2`, `peak_g`, `flip_point_m`, `flip_range_m`, `flip_time_s`, `eta_s`, `dv_mps`, `est_fuel_kg`, `feasible`, and 9 3D `waypoints_m` across `RENDEZVOUS`, `FLYBY`, `ORBIT`, and `DOCK` profiles with configurable `max_throttle ∈ [0.1, 1.0]`. Preserved across `export_state(continuous=True)` checkpoints and ShipOS (`prograde`, `heading`, `plot`, `exec`, `clearplot`).
+- **Rocinante Multi-System CIC Bridge UI (`cockpit/navball.gd`, `cockpit/spatial_plot_3d.gd`, `cockpit/helm_nav_panel.gd`, `cockpit/helm_plot_panel.gd`, `cockpit/instruments.gd`, `cockpit/flight_view.gd`, `cockpit/helm.gd`):**
+  1. **Left CIC Wing (`HelmNavPanel` + `Navball`):** 3D rotating sphere Navball displaying `000°` prime meridian, compass rings, `PRO`, `RET`, `TGT`, `+N/-N`, and `CMD` markers; interactive `HDG`/`PIT` steppers, `SLEW HDG`, `CUR`, `SAS ON/OFF`, and one-click `PRO`/`RET`/`TGT`/`HOLD`/`+NRM`/`-NRM`/`KILL V`/`ABORT` buttons (`focus_mode = FOCUS_NONE`).
+  2. **Right CIC Wing (`HelmPlotPanel` + `SpatialPlot3D`):** Real-time 3D `SubViewport` spatial hologram with own ship cone, live 3D velocity vector, vertical elevation drop-stems onto the reference plane, `AUTO` / manual scale (`1–250 km`), `ISO` / `TOP` / `SIDE` views, target or custom 3D `[X, Y, Z]` stepper, `25/50/75/100%` throttle caps, `RENDEZVOUS/FLYBY/ORBIT/DOCK` selector, burn telemetry, and `PLOT`/`EXEC BURN`/`CLEAR`.
+  3. **Tactical Sensor Wall & CIC System Dock (`instruments.gd`, `flight_view.gd`, `helm.gd`):** Replaces heavy fighter-canopy side cutouts with sleek CIC sensor framing, adds top 360° sliding compass tape with `BEACON` & `CMD` bugs, projects plotted course legs & `FLIP` marker onto the central sensor viewport, mounts a quick-access `CIC / ENG / OPS / SHIPOS / HOTAS / CAM / HUD` dock strip, and toggles CIC wings cleanly via `F11` (auto-hiding on HUD blackout or `MINIMAL` declutter).
+
+## 2. Acceptance Matrix
+
+| Gate | Required Proof (`make flight-test` + `test_cockpit.gd` + RTX 3060 visual check + full smoke suite) |
+|---|---|
+| Heading Euler math, authority & replay | `tests/test_helm_cic_nav.py` proves clockwise compass roundtrip, cut/arm/same-tick-cut authority for `set_heading` & `plot_course`, `SET_HEADING` + `ALIGN_PROGRADE` convergence (kinematic + `expanse_v1`) and manual takeover, custom-XYZ `PLOT_COURSE` at `60%` throttle, `FLYBY` `PASS`, continuous checkpoint parity, and live Wire `v=3` ShipOS `replay()`. |
+| Native CIC widgets & `test_cockpit.gd` | `cockpit/tests/test_cockpit.gd` verifies `LocalLink` `set_heading`/`plot_course` acks, `Navball`/`HelmNavPanel` heading/preset emission, and `SpatialPlot3D`/`HelmPlotPanel` course staging & rendering with `0` `SCRIPT ERROR`s. |
+| Visual RTX 3060 verification | Graphical captures on `DISPLAY=:0.0` (`tutorial_01` and `sector_01`) confirm zero UI overlap between header, compass tape, dock strip, `TGT/CPA`, `SUBS`, alerts, `HelmNavPanel`, `HelmPlotPanel`, and lower consoles. |
+| Regression & 7-smoke parity | `make flight-test`, `test_cockpit.gd`, and all 7 native smoke suites pass cleanly on committed `main` with `clean_worktree: true`. |

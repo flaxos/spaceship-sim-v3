@@ -8,6 +8,8 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
+const HelmNavPanel = preload("res://helm_nav_panel.gd")
+const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -19,6 +21,10 @@ var _shipos: Control
 var _engineering: Control
 var _calibration: Control
 var _ops: Control
+var _helm_nav: Control
+var _helm_plot: Control
+var _cic_dock: HBoxContainer
+var _cic_panels_enabled := true
 var _key_script: RefCounted
 var _trace_file: FileAccess
 var _displayed: Dictionary = {}
@@ -107,6 +113,51 @@ func _ready() -> void:
 		_send(req_type, p, _key_id)
 	)
 	shipos_layer.add_child(_ops)
+
+	_helm_nav = HelmNavPanel.new()
+	_helm_nav.heading_requested.connect(func(hdg: float, pit: float, rol: float) -> void:
+		_pilot.clear_demand()
+		_last_demand = {}
+		_send("set_heading", {"heading_deg": hdg, "pitch_deg": pit, "roll_deg": rol}, _key_id)
+	)
+	_helm_nav.assist_preset_requested.connect(func(mode: String, tid: Variant) -> void:
+		_send_assist(mode, tid)
+	)
+	_helm_nav.abort_requested.connect(func() -> void: _send("abort_assist", {}, _key_id))
+	_helm_nav.sas_toggle_requested.connect(func() -> void:
+		var cur_sas: bool = _buffer.latest.get("sas_enabled", true)
+		_send("sas", {"enabled": not cur_sas}, _key_id)
+	)
+	shipos_layer.add_child(_helm_nav)
+
+	_helm_plot = HelmPlotPanel.new()
+	_helm_plot.course_requested.connect(func(payload: Dictionary) -> void:
+		if bool(payload.get("execute", false)):
+			_pilot.clear_demand()
+			_last_demand = {}
+		_send("plot_course", payload, _key_id)
+	)
+	_helm_plot.target_selected.connect(func(tid: String) -> void:
+		_set_selected_target(tid)
+		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
+	)
+	shipos_layer.add_child(_helm_plot)
+
+	_cic_dock = HBoxContainer.new()
+	_cic_dock.add_theme_constant_override("separation", 4)
+	for pair in [
+		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["SHIPOS", "shipos"],
+		["HOTAS", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
+	]:
+		var btn := Button.new()
+		btn.text = pair[0]
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 10)
+		var tag: String = pair[1]
+		btn.pressed.connect(func() -> void: _handle_dock_action(tag))
+		_cic_dock.add_child(btn)
+	shipos_layer.add_child(_cic_dock)
+	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
 	_link.snapshot_received.connect(_on_snapshot)
@@ -115,7 +166,10 @@ func _ready() -> void:
 	get_window().focus_entered.connect(func() -> void: _set_focus(true))
 	get_window().focus_exited.connect(func() -> void: _set_focus(false))
 	get_window().close_requested.connect(func() -> void: _leave(0))
-	get_window().size_changed.connect(_layout_companion_panels)
+	get_window().size_changed.connect(func() -> void:
+		_layout_companion_panels()
+		_layout_cic_panels()
+	)
 	Input.joy_connection_changed.connect(_on_device)
 	if options.has("host"):
 		_link.host = options["host"]
@@ -126,6 +180,7 @@ func _ready() -> void:
 		elif _station == "ops":
 			_ops.visible = true
 		_layout_companion_panels()
+	_layout_cic_panels()
 	if options.has("token"):
 		_token = options["token"]
 	if options.has("ship"):
@@ -204,6 +259,7 @@ func _process(_delta: float) -> void:
 		_ops.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
+	_sync_cic_panels()
 	if _calibration != null:
 		_calibration.refresh()
 	if _key_script != null:
@@ -243,6 +299,12 @@ func _input(event: InputEvent) -> void:
 			return
 		if raw_code == KEY_F8 and _calibration != null:
 			_calibration.visible = not _calibration.visible
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F11:
+			_cic_panels_enabled = not _cic_panels_enabled
+			_sync_cic_panels()
+			_notify("CIC PANELS: %s" % ("ON" if _cic_panels_enabled else "OFF"), 1_000_000)
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F3 and _link.version >= 2 and _link.online:
@@ -516,7 +578,7 @@ func _on_server_event(event: Dictionary) -> void:
 		return
 	if reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded"]:
+	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded", "heading_commanded", "course_plotted", "course_executed", "course_cleared"]:
 		_shipos.append_line("EVENT: %s" % reason, "ffb275")
 
 
@@ -630,6 +692,68 @@ func _capture(path: String) -> void:
 	var image := get_viewport().get_texture().get_image()
 	if image != null:
 		image.save_png(path)
+
+
+func _layout_cic_panels() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		vp = Vector2(1280.0, 760.0)
+	if _helm_nav != null:
+		_helm_nav.position = Vector2(18.0, 102.0)
+	if _helm_plot != null:
+		_helm_plot.position = Vector2(maxf(260.0, vp.x - 314.0), 102.0)
+	if _cic_dock != null:
+		var cx_dock := (minf(vp.x * 0.42, 468.0) - 148.0) if vp.x >= 1100.0 else maxf(220.0, vp.x * 0.5 - 148.0)
+		_cic_dock.position = Vector2(maxf(224.0, cx_dock), 66.0)
+
+
+func _sync_cic_panels() -> void:
+	if _helm_nav == null or _helm_plot == null or _cic_dock == null:
+		return
+	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
+	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
+	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min
+	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
+	_helm_plot.visible = show_wings and not _buffer.latest.is_empty()
+	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	if not _buffer.latest.is_empty():
+		var tgt := _active_target("")
+		if _helm_nav.visible:
+			_helm_nav.update_state(_buffer.latest, tgt)
+		if _helm_plot.visible:
+			_helm_plot.update_state(_buffer.latest, tgt)
+
+
+func _handle_dock_action(tag: String) -> void:
+	match tag:
+		"cic":
+			_cic_panels_enabled = not _cic_panels_enabled
+			_sync_cic_panels()
+		"eng":
+			if _link.version >= 2 and _engineering != null:
+				_engineering.visible = not _engineering.visible
+		"ops":
+			if _link.version >= 2 and _ops != null:
+				_ops.visible = not _ops.visible
+		"shipos":
+			if _shipos != null:
+				_shipos.toggle_open()
+		"hotas":
+			if _calibration != null:
+				_calibration.visible = not _calibration.visible
+		"cam":
+			if _view != null:
+				var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
+				var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
+				_view.camera_mode = cams[cidx]
+				_notify("CAMERA: %s" % cams[cidx], 1_000_000)
+		"hud":
+			if _view != null and _view.instruments != null:
+				var modes := ["FULL", "TACTICAL", "MINIMAL"]
+				var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
+				_view.instruments.declutter_mode = modes[idx]
+				_sync_cic_panels()
+				_notify("HUD: %s" % modes[idx], 1_000_000)
 
 
 func _layout_companion_panels() -> void:

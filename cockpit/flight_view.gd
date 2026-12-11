@@ -476,13 +476,13 @@ func _make_cockpit_rig() -> void:
 	add_child(_cockpit_rig)
 	var frame_col := Color("161e2e")
 	var trim_col := Color("334461")
-	# Outer canopy frame struts kept clear of central HUD sight cone
-	_unshaded_box(_cockpit_rig, Vector3(0.04, 1.10, 0.04), Vector3(-0.92, 0.10, -1.05), frame_col, Vector3(0.0, 0.0, -0.18))
-	_unshaded_box(_cockpit_rig, Vector3(0.04, 1.10, 0.04), Vector3(0.92, 0.10, -1.05), frame_col, Vector3(0.0, 0.0, 0.18))
-	_unshaded_box(_cockpit_rig, Vector3(1.75, 0.04, 0.05), Vector3(0.0, 0.62, -1.05), frame_col)
-	_unshaded_box(_cockpit_rig, Vector3(1.96, 0.05, 0.08), Vector3(0.0, -0.33, -1.02), trim_col)
+	# Sleek MCRN CIC lower console bridge frame & sensor bulkhead (clear of flanking panels & center wall)
+	_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(-1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, -0.10))
+	_unshaded_box(_cockpit_rig, Vector3(0.025, 0.90, 0.03), Vector3(1.12, 0.16, -1.05), frame_col, Vector3(0.0, 0.0, 0.10))
+	_unshaded_box(_cockpit_rig, Vector3(2.28, 0.025, 0.04), Vector3(0.0, 0.66, -1.05), frame_col)
+	_unshaded_box(_cockpit_rig, Vector3(2.04, 0.04, 0.07), Vector3(0.0, -0.35, -1.02), trim_col)
 	# Lower console cowl desk
-	_unshaded_box(_cockpit_rig, Vector3(1.85, 0.16, 0.56), Vector3(0.0, -0.54, -0.78), Color("0f1522"), Vector3(0.32, 0.0, 0.0))
+	_unshaded_box(_cockpit_rig, Vector3(1.92, 0.15, 0.56), Vector3(0.0, -0.54, -0.78), Color("0f1522"), Vector3(0.32, 0.0, 0.0))
 
 	# 3 SubViewport physical monitor panels mounted on console deck
 	_shipos_screen_panel = ShipOSPanel.new()

@@ -9,6 +9,8 @@ const OpsPanel = preload("res://ops_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 const FlightView = preload("res://flight_view.gd")
+const HelmNavPanel = preload("res://helm_nav_panel.gd")
+const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 
 const TOL := 1e-5
 var _failures: PackedStringArray = []
@@ -19,6 +21,8 @@ var _shipos_node: Control
 var _ops_node: Control
 var _eng_node: Control
 var _view_node: Node3D
+var _nav_node: Control
+var _plot_node: Control
 
 
 func _initialize() -> void:
@@ -36,6 +40,10 @@ func _initialize() -> void:
 	root.add_child(_eng_node)
 	_view_node = FlightView.new()
 	root.add_child(_view_node)
+	_nav_node = HelmNavPanel.new()
+	root.add_child(_nav_node)
+	_plot_node = HelmPlotPanel.new()
+	root.add_child(_plot_node)
 
 
 func _process(_delta: float) -> bool:
@@ -219,6 +227,10 @@ func _test_local_link_guards() -> void:
 		"accept v2 hello")
 	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":1,"revision":1,"seq":1,"request_type":"select_ship","status":"accepted","reason":"ship_selected"}'),
 		"accept select_ship ack")
+	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":2,"revision":2,"seq":2,"request_type":"set_heading","status":"accepted","reason":"set_heading"}'),
+		"accept set_heading ack")
+	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":3,"revision":3,"seq":3,"request_type":"plot_course","status":"accepted","reason":"plot_course"}'),
+		"accept plot_course ack")
 
 	# Wire v=3 static hello metadata + keyframe + delta reconstruction & base mismatch guard
 	var link3 := LocalLink.new()
@@ -393,8 +405,43 @@ func _test_ops_map_and_panels_and_view() -> void:
 	fv.instruments.orbit_frame = "BODY_ORBIT"
 	fv.instruments.update_flight(
 		{"position": Vector3.ZERO, "velocity": Vector3.ZERO, "forward": Vector3(0, 0, -1), "up": Vector3.UP, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -300.0), "relative_velocity": Vector3.ZERO},
-		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {}, "alerts": []},
+		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "heading_deg": 45.0, "pitch_deg": 10.0, "roll_deg": 0.0, "commanded_heading": {"heading_deg": 90.0, "pitch_deg": 0.0, "roll_deg": 0.0}, "plotted_course": {"active": true, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 32.0, "peak_g": 0.1, "flip_range_m": 300.0, "flip_point_m": [300.0, 0.0, 0.0], "eta_s": 54.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [600.0, 0.0, 0.0]]}, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {}, "alerts": []},
 		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 1.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "activity": "", "mapping": ""}
 	)
+	var nav := _nav_node
+	var nav_seen := {"hdg": -1.0, "mode": ""}
+	nav.heading_requested.connect(func(h: float, _p: float, _r: float) -> void: nav_seen.hdg = h)
+	nav.assist_preset_requested.connect(func(m: String, _t: Variant) -> void: nav_seen.mode = m)
+	nav.update_state({
+		"heading_deg": 90.0, "pitch_deg": -15.0, "roll_deg": 5.0, "sas_enabled": true,
+		"q": [0.7071, 0.0, 0.0, -0.7071], "velocity_mps": [12.0, -4.0, 1.0],
+		"position_m": [0.0, 0.0, 0.0], "beacon_position_m": [600.0, 4.0, 0.0],
+		"commanded_heading": {"heading_deg": 120.0, "pitch_deg": 10.0, "roll_deg": 0.0},
+		"tracks": {},
+	}, "")
+	_check("HDG 090" in nav._att_lbl.text and "PIT -15" in nav._att_lbl.text, "HelmNavPanel updates heading/pitch telemetry")
+	nav.heading_requested.emit(120.0, 10.0, 0.0)
+	nav.assist_preset_requested.emit("ALIGN_PROGRADE", null)
+	_check(absf(nav_seen.hdg - 120.0) < 0.1 and nav_seen.mode == "ALIGN_PROGRADE", "HelmNavPanel emits heading and preset signals")
+	nav.queue_free()
+
+	var pl := _plot_node
+	var plot_seen := {"exec": false}
+	pl.course_requested.connect(func(p: Dictionary) -> void: plot_seen.exec = bool(p.get("execute", false)))
+	pl.plot_3d.cycle_zoom()
+	_check(absf(pl.plot_3d.ZOOM_STEPS[pl.plot_3d.zoom_idx] - 1_000.0) < 1.0, "SpatialPlot3D cycles AUTO -> 1 km")
+	pl.plot_3d.cycle_view()
+	_check(pl.plot_3d.VIEW_MODES[pl.plot_3d.view_idx] == "TOP", "SpatialPlot3D cycles ISO -> TOP")
+	pl.update_state({
+		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [10.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+		"beacon_id": "nav_beacon", "beacon_position_m": [600.0, 4.0, 0.0],
+		"tracks": {"nav_beacon": {"kind": "beacon", "lost": false, "position_m": [600.0, 4.0, 0.0]}},
+		"plotted_course": {"active": false, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 48.0, "peak_g": 0.10, "flip_range_m": 300.0, "flip_point_m": [300.0, 2.0, 0.0], "eta_s": 56.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 2.0, 0.0], [600.0, 4.0, 0.0]]},
+	}, "nav_beacon")
+	_check("STAGED RENDEZVOUS" in pl._plan_lbl.text and "TRK 1" in pl.plot_3d._hud_lbl.text, "HelmPlotPanel & SpatialPlot3D render staged course and tracks")
+	pl.course_requested.emit(pl.build_payload(true))
+	_check(plot_seen.exec, "HelmPlotPanel emits course_requested")
+	pl.queue_free()
+
 	await process_frame
 	fv.queue_free()

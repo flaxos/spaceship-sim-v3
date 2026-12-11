@@ -409,9 +409,19 @@ class StationManager:
         elif cmd_kind == "arm_neutral":
             synth = dict(msg, type="arm", throttle=0.0, translation=[0.0, 0.0, 0.0], rate=[0.0, 0.0, 0.0])
             helm_batch.append((synth, ack))
-        elif cmd_kind in ("assist", "abort_assist"):
+        elif cmd_kind in ("assist", "abort_assist", "set_heading", "plot_course"):
             synth = dict(msg, type=cmd_kind, **params)
             helm_batch.append((synth, ack))
+        elif cmd_kind == "plot_course_exec":
+            if docked_latched:
+                ack["reason"] = "docked_latched"
+            elif not self.armed:
+                ack["reason"] = "cut"
+            else:
+                self.last_applied_seq = msg["seq"]
+                self.last_refresh_tick = tick
+                ack.update(status="accepted", reason="plot_course_exec")
+                actions.append({"kind": "plot_course_exec", "session": session, "seq": msg["seq"]})
         elif cmd_kind in ("dock_latch", "undock", "fire"):
             ack.update(status="accepted", reason=cmd_kind)
             actions.append({"kind": cmd_kind, "session": session, "seq": msg["seq"]})
@@ -446,6 +456,17 @@ class StationManager:
         arm_conflict = any(msg["type"] == "input" and not neutral(msg) for msg, _ in batch)
         for msg, ack in batch:
             kind = msg["type"]
+            if kind == "plot_course" and not msg["execute"]:
+                self.last_applied_seq = msg["seq"]
+                ack.update(status="accepted", reason="plot_course")
+                actions.append({
+                    "kind": "plot_course", "session": self.owner, "seq": msg["seq"],
+                    "destination": msg["destination"], "target_id": msg["target_id"],
+                    "max_throttle": float(msg["max_throttle"]),
+                    "arrival_mode": str(msg["arrival_mode"]).upper(),
+                    "execute": False,
+                })
+                continue
             if expired:
                 ack["reason"] = "expired"
             elif msg["seen_tick"] < self.barrier_tick or self.barrier_tick == tick:
@@ -477,6 +498,37 @@ class StationManager:
                     self.last_refresh_tick = tick
                     ack.update(status="accepted", reason="assist")
                     actions.append({"kind": "assist", "session": self.owner, "mode": msg["mode"], "target_id": msg["target_id"], "seq": msg["seq"]})
+            elif kind == "set_heading":
+                if docked_latched:
+                    ack["reason"] = "docked_latched"
+                elif not self.armed:
+                    ack["reason"] = "cut"
+                else:
+                    self.last_applied_seq = msg["seq"]
+                    self.last_refresh_tick = tick
+                    ack.update(status="accepted", reason="set_heading")
+                    actions.append({
+                        "kind": "set_heading", "session": self.owner, "seq": msg["seq"],
+                        "heading_deg": float(msg["heading_deg"]),
+                        "pitch_deg": float(msg["pitch_deg"]),
+                        "roll_deg": float(msg["roll_deg"]),
+                    })
+            elif kind == "plot_course":
+                if docked_latched:
+                    ack["reason"] = "docked_latched"
+                elif not self.armed:
+                    ack["reason"] = "cut"
+                else:
+                    self.last_applied_seq = msg["seq"]
+                    self.last_refresh_tick = tick
+                    ack.update(status="accepted", reason="plot_course")
+                    actions.append({
+                        "kind": "plot_course", "session": self.owner, "seq": msg["seq"],
+                        "destination": msg["destination"], "target_id": msg["target_id"],
+                        "max_throttle": float(msg["max_throttle"]),
+                        "arrival_mode": str(msg["arrival_mode"]).upper(),
+                        "execute": True,
+                    })
             elif kind == "abort_assist":
                 self.last_applied_seq = msg["seq"]
                 ack.update(status="accepted", reason="abort_assist")

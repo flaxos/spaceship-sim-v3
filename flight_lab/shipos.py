@@ -4,8 +4,9 @@ import shlex
 
 HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
-    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | align [target] | orbit [body] | hold | killvel | goto <target> | abort | "
-    "fire | dock | undock | tether <attach|detach> [id] | "
+    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
+    "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | exec | clearplot | "
+    "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm> | "
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
@@ -47,6 +48,48 @@ def parse_line(line):
         return ("assist", {"mode": "HOLD_ATTITUDE", "target_id": None}, "helm")
     if cmd == "flip" and not args:
         return ("assist", {"mode": "FLIP_RETROGRADE", "target_id": None}, "helm")
+    if cmd == "prograde" and not args:
+        return ("assist", {"mode": "ALIGN_PROGRADE", "target_id": None}, "helm")
+    if cmd == "heading" and 1 <= len(args) <= 3:
+        try:
+            hdg = float(args[0]) % 360.0
+            pit = float(args[1]) if len(args) >= 2 else 0.0
+            rol = float(args[2]) if len(args) >= 3 else 0.0
+        except ValueError as err:
+            raise ValueError("invalid_shipos_args") from err
+        if not -90.0 <= pit <= 90.0 or not -180.0 <= rol <= 180.0:
+            raise ValueError("invalid_shipos_args")
+        return ("set_heading", {"heading_deg": hdg, "pitch_deg": pit, "roll_deg": rol}, "helm")
+    if cmd == "plot" and 1 <= len(args) <= 3:
+        dest, tid = None, args[0]
+        if "," in args[0]:
+            parts = args[0].split(",")
+            if len(parts) != 3:
+                raise ValueError("invalid_shipos_args")
+            try:
+                dest = [float(p) for p in parts]
+            except ValueError as err:
+                raise ValueError("invalid_shipos_args") from err
+            tid = None
+        max_thr = 1.0
+        arr_mode = "RENDEZVOUS"
+        for a in args[1:]:
+            up = a.upper()
+            if up in ("RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"):
+                arr_mode = up
+            else:
+                try:
+                    pct = float(a)
+                except ValueError as err:
+                    raise ValueError("invalid_shipos_args") from err
+                if not 10.0 <= pct <= 100.0:
+                    raise ValueError("invalid_shipos_args")
+                max_thr = pct / 100.0
+        return ("plot_course", {"destination": dest, "target_id": tid, "max_throttle": max_thr, "arrival_mode": arr_mode, "execute": False}, "helm")
+    if cmd == "exec" and not args:
+        return ("plot_course_exec", {}, "helm")
+    if cmd == "clearplot" and not args:
+        return ("plot_course", {"destination": None, "target_id": None, "max_throttle": 1.0, "arrival_mode": "RENDEZVOUS", "execute": False}, "helm")
     if cmd == "align" and len(args) <= 1:
         return ("assist", {"mode": "ALIGN_TARGET", "target_id": args[0] if args else None}, "helm")
     if cmd == "orbit" and len(args) <= 1:

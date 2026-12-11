@@ -1,6 +1,6 @@
 """SI inertial motion. Hamilton quaternions rotate body vectors into the world."""
 from dataclasses import dataclass
-from math import acos, atan2, cos, dist, hypot, sin
+from math import acos, asin, atan2, cos, degrees, dist, hypot, radians, sin
 
 ZERO = (0.0, 0.0, 0.0)
 IDENTITY = (1.0, 0.0, 0.0, 0.0)
@@ -79,6 +79,38 @@ def angle_between_vectors(a, b):
 
 def quat_angle(p, q):
     return 2.0 * acos(clamp(abs(sum(a * b for a, b in zip(p, q))), 0.0, 1.0))
+
+
+def heading_pitch_roll_to_axes(heading_deg, pitch_deg, roll_deg=0.0):
+    """Convert clockwise navigation (heading, pitch, roll) deg into world (forward, up) unit axes."""
+    h = radians(float(heading_deg) % 360.0)
+    p = radians(clamp(float(pitch_deg), -90.0, 90.0))
+    r = radians(float(roll_deg))
+    ch, sh = cos(h), sin(h)
+    cp, sp = cos(p), sin(p)
+    fwd = normalize((cp * ch, -cp * sh, sp), fallback=(1.0, 0.0, 0.0))
+    right_flat = (-sh, -ch, 0.0)
+    up0 = normalize(cross(right_flat, fwd), fallback=(0.0, 0.0, 1.0))
+    up = normalize(add(scale(up0, cos(r)), scale(right_flat, sin(r))), fallback=up0)
+    return fwd, up
+
+
+def attitude_euler_deg(q):
+    """Return clockwise (heading_deg [0, 360), pitch_deg [-90, 90], roll_deg (-180, 180])."""
+    fwd = rotate(q, (1.0, 0.0, 0.0))
+    up_body = rotate(q, (0.0, 0.0, 1.0))
+    pitch_deg = degrees(asin(clamp(fwd[2], -1.0, 1.0)))
+    horiz = hypot(fwd[0], fwd[1])
+    if horiz > 1e-4:
+        heading_deg = degrees(atan2(-fwd[1], fwd[0])) % 360.0
+    else:
+        ref = scale(up_body, -1.0 if fwd[2] > 0.0 else 1.0)
+        heading_deg = degrees(atan2(-ref[1], ref[0])) % 360.0 if hypot(ref[0], ref[1]) > 1e-4 else 0.0
+    h = radians(heading_deg)
+    right_flat = (-sin(h), -cos(h), 0.0)
+    up0 = normalize(cross(right_flat, fwd), fallback=(0.0, 0.0, 1.0))
+    roll_deg = degrees(atan2(dot(up_body, right_flat), dot(up_body, up0)))
+    return heading_deg, pitch_deg, roll_deg
 
 
 def _ff_omega_body(q, target_omega_world, target_up_world):
