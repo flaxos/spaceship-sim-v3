@@ -1,6 +1,6 @@
 # Sprint 32 · Story Campaign Acts I–III: *"Iron in the Dust"* (Missions 1–8) (`ADR-036`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-036`; ships Acts I–III of the original Belt hard-sci-fi story campaign spanning Missions 1–8 across solo AI-crewed, multi-seat, and dual-ship co-op play).**
+Status: **IMPLEMENTED LOCALLY (`acfbe00` / `6efea71`, `ADR-036`; Acts I–III Missions 1–8 shipped across solo, multi-seat, and 2-ship co-op; pending Physical Dual-VKB HOTAS, live Antigravity SDK/Ollama UAT, uninterrupted graphical `--approach`, interactive Human playtest UAT, and independent Astra review).**
 
 ## 1. Outcome & Scope
 Deliver the first 8 narrative missions of **"Iron in the Dust"** — teaching every hard-sci-fi ship system naturally through escalating Belter drama:
@@ -20,5 +20,5 @@ Deliver the first 8 narrative missions of **"Iron in the Dust"** — teaching ev
 ## 2. Acceptance Matrix
 | Gate | Required Proof |
 |---|---|
-| Strict schema validation & deterministic branching walkthrough | Automated fast-forward Python tests exercise every M1–M8 mission manifest, critical hail branches, and clean `VICTORY` / `FAILED` termination. |
-| Visual spot-check on flagship mission | Desktop Vulkan check confirms mission briefings, in-flight hail triggers, and orbital art on `M5` / `M7` / `M8`. |
+| Strict schema validation & deterministic branching walkthrough | **PASS (`acfbe00` / `6efea71`)** — `tests/test_s32_campaign_acts_1_to_3.py` (`5` tests) validates `campaign_m01..campaign_m08` manifests, M2 EMP blackout/degraded Bank B start & ShipOS breaker restore, M4 `MERCHANT` IFF bluff pass vs failure, M5 defy/comply branches + `replay()` parity, M7 co-op umbilical transfer victory, and `CampaignLedger` carryover. |
+| Visual spot-check on flagship mission | **PASS (`6efea71`)** — RTX 3060 `Vulkan Forward+` captures (`s31_comms_hail_drawer.png` on `campaign_m05` + `s32_m08_ring_siege.png` on `campaign_m08`) inspected cleanly with zero HUD overlap or script errors. |

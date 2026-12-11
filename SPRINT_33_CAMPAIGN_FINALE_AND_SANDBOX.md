@@ -1,6 +1,6 @@
 # Sprint 33 · Story Campaign Acts IV–V (Missions 9–14 Finale) & Living Belt Sandbox (`ADR-037`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-037`; completes Acts IV–V finale Missions 9–14 with branching endings plus replayable procedural Living Belt Sandbox operations).**
+Status: **IMPLEMENTED LOCALLY (`48795fa` / `bc0e261` / `6efea71`, `ADR-037`; Acts IV–V finale Missions 9–14 and Living Belt Sandbox `sector_sandbox_v2` shipped; pending Physical Dual-VKB HOTAS, live Antigravity SDK/Ollama UAT, uninterrupted graphical `--approach`, interactive Human playtest UAT, and independent Astra review).**
 
 ## 1. Outcome & Scope
 Bring the *"Iron in the Dust"* narrative arc to a decisive multi-ending climax and pair it with endless replayable Belt operations:
@@ -18,5 +18,5 @@ Bring the *"Iron in the Dust"* narrative arc to a decisive multi-ending climax a
 ## 2. Acceptance Matrix
 | Gate | Required Proof |
 |---|---|
-| Finale completion branches & seeded sandbox reproducibility | Unit/campaign tests validate M9–M14 schemas, multiple ending branches, and seed-deterministic procedural sandbox contracts + checkpoint save/load. |
-| Full campaign + fleet smoke parity | Headless smokes pass across multi-ship convoy & sandbox loops with `clean_worktree: true`. |
+| Finale completion branches & seeded sandbox reproducibility | **PASS (`48795fa` / `6efea71`)** — `tests/test_s33_campaign_finale_and_sandbox.py` (`5` tests) validates `campaign_m09..campaign_m14` + `sector_sandbox_v2`, M9 `comms_delay` + `replay()`, M12 22%-fuel reserve (`48.4 kg`) + degraded Bank B, M13 3-ship squadron transfer victory, M14 all 4 `CampaignLedger` endings, seed-deterministic 5-archetype sandbox contract generation/replenishment, `< 15 KB` Wire `v=2` frame budget, and continuous checkpoint parity. |
+| Full campaign + fleet smoke parity | **PASS (`6efea71`)** — `test_cockpit.gd`, `135` Python tests (`75.705 s`), RTX 3060 `s33_sandbox_v2_board.png`, and all 7 native smoke suites pass (`clean_worktree: true`, `headless_matched: true`, `reconnect_verified: true`, Wire `v=3` `84.47%–90.09%` savings). |

@@ -1,6 +1,6 @@
 # Sprint 31 · Narrative Comms Director, Branching Hails & Campaign Ledger (`ADR-035`)
 
-Status: **APPROVED V1.0 PLAN — NOT YET IMPLEMENTED (`ADR-035`; creates the authoritative Python narrative event/comms director, branching in-world radio hails without flight cutscenes, black-box logs, and persistent multi-mission campaign saves).**
+Status: **IMPLEMENTED LOCALLY (`0451ed0` / `6efea71`, `ADR-035`; pending Physical Dual-VKB HOTAS, live Antigravity SDK/Ollama UAT, uninterrupted graphical `--approach`, interactive Human playtest UAT, and independent Astra review).**
 
 ## 1. Outcome & Scope
 Embed drama, mystery, and consequence directly into the live ship controls so story unfolds inside telemetry rather than blocking menus:
@@ -15,5 +15,5 @@ Embed drama, mystery, and consequence directly into the live ship controls so st
 ## 2. Acceptance Matrix
 | Gate | Required Proof |
 |---|---|
-| Branching hail determinism & campaign persistence | Unit tests verify proximity/ping narrative triggers, branching outcome state shifts, persistent multi-mission hull/ammo carryover, and deterministic `replay()`. |
-| Comms Drawer UI & smoke parity | `CommsPanel` renders timed hails & choices without stealing pilot flight keys (`FOCUS_NONE`); `test_cockpit.gd` & all smokes pass cleanly. |
+| Branching hail determinism & campaign persistence | **PASS (`0451ed0` / `6efea71`)** — `tests/test_s31_narrative_and_campaign.py` (`3` tests) verifies proximity/ping/IFF triggers, timed auto-timeout resolution, `MERCHANT` bluff success vs hostile escalation, black-box recovery, multi-mission `CampaignLedger` save/load, and Wire `v=3` `hail_reply` + `replay()` parity. |
+| Comms Drawer UI & smoke parity | **PASS (`0451ed0` / `6efea71`)** — `cockpit/comms_panel.gd` (`F2` / `[COM]`) renders timed hails, `[1]..[3]` choices, `BLACK BOX` tab, and faction standings with strict `FOCUS_NONE`; `test_cockpit.gd`, `135` Python tests (`75.705 s`), RTX 3060 `s31_comms_hail_drawer.png`, and all 7 clean smoke suites pass. |
