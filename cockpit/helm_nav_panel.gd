@@ -19,6 +19,7 @@ var _cur_pit := 0.0
 var _cur_sas := true
 var _selected_target := ""
 var _beacon_id := "approach_beacon"
+var _last_sig := ""
 
 
 func _ready() -> void:
@@ -154,6 +155,10 @@ func _ready() -> void:
 func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	if snapshot.is_empty():
 		return
+	var sig := "%s/%s/%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target]
+	if sig == _last_sig:
+		return
+	_last_sig = sig
 	if not selected_target.is_empty():
 		_selected_target = selected_target
 	_beacon_id = str(snapshot.get("beacon_id", "approach_beacon"))

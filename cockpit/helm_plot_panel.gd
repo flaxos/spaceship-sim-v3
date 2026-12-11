@@ -25,6 +25,7 @@ var _arrival_idx := 0
 var _selected_target := ""
 var _avail_targets: Array = []
 var _last_snapshot: Dictionary = {}
+var _last_sig := ""
 
 
 func _ready() -> void:
@@ -191,6 +192,10 @@ func build_payload(execute: bool) -> Dictionary:
 func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	if snapshot.is_empty():
 		return
+	var sig := "%s/%s/%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target]
+	if sig == _last_sig:
+		return
+	_last_sig = sig
 	_last_snapshot = snapshot
 	_avail_targets.clear()
 	var tracks: Dictionary = snapshot.get("tracks", {})

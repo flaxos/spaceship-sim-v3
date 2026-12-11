@@ -18,6 +18,7 @@ var _vel_arrow: Node3D
 var _vel_shaft: MeshInstance3D
 var _dynamic_root: Node3D
 var _hud_lbl: Label
+var _last_sig := ""
 
 
 func _ready() -> void:
@@ -95,11 +96,13 @@ func _ready() -> void:
 
 func cycle_zoom() -> float:
 	zoom_idx = (zoom_idx + 1) % ZOOM_STEPS.size()
+	_last_sig = ""
 	return ZOOM_STEPS[zoom_idx]
 
 
 func cycle_view() -> String:
 	view_idx = (view_idx + 1) % VIEW_MODES.size()
+	_last_sig = ""
 	_apply_camera_view()
 	return VIEW_MODES[view_idx]
 
@@ -121,6 +124,16 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		return
 	if not sel_target.is_empty():
 		selected_target_id = sel_target
+	var sig := "%s/%s/%s/%d/%d" % [
+		str(snapshot.get("epoch", "")),
+		str(snapshot.get("ship_id", "")),
+		str(snapshot.get("revision", -1)),
+		zoom_idx,
+		view_idx,
+	] + "|" + selected_target_id + "|" + str(snapshot.get("plotted_course") != null)
+	if sig == _last_sig:
+		return
+	_last_sig = sig
 
 	var pos_arr: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
 	var sp := Frame.to_godot(Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))) if pos_arr.size() == 3 else Vector3.ZERO
