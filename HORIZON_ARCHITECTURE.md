@@ -1,8 +1,8 @@
 # Horizon · Long-Horizon Architecture & Expansion Blueprint
 
-Status: **ARCHITECTURAL RUNWAY (strictly out of active sprint scope until Sprints 1–5 are complete and proven fun).**
+Status: **PHASE 2 VERIFIED (Sprints 1–21 at `7e9f06c`); MULTI-LAYER & MULTI-CREW V1.0 RUNWAY APPROVED (`ROADMAP.md` Sprints `22–36`); COMPANION BROWSER/ANDROID STATIONS DEFERRED POST-`1.0`.**
 
-This document keeps Sprints 2–5 clean so long-term goals from [GDD.md](GDD.md) slot onto the same authoritative simulation boundary without rewriting the flight core or cockpit client.
+This document keeps core physics and Wire boundaries uniform as V3 scales from Sprints 1–21 through the Version 1.0 4-layer / multi-crewed fleet release (`Sprints 22–36`) and post-`1.0` companion clients.
 
 ## 1. Authoritative simulation scaling (`flight_lab` core)
 
