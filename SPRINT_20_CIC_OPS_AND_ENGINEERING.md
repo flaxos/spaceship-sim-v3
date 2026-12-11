@@ -1,6 +1,6 @@
 # Sprint 20 · Rocinante CIC Ops & Engineering Consoles (`ADR-024`)
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-024`; upgrades `OpsPanel`, `OpsMap3D`, and `EngineeringPanel` to two-column *Rocinante*-style CIC consoles with interactive holomap contact picking & orbit, clickable contact roster, fire-control boresight/subsystem matrix, `EngMeters` visual gauges, interactive hull subsystem patch schematic, and mutually-exclusive non-overlapping `F6`/`F7`/`F11` bridge drawer switching inside `1280×760`). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
+Status: **CLEAN-COMMIT VERIFIED (`d236aa9` & `b736f18`; `ADR-024`; upgrades `OpsPanel`, `OpsMap3D`, and `EngineeringPanel` to two-column *Rocinante*-style CIC consoles with interactive holomap contact picking & orbit, clickable contact roster, fire-control boresight/subsystem matrix, `EngMeters` visual gauges, interactive hull subsystem patch schematic, and mutually-exclusive non-overlapping `F6`/`F7`/`F11` bridge drawer switching inside `1280×760`). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
 
 ## Why Sprint 20 was needed
 

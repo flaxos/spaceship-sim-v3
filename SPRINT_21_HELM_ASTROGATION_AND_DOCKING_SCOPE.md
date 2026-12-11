@@ -1,6 +1,6 @@
 # Sprint 21 · Helm Click-to-Plot Holotable, Burn Timeline & Terminal Docking Scope (`ADR-025`)
 
-Status: **IMPLEMENTED LOCALLY — PENDING CLEAN-COMMIT VERIFICATION (`ADR-025`; adds click-to-select & click-to-stage ecliptic destinations / right-click or Shift-click `via` waypoints directly on `SpatialPlot3D`, a visual brachistochrone `BurnTimeline` flip/Δv/G-stress strip inside `HelmPlotPanel`, and an automatic terminal `DockingScope` RCS translation/corridor reticle inside 250 m / `DOCK_ALIGN` / `HARD_LATCH`). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
+Status: **CLEAN-COMMIT VERIFIED (`b736f18`; `ADR-025`; adds click-to-select & click-to-stage ecliptic destinations / right-click or Shift-click `via` waypoints directly on `SpatialPlot3D`, a visual brachistochrone `BurnTimeline` flip/Δv/G-stress strip inside `HelmPlotPanel`, and an automatic terminal `DockingScope` RCS translation/corridor reticle inside 250 m / `DOCK_ALIGN` / `HARD_LATCH`). Physical Dual-VKB plug-in, human UAT, live Antigravity SDK UAT, and independent Astra review remain `NOT RUN / PENDING`.**
 
 ## Delivered capabilities
 
