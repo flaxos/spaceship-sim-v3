@@ -131,7 +131,7 @@ def check_fleet_coop(godot, output):
     # 4 simultaneous Godot clients (vanguard Helm + Ops, mule_tug Helm + Engineering):
     # vanguard burns briefly toward mule_tug and brakes to <= 26 m, mule_tug tethers vanguard,
     # mule_tug Eng pumps fuel across the live umbilical, then vanguard engages & mission-kills raider_corvette.
-    vanguard_helm = entry() + [
+    vanguard_helm = [{"wait_min": {"tick": 140}}] + entry() + [
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "mule_tug"}},
         {"wait": {"assist_phase": "BORE_LOCK"}, "timeout_ms": 8000, "marker": "van_aligned_tug"},
         press("1"),
@@ -148,6 +148,7 @@ def check_fleet_coop(godot, output):
     ]
     vanguard_ops = [
         {"wait": {"role": "observer", "online": True}},
+        {"wait_min": {"tick": 140}},
         {"wait": {"armed": True}, "seat": {"action": "claim", "seat": "ops"}},
         {"wait": {"role": "ops"}},
         {"ops": {"action": "sensor_mode", "params": {"mode": "ACTIVE"}}},
@@ -160,6 +161,7 @@ def check_fleet_coop(godot, output):
     ]
     mule_helm = [
         {"wait": {"role": "observer", "ship_id": "mule_tug"}},
+        {"wait_min": {"tick": 140}},
         {"lobby_ready": True},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="mule_armed"),
@@ -172,6 +174,7 @@ def check_fleet_coop(godot, output):
     ]
     mule_eng = [
         {"wait": {"role": "observer", "ship_id": "mule_tug"}},
+        {"wait_min": {"tick": 140}},
         {"seat": {"action": "claim", "seat": "engineering"}},
         {"wait": {"role": "engineering"}, "marker": "mule_eng_claimed"},
         {"wait": {"transfer_manifold.connected_ship": "vanguard"}, "timeout_ms": 30000},
@@ -253,9 +256,8 @@ def check_fleet_2v2(godot, output):
     # 4 simultaneous headless Godot clients (rocinante, morrigan_a, opfor_lead, opfor_wing) on squadron_2v2_01 over Wire v=3:
     # Alpha & Beta both issue C2 orders within their own factions; morrigan_a human Helm explicitly receives
     # PROPOSED non-overriding C2 order and ACCEPTs it before both Alpha ships neutralize Beta -> VICTORY_ALPHA.
-    roci_script = entry() + [
+    roci_script = [{"wait_min": {"tick": 140}}] + entry() + [
         {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
-        {"wait_min": {"tick": 130}},
         {"c2_order": {"target_ship": "morrigan_a", "kind": "WAYPOINT", "position_m": [1100.0, -320.0, 0.0]}, "marker": "alpha_c2_issued"},
         {"wait": {"tracks.opfor_lead.lost": False, "tracks.opfor_lead.lock_quality": "LOCKED"}, "timeout_ms": 15000, "marker": "roci_locked_opfor"},
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_lead"}},
@@ -264,6 +266,7 @@ def check_fleet_2v2(godot, output):
     ]
     morr_script = [
         {"wait": {"role": "observer", "ship_id": "morrigan_a"}},
+        {"wait_min": {"tick": 140}},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="morr_armed"),
         {"wait": {"c2_pending_for_me.0.kind": "WAYPOINT", "assist_mode": "MANUAL"}, "timeout_ms": 14000, "marker": "alpha_c2_proposed"},
@@ -277,9 +280,9 @@ def check_fleet_2v2(godot, output):
     ]
     opfor_lead_script = [
         {"wait": {"role": "observer", "ship_id": "opfor_lead"}},
+        {"wait_min": {"tick": 140}},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_lead_armed"),
-        {"wait_min": {"tick": 130}},
         {"c2_order": {"target_ship": "opfor_wing", "kind": "HOLD_ELLIPSE", "position_m": [4550.0, -320.0, 0.0]}, "marker": "beta_c2_issued"},
         press("1"),
         {"after_ms": 180, **press("1", False)},
@@ -289,6 +292,7 @@ def check_fleet_2v2(godot, output):
     ]
     opfor_wing_script = [
         {"wait": {"role": "observer", "ship_id": "opfor_wing"}},
+        {"wait_min": {"tick": 140}},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_wing_armed"),
         press("1"),
