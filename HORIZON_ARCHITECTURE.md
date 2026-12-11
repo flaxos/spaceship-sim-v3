@@ -1,6 +1,6 @@
 # Horizon · Long-Horizon Architecture & Expansion Blueprint
 
-Status: **PHASE 2 VERIFIED (Sprints 1–21 at `7e9f06c`); MULTI-LAYER & MULTI-CREW V1.0 RUNWAY APPROVED (`ROADMAP.md` Sprints `22–36`); COMPANION BROWSER/ANDROID STATIONS DEFERRED POST-`1.0`.**
+Status: **`v1.0.0-rc1` (Sprints 1–36 / Phases 1–7) VERIFIED LOCALLY (`bb22b67` / docs `8c39149`); VERSION 2.0 RUNWAY (`ROADMAP.md` Phases 8–10 / Sprints `37–45`, `ADR-041`–`ADR-049`: Blender 4.2 high-poly PBR GFX, *Expanse* Glass UI/UX uplift, and zero-dep `api_gateway.py` + `web_cockpit/`) APPROVED AND READY FOR EXECUTION.**
 
 This document keeps core physics and Wire boundaries uniform as V3 scales from Sprints 1–21 through the Version 1.0 4-layer / multi-crewed fleet release (`Sprints 22–36`) and post-`1.0` companion clients.
 
