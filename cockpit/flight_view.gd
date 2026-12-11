@@ -168,8 +168,10 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		var fl_q := Quaternion.from_euler(Vector3(clampf(freelook_pitch, -0.48, 0.48), clampf(freelook_yaw, -0.72, 0.72), 0.0))
 		# Camera modes only alter client presentation; Python remains authoritative.
 		if camera_mode == "ORBIT_EXTERIOR":
-			_camera.quaternion = pose.orientation
-			_camera.position = pose.orientation * Vector3(3.8, 2.3, 9.2) + jitter
+			var cam_off: Vector3 = pose.orientation * Vector3(5.2, 2.1, 5.6) + jitter
+			var target_pt: Vector3 = pose.orientation * Vector3(0.0, -0.55, -0.2) + jitter
+			var up_dir: Vector3 = (pose.orientation * Vector3.UP).normalized()
+			_camera.look_at_from_position(cam_off, target_pt, up_dir)
 			if _ship_rig != null:
 				_ship_rig.quaternion = pose.orientation
 				_ship_rig.position = jitter
