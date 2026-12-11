@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import os
+from pathlib import Path
 import platform
 import selectors
 import signal
@@ -659,6 +660,7 @@ def main():
     parser.add_argument("--allow-remote-nl", action="store_true", help="explicitly permit non-loopback nl_bridge endpoint")
     parser.add_argument("--trace", help="write a replayable JSON Lines record per tick")
     parser.add_argument("--stats", help="write a timing summary at shutdown")
+    parser.add_argument("--ready-file", help="atomically write JSON readiness payload once bound")
     parser.add_argument("--ticks", type=int, help="stop after this many simulation ticks")
     args = parser.parse_args()
     if args.ticks is not None and args.ticks < 1:
@@ -706,6 +708,13 @@ def main():
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
         host, port = server.address
+        ready_payload = {"host": host, "port": port, "pid": os.getpid(), "v": server.version, "scenario": args.scenario}
+        if args.ready_file:
+            rf = Path(args.ready_file).resolve()
+            rf.parent.mkdir(parents=True, exist_ok=True)
+            tmp_rf = rf.with_name(f".{rf.name}.{os.getpid()}.tmp")
+            tmp_rf.write_text(json.dumps(ready_payload), encoding="utf-8")
+            os.replace(tmp_rf, rf)
         print(json.dumps({"host": host, "port": port, "v": server.version, "scenario": args.scenario}), flush=True)
         server.run(args.ticks)
 

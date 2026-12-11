@@ -15,6 +15,11 @@ var camera: Camera3D
 var declutter_mode := "FULL"
 var orbit_frame := "TARGET_REL"
 var selected_target_id := ""
+var palette_mode := "DEFAULT"
+var ui_font_scale := 1.0
+var _palette: Dictionary = {
+	"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
+}
 var _snapshot: Dictionary = {}
 var _pose: Dictionary = {}
 var _local: Dictionary = {}
@@ -848,13 +853,64 @@ func _round_panel(rect: Rect2, color: Color, radius: int) -> void:
 	draw_style_box(panel, rect)
 
 
+func _remap_color(c: Color) -> Color:
+	if palette_mode == "DEFAULT":
+		return c
+	if c == INK:
+		return _palette["ink"]
+	if c == AMBER:
+		return _palette["amber"]
+	if c == TEAL:
+		return _palette["teal"]
+	if c == LAVENDER:
+		return _palette["lavender"]
+	if c == WARNING:
+		return _palette["warning"]
+	return c
+
+
+func set_palette_mode(mode: String) -> void:
+	var m := mode.to_upper()
+	if m not in ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]:
+		m = "DEFAULT"
+	palette_mode = m
+	match m:
+		"HIGH_CONTRAST":
+			_palette = {
+				"ink": Color("ffffff"),
+				"amber": Color("ffe14d"),
+				"teal": Color("4ff7ff"),
+				"lavender": Color("f0b8ff"),
+				"warning": Color("ff4c4c"),
+			}
+		"TRITANOPIA":
+			_palette = {
+				"ink": Color("f6f8ff"),
+				"amber": Color("ff9e64"),
+				"teal": Color("4fe3c1"),
+				"lavender": Color("ffb3d9"),
+				"warning": Color("ff3d7f"),
+			}
+		_:
+			_palette = {
+				"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
+			}
+	queue_redraw()
+
+
+func set_ui_scale(scale_val: float) -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	queue_redraw()
+
+
 func _label(content: String, at: Vector2, font_size: int, color: Color, mono: bool = false, width: float = -1) -> void:
-	draw_string(_mono if mono else _font, at, content, HORIZONTAL_ALIGNMENT_LEFT, width, font_size, color)
+	var scaled_sz := maxi(8, int(round(float(font_size) * ui_font_scale)))
+	draw_string(_mono if mono else _font, at, content, HORIZONTAL_ALIGNMENT_LEFT, width, scaled_sz, _remap_color(color))
 
 
 func _fill_poly(points: Array, color: Color) -> void:
-	draw_colored_polygon(PackedVector2Array(points), color)
+	draw_colored_polygon(PackedVector2Array(points), _remap_color(color))
 
 
 func _line(points: Array, color: Color, width: float) -> void:
-	draw_polyline(PackedVector2Array(points), color, width, true)
+	draw_polyline(PackedVector2Array(points), _remap_color(color), width, true)

@@ -17,6 +17,7 @@ var camera_mode := "HELM_COCKPIT"
 var selected_target_id := ""
 var freelook_yaw := 0.0
 var freelook_pitch := 0.0
+var freelook_sensitivity := 0.0045
 var _camera: Camera3D
 var _world_env: WorldEnvironment
 var _sun_light: DirectionalLight3D

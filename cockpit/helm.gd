@@ -14,6 +14,8 @@ const LobbyPanel = preload("res://lobby_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
+const MainMenu = preload("res://menu/main_menu.gd")
+const ReplayTheatre = preload("res://replay_theatre.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -31,7 +33,11 @@ var _lobby: Control
 var _helm_nav: Control
 var _helm_plot: Control
 var _dock_scope: Control
+var _main_menu: Control
+var _replay_theatre: Control
 var _cic_dock: HBoxContainer
+var _embedded_server_pid := -1
+var _embedded_ready_path := ""
 var _dock_btns: Dictionary = {}
 var _cic_panels_enabled := true
 var _key_script: RefCounted
@@ -220,6 +226,43 @@ func _ready() -> void:
 	_dock_scope.visible = false
 	shipos_layer.add_child(_dock_scope)
 
+	_replay_theatre = ReplayTheatre.new()
+	_replay_theatre.bind_view(_view)
+	_replay_theatre.exited_to_menu.connect(func() -> void:
+		if _main_menu != null:
+			_main_menu.visible = true
+	)
+	shipos_layer.add_child(_replay_theatre)
+
+	var menu_layer := CanvasLayer.new()
+	menu_layer.layer = 20
+	add_child(menu_layer)
+	_main_menu = MainMenu.new()
+	_main_menu.visible = false
+	_main_menu.launch_local_requested.connect(_start_embedded_server)
+	_main_menu.join_remote_requested.connect(func(cfg: Dictionary) -> void:
+		_link.host = str(cfg.get("host", "127.0.0.1"))
+		_link.port = int(cfg.get("port", 46000))
+		_token = str(cfg.get("token", ""))
+		_station = str(cfg.get("station", "helm"))
+		_main_menu.visible = false
+		_link.reconnect()
+	)
+	_main_menu.replay_requested.connect(func(trace_path: String) -> void:
+		if _replay_theatre != null and _replay_theatre.load_trace(trace_path):
+			_main_menu.visible = false
+			_layout_cic_panels()
+		else:
+			_notify("Cannot load replay trace: %s" % trace_path, 3_000_000)
+	)
+	_main_menu.quit_requested.connect(func() -> void: _leave(0))
+	if _main_menu.settings_panel != null:
+		_main_menu.settings_panel.settings_changed.connect(_apply_ui_settings)
+		_apply_ui_settings(_main_menu.settings_panel.config)
+	if _main_menu.hotas_wizard != null:
+		_main_menu.hotas_wizard.bind(_pilot)
+	menu_layer.add_child(_main_menu)
+
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
 	for pair in [
@@ -328,12 +371,46 @@ func _ready() -> void:
 		)
 		_key_script.finished.connect(_leave)
 	_link.port = int(options.get("port", 0))
-	if _link.port == 0:
+	if options.has("palette") and _view != null and _view.instruments != null:
+		_view.instruments.set_palette_mode(str(options["palette"]))
+	if options.has("replay"):
+		var rp := str(options["replay"])
+		if not _replay_theatre.load_trace(rp):
+			push_error("Cannot load replay trace: %s" % rp)
+			get_tree().quit(2)
+			return
+		_layout_cic_panels()
+	elif options.get("menu", "0") == "1" or (_link.port == 0 and not options.has("key-script")):
+		if _main_menu != null:
+			_main_menu.visible = true
+			if options.has("menu-tab"):
+				_main_menu.select_tab(str(options["menu-tab"]))
+	elif _link.port == 0:
 		_notify("Launch local flight lab to connect", 86_400_000_000)
 
 
 func _process(_delta: float) -> void:
 	if _view == null:
+		return
+	_poll_embedded_server()
+	if _replay_theatre != null and _replay_theatre.visible:
+		if _key_script != null:
+			var rstate := {
+				"replay_visible": true,
+				"replay_tick": _replay_theatre.current_idx,
+				"replay_truth": _replay_theatre.truth_mode,
+			}
+			_key_script.advance(Time.get_ticks_usec(), rstate)
+		return
+	if _main_menu != null and _main_menu.visible:
+		if _key_script != null:
+			var mstate := {
+				"menu_visible": true,
+				"drydock_visible": _main_menu.drydock != null and _main_menu.drydock.visible,
+				"hotas_visible": _main_menu.hotas_wizard != null and _main_menu.hotas_wizard.visible,
+				"settings_visible": _main_menu.settings_panel != null and _main_menu.settings_panel.visible,
+			}
+			_key_script.advance(Time.get_ticks_usec(), mstate)
 		return
 	var now := Time.get_ticks_usec()
 	if _link.online and not _buffer.latest.is_empty() and _buffer.stale(now) and not _stale:
@@ -398,8 +475,8 @@ func _input(event: InputEvent) -> void:
 			_freelook_dragging = mb.pressed
 	elif event is InputEventMouseMotion and _freelook_dragging and _view.camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
 		var mm := event as InputEventMouseMotion
-		_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * 0.0045, -0.72, 0.72)
-		_view.freelook_pitch = clampf(_view.freelook_pitch - mm.relative.y * 0.0045, -0.48, 0.48)
+		_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * _view.freelook_sensitivity, -0.72, 0.72)
+		_view.freelook_pitch = clampf(_view.freelook_pitch - mm.relative.y * _view.freelook_sensitivity, -0.48, 0.48)
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventJoypadMotion and _trace_file != null:
@@ -872,6 +949,9 @@ func _layout_cic_panels() -> void:
 	if _lobby != null:
 		var lsz := _lobby.get_combined_minimum_size()
 		_lobby.position = Vector2(maxf(12.0, (vp.x - lsz.x) * 0.5), maxf(88.0, (vp.y - lsz.y) * 0.48))
+	if _replay_theatre != null:
+		var rsz := _replay_theatre.custom_minimum_size
+		_replay_theatre.position = Vector2(maxf(12.0, (vp.x - rsz.x) * 0.5), maxf(80.0, vp.y - rsz.y - 240.0))
 	if _cic_dock != null:
 		var cx_dock := (minf(vp.x * 0.42, 468.0) - 166.0) if vp.x >= 1100.0 else maxf(218.0, vp.x * 0.5 - 166.0)
 		_cic_dock.position = Vector2(maxf(218.0, cx_dock), 66.0)
@@ -1026,6 +1106,7 @@ func _layout_companion_panels() -> void:
 
 
 func _leave(exit_code: int) -> void:
+	_stop_embedded_server()
 	if _link.online:
 		if _link.version >= 2:
 			for seat in _buffer.latest.get("held_seats", []):
@@ -1034,6 +1115,73 @@ func _leave(exit_code: int) -> void:
 			_send("release")
 	_link.disconnect_link()
 	get_tree().quit(exit_code)
+
+
+func _apply_ui_settings(cfg: Dictionary) -> void:
+	if _view != null:
+		_view.freelook_sensitivity = clampf(float(cfg.get("freelook_sensitivity", 0.0045)), 0.001, 0.015)
+		if _view.instruments != null:
+			_view.instruments.set_palette_mode(str(cfg.get("palette_mode", "DEFAULT")))
+			_view.instruments.set_ui_scale(float(cfg.get("ui_font_scale", 1.0)))
+		if _view.sound_engine != null and _view.sound_engine.has_method("set_bus_volume_linear"):
+			var vols: Variant = cfg.get("bus_volumes")
+			if vols is Dictionary:
+				for bname in (vols as Dictionary):
+					_view.sound_engine.set_bus_volume_linear(str(bname), float(vols[bname]))
+
+
+func _start_embedded_server(cfg: Dictionary) -> void:
+	_stop_embedded_server()
+	var rf := ProjectSettings.globalize_path("user://embedded_ready_%d.json" % Time.get_ticks_msec())
+	if FileAccess.file_exists(rf):
+		DirAccess.remove_absolute(rf)
+	_embedded_ready_path = rf
+	var repo_root := ProjectSettings.globalize_path("res://..")
+	var args := PackedStringArray([
+		"-m", "flight_lab.server",
+		"--port", "0",
+		"--wire-v3",
+		"--scenario", str(cfg.get("scenario", "campaign_m01")),
+		"--hull", str(cfg.get("hull", "corvette_escort")),
+		"--loadout", str(cfg.get("loadout", "standard")),
+		"--seed", str(int(cfg.get("seed", 330))),
+		"--ready-file", rf,
+	])
+	if bool(cfg.get("crew", false)):
+		args.push_back("--crew")
+	var py_args := PackedStringArray(["-c", "import os, runpy, sys; os.chdir(sys.argv[1]); sys.argv = ['flight_lab.server'] + sys.argv[2:]; runpy.run_module('flight_lab.server', run_name='__main__')", repo_root])
+	py_args.append_array(args)
+	_embedded_server_pid = OS.create_process("python3", py_args)
+	if _embedded_server_pid <= 0:
+		_notify("Failed to launch Python flight server process", 3_000_000)
+
+
+func _poll_embedded_server() -> void:
+	if _embedded_ready_path.is_empty() or not FileAccess.file_exists(_embedded_ready_path):
+		return
+	var f := FileAccess.open(_embedded_ready_path, FileAccess.READ)
+	if f == null:
+		return
+	var dec: Variant = JSON.parse_string(f.get_as_text())
+	DirAccess.remove_absolute(_embedded_ready_path)
+	_embedded_ready_path = ""
+	if dec is Dictionary and (dec as Dictionary).has("port"):
+		var d: Dictionary = dec
+		_link.host = str(d.get("host", "127.0.0.1"))
+		_link.port = int(d["port"])
+		_station = "helm"
+		if _main_menu != null:
+			_main_menu.visible = false
+		_link.reconnect()
+
+
+func _stop_embedded_server() -> void:
+	if _embedded_server_pid > 0:
+		OS.kill(_embedded_server_pid)
+		_embedded_server_pid = -1
+	if not _embedded_ready_path.is_empty() and FileAccess.file_exists(_embedded_ready_path):
+		DirAccess.remove_absolute(_embedded_ready_path)
+		_embedded_ready_path = ""
 
 
 func _set_selected_target(tid: String) -> void:
@@ -1107,7 +1255,7 @@ func _command_line() -> Dictionary:
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script"]:
+		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

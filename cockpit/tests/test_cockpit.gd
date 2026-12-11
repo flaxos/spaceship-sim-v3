@@ -1003,5 +1003,70 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check("Freighter Log" in cp31._log_lbl.text, "CommsPanel BLACK BOX tab displays recovered logs")
 	cp31.queue_free()
 
+	# Sprint 34: Front-End Menu, Drydock Hangar (6 .glb hulls), HOTAS Wizard, Settings & 3D Replay Theatre
+	var mm34 := preload("res://menu/main_menu.gd").new()
+	root.add_child(mm34)
+	_check(mm34._scenario_btns.size() == 14, "MainMenu CAMPAIGN tab lists all 14 Iron in the Dust missions")
+	mm34.select_tab("skirmish")
+	_check(mm34._scenario_btns.size() == 10, "MainMenu SKIRMISH tab lists training, orbital, theater and 2v2 missions")
+	mm34.open_subpanel("drydock")
+	_check(mm34.drydock.visible, "DrydockHangar opens cleanly from MainMenu")
+	for h34 in ["kestrel_recon", "lab_courier", "heavy_tug", "corvette_escort", "morrigan_patrol", "bastion_gunship"]:
+		mm34.drydock.select_hull(h34)
+		_check(mm34.drydock._turntable_pivot.get_child_count() == 1, "DrydockHangar instantiates .glb model for %s" % h34)
+	mm34.drydock.select_hull("heavy_tug")
+	mm34.drydock.select_loadout("heavy_rail")
+	_check(mm34.drydock.selected_loadout == "standard" and "INCOMPATIBLE" in mm34.drydock._compat_lbl.text,
+		"DrydockHangar rejects incompatible rail loadout on Heavy Tug")
+	mm34.open_subpanel("settings")
+	mm34.settings_panel.set_palette("HIGH_CONTRAST")
+	mm34.settings_panel.set_ui_scale(1.2)
+	fv.instruments.set_palette_mode(str(mm34.settings_panel.config["palette_mode"]))
+	fv.instruments.set_ui_scale(float(mm34.settings_panel.config["ui_font_scale"]))
+	_check(fv.instruments.palette_mode == "HIGH_CONTRAST" and absf(fv.instruments.ui_font_scale - 1.2) < 0.01,
+		"Accessibility HIGH_CONTRAST palette and 1.2x UI font scale apply to HUD")
+	fv.instruments.set_palette_mode("TRITANOPIA")
+	_check(fv.instruments.palette_mode == "TRITANOPIA", "TRITANOPIA palette supported")
+	fv.sound_engine.set_bus_volume_linear("CockpitAlerts", 0.5)
+	_check(absf(fv.sound_engine.get_bus_volume_linear("CockpitAlerts") - 0.5) < 0.05, "5-bus audio mixer volume scales cleanly")
+
+	# 3D Replay Theatre: write a 2-tick multi-ship JSONL trace and verify scrub, ship switch, and TRUE vs FOW
+	var trace_p := ProjectSettings.globalize_path("user://s34_test_replay.jsonl")
+	var tf := FileAccess.open(trace_p, FileAccess.WRITE)
+	_check(tf != null, "Can write test replay JSONL")
+	for t_i in range(2):
+		var rec := {
+			"tick": t_i + 1,
+			"snapshot": {
+				"v": 2, "epoch": "r34", "session": "rep", "revision": t_i + 1, "fixture": "skirmish_pvp_01",
+				"tick": t_i + 1, "ship_id": "rocinante", "fleet_ids": ["rocinante", "opfor_corvette"],
+				"reasons": [], "delivered": 0.0, "requested": 0.0, "available": 1.0,
+				"range_m": 2000.0, "speed_mps": 10.0, "closing_mps": 10.0, "dwell_ticks": 0,
+				"fleet": {
+					"rocinante": {"ship_id": "rocinante", "faction": "alpha", "hull_id": "corvette_escort", "position_m": [float(t_i * 100), 0.0, 0.0], "velocity_mps": [10.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0], "tracks": {}},
+					"opfor_corvette": {"ship_id": "opfor_corvette", "faction": "beta", "hull_id": "corvette_escort", "position_m": [2000.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0], "tracks": {}},
+				},
+			},
+		}
+		tf.store_line(JSON.stringify(rec))
+	tf.close()
+	var rt34 := preload("res://replay_theatre.gd").new()
+	rt34.bind_view(fv)
+	root.add_child(rt34)
+	_check(rt34.load_trace(trace_p) and rt34.rows.size() == 2, "ReplayTheatre loads JSONL rows")
+	var fow_snap := rt34.build_display_snapshot(rt34.rows[0])
+	_check((fow_snap.get("tracks", {}) as Dictionary).is_empty(), "ReplayTheatre FOW mode keeps unseen opfor hidden")
+	rt34.toggle_vision_mode()
+	var true_snap := rt34.build_display_snapshot(rt34.rows[0])
+	_check((true_snap.get("tracks", {}) as Dictionary).has("opfor_corvette"), "ReplayTheatre TRUE mode exposes full fleet ground truth")
+	rt34.cycle_subject()
+	_check(rt34.subject_ship_id == "opfor_corvette", "ReplayTheatre cycles active ship subject")
+	rt34.seek_index(1)
+	_check(rt34.current_idx == 1, "ReplayTheatre timeline scrubber seeks exact frame")
+	rt34.queue_free()
+	mm34.queue_free()
+	if FileAccess.file_exists(trace_p):
+		DirAccess.remove_absolute(trace_p)
+
 	await process_frame
 	fv.queue_free()

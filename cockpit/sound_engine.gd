@@ -95,6 +95,22 @@ func get_bus_names() -> Array[String]:
 	return out
 
 
+func set_bus_volume_linear(bus_name: String, linear: float) -> void:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		return
+	var clamped := clampf(linear, 0.0, 1.5)
+	AudioServer.set_bus_volume_db(idx, linear_to_db(clamped) if clamped > 0.001 else -60.0)
+
+
+func get_bus_volume_linear(bus_name: String) -> float:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		return 1.0
+	var db := AudioServer.get_bus_volume_db(idx)
+	return 0.0 if db <= -59.0 else db_to_linear(db)
+
+
 func _bridge_pressure_kpa(snapshot: Dictionary) -> float:
 	var comps: Variant = snapshot.get("compartments")
 	if not (comps is Dictionary):
