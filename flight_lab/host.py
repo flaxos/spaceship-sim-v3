@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--crew", action="store_true", help="enforce separate sessions per seat")
     parser.add_argument("--ceiling", type=float, default=1.0)
     parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--comms-delay", action="store_true", help="enable distance-scaled comms light delay and planetoid occlusion")
     parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http", help="advisory ShipOS ask provider")
     parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini", help="Antigravity SDK backend")
     parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
@@ -59,6 +60,7 @@ def main():
             join_token=token,
             hull_id=args.hull,
             sector_save_path=args.sector_save,
+            comms_delay=args.comms_delay,
         )
 
     nl_translator = create_nl_translator(

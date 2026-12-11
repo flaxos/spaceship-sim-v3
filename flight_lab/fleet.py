@@ -10,9 +10,10 @@ from .gravity import gravity_accel
 from .hulls import load_hull, validate_scenario_capabilities
 from .motion import ZERO, Motion, add, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .nl_bridge import translate_intent
+from .pdc import PdcBattery
 from .policy import CommandPolicy, forward_boresight
 from .sector import SectorController
-from .sensors import SensorSuite, ship_emission
+from .sensors import VALID_IFF_MODES, SensorSuite, ship_emission
 from .shipos import HELP_TEXT, format_status
 from .standby import EngineeringStandby
 from .stations import StationManager
@@ -145,6 +146,12 @@ class ShipActor:
         if ship_cfg.get("sensor_mode"):
             self.sensors.set_mode(ship_cfg["sensor_mode"])
         self.policy = CommandPolicy()
+        self.pdc = PdcBattery(int(self.systems.hardpoints.get("pd_turrets", 1)))
+        self.iff_mode = str(ship_cfg.get("iff_mode", "COALITION")).upper()
+        if self.iff_mode not in VALID_IFF_MODES:
+            self.iff_mode = "COALITION"
+        self.iff_code = str(ship_cfg.get("iff_code", self.ship_id.upper()))
+        self.iff_compromised = False
         self.eng_standby = EngineeringStandby()
         self.chat_log = []
         self.chat_seq = 0
@@ -212,6 +219,9 @@ class ShipActor:
             "up_world": list(rotate(self.motion.q, (0.0, 0.0, 1.0))),
             "mass_kg": self.systems.mass_kg,
             "emission": ship_emission(self.systems, self.delivered, self.sensors.mode, ping_active=(self.sensors.ping_active_ticks > 0)),
+            "jammer_active": self.systems.jammer_active(),
+            "iff_mode": self.iff_mode,
+            "iff_code": self.iff_code,
             "subsystems": self.subsystems,
         }
 
@@ -306,6 +316,7 @@ class ShipActor:
         })
         dv = -self.systems.railgun_recoil_ns / max(1.0, self.systems.mass_kg)
         self.motion.velocity = add(self.motion.velocity, scale(fwd, dv))
+        self.iff_compromised = True
         events.append(self.event(tick, "railgun_fired", session=session, seat=seat, extra={"slug_id": slug_id}))
         return None
 
@@ -359,6 +370,7 @@ class ShipActor:
         else:
             world.outbound_salvos.append(salvo)
         events.append(self.event(tick, "torpedo_launched", session=session, seat=seat, extra={"salvo_id": sid, "target_id": tid}))
+        self.iff_compromised = True
         return None
 
     def apply_incoming_hit(self, tick, damage, *, targeted=False, preferred_subsystem=None, label="Salvo impact", events=()):
@@ -528,6 +540,33 @@ class ShipActor:
                 return self.fire_forward_railgun(tick, session, "ops", ev_out, world)
             elif action == "launch_torpedo":
                 return self.launch_forward_torpedo(tick, session, "ops", params.get("target_id"), ev_out, world)
+            elif action == "set_pdc_mode":
+                mode = self.pdc.set_mode(params["mode"])
+                self.add_alert(tick, "INFO", "pdc_mode", f"PDC battery mode -> {mode}")
+                ev_out.append(self.event(tick, "pdc_mode_changed", session=session, seat="ops", extra={"pdc_mode": mode}))
+            elif action == "set_jammer":
+                self.systems.jammer_enabled = bool(params["enabled"])
+                refresh_cb()
+                self.add_alert(
+                    tick,
+                    "INFO",
+                    "jammer_toggled",
+                    "EM/IR Jammer ACTIVE (1.2 MW)" if self.systems.jammer_enabled else "EM/IR Jammer OFF",
+                )
+                ev_out.append(self.event(tick, "jammer_changed", session=session, seat="ops", extra={"jammer_enabled": self.systems.jammer_enabled}))
+            elif action == "set_iff":
+                mode = str(params["mode"]).upper()
+                if mode not in VALID_IFF_MODES:
+                    return f"unknown_iff_mode:{mode}"
+                self.iff_mode = mode
+                if params.get("code") is not None:
+                    raw_code = str(params["code"]).strip()[:24]
+                    if raw_code:
+                        self.iff_code = raw_code
+                self.iff_compromised = False
+                refresh_cb()
+                self.add_alert(tick, "INFO", "iff_changed", f"IFF transponder -> {self.iff_mode} ({self.iff_code})")
+                ev_out.append(self.event(tick, "iff_changed", session=session, seat="ops", extra={"iff_mode": self.iff_mode, "iff_code": self.iff_code}))
             elif action == "fleet_order":
                 target_ship_id = params.get("ship_id")
                 order = str(params.get("order", "MANUAL")).upper()
@@ -543,20 +582,31 @@ class ShipActor:
                 if ally.pilot.owner is not None and order != "MANUAL":
                     return "wingman_helm_claimed"
                 target_id = params.get("target_id") or (self.ship_id if order == "ESCORT" else world.primary_target_id(ally))
-                if order == "MANUAL":
-                    ally.fleet_order = "MANUAL"
-                    ally.fleet_order_target = None
-                    ally.assist.abort("fleet_order_manual")
-                else:
-                    mode = "DOCK_ALIGN" if order == "DOCK" else "GOTO_TARGET"
+                if order != "MANUAL":
                     tr = ally.tracks.get(target_id)
                     if tr is None or tr.get("lost"):
                         return "target_lost"
-                    ally.fleet_order = order
-                    ally.fleet_order_target = target_id
-                    ally.assist.engage(mode, target_id, max_ticks=0)
-                ally.add_alert(tick, "INFO", "fleet_order", f"Wingman order {order} -> {ally.fleet_order_target or 'MANUAL'}")
-                ev_out.append(ally.event(tick, "fleet_order_changed", session=session, seat="ops", extra={"order": order, "target_id": ally.fleet_order_target}))
+                if world.comms_delay:
+                    world.enqueue_comms(
+                        "fleet_order",
+                        self.ship_id,
+                        ally.ship_id,
+                        {"order": order, "target_id": target_id, "session": session},
+                        summary=f"ORDER {ally.ship_id.upper()} -> {order}",
+                        events=ev_out,
+                    )
+                else:
+                    if order == "MANUAL":
+                        ally.fleet_order = "MANUAL"
+                        ally.fleet_order_target = None
+                        ally.assist.abort("fleet_order_manual")
+                    else:
+                        mode = "DOCK_ALIGN" if order == "DOCK" else "GOTO_TARGET"
+                        ally.fleet_order = order
+                        ally.fleet_order_target = target_id
+                        ally.assist.engage(mode, target_id, max_ticks=0)
+                    ally.add_alert(tick, "INFO", "fleet_order", f"Wingman order {order} -> {ally.fleet_order_target or 'MANUAL'}")
+                    ev_out.append(ally.event(tick, "fleet_order_changed", session=session, seat="ops", extra={"order": order, "target_id": ally.fleet_order_target}))
             elif action == "launch_countermeasure":
                 if self.systems.cm_ammo <= 0:
                     return "out_of_countermeasures"
@@ -756,7 +806,13 @@ class ShipActor:
         evade_rcs, pol_events, target_hits = self.policy.step(
             DT, self.motion, self.systems, self.sensors, self.tracks,
             self.salvos, world.countermeasures, bore_aligned=bore_aligned, engage_range_m=engage_range,
-            faction=self.faction,
+            faction=self.faction, pdc_battery=self.pdc,
+        )
+        pdc_events, pdc_projectiles = self.pdc.step(
+            DT, tick, self.motion, self.systems, self.subsystems, self.policy,
+            self.tracks, self.salvos, ship_id=self.ship_id, faction=self.faction,
+            seed=self.seed, target_subsystem=self.target_subsystem,
+            gravity_sources=world.gravity_sources,
         )
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
@@ -764,6 +820,14 @@ class ShipActor:
             self.refresh_tracks(tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
         for pe in pol_events:
             events.append(self.event(tick, pe["reason"], extra=pe))
+        for pe in pdc_events:
+            events.append(self.event(tick, pe["reason"], extra=pe))
+            if pe["reason"] == "pdc_strafe":
+                self.iff_compromised = True
+        for proj in pdc_projectiles:
+            world.proj_seq += 1
+            proj["id"] = f"pdc_{world.proj_seq}"
+            world.projectiles.append(proj)
         for hit in target_hits:
             if hit.get("action") == "fire_forward":
                 self.fire_forward_railgun(tick, self.policy.authorizer, "ops", events, world)
@@ -902,6 +966,8 @@ class ShipActor:
             reasons.append("comp_fire")
         if comp_summary["breach_count"] > 0 and "hull_breach" not in reasons:
             reasons.append("hull_breach")
+        if self.pdc.blind_arc_active and "pdc_blind_arc" not in reasons:
+            reasons.append("pdc_blind_arc")
 
         impact_ev = self.docking.evaluate(self.motion)
         if impact_ev:
@@ -977,6 +1043,18 @@ class ShipActor:
                 out.append(list(p["position_m"]))
             elif self.systems.sensors_online and norm(sub(tuple(p["position_m"]), self.motion.position)) <= max_vis:
                 out.append(list(p["position_m"]))
+        return out
+
+    def _visible_projectile_kinds(self, projectiles):
+        max_vis = max(6500.0, 4500.0 * (3.0 if self.sensors.mode == "ACTIVE" else 1.0) * max(0.2, self.sensors.health))
+        out = []
+        for p in projectiles:
+            if not p.get("active", True):
+                continue
+            if p.get("owner_ship") == self.ship_id:
+                out.append(str(p.get("kind", "slug")))
+            elif self.systems.sensors_online and norm(sub(tuple(p["position_m"]), self.motion.position)) <= max_vis:
+                out.append(str(p.get("kind", "slug")))
         return out
 
     def _visible_cms(self, countermeasures):
@@ -1076,11 +1154,17 @@ class ShipActor:
             "sensor_health": self.sensors.health,
             "sensor_ping_ticks": self.sensors.ping_active_ticks,
             "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
+            "unmasked_ids": sorted(self.sensors.unmasked_ids),
             "target_subsystem": self.target_subsystem,
+            "iff_mode": self.iff_mode,
+            "iff_code": self.iff_code,
+            "iff_compromised": self.iff_compromised,
+            "pdc": self.pdc.export_state(),
             "ir_signature_kw": self.systems.ir_signature_kw(self.delivered) + (22.0 if self.sensors.ping_active_ticks > 0 else 0.0),
             "tracks": self.tracks,
             "salvos": self._visible_salvos(world),
             "projectiles": self._visible_projectiles(world.projectiles),
+            "projectile_kinds": self._visible_projectile_kinds(world.projectiles),
             "boresight_target_id": bore_tid,
             "boresight_err_deg": bore_err_deg,
             "boresight_aligned": bore_aligned,
@@ -1094,8 +1178,14 @@ class ShipActor:
             "berth_ids": list(self.sector.berth_ids),
             "fleet_order": self.fleet_order,
             "fleet_order_target": self.fleet_order_target,
+            "iff_mode": self.iff_mode,
+            "iff_code": self.iff_code,
+            "iff_compromised": bool(self.iff_compromised),
+            "comms_delay": bool(world.comms_delay),
+            "pending_comms": world.visible_comms_for(self.ship_id),
         }
         snap.update(self.systems.snapshot_dict())
+        snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
         snap.update(self.docking.snapshot_dict())
         snap.update(self.tether.snapshot_dict())
@@ -1125,6 +1215,7 @@ class ShipActor:
             "rcs_health": self.systems.rcs_health,
             "hud_bus_online": self.systems.hud_bus_online,
             "sensors_online": self.systems.sensors_online,
+            "jammer_enabled": self.systems.jammer_enabled,
             "sas_enabled": self.systems.sas_enabled,
             "overdrive": self.systems.overdrive,
             "bus_split": dict(self.systems.bus_split),
@@ -1137,7 +1228,12 @@ class ShipActor:
             "sensor_mode": self.sensors.mode,
             "sensor_ping_ticks": self.sensors.ping_active_ticks,
             "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
+            "unmasked_ids": sorted(self.sensors.unmasked_ids),
             "target_subsystem": self.target_subsystem,
+            "iff_mode": self.iff_mode,
+            "iff_code": self.iff_code,
+            "iff_compromised": self.iff_compromised,
+            "pdc": self.pdc.export_state(),
             "banks": {k: b.status for k, b in self.systems.banks.items()},
             "subsystems": {k: {"health": n.health, "status": n.status} for k, n in self.subsystems.nodes.items()},
             "compartments": self.compartments.export_state(),
@@ -1210,6 +1306,7 @@ class ShipActor:
         self.systems.rcs_health = float(data.get("rcs_health", 1.0))
         self.systems.hud_bus_online = bool(data.get("hud_bus_online", True))
         self.systems.sensors_online = bool(data.get("sensors_online", True))
+        self.systems.jammer_enabled = bool(data.get("jammer_enabled", False))
         self.systems.sas_enabled = bool(data.get("sas_enabled", True))
         self.systems.overdrive = bool(data.get("overdrive", False))
         self.systems.crew_stress = float(data.get("crew_stress", 0.0))
@@ -1242,6 +1339,18 @@ class ShipActor:
             self.sensors.ping_active_ticks = int(data["sensor_ping_ticks"])
         if "sensor_ping_cooldown_ticks" in data:
             self.sensors.ping_cooldown_ticks = int(data["sensor_ping_cooldown_ticks"])
+        if "unmasked_ids" in data:
+            self.sensors.unmasked_ids = {str(x) for x in data["unmasked_ids"]}
+        if "iff_mode" in data:
+            m = str(data["iff_mode"]).upper()
+            if m in VALID_IFF_MODES:
+                self.iff_mode = m
+        if "iff_code" in data:
+            self.iff_code = str(data["iff_code"])
+        if "iff_compromised" in data:
+            self.iff_compromised = bool(data["iff_compromised"])
+        if isinstance(data.get("pdc"), dict):
+            self.pdc.restore_state(data["pdc"])
         if "target_subsystem" in data:
             self.target_subsystem = data["target_subsystem"]
         self.subsystems = SubsystemSet(seed=self.seed, initial=data.get("subsystems"))

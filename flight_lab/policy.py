@@ -81,7 +81,7 @@ class CommandPolicy:
         self.last_status = f"authorized:{upper.lower()}"
         return True, self.last_status
 
-    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False, engage_range_m=3200.0, faction=None):
+    def step(self, dt, motion, systems, sensors, tracks, salvor_list, countermeasures=(), *, bore_aligned=False, engage_range_m=3200.0, faction=None, pdc_battery=None):
         """Evaluate active policy & countermeasure spoofs -> (evade_rcs_body, events, target_damage_dealt)."""
         evade_rcs = ZERO
         events = []
@@ -115,8 +115,8 @@ class CommandPolicy:
             self.last_status = "silent_passive"
             return ZERO, events, target_hits
 
-        # Point defense against incoming hostile salvos when policy permits
-        if self.policy in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
+        # Legacy point-defense path when caller runs CommandPolicy standalone without PdcBattery
+        if pdc_battery is None and self.policy in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
             incoming = [s for s in salvor_list if s.get("active", True)]
             incoming.sort(key=lambda s: norm(sub(s["position_m"], motion.position)))
             if incoming and self.pd_cooldown_ticks == 0:

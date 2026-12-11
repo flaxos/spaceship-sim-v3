@@ -83,6 +83,8 @@ class ShipSystems:
     hud_bus_online: bool = True
     sensors_online: bool = True
     rcs_health: float = 1.0
+    jammer_enabled: bool = False
+    jammer_mw: float = 1.2
     pd_capacitor_mj: float = 12.0
     pd_capacitor_max_mj: float = 12.0
     pd_ammo: int = 24
@@ -138,8 +140,13 @@ class ShipSystems:
     def rcs_s_equiv(self):
         return (self.rcs_fuel_kg * self.rcs_ve) / self.rcs_max_n
 
+    def jammer_active(self) -> bool:
+        reactor_mw = self.reactor_max_mw * self.reactor_cap * self.reactor_health
+        return bool(self.jammer_enabled and self.sensors_online and reactor_mw >= (self.avionics_mw + self.jammer_mw * 0.5))
+
     def bus_mw(self, key):
-        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap * self.reactor_health - self.avionics_mw)
+        jam_draw = self.jammer_mw if self.jammer_active() else 0.0
+        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap * self.reactor_health - self.avionics_mw - jam_draw)
         total_w = sum(max(0.0, self.bus_split.get(k, 0.0)) for k in VALID_BUS_KEYS)
         if total_w <= 0.0:
             return 0.0
@@ -260,7 +267,8 @@ class ShipSystems:
         rad_excess = max(0.0, self.drive_temp_k - self.ambient_k)
         rad_kw = rad_excess * (0.28 if self.radiator_deployed else 0.012)
         idle_kw = 0.8 * self.reactor_cap * (1.0 if self.radiator_deployed else 0.35)
-        return round(plume_kw + rad_kw + idle_kw, 3)
+        jam_kw = 18.0 if self.jammer_active() else 0.0
+        return round(plume_kw + rad_kw + idle_kw + jam_kw, 3)
 
     def set_radiator_deploy(self, deployed):
         self.radiator_deployed = bool(deployed)
@@ -369,6 +377,9 @@ class ShipSystems:
             "overdrive": self.overdrive,
             "hud_bus_online": self.hud_bus_online,
             "sensors_online": self.sensors_online,
+            "jammer_enabled": bool(self.jammer_enabled),
+            "jammer_active": bool(self.jammer_active()),
+            "jammer_mw": float(self.jammer_mw),
             "sas_enabled": self.sas_enabled,
             "accel_g": self.last_accel_g,
             "max_safe_g": self.max_safe_g,

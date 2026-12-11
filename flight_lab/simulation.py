@@ -10,6 +10,7 @@ from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity
 from .motion import ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .scenarios import load_scenario
+from .sensors import ship_emission
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
 from .subsystems import SubsystemSet
 from .wire import VERSION_V2
@@ -31,7 +32,7 @@ class Simulation:
 
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
                  epoch=None, solo_mode=True, join_token=None, hull_id=None,
-                 sector_save_path=None, translator=None):
+                 sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0):
         self.manifest = load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
         self.seed = int(self.manifest["seed"] if seed is None else seed)
@@ -42,6 +43,10 @@ class Simulation:
         self.translator = translator
         self.defer_async_nl = False
         self.pending_nl_jobs = []
+        self.comms_delay = bool(comms_delay)
+        self.comms_scale_mps = max(100.0, float(comms_scale_mps))
+        self.comms_seq = 0
+        self.pending_comms = []
         self.tick = 0
 
         self.gravity_sources = [GravitySource.from_dict(g) for g in self.manifest.get("gravity_sources", ())]
@@ -303,7 +308,130 @@ class Simulation:
         salvo["velocity_mps"] = list(new_vel)
         return True
 
+    def _resolve_comms_pos(self, endpoint_id):
+        if endpoint_id in self.ships:
+            return self.ships[endpoint_id].motion.position
+        ent = self.find_entity(endpoint_id)
+        if ent is not None and ent.get("position_m") is not None:
+            return tuple(float(x) for x in ent["position_m"])
+        return None
+
+    def enqueue_comms(self, kind, from_ship_id, to_ship_id, payload, *, summary, events=None):
+        self.comms_seq += 1
+        src_pos = self._resolve_comms_pos(from_ship_id)
+        dst_pos = self._resolve_comms_pos(to_ship_id)
+        dist_m = norm(sub(dst_pos, src_pos)) if (src_pos is not None and dst_pos is not None) else 0.0
+        delay_ticks = max(12, int(round((dist_m / self.comms_scale_mps) * HZ)))
+        occ = bool(
+            self.gravity_sources and src_pos is not None and dst_pos is not None
+            and segment_occluded_by_gravity(src_pos, dst_pos, self.gravity_sources) is not None
+        )
+        pkt = {
+            "id": f"tx_{self.comms_seq}",
+            "kind": kind,
+            "from_ship": from_ship_id,
+            "to_ship": to_ship_id,
+            "payload": dict(payload),
+            "summary": str(summary)[:80],
+            "sent_tick": int(self.tick),
+            "deliver_tick": int(self.tick + delay_ticks),
+            "eta_ticks": int(delay_ticks),
+            "occluded": occ,
+        }
+        self.pending_comms.append(pkt)
+        src_ship = self.ships.get(from_ship_id)
+        if src_ship is not None:
+            src_ship.add_alert(
+                self.tick,
+                "INFO",
+                "comms_queued",
+                f"TX {pkt['id']} queued -> {to_ship_id.upper()} ({delay_ticks / float(HZ):.1f}s{' OCC' if occ else ''})",
+            )
+            if isinstance(events, list):
+                events.append(src_ship.event(self.tick, "comms_queued", extra={
+                    "comms_id": pkt["id"], "kind": kind, "to_ship": to_ship_id, "delay_ticks": delay_ticks, "occluded": occ,
+                }))
+        return pkt
+
+    def visible_comms_for(self, ship_id):
+        out = []
+        for pkt in self.pending_comms:
+            if pkt["from_ship"] == ship_id or pkt["to_ship"] == ship_id:
+                out.append({
+                    "id": pkt["id"],
+                    "kind": pkt["kind"],
+                    "from_ship": pkt["from_ship"],
+                    "to_ship": pkt["to_ship"],
+                    "summary": pkt["summary"],
+                    "eta_ticks": int(pkt["eta_ticks"]),
+                    "eta_s": round(float(pkt["eta_ticks"]) / float(HZ), 1),
+                    "occluded": bool(pkt["occluded"]),
+                })
+        return out
+
+    def _step_comms(self, events):
+        if not self.pending_comms:
+            return
+        remaining = []
+        for pkt in self.pending_comms:
+            src_pos = self._resolve_comms_pos(pkt["from_ship"])
+            dst_pos = self._resolve_comms_pos(pkt["to_ship"])
+            occ = bool(
+                self.gravity_sources and src_pos is not None and dst_pos is not None
+                and segment_occluded_by_gravity(src_pos, dst_pos, self.gravity_sources) is not None
+            )
+            pkt["occluded"] = occ
+            pkt["eta_ticks"] = max(0, int(pkt["deliver_tick"]) - int(self.tick))
+            if self.tick >= int(pkt["deliver_tick"]) and not occ:
+                kind = pkt["kind"]
+                payload = pkt["payload"]
+                src_ship = self.ships.get(pkt["from_ship"])
+                dst_ship = self.ships.get(pkt["to_ship"])
+                if kind in ("chat", "relay_chat"):
+                    if dst_ship is not None and dst_ship.ship_id != pkt["from_ship"]:
+                        dst_ship.chat_seq += 1
+                        dst_ship.chat_log.append({
+                            "id": dst_ship.chat_seq,
+                            "tick": self.tick,
+                            "session": payload.get("session"),
+                            "seat": payload.get("seat", "comms"),
+                            "text": f"[{pkt['from_ship'].upper()}] {payload.get('text', '')}",
+                        })
+                        if len(dst_ship.chat_log) > 24:
+                            dst_ship.chat_log.pop(0)
+                        events.append(dst_ship.event(self.tick, "comms_delivered", extra={
+                            "comms_id": pkt["id"], "kind": kind, "from_ship": pkt["from_ship"], "text": payload.get("text", ""),
+                        }))
+                    if src_ship is not None:
+                        events.append(src_ship.event(self.tick, "comms_delivered", extra={
+                            "comms_id": pkt["id"], "kind": kind, "to_ship": pkt["to_ship"],
+                        }))
+                elif kind == "fleet_order" and dst_ship is not None:
+                    order = str(payload.get("order", "MANUAL")).upper()
+                    target_id = payload.get("target_id")
+                    if dst_ship.pilot.owner is None or order == "MANUAL":
+                        if order == "MANUAL":
+                            dst_ship.fleet_order = "MANUAL"
+                            dst_ship.fleet_order_target = None
+                            dst_ship.assist.abort("fleet_order_manual")
+                        else:
+                            mode = "DOCK_ALIGN" if order == "DOCK" else "GOTO_TARGET"
+                            dst_ship.fleet_order = order
+                            dst_ship.fleet_order_target = target_id
+                            dst_ship.assist.engage(mode, target_id, max_ticks=0)
+                        dst_ship.add_alert(self.tick, "INFO", "fleet_order", f"Delayed C2 order {order} -> {dst_ship.fleet_order_target or 'MANUAL'}")
+                        events.append(dst_ship.event(self.tick, "fleet_order_changed", session=payload.get("session"), seat="ops", extra={
+                            "order": order, "target_id": dst_ship.fleet_order_target,
+                        }))
+                    events.append(dst_ship.event(self.tick, "comms_delivered", extra={
+                        "comms_id": pkt["id"], "kind": kind, "order": order,
+                    }))
+            else:
+                remaining.append(pkt)
+        self.pending_comms = remaining
+
     def _step_environment(self, events):
+        self._step_comms(events)
         living_ships = tuple(self.ships.values())
         for c in self.contacts:
             ai_acc = ZERO
@@ -424,7 +552,15 @@ class Simulation:
             c_pos = tuple(c["position_m"])
             dist_m = norm(sub(c_pos, target_ship.motion.position))
             los_ok = not self.gravity_sources or segment_occluded_by_gravity(c_pos, target_ship.motion.position, self.gravity_sources) is None
-            if los_ok and dist_m <= min(2300.0, ir_detect_m):
+            target_em = ship_emission(target_ship.systems, target_ship.delivered, target_ship.sensors.mode, ping_active=(target_ship.sensors.ping_active_ticks > 0))
+            iff_deceived = (
+                target_ship.iff_mode in ("MERCHANT", "CUSTOM")
+                and not target_ship.iff_compromised
+                and not target_ship.systems.jammer_active()
+                and dist_m > 1200.0
+                and target_em < 1.65
+            )
+            if los_ok and not iff_deceived and dist_m <= min(2300.0, ir_detect_m):
                 if self.hostile_cooldown > 0:
                     self.hostile_cooldown -= 1
                 else:
@@ -509,14 +645,21 @@ class Simulation:
                     events.append(owner_ship.event(self.tick, "projectile_surface_impact", extra={"slug_id": p["id"], "body_id": body.id}))
                     continue
 
+            if p.get("kind") == "pdc_tracer" or float(p.get("damage", 0.0)) <= 0.0:
+                if p["ttl"] <= 0:
+                    p["active"] = False
+                continue
+
             hit_done = False
+            hit_rad = 45.0 if p.get("kind") == "pdc_round" else 55.0
+            hit_label = f"PDC strafe ({owner_ship.ship_id})" if p.get("kind") == "pdc_round" else f"Railgun impact ({owner_ship.ship_id})"
             for c in self.contacts:
                 subs = c.get("subsystems")
                 if not (c.get("hostile") and subs and not subs.mission_kill()):
                     continue
                 c_pos = tuple(c["position_m"])
                 t = clamp(dot(sub(c_pos, prev_pos), seg) / max(1e-9, seg_sq), 0.0, 1.0)
-                if norm(sub(c_pos, add(prev_pos, scale(seg, t)))) <= 55.0:
+                if norm(sub(c_pos, add(prev_pos, scale(seg, t)))) <= hit_rad:
                     p["active"] = False
                     hit_done = True
                     self._apply_contact_hit(
@@ -530,12 +673,12 @@ class Simulation:
                     if target.ship_id == owner_ship.ship_id or target.faction == owner_faction or target.subsystems.mission_kill():
                         continue
                     t = clamp(dot(sub(target.motion.position, prev_pos), seg) / max(1e-9, seg_sq), 0.0, 1.0)
-                    if norm(sub(target.motion.position, add(prev_pos, scale(seg, t)))) <= 55.0:
+                    if norm(sub(target.motion.position, add(prev_pos, scale(seg, t)))) <= hit_rad:
                         p["active"] = False
                         hit_key, hit_node = target.apply_incoming_hit(
                             self.tick, p["damage"], targeted=True,
                             preferred_subsystem=p.get("target_subsystem"),
-                            label=f"Railgun impact ({owner_ship.ship_id})", events=events,
+                            label=hit_label, events=events,
                         )
                         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
                             "target_id": target.ship_id, "subsystem": hit_key, "status": hit_node["status"],
@@ -980,6 +1123,31 @@ class Simulation:
                 if len(ship.chat_log) > 24:
                     ship.chat_log.pop(0)
                 events.append(ship.event(self.tick, "chat", session=act["session"], seat=act["seat"], extra={"text": act["text"]}))
+                if self.comms_delay:
+                    peers = [
+                        other.ship_id for other in self.ships.values()
+                        if other.ship_id != ship.ship_id and other.faction == ship.faction
+                    ]
+                    if peers:
+                        for dst_id in peers:
+                            self.enqueue_comms(
+                                "chat",
+                                ship.ship_id,
+                                dst_id,
+                                {"session": act["session"], "seat": act["seat"], "text": act["text"]},
+                                summary=f"CHAT -> {dst_id.upper()}",
+                                events=events,
+                            )
+                    elif ship.sector.berth_ids:
+                        dst_id = ship.docking.berth.id if ship.docking.berth else ship.sector.berth_ids[0]
+                        self.enqueue_comms(
+                            "relay_chat",
+                            ship.ship_id,
+                            dst_id,
+                            {"session": act["session"], "seat": act["seat"], "text": act["text"]},
+                            summary=f"RELAY -> {dst_id.upper()}",
+                            events=events,
+                        )
             elif kind == "phrase_draft":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 line = act["line"]
@@ -1164,6 +1332,10 @@ class Simulation:
             "salvo_seq": self.salvo_seq,
             "cm_seq": self.cm_seq,
             "npc_hit_seq": self.npc_hit_seq,
+            "comms_delay": self.comms_delay,
+            "comms_scale_mps": self.comms_scale_mps,
+            "comms_seq": self.comms_seq,
+            "pending_comms": [dict(pkt, payload=dict(pkt["payload"])) for pkt in self.pending_comms],
             "contacts": [
                 {
                     "id": c["id"], "position_m": list(c["position_m"]), "velocity_mps": list(c["velocity_mps"]),
@@ -1196,6 +1368,8 @@ class Simulation:
             solo_mode=solo_mode,
             join_token=join_token,
             hull_id=data.get("hull_id") if not data.get("ships") else None,
+            comms_delay=bool(data.get("comms_delay", False)),
+            comms_scale_mps=float(data.get("comms_scale_mps", 15000.0)),
         )
         sim.tick = int(data.get("tick", 0))
         sim.finished = bool(data.get("finished", False))
@@ -1205,6 +1379,9 @@ class Simulation:
         sim.salvo_seq = int(data.get("salvo_seq", 0))
         sim.cm_seq = int(data.get("cm_seq", 0))
         sim.npc_hit_seq = int(data.get("npc_hit_seq", 0))
+        sim.comms_seq = int(data.get("comms_seq", 0))
+        if isinstance(data.get("pending_comms"), list):
+            sim.pending_comms = [dict(pkt, payload=dict(pkt.get("payload", {}))) for pkt in data["pending_comms"]]
         for saved_c in data.get("contacts", ()):
             live_c = sim._find_contact(saved_c["id"])
             if live_c:

@@ -5,6 +5,9 @@ from .gravity import segment_occluded_by_gravity
 from .motion import ZERO, add, clamp, norm, scale, sub
 
 
+VALID_IFF_MODES = frozenset({"DARK", "MERCHANT", "COALITION", "CUSTOM"})
+
+
 def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE", ping_active=False):
     """Map ship thermal/radar output into SensorSuite's detection multiplier [0.35, 2.5]."""
     if ping_active:
@@ -12,10 +15,12 @@ def ship_emission(systems, delivered_drive=0.0, sensor_mode="PASSIVE", ping_acti
     ir_kw = systems.ir_signature_kw(delivered_drive)
     if sensor_mode == "ACTIVE":
         base = max(2.0, 0.85 + ir_kw * 0.08)
-    elif not systems.radiator_deployed and delivered_drive <= 0.01:
+    elif not systems.radiator_deployed and delivered_drive <= 0.01 and not systems.jammer_active():
         base = 0.35
     else:
         base = 0.85 + ir_kw * 0.08
+    if systems.jammer_active():
+        base = max(base, 2.1)
     return clamp(base, 0.35, 2.5)
 
 
@@ -27,6 +32,7 @@ class SensorSuite:
         self.tracks = {}
         self.ping_active_ticks = 0
         self.ping_cooldown_ticks = 0
+        self.unmasked_ids = set()
 
     def start_ping(self, active_ticks=180, cooldown_ticks=300):
         self.ping_active_ticks = max(1, int(active_ticks))
@@ -61,6 +67,8 @@ class SensorSuite:
         base = 900.0 + sig_kw * 140.0
         if self.ping_active_ticks > 0:
             base = max(base, 9500.0)
+        elif systems.jammer_active():
+            base = max(base, 7200.0)
         elif self.mode == "ACTIVE":
             base = max(base, 5500.0)
         return clamp(base, 450.0, 12000.0)
@@ -86,8 +94,17 @@ class SensorSuite:
             # while solid gravity bodies still mask direct line of sight cleanly.
             is_nav_aid = contact.get("kind") in ("beacon", "berth")
             occluded = segment_occluded_by_gravity(ship_pos, cpos, gravity_sources) is not None
+            iff_mode = str(contact.get("iff_mode", "COALITION")).upper()
+            iff_code = str(contact.get("iff_code", ""))
+            true_hostile = bool(contact.get("hostile", False))
+            spoofable = (not is_nav_aid) and iff_mode in ("MERCHANT", "CUSTOM")
+            jam_on = bool(contact.get("jammer_active", False))
 
             if eff > 0.05 and not occluded and not is_nav_aid and dist_m > detect_range and dist_m <= bearing_range:
+                if spoofable and (self.ping_active_ticks > 0 or emission >= 1.65 or jam_on):
+                    self.unmasked_ids.add(cid)
+                unmasked = (not spoofable) or (cid in self.unmasked_ids)
+                shown_hostile = true_hostile if unmasked else False
                 rel = sub(cpos, ship_pos)
                 raw_dir = scale(rel, 1.0 / max(1e-6, dist_m))
                 jitter = self._noise_vec(tick, idx + 31, max(0.0, (1.0 - eff) * 0.14))
@@ -108,12 +125,19 @@ class SensorSuite:
                     "velocity_mps": list(ZERO),
                     "uncertainty_m": 9999.0,
                     "range_m": None,
-                    "hostile": bool(contact.get("hostile", False)),
+                    "hostile": shown_hostile,
+                    "jammed": False,
+                    "iff_mode": iff_mode,
+                    "iff_code": iff_code,
+                    "iff_unmasked": bool(unmasked),
+                    "classification": iff_mode if not unmasked else ("SPOOFED_HOSTILE" if (spoofable and true_hostile) else ("HOSTILE" if true_hostile else iff_mode)),
                     "subsystems": None,
                 }
                 continue
 
             if eff <= 0.05 or occluded or (not is_nav_aid and dist_m > detect_range):
+                unmasked = (not spoofable) or (cid in self.unmasked_ids)
+                shown_hostile = true_hostile if unmasked else False
                 tracks[cid] = {
                     "id": cid,
                     "kind": contact.get("kind", "contact"),
@@ -125,10 +149,20 @@ class SensorSuite:
                     "velocity_mps": list(ZERO),
                     "uncertainty_m": 9999.0,
                     "range_m": None,
-                    "hostile": bool(contact.get("hostile", False)),
+                    "hostile": shown_hostile,
+                    "jammed": False,
+                    "iff_mode": iff_mode,
+                    "iff_code": iff_code,
+                    "iff_unmasked": bool(unmasked),
+                    "classification": "NAV_AID" if is_nav_aid else (iff_mode if not unmasked else ("HOSTILE" if true_hostile else iff_mode)),
                     "subsystems": None,
                 }
                 continue
+
+            if spoofable and (self.ping_active_ticks > 0 or dist_m <= 1200.0 or emission >= 1.65 or jam_on):
+                self.unmasked_ids.add(cid)
+            unmasked = (not spoofable) or (cid in self.unmasked_ids)
+            shown_hostile = true_hostile if unmasked else False
 
             if self.ping_active_ticks > 0 and eff >= 0.50:
                 quality = "LOCKED"
@@ -153,6 +187,13 @@ class SensorSuite:
                         vel_noise = max(vel_noise, 8.0)
                         break
 
+            jammed = False
+            if not is_nav_aid and jam_on and not (self.ping_active_ticks > 0 and dist_m <= 2500.0):
+                quality = "COARSE"
+                unc_m = max(unc_m, 140.0 + dist_m * 0.035)
+                vel_noise = max(vel_noise, 14.0)
+                jammed = True
+
             est_pos = add(cpos, self._noise_vec(tick, idx, unc_m))
             est_vel = add(cvel, self._noise_vec(tick, idx + 17, vel_noise))
             tracks[cid] = {
@@ -166,7 +207,12 @@ class SensorSuite:
                 "velocity_mps": list(est_vel),
                 "uncertainty_m": unc_m,
                 "range_m": norm(sub(est_pos, ship_pos)),
-                "hostile": bool(contact.get("hostile", False)),
+                "hostile": shown_hostile,
+                "jammed": jammed,
+                "iff_mode": iff_mode,
+                "iff_code": iff_code,
+                "iff_unmasked": bool(unmasked),
+                "classification": "NAV_AID" if is_nav_aid else (iff_mode if not unmasked else ("SPOOFED_HOSTILE" if (spoofable and true_hostile) else ("HOSTILE" if true_hostile else iff_mode))),
                 "forward_world": contact.get("forward_world"),
                 "up_world": contact.get("up_world"),
                 "subsystems": contact["subsystems"].snapshot_dict() if ("subsystems" in contact and quality == "LOCKED") else None,

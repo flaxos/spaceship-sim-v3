@@ -85,9 +85,15 @@ var _wng_btns: Array[Button] = []
 var _claim_btn: Button
 var _ping_btn: Button
 var _sub_btn: Button
+var _pdc_btn: Button
+var _jam_btn: Button
+var _iff_btn: Button
 var _held := false
 var _selected_target := ""
 var _target_subsys := ""
+var _pdc_mode := "INTERCEPT"
+var _jammer_on := false
+var _iff_mode := "COALITION"
 var _known_targets: Array = []
 var _known_berths: Array = []
 var _known_contracts: Array = []
@@ -164,6 +170,7 @@ func _ready() -> void:
 	cols.add_child(left_col)
 
 	_map = OpsMap3D.new()
+	_map.custom_minimum_size = Vector2(308, 152)
 	_map.contact_picked.connect(func(tid: String) -> void:
 		_selected_target = tid
 		target_selected.emit(tid)
@@ -240,6 +247,32 @@ func _ready() -> void:
 			_map.cycle_view()
 	)
 	wpn_row.add_child(view_btn)
+
+	var ew_row := HBoxContainer.new()
+	ew_row.add_theme_constant_override("separation", 3)
+	left_col.add_child(ew_row)
+	_pdc_btn = _btn("PDC: INTERCEPT", Color("8de4dd"))
+	_pdc_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pdc_btn.pressed.connect(func() -> void:
+		var order := ["HOLD", "INTERCEPT", "STRAFE", "BOTH"]
+		var idx := (order.find(_pdc_mode) + 1) % order.size()
+		ops_requested.emit("set_pdc_mode", {"mode": order[idx]})
+	)
+	ew_row.add_child(_pdc_btn)
+	_jam_btn = _btn("JAM: OFF", Color("a0a9bc"))
+	_jam_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jam_btn.pressed.connect(func() -> void:
+		ops_requested.emit("set_jammer", {"enabled": not _jammer_on})
+	)
+	ew_row.add_child(_jam_btn)
+	_iff_btn = _btn("IFF: COALITION", Color("8de4dd"))
+	_iff_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_iff_btn.pressed.connect(func() -> void:
+		var order := ["COALITION", "MERCHANT", "DARK", "CUSTOM"]
+		var idx := (order.find(_iff_mode) + 1) % order.size()
+		ops_requested.emit("set_iff", {"mode": order[idx]})
+	)
+	ew_row.add_child(_iff_btn)
 
 	# Right column: Clickable Contact & Threat Roster + Sector / Wingman Controls
 	var right_col := VBoxContainer.new()
@@ -400,11 +433,28 @@ func update_state(snapshot: Dictionary) -> void:
 	var ops_owner: Variant = owners.get("ops")
 	_claim_btn.text = "RELEASE OPS" if _held else "CLAIM OPS"
 	_status_lbl.text = "OPS CIC // %s" % ("HELD BY YOU" if _held else "OCCUPIED" if ops_owner != null else "OPEN")
-	_sensor_lbl.text = "SENSORS: %s (HLTH %.0f%% · BUS %.2f MW · IR %.1fkW)" % [
+	_pdc_mode = str(snapshot.get("pdc_mode", "INTERCEPT"))
+	var pdc_blind := bool(snapshot.get("pdc_blind_arc", false))
+	_jammer_on = bool(snapshot.get("jammer_enabled", false))
+	var jam_act := bool(snapshot.get("jammer_active", false))
+	_iff_mode = str(snapshot.get("iff_mode", "COALITION"))
+	if _pdc_btn != null:
+		_pdc_btn.text = ("PDC: %s!" % _pdc_mode.left(4)) if pdc_blind else ("PDC: %s" % _pdc_mode)
+		_pdc_btn.add_theme_color_override("font_color", Color("fd826b") if pdc_blind else (Color("ffb275") if _pdc_mode in ["STRAFE", "BOTH"] else (Color("a0a9bc") if _pdc_mode == "HOLD" else Color("8de4dd"))))
+	if _jam_btn != null:
+		_jam_btn.text = "JAM: ON" if jam_act else ("JAM: LOW" if _jammer_on else "JAM: OFF")
+		_jam_btn.add_theme_color_override("font_color", Color("ffb275") if jam_act else (Color("fd826b") if _jammer_on else Color("a0a9bc")))
+	if _iff_btn != null:
+		_iff_btn.text = "IFF: %s" % _iff_mode
+		_iff_btn.add_theme_color_override("font_color", Color("ffb275") if _iff_mode in ["MERCHANT", "CUSTOM"] else (Color("7ce8ff") if _iff_mode == "DARK" else Color("8de4dd")))
+
+	_sensor_lbl.text = "SENSORS: %s (HLTH %.0f%% · %.2fMW · IR %.1fkW · %s · IFF %s)" % [
 		str(snapshot.get("sensor_mode", "PASSIVE")),
 		float(snapshot.get("sensor_health", 1.0)) * 100.0,
 		float(snapshot.get("bus_sensors_mw", 0.0)),
 		float(snapshot.get("ir_signature_kw", 0.0)),
+		"JAM" if jam_act else "CLR",
+		_iff_mode.left(4),
 	]
 	if _ping_btn != null:
 		var pt := int(snapshot.get("sensor_ping_ticks", 0))
@@ -478,13 +528,21 @@ func update_state(snapshot: Dictionary) -> void:
 		if tr.get("subsystems") is Dictionary:
 			var subs: Dictionary = tr.subsystems
 			sub_tag = " R:%s D:%s" % [subs.get("reactor", {}).get("status", "-").left(3), subs.get("drive_a", {}).get("status", "-").left(3)]
+		var ew_tag := ""
+		if bool(tr.get("jammed", false)):
+			ew_tag += " [JAM]"
+		var t_cls := str(tr.get("classification", ""))
+		if t_cls == "SPOOFED_HOSTILE":
+			ew_tag += " [SPOOF!]"
+		elif str(tr.get("iff_mode", "")) in ["MERCHANT", "DARK", "CUSTOM"] and not bool(tr.get("iff_unmasked", true)):
+			ew_tag += " [%s]" % str(tr.get("iff_mode", "")).left(4)
 		var prefix := "*" if s_tid == _selected_target else ""
-		lines.push_back("%s%s [%s] %s%s" % [prefix, tid, qual_s, rng, sub_tag])
+		lines.push_back("%s%s [%s]%s %s%s" % [prefix, tid, qual_s, ew_tag, rng, sub_tag])
 		var rcol := Color("f2ecdf") if s_tid == _selected_target else (Color("a0a9bc") if is_occ else (Color("ffb275") if is_brg else (Color("fd826b") if tr.get("hostile", false) else Color("8de4dd"))))
 		roster_items.push_back({
 			"id": s_tid,
 			"pickable": not is_lost,
-			"line": "%s%s [%s] %s%s" % [prefix, s_tid.to_upper(), qual_s, rng, cls_txt],
+			"line": "%s%s [%s]%s %s%s" % [prefix, s_tid.to_upper(), qual_s, ew_tag, rng, cls_txt],
 			"color": rcol,
 		})
 	_known_targets = targets

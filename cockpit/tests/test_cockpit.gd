@@ -454,6 +454,28 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(ops_cmd.act == "fleet_order" and ops_cmd.ord == "DOCK", "OpsPanel WNG DCK button emits DOCK order cleanly")
 	op._sub_btns["sensors"].pressed.emit()
 	_check(ops_cmd.act == "target_subsystem" and op._target_subsys == "sensors", "OpsPanel direct subsystem button targets selected subsystem")
+	op.update_state({
+		"v": 2, "held_seats": ["ops"], "seat_owners": {"ops": "s"},
+		"pdc_mode": "BOTH", "pdc_blind_arc": true, "jammer_enabled": true, "jammer_active": true, "iff_mode": "MERCHANT",
+		"tracks": {
+			"smuggler_1": {"kind": "ship", "hostile": true, "lost": false, "lock_quality": "COARSE", "range_m": 2400.0, "uncertainty_m": 180.0, "jammed": true, "iff_mode": "MERCHANT", "iff_unmasked": true, "classification": "SPOOFED_HOSTILE"},
+		},
+	})
+	_check("BOTH" in op._pdc_btn.text and op._jam_btn.text == "JAM: ON" and "MERCHANT" in op._iff_btn.text,
+		"OpsPanel updates PDC mode, EM jammer, and IFF buttons cleanly")
+	_check("[JAM]" in op._tracks_lbl.text and "[SPOOF!]" in op._tracks_lbl.text,
+		"OpsPanel displays jammed track and unmasked IFF spoof indicators")
+	var ew_seen := {"act": "", "p": {}}
+	op.ops_requested.connect(func(act: String, p: Dictionary) -> void:
+		ew_seen.act = act
+		ew_seen.p = p
+	)
+	op._pdc_btn.pressed.emit()
+	_check(ew_seen.act == "set_pdc_mode" and str(ew_seen.p.get("mode", "")) == "HOLD", "OpsPanel PDC button cycles to HOLD")
+	op._jam_btn.pressed.emit()
+	_check(ew_seen.act == "set_jammer" and bool(ew_seen.p.get("enabled", true)) == false, "OpsPanel JAM button toggles jammer")
+	op._iff_btn.pressed.emit()
+	_check(ew_seen.act == "set_iff" and str(ew_seen.p.get("mode", "")) == "DARK", "OpsPanel IFF button cycles to DARK")
 	op.queue_free()
 
 	var eng := _eng_node
@@ -522,13 +544,15 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv._fx_beam.visible, "FlightView activates 3D muzzle flash on railgun_fired")
 	fv.trigger_fx("pd_intercept")
 	_check(fv._fx_beam.visible and fv._fx_mat.albedo_color.is_equal_approx(Color("8de4dd")), "FlightView switches 3D beam flash color on PD intercept")
+	fv.trigger_fx("pdc_strafe")
+	_check(fv._fx_beam.visible and fv._fx_mat.albedo_color.is_equal_approx(Color("ffb275")), "FlightView activates amber tracer FX on PDC strafe")
 
 	fv.selected_target_id = "opfor"
 	fv.instruments.selected_target_id = "opfor"
 	fv.instruments.orbit_frame = "BODY_ORBIT"
 	fv.instruments.update_flight(
 		{"position": Vector3.ZERO, "velocity": Vector3.ZERO, "forward": Vector3(0, 0, -1), "up": Vector3.UP, "orientation": Quaternion.IDENTITY, "beacon": Vector3(0, 0, -300.0), "relative_velocity": Vector3.ZERO},
-		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "heading_deg": 45.0, "pitch_deg": 10.0, "roll_deg": 0.0, "commanded_heading": {"heading_deg": 90.0, "pitch_deg": 0.0, "roll_deg": 0.0}, "plotted_course": {"active": true, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 32.0, "peak_g": 0.1, "flip_range_m": 300.0, "flip_point_m": [300.0, 0.0, 0.0], "eta_s": 54.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [600.0, 0.0, 0.0]]}, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "juice_doses": 2, "juice_active": true, "effective_max_safe_g": 2.4, "stim_load": 0.36, "compartments": {"atmo_status": "PARTIAL VAC", "vacuum_count": 2, "fire_count": 0, "breach_count": 0}, "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {"sensors": {"status": "NOMINAL"}}, "alerts": []},
+		{"v": 2, "epoch": "s15", "session": "s", "revision": 99, "tick": 100, "armed": true, "role": "pilot", "hud_bus_online": true, "heading_deg": 45.0, "pitch_deg": 10.0, "roll_deg": 0.0, "commanded_heading": {"heading_deg": 90.0, "pitch_deg": 0.0, "roll_deg": 0.0}, "plotted_course": {"active": true, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 32.0, "peak_g": 0.1, "flip_range_m": 300.0, "flip_point_m": [300.0, 0.0, 0.0], "eta_s": 54.0, "feasibility_note": "NOMINAL", "waypoints_m": [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [600.0, 0.0, 0.0]]}, "range_m": 250.0, "speed_mps": 45.0, "closing_mps": 45.0, "mass_kg": 1000.0, "main_max_n": 1000.0, "crew_stress": 0.99, "g_loc_active": true, "juice_doses": 2, "juice_active": true, "effective_max_safe_g": 2.4, "stim_load": 0.36, "compartments": {"atmo_status": "PARTIAL VAC", "vacuum_count": 2, "fire_count": 0, "breach_count": 0}, "pdc_blind_arc": true, "jammer_active": true, "iff_mode": "MERCHANT", "pending_comms": [{"id": "tx_1", "eta_s": 2.4, "occluded": false}], "delivered": 0.25, "requested": 1.0, "available": 0.25, "reasons": ["g_loc", "pdc_blind_arc"], "dock_state": "FREE", "tether_state": "FREE", "tracks": {}, "gravity_sources": [], "subsystems": {"sensors": {"status": "NOMINAL"}}, "alerts": []},
 		{"online": true, "stale": false, "action": "TEST", "source": "KEYBOARD", "demand": {"throttle": 1.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "activity": "", "mapping": ""}
 	)
 	var nav := _nav_node

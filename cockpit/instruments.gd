@@ -464,6 +464,26 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var jtxt := "JCE %.1fG*" % eff_g if j_act else ("STIM %.0f%%" % [stim * 100.0] if stim >= 0.45 else "JCE %d" % doses)
 			var jcol := WARNING if stim >= 0.72 else (Color("62f5a8") if j_act else AMBER)
 			_label(jtxt, Vector2(bx + 152.0, py + 15.0), 10, jcol, true, 88.0)
+			py += 25.0
+		var blind := bool(_snapshot.get("pdc_blind_arc", false))
+		var jam_on := bool(_snapshot.get("jammer_active", false))
+		var iff_m := str(_snapshot.get("iff_mode", "COALITION"))
+		var comms_v: Variant = _snapshot.get("pending_comms")
+		var q_cnt: int = comms_v.size() if comms_v is Array else 0
+		if blind or jam_on or iff_m in ["MERCHANT", "DARK", "CUSTOM"] or q_cnt > 0:
+			_round_panel(Rect2(bx, py, 246.0, 20.0), PANEL, 6)
+			var ew_parts := PackedStringArray()
+			if blind:
+				ew_parts.push_back("PDC BLIND·ROLL")
+			if jam_on:
+				ew_parts.push_back("JAM ON")
+			if iff_m in ["MERCHANT", "DARK", "CUSTOM"]:
+				ew_parts.push_back("IFF %s" % iff_m.left(4))
+			if q_cnt > 0 and comms_v is Array:
+				var first_c: Dictionary = comms_v[0] if comms_v[0] is Dictionary else {}
+				ew_parts.push_back("TX %d %.1fs%s" % [q_cnt, float(first_c.get("eta_s", 0.0)), "!" if bool(first_c.get("occluded", false)) else ""])
+			var ew_col := WARNING if blind else AMBER
+			_label(" · ".join(ew_parts), Vector2(bx + 8.0, py + 14.0), 10, ew_col, true, 230.0)
 
 
 func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:

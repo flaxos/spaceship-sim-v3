@@ -19,7 +19,7 @@ SEAT_ALLOWED_VERBS = {
     }),
     "ops": frozenset({
         "status", "alerts", "ack", "say", "sensor", "ping", "targetsub", "policy",
-        "chaff", "torpedo", "wingman",
+        "chaff", "torpedo", "wingman", "pdc", "jammer", "iff",
     }),
 }
 CREW_TOOL_NAMES = (

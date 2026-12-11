@@ -149,12 +149,17 @@ func update_state(snapshot: Dictionary) -> void:
 		for al in snapshot.get("alerts", []):
 			if al is Dictionary and not bool(al.get("acked", false)):
 				unread.push_back(al)
+		var comms_v: Variant = snapshot.get("pending_comms")
+		var tx_tag := ""
+		if comms_v is Array and not comms_v.is_empty():
+			var c0: Dictionary = comms_v[0] if comms_v[0] is Dictionary else {}
+			tx_tag = " | TX Q:%d (%.1fs%s)" % [comms_v.size(), float(c0.get("eta_s", 0.0)), " OCC" if bool(c0.get("occluded", false)) else ""]
 		if unread.is_empty():
-			_alert_lbl.text = "ALERTS: CLEAR"
-			_alert_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+			_alert_lbl.text = "ALERTS: CLEAR" + tx_tag
+			_alert_lbl.add_theme_color_override("font_color", Color("ffb275") if not tx_tag.is_empty() else Color("8de4dd"))
 		else:
 			var top: Dictionary = unread[-1]
-			_alert_lbl.text = "ALERTS: %d UNREAD · %s" % [unread.size(), str(top.get("text", top.get("code", "")))]
+			_alert_lbl.text = "ALERTS: %d UNREAD · %s%s" % [unread.size(), str(top.get("text", top.get("code", ""))), tx_tag]
 			_alert_lbl.add_theme_color_override("font_color", Color("fd826b"))
 
 

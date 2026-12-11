@@ -578,6 +578,9 @@ class FlightServer:
                 row["ceiling"] = getattr(self.flight, "ceiling", 1.0)
                 if getattr(self.flight, "defer_async_nl", False):
                     row["defer_async_nl"] = True
+                if getattr(self.flight, "comms_delay", False):
+                    row["comms_delay"] = True
+                    row["comms_scale_mps"] = getattr(self.flight, "comms_scale_mps", 15000.0)
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
     def _advance(self, now, debt_s, *, wall_expired=None, backlog=None):
@@ -633,6 +636,7 @@ def main():
     parser.add_argument("--crew", action="store_true", help="enforce one seat per connected session")
     parser.add_argument("--ceiling", type=float, default=1.0, help="fraction of rated main drive available")
     parser.add_argument("--wire-v3", action="store_true", help="enable Horizon Wire v=3 static hello + keyframe/delta streaming")
+    parser.add_argument("--comms-delay", action="store_true", help="enable distance-scaled comms light delay and planetoid occlusion")
     parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http", help="advisory ShipOS ask provider")
     parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini", help="Antigravity SDK backend")
     parser.add_argument("--nl-endpoint", help="optional loopback local-LLM endpoint URL for advisory ShipOS ask")
@@ -664,6 +668,7 @@ def main():
             join_token=args.join_token,
             hull_id=args.hull,
             sector_save_path=args.sector_save,
+            comms_delay=args.comms_delay,
         )
 
     nl_translator = create_nl_translator(

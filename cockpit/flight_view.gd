@@ -198,6 +198,9 @@ func trigger_fx(reason: String) -> void:
 		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
 			_fx_mat.albedo_color = Color("8de4dd")
 			_fx_ticks = 8
+		"pdc_strafe":
+			_fx_mat.albedo_color = Color("ffb275")
+			_fx_ticks = 5
 		_:
 			return
 	_fx_beam.visible = true
@@ -366,12 +369,15 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 
 func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 	var projs: Array = snapshot.get("projectiles", [])
+	var kinds: Array = snapshot.get("projectile_kinds", [])
 	for i in range(_proj_meshes.size()):
 		var mi := _proj_meshes[i]
 		if i < projs.size() and projs[i] is Array and projs[i].size() == 3:
 			var pr: Array = projs[i]
 			var p_g := Vector3(-float(pr[1]), float(pr[2]), -float(pr[0]))
 			mi.position = p_g - pose.position
+			var pkind := str(kinds[i]) if i < kinds.size() else "slug"
+			mi.scale = Vector3(0.45, 0.45, 1.35) if pkind in ["pdc_tracer", "pdc_round"] else Vector3.ONE
 			mi.visible = true
 		else:
 			mi.visible = false

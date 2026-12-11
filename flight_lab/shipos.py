@@ -11,7 +11,9 @@ HELP_TEXT = (
     "berth <id> | contract <id> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
-    "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
+    "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | "
+    "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
+    "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff"
 )
 
 
@@ -242,6 +244,24 @@ def parse_line(line):
         return ("ops", {"action": "target_subsystem", "params": {"subsystem": sub}}, "ops")
     if cmd == "policy" and len(args) in (1, 2):
         return ("ops", {"action": "set_policy", "params": {"policy": args[0].upper(), "target_id": args[1] if len(args) == 2 else None}}, "ops")
+    if cmd == "pdc" and len(args) == 1:
+        mode = args[0].upper()
+        if mode not in ("HOLD", "INTERCEPT", "STRAFE", "BOTH"):
+            raise ValueError("invalid_shipos_args")
+        return ("ops", {"action": "set_pdc_mode", "params": {"mode": mode}}, "ops")
+    if cmd == "jammer" and len(args) == 1:
+        val = {"on": True, "off": False}.get(args[0].lower())
+        if val is None:
+            raise ValueError("invalid_shipos_args")
+        return ("ops", {"action": "set_jammer", "params": {"enabled": val}}, "ops")
+    if cmd == "iff" and len(args) in (1, 2):
+        mode = args[0].upper()
+        if mode not in ("DARK", "MERCHANT", "COALITION", "CUSTOM"):
+            raise ValueError("invalid_shipos_args")
+        p = {"mode": mode}
+        if len(args) == 2:
+            p["code"] = args[1]
+        return ("ops", {"action": "set_iff", "params": p}, "ops")
     raise ValueError("unknown_shipos_command")
 
 
@@ -459,6 +479,47 @@ def parse_phrase(line):
                 "summary": f"Launch torpedo{' -> ' + tid if tid else ''}",
             })
             matched = True
+        m_pdc = re.search(r"pdc\s+(hold|intercept|strafe|both)", low)
+        if m_pdc:
+            pm = m_pdc.group(1).upper()
+            actions.append({
+                "kind": "ops",
+                "action": "set_pdc_mode",
+                "params": {"mode": pm},
+                "required_seat": "ops",
+                "summary": f"PDC -> {pm}",
+            })
+            matched = True
+        if any(k in low for k in ("jammer on", "enable jammer", "start jamming", "ecm on")):
+            actions.append({
+                "kind": "ops",
+                "action": "set_jammer",
+                "params": {"enabled": True},
+                "required_seat": "ops",
+                "summary": "EM/IR Jammer -> ON",
+            })
+            matched = True
+        elif any(k in low for k in ("jammer off", "disable jammer", "stop jamming", "ecm off")):
+            actions.append({
+                "kind": "ops",
+                "action": "set_jammer",
+                "params": {"enabled": False},
+                "required_seat": "ops",
+                "summary": "EM/IR Jammer -> OFF",
+            })
+            matched = True
+        m_iff = re.search(r"(?:iff|spoof|transponder)\s+(?:as\s+|to\s+)?(dark|merchant|coalition|custom)", low)
+        if m_iff:
+            im = m_iff.group(1).upper()
+            actions.append({
+                "kind": "ops",
+                "action": "set_iff",
+                "params": {"mode": im},
+                "required_seat": "ops",
+                "summary": f"IFF -> {im}",
+            })
+            matched = True
+            matched = True
 
         # Helm flight & docking phrases
         m_goto = re.search(r"(?:go\s+to|goto|fly\s+to|intercept)\s+([a-z0-9_]+)", low)
@@ -580,6 +641,7 @@ def format_status(snapshot):
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
         f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
         f"ATMO {atmo_str} | {juice_str}",
+        f"PDC {snapshot.get('pdc_mode', 'INTERCEPT')} ({snapshot.get('pdc_status', 'nominal')}) | JAM {'ON' if snapshot.get('jammer_active') else 'OFF'} | IFF {snapshot.get('iff_mode', 'COALITION')} ({snapshot.get('iff_code', '')}) | TX Q:{len(snapshot.get('pending_comms', ()))}",
         f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')} | STATUS {reasons}",
     ]
     return "\n".join(lines)

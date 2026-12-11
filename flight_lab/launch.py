@@ -29,6 +29,8 @@ def launch(args):
             command.append("--crew")
         if args.wire_v3:
             command.append("--wire-v3")
+        if args.comms_delay:
+            command.append("--comms-delay")
         if args.nl_provider != "http":
             command.extend(["--nl-provider", args.nl_provider])
         if args.nl_backend != "gemini":
@@ -114,6 +116,7 @@ def main():
     parser.add_argument("--join-token")
     parser.add_argument("--crew", action="store_true")
     parser.add_argument("--wire-v3", action="store_true")
+    parser.add_argument("--comms-delay", action="store_true")
     parser.add_argument("--nl-provider", choices=["http", "antigravity"], default="http")
     parser.add_argument("--nl-backend", choices=["gemini", "local_openai", "litert"], default="gemini")
     parser.add_argument("--nl-endpoint")
