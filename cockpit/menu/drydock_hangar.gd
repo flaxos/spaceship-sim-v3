@@ -80,16 +80,16 @@ var _loadout_btns: Dictionary = {}
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
 
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.018, 0.028, 0.052, 0.96)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.018, 0.028, 0.052, 1.0)
 	add_child(bg)
 
 	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for side in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
 		margin.add_theme_constant_override(side, 22)
 	add_child(margin)
@@ -181,7 +181,7 @@ func _ready() -> void:
 	vp.add_child(env)
 
 	var cam := Camera3D.new()
-	cam.look_at_from_position(Vector3(13.0, 6.0, 15.0), Vector3.ZERO, Vector3.UP)
+	cam.look_at_from_position(Vector3(6.5, 3.0, 7.5), Vector3.ZERO, Vector3.UP)
 	vp.add_child(cam)
 
 	var key_l := DirectionalLight3D.new()

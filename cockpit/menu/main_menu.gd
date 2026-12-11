@@ -66,19 +66,21 @@ var _multi_box: VBoxContainer
 var _scenario_list_box: VBoxContainer
 var _sandbox_box: VBoxContainer
 var _seed_edit: LineEdit
+var _main_content: MarginContainer
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
 
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.016, 0.025, 0.047, 0.94)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.016, 0.025, 0.047, 1.0)
 	add_child(bg)
 
 	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_main_content = margin
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for s in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
 		margin.add_theme_constant_override(s, 26)
 	add_child(margin)
@@ -251,19 +253,33 @@ func _ready() -> void:
 		_selected_hull = hid
 		_selected_loadout = lid
 		drydock.visible = false
+		if _main_content != null:
+			_main_content.visible = true
 		_refresh_summary()
 	)
-	drydock.back_requested.connect(func() -> void: drydock.visible = false)
+	drydock.back_requested.connect(func() -> void:
+		drydock.visible = false
+		if _main_content != null:
+			_main_content.visible = true
+	)
 	add_child(drydock)
 
 	hotas_wizard = HotasWizard.new()
 	hotas_wizard.visible = false
-	hotas_wizard.closed.connect(func() -> void: hotas_wizard.visible = false)
+	hotas_wizard.closed.connect(func() -> void:
+		hotas_wizard.visible = false
+		if _main_content != null:
+			_main_content.visible = true
+	)
 	add_child(hotas_wizard)
 
 	settings_panel = SettingsPanel.new()
 	settings_panel.visible = false
-	settings_panel.closed.connect(func() -> void: settings_panel.visible = false)
+	settings_panel.closed.connect(func() -> void:
+		settings_panel.visible = false
+		if _main_content != null:
+			_main_content.visible = true
+	)
 	add_child(settings_panel)
 
 	_set_difficulty(_selected_difficulty)
@@ -366,5 +382,7 @@ func open_subpanel(which: String) -> void:
 	drydock.visible = (which == "drydock")
 	hotas_wizard.visible = (which == "hotas")
 	settings_panel.visible = (which == "settings")
+	if _main_content != null:
+		_main_content.visible = not (drydock.visible or hotas_wizard.visible or settings_panel.visible)
 	if hotas_wizard.visible:
 		hotas_wizard.refresh()
