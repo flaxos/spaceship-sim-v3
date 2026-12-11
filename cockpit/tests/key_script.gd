@@ -24,6 +24,8 @@ signal select_ship_requested(ship_id: String)
 signal panel_tab_requested(tab: String)
 signal lobby_ready_requested(ready: bool)
 signal service_transfer_requested(params: Dictionary)
+signal c2_order_requested(payload: Dictionary)
+signal c2_response_requested(order_id: String, decision: String)
 signal finished(exit_code: int)
 
 var note := ""
@@ -120,6 +122,18 @@ func advance(now_us: int, state: Dictionary) -> void:
 		lobby_ready_requested.emit(bool(step.lobby_ready))
 	if step.has("service_transfer"):
 		service_transfer_requested.emit(step.service_transfer as Dictionary)
+	if step.has("c2_order"):
+		c2_order_requested.emit(step.c2_order as Dictionary)
+	if step.has("c2_response"):
+		var cr: Dictionary = step.c2_response
+		var oid := str(cr.get("order_id", ""))
+		if oid == "FIRST_PENDING":
+			var pend_v: Variant = state.get("c2_pending_for_me", [])
+			if pend_v is Array and not (pend_v as Array).is_empty():
+				var first_v: Variant = (pend_v as Array)[0]
+				if first_v is Dictionary:
+					oid = str(first_v.get("order_id", ""))
+		c2_response_requested.emit(oid, str(cr.get("decision", "ACCEPT")))
 	if step.has("panel_tab"):
 		panel_tab_requested.emit(str(step.panel_tab))
 	if step.has("key"):

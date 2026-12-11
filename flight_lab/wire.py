@@ -59,9 +59,12 @@ V2_EXTRA_FIELDS = {
     "watch_officer": frozenset({"seat", "enabled", "doctrine"}),
     "lobby_ready": frozenset({"ready"}),
     "alert_ack": frozenset({"target"}),
+    "c2_order": frozenset({"target_ship", "kind"}),
+    "c2_response": frozenset({"order_id", "decision"}),
 }
 V2_OPTIONAL_FIELDS = {
     "plot_course": frozenset({"via"}),
+    "c2_order": frozenset({"position_m", "target_id", "radius_m", "tot_s"}),
 }
 REQUEST_TYPES_V2 = frozenset(V2_EXTRA_FIELDS)
 
@@ -296,6 +299,33 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "lobby_ready":
             if not isinstance(record["ready"], bool):
                 return "invalid_lobby_ready"
+        elif message_type == "c2_order":
+            if not _valid_identity(record["target_ship"]):
+                return "invalid_target_ship"
+            if not _valid_identity(record["kind"]) or record["kind"].upper() not in (
+                "WAYPOINT", "HOLD_ELLIPSE", "FLANK_ARC", "TARGET_PRIORITY", "TOT_SALVO",
+            ):
+                return "invalid_c2_kind"
+            pos = record.get("position_m")
+            if pos is not None and not (
+                isinstance(pos, list) and len(pos) == 3
+                and all(_number_in_range(c, -1e8, 1e8) for c in pos)
+            ):
+                return "invalid_c2_position"
+            tid = record.get("target_id")
+            if tid is not None and not _valid_identity(tid):
+                return "invalid_target"
+            rad = record.get("radius_m")
+            if rad is not None and not _number_in_range(rad, 50.0, 250000.0):
+                return "invalid_c2_radius"
+            tot_s = record.get("tot_s")
+            if tot_s is not None and not _number_in_range(tot_s, 0.5, 600.0):
+                return "invalid_c2_tot"
+        elif message_type == "c2_response":
+            if not _valid_identity(record["order_id"]):
+                return "invalid_c2_order"
+            if not _valid_identity(record["decision"]) or record["decision"].upper() not in ("ACCEPT", "OVERRIDE"):
+                return "invalid_c2_decision"
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"

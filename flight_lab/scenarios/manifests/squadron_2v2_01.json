@@ -1,0 +1,66 @@
+{
+  "scenario_id": "squadron_2v2_01",
+  "title": "Belt Squadron 2v2 · Optical/Radio C2 & Multi-Crew Skirmish",
+  "seed": 27,
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "continuous_save": true,
+  "ships": [
+    {
+      "id": "rocinante",
+      "faction": "alpha",
+      "hull_id": "corvette_escort",
+      "physics_model": "expanse_v1",
+      "position_m": [0.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0]
+    },
+    {
+      "id": "morrigan_a",
+      "faction": "alpha",
+      "hull_id": "morrigan_patrol",
+      "physics_model": "expanse_v1",
+      "position_m": [180.0, -420.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0]
+    },
+    {
+      "id": "opfor_lead",
+      "faction": "beta",
+      "hull_id": "corvette_escort",
+      "physics_model": "expanse_v1",
+      "position_m": [4400.0, 140.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [0.0, 0.0, 0.0, 1.0]
+    },
+    {
+      "id": "opfor_wing",
+      "faction": "beta",
+      "hull_id": "morrigan_patrol",
+      "physics_model": "expanse_v1",
+      "position_m": [4550.0, -320.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [0.0, 0.0, 0.0, 1.0]
+    }
+  ],
+  "gravity_sources": [
+    {
+      "id": "vesta_spire",
+      "position_m": [2200.0, 950.0, 0.0],
+      "mu": 2000000.0,
+      "radius_m": 380.0,
+      "soi_radius_m": 4200.0
+    }
+  ],
+  "contacts": [
+    {
+      "id": "belt_nav_relay",
+      "kind": "beacon",
+      "position_m": [2200.0, -900.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.5
+    }
+  ],
+  "objective": {
+    "type": "fleet_skirmish"
+  }
+}

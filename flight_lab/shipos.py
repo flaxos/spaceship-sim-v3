@@ -15,7 +15,7 @@ HELP_TEXT = (
     "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
     "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
-    "watch <seat> <on|off> [conservative|aggressive|stealth]"
+    "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id>"
 )
 
 
@@ -310,6 +310,42 @@ def parse_line(line):
         if w_seat not in ("helm", "engineering", "ops", "command") or val is None or doc not in ("CONSERVATIVE", "AGGRESSIVE", "STEALTH"):
             raise ValueError("invalid_shipos_args")
         return ("watch_officer", {"seat": w_seat, "enabled": val, "doctrine": doc}, None)
+    if cmd == "c2" and len(args) == 2 and args[0].lower() in ("accept", "override"):
+        return ("c2_response", {"order_id": args[1], "decision": args[0].upper()}, None)
+    if cmd == "c2" and len(args) in (3, 4):
+        tgt_ship = args[0]
+        raw_kind = args[1].lower()
+        kind_map = {
+            "waypoint": "WAYPOINT", "wpt": "WAYPOINT",
+            "hold": "HOLD_ELLIPSE", "hold_ellipse": "HOLD_ELLIPSE",
+            "flank": "FLANK_ARC", "flank_arc": "FLANK_ARC",
+            "target": "TARGET_PRIORITY", "target_priority": "TARGET_PRIORITY",
+            "tot": "TOT_SALVO", "tot_salvo": "TOT_SALVO",
+        }
+        ckind = kind_map.get(raw_kind)
+        if not ckind:
+            raise ValueError("invalid_shipos_args")
+        payload = {"target_ship": tgt_ship, "kind": ckind}
+        if "," in args[2]:
+            parts = args[2].split(",")
+            if len(parts) != 3:
+                raise ValueError("invalid_shipos_args")
+            try:
+                payload["position_m"] = [float(p) for p in parts]
+            except ValueError as err:
+                raise ValueError("invalid_shipos_args") from err
+        else:
+            payload["target_id"] = args[2]
+        if len(args) == 4:
+            try:
+                val = float(args[3])
+            except ValueError as err:
+                raise ValueError("invalid_shipos_args") from err
+            if ckind == "TOT_SALVO":
+                payload["tot_s"] = val
+            else:
+                payload["radius_m"] = val
+        return ("c2_order", payload, None)
     raise ValueError("unknown_shipos_command")
 
 

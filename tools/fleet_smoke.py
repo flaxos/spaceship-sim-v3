@@ -24,7 +24,7 @@ def check_fleet_skirmish(godot, output):
         {"wait": {"tracks.opfor_corvette.lost": False, "tracks.opfor_corvette.lock_quality": "LOCKED"}, "marker": "target_locked"},
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_corvette"}},
         {"wait": {"boresight_aligned": True}, "marker": "boresight_locked"},
-        {"wait": {"finished": True}, "marker": "fleet_victory"},
+        {"wait": {"finished": True}, "timeout_ms": 20000, "marker": "fleet_victory"},
         {"after_ms": 200, "quit": True},
     ]
     roci_ops = [
@@ -36,7 +36,7 @@ def check_fleet_skirmish(godot, output):
         {"wait_min": {"tick": 90}},
         {"wait": {"tracks.opfor_corvette.lost": False, "tracks.opfor_corvette.lock_quality": "LOCKED"}},
         {"ops": {"action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": "opfor_corvette"}}},
-        {"wait": {"finished": True}, "marker": "ops_fleet_victory"},
+        {"wait": {"finished": True}, "timeout_ms": 20000, "marker": "ops_fleet_victory"},
         {"after_ms": 200, "quit": True},
     ]
     # Ship 2 (opfor_corvette, beta): binds via --ship opfor_corvette, hides stealth initially,
@@ -48,7 +48,7 @@ def check_fleet_skirmish(godot, output):
         press("1"),
         {"after_ms": 180, **press("1", False)},
         press("0"), press("0", False),
-        {"wait": {"finished": True}, "marker": "opfor_end"},
+        {"wait": {"finished": True}, "timeout_ms": 20000, "marker": "opfor_end"},
         {"after_ms": 200, "quit": True},
     ]
 
@@ -243,6 +243,146 @@ def check_fleet_coop(godot, output):
     }
 
 
+def check_fleet_2v2(godot, output):
+    folder = output / "fleet_2v2"
+    folder.mkdir(parents=True, exist_ok=True)
+    server_trace = folder / "server.jsonl"
+    token = "sq2v2"
+
+    # 4 simultaneous headless Godot clients (rocinante, morrigan_a, opfor_lead, opfor_wing) on squadron_2v2_01 over Wire v=3:
+    # Alpha & Beta both issue C2 orders within their own factions; morrigan_a human Helm explicitly receives
+    # PROPOSED non-overriding C2 order and ACCEPTs it before both Alpha ships neutralize Beta -> VICTORY_ALPHA.
+    roci_script = entry() + [
+        {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
+        {"c2_order": {"target_ship": "morrigan_a", "kind": "WAYPOINT", "position_m": [1100.0, -320.0, 0.0]}, "marker": "alpha_c2_issued"},
+        {"wait": {"tracks.opfor_lead.lost": False, "tracks.opfor_lead.lock_quality": "LOCKED"}, "timeout_ms": 15000, "marker": "roci_locked_opfor"},
+        {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_lead"}},
+        {"wait": {"finished": True}, "timeout_ms": 40000, "marker": "alpha_2v2_victory"},
+        {"after_ms": 200, "quit": True},
+    ]
+    morr_script = [
+        {"wait": {"role": "observer", "ship_id": "morrigan_a"}},
+        press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
+        press("Enter"), press("Enter", False, wait={"armed": True}, marker="morr_armed"),
+        {"wait": {"c2_pending_for_me.0.kind": "WAYPOINT", "assist_mode": "MANUAL"}, "timeout_ms": 14000, "marker": "alpha_c2_proposed"},
+        {"c2_response": {"order_id": "FIRST_PENDING", "decision": "ACCEPT"}, "marker": "alpha_c2_accepted"},
+        {"wait": {"assist_mode": "PLOT_COURSE"}, "timeout_ms": 6000, "marker": "morr_course_live"},
+        {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
+        {"wait": {"tracks.opfor_wing.lost": False, "tracks.opfor_wing.lock_quality": "LOCKED"}, "timeout_ms": 15000, "marker": "morr_locked_wing"},
+        {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_wing"}},
+        {"wait": {"finished": True}, "timeout_ms": 40000, "marker": "morr_2v2_victory"},
+        {"after_ms": 200, "quit": True},
+    ]
+    opfor_lead_script = [
+        {"wait": {"role": "observer", "ship_id": "opfor_lead"}},
+        press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
+        press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_lead_armed"),
+        {"c2_order": {"target_ship": "opfor_wing", "kind": "HOLD_ELLIPSE", "position_m": [4550.0, -320.0, 0.0]}, "marker": "beta_c2_issued"},
+        press("1"),
+        {"after_ms": 180, **press("1", False)},
+        press("0"), press("0", False),
+        {"wait": {"finished": True}, "timeout_ms": 40000, "marker": "opfor_lead_end"},
+        {"after_ms": 200, "quit": True},
+    ]
+    opfor_wing_script = [
+        {"wait": {"role": "observer", "ship_id": "opfor_wing"}},
+        press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
+        press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_wing_armed"),
+        press("1"),
+        {"after_ms": 180, **press("1", False)},
+        press("0"), press("0", False),
+        {"wait": {"c2_pending_for_me.0.kind": "HOLD_ELLIPSE"}, "timeout_ms": 14000, "marker": "beta_c2_proposed"},
+        {"wait": {"finished": True}, "timeout_ms": 40000, "marker": "opfor_wing_end"},
+        {"after_ms": 200, "quit": True},
+    ]
+
+    for name, data in [
+        ("roci.json", roci_script),
+        ("morr.json", morr_script),
+        ("opfor_l.json", opfor_lead_script),
+        ("opfor_w.json", opfor_wing_script),
+    ]:
+        (folder / name).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    server_cmd = [
+        sys.executable, "-m", "flight_lab.host",
+        "--scenario", "squadron_2v2_01", "--crew", "--wire-v3", "--join-token", token,
+        "--trace", str(server_trace), "--stats", str(folder / "timing.json"),
+    ]
+    env = dict(os.environ, XDG_DATA_HOME=str(output / "godot-data"))
+    print("Running fleet-2v2 (4-ship squadron_2v2_01 C2 + FoW + Wire v=3 + parity)", flush=True)
+    with running(server_cmd, folder / "server.log") as srv:
+        port = _wait_for_port(folder / "server.log", srv)
+        specs = [
+            ("rocinante", "roci.json", "roci.jsonl", "roci.log"),
+            ("morrigan_a", "morr.json", "morr.jsonl", "morr.log"),
+            ("opfor_lead", "opfor_l.json", "opfor_l.jsonl", "opfor_l.log"),
+            ("opfor_wing", "opfor_w.json", "opfor_w.jsonl", "opfor_w.log"),
+        ]
+        procs = [
+            running([
+                godot, "--headless", "--path", str(ROOT / "cockpit"),
+                "--", "--port", str(port), "--fps", "60", "--station", "helm", "--ship", ship,
+                "--token", token, "--key-script", str(folder / kf), "--trace", str(folder / tf),
+            ], folder / lf, env)
+            for ship, kf, tf, lf in specs
+        ]
+        with procs[0] as p0, procs[1] as p1, procs[2] as p2, procs[3] as p3:
+            for (ship, _, _, lf), p in zip(specs, [p0, p1, p2, p3]):
+                rc = p.wait(timeout=75)
+                if rc != 0:
+                    raise RuntimeError(f"fleet_2v2 {ship} exited {rc}; see {folder}/{lf}")
+
+    alpha_ids = {"rocinante", "morrigan_a"}
+    beta_ids = {"opfor_lead", "opfor_wing"}
+    for ship, _, tf, lf in specs:
+        if "SCRIPT ERROR" in (folder / lf).read_text(encoding="utf-8"):
+            raise ValueError(f"{lf} reported script errors")
+        rows = read_rows(folder / tf)
+        sel_acks = [r for r in rows if r.get("event") == "ack" and r.get("request_type") == "select_ship"]
+        if not sel_acks or sel_acks[0].get("status") != "accepted":
+            raise ValueError(f"{ship} failed select_ship: {sel_acks}")
+        sel_tick = int(sel_acks[0]["tick"])
+        displays = [r for r in rows if r.get("event") == "display"]
+        for d in displays:
+            if "fleet" in d:
+                raise ValueError(f"FoW leaked global 'fleet' on {ship}")
+        enemy_ids = beta_ids if ship in alpha_ids else alpha_ids
+        for d in [x for x in displays if int(x.get("tick", 0)) >= sel_tick]:
+            if d.get("ship_id") != ship:
+                raise ValueError(f"FoW leaked wrong ship_id {d.get('ship_id')} to {ship}")
+            allies = d.get("datalink_allies") or {}
+            if set(allies.keys()) & enemy_ids:
+                raise ValueError(f"FoW leaked enemy datalink_allies {allies} to {ship}")
+            for o in (d.get("c2_orders") or ()):
+                if o.get("target_ship") in enemy_ids or o.get("issuer_ship") in enemy_ids:
+                    raise ValueError(f"FoW leaked enemy c2_order {o} to {ship}")
+
+    srv_rows = read_rows(server_trace)
+    reasons = {ev.get("reason") for r in srv_rows for ev in r.get("events", [])}
+    for req_ev in ("c2_order_issued", "c2_order_received", "c2_order_accepted"):
+        if req_ev not in reasons:
+            raise ValueError(f"Missing {req_ev} event in 2v2 server trace: {sorted(reasons)}")
+
+    replayed = replay(server_trace)
+    last = srv_rows[-1]["snapshot"]
+    if last["outcome"] != "VICTORY_ALPHA":
+        raise ValueError(f"Expected VICTORY_ALPHA in fleet_2v2, got {last['outcome']}")
+    parity = check_playback(godot, server_trace, output, tag="fleet-2v2-playback", wire_version=3)
+    timing = json.loads((folder / "timing.json").read_text(encoding="utf-8"))
+    wire = timing.get("wire", {})
+    if wire.get("wire_version") != 3 or wire.get("wire_bytes_saved_pct", 0.0) <= 35.0:
+        raise ValueError(f"Expected Wire v=3 compression savings in fleet_2v2, got {wire}")
+    return {
+        "ticks": replayed,
+        "clients": 4,
+        "outcome": last["outcome"],
+        "fleet_ids": last["fleet_ids"],
+        "wire": wire,
+        "parity": parity,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
@@ -255,6 +395,7 @@ def main():
         "clean_worktree": not subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT),
         "fleet_skirmish": check_fleet_skirmish(args.godot, output),
         "fleet_coop": check_fleet_coop(args.godot, output),
+        "fleet_2v2": check_fleet_2v2(args.godot, output),
     }
     (output / "summary.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(res, indent=2))

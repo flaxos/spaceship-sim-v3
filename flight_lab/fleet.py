@@ -1013,7 +1013,13 @@ class ShipActor:
             and self.watch_officers.is_active("helm")
             and not self.subsystems.mission_kill()
         )
-        ai_piloted = ai_wingman or ai_helm_watch
+        ai_c2_piloted = (
+            not self.docking.latched
+            and self.pilot.owner is None
+            and self.assist.mode != "MANUAL"
+            and not self.subsystems.mission_kill()
+        )
+        ai_piloted = ai_wingman or ai_helm_watch or ai_c2_piloted
         if self.docking.latched:
             self.requested = 0.0
             self.delivered = 0.0
@@ -1354,6 +1360,8 @@ class ShipActor:
             "comms_delay": bool(world.comms_delay),
             "pending_comms": world.visible_comms_for(self.ship_id),
         }
+        if hasattr(world, "fleet_c2"):
+            snap.update(world.fleet_c2.snapshot_for(self, world))
         snap.update(self.systems.snapshot_dict())
         snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())

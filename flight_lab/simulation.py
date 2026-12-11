@@ -6,6 +6,7 @@ import uuid
 
 from .ai import step_npc_contact
 from .fleet import DT, HZ, ShipActor
+from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
 from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
@@ -68,6 +69,7 @@ class Simulation:
         self.session_ready = {}
         self.active_transfers = []
         self.transfer_seq = 0
+        self.fleet_c2 = FleetC2Manager()
 
         ship_cfgs = self.manifest.get("ships") or [dict(self.manifest["ship"], id=self.manifest["ship"].get("id", "lab_ship"), faction="alpha")]
         self.ships = {}
@@ -1240,6 +1242,7 @@ class Simulation:
         for sid, ship in self.ships.items():
             ship.step_dynamics(self.tick, self, events, alerts_before[sid], multi_ship=multi)
         self._step_transfers(events)
+        self.fleet_c2.step(self.tick, self, events)
 
         self._evaluate_objective(events)
         return acks, events
@@ -1254,9 +1257,12 @@ class Simulation:
             if kind == "abort_assist":
                 if ship.assist.abort(act["reason"]):
                     events.append(ship.event(self.tick, "assist_aborted", extra={"detail": act["reason"]}))
+                if act.get("reason") == "cut":
+                    self.fleet_c2.on_manual_override(self.tick, ship, events)
             elif kind == "manual_input_takeover":
                 if ship.assist.abort("manual_takeover"):
                     events.append(ship.event(self.tick, "manual_takeover", session=ship.pilot.owner, seat="helm"))
+                self.fleet_c2.on_manual_override(self.tick, ship, events)
             elif kind == "assist":
                 mode = act["mode"].upper()
                 target_id = ship.resolve_target_id(mode, act["target_id"], default_target)
@@ -1376,6 +1382,16 @@ class Simulation:
                 events.append(ship.event(self.tick, "lobby_ready_changed", session=act["session"], extra={
                     "ready": bool(act["ready"]), "visibility": "global",
                 }))
+            elif kind == "c2_order":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = self.fleet_c2.issue_order(self.tick, ship, act["session"], act["seat"], act["payload"], self, events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
+            elif kind == "c2_response":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err = self.fleet_c2.respond(self.tick, ship, act["session"], act["seat"], act["order_id"], act["decision"], self, events)
+                if err and ack:
+                    ack.update(status="denied", reason=err)
             elif kind == "seat_claimed":
                 c_seat = act["seat"]
                 prior = ship.watch_officers.on_human_claim(c_seat)
@@ -1783,6 +1799,7 @@ class Simulation:
             ckpt["countermeasures"] = [dict(cm) for cm in self.countermeasures]
             ckpt["active_transfers"] = [dict(x) for x in self.active_transfers]
             ckpt["transfer_seq"] = self.transfer_seq
+            ckpt["fleet_c2"] = self.fleet_c2.export_state()
         return ckpt
 
     @classmethod
@@ -1849,6 +1866,8 @@ class Simulation:
         if "active_transfers" in data:
             sim.active_transfers = [dict(x) for x in data["active_transfers"]]
             sim.transfer_seq = int(data.get("transfer_seq", 0))
+        if isinstance(data.get("fleet_c2"), dict):
+            sim.fleet_c2.restore_state(data["fleet_c2"])
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

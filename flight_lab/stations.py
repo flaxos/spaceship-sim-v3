@@ -230,6 +230,36 @@ class StationManager:
                                     "doctrine": str(msg["doctrine"]).upper()})
                 continue
 
+            if kind == "c2_order":
+                cmd_holder = self.seats.get("command")
+                allowed = (cmd_holder == session) if cmd_holder is not None else (self.seats.get("helm") == session)
+                if not allowed:
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    ack.update(status="accepted", reason="c2_order")
+                    payload = {
+                        k: msg[k] for k in ("target_ship", "kind", "position_m", "target_id", "radius_m", "tot_s")
+                        if k in msg
+                    }
+                    actions.append({
+                        "kind": "c2_order", "session": session, "seq": msg["seq"],
+                        "seat": "command" if cmd_holder == session else "helm", "payload": payload,
+                    })
+                continue
+
+            if kind == "c2_response":
+                held = self.held_seats(session)
+                allowed_seat = next((s for s in ("helm", "ops", "command") if s in held), None)
+                if allowed_seat is None:
+                    ack["reason"] = "wrong_seat" if held else "unowned"
+                else:
+                    ack.update(status="accepted", reason="c2_response")
+                    actions.append({
+                        "kind": "c2_response", "session": session, "seq": msg["seq"],
+                        "seat": allowed_seat, "order_id": msg["order_id"], "decision": msg["decision"],
+                    })
+                continue
+
             if kind == "lobby_ready":
                 ack.update(status="accepted", reason="lobby_ready")
                 actions.append({"kind": "lobby_ready", "session": session, "seq": msg["seq"], "ready": bool(msg["ready"])})
@@ -512,6 +542,29 @@ class StationManager:
             else:
                 ack.update(status="accepted", reason="watch_officer")
                 actions.append({"kind": "watch_officer", "session": session, "seq": msg["seq"], **params})
+            return
+
+        if cmd_kind == "c2_order":
+            cmd_holder = self.seats.get("command")
+            allowed = (cmd_holder == session) if cmd_holder is not None else (self.seats.get("helm") == session)
+            if not allowed:
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            else:
+                ack.update(status="accepted", reason="c2_order")
+                actions.append({
+                    "kind": "c2_order", "session": session, "seq": msg["seq"],
+                    "seat": "command" if cmd_holder == session else "helm", "payload": params,
+                })
+            return
+
+        if cmd_kind == "c2_response":
+            held = self.held_seats(session)
+            allowed_seat = next((s for s in ("helm", "ops", "command") if s in held), None)
+            if allowed_seat is None:
+                ack["reason"] = "wrong_seat" if held else "unowned"
+            else:
+                ack.update(status="accepted", reason="c2_response")
+                actions.append({"kind": "c2_response", "session": session, "seq": msg["seq"], "seat": allowed_seat, **params})
             return
 
         if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):

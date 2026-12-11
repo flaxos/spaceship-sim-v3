@@ -252,8 +252,12 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
 			str(pc_chk.get("range_m", 0.0)),
 		]
+	var pend_v: Variant = snapshot.get("c2_pending_for_me", [])
+	var pend_cnt: int = (pend_v as Array).size() if pend_v is Array else 0
+	var ord_v: Variant = snapshot.get("c2_orders", [])
+	var ord_cnt: int = (ord_v as Array).size() if ord_v is Array else 0
 	var ping_ticks := int(snapshot.get("sensor_ping_ticks", 0))
-	var sig := "%s/%s/%s/%s/%d/%d/%s/%d/%d" % [
+	var sig := "%s/%s/%s/%s/%d/%d/%s/%d/%d/%d/%d" % [
 		str(snapshot.get("epoch", "")),
 		str(snapshot.get("sector_id", "")),
 		str(snapshot.get("ship_id", "")),
@@ -263,6 +267,8 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 		str(_custom_cam),
 		(snapshot.get("gravity_sources", []) as Array).size() if snapshot.get("gravity_sources") is Array else 0,
 		ping_ticks / 6 if ping_ticks > 0 else 0,
+		pend_cnt,
+		ord_cnt,
 	] + "|" + selected_target_id + "|" + pc_sig
 	if sig == _last_sig:
 		return
@@ -439,6 +445,28 @@ func update_plot(snapshot: Dictionary, sel_target: String = "") -> void:
 			var fg := (Frame.to_godot(Vector3(float(fp[0]), float(fp[1]), float(fp[2]))) - sp) * scale_w
 			if fg.length() <= 3.5:
 				_add_unshaded_box(_dynamic_root, Vector3.ONE * 0.18, fg, Color("ffb275"), Vector3(0.7, 0.7, 0.0))
+
+	# Incoming / active Squadron C2 vectors (gold, distinct from green live burn)
+	var self_sid := str(snapshot.get("ship_id", ""))
+	var c2_items: Array = []
+	if pend_v is Array:
+		for po in pend_v:
+			if po is Dictionary:
+				c2_items.push_back(po)
+	if ord_v is Array:
+		for ao in ord_v:
+			if ao is Dictionary and str(ao.get("target_ship", "")) == self_sid and str(ao.get("status", "")) == "ACCEPTED":
+				c2_items.push_back(ao)
+	for co in c2_items:
+		var cp_v: Variant = co.get("position_m")
+		if cp_v is Array and (cp_v as Array).size() == 3:
+			var cp_a: Array = cp_v
+			var cg := (Frame.to_godot(Vector3(float(cp_a[0]), float(cp_a[1]), float(cp_a[2]))) - sp) * scale_w
+			var cg_c := cg.normalized() * 3.45 if cg.length() > 3.45 else cg
+			var gold := Color("ffd166")
+			_draw_segment(_dynamic_root, Vector3.ZERO, cg_c, Color(gold.r, gold.g, gold.b, 0.85), 0.040)
+			_draw_contact_stem(cg_c, gold, 0.16)
+			_add_unshaded_box(_dynamic_root, Vector3.ONE * 0.20, cg_c, gold, Vector3(0.7, 0.7, 0.0))
 
 	_visible_cnt = visible_cnt
 	_last_snapshot["_plot_max_range"] = max_range

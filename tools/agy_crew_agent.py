@@ -23,7 +23,7 @@ SEAT_ALLOWED_VERBS = {
     }),
     "command": frozenset({
         "status", "alerts", "ack", "say", "alert", "dcprio", "hail", "override",
-        "watch", "iff", "juice", "theater",
+        "watch", "c2", "iff", "juice", "theater",
     }),
 }
 CREW_TOOL_NAMES = (

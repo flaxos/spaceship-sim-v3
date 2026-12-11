@@ -1,5 +1,7 @@
 extends PanelContainer
 
+const FleetMap3D = preload("res://fleet_map_3d.gd")
+
 const DOCTRINES := ["CONSERVATIVE", "AGGRESSIVE", "STEALTH"]
 const DC_DECKS := [["AUTO", ""], ["BRDG", "bridge"], ["OPS", "ops_deck"], ["ENG", "engineering"], ["DRV", "drive_bay"], ["MAG", "magazine"], ["CRGO", "cargo_bay"]]
 const IFF_MODES := ["DARK", "MERCHANT", "COALITION", "CUSTOM"]
@@ -22,6 +24,9 @@ var _hail_txt: LineEdit
 var _map_slot: VBoxContainer
 var _c2_slot: VBoxContainer
 var _fleet_map: Control
+var _c2_ally_btn: Button
+var _c2_btns: Dictionary = {}
+var _c2_lbl: Label
 
 var _held := false
 var _alert_cond := "GREEN"
@@ -29,11 +34,15 @@ var _dc_prio := ""
 var _iff_mode := "COALITION"
 var _ovr_state := {"engineering": false, "ops": false}
 var _wo_state := {}
+var _ally_ids: Array[String] = []
+var _selected_ally := ""
+var _selected_tgt := ""
+var _picked_pos := Vector3(1200.0, 0.0, 0.0)
 
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(692, 416)
+	custom_minimum_size = Vector2(720, 424)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
 	style.border_color = Color("ffb275")
@@ -74,6 +83,37 @@ func _ready() -> void:
 	_map_slot = VBoxContainer.new()
 	_map_slot.add_theme_constant_override("separation", 3)
 	left_col.add_child(_map_slot)
+
+	var map_hdr := HBoxContainer.new()
+	map_hdr.add_theme_constant_override("separation", 4)
+	_map_slot.add_child(map_hdr)
+	var mlbl := _lbl("THEATER HOLOTABLE", Color("ffb275"))
+	mlbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_hdr.add_child(mlbl)
+	var m_zoom := _btn("ZOOM", Color("8de4dd"))
+	m_zoom.pressed.connect(func() -> void:
+		if _fleet_map != null and _fleet_map.has_method("cycle_zoom"):
+			_fleet_map.cycle_zoom()
+	)
+	map_hdr.add_child(m_zoom)
+	var m_view := _btn("VIEW", Color("8de4dd"))
+	m_view.pressed.connect(func() -> void:
+		if _fleet_map != null and _fleet_map.has_method("cycle_view"):
+			_fleet_map.cycle_view()
+	)
+	map_hdr.add_child(m_view)
+	_fleet_map = FleetMap3D.new()
+	_fleet_map.target_picked.connect(func(tid: String) -> void:
+		if tid in _ally_ids:
+			_selected_ally = tid
+			_sync_ally_btn()
+		else:
+			_selected_tgt = tid
+	)
+	_fleet_map.coord_picked.connect(func(p: Vector3) -> void:
+		_picked_pos = p
+	)
+	_map_slot.add_child(_fleet_map)
 
 	_alert_lbl = _lbl("CONDITION GREEN · DC AUTO · IFF COALITION", Color("62f5a8"))
 	left_col.add_child(_alert_lbl)
@@ -164,6 +204,25 @@ func _ready() -> void:
 	_c2_slot.add_theme_constant_override("separation", 3)
 	right_col.add_child(_c2_slot)
 
+	var c2_hdr := HBoxContainer.new()
+	c2_hdr.add_theme_constant_override("separation", 3)
+	c2_hdr.add_child(_lbl("C2:", Color("ffd166")))
+	_c2_ally_btn = _btn("ALLY: —", Color("ffd166"))
+	_c2_ally_btn.custom_minimum_size = Vector2(96, 0)
+	_c2_ally_btn.pressed.connect(_cycle_ally)
+	c2_hdr.add_child(_c2_ally_btn)
+	for c_pair in [["WPT", "WAYPOINT"], ["FLNK", "FLANK_ARC"], ["HOLD", "HOLD_ELLIPSE"], ["TGT", "TARGET_PRIORITY"], ["TOT", "TOT_SALVO"]]:
+		var cb := _btn(c_pair[0], Color("ffd166"))
+		cb.custom_minimum_size = Vector2(40, 0)
+		var ckind: String = c_pair[1]
+		cb.pressed.connect(func() -> void: _emit_c2_order(ckind))
+		c2_hdr.add_child(cb)
+		_c2_btns[ckind] = cb
+	_c2_slot.add_child(c2_hdr)
+	_c2_lbl = _lbl("C2 LINK STANDBY · PICK MAP OR TARGET", Color("a0a9bc"))
+	_c2_lbl.clip_text = true
+	_c2_slot.add_child(_c2_lbl)
+
 	var hail_row := HBoxContainer.new()
 	hail_row.add_theme_constant_override("separation", 4)
 	_hail_tgt = LineEdit.new()
@@ -201,6 +260,37 @@ func _submit_hail() -> void:
 func _cycle_iff() -> void:
 	var idx := (IFF_MODES.find(_iff_mode) + 1) % IFF_MODES.size()
 	command_requested.emit("set_iff", {"mode": IFF_MODES[idx]})
+
+
+func _cycle_ally() -> void:
+	if _ally_ids.is_empty():
+		return
+	var idx := (_ally_ids.find(_selected_ally) + 1) % _ally_ids.size()
+	_selected_ally = _ally_ids[idx]
+	_sync_ally_btn()
+
+
+func _sync_ally_btn() -> void:
+	if _c2_ally_btn == null:
+		return
+	_c2_ally_btn.text = ("ALLY:%s" % _selected_ally.to_upper().left(6)) if not _selected_ally.is_empty() else "ALLY: —"
+
+
+func _emit_c2_order(ckind: String) -> void:
+	var tgt_ship := _selected_ally
+	if tgt_ship.is_empty():
+		return
+	var payload: Dictionary = {"target_ship": tgt_ship, "kind": ckind}
+	if ckind in ["WAYPOINT", "FLANK_ARC", "HOLD_ELLIPSE"]:
+		payload["position_m"] = [_picked_pos.x, _picked_pos.y, _picked_pos.z]
+		if ckind == "FLANK_ARC":
+			payload["radius_m"] = 250.0
+	else:
+		if not _selected_tgt.is_empty():
+			payload["target_id"] = _selected_tgt
+		if ckind == "TOT_SALVO":
+			payload["tot_s"] = 12.0
+	c2_order_requested.emit(payload)
 
 
 func update_state(snapshot: Dictionary) -> void:
@@ -277,11 +367,43 @@ func update_state(snapshot: Dictionary) -> void:
 				st_lbl.text = "OPEN"
 				st_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 
+	var allies_v: Variant = snapshot.get("datalink_allies", {})
+	_ally_ids.clear()
+	var opt_cnt := 0
+	var rly_cnt := 0
+	var occ_cnt := 0
+	if allies_v is Dictionary:
+		for aid in allies_v:
+			_ally_ids.push_back(str(aid))
+			var ai: Variant = allies_v[aid]
+			if ai is Dictionary:
+				var lm := str(ai.get("link_mode", "OCCLUDED"))
+				if lm == "OPTICAL_LASER":
+					opt_cnt += 1
+				elif lm == "RADIO_RELAY":
+					rly_cnt += 1
+				else:
+					occ_cnt += 1
+	if not _ally_ids.is_empty() and (_selected_ally.is_empty() or not (_selected_ally in _ally_ids)):
+		_selected_ally = _ally_ids[0]
+	_sync_ally_btn()
+	var tracks_v: Variant = snapshot.get("tracks", {})
+	if tracks_v is Dictionary and (_selected_tgt.is_empty() or not tracks_v.has(_selected_tgt)):
+		for tid in tracks_v:
+			var tr: Variant = tracks_v[tid]
+			if tr is Dictionary and bool(tr.get("hostile", false)) and not bool(tr.get("lost", false)):
+				_selected_tgt = str(tid)
+				break
+	var ords_v: Variant = snapshot.get("c2_orders", [])
+	var ord_cnt := (ords_v as Array).size() if ords_v is Array else 0
+	if _c2_lbl != null:
+		_c2_lbl.text = "LINKS OPT:%d RLY:%d OCC:%d · ORD %d · PT %.0f,%.0f" % [opt_cnt, rly_cnt, occ_cnt, ord_cnt, _picked_pos.x, _picked_pos.y]
+
 	_status_lbl.text = "COMMAND %s [F12] · %s · WO:%d" % [
 		"ACTIVE" if _held else "STANDBY", _alert_cond, wo_active_cnt
 	]
 	if _fleet_map != null and _fleet_map.has_method("update_map"):
-		_fleet_map.update_map(snapshot)
+		_fleet_map.update_map(snapshot, _selected_tgt)
 
 
 func _lbl(text: String, color: Color) -> Label:

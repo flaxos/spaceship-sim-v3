@@ -6,6 +6,7 @@ const BurnTimeline = preload("res://burn_timeline.gd")
 signal course_requested(payload: Dictionary)
 signal target_selected(target_id: String)
 signal ping_requested
+signal c2_response_requested(order_id: String, decision: String)
 
 const ARRIVAL_MODES := ["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"]
 const THR_STEPS := [0.25, 0.50, 0.75, 1.0]
@@ -21,6 +22,11 @@ var _axis_btn: Button
 var _avoid_btn: Button
 var _ping_btn: Button
 var _thr_btns: Array[Button] = []
+var _c2_bar: HBoxContainer
+var _c2_lbl: Label
+var _c2_accept_btn: Button
+var _c2_override_btn: Button
+var _pending_c2_id := ""
 
 var _use_custom_xyz := false
 var _custom_dest := Vector3(600.0, 0.0, 0.0)
@@ -231,6 +237,32 @@ func _ready() -> void:
 		})
 	)
 	act_row.add_child(clr_btn)
+
+	_c2_bar = HBoxContainer.new()
+	_c2_bar.visible = false
+	_c2_bar.add_theme_constant_override("separation", 4)
+	vbox.add_child(_c2_bar)
+	_c2_lbl = Label.new()
+	_c2_lbl.text = "C2: —"
+	_c2_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_c2_lbl.clip_text = true
+	_c2_lbl.add_theme_font_size_override("font_size", 10)
+	_c2_lbl.add_theme_color_override("font_color", Color("ffd166"))
+	_c2_bar.add_child(_c2_lbl)
+	_c2_accept_btn = _btn("ACCEPT")
+	_c2_accept_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_c2_accept_btn.pressed.connect(func() -> void:
+		if not _pending_c2_id.is_empty():
+			c2_response_requested.emit(_pending_c2_id, "ACCEPT")
+	)
+	_c2_bar.add_child(_c2_accept_btn)
+	_c2_override_btn = _btn("OVERRIDE")
+	_c2_override_btn.add_theme_color_override("font_color", Color("fd826b"))
+	_c2_override_btn.pressed.connect(func() -> void:
+		if not _pending_c2_id.is_empty():
+			c2_response_requested.emit(_pending_c2_id, "OVERRIDE")
+	)
+	_c2_bar.add_child(_c2_override_btn)
 	_sync_dest_ui()
 	_sync_profile_ui()
 
@@ -277,13 +309,19 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 			str(pc_chk.get("leg_index", 0)),
 			(pc_chk.get("via_waypoints_m", []) as Array).size() if pc_chk.get("via_waypoints_m") is Array else 0,
 		]
+	var pend_v: Variant = snapshot.get("c2_pending_for_me", [])
+	var top_c2_id := ""
+	if pend_v is Array and not (pend_v as Array).is_empty():
+		var first_v: Variant = (pend_v as Array)[0]
+		if first_v is Dictionary:
+			top_c2_id = str(first_v.get("order_id", ""))
 	if _ping_btn != null:
 		var pt := int(snapshot.get("sensor_ping_ticks", 0))
 		var cd := int(snapshot.get("sensor_ping_cooldown_ticks", 0))
 		_ping_btn.text = "SWP" if pt > 0 else ("%ds" % int(ceili(float(cd) / 60.0)) if cd > 0 else "PING")
-	var sig := "%s/%s/%s|%s|%s|%d" % [
+	var sig := "%s/%s/%s|%s|%s|%d|%s" % [
 		str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)),
-		selected_target, pc_sig, int(snapshot.get("sensor_ping_ticks", 0)) / 6,
+		selected_target, pc_sig, int(snapshot.get("sensor_ping_ticks", 0)) / 6, top_c2_id,
 	]
 	if sig == _last_sig:
 		return
@@ -343,6 +381,14 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 		_plan_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 
 	_sync_dest_ui()
+	_pending_c2_id = top_c2_id
+	if _c2_bar != null:
+		if not top_c2_id.is_empty() and pend_v is Array and not (pend_v as Array).is_empty():
+			var po: Dictionary = (pend_v as Array)[0]
+			_c2_lbl.text = "C2: %s <- %s" % [str(po.get("kind", "")), str(po.get("issuer_ship", "")).to_upper().left(6)]
+			_c2_bar.visible = true
+		else:
+			_c2_bar.visible = false
 	if _burn_timeline != null:
 		_burn_timeline.update_timeline(snapshot)
 	if plot_3d != null:

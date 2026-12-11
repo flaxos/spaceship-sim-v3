@@ -141,6 +141,9 @@ func _ready() -> void:
 	_command.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void:
 		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
 	)
+	_command.c2_order_requested.connect(func(payload: Dictionary) -> void:
+		_send("c2_order", payload, _key_id)
+	)
 	shipos_layer.add_child(_command)
 
 	_lobby = LobbyPanel.new()
@@ -196,6 +199,9 @@ func _ready() -> void:
 	)
 	_helm_plot.ping_requested.connect(func() -> void:
 		_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
+	)
+	_helm_plot.c2_response_requested.connect(func(oid: String, dec: String) -> void:
+		_send("c2_response", {"order_id": oid, "decision": dec}, _key_id)
 	)
 	shipos_layer.add_child(_helm_plot)
 
@@ -294,6 +300,8 @@ func _ready() -> void:
 		_key_script.select_ship_requested.connect(func(sid: String) -> void: _send("select_ship", {"ship_id": sid}))
 		_key_script.lobby_ready_requested.connect(func(rdy: bool) -> void: _send("lobby_ready", {"ready": rdy}))
 		_key_script.service_transfer_requested.connect(func(pr: Dictionary) -> void: _send("service", {"action": "transfer", "params": pr}))
+		_key_script.c2_order_requested.connect(func(pl: Dictionary) -> void: _send("c2_order", pl))
+		_key_script.c2_response_requested.connect(func(oid: String, dec: String) -> void: _send("c2_response", {"order_id": oid, "decision": dec}))
 		_key_script.panel_tab_requested.connect(func(tab: String) -> void:
 			if _engineering != null:
 				_engineering.set_tab(tab)

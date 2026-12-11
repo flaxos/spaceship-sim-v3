@@ -785,5 +785,64 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(ks._matches_max({"tracks": {"v": {"range_m": 28.5}}}, {"tracks.v.range_m": 32.0}), "KeyScript _matches_max accepts values <= threshold")
 	_check(not ks._matches_max({"tracks": {"v": {"range_m": 38.5}}}, {"tracks.v.range_m": 32.0}), "KeyScript _matches_max rejects values > threshold")
 
+	# Sprint 27 checks: FleetMap3D, CommandPanel C2 composer, HelmPlotPanel C2 proposal bar & SpatialPlot3D gold overlay
+	var link_c2 := LocalLink.new()
+	_check(link_c2._record('{"v":2,"type":"hello","epoch":"e27","session":"s27","tick":0,"revision":0,"role":"observer","fixture":"squadron_2v2_01","seed":27,"held_seats":[],"enabled_seats":["helm","engineering","ops","command"],"solo_mode":false,"auth_required":false}'),
+		"LocalLink accepts S27 hello")
+	_check(link_c2._record('{"v":2,"type":"ack","epoch":"e27","session":"s27","tick":1,"revision":1,"seq":1,"request_type":"c2_order","status":"accepted","reason":"c2_order"}'),
+		"LocalLink accepts c2_order ack")
+	_check(link_c2._record('{"v":2,"type":"ack","epoch":"e27","session":"s27","tick":2,"revision":2,"seq":2,"request_type":"c2_response","status":"accepted","reason":"c2_response"}'),
+		"LocalLink accepts c2_response ack")
+
+	var cmd27 := preload("res://command_panel.gd").new()
+	root.add_child(cmd27)
+	var c2_emitted := {"payload": {}}
+	cmd27.c2_order_requested.connect(func(pl: Dictionary) -> void: c2_emitted.payload = pl)
+	cmd27.update_state({
+		"tick": 120,
+		"ship_id": "rocinante",
+		"position_m": [0.0, 0.0, 0.0],
+		"q": [1.0, 0.0, 0.0, 0.0],
+		"held_seats": ["command"],
+		"seat_owners": {"helm": "s_h", "command": "s_c", "ops": null, "engineering": null},
+		"datalink_allies": {
+			"morrigan_a": {"ship_id": "morrigan_a", "link_mode": "RADIO_RELAY", "relay_id": "belt_nav_relay", "position_m": [180.0, -420.0, 0.0]},
+		},
+		"tracks": {
+			"opfor_lead": {"kind": "ship", "hostile": true, "lost": false, "position_m": [4400.0, 140.0, 0.0]},
+			"belt_nav_relay": {"kind": "beacon", "hostile": false, "lost": false, "position_m": [2200.0, -900.0, 0.0]},
+		},
+		"jamming_zones": [{"id": "opfor_lead", "hostile": true, "position_m": [4400.0, 140.0, 0.0], "radius_m": 600.0}],
+		"c2_orders": [{"order_id": "c2_1", "target_ship": "morrigan_a", "kind": "TOT_SALVO", "status": "ACCEPTED", "position_m": [4400.0, 140.0, 0.0], "tot_tick": 600}],
+		"gravity_sources": [{"id": "vesta_spire", "position_m": [2200.0, 950.0, 0.0], "mu": 2000000.0, "radius_m": 380.0, "soi_radius_m": 4200.0}],
+	})
+	await process_frame
+	_check(cmd27._fleet_map != null and "TOT T-8.0s" in cmd27._fleet_map._hud_lbl.text and "RLY:1" in cmd27._c2_lbl.text,
+		"CommandPanel + FleetMap3D displays theater datalink, TOT countdown, and C2 status")
+	(cmd27._c2_btns["WAYPOINT"] as Button).pressed.emit()
+	_check(c2_emitted.payload.get("target_ship") == "morrigan_a" and c2_emitted.payload.get("kind") == "WAYPOINT",
+		"CommandPanel C2 composer emits c2_order_requested cleanly")
+	cmd27.queue_free()
+
+	var hplot27 := HelmPlotPanel.new()
+	root.add_child(hplot27)
+	var c2_resp_seen := {"oid": "", "dec": ""}
+	hplot27.c2_response_requested.connect(func(oid: String, dec: String) -> void:
+		c2_resp_seen.oid = oid
+		c2_resp_seen.dec = dec
+	)
+	hplot27.update_state({
+		"epoch": "e27", "revision": 5, "ship_id": "morrigan_a",
+		"position_m": [180.0, -420.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+		"beacon_id": "belt_nav_relay", "beacon_position_m": [2200.0, -900.0, 0.0],
+		"tracks": {}, "gravity_sources": [],
+		"c2_pending_for_me": [{"order_id": "c2_9", "kind": "FLANK_ARC", "issuer_ship": "rocinante", "target_ship": "morrigan_a", "status": "PROPOSED", "position_m": [2200.0, -200.0, 0.0]}],
+		"c2_orders": [],
+	})
+	_check(hplot27._c2_bar.visible and "FLANK_ARC" in hplot27._c2_lbl.text, "HelmPlotPanel displays pending C2 proposal bar cleanly")
+	hplot27._c2_accept_btn.pressed.emit()
+	_check(c2_resp_seen.oid == "c2_9" and c2_resp_seen.dec == "ACCEPT", "HelmPlotPanel ACCEPT emits c2_response_requested cleanly")
+	hplot27.queue_free()
+
 	await process_frame
 	fv.queue_free()
