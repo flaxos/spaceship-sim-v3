@@ -1,0 +1,104 @@
+{
+  "scenario_id": "campaign_m12",
+  "title": "Act V · M12 · The Longest Burn",
+  "seed": 112,
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "continuous_save": true,
+  "ship": {
+    "id": "rocinante",
+    "hull_id": "corvette_escort",
+    "loadout": "standard",
+    "physics_model": "expanse_v1",
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "initial_main_fuel_kg": 48.4,
+    "initial_bank_b_status": "DEGRADED"
+  },
+  "gravity_sources": [
+    {
+      "id": "ganymede_well",
+      "position_m": [95000.0, 12000.0, 0.0],
+      "mu": 3200000000.0,
+      "radius_m": 2200.0,
+      "soi_radius_m": 60000.0
+    }
+  ],
+  "berth": {
+    "id": "ganymede_outpost",
+    "position_m": [180000.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "forward_world": [-1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "contacts": [
+    {
+      "id": "ganymede_outpost",
+      "kind": "berth",
+      "position_m": [180000.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.8
+    },
+    {
+      "id": "refuel_cache_alpha",
+      "kind": "beacon",
+      "position_m": [90000.0, -800.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.6
+    }
+  ],
+  "narrative": {
+    "mission_id": "campaign_m12",
+    "briefing": "Act V · M12 The Longest Burn: 180 km crossing at 22% reserve fuel (48.4 kg) and degraded Bank B. Fly a ballistic coast curve and nurse coolant to ganymede_outpost.",
+    "hails": [
+      {
+        "id": "m12_endurance_alert",
+        "sender": "CHIEF ENGINEER LOG",
+        "faction": "tycho_union",
+        "text": "Reaction mass down to 22 percent and Bank B is flickering. Burn crisp, cut throttle early, and ride ballistic drift across the gap!",
+        "trigger": {"tick_gte": 20},
+        "timeout_ticks": 3600,
+        "timeout_choice": "ballistic_discipline",
+        "choices": [
+          {
+            "id": "ballistic_discipline",
+            "label": "Lock strict fuel reserve conservation (+Tycho)",
+            "effects": {
+              "reputation": {"tycho_union": 10},
+              "set_flag": {"m12_conserved_fuel": true}
+            }
+          },
+          {
+            "id": "emergency_cache",
+            "label": "Authorize emergency Coalition reserve cache (+Coalition)",
+            "effects": {
+              "reputation": {"coalition_navy": 8},
+              "set_flag": {"m12_cache_divert": true}
+            }
+          }
+        ]
+      }
+    ],
+    "black_boxes": [
+      {
+        "id": "bb_m12_cache_log",
+        "title": "Deep-Belt Fuel Cache Beacon #12",
+        "summary": "Pre-positioned deuterium reserve cylinders flagged for Perihelion evacuation.",
+        "source_id": "refuel_cache_alpha",
+        "proximity_m": 250.0
+      }
+    ]
+  },
+  "objective": {
+    "type": "campaign_mission",
+    "victory_mode": "any",
+    "victory_conditions": [
+      {"kind": "dock_berth", "berth_id": "ganymede_outpost"},
+      {"kind": "dwell_target", "target_id": "refuel_cache_alpha", "radius_m": 200.0, "speed_mps": 15.0, "dwell_ticks": 30}
+    ],
+    "failure_conditions": {
+      "deadline_s": 5400.0
+    }
+  }
+}

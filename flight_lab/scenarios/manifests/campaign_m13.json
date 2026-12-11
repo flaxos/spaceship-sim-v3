@@ -1,0 +1,136 @@
+{
+  "scenario_id": "campaign_m13",
+  "title": "Act V · M13 · Convoy Under Fire",
+  "seed": 113,
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "continuous_save": true,
+  "ships": [
+    {
+      "id": "rocinante",
+      "faction": "alpha",
+      "hull_id": "corvette_escort",
+      "loadout": "heavy_rail",
+      "physics_model": "expanse_v1",
+      "position_m": [0.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0]
+    },
+    {
+      "id": "mule_tug",
+      "faction": "alpha",
+      "hull_id": "heavy_tug",
+      "loadout": "aux_fuel_tank",
+      "physics_model": "expanse_v1",
+      "position_m": [28.0, -12.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0]
+    },
+    {
+      "id": "morrigan_a",
+      "faction": "alpha",
+      "hull_id": "morrigan_patrol",
+      "physics_model": "expanse_v1",
+      "position_m": [-220.0, 260.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0]
+    }
+  ],
+  "berth": {
+    "id": "convoy_rally_buoy",
+    "position_m": [5400.0, 250.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "forward_world": [-1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "contacts": [
+    {
+      "id": "convoy_rally_buoy",
+      "kind": "berth",
+      "position_m": [5400.0, 250.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [-1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.6
+    },
+    {
+      "id": "syndicate_torp_01",
+      "kind": "hostile",
+      "hostile": true,
+      "ai_profile": "raider_expanse",
+      "standoff_m": 2100.0,
+      "position_m": [4200.0, 900.0, 0.0],
+      "velocity_mps": [-13.0, -2.5, 0.0],
+      "emission": 1.8,
+      "cm_ammo": 8,
+      "pd_ammo": 80,
+      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+    },
+    {
+      "id": "syndicate_torp_02",
+      "kind": "hostile",
+      "hostile": true,
+      "ai_profile": "raider_expanse",
+      "standoff_m": 2200.0,
+      "position_m": [4700.0, -850.0, 0.0],
+      "velocity_mps": [-11.0, 2.0, 0.0],
+      "emission": 1.7,
+      "cm_ammo": 8,
+      "pd_ammo": 80,
+      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+    }
+  ],
+  "narrative": {
+    "mission_id": "campaign_m13",
+    "briefing": "Act V · M13 Convoy Under Fire: Three-ship Belt squadron (Rocinante, Mule Tug, Morrigan-A) clears staggered Syndicate torpedo ambushes and completes underway resupply.",
+    "hails": [
+      {
+        "id": "m13_convoy_coord",
+        "sender": "MORRIGAN-A FLIGHT LEAD",
+        "faction": "tycho_union",
+        "text": "Two torpedo cutters bracketing the convoy! Morrigan will screen flank while Mule Tug pumps fuel into Rocinante.",
+        "trigger": {"tick_gte": 20},
+        "timeout_ticks": 1800,
+        "timeout_choice": "hold_formation",
+        "choices": [
+          {
+            "id": "hold_formation",
+            "label": "Hold overlapping PDC umbrella (+Tycho)",
+            "effects": {
+              "reputation": {"tycho_union": 10},
+              "set_flag": {"m13_pdc_umbrella": true}
+            }
+          },
+          {
+            "id": "hunter_killer",
+            "label": "Break formation and rush lead torpedo boat (+Combine)",
+            "effects": {
+              "reputation": {"ceres_combine": 10},
+              "set_flag": {"m13_aggressive_break": true}
+            }
+          }
+        ]
+      }
+    ],
+    "black_boxes": [
+      {
+        "id": "bb_m13_ambush_orders",
+        "title": "Torpedo Cutter Flight Orders",
+        "summary": "Coordinates ambush wave ahead of Iron Crown's Perihelion intercept.",
+        "source_id": "syndicate_torp_01",
+        "proximity_m": 220.0
+      }
+    ]
+  },
+  "objective": {
+    "type": "campaign_mission",
+    "victory_mode": "any",
+    "victory_conditions": [
+      {"kind": "neutralize_contacts", "contact_ids": ["syndicate_torp_01", "syndicate_torp_02"]},
+      {"kind": "dock_berth", "berth_id": "convoy_rally_buoy"},
+      {"kind": "transfer_completed", "min_count": 1}
+    ],
+    "failure_conditions": {
+      "deadline_s": 3000.0
+    }
+  }
+}

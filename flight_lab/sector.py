@@ -46,7 +46,8 @@ class SectorController:
 
     def __init__(self, manifest):
         self.enabled = manifest.get("objective", {}).get("type") == "sector_sandbox"
-        self.contracts = {c["id"]: dict(c, status="AVAILABLE", accepted_tick=None) for c in manifest.get("contracts", DEFAULT_CONTRACTS if self.enabled else ())}
+        default_contracts = DEFAULT_CONTRACTS if (self.enabled and not manifest.get("living_sandbox")) else ()
+        self.contracts = {c["id"]: dict(c, status="AVAILABLE", accepted_tick=None) for c in manifest.get("contracts", default_contracts)}
         self.active_contract_id = None
         self.completed_contracts = []
         self.credits = 0
@@ -221,7 +222,7 @@ class SectorController:
             return kind
         return None
 
-    def evaluate_contracts(self, tick, dt, docking, tether, contacts, motion):
+    def evaluate_contracts(self, tick, dt, docking, tether, contacts, motion, transfer_count=0):
         if not self.active_contract_id:
             return None
         c = self.contracts.get(self.active_contract_id)
@@ -229,17 +230,26 @@ class SectorController:
             return None
         ckind = c["kind"]
         done = False
-        if ckind == "contested_delivery":
+        if ckind in ("contested_delivery", "stealth_blockade"):
             done = docking.latched and docking.berth is not None and docking.berth.id == c["dest_berth"]
-        elif ckind == "haul_salvage":
+        elif ckind == "convoy_resupply":
+            done = (
+                (docking.latched and docking.berth is not None and docking.berth.id == c["dest_berth"])
+                or int(transfer_count) > int(c.get("baseline_transfers", 0))
+            )
+        elif ckind in ("haul_salvage", "gravity_salvage"):
             dest = next((ct for ct in contacts if ct["id"] == c["dest_berth"]), None)
             wreck = next((ct for ct in contacts if ct["id"] == c["target_id"]), None)
             if dest and wreck and dist(tuple(wreck["position_m"]), tuple(dest["position_m"])) <= 250.0:
                 done = True
             elif dest and docking.latched and docking.berth and docking.berth.id == c["dest_berth"] and tether.state == "ATTACHED" and tether.target_id == c["target_id"]:
                 done = True
-        elif ckind == "distress_escort":
-            hostile = next((ct for ct in contacts if ct["id"] == c["hostile_id"]), None)
+        elif ckind == "bounty_duel":
+            hostile = next((ct for ct in contacts if ct["id"] == c.get("hostile_id")), None)
+            subs = hostile.get("subsystems") if hostile else None
+            done = bool(subs and subs.mission_kill())
+        elif ckind in ("distress_escort", "distress_rescue"):
+            hostile = next((ct for ct in contacts if ct["id"] == c.get("hostile_id")), None)
             subs = hostile.get("subsystems") if hostile else None
             if (subs and subs.mission_kill()) or (docking.latched and docking.berth and docking.berth.id == c["dest_berth"]):
                 done = True
@@ -247,7 +257,7 @@ class SectorController:
             c["status"] = "COMPLETED"
             if c["id"] not in self.completed_contracts:
                 self.completed_contracts.append(c["id"])
-                self.credits += 500
+                self.credits += int(c.get("reward_credits", 500))
             cid = c["id"]
             self.active_contract_id = None
             return ("contract_completed", cid)

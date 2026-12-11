@@ -11,6 +11,7 @@ from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity
 from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .narrative import NarrativeDirector
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
+from .sandbox import LivingBeltSandbox
 from .scenarios import load_scenario
 from .sensors import ship_emission
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
@@ -49,7 +50,8 @@ class Simulation:
         self.defer_async_nl = False
         self.pending_nl_jobs = []
         self.comms_delay = bool(comms_delay or self.manifest.get("comms_delay", False))
-        self.comms_scale_mps = max(100.0, float(comms_scale_mps))
+        scale_val = comms_scale_mps if comms_scale_mps != 15000.0 else self.manifest.get("comms_scale_mps", comms_scale_mps)
+        self.comms_scale_mps = max(100.0, float(scale_val))
         self.comms_seq = 0
         self.pending_comms = []
         self.tick = 0
@@ -97,6 +99,9 @@ class Simulation:
         self.primary_ship_id = next(iter(self.ships))
 
         self.contacts = [self._build_contact(c, idx) for idx, c in enumerate(self.manifest["contacts"])]
+        self.sandbox = LivingBeltSandbox(seed=self.seed) if self.manifest.get("living_sandbox") else None
+        if self.sandbox is not None:
+            self.sandbox.populate_initial(self)
 
         self.faults = [dict(f, triggered=False) for f in self.manifest.get("faults", ())]
         self.salvo_seq = 0
@@ -1908,6 +1913,8 @@ class Simulation:
             ckpt["fleet_c2"] = self.fleet_c2.export_state()
         ckpt["narrative"] = self.narrative.export_state()
         ckpt["transfer_completed_count"] = self.transfer_completed_count
+        if self.sandbox is not None:
+            ckpt["sandbox"] = self.sandbox.export_state()
         return ckpt
 
     @classmethod
@@ -1979,6 +1986,8 @@ class Simulation:
         if isinstance(data.get("narrative"), dict):
             sim.narrative.restore_state(data["narrative"])
         sim.transfer_completed_count = int(data.get("transfer_completed_count", 0))
+        if sim.sandbox is not None and isinstance(data.get("sandbox"), dict):
+            sim.sandbox.restore_state(data["sandbox"])
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

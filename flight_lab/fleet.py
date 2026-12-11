@@ -1180,10 +1180,15 @@ class ShipActor:
             self.add_alert(tick, "WARNING", "g_stress_high", f"High-G crew stress {self.systems.crew_stress * 100:.0f}% — trim burn")
         self.reasons = reasons
 
-        contract_res = self.sector.evaluate_contracts(tick, DT, self.docking, self.tether, world.contacts, self.motion)
+        contract_res = self.sector.evaluate_contracts(
+            tick, DT, self.docking, self.tether, world.contacts, self.motion,
+            transfer_count=getattr(world, "transfer_completed_count", 0),
+        )
         if contract_res:
             ev_name, cid = contract_res
             events.append(self.event(tick, ev_name, session=self.pilot.owner, extra={"contract_id": cid}))
+            if ev_name == "contract_completed" and getattr(world, "sandbox", None) is not None:
+                world.sandbox.on_contract_completed(world, self, cid)
 
         new_alerts = (
             (len(self.alerts) > alerts_before)
@@ -1366,6 +1371,8 @@ class ShipActor:
             snap.update(world.fleet_c2.snapshot_for(self, world))
         if hasattr(world, "narrative") and world.narrative is not None:
             snap.update(world.narrative.snapshot_for(self))
+        if getattr(world, "sandbox", None) is not None:
+            snap.update(world.sandbox.snapshot_dict())
         snap.update(self.systems.snapshot_dict())
         snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
