@@ -1,0 +1,219 @@
+// /term — ShipOS Web Terminal, Tab Completion, Interactive Draft Confirmation, Crew Chat & Alert Wall
+import "../components.js";
+import { ShipClient, el } from "../ship_client.js";
+import { mountShell } from "../shell.js";
+
+const SHIPOS_VERBS = [
+  "help", "status", "alerts", "ack", "say", "plan", "ask", "confirm", "cancel",
+  "claim", "release", "arm", "cut", "sas", "flip", "prograde", "heading", "align",
+  "orbit", "plot", "exec", "clearplot", "hold", "killvel", "goto", "abort", "fire",
+  "dock", "undock", "tether", "standby", "cruise", "service", "power", "split",
+  "coolant", "radiator", "bank", "breaker", "patch", "vent", "pressurize", "hatch",
+  "dc", "juice", "overdrive", "sensor", "ping", "targetsub", "pdc", "jammer", "iff",
+  "torpedo", "chaff", "alert", "dcprio", "hail", "watch", "c2",
+];
+
+const client = new ShipClient(["summary", "shipos", "alerts"]);
+const shell = mountShell(client, "term");
+const root = document.getElementById("workspace");
+
+const history = [];
+let histIdx = -1;
+let lastChatLen = 0;
+
+const logEl = el("div", { className: "term-log", role: "log", "aria-live": "polite" });
+const draftZone = el("div", { style: "display:none;margin-bottom:8px;" });
+const cmdInput = el("input", {
+  className: "field",
+  placeholder: "Enter ShipOS command (Tab completes verbs, ↑/↓ history) — e.g. status, help, ping, plan cut drive",
+  style: "flex:1 1 320px;",
+  autocomplete: "off",
+});
+const hintLine = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);min-block-size:16px;" });
+
+const chatBox = el("div", { className: "scroll-box", style: "block-size:170px;background:#030711;border:1px solid var(--border-muted);padding:8px;font-family:var(--font-mono);font-size:11px;" });
+const chatInput = el("input", { className: "field", placeholder: "Crew channel message...", style: "flex:1 1 160px;" });
+const alertBox = el("div", { className: "scroll-box", style: "block-size:190px;background:#030711;border:1px solid var(--border-muted);padding:8px;font-family:var(--font-mono);font-size:11px;" });
+
+function appendLog(text, cls = "sys") {
+  const ts = new Date().toTimeString().slice(0, 8);
+  logEl.appendChild(el("div", { className: `term-line ${cls}`, textContent: `[${ts}] ${text}` }));
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function runCmd(line) {
+  const clean = String(line || "").trim();
+  if (!clean) return;
+  history.unshift(clean);
+  if (history.length > 80) history.pop();
+  histIdx = -1;
+  appendLog(`shipos> ${clean}`, "cmd");
+  const res = await client.sendShipOS(clean);
+  if (res.reply?.text) {
+    appendLog(res.reply.text, res.ok ? "ok" : "err");
+  } else if (res.ack) {
+    appendLog(`[${res.ack.status}] ${res.ack.reason}`, res.ok ? "ok" : "err");
+  } else {
+    appendLog(`ERROR: ${res.error || "command_failed"}`, "err");
+  }
+}
+
+const form = el("form", {
+  className: "btn-row",
+  style: "margin-top:8px;",
+  onSubmit: (ev) => {
+    ev.preventDefault();
+    const val = cmdInput.value;
+    cmdInput.value = "";
+    hintLine.textContent = "";
+    runCmd(val);
+  },
+}, cmdInput, el("button", { type: "submit", className: "btn teal", textContent: "RUN" }));
+
+cmdInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "ArrowUp") {
+    if (history.length) {
+      ev.preventDefault();
+      histIdx = Math.min(history.length - 1, histIdx + 1);
+      cmdInput.value = history[histIdx];
+    }
+  } else if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    histIdx = Math.max(-1, histIdx - 1);
+    cmdInput.value = histIdx >= 0 ? history[histIdx] : "";
+  } else if (ev.key === "Tab") {
+    ev.preventDefault();
+    const prefix = cmdInput.value.trim().toLowerCase();
+    if (!prefix || prefix.includes(" ")) return;
+    const matches = SHIPOS_VERBS.filter((v) => v.startsWith(prefix));
+    if (matches.length === 1) {
+      cmdInput.value = `${matches[0]} `;
+      hintLine.textContent = "";
+    } else if (matches.length > 1) {
+      hintLine.textContent = `MATCHES: ${matches.slice(0, 12).join("  ")}`;
+    }
+  }
+});
+
+const quickChips = el("div", { className: "btn-row", style: "margin-bottom:8px;" },
+  ...["status", "help", "alerts", "ack all", "ping", "juice", "plan cool drive and retract radiators"].map((q) =>
+    el("button", { type: "button", className: "btn", textContent: q.length > 16 ? "PLAN EXAMPLE" : q, onClick: () => runCmd(q) })
+  )
+);
+
+const termPanel = el("section", { className: "panel accent-teal" },
+  el("div", { className: "panel-head" },
+    el("h2", { className: "panel-title", textContent: "SHIPOS EMERGENCY & COMMAND TERMINAL (/TERM)" }),
+    el("button", { type: "button", className: "btn", textContent: "CLEAR", onClick: () => logEl.replaceChildren() })
+  ),
+  quickChips,
+  draftZone,
+  logEl,
+  form,
+  hintLine
+);
+
+const exportBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  textContent: "EXPORT ALERTS JSON",
+  onClick: () => {
+    const blob = new Blob([JSON.stringify(client.state?.alerts || [], null, 2)], { type: "application/json" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: `ship_alerts_${client.activeShipId || "ship"}.json` });
+    a.click();
+    shell.showToast("Exported alert log JSON", "ok");
+  },
+});
+
+const chatForm = el("form", {
+  className: "btn-row",
+  style: "margin-top:6px;",
+  onSubmit: async (ev) => {
+    ev.preventDefault();
+    const txt = chatInput.value.trim();
+    if (!txt) return;
+    chatInput.value = "";
+    await client.sendAction("chat", { text: txt });
+  },
+}, chatInput, el("button", { type: "submit", className: "btn amber", textContent: "SEND" }));
+
+const sideCol = el("div", { style: "display:grid;gap:12px;" },
+  el("section", { className: "panel accent-amber" },
+    el("div", { className: "panel-head" },
+      el("h3", { className: "panel-title amber", textContent: "CREW BRIDGE CHAT" })
+    ),
+    chatBox,
+    chatForm
+  ),
+  el("section", { className: "panel accent-danger" },
+    el("div", { className: "panel-head" },
+      el("h3", { className: "panel-title danger", textContent: "SHIP ALERT TICKER" }),
+      el("div", { className: "btn-row" },
+        el("button", { type: "button", className: "btn", textContent: "ACK ALL", onClick: () => client.sendAction("alert_ack", { target: "all" }) }),
+        exportBtn
+      )
+    ),
+    alertBox
+  )
+);
+
+root.append(el("div", { className: "grid-term" }, termPanel, sideCol));
+
+function renderState(s) {
+  // Interactive [ANTIGRAVITY_SDK] / ShipOS Phrase Draft Confirmation Card
+  const dp = s.draft_plan;
+  if (dp && dp.draft_id) {
+    draftZone.style.display = "block";
+    const adv = dp.advisor ? `[${String(dp.advisor).toUpperCase()}] ` : "";
+    const steps = (dp.steps || dp.actions || []).map((st) => typeof st === "string" ? st : JSON.stringify(st)).join(" ; ");
+    draftZone.replaceChildren(
+      el("div", { className: "panel accent-amber", style: "padding:10px;" },
+        el("div", { className: "kv-label", textContent: `${adv}DRAFT #${dp.draft_id} — EXPLICIT CREW CONFIRMATION REQUIRED` }),
+        el("div", { className: "mono", style: "margin:6px 0;font-size:12px;color:var(--ink);", textContent: dp.summary || steps || dp.line || "Proposed action plan" }),
+        el("div", { className: "btn-row" },
+          el("button", {
+            type: "button",
+            className: "btn green",
+            textContent: "CONFIRM DRAFT",
+            onClick: () => client.sendAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: true }),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn danger",
+            textContent: "CANCEL DRAFT",
+            onClick: () => client.sendAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: false }),
+          })
+        )
+      )
+    );
+  } else {
+    draftZone.style.display = "none";
+  }
+
+  // Crew chat sync
+  const chats = Array.isArray(s.chat_log) ? s.chat_log : [];
+  if (chats.length !== lastChatLen) {
+    lastChatLen = chats.length;
+    chatBox.replaceChildren(...chats.slice(-40).map((c) =>
+      el("div", { className: "term-line sys", textContent: `T${c.tick || 0} [${String(c.seat || "crew").toUpperCase()}]: ${c.text || ""}` })
+    ));
+    chatBox.scrollTop = chatBox.scrollHeight;
+  }
+
+  // Alert wall sync
+  const alerts = Array.isArray(s.alerts) ? s.alerts : [];
+  alertBox.replaceChildren(...(alerts.length ? alerts.slice(-30).reverse().map((a) =>
+    el("div", {
+      className: `term-line ${a.acked ? "muted" : (a.severity === "CRITICAL" ? "err" : "cmd")}`,
+      textContent: `${a.acked ? "[ACK]" : "[!]"} T${a.tick || 0} ${a.code || a.kind || ""} — ${a.message || a.text || ""}`,
+    })
+  ) : [el("div", { className: "term-line muted", textContent: "NO ACTIVE ALERTS — ALL BUSES NOMINAL" })]));
+}
+
+client.addEventListener("state", (ev) => renderState(ev.detail || {}));
+client.addEventListener("ship-event", (ev) => {
+  const e = ev.detail || {};
+  if (e.reason === "shipos_reply" && e.text) appendLog(e.text, "sys");
+});
+appendLog("ShipOS Web Terminal ready. Authenticate or enter `help` / `status`.", "sys");
+client.init();

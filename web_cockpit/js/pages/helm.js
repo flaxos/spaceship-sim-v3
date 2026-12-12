@@ -1,0 +1,188 @@
+// /helm — Auxiliary Helm Astrogation, Navball, Course Plotter, DockingScope & Guarded MASTER CUT
+import "../components.js";
+import { ShipClient, el } from "../ship_client.js";
+import { mountShell } from "../shell.js";
+
+const client = new ShipClient(["summary", "navigation", "propulsion", "command"]);
+mountShell(client, "helm");
+const root = document.getElementById("workspace");
+
+const navball = document.createElement("expanse-navball");
+const seatBadge = el("span", { className: "pill muted", textContent: "HELM: OPEN" });
+const kpiGrid = el("div", { className: "kv-grid" });
+
+const hdgIn = el("input", { className: "field", type: "number", value: "0", min: "0", max: "359", style: "inline-size:78px;" });
+const pitIn = el("input", { className: "field", type: "number", value: "0", min: "-89", max: "89", style: "inline-size:72px;" });
+const rolIn = el("input", { className: "field", type: "number", value: "0", min: "-180", max: "180", style: "inline-size:72px;" });
+
+const destIn = el("input", { className: "field", placeholder: "Target ID or x,y,z (e.g. beacon)", style: "flex:1 1 180px;" });
+const modeSel = el("select", { className: "field" },
+  ...["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"].map((m) => el("option", { value: m, textContent: m }))
+);
+const thrSel = el("select", { className: "field" },
+  ...[["100%", "1.0"], ["75%", "0.75"], ["50%", "0.5"], ["25%", "0.25"]].map(([l, v]) => el("option", { value: v, textContent: `THR ${l}` }))
+);
+const plotInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);margin-top:8px;" }, "NO COURSE PLOTTED");
+
+const dockCanvas = el("canvas", { className: "hud-canvas", width: "260", height: "210", style: "max-inline-size:260px;margin-inline:auto;" });
+const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "DOCK STATE: FREE");
+
+const masterCut = document.createElement("expanse-guarded-switch");
+masterCut.setAttribute("label", "MASTER CUT (ALL DRIVE ZERO)");
+masterCut.setAttribute("variant", "danger");
+masterCut.addEventListener("trigger", () => client.sendAction("cut", {}));
+
+const helmPanel = el("section", { className: "panel accent-teal" },
+  el("div", { className: "panel-head" },
+    el("h2", { className: "panel-title", textContent: "HELM ATTITUDE & GUARDED MASTER CUT" }),
+    el("div", { className: "btn-row" },
+      seatBadge,
+      el("button", { type: "button", className: "btn green", textContent: "CLAIM HELM", onClick: () => client.claimSeat("helm", true) }),
+      el("button", { type: "button", className: "btn", textContent: "RELEASE", onClick: () => client.claimSeat("helm", false) })
+    )
+  ),
+  navball,
+  el("div", { style: "margin:12px 0;" }, kpiGrid),
+  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "SLEW HEADING / PITCH / ROLL (DEG)" }),
+  el("div", { className: "btn-row", style: "margin-bottom:10px;" },
+    hdgIn, pitIn, rolIn,
+    el("button", {
+      type: "button",
+      className: "btn teal",
+      textContent: "SLEW",
+      onClick: () => client.sendAction("set_heading", { heading_deg: Number(hdgIn.value) || 0, pitch_deg: Number(pitIn.value) || 0, roll_deg: Number(rolIn.value) || 0 }),
+    })
+  ),
+  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "RCS ATTITUDE & ASSIST MODES" }),
+  el("div", { className: "btn-row", style: "margin-bottom:12px;" },
+    el("button", { type: "button", className: "btn teal", textContent: "PROGRADE", onClick: () => client.sendAction("assist", { mode: "ALIGN_PROGRADE", target_id: null }) }),
+    el("button", { type: "button", className: "btn amber", textContent: "FLIP RETRO", onClick: () => client.sendAction("assist", { mode: "FLIP_RETROGRADE", target_id: null }) }),
+    el("button", { type: "button", className: "btn teal", textContent: "HOLD ATT", onClick: () => client.sendAction("assist", { mode: "HOLD_ATTITUDE", target_id: null }) }),
+    el("button", { type: "button", className: "btn amber", textContent: "KILL VEL", onClick: () => client.sendAction("assist", { mode: "KILL_VELOCITY", target_id: null }) }),
+    el("button", { type: "button", className: "btn green", textContent: "ARM NEUTRAL", onClick: () => client.sendAction("arm", { throttle: 0.0, translation: [0, 0, 0], rate: [0, 0, 0] }) }),
+    el("button", { type: "button", className: "btn danger", textContent: "ABORT ASSIST", onClick: () => client.sendAction("abort_assist", {}) })
+  ),
+  el("div", { style: "padding-top:10px;border-top:1px solid var(--border-muted);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;" },
+    masterCut,
+    el("button", {
+      type: "button",
+      className: "btn",
+      textContent: "TOGGLE HELM WATCH-OFFICER",
+      onClick: () => {
+        const cur = Boolean(client.state?.watch_officers?.helm?.active);
+        client.sendAction("watch_officer", { seat: "helm", enabled: !cur, doctrine: "CONSERVATIVE" });
+      },
+    })
+  )
+);
+
+function submitPlot(execute) {
+  const raw = destIn.value.trim();
+  let destination = null;
+  let target_id = null;
+  if (raw.includes(",")) {
+    const parts = raw.split(",").map((v) => Number(v.trim()));
+    if (parts.length === 3 && parts.every(Number.isFinite)) destination = parts;
+  } else if (raw) {
+    target_id = raw;
+  } else if (client.state?.beacon_id) {
+    target_id = client.state.beacon_id;
+  }
+  client.sendAction("plot_course", {
+    destination,
+    target_id,
+    max_throttle: Number(thrSel.value) || 1.0,
+    arrival_mode: modeSel.value,
+    execute: Boolean(execute),
+  });
+}
+
+const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
+  el("section", { className: "panel accent-amber" },
+    el("div", { className: "panel-head" },
+      el("h3", { className: "panel-title amber", textContent: "ASTROGATION COURSE PLOTTER" })
+    ),
+    el("div", { className: "btn-row" }, destIn, modeSel, thrSel),
+    el("div", { className: "btn-row", style: "margin-top:8px;" },
+      el("button", { type: "button", className: "btn teal", textContent: "COMPUTE PLOT", onClick: () => submitPlot(false) }),
+      el("button", { type: "button", className: "btn green", textContent: "EXECUTE BURN", onClick: () => submitPlot(true) }),
+      el("button", { type: "button", className: "btn", textContent: "ORBIT HOLD", onClick: () => client.sendAction("assist", { mode: "ORBIT_HOLD", target_id: null }) })
+    ),
+    plotInfo
+  ),
+  el("section", { className: "panel" },
+    el("div", { className: "panel-head" },
+      el("h3", { className: "panel-title", textContent: "TERMINAL DOCKING SCOPE" })
+    ),
+    dockCanvas,
+    dockInfo,
+    el("div", { className: "btn-row", style: "justify-content:center;margin-top:8px;" },
+      el("button", { type: "button", className: "btn teal", textContent: "DOCK ALIGN", onClick: () => client.sendAction("assist", { mode: "DOCK_ALIGN", target_id: client.state?.berth_id || null }) }),
+      el("button", { type: "button", className: "btn green", textContent: "HARD LATCH", onClick: () => client.sendAction("dock_latch", {}) }),
+      el("button", { type: "button", className: "btn amber", textContent: "UNDOCK", onClick: () => client.sendAction("undock", {}) })
+    )
+  )
+);
+
+root.append(el("div", { className: "grid-2" }, helmPanel, astrogationPanel));
+
+function drawDockScope(s) {
+  const ctx = dockCanvas.getContext("2d");
+  const w = dockCanvas.width, h = dockCanvas.height;
+  const cx = w / 2, cy = h / 2;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.strokeStyle = "rgba(95, 212, 232, 0.25)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx, 12); ctx.lineTo(cx, h - 12);
+  ctx.moveTo(12, cy); ctx.lineTo(w - 12, cy);
+  ctx.stroke();
+
+  const dm = s.dock_metrics || {};
+  const ok = Boolean(dm.corridor_ok);
+  ctx.strokeStyle = ok ? "#62f5a8" : "#ffb275";
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(cx - 28, cy - 28, 56, 56);
+  ctx.beginPath();
+  ctx.arc(cx, cy, 72, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const lat = Math.max(-10, Math.min(10, Number(dm.lateral_m || 0)));
+  const ang = Math.max(-45, Math.min(45, Number(dm.angle_deg || 0)));
+  const px = cx + (lat / 10) * 65;
+  const py = cy + (ang / 45) * 65;
+  ctx.fillStyle = ok ? "#62f5a8" : "#fd826b";
+  ctx.beginPath();
+  ctx.arc(px, py, 5, 0, Math.PI * 2);
+  ctx.fill();
+  dockInfo.textContent = `DOCK ${s.dock_state || "FREE"} · LAT ${Number(dm.lateral_m || 0).toFixed(2)} m · ANG ${Number(dm.angle_deg || 0).toFixed(1)}° · RNG ${Number(s.range_m || 0).toFixed(1)} m`;
+}
+
+function renderState(s) {
+  navball.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0));
+  const helmOwner = s.seat_owners?.helm;
+  seatBadge.textContent = helmOwner ? (s.armed ? "HELM: ARMED" : "HELM: CUT") : "HELM: OPEN";
+  seatBadge.className = helmOwner ? (s.armed ? "pill ok" : "pill warn") : "pill muted";
+
+  kpiGrid.replaceChildren(...[
+    ["RANGE", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
+    ["REL SPEED", `${Number(s.speed_mps || 0).toFixed(2)} m/s`, "teal"],
+    ["CLOSING", `${Number(s.closing_mps || 0) >= 0 ? "+" : ""}${Number(s.closing_mps || 0).toFixed(2)} m/s`, "amber"],
+    ["ASSIST", `${s.assist_mode || "MANUAL"}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
+  ].map(([k, v, cls]) => el("div", { className: "kv-card" },
+    el("div", { className: "kv-label", textContent: k }),
+    el("div", { className: `kv-val ${cls}`, style: "font-size:14px;", textContent: v })
+  )));
+
+  const pc = s.plotted_course;
+  if (pc && pc.valid) {
+    plotInfo.textContent = `PLOT READY -> ${pc.target_id || "COORD"} · dV ${Math.round(pc.est_dv_mps || 0)} m/s · ETA ${Math.round(pc.est_time_s || 0)}s · FUEL ${Number(pc.est_fuel_kg || 0).toFixed(1)} kg`;
+  } else {
+    plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · ETA: ${s.eta_s != null ? `${Math.round(s.eta_s)}s` : "—"}`;
+  }
+  drawDockScope(s);
+}
+
+client.addEventListener("state", (ev) => renderState(ev.detail || {}));
+client.init();
