@@ -109,7 +109,7 @@ func _ready() -> void:
 	_viewport.transparent_bg = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_viewport.size = Vector2i(int(maxf(278.0, custom_minimum_size.x)), int(maxf(152.0, custom_minimum_size.y)))
-	if DisplayServer.get_name() != "headless":
+	if is_fullscreen and DisplayServer.get_name() != "headless":
 		_viewport.msaa_3d = Viewport.MSAA_2X
 	_viewport_box.add_child(_viewport)
 
@@ -192,6 +192,8 @@ func configure_preset(preset: String, fullscreen_mode: bool = false) -> void:
 		auto_scale = true
 	if _hud_lbl != null:
 		_hud_lbl.visible = not is_fullscreen
+	if _viewport != null and DisplayServer.get_name() != "headless":
+		_viewport.msaa_3d = Viewport.MSAA_2X if is_fullscreen else Viewport.MSAA_DISABLED
 	_last_sig = ""
 	if not _last_snapshot.is_empty():
 		update_plot(_last_snapshot, selected_target_id)
@@ -497,14 +499,12 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	]
 	if sig == _last_sig:
 		return
+	if not is_visible_in_tree() and DisplayServer.get_name() != "headless":
+		return
+	var now_us_gate := Time.get_ticks_usec()
+	if not is_fullscreen and not _last_sig.is_empty() and (now_us_gate - _last_vp_update_usec) < DOCKED_UPDATE_USEC and DisplayServer.get_name() != "headless":
+		return
 	_last_sig = sig
-
-	# Sync SubViewport size cleanly if resized (e.g. Fullscreen CIC open)
-	var desired_vp := Vector2i(int(clampf(size.x, 260.0, 1600.0)), int(clampf(size.y, 140.0, 960.0)))
-	if not is_fullscreen:
-		desired_vp = Vector2i(mini(desired_vp.x, 420), mini(desired_vp.y, 280))
-	if abs(desired_vp.x - _viewport.size.x) > 8 or abs(desired_vp.y - _viewport.size.y) > 8:
-		_viewport.size = desired_vp
 
 	var pos_arr: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
 	_last_ship_pos_sim = Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2])) if pos_arr.size() == 3 else Vector3.ZERO

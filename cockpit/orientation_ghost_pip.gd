@@ -97,8 +97,6 @@ func _ready() -> void:
 	_viewport.transparent_bg = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_viewport.size = Vector2i(240, 150)
-	if DisplayServer.get_name() != "headless":
-		_viewport.msaa_3d = Viewport.MSAA_2X
 	_vp_container.add_child(_viewport)
 
 	var env_node := WorldEnvironment.new()
@@ -257,6 +255,14 @@ func update_state(snapshot: Dictionary, force_render: bool = false) -> void:
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
 	_apply_border_style(next_border)
 
+	# Gate 3D vector ImmediateMesh rebuild + SubViewport update cleanly at 30 Hz
+	if not force_render and not is_visible_in_tree() and DisplayServer.get_name() != "headless":
+		return
+	var now_us := Time.get_ticks_usec()
+	if not force_render and (now_us - _last_vp_update_usec) < UPDATE_INTERVAL_USEC:
+		return
+	_last_vp_update_usec = now_us
+
 	# Rebuild 3D vector arrows (NOSE, TRAVEL, THRUST) and record 3D tips for crisp 2D MSDF labels
 	_label_tips.clear()
 	var im := ImmediateMesh.new()
@@ -290,11 +296,7 @@ func update_state(snapshot: Dictionary, force_render: bool = false) -> void:
 	im.surface_end()
 	_vec_mesh.mesh = im
 
-	# 30 Hz GPU SubViewport pacing
-	var now_us := Time.get_ticks_usec()
-	if force_render or (now_us - _last_vp_update_usec) >= UPDATE_INTERVAL_USEC:
-		_last_vp_update_usec = now_us
-		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	if _overlay != null:
 		_overlay.queue_redraw()
 
