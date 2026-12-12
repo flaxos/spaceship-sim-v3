@@ -1,6 +1,7 @@
 extends Control
-## Sprint 34 In-Game 3D Drydock Outfitting Hangar (ADR-038).
-## Live .glb turntable + 2D PDC arc & compartment deck cutaway + 6 hulls x 6 loadouts.
+## Sprint 42 (ADR-046): Interactive Drydock 2.0 Outfitting Hangar.
+## Smooth drag-to-orbit & scroll-zoom on high-poly PBR turntable, hardpoint focus camera zoom
+## (OVERVIEW / RAIL / PDC / AUX TANK / JAMMER), live comparative dV / TWR / IR bars & PDC arc schematic.
 
 signal selection_confirmed(hull_id: String, loadout_id: String)
 signal back_requested
@@ -10,21 +11,29 @@ const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const HULL_SPECS := {
-	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 0, "torp": 2, "winch": 0},
-	"lab_courier": {"title": "Lab Courier", "role": "Fast Blockade Runner", "dry_kg": 900, "fuel_kg": 180, "thrust_n": 24000, "pdc": 1, "rail": 0, "torp": 0, "winch": 1},
-	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 1650, "fuel_kg": 340, "thrust_n": 38000, "pdc": 1, "rail": 0, "torp": 0, "winch": 1},
-	"corvette_escort": {"title": "Tachi Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0},
-	"morrigan_patrol": {"title": "Morrigan Patrol", "role": "Patrol Interceptor", "dry_kg": 860, "fuel_kg": 160, "thrust_n": 26000, "pdc": 2, "rail": 0, "torp": 2, "winch": 0},
-	"bastion_gunship": {"title": "Bastion Gunship", "role": "Heavy Siege Cruiser", "dry_kg": 2100, "fuel_kg": 360, "thrust_n": 46000, "pdc": 4, "rail": 2, "torp": 4, "winch": 0},
+	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 0, "torp": 2, "winch": 0, "ir_kw": 38.0},
+	"lab_courier": {"title": "Lab Courier", "role": "Fast Blockade Runner", "dry_kg": 900, "fuel_kg": 180, "thrust_n": 24000, "pdc": 1, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 52.0},
+	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 1650, "fuel_kg": 340, "thrust_n": 38000, "pdc": 1, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
+	"corvette_escort": {"title": "Tachi Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
+	"morrigan_patrol": {"title": "Morrigan Patrol", "role": "Patrol Interceptor", "dry_kg": 860, "fuel_kg": 160, "thrust_n": 26000, "pdc": 2, "rail": 0, "torp": 2, "winch": 0, "ir_kw": 56.0},
+	"bastion_gunship": {"title": "Bastion Gunship", "role": "Heavy Siege Cruiser", "dry_kg": 2100, "fuel_kg": 360, "thrust_n": 46000, "pdc": 4, "rail": 2, "torp": 4, "winch": 0, "ir_kw": 118.0},
 }
 
 const LOADOUT_SPECS := {
-	"standard": {"title": "Standard Baseline Fit", "req": "", "note": "Balanced mass, inertia, and power budget."},
-	"aux_fuel_tank": {"title": "Auxiliary Deuterium Tank", "req": "", "note": "+120 kg main fuel, +30 kg RCS, +140 kg dry mass."},
-	"cargo_pod": {"title": "External Salvage Cargo Pod", "req": "", "note": "+400 kg salvage bay, +180 kg dry mass."},
-	"jammer_pod": {"title": "Wideband EM/IR EW Pod", "req": "", "note": "0.85 MW high-efficiency jammer +6 CM decoys."},
-	"heavy_rail": {"title": "High-Impulse Rail Capacitor", "req": "rail", "note": "+12 slugs, 0.85 dmg, requires railgun mount."},
-	"torp_salvo_rack": {"title": "Conformal Torpedo Rack", "req": "torp", "note": "+6 torpedoes & +2 tubes, requires torpedo bays."},
+	"standard": {"title": "Standard Baseline Fit", "req": "", "d_dry": 0, "d_fuel": 0, "d_ir": 0.0, "focus": "overview", "note": "Balanced mass, inertia, and power budget."},
+	"aux_fuel_tank": {"title": "Auxiliary Deuterium Tank", "req": "", "d_dry": 140, "d_fuel": 120, "d_ir": 4.0, "focus": "aux_tank", "note": "+120 kg main fuel, +30 kg RCS, +140 kg dry mass."},
+	"cargo_pod": {"title": "External Salvage Cargo Pod", "req": "", "d_dry": 180, "d_fuel": 0, "d_ir": 6.0, "focus": "aux_tank", "note": "+400 kg salvage bay, +180 kg dry mass."},
+	"jammer_pod": {"title": "Wideband EM/IR EW Pod", "req": "", "d_dry": 65, "d_fuel": 0, "d_ir": -14.0, "focus": "jammer_pod", "note": "0.85 MW high-efficiency jammer +6 CM decoys."},
+	"heavy_rail": {"title": "High-Impulse Rail Capacitor", "req": "rail", "d_dry": 95, "d_fuel": 0, "d_ir": 11.0, "focus": "rail", "note": "+12 slugs, 0.85 dmg, requires railgun mount."},
+	"torp_salvo_rack": {"title": "Conformal Torpedo Rack", "req": "torp", "d_dry": 110, "d_fuel": 0, "d_ir": 5.0, "focus": "pdc", "note": "+6 torpedoes & +2 tubes, requires torpedo bays."},
+}
+
+const HARDPOINT_PRESETS := {
+	"overview": {"yaw": -1.08, "pitch": 0.30, "dist": 6.4, "target": Vector3(0.0, 0.05, 0.0), "label": "OVERVIEW"},
+	"rail": {"yaw": -0.58, "pitch": 0.22, "dist": 3.8, "target": Vector3(0.0, 0.42, -1.65), "label": "BOW RAIL"},
+	"pdc": {"yaw": 0.72, "pitch": 0.48, "dist": 3.9, "target": Vector3(0.0, 0.55, 0.15), "label": "PDC TURRET"},
+	"aux_tank": {"yaw": -1.65, "pitch": 0.16, "dist": 4.2, "target": Vector3(0.0, -0.05, 0.45), "label": "PROPELLANT"},
+	"jammer_pod": {"yaw": 2.35, "pitch": 0.26, "dist": 4.3, "target": Vector3(0.0, 0.25, 1.35), "label": "DRIVE / EW"},
 }
 
 
@@ -34,7 +43,7 @@ class _ArcSchematic extends Control:
 	var _mono: Font
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(360, 148)
+		custom_minimum_size = Vector2(340, 148)
 		focus_mode = Control.FOCUS_NONE
 		_mono = ExpanseTheme.mono_bold()
 
@@ -50,38 +59,109 @@ class _ArcSchematic extends Control:
 		draw_rect(r, Color("333b53"), false, 1.0)
 		var cx := size.x * 0.30
 		var cy := size.y * 0.54
-		var rad := 44.0
+		var rad := 42.0
 		var pdc_n := int(hull_spec.get("pdc", 1))
-		# Draw dorsal/ventral PDC coverage arcs
 		draw_arc(Vector2(cx, cy), rad, -PI * 0.92, -PI * 0.08, 24, Color("8de4dd"), 2.0, true)
 		if pdc_n >= 2:
 			draw_arc(Vector2(cx, cy), rad, PI * 0.08, PI * 0.92, 24, Color("8de4dd"), 2.0, true)
 		else:
 			draw_arc(Vector2(cx, cy), rad, PI * 0.15, PI * 0.85, 16, Color(0.95, 0.45, 0.40, 0.55), 1.5, true)
 		if int(hull_spec.get("rail", 0)) > 0:
-			draw_line(Vector2(cx, cy - 10), Vector2(cx + 58, cy - 10), Color("ffb275"), 2.0)
-			draw_string(font, Vector2(cx + 22, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
+			draw_line(Vector2(cx, cy - 10), Vector2(cx + 46, cy - 10), Color("ffb275"), 2.0)
+			draw_string(font, Vector2(cx - 4, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("ffb275"))
 		draw_rect(Rect2(cx - 24, cy - 8, 48, 16), Color("f2ecdf"), false, 1.5)
-		draw_string(font, Vector2(10, 16), "PDC ARCS (%d MOUNTS) & 6-DECK LAYOUT" % pdc_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
+		draw_string(font, Vector2(10, 16), "PDC ARCS (%d) & 6-DECK LAYOUT" % pdc_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
 		var decks := ["BRIDGE", "OPS", "MAG", "ENG", "DRIVE", "CARGO"]
 		for i in range(decks.size()):
-			var dx := size.x * 0.54 + float(i % 2) * 76.0
+			var dx := size.x * 0.54 + float(i % 2) * 72.0
 			var dy := 28.0 + float(i / 2) * 34.0
-			var dr := Rect2(dx, dy, 68, 26)
+			var dr := Rect2(dx, dy, 64, 26)
 			draw_rect(dr, Color(0.08, 0.14, 0.22, 0.95), true)
 			draw_rect(dr, Color("5fd4e8"), false, 1.0)
-			draw_string(font, Vector2(dx + 6, dy + 17), decks[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("eef4ff"))
+			draw_string(font, Vector2(dx + 5, dy + 17), decks[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("eef4ff"))
+
+
+class _StatBars extends Control:
+	var dv_mps := 0.0
+	var dv_base := 0.0
+	var twr_g := 0.0
+	var twr_base := 0.0
+	var ir_kw := 0.0
+	var ir_base := 0.0
+	var _mono: Font
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(240, 96)
+		focus_mode = Control.FOCUS_NONE
+		_mono = ExpanseTheme.mono_bold()
+
+	func update_stats(hs: Dictionary, ls: Dictionary) -> void:
+		var isp_ve := 24_500.0
+		var b_dry := maxf(100.0, float(hs.get("dry_kg", 1000.0)))
+		var b_fuel := maxf(10.0, float(hs.get("fuel_kg", 200.0)))
+		var thr := float(hs.get("thrust_n", 25000.0))
+		dv_base = isp_ve * log((b_dry + b_fuel) / b_dry)
+		twr_base = thr / ((b_dry + b_fuel) * 9.80665)
+		ir_base = float(hs.get("ir_kw", 60.0))
+
+		var dry := b_dry + float(ls.get("d_dry", 0.0))
+		var fuel := b_fuel + float(ls.get("d_fuel", 0.0))
+		dv_mps = isp_ve * log((dry + fuel) / dry)
+		twr_g = thr / ((dry + fuel) * 9.80665)
+		ir_kw = maxf(12.0, ir_base + float(ls.get("d_ir", 0.0)))
+		queue_redraw()
+
+	func _draw() -> void:
+		var w := size.x if size.x > 40.0 else custom_minimum_size.x
+		var font := _mono if _mono != null else ExpanseTheme.mono_bold()
+		var rows := [
+			["dV", dv_mps, dv_base, 7200.0, "%.0f m/s", Color("7ce8ff")],
+			["TWR", twr_g, twr_base, 4.0, "%.2f G", Color("62f5a8")],
+			["IR", ir_kw, ir_base, 140.0, "%.0f kW", Color("ffb275")],
+		]
+		for i in range(rows.size()):
+			var r: Array = rows[i]
+			var y := 4.0 + float(i) * 30.0
+			var cur: float = r[1]
+			var base: float = r[2]
+			var cap: float = r[3]
+			var delta := cur - base
+			var d_str := "" if absf(delta) < 0.01 else (" (%+.0f)" % delta if i != 1 else " (%+.2f)" % delta)
+			var col: Color = r[5]
+			draw_string(font, Vector2(2.0, y + 10.0), "%s  %s%s" % [r[0], r[4] % cur, d_str], HORIZONTAL_ALIGNMENT_LEFT, w - 4.0, 9, col)
+			var bar := Rect2(2.0, y + 14.0, w - 4.0, 9.0)
+			draw_rect(bar, Color(0.06, 0.10, 0.17, 0.95), true)
+			draw_rect(Rect2(bar.position, Vector2(clampf(cur / cap, 0.0, 1.0) * bar.size.x, bar.size.y)), col, true)
+			var bx := bar.position.x + clampf(base / cap, 0.0, 1.0) * bar.size.x
+			draw_line(Vector2(bx, y + 12.0), Vector2(bx, y + 25.0), Color("f2ecdf"), 1.5)
 
 
 var selected_hull := "corvette_escort"
 var selected_loadout := "standard"
+var focused_hardpoint := "overview"
+var orbit_yaw := -1.08
+var orbit_pitch := 0.30
+var orbit_dist := 6.4
+
+var _target_yaw := -1.08
+var _target_pitch := 0.30
+var _target_dist := 6.4
+var _cam_target := Vector3(0.0, 0.05, 0.0)
+var _cam_target_goal := Vector3(0.0, 0.05, 0.0)
+var _dragging := false
+var _auto_spin := true
+
 var _turntable_pivot: Node3D
 var _turntable_root: Node3D
+var _cam: Camera3D
+var _svc: SubViewportContainer
 var _spec_lbl: Label
 var _compat_lbl: Label
 var _arc_view: _ArcSchematic
+var _stat_bars: _StatBars
 var _hull_btns: Dictionary = {}
 var _loadout_btns: Dictionary = {}
+var _focus_btns: Dictionary = {}
 
 
 func _ready() -> void:
@@ -91,7 +171,7 @@ func _ready() -> void:
 
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.018, 0.028, 0.052, 1.0)
+	bg.color = Color(0.014, 0.022, 0.044, 1.0)
 	add_child(bg)
 
 	var margin := MarginContainer.new()
@@ -101,15 +181,17 @@ func _ready() -> void:
 	add_child(margin)
 
 	var root_v := VBoxContainer.new()
-	root_v.add_theme_constant_override("separation", 12)
+	root_v.add_theme_constant_override("separation", 10)
 	margin.add_child(root_v)
 
 	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
 	root_v.add_child(hdr)
 	var title := Label.new()
-	title.text = "TYCHO DRYDOCK HANGAR · HULL & ORDNANCE OUTFITTING"
+	title.text = "TYCHO DRYDOCK 2.0 · DRAG TO ORBIT · SCROLL TO ZOOM · HARDPOINT INSPECTION"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_font_override("font", ExpanseTheme.display_bold())
+	title.add_theme_font_size_override("font_size", 17)
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	hdr.add_child(title)
 
@@ -118,19 +200,19 @@ func _ready() -> void:
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 16)
+	body.add_theme_constant_override("separation", 14)
 	root_v.add_child(body)
 
-	# Left column: 6 hull classes + 6 drydock loadouts
-	var left_p := _mk_panel(Vector2(360, 0))
+	# Left column: 6 hull classes + 6 drydock loadouts + comparative dV/TWR/IR bars
+	var left_p := _mk_panel(Vector2(356, 0))
 	body.add_child(left_p)
 	var left_v := VBoxContainer.new()
-	left_v.add_theme_constant_override("separation", 6)
+	left_v.add_theme_constant_override("separation", 5)
 	left_p.add_child(left_v)
 
 	var h_lbl := Label.new()
 	h_lbl.text = "SELECT HULL CLASS (6 ASYMMETRIC FRAMES)"
-	h_lbl.add_theme_font_size_override("font_size", 12)
+	h_lbl.add_theme_font_size_override("font_size", 11)
 	h_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	left_v.add_child(h_lbl)
 	for hid in HULL_SPECS.keys():
@@ -141,40 +223,60 @@ func _ready() -> void:
 		left_v.add_child(b)
 		_hull_btns[hkey] = b
 
-	var sep := HSeparator.new()
-	left_v.add_child(sep)
+	left_v.add_child(HSeparator.new())
 
 	var l_lbl := Label.new()
-	l_lbl.text = "DRYDOCK MODULE PRESET (6 FITS)"
-	l_lbl.add_theme_font_size_override("font_size", 12)
+	l_lbl.text = "DRYDOCK MODULE PRESET (HOVER TO FOCUS HARDPOINT)"
+	l_lbl.add_theme_font_size_override("font_size", 11)
 	l_lbl.add_theme_color_override("font_color", Color("ffb275"))
 	left_v.add_child(l_lbl)
 	for lid in LOADOUT_SPECS.keys():
 		var lkey := str(lid)
 		var ls: Dictionary = LOADOUT_SPECS[lkey]
+		var fpart := str(ls.get("focus", "overview"))
 		var lb := _mk_btn(str(ls["title"]), func() -> void: select_loadout(lkey))
 		lb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		lb.mouse_entered.connect(func() -> void: focus_hardpoint(fpart))
 		left_v.add_child(lb)
 		_loadout_btns[lkey] = lb
 
-	# Right column: 3D glTF turntable + PDC arc cutaway + confirmation
+	left_v.add_child(HSeparator.new())
+	_stat_bars = _StatBars.new()
+	left_v.add_child(_stat_bars)
+
+	# Right column: Hardpoint Focus Bar + Interactive 3D glTF Turntable + PDC cutaway + confirmation
 	var right_v := VBoxContainer.new()
 	right_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_v.add_theme_constant_override("separation", 10)
+	right_v.add_theme_constant_override("separation", 8)
 	body.add_child(right_v)
 
-	var svc := SubViewportContainer.new()
-	svc.stretch = true
-	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	svc.custom_minimum_size = Vector2(460, 290)
-	svc.focus_mode = Control.FOCUS_NONE
-	right_v.add_child(svc)
+	var focus_bar := HBoxContainer.new()
+	focus_bar.add_theme_constant_override("separation", 6)
+	right_v.add_child(focus_bar)
+	var flbl := Label.new()
+	flbl.text = "HARDPOINT CAM:"
+	flbl.add_theme_font_size_override("font_size", 10)
+	flbl.add_theme_color_override("font_color", Color("8de4dd"))
+	focus_bar.add_child(flbl)
+	for fkey in ["overview", "rail", "pdc", "aux_tank", "jammer_pod"]:
+		var fk := str(fkey)
+		var fb := _mk_btn(str(HARDPOINT_PRESETS[fk]["label"]), func() -> void: focus_hardpoint(fk))
+		focus_bar.add_child(fb)
+		_focus_btns[fk] = fb
+
+	_svc = SubViewportContainer.new()
+	_svc.stretch = true
+	_svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_svc.custom_minimum_size = Vector2(460, 290)
+	_svc.focus_mode = Control.FOCUS_NONE
+	_svc.gui_input.connect(_on_turntable_input)
+	right_v.add_child(_svc)
 
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
 	vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
-	vp.size = Vector2i(640, 360)
-	svc.add_child(vp)
+	vp.size = Vector2i(800, 450)
+	_svc.add_child(vp)
 
 	var key_l := DirectionalLight3D.new()
 	key_l.rotation_degrees = Vector3(-32, 38, 0)
@@ -209,10 +311,9 @@ func _ready() -> void:
 	env.environment = e_res
 	vp.add_child(env)
 
-	var cam := Camera3D.new()
-	cam.fov = 48.0
-	cam.look_at_from_position(Vector3(4.2, 1.9, 5.0), Vector3(0.0, 0.05, 0.0), Vector3.UP)
-	vp.add_child(cam)
+	_cam = Camera3D.new()
+	_cam.fov = 48.0
+	vp.add_child(_cam)
 
 	var rim_l := DirectionalLight3D.new()
 	rim_l.rotation_degrees = Vector3(22, -142, 0)
@@ -261,13 +362,81 @@ func _ready() -> void:
 	right_v.add_child(apply_b)
 
 	select_hull(selected_hull)
+	focus_hardpoint("overview")
+	_apply_camera_orbit()
+
+
+func _on_turntable_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_dragging = mb.pressed
+			if _dragging:
+				_auto_spin = false
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			zoom_delta(-0.55)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			zoom_delta(0.55)
+	elif event is InputEventMouseMotion and _dragging:
+		var rel := (event as InputEventMouseMotion).relative
+		drag_orbit(rel.x, rel.y)
+
+
+func drag_orbit(dx: float, dy: float) -> void:
+	_auto_spin = false
+	_target_yaw -= dx * 0.0085
+	_target_pitch = clampf(_target_pitch + dy * 0.0065, -0.75, 1.15)
+	orbit_yaw = _target_yaw
+	orbit_pitch = _target_pitch
+	_apply_camera_orbit()
+
+
+func zoom_delta(d_dist: float) -> void:
+	_target_dist = clampf(_target_dist + d_dist, 3.2, 10.5)
+	orbit_dist = _target_dist
+	_apply_camera_orbit()
+
+
+func focus_hardpoint(part: String) -> void:
+	var key := part.to_lower()
+	if not HARDPOINT_PRESETS.has(key):
+		key = "overview"
+	focused_hardpoint = key
+	var pr: Dictionary = HARDPOINT_PRESETS[key]
+	_target_yaw = float(pr["yaw"])
+	_target_pitch = float(pr["pitch"])
+	_target_dist = float(pr["dist"])
+	_cam_target_goal = pr["target"]
+	_auto_spin = (key == "overview")
+	for fk in _focus_btns:
+		(_focus_btns[fk] as Button).add_theme_color_override("font_color", Color("62f5a8") if fk == key else Color("c8d3e6"))
+	if DisplayServer.get_name() == "headless":
+		orbit_yaw = _target_yaw
+		orbit_pitch = _target_pitch
+		orbit_dist = _target_dist
+		_cam_target = _cam_target_goal
+		_apply_camera_orbit()
+
+
+func _apply_camera_orbit() -> void:
+	if _cam == null:
+		return
+	var cp := cos(orbit_pitch)
+	var cam_pos := _cam_target + Vector3(sin(orbit_yaw) * cp, sin(orbit_pitch), cos(orbit_yaw) * cp) * orbit_dist
+	_cam.look_at_from_position(cam_pos, _cam_target, Vector3.UP)
 
 
 func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
-	if _turntable_pivot != null:
-		_turntable_pivot.rotate_y(delta * 0.55)
+	if _auto_spin and not _dragging:
+		_target_yaw += delta * 0.28
+	var k := clampf(delta * 7.5, 0.0, 1.0)
+	orbit_yaw = lerpf(orbit_yaw, _target_yaw, k)
+	orbit_pitch = lerpf(orbit_pitch, _target_pitch, k)
+	orbit_dist = lerpf(orbit_dist, _target_dist, k)
+	_cam_target = _cam_target.lerp(_cam_target_goal, k)
+	_apply_camera_orbit()
 
 
 func _mk_btn(txt: String, cb: Callable) -> Button:
@@ -322,6 +491,7 @@ func select_loadout(lid: String) -> void:
 		_compat_lbl.add_theme_color_override("font_color", Color("fd826b"))
 		return
 	selected_loadout = lid
+	focus_hardpoint(str(LOADOUT_SPECS[lid].get("focus", "overview")))
 	_refresh_labels()
 
 
@@ -336,10 +506,13 @@ func _refresh_labels() -> void:
 		(_loadout_btns[lid] as Button).add_theme_color_override("font_color", col)
 	if _arc_view != null:
 		_arc_view.set_spec(selected_hull, hs)
+	if _stat_bars != null:
+		_stat_bars.update_stats(hs, ls)
 	if _spec_lbl != null:
 		_spec_lbl.text = "%s [%s]\nDry Mass: %d kg  |  Main Fuel: %d kg\nMax Thrust: %.1f kN  |  PDC: %d  Rail: %d  Torp: %d  Winch: %d\nLoadout: %s" % [
 			str(hs.get("title", selected_hull)), selected_loadout.to_upper(),
-			int(hs.get("dry_kg", 0)), int(hs.get("fuel_kg", 0)),
+			int(hs.get("dry_kg", 0)) + int(ls.get("d_dry", 0)),
+			int(hs.get("fuel_kg", 0)) + int(ls.get("d_fuel", 0)),
 			float(hs.get("thrust_n", 0)) / 1000.0,
 			int(hs.get("pdc", 0)), int(hs.get("rail", 0)), int(hs.get("torp", 0)), int(hs.get("winch", 0)),
 			str(ls.get("note", "")),

@@ -21,6 +21,7 @@ var orbit_frame := "TARGET_REL"
 var selected_target_id := ""
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
+var onboarding_tips := true
 var _palette: Dictionary = {
 	"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
 }
@@ -50,7 +51,7 @@ func _draw() -> void:
 		return
 	var view := get_viewport_rect().size
 	var dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
-	var dashboard_y := view.y - dash_h - 22.0
+	var dashboard_y := view.y - dash_h - 26.0
 	var hud_online: bool = _snapshot.get("hud_bus_online", true)
 	_cockpit_frame(view, dashboard_y)
 	_draw_g_stress_vignette(view)
@@ -104,7 +105,12 @@ func _draw_g_stress_vignette(view: Vector2) -> void:
 	if g_loc or stress >= 0.45 or accel_g >= 2.5:
 		var bw := 178.0
 		var bx := view.x * 0.5 - bw * 0.5
-		var by := 128.0 if g_loc else 94.0
+		var has_top_banner: bool = (
+			bool(_snapshot.get("finished", false))
+			or str(_snapshot.get("assist_mode", "MANUAL")) != "MANUAL"
+			or (str(_snapshot.get("fixture", "")) == "tutorial_01" and bool(_snapshot.get("hud_bus_online", true)) and onboarding_tips)
+		)
+		var by := 134.0 if (g_loc or has_top_banner) else 98.0
 		_round_panel(Rect2(bx, by, bw, 22.0), PANEL, 5)
 		var bcol := WARNING if (g_loc or stress >= 0.72) else AMBER
 		var fill_w := clampf(stress, 0.0, 1.0) * (bw - 12.0)
@@ -204,13 +210,8 @@ func _header(width: float) -> void:
 		var ax := width * 0.5 - (aw + 28.0) * 0.5
 		_round_panel(Rect2(ax, 97, aw + 28.0, 26), PANEL, 10)
 		_label(assist_label, Vector2(ax + 14, 114), 12, TEAL, true)
-	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true):
-		var hint := _tutorial_hint()
-		if not hint.is_empty():
-			var hw := _mono.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-			var hx := width * 0.5 - (hw + 24.0) * 0.5
-			_round_panel(Rect2(hx, 97, hw + 24.0, 26), PANEL, 8)
-			_label(hint, Vector2(hx + 12, 114), 11, AMBER, true)
+	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true) and onboarding_tips:
+		_draw_tutorial_callout(width)
 	if _snapshot.get("hud_bus_online", true) and declutter_mode != "MINIMAL":
 		_draw_compass_tape(width)
 
@@ -887,16 +888,57 @@ func _motion_panel(at: Vector2, width: float) -> void:
 		_label("+ CLOSING  /  − OPENING", at + Vector2(17, 172), 10, MUTED, true)
 
 
-func _tutorial_hint() -> String:
+func _tutorial_stage() -> Dictionary:
 	if _snapshot.get("owner") == null:
-		return "TUTORIAL 1/5: PRESS ENTER TO CLAIM HELM SEAT"
+		return {"step": "1/5", "keys": ["ENTER"], "hotas": "TRIGGER", "text": "CLAIM HELM SEAT"}
 	if not _snapshot.get("armed", false):
-		return "TUTORIAL 2/5: RELEASE KEYS AND PRESS ENTER TO ARM"
+		return {"step": "2/5", "keys": ["NEUTRAL", "ENTER"], "hotas": "CENTER STICKS", "text": "RELEASE KEYS & ARM"}
 	if _snapshot.get("range_m", 600.0) > 520.0 and _snapshot.get("speed_mps", 0.0) < 0.5:
-		return "TUTORIAL 3/5: TAP A/D RCS, THEN PRESS 1 TO BURN OR G FOR ASSIST"
+		return {"step": "3/5", "keys": ["A/D", "1", "G"], "hotas": "OMNI-THR", "text": "RCS NUDGE · BURN OR ASSIST"}
 	if _snapshot.get("range_m", 600.0) > 40.0:
-		return "TUTORIAL 4/5: WATCH REL VEL · ROTATE AFT (←) & BRAKE OR USE G"
-	return "TUTORIAL 5/5: HOLD < 0.5 m/s INSIDE 25 m · SPACE TO HARD CUT"
+		return {"step": "4/5", "keys": ["←/→", "G"], "hotas": "VKB STICK", "text": "FLIP AFT & BRAKE ON REL VEL"}
+	return {"step": "5/5", "keys": ["SPACE"], "hotas": "CUT GUARD", "text": "HOLD < 0.5 m/s INSIDE 25m · CUT"}
+
+
+func _tutorial_hint() -> String:
+	var st := _tutorial_stage()
+	return "TUTORIAL %s: %s" % [str(st["step"]), str(st["text"])]
+
+
+func _draw_tutorial_callout(width: float) -> void:
+	var st := _tutorial_stage()
+	var keys: Array = st["keys"]
+	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.005)
+	var step_txt := "STEP %s" % str(st["step"])
+	var main_txt := str(st["text"])
+	var hotas_txt := "VKB: %s" % str(st["hotas"])
+
+	var pill_w := 62.0 + _mono.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + _mono.get_string_size(hotas_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 36.0
+	for k in keys:
+		pill_w += _mono.get_string_size(str(k), HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 18.0
+	var bx := width * 0.5 - pill_w * 0.5
+	var by := 98.0
+	var box := Rect2(bx, by, pill_w, 30.0)
+	_round_panel(box, PANEL, 8)
+	var border_col := _remap_color(AMBER).lerp(_remap_color(TEAL), pulse * 0.55)
+	draw_rect(box, border_col, false, 1.5)
+
+	var x := bx + 10.0
+	_round_panel(Rect2(x, by + 5.0, 50.0, 20.0), Color(0.14, 0.24, 0.36, 0.92), 4)
+	_label(step_txt, Vector2(x + 6.0, by + 19.0), 10, TEAL, true)
+	x += 58.0
+	for k in keys:
+		var kt := str(k)
+		var kw := _mono.get_string_size(kt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 12.0
+		_round_panel(Rect2(x, by + 5.0, kw, 20.0), Color(0.24, 0.18, 0.10, 0.95), 4)
+		draw_rect(Rect2(x, by + 5.0, kw, 20.0), _remap_color(AMBER), false, 1.0)
+		_label(kt, Vector2(x + 6.0, by + 19.0), 10, AMBER, true)
+		x += kw + 6.0
+	_label(main_txt, Vector2(x + 2.0, by + 19.0), 11, INK, true)
+	x += _mono.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 14.0
+	var hw := _mono.get_string_size(hotas_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 12.0
+	_round_panel(Rect2(x, by + 5.0, hw, 20.0), Color(0.12, 0.14, 0.28, 0.92), 4)
+	_label(hotas_txt, Vector2(x + 6.0, by + 19.0), 10, LAVENDER, true)
 
 
 func _control_panel(at: Vector2, width: float) -> void:
@@ -931,7 +973,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 
 
 func _footer(view: Vector2) -> void:
-	var base := view.y - 18.0
+	var base := view.y - 10.0
 	_label("ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET",
 		Vector2(30, base), 11, MUTED, true, view.x - 360)
 	var hull_s := ""

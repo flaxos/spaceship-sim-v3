@@ -263,6 +263,27 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_ship_rig.visible = true
 			if _cockpit_rig != null:
 				_cockpit_rig.visible = false
+		elif camera_mode == "REPLAY_TACTICAL":
+			var cam_off_t: Vector3 = pose.orientation * Vector3(11.5, 14.5, 13.5) + jitter
+			var target_pt_t: Vector3 = pose.orientation * Vector3(0.0, 0.0, -4.0) + jitter
+			_camera.look_at_from_position(cam_off_t, target_pt_t, Vector3.UP)
+			if _ship_rig != null:
+				_ship_rig.quaternion = pose.orientation
+				_ship_rig.position = jitter
+				_ship_rig.visible = true
+			if _cockpit_rig != null:
+				_cockpit_rig.visible = false
+		elif camera_mode == "REPLAY_TORPEDO":
+			var cam_off_p: Vector3 = pose.orientation * Vector3(-3.6, -0.8, -5.4) + jitter
+			var target_pt_p: Vector3 = pose.orientation * Vector3(0.0, 0.1, 0.8) + jitter
+			var up_p: Vector3 = (pose.orientation * Vector3.UP).normalized()
+			_camera.look_at_from_position(cam_off_p, target_pt_p, up_p)
+			if _ship_rig != null:
+				_ship_rig.quaternion = pose.orientation
+				_ship_rig.position = jitter
+				_ship_rig.visible = true
+			if _cockpit_rig != null:
+				_cockpit_rig.visible = false
 		elif camera_mode == "TARGET_TRACK":
 			var look_dir: Vector3 = (pose.beacon - pose.position).normalized()
 			if look_dir.length_squared() > 0.001:

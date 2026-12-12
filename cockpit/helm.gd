@@ -1166,6 +1166,7 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 		if _view.instruments != null:
 			_view.instruments.set_palette_mode(pmode)
 			_view.instruments.set_ui_scale(fscale)
+			_view.instruments.onboarding_tips = bool(cfg.get("onboarding_tips", true))
 		if _view.sound_engine != null and _view.sound_engine.has_method("set_bus_volume_linear"):
 			var vols: Variant = cfg.get("bus_volumes")
 			if vols is Dictionary:

@@ -171,7 +171,7 @@ class DeckCutaway extends Control:
 	var _mono: Font
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(664, 62)
+		custom_minimum_size = Vector2(624, 58)
 		focus_mode = Control.FOCUS_NONE
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		_mono = ExpanseTheme.mono_bold()
@@ -252,5 +252,5 @@ class DeckCutaway extends Control:
 
 			draw_rect(r, fill, true)
 			draw_rect(r, brd, false, 2.0 if (sealed or fire or breach) else 1.0)
-			draw_string(font, Vector2(r.position.x + 5.0, r.position.y + 13.0), tag + (" [DC]" if dc_here else ""), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 6.0, 9, Color("62f5a8") if dc_here else Color("eef4ff"))
-			draw_string(font, Vector2(r.position.x + 5.0, r.position.y + 26.0), st_txt + (" · S" if sealed else ""), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 6.0, 8, brd)
+			draw_string(font, Vector2(r.position.x + 5.0, r.position.y + 11.0), tag + (" [DC]" if dc_here else ""), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 6.0, 9, Color("62f5a8") if dc_here else Color("eef4ff"))
+			draw_string(font, Vector2(r.position.x + 5.0, r.position.y + 23.0), st_txt + (" · S" if sealed else ""), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 6.0, 8, brd)

@@ -1,16 +1,56 @@
 extends PanelContainer
-## Sprint 34 3D Tactical Replay Theatre (ADR-038).
-## Scrubs deterministic flight_lab JSONL traces in live 3D with ship switching & TRUE vs FOW toggle.
+## Sprint 42 (ADR-046): 3D Tactical Replay Studio 2.0.
+## Scrubs deterministic flight_lab JSONL traces in live 3D with ship switching, TRUE vs FOW toggle,
+## 4 camera presets (CHASE / TARGET / TACTICAL / TORPEDO), event-pinned timeline bookmarks & [H] Photo Mode.
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal exited_to_menu
 
+const CAMERA_PRESETS := ["CHASE", "TARGET", "TACTICAL", "TORPEDO"]
+
+
+class _BookmarkBar extends Control:
+	var total_rows := 1
+	var current_idx := 0
+	var bookmarks: Array[Dictionary] = []
+	var _mono: Font
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(740, 18)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_mono = ExpanseTheme.mono_bold()
+
+	func _draw() -> void:
+		var w := size.x if size.x > 40.0 else custom_minimum_size.x
+		var h := size.y if size.y > 8.0 else custom_minimum_size.y
+		draw_rect(Rect2(0, 0, w, h), Color(0.024, 0.040, 0.074, 0.88), true)
+		draw_rect(Rect2(0, 0, w, h), Color("293854"), false, 1.0)
+		var denom := float(maxi(1, total_rows - 1))
+		var cur_x := clampf(float(current_idx) / denom, 0.0, 1.0) * (w - 12.0) + 6.0
+		draw_line(Vector2(cur_x, 1.0), Vector2(cur_x, h - 1.0), Color("f2ecdf"), 1.5)
+		var font := _mono if _mono != null else ExpanseTheme.mono_bold()
+		var last_lbl_x := -100.0
+		for bm in bookmarks:
+			var idx := int(bm.get("idx", 0))
+			var col: Color = bm.get("color", Color("ffb275"))
+			var tag := str(bm.get("tag", "EVT"))
+			var x := clampf(float(idx) / denom, 0.0, 1.0) * (w - 12.0) + 6.0
+			draw_line(Vector2(x, 2.0), Vector2(x, h - 2.0), col, 2.2)
+			draw_circle(Vector2(x, 4.0), 2.5, col)
+			if x - last_lbl_x >= 56.0 and x < w - 44.0:
+				draw_string(font, Vector2(x + 4.0, h - 4.0), tag, HORIZONTAL_ALIGNMENT_LEFT, 52.0, 8, col)
+				last_lbl_x = x
+
+
 var rows: Array[Dictionary] = []
+var bookmarks: Array[Dictionary] = []
 var current_idx := 0
 var playing := false
 var speed := 1.0
 var truth_mode := false
+var photo_mode := false
+var camera_preset := "CHASE"
 var subject_ship_id := ""
 
 var _accum := 0.0
@@ -20,7 +60,10 @@ var _play_btn: Button
 var _vision_btn: Button
 var _ship_btn: Button
 var _speed_btn: Button
+var _cam_btn: Button
+var _photo_btn: Button
 var _scrub_bar: HSlider
+var _bm_bar: _BookmarkBar
 
 
 func bind_view(fv: Node3D) -> void:
@@ -30,7 +73,7 @@ func bind_view(fv: Node3D) -> void:
 func _ready() -> void:
 	visible = false
 	focus_mode = Control.FOCUS_NONE
-	custom_minimum_size = Vector2(760, 82)
+	custom_minimum_size = Vector2(780, 102)
 	theme = ExpanseTheme.build_theme()
 	ExpanseTheme.apply_glass_panel(self, "accent_amber", "DEFAULT", 8, 1)
 
@@ -39,11 +82,11 @@ func _ready() -> void:
 	add_child(vbox)
 
 	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 6)
+	top.add_theme_constant_override("separation", 5)
 	vbox.add_child(top)
 
 	var title := Label.new()
-	title.text = "3D REPLAY THEATRE"
+	title.text = "REPLAY STUDIO 2.0"
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	title.add_theme_font_size_override("font_size", 11)
 	top.add_child(title)
@@ -54,26 +97,41 @@ func _ready() -> void:
 	)
 	top.add_child(_play_btn)
 
-	_speed_btn = _mk_btn("1.0x", func() -> void: _cycle_speed())
+	_speed_btn = _mk_btn("1x", func() -> void: _cycle_speed())
 	top.add_child(_speed_btn)
 
-	_vision_btn = _mk_btn("VISION: FOW", func() -> void: toggle_vision_mode())
+	_cam_btn = _mk_btn("CAM: CHASE", func() -> void: cycle_camera_preset(), "camera_eye")
+	top.add_child(_cam_btn)
+
+	_vision_btn = _mk_btn("FOW", func() -> void: toggle_vision_mode(), "vision_fow")
 	top.add_child(_vision_btn)
 
-	_ship_btn = _mk_btn("SHIP: PRIMARY", func() -> void: cycle_subject())
+	_ship_btn = _mk_btn("SHIP", func() -> void: cycle_subject())
 	top.add_child(_ship_btn)
+
+	top.add_child(_mk_btn("< EVT", func() -> void: jump_prev_bookmark()))
+	top.add_child(_mk_btn("EVT >", func() -> void: jump_next_bookmark()))
+
+	_photo_btn = _mk_btn("[H] PHOTO", func() -> void: toggle_photo_mode())
+	top.add_child(_photo_btn)
 
 	_status_lbl = Label.new()
 	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_lbl.add_theme_font_size_override("font_size", 10)
 	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_status_lbl.clip_text = true
 	top.add_child(_status_lbl)
 
-	top.add_child(_mk_btn("EXIT REPLAY", func() -> void:
+	top.add_child(_mk_btn("EXIT", func() -> void:
+		if photo_mode:
+			toggle_photo_mode()
 		playing = false
 		visible = false
 		exited_to_menu.emit()
 	))
+
+	_bm_bar = _BookmarkBar.new()
+	vbox.add_child(_bm_bar)
 
 	_scrub_bar = HSlider.new()
 	_scrub_bar.min_value = 0
@@ -87,13 +145,26 @@ func _ready() -> void:
 	vbox.add_child(_scrub_bar)
 
 
-func _mk_btn(txt: String, cb: Callable) -> Button:
+func _mk_btn(txt: String, cb: Callable, icon_name: String = "") -> Button:
 	var b := Button.new()
 	b.text = txt
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 10)
+	if not icon_name.is_empty():
+		var ic := ExpanseTheme.icon(icon_name, 0.54)
+		if ic != null:
+			b.icon = ic
 	b.pressed.connect(cb)
 	return b
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if rows.is_empty() or (not visible and not photo_mode):
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (event as InputEventKey).keycode == KEY_H:
+			toggle_photo_mode()
+			get_viewport().set_input_as_handled()
 
 
 func load_trace(path: String) -> bool:
@@ -115,20 +186,116 @@ func load_trace(path: String) -> bool:
 	current_idx = 0
 	playing = true
 	truth_mode = false
+	photo_mode = false
 	var first_snap: Dictionary = rows[0].get("snapshot", {})
 	subject_ship_id = str(first_snap.get("ship_id", ""))
+	_extract_bookmarks()
 	if _scrub_bar != null:
 		_scrub_bar.max_value = maxi(0, rows.size() - 1)
 		_scrub_bar.value = 0
 	visible = true
+	set_camera_preset("CHASE")
 	_render_current()
 	return true
+
+
+func _extract_bookmarks() -> void:
+	bookmarks.clear()
+	var prev_outcome := "IN_PROGRESS"
+	var prev_breaches := 0
+	var prev_dock := "FREE"
+	for i in range(rows.size()):
+		var snap: Dictionary = rows[i].get("snapshot", {})
+		var reasons: Array = snap.get("reasons", [])
+		for r in reasons:
+			var rs := str(r)
+			if rs in ["railgun_fired", "target_subsystem_hit"]:
+				bookmarks.push_back({"idx": i, "tag": "RAIL HIT" if rs == "target_subsystem_hit" else "RAIL", "color": Color("ffb275")})
+				break
+			elif rs == "torpedo_launched":
+				bookmarks.push_back({"idx": i, "tag": "TORP", "color": Color("fd826b")})
+				break
+			elif rs in ["hail_received", "hail_reply"]:
+				bookmarks.push_back({"idx": i, "tag": "HAIL", "color": Color("7ce8ff")})
+				break
+		if snap.get("active_hail") is Dictionary and (bookmarks.is_empty() or int(bookmarks[-1]["idx"]) != i):
+			bookmarks.push_back({"idx": i, "tag": "HAIL", "color": Color("7ce8ff")})
+		var comps: Variant = snap.get("compartments")
+		var br := int(comps.get("breach_count", 0)) if comps is Dictionary else 0
+		if br > prev_breaches:
+			bookmarks.push_back({"idx": i, "tag": "BREACH", "color": Color("ff4c44")})
+		prev_breaches = br
+		var dck := str(snap.get("dock_state", "FREE"))
+		if dck == "HARD_LATCH" and prev_dock != "HARD_LATCH":
+			bookmarks.push_back({"idx": i, "tag": "LATCH", "color": Color("62f5a8")})
+		prev_dock = dck
+		var oc := str(snap.get("outcome", "IN_PROGRESS"))
+		if oc != prev_outcome and oc != "IN_PROGRESS":
+			bookmarks.push_back({"idx": i, "tag": "KILL" if "VICTORY" in oc else oc.left(6), "color": Color("62f5a8")})
+		prev_outcome = oc
+	if _bm_bar != null:
+		_bm_bar.total_rows = maxi(1, rows.size())
+		_bm_bar.bookmarks = bookmarks
+		_bm_bar.queue_redraw()
+
+
+func jump_next_bookmark() -> void:
+	for bm in bookmarks:
+		var idx := int(bm.get("idx", 0))
+		if idx > current_idx:
+			seek_index(idx)
+			if _scrub_bar != null:
+				_scrub_bar.set_value_no_signal(float(idx))
+			return
+
+
+func jump_prev_bookmark() -> void:
+	for i in range(bookmarks.size() - 1, -1, -1):
+		var idx := int(bookmarks[i].get("idx", 0))
+		if idx < current_idx:
+			seek_index(idx)
+			if _scrub_bar != null:
+				_scrub_bar.set_value_no_signal(float(idx))
+			return
+
+
+func set_camera_preset(preset: String) -> void:
+	var p := preset.to_upper()
+	if p not in CAMERA_PRESETS:
+		p = "CHASE"
+	camera_preset = p
+	if _cam_btn != null:
+		_cam_btn.text = "CAM: %s" % camera_preset
+	if _flight_view != null:
+		match camera_preset:
+			"TARGET":
+				_flight_view.camera_mode = "TARGET_TRACK"
+			"TACTICAL":
+				_flight_view.camera_mode = "REPLAY_TACTICAL"
+			"TORPEDO":
+				_flight_view.camera_mode = "REPLAY_TORPEDO"
+			_:
+				_flight_view.camera_mode = "ORBIT_EXTERIOR"
+	_render_current()
+
+
+func cycle_camera_preset() -> void:
+	var idx := (CAMERA_PRESETS.find(camera_preset) + 1) % CAMERA_PRESETS.size()
+	set_camera_preset(CAMERA_PRESETS[idx])
+
+
+func toggle_photo_mode() -> void:
+	photo_mode = not photo_mode
+	visible = not photo_mode
+	if _flight_view != null and _flight_view.instruments != null:
+		_flight_view.instruments.visible = not photo_mode
 
 
 func toggle_vision_mode() -> void:
 	truth_mode = not truth_mode
 	if _vision_btn != null:
-		_vision_btn.text = "VISION: TRUE" if truth_mode else "VISION: FOW"
+		_vision_btn.text = "TRUE" if truth_mode else "FOW"
+		_vision_btn.icon = ExpanseTheme.icon("vision_true" if truth_mode else "vision_fow", 0.54)
 	_render_current()
 
 
@@ -160,7 +327,7 @@ func seek_index(idx: int) -> void:
 
 
 func _process(delta: float) -> void:
-	if not visible or not playing or rows.is_empty():
+	if (not visible and not photo_mode) or not playing or rows.is_empty():
 		return
 	_accum += delta * 60.0 * speed
 	var steps := int(_accum)
@@ -225,10 +392,13 @@ func _render_current() -> void:
 	if _ship_btn != null:
 		_ship_btn.text = "SHIP: %s" % (subject_ship_id.to_upper() if not subject_ship_id.is_empty() else "PRIMARY")
 	if _status_lbl != null:
-		_status_lbl.text = "T%d / %d  (%s)  [%s]" % [
-			int(snap.get("tick", current_idx)), rows.size(), str(snap.get("outcome", "LIVE")),
-			"GROUND TRUTH" if truth_mode else "FOG-OF-WAR"
+		_status_lbl.text = "T%d/%d · %d EVTS · %s" % [
+			int(snap.get("tick", current_idx)), rows.size(), bookmarks.size(),
+			"TRUE" if truth_mode else "FOW",
 		]
+	if _bm_bar != null:
+		_bm_bar.current_idx = current_idx
+		_bm_bar.queue_redraw()
 	if _flight_view != null:
 		var p_arr: Array = snap.get("position_m", [0.0, 0.0, 0.0])
 		var b_arr: Array = snap.get("beacon_position_m", [0.0, 0.0, 0.0])
@@ -243,7 +413,7 @@ func _render_current() -> void:
 		}
 		_flight_view.show_flight(pose, snap, {
 			"online": true, "stale": false,
-			"action": "REPLAY %s · %s" % ["TRUE" if truth_mode else "FOW", str(snap.get("ship_id", ""))],
+			"action": "REPLAY %s · %s · %s" % [camera_preset, "TRUE" if truth_mode else "FOW", str(snap.get("ship_id", ""))],
 			"source": "REPLAY", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]},
-			"mapping": "REPLAY THEATRE", "activity": "SCRUB",
+			"mapping": "REPLAY STUDIO 2.0", "activity": "SCRUB",
 		})

@@ -1,6 +1,7 @@
 extends Control
-## Sprint 34 Zero-CLI Game Front-End Menu (ADR-038).
-## Unifies Iron in the Dust Campaign, Living Belt Sandbox v2, Skirmish/Training, Multiplayer, Drydock, HOTAS, Settings & 3D Replay Theatre.
+## Sprint 42 (ADR-046): Live 3D Orbiting Backdrop Main Menu with Frosted Expanse Glass Cards.
+## Renders the player's outfitted high-poly ship station-keeping outside the spinning Tycho Belt Station
+## over a sunlit Voronoi-cratered planetoid behind translucent Expanse Glass panels.
 
 signal launch_local_requested(cfg: Dictionary)
 signal join_remote_requested(cfg: Dictionary)
@@ -10,7 +11,11 @@ signal quit_requested
 const DrydockHangar = preload("res://menu/drydock_hangar.gd")
 const HotasWizard = preload("res://menu/hotas_wizard.gd")
 const SettingsPanel = preload("res://menu/settings_panel.gd")
+const AssetLoader = preload("res://asset_loader.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
+const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
+const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
 
 const CAMPAIGN_LIST := [
 	["campaign_m01", "Act I · M1 · Shakedown on Three Thrusters"],
@@ -69,55 +74,63 @@ var _sandbox_box: VBoxContainer
 var _seed_edit: LineEdit
 var _main_content: MarginContainer
 
+# Live 3D Tycho Drydock orbit backdrop nodes
+var _backdrop_vp: SubViewport
+var _backdrop_cam: Camera3D
+var _backdrop_ship_pivot: Node3D
+var _backdrop_station_drum: Node3D
+var _backdrop_time := 0.0
+
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
 	theme = ExpanseTheme.build_theme()
 
-	var bg := ColorRect.new()
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.016, 0.025, 0.047, 1.0)
-	add_child(bg)
+	_build_3d_backdrop()
 
 	var margin := MarginContainer.new()
 	_main_content = margin
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for s in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
-		margin.add_theme_constant_override(s, 26)
+		margin.add_theme_constant_override(s, 24)
 	add_child(margin)
 
 	var root_v := VBoxContainer.new()
 	root_v.add_theme_constant_override("separation", 12)
 	margin.add_child(root_v)
 
-	# Banner
+	# Translucent header strip floating cleanly above 3D orbital view
+	var hdr_p := _mk_glass_panel(Vector2(0, 56), "accent_amber", 0.72)
+	root_v.add_child(hdr_p)
 	var hdr := HBoxContainer.new()
-	root_v.add_child(hdr)
+	hdr.add_theme_constant_override("separation", 8)
+	hdr_p.add_child(hdr)
 	var title := Label.new()
-	title.text = "SPACESHIP SIM V3  ·  IRON IN THE DUST  (v1.0.0-rc1)"
+	title.text = "SPACESHIP SIM V3  ·  IRON IN THE DUST"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_font_override("font", ExpanseTheme.display_bold())
+	title.add_theme_font_size_override("font_size", 21)
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	hdr.add_child(title)
 
 	for pair in [
-		["CAMPAIGN", "campaign"], ["LIVING SANDBOX", "sandbox"],
-		["SKIRMISH & DRILLS", "skirmish"], ["MULTIPLAYER", "multiplayer"],
+		["CAMPAIGN", "campaign", "command_c2"], ["LIVING SANDBOX", "sandbox", "sector_gate"],
+		["SKIRMISH & DRILLS", "skirmish", "target_lock"], ["MULTIPLAYER", "multiplayer", "watch_officer"],
 	]:
 		var tkey := str(pair[1])
-		var tb := _mk_btn(str(pair[0]), func() -> void: select_tab(tkey))
+		var tb := _mk_btn(str(pair[0]), func() -> void: select_tab(tkey), str(pair[2]))
 		hdr.add_child(tb)
 		_tab_btns[tkey] = tb
 
-	# Body split
+	# Body split: Left mission glass card + Open 3D Orbit Showcase Center + Right sortie/outfitting glass card
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 16)
 	root_v.add_child(body)
 
-	# Left selector column
-	var left_p := _mk_panel(Vector2(470, 0))
+	# Left selector column (frosted glass)
+	var left_p := _mk_glass_panel(Vector2(380, 0), "border_focus", 0.74)
 	body.add_child(left_p)
 	var left_v := VBoxContainer.new()
 	left_v.add_theme_constant_override("separation", 6)
@@ -176,9 +189,14 @@ func _ready() -> void:
 		})
 	))
 
-	# Right mission summary, outfit, difficulty, tools & launch
-	var right_p := _mk_panel(Vector2(420, 0))
-	right_p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# Center transparent showcase spacer exposing the live 3D Tycho Drydock + outfitted player ship!
+	var center_gap := Control.new()
+	center_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	body.add_child(center_gap)
+
+	# Right mission summary, outfit, difficulty, tools & launch (frosted glass)
+	var right_p := _mk_glass_panel(Vector2(420, 0), "accent_teal", 0.74)
 	body.add_child(right_p)
 	var right_v := VBoxContainer.new()
 	right_v.add_theme_constant_override("separation", 10)
@@ -186,11 +204,12 @@ func _ready() -> void:
 
 	_detail_lbl = Label.new()
 	_detail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_detail_lbl.add_theme_font_size_override("font_size", 14)
+	_detail_lbl.add_theme_font_size_override("font_size", 13)
 	_detail_lbl.add_theme_color_override("font_color", Color("eef4ff"))
 	right_v.add_child(_detail_lbl)
 
 	_outfit_lbl = Label.new()
+	_outfit_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_outfit_lbl.add_theme_font_size_override("font_size", 12)
 	_outfit_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	right_v.add_child(_outfit_lbl)
@@ -201,18 +220,18 @@ func _ready() -> void:
 	var dl := Label.new()
 	dl.text = "DIFFICULTY:"
 	diff_r.add_child(dl)
-	for dp in [["ROOKIE", "rookie"], ["SPACER", "spacer"], ["BELTER HARDCORE", "belter_hardcore"]]:
+	for dp in [["ROOKIE", "rookie"], ["SPACER", "spacer"], ["HARDCORE", "belter_hardcore"]]:
 		var dkey := str(dp[1])
 		var db := _mk_btn(str(dp[0]), func() -> void: _set_difficulty(dkey))
 		diff_r.add_child(db)
 		_diff_btns[dkey] = db
 
 	var tools_r := HBoxContainer.new()
-	tools_r.add_theme_constant_override("separation", 8)
+	tools_r.add_theme_constant_override("separation", 6)
 	right_v.add_child(tools_r)
-	tools_r.add_child(_mk_btn("DRYDOCK HANGAR", func() -> void: open_subpanel("drydock")))
-	tools_r.add_child(_mk_btn("HOTAS WIZARD", func() -> void: open_subpanel("hotas")))
-	tools_r.add_child(_mk_btn("SETTINGS", func() -> void: open_subpanel("settings")))
+	tools_r.add_child(_mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull"))
+	tools_r.add_child(_mk_btn("HOTAS", func() -> void: open_subpanel("hotas"), "vkb_stick"))
+	tools_r.add_child(_mk_btn("SETTINGS", func() -> void: open_subpanel("settings"), "settings_gear"))
 	tools_r.add_child(_mk_btn("QUIT", func() -> void: quit_requested.emit()))
 
 	var rep_box := HBoxContainer.new()
@@ -222,17 +241,17 @@ func _ready() -> void:
 	_replay_edit.placeholder_text = "Trace path (e.g. build/.../server.jsonl)"
 	_replay_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rep_box.add_child(_replay_edit)
-	rep_box.add_child(_mk_btn("WATCH 3D REPLAY", func() -> void:
+	rep_box.add_child(_mk_btn("REPLAY", func() -> void:
 		var rp := _replay_edit.text.strip_edges()
 		if not rp.is_empty():
 			replay_requested.emit(rp)
-	))
+	, "camera_eye"))
 
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_v.add_child(spacer)
 
-	var launch_b := _mk_btn("LAUNCH SORTIE  [EMBEDDED SERVER + WIRE v3]", func() -> void:
+	var launch_b := _mk_btn("LAUNCH SORTIE  [WIRE v3]", func() -> void:
 		var seed_v := int(_seed_edit.text) if (_seed_edit != null and _seed_edit.text.is_valid_int()) else _sandbox_seed
 		launch_local_requested.emit({
 			"scenario": _selected_scenario,
@@ -242,7 +261,7 @@ func _ready() -> void:
 			"seed": seed_v,
 			"crew": _active_tab in ["campaign", "sandbox"] or "fleet" in _selected_scenario or "2v2" in _selected_scenario or "coop" in _selected_scenario,
 		})
-	)
+	, "helm_nav")
 	launch_b.custom_minimum_size = Vector2(0, 44)
 	launch_b.add_theme_font_size_override("font_size", 14)
 	launch_b.add_theme_color_override("font_color", Color("62f5a8"))
@@ -254,6 +273,7 @@ func _ready() -> void:
 	drydock.selection_confirmed.connect(func(hid: String, lid: String) -> void:
 		_selected_hull = hid
 		_selected_loadout = lid
+		_refresh_backdrop_ship()
 		drydock.visible = false
 		if _main_content != null:
 			_main_content.visible = true
@@ -288,11 +308,149 @@ func _ready() -> void:
 	select_tab("campaign")
 
 
-func _mk_btn(txt: String, cb: Callable) -> Button:
+func _build_3d_backdrop() -> void:
+	var svc := SubViewportContainer.new()
+	svc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	svc.stretch = true
+	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(svc)
+
+	_backdrop_vp = SubViewport.new()
+	_backdrop_vp.own_world_3d = true
+	_backdrop_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	_backdrop_vp.size = Vector2i(1280, 720)
+	svc.add_child(_backdrop_vp)
+
+	var sun_l := DirectionalLight3D.new()
+	sun_l.rotation_degrees = Vector3(-24.0, -38.0, 0.0)
+	sun_l.light_color = Color("fff2dd")
+	sun_l.light_energy = 2.4
+	_backdrop_vp.add_child(sun_l)
+	var sun_dir := (sun_l.basis.z).normalized()
+
+	var rim_l := DirectionalLight3D.new()
+	rim_l.rotation_degrees = Vector3(22.0, 145.0, 0.0)
+	rim_l.light_color = Color("7ce8ff")
+	rim_l.light_energy = 0.95
+	_backdrop_vp.add_child(rim_l)
+
+	var env := WorldEnvironment.new()
+	var er := Environment.new()
+	var sky := Sky.new()
+	var smat := ShaderMaterial.new()
+	smat.shader = DeepSpaceSkyShader
+	smat.set_shader_parameter("sun_dir", sun_dir)
+	smat.set_shader_parameter("milky_way_intensity", 0.92)
+	smat.set_shader_parameter("sun_intensity", 3.6)
+	sky.sky_material = smat
+	sky.process_mode = Sky.PROCESS_MODE_QUALITY
+	er.background_mode = Environment.BG_SKY
+	er.sky = sky
+	er.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	er.ambient_light_sky_contribution = 0.72
+	er.ambient_light_energy = 0.75
+	er.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	er.tonemap_mode = Environment.TONE_MAPPER_ACES
+	er.tonemap_exposure = 1.08
+	er.glow_enabled = DisplayServer.get_name() != "headless"
+	er.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	er.glow_hdr_threshold = 1.12
+	er.glow_intensity = 0.58
+	er.glow_bloom = 0.22
+	env.environment = er
+	_backdrop_vp.add_child(env)
+
+	_backdrop_cam = Camera3D.new()
+	_backdrop_cam.fov = 52.0
+	_backdrop_cam.far = 2000.0
+	_backdrop_cam.look_at_from_position(Vector3(4.6, 1.8, 6.2), Vector3(-0.2, 0.0, -1.8), Vector3.UP)
+	_backdrop_vp.add_child(_backdrop_cam)
+
+	# Sunlit Voronoi-cratered Belt planetoid + shadowed dust ring in background
+	var p_root := Node3D.new()
+	p_root.position = Vector3(-18.0, 5.5, -52.0)
+	_backdrop_vp.add_child(p_root)
+	var pmesh := SphereMesh.new()
+	pmesh.radius = 12.5
+	pmesh.height = 25.0
+	pmesh.radial_segments = 64
+	pmesh.rings = 32
+	var pmi := MeshInstance3D.new()
+	pmi.mesh = pmesh
+	var pmat := ShaderMaterial.new()
+	pmat.shader = PlanetoidShader
+	pmat.set_shader_parameter("sun_dir", sun_dir)
+	pmi.material_override = pmat
+	p_root.add_child(pmi)
+
+	var rmesh := TorusMesh.new()
+	rmesh.inner_radius = 0.72
+	rmesh.outer_radius = 1.02
+	rmesh.rings = 72
+	rmesh.ring_segments = 8
+	var rmi := MeshInstance3D.new()
+	rmi.mesh = rmesh
+	rmi.scale = Vector3(31.0, 0.2, 31.0)
+	rmi.rotation = Vector3(0.24, 0.0, -0.14)
+	var rmat := ShaderMaterial.new()
+	rmat.shader = PlanetoidRingShader
+	rmat.set_shader_parameter("sun_dir", sun_dir)
+	rmi.material_override = rmat
+	p_root.add_child(rmi)
+
+	# Spinning Tycho Belt Station in mid-ground
+	var sta := AssetLoader.load_glb_instance("res://assets/models/belt_station.glb", true)
+	if sta != null:
+		sta.position = Vector3(6.2, 2.2, -16.5)
+		sta.rotation_degrees = Vector3(8.0, -28.0, -6.0)
+		sta.scale = Vector3.ONE * 0.95
+		_backdrop_vp.add_child(sta)
+		_backdrop_station_drum = sta.find_child("CentrifugeDrum", true, false) as Node3D
+
+	# Foreground player outfitted hero ship gently station-keeping outside Tycho
+	_backdrop_ship_pivot = Node3D.new()
+	_backdrop_ship_pivot.position = Vector3(-0.3, -0.45, -0.8)
+	_backdrop_ship_pivot.rotation_degrees = Vector3(4.0, -48.0, 3.0)
+	_backdrop_vp.add_child(_backdrop_ship_pivot)
+	_refresh_backdrop_ship()
+
+
+func _refresh_backdrop_ship() -> void:
+	if _backdrop_ship_pivot == null:
+		return
+	for ch in _backdrop_ship_pivot.get_children():
+		_backdrop_ship_pivot.remove_child(ch)
+		ch.free()
+	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % _selected_hull, true)
+	if ship != null:
+		ship.scale = Vector3.ONE * 0.88
+		_backdrop_ship_pivot.add_child(ship)
+
+
+func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return
+	_backdrop_time += delta
+	if _backdrop_station_drum != null:
+		_backdrop_station_drum.rotate_z(delta * 0.35)
+	if _backdrop_ship_pivot != null:
+		_backdrop_ship_pivot.position.y = -0.45 + sin(_backdrop_time * 0.7) * 0.08
+		_backdrop_ship_pivot.rotation.y = -0.84 + sin(_backdrop_time * 0.28) * 0.14
+	if _backdrop_cam != null:
+		var cx := 4.6 + sin(_backdrop_time * 0.18) * 0.45
+		var cy := 1.8 + cos(_backdrop_time * 0.22) * 0.18
+		_backdrop_cam.look_at_from_position(Vector3(cx, cy, 6.2), Vector3(-0.2, 0.0, -1.8), Vector3.UP)
+
+
+func _mk_btn(txt: String, cb: Callable, icon_name: String = "") -> Button:
 	var b := Button.new()
 	b.text = txt
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 11)
+	if not icon_name.is_empty():
+		var ic := ExpanseTheme.icon(icon_name, 0.58)
+		if ic != null:
+			b.icon = ic
 	b.pressed.connect(cb)
 	return b
 
@@ -311,11 +469,12 @@ func _mk_input(parent: Control, lbl: String, default_txt: String) -> LineEdit:
 	return e
 
 
-func _mk_panel(min_sz: Vector2) -> PanelContainer:
+func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha_v: float = 0.76) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = min_sz
 	p.focus_mode = Control.FOCUS_NONE
-	ExpanseTheme.apply_glass_panel(p, "border_focus", "DEFAULT", 12, 1)
+	var sb := ExpanseTheme.make_panel_style(accent_key, "DEFAULT", 1, 12, alpha_v)
+	p.add_theme_stylebox_override("panel", sb)
 	return p
 
 
@@ -367,7 +526,7 @@ func _set_difficulty(diff: String) -> void:
 
 func _refresh_summary() -> void:
 	if _detail_lbl != null:
-		_detail_lbl.text = "SELECTED MISSION: %s\nMODE TAB: %s  |  DIFFICULTY: %s\nClick LAUNCH SORTIE to start an authoritative Python physics server over Wire v3 and enter the 3D bridge." % [
+		_detail_lbl.text = "SELECTED MISSION: %s\nMODE TAB: %s  |  DIFFICULTY: %s\nStation-keeping outside Tycho Drydock · Click LAUNCH SORTIE to start an authoritative Python physics server over Wire v3." % [
 			_selected_scenario.to_upper(), _active_tab.to_upper(), _selected_difficulty.to_upper()
 		]
 	if _outfit_lbl != null:

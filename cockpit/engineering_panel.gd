@@ -52,7 +52,7 @@ var _umb_partner := ""
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(700, 424)
+	custom_minimum_size = Vector2(680, 412)
 	theme = ExpanseTheme.build_theme()
 	ExpanseTheme.apply_glass_panel(self, "accent_teal", "DEFAULT", 8, 2)
 
@@ -380,13 +380,13 @@ func _ready() -> void:
 		var card_panel := PanelContainer.new()
 		card_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		card_panel.custom_minimum_size = Vector2(220, 122)
+		card_panel.custom_minimum_size = Vector2(204, 96)
 		var cstyle := StyleBoxFlat.new()
 		cstyle.bg_color = Color(0.036, 0.056, 0.098, 0.96)
 		cstyle.border_color = Color("3a5378")
 		cstyle.set_border_width_all(1)
 		cstyle.set_corner_radius_all(8)
-		cstyle.set_content_margin_all(7)
+		cstyle.set_content_margin_all(5)
 		card_panel.add_theme_stylebox_override("panel", cstyle)
 		deck_grid.add_child(card_panel)
 
@@ -478,6 +478,7 @@ func set_tab(tab_name: String) -> void:
 		_sys_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "systems" else Color("f2ecdf"))
 	if _decks_tab_btn != null:
 		_decks_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "decks" else Color("f2ecdf"))
+	reset_size()
 
 
 func _btn(caption: String, col: Color = Color("f2ecdf")) -> Button:

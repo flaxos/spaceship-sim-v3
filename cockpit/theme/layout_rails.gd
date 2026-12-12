@@ -10,7 +10,7 @@ static func dashboard_height_for(vp: Vector2, declutter_mode: String = "FULL") -
 	if declutter_mode == "TACTICAL":
 		return 74.0
 	# Sleek adaptive bottom telemetry band keeping center viewport wide open (<= 40% total HUD occlusion)
-	return clampf(vp.y * 0.215, 168.0, 206.0)
+	return clampf(vp.y * 0.245, 186.0, 200.0)
 
 
 static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
@@ -21,7 +21,7 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 	var gap := 10.0
 
 	var dash_h := dashboard_height_for(Vector2(w, h), declutter)
-	var footer_h := 22.0
+	var footer_h := 26.0
 	var dash_y := h - dash_h - footer_h
 	var header_bottom := 94.0
 
@@ -81,7 +81,7 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 
 	# Replay Theatre bar: centered cleanly above dashboard
 	var rw := minf(replay_sz.x, w - margin * 2.0)
-	var replay := Rect2((w - rw) * 0.5, maxf(rail_top, dash_y - replay_sz.y - 12.0), rw, replay_sz.y)
+	var replay := Rect2((w - rw) * 0.5, maxf(rail_top, dash_y - replay_sz.y - 16.0), rw, replay_sz.y)
 
 	# Centered modals (Lobby / Calibration)
 	var lw := minf(lobby_sz.x, w - margin * 2.0)

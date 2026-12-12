@@ -1206,5 +1206,71 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv.instruments.declutter_mode == "TACTICAL", "Instruments supports TACTICAL compact declutter ribbon")
 	fv.instruments.declutter_mode = "FULL"
 
+	# Sprint 42 (ADR-046): Live 3D Orbiting MainMenu, Drydock 2.0 Orbit/Focus/StatBars, HOTAS 2.0 Filter & Replay Studio 2.0
+	var mm42 := preload("res://menu/main_menu.gd").new()
+	root.add_child(mm42)
+	_check(mm42._backdrop_vp != null and mm42._backdrop_ship_pivot != null and mm42._backdrop_station_drum != null,
+		"MainMenu builds live 3D Tycho station CentrifugeDrum & player ship orbit backdrop")
+	var dd42 := mm42.drydock
+	var y_before: float = dd42.orbit_yaw
+	var d_before: float = dd42.orbit_dist
+	dd42.drag_orbit(40.0, -20.0)
+	dd42.zoom_delta(-1.2)
+	_check(absf(dd42.orbit_yaw - y_before) > 0.1 and dd42.orbit_dist < d_before,
+		"Drydock 2.0 supports drag-to-orbit and scroll-zoom")
+	dd42.focus_hardpoint("rail")
+	_check(dd42.focused_hardpoint == "rail" and dd42.orbit_dist <= 4.0,
+		"Drydock 2.0 hardpoint focus zooms onto bow railgun")
+	dd42.select_hull("corvette_escort")
+	dd42.select_loadout("aux_fuel_tank")
+	_check(dd42._stat_bars.dv_mps > dd42._stat_bars.dv_base and dd42._stat_bars.twr_g < dd42._stat_bars.twr_base,
+		"Drydock 2.0 comparative dV/TWR/IR bars reflect Aux Fuel Tank mass/dV tradeoff")
+	var hw42 := mm42.hotas_wizard
+	hw42.filter_bindings("railgun")
+	_check(hw42._visible_bind_count == 1, "HOTAS Wizard 2.0 filterable keybind table narrows cleanly on query")
+	hw42.filter_bindings("")
+	_check(hw42._visible_bind_count >= 8, "HOTAS Wizard 2.0 restores full keybind list when cleared")
+	mm42.queue_free()
+
+	# Replay Studio 2.0: camera presets, event bookmarks & [H] Photo Mode
+	var rtrace42 := ProjectSettings.globalize_path("user://s42_test_replay.jsonl")
+	var rf42 := FileAccess.open(rtrace42, FileAccess.WRITE)
+	_check(rf42 != null, "Can write Sprint 42 replay bookmark test trace")
+	for ti in range(3):
+		var rec42 := {
+			"tick": ti + 1,
+			"snapshot": {
+				"v": 2, "epoch": "r42", "session": "rep", "revision": ti + 1, "fixture": "encounter_01",
+				"tick": ti + 1, "ship_id": "rocinante", "fleet_ids": ["rocinante"],
+				"reasons": ["railgun_fired"] if ti == 1 else [],
+				"outcome": "VICTORY" if ti == 2 else "IN_PROGRESS",
+				"delivered": 0.5, "requested": 0.5, "available": 1.0,
+				"range_m": 1200.0, "speed_mps": 40.0, "closing_mps": 25.0, "dwell_ticks": 0,
+				"position_m": [float(ti * 50), 0.0, 0.0], "velocity_mps": [40.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+			},
+		}
+		rf42.store_line(JSON.stringify(rec42))
+	rf42.close()
+	var rt42 := preload("res://replay_theatre.gd").new()
+	rt42.bind_view(fv)
+	root.add_child(rt42)
+	_check(rt42.load_trace(rtrace42) and rt42.bookmarks.size() >= 2,
+		"Replay Studio 2.0 extracts event-pinned timeline bookmarks (RAIL & KILL)")
+	rt42.jump_next_bookmark()
+	_check(rt42.current_idx == 1, "Replay Studio 2.0 jumps to next event bookmark")
+	rt42.set_camera_preset("TACTICAL")
+	_check(fv.camera_mode == "REPLAY_TACTICAL", "Replay Studio 2.0 TACTICAL preset sets elevated tactical camera")
+	rt42.set_camera_preset("TORPEDO")
+	_check(fv.camera_mode == "REPLAY_TORPEDO", "Replay Studio 2.0 TORPEDO preset sets action chase camera")
+	rt42.toggle_photo_mode()
+	_check(rt42.photo_mode and not rt42.visible and not fv.instruments.visible,
+		"Replay Studio 2.0 [H] Photo Mode hides HUD and Replay bar cleanly")
+	rt42.toggle_photo_mode()
+	_check(not rt42.photo_mode and rt42.visible and fv.instruments.visible,
+		"Replay Studio 2.0 [H] Photo Mode restores HUD and Replay bar cleanly")
+	rt42.queue_free()
+	if FileAccess.file_exists(rtrace42):
+		DirAccess.remove_absolute(rtrace42)
+
 	await process_frame
 	fv.queue_free()
