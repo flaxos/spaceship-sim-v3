@@ -68,13 +68,17 @@ Select any validated scenario via `ARGS="--scenario <id>"`:
 Run a local or token-authenticated LAN host (optionally with Horizon Wire `v=3` compression `--wire-v3`, ship binding `--ship <id>`, or opt-in loopback/Antigravity LLM advisor `--nl-endpoint http://127.0.0.1:11434/api/chat --nl-model llama3.2` or `--nl-provider antigravity --nl-backend gemini|local_openai|litert`) and optionally attach an external AI crewmate over standard TCP (`--seat engineering|ops`, never `helm`):
 
 ```sh
-python3 -m flight_lab.dedicated --scenario squadron_2v2_01 --crew --difficulty spacer --join-token local-crew-secret --ready-file build/ded_ready.json
-python3 -m flight_lab.host --scenario encounter_01 --crew --wire-v3 --difficulty spacer --join-token local-crew-secret
+python3 -m flight_lab.dedicated --scenario squadron_2v2_01 --crew --difficulty spacer --join-token local-crew-secret --ready-file build/ded_ready.json --web-gateway --web-port 8765
+python3 -m flight_lab.host --scenario encounter_01 --crew --wire-v3 --difficulty spacer --join-token local-crew-secret --web-gateway
+python3 -m flight_lab.api_gateway --sim-host 127.0.0.1 --sim-port <port> --sim-token local-crew-secret --web-bind 127.0.0.1 --web-port 8765
 python3 -m flight_lab.shipos_cli --host 127.0.0.1 --port <port> [--ship <ship_id>] --token local-crew-secret
 python3 -m tools.agy_crew_agent --host 127.0.0.1 --port <port> --seat engineering [--ship <ship_id>] --token local-crew-secret
+python3 -m tools.hw_panel_bridge --host 127.0.0.1 --port 8765 --token <web_token> --ship rocinante --claim-seats engineering --emit-leds
 ```
 
-## Verification & release hardening (`v1.0.0-rc1`)
+When `--web-gateway` is enabled (loopback `127.0.0.1:8765` by default; pass `--web-bind 0.0.0.0` explicitly for LAN tablets), open `http://127.0.0.1:8765/` (or scan the QR / 6-digit Pairing PIN from **PAIR / AUTH**) to access the zero-build Multi-Station Web Cockpit: **`/`** (Station Hub), **`/term`** (ShipOS Terminal), **`/engineering`** (6-Deck DC Tablet), **`/ops`** (Tactical Holomap & Fire Control), **`/helm`** (Astrogation & Guarded Master CUT), **`/command`** (Captain's Pad & Squadron C2), and **`/studio`** (Drag-and-Drop Custom MFD Wallboard Composer), backed by `/api/v1/openapi.json` and `/api/v1/asyncapi.json`.
+
+## Verification & release hardening (`v1.0.0-rc1` + `v2.0` Phase 8–10 local verification)
 
 ```sh
 make flight-test
@@ -86,6 +90,8 @@ make expanse-smoke
 make bridge-smoke
 make sector-smoke
 make fleet-smoke
+make web-smoke
+python3 -m tools.verify_assets_hd
 python3 -m tools.balance_benchmark
 python3 -m tools.soak_benchmark --ticks 36000 --gpu-bench
 python3 -m tools.package_release --verify-clean-room
