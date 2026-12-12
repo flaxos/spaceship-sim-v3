@@ -2,7 +2,7 @@ PYTHON ?= python3
 GODOT ?= godot
 CEILING ?= 1.0
 
-.PHONY: play menu cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke bridge-smoke sector-smoke fleet-smoke
+.PHONY: play menu cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke bridge-smoke sector-smoke fleet-smoke web-smoke
 
 play:
 	GODOT="$(GODOT)" ./play.sh $(ARGS)
@@ -35,3 +35,6 @@ sector-smoke:
 
 fleet-smoke:
 	$(PYTHON) -m tools.fleet_smoke --godot "$(GODOT)" $(ARGS)
+
+web-smoke:
+	$(PYTHON) -m tools.web_smoke --godot "$(GODOT)" $(ARGS)

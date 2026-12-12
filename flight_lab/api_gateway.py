@@ -523,7 +523,7 @@ class SimWireLink:
                     fut.set_exception(ConnectionError("sim_wire_disconnected"))
             self._ack_waiters.clear()
 
-    async def send_packet(self, kind: str, *, timeout: float = 3.0, **fields: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    async def send_packet(self, msg_type: str, /, *, _timeout: float = 3.0, **fields: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if not self.connected or self.writer is None or self.latest is None:
             raise ConnectionError("sim_not_connected")
         async with self._write_lock:
@@ -534,7 +534,7 @@ class SimWireLink:
             self._ack_waiters[req_seq] = fut
             payload = {
                 "v": self.version,
-                "type": kind,
+                "type": msg_type,
                 "epoch": self.epoch,
                 "session": self.session,
                 "seq": req_seq,
@@ -544,9 +544,9 @@ class SimWireLink:
             frame = send_frame(payload)
             self.writer.write(frame)
             await self.writer.drain()
-        ack = await asyncio.wait_for(fut, timeout=timeout)
+        ack = await asyncio.wait_for(fut, timeout=_timeout)
         # Allow a tiny window for a trailing shipos_reply event on the same tick
-        if kind in ("shipos", "phrase_draft", "phrase_confirm") and req_seq not in self._reply_events:
+        if msg_type in ("shipos", "phrase_draft", "phrase_confirm") and req_seq not in self._reply_events:
             await asyncio.sleep(0.025)
         replies = self._reply_events.pop(req_seq, None)
         return ack, (replies[-1] if replies else None)
@@ -1251,7 +1251,7 @@ class ShipApiGateway:
 
     async def _execute_shipos(self, token_rec: TokenRecord, ship_id: str, line: str) -> tuple[int, dict[str, Any]]:
         if not _scope_satisfies(token_rec.scopes, "shipos:exec"):
-            return 403, {"error": "forbidden_scope", "required": "shipos:exec"}
+            return 403, {"ok": False, "error": "forbidden_scope", "required": "shipos:exec"}
         # Enforce least-privilege seat scopes on ShipOS verbs before forwarding to FlightServer
         try:
             parsed_kind, parsed_params, req_seat = parse_shipos_line(line)
@@ -1260,13 +1260,13 @@ class ShipApiGateway:
         if parsed_kind in ("claim", "release", "switch_seat"):
             target_seat = str(parsed_params.get("seat", "")).lower()
             if not _scope_satisfies(token_rec.scopes, f"seat:{target_seat}"):
-                return 403, {"error": "forbidden_scope", "required": f"seat:{target_seat}"}
+                return 403, {"ok": False, "error": "forbidden_scope", "required": f"seat:{target_seat}"}
         elif parsed_kind == "cut":
             if not _scope_satisfies(token_rec.scopes, "seat:cut"):
-                return 403, {"error": "forbidden_scope", "required": "seat:cut"}
+                return 403, {"ok": False, "error": "forbidden_scope", "required": "seat:cut"}
         elif req_seat is not None:
             if not _scope_satisfies(token_rec.scopes, f"seat:{req_seat}"):
-                return 403, {"error": "forbidden_scope", "required": f"seat:{req_seat}"}
+                return 403, {"ok": False, "error": "forbidden_scope", "required": f"seat:{req_seat}"}
 
         link = await self._get_control_link(token_rec.principal_id, ship_id)
         ack, reply = await link.send_packet("shipos", line=line)
@@ -1285,9 +1285,9 @@ class ShipApiGateway:
         else:
             req_scope = ACTION_REQUIRED_SCOPE.get(kind)
             if req_scope is None:
-                return 400, {"error": f"unsupported_action:{kind}"}
+                return 400, {"ok": False, "error": f"unsupported_action:{kind}"}
         if not _scope_satisfies(token_rec.scopes, req_scope, action_kind=kind, action_payload=fields):
-            return 403, {"error": "forbidden_scope", "required": req_scope}
+            return 403, {"ok": False, "error": "forbidden_scope", "required": req_scope}
 
         if kind == "shipos":
             return await self._execute_shipos(token_rec, ship_id, str(fields.get("line", "")))

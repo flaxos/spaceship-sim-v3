@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Custom MFD Wallboard Studio · /studio</title>
+  <link rel="stylesheet" href="/css/expanse.css">
+  <style>
+    .studio-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+    .studio-tile {
+      grid-column: span var(--cols, 6);
+      transition: outline-color 120ms ease, transform 120ms ease;
+    }
+    .studio-tile.dragging { opacity: 0.55; }
+    .studio-tile.drop-target { outline: 2px dashed var(--accent-amber); outline-offset: 2px; }
+    @media (max-width: 1040px) {
+      .studio-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+      .studio-tile { grid-column: span min(var(--cols, 6), 6); }
+    }
+    .ann-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 6px;
+    }
+    .ann-lamp {
+      padding: 8px 6px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--border-muted);
+      background: rgba(6, 12, 22, 0.85);
+      color: var(--muted);
+    }
+    .ann-lamp.ok { color: var(--accent-green); border-color: rgba(98, 245, 168, 0.5); }
+    .ann-lamp.warn { color: var(--accent-amber); border-color: var(--accent-amber); background: rgba(255, 178, 117, 0.14); }
+    .ann-lamp.danger { color: #ffffff; border-color: var(--alert-red); background: rgba(255, 59, 48, 0.32); }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header id="topbar" class="topbar"></header>
+    <main id="workspace" class="workspace"></main>
+  </div>
+  <script type="module" src="/js/pages/studio.js"></script>
+</body>
+</html>

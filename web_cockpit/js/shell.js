@@ -2,7 +2,7 @@
 import { el, getPalette, setPalette } from "./ship_client.js";
 
 const STATIONS = [
-  { href: "/", id: "hub", label: "HUB", icon: "fleet_c2" },
+  { href: "/", id: "hub", label: "HUB", icon: "drydock_hull" },
   { href: "/term", id: "term", label: "TERM", icon: "bus_power" },
   { href: "/engineering", id: "engineering", label: "ENG", icon: "reactor" },
   { href: "/ops", id: "ops", label: "OPS", icon: "target_lock" },
@@ -49,6 +49,9 @@ export function mountShell(client, activeStationId) {
   );
   palSel.value = getPalette();
   palSel.addEventListener("change", () => setPalette(palSel.value));
+  window.addEventListener("ssv3-palette", (ev) => {
+    if (ev.detail) palSel.value = ev.detail;
+  });
 
   const condPill = el("span", { className: "pill ok", textContent: "COND GREEN" });
   const linkPill = el("span", { className: "pill warn", textContent: "LINKING..." });

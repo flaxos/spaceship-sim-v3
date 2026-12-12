@@ -1,0 +1,16 @@
+{
+  "profile": "rocinante_pit_panel_v1",
+  "adr": "ADR-049",
+  "description": "Reference USB/HID/Serial/MIDI pit-builder switchboard mapping onto Ship API Gateway /ws/v1/stream",
+  "bindings": {
+    "BTN_CUT": { "action": "cut", "payload": {} },
+    "BTN_RAD_RETRACT": { "action": "engineering", "payload": { "action": "radiator_deploy", "params": { "deployed": false } } },
+    "BTN_RAD_DEPLOY": { "action": "engineering", "payload": { "action": "radiator_deploy", "params": { "deployed": true } } },
+    "BTN_PING": { "action": "ops", "payload": { "action": "sensor_ping", "params": {} } },
+    "BTN_JUICE": { "action": "engineering", "payload": { "action": "inject_juice", "params": {} } },
+    "BTN_BUS_COMBAT": { "action": "engineering", "payload": { "action": "bus_split", "params": { "drive": 0.50, "rcs": 0.14, "coolant": 0.14, "sensors": 0.10, "pd": 0.12 } } },
+    "BTN_BUS_COOL": { "action": "engineering", "payload": { "action": "bus_split", "params": { "drive": 0.50, "rcs": 0.12, "coolant": 0.34, "sensors": 0.04, "pd": 0.0 } } },
+    "BTN_COND_RED": { "action": "command", "payload": { "action": "battle_stations", "params": { "condition": "RED" } } },
+    "BTN_COND_GREEN": { "action": "command", "payload": { "action": "battle_stations", "params": { "condition": "GREEN" } } }
+  }
+}

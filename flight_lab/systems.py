@@ -152,11 +152,19 @@ class ShipSystems:
 
     def bus_mw(self, key):
         jam_draw = self.jammer_mw if self.jammer_active() else 0.0
-        usable_mw = max(0.0, self.reactor_max_mw * self.reactor_cap * self.reactor_health - self.avionics_mw - jam_draw)
-        total_w = sum(max(0.0, self.bus_split.get(k, 0.0)) for k in VALID_BUS_KEYS)
+        usable_mw = self.reactor_max_mw * self.reactor_cap * self.reactor_health - self.avionics_mw - jam_draw
+        if usable_mw <= 0.0:
+            return 0.0
+        bs = self.bus_split
+        total_w = 0.0
+        for k in VALID_BUS_KEYS:
+            w = bs.get(k, 0.0)
+            if w > 0.0:
+                total_w += w
         if total_w <= 0.0:
             return 0.0
-        return usable_mw * max(0.0, self.bus_split.get(key, 0.0)) / total_w
+        kv = bs.get(key, 0.0)
+        return usable_mw * (kv if kv > 0.0 else 0.0) / total_w
 
     def bank_capacity_fraction(self):
         cap = sum(b.rated_fraction for b in self.banks.values() if b.active())

@@ -431,12 +431,29 @@ class ExpanseRadarPlot extends HTMLElement {
   }
 
   render() {
+    const rect = this._canvas.getBoundingClientRect();
+    const wantW = Math.max(320, Math.round(rect.width || 620));
+    const wantH = Math.max(260, Math.round(rect.height || 320));
+    if (this._canvas.width !== wantW || this._canvas.height !== wantH) {
+      this._canvas.width = wantW;
+      this._canvas.height = wantH;
+    }
     const ctx = this._canvas.getContext("2d");
     const w = this._canvas.width, h = this._canvas.height;
     const cx = w / 2 + this._panX, cy = h / 2 + this._panY;
-    const radPx = Math.min(w, h) * 0.44;
+    const radPx = Math.min(w, h) * 0.43;
     const pxPerM = radPx / this._scaleM;
     this._hitTargets = [];
+    const placedLabels = [];
+    const placeLabelY = (x, y) => {
+      let ly = y;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (!placedLabels.some((p) => Math.abs(p.x - x) < 95 && Math.abs(p.y - ly) < 12)) break;
+        ly += 12;
+      }
+      placedLabels.push({ x, y: ly });
+      return ly;
+    };
 
     ctx.clearRect(0, 0, w, h);
 
@@ -539,7 +556,8 @@ class ExpanseRadarPlot extends HTMLElement {
       const tag = tr.occluded ? `${tid} [OCC]` : `${tid} ${Math.round(Number(tr.range_m || 0))}m`;
       ctx.fillStyle = sel ? "#ffb275" : col;
       ctx.font = "bold 10px 'Noto Sans Mono', monospace";
-      ctx.fillText(tag, tp.x + 10, tp.y + 3);
+      const ly = placeLabelY(tp.x + 10, tp.y + 3);
+      ctx.fillText(tag, tp.x + 10, ly);
       this._hitTargets.push({ id: tid, x: tp.x, y: tp.y });
     }
 

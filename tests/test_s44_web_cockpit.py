@@ -86,10 +86,12 @@ class WebCockpitTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 trace_path = Path(tmp) / "mixed_s44.jsonl"
                 godot_script = Path(tmp) / "godot_helm.json"
-                # Godot claims helm, holds briefly while Web stations operate, then releases cleanly
+                # Godot claims helm, holds briefly while Web stations operate, then exits cleanly
                 godot_script.write_text(json.dumps([
-                    {"at_ms": 150, "type": "key", "key": "ENTER"},
-                    {"at_ms": 1800, "type": "quit"},
+                    {"wait": {"role": "observer"}},
+                    {"key": "Enter", "down": True},
+                    {"key": "Enter", "down": False, "wait": {"role": "pilot"}},
+                    {"after_ms": 1400, "quit": True},
                 ]), encoding="utf-8")
 
                 sim = Simulation(scenario_id="encounter_01", seed=44, solo_mode=False)

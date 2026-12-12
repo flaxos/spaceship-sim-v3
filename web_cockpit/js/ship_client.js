@@ -78,6 +78,7 @@ export function setPalette(mode) {
   const m = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"].includes(mode) ? mode : "DEFAULT";
   localStorage.setItem(STORAGE_PALETTE, m);
   applyPaletteTokens(m);
+  window.dispatchEvent(new CustomEvent("ssv3-palette", { detail: m }));
   return m;
 }
 

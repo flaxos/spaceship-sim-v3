@@ -49,6 +49,9 @@ ADJACENCY: dict[str, tuple[str, ...]] = {
     "engineering": ("magazine", "cargo_bay", "drive_bay"),
     "drive_bay": ("engineering",),
 }
+_ADJACENCY_PAIRS: tuple[tuple[str, str], ...] = tuple(
+    (s, d) for s in COMPARTMENT_IDS for d in ADJACENCY.get(s, ()) if s < d
+)
 
 SUBSYSTEM_TO_COMPARTMENT: dict[str, str] = {
     "sensors": "bridge",
@@ -67,7 +70,12 @@ VACUUM_CHILL_K = 265.0
 
 
 def _clamp(value: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, float(value)))
+    v = float(value)
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
 
 
 @dataclass
@@ -274,18 +282,18 @@ class CompartmentGraph:
 
         # 1. Equalize pressure between adjacent unsealed compartments conserving P*V.
         eq_rate = _clamp(1.8 * step_dt, 0.0, 0.40)
-        for src_id in COMPARTMENT_IDS:
-            src = self.compartments[src_id]
-            for dst_id in ADJACENCY.get(src_id, ()):
-                if src_id >= dst_id:
-                    continue
-                dst = self.compartments[dst_id]
-                if src.hatch_sealed or dst.hatch_sealed:
-                    continue
-                total_vol = max(1.0, src.volume_m3 + dst.volume_m3)
-                eq_p = (src.pressure_kpa * src.volume_m3 + dst.pressure_kpa * dst.volume_m3) / total_vol
-                src.pressure_kpa = _clamp(src.pressure_kpa + (eq_p - src.pressure_kpa) * eq_rate, 0.0, STD_PRESSURE_KPA)
-                dst.pressure_kpa = _clamp(dst.pressure_kpa + (eq_p - dst.pressure_kpa) * eq_rate, 0.0, STD_PRESSURE_KPA)
+        comps = self.compartments
+        for src_id, dst_id in _ADJACENCY_PAIRS:
+            src = comps[src_id]
+            dst = comps[dst_id]
+            if src.hatch_sealed or dst.hatch_sealed or src.pressure_kpa == dst.pressure_kpa:
+                continue
+            total_vol = src.volume_m3 + dst.volume_m3
+            if total_vol < 1.0:
+                total_vol = 1.0
+            eq_p = (src.pressure_kpa * src.volume_m3 + dst.pressure_kpa * dst.volume_m3) / total_vol
+            src.pressure_kpa = _clamp(src.pressure_kpa + (eq_p - src.pressure_kpa) * eq_rate, 0.0, STD_PRESSURE_KPA)
+            dst.pressure_kpa = _clamp(dst.pressure_kpa + (eq_p - dst.pressure_kpa) * eq_rate, 0.0, STD_PRESSURE_KPA)
 
         # 2. Per-compartment vent, breach bleed, pressurization, fire, thermal, DC repairs.
         for cid in COMPARTMENT_IDS:
