@@ -14,6 +14,8 @@ const LobbyPanel = preload("res://lobby_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
+const OrientationGhostPiP = preload("res://orientation_ghost_pip.gd")
+const CicHolotableOverlay = preload("res://cic_holotable_overlay.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
@@ -36,6 +38,8 @@ var _lobby: Control
 var _helm_nav: Control
 var _helm_plot: Control
 var _dock_scope: Control
+var _orientation_pip: Control
+var _cic_holotable: Control
 var _main_menu: Control
 var _pause_menu: Control
 var _replay_theatre: Control
@@ -228,11 +232,35 @@ func _ready() -> void:
 	_helm_plot.c2_response_requested.connect(func(oid: String, dec: String) -> void:
 		_send("c2_response", {"order_id": oid, "decision": dec}, _key_id)
 	)
+	_helm_plot.expand_holotable_requested.connect(_toggle_holotable)
 	shipos_layer.add_child(_helm_plot)
 
 	_dock_scope = DockingScope.new()
 	_dock_scope.visible = false
 	shipos_layer.add_child(_dock_scope)
+
+	_orientation_pip = OrientationGhostPiP.new()
+	_orientation_pip.visible = false
+	shipos_layer.add_child(_orientation_pip)
+
+	_cic_holotable = CicHolotableOverlay.new()
+	_cic_holotable.visible = false
+	_cic_holotable.target_selected.connect(func(tid: String) -> void:
+		_set_selected_target(tid)
+		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
+	)
+	_cic_holotable.course_coord_picked.connect(func(sim_pos: Vector3, add_wp: bool) -> void:
+		if _helm_plot != null:
+			if add_wp and _helm_plot._via_waypoints.size() < 4:
+				_helm_plot._via_waypoints.push_back([sim_pos.x, sim_pos.y, sim_pos.z])
+			else:
+				_helm_plot._use_custom_xyz = true
+				_helm_plot._custom_dest = sim_pos
+				_helm_plot._sync_dest_ui()
+			_send("plot_course", _helm_plot.build_payload(false), _key_id)
+	)
+	_cic_holotable.closed.connect(func() -> void: _sync_cic_panels())
+	shipos_layer.add_child(_cic_holotable)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
@@ -281,7 +309,8 @@ func _ready() -> void:
 	_cic_dock.theme = ExpanseTheme.build_theme()
 	for pair in [
 		["MENU", "menu", "settings_gear"],
-		["CIC", "cic", "helm_nav"], ["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
+		["CIC", "cic", "helm_nav"], ["HOLO", "holo", "target_lock"], ["PIP", "pip", "boresight"],
+		["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
 		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"],
@@ -403,9 +432,7 @@ func _ready() -> void:
 	_link.port = int(options.get("port", 0))
 	if options.has("palette") and _view != null and _view.instruments != null:
 		var opt_pal := str(options["palette"])
-		_view.instruments.set_palette_mode(opt_pal)
-		if _helm_nav != null and _helm_nav.navball != null:
-			_helm_nav.navball.set_palette_mode(opt_pal)
+		_propagate_palette(opt_pal)
 	if options.has("replay"):
 		var rp := str(options["replay"])
 		if not _replay_theatre.load_trace(rp):
@@ -516,6 +543,12 @@ func _input(event: InputEvent) -> void:
 			_pause_menu.visible = false
 			get_viewport().set_input_as_handled()
 		return
+	if _cic_holotable != null and _cic_holotable.visible:
+		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
+			_cic_holotable.visible = false
+			_sync_cic_panels()
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
@@ -640,7 +673,18 @@ func _input(event: InputEvent) -> void:
 			var modes := ["FULL", "TACTICAL", "MINIMAL"]
 			var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
 			_view.instruments.declutter_mode = modes[idx]
+			_layout_cic_panels()
+			_sync_cic_panels()
 			_notify("HUD: %s" % modes[idx], 1_000_000)
+			return
+		if raw_code == KEY_BACKSLASH or (raw_code == KEY_M and ((event as InputEventKey).shift_pressed or not ("ops" in _buffer.latest.get("held_seats", [])))):
+			_toggle_holotable()
+			return
+		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
+			var pmode_pip: String = _orientation_pip.cycle_display_mode()
+			_layout_cic_panels()
+			_sync_cic_panels()
+			_notify("ORIENTATION GHOST PiP: %s" % pmode_pip, 1_200_000)
 			return
 		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []):
 			if raw_code == KEY_M:
@@ -1000,6 +1044,8 @@ func _layout_cic_panels() -> void:
 		active_drawer_sz = _ops.get_combined_minimum_size()
 	elif _command != null and _command.visible:
 		active_drawer_sz = _command.get_combined_minimum_size()
+	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	var cic_right_vis: bool = _cic_panels_enabled or right_drawer_open
 	var dock_w := _cic_dock.get_combined_minimum_size().x if _cic_dock != null else 540.0
 	var layout := LayoutRails.compute_layout(vp, {
 		"declutter_mode": declutter,
@@ -1012,6 +1058,7 @@ func _layout_cic_panels() -> void:
 		"calibration_size": _calibration.get_combined_minimum_size() if _calibration != null else Vector2(520.0, 290.0),
 		"replay_size": _replay_theatre.custom_minimum_size if _replay_theatre != null else Vector2(780.0, 96.0),
 		"cic_dock_width": maxf(460.0, dock_w),
+		"cic_right_visible": cic_right_vis,
 	})
 	if _helm_nav != null:
 		_helm_nav.position = (layout["helm_nav"] as Rect2).position
@@ -1019,6 +1066,14 @@ func _layout_cic_panels() -> void:
 		_helm_plot.position = (layout["helm_plot"] as Rect2).position
 	if _dock_scope != null:
 		_dock_scope.position = (layout["dock_scope"] as Rect2).position
+	if _orientation_pip != null:
+		var pip_r: Rect2 = layout["orientation_pip"]
+		_orientation_pip.position = pip_r.position
+		_orientation_pip.size = pip_r.size
+	if _cic_holotable != null:
+		var holo_r: Rect2 = layout["holotable_fullscreen"]
+		_cic_holotable.position = holo_r.position
+		_cic_holotable.size = holo_r.size
 	if _shipos != null:
 		_shipos.position = (layout["shipos"] as Rect2).position
 	if _station == "helm":
@@ -1083,18 +1138,26 @@ func _sync_cic_panels() -> void:
 	if _helm_nav == null or _helm_plot == null or _cic_dock == null:
 		return
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
-	var declutter_min: bool = _view != null and _view.instruments != null and str(_view.instruments.get("declutter_mode")) == "MINIMAL"
+	var declutter_mode: String = str(_view.instruments.get("declutter_mode")) if (_view != null and _view.instruments != null) else "FULL"
+	var declutter_min: bool = declutter_mode == "MINIMAL"
 	var lobby_open := _lobby != null and _lobby.visible
+	var holo_open := _cic_holotable != null and _cic_holotable.visible
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
-	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open
+	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
 	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:
 		var shipos_open := _shipos != null and _shipos.visible
-		var show_scope: bool = (_station == "helm") and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
+		var show_scope: bool = (_station == "helm") and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
 		_dock_scope.visible = show_scope
 		if show_scope:
 			_dock_scope.update_scope(_buffer.latest)
+	if _orientation_pip != null:
+		var shipos_open2 := _shipos != null and _shipos.visible
+		if not _buffer.latest.is_empty():
+			_orientation_pip.update_state(_buffer.latest)
+		var show_pip: bool = (_station == "helm") and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
+		_orientation_pip.visible = show_pip
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
 	var hail_waiting: bool = not _buffer.latest.is_empty() and _buffer.latest.get("active_hail", null) != null
 	for tag in _dock_btns:
@@ -1102,6 +1165,10 @@ func _sync_cic_panels() -> void:
 		var active := false
 		if tag == "cic":
 			active = _cic_panels_enabled
+		elif tag == "holo":
+			active = holo_open
+		elif tag == "pip" and _orientation_pip != null:
+			active = _orientation_pip.display_mode != "HIDDEN"
 		elif tag == "eng" and _engineering != null:
 			active = _engineering.visible
 		elif tag == "ops" and _ops != null:
@@ -1124,6 +1191,8 @@ func _sync_cic_panels() -> void:
 			_helm_nav.update_state(_buffer.latest, tgt)
 		if _helm_plot.visible:
 			_helm_plot.update_state(_buffer.latest, tgt)
+		if holo_open:
+			_cic_holotable.update_state(_buffer.latest, tgt)
 
 
 func _handle_dock_action(tag: String) -> void:
@@ -1135,7 +1204,16 @@ func _handle_dock_action(tag: String) -> void:
 					_pilot.clear_demand()
 		"cic":
 			_cic_panels_enabled = not _cic_panels_enabled
+			_layout_cic_panels()
 			_sync_cic_panels()
+		"holo":
+			_toggle_holotable()
+		"pip":
+			if _orientation_pip != null:
+				var pm_pip: String = _orientation_pip.cycle_display_mode()
+				_layout_cic_panels()
+				_sync_cic_panels()
+				_notify("ORIENTATION GHOST PiP: %s" % pm_pip, 1_200_000)
 		"eng":
 			if _link.version >= 2 and _engineering != null:
 				_toggle_station_panel("engineering")
@@ -1205,7 +1283,8 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 	var shared_theme := ExpanseTheme.build_theme(pmode, fscale)
 	for ctrl in [
 		_shipos, _engineering, _ops, _command, _comms, _lobby,
-		_helm_nav, _helm_plot, _calibration, _replay_theatre, _cic_dock, _main_menu, _pause_menu,
+		_helm_nav, _helm_plot, _orientation_pip, _cic_holotable,
+		_calibration, _replay_theatre, _cic_dock, _main_menu, _pause_menu,
 	]:
 		if ctrl != null:
 			(ctrl as Control).theme = shared_theme
@@ -1214,16 +1293,45 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 		if _view.has_method("apply_graphics_tier"):
 			_view.apply_graphics_tier(str(cfg.get("graphics_tier", "high")))
 		if _view.instruments != null:
-			_view.instruments.set_palette_mode(pmode)
 			_view.instruments.set_ui_scale(fscale)
 			_view.instruments.onboarding_tips = bool(cfg.get("onboarding_tips", true))
-		if _helm_nav != null and _helm_nav.navball != null:
-			_helm_nav.navball.set_palette_mode(pmode)
+		_propagate_palette(pmode)
 		if _view.sound_engine != null and _view.sound_engine.has_method("set_bus_volume_linear"):
 			var vols: Variant = cfg.get("bus_volumes")
 			if vols is Dictionary:
 				for bname in (vols as Dictionary):
 					_view.sound_engine.set_bus_volume_linear(str(bname), float(vols[bname]))
+
+
+func _toggle_holotable() -> void:
+	if _cic_holotable == null:
+		return
+	var next_vis := not _cic_holotable.visible
+	if next_vis:
+		for other in [_ops, _engineering, _command, _comms, _shipos]:
+			if other != null:
+				other.visible = false
+	_cic_holotable.visible = next_vis
+	_layout_cic_panels()
+	_sync_cic_panels()
+	_notify("CIC 3D HOLOTABLE: %s" % ("EXPANDED [\\]" if next_vis else "DOCKED"), 1_200_000)
+
+
+func _propagate_palette(pmode: String) -> void:
+	if _view != null and _view.instruments != null:
+		_view.instruments.set_palette_mode(pmode)
+	if _helm_nav != null and _helm_nav.navball != null and _helm_nav.navball.has_method("set_palette_mode"):
+		_helm_nav.navball.set_palette_mode(pmode)
+	if _orientation_pip != null and _orientation_pip.has_method("set_palette_mode"):
+		_orientation_pip.set_palette_mode(pmode)
+	if _cic_holotable != null and _cic_holotable.has_method("set_palette_mode"):
+		_cic_holotable.set_palette_mode(pmode)
+	if _helm_plot != null and _helm_plot.plot_3d != null and _helm_plot.plot_3d.has_method("set_palette_mode"):
+		_helm_plot.plot_3d.set_palette_mode(pmode)
+	if _ops != null and _ops._map != null and _ops._map.has_method("set_palette_mode"):
+		_ops._map.set_palette_mode(pmode)
+	if _command != null and _command._fleet_map != null and _command._fleet_map.has_method("set_palette_mode"):
+		_command._fleet_map.set_palette_mode(pmode)
 
 
 func _build_pause_menu() -> Control:

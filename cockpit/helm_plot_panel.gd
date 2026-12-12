@@ -1,6 +1,6 @@
 extends PanelContainer
 
-const SpatialPlot3D = preload("res://spatial_plot_3d.gd")
+const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const BurnTimeline = preload("res://burn_timeline.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
@@ -8,6 +8,7 @@ signal course_requested(payload: Dictionary)
 signal target_selected(target_id: String)
 signal ping_requested
 signal c2_response_requested(order_id: String, decision: String)
+signal expand_holotable_requested
 
 const ARRIVAL_MODES := ["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"]
 const THR_STEPS := [0.25, 0.50, 0.75, 1.0]
@@ -54,12 +55,18 @@ func _ready() -> void:
 	top.add_theme_constant_override("separation", 4)
 	vbox.add_child(top)
 	var title := Label.new()
-	title.text = "CIC SPATIAL & COURSE"
+	title.text = "CIC HOLOTABLE"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 11)
 	title.add_theme_color_override("font_color", Color("8de4dd"))
 	top.add_child(title)
-	var zoom_btn := _btn("ZOOM")
+	var frm_btn := _btn("FRM")
+	frm_btn.pressed.connect(func() -> void:
+		if plot_3d != null and plot_3d.has_method("cycle_reference_frame"):
+			plot_3d.cycle_reference_frame()
+	)
+	top.add_child(frm_btn)
+	var zoom_btn := _btn("ZM")
 	zoom_btn.pressed.connect(func() -> void:
 		if plot_3d != null:
 			plot_3d.cycle_zoom()
@@ -67,7 +74,7 @@ func _ready() -> void:
 				plot_3d.update_plot(_last_snapshot, _selected_target)
 	)
 	top.add_child(zoom_btn)
-	var view_btn := _btn("VIEW")
+	var view_btn := _btn("VW")
 	view_btn.pressed.connect(func() -> void:
 		if plot_3d != null:
 			plot_3d.cycle_view()
@@ -75,13 +82,18 @@ func _ready() -> void:
 				plot_3d.update_plot(_last_snapshot, _selected_target)
 	)
 	top.add_child(view_btn)
-	_ping_btn = _btn("PING")
+	_ping_btn = _btn("PNG")
 	_ping_btn.add_theme_color_override("font_color", Color("7ce8ff"))
 	_ping_btn.pressed.connect(func() -> void: ping_requested.emit())
 	top.add_child(_ping_btn)
+	var full_btn := _btn("FULL")
+	full_btn.add_theme_color_override("font_color", Color("ffb275"))
+	full_btn.pressed.connect(func() -> void: expand_holotable_requested.emit())
+	top.add_child(full_btn)
 
-	plot_3d = SpatialPlot3D.new()
+	plot_3d = TacticalHolotable3D.new()
 	plot_3d.custom_minimum_size = Vector2(278, 134)
+	plot_3d.configure_preset("HELM", false)
 	plot_3d.target_picked.connect(func(tid: String) -> void:
 		_use_custom_xyz = false
 		_selected_target = tid

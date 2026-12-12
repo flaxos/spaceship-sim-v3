@@ -94,6 +94,22 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 
 	var dashboard := Rect2(margin, dash_y, w - margin * 2.0, dash_h)
 
+	# Sprint 47 (ADR-051): Adaptive PiP External Orientation Ghost & Fullscreen 3D CIC Holotable
+	var right_rail_vis := bool(opts.get("cic_right_visible", true))
+	var orientation_pip: Rect2
+	if not right_rail_vis:
+		var pw := 236.0 if w >= 1600.0 else 216.0
+		var ph := 162.0 if w >= 1600.0 else 144.0
+		orientation_pip = Rect2(w - pw - margin, rail_top, pw, ph)
+	else:
+		var pw := 228.0 if w >= 1600.0 else 196.0
+		var ph := 148.0 if w >= 1600.0 else 116.0
+		var px := helm_nav.end.x + gap
+		var py := rail_top + 34.0
+		orientation_pip = Rect2(px, py, pw, ph)
+
+	var holotable_fullscreen := Rect2(margin, rail_top, w - margin * 2.0, maxf(240.0, rail_bottom - rail_top))
+
 	return {
 		"viewport": Vector2(w, h),
 		"header_left": header_left,
@@ -105,6 +121,8 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 		"right_drawer": right_drawer,
 		"shipos": shipos,
 		"dock_scope": dock_scope,
+		"orientation_pip": orientation_pip,
+		"holotable_fullscreen": holotable_fullscreen,
 		"replay_theatre": replay,
 		"lobby": lobby,
 		"calibration": calibration,

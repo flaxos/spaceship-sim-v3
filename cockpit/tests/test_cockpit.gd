@@ -1332,5 +1332,77 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(fv.instruments._fmt_dist_compact(1420.0) == "1.42km" and fv.instruments._fmt_dist_compact(420.0) == "420m",
 		"HUD compact SI distance formatter matches ADR-050 m/km rules")
 
+	# Sprint 47 (ADR-051): PiP External Orientation Ghost & Unified 3D CIC Holotable
+	for res47 in [Vector2(1280, 760), Vector2(1920, 1080), Vector2(2560, 1440), Vector2(3840, 2160)]:
+		var lay47: Dictionary = LayoutRails41.compute_layout(res47, {"declutter_mode": "FULL", "cic_right_visible": true})
+		var active47: Array[Rect2] = [
+			lay47["header_left"], lay47["compass_tape"], lay47["cic_dock"], lay47["header_right"],
+			lay47["helm_nav"], lay47["helm_plot"], lay47["orientation_pip"], lay47["dashboard"],
+		]
+		_check(not LayoutRails41.has_any_overlap(active47),
+			"LayoutRails zero overlaps with OrientationGhostPiP at %dx%d" % [int(res47.x), int(res47.y)])
+		var lay47_clean: Dictionary = LayoutRails41.compute_layout(res47, {"declutter_mode": "TACTICAL", "cic_right_visible": false})
+		var pip_clean: Rect2 = lay47_clean["orientation_pip"]
+		_check(pip_clean.position.x > res47.x * 0.65,
+			"OrientationGhostPiP docks in top-right corner when right CIC rail is hidden at %dx%d" % [int(res47.x), int(res47.y)])
+		var holo_r47: Rect2 = lay47["holotable_fullscreen"]
+		_check(not LayoutRails41.has_any_overlap([lay47["cic_dock"], holo_r47, lay47["dashboard"]]),
+			"Fullscreen CIC Holotable clears top dock and bottom dashboard at %dx%d" % [int(res47.x), int(res47.y)])
+
+	var pip47 := preload("res://orientation_ghost_pip.gd").new()
+	root.add_child(pip47)
+	for hid47 in ["kestrel_recon", "corvette_escort", "heavy_tug", "bastion_gunship"]:
+		var s47 := snap46.duplicate(true)
+		s47["hull_id"] = hid47
+		pip47.update_state(s47, true)
+		_check(pip47._hull_id == hid47, "OrientationGhostPiP builds silhouette for hull %s" % hid47)
+	_check(pip47._badge_lbl.text == "RET LOCK" and pip47._label_tips.size() >= 3,
+		"OrientationGhostPiP shows RET LOCK badge and NOSE/TRV/BRK 3D tips during tail-first braking")
+	_check(pip47.should_be_visible("FULL", false, true) and not pip47.should_be_visible("FULL", true, true) and not pip47.should_be_visible("MINIMAL", false, true),
+		"OrientationGhostPiP respects fullscreen Holotable and MINIMAL HUD visibility rules")
+	_check(pip47.cycle_display_mode() == "AUTO" and pip47.should_be_visible("FULL", false, true),
+		"OrientationGhostPiP AUTO mode surfaces automatically when flying_aft is true")
+	for pm47 in ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]:
+		pip47.set_palette_mode(pm47)
+		_check(pip47.palette_mode == pm47, "OrientationGhostPiP switches palette to %s" % pm47)
+	pip47.queue_free()
+
+	var holo47 := preload("res://cic_holotable_overlay.gd").new()
+	root.add_child(holo47)
+	holo47.visible = true
+	holo47.size = Vector2(1240, 440)
+	var rich47 := snap46.duplicate(true)
+	rich47["tracks"] = {
+		"relay_above": {"kind": "station", "hostile": false, "lost": false, "position_m": [800.0, 200.0, 350.0], "velocity_mps": [0.0, 0.0, 0.0]},
+		"hostile_below": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [400.0, -300.0, -450.0], "velocity_mps": [-20.0, 10.0, 12.0]},
+		"far_offscale": {"kind": "ship", "hostile": false, "lost": false, "position_m": [45000.0, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0]},
+	}
+	rich47["nav_guidance"]["cpa_threats"] = [{
+		"id": "hostile_below", "cpa_m": 85.0, "t_cpa_s": 34.0, "closing_mps": 64.2, "range_m": 1150.0,
+		"rel_alt_m": -450.0, "risk": "CRITICAL", "hostile": true, "cpa_pos_m": [50.0, -80.0, -100.0],
+	}]
+	holo47.update_state(rich47, "hostile_below")
+	await process_frame
+	var h3d: Control = holo47.holotable
+	var z_in47: float = h3d.zoom_smooth(12.0)  # Zoom in cleanly to tactical range (~8 km) so 45 km ship projects rim chevron
+	var z_out47: float = h3d.zoom_smooth(-4.0)
+	_check(z_in47 < z_out47 and z_in47 >= h3d.MIN_ZOOM_M and z_out47 <= h3d.MAX_ZOOM_M,
+		"TacticalHolotable3D smooth logarithmic zoom spans [250m, 250km] cleanly")
+	_check(not h3d._overlay_rim_chevrons.is_empty(),
+		"TacticalHolotable3D projects rim chevrons for off-scale contacts")
+	_check(h3d.reference_frame() == "SHIP-REL" and h3d._ship_pivot.position.length() < 0.01,
+		"TacticalHolotable3D anchors own-ship at center in SHIP-REL frame")
+	h3d.set_reference_frame("TGT-REL")
+	_check(h3d.reference_frame() == "TGT-REL" and h3d._ship_pivot.position.length() > 0.2,
+		"TacticalHolotable3D shifts origin to selected target in TGT-REL frame")
+	h3d.set_reference_frame("INERTIAL")
+	_check(h3d.reference_frame() == "INERTIAL", "TacticalHolotable3D supports INERTIAL reference frame")
+	h3d.set_reference_frame("SHIP-REL")
+	_check("HOSTILE_BELOW" in holo47._tgt_hdr.text and "-450 m" in (holo47._kv_labels["alt"] as Label).text,
+		"CicHolotableOverlay Inspector displays selected target telemetry and signed relative altitude")
+	holo47.set_palette_mode("TRITANOPIA")
+	_check(h3d.palette_mode == "TRITANOPIA", "CicHolotableOverlay propagates palette mode to TacticalHolotable3D")
+	holo47.queue_free()
+
 	await process_frame
 	fv.queue_free()

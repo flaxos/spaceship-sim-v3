@@ -1,6 +1,6 @@
 extends PanelContainer
 
-const FleetMap3D = preload("res://fleet_map_3d.gd")
+const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const DOCTRINES := ["CONSERVATIVE", "AGGRESSIVE", "STEALTH"]
@@ -98,7 +98,9 @@ func _ready() -> void:
 			_fleet_map.cycle_view()
 	)
 	map_hdr.add_child(m_view)
-	_fleet_map = FleetMap3D.new()
+	_fleet_map = TacticalHolotable3D.new()
+	_fleet_map.custom_minimum_size = Vector2(320, 142)
+	_fleet_map.configure_preset("COMMAND", false)
 	_fleet_map.target_picked.connect(func(tid: String) -> void:
 		if tid in _ally_ids:
 			_selected_ally = tid
@@ -106,7 +108,7 @@ func _ready() -> void:
 		else:
 			_selected_tgt = tid
 	)
-	_fleet_map.coord_picked.connect(func(p: Vector3) -> void:
+	_fleet_map.coord_picked.connect(func(p: Vector3, _add_wpt: bool = false) -> void:
 		_picked_pos = p
 	)
 	_map_slot.add_child(_fleet_map)

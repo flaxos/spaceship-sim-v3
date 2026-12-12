@@ -1,6 +1,6 @@
 extends PanelContainer
 
-const OpsMap3D = preload("res://ops_map_3d.gd")
+const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
@@ -168,8 +168,9 @@ func _ready() -> void:
 	left_col.add_theme_constant_override("separation", 4)
 	cols.add_child(left_col)
 
-	_map = OpsMap3D.new()
+	_map = TacticalHolotable3D.new()
 	_map.custom_minimum_size = Vector2(308, 152)
+	_map.configure_preset("OPS", false)
 	_map.contact_picked.connect(func(tid: String) -> void:
 		_selected_target = tid
 		target_selected.emit(tid)
