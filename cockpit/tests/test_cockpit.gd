@@ -1211,6 +1211,18 @@ func _test_ops_map_and_panels_and_view() -> void:
 	root.add_child(mm42)
 	_check(mm42._backdrop_vp != null and mm42._backdrop_ship_pivot != null and mm42._backdrop_station_drum != null,
 		"MainMenu builds live 3D Tycho station CentrifugeDrum & player ship orbit backdrop")
+	var def_cfg: Dictionary = mm42.build_launch_config()
+	_check(def_cfg["scenario"] == "campaign_m01" and not bool(def_cfg["crew"]) and str(def_cfg["hull"]).is_empty(),
+		"MainMenu defaults to solo mode and mission-authentic hull without forcing override")
+	mm42.select_tab("skirmish")
+	mm42.select_scenario("rescue_01")
+	mm42._custom_outfit = true
+	mm42._selected_hull = "corvette_escort"
+	var rescue_cfg: Dictionary = mm42.build_launch_config()
+	_check(rescue_cfg["scenario"] == "rescue_01" and str(rescue_cfg["hull"]).is_empty(),
+		"MainMenu safely falls back to mission default hull when custom outfit lacks rescue winch")
+	mm42._custom_outfit = false
+	mm42.select_tab("campaign")
 	var dd42 := mm42.drydock
 	var y_before: float = dd42.orbit_yaw
 	var d_before: float = dd42.orbit_dist

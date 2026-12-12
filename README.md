@@ -2,16 +2,24 @@
 
 Fly one ship to a stationary beacon using a keyboard and an original Godot helm. Python owns motion, pilot authority, thrust and the flight clock. Godot sends input and draws the view from snapshots.
 
-## Launch the flight lab
+## Play the game (Main Menu & Mission Select)
 
-From this folder with Python 3.12, Godot 4.4 and Make available, run:
+From this folder with Python 3.12, Godot 4.4 and Make available, start the game cleanly into the live 3D **Main Menu & Mission Select**:
+
+```sh
+make play
+# or directly:
+./play.sh
+```
+
+From the Main Menu you can select any **Campaign Mission (`M1–M14`, *Iron in the Dust*)**, **Living Belt Sandbox (`sector_sandbox_v2`)**, **Skirmish & Training Drills** (including `tutorial_01` and `squadron_2v2_01`), **Multiplayer Join**, **Drydock 2.0** (drag-orbit 3D outfitting), graphical Dual-VKB **HOTAS Wizard 2.0**, **Settings** (`DEFAULT`/`HIGH_CONTRAST`/`TRITANOPIA`, UI font scale, 5 audio buses), `Solo` vs `Multi-Crew` mode, `Rookie | Spacer | Belter Hardcore` difficulty, or open any saved `server.jsonl` trace in **Replay Studio 2.0**. Clicking **LAUNCH SORTIE** automatically starts the local Python simulation server over Wire `v=3` and drops you straight into the cockpit; press **`ESC`** (or click **`MENU`** on the CIC dock) in-game at any time to **Resume**, **Restart Mission (`F5`)**, **Return to Main Menu**, or **Quit**.
+
+For direct CLI flight-lab launches (bypassing the Main Menu), run:
 
 ```sh
 make cockpit
-godot --path cockpit -- --menu 1 --menu-tab drydock
+make cockpit ARGS="--rendering-driver vulkan --scenario tutorial_01"
 ```
-
-Or launch directly into the zero-CLI `MainMenu` (`godot --path cockpit -- --menu 1`) to select Campaign Missions `1–14` (*Iron in the Dust*), Living Belt Sandbox (`sector_sandbox_v2`), Skirmish/Training drills, `3D Drydock Hangar`, graphical Dual-VKB `HOTAS Wizard`, `Settings` (`DEFAULT`/`HIGH_CONTRAST`/`TRITANOPIA` palettes, UI font scaling, 5 audio buses), `Rookie | Spacer | Belter Hardcore` difficulty, or open any saved `server.jsonl` trace inside the `3D Replay Theatre` (`--replay <trace.jsonl>` with `TRUE` vs `FOW` vision toggle).
 
 The CLI launcher opens a private loopback server on an OS-assigned port and starts the cockpit (`--single-window` on desktop Linux X11; pass `ARGS="--rendering-driver vulkan"` if NVIDIA OpenGL triggers XCB queue aborts). Press **Enter** to claim the seat, release the key, then press **Enter** again when the helm invites you to arm. Press **Space** for an immediate latched cut. Ordinary idle (**0**) lets you rotate and use RCS while you coast. **F5** restarts the exercise with a fresh ship and session. Closing the window ends the local run. Use `GODOT=/path/to/godot` to select an executable.
 

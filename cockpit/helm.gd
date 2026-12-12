@@ -37,11 +37,15 @@ var _helm_nav: Control
 var _helm_plot: Control
 var _dock_scope: Control
 var _main_menu: Control
+var _pause_menu: Control
 var _replay_theatre: Control
 var _cic_dock: HBoxContainer
 var _cut_guard: HBoxContainer
 var _embedded_server_pid := -1
 var _embedded_ready_path := ""
+var _embedded_err_path := ""
+var _embedded_launch_started_us := 0
+var _last_launch_cfg: Dictionary = {}
 var _dock_btns: Dictionary = {}
 var _cic_panels_enabled := true
 var _key_script: RefCounted
@@ -267,10 +271,16 @@ func _ready() -> void:
 		_main_menu.hotas_wizard.bind(_pilot)
 	menu_layer.add_child(_main_menu)
 
+	_pause_menu = _build_pause_menu()
+	_pause_menu.visible = false
+	menu_layer.add_child(_pause_menu)
+
 	_cic_dock = HBoxContainer.new()
+	_cic_dock.visible = false
 	_cic_dock.add_theme_constant_override("separation", 4)
 	_cic_dock.theme = ExpanseTheme.build_theme()
 	for pair in [
+		["MENU", "menu", "settings_gear"],
 		["CIC", "cic", "helm_nav"], ["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
@@ -376,6 +386,7 @@ func _ready() -> void:
 		_key_script.c2_order_requested.connect(func(pl: Dictionary) -> void: _send("c2_order", pl))
 		_key_script.c2_response_requested.connect(func(oid: String, dec: String) -> void: _send("c2_response", {"order_id": oid, "decision": dec}))
 		_key_script.hail_reply_requested.connect(func(hid: String, ch: String) -> void: _send("hail_reply", {"hail_id": hid, "choice": ch}))
+		_key_script.menu_action_requested.connect(_handle_key_script_menu_action)
 		_key_script.panel_tab_requested.connect(func(tab: String) -> void:
 			if tab.to_lower() == "comms" and _comms != null:
 				_toggle_station_panel("comms")
@@ -472,6 +483,8 @@ func _process(_delta: float) -> void:
 		state["stale"] = _stale
 		state["online"] = _link.online
 		state["focused"] = _focused
+		state["menu_visible"] = false
+		state["pause_visible"] = _pause_menu != null and _pause_menu.visible
 		state["camera_mode"] = _view.camera_mode
 		state["orbit_frame"] = _view.instruments.orbit_frame
 		if _ops != null and _ops._map != null:
@@ -481,6 +494,24 @@ func _process(_delta: float) -> void:
 
 func _input(event: InputEvent) -> void:
 	if _view == null:
+		return
+	if _main_menu != null and _main_menu.visible:
+		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
+			if _main_menu.has_open_subpanel():
+				_main_menu.close_subpanels()
+				get_viewport().set_input_as_handled()
+		return
+	if _replay_theatre != null and _replay_theatre.visible:
+		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
+			_replay_theatre.visible = false
+			if _main_menu != null:
+				_main_menu.visible = true
+			get_viewport().set_input_as_handled()
+		return
+	if _pause_menu != null and _pause_menu.visible:
+		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
+			_pause_menu.visible = false
+			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -540,17 +571,28 @@ func _input(event: InputEvent) -> void:
 			var held: Array = _buffer.latest.get("held_seats", [])
 			_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
 			return
-		if raw_code == KEY_ESCAPE and _shipos != null and _shipos._active_draft_id != null:
-			_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": false})
-			get_viewport().set_input_as_handled()
-			return
+		if raw_code == KEY_ESCAPE:
+			if _shipos != null and _shipos._active_draft_id != null:
+				_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": false})
+				get_viewport().set_input_as_handled()
+				return
+			if _shipos != null and _shipos.visible:
+				_shipos.toggle_open()
+				get_viewport().set_input_as_handled()
+				return
+			if _pause_menu != null:
+				_pause_menu.visible = not _pause_menu.visible
+				if _pause_menu.visible:
+					_pilot.clear_demand()
+				get_viewport().set_input_as_handled()
+				return
 		if raw_code == KEY_SPACE:
 			_key_id += 1
 			_trace("key", {"key_id": _key_id, "key": "Space", "down": true})
 			_suspend("Hard cut requested", _key_id)
 			return
 		if raw_code == KEY_F5:
-			_leave(42)
+			_restart_current_sortie()
 			return
 		if _shipos != null and _shipos.has_text_focus():
 			return
@@ -670,7 +712,7 @@ func _input(event: InputEvent) -> void:
 	if event.pressed:
 		match code:
 			KEY_F5:
-				_leave(42)
+				_restart_current_sortie()
 				return
 			KEY_F2:
 				_switch_input()
@@ -1083,6 +1125,11 @@ func _sync_cic_panels() -> void:
 
 func _handle_dock_action(tag: String) -> void:
 	match tag:
+		"menu":
+			if _pause_menu != null:
+				_pause_menu.visible = not _pause_menu.visible
+				if _pause_menu.visible:
+					_pilot.clear_demand()
 		"cic":
 			_cic_panels_enabled = not _cic_panels_enabled
 			_sync_cic_panels()
@@ -1155,7 +1202,7 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 	var shared_theme := ExpanseTheme.build_theme(pmode, fscale)
 	for ctrl in [
 		_shipos, _engineering, _ops, _command, _comms, _lobby,
-		_helm_nav, _helm_plot, _calibration, _replay_theatre, _cic_dock, _main_menu,
+		_helm_nav, _helm_plot, _calibration, _replay_theatre, _cic_dock, _main_menu, _pause_menu,
 	]:
 		if ctrl != null:
 			(ctrl as Control).theme = shared_theme
@@ -1174,59 +1221,220 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 					_view.sound_engine.set_bus_volume_linear(str(bname), float(vols[bname]))
 
 
+func _build_pause_menu() -> Control:
+	var overlay := ColorRect.new()
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.color = Color(0.015, 0.025, 0.048, 0.72)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay.theme = ExpanseTheme.build_theme()
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(360, 0)
+	var sb := ExpanseTheme.make_panel_style("accent_amber", "DEFAULT", 2, 16, 0.92)
+	card.add_theme_stylebox_override("panel", sb)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	card.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "SYSTEM MENU  //  FLIGHT PAUSED"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_override("font", ExpanseTheme.display_bold())
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color("ffb275"))
+	vbox.add_child(title)
+
+	var note := Label.new()
+	note.text = "Physics runs authoritatively on the server.\nUse SPACE for Master Cut before stepping away."
+	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	note.add_theme_font_size_override("font_size", 11)
+	note.add_theme_color_override("font_color", Color("a0a9bc"))
+	vbox.add_child(note)
+
+	for spec in [
+		["RESUME SORTIE  [ESC]", Color("62f5a8"), func() -> void: _pause_menu.visible = false],
+		["RESTART MISSION  [F5]", Color("8de4dd"), func() -> void: _restart_current_sortie()],
+		["RETURN TO MAIN MENU", Color("ffb275"), func() -> void: _return_to_main_menu()],
+		["QUIT TO DESKTOP", Color("fd826b"), func() -> void: _leave(0)],
+	]:
+		var btn := Button.new()
+		btn.text = str(spec[0])
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.custom_minimum_size = Vector2(0, 36)
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_color_override("font_color", spec[1] as Color)
+		btn.pressed.connect(spec[2] as Callable)
+		vbox.add_child(btn)
+
+	return overlay
+
+
+func _restart_current_sortie() -> void:
+	if _pause_menu != null:
+		_pause_menu.visible = false
+	if not _last_launch_cfg.is_empty():
+		_link.disconnect_link()
+		_buffer.clear()
+		_displayed = {}
+		_seen_link = false
+		_stale = false
+		_start_embedded_server(_last_launch_cfg)
+		return
+	_leave(42)
+
+
+func _return_to_main_menu() -> void:
+	if _pause_menu != null:
+		_pause_menu.visible = false
+	_pilot.clear_demand()
+	_last_demand = {}
+	if _link.online:
+		if _link.version >= 2:
+			for seat in _buffer.latest.get("held_seats", []):
+				_send("release", {"seat": seat})
+		elif _is_pilot():
+			_send("release")
+	_link.disconnect_link()
+	_stop_embedded_server()
+	_buffer.clear()
+	_displayed = {}
+	_seen_link = false
+	_stale = false
+	_wait_for_cut = false
+	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _replay_theatre]:
+		if pnl != null:
+			(pnl as Control).visible = false
+	if _main_menu != null:
+		_main_menu.set_launching(false)
+		_main_menu.set_launch_status("", false)
+		_main_menu.close_subpanels()
+		_main_menu.visible = true
+
+
+func _handle_key_script_menu_action(act: Dictionary) -> void:
+	var op := str(act.get("op", ""))
+	if op == "select_tab" and _main_menu != null:
+		_main_menu.select_tab(str(act.get("tab", "campaign")))
+	elif op == "select_scenario" and _main_menu != null:
+		_main_menu.select_scenario(str(act.get("scenario", "campaign_m01")))
+	elif op == "launch" and _main_menu != null:
+		_main_menu.trigger_launch()
+	elif op == "return_to_menu":
+		_return_to_main_menu()
+	elif op == "restart":
+		_restart_current_sortie()
+
+
 func _start_embedded_server(cfg: Dictionary) -> void:
 	_stop_embedded_server()
-	var rf := ProjectSettings.globalize_path("user://embedded_ready_%d.json" % Time.get_ticks_msec())
-	if FileAccess.file_exists(rf):
-		DirAccess.remove_absolute(rf)
+	_last_launch_cfg = cfg.duplicate(true)
+	var stamp := "%d_%d" % [Time.get_ticks_msec(), OS.get_process_id()]
+	var rf := ProjectSettings.globalize_path("user://embedded_ready_%s.json" % stamp)
+	var ef := ProjectSettings.globalize_path("user://embedded_err_%s.log" % stamp)
+	for p in [rf, ef]:
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
 	_embedded_ready_path = rf
-	var repo_root := ProjectSettings.globalize_path("res://..")
-	var args := PackedStringArray([
-		"-m", "flight_lab.server",
+	_embedded_err_path = ef
+	_embedded_launch_started_us = Time.get_ticks_usec()
+	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
+	var server_args := PackedStringArray([
 		"--port", "0",
 		"--wire-v3",
 		"--scenario", str(cfg.get("scenario", "campaign_m01")),
-		"--hull", str(cfg.get("hull", "corvette_escort")),
-		"--loadout", str(cfg.get("loadout", "standard")),
 		"--difficulty", str(cfg.get("difficulty", "spacer")),
 		"--seed", str(int(cfg.get("seed", 330))),
 		"--ready-file", rf,
 	])
+	var hull_s := str(cfg.get("hull", "")).strip_edges()
+	if not hull_s.is_empty():
+		server_args.push_back("--hull")
+		server_args.push_back(hull_s)
+	var loadout_s := str(cfg.get("loadout", "")).strip_edges()
+	if not loadout_s.is_empty():
+		server_args.push_back("--loadout")
+		server_args.push_back(loadout_s)
 	if bool(cfg.get("crew", false)):
-		args.push_back("--crew")
-	var py_args := PackedStringArray(["-c", "import os, runpy, sys; os.chdir(sys.argv[1]); sys.argv = ['flight_lab.server'] + sys.argv[2:]; runpy.run_module('flight_lab.server', run_name='__main__')", repo_root])
-	py_args.append_array(args)
+		server_args.push_back("--crew")
+	var py_code := "import os, runpy, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); sys.stderr = open(sys.argv[2], 'w', encoding='utf-8', buffering=1); sys.argv = ['flight_lab.server'] + sys.argv[3:]; runpy.run_module('flight_lab.server', run_name='__main__')"
+	var py_args := PackedStringArray(["-c", py_code, repo_root, ef])
+	py_args.append_array(server_args)
 	_embedded_server_pid = OS.create_process("python3", py_args)
 	if _embedded_server_pid <= 0:
-		_notify("Failed to launch Python flight server process", 3_000_000)
+		var msg := "Failed to launch Python flight server process (is python3 in PATH?)"
+		_notify(msg, 4_000_000)
+		if _main_menu != null:
+			_main_menu.set_launching(false)
+			_main_menu.set_launch_status(msg, true)
 
 
 func _poll_embedded_server() -> void:
-	if _embedded_ready_path.is_empty() or not FileAccess.file_exists(_embedded_ready_path):
+	if _embedded_ready_path.is_empty():
 		return
-	var f := FileAccess.open(_embedded_ready_path, FileAccess.READ)
-	if f == null:
+	if FileAccess.file_exists(_embedded_ready_path):
+		var f := FileAccess.open(_embedded_ready_path, FileAccess.READ)
+		if f == null:
+			return
+		var raw := f.get_as_text()
+		f.close()
+		if raw.strip_edges().is_empty():
+			return
+		var dec: Variant = JSON.parse_string(raw)
+		DirAccess.remove_absolute(_embedded_ready_path)
+		_embedded_ready_path = ""
+		if dec is Dictionary and (dec as Dictionary).has("port"):
+			var d: Dictionary = dec
+			_station = "helm"
+			_seen_link = false
+			_stale = false
+			_buffer.clear()
+			_displayed = {}
+			if _main_menu != null:
+				_main_menu.set_launching(false)
+				_main_menu.set_launch_status("", false)
+				_main_menu.visible = false
+			if _pause_menu != null:
+				_pause_menu.visible = false
+			_link.connect_to(str(d.get("host", "127.0.0.1")), int(d["port"]))
+			_layout_cic_panels()
 		return
-	var dec: Variant = JSON.parse_string(f.get_as_text())
-	DirAccess.remove_absolute(_embedded_ready_path)
-	_embedded_ready_path = ""
-	if dec is Dictionary and (dec as Dictionary).has("port"):
-		var d: Dictionary = dec
-		_link.host = str(d.get("host", "127.0.0.1"))
-		_link.port = int(d["port"])
-		_station = "helm"
+	var proc_dead := _embedded_server_pid > 0 and not OS.is_process_running(_embedded_server_pid)
+	var timed_out := _embedded_launch_started_us > 0 and (Time.get_ticks_usec() - _embedded_launch_started_us) > 10_000_000
+	if proc_dead or timed_out:
+		var err_txt := "Timed out waiting for local flight server." if timed_out else "Embedded flight server exited unexpectedly."
+		if not _embedded_err_path.is_empty() and FileAccess.file_exists(_embedded_err_path):
+			var ef := FileAccess.open(_embedded_err_path, FileAccess.READ)
+			if ef != null:
+				var body := ef.get_as_text().strip_edges()
+				ef.close()
+				if not body.is_empty():
+					var lines := body.split("\n")
+					err_txt = "SERVER ERROR: " + str(lines[lines.size() - 1]).strip_edges()
+		_stop_embedded_server()
+		_notify(err_txt, 5_000_000)
 		if _main_menu != null:
-			_main_menu.visible = false
-		_link.reconnect()
+			_main_menu.set_launching(false)
+			_main_menu.set_launch_status(err_txt, true)
 
 
 func _stop_embedded_server() -> void:
 	if _embedded_server_pid > 0:
-		OS.kill(_embedded_server_pid)
+		if OS.is_process_running(_embedded_server_pid):
+			OS.kill(_embedded_server_pid)
 		_embedded_server_pid = -1
 	if not _embedded_ready_path.is_empty() and FileAccess.file_exists(_embedded_ready_path):
 		DirAccess.remove_absolute(_embedded_ready_path)
-		_embedded_ready_path = ""
+	_embedded_ready_path = ""
+	if not _embedded_err_path.is_empty() and FileAccess.file_exists(_embedded_err_path):
+		DirAccess.remove_absolute(_embedded_err_path)
+	_embedded_err_path = ""
+	_embedded_launch_started_us = 0
 
 
 func _set_selected_target(tid: String) -> void:

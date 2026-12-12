@@ -974,7 +974,7 @@ func _control_panel(at: Vector2, width: float) -> void:
 
 func _footer(view: Vector2) -> void:
 	var base := view.y - 10.0
-	_label("ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET",
+	_label("ESC MENU   ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET",
 		Vector2(30, base), 11, MUTED, true, view.x - 360)
 	var hull_s := ""
 	var hid := str(_snapshot.get("hull_id", ""))

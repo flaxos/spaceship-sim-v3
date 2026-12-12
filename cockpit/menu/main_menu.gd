@@ -47,6 +47,37 @@ const SKIRMISH_LIST := [
 	["squadron_2v2_01", "Fleet Battle · 2v2 Multi-Crew Skirmish"],
 ]
 
+const SCENARIO_DEFAULT_HULL := {
+	"campaign_m01": "lab_courier",
+	"campaign_m02": "lab_courier",
+	"campaign_m03": "heavy_tug",
+	"campaign_m04": "kestrel_recon",
+	"campaign_m05": "corvette_escort",
+	"campaign_m06": "corvette_escort",
+	"campaign_m07": "corvette_escort",
+	"campaign_m08": "corvette_escort",
+	"campaign_m09": "corvette_escort",
+	"campaign_m10": "corvette_escort",
+	"campaign_m11": "kestrel_recon",
+	"campaign_m12": "corvette_escort",
+	"campaign_m13": "corvette_escort",
+	"campaign_m14": "corvette_escort",
+	"sector_sandbox_v2": "corvette_escort",
+	"tutorial_01": "lab_courier",
+	"flight_lab_02": "lab_courier",
+	"last_berth_01": "lab_courier",
+	"rescue_01": "lab_courier",
+	"encounter_01": "corvette_escort",
+	"orbital_skirmish_01": "corvette_escort",
+	"belt_theater_01": "corvette_escort",
+	"fleet_coop_01": "corvette_escort",
+	"skirmish_pvp_01": "corvette_escort",
+	"squadron_2v2_01": "corvette_escort",
+}
+
+const WINCH_HULLS := ["lab_courier", "heavy_tug", "bastion_gunship"]
+const COMBAT_HULLS := ["kestrel_recon", "lab_courier", "corvette_escort", "morrigan_patrol", "bastion_gunship"]
+
 var drydock: Control
 var hotas_wizard: Control
 var settings_panel: Control
@@ -55,18 +86,27 @@ var _active_tab := "campaign"
 var _selected_scenario := "campaign_m01"
 var _selected_hull := "corvette_escort"
 var _selected_loadout := "standard"
+var _custom_outfit := false
 var _selected_difficulty := "spacer"
+var _crew_mode := false
 var _sandbox_seed := 330
+var _launching := false
 
 var _tab_btns: Dictionary = {}
 var _scenario_btns: Array[Button] = []
+var _scenario_btn_map: Dictionary = {}
 var _diff_btns: Dictionary = {}
+var _crew_btns: Dictionary = {}
 var _detail_lbl: Label
 var _outfit_lbl: Label
+var _status_lbl: Label
+var _launch_btn: Button
+var _reset_outfit_btn: Button
 var _host_edit: LineEdit
 var _port_edit: LineEdit
 var _token_edit: LineEdit
 var _station_val := "helm"
+var _station_btns: Dictionary = {}
 var _replay_edit: LineEdit
 var _multi_box: VBoxContainer
 var _scenario_list_box: VBoxContainer
@@ -179,7 +219,10 @@ func _ready() -> void:
 	_multi_box.add_child(st_r)
 	for st in ["helm", "engineering", "ops", "command"]:
 		var skey := str(st)
-		st_r.add_child(_mk_btn(skey.to_upper(), func() -> void: _station_val = skey))
+		var stb := _mk_btn(skey.to_upper(), func() -> void: _set_multi_station(skey))
+		st_r.add_child(stb)
+		_station_btns[skey] = stb
+	_set_multi_station("helm")
 	_multi_box.add_child(_mk_btn("JOIN REMOTE SQUADRON", func() -> void:
 		join_remote_requested.emit({
 			"host": _host_edit.text.strip_edges(),
@@ -226,10 +269,30 @@ func _ready() -> void:
 		diff_r.add_child(db)
 		_diff_btns[dkey] = db
 
+	var crew_r := HBoxContainer.new()
+	crew_r.add_theme_constant_override("separation", 6)
+	right_v.add_child(crew_r)
+	var cl := Label.new()
+	cl.text = "CREW MODE:"
+	crew_r.add_child(cl)
+	for cp in [["SOLO (ALL SEATS)", false], ["MULTI-CREW (1 SEAT)", true]]:
+		var cval: bool = cp[1]
+		var cb := _mk_btn(str(cp[0]), func() -> void: _set_crew_mode(cval))
+		crew_r.add_child(cb)
+		_crew_btns[cval] = cb
+
 	var tools_r := HBoxContainer.new()
 	tools_r.add_theme_constant_override("separation", 6)
 	right_v.add_child(tools_r)
 	tools_r.add_child(_mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull"))
+	_reset_outfit_btn = _mk_btn("DEF HULL", func() -> void:
+		_custom_outfit = false
+		_selected_loadout = "standard"
+		_refresh_summary()
+		_refresh_backdrop_ship()
+	)
+	_reset_outfit_btn.visible = false
+	tools_r.add_child(_reset_outfit_btn)
 	tools_r.add_child(_mk_btn("HOTAS", func() -> void: open_subpanel("hotas"), "vkb_stick"))
 	tools_r.add_child(_mk_btn("SETTINGS", func() -> void: open_subpanel("settings"), "settings_gear"))
 	tools_r.add_child(_mk_btn("QUIT", func() -> void: quit_requested.emit()))
@@ -251,21 +314,19 @@ func _ready() -> void:
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_v.add_child(spacer)
 
-	var launch_b := _mk_btn("LAUNCH SORTIE  [WIRE v3]", func() -> void:
-		var seed_v := int(_seed_edit.text) if (_seed_edit != null and _seed_edit.text.is_valid_int()) else _sandbox_seed
-		launch_local_requested.emit({
-			"scenario": _selected_scenario,
-			"hull": _selected_hull,
-			"loadout": _selected_loadout,
-			"difficulty": _selected_difficulty,
-			"seed": seed_v,
-			"crew": _active_tab in ["campaign", "sandbox"] or "fleet" in _selected_scenario or "2v2" in _selected_scenario or "coop" in _selected_scenario,
-		})
-	, "helm_nav")
-	launch_b.custom_minimum_size = Vector2(0, 44)
-	launch_b.add_theme_font_size_override("font_size", 14)
-	launch_b.add_theme_color_override("font_color", Color("62f5a8"))
-	right_v.add_child(launch_b)
+	_status_lbl = Label.new()
+	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_status_lbl.add_theme_font_size_override("font_size", 11)
+	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_status_lbl.text = ""
+	right_v.add_child(_status_lbl)
+
+	_launch_btn = _mk_btn("LAUNCH SORTIE  [WIRE v3]", func() -> void: trigger_launch(), "helm_nav")
+	_launch_btn.custom_minimum_size = Vector2(0, 44)
+	_launch_btn.add_theme_font_size_override("font_size", 14)
+	_launch_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	right_v.add_child(_launch_btn)
 
 	# Sub-overlays
 	drydock = DrydockHangar.new()
@@ -273,6 +334,7 @@ func _ready() -> void:
 	drydock.selection_confirmed.connect(func(hid: String, lid: String) -> void:
 		_selected_hull = hid
 		_selected_loadout = lid
+		_custom_outfit = true
 		_refresh_backdrop_ship()
 		drydock.visible = false
 		if _main_content != null:
@@ -305,6 +367,7 @@ func _ready() -> void:
 	add_child(settings_panel)
 
 	_set_difficulty(_selected_difficulty)
+	_set_crew_mode(false)
 	select_tab("campaign")
 
 
@@ -415,13 +478,19 @@ func _build_3d_backdrop() -> void:
 	_refresh_backdrop_ship()
 
 
+func _backdrop_hull_id() -> String:
+	if _custom_outfit:
+		return _selected_hull
+	return str(SCENARIO_DEFAULT_HULL.get(_selected_scenario, "corvette_escort"))
+
+
 func _refresh_backdrop_ship() -> void:
 	if _backdrop_ship_pivot == null:
 		return
 	for ch in _backdrop_ship_pivot.get_children():
 		_backdrop_ship_pivot.remove_child(ch)
 		ch.free()
-	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % _selected_hull, true)
+	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % _backdrop_hull_id(), true)
 	if ship != null:
 		ship.scale = Vector3.ONE * 0.88
 		_backdrop_ship_pivot.add_child(ship)
@@ -478,6 +547,58 @@ func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha
 	return p
 
 
+func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
+	if scenario_id == "rescue_01" and hull_id not in WINCH_HULLS:
+		return "Rescue requires tether winch (using mission default hull)"
+	if scenario_id in ["encounter_01", "orbital_skirmish_01"] and hull_id not in COMBAT_HULLS:
+		return "Encounter requires offensive/PD hardpoints (using mission default hull)"
+	return ""
+
+
+func build_launch_config() -> Dictionary:
+	var seed_v := int(_seed_edit.text) if (_seed_edit != null and _seed_edit.text.is_valid_int()) else _sandbox_seed
+	var use_custom := _custom_outfit and _is_custom_hull_compatible(_selected_scenario, _selected_hull).is_empty()
+	return {
+		"scenario": _selected_scenario,
+		"hull": _selected_hull if use_custom else "",
+		"loadout": _selected_loadout if use_custom else "",
+		"difficulty": _selected_difficulty,
+		"seed": seed_v,
+		"crew": _crew_mode,
+	}
+
+
+func trigger_launch() -> void:
+	if _launching:
+		return
+	var cfg := build_launch_config()
+	set_launching(true)
+	set_launch_status("STARTING PYTHON FLIGHT SERVER · %s..." % str(cfg["scenario"]).to_upper(), false)
+	launch_local_requested.emit(cfg)
+
+
+func set_launching(busy: bool) -> void:
+	_launching = busy
+	if _launch_btn != null:
+		_launch_btn.disabled = busy
+		_launch_btn.text = "LAUNCHING SORTIE..." if busy else "LAUNCH SORTIE  [WIRE v3]"
+
+
+func set_launch_status(msg: String, is_error: bool = false) -> void:
+	if _status_lbl == null:
+		return
+	_status_lbl.text = msg
+	_status_lbl.add_theme_color_override("font_color", Color("fd826b") if is_error else Color("8de4dd"))
+
+
+func has_open_subpanel() -> bool:
+	return (drydock != null and drydock.visible) or (hotas_wizard != null and hotas_wizard.visible) or (settings_panel != null and settings_panel.visible)
+
+
+func close_subpanels() -> void:
+	open_subpanel("")
+
+
 func select_tab(tab: String) -> void:
 	var t := tab.to_lower()
 	if t in ["drydock", "hotas", "settings"]:
@@ -489,6 +610,7 @@ func select_tab(tab: String) -> void:
 	for b in _scenario_btns:
 		b.queue_free()
 	_scenario_btns.clear()
+	_scenario_btn_map.clear()
 	_scenario_list_box.visible = _active_tab in ["campaign", "skirmish"]
 	_sandbox_box.visible = (_active_tab == "sandbox")
 	_multi_box.visible = (_active_tab == "multiplayer")
@@ -502,6 +624,7 @@ func select_tab(tab: String) -> void:
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"
 	_refresh_summary()
+	_refresh_backdrop_ship()
 
 
 func _populate_list(items: Array) -> void:
@@ -509,12 +632,20 @@ func _populate_list(items: Array) -> void:
 		var sid := str(item[0])
 		var lbl := str(item[1])
 		var b := _mk_btn(lbl, func() -> void:
-			_selected_scenario = sid
-			_refresh_summary()
+			select_scenario(sid)
 		)
+		b.set_meta("raw_label", lbl)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		_scenario_list_box.add_child(b)
 		_scenario_btns.push_back(b)
+		_scenario_btn_map[sid] = b
+
+
+func select_scenario(sid: String) -> void:
+	_selected_scenario = sid
+	set_launch_status("", false)
+	_refresh_summary()
+	_refresh_backdrop_ship()
 
 
 func _set_difficulty(diff: String) -> void:
@@ -524,13 +655,42 @@ func _set_difficulty(diff: String) -> void:
 	_refresh_summary()
 
 
+func _set_crew_mode(is_crew: bool) -> void:
+	_crew_mode = is_crew
+	for ck in _crew_btns:
+		(_crew_btns[ck] as Button).add_theme_color_override("font_color", Color("62f5a8") if ck == _crew_mode else Color("c8d3e6"))
+	_refresh_summary()
+
+
+func _set_multi_station(st: String) -> void:
+	_station_val = st
+	for sk in _station_btns:
+		(_station_btns[sk] as Button).add_theme_color_override("font_color", Color("62f5a8") if sk == _station_val else Color("c8d3e6"))
+
+
 func _refresh_summary() -> void:
+	for sid_v in _scenario_btn_map:
+		var sid := str(sid_v)
+		var btn: Button = _scenario_btn_map[sid_v]
+		var raw_lbl := str(btn.get_meta("raw_label", btn.text))
+		var active: bool = (sid == _selected_scenario)
+		btn.text = ("▸ " + raw_lbl) if active else raw_lbl
+		btn.add_theme_color_override("font_color", Color("62f5a8") if active else Color("d8e2f0"))
+	var compat_note := _is_custom_hull_compatible(_selected_scenario, _selected_hull) if _custom_outfit else ""
 	if _detail_lbl != null:
-		_detail_lbl.text = "SELECTED MISSION: %s\nMODE TAB: %s  |  DIFFICULTY: %s\nStation-keeping outside Tycho Drydock · Click LAUNCH SORTIE to start an authoritative Python physics server over Wire v3." % [
-			_selected_scenario.to_upper(), _active_tab.to_upper(), _selected_difficulty.to_upper()
+		var crew_txt := "MULTI-CREW (1 SEAT)" if _crew_mode else "SOLO (ALL SEATS)"
+		var extra := ("\nNOTE: " + compat_note) if not compat_note.is_empty() else ""
+		_detail_lbl.text = "SELECTED MISSION: %s\nMODE: %s  |  DIFFICULTY: %s  |  %s\nStation-keeping outside Tycho Drydock · Click LAUNCH SORTIE to start the authoritative Python server over Wire v3.%s" % [
+			_selected_scenario.to_upper(), _active_tab.to_upper(), _selected_difficulty.to_upper(), crew_txt, extra
 		]
 	if _outfit_lbl != null:
-		_outfit_lbl.text = "HULL: %s  |  LOADOUT: %s" % [_selected_hull.to_upper(), _selected_loadout.to_upper()]
+		if _custom_outfit and compat_note.is_empty():
+			_outfit_lbl.text = "CUSTOM OUTFIT: %s  |  LOADOUT: %s" % [_selected_hull.to_upper(), _selected_loadout.to_upper()]
+		else:
+			var def_h := str(SCENARIO_DEFAULT_HULL.get(_selected_scenario, "corvette_escort")).to_upper()
+			_outfit_lbl.text = "MISSION SHIP: %s (DEFAULT)  |  LOADOUT: STANDARD" % def_h
+	if _reset_outfit_btn != null:
+		_reset_outfit_btn.visible = _custom_outfit
 
 
 func open_subpanel(which: String) -> void:
@@ -539,5 +699,7 @@ func open_subpanel(which: String) -> void:
 	settings_panel.visible = (which == "settings")
 	if _main_content != null:
 		_main_content.visible = not (drydock.visible or hotas_wizard.visible or settings_panel.visible)
+	if drydock.visible:
+		drydock.select_hull(_backdrop_hull_id())
 	if hotas_wizard.visible:
 		hotas_wizard.refresh()

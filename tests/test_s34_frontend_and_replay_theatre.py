@@ -82,3 +82,49 @@ class Sprint34FrontendAndReplayTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, msg=f"{extra_args} failed: {proc.stdout}\n{proc.stderr}")
                 self.assertNotIn("SCRIPT ERROR", proc.stdout + proc.stderr)
+
+    def test_main_menu_end_to_end_mission_launch_switch_and_restart(self) -> None:
+        """Launch real missions from MainMenu -> embedded Python server -> solo multi-seat -> Return -> Switch -> Restart."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ks_path = Path(tmp) / "menu_e2e.json"
+            ks_path.write_text(json.dumps([
+                {"after_ms": 150, "wait": {"menu_visible": True}, "menu_action": {"op": "select_scenario", "scenario": "campaign_m01"}},
+                {"after_ms": 50, "menu_action": {"op": "launch"}},
+                {"after_ms": 200, "timeout_ms": 12000, "wait": {"online": True, "menu_visible": False, "fixture": "campaign_m01"}, "seat": {"action": "claim", "seat": "helm"}},
+                {"after_ms": 150, "timeout_ms": 5000, "wait": {"role": "pilot"}, "seat": {"action": "claim", "seat": "engineering"}},
+                {"after_ms": 200, "timeout_ms": 5000, "wait": {"held_seats.0": "helm", "held_seats.1": "engineering"}, "key": "Escape", "down": True},
+                {"after_ms": 100, "key": "Escape", "down": False},
+                {"after_ms": 100, "timeout_ms": 5000, "wait": {"pause_visible": True}, "key": "Escape", "down": True},
+                {"after_ms": 100, "key": "Escape", "down": False},
+                {"after_ms": 100, "timeout_ms": 5000, "wait": {"pause_visible": False}, "menu_action": {"op": "return_to_menu"}},
+                {"after_ms": 150, "timeout_ms": 5000, "wait": {"menu_visible": True}, "menu_action": {"op": "select_tab", "tab": "skirmish"}},
+                {"after_ms": 50, "menu_action": {"op": "select_scenario", "scenario": "rescue_01"}},
+                {"after_ms": 50, "menu_action": {"op": "launch"}},
+                {"after_ms": 200, "timeout_ms": 12000, "wait": {"online": True, "menu_visible": False, "fixture": "rescue_01"}, "menu_action": {"op": "restart"}},
+                {"after_ms": 250, "timeout_ms": 12000, "wait": {"online": True, "menu_visible": False, "fixture": "rescue_01"}, "wait_min": {"tick": 1}, "quit": True},
+            ]), encoding="utf-8")
+
+            env = dict(os.environ, XDG_DATA_HOME=str(Path(tmp) / "xdg"))
+            proc = subprocess.run(
+                ["godot", "--headless", "--path", str(ROOT / "cockpit"), "--", "--menu", "1", "--key-script", str(ks_path)],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"MainMenu E2E launch failed: {proc.stdout}\n{proc.stderr}")
+            self.assertNotIn("SCRIPT ERROR", proc.stdout + proc.stderr)
+            self.assertNotIn("SERVER ERROR", proc.stdout + proc.stderr)
+
+    def test_all_main_menu_scenarios_boot_cleanly_in_solo_mode(self) -> None:
+        from flight_lab.simulation import Simulation
+        scenarios = (
+            "campaign_m01", "campaign_m02", "campaign_m03", "campaign_m04", "campaign_m05",
+            "campaign_m06", "campaign_m07", "campaign_m08", "campaign_m09", "campaign_m10",
+            "campaign_m11", "campaign_m12", "campaign_m13", "campaign_m14",
+            "sector_sandbox_v2",
+            "tutorial_01", "flight_lab_02", "last_berth_01", "rescue_01", "encounter_01",
+            "orbital_skirmish_01", "belt_theater_01", "fleet_coop_01", "skirmish_pvp_01", "squadron_2v2_01",
+        )
+        for sc in scenarios:
+            sim = Simulation(scenario_id=sc, seed=330, solo_mode=True, difficulty="spacer")
+            sim.step(())
+            snap = sim.snapshot()
+            self.assertEqual(snap["fixture"], sc)

@@ -100,12 +100,14 @@ func disconnect_link() -> void:
 
 
 func reconnect() -> void:
+	_last_attempt_us = -RETRY_US
 	_drop("Reconnecting")
 
 
 func connect_to(new_host: String, new_port: int) -> void:
 	host = new_host
 	port = new_port
+	_last_attempt_us = -RETRY_US
 	_drop("Connecting")
 
 

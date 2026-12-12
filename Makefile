@@ -2,7 +2,12 @@ PYTHON ?= python3
 GODOT ?= godot
 CEILING ?= 1.0
 
-.PHONY: cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke bridge-smoke sector-smoke fleet-smoke
+.PHONY: play menu cockpit flight-test flight-smoke crew-smoke scenario-smoke expanse-smoke bridge-smoke sector-smoke fleet-smoke
+
+play:
+	GODOT="$(GODOT)" ./play.sh $(ARGS)
+
+menu: play
 
 cockpit:
 	$(PYTHON) -m flight_lab.launch --godot "$(GODOT)" --ceiling "$(CEILING)" $(ARGS)
