@@ -2,6 +2,7 @@ extends PanelContainer
 
 const OpsMap3D = preload("res://ops_map_3d.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
 const SUBSYS_BTNS := [
 	["AUTO", ""],
@@ -87,6 +88,7 @@ var _sub_btn: Button
 var _pdc_btn: Button
 var _jam_btn: Button
 var _iff_btn: Button
+var _ord_guard: HBoxContainer
 var _held := false
 var _selected_target := ""
 var _target_subsys := ""
@@ -219,20 +221,21 @@ func _ready() -> void:
 	var wpn_row := HBoxContainer.new()
 	wpn_row.add_theme_constant_override("separation", 3)
 	left_col.add_child(wpn_row)
-	var fire_btn := _btn("FIRE RAIL", Color("fff1b9"))
+	var fire_btn := _btn("RAIL", Color("fff1b9"))
+	fire_btn.icon = ExpanseTheme.icon("railgun", 0.52)
 	fire_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
 	wpn_row.add_child(fire_btn)
-	var torp_btn := _btn("FIRE TORP", Color("fd826b"))
-	torp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	torp_btn.pressed.connect(func() -> void:
+	_ord_guard = TactileWidgets.GuardedSwitch.new("TORP", Color("fd826b"), "torpedo")
+	_ord_guard.triggered.connect(func() -> void:
 		var p := {}
 		if not _selected_target.is_empty():
 			p["target_id"] = _selected_target
 		ops_requested.emit("launch_torpedo", p)
 	)
-	wpn_row.add_child(torp_btn)
+	wpn_row.add_child(_ord_guard)
 	var cm_btn := _btn("CM", Color("ffb275"))
+	cm_btn.icon = ExpanseTheme.icon("countermeasure", 0.52)
 	cm_btn.pressed.connect(func() -> void: ops_requested.emit("launch_countermeasure", {}))
 	wpn_row.add_child(cm_btn)
 	var zoom_btn := _btn("ZOOM", Color("8de4dd"))

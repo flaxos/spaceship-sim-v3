@@ -1145,5 +1145,66 @@ func _test_ops_map_and_panels_and_view() -> void:
 	var gmat40: ShaderMaterial = ExpanseTheme40.make_glass_material(Color("5fd4e8"), "DEFAULT")
 	_check(gmat40 != null and gmat40.shader != null, "ui_glass_panel.gdshader loads cleanly")
 
+	# Sprint 41 (ADR-045): Flight HUD v2, Tactile GuardedSwitch / SparklineStrip / DeckCutaway & Responsive Flex Rails
+	var LayoutRails41 := preload("res://theme/layout_rails.gd")
+	var TactileWidgets41 := preload("res://theme/tactile_widgets.gd")
+	for res41 in [Vector2(1280, 760), Vector2(1920, 1080), Vector2(2560, 1440), Vector2(3840, 2160)]:
+		var lay41: Dictionary = LayoutRails41.compute_layout(res41, {"declutter_mode": "FULL"})
+		var active_full: Array[Rect2] = [
+			lay41["header_left"], lay41["compass_tape"], lay41["cic_dock"], lay41["header_right"],
+			lay41["helm_nav"], lay41["helm_plot"], lay41["dashboard"],
+		]
+		_check(not LayoutRails41.has_any_overlap(active_full),
+			"LayoutRails zero overlaps in FULL flight at %dx%d" % [int(res41.x), int(res41.y)])
+		var active_drawer: Array[Rect2] = [
+			lay41["header_left"], lay41["compass_tape"], lay41["cic_dock"], lay41["header_right"],
+			lay41["helm_nav"], lay41["right_drawer"], lay41["dashboard"],
+		]
+		_check(not LayoutRails41.has_any_overlap(active_drawer),
+			"LayoutRails zero overlaps with right CIC drawer open at %dx%d" % [int(res41.x), int(res41.y)])
+		var occ41: float = LayoutRails41.center_occlusion_ratio(res41, active_full)
+		_check(occ41 <= 0.40,
+			"FULL flight center viewport occlusion <= 40%% at %dx%d (got %.1f%%)" % [int(res41.x), int(res41.y), occ41 * 100.0])
+
+	var gsw := TactileWidgets41.GuardedSwitch.new("TORP", Color("fd826b"), "torpedo")
+	root.add_child(gsw)
+	var gsw_hits := {"n": 0}
+	gsw.triggered.connect(func() -> void: gsw_hits.n += 1)
+	gsw.click_actuate()
+	_check(gsw_hits.n == 0 and not gsw.armed, "GuardedSwitch blocks accidental click while SAFE")
+	gsw.click_guard()
+	_check(gsw.armed, "GuardedSwitch flips open on guard click")
+	gsw.click_actuate()
+	_check(gsw_hits.n == 1 and not gsw.armed, "GuardedSwitch fires once armed and auto-recloses safety cover")
+	gsw.queue_free()
+
+	var eng41 := EngineeringPanel.new()
+	root.add_child(eng41)
+	var cut_ev := {"act": "", "tgt": ""}
+	eng41.engineering_requested.connect(func(a: String, p: Dictionary) -> void:
+		cut_ev.act = a
+		cut_ev.tgt = str(p.get("target", ""))
+	)
+	for si in range(135):
+		eng41.update_state({
+			"v": 2, "drive_temp_k": 320.0 + float(si), "reactor_mw": 12.0, "pd_capacitor_mj": 5.5,
+			"accel_g": 1.2, "compartments": {"decks": [{"id": "drive_bay", "pressure_kpa": 0.0, "breach_rate": 0.5}]},
+		})
+	_check(eng41._sparklines != null and eng41._sparklines.sample_count() == 120,
+		"EngineeringPanel SparklineStrip caps rolling history at 120 live samples")
+	eng41._deck_cutaway.click_deck("drive_bay")
+	_check(cut_ev.act == "dc_send" and cut_ev.tgt == "drive_bay",
+		"EngineeringPanel interactive 6-deck cutaway dispatches DC team on click")
+	eng41._vent_guard.click_guard()
+	eng41._vent_guard.click_actuate()
+	_check(cut_ev.act == "vent_comp" and cut_ev.tgt == "all",
+		"EngineeringPanel 2-step guarded VENT ALL switch fires vent_comp")
+	eng41.queue_free()
+
+	fv.instruments.declutter_mode = "TACTICAL"
+	fv.instruments.queue_redraw()
+	_check(fv.instruments.declutter_mode == "TACTICAL", "Instruments supports TACTICAL compact declutter ribbon")
+	fv.instruments.declutter_mode = "FULL"
+
 	await process_frame
 	fv.queue_free()

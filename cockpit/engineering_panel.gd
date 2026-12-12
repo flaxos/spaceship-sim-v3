@@ -2,6 +2,7 @@ extends PanelContainer
 
 const EngMeters = preload("res://eng_meters.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const LOADOUT_CYCLE := ["standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"]
 
 signal seat_toggle_requested(seat: String, claim: bool)
@@ -32,6 +33,9 @@ var _juice_footer_lbl: Label
 var _sys_body: HBoxContainer
 var _decks_body: VBoxContainer
 var _meters: Control
+var _sparklines: Control
+var _deck_cutaway: Control
+var _vent_guard: HBoxContainer
 var _sub_btns: Dictionary = {}
 var _sby_btns: Dictionary = {}
 var _deck_cards: Dictionary = {}
@@ -91,7 +95,11 @@ func _ready() -> void:
 	cols.add_child(left_col)
 
 	_meters = EngMeters.new()
+	_meters.custom_minimum_size = Vector2(326, 148)
 	left_col.add_child(_meters)
+
+	_sparklines = TactileWidgets.SparklineStrip.new()
+	left_col.add_child(_sparklines)
 
 	var reactor_row := HBoxContainer.new()
 	reactor_row.add_theme_constant_override("separation", 3)
@@ -324,15 +332,27 @@ func _ready() -> void:
 	_atmo_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_atmo_lbl.clip_text = true
 	atmo_bar.add_child(_atmo_lbl)
-	_vent_all_btn = _btn("VENT ALL (COMBAT VAC)", Color("7ce8ff"))
+	_vent_all_btn = _btn("VENT ALL", Color("7ce8ff"))
+	_vent_all_btn.visible = false
 	_vent_all_btn.pressed.connect(func() -> void: engineering_requested.emit("vent_comp", {"target": "all", "vent": true}))
 	atmo_bar.add_child(_vent_all_btn)
+	_vent_guard = TactileWidgets.GuardedSwitch.new("VENT ALL", Color("7ce8ff"), "breach_vac")
+	_vent_guard.triggered.connect(func() -> void: engineering_requested.emit("vent_comp", {"target": "all", "vent": true}))
+	atmo_bar.add_child(_vent_guard)
 	_press_all_btn = _btn("PRESS ALL", Color("62f5a8"))
 	_press_all_btn.pressed.connect(func() -> void: engineering_requested.emit("vent_comp", {"target": "all", "vent": false}))
 	atmo_bar.add_child(_press_all_btn)
 	_juice_btn = _btn("INJECT JUICE (3/3)", Color("ffb275"))
 	_juice_btn.pressed.connect(func() -> void: engineering_requested.emit("inject_juice", {}))
 	atmo_bar.add_child(_juice_btn)
+
+	_deck_cutaway = TactileWidgets.DeckCutaway.new()
+	_deck_cutaway.deck_clicked.connect(func(did: String) -> void:
+		var cur: Dictionary = _deck_cards.get(did, {})
+		var target := "none" if bool(cur.get("has_dc", false)) else did
+		engineering_requested.emit("dc_send", {"target": target})
+	)
+	_decks_body.add_child(_deck_cutaway)
 
 	var topo_lbl := Label.new()
 	topo_lbl.text = "BULKHEAD ADJACENCY: [BRIDGE] <-> [OPS] <-> [MAG | CARGO] <-> [ENG] <-> [DRIVE] · VACUUM = ZERO SPALL/FIRE"
@@ -474,6 +494,8 @@ func update_state(snapshot: Dictionary) -> void:
 		return
 	if _meters != null:
 		_meters.update_meters(snapshot)
+	if _sparklines != null:
+		_sparklines.push_snapshot(snapshot)
 	var held_seats: Array = snapshot.get("held_seats", [])
 	_held = "engineering" in held_seats
 	var owners: Dictionary = snapshot.get("seat_owners", {})
@@ -601,6 +623,8 @@ func update_state(snapshot: Dictionary) -> void:
 	var comps_v: Variant = snapshot.get("compartments")
 	var eng_vac := false
 	if comps_v is Dictionary:
+		if _deck_cutaway != null:
+			_deck_cutaway.update_cutaway(comps_v)
 		if _atmo_lbl != null:
 			var astatus := str(comps_v.get("atmo_status", "PRESSURIZED"))
 			var mean_p := float(comps_v.get("mean_pressure_kpa", 101.3))

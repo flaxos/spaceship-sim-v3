@@ -17,6 +17,8 @@ const DockingScope = preload("res://docking_scope.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const LayoutRails = preload("res://theme/layout_rails.gd")
+const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -37,6 +39,7 @@ var _dock_scope: Control
 var _main_menu: Control
 var _replay_theatre: Control
 var _cic_dock: HBoxContainer
+var _cut_guard: HBoxContainer
 var _embedded_server_pid := -1
 var _embedded_ready_path := ""
 var _dock_btns: Dictionary = {}
@@ -285,6 +288,14 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: _handle_dock_action(tag))
 		_cic_dock.add_child(btn)
 		_dock_btns[tag] = btn
+	_cut_guard = TactileWidgets.GuardedSwitch.new("CUT", Color("ff4c44"), "cut_power")
+	_cut_guard.triggered.connect(func() -> void:
+		_pilot.clear_demand()
+		_last_demand = {}
+		_send("cut", {}, _key_id)
+		_notify("GUARDED MASTER CUT SENT", 1_600_000)
+	)
+	_cic_dock.add_child(_cut_guard)
 	shipos_layer.add_child(_cic_dock)
 	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
@@ -934,79 +945,92 @@ func _layout_cic_panels() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x <= 1.0 or vp.y <= 1.0:
 		vp = Vector2(1280.0, 760.0)
+	var declutter := str(_view.instruments.declutter_mode) if (_view != null and _view.instruments != null) else "FULL"
+	var active_drawer_sz := Vector2(720.0, 424.0)
+	if _comms != null and _comms.visible:
+		active_drawer_sz = _comms.get_combined_minimum_size()
+	elif _engineering != null and _engineering.visible:
+		active_drawer_sz = _engineering.get_combined_minimum_size()
+	elif _ops != null and _ops.visible:
+		active_drawer_sz = _ops.get_combined_minimum_size()
+	elif _command != null and _command.visible:
+		active_drawer_sz = _command.get_combined_minimum_size()
+	var dock_w := _cic_dock.get_combined_minimum_size().x if _cic_dock != null else 540.0
+	var layout := LayoutRails.compute_layout(vp, {
+		"declutter_mode": declutter,
+		"helm_nav_size": _helm_nav.get_combined_minimum_size() if _helm_nav != null else Vector2(226.0, 396.0),
+		"helm_plot_size": _helm_plot.get_combined_minimum_size() if _helm_plot != null else Vector2(296.0, 422.0),
+		"right_drawer_size": active_drawer_sz,
+		"shipos_size": _shipos.get_combined_minimum_size() if _shipos != null else Vector2(560.0, 300.0),
+		"dock_scope_size": _dock_scope.custom_minimum_size if _dock_scope != null else Vector2(214.0, 214.0),
+		"lobby_size": _lobby.get_combined_minimum_size() if _lobby != null else Vector2(656.0, 384.0),
+		"calibration_size": _calibration.get_combined_minimum_size() if _calibration != null else Vector2(520.0, 290.0),
+		"replay_size": _replay_theatre.custom_minimum_size if _replay_theatre != null else Vector2(780.0, 96.0),
+		"cic_dock_width": maxf(460.0, dock_w),
+	})
 	if _helm_nav != null:
-		_helm_nav.position = Vector2(18.0, 102.0)
+		_helm_nav.position = (layout["helm_nav"] as Rect2).position
 	if _helm_plot != null:
-		_helm_plot.position = Vector2(maxf(260.0, vp.x - 314.0), 102.0)
+		_helm_plot.position = (layout["helm_plot"] as Rect2).position
 	if _dock_scope != null:
-		_dock_scope.position = Vector2(vp.x * 0.5 - 107.0, maxf(104.0, vp.y - 446.0))
+		_dock_scope.position = (layout["dock_scope"] as Rect2).position
+	if _shipos != null:
+		_shipos.position = (layout["shipos"] as Rect2).position
 	if _station == "helm":
-		var drawer_y := 96.0 if vp.y < 740.0 else 100.0
-		if _ops != null:
-			var osz := _ops.get_combined_minimum_size()
-			_ops.position = Vector2(maxf(256.0, vp.x - osz.x - 18.0), drawer_y)
-		if _engineering != null:
-			var esz := _engineering.get_combined_minimum_size()
-			_engineering.position = Vector2(maxf(256.0, vp.x - esz.x - 18.0), drawer_y)
-		if _command != null:
-			var csz := _command.get_combined_minimum_size()
-			_command.position = Vector2(maxf(256.0, vp.x - csz.x - 18.0), drawer_y)
-		if _comms != null:
-			var msz := _comms.get_combined_minimum_size()
-			_comms.position = Vector2(maxf(256.0, vp.x - msz.x - 18.0), drawer_y)
+		for dp in [_ops, _engineering, _command, _comms]:
+			if dp != null:
+				var dsz := (dp as Control).get_combined_minimum_size()
+				var dlay := LayoutRails.compute_layout(vp, {"declutter_mode": declutter, "right_drawer_size": dsz, "cic_dock_width": maxf(460.0, dock_w)})
+				(dp as Control).position = (dlay["right_drawer"] as Rect2).position
 	if _lobby != null:
-		var lsz := _lobby.get_combined_minimum_size()
-		_lobby.position = Vector2(maxf(12.0, (vp.x - lsz.x) * 0.5), maxf(88.0, (vp.y - lsz.y) * 0.48))
+		_lobby.position = (layout["lobby"] as Rect2).position
+	if _calibration != null:
+		_calibration.position = (layout["calibration"] as Rect2).position
 	if _replay_theatre != null:
-		var rsz := _replay_theatre.custom_minimum_size
-		_replay_theatre.position = Vector2(maxf(12.0, (vp.x - rsz.x) * 0.5), maxf(80.0, vp.y - rsz.y - 240.0))
+		_replay_theatre.position = (layout["replay_theatre"] as Rect2).position
 	if _cic_dock != null:
-		var cx_dock := (minf(vp.x * 0.42, 468.0) - 166.0) if vp.x >= 1100.0 else maxf(218.0, vp.x * 0.5 - 166.0)
-		_cic_dock.position = Vector2(maxf(218.0, cx_dock), 66.0)
+		_cic_dock.position = (layout["cic_dock"] as Rect2).position
+
+
+func _animate_drawer(panel: Control, show_panel: bool, slide_dx: float = 24.0) -> void:
+	if panel == null:
+		return
+	if DisplayServer.get_name() == "headless":
+		panel.visible = show_panel
+		panel.modulate.a = 1.0
+		return
+	if show_panel:
+		var target_x := panel.position.x
+		panel.visible = true
+		panel.position.x = target_x + slide_dx
+		panel.modulate.a = 0.0
+		var tw := create_tween().set_parallel(true)
+		tw.tween_property(panel, "position:x", target_x, 0.14).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(panel, "modulate:a", 1.0, 0.14).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	else:
+		panel.visible = false
+		panel.modulate.a = 1.0
 
 
 func _toggle_station_panel(which: String) -> void:
-	if which == "ops" and _ops != null:
-		var next_vis := not _ops.visible
-		_ops.visible = next_vis
-		if next_vis:
-			if _engineering != null:
-				_engineering.visible = false
-			if _command != null:
-				_command.visible = false
-			if _comms != null:
-				_comms.visible = false
-	elif which == "engineering" and _engineering != null:
-		var next_vis := not _engineering.visible
-		_engineering.visible = next_vis
-		if next_vis:
-			if _ops != null:
-				_ops.visible = false
-			if _command != null:
-				_command.visible = false
-			if _comms != null:
-				_comms.visible = false
-	elif which == "command" and _command != null:
-		var next_vis := not _command.visible
-		_command.visible = next_vis
-		if next_vis:
-			if _ops != null:
-				_ops.visible = false
-			if _engineering != null:
-				_engineering.visible = false
-			if _comms != null:
-				_comms.visible = false
-	elif which == "comms" and _comms != null:
-		var next_vis := not _comms.visible
-		_comms.visible = next_vis
-		if next_vis:
-			if _ops != null:
-				_ops.visible = false
-			if _engineering != null:
-				_engineering.visible = false
-			if _command != null:
-				_command.visible = false
+	var target: Control = null
+	match which:
+		"ops":
+			target = _ops
+		"engineering":
+			target = _engineering
+		"command":
+			target = _command
+		"comms":
+			target = _comms
+	if target == null:
+		return
+	var next_vis := not target.visible
+	for other in [_ops, _engineering, _command, _comms]:
+		if other != null and other != target and next_vis:
+			other.visible = false
 	_layout_cic_panels()
+	_animate_drawer(target, next_vis, 26.0)
 	_sync_cic_panels()
 
 

@@ -4,6 +4,7 @@ signal telemetry_drawn(snapshot: Dictionary)
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
+const LayoutRails = preload("res://theme/layout_rails.gd")
 
 const INK := Color("f2ecdf")
 const MUTED := Color("a0a9bc")
@@ -48,18 +49,21 @@ func _draw() -> void:
 	if _font == null or _local.is_empty():
 		return
 	var view := get_viewport_rect().size
-	var dashboard_y := view.y - 224.0
+	var dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
+	var dashboard_y := view.y - dash_h - 22.0
 	var hud_online: bool = _snapshot.get("hud_bus_online", true)
 	_cockpit_frame(view, dashboard_y)
 	_draw_g_stress_vignette(view)
 	_header(view.x)
 	if hud_online:
 		_sight(view, dashboard_y)
-		if declutter_mode != "MINIMAL":
+		if declutter_mode == "FULL":
 			var panel_width := (view.x - 82.0) / 3.0
 			_drive_panel(Vector2(28, dashboard_y), panel_width)
 			_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
+		elif declutter_mode == "TACTICAL":
+			_draw_tactical_ribbon(view, dashboard_y)
 		else:
 			_label("MINIMAL HUD  ·  RNG %.1f m  SPD %.2f m/s  DELIV %.0f%%  [V] EXPAND" % [
 				_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
@@ -75,14 +79,41 @@ func _draw() -> void:
 		telemetry_drawn.emit(_snapshot)
 
 
+func _draw_tactical_ribbon(view: Vector2, dashboard_y: float) -> void:
+	var r := Rect2(28.0, dashboard_y + 4.0, view.x - 56.0, 56.0)
+	_round_panel(r, PANEL, 8)
+	var deliv := float(_snapshot.get("delivered", 0.0)) * 100.0
+	var temp_k := float(_snapshot.get("drive_temp_k", 300.0))
+	var rng := float(_snapshot.get("range_m", 0.0))
+	var spd := float(_snapshot.get("speed_mps", 0.0))
+	var cls := float(_snapshot.get("closing_mps", 0.0))
+	var dv := float(_snapshot.get("remaining_dv_mps", 0.0))
+	var ag := float(_snapshot.get("accel_g", 0.0))
+	_label("TACTICAL HUD · DRV %.0f%%  TEMP %.0fK  %.1fG  dV %.0fm/s  |  RNG %.0fm  SPD %.1fm/s  CLS %+.1fm/s" % [
+		deliv, temp_k, ag, dv, rng, spd, cls
+	], Vector2(44.0, dashboard_y + 37.0), 12, TEAL, true, view.x - 88.0)
+
+
 func _draw_g_stress_vignette(view: Vector2) -> void:
 	if _snapshot.get("v", 1) < 2:
 		return
 	var stress: float = float(_snapshot.get("crew_stress", 0.0))
+	var accel_g: float = float(_snapshot.get("accel_g", 0.0))
 	var g_loc: bool = bool(_snapshot.get("g_loc_active", false))
+	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.0085)
+	if g_loc or stress >= 0.45 or accel_g >= 2.5:
+		var bw := 178.0
+		var bx := view.x * 0.5 - bw * 0.5
+		var by := 128.0 if g_loc else 94.0
+		_round_panel(Rect2(bx, by, bw, 22.0), PANEL, 5)
+		var bcol := WARNING if (g_loc or stress >= 0.72) else AMBER
+		var fill_w := clampf(stress, 0.0, 1.0) * (bw - 12.0)
+		draw_rect(Rect2(bx + 6.0, by + 15.0, bw - 12.0, 3.0), Color(0.14, 0.20, 0.30, 0.85), true)
+		draw_rect(Rect2(bx + 6.0, by + 15.0, fill_w, 3.0), bcol, true)
+		_label("BIO %.1fG · STRESS %.0f%%" % [accel_g, stress * 100.0], Vector2(bx + 8.0, by + 12.0), 9, bcol, true)
 	if not g_loc and stress < 0.75:
 		return
-	var alpha := 0.34 if g_loc else clampf((stress - 0.75) * 1.1, 0.08, 0.24)
+	var alpha := (0.28 + 0.12 * pulse) if g_loc else clampf((stress - 0.75) * 1.1, 0.08, 0.24)
 	var band := 26.0 if g_loc else 18.0
 	var tint := Color(WARNING.r, WARNING.g, WARNING.b, alpha) if g_loc else Color(AMBER.r, AMBER.g, AMBER.b, alpha)
 	draw_rect(Rect2(0.0, 0.0, view.x, band), tint, true)
@@ -264,6 +295,8 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	draw_line(nose + Vector2(28, 0), nose + Vector2(47, 0), soft, 1.4, true)
 	draw_line(nose + Vector2(0, 28), nose + Vector2(0, 36), soft, 1.4, true)
 	draw_circle(nose, 2.0, INK, true, -1, true)
+	if declutter_mode != "MINIMAL":
+		_draw_flight_ladder_and_arcs(nose)
 	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
 	if _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
 		var ammo := int(_snapshot.get("railgun_ammo", 0))
@@ -353,8 +386,22 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
 					var prefix := "* " if str(tid) == selected_target_id else ""
 					_marker(tproj, col, "%s%s [%s]" % [prefix, str(tid).to_upper(), qual], false)
-					if str(tid) == selected_target_id and not tproj.edge:
-						draw_rect(Rect2(tproj.at - Vector2(15, 15), Vector2(30, 30)), Color(INK.r, INK.g, INK.b, 0.8), false, 1.3)
+					if str(tid) == selected_target_id:
+						var at_pt: Vector2 = tproj.at
+						if not tproj.edge:
+							var br := 16.0 if not bool(_snapshot.get("boresight_aligned", false)) else 13.0
+							var leg := 7.0
+							var bcol := _remap_color(INK)
+							var corners: Array[Vector2] = [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+							for corner in corners:
+								var cp: Vector2 = at_pt + corner * br
+								draw_line(cp, cp - Vector2(corner.x * leg, 0.0), bcol, 1.8, true)
+								draw_line(cp, cp - Vector2(0.0, corner.y * leg), bcol, 1.8, true)
+						else:
+							var ptr_dir: Vector2 = (at_pt - nose).normalized()
+							var perp := Vector2(-ptr_dir.y, ptr_dir.x)
+							var tip: Vector2 = at_pt + ptr_dir * 8.0
+							_line([tip - ptr_dir * 10.0 + perp * 6.0, tip, tip - ptr_dir * 10.0 - perp * 6.0], col, 2.0)
 					if qual == "COARSE":
 						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
 					if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
@@ -381,6 +428,74 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
 	_draw_plotted_course_overlay(nose, marker_bounds, ship_pos)
+
+
+func _draw_flight_ladder_and_arcs(nose: Vector2) -> void:
+	# Sprint 41 (ADR-045): Vector pitch/yaw horizon ladder, roll bank arc & curved radial throttle/thermal arcs
+	var roll_rad := deg_to_rad(float(_snapshot.get("roll_deg", 0.0)))
+	var pitch_deg := float(_snapshot.get("pitch_deg", 0.0))
+	var right_v := Vector2(cos(roll_rad), sin(roll_rad))
+	var down_v := Vector2(-sin(roll_rad), cos(roll_rad))
+	var lad_col := Color(_remap_color(TEAL).r, _remap_color(TEAL).g, _remap_color(TEAL).b, 0.36)
+
+	var p_marks: Array[float] = [-15.0, 0.0, 15.0]
+	var sides: Array[float] = [-1.0, 1.0]
+	for p_mark in p_marks:
+		var dp: float = (pitch_deg - p_mark) * 2.2
+		if absf(dp) > 74.0:
+			continue
+		var mid: Vector2 = nose + down_v * dp
+		var inner_g := 34.0 if absf(p_mark) < 1.0 else 42.0
+		var outer_g := 64.0 if absf(p_mark) < 1.0 else 60.0
+		for sx in sides:
+			var p0: Vector2 = mid + right_v * (sx * inner_g)
+			var p1: Vector2 = mid + right_v * (sx * outer_g)
+			draw_line(p0, p1, lad_col, 1.5 if absf(p_mark) < 1.0 else 1.1, true)
+			var tick_dir := -down_v if p_mark > 0.0 else down_v
+			if absf(p_mark) > 1.0:
+				draw_line(p1, p1 + tick_dir * 5.0, lad_col, 1.1, true)
+
+	# Upper roll bank indicator arc (-45..+45 deg)
+	var roll_r := 82.0
+	draw_arc(nose, roll_r, -PI * 0.75, -PI * 0.25, 24, Color(0.55, 0.66, 0.80, 0.34), 1.2, true)
+	var r_ticks: Array[float] = [-45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0]
+	for tick_deg in r_ticks:
+		var a: float = -PI * 0.5 + deg_to_rad(tick_deg)
+		var pt0: Vector2 = nose + Vector2(cos(a), sin(a)) * (roll_r - 3.0)
+		var pt1: Vector2 = nose + Vector2(cos(a), sin(a)) * (roll_r + (5.0 if tick_deg == 0.0 else 3.0))
+		draw_line(pt0, pt1, lad_col, 1.2, true)
+	var bank_a := -PI * 0.5 + clampf(roll_rad, -PI * 0.25, PI * 0.25)
+	var bpt := nose + Vector2(cos(bank_a), sin(bank_a)) * (roll_r - 7.0)
+	draw_circle(bpt, 2.8, _remap_color(AMBER))
+
+	# Curved flanking radial arcs: LEFT = main drive thrust (delivered/requested), RIGHT = drive thermal/heat
+	var arc_r := 104.0
+	var track_c := Color(0.20, 0.27, 0.38, 0.42)
+	var deliv := clampf(float(_snapshot.get("delivered", 0.0)), 0.0, 1.0)
+	var req := clampf(float(_snapshot.get("requested", 0.0)), 0.0, 1.0)
+	var temp_k := float(_snapshot.get("drive_temp_k", 300.0))
+	var warn_k := maxf(450.0, float(_snapshot.get("t_warn_k", 650.0)))
+	var heat_f := clampf((temp_k - 300.0) / maxf(100.0, warn_k + 180.0 - 300.0), 0.0, 1.0)
+
+	# Left radial throttle arc (bottom-left PI*0.72 up to top-left PI*1.28)
+	var l_start := PI * 0.72
+	var l_end := PI * 1.28
+	draw_arc(nose, arc_r, l_start, l_end, 28, track_c, 3.2, true)
+	if deliv > 0.01:
+		var t_col := _remap_color(TEAL if bool(_snapshot.get("overdrive", false)) else AMBER)
+		draw_arc(nose, arc_r, l_start, lerpf(l_start, l_end, deliv), 24, t_col, 3.4, true)
+	var req_a := lerpf(l_start, l_end, req)
+	draw_circle(nose + Vector2(cos(req_a), sin(req_a)) * arc_r, 3.2, _remap_color(INK))
+	_label("THR %3.0f%%" % [deliv * 100.0], nose + Vector2(-arc_r - 48.0, 4.0), 9, AMBER, true)
+
+	# Right radial thermal arc (bottom-right PI*0.28 up to top-right -PI*0.28)
+	var r_start := PI * 0.28
+	var r_end := -PI * 0.28
+	draw_arc(nose, arc_r, r_end, r_start, 28, track_c, 3.2, true)
+	if heat_f > 0.01:
+		var h_col := _remap_color(WARNING if temp_k >= warn_k else (AMBER if heat_f > 0.45 else TEAL))
+		draw_arc(nose, arc_r, lerpf(r_start, r_end, heat_f), r_start, 24, h_col, 3.4, true)
+	_label("%3.0fK" % temp_k, nose + Vector2(arc_r + 8.0, 4.0), 9, WARNING if temp_k >= warn_k else TEAL, true)
 
 
 func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector3) -> void:
@@ -835,10 +950,11 @@ func _footer(view: Vector2) -> void:
 
 
 func _panel(at: Vector2, width: float, title: String, color: Color) -> void:
-	_round_panel(Rect2(at, Vector2(width, 188)), PANEL, 14)
-	draw_line(at + Vector2(16, 34), at + Vector2(width - 16, 34), APERTURE, 1.0)
-	draw_line(at + Vector2(17, 34), at + Vector2(56, 34), color, 2.0)
-	_label(title, at + Vector2(17, 24), 13, color, true)
+	var h := LayoutRails.dashboard_height_for(get_viewport_rect().size, declutter_mode)
+	_round_panel(Rect2(at, Vector2(width, h)), PANEL, 10)
+	draw_line(at + Vector2(16, 32), at + Vector2(width - 16, 32), APERTURE, 1.0)
+	draw_line(at + Vector2(17, 32), at + Vector2(56, 32), color, 2.0)
+	_label(title, at + Vector2(17, 23), 13, color, true)
 
 
 func _value(field: String, format: String, value: Variant) -> String:
