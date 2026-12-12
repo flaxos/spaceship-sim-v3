@@ -93,12 +93,32 @@ def launch(args):
                     extra.extend(["--lobby", "1"])
                 command.extend(["--", "--port", str(port), *extra, *client_options])
                 print(f"Flight lab [{args.scenario}] on {args.bind}:{port} (ceiling {args.ceiling:.0%})", flush=True)
-                with subprocess.Popen(command, env=client_env) as client:
-                    try:
-                        result = client.wait()
-                    finally:
-                        if client.poll() is None:
-                            client.terminate()
+                gw_proc = None
+                if args.web_gateway:
+                    gw_cmd = [
+                        sys.executable, "-m", "flight_lab.api_gateway",
+                        "--sim-host", "127.0.0.1", "--sim-port", str(port),
+                        "--web-bind", args.web_bind, "--web-port", str(args.web_port),
+                    ]
+                    if args.join_token:
+                        gw_cmd.extend(["--sim-token", args.join_token])
+                    if args.web_admin_token:
+                        gw_cmd.extend(["--admin-token", args.web_admin_token])
+                    gw_proc = subprocess.Popen(gw_cmd, cwd=ROOT)
+                try:
+                    with subprocess.Popen(command, env=client_env) as client:
+                        try:
+                            result = client.wait()
+                        finally:
+                            if client.poll() is None:
+                                client.terminate()
+                finally:
+                    if gw_proc is not None and gw_proc.poll() is None:
+                        gw_proc.terminate()
+                        try:
+                            gw_proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            gw_proc.kill()
             finally:
                 if server.poll() is None:
                     server.terminate()
@@ -137,6 +157,10 @@ def main():
     parser.add_argument("--lobby", action="store_true", help="open Squadron Lobby overlay on startup")
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
+    parser.add_argument("--web-gateway", action="store_true", help="opt-in: spawn decoupled Ship API Gateway + Web Cockpit")
+    parser.add_argument("--web-bind", default="127.0.0.1")
+    parser.add_argument("--web-port", type=int, default=8765)
+    parser.add_argument("--web-admin-token", default=None)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument(
         "--rendering-driver",

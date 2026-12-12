@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+from pathlib import Path
 import secrets
+import subprocess
 import sys
 
 
@@ -23,6 +26,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--stats", help="write tick/wire timing stats JSON on shutdown")
     parser.add_argument("--ticks", type=int, help="optional max tick count")
     parser.add_argument("--comms-delay", action="store_true", help="enable distance light-delay comms")
+    parser.add_argument("--web-gateway", action="store_true", help="opt-in: spawn decoupled Ship API Gateway + Web Cockpit (ADR-047)")
+    parser.add_argument("--web-bind", default="127.0.0.1", help="HTTP/WS bind address for Ship API Gateway")
+    parser.add_argument("--web-port", type=int, default=8765, help="HTTP/WS port for Ship API Gateway")
+    parser.add_argument("--web-admin-token", default=None, help="explicit admin bearer token for Ship API Gateway")
     args = parser.parse_args(argv)
 
     token = args.join_token
@@ -53,6 +60,48 @@ def main(argv: list[str] | None = None) -> None:
         forwarded.append("--comms-delay")
 
     from . import server as server_mod
+
+    if args.web_gateway:
+        import json as _json
+        import tempfile as _tempfile
+        import time as _time
+
+        with _tempfile.TemporaryDirectory() as tmp:
+            rf = Path(args.ready_file).resolve() if args.ready_file else (Path(tmp) / "dedicated_ready.json")
+            sim_cmd = [sys.executable, "-m", "flight_lab.server", *forwarded]
+            if not args.ready_file:
+                sim_cmd.extend(["--ready-file", str(rf)])
+            sim_proc = subprocess.Popen(sim_cmd, cwd=Path(__file__).resolve().parents[1])
+            gw_proc = None
+            try:
+                deadline = _time.monotonic() + 8.0
+                while not rf.exists() and _time.monotonic() < deadline and sim_proc.poll() is None:
+                    _time.sleep(0.05)
+                if not rf.exists():
+                    raise RuntimeError("dedicated server failed to write ready-file")
+                rinfo = _json.loads(rf.read_text(encoding="utf-8"))
+                gw_cmd = [
+                    sys.executable, "-m", "flight_lab.api_gateway",
+                    "--sim-host", "127.0.0.1" if rinfo["host"] in ("0.0.0.0", "::") else rinfo["host"],
+                    "--sim-port", str(rinfo["port"]),
+                    "--web-bind", args.web_bind,
+                    "--web-port", str(args.web_port),
+                ]
+                if token:
+                    gw_cmd.extend(["--sim-token", token])
+                if args.web_admin_token:
+                    gw_cmd.extend(["--admin-token", args.web_admin_token])
+                gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1])
+                sim_proc.wait()
+            finally:
+                for p in (gw_proc, sim_proc):
+                    if p is not None and p.poll() is None:
+                        p.terminate()
+                        try:
+                            p.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+        return
 
     old_argv = sys.argv
     try:

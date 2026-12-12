@@ -1,0 +1,154 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Spaceship Sim V3 — Ship WebSocket Telemetry & Command Stream",
+    "version": "1.0.0",
+    "description": "Multiplexed RFC-6455 WebSocket stream (/ws/v1/stream) delivering capability-scoped, Fog-of-War-isolated sparse deltas (5/15/30 Hz), real-time ship events, and bidirectional command RPC with first-message authentication and strict Origin CSWSH validation (ADR-047)."
+  },
+  "servers": {
+    "loopback": {
+      "host": "127.0.0.1:8765",
+      "pathname": "/ws/v1/stream",
+      "protocol": "ws",
+      "description": "Default loopback Ship API Gateway WebSocket endpoint"
+    }
+  },
+  "channels": {
+    "stream": {
+      "address": "/ws/v1/stream",
+      "messages": {
+        "AuthRequest": {
+          "name": "auth",
+          "summary": "First-message capability token authentication (never passed in URL query string)",
+          "payload": {
+            "type": "object",
+            "required": ["type", "token"],
+            "properties": {
+              "type": { "const": "auth" },
+              "token": { "type": "string" }
+            }
+          }
+        },
+        "AuthOk": {
+          "name": "auth_ok",
+          "payload": {
+            "type": "object",
+            "required": ["type", "principal_id", "ships", "scopes", "rate_limit_hz"],
+            "properties": {
+              "type": { "const": "auth_ok" },
+              "principal_id": { "type": "string" },
+              "label": { "type": "string" },
+              "ships": { "type": "array", "items": { "type": "string" } },
+              "scopes": { "type": "array", "items": { "type": "string" } },
+              "rate_limit_hz": { "type": "number" }
+            }
+          }
+        },
+        "SubscribeRequest": {
+          "name": "subscribe",
+          "summary": "Subscribe to one or more ship telemetry topics at 1..30 Hz",
+          "payload": {
+            "type": "object",
+            "required": ["type", "ship_id", "topics"],
+            "properties": {
+              "type": { "const": "subscribe" },
+              "ship_id": { "type": "string" },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "full"]
+                }
+              },
+              "hz": { "type": "number", "minimum": 1, "maximum": 30, "default": 15 }
+            }
+          }
+        },
+        "TelemetryFrame": {
+          "name": "telemetry",
+          "summary": "Initial full topic payload or subsequent recursive sparse diff_dict delta",
+          "payload": {
+            "type": "object",
+            "required": ["type", "mode", "ship_id", "topic", "tick", "revision"],
+            "properties": {
+              "type": { "const": "telemetry" },
+              "mode": { "type": "string", "enum": ["full", "delta"] },
+              "ship_id": { "type": "string" },
+              "topic": { "type": "string" },
+              "tick": { "type": "integer" },
+              "revision": { "type": "integer" },
+              "data": { "type": "object" },
+              "changed": { "type": "object" }
+            }
+          }
+        },
+        "ShipEvent": {
+          "name": "event",
+          "summary": "Real-time FlightServer ship-scoped event (alerts, hails, chat, shipos_reply)",
+          "payload": {
+            "type": "object",
+            "required": ["type", "ship_id", "event"],
+            "properties": {
+              "type": { "const": "event" },
+              "ship_id": { "type": "string" },
+              "event": { "type": "object" }
+            }
+          }
+        },
+        "CommandRequest": {
+          "name": "cmd",
+          "summary": "Submit a typed station action or seat claim/release over WebSocket RPC",
+          "payload": {
+            "type": "object",
+            "required": ["type", "cmd_id", "ship_id", "action"],
+            "properties": {
+              "type": { "const": "cmd" },
+              "cmd_id": { "type": "string" },
+              "ship_id": { "type": "string" },
+              "action": { "type": "string" },
+              "payload": { "type": "object" }
+            }
+          }
+        },
+        "ShipOSRequest": {
+          "name": "shipos",
+          "summary": "Submit a ShipOS terminal line over WebSocket RPC",
+          "payload": {
+            "type": "object",
+            "required": ["type", "cmd_id", "ship_id", "line"],
+            "properties": {
+              "type": { "const": "shipos" },
+              "cmd_id": { "type": "string" },
+              "ship_id": { "type": "string" },
+              "line": { "type": "string" }
+            }
+          }
+        },
+        "CommandAck": {
+          "name": "cmd_ack",
+          "summary": "Authoritative command acknowledgement correlated by cmd_id",
+          "payload": {
+            "type": "object",
+            "required": ["type", "cmd_id", "ok", "status_code"],
+            "properties": {
+              "type": { "const": "cmd_ack" },
+              "cmd_id": { "type": ["string", "null"] },
+              "ok": { "type": "boolean" },
+              "status_code": { "type": "integer" },
+              "ack": { "type": "object" },
+              "reply": { "type": ["object", "null"] },
+              "error": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "authenticate": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/AuthRequest" }] },
+    "subscribeTelemetry": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/SubscribeRequest" }] },
+    "receiveTelemetry": { "action": "receive", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/TelemetryFrame" }, { "$ref": "#/channels/stream/messages/ShipEvent" }] },
+    "sendCommand": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/CommandRequest" }, { "$ref": "#/channels/stream/messages/ShipOSRequest" }] },
+    "receiveAck": { "action": "receive", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/CommandAck" }] }
+  }
+}

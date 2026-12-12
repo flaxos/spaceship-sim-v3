@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import secrets
 import signal
+import subprocess
 import sys
 
 from .balance import VALID_DIFFICULTIES
@@ -43,6 +44,10 @@ def main():
     parser.add_argument("--trace")
     parser.add_argument("--stats")
     parser.add_argument("--ticks", type=int)
+    parser.add_argument("--web-gateway", action="store_true", help="opt-in: spawn decoupled Ship API Gateway + Web Cockpit (ADR-047)")
+    parser.add_argument("--web-bind", default="127.0.0.1", help="bind address for opt-in Ship API Gateway (default 127.0.0.1)")
+    parser.add_argument("--web-port", type=int, default=8765, help="HTTP/WS port for opt-in Ship API Gateway")
+    parser.add_argument("--web-admin-token", default=None, help="explicit admin bearer token for Ship API Gateway")
     args = parser.parse_args()
 
     token = args.join_token
@@ -107,15 +112,39 @@ def main():
             f"\n  Command:     godot --path cockpit -- --host {host} --port {port} --station command{ship_hint}{token_flag}"
             if "command" in seats else ""
         )
+        gw_proc = None
+        web_hint = ""
+        if args.web_gateway:
+            gw_cmd = [
+                sys.executable, "-m", "flight_lab.api_gateway",
+                "--sim-host", "127.0.0.1" if host in ("0.0.0.0", "::") else host,
+                "--sim-port", str(port),
+                "--web-bind", args.web_bind,
+                "--web-port", str(args.web_port),
+            ]
+            if token:
+                gw_cmd.extend(["--sim-token", token])
+            if args.web_admin_token:
+                gw_cmd.extend(["--admin-token", args.web_admin_token])
+            gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1])
+            web_hint = f"\n  Web Cockpit: http://{args.web_bind}:{args.web_port}/  (see stderr for initial Pairing PIN)"
         print(
             f"Host ready [{args.scenario}] on {host}:{port} (v={server.version}, ships: {', '.join(fleet)})\n"
             f"  Helm:        godot --path cockpit -- --host {host} --port {port} --station helm{ship_hint}{token_flag}\n"
             f"  Engineering: godot --path cockpit -- --host {host} --port {port} --station engineering{ship_hint}{token_flag}\n"
             f"  Ops:         godot --path cockpit -- --host {host} --port {port} --station ops{ship_hint}{token_flag}{cmd_hint}\n"
-            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}{ai_hint}",
+            f"  ShipOS CLI:  python3 -m flight_lab.shipos_cli --host {host} --port {port}{ship_hint}{token_flag}{ai_hint}{web_hint}",
             file=sys.stderr, flush=True,
         )
-        server.run(args.ticks)
+        try:
+            server.run(args.ticks)
+        finally:
+            if gw_proc is not None and gw_proc.poll() is None:
+                gw_proc.terminate()
+                try:
+                    gw_proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    gw_proc.kill()
 
 
 if __name__ == "__main__":
