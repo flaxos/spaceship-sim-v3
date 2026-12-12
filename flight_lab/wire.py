@@ -65,10 +65,12 @@ V2_EXTRA_FIELDS = {
     "c2_order": frozenset({"target_ship", "kind"}),
     "c2_response": frozenset({"order_id", "decision"}),
     "hail_reply": frozenset({"hail_id", "choice"}),
+    "shakedown": frozenset({"action"}),
 }
 V2_OPTIONAL_FIELDS = {
     "plot_course": frozenset({"via"}),
     "c2_order": frozenset({"position_m", "target_id", "radius_m", "tot_s"}),
+    "shakedown": frozenset({"mode"}),
 }
 REQUEST_TYPES_V2 = frozenset(V2_EXTRA_FIELDS)
 
@@ -339,6 +341,16 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"
+        elif message_type == "shakedown":
+            if record["action"] not in ("skip_gate", "replay_gate", "ack_cal", "set_mode", "hud_reset"):
+                return "invalid_shakedown_action"
+            if record["action"] == "set_mode":
+                m = record.get("mode")
+                if not isinstance(m, str) or m.upper() not in ("CADET", "QUALIFIED", "VETERAN"):
+                    return "invalid_shakedown_mode"
+            elif "mode" in record and record["mode"] is not None:
+                if not isinstance(record["mode"], str) or record["mode"].upper() not in ("CADET", "QUALIFIED", "VETERAN"):
+                    return "invalid_shakedown_mode"
     return None
 
 

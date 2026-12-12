@@ -49,6 +49,18 @@ func update_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) ->
 	queue_redraw()
 
 
+func _shakedown_dict() -> Dictionary:
+	var sv: Variant = _snapshot.get("shakedown")
+	return sv if sv is Dictionary else {}
+
+
+func _hud_tier() -> int:
+	var shk := _shakedown_dict()
+	if shk.is_empty():
+		return 5
+	return clampi(int(shk.get("hud_tier", 5)), 0, 5)
+
+
 func _draw() -> void:
 	if _font == null or _local.is_empty():
 		return
@@ -56,6 +68,7 @@ func _draw() -> void:
 	var dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
 	var dashboard_y := view.y - dash_h - 26.0
 	var hud_online: bool = _snapshot.get("hud_bus_online", true)
+	var tier := _hud_tier()
 	_cockpit_frame(view, dashboard_y)
 	_draw_g_stress_vignette(view)
 	_header(view.x)
@@ -63,8 +76,12 @@ func _draw() -> void:
 		_sight(view, dashboard_y)
 		if declutter_mode == "FULL":
 			var panel_width := (view.x - 82.0) / 3.0
-			_drive_panel(Vector2(28, dashboard_y), panel_width)
-			_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
+			if tier >= 3:
+				_drive_panel(Vector2(28, dashboard_y), panel_width)
+				_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
+			else:
+				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "LOCK / PENDING · UNLOCKS AT M0.5 (TIER 3)")
+				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "LOCK / PENDING · UNLOCKS AT M0.5 (TIER 3)")
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
 		elif declutter_mode == "TACTICAL":
 			_draw_tactical_ribbon(view, dashboard_y)
@@ -81,6 +98,17 @@ func _draw() -> void:
 	if token != _last_shown:
 		_last_shown = token
 		telemetry_drawn.emit(_snapshot)
+
+
+func _locked_panel(at: Vector2, width: float, title: String, note: String) -> void:
+	var h := LayoutRails.dashboard_height_for(get_viewport_rect().size, declutter_mode)
+	var rect := Rect2(at, Vector2(width, h))
+	_round_panel(rect, Color(0.025, 0.040, 0.070, 0.36), 10)
+	draw_rect(rect, Color(0.24, 0.31, 0.44, 0.28), false, 1.0)
+	draw_line(at + Vector2(16, 32), at + Vector2(width - 16, 32), Color(0.24, 0.31, 0.44, 0.28), 1.0)
+	_label(title, at + Vector2(17, 23), 13, Color(0.55, 0.62, 0.72, 0.48), true)
+	var nw := _mono.get_string_size(note, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	_label(note, at + Vector2(maxf(16.0, (width - nw) * 0.5), h * 0.58), 11, Color(0.62, 0.70, 0.80, 0.52), true, width - 32.0)
 
 
 func _draw_tactical_ribbon(view: Vector2, dashboard_y: float) -> void:
@@ -135,10 +163,12 @@ func _draw_g_stress_vignette(view: Vector2) -> void:
 
 
 func _hud_blackout(view: Vector2, dashboard_y: float) -> void:
-	var box := Rect2(view.x * 0.5 - 270.0, view.y * 0.42, 540.0, 96.0)
+	var box := Rect2(view.x * 0.5 - 290.0, view.y * 0.40, 580.0, 114.0)
 	_round_panel(box, PANEL, 12)
-	_label("HUD BUS OFFLINE · MAIN DISPLAY LOST POWER", box.position + Vector2(24, 38), 16, WARNING, true)
-	_label("EMERGENCY BUS LIVE · PRESS ~ OR F1 FOR SHIPOS TERMINAL", box.position + Vector2(24, 68), 13, TEAL, true)
+	draw_rect(box, _remap_color(WARNING), false, 1.5)
+	_label("HUD BUS OFFLINE · MAIN DISPLAY LOST POWER", box.position + Vector2(24, 36), 16, WARNING, true)
+	_label("EMERGENCY BUS LIVE · PRESS [~] OR [F1] FOR SHIPOS TERMINAL", box.position + Vector2(24, 66), 13, TEAL, true)
+	_label("RUN 'hud on' OR 'breaker hud reset' TO RESTORE PRIMARY HUD", box.position + Vector2(24, 92), 12, AMBER, true)
 	_round_panel(Rect2(28, dashboard_y, view.x - 56.0, 188.0), Color(0.02, 0.03, 0.05, 0.85), 14)
 	_label("INSTRUMENTATION OFFLINE — SHIPOS / ENGINEERING RECOVERY REQUIRED", Vector2(56, dashboard_y + 98), 15, WARNING, true)
 
@@ -180,12 +210,14 @@ func _header(width: float) -> void:
 	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
 	_round_panel(Rect2(width - size.x - 52.0, 22, size.x + 24.0, 34), PANEL, 12)
 	_label(marker, Vector2(width - size.x - 40.0, 44), 14, color, true)
+	var shk := _shakedown_dict()
 	var action: String = _local.action
 	if _snapshot.get("fleet_ids", []).size() > 1:
 		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]
 		action = ship_tag + action
-	var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-	_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
+	if shk.is_empty():
+		var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
 	if _snapshot.get("finished", false):
 		var outcome := str(_snapshot.get("outcome", "APPROACH COMPLETE"))
 		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else "MISSION · %s" % outcome
@@ -200,6 +232,8 @@ func _header(width: float) -> void:
 				int(debrief.get("finish_tick", 0)),
 			]
 			_label(dtext, Vector2(width * 0.5 - 125.0, 148), 11, TEAL, true)
+	elif not shk.is_empty() and _snapshot.get("hud_bus_online", true):
+		_draw_shakedown_strip(width, shk)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
 		var assist_label := "ASSIST · %s (%s) -> %s" % [
 			_snapshot.get("assist_mode", ""),
@@ -215,7 +249,7 @@ func _header(width: float) -> void:
 		_label(assist_label, Vector2(ax + 14, 114), 12, TEAL, true)
 	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true) and onboarding_tips:
 		_draw_tutorial_callout(width)
-	if _snapshot.get("hud_bus_online", true) and declutter_mode != "MINIMAL":
+	if _snapshot.get("hud_bus_online", true) and declutter_mode != "MINIMAL" and _hud_tier() >= 1:
 		_draw_compass_tape(width)
 
 
@@ -293,6 +327,11 @@ func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
 
 func _sight(view: Vector2, dashboard_y: float) -> void:
 	var nose := view * 0.5
+	var tier := _hud_tier()
+	if tier < 1:
+		draw_arc(nose, 8.0, 0.0, TAU, 24, Color(0.55, 0.65, 0.78, 0.25), 1.0, true)
+		draw_circle(nose, 2.0, Color(0.85, 0.88, 0.94, 0.55), true, -1, true)
+		return
 	var soft := Color(0.72, 0.77, 0.84, 0.58)
 	draw_arc(nose, 22.0, 0.0, TAU, 48, soft, 1.0, true)
 	draw_line(nose - Vector2(47, 0), nose - Vector2(28, 0), soft, 1.4, true)
@@ -300,9 +339,9 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	draw_line(nose + Vector2(0, 28), nose + Vector2(0, 36), soft, 1.4, true)
 	draw_circle(nose, 2.0, INK, true, -1, true)
 	if declutter_mode != "MINIMAL":
-		_draw_flight_ladder_and_arcs(nose)
+		_draw_flight_ladder_and_arcs(nose, tier >= 3)
 	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
-	if _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
+	if tier >= 5 and _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
 		var ammo := int(_snapshot.get("railgun_ammo", 0))
 		var trp_ammo := int(_snapshot.get("torpedo_ammo", 0))
 		if _snapshot.get("boresight_target_id") != null:
@@ -314,7 +353,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 				nose + Vector2(-132, 68), 10, bcol, true)
 		else:
 			_label("FIXED RAIL (0° GMB) · %d SLUGS  |  TRP %d" % [ammo, trp_ammo], nose + Vector2(-105, 68), 10, MUTED, true)
-	if _pose.is_empty():
+	if _pose.is_empty() or tier < 2:
 		return
 	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
 	var ship_vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
@@ -323,7 +362,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var marker_bounds := Rect2(pad_l, 128, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - 150))
 	var beacon: Vector3 = _pose.beacon - _pose.position
-	if not beacon.is_zero_approx():
+	if tier >= 3 and not beacon.is_zero_approx():
 		var target := _project(beacon, marker_bounds, nose)
 		_marker(target, AMBER, "BEACON", false)
 	var vel_vec: Vector3 = _pose.relative_velocity
@@ -352,7 +391,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		var velocity := _project(vel_vec, marker_bounds, nose)
 		var pro_cap := "%s %.0f°" % [vel_label, pro_err] if (velocity.behind and ng.has("prograde_err_deg")) else vel_label
 		_marker(velocity, TEAL, pro_cap, true, "prograde")
-		if vel_vec.length() > 1.0:
+		if tier >= 3 and vel_vec.length() > 1.0:
 			var retro := _project(-vel_vec, marker_bounds, nose)
 			var ret_cap := "RETRO LOCK %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
 			_marker(retro, WARNING, ret_cap, true, "retrograde", ret_locked)
@@ -368,82 +407,86 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	var beacon_id := str(_snapshot.get("beacon_id", ""))
 	var lost_x := 258.0 if view.x >= 1100.0 else 140.0
-	var lost_y := 196.0
-	for tid in tracks:
-		var tr: Dictionary = tracks[tid]
-		var kind := str(tr.get("kind", ""))
-		if kind in ["ship", "hostile", "salvage", "berth"]:
-			if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
-				if (kind in ["ship", "hostile"]) and lost_y <= 250.0:
-					var bu: Array = tr.bearing_unit
-					var brg_deg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
-					var bcol := WARNING if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else AMBER
-					_label("%s BRG %03d° (%s)" % [str(tid).to_upper(), brg_deg, str(tr.get("emission_band", "IR"))], Vector2(lost_x, lost_y), 11, bcol, true)
-					lost_y += 15.0
-			elif tr.get("lost", false):
-				var is_occ := bool(tr.get("occluded", false))
-				if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 250.0:
-					_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)
-					lost_y += 15.0
-			else:
-				if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
-					continue
-				var p_raw: Array = tr.position_m
-				var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
-				var dir: Vector3 = p_g - _pose.position
-				if not dir.is_zero_approx():
-					var tproj := _project(dir, marker_bounds, nose)
-					var qual := str(tr.get("lock_quality", "LOCKED"))
-					var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
-					var prefix := "* " if str(tid) == selected_target_id else ""
-					_marker(tproj, col, "%s%s [%s]" % [prefix, str(tid).to_upper(), qual], false)
-					if str(tid) == selected_target_id:
-						var at_pt: Vector2 = tproj.at
-						if not tproj.edge:
-							var br := 16.0 if not bool(_snapshot.get("boresight_aligned", false)) else 13.0
-							var leg := 7.0
-							var bcol := _remap_color(INK)
-							var corners: Array[Vector2] = [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
-							for corner in corners:
-								var cp: Vector2 = at_pt + corner * br
-								draw_line(cp, cp - Vector2(corner.x * leg, 0.0), bcol, 1.8, true)
-								draw_line(cp, cp - Vector2(0.0, corner.y * leg), bcol, 1.8, true)
-						else:
-							var ptr_dir: Vector2 = (at_pt - nose).normalized()
-							var perp := Vector2(-ptr_dir.y, ptr_dir.x)
-							var tip: Vector2 = at_pt + ptr_dir * 8.0
-							_line([tip - ptr_dir * 10.0 + perp * 6.0, tip, tip - ptr_dir * 10.0 - perp * 6.0], col, 2.0)
-					if qual == "COARSE":
-						draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
-					if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
-						var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
-						var tp := _to_vec3(p_raw)
-						var t_flight := clampf((tp - ship_pos).length() / 6000.0, 0.0, 4.0)
-						var lead_sim := tp + (tv - ship_vel) * t_flight
-						var lead_g := _sim_to_godot_vec(lead_sim)
-						var lead_dir: Vector3 = lead_g - _pose.position
-						if not lead_dir.is_zero_approx():
-							var lproj := _project(lead_dir, marker_bounds, nose)
-							draw_line(tproj.at, lproj.at, Color(col.r, col.g, col.b, 0.45), 1.0, true)
-							draw_arc(lproj.at, 7.0, 0.0, TAU, 16, col, 1.4, true)
-	for cm_pos in _snapshot.get("countermeasures", []):
-		if cm_pos is Array and cm_pos.size() == 3:
-			var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
-			if not cm_dir.is_zero_approx():
-				var cproj := _project(cm_dir, marker_bounds, nose)
-				if not cproj.behind and not cproj.edge:
-					draw_circle(cproj.at, 4.0, AMBER)
+	var lost_y := 228.0 if not _shakedown_dict().is_empty() else 196.0
+	if tier >= 4:
+		for tid in tracks:
+			var tr: Dictionary = tracks[tid]
+			var kind := str(tr.get("kind", ""))
+			if kind in ["ship", "hostile", "salvage", "berth"]:
+				if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+					if (kind in ["ship", "hostile", "salvage"]) and lost_y <= 290.0:
+						var bu: Array = tr.bearing_unit
+						var brg_deg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
+						var bcol := WARNING if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else AMBER
+						_label("%s BRG %03d° (%s)" % [str(tid).to_upper(), brg_deg, str(tr.get("emission_band", "IR"))], Vector2(lost_x, lost_y), 11, bcol, true)
+						lost_y += 15.0
+				elif tr.get("lost", false):
+					var is_occ := bool(tr.get("occluded", false))
+					if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 290.0:
+						_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)
+						lost_y += 15.0
+				else:
+					if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
+						continue
+					var p_raw: Array = tr.position_m
+					var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
+					var dir: Vector3 = p_g - _pose.position
+					if not dir.is_zero_approx():
+						var tproj := _project(dir, marker_bounds, nose)
+						var qual := str(tr.get("lock_quality", "LOCKED"))
+						var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
+						var prefix := "* " if str(tid) == selected_target_id else ""
+						_marker(tproj, col, "%s%s [%s]" % [prefix, str(tid).to_upper(), qual], false)
+						if str(tid) == selected_target_id:
+							var at_pt: Vector2 = tproj.at
+							if not tproj.edge:
+								var br := 16.0 if not bool(_snapshot.get("boresight_aligned", false)) else 13.0
+								var leg := 7.0
+								var bcol := _remap_color(INK)
+								var corners: Array[Vector2] = [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+								for corner in corners:
+									var cp: Vector2 = at_pt + corner * br
+									draw_line(cp, cp - Vector2(corner.x * leg, 0.0), bcol, 1.8, true)
+									draw_line(cp, cp - Vector2(0.0, corner.y * leg), bcol, 1.8, true)
+							else:
+								var ptr_dir: Vector2 = (at_pt - nose).normalized()
+								var perp := Vector2(-ptr_dir.y, ptr_dir.x)
+								var tip: Vector2 = at_pt + ptr_dir * 8.0
+								_line([tip - ptr_dir * 10.0 + perp * 6.0, tip, tip - ptr_dir * 10.0 - perp * 6.0], col, 2.0)
+						if qual == "COARSE":
+							draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
+						if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
+							var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
+							var tp := _to_vec3(p_raw)
+							var t_flight := clampf((tp - ship_pos).length() / 6000.0, 0.0, 4.0)
+							var lead_sim := tp + (tv - ship_vel) * t_flight
+							var lead_g := _sim_to_godot_vec(lead_sim)
+							var lead_dir: Vector3 = lead_g - _pose.position
+							if not lead_dir.is_zero_approx():
+								var lproj := _project(lead_dir, marker_bounds, nose)
+								draw_line(tproj.at, lproj.at, Color(col.r, col.g, col.b, 0.45), 1.0, true)
+								draw_arc(lproj.at, 7.0, 0.0, TAU, 16, col, 1.4, true)
+		for cm_pos in _snapshot.get("countermeasures", []):
+			if cm_pos is Array and cm_pos.size() == 3:
+				var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
+				if not cm_dir.is_zero_approx():
+					var cproj := _project(cm_dir, marker_bounds, nose)
+					if not cproj.behind and not cproj.edge:
+						draw_circle(cproj.at, 4.0, AMBER)
 	if declutter_mode != "MINIMAL":
-		_draw_flip_burn_banner(view, nose)
-		_draw_braking_ladder(view, nose)
-		_draw_target_cpa(view, ship_pos, ship_vel, tracks)
-		_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
-	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
+		if tier >= 3:
+			_draw_flip_burn_banner(view, nose)
+			_draw_braking_ladder(view, nose)
+		if tier >= 4:
+			_draw_target_cpa(view, ship_pos, ship_vel, tracks)
+			_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
+	if tier >= 3 and (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
-	_draw_plotted_course_overlay(nose, marker_bounds, ship_pos)
+	if tier >= 3:
+		_draw_plotted_course_overlay(nose, marker_bounds, ship_pos)
 
 
-func _draw_flight_ladder_and_arcs(nose: Vector2) -> void:
+func _draw_flight_ladder_and_arcs(nose: Vector2, show_arcs: bool = true) -> void:
 	# Sprint 41 (ADR-045): Vector pitch/yaw horizon ladder, roll bank arc & curved radial throttle/thermal arcs
 	var roll_rad := deg_to_rad(float(_snapshot.get("roll_deg", 0.0)))
 	var pitch_deg := float(_snapshot.get("pitch_deg", 0.0))
@@ -480,6 +523,9 @@ func _draw_flight_ladder_and_arcs(nose: Vector2) -> void:
 	var bank_a := -PI * 0.5 + clampf(roll_rad, -PI * 0.25, PI * 0.25)
 	var bpt := nose + Vector2(cos(bank_a), sin(bank_a)) * (roll_r - 7.0)
 	draw_circle(bpt, 2.8, _remap_color(AMBER))
+
+	if not show_arcs:
+		return
 
 	# Curved flanking radial arcs: LEFT = main drive thrust (delivered/requested), RIGHT = drive thermal/heat
 	var arc_r := 104.0
@@ -692,7 +738,7 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
 	var x_in := 258.0 if view.x >= 1100.0 else 28.0
 	var alerts: Variant = _snapshot.get("alerts")
-	var y_al := 136.0
+	var y_al := 228.0 if not _shakedown_dict().is_empty() else 136.0
 	if alerts is Array:
 		var unread: Array = []
 		for a in alerts:
@@ -1137,6 +1183,97 @@ func _draw_tutorial_callout(width: float) -> void:
 	var hw := _mono.get_string_size(hotas_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 12.0
 	_round_panel(Rect2(x, by + 5.0, hw, 20.0), Color(0.12, 0.14, 0.28, 0.92), 4)
 	_label(hotas_txt, Vector2(x + 6.0, by + 19.0), 10, LAVENDER, true)
+
+
+func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
+	# Sprint 48 (ADR-052): Mission 0 Commissioning Progress Strip (M0.1..M0.12) + Reactive Coaching Toast
+	var strip_w := clampf(width - 660.0, 560.0, 740.0)
+	var bx := (width - strip_w) * 0.5
+	var by := 96.0
+	var bh := 64.0
+	var box := Rect2(bx, by, strip_w, bh)
+	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.0055)
+	_round_panel(box, PANEL, 8)
+	var border_col := _remap_color(TEAL).lerp(_remap_color(AMBER), pulse * 0.45)
+	draw_rect(box, Color(border_col.r, border_col.g, border_col.b, 0.78), false, 1.4)
+
+	# Row 1: 12 compact gate certification badges + HUD TIER / MODE badge
+	var statuses: Dictionary = shk.get("statuses", {}) if shk.get("statuses") is Dictionary else {}
+	var active_gid := str(shk.get("gate_id", "M0.1"))
+	var tier := _hud_tier()
+	var mode_s := str(shk.get("mode", "CADET")).to_upper()
+	var badge_x := bx + 10.0
+	var badge_y := by + 6.0
+	var badge_w := 30.0
+	for i in range(1, 13):
+		var gid := "M0.%d" % i
+		var st := str(statuses.get(gid, "PENDING"))
+		var is_act := (gid == active_gid)
+		var bg := Color(0.08, 0.12, 0.20, 0.78)
+		var fg := MUTED
+		var mark := "%02d" % i
+		if st == "CERTIFIED":
+			bg = Color(0.08, 0.28, 0.20, 0.92)
+			fg = EMERALD
+			mark = "✓%d" % i
+		elif st == "SKIPPED":
+			bg = Color(0.14, 0.16, 0.24, 0.85)
+			fg = LAVENDER
+			mark = "»%d" % i
+		elif is_act or st == "ACTIVE":
+			bg = Color(0.26, 0.18, 0.08, 0.95)
+			fg = AMBER
+			mark = "●%d" % i
+		var br := Rect2(badge_x, badge_y, badge_w, 15.0)
+		_round_panel(br, bg, 3)
+		if is_act:
+			draw_rect(br, _remap_color(AMBER), false, 1.0)
+		_label(mark, Vector2(badge_x + 4.0, badge_y + 11.0), 9, fg, true)
+		badge_x += badge_w + 2.5
+
+	var tier_txt := "HUD T%d/5 · %s" % [tier, mode_s]
+	var tw := _mono.get_string_size(tier_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	_round_panel(Rect2(box.end.x - tw - 18.0, badge_y, tw + 10.0, 15.0), Color(0.09, 0.16, 0.26, 0.92), 3)
+	_label(tier_txt, Vector2(box.end.x - tw - 13.0, badge_y + 11.0), 9, TEAL, true)
+
+	# Progress track bar
+	var prog := clampf(float(shk.get("progress", 0.0)), 0.0, 1.0)
+	var bar_r := Rect2(bx + 10.0, by + 24.0, strip_w - 20.0, 3.0)
+	draw_rect(bar_r, Color(0.12, 0.18, 0.28, 0.85), true)
+	if prog > 0.005:
+		draw_rect(Rect2(bar_r.position, Vector2(bar_r.size.x * prog, bar_r.size.y)), _remap_color(EMERALD if prog >= 0.95 else TEAL), true)
+
+	# Row 2: Gate title + live telemetry progress detail
+	var gtitle := "%s · %s" % [active_gid, str(shk.get("gate_title", ""))]
+	var detail := str(shk.get("progress_detail", ""))
+	var assist_m := str(_snapshot.get("assist_mode", "MANUAL"))
+	if assist_m != "MANUAL":
+		detail = "ASSIST:%s · %s" % [assist_m, detail]
+	var det_w := minf(strip_w * 0.50, _mono.get_string_size(detail, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 6.0)
+	_label(gtitle, Vector2(bx + 10.0, by + 40.0), 11, INK, true, strip_w - det_w - 26.0)
+	_label(detail, Vector2(box.end.x - det_w - 10.0, by + 40.0), 10, TEAL, true, det_w)
+
+	# Row 3: Contextual action line (auto-switched for HOTAS vs Keyboard)
+	var guide: Dictionary = shk.get("guide", {}) if shk.get("guide") is Dictionary else {}
+	var act_txt := str(guide.get("action_hotas" if _local.source == "HOTAS" else "action_kb", ""))
+	if not act_txt.is_empty():
+		var prefix := "VKB: " if _local.source == "HOTAS" else "ACTION: "
+		_label(prefix + act_txt, Vector2(bx + 10.0, by + 56.0), 10, AMBER, true, strip_w - 20.0)
+
+	# Reactive Coaching Toast cleanly beneath the Shakedown Controls Bar (y = 192)
+	var coach_v: Variant = shk.get("coaching")
+	if coach_v is Dictionary:
+		var coach: Dictionary = coach_v
+		var sev := str(coach.get("severity", "INFO")).to_upper()
+		var ctxt := "[COACH] %s" % str(coach.get("text", ""))
+		var ccol := ALERT_RED if sev == "CRITICAL" else (WARNING if sev in ["WARNING", "CAUTION"] else TEAL)
+		var cw := minf(strip_w, _mono.get_string_size(ctxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 28.0)
+		var cx := (width - cw) * 0.5
+		var cy := 192.0
+		var cbox := Rect2(cx, cy, cw, 24.0)
+		_round_panel(cbox, Color(0.06, 0.04, 0.05, 0.92) if sev != "INFO" else PANEL, 6)
+		draw_rect(cbox, _remap_color(ccol), false, 1.4)
+		_label(ctxt, Vector2(cx + 12.0, cy + 16.0), 10, ccol, true, cw - 24.0)
 
 
 func _control_panel(at: Vector2, width: float) -> void:

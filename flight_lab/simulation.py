@@ -11,10 +11,12 @@ from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
 from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .narrative import NarrativeDirector
+from .nav_guidance import compute_nav_guidance
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .sandbox import LivingBeltSandbox
 from .scenarios import load_scenario
 from .sensors import ship_emission
+from .shakedown import ShakedownDirector
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
 from .subsystems import SubsystemSet
 from .tether import VALID_TRANSFER_RESOURCES, step_umbilical_transfer
@@ -78,6 +80,7 @@ class Simulation:
         self.transfer_completed_count = 0
         self.fleet_c2 = FleetC2Manager()
         self.narrative = NarrativeDirector(self.manifest)
+        self.shakedown = ShakedownDirector() if self.manifest["objective"]["type"] == "ship_shakedown" else None
 
         ship_cfgs = self.manifest.get("ships") or [dict(self.manifest["ship"], id=self.manifest["ship"].get("id", "lab_ship"), faction="alpha")]
         self.ships = {}
@@ -382,6 +385,8 @@ class Simulation:
         return None
 
     def primary_target_id(self, ship):
+        if self.shakedown is not None:
+            return self.shakedown.active_target_id
         obj = self.manifest["objective"]
         otype = obj["type"]
         if otype == "dock_or_abort":
@@ -1425,6 +1430,41 @@ class Simulation:
                 )
                 if err and ack:
                     ack.update(status="denied", reason=err)
+            elif kind == "shakedown":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                s_act = str(act.get("action", "")).lower()
+                if s_act == "hud_reset":
+                    ship.systems.hud_bus_online = True
+                    ship.add_alert(self.tick, "INFO", "hud_restored", "Primary HUD bus restored online")
+                    events.append(ship.event(self.tick, "engineering_change", session=act["session"], extra={"action": "hud_reset"}))
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": "HUD BUS ONLINE"}))
+                elif self.shakedown is None:
+                    if ack: ack.update(status="denied", reason="not_shakedown")
+                elif s_act == "skip_gate":
+                    skipped = self.shakedown.skip_gate(ship, self.tick)
+                    ship.add_alert(self.tick, "INFO", "shakedown_skip", f"Shakedown gate {skipped} skipped -> {self.shakedown.active_gate['id']}")
+                    events.append(ship.event(self.tick, "shakedown_action", session=act["session"], extra={"action": "skip_gate", "gate_id": skipped}))
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": f"SHAKEDOWN SKIPPED {skipped} -> {self.shakedown.active_gate['id']}"}))
+                elif s_act == "replay_gate":
+                    replayed = self.shakedown.replay_gate(ship, self.tick)
+                    ship.add_alert(self.tick, "INFO", "shakedown_replay", f"Shakedown gate {replayed} reset for replay")
+                    events.append(ship.event(self.tick, "shakedown_action", session=act["session"], extra={"action": "replay_gate", "gate_id": replayed}))
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": f"SHAKEDOWN REPLAY {replayed}"}))
+                elif s_act == "ack_cal":
+                    self.shakedown.ack_calibration()
+                    events.append(ship.event(self.tick, "shakedown_action", session=act["session"], extra={"action": "ack_cal", "gate_id": self.shakedown.active_gate["id"]}))
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": "SHAKEDOWN OPTICS CALIBRATION ACKNOWLEDGED"}))
+                elif s_act == "set_mode":
+                    try:
+                        new_mode = self.shakedown.set_mode(act.get("mode", "CADET"))
+                    except ValueError as err:
+                        if ack: ack.update(status="denied", reason=str(err))
+                    else:
+                        ship.add_alert(self.tick, "INFO", "shakedown_mode", f"Shakedown mode -> {new_mode} (HUD TIER {self.shakedown.hud_tier()})")
+                        events.append(ship.event(self.tick, "shakedown_action", session=act["session"], extra={"action": "set_mode", "mode": new_mode}))
+                        events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": f"SHAKEDOWN MODE -> {new_mode} (HUD TIER {self.shakedown.hud_tier()})"}))
+                else:
+                    if ack: ack.update(status="denied", reason="unknown_shakedown_action")
             elif kind == "seat_claimed":
                 c_seat = act["seat"]
                 prior = ship.watch_officers.on_human_claim(c_seat)
@@ -1852,6 +1892,26 @@ class Simulation:
                 self.outcome = "DRAW"
         elif otype == "campaign_mission":
             self._evaluate_campaign_mission(obj, p_ship)
+        elif otype == "ship_shakedown" and self.shakedown is not None:
+            tgt_id = self.shakedown.active_target_id
+            tc = self._find_contact(tgt_id)
+            t_pos = tuple(tc["position_m"]) if tc is not None else ZERO
+            t_vel = tuple(tc.get("velocity_mps", ZERO)) if tc is not None else ZERO
+            ng = compute_nav_guidance(
+                p_ship.motion,
+                p_ship.systems,
+                t_pos,
+                t_vel,
+                p_ship.tracks,
+                delivered=p_ship.delivered,
+                docked=bool(p_ship.docking.latched),
+                dt=DT,
+                target_id=tgt_id,
+            )
+            self.shakedown.step(self.tick, p_ship, self.contacts, ng, events)
+            if self.shakedown.completed:
+                self.finished = True
+                self.outcome = "CERTIFIED"
 
         if self.finished:
             self.debrief = {
@@ -1925,6 +1985,8 @@ class Simulation:
         ckpt["difficulty"] = self.difficulty
         if self.sandbox is not None:
             ckpt["sandbox"] = self.sandbox.export_state()
+        if self.shakedown is not None:
+            ckpt["shakedown"] = self.shakedown.export_state()
         return ckpt
 
     @classmethod
@@ -1999,6 +2061,8 @@ class Simulation:
         sim.transfer_completed_count = int(data.get("transfer_completed_count", 0))
         if sim.sandbox is not None and isinstance(data.get("sandbox"), dict):
             sim.sandbox.restore_state(data["sandbox"])
+        if sim.shakedown is not None and isinstance(data.get("shakedown"), dict):
+            sim.shakedown.restore_state(data["shakedown"])
         if data.get("ships"):
             for sid, sdata in data["ships"].items():
                 if sid in sim.ships:

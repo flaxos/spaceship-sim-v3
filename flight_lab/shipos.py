@@ -15,7 +15,8 @@ HELP_TEXT = (
     "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
     "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
-    "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id>"
+    "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id> | "
+    "hud <on|reset> | shakedown <skip|replay|cal|mode> [cadet|qualified|veteran]"
 )
 
 
@@ -192,6 +193,19 @@ def parse_line(line):
         return ("engineering", {"action": "bank_state", "params": {"bank": args[0].lower(), "state": args[1].lower()}}, "engineering")
     if cmd == "breaker" and len(args) == 2:
         return ("engineering", {"action": "breaker", "params": {"target": args[0].lower(), "state": args[1].lower()}}, "engineering")
+    if cmd == "hud" and len(args) == 1 and args[0].lower() in ("on", "reset"):
+        return ("shakedown", {"action": "hud_reset", "mode": None}, None)
+    if cmd == "shakedown" and 1 <= len(args) <= 2:
+        sub_c = args[0].lower()
+        if sub_c == "skip" and len(args) == 1:
+            return ("shakedown", {"action": "skip_gate", "mode": None}, None)
+        if sub_c == "replay" and len(args) == 1:
+            return ("shakedown", {"action": "replay_gate", "mode": None}, None)
+        if sub_c == "cal" and len(args) == 1:
+            return ("shakedown", {"action": "ack_cal", "mode": None}, None)
+        if sub_c == "mode" and len(args) == 2 and args[1].upper() in ("CADET", "QUALIFIED", "VETERAN"):
+            return ("shakedown", {"action": "set_mode", "mode": args[1].upper()}, None)
+        raise ValueError("invalid_shipos_args")
     if cmd == "overdrive" and len(args) == 1:
         val = {"on": True, "off": False}.get(args[0].lower())
         if val is None:

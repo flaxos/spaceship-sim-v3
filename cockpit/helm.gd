@@ -51,6 +51,10 @@ var _embedded_err_path := ""
 var _embedded_launch_started_us := 0
 var _last_launch_cfg: Dictionary = {}
 var _dock_btns: Dictionary = {}
+var _shakedown_bar: HBoxContainer
+var _shakedown_cal_btn: Button
+var _shakedown_mode_btn: Button
+var _last_hud_tier := 5
 var _cic_panels_enabled := true
 var _key_script: RefCounted
 var _trace_file: FileAccess
@@ -336,6 +340,45 @@ func _ready() -> void:
 	)
 	_cic_dock.add_child(_cut_guard)
 	shipos_layer.add_child(_cic_dock)
+
+	_shakedown_bar = HBoxContainer.new()
+	_shakedown_bar.visible = false
+	_shakedown_bar.add_theme_constant_override("separation", 6)
+	_shakedown_bar.theme = ExpanseTheme.build_theme()
+	_shakedown_cal_btn = Button.new()
+	_shakedown_cal_btn.text = "ACK OPTICS CAL"
+	_shakedown_cal_btn.focus_mode = Control.FOCUS_NONE
+	_shakedown_cal_btn.add_theme_font_size_override("font_size", 10)
+	_shakedown_cal_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_shakedown_cal_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "ack_cal"}, _key_id))
+	_shakedown_bar.add_child(_shakedown_cal_btn)
+	var skip_btn := Button.new()
+	skip_btn.text = "SKIP GATE"
+	skip_btn.focus_mode = Control.FOCUS_NONE
+	skip_btn.add_theme_font_size_override("font_size", 10)
+	skip_btn.add_theme_color_override("font_color", Color("ffb275"))
+	skip_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "skip_gate"}, _key_id))
+	_shakedown_bar.add_child(skip_btn)
+	var replay_btn := Button.new()
+	replay_btn.text = "REPLAY GATE"
+	replay_btn.focus_mode = Control.FOCUS_NONE
+	replay_btn.add_theme_font_size_override("font_size", 10)
+	replay_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	replay_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "replay_gate"}, _key_id))
+	_shakedown_bar.add_child(replay_btn)
+	_shakedown_mode_btn = Button.new()
+	_shakedown_mode_btn.text = "MODE: CADET"
+	_shakedown_mode_btn.focus_mode = Control.FOCUS_NONE
+	_shakedown_mode_btn.add_theme_font_size_override("font_size", 10)
+	_shakedown_mode_btn.add_theme_color_override("font_color", Color("b3a1de"))
+	_shakedown_mode_btn.pressed.connect(func() -> void:
+		var shk_v: Variant = _buffer.latest.get("shakedown")
+		var cur_m := str((shk_v as Dictionary).get("mode", "CADET")).to_upper() if shk_v is Dictionary else "CADET"
+		var next_m := "QUALIFIED" if cur_m == "CADET" else ("VETERAN" if cur_m == "QUALIFIED" else "CADET")
+		_send("shakedown", {"action": "set_mode", "mode": next_m}, _key_id)
+	)
+	_shakedown_bar.add_child(_shakedown_mode_btn)
+	shipos_layer.add_child(_shakedown_bar)
 	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
@@ -1030,6 +1073,13 @@ func _capture(path: String) -> void:
 		image.save_png(path)
 
 
+func _shakedown_hud_tier() -> int:
+	var shk_v: Variant = _buffer.latest.get("shakedown")
+	if shk_v is Dictionary:
+		return clampi(int((shk_v as Dictionary).get("hud_tier", 5)), 0, 5)
+	return 5
+
+
 func _layout_cic_panels() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	if vp.x <= 1.0 or vp.y <= 1.0:
@@ -1045,7 +1095,8 @@ func _layout_cic_panels() -> void:
 	elif _command != null and _command.visible:
 		active_drawer_sz = _command.get_combined_minimum_size()
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
-	var cic_right_vis: bool = _cic_panels_enabled or right_drawer_open
+	var tier := _shakedown_hud_tier()
+	var cic_right_vis: bool = (_cic_panels_enabled and tier >= 4) or right_drawer_open
 	var dock_w := _cic_dock.get_combined_minimum_size().x if _cic_dock != null else 540.0
 	var layout := LayoutRails.compute_layout(vp, {
 		"declutter_mode": declutter,
@@ -1090,6 +1141,9 @@ func _layout_cic_panels() -> void:
 		_replay_theatre.position = (layout["replay_theatre"] as Rect2).position
 	if _cic_dock != null:
 		_cic_dock.position = (layout["cic_dock"] as Rect2).position
+	if _shakedown_bar != null:
+		var ssz := _shakedown_bar.get_combined_minimum_size()
+		_shakedown_bar.position = Vector2((vp.x - ssz.x) * 0.5, 164.0)
 
 
 func _animate_drawer(panel: Control, show_panel: bool, slide_dx: float = 24.0) -> void:
@@ -1143,12 +1197,16 @@ func _sync_cic_panels() -> void:
 	var lobby_open := _lobby != null and _lobby.visible
 	var holo_open := _cic_holotable != null and _cic_holotable.visible
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	var tier := _shakedown_hud_tier()
+	if tier != _last_hud_tier:
+		_last_hud_tier = tier
+		_layout_cic_panels()
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
-	_helm_nav.visible = show_wings and not _buffer.latest.is_empty()
-	_helm_plot.visible = show_wings and not right_drawer_open and not _buffer.latest.is_empty()
+	_helm_nav.visible = show_wings and tier >= 1 and not _buffer.latest.is_empty()
+	_helm_plot.visible = show_wings and tier >= 4 and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:
 		var shipos_open := _shipos != null and _shipos.visible
-		var show_scope: bool = (_station == "helm") and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
+		var show_scope: bool = (_station == "helm") and tier >= 4 and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
 		_dock_scope.visible = show_scope
 		if show_scope:
 			_dock_scope.update_scope(_buffer.latest)
@@ -1156,9 +1214,22 @@ func _sync_cic_panels() -> void:
 		var shipos_open2 := _shipos != null and _shipos.visible
 		if not _buffer.latest.is_empty():
 			_orientation_pip.update_state(_buffer.latest)
-		var show_pip: bool = (_station == "helm") and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
+		var show_pip: bool = (_station == "helm") and tier >= 2 and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
 		_orientation_pip.visible = show_pip
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	if _shakedown_bar != null:
+		var shk_v: Variant = _buffer.latest.get("shakedown")
+		var show_shk := (_station == "helm") and hud_online and not lobby_open and not holo_open and not _buffer.latest.is_empty() and not bool(_buffer.latest.get("finished", false)) and (shk_v is Dictionary)
+		_shakedown_bar.visible = show_shk
+		if show_shk:
+			var shk_d: Dictionary = shk_v
+			if _shakedown_cal_btn != null:
+				_shakedown_cal_btn.visible = (str(shk_d.get("gate_id", "")) == "M0.2")
+			if _shakedown_mode_btn != null:
+				_shakedown_mode_btn.text = "MODE: %s" % str(shk_d.get("mode", "CADET")).to_upper()
+			var vp_w := get_viewport().get_visible_rect().size.x
+			var ssz := _shakedown_bar.get_combined_minimum_size()
+			_shakedown_bar.position = Vector2((vp_w - ssz.x) * 0.5, 164.0)
 	var hail_waiting: bool = not _buffer.latest.is_empty() and _buffer.latest.get("active_hail", null) != null
 	for tag in _dock_btns:
 		var b: Button = _dock_btns[tag]
@@ -1284,7 +1355,7 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 	for ctrl in [
 		_shipos, _engineering, _ops, _command, _comms, _lobby,
 		_helm_nav, _helm_plot, _orientation_pip, _cic_holotable,
-		_calibration, _replay_theatre, _cic_dock, _main_menu, _pause_menu,
+		_calibration, _replay_theatre, _cic_dock, _shakedown_bar, _main_menu, _pause_menu,
 	]:
 		if ctrl != null:
 			(ctrl as Control).theme = shared_theme
@@ -1307,6 +1378,9 @@ func _toggle_holotable() -> void:
 	if _cic_holotable == null:
 		return
 	var next_vis := not _cic_holotable.visible
+	if next_vis and _shakedown_hud_tier() < 4:
+		_notify("CIC 3D HOLOTABLE unlocks at M0.8 (TIER 4) · Switch MODE to QUALIFIED to unlock early", 2_000_000)
+		return
 	if next_vis:
 		for other in [_ops, _engineering, _command, _comms, _shipos]:
 			if other != null:
@@ -1420,7 +1494,7 @@ func _return_to_main_menu() -> void:
 	_seen_link = false
 	_stale = false
 	_wait_for_cut = false
-	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _replay_theatre]:
+	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _replay_theatre]:
 		if pnl != null:
 			(pnl as Control).visible = false
 	if _main_menu != null:

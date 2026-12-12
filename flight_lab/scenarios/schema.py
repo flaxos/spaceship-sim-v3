@@ -18,6 +18,7 @@ VALID_OBJECTIVES = frozenset({
     "fleet_coop",
     "fleet_skirmish",
     "campaign_mission",
+    "ship_shakedown",
 })
 
 
@@ -152,6 +153,9 @@ def validate_manifest(data):
     if obj["type"] == "fleet_skirmish":
         if len(ship_ids) < 2 or len(factions) < 2:
             raise ValueError("fleet_skirmish requires opposing ship factions")
+    if obj["type"] == "ship_shakedown":
+        if berth is None or obj.get("berth_id") not in contact_ids or obj.get("target_id") not in contact_ids:
+            raise ValueError("ship_shakedown requires valid berth, berth_id, and target_id in contacts")
     if obj["type"] == "campaign_mission":
         vcs = obj.get("victory_conditions")
         if not isinstance(vcs, list) or not vcs:

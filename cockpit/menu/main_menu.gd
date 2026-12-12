@@ -35,7 +35,8 @@ const CAMPAIGN_LIST := [
 ]
 
 const SKIRMISH_LIST := [
-	["tutorial_01", "Training Drill · First Cold Launch & Beacon"],
+	["shakedown_00", "Mission 0 · Ship Shakedown (12-Gate Commissioning)"],
+	["tutorial_01", "Training Drill · First Cold Launch & Beacon (5-Min Quick)"],
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
 	["last_berth_01", "Crew Drill · Degraded Bank Docking"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
@@ -63,6 +64,7 @@ const SCENARIO_DEFAULT_HULL := {
 	"campaign_m13": "corvette_escort",
 	"campaign_m14": "corvette_escort",
 	"sector_sandbox_v2": "corvette_escort",
+	"shakedown_00": "corvette_escort",
 	"tutorial_01": "lab_courier",
 	"flight_lab_02": "lab_courier",
 	"last_berth_01": "lab_courier",
@@ -619,7 +621,7 @@ func select_tab(tab: String) -> void:
 		_selected_scenario = "campaign_m01"
 		_populate_list(CAMPAIGN_LIST)
 	elif _active_tab == "skirmish":
-		_selected_scenario = "tutorial_01"
+		_selected_scenario = "shakedown_00"
 		_populate_list(SKIRMISH_LIST)
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"

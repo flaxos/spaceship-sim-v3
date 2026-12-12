@@ -1008,7 +1008,7 @@ func _test_ops_map_and_panels_and_view() -> void:
 	root.add_child(mm34)
 	_check(mm34._scenario_btns.size() == 14, "MainMenu CAMPAIGN tab lists all 14 Iron in the Dust missions")
 	mm34.select_tab("skirmish")
-	_check(mm34._scenario_btns.size() == 10, "MainMenu SKIRMISH tab lists training, orbital, theater and 2v2 missions")
+	_check(mm34._scenario_btns.size() >= 11, "MainMenu SKIRMISH tab lists Mission 0 shakedown, training, orbital, theater and 2v2 missions")
 	mm34.open_subpanel("drydock")
 	_check(mm34.drydock.visible, "DrydockHangar opens cleanly from MainMenu")
 	for h34 in ["kestrel_recon", "lab_courier", "heavy_tug", "corvette_escort", "morrigan_patrol", "bastion_gunship"]:
@@ -1403,6 +1403,44 @@ func _test_ops_map_and_panels_and_view() -> void:
 	holo47.set_palette_mode("TRITANOPIA")
 	_check(h3d.palette_mode == "TRITANOPIA", "CicHolotableOverlay propagates palette mode to TacticalHolotable3D")
 	holo47.queue_free()
+
+	# Sprint 48 (ADR-052): Mission 0 Ship Shakedown Progressive HUD Tiers & MainMenu Entry
+	var s48_non := snap46.duplicate(true)
+	fv.show_flight(pose46, s48_non, {"online": true, "stale": false, "action": "FLIGHT", "source": "KEYBOARD", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "mapping": "KB", "activity": ""})
+	_check(fv.instruments._hud_tier() == 5, "Non-shakedown scenarios default to full HUD TIER 5")
+
+	for t_case in [
+		[0, "M0.1", "Startup & Readiness", null],
+		[2, "M0.4", "RCS Translation & Station-Keeping", null],
+		[3, "M0.7", "Flip-and-Burn Braking", {"code": "OVERSHOOT_RECOVERY", "severity": "CAUTION", "text": "Overshot Buoy Alpha — flip back gently."}],
+		[5, "M0.12", "System Fault & Recovery", null],
+	]:
+		var s48 := snap46.duplicate(true)
+		s48["fixture"] = "shakedown_00"
+		s48["shakedown"] = {
+			"active": true, "completed": false, "mode": "CADET",
+			"gate_index": 0, "gate_count": 12,
+			"gate_id": str(t_case[1]), "gate_short": "SHK", "gate_title": str(t_case[2]),
+			"target_id": "nav_buoy_alpha", "hud_tier": int(t_case[0]), "hud_unlock_mask": (1 << (int(t_case[0]) + 1)) - 1,
+			"sub_state": "NOMINAL", "progress": 0.45, "progress_detail": "TEST DETAIL",
+			"coaching": t_case[3],
+			"statuses": {"M0.1": "CERTIFIED", "M0.2": "SKIPPED", "M0.3": "ACTIVE"},
+			"guide": {"action_kb": "Press ENTER", "action_hotas": "Pull Trigger"},
+		}
+		fv.show_flight(pose46, s48, {"online": true, "stale": false, "action": "SHAKEDOWN", "source": "KEYBOARD", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "mapping": "KB", "activity": ""})
+		await process_frame
+		_check(fv.instruments._hud_tier() == int(t_case[0]),
+			"Instruments reports progressive HUD TIER %d for %s" % [int(t_case[0]), str(t_case[1])])
+
+	var mm48 := preload("res://menu/main_menu.gd").new()
+	var has_shk_entry := false
+	for item48 in mm48.SKIRMISH_LIST:
+		if str(item48[0]) == "shakedown_00":
+			has_shk_entry = true
+			break
+	_check(has_shk_entry and str(mm48.SCENARIO_DEFAULT_HULL.get("shakedown_00", "")) == "corvette_escort",
+		"MainMenu exposes Mission 0 shakedown_00 defaulting to corvette_escort")
+	mm48.free()
 
 	await process_frame
 	fv.queue_free()

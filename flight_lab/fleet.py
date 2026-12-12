@@ -1397,6 +1397,8 @@ class ShipActor:
             snap.update(world.narrative.snapshot_for(self))
         if getattr(world, "sandbox", None) is not None:
             snap.update(world.sandbox.snapshot_dict())
+        if getattr(world, "shakedown", None) is not None:
+            snap["shakedown"] = world.shakedown.snapshot_dict()
         if hasattr(world, "difficulty"):
             snap["difficulty"] = str(world.difficulty)
         snap.update(self.systems.snapshot_dict())

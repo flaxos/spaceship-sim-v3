@@ -278,6 +278,14 @@ class StationManager:
                 actions.append({"kind": "lobby_ready", "session": session, "seq": msg["seq"], "ready": bool(msg["ready"])})
                 continue
 
+            if kind == "shakedown":
+                ack.update(status="accepted", reason="shakedown")
+                actions.append({
+                    "kind": "shakedown", "session": session, "seq": msg["seq"],
+                    "action": str(msg["action"]), "mode": msg.get("mode"),
+                })
+                continue
+
             if kind == "alert_ack":
                 if not self.held_seats(session):
                     ack["reason"] = "unowned"
@@ -588,6 +596,11 @@ class StationManager:
             else:
                 ack.update(status="accepted", reason="hail_reply")
                 actions.append({"kind": "hail_reply", "session": session, "seq": msg["seq"], "seat": allowed_seat, **params})
+            return
+
+        if cmd_kind == "shakedown":
+            ack.update(status="accepted", reason="shakedown")
+            actions.append({"kind": "shakedown", "session": session, "seq": msg["seq"], **params})
             return
 
         if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):
