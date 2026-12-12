@@ -1,0 +1,15 @@
+Bundled SIL Open Font License 1.1 (OFL-1.1) Fonts
+==================================================
+
+1. Quicksand (Quicksand-Regular.ttf, Quicksand-Medium.ttf, Quicksand-Bold.ttf)
+   Copyright (c) 2011 The Quicksand Project Authors
+   License: SIL Open Font License, Version 1.1 (OFL-1.1)
+   Source: https://fonts.google.com/specimen/Quicksand/
+
+2. Noto Sans Mono (NotoSansMono-Regular.ttf, NotoSansMono-Bold.ttf)
+   Copyright (c) 2010-2020 Google LLC
+   License: SIL Open Font License, Version 1.1 (OFL-1.1)
+   Source: https://github.com/googlei18n/noto-fonts
+
+Both font families are redistributed unmodified under the SIL Open Font
+License Version 1.1 (https://openfontlicense.org/).

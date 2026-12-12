@@ -1127,5 +1127,23 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(float(fv._mfd_glass_mat.get_shader_parameter("alert_strength")) > 0.4,
 		"Condition RED shifts curved MFD glass anti-glare alert glint")
 
+	# Sprint 40 (ADR-044): Expanse Tactile Glass theme, MSDF OFL fonts, 40 SVG icons & synchronized palettes
+	var ExpanseTheme40 := preload("res://theme/expanse_theme.gd")
+	var ExpanseTokens40 := preload("res://theme/expanse_tokens.gd")
+	_check(ExpanseTokens40.is_complete(), "ExpanseTokens defines complete keys for DEFAULT, HIGH_CONTRAST and TRITANOPIA")
+	var df40: FontFile = ExpanseTheme40.display_bold()
+	var mf40: FontFile = ExpanseTheme40.mono_font()
+	_check(df40 != null and df40.multichannel_signed_distance_field, "Display OFL font loads with MSDF enabled")
+	_check(mf40 != null and mf40.multichannel_signed_distance_field, "Tabular mono OFL font loads with MSDF enabled")
+	_check(fv.instruments._font == df40 and fv.instruments._mono == mf40, "Instruments HUD uses shared MSDF OFL fonts")
+	for ic_name in ["railgun", "torpedo", "pdc_arc", "reactor", "breach_vac", "vkb_stick", "vision_fow"]:
+		var ic_tex: Texture2D = ExpanseTheme40.icon(ic_name, 1.0)
+		_check(ic_tex != null and ic_tex.get_width() >= 24, "SVG vector icon loads cleanly: " + ic_name)
+	for pm40 in ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]:
+		var th40: Theme = ExpanseTheme40.build_theme(pm40, 1.1)
+		_check(th40 != null and th40.default_font != null, "ExpanseTheme builds unified Theme for " + pm40)
+	var gmat40: ShaderMaterial = ExpanseTheme40.make_glass_material(Color("5fd4e8"), "DEFAULT")
+	_check(gmat40 != null and gmat40.shader != null, "ui_glass_panel.gdshader loads cleanly")
+
 	await process_frame
 	fv.queue_free()

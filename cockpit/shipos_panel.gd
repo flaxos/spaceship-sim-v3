@@ -1,5 +1,7 @@
 extends PanelContainer
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+
 signal command_submitted(line: String)
 signal chat_submitted(text: String)
 signal draft_requested(line: String)
@@ -18,13 +20,8 @@ var _last_chat_id := 0
 func _ready() -> void:
 	visible = false
 	custom_minimum_size = Vector2(560, 300)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.024, 0.039, 0.071, 0.96)
-	style.border_color = Color("ffb275")
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(12)
-	style.set_content_margin_all(12)
-	add_theme_stylebox_override("panel", style)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", "DEFAULT", 10, 2)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 8)

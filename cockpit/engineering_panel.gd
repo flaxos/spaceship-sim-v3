@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const EngMeters = preload("res://eng_meters.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const LOADOUT_CYCLE := ["standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"]
 
 signal seat_toggle_requested(seat: String, claim: bool)
@@ -48,13 +49,8 @@ var _umb_partner := ""
 func _ready() -> void:
 	visible = false
 	custom_minimum_size = Vector2(700, 424)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
-	style.border_color = Color("8de4dd")
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(12)
-	style.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", style)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "accent_teal", "DEFAULT", 8, 2)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

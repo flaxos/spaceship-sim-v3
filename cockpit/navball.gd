@@ -1,6 +1,7 @@
 extends Control
 
 const Frame = preload("res://frame.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const BG := Color(0.020, 0.033, 0.062, 0.96)
 const RING := Color(0.24, 0.36, 0.52, 0.85)
@@ -23,12 +24,8 @@ var _mono: Font
 func _ready() -> void:
 	custom_minimum_size = Vector2(188, 188)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var f := SystemFont.new()
-	f.font_names = PackedStringArray(["DejaVu Sans", "Liberation Sans"])
-	_font = f
-	var m := SystemFont.new()
-	m.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
-	_mono = m
+	_font = ExpanseTheme.display_bold()
+	_mono = ExpanseTheme.mono_font()
 
 
 func update_state(snapshot: Dictionary, selected_target_id: String = "") -> void:

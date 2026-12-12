@@ -2,6 +2,8 @@ extends PanelContainer
 ## Sprint 31 In-Bridge Narrative Comms & Black-Box Drawer (`F2` / `[COM]`).
 ## Strict FOCUS_NONE across all interactive controls so flight keys never get captured.
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+
 signal hail_reply_requested(hail_id: String, choice_id: String)
 
 var _hdr_lbl: Label
@@ -23,13 +25,8 @@ var _rep_lbl: Label
 func _init() -> void:
 	custom_minimum_size = Vector2(416, 336)
 	focus_mode = Control.FOCUS_NONE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.04, 0.06, 0.11, 0.94)
-	sb.border_color = Color("5fd4e8")
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(5)
-	sb.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", sb)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "border_focus", "DEFAULT", 8, 1)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

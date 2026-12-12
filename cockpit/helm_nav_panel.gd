@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const Navball = preload("res://navball.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal heading_requested(heading_deg: float, pitch_deg: float, roll_deg: float)
 signal assist_preset_requested(mode: String, target_id: Variant)
@@ -26,13 +27,8 @@ var _last_sig := ""
 
 func _ready() -> void:
 	custom_minimum_size = Vector2(226, 396)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.025, 0.040, 0.074, 0.94)
-	style.border_color = Color("3a5378")
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(10)
-	style.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", style)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "border_muted", "DEFAULT", 8, 1)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

@@ -4,6 +4,7 @@ extends Control
 signal settings_changed(cfg: Dictionary)
 signal closed
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const SETTINGS_PATH := "user://ui_settings.json"
 const GRAPHICS_TIERS := ["high", "ultra", "compat"]
 const PALETTES := ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]
@@ -50,13 +51,8 @@ func _ready() -> void:
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(680, 480)
 	card.focus_mode = Control.FOCUS_NONE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.032, 0.05, 0.088, 0.96)
-	sb.border_color = Color("5fd4e8")
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(8)
-	sb.set_content_margin_all(16)
-	card.add_theme_stylebox_override("panel", sb)
+	theme = ExpanseTheme.build_theme(str(config.get("palette_mode", "DEFAULT")), float(config.get("ui_font_scale", 1.0)))
+	ExpanseTheme.apply_glass_panel(card, "border_focus", str(config.get("palette_mode", "DEFAULT")), 16, 2)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()

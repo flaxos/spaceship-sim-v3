@@ -2,6 +2,8 @@ extends PanelContainer
 ## Sprint 34 3D Tactical Replay Theatre (ADR-038).
 ## Scrubs deterministic flight_lab JSONL traces in live 3D with ship switching & TRUE vs FOW toggle.
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+
 signal exited_to_menu
 
 var rows: Array[Dictionary] = []
@@ -29,13 +31,8 @@ func _ready() -> void:
 	visible = false
 	focus_mode = Control.FOCUS_NONE
 	custom_minimum_size = Vector2(760, 82)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.032, 0.05, 0.088, 0.94)
-	sb.border_color = Color("ffb275")
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", sb)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", "DEFAULT", 8, 1)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 4)

@@ -5,6 +5,8 @@ extends Control
 signal profile_saved(path: String)
 signal closed
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+
 
 class _VkbSchematic extends Control:
 	var deadzone := 0.05
@@ -13,12 +15,15 @@ class _VkbSchematic extends Control:
 	var stick_twist := 0.0
 	var thr_lever := 0.0
 	var thr_strafe := Vector2.ZERO
+	var _mono: Font
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(560, 210)
 		focus_mode = Control.FOCUS_NONE
+		_mono = ExpanseTheme.mono_bold()
 
 	func _draw() -> void:
+		var font := _mono if _mono != null else ExpanseTheme.mono_bold()
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.03, 0.048, 0.088, 0.94), true)
 		draw_rect(Rect2(Vector2.ZERO, size), Color("b3a1de"), false, 1.0)
 
@@ -35,7 +40,7 @@ class _VkbSchematic extends Control:
 		draw_rect(bar_r, Color("333b53"), false, 1.0)
 		var fill_h := clampf(thr_lever, 0.0, 1.0) * 116.0
 		draw_rect(Rect2(23, 165 - fill_h, 14, fill_h), Color("ffb275"), true)
-		draw_string(ThemeDB.fallback_font, Vector2(16, 22), "LEFT OMNI-THROTTLE (RCS / THR)", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
+		draw_string(font, Vector2(16, 22), "LEFT OMNI-THROTTLE (RCS / THR)", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
 
 		# 2. Right VKB Flight Stick (Pitch / Yaw / Roll Twist)
 		var r_center := Vector2(280, 108)
@@ -46,7 +51,7 @@ class _VkbSchematic extends Control:
 		draw_circle(r_pip, 6.0, Color("ffb275"))
 		draw_rect(Rect2(224, 174, 112, 8), Color("333b53"), true)
 		draw_circle(Vector2(280 + clampf(stick_twist, -1.0, 1.0) * 52.0, 178), 4.0, Color("b3a1de"))
-		draw_string(ThemeDB.fallback_font, Vector2(212, 22), "RIGHT STICK (ATTITUDE / ROLL)", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("ffb275"))
+		draw_string(font, Vector2(212, 22), "RIGHT STICK (ATTITUDE / ROLL)", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("ffb275"))
 
 		# 3. Deadzone + Exponent Curve Preview
 		var gr := Rect2(385, 42, 152, 126)
@@ -60,7 +65,7 @@ class _VkbSchematic extends Control:
 			var eff := 0.0 if t <= deadzone else pow((t - deadzone) / maxf(0.01, 1.0 - deadzone), curve)
 			pts.push_back(Vector2(gr.position.x + t * gr.size.x, gr.position.y + gr.size.y - clampf(eff, 0.0, 1.0) * gr.size.y))
 		draw_polyline(pts, Color("62f5a8"), 2.0, true)
-		draw_string(ThemeDB.fallback_font, Vector2(385, 22), "RESPONSE CURVE (DZ %.2f · EXP %.2f)" % [deadzone, curve], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("62f5a8"))
+		draw_string(font, Vector2(385, 22), "RESPONSE CURVE (DZ %.2f · EXP %.2f)" % [deadzone, curve], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("62f5a8"))
 
 
 var _pilot_ref: RefCounted
@@ -95,13 +100,8 @@ func _ready() -> void:
 	var card := PanelContainer.new()
 	card.custom_minimum_size = Vector2(720, 470)
 	card.focus_mode = Control.FOCUS_NONE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.032, 0.05, 0.088, 0.96)
-	sb.border_color = Color("b3a1de")
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(8)
-	sb.set_content_margin_all(16)
-	card.add_theme_stylebox_override("panel", sb)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(card, "accent_lavender", "DEFAULT", 16, 2)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()

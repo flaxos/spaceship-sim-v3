@@ -7,6 +7,7 @@ signal back_requested
 
 const AssetLoader = preload("res://asset_loader.gd")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const HULL_SPECS := {
 	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 0, "torp": 2, "winch": 0},
@@ -30,10 +31,12 @@ const LOADOUT_SPECS := {
 class _ArcSchematic extends Control:
 	var hull_spec: Dictionary = {}
 	var hull_id := "corvette_escort"
+	var _mono: Font
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(360, 148)
 		focus_mode = Control.FOCUS_NONE
+		_mono = ExpanseTheme.mono_bold()
 
 	func set_spec(hid: String, spec: Dictionary) -> void:
 		hull_id = hid
@@ -41,6 +44,7 @@ class _ArcSchematic extends Control:
 		queue_redraw()
 
 	func _draw() -> void:
+		var font := _mono if _mono != null else ExpanseTheme.mono_bold()
 		var r := Rect2(Vector2.ZERO, size)
 		draw_rect(r, Color(0.03, 0.05, 0.09, 0.92), true)
 		draw_rect(r, Color("333b53"), false, 1.0)
@@ -56,9 +60,9 @@ class _ArcSchematic extends Control:
 			draw_arc(Vector2(cx, cy), rad, PI * 0.15, PI * 0.85, 16, Color(0.95, 0.45, 0.40, 0.55), 1.5, true)
 		if int(hull_spec.get("rail", 0)) > 0:
 			draw_line(Vector2(cx, cy - 10), Vector2(cx + 58, cy - 10), Color("ffb275"), 2.0)
-			draw_string(ThemeDB.fallback_font, Vector2(cx + 22, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
+			draw_string(font, Vector2(cx + 22, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
 		draw_rect(Rect2(cx - 24, cy - 8, 48, 16), Color("f2ecdf"), false, 1.5)
-		draw_string(ThemeDB.fallback_font, Vector2(10, 16), "PDC ARCS (%d MOUNTS) & 6-DECK LAYOUT" % pdc_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
+		draw_string(font, Vector2(10, 16), "PDC ARCS (%d MOUNTS) & 6-DECK LAYOUT" % pdc_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
 		var decks := ["BRIDGE", "OPS", "MAG", "ENG", "DRIVE", "CARGO"]
 		for i in range(decks.size()):
 			var dx := size.x * 0.54 + float(i % 2) * 76.0
@@ -66,7 +70,7 @@ class _ArcSchematic extends Control:
 			var dr := Rect2(dx, dy, 68, 26)
 			draw_rect(dr, Color(0.08, 0.14, 0.22, 0.95), true)
 			draw_rect(dr, Color("5fd4e8"), false, 1.0)
-			draw_string(ThemeDB.fallback_font, Vector2(dx + 6, dy + 17), decks[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("eef4ff"))
+			draw_string(font, Vector2(dx + 6, dy + 17), decks[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("eef4ff"))
 
 
 var selected_hull := "corvette_escort"
@@ -83,6 +87,7 @@ var _loadout_btns: Dictionary = {}
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
+	theme = ExpanseTheme.build_theme()
 
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -278,13 +283,7 @@ func _mk_panel(min_sz: Vector2) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = min_sz
 	p.focus_mode = Control.FOCUS_NONE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.035, 0.055, 0.095, 0.94)
-	sb.border_color = Color("5fd4e8")
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(10)
-	p.add_theme_stylebox_override("panel", sb)
+	ExpanseTheme.apply_glass_panel(p, "border_focus", "DEFAULT", 10, 1)
 	return p
 
 

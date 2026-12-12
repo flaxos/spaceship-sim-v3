@@ -16,6 +16,7 @@ const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const KeyScript = preload("res://tests/key_script.gd")
 const REFRESH_US := 50_000
 
@@ -265,14 +266,21 @@ func _ready() -> void:
 
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.add_theme_constant_override("separation", 4)
+	_cic_dock.theme = ExpanseTheme.build_theme()
 	for pair in [
-		["CIC", "cic"], ["ENG", "eng"], ["OPS", "ops"], ["CMD", "cmd"], ["COM", "comms"], ["LBY", "lobby"], ["SOS", "shipos"],
-		["HOT", "hotas"], ["CAM", "cam"], ["HUD", "hud"],
+		["CIC", "cic", "helm_nav"], ["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
+		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
+		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
+		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_font_size_override("font_size", 10)
+		var ic := ExpanseTheme.icon(str(pair[2]), 0.58)
+		if ic != null:
+			btn.icon = ic
+			btn.expand_icon = false
 		var tag: String = pair[1]
 		btn.pressed.connect(func() -> void: _handle_dock_action(tag))
 		_cic_dock.add_child(btn)
@@ -1118,13 +1126,22 @@ func _leave(exit_code: int) -> void:
 
 
 func _apply_ui_settings(cfg: Dictionary) -> void:
+	var pmode := str(cfg.get("palette_mode", "DEFAULT"))
+	var fscale := float(cfg.get("ui_font_scale", 1.0))
+	var shared_theme := ExpanseTheme.build_theme(pmode, fscale)
+	for ctrl in [
+		_shipos, _engineering, _ops, _command, _comms, _lobby,
+		_helm_nav, _helm_plot, _calibration, _replay_theatre, _cic_dock, _main_menu,
+	]:
+		if ctrl != null:
+			(ctrl as Control).theme = shared_theme
 	if _view != null:
 		_view.freelook_sensitivity = clampf(float(cfg.get("freelook_sensitivity", 0.0045)), 0.001, 0.015)
 		if _view.has_method("apply_graphics_tier"):
 			_view.apply_graphics_tier(str(cfg.get("graphics_tier", "high")))
 		if _view.instruments != null:
-			_view.instruments.set_palette_mode(str(cfg.get("palette_mode", "DEFAULT")))
-			_view.instruments.set_ui_scale(float(cfg.get("ui_font_scale", 1.0)))
+			_view.instruments.set_palette_mode(pmode)
+			_view.instruments.set_ui_scale(fscale)
 		if _view.sound_engine != null and _view.sound_engine.has_method("set_bus_volume_linear"):
 			var vols: Variant = cfg.get("bus_volumes")
 			if vols is Dictionary:

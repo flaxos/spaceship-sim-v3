@@ -2,6 +2,9 @@ extends Control
 
 signal telemetry_drawn(snapshot: Dictionary)
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
+
 const INK := Color("f2ecdf")
 const MUTED := Color("a0a9bc")
 const APERTURE := Color("333b53")
@@ -9,7 +12,7 @@ const AMBER := Color("ffb275")
 const TEAL := Color("8de4dd")
 const LAVENDER := Color("b3a1de")
 const WARNING := Color("fd826b")
-const PANEL := Color(0.028, 0.043, 0.078, 0.96)
+const PANEL := Color(0.028, 0.048, 0.090, 0.86)
 
 var camera: Camera3D
 var declutter_mode := "FULL"
@@ -29,13 +32,9 @@ var _mono: Font
 
 
 func _ready() -> void:
-	var heading := SystemFont.new()
-	heading.font_names = PackedStringArray(["DejaVu Sans", "Liberation Sans"])
-	heading.font_weight = 600
-	_font = heading
-	var numbers := SystemFont.new()
-	numbers.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
-	_mono = numbers
+	_font = ExpanseTheme.display_bold()
+	_mono = ExpanseTheme.mono_font()
+	set_palette_mode(palette_mode)
 
 
 func update_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
@@ -849,7 +848,12 @@ func _value(field: String, format: String, value: Variant) -> String:
 func _round_panel(rect: Rect2, color: Color, radius: int) -> void:
 	var panel := StyleBoxFlat.new()
 	panel.bg_color = color
-	panel.set_corner_radius_all(radius)
+	panel.set_corner_radius_all(mini(radius, 10))
+	panel.corner_detail = 1
+	if color == PANEL:
+		panel.border_color = ExpanseTokens.color(palette_mode, "border_muted", 0.85)
+		panel.set_border_width_all(1)
+	panel.anti_aliasing = true
 	draw_style_box(panel, rect)
 
 
@@ -870,31 +874,14 @@ func _remap_color(c: Color) -> Color:
 
 
 func set_palette_mode(mode: String) -> void:
-	var m := mode.to_upper()
-	if m not in ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]:
-		m = "DEFAULT"
-	palette_mode = m
-	match m:
-		"HIGH_CONTRAST":
-			_palette = {
-				"ink": Color("ffffff"),
-				"amber": Color("ffe14d"),
-				"teal": Color("4ff7ff"),
-				"lavender": Color("f0b8ff"),
-				"warning": Color("ff4c4c"),
-			}
-		"TRITANOPIA":
-			_palette = {
-				"ink": Color("f6f8ff"),
-				"amber": Color("ff9e64"),
-				"teal": Color("4fe3c1"),
-				"lavender": Color("ffb3d9"),
-				"warning": Color("ff3d7f"),
-			}
-		_:
-			_palette = {
-				"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
-			}
+	palette_mode = ExpanseTokens.normalize_mode(mode)
+	_palette = {
+		"ink": ExpanseTokens.color(palette_mode, "ink"),
+		"amber": ExpanseTokens.color(palette_mode, "accent_amber"),
+		"teal": ExpanseTokens.color(palette_mode, "accent_teal"),
+		"lavender": ExpanseTokens.color(palette_mode, "accent_lavender"),
+		"warning": ExpanseTokens.color(palette_mode, "danger"),
+	}
 	queue_redraw()
 
 

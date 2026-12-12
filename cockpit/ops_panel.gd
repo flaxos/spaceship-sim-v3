@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const OpsMap3D = preload("res://ops_map_3d.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
 const SUBSYS_BTNS := [
 	["AUTO", ""],
@@ -32,9 +33,7 @@ class _BoreGauge extends Control:
 	func _ready() -> void:
 		custom_minimum_size = Vector2(308, 28)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var f := SystemFont.new()
-		f.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
-		_mono = f
+		_mono = ExpanseTheme.mono_font()
 
 	func update_fc(snapshot: Dictionary) -> void:
 		var be: Variant = snapshot.get("boresight_err_deg")
@@ -110,13 +109,8 @@ var _wingman_order := "MANUAL"
 func _ready() -> void:
 	visible = false
 	custom_minimum_size = Vector2(720, 424)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.028, 0.043, 0.078, 0.96)
-	style.border_color = Color("fd826b")
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(12)
-	style.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", style)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "danger", "DEFAULT", 8, 2)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

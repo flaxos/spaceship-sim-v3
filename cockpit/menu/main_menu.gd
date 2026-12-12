@@ -10,6 +10,7 @@ signal quit_requested
 const DrydockHangar = preload("res://menu/drydock_hangar.gd")
 const HotasWizard = preload("res://menu/hotas_wizard.gd")
 const SettingsPanel = preload("res://menu/settings_panel.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const CAMPAIGN_LIST := [
 	["campaign_m01", "Act I · M1 · Shakedown on Three Thrusters"],
@@ -72,6 +73,7 @@ var _main_content: MarginContainer
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
+	theme = ExpanseTheme.build_theme()
 
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -313,13 +315,7 @@ func _mk_panel(min_sz: Vector2) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = min_sz
 	p.focus_mode = Control.FOCUS_NONE
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.03, 0.048, 0.088, 0.94)
-	sb.border_color = Color("5fd4e8")
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
-	sb.set_content_margin_all(12)
-	p.add_theme_stylebox_override("panel", sb)
+	ExpanseTheme.apply_glass_panel(p, "border_focus", "DEFAULT", 12, 1)
 	return p
 
 

@@ -2,6 +2,7 @@ extends PanelContainer
 
 const SpatialPlot3D = preload("res://spatial_plot_3d.gd")
 const BurnTimeline = preload("res://burn_timeline.gd")
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal course_requested(payload: Dictionary)
 signal target_selected(target_id: String)
@@ -42,13 +43,8 @@ var _last_sig := ""
 
 func _ready() -> void:
 	custom_minimum_size = Vector2(296, 422)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.025, 0.040, 0.074, 0.94)
-	style.border_color = Color("3a5378")
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(10)
-	style.set_content_margin_all(8)
-	add_theme_stylebox_override("panel", style)
+	theme = ExpanseTheme.build_theme()
+	ExpanseTheme.apply_glass_panel(self, "border_muted", "DEFAULT", 8, 1)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

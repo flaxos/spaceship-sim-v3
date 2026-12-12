@@ -1,5 +1,7 @@
 extends Control
 
+const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+
 const INK := Color("f2ecdf")
 const MUTED := Color("a0a9bc")
 const AMBER := Color("ffb275")
@@ -31,9 +33,7 @@ var _gloc := false
 func _ready() -> void:
 	custom_minimum_size = Vector2(278, 52)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var f := SystemFont.new()
-	f.font_names = PackedStringArray(["DejaVu Sans Mono", "Liberation Mono"])
-	_mono = f
+	_mono = ExpanseTheme.mono_font()
 
 
 func update_timeline(snapshot: Dictionary) -> void:
