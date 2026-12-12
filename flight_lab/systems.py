@@ -8,6 +8,45 @@ from .motion import clamp
 VALID_BANK_STATES = frozenset({"NOMINAL", "DEGRADED", "TRIPPED", "ISOLATED"})
 VALID_RADIATOR_MODES = frozenset({"BALANCED", "DRIVE_PRIORITY", "COOL_PURGE"})
 VALID_BUS_KEYS = ("drive", "rcs", "coolant", "sensors", "pd")
+VALID_BRIDGE_CLASSES = ("SMALL_CANOPY", "MEDIUM_DECK", "LARGE_CIC")
+VALID_CAM_WALL_MODES = ("FWD_OPTICAL", "AFT_RETRO", "DOCK_CAM", "SYNTHETIC_WIRE")
+CAM_WALL_ALIASES = {
+    "FWD": "FWD_OPTICAL",
+    "FORWARD": "FWD_OPTICAL",
+    "OPTICAL": "FWD_OPTICAL",
+    "FWD_OPTICAL": "FWD_OPTICAL",
+    "AFT": "AFT_RETRO",
+    "RETRO": "AFT_RETRO",
+    "AFT_RETRO": "AFT_RETRO",
+    "DOCK": "DOCK_CAM",
+    "DOCK_CAM": "DOCK_CAM",
+    "SYNTH": "SYNTHETIC_WIRE",
+    "WIRE": "SYNTHETIC_WIRE",
+    "SYNTHETIC": "SYNTHETIC_WIRE",
+    "SYNTHETIC_WIRE": "SYNTHETIC_WIRE",
+}
+HULL_BRIDGE_CLASS = {
+    "kestrel_recon": "SMALL_CANOPY",
+    "corvette_escort": "MEDIUM_DECK",
+    "morrigan_patrol": "MEDIUM_DECK",
+    "lab_courier": "MEDIUM_DECK",
+    "lab_ship": "MEDIUM_DECK",
+    "bastion_gunship": "LARGE_CIC",
+    "heavy_tug": "LARGE_CIC",
+}
+
+
+def bridge_class_for_hull(hull_id: str, role_class: str = "") -> str:
+    """Resolve canonical cockpit/bridge architecture class for a spacecraft hull."""
+    hid = str(hull_id or "").lower()
+    if hid in HULL_BRIDGE_CLASS:
+        return HULL_BRIDGE_CLASS[hid]
+    role = str(role_class or "").lower()
+    if role == "recon":
+        return "SMALL_CANOPY"
+    if role in ("gunship", "tug"):
+        return "LARGE_CIC"
+    return "MEDIUM_DECK"
 
 
 @dataclass
@@ -82,6 +121,10 @@ class ShipSystems:
     overdrive: bool = False
     hud_bus_online: bool = True
     sensors_online: bool = True
+    optics_online: bool = True
+    optics_health: float = 1.0
+    bridge_shutter_closed: bool = False
+    cam_wall_mode: str = "FWD_OPTICAL"
     rcs_health: float = 1.0
     jammer_enabled: bool = False
     jammer_mw: float = 1.2
@@ -333,6 +376,10 @@ class ShipSystems:
             self.hud_bus_online = online
         elif tgt in ("sensors", "sensor_bus"):
             self.sensors_online = online
+        elif tgt in ("optics", "optics_cam", "cameras"):
+            if online and self.optics_health <= 0.0:
+                raise ValueError("optics_destroyed")
+            self.optics_online = online
         elif tgt in ("drive", "thermal"):
             if not online:
                 self.thermal_trip = True
@@ -345,6 +392,42 @@ class ShipSystems:
                         bank.status = "DEGRADED" if bank.heat_multiplier > 1.05 else "NOMINAL"
         else:
             raise ValueError(f"unknown breaker {target}")
+
+    def bridge_class(self) -> str:
+        return bridge_class_for_hull(self.hull_id, self.role_class)
+
+    def optics_status(self) -> str:
+        if self.optics_health <= 0.0:
+            return "DESTROYED"
+        if not self.optics_online or self.optics_health < 0.35:
+            return "OFFLINE"
+        if self.optics_health < 0.70:
+            return "DEGRADED"
+        return "NOMINAL"
+
+    def effective_cam_wall_mode(self) -> str:
+        if self.optics_status() in ("OFFLINE", "DESTROYED"):
+            return "SYNTHETIC_WIRE"
+        return self.cam_wall_mode
+
+    def set_bridge_shutter(self, closed) -> bool:
+        bcls = self.bridge_class()
+        if bcls == "LARGE_CIC":
+            raise ValueError("bridge_already_windowless")
+        if bcls != "MEDIUM_DECK":
+            raise ValueError("no_bridge_shutters")
+        self.bridge_shutter_closed = (not self.bridge_shutter_closed) if closed is None else bool(closed)
+        return self.bridge_shutter_closed
+
+    def set_cam_wall_mode(self, mode) -> str:
+        if self.bridge_class() == "SMALL_CANOPY":
+            raise ValueError("no_synthetic_wall")
+        key = str(mode or "").strip().upper()
+        resolved = CAM_WALL_ALIASES.get(key)
+        if resolved is None:
+            raise ValueError(f"unknown_cam_wall_mode:{mode}")
+        self.cam_wall_mode = resolved
+        return self.effective_cam_wall_mode()
 
     def effective_max_safe_g(self) -> float:
         return float(self.max_safe_g) * (1.75 if self.juice_active_ticks > 0 else 1.0)
@@ -391,6 +474,10 @@ class ShipSystems:
             "overdrive": self.overdrive,
             "hud_bus_online": self.hud_bus_online,
             "sensors_online": self.sensors_online,
+            "optics_status": self.optics_status(),
+            "bridge_class": self.bridge_class(),
+            "bridge_shutter_closed": bool(self.bridge_shutter_closed),
+            "cam_wall_mode": self.effective_cam_wall_mode(),
             "jammer_enabled": bool(self.jammer_enabled),
             "jammer_active": bool(self.jammer_active()),
             "jammer_mw": float(self.jammer_mw),

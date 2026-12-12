@@ -218,7 +218,7 @@ func _ready() -> void:
 	schem_box.add_theme_constant_override("separation", 4)
 	right_col.add_child(schem_box)
 	for tier in [
-		[["SN", "sensors", "SENSORS"], ["CS", "rcs_quad", "RCS"]],
+		[["SN", "sensors", "SENSORS"], ["OP", "optics_cam", "OPTICS"], ["CS", "rcs_quad", "RCS"]],
 		[["PD", "pd_turret", "PD TUR"], ["RC", "reactor", "REACTOR"], ["RD", "radiators", "RAD"]],
 		[["DA", "drive_a", "DRIVE A"], ["DB", "drive_b", "DRIVE B"]],
 	]:

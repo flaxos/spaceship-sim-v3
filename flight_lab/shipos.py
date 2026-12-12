@@ -9,9 +9,10 @@ HELP_TEXT = (
     "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm|transfer|abort_transfer> | loadout <preset> | "
     "berth <id> | contract <id> | theater | jump <sector> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
-    "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors> <trip|reset> | patch <subsys> | "
+    "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors|optics> <trip|reset> | patch <subsys> | "
+    "shutter <open|close|toggle> | camwall <fwd|aft|dock|synth> | "
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
-    "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad> | "
+    "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad|optics_cam> | "
     "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
     "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
@@ -193,6 +194,20 @@ def parse_line(line):
         return ("engineering", {"action": "bank_state", "params": {"bank": args[0].lower(), "state": args[1].lower()}}, "engineering")
     if cmd == "breaker" and len(args) == 2:
         return ("engineering", {"action": "breaker", "params": {"target": args[0].lower(), "state": args[1].lower()}}, "engineering")
+    if cmd in ("shutter", "shutters") and len(args) == 1:
+        sub_s = args[0].lower()
+        if sub_s in ("close", "closed", "down", "battle", "on"):
+            return ("engineering", {"action": "bridge_shutter", "params": {"closed": True}}, None)
+        if sub_s in ("open", "up", "off"):
+            return ("engineering", {"action": "bridge_shutter", "params": {"closed": False}}, None)
+        if sub_s == "toggle":
+            return ("engineering", {"action": "bridge_shutter", "params": {"closed": None}}, None)
+        raise ValueError("invalid_shipos_args")
+    if cmd in ("camwall", "wall", "cam") and len(args) == 1:
+        sub_m = args[0].lower()
+        if sub_m not in ("fwd", "forward", "optical", "fwd_optical", "aft", "retro", "aft_retro", "dock", "dock_cam", "synth", "wire", "synthetic", "synthetic_wire"):
+            raise ValueError("invalid_shipos_args")
+        return ("engineering", {"action": "cam_wall_mode", "params": {"mode": sub_m}}, None)
     if cmd == "hud" and len(args) == 1 and args[0].lower() in ("on", "reset"):
         return ("shakedown", {"action": "hud_reset", "mode": None}, None)
     if cmd == "shakedown" and 1 <= len(args) <= 2:

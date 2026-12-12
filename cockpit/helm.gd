@@ -326,6 +326,7 @@ func _ready() -> void:
 		["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
+		["SHTR", "shutter", "bus_power"], ["WALL", "wall", "camera_eye"],
 		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"], ["?", "inspect", "boresight"],
 	]:
 		var btn := Button.new()
@@ -760,6 +761,14 @@ func _input(event: InputEvent) -> void:
 			_send("alert_ack", {"target": "all"}, _key_id)
 			_notify("ALERTS ACKNOWLEDGED", 1_000_000)
 			return
+		if raw_code == KEY_B and (event as InputEventKey).alt_pressed and _link.version >= 2 and _link.online:
+			_toggle_bridge_shutter()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_C and (event as InputEventKey).alt_pressed and _link.version >= 2 and _link.online:
+			_cycle_cam_wall_mode()
+			get_viewport().set_input_as_handled()
+			return
 		if raw_code == KEY_C:
 			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
 			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
@@ -1180,6 +1189,8 @@ func _layout_cic_panels() -> void:
 	elif _command != null and _command.visible:
 		active_drawer_sz = _command.get_combined_minimum_size()
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	if _view != null:
+		_view.right_drawer_open = right_drawer_open
 	var tier := _shakedown_hud_tier()
 	var cic_right_vis: bool = (_cic_panels_enabled and tier >= 4) or right_drawer_open
 	var dock_w := _cic_dock.get_combined_minimum_size().x if _cic_dock != null else 540.0
@@ -1283,6 +1294,8 @@ func _sync_cic_panels() -> void:
 	var lobby_open := _lobby != null and _lobby.visible
 	var holo_open := _cic_holotable != null and _cic_holotable.visible
 	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	if _view != null:
+		_view.right_drawer_open = right_drawer_open
 	var tier := _shakedown_hud_tier()
 	if tier != _last_hud_tier:
 		_last_hud_tier = tier
@@ -1331,6 +1344,26 @@ func _sync_cic_panels() -> void:
 	if _instrument_inspector != null and insp_open:
 		_instrument_inspector.update_state(_buffer.latest, local_ctx, _last_layout)
 	var hail_waiting: bool = not _buffer.latest.is_empty() and _buffer.latest.get("active_hail", null) != null
+	var bcls: String = str(_buffer.latest.get("bridge_class", "MEDIUM_DECK")).to_upper()
+	var sh_closed: bool = bool(_buffer.latest.get("bridge_shutter_closed", false))
+	var wall_m: String = str(_buffer.latest.get("cam_wall_mode", "FWD_OPTICAL")).to_upper()
+	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
+	var dock_changed: bool = false
+	if _dock_btns.has("shutter"):
+		var sb: Button = _dock_btns["shutter"]
+		var want_sb: bool = (bcls == "MEDIUM_DECK")
+		if sb.visible != want_sb:
+			sb.visible = want_sb
+			dock_changed = true
+	if _dock_btns.has("wall"):
+		var wb: Button = _dock_btns["wall"]
+		var want_wb: bool = (bcls == "LARGE_CIC") or (bcls == "MEDIUM_DECK" and sh_closed)
+		if wb.visible != want_wb:
+			wb.visible = want_wb
+			dock_changed = true
+	if dock_changed and _cic_dock != null:
+		_cic_dock.reset_size()
+		call_deferred("_layout_cic_panels")
 	for tag in _dock_btns:
 		var b: Button = _dock_btns[tag]
 		var active := false
@@ -1354,9 +1387,13 @@ func _sync_cic_panels() -> void:
 			active = _shipos.visible
 		elif tag == "hotas" and _calibration != null:
 			active = _calibration.visible
+		elif tag == "shutter":
+			active = sh_closed
+		elif tag == "wall":
+			active = (wall_m != "FWD_OPTICAL")
 		elif tag == "inspect" and _instrument_inspector != null:
 			active = _instrument_inspector.active
-		var bcol := Color("62f5a8") if active else (Color("ffb275") if (tag == "comms" and hail_waiting) else Color("a0a9bc"))
+		var bcol := Color("62f5a8") if active else (Color("fd826b") if (tag == "wall" and opt_st in ["OFFLINE", "DESTROYED"]) else (Color("ffb275") if ((tag == "comms" and hail_waiting) or (tag == "wall" and opt_st == "DEGRADED")) else Color("a0a9bc")))
 		b.add_theme_color_override("font_color", bcol)
 	if not _buffer.latest.is_empty():
 		var tgt := _active_target("")
@@ -1409,6 +1446,10 @@ func _handle_dock_action(tag: String) -> void:
 		"hotas":
 			if _calibration != null:
 				_calibration.visible = not _calibration.visible
+		"shutter":
+			_toggle_bridge_shutter()
+		"wall":
+			_cycle_cam_wall_mode()
 		"cam":
 			if _view != null:
 				var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
@@ -1427,6 +1468,36 @@ func _handle_dock_action(tag: String) -> void:
 				var on_i: bool = _instrument_inspector.toggle_active()
 				_sync_cic_panels()
 				_notify("INSTRUMENT INSPECTOR [?]: %s" % ("ACTIVE" if on_i else "CLOSED"), 1_200_000)
+
+
+func _toggle_bridge_shutter() -> void:
+	if _buffer.latest.is_empty():
+		return
+	var bcls: String = str(_buffer.latest.get("bridge_class", "MEDIUM_DECK")).to_upper()
+	if bcls == "LARGE_CIC":
+		_notify("ARMORED CIC IS ALREADY 100% WINDOWLESS", 1_600_000)
+		return
+	if bcls != "MEDIUM_DECK":
+		_notify("NO ARMOR SHUTTERS ON DIRECT CANOPY HULL", 1_600_000)
+		return
+	var next_closed: bool = not bool(_buffer.latest.get("bridge_shutter_closed", false))
+	_send("engineering", {"action": "bridge_shutter", "params": {"closed": next_closed}}, _key_id)
+	_notify("BATTLE-SHORT SHUTTERS: %s" % ("CLOSING" if next_closed else "OPENING"), 1_500_000)
+
+
+func _cycle_cam_wall_mode() -> void:
+	if _buffer.latest.is_empty():
+		return
+	var bcls: String = str(_buffer.latest.get("bridge_class", "MEDIUM_DECK")).to_upper()
+	if bcls == "SMALL_CANOPY":
+		_notify("NO SYNTHETIC CAM WALL ON DIRECT CANOPY HULL", 1_600_000)
+		return
+	var order := ["FWD_OPTICAL", "AFT_RETRO", "DOCK_CAM", "SYNTHETIC_WIRE"]
+	var cur := str(_buffer.latest.get("cam_wall_mode", "FWD_OPTICAL")).to_upper()
+	var idx: int = (order.find(cur) + 1) % order.size()
+	var next_m: String = order[idx]
+	_send("engineering", {"action": "cam_wall_mode", "params": {"mode": next_m}}, _key_id)
+	_notify("CAM WALL: %s" % next_m.replace("_", " "), 1_400_000)
 
 
 func _layout_companion_panels() -> void:

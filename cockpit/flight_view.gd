@@ -9,11 +9,16 @@ const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
 const CockpitGlassShader = preload("res://shaders/cockpit_glass.gdshader")
 const Instruments = preload("res://instruments.gd")
+const BridgeRigFactory = preload("res://bridge_rig_factory.gd")
+const SyntheticCamWall = preload("res://synthetic_cam_wall.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
+var bridge_rig: Node3D
+var synthetic_wall: Control
+var right_drawer_open := false
 var combat_vfx: Node3D
 var sound_engine: Node
 var camera_mode := "HELM_COCKPIT"
@@ -66,6 +71,8 @@ var _tether_beam: MeshInstance3D
 var _tether_mat: StandardMaterial3D
 var _gravity_nodes: Array[Dictionary] = []
 var _cockpit_rig: Node3D
+var _canopy_glass_nodes: Array[Node3D] = []
+var _last_frame_delta := 0.016
 var _bridge_corvette: Node3D
 var _bridge_tug: Node3D
 var _bridge_courier: Node3D
@@ -171,7 +178,14 @@ func _ready() -> void:
 	_make_cockpit_rig()
 	apply_graphics_tier(graphics_tier)
 
+	var wall_layer := CanvasLayer.new()
+	wall_layer.layer = 0
+	add_child(wall_layer)
+	synthetic_wall = SyntheticCamWall.new()
+	wall_layer.add_child(synthetic_wall)
+
 	var canvas := CanvasLayer.new()
+	canvas.layer = 1
 	add_child(canvas)
 	instruments = Instruments.new()
 	instruments.camera = _camera
@@ -237,6 +251,7 @@ func apply_graphics_tier(tier: String) -> void:
 
 
 func _process(delta: float) -> void:
+	_last_frame_delta = delta
 	_vfx_time += delta
 	if _plume_shader_mat != null:
 		_plume_shader_mat.set_shader_parameter("time_sec", _vfx_time)
@@ -358,6 +373,8 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 	if sound_engine != null:
 		sound_engine.update_audio(snapshot)
 	update_monitors(snapshot)
+	if synthetic_wall != null:
+		synthetic_wall.update_wall(pose, snapshot, _camera, camera_mode, _last_frame_delta, right_drawer_open)
 	instruments.update_flight(pose, snapshot, local)
 
 
@@ -648,6 +665,8 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		_bridge_courier.visible = (hid in ["lab_courier", "kestrel_recon"])
 	if _bridge_corvette != null:
 		_bridge_corvette.visible = not ((_bridge_tug != null and _bridge_tug.visible) or (_bridge_courier != null and _bridge_courier.visible))
+	if bridge_rig != null:
+		bridge_rig.update_rig(_last_frame_delta, snapshot, _canopy_glass_nodes, _canopy_glass_mat)
 
 	var subs: Variant = snapshot.get("subsystems", {})
 	var comps: Dictionary = snapshot.get("compartments", {}) if snapshot.get("compartments") is Dictionary else {}
@@ -1163,6 +1182,10 @@ func _make_cockpit_rig() -> void:
 			gm.rotation = Vector3(0.0, -side_x * 0.24, side_x * 0.12)
 			gm.material_override = _canopy_glass_mat
 			_cockpit_rig.add_child(gm)
+			_canopy_glass_nodes.append(gm)
+
+	bridge_rig = BridgeRigFactory.new()
+	_cockpit_rig.add_child(bridge_rig)
 
 	# Recessed metallic overhead annunciator strip housing + 4 physical backlit warning LEDs
 	_make_pbr_box(_cockpit_rig, Vector3(1.00, 0.042, 0.048), Vector3(0.0, 0.575, -1.015), Color("161e2c"), Vector3.ZERO, 0.72, 0.34)

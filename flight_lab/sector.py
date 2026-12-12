@@ -190,8 +190,10 @@ class SectorController:
             systems.radiator_health = clamp(systems.radiator_health + 0.50 * dt, 0.0, 1.0)
             systems.reactor_health = clamp(systems.reactor_health + 0.50 * dt, 0.0, 1.0)
             systems.rcs_health = clamp(systems.rcs_health + 0.50 * dt, 0.0, 1.0)
+            systems.optics_health = clamp(systems.optics_health + 0.50 * dt, 0.0, 1.0)
             systems.hud_bus_online = True
             systems.sensors_online = True
+            systems.optics_online = True
             for b in systems.banks.values():
                 b.status = "NOMINAL"
             systems.juice_doses = systems.juice_doses_cap

@@ -55,6 +55,7 @@ _ADJACENCY_PAIRS: tuple[tuple[str, str], ...] = tuple(
 
 SUBSYSTEM_TO_COMPARTMENT: dict[str, str] = {
     "sensors": "bridge",
+    "optics_cam": "bridge",
     "pd_turret": "ops_deck",
     "rcs_quad": "cargo_bay",
     "reactor": "engineering",
@@ -127,7 +128,6 @@ class Compartment:
             "vacuum": bool(self.is_vacuum()),
             "crew_count": int(self.crew_count),
             "state": self.state_tag(),
-            "neighbors": list(ADJACENCY.get(self.comp_id, ())),
         }
 
     def export_state(self) -> dict[str, object]:

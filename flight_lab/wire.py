@@ -14,7 +14,7 @@ V3_STATIC_SCENARIO_KEYS = (
     "narrative_briefing", "narrative_mission_id", "sandbox_enabled", "sandbox_seed", "difficulty",
 )
 V3_STATIC_SHIP_KEYS = (
-    "hull_id", "role_class", "faction", "enabled_seats", "solo_mode",
+    "hull_id", "role_class", "bridge_class", "faction", "enabled_seats", "solo_mode",
     "dry_mass_kg", "main_max_n", "t_warn_k", "t_trip_k", "heatsink_max_k",
     "tether_max_n", "weapon_mount", "weapon_gimbal_deg", "torpedo_ammo_cap", "physics_model",
 )

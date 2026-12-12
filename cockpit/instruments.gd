@@ -766,13 +766,13 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		var bx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
 		var by := 196.0 if view.x >= 1100.0 else 162.0
 		_round_panel(Rect2(bx, by, 246.0, 24.0), PANEL, 6)
-		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"]]
+		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"], ["optics_cam", "OP"]]
 		var cx := bx + 8.0
 		for pair in pairs:
 			var st := str(subs.get(pair[0], {}).get("status", "NOMINAL"))
 			var scol := WARNING if st in ["OFFLINE", "DESTROYED"] else (AMBER if st == "DEGRADED" else TEAL)
 			_label(pair[1], Vector2(cx, by + 16), 10, scol, true)
-			cx += 33.5
+			cx += 29.5
 		var comps_v: Variant = _snapshot.get("compartments")
 		var py := by + 28.0
 		if comps_v is Dictionary and not comps_v.is_empty():

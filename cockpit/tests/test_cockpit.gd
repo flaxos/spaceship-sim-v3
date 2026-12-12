@@ -1532,5 +1532,75 @@ func _test_ops_map_and_panels_and_view() -> void:
 	fv.sound_engine.play_instructor_cue("coach_caution")
 	_check(fv.sound_engine.last_instructor_cue == "", "SoundEngine TEXT ONLY suppresses audio cue cleanly")
 
+	# Sprint 50 (ADR-054): Three-Class Bridges (SMALL_CANOPY / MEDIUM_DECK + Battle-Short Shutters / LARGE_CIC Windowless),
+	# Panoramic SyntheticCamWall, 24 Hz AFT RETRO-CAM & optical degradation synthetic wireframe fallback
+	_check(fv.bridge_rig != null and fv.synthetic_wall != null, "FlightView mounts BridgeRigFactory and SyntheticCamWall")
+	var s50_small := s48_non.duplicate(true)
+	s50_small["hull_id"] = "kestrel_recon"
+	s50_small["bridge_class"] = "SMALL_CANOPY"
+	s50_small["bridge_shutter_closed"] = false
+	s50_small["optics_status"] = "NOMINAL"
+	s50_small["cam_wall_mode"] = "FWD_OPTICAL"
+	fv.camera_mode = "HELM_COCKPIT"
+	fv.show_flight(pose46, s50_small, loc_kb49)
+	_check(fv.bridge_rig.active_bridge_class == "SMALL_CANOPY" and fv.bridge_rig.small_rig.visible and not fv.bridge_rig.medium_rig.visible and not fv.bridge_rig.large_cic_rig.visible,
+		"BridgeRigFactory activates SMALL_CANOPY rig exclusively for kestrel_recon")
+	_check(not fv.synthetic_wall.wall_active and not fv.synthetic_wall.visible,
+		"SyntheticCamWall stays inactive (0.00 ms) on SMALL_CANOPY")
+	for gnode in fv._canopy_glass_nodes:
+		_check(gnode.visible, "SMALL_CANOPY preserves exterior canopy glass panes")
+
+	var s50_med := s50_small.duplicate(true)
+	s50_med["hull_id"] = "corvette_escort"
+	s50_med["bridge_class"] = "MEDIUM_DECK"
+	fv.show_flight(pose46, s50_med, loc_kb49)
+	_check(fv.bridge_rig.active_bridge_class == "MEDIUM_DECK" and fv.bridge_rig.medium_rig.visible and not fv.bridge_rig.shutter_closed,
+		"BridgeRigFactory activates MEDIUM_DECK with open shutters for corvette_escort")
+	_check(not fv.synthetic_wall.wall_active, "SyntheticCamWall stays inactive on unshuttered MEDIUM_DECK")
+
+	var s50_med_sh := s50_med.duplicate(true)
+	s50_med_sh["bridge_shutter_closed"] = true
+	fv.show_flight(pose46, s50_med_sh, loc_kb49)
+	_check(fv.bridge_rig.shutter_closed and fv.bridge_rig.shutter_progress >= 0.99,
+		"MEDIUM_DECK Battle-Short Armor Shutters close cleanly")
+	_check(fv.synthetic_wall.wall_active and fv.synthetic_wall.visible and not fv.synthetic_wall.synthetic_active,
+		"Closing MEDIUM_DECK Battle-Short Shutters engages synthetic OLED wall overlay")
+	for gnode2 in fv._canopy_glass_nodes:
+		_check(not gnode2.visible, "Closed MEDIUM_DECK armor shutters hide external canopy glass")
+
+	var s50_cic := s50_small.duplicate(true)
+	s50_cic["hull_id"] = "bastion_gunship"
+	s50_cic["bridge_class"] = "LARGE_CIC"
+	s50_cic["bridge_shutter_closed"] = false
+	s50_cic["cam_wall_mode"] = "AFT_RETRO"
+	s50_cic["nav_guidance"] = {"flying_aft": true, "speed_mps": 45.0, "stop_distance_m": 220.0}
+	fv.show_flight(pose46, s50_cic, loc_kb49)
+	_check(fv.bridge_rig.active_bridge_class == "LARGE_CIC" and fv.bridge_rig.large_cic_rig.visible and not fv.bridge_rig.small_rig.visible and not fv.bridge_rig.medium_rig.visible,
+		"BridgeRigFactory activates 100%% windowless LARGE_CIC rig for bastion_gunship")
+	for gnode3 in fv._canopy_glass_nodes:
+		_check(not gnode3.visible, "LARGE_CIC hides 100%% of external canopy glass (windowless armored interior)")
+	_check(fv.synthetic_wall.wall_active and fv.synthetic_wall.aft_cam_visible and fv.synthetic_wall._aft_vp != null,
+		"LARGE_CIC AFT_RETRO activates lazy 512x288 24 Hz AFT RETRO-CAM SubViewport")
+	_check(fv.synthetic_wall._aft_vp.size == Vector2i(512, 288) and fv.synthetic_wall._aft_vp.msaa_3d == Viewport.MSAA_DISABLED and fv.synthetic_wall._aft_vp.positional_shadow_atlas_size == 0,
+		"AFT RETRO-CAM SubViewport enforces 512x288, MSAA_DISABLED and positional_shadow_atlas_size=0 GPU budget")
+	var upd_before: int = fv.synthetic_wall.aft_cam_updates
+	fv.show_flight(pose46, s50_cic, loc_kb49)
+	_check(fv.synthetic_wall.aft_cam_updates == upd_before, "AFT RETRO-CAM enforces 24 Hz pacing interval without per-frame re-renders")
+
+	var s50_off := s50_cic.duplicate(true)
+	s50_off["optics_status"] = "OFFLINE"
+	s50_off["cam_wall_mode"] = "SYNTHETIC_WIRE"
+	s50_off["subsystems"] = {"optics_cam": {"health": 0.2, "status": "OFFLINE"}}
+	fv.show_flight(pose46, s50_off, loc_kb49)
+	_check(fv.synthetic_wall.wall_active and fv.synthetic_wall.synthetic_active and fv.synthetic_wall.effective_mode == "SYNTHETIC_WIRE",
+		"OPTICS OFFLINE drops LARGE_CIC cleanly into SYNTHETIC_WIRE wireframe vision fallback")
+	_check(fv.synthetic_wall._aft_vp.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"AFT RETRO-CAM SubViewport disables rendering under SYNTHETIC_WIRE fallback")
+
+	var eng50 := EngineeringPanel.new()
+	root.add_child(eng50)
+	_check(eng50._sub_btns.has("optics_cam"), "EngineeringPanel schematic includes optics_cam field-patch node")
+	eng50.queue_free()
+
 	await process_frame
 	fv.queue_free()

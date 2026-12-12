@@ -196,6 +196,8 @@ class SensorSuite:
 
             est_pos = add(cpos, self._noise_vec(tick, idx, unc_m))
             est_vel = add(cvel, self._noise_vec(tick, idx + 17, vel_noise))
+            fw_raw = contact.get("forward_world")
+            uw_raw = contact.get("up_world")
             tracks[cid] = {
                 "id": cid,
                 "kind": contact.get("kind", "contact"),
@@ -203,19 +205,19 @@ class SensorSuite:
                 "lost": False,
                 "bearing_only": False,
                 "occluded": False,
-                "position_m": list(est_pos),
-                "velocity_mps": list(est_vel),
-                "uncertainty_m": unc_m,
-                "range_m": norm(sub(est_pos, ship_pos)),
+                "position_m": [round(float(x), 3) for x in est_pos],
+                "velocity_mps": [round(float(x), 3) for x in est_vel],
+                "uncertainty_m": round(unc_m, 2),
+                "range_m": round(norm(sub(est_pos, ship_pos)), 2),
                 "hostile": shown_hostile,
                 "jammed": jammed,
                 "iff_mode": iff_mode,
                 "iff_code": iff_code,
                 "iff_unmasked": bool(unmasked),
                 "classification": "NAV_AID" if is_nav_aid else (iff_mode if not unmasked else ("SPOOFED_HOSTILE" if (spoofable and true_hostile) else ("HOSTILE" if true_hostile else iff_mode))),
-                "forward_world": contact.get("forward_world"),
-                "up_world": contact.get("up_world"),
-                "subsystems": contact["subsystems"].snapshot_dict() if ("subsystems" in contact and quality == "LOCKED") else None,
+                "forward_world": [round(float(x), 4) for x in fw_raw] if fw_raw is not None else None,
+                "up_world": [round(float(x), 4) for x in uw_raw] if uw_raw is not None else None,
+                "subsystems": contact["subsystems"].compact_snapshot_dict() if ("subsystems" in contact and quality == "LOCKED") else None,
             }
         self.tracks = tracks
         return tracks

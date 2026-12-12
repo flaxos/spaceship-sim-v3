@@ -441,6 +441,14 @@ class ShipActor:
         )
         if hit_key == "sensors":
             self.sensors.health = max(0.35, self.sensors.health - 0.35)
+            self.systems.optics_health = clamp(self.systems.optics_health - 0.25, 0.20, 1.0)
+            if "optics_cam" in self.subsystems.nodes:
+                self.subsystems.nodes["optics_cam"].health = self.systems.optics_health
+                self.subsystems.nodes["optics_cam"].status = self.systems.optics_status()
+        elif hit_key == "optics_cam":
+            self.systems.optics_health = clamp(float(hit_node["health"]), 0.0, 1.0)
+            if self.systems.optics_health < 0.35:
+                self.systems.optics_online = False
         elif hit_key == "radiators":
             self.systems.radiator_health = max(0.35, self.systems.radiator_health - 0.35)
         elif hit_key == "pd_turret":
@@ -462,6 +470,10 @@ class ShipActor:
                 node.status = "DESTROYED"
             elif node.health < 0.70:
                 node.status = "DEGRADED"
+            if hit_key == "optics_cam":
+                self.systems.optics_health = clamp(node.health, 0.0, 1.0)
+                if self.systems.optics_health < 0.35:
+                    self.systems.optics_online = False
             hit_node = node.to_dict()
         atmo_note = "SPALL+FIRE" if pen["pressurized"] else "VAC-CLEAN"
         deck_lbl = str(pen["label"]).upper()
@@ -494,6 +506,20 @@ class ShipActor:
                 self.systems.set_bank_state(params["bank"], params["state"])
             elif action == "breaker":
                 self.systems.set_breaker(params["target"], params["state"])
+                if str(params.get("target", "")).lower() in ("optics", "optics_cam", "cameras"):
+                    self.subsystems.apply_player_sync(self.systems, self.sensors)
+                    if not self.systems.optics_online:
+                        self.add_alert(tick, "WARNING", "optics_offline", "Exterior optical array offline — synthetic wireframe fallback active")
+            elif action == "bridge_shutter":
+                closed = self.systems.set_bridge_shutter(params.get("closed"))
+                self.add_alert(
+                    tick, "INFO", "bridge_shutter",
+                    "Battle-short armor shutters CLOSED — synthetic OLED view engaged" if closed else "Bridge armor shutters OPEN",
+                )
+            elif action == "cam_wall_mode":
+                eff_mode = self.systems.set_cam_wall_mode(params.get("mode"))
+                if self.systems.optics_status() in ("OFFLINE", "DESTROYED") and str(params.get("mode", "")).upper() not in ("SYNTH", "WIRE", "SYNTHETIC", "SYNTHETIC_WIRE"):
+                    self.add_alert(tick, "WARNING", "optics_fallback", f"Optics {self.systems.optics_status()} — wall held on {eff_mode}")
             elif action == "overdrive":
                 self.systems.overdrive = bool(params["enabled"])
             elif action == "eng_policy":
@@ -909,6 +935,9 @@ class ShipActor:
             self.systems.hud_bus_online = True
         elif target == "pd_turret":
             self.systems.pd_capacitor_mj = max(self.systems.pd_capacitor_mj, 4.0)
+        elif target == "optics_cam":
+            self.systems.optics_health = clamp(float(node.health), 0.0, 1.0)
+            self.systems.optics_online = True
         elif target in ("drive_a", "drive_b"):
             bkey = target[-1]
             bank = self.systems.banks[bkey]
@@ -1465,6 +1494,10 @@ class ShipActor:
             "rcs_health": self.systems.rcs_health,
             "hud_bus_online": self.systems.hud_bus_online,
             "sensors_online": self.systems.sensors_online,
+            "optics_online": self.systems.optics_online,
+            "optics_health": self.systems.optics_health,
+            "bridge_shutter_closed": self.systems.bridge_shutter_closed,
+            "cam_wall_mode": self.systems.cam_wall_mode,
             "jammer_enabled": self.systems.jammer_enabled,
             "sas_enabled": self.systems.sas_enabled,
             "overdrive": self.systems.overdrive,
@@ -1567,6 +1600,10 @@ class ShipActor:
         self.systems.rcs_health = float(data.get("rcs_health", 1.0))
         self.systems.hud_bus_online = bool(data.get("hud_bus_online", True))
         self.systems.sensors_online = bool(data.get("sensors_online", True))
+        self.systems.optics_online = bool(data.get("optics_online", True))
+        self.systems.optics_health = clamp(float(data.get("optics_health", 1.0)), 0.0, 1.0)
+        self.systems.bridge_shutter_closed = bool(data.get("bridge_shutter_closed", False))
+        self.systems.cam_wall_mode = str(data.get("cam_wall_mode", "FWD_OPTICAL")).upper()
         self.systems.jammer_enabled = bool(data.get("jammer_enabled", False))
         self.systems.sas_enabled = bool(data.get("sas_enabled", True))
         self.systems.overdrive = bool(data.get("overdrive", False))

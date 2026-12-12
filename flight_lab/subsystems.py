@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from .motion import clamp
 
-SUBSYSTEM_KEYS = ("drive_a", "drive_b", "reactor", "radiators", "sensors", "pd_turret", "rcs_quad")
+SUBSYSTEM_KEYS = ("drive_a", "drive_b", "reactor", "radiators", "sensors", "pd_turret", "rcs_quad", "optics_cam")
 VITAL_PRIORITY = ("drive_a", "reactor", "pd_turret", "drive_b", "sensors", "radiators", "rcs_quad")
 
 
@@ -78,7 +78,7 @@ class SubsystemSet:
         active = [k for k in VITAL_PRIORITY if self.nodes[k].status != "DESTROYED"]
         if not active:
             return None, None
-        if targeted and preferred_subsystem and preferred_subsystem in active:
+        if targeted and preferred_subsystem and preferred_subsystem in self.nodes and self.nodes[preferred_subsystem].status != "DESTROYED":
             target_key = preferred_subsystem
         elif targeted:
             # Focus fire prioritizes currently damaged vital subsystems, else deterministic vital pick.
@@ -117,6 +117,23 @@ class SubsystemSet:
         else:
             self.nodes["radiators"].status = "NOMINAL"
         self.nodes["reactor"].health = clamp(systems.reactor_health, 0.0, 1.0)
+        if "optics_cam" in self.nodes:
+            opt_h = clamp(getattr(systems, "optics_health", 1.0), 0.0, 1.0)
+            self.nodes["optics_cam"].health = opt_h
+            if opt_h <= 0.0:
+                self.nodes["optics_cam"].status = "DESTROYED"
+            elif not getattr(systems, "optics_online", True) or opt_h < 0.35:
+                self.nodes["optics_cam"].status = "OFFLINE"
+            elif opt_h < 0.70:
+                self.nodes["optics_cam"].status = "DEGRADED"
+            else:
+                self.nodes["optics_cam"].status = "NOMINAL"
 
     def snapshot_dict(self):
         return {k: self.nodes[k].to_dict() for k in SUBSYSTEM_KEYS}
+
+    def compact_snapshot_dict(self):
+        return {
+            k: {"health": round(self.nodes[k].health, 3), "status": self.nodes[k].status}
+            for k in SUBSYSTEM_KEYS
+        }

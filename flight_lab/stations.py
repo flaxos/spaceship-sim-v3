@@ -184,7 +184,7 @@ class StationManager:
 
             if kind == "engineering":
                 action_name = msg.get("action")
-                if action_name == "inject_juice":
+                if action_name in ("inject_juice", "bridge_shutter", "cam_wall_mode"):
                     if not self.held_seats(session):
                         ack["reason"] = "unowned"
                     else:
@@ -548,7 +548,7 @@ class StationManager:
                                 "seat": seat, "loadout_id": params["loadout_id"]})
             return
 
-        if cmd_kind == "engineering" and params.get("action") == "inject_juice":
+        if cmd_kind == "engineering" and params.get("action") in ("inject_juice", "bridge_shutter", "cam_wall_mode"):
             if not self.held_seats(session):
                 ack["reason"] = "unowned"
             else:
