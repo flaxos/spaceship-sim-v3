@@ -1284,5 +1284,53 @@ func _test_ops_map_and_panels_and_view() -> void:
 	if FileAccess.file_exists(rtrace42):
 		DirAccess.remove_absolute(rtrace42)
 
+	# Sprint 46 (ADR-050): Unified Symbol Grammar, Tail-First Braking HUD & Palette-Synced Navball
+	var Tok46 := preload("res://theme/expanse_tokens.gd")
+	_check(Tok46.SYMBOLS.has("retrograde") and str(Tok46.SYMBOLS["retrograde"]["token"]) == "danger",
+		"ExpanseTokens SYMBOLS maps retrograde to unified Coral danger token")
+	_check(str(Tok46.SYMBOLS["prograde"]["token"]) == "accent_teal" and str(Tok46.SYMBOLS["retro_lock"]["token"]) == "accent_green",
+		"ExpanseTokens SYMBOLS maps prograde (accent_teal) and retro_lock (accent_green)")
+	for pmode46 in ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]:
+		fv.instruments.set_palette_mode(pmode46)
+		_nav_node.navball.set_palette_mode(pmode46)
+		_check(_nav_node.navball.palette_mode == pmode46 and fv.instruments.palette_mode == pmode46,
+			"HUD and Navball stay synchronized across palette mode %s" % pmode46)
+	fv.instruments.set_palette_mode("DEFAULT")
+	_nav_node.navball.set_palette_mode("DEFAULT")
+	var snap46 := {
+		"v": 2, "epoch": "s46", "session": "t46", "revision": 46, "tick": 46, "fixture": "tutorial_01",
+		"position_m": [-600.0, 4.0, 0.0], "velocity_mps": [60.0, 0.0, 0.0], "q": [0.0, 0.0, 0.0, 1.0],
+		"beacon_position_m": [600.0, 4.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
+		"range_m": 1200.0, "speed_mps": 60.0, "closing_mps": 60.0,
+		"delivered": 0.78, "requested": 0.78, "available": 1.0, "delivered_n": 3120.0,
+		"armed": true, "owner": "t46", "role": "helm", "reasons": [], "rcs_delivered_n": [0.0, 0.0, 0.0],
+		"rate_rad_s": [0.0, 0.0, 0.0], "hud_bus_online": true, "dock_state": "FREE",
+		"tracks": {
+			"hostile_1": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [100.0, 50.0, -120.0], "velocity_mps": [-10.0, 0.0, 4.0]},
+		},
+		"nav_guidance": {
+			"target_id": "nav_beacon", "prograde_err_deg": 179.6, "retro_err_deg": 0.4,
+			"flying_aft": true, "retro_locked": true, "brake_capable": true,
+			"a_max_mps2": 7.4, "decel_live_mps2": 5.77, "t_flip_s": 0.0,
+			"d_brake_burn_m": 243.2, "d_flip_lead_m": 0.0, "d_stop_m": 243.2,
+			"brake_margin_m": 956.8, "t_stop_s": 8.1, "t_stop_live_s": 10.4,
+			"t_to_flip_s": 15.9, "recommended_brake_throttle": 0.21,
+			"brake_state": "BRAKING", "stop_point_m": [-356.8, 4.0, 0.0],
+			"cpa_threats": [{"id": "hostile_1", "cpa_m": 62.0, "t_cpa_s": 10.0, "closing_mps": 70.0, "range_m": 712.0, "rel_alt_m": -120.0, "risk": "CRITICAL", "hostile": true, "cpa_pos_m": [0.0, 4.0, 0.0]}],
+		},
+	}
+	var pose46 := {
+		"position": Vector3(-4.0, 0.0, 600.0),
+		"orientation": Frame.orientation_to_godot(Frame.wire_orientation([0.0, 0.0, 0.0, 1.0])),
+		"beacon": Vector3(-4.0, 0.0, -600.0),
+		"relative_velocity": Vector3(0.0, 0.0, -60.0),
+	}
+	var local46 := {"online": true, "stale": false, "action": "BRAKING", "source": "KEYBOARD", "mapping": "KB", "activity": "", "demand": {"throttle": 0.78}}
+	fv.instruments.update_flight(pose46, snap46, local46)
+	_nav_node.navball.update_state(snap46, "hostile_1")
+	await process_frame
+	_check(fv.instruments._fmt_dist_compact(1420.0) == "1.42km" and fv.instruments._fmt_dist_compact(420.0) == "420m",
+		"HUD compact SI distance formatter matches ADR-050 m/km rules")
+
 	await process_frame
 	fv.queue_free()

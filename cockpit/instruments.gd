@@ -13,6 +13,8 @@ const AMBER := Color("ffb275")
 const TEAL := Color("8de4dd")
 const LAVENDER := Color("b3a1de")
 const WARNING := Color("fd826b")
+const EMERALD := Color("62f5a8")
+const ALERT_RED := Color("ff3b30")
 const PANEL := Color(0.028, 0.048, 0.090, 0.86)
 
 var camera: Camera3D
@@ -24,6 +26,7 @@ var ui_font_scale := 1.0
 var onboarding_tips := true
 var _palette: Dictionary = {
 	"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
+	"emerald": EMERALD, "alert_red": ALERT_RED,
 }
 var _snapshot: Dictionary = {}
 var _pose: Dictionary = {}
@@ -341,11 +344,18 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		vel_label = "ORB PRO"
 		retro_label = "ORB RET"
 	if vel_vec.length_squared() > 0.000001:
+		var ng_v: Variant = _snapshot.get("nav_guidance")
+		var ng: Dictionary = ng_v if ng_v is Dictionary else {}
+		var pro_err := float(ng.get("prograde_err_deg", 0.0))
+		var ret_err := float(ng.get("retro_err_deg", 180.0))
+		var ret_locked := bool(ng.get("retro_locked", false))
 		var velocity := _project(vel_vec, marker_bounds, nose)
-		_marker(velocity, TEAL, vel_label, true)
+		var pro_cap := "%s %.0f°" % [vel_label, pro_err] if (velocity.behind and ng.has("prograde_err_deg")) else vel_label
+		_marker(velocity, TEAL, pro_cap, true, "prograde")
 		if vel_vec.length() > 1.0:
 			var retro := _project(-vel_vec, marker_bounds, nose)
-			_marker(retro, LAVENDER, retro_label, true)
+			var ret_cap := "RETRO LOCK %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
+			_marker(retro, WARNING, ret_cap, true, "retrograde", ret_locked)
 	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
 		var ok := bool(dm.get("corridor_ok", false))
@@ -424,6 +434,8 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 				if not cproj.behind and not cproj.edge:
 					draw_circle(cproj.at, 4.0, AMBER)
 	if declutter_mode != "MINIMAL":
+		_draw_flip_burn_banner(view, nose)
+		_draw_braking_ladder(view, nose)
 		_draw_target_cpa(view, ship_pos, ship_vel, tracks)
 		_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
 	if (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
@@ -497,6 +509,141 @@ func _draw_flight_ladder_and_arcs(nose: Vector2) -> void:
 		var h_col := _remap_color(WARNING if temp_k >= warn_k else (AMBER if heat_f > 0.45 else TEAL))
 		draw_arc(nose, arc_r, lerpf(r_start, r_end, heat_f), r_start, 24, h_col, 3.4, true)
 	_label("%3.0fK" % temp_k, nose + Vector2(arc_r + 8.0, 4.0), 9, WARNING if temp_k >= warn_k else TEAL, true)
+
+
+func _fmt_dist_compact(m: float) -> String:
+	var am := absf(m)
+	if am >= 1000.0:
+		return "%.2fkm" % (m / 1000.0)
+	return "%.0fm" % m
+
+
+func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
+	# Sprint 46 (ADR-050): High-visibility Tail-First / Flip-and-Burn HUD banner fed by Python nav_guidance
+	var ng_v: Variant = _snapshot.get("nav_guidance")
+	if not (ng_v is Dictionary):
+		return
+	var ng: Dictionary = ng_v
+	var state := str(ng.get("brake_state", "STATIONARY"))
+	var flying_aft := bool(ng.get("flying_aft", false))
+	var retro_locked := bool(ng.get("retro_locked", false))
+	var spd := float(_snapshot.get("speed_mps", 0.0))
+	var ret_err := float(ng.get("retro_err_deg", 180.0))
+	var rec_thr := float(ng.get("recommended_brake_throttle", 0.0)) * 100.0
+	var t_stop_live: Variant = ng.get("t_stop_live_s")
+	var t_flip := float(ng.get("t_flip_s", 0.0))
+	var d_stop: Variant = ng.get("d_stop_m")
+	var margin: Variant = ng.get("brake_margin_m")
+
+	var text := ""
+	var border_col := WARNING
+	var text_col := INK
+	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.007)
+
+	if state == "CUT_READY":
+		text = "FLYING AFT · %.1f m/s  |  CUT DRIVE [SPACE]" % spd
+		border_col = EMERALD
+		text_col = EMERALD
+	elif state == "BRAKING":
+		var stop_s := "%.1fs" % float(t_stop_live) if t_stop_live != null else "--"
+		text = "FLYING AFT · TAIL-FIRST BRAKING  |  %.1f m/s -> 0.0  |  STOP IN %s" % [spd, stop_s]
+		border_col = EMERALD if retro_locked else WARNING
+		text_col = INK
+	elif flying_aft:
+		var act := ("BURN %.0f%% TO STOP" % maxf(15.0, rec_thr)) if retro_locked else ("ALIGN CORAL X (%.1f°)" % ret_err)
+		text = "FLYING AFT · TAIL-FIRST COAST  |  %.1f m/s  |  %s" % [spd, act]
+		border_col = WARNING if not retro_locked else EMERALD
+		text_col = INK
+	elif state == "OVERSHOOT":
+		var m_str := "%+.0fm" % float(margin) if margin != null else "--"
+		text = "BRAKE MARGIN %s  |  FLIP 180° MAX RETRO OR OVERSHOOT RECOVERY" % m_str
+		border_col = ALERT_RED
+		text_col = WARNING if pulse > 0.35 else INK
+	elif state == "BURN_NOW":
+		var ds_s := _fmt_dist_compact(float(d_stop)) if d_stop != null else "--"
+		text = "RETROGRADE LOCKED  |  FIRE DRIVE (%.0f%%) TO STOP IN %s" % [maxf(20.0, rec_thr), ds_s]
+		border_col = EMERALD
+		text_col = EMERALD
+	elif state == "FLIP_NOW":
+		text = "FLIP WINDOW OPEN  |  ROTATE 180° TO CORAL X  |  FLIP ~%.1fs" % t_flip
+		border_col = AMBER
+		text_col = AMBER
+	else:
+		return
+
+	var tw := _mono.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	var bw := minf(view.x - 120.0, tw + 28.0)
+	var bx := nose.x - bw * 0.5
+	var by := clampf(nose.y - 126.0, 252.0, nose.y - 114.0)
+	var box := Rect2(bx, by, bw, 26.0)
+	var bg := Color(0.06, 0.03, 0.04, 0.90) if (border_col == WARNING or border_col == ALERT_RED) else PANEL
+	_round_panel(box, bg, 6)
+	var draw_b := _remap_color(border_col)
+	draw_rect(box, Color(draw_b.r, draw_b.g, draw_b.b, 0.72 + 0.28 * pulse), false, 1.6)
+	_label(text, Vector2(bx + 14.0, by + 17.0), 11, text_col, true, bw - 24.0)
+
+
+func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
+	# Sprint 46 (ADR-050): Vertical HUD Braking-Margin Ladder comparing RANGE vs Python authoritative d_stop_m
+	if view.x < 1024.0:
+		return
+	var ng_v: Variant = _snapshot.get("nav_guidance")
+	if not (ng_v is Dictionary):
+		return
+	var ng: Dictionary = ng_v
+	if not bool(ng.get("brake_capable", false)):
+		return
+	var state := str(ng.get("brake_state", "STATIONARY"))
+	if state in ["DOCKED", "STATIONARY"]:
+		return
+	var d_stop_v: Variant = ng.get("d_stop_m")
+	var margin_v: Variant = ng.get("brake_margin_m")
+	if d_stop_v == null or margin_v == null:
+		return
+	var d_stop := float(d_stop_v)
+	var margin := float(margin_v)
+	var closing := float(_snapshot.get("closing_mps", 0.0))
+	var flying_aft := bool(ng.get("flying_aft", false))
+	if d_stop < 1.0 or (closing <= 1.0 and not flying_aft):
+		return
+
+	var range_m := maxf(1.0, float(_snapshot.get("range_m", 1.0)))
+	var rec_thr := float(ng.get("recommended_brake_throttle", 0.0)) * 100.0
+	var t_to_flip: Variant = ng.get("t_to_flip_s")
+
+	var bar_h := 136.0
+	var bar_w := 8.0
+	var bar_x := nose.x - 208.0
+	var bar_y := nose.y - bar_h * 0.5
+	var bar_rect := Rect2(bar_x, bar_y, bar_w, bar_h)
+
+	# Scale denominator ensures both range and stop distance stay cleanly readable
+	var scale_max := maxf(range_m, d_stop * 1.15)
+	var stop_frac := clampf(d_stop / maxf(1.0, scale_max), 0.02, 1.0)
+	var rng_frac := clampf(range_m / maxf(1.0, scale_max), 0.02, 1.0)
+	var fill_col := ALERT_RED if margin < 0.0 else (AMBER if margin <= maxf(40.0, d_stop * 0.25) else EMERALD)
+
+	draw_rect(bar_rect, Color(0.05, 0.08, 0.14, 0.88), true)
+	draw_rect(bar_rect, _remap_color(APERTURE), false, 1.0)
+	var fill_h := bar_h * stop_frac
+	draw_rect(Rect2(bar_x + 1.0, bar_y + bar_h - fill_h, bar_w - 2.0, fill_h), _remap_color(fill_col), true)
+
+	# Range tick mark
+	var rng_y := bar_y + bar_h * (1.0 - rng_frac)
+	draw_line(Vector2(bar_x - 5.0, rng_y), Vector2(bar_x + bar_w + 5.0, rng_y), _remap_color(INK), 1.6)
+	# Stop-dist tick mark
+	var stop_y := bar_y + bar_h - fill_h
+	draw_line(Vector2(bar_x - 4.0, stop_y), Vector2(bar_x + bar_w + 4.0, stop_y), _remap_color(fill_col), 1.6)
+
+	var lx := bar_x - 86.0
+	_label("RNG %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 11.0), 10, INK, true)
+	_label("STOP %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y + 4.0, bar_y + 26.0, bar_y + bar_h - 14.0)), 10, fill_col, true)
+	var mrg_sign := "+" if margin >= 0.0 else ""
+	_label("%s%s MRG" % [mrg_sign, _fmt_dist_compact(margin)], Vector2(lx, bar_y + bar_h + 14.0), 10, fill_col, true)
+	if flying_aft and rec_thr > 1.0:
+		_label("BRN %.0f%%" % rec_thr, Vector2(bar_x + 13.0, bar_y + bar_h - 4.0), 9, AMBER, true)
+	elif t_to_flip != null and float(t_to_flip) > 0.5 and float(t_to_flip) < 600.0:
+		_label("FLP %.0fs" % float(t_to_flip), Vector2(bar_x + 13.0, bar_y + bar_h - 4.0), 9, AMBER, true)
 
 
 func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector3) -> void:
@@ -622,6 +769,19 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 
 func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
 	var tid := selected_target_id
+	var ng_v: Variant = _snapshot.get("nav_guidance")
+	var threats: Array = ng_v.get("cpa_threats", []) if (ng_v is Dictionary and ng_v.get("cpa_threats") is Array) else []
+	var matched_cpa: Dictionary = {}
+	if not tid.is_empty():
+		for th in threats:
+			if th is Dictionary and str(th.get("id", "")) == tid:
+				matched_cpa = th
+				break
+	elif not threats.is_empty() and threats[0] is Dictionary:
+		var top_th: Dictionary = threats[0]
+		if str(top_th.get("risk", "")) == "CRITICAL":
+			tid = str(top_th.get("id", ""))
+			matched_cpa = top_th
 	if tid.is_empty() or not tracks.has(tid):
 		return
 	var tr: Dictionary = tracks[tid]
@@ -631,22 +791,26 @@ func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, track
 	var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
 	var rel_p := tp - ship_pos
 	var rel_v := tv - ship_vel
-	var dist_m := rel_p.length()
+	var dist_m := float(matched_cpa.get("range_m", rel_p.length()))
 	var v_rel := rel_v.length()
-	var cls := -rel_p.dot(rel_v) / maxf(1.0, dist_m)
+	var cls := float(matched_cpa.get("closing_mps", -rel_p.dot(rel_v) / maxf(1.0, dist_m)))
 	var v2 := rel_v.length_squared()
-	var t_cpa := clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0
-	var d_cpa := (rel_p + rel_v * t_cpa).length()
+	var t_cpa := float(matched_cpa.get("t_cpa_s", clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0))
+	var d_cpa := float(matched_cpa.get("cpa_m", (rel_p + rel_v * t_cpa).length()))
+	var risk := str(matched_cpa.get("risk", "CRITICAL" if (d_cpa <= 150.0 and t_cpa <= 60.0) else ("CAUTION" if d_cpa <= 400.0 else "LOW")))
 	var cx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
 	var cy := 128.0 if view.x >= 1100.0 else 92.0
 	var box := Rect2(cx, cy, 246.0, 62.0)
 	_round_panel(box, PANEL, 10)
+	if risk == "CRITICAL":
+		draw_rect(box, _remap_color(ALERT_RED), false, 1.5)
 	var col := WARNING if tr.get("hostile", false) else TEAL
 	_label("TGT %s · %s" % [tid.to_upper(), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m],
 		box.position + Vector2(10, 20), 11, col, true, 228)
 	_label("VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls], box.position + Vector2(10, 37), 10, INK, true, 228)
-	var cpa_s := "CPA %.0fm %s" % [d_cpa, "AT %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)"]
-	_label(cpa_s, box.position + Vector2(10, 52), 10, AMBER if d_cpa <= 150.0 else LAVENDER, true, 228)
+	var cpa_s := "CPA %.0fm %s%s" % [d_cpa, "IN %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)", " · RISK" if risk == "CRITICAL" else ""]
+	var cpa_col := ALERT_RED if risk == "CRITICAL" else (AMBER if risk == "CAUTION" else LAVENDER)
+	_label(cpa_s, box.position + Vector2(10, 52), 10, cpa_col, true, 228)
 
 
 func _to_vec3(arr: Variant) -> Vector3:
@@ -768,30 +932,50 @@ func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 	return {"at": projected, "edge": edge, "behind": behind, "direction": offset.normalized()}
 
 
-func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool) -> void:
+func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, style: String = "", locked: bool = false) -> void:
 	var at: Vector2 = marker.at
 	var size := 12.0 if velocity else 20.0
+	var rcol := _remap_color(color)
+	var effective_style := style if not style.is_empty() else ("prograde" if velocity else "target")
 	if marker.edge:
 		var tip: Vector2 = marker.direction * 8.0
 		var flank := tip.orthogonal()
 		_line([at - tip + flank, at + tip, at - tip - flank], color, 2.0)
+	elif effective_style == "retrograde":
+		# Canonical ADR-050 Retrograde symbol: Coral circle + internal diagonal X crosshairs + 3 outer fins
+		draw_arc(at, size, 0, TAU, 32, rcol, 1.9, true)
+		var x_arm := size * 0.68
+		draw_line(at + Vector2(-x_arm, -x_arm), at + Vector2(x_arm, x_arm), rcol, 1.8, true)
+		draw_line(at + Vector2(-x_arm, x_arm), at + Vector2(x_arm, -x_arm), rcol, 1.8, true)
+		draw_line(at - Vector2(23, 0), at - Vector2(12, 0), rcol, 1.6, true)
+		draw_line(at + Vector2(12, 0), at + Vector2(23, 0), rcol, 1.6, true)
+		draw_line(at - Vector2(0, 12), at - Vector2(0, 19), rcol, 1.6, true)
+		if locked:
+			# Emerald alignment lock ring (< 3 deg)
+			var lcol := _remap_color(EMERALD)
+			draw_arc(at, size + 14.0, 0, TAU, 36, lcol, 2.0, true)
+			draw_line(at + Vector2(0, -(size + 18.0)), at + Vector2(0, -(size + 11.0)), lcol, 1.6, true)
+			draw_line(at + Vector2(0, size + 11.0), at + Vector2(0, size + 18.0), lcol, 1.6, true)
 	elif velocity:
-		draw_arc(at, size, 0, TAU, 32, color, 1.7, true)
-		draw_line(at - Vector2(23, 0), at - Vector2(12, 0), color, 1.5, true)
-		draw_line(at + Vector2(12, 0), at + Vector2(23, 0), color, 1.5, true)
-		draw_line(at - Vector2(0, 12), at - Vector2(0, 19), color, 1.5, true)
+		draw_arc(at, size, 0, TAU, 32, rcol, 1.7, true)
+		draw_line(at - Vector2(23, 0), at - Vector2(12, 0), rcol, 1.5, true)
+		draw_line(at + Vector2(12, 0), at + Vector2(23, 0), rcol, 1.5, true)
+		draw_line(at - Vector2(0, 12), at - Vector2(0, 19), rcol, 1.5, true)
 	else:
 		_line([at - Vector2(size, 0), at - Vector2(0, size), at + Vector2(size, 0),
 			at + Vector2(0, size), at - Vector2(size, 0)], color, 1.4)
 	var label_text := caption + (" · AFT" if marker.behind else "")
 	var label_size := _mono.get_string_size(label_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	var label_at := at + Vector2(-label_size.x - 24, 5) if velocity else at + Vector2(24, 5)
+	if effective_style == "retrograde" and locked and not marker.edge and not marker.behind:
+		label_at = at + Vector2(-label_size.x * 0.5, -(size + 26.0))
 	if label_at.x + label_size.x > get_viewport_rect().size.x - 35.0:
 		label_at.x = at.x - label_size.x - 24
 	if label_at.x < 35.0:
 		label_at.x = at.x + 24
+	var cap_col := EMERALD if (effective_style == "retrograde" and locked and not marker.edge and not marker.behind) else color
 	_round_panel(Rect2(label_at.x - 4, label_at.y - 12, label_size.x + 8, 16), PANEL, 4)
-	_label(label_text, label_at, 12, color, true)
+	_label(label_text, label_at, 12, cap_col, true)
 
 
 func _drive_panel(at: Vector2, width: float) -> void:
@@ -871,15 +1055,29 @@ func _motion_panel(at: Vector2, width: float) -> void:
 			dock_state, float(dm.get("lateral_m", 0.0)), float(dm.get("angle_deg", 0.0)),
 		], at + Vector2(17, 172), 10, TEAL if ok or dock_state == "HARD_LATCH" else AMBER, true, width - 28)
 	elif _snapshot.get("v", 1) >= 2 and closing_mps > 2.0 and dock_state != "HARD_LATCH":
-		# Client-side Brachistochrone turn-over stopping estimate using static main_max_n & mass_kg
-		var mass_kg := maxf(float(_snapshot.get("mass_kg", 1000.0)), 1.0)
-		var max_n := float(_snapshot.get("main_max_n", 420.0))
-		var a_brake := maxf(max_n / mass_kg, 0.05)
-		var d_stop := (closing_mps * closing_mps) / (2.0 * a_brake)
-		if range_m <= d_stop * 1.15:
-			_label("BRK %.0fm · FLIP & BRAKE!" % d_stop, at + Vector2(17, 172), 10, WARNING, true, width - 28)
+		# Sprint 46 (ADR-050): Prefer Python authoritative nav_guidance braking kinematics (live mass/thermal/flip time)
+		var ng_v: Variant = _snapshot.get("nav_guidance")
+		var d_stop := 0.0
+		var margin := 0.0
+		var t_flip := 0.0
+		var b_state := ""
+		if ng_v is Dictionary and ng_v.get("d_stop_m") != null:
+			d_stop = float(ng_v.get("d_stop_m", 0.0))
+			margin = float(ng_v.get("brake_margin_m", range_m - d_stop))
+			t_flip = float(ng_v.get("t_flip_s", 0.0))
+			b_state = str(ng_v.get("brake_state", ""))
 		else:
-			_label("BRK %.0fm · MRG %+.0fm · FLIP" % [d_stop, range_m - d_stop], at + Vector2(17, 172), 10, AMBER if range_m <= d_stop * 1.6 else TEAL, true, width - 28)
+			var mass_kg := maxf(float(_snapshot.get("mass_kg", 1000.0)), 1.0)
+			var max_n := float(_snapshot.get("main_max_n", 420.0))
+			var a_brake := maxf(max_n / mass_kg, 0.05)
+			d_stop = (closing_mps * closing_mps) / (2.0 * a_brake)
+			margin = range_m - d_stop
+		if b_state == "OVERSHOOT" or margin < 0.0:
+			_label("STOP %.0fm · OVERSHOOT %+.0fm · FLIP!" % [d_stop, margin], at + Vector2(17, 172), 11, ALERT_RED, true, width - 28)
+		elif b_state in ["FLIP_NOW", "BURN_NOW"] or range_m <= d_stop * 1.18:
+			_label("STOP %.0fm · MRG %+.0fm · FLIP %.1fs!" % [d_stop, margin, t_flip], at + Vector2(17, 172), 11, WARNING, true, width - 28)
+		else:
+			_label("STOP %.0fm · MRG %+.0fm · FLIP %.1fs" % [d_stop, margin, t_flip], at + Vector2(17, 172), 11, AMBER if range_m <= d_stop * 1.6 else EMERALD, true, width - 28)
 	elif _snapshot.get("active_contract_id") != null:
 		_label("CONTRACT: %s · CRUISE %dx" % [
 			str(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
@@ -1028,6 +1226,10 @@ func _remap_color(c: Color) -> Color:
 		return _palette["lavender"]
 	if c == WARNING:
 		return _palette["warning"]
+	if c == EMERALD:
+		return _palette["emerald"]
+	if c == ALERT_RED:
+		return _palette["alert_red"]
 	return c
 
 
@@ -1039,6 +1241,8 @@ func set_palette_mode(mode: String) -> void:
 		"teal": ExpanseTokens.color(palette_mode, "accent_teal"),
 		"lavender": ExpanseTokens.color(palette_mode, "accent_lavender"),
 		"warning": ExpanseTokens.color(palette_mode, "danger"),
+		"emerald": ExpanseTokens.color(palette_mode, "accent_green"),
+		"alert_red": ExpanseTokens.color(palette_mode, "alert_red"),
 	}
 	queue_redraw()
 

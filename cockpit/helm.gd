@@ -402,7 +402,10 @@ func _ready() -> void:
 		_key_script.finished.connect(_leave)
 	_link.port = int(options.get("port", 0))
 	if options.has("palette") and _view != null and _view.instruments != null:
-		_view.instruments.set_palette_mode(str(options["palette"]))
+		var opt_pal := str(options["palette"])
+		_view.instruments.set_palette_mode(opt_pal)
+		if _helm_nav != null and _helm_nav.navball != null:
+			_helm_nav.navball.set_palette_mode(opt_pal)
 	if options.has("replay"):
 		var rp := str(options["replay"])
 		if not _replay_theatre.load_trace(rp):
@@ -1214,6 +1217,8 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 			_view.instruments.set_palette_mode(pmode)
 			_view.instruments.set_ui_scale(fscale)
 			_view.instruments.onboarding_tips = bool(cfg.get("onboarding_tips", true))
+		if _helm_nav != null and _helm_nav.navball != null:
+			_helm_nav.navball.set_palette_mode(pmode)
 		if _view.sound_engine != null and _view.sound_engine.has_method("set_bus_volume_linear"):
 			var vols: Variant = cfg.get("bus_volumes")
 			if vols is Dictionary:

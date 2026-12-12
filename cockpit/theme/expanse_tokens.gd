@@ -82,6 +82,25 @@ const REQUIRED_KEYS := [
 	"danger", "alert_red", "glass_alpha",
 ]
 
+# Sprint 46 (ADR-050): Canonical double-encoded Vector & Symbol Grammar shared across HUD, Navball, PiP & 3D CIC.
+const SYMBOLS := {
+	"nose": {"shape": "wings_dot", "token": "ink"},
+	"prograde": {"shape": "circle_fins", "token": "accent_teal"},
+	"retrograde": {"shape": "circle_cross_fins", "token": "danger"},
+	"retro_lock": {"shape": "lock_ring", "token": "accent_green"},
+	"thrust": {"shape": "arrow_plume", "token": "accent_amber"},
+	"target": {"shape": "diamond_brackets", "token": "accent_amber"},
+	"normal": {"shape": "pole_dot", "token": "accent_lavender"},
+	"command": {"shape": "triangle", "token": "accent_green"},
+	"cpa_risk": {"shape": "double_diamond", "token": "alert_red"},
+}
+
+
+static func symbol_color(mode: String, symbol_key: String, alpha: float = -1.0) -> Color:
+	var spec: Dictionary = SYMBOLS.get(symbol_key, {})
+	var tok := str(spec.get("token", "ink"))
+	return color(mode, tok, alpha)
+
 
 static func normalize_mode(mode: String) -> String:
 	var m := mode.to_upper()

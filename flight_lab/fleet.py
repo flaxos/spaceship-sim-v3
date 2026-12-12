@@ -9,6 +9,7 @@ from .docking import Berth, DockingController
 from .gravity import gravity_accel
 from .hulls import apply_loadout_to_hull, load_hull, validate_scenario_capabilities
 from .motion import ZERO, Motion, add, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
+from .nav_guidance import compute_nav_guidance
 from .nl_bridge import translate_intent
 from .pdc import PdcBattery
 from .policy import CommandPolicy, forward_boresight
@@ -1287,6 +1288,17 @@ class ShipActor:
         bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(
             self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
         )
+        nav_guidance = compute_nav_guidance(
+            self.motion,
+            self.systems,
+            t_pos,
+            t_vel,
+            self.tracks,
+            delivered=self.delivered,
+            docked=bool(self.docking.latched),
+            dt=DT,
+            target_id=primary_id,
+        )
         snap = {
             "v": VERSION_V2,
             "type": "snapshot",
@@ -1353,6 +1365,7 @@ class ShipActor:
             "boresight_target_id": bore_tid,
             "boresight_err_deg": bore_err_deg,
             "boresight_aligned": bore_aligned,
+            "nav_guidance": nav_guidance,
             "countermeasures": self._visible_cms(world.countermeasures),
             "subsystems": self.subsystems.snapshot_dict(),
             "compartments": self.compartments.snapshot_dict(),
