@@ -1,17 +1,17 @@
 # Sprint 40 · *Expanse* Tactile Glass Design System, MSDF Typography & Vector Icons (`ADR-044`)
 
-Status: **APPROVED V2.0 PLAN — NOT YET IMPLEMENTED (`ADR-044`; establishes a unified UI Theme, bundled OFL MSDF geometric display + tabular monospace typography, frosted-glass chamfered panel shaders, SVG icon library, and synchronized colorblind palettes).**
+Status: **IMPLEMENTED LOCALLY (`c9d2b8b`) & VERIFIED ON `2bec346` (Human UAT & independent Astra review pending).**
 
 ## 1. Outcome & Scope
 - **MSDF Typography (`cockpit/assets/fonts/`):**
-  - Bundle open-licensed (OFL) geometric display + tabular-numeral monospace fonts configured with Godot 4 `multichannel_signed_distance_field` (`MSDF`) scaling for crystal-clear `0.9x–1.4x` text from `1280×760` to `4K`. Remove every `ThemeDB.fallback_font` usage across `cockpit/`.
-- **Aerospace Theme & Frosted-Glass Shader (`cockpit/theme/expanse_theme.gd`, `cockpit/shaders/ui_glass_panel.gdshader`):**
-  - Build one shared Godot `Theme` + `expanse_tokens.gd` governing `Button`, `PanelContainer`, `LineEdit`, `TabBar`, `ScrollBar`, `Slider`, and `ProgressBar` with 45°-chamfered borders, subtle scan-backdrop frosted glass, and distinct hover/pressed/disabled states synced across `DEFAULT`, `HIGH_CONTRAST`, and `TRITANOPIA` palettes (and exportable as JSON/CSS tokens for Phase 10 web stations).
-- **Vector SVG Icon Library (`cockpit/assets/icons/`):**
-  - Author ~36 crisp `.svg` icons (railgun, torpedo, PDC arc, radiator, reactor/bus, breach/vac, jammer/IFF, tether, VKB sticks, FOW/True) scaled cleanly at any resolution.
+  - Bundled 5 SIL OFL 1.1 `.ttf` fonts (`Quicksand-{Regular,Medium,Bold}.ttf`, `NotoSansMono-{Regular,Bold}.ttf`, `OFL-LICENSE.txt`, `1.259 MiB` total) configured with Godot 4 `multichannel_signed_distance_field` (`MSDF`) scaling (`0.85x–1.45x`) in `cockpit/theme/expanse_theme.gd`. Migrated `100%` of `cockpit/` off `ThemeDB.fallback_font` and `SystemFont.new()` (`0` remaining calls).
+- **Aerospace Theme & Frosted-Glass Shader (`cockpit/theme/expanse_theme.gd`, `cockpit/theme/expanse_tokens.gd`, `cockpit/theme/tokens.json`, `cockpit/shaders/ui_glass_panel.gdshader`):**
+  - Built one unified Godot `Theme` + `ExpanseTokens` + `tokens.json` export governing `Button`, `PanelContainer`, `LineEdit`, `TabBar`, `ScrollBar`, `Slider`, and `ProgressBar` with 45°-chamfered (`corner_detail = 1`) borders, frosted-glass scanline shader (`ui_glass_panel.gdshader`), and synchronized `DEFAULT`, `HIGH_CONTRAST`, and `TRITANOPIA` palettes ready for Phase 10 web stations.
+- **Vector SVG Icon Library (`cockpit/assets/icons/`, `tools/build_ui_icons.py`):**
+  - Generated `40` crisp 24×24 `.svg` aerospace icons (`10.9 KiB` total, covering railgun, torpedo, PDC arc, radiator, reactor/bus, breach/vac, jammer/IFF, tether, VKB sticks, FOW/True, CIC stations) cached via `ExpanseTheme.icon(...)` and wired onto the CIC Dock and consoles.
 
 ## 2. Acceptance Matrix
-| Gate | Required Proof |
+| Gate | Observed Proof (`2bec346`) |
 |---|---|
-| Typography & palette contract test | `test_cockpit.gd` asserts `0` `fallback_font` calls across all panels/menus and verifies `DEFAULT`, `HIGH_CONTRAST`, and `TRITANOPIA` token completeness. |
-| Clean regression gate | `make flight-test` and headless `flight-smoke` pass cleanly with zero layout errors. |
+| Typography, icon & palette contract test | `tests/test_s40_design_system.py` and `test_cockpit.gd` PASS (`0` `ThemeDB.fallback_font` / `SystemFont.new()` calls across `cockpit/`, `5` OFL `.ttf` fonts, `40` `.svg` icons, `DEFAULT` / `HIGH_CONTRAST` / `TRITANOPIA` token completeness & `tokens.json` parity). |
+| Clean regression gate | `make flight-test` (`145` tests `OK`) and all 7 native smoke suites PASS cleanly (`clean_worktree: true`). |
