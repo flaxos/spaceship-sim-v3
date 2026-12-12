@@ -1465,6 +1465,23 @@ class Simulation:
                         events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": f"SHAKEDOWN MODE -> {new_mode} (HUD TIER {self.shakedown.hud_tier()})"}))
                 else:
                     if ack: ack.update(status="denied", reason="unknown_shakedown_action")
+            elif kind == "cic_pin":
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                err, res_pin = ship.apply_cic_pin(self.tick, act.get("seat", "helm"), act.get("payload", {}))
+                if err:
+                    if ack: ack.update(status="denied", reason=err)
+                else:
+                    events.append(ship.event(
+                        self.tick, "cic_pin_changed", session=act["session"], seat=act.get("seat", "helm"),
+                        extra={"pin": res_pin, "count": len(ship.cic_pins)},
+                    ))
+                    p_act = str(act.get("payload", {}).get("action", "")).lower()
+                    reply_txt = (
+                        f"CIC PIN ADDED: {res_pin['id']} [{res_pin['kind']}] {res_pin['label']}"
+                        if p_act == "add"
+                        else ("CIC PINS CLEARED" if p_act == "clear" else f"CIC PIN REMOVED: {res_pin['pin_id']}")
+                    )
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"], extra={"seq": act["seq"], "text": reply_txt}))
             elif kind == "seat_claimed":
                 c_seat = act["seat"]
                 prior = ship.watch_officers.on_human_claim(c_seat)

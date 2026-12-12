@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Spaceship Sim V3 — Ship API Gateway",
-    "version": "1.0.0",
-    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth and strict per-ship Fog-of-War isolation (ADR-047)."
+    "version": "1.1.0",
+    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth, Phase 11 nav_guidance/bridge/shakedown/cic_pins parity, and strict per-ship Fog-of-War isolation (ADR-047 / ADR-055)."
   },
   "servers": [
     {
@@ -99,6 +99,74 @@
           "ok": { "type": "boolean" },
           "ack": { "type": "object" },
           "reply": { "type": ["object", "null"] }
+        }
+      },
+      "CicPin": {
+        "type": "object",
+        "required": ["id", "kind", "label", "seat", "tick", "position_m"],
+        "properties": {
+          "id": { "type": "string", "description": "Unique pin identifier (e.g. pin_1)" },
+          "kind": { "type": "string", "enum": ["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"] },
+          "label": { "type": "string", "maxLength": 24 },
+          "seat": { "type": "string", "enum": ["helm", "engineering", "ops", "command"] },
+          "tick": { "type": "integer" },
+          "target_id": { "type": ["string", "null"] },
+          "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+        }
+      },
+      "CicPinAction": {
+        "type": "object",
+        "required": ["type", "action"],
+        "properties": {
+          "type": { "const": "cic_pin" },
+          "action": { "type": "string", "enum": ["add", "remove", "clear"] },
+          "pin_id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"] },
+          "label": { "type": "string", "maxLength": 24 },
+          "target_id": { "type": "string" },
+          "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+        }
+      },
+      "NavGuidance": {
+        "type": "object",
+        "description": "Authoritative Python flip-and-burn braking envelope and CPA threat predictions (ADR-050)",
+        "properties": {
+          "brake_state": { "type": "string", "enum": ["DOCKED", "NO_BRAKE", "STATIONARY", "CUT_READY", "BRAKING", "OVERSHOOT", "BURN_NOW", "FLIP_NOW", "OPENING", "COAST"] },
+          "brake_capable": { "type": "boolean" },
+          "a_max_mps2": { "type": "number" },
+          "prograde_err_deg": { "type": "number" },
+          "retro_err_deg": { "type": "number" },
+          "flying_aft": { "type": "boolean" },
+          "retro_locked": { "type": "boolean" },
+          "t_flip_s": { "type": "number" },
+          "d_stop_m": { "type": ["number", "null"] },
+          "brake_margin_m": { "type": ["number", "null"] },
+          "stop_point_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "cpa_threats": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "BridgeArchitectureState": {
+        "type": "object",
+        "description": "Three-class bridge, battle-short shutter, panoramic synthetic camera wall & optics_cam telemetry (ADR-054)",
+        "properties": {
+          "bridge_class": { "type": "string", "enum": ["SMALL_CANOPY", "MEDIUM_DECK", "LARGE_CIC"] },
+          "bridge_shutter_closed": { "type": "boolean" },
+          "cam_wall_mode": { "type": "string", "enum": ["FWD_OPTICAL", "AFT_RETRO", "DOCK_CAM", "SYNTHETIC_WIRE"] },
+          "optics_status": { "type": "string", "enum": ["NOMINAL", "DEGRADED", "OFFLINE", "DESTROYED"] }
+        }
+      },
+      "ShakedownState": {
+        "type": "object",
+        "description": "Mission 0 Ship Shakedown certification telemetry & progressive HUD tier (ADR-052 / ADR-053)",
+        "properties": {
+          "active": { "type": "boolean" },
+          "mode": { "type": "string", "enum": ["CADET", "EXPERIENCED", "OFF"] },
+          "hud_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "gate_id": { "type": "string" },
+          "gate_title": { "type": "string" },
+          "gates_passed": { "type": "integer" },
+          "gates_total": { "type": "integer" },
+          "certified": { "type": "boolean" }
         }
       }
     }
@@ -246,12 +314,25 @@
     },
     "/api/v1/ships/{ship_id}/actions": {
       "post": {
-        "summary": "Submit a typed Wire v=3 ship command intention (never writes sim state directly)",
+        "summary": "Submit a typed Wire v=3 ship command intention (including cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm; never writes sim state directly)",
         "security": [{ "bearerAuth": [] }],
         "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["type"], "properties": { "type": { "type": "string" } } } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "description": "Wire v=3 action type (e.g. cic_pin, engineering [incl. bridge_shutter/cam_wall_mode/breaker], ops [incl. target_subsystem optics_cam], assist, plot_course, cut, arm, command, c2_order)"
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
           "200": { "description": "FlightServer ack and optional event reply", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandResult" } } } },

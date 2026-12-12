@@ -250,28 +250,32 @@ class ExpanseDeckCutaway extends HTMLElement {
   }
 }
 
-/** 4. Live Attitude Navball (<expanse-navball>) */
+/** 4. Live Attitude Navball (<expanse-navball>) — Phase 11 Prograde ○ / Coral Retrograde ⊗ / Emerald Lock Ring */
 class ExpanseNavball extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `
-      :host { display: block; }
-      canvas { display: block; inline-size: 100%; max-inline-size: 240px; aspect-ratio: 1; margin-inline: auto; }
+      :host { display: block; container-type: inline-size; }
+      canvas { display: block; inline-size: 100%; max-inline-size: 248px; aspect-ratio: 1; margin-inline: auto; }
     `;
     this._canvas = document.createElement("canvas");
-    this._canvas.width = 240;
-    this._canvas.height = 240;
+    this._canvas.width = 248;
+    this._canvas.height = 248;
     this.shadowRoot.append(style, this._canvas);
-    this.updateAttitude(0, 0, 0);
+    this.updateAttitude(0, 0, 0, null);
   }
 
-  updateAttitude(hdgDeg = 0, pitDeg = 0, rolDeg = 0) {
+  updateAttitude(hdgDeg = 0, pitDeg = 0, rolDeg = 0, snap = null) {
     const ctx = this._canvas.getContext("2d");
     const w = this._canvas.width, h = this._canvas.height;
     const cx = w / 2, cy = h / 2, r = 98;
     ctx.clearRect(0, 0, w, h);
+
+    const ng = snap?.nav_guidance || (snap && typeof snap.brake_state === "string" ? snap : null);
+    const vel = Array.isArray(snap?.velocity_mps) && snap.velocity_mps.length === 3 ? snap.velocity_mps : null;
+    const speed = vel ? Math.hypot(Number(vel[0]) || 0, Number(vel[1]) || 0, Number(vel[2]) || 0) : 0;
 
     ctx.save();
     ctx.beginPath();
@@ -309,7 +313,7 @@ class ExpanseNavball extends HTMLElement {
 
     // Heading meridians
     for (let hdeg = 0; hdeg < 360; hdeg += 30) {
-      let diff = ((hdeg - hdgDeg + 540) % 360) - 180;
+      const diff = ((hdeg - hdgDeg + 540) % 360) - 180;
       if (Math.abs(diff) > 85) continue;
       const hx = Math.sin((diff * Math.PI) / 180) * r;
       ctx.strokeStyle = "rgba(95,212,232,0.28)";
@@ -322,11 +326,76 @@ class ExpanseNavball extends HTMLElement {
       ctx.textAlign = "center";
       ctx.fillText(String(hdeg).padStart(3, "0"), hx, pitchPx - 4);
     }
+
+    // Phase 11 Prograde (Cyan ○) & Retrograde (Coral-Red ⊗ + Emerald Lock Ring)
+    if (vel && speed >= 0.5) {
+      const px = Number(vel[0]) / speed;
+      const py = Number(vel[1]) / speed;
+      const pz = Math.max(-1, Math.min(1, Number(vel[2]) / speed));
+      const proHdg = (((Math.atan2(-py, px) * 180) / Math.PI) % 360 + 360) % 360;
+      const proPit = (Math.asin(pz) * 180) / Math.PI;
+      const retHdg = (proHdg + 180) % 360;
+      const retPit = -proPit;
+
+      const projectVec = (vHdg, vPit) => {
+        const dH = ((vHdg - hdgDeg + 540) % 360) - 180;
+        const behind = Math.abs(dH) > 85;
+        let x = Math.sin((Math.max(-85, Math.min(85, dH)) * Math.PI) / 180) * r * Math.cos((vPit * Math.PI) / 180);
+        let y = pitchPx - (vPit / 90) * r;
+        const mag = Math.hypot(x, y);
+        const maxR = r - 11;
+        if (behind || mag > maxR) {
+          const ang = Math.atan2(y, behind ? (dH >= 0 ? Math.abs(x) + 12 : -Math.abs(x) - 12) : x);
+          x = Math.cos(ang) * maxR;
+          y = Math.sin(ang) * maxR;
+        }
+        return { x, y, behind };
+      };
+
+      const proPt = projectVec(proHdg, proPit);
+      ctx.save();
+      ctx.strokeStyle = "#7ce8ff";
+      ctx.lineWidth = proPt.behind ? 1.3 : 2.0;
+      ctx.globalAlpha = proPt.behind ? 0.55 : 0.95;
+      ctx.beginPath();
+      ctx.arc(proPt.x, proPt.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(proPt.x - 11, proPt.y); ctx.lineTo(proPt.x - 7, proPt.y);
+      ctx.moveTo(proPt.x + 7, proPt.y); ctx.lineTo(proPt.x + 11, proPt.y);
+      ctx.moveTo(proPt.x, proPt.y - 7); ctx.lineTo(proPt.x, proPt.y - 11);
+      ctx.stroke();
+      ctx.restore();
+
+      const retPt = projectVec(retHdg, retPit);
+      const locked = Boolean(ng?.retro_locked);
+      ctx.save();
+      if (locked) {
+        ctx.strokeStyle = "#62f5a8";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(retPt.x, retPt.y, 12.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "#fd826b";
+      ctx.lineWidth = retPt.behind ? 1.4 : 2.1;
+      ctx.globalAlpha = retPt.behind ? 0.65 : 1.0;
+      ctx.beginPath();
+      ctx.arc(retPt.x, retPt.y, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(retPt.x - 5, retPt.y - 5); ctx.lineTo(retPt.x + 5, retPt.y + 5);
+      ctx.moveTo(retPt.x + 5, retPt.y - 5); ctx.lineTo(retPt.x - 5, retPt.y + 5);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.restore();
 
     // Outer bezel ring & nose crosshair
-    ctx.strokeStyle = "#5fd4e8";
-    ctx.lineWidth = 2;
+    const flyingAft = Boolean(ng?.flying_aft);
+    const retroLocked = Boolean(ng?.retro_locked);
+    ctx.strokeStyle = retroLocked ? "#62f5a8" : (flyingAft ? "#fd826b" : "#5fd4e8");
+    ctx.lineWidth = retroLocked || flyingAft ? 2.6 : 2;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
@@ -342,19 +411,137 @@ class ExpanseNavball extends HTMLElement {
     ctx.arc(cx, cy, 4, 0, Math.PI * 2);
     ctx.stroke();
 
+    // Top TAIL-FIRST / RETRO LOCK status pill
+    if (retroLocked || flyingAft) {
+      const badgeTxt = retroLocked ? "RETRO LOCK ⊗" : "TAIL-FIRST ⊗";
+      ctx.fillStyle = retroLocked ? "rgba(10, 40, 28, 0.92)" : "rgba(62, 16, 18, 0.92)";
+      ctx.strokeStyle = retroLocked ? "#62f5a8" : "#fd826b";
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(cx - 52, 6, 104, 17);
+      ctx.strokeRect(cx - 52, 6, 104, 17);
+      ctx.fillStyle = retroLocked ? "#62f5a8" : "#fd826b";
+      ctx.font = "bold 10px 'Noto Sans Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(badgeTxt, cx, 18);
+    }
+
     ctx.fillStyle = "#7ce8ff";
     ctx.font = "bold 11px 'Noto Sans Mono', monospace";
     ctx.textAlign = "center";
-    ctx.fillText(`HDG ${String(Math.round(((hdgDeg % 360) + 360) % 360)).padStart(3, "0")}°  P${pitDeg >= 0 ? "+" : ""}${Math.round(pitDeg)}°  R${Math.round(rolDeg)}°`, cx, h - 6);
+    ctx.fillText(`HDG ${String(Math.round(((hdgDeg % 360) + 360) % 360)).padStart(3, "0")}°  P${pitDeg >= 0 ? "+" : ""}${Math.round(pitDeg)}°  R${Math.round(rolDeg)}°`, cx, h - 5);
   }
 }
 
-/** 5. Interactive Zoom/Pan Tactical Radar Plot (<expanse-radar-plot>) */
+/** 4b. Authoritative Python Braking-Margin Ladder (<expanse-braking-bar>) */
+class ExpanseBrakingBar extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { display: block; container-type: inline-size; font-family: var(--font-mono, monospace); }
+      .box { background: rgba(4, 9, 18, 0.9); border: 1px solid var(--border-muted, #293854); padding: 8px 10px; display: grid; gap: 6px; }
+      .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .lbl { font-size: 10px; letter-spacing: 0.06em; color: var(--muted, #9aa8c0); }
+      .badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border: 1px solid var(--border-muted, #293854); color: var(--accent-teal, #7ce8ff); }
+      .badge.ok { border-color: var(--accent-green, #62f5a8); color: var(--accent-green, #62f5a8); background: rgba(98, 245, 168, 0.12); }
+      .badge.warn { border-color: var(--accent-amber, #ffb275); color: var(--accent-amber, #ffb275); background: rgba(255, 178, 117, 0.14); }
+      .badge.danger { border-color: var(--alert-red, #ff3b30); color: var(--danger, #fd826b); background: rgba(255, 59, 48, 0.18); }
+      .track { position: relative; block-size: 12px; background: rgba(14, 24, 42, 0.95); border: 1px solid var(--border-muted, #293854); overflow: hidden; }
+      .fill-burn { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--accent-green, #62f5a8); transition: inline-size 90ms linear; }
+      .fill-flip { position: absolute; inset-block: 0; background: var(--accent-amber, #ffb275); transition: inline-size 90ms linear, inset-inline-start 90ms linear; }
+      .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-size: 11px; }
+      @container (max-width: 380px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+      .cell { background: rgba(8, 16, 30, 0.86); padding: 4px 6px; border: 1px solid rgba(41, 56, 84, 0.7); }
+      .ck { font-size: 9px; color: var(--muted, #9aa8c0); }
+      .cv { font-size: 12px; font-weight: 700; color: var(--ink, #f2ecdf); }
+    `;
+    this._box = document.createElement("div");
+    this._box.className = "box";
+    const top = document.createElement("div");
+    top.className = "top";
+    const lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = "BRAKING-MARGIN LADDER (PYTHON AUTHORITATIVE)";
+    this._badge = document.createElement("span");
+    this._badge.className = "badge";
+    this._badge.textContent = "STATIONARY";
+    top.append(lbl, this._badge);
+
+    const track = document.createElement("div");
+    track.className = "track";
+    this._fillBurn = document.createElement("div");
+    this._fillBurn.className = "fill-burn";
+    this._fillFlip = document.createElement("div");
+    this._fillFlip.className = "fill-flip";
+    track.append(this._fillBurn, this._fillFlip);
+
+    const grid = document.createElement("div");
+    grid.className = "grid";
+    this._vals = {};
+    for (const [k, t] of [["stop", "D_STOP"], ["flip", "T_FLIP"], ["mrg", "MARGIN"], ["ret", "RETRO ERR"]]) {
+      const cell = document.createElement("div");
+      cell.className = "cell";
+      const ck = document.createElement("div");
+      ck.className = "ck";
+      ck.textContent = t;
+      const cv = document.createElement("div");
+      cv.className = "cv";
+      cv.textContent = "—";
+      cell.append(ck, cv);
+      grid.appendChild(cell);
+      this._vals[k] = cv;
+    }
+
+    this._box.append(top, track, grid);
+    this.shadowRoot.append(style, this._box);
+  }
+
+  updateGuidance(ng, rangeM = 0) {
+    const g = ng && typeof ng === "object" ? ng : {};
+    const st = String(g.brake_state || "STATIONARY").toUpperCase();
+    this._badge.textContent = g.recommended_brake_throttle ? `${st} · REC ${Math.round(g.recommended_brake_throttle * 100)}%` : st;
+    let bCls = "badge";
+    if (["OVERSHOOT", "NO_BRAKE"].includes(st)) bCls = "badge danger";
+    else if (["FLIP_NOW", "BURN_NOW"].includes(st)) bCls = "badge warn";
+    else if (["BRAKING", "CUT_READY", "COAST", "DOCKED"].includes(st)) bCls = "badge ok";
+    this._badge.className = bCls;
+
+    const dStop = g.d_stop_m != null ? Number(g.d_stop_m) : null;
+    const dBurn = g.d_brake_burn_m != null ? Number(g.d_brake_burn_m) : (dStop || 0);
+    const dFlip = g.d_flip_lead_m != null ? Number(g.d_flip_lead_m) : 0;
+    const rng = Math.max(1, Number(rangeM) || 0, dStop || 1);
+    const burnPct = dStop != null ? Math.max(0, Math.min(100, (dBurn / rng) * 100)) : 0;
+    const flipPct = dStop != null ? Math.max(0, Math.min(100 - burnPct, (dFlip / rng) * 100)) : 0;
+
+    this._fillBurn.style.inlineSize = `${burnPct.toFixed(1)}%`;
+    this._fillBurn.style.background = st === "OVERSHOOT" || st === "NO_BRAKE"
+      ? "var(--alert-red, #ff3b30)"
+      : (st === "FLIP_NOW" || st === "BURN_NOW" ? "var(--accent-amber, #ffb275)" : "var(--accent-green, #62f5a8)");
+    this._fillFlip.style.insetInlineStart = `${burnPct.toFixed(1)}%`;
+    this._fillFlip.style.inlineSize = `${flipPct.toFixed(1)}%`;
+
+    const fmtM = (v) => v == null ? "—" : (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(2)} km` : `${Math.round(v)} m`);
+    this._vals.stop.textContent = fmtM(dStop);
+    this._vals.flip.textContent = g.t_flip_s != null ? `${Number(g.t_flip_s).toFixed(1)} s` : "—";
+    this._vals.mrg.textContent = g.brake_margin_m != null ? `${Number(g.brake_margin_m) >= 0 ? "+" : ""}${fmtM(Number(g.brake_margin_m))}` : "—";
+    this._vals.mrg.style.color = g.brake_margin_m != null && Number(g.brake_margin_m) < 0
+      ? "var(--danger, #fd826b)"
+      : (g.brake_margin_m != null ? "var(--accent-green, #62f5a8)" : "var(--ink, #f2ecdf)");
+    this._vals.ret.textContent = g.retro_err_deg != null
+      ? `${Number(g.retro_err_deg).toFixed(1)}°${g.retro_locked ? " LOCK" : ""}`
+      : "—";
+    this._vals.ret.style.color = g.retro_locked ? "var(--accent-green, #62f5a8)" : "var(--ink, #f2ecdf)";
+  }
+}
+
+/** 5. Interactive Zoom/Pan Tactical Radar Plot (<expanse-radar-plot>) — Phase 11 Frames, 3D Z-Tags, CPA & Shared CIC Pins */
 class ExpanseRadarPlot extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._scaleM = 12000;
+    this._scaleM = 5000;
+    this._autoScale = true;
     this._panX = 0;
     this._panY = 0;
     this._dragging = false;
@@ -362,20 +549,46 @@ class ExpanseRadarPlot extends HTMLElement {
     this._snap = {};
     this._selectedId = "";
     this._hitTargets = [];
+    this._frameMode = "SHIP-REL"; // SHIP-REL | TGT-REL | INERTIAL
+    this._inertialOrigin = null;
 
     const style = document.createElement("style");
     style.textContent = `
       :host { display: block; }
       .wrap { position: relative; }
-      canvas { display: block; inline-size: 100%; block-size: 320px; background: #030711; border: 1px solid var(--border-muted, #293854); cursor: crosshair; }
-      .controls { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; display: flex; gap: 4px; }
+      canvas { display: block; inline-size: 100%; block-size: 328px; background: #030711; border: 1px solid var(--border-muted, #293854); cursor: crosshair; }
+      .controls { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
+      .frames { position: absolute; inset-block-start: 8px; inset-inline-start: 8px; display: flex; gap: 4px; }
       button { font: bold 10px var(--font-mono, monospace); background: rgba(10, 18, 34, 0.9); color: var(--accent-teal, #7ce8ff); border: 1px solid var(--border-muted, #293854); padding: 3px 7px; cursor: pointer; }
+      button.active { border-color: var(--accent-amber, #ffb275); color: var(--accent-amber, #ffb275); background: rgba(255, 178, 117, 0.14); }
     `;
     const wrap = document.createElement("div");
     wrap.className = "wrap";
     this._canvas = document.createElement("canvas");
     this._canvas.width = 620;
-    this._canvas.height = 320;
+    this._canvas.height = 328;
+
+    const frames = document.createElement("div");
+    frames.className = "frames";
+    this._frameBtns = {};
+    for (const fm of ["SHIP-REL", "TGT-REL", "INERTIAL"]) {
+      const fb = document.createElement("button");
+      fb.type = "button";
+      fb.textContent = fm;
+      fb.className = fm === this._frameMode ? "active" : "";
+      fb.addEventListener("click", () => {
+        this._frameMode = fm;
+        if (fm === "INERTIAL") {
+          const sp = this._snap.position_m || [0, 0, 0];
+          this._inertialOrigin = [Number(sp[0]) || 0, Number(sp[1]) || 0, Number(sp[2]) || 0];
+        }
+        for (const [k, b] of Object.entries(this._frameBtns)) b.classList.toggle("active", k === fm);
+        this.render();
+      });
+      this._frameBtns[fm] = fb;
+      frames.appendChild(fb);
+    }
+
     const ctrls = document.createElement("div");
     ctrls.className = "controls";
     const mkBtn = (txt, fn) => {
@@ -386,15 +599,17 @@ class ExpanseRadarPlot extends HTMLElement {
       return b;
     };
     ctrls.append(
-      mkBtn("+", () => { this._scaleM = Math.max(500, this._scaleM * 0.65); this.render(); }),
-      mkBtn("−", () => { this._scaleM = Math.min(250000, this._scaleM * 1.5); this.render(); }),
+      mkBtn("+", () => { this._autoScale = false; this._scaleM = Math.max(500, this._scaleM * 0.65); this.render(); }),
+      mkBtn("−", () => { this._autoScale = false; this._scaleM = Math.min(250000, this._scaleM * 1.5); this.render(); }),
+      mkBtn("AUTO", () => { this._autoScale = true; this._panX = 0; this._panY = 0; this.render(); }),
       mkBtn("CTR", () => { this._panX = 0; this._panY = 0; this.render(); })
     );
-    wrap.append(this._canvas, ctrls);
+    wrap.append(this._canvas, frames, ctrls);
     this.shadowRoot.append(style, wrap);
 
     this._canvas.addEventListener("wheel", (ev) => {
       ev.preventDefault();
+      this._autoScale = false;
       this._scaleM = Math.max(400, Math.min(250000, this._scaleM * (ev.deltaY > 0 ? 1.18 : 0.84)));
       this.render();
     }, { passive: false });
@@ -403,13 +618,36 @@ class ExpanseRadarPlot extends HTMLElement {
       const rect = this._canvas.getBoundingClientRect();
       const sx = (ev.clientX - rect.left) * (this._canvas.width / rect.width);
       const sy = (ev.clientY - rect.top) * (this._canvas.height / rect.height);
-      for (const ht of this._hitTargets) {
-        if (Math.hypot(sx - ht.x, sy - ht.y) <= 14) {
-          this._selectedId = ht.id;
-          this.dispatchEvent(new CustomEvent("target-select", { detail: { id: ht.id }, bubbles: true, composed: true }));
-          this.render();
+      const hit = this._hitTargets.find((ht) => Math.hypot(sx - ht.x, sy - ht.y) <= 14);
+      if (ev.shiftKey) {
+        if (hit && hit.kind !== "pin") {
+          this.dispatchEvent(new CustomEvent("pin-drop", {
+            detail: { target_id: hit.id, kind: hit.hostile ? "THREAT" : "WAYPOINT", label: hit.id.toUpperCase() },
+            bubbles: true,
+            composed: true,
+          }));
           return;
         }
+        const orig = this._frameOrigin();
+        const cx = this._canvas.width / 2 + this._panX;
+        const cy = this._canvas.height / 2 + this._panY;
+        const radPx = Math.min(this._canvas.width, this._canvas.height) * 0.43;
+        const pxPerM = radPx / this._scaleM;
+        const wx = Math.round(orig[0] + (sx - cx) / pxPerM);
+        const wy = Math.round(orig[1] - (sy - cy) / pxPerM);
+        const wz = Math.round(orig[2]);
+        this.dispatchEvent(new CustomEvent("pin-drop", {
+          detail: { position_m: [wx, wy, wz], kind: "WAYPOINT", label: `WPT ${wx},${wy}` },
+          bubbles: true,
+          composed: true,
+        }));
+        return;
+      }
+      if (hit) {
+        this._selectedId = hit.id;
+        this.dispatchEvent(new CustomEvent("target-select", { detail: { id: hit.id }, bubbles: true, composed: true }));
+        this.render();
+        return;
       }
       this._dragging = true;
       this._lastPt = { x: ev.clientX, y: ev.clientY };
@@ -424,6 +662,20 @@ class ExpanseRadarPlot extends HTMLElement {
     window.addEventListener("pointerup", () => { this._dragging = false; });
   }
 
+  _frameOrigin() {
+    const sp = this._snap.position_m || [0, 0, 0];
+    if (this._frameMode === "INERTIAL") {
+      if (!this._inertialOrigin) this._inertialOrigin = [Number(sp[0]) || 0, Number(sp[1]) || 0, Number(sp[2]) || 0];
+      return this._inertialOrigin;
+    }
+    if (this._frameMode === "TGT-REL") {
+      const tr = this._snap.tracks?.[this._selectedId];
+      if (tr && Array.isArray(tr.position_m)) return tr.position_m.map(Number);
+      if (Array.isArray(this._snap.beacon_position_m)) return this._snap.beacon_position_m.map(Number);
+    }
+    return [Number(sp[0]) || 0, Number(sp[1]) || 0, Number(sp[2]) || 0];
+  }
+
   updateSnapshot(snap, selectedId = "") {
     this._snap = snap || {};
     if (selectedId) this._selectedId = selectedId;
@@ -433,7 +685,7 @@ class ExpanseRadarPlot extends HTMLElement {
   render() {
     const rect = this._canvas.getBoundingClientRect();
     const wantW = Math.max(320, Math.round(rect.width || 620));
-    const wantH = Math.max(260, Math.round(rect.height || 320));
+    const wantH = Math.max(260, Math.round(rect.height || 328));
     if (this._canvas.width !== wantW || this._canvas.height !== wantH) {
       this._canvas.width = wantW;
       this._canvas.height = wantH;
@@ -442,14 +694,13 @@ class ExpanseRadarPlot extends HTMLElement {
     const w = this._canvas.width, h = this._canvas.height;
     const cx = w / 2 + this._panX, cy = h / 2 + this._panY;
     const radPx = Math.min(w, h) * 0.43;
-    const pxPerM = radPx / this._scaleM;
     this._hitTargets = [];
     const placedLabels = [];
     const placeLabelY = (x, y) => {
       let ly = y;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (!placedLabels.some((p) => Math.abs(p.x - x) < 95 && Math.abs(p.y - ly) < 12)) break;
-        ly += 12;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        if (!placedLabels.some((p) => Math.abs(p.x - x) < 120 && Math.abs(p.y - ly) < 13)) break;
+        ly += 13;
       }
       placedLabels.push({ x, y: ly });
       return ly;
@@ -471,23 +722,41 @@ class ExpanseRadarPlot extends HTMLElement {
     ctx.stroke();
 
     const sp = this._snap.position_m || [0, 0, 0];
+    const orig = this._frameOrigin();
+    if (this._autoScale) {
+      let maxD = 1200;
+      const pushPos = (p) => {
+        if (!Array.isArray(p) || p.length < 2) return;
+        const d = Math.hypot(Number(p[0]) - Number(orig[0]), Number(p[1]) - Number(orig[1]));
+        if (d > 50 && d <= 220000) maxD = Math.max(maxD, d * 1.32);
+      };
+      pushPos(this._snap.beacon_position_m);
+      pushPos(this._snap.nav_guidance?.stop_point_m);
+      for (const tr of Object.values(this._snap.tracks || {})) {
+        if (!tr?.lost && !tr?.bearing_only) pushPos(tr.position_m);
+      }
+      for (const pin of (this._snap.cic_pins || [])) pushPos(pin?.position_m);
+      this._scaleM = Math.max(800, Math.min(250000, maxD));
+    }
+    const pxPerM = radPx / this._scaleM;
     const toScreen = (pos) => ({
-      x: cx + (Number(pos[0]) - Number(sp[0])) * pxPerM,
-      y: cy - (Number(pos[1]) - Number(sp[1])) * pxPerM,
+      x: cx + (Number(pos[0]) - Number(orig[0])) * pxPerM,
+      y: cy - (Number(pos[1]) - Number(orig[1])) * pxPerM,
     });
+    const ownPt = toScreen(sp);
 
-    // Active LIDAR PING pulse ring
+    // Active LIDAR PING pulse ring centered on own ship
     const pingTicks = Number(this._snap.sensor_ping_ticks || 0);
     if (pingTicks > 0) {
       const frac = 1 - Math.min(1, pingTicks / 90);
       ctx.strokeStyle = `rgba(124, 232, 255, ${(1 - frac * 0.7).toFixed(2)})`;
       ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(12, radPx * frac), 0, Math.PI * 2);
+      ctx.arc(ownPt.x, ownPt.y, Math.max(12, radPx * frac), 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Gravity planetoids & occlusion shadow wedges
+    // Gravity planetoids
     for (const g of (this._snap.gravity_sources || [])) {
       const gp = toScreen(g.position_m || [0, 0, 0]);
       const gr = Math.max(6, Number(g.radius_m || 200) * pxPerM);
@@ -503,6 +772,44 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.fillText(String(g.id || "BODY").toUpperCase(), gp.x + gr + 4, gp.y + 3);
     }
 
+    // Own-ship velocity vector & authoritative STOP PT braking marker
+    const ng = this._snap.nav_guidance || {};
+    const vel = Array.isArray(this._snap.velocity_mps) ? this._snap.velocity_mps : [0, 0, 0];
+    const spd = Math.hypot(Number(vel[0]) || 0, Number(vel[1]) || 0, Number(vel[2]) || 0);
+    if (spd >= 0.5) {
+      const tip = toScreen([
+        Number(sp[0]) + Number(vel[0]) * 20,
+        Number(sp[1]) + Number(vel[1]) * 20,
+        Number(sp[2]) + Number(vel[2]) * 20,
+      ]);
+      ctx.strokeStyle = "#7ce8ff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ownPt.x, ownPt.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.stroke();
+    }
+    if (Array.isArray(ng.stop_point_m) && ng.stop_point_m.length === 3) {
+      const stp = toScreen(ng.stop_point_m);
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = ng.brake_state === "OVERSHOOT" ? "#ff3b30" : "#ffb275";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(ownPt.x, ownPt.y);
+      ctx.lineTo(stp.x, stp.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(stp.x, stp.y, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = ng.brake_state === "OVERSHOOT" ? "#fd826b" : "#ffb275";
+      ctx.font = "bold 9px 'Noto Sans Mono', monospace";
+      const stopLy = placeLabelY(stp.x + 8, stp.y - 4);
+      ctx.fillText("STOP PT", stp.x + 8, stopLy);
+      ctx.restore();
+    }
+
     // Beacon / Berth marker
     if (Array.isArray(this._snap.beacon_position_m)) {
       const bp = toScreen(this._snap.beacon_position_m);
@@ -511,11 +818,16 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.strokeRect(bp.x - 5, bp.y - 5, 10, 10);
       ctx.fillStyle = "#ffb275";
       ctx.font = "10px 'Noto Sans Mono', monospace";
-      ctx.fillText(String(this._snap.beacon_id || "BEACON").toUpperCase(), bp.x + 8, bp.y + 4);
-      this._hitTargets.push({ id: String(this._snap.beacon_id || "beacon"), x: bp.x, y: bp.y });
+      const bLy = placeLabelY(bp.x + 9, bp.y + 4);
+      ctx.fillText(String(this._snap.beacon_id || "BEACON").toUpperCase(), bp.x + 9, bLy);
+      this._hitTargets.push({ id: String(this._snap.beacon_id || "beacon"), x: bp.x, y: bp.y, hostile: false });
     }
 
-    // Tracks: full, coarse, occluded, and BEARING_ONLY rays
+    // Tracks: full, coarse, occluded, BEARING_ONLY rays, 3D Z-elevation badges, and CPA double-diamonds
+    const cpaById = {};
+    for (const c of (ng.cpa_threats || [])) {
+      if (c?.id) cpaById[c.id] = c;
+    }
     const tracks = this._snap.tracks || {};
     for (const [tid, tr] of Object.entries(tracks)) {
       if (tr.lost) continue;
@@ -524,26 +836,39 @@ class ExpanseRadarPlot extends HTMLElement {
       if (tr.bearing_only && Array.isArray(tr.bearing_unit)) {
         const bx = Number(tr.bearing_unit[0]) || 1;
         const by = Number(tr.bearing_unit[1]) || 0;
-        const ex = cx + bx * radPx * 0.96;
-        const ey = cy - by * radPx * 0.96;
+        const ex = ownPt.x + bx * radPx * 0.92;
+        const ey = ownPt.y - by * radPx * 0.92;
         ctx.save();
         ctx.setLineDash([5, 4]);
         ctx.strokeStyle = hostile ? "#ffb275" : "#7ce8ff";
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(cx, cy);
+        ctx.moveTo(ownPt.x, ownPt.y);
         ctx.lineTo(ex, ey);
         ctx.stroke();
         ctx.restore();
         ctx.fillStyle = "#ffb275";
         ctx.font = "10px 'Noto Sans Mono', monospace";
         ctx.fillText(`${tid} [BRG]`, ex - 22, ey - 5);
-        this._hitTargets.push({ id: tid, x: ex, y: ey });
+        this._hitTargets.push({ id: tid, x: ex, y: ey, hostile });
         continue;
       }
       if (!Array.isArray(tr.position_m)) continue;
       const tp = toScreen(tr.position_m);
       const sel = tid === this._selectedId;
+      const cpa = cpaById[tid];
+      const dz = Math.round(Number(tr.position_m[2] || 0) - Number(sp[2] || 0));
+      const zTag = Math.abs(dz) >= 15 ? (dz > 0 ? ` △+${dz}m` : ` ▽${dz}m`) : "";
+
+      if (cpa) {
+        ctx.strokeStyle = cpa.risk === "CRITICAL" ? "#ff3b30" : "#ffb275";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(tp.x, tp.y - 11); ctx.lineTo(tp.x + 11, tp.y);
+        ctx.lineTo(tp.x, tp.y + 11); ctx.lineTo(tp.x - 11, tp.y);
+        ctx.closePath();
+        ctx.stroke();
+      }
       ctx.strokeStyle = sel ? "#ffb275" : col;
       ctx.lineWidth = sel ? 2.4 : 1.6;
       ctx.beginPath();
@@ -553,18 +878,44 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.lineTo(tp.x - 7, tp.y);
       ctx.closePath();
       ctx.stroke();
-      const tag = tr.occluded ? `${tid} [OCC]` : `${tid} ${Math.round(Number(tr.range_m || 0))}m`;
-      ctx.fillStyle = sel ? "#ffb275" : col;
+      const baseTag = tr.occluded ? `${tid} [OCC]` : `${tid} ${Math.round(Number(tr.range_m || 0))}m`;
+      const tag = `${baseTag}${zTag}${cpa ? ` ◈CPA:${Math.round(cpa.cpa_m)}m` : ""}`;
+      ctx.fillStyle = cpa?.risk === "CRITICAL" ? "#ff3b30" : (sel ? "#ffb275" : col);
       ctx.font = "bold 10px 'Noto Sans Mono', monospace";
-      const ly = placeLabelY(tp.x + 10, tp.y + 3);
-      ctx.fillText(tag, tp.x + 10, ly);
-      this._hitTargets.push({ id: tid, x: tp.x, y: tp.y });
+      const ly = placeLabelY(tp.x + 11, tp.y + 3);
+      ctx.fillText(tag, tp.x + 11, ly);
+      this._hitTargets.push({ id: tid, x: tp.x, y: tp.y, hostile });
     }
 
-    // Own ship chevron at center
+    // Shared Multi-Crew CIC Tactical Pins (ADR-055)
+    const pinColors = { THREAT: "#fd826b", WAYPOINT: "#7ce8ff", BRAKE: "#ffb275", RENDEZVOUS: "#62f5a8" };
+    for (const pin of (this._snap.cic_pins || [])) {
+      if (!Array.isArray(pin?.position_m) || pin.position_m.length !== 3) continue;
+      const pp = toScreen(pin.position_m);
+      const pcol = pinColors[String(pin.kind || "WAYPOINT").toUpperCase()] || "#7ce8ff";
+      ctx.save();
+      ctx.fillStyle = pcol;
+      ctx.strokeStyle = "#f2ecdf";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(pp.x, pp.y - 8);
+      ctx.lineTo(pp.x + 6, pp.y - 2);
+      ctx.lineTo(pp.x, pp.y + 8);
+      ctx.lineTo(pp.x - 6, pp.y - 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = "bold 9.5px 'Noto Sans Mono', monospace";
+      const pyLbl = placeLabelY(pp.x + 9, pp.y - 4);
+      ctx.fillText(`[${String(pin.label || pin.id).toUpperCase()} · ${String(pin.seat || "CIC").toUpperCase()}]`, pp.x + 9, pyLbl);
+      ctx.restore();
+      this._hitTargets.push({ id: String(pin.id || ""), x: pp.x, y: pp.y, kind: "pin" });
+    }
+
+    // Own ship chevron
     const hdgRad = (Number(this._snap.heading_deg || 0) * Math.PI) / 180;
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(ownPt.x, ownPt.y);
     ctx.rotate(hdgRad);
     ctx.fillStyle = "#7ce8ff";
     ctx.beginPath();
@@ -576,11 +927,12 @@ class ExpanseRadarPlot extends HTMLElement {
     ctx.fill();
     ctx.restore();
 
-    // Scale legend
+    // Scale & Frame legend
     ctx.fillStyle = "#9aa8c0";
     ctx.font = "10px 'Noto Sans Mono', monospace";
     const km = this._scaleM >= 1000 ? `${(this._scaleM / 1000).toFixed(1)} km` : `${Math.round(this._scaleM)} m`;
-    ctx.fillText(`SCALE RING: ${km}  |  MODE: ${String(this._snap.sensor_mode || "PASSIVE")}`, 10, h - 10);
+    const pinCount = Array.isArray(this._snap.cic_pins) ? this._snap.cic_pins.length : 0;
+    ctx.fillText(`${this._frameMode} · RING ${km} · ${String(this._snap.sensor_mode || "PASSIVE")} · PINS ${pinCount}/6 · SHIFT+CLICK PIN`, 10, h - 10);
   }
 }
 
@@ -588,4 +940,5 @@ customElements.define("expanse-guarded-switch", ExpanseGuardedSwitch);
 customElements.define("expanse-sparkline", ExpanseSparkline);
 customElements.define("expanse-deck-cutaway", ExpanseDeckCutaway);
 customElements.define("expanse-navball", ExpanseNavball);
+customElements.define("expanse-braking-bar", ExpanseBrakingBar);
 customElements.define("expanse-radar-plot", ExpanseRadarPlot);

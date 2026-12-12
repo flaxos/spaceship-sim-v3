@@ -1,5 +1,6 @@
 // Shared Expanse Glass CIC Topbar, Toasts, and Native <dialog> QR/PIN Pairing Console
 import { el, getPalette, setPalette } from "./ship_client.js";
+import { initTooltips } from "./tooltips.js";
 
 const STATIONS = [
   { href: "/", id: "hub", label: "HUB", icon: "drydock_hull" },
@@ -12,6 +13,7 @@ const STATIONS = [
 ];
 
 export function mountShell(client, activeStationId) {
+  initTooltips();
   const header = document.getElementById("topbar");
   const toastBox = el("div", { className: "toast-region", "aria-live": "polite" });
   document.body.appendChild(toastBox);
@@ -53,11 +55,12 @@ export function mountShell(client, activeStationId) {
     if (ev.detail) palSel.value = ev.detail;
   });
 
+  const bridgePill = el("span", { className: "pill muted", textContent: "BRIDGE: —" });
   const condPill = el("span", { className: "pill ok", textContent: "COND GREEN" });
   const linkPill = el("span", { className: "pill warn", textContent: "LINKING..." });
   const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "PAIR / AUTH" });
 
-  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, condPill, linkPill, pairBtn);
+  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, bridgePill, condPill, linkPill, pairBtn);
   header.replaceChildren(brand, nav, controls);
 
   // Native <dialog> Pairing & Auth Modal (Modern Web Guidance compliant: no manual role/aria-modal)
@@ -181,6 +184,13 @@ export function mountShell(client, activeStationId) {
 
   client.addEventListener("state", (ev) => {
     const s = ev.detail || {};
+    const bcls = String(s.bridge_class || "").toUpperCase();
+    const optSt = String(s.optics_status || "NOMINAL").toUpperCase();
+    if (bcls) {
+      const shortCls = bcls === "LARGE_CIC" ? "LARGE CIC" : (bcls === "SMALL_CANOPY" ? "CANOPY" : (s.bridge_shutter_closed ? "DECK [SHUTTER]" : "MED DECK"));
+      bridgePill.textContent = optSt !== "NOMINAL" ? `${shortCls} · OPT:${optSt}` : shortCls;
+      bridgePill.className = (optSt === "OFFLINE" || optSt === "DESTROYED") ? "pill danger" : (optSt === "DEGRADED" || s.bridge_shutter_closed ? "pill warn" : "pill");
+    }
     const cond = String(s.alert_condition || "GREEN").toUpperCase();
     condPill.textContent = `COND ${cond} · T${String(s.tick || 0).padStart(5, "0")}`;
     condPill.className = cond === "RED" ? "pill danger" : cond === "YELLOW" ? "pill warn" : "pill ok";

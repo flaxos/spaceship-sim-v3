@@ -1602,5 +1602,44 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(eng50._sub_btns.has("optics_cam"), "EngineeringPanel schematic includes optics_cam field-patch node")
 	eng50.queue_free()
 
+	# Sprint 51 (ADR-055): Shared Multi-Crew CIC Tactical Pinning in LocalLink, TacticalHolotable3D & CicHolotableOverlay
+	var link51 := LocalLink.new()
+	_check(link51._record('{"v":2,"type":"hello","epoch":"e51","session":"s51","tick":0,"revision":0,"role":"observer","fixture":"encounter_01","seed":51,"held_seats":[],"enabled_seats":["helm","engineering","ops","command"],"solo_mode":false,"auth_required":false}'),
+		"LocalLink accepts S51 hello")
+	_check(link51._record('{"v":2,"type":"ack","epoch":"e51","session":"s51","tick":1,"revision":1,"seq":1,"request_type":"cic_pin","status":"accepted","reason":"cic_pin"}'),
+		"LocalLink accepts cic_pin ack cleanly")
+	_check(link51._record('{"v":2,"type":"ack","epoch":"e51","session":"s51","tick":2,"revision":2,"seq":2,"request_type":"shakedown","status":"accepted","reason":"shakedown"}'),
+		"LocalLink accepts shakedown ack cleanly")
+
+	var cic51 := preload("res://cic_holotable_overlay.gd").new()
+	root.add_child(cic51)
+	cic51.visible = true
+	var pin_reqs: Array[Dictionary] = []
+	cic51.cic_pin_requested.connect(func(pl: Dictionary) -> void: pin_reqs.push_back(pl))
+	var snap51 := {
+		"epoch": "e51", "revision": 10, "tick": 120, "ship_id": "rocinante",
+		"position_m": [0.0, 0.0, 0.0], "velocity_mps": [20.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0],
+		"beacon_id": "nav_beacon", "beacon_position_m": [1200.0, 0.0, 0.0], "beacon_velocity_mps": [0.0, 0.0, 0.0],
+		"tracks": {
+			"raider_1": {"kind": "hostile", "hostile": true, "lost": false, "position_m": [900.0, 250.0, 120.0], "velocity_mps": [-10.0, 0.0, 0.0]},
+		},
+		"cic_pins": [
+			{"id": "pin_1", "kind": "THREAT", "label": "KILLZONE", "seat": "ops", "tick": 110, "position_m": [900.0, 250.0, 120.0], "target_id": "raider_1"},
+			{"id": "pin_2", "kind": "BRAKE", "label": "BRAKE PT", "seat": "helm", "tick": 115, "position_m": [450.0, 0.0, 0.0], "target_id": null},
+		],
+	}
+	cic51.update_state(snap51, "raider_1")
+	_check(cic51.holotable.pin_count == 2, "TacticalHolotable3D renders shared multi-crew cic_pins (pin_count == 2)")
+	_check("2 / 6 SYNCED" in (cic51._kv_labels["pins"] as Label).text, "CicHolotableOverlay inspector reports live synced CIC pin count")
+	var found_pin_lbl := false
+	for ldict in cic51.holotable._overlay_labels:
+		if "KILLZONE" in str(ldict.get("text", "")):
+			found_pin_lbl = true
+	_check(found_pin_lbl, "TacticalHolotable3D projects shared CIC pin callout label [KILLZONE · OPS]")
+	cic51.emit_pin_for_current_target()
+	_check(pin_reqs.size() == 1 and str(pin_reqs[0].get("kind", "")) == "THREAT" and str(pin_reqs[0].get("target_id", "")) == "raider_1",
+		"CicHolotableOverlay emits cic_pin_requested with THREAT kind for hostile target")
+	cic51.queue_free()
+
 	await process_frame
 	fv.queue_free()

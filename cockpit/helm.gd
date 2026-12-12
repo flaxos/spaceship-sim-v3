@@ -272,6 +272,11 @@ func _ready() -> void:
 				_helm_plot._sync_dest_ui()
 			_send("plot_course", _helm_plot.build_payload(false), _key_id)
 	)
+	_cic_holotable.cic_pin_requested.connect(func(payload: Dictionary) -> void:
+		_send("cic_pin", payload, _key_id)
+		var p_act := str(payload.get("action", "add")).to_upper()
+		_notify("CIC PIN: %s" % ("CLEARED" if p_act == "CLEAR" else str(payload.get("label", "MARK"))), 1_400_000)
+	)
 	_cic_holotable.closed.connect(func() -> void: _sync_cic_panels())
 	shipos_layer.add_child(_cic_holotable)
 

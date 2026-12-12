@@ -66,11 +66,13 @@ V2_EXTRA_FIELDS = {
     "c2_response": frozenset({"order_id", "decision"}),
     "hail_reply": frozenset({"hail_id", "choice"}),
     "shakedown": frozenset({"action"}),
+    "cic_pin": frozenset({"action"}),
 }
 V2_OPTIONAL_FIELDS = {
     "plot_course": frozenset({"via"}),
     "c2_order": frozenset({"position_m", "target_id", "radius_m", "tot_s"}),
     "shakedown": frozenset({"mode"}),
+    "cic_pin": frozenset({"pin_id", "kind", "label", "target_id", "position_m"}),
 }
 REQUEST_TYPES_V2 = frozenset(V2_EXTRA_FIELDS)
 
@@ -332,6 +334,24 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_c2_order"
             if not _valid_identity(record["decision"]) or record["decision"].upper() not in ("ACCEPT", "OVERRIDE"):
                 return "invalid_c2_decision"
+        elif message_type == "cic_pin":
+            act = str(record["action"]).lower()
+            if act not in ("add", "remove", "clear"):
+                return "invalid_cic_pin_action"
+            if record.get("pin_id") is not None and not _valid_identity(record["pin_id"]):
+                return "invalid_pin_id"
+            if record.get("kind") is not None and str(record["kind"]).upper() not in ("THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"):
+                return "invalid_pin_kind"
+            if record.get("label") is not None and (not isinstance(record["label"], str) or len(record["label"]) > 24):
+                return "invalid_pin_label"
+            if record.get("target_id") is not None and not _valid_identity(record["target_id"]):
+                return "invalid_target"
+            pos = record.get("position_m")
+            if pos is not None and not (
+                isinstance(pos, list) and len(pos) == 3
+                and all(_number_in_range(c, -1e8, 1e8) for c in pos)
+            ):
+                return "invalid_pin_position"
         elif message_type == "hail_reply":
             if not isinstance(record["hail_id"], str) or not record["hail_id"].strip() or len(record["hail_id"]) > 64:
                 return "invalid_hail"

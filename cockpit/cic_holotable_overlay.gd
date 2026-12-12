@@ -9,6 +9,7 @@ const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 
 signal target_selected(target_id: String)
 signal course_coord_picked(sim_pos: Vector3, add_waypoint: bool)
+signal cic_pin_requested(payload: Dictionary)
 signal closed
 
 var holotable: Control
@@ -107,6 +108,16 @@ func _ready() -> void:
 		top.add_child(lb)
 		_layer_btns[lkey] = lb
 
+	var pin_btn := _pill_btn("PIN TGT")
+	pin_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
+	pin_btn.pressed.connect(func() -> void: emit_pin_for_current_target())
+	top.add_child(pin_btn)
+
+	var clr_pin_btn := _pill_btn("CLR PINS")
+	clr_pin_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
+	clr_pin_btn.pressed.connect(func() -> void: cic_pin_requested.emit({"action": "clear"}))
+	top.add_child(clr_pin_btn)
+
 	var close_btn := _pill_btn("CLOSE [\\]")
 	close_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "danger"))
 	close_btn.pressed.connect(func() -> void:
@@ -157,7 +168,7 @@ func _ready() -> void:
 	_tgt_hdr.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
 	iv.add_child(_tgt_hdr)
 
-	for row in [["RNG", "rng"], ["CLOSING", "cls"], ["CPA", "cpa"], ["REL ALT", "alt"], ["BRG / ELV", "brg"], ["STOP DIST", "stop"], ["BRAKE MRG", "mrg"]]:
+	for row in [["RNG", "rng"], ["CLOSING", "cls"], ["CPA", "cpa"], ["REL ALT", "alt"], ["BRG / ELV", "brg"], ["STOP DIST", "stop"], ["BRAKE MRG", "mrg"], ["CIC PINS", "pins"]]:
 		var hb := HBoxContainer.new()
 		iv.add_child(hb)
 		var k_lbl := Label.new()
@@ -308,6 +319,39 @@ func _refresh_inspector() -> void:
 		if mg != null:
 			(_kv_labels["mrg"] as Label).add_theme_color_override("font_color",
 				ExpanseTokens.color(palette_mode, "alert_red" if float(mg) < 0.0 else "accent_green"))
+
+	var pins_v: Variant = _last_snapshot.get("cic_pins", [])
+	var p_cnt: int = (pins_v as Array).size() if pins_v is Array else 0
+	if _kv_labels.has("pins"):
+		(_kv_labels["pins"] as Label).text = "%d / 6 SYNCED" % p_cnt
+		(_kv_labels["pins"] as Label).add_theme_color_override("font_color",
+			ExpanseTokens.color(palette_mode, "accent_teal" if p_cnt > 0 else "muted"))
+
+
+func emit_pin_for_current_target() -> void:
+	var tracks: Dictionary = _last_snapshot.get("tracks", {})
+	var tid := _selected_target_id
+	if tid.is_empty() or not tracks.has(tid):
+		tid = str(_last_snapshot.get("beacon_id", ""))
+	if not tid.is_empty():
+		var tr: Dictionary = tracks.get(tid, {}) if tracks.has(tid) else {}
+		var is_hostile: bool = bool(tr.get("hostile", false))
+		cic_pin_requested.emit({
+			"action": "add",
+			"kind": "THREAT" if is_hostile else "WAYPOINT",
+			"target_id": tid,
+			"label": tid.to_upper(),
+		})
+		return
+	var ng_v: Variant = _last_snapshot.get("nav_guidance")
+	var stp: Variant = (ng_v as Dictionary).get("stop_point_m") if ng_v is Dictionary else null
+	var pos_v: Variant = stp if (stp is Array and (stp as Array).size() == 3) else _last_snapshot.get("position_m", [0.0, 0.0, 0.0])
+	cic_pin_requested.emit({
+		"action": "add",
+		"kind": "BRAKE",
+		"position_m": pos_v,
+		"label": "BRAKE PT",
+	})
 
 
 func _sep_lbl(txt: String) -> Label:

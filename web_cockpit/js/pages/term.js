@@ -2,6 +2,7 @@
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
 const SHIPOS_VERBS = [
   "help", "status", "alerts", "ack", "say", "plan", "ask", "confirm", "cancel",
@@ -11,6 +12,7 @@ const SHIPOS_VERBS = [
   "coolant", "radiator", "bank", "breaker", "patch", "vent", "pressurize", "hatch",
   "dc", "juice", "overdrive", "sensor", "ping", "targetsub", "pdc", "jammer", "iff",
   "torpedo", "chaff", "alert", "dcprio", "hail", "watch", "c2",
+  "shakedown", "hud", "shutter", "camwall", "pin", "unpin",
 ];
 
 const client = new ShipClient(["summary", "shipos", "alerts"]);
@@ -96,14 +98,17 @@ cmdInput.addEventListener("keydown", (ev) => {
 });
 
 const quickChips = el("div", { className: "btn-row", style: "margin-bottom:8px;" },
-  ...["status", "help", "alerts", "ack all", "ping", "juice", "plan cool drive and retract radiators"].map((q) =>
-    el("button", { type: "button", className: "btn", textContent: q.length > 16 ? "PLAN EXAMPLE" : q, onClick: () => runCmd(q) })
+  ...["status", "help", "alerts", "ack all", "ping", "juice", "pin waypoint 0,0,0 MARK", "plan cool drive and retract radiators"].map((q) =>
+    el("button", { type: "button", className: "btn", textContent: q.startsWith("plan") ? "PLAN EXAMPLE" : (q.startsWith("pin ") ? "PIN MARK" : q), onClick: () => runCmd(q) })
   )
 );
 
 const termPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
-    el("h2", { className: "panel-title", textContent: "SHIPOS EMERGENCY & COMMAND TERMINAL (/TERM)" }),
+    el("div", { className: "panel-title-wrap" },
+      el("h2", { className: "panel-title", textContent: "SHIPOS EMERGENCY & COMMAND TERMINAL (/TERM)" }),
+      createToggletip("cic_pins")
+    ),
     el("button", { type: "button", className: "btn", textContent: "CLEAR", onClick: () => logEl.replaceChildren() })
   ),
   quickChips,

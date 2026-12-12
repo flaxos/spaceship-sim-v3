@@ -10,10 +10,10 @@ const root = document.getElementById("workspace");
 const cards = [
   { href: "/term", title: "SHIPOS TERMINAL", tag: "/term", icon: "bus_power", accent: "accent-teal", desc: "ANSI ShipOS console, Tab verb completion, interactive [ANTIGRAVITY_SDK] draft confirmation, crew chat & alert log." },
   { href: "/engineering", title: "ENGINEERING & 6-DECK DC", tag: "/engineering", icon: "reactor", accent: "accent-amber", desc: "Interactive 6-deck cutaway, hatch seals, DC dispatch, 120-sample sparklines, Bus A/B splits, guarded radiators & G-Juice." },
-  { href: "/ops", title: "OPS HOLOMAP & FIRE CONTROL", tag: "/ops", icon: "target_lock", accent: "accent-danger", desc: "Zoom/pan tactical plot (BEARING_ONLY rays, PING sweep, OCCLUDED shadows), called-shot subsystem picker, EW/IFF & guarded Rail/Torp." },
-  { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Live attitude navball, heading/pitch slewer, course plotter + Δv/ETA, terminal DockingScope & two-stage guarded MASTER CUT." },
-  { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Battle stations GREEN/YELLOW/RED, interactive narrative radio hails ([1]..[3]), Watch-Officer doctrines & Squadron TOT C2 orders." },
-  { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop custom MFD wallboard composer with reusable ship widgets, custom action switches & portable JSON profile export." },
+  { href: "/ops", title: "OPS HOLOMAP & FIRE CONTROL", tag: "/ops", icon: "target_lock", accent: "accent-danger", desc: "Zoom/pan tactical plot (Ship/Target/Inertial frames, 3D Z-elevation tags, CPA diamonds, Shift+Click shared CIC pins), optics_cam called shots & guarded ordnance." },
+  { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Prograde/Retrograde navball with Emerald Lock Ring, Python braking-margin ladder, 3-class bridge shutters & synthetic cam wall, shared CIC pins & guarded MASTER CUT." },
+  { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Battle stations GREEN/YELLOW/RED, shared multi-crew CIC tactical pins, interactive narrative radio hails ([1]..[3]), Watch-Officer doctrines & Squadron TOT C2." },
+  { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop MFD composer with 11 widgets (Braking Ladder, Bridge Cam Wall, Shared CIC Pins, Navball, Radar), Large CIC preset & portable JSON export." },
 ];
 
 const telemetryBar = el("div", { className: "kv-grid" });
@@ -63,6 +63,7 @@ function renderMetrics(s) {
     ["DELTA-V", `${Math.round(s.remaining_dv_mps || 0)} m/s`, "green"],
     ["DRIVE TEMP", `${Math.round(s.drive_temp_k || 300)} K`, (s.drive_temp_k || 300) > (s.t_warn_k || 650) ? "danger" : "teal"],
     ["REACTOR", `${Number(s.reactor_mw || 0).toFixed(1)} MW`, "teal"],
+    ["BRIDGE / OPT", `${String(s.bridge_class || "MEDIUM_DECK").replace("_", " ")} · ${String(s.optics_status || "NOMINAL")}`, s.optics_status && s.optics_status !== "NOMINAL" ? "amber" : "green"],
     ["ATMO", String(s.compartments?.atmo_status || "PRESSURIZED"), s.compartments?.breach_count ? "danger" : "green"],
   ];
   telemetryBar.replaceChildren(...kvs.map(([k, v, cls]) =>

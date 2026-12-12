@@ -294,6 +294,22 @@ class StationManager:
                     actions.append({"kind": "alert_ack", "session": session, "seq": msg["seq"], "target": msg["target"]})
                 continue
 
+            if kind == "cic_pin":
+                held = self.held_seats(session)
+                if not held:
+                    ack["reason"] = "unowned"
+                else:
+                    ack.update(status="accepted", reason="cic_pin")
+                    payload = {
+                        k: msg[k] for k in ("action", "pin_id", "kind", "label", "target_id", "position_m")
+                        if k in msg
+                    }
+                    actions.append({
+                        "kind": "cic_pin", "session": session, "seq": msg["seq"],
+                        "seat": held[0], "payload": payload,
+                    })
+                continue
+
             if kind == "eng_policy":
                 if not self.can_set_eng_policy(session):
                     ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -601,6 +617,18 @@ class StationManager:
         if cmd_kind == "shakedown":
             ack.update(status="accepted", reason="shakedown")
             actions.append({"kind": "shakedown", "session": session, "seq": msg["seq"], **params})
+            return
+
+        if cmd_kind == "cic_pin":
+            held = self.held_seats(session)
+            if not held:
+                ack["reason"] = "unowned"
+            else:
+                ack.update(status="accepted", reason="cic_pin")
+                actions.append({
+                    "kind": "cic_pin", "session": session, "seq": msg["seq"],
+                    "seat": held[0], "payload": dict(params),
+                })
             return
 
         if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):

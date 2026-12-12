@@ -2,8 +2,8 @@
   "asyncapi": "3.0.0",
   "info": {
     "title": "Spaceship Sim V3 — Ship WebSocket Telemetry & Command Stream",
-    "version": "1.0.0",
-    "description": "Multiplexed RFC-6455 WebSocket stream (/ws/v1/stream) delivering capability-scoped, Fog-of-War-isolated sparse deltas (5/15/30 Hz), real-time ship events, and bidirectional command RPC with first-message authentication and strict Origin CSWSH validation (ADR-047)."
+    "version": "1.1.0",
+    "description": "Multiplexed RFC-6455 WebSocket stream (/ws/v1/stream) delivering capability-scoped, Fog-of-War-isolated sparse deltas (5/15/30 Hz) including Phase 11 nav_guidance, cic_pins, shakedown, and three-class bridge/optics telemetry, real-time ship events, and bidirectional command RPC with first-message authentication and strict Origin CSWSH validation (ADR-047 / ADR-055)."
   },
   "servers": {
     "loopback": {
@@ -84,7 +84,7 @@
         },
         "ShipEvent": {
           "name": "event",
-          "summary": "Real-time FlightServer ship-scoped event (alerts, hails, chat, shipos_reply)",
+          "summary": "Real-time FlightServer ship-scoped event (alerts, hails, chat, shipos_reply, cic_pin_changed, shakedown_action)",
           "payload": {
             "type": "object",
             "required": ["type", "ship_id", "event"],
@@ -97,7 +97,7 @@
         },
         "CommandRequest": {
           "name": "cmd",
-          "summary": "Submit a typed station action or seat claim/release over WebSocket RPC",
+          "summary": "Submit a typed station action (including cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm) or seat claim/release over WebSocket RPC",
           "payload": {
             "type": "object",
             "required": ["type", "cmd_id", "ship_id", "action"],

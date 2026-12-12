@@ -1,13 +1,15 @@
-// /helm — Auxiliary Helm Astrogation, Navball, Course Plotter, DockingScope & Guarded MASTER CUT
+// /helm — Auxiliary Helm Astrogation, Navball, Braking Ladder, Bridge/Wall, Course Plotter, CIC Pins & Guarded MASTER CUT
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
 const client = new ShipClient(["summary", "navigation", "propulsion", "command"]);
 mountShell(client, "helm");
 const root = document.getElementById("workspace");
 
 const navball = document.createElement("expanse-navball");
+const brakingBar = document.createElement("expanse-braking-bar");
 const seatBadge = el("span", { className: "pill muted", textContent: "HELM: OPEN" });
 const kpiGrid = el("div", { className: "kv-grid" });
 
@@ -27,6 +29,30 @@ const plotInfo = el("div", { className: "mono", style: "font-size:11px;color:var
 const dockCanvas = el("canvas", { className: "hud-canvas", width: "260", height: "210", style: "max-inline-size:260px;margin-inline:auto;" });
 const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "DOCK STATE: FREE");
 
+const bridgeStatus = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "BRIDGE: MEDIUM_DECK · OPTICS: NOMINAL");
+const shutterBtn = el("button", {
+  type: "button",
+  className: "btn amber",
+  textContent: "TOGGLE SHUTTERS",
+  onClick: () => client.sendAction("engineering", { action: "bridge_shutter", params: { closed: null } }),
+});
+const wallBtns = {};
+const wallRow = el("div", { className: "btn-row" },
+  shutterBtn,
+  ...[["FWD", "FWD_OPTICAL"], ["AFT RETRO", "AFT_RETRO"], ["DOCK", "DOCK_CAM"], ["WIRE", "SYNTHETIC_WIRE"]].map(([lbl, mode]) => {
+    const b = el("button", {
+      type: "button",
+      className: "btn teal",
+      textContent: lbl,
+      onClick: () => client.sendAction("engineering", { action: "cam_wall_mode", params: { mode } }),
+    });
+    wallBtns[mode] = b;
+    return b;
+  })
+);
+
+const pinBar = el("div", { className: "pin-bar" });
+
 const masterCut = document.createElement("expanse-guarded-switch");
 masterCut.setAttribute("label", "MASTER CUT (ALL DRIVE ZERO)");
 masterCut.setAttribute("variant", "danger");
@@ -34,7 +60,11 @@ masterCut.addEventListener("trigger", () => client.sendAction("cut", {}));
 
 const helmPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
-    el("h2", { className: "panel-title", textContent: "HELM ATTITUDE & GUARDED MASTER CUT" }),
+    el("div", { className: "panel-title-wrap" },
+      el("h2", { className: "panel-title", textContent: "HELM ATTITUDE, BRAKING & MASTER CUT" }),
+      createToggletip("navball"),
+      createToggletip("braking_ladder")
+    ),
     el("div", { className: "btn-row" },
       seatBadge,
       el("button", { type: "button", className: "btn green", textContent: "CLAIM HELM", onClick: () => client.claimSeat("helm", true) }),
@@ -42,7 +72,8 @@ const helmPanel = el("section", { className: "panel accent-teal" },
     )
   ),
   navball,
-  el("div", { style: "margin:12px 0;" }, kpiGrid),
+  el("div", { style: "margin:10px 0;" }, brakingBar),
+  el("div", { style: "margin:10px 0;" }, kpiGrid),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "SLEW HEADING / PITCH / ROLL (DEG)" }),
   el("div", { className: "btn-row", style: "margin-bottom:10px;" },
     hdgIn, pitIn, rolIn,
@@ -63,7 +94,7 @@ const helmPanel = el("section", { className: "panel accent-teal" },
     el("button", { type: "button", className: "btn danger", textContent: "ABORT ASSIST", onClick: () => client.sendAction("abort_assist", {}) })
   ),
   el("div", { style: "padding-top:10px;border-top:1px solid var(--border-muted);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;" },
-    masterCut,
+    el("div", { className: "panel-title-wrap" }, masterCut, createToggletip("master_cut")),
     el("button", {
       type: "button",
       className: "btn",
@@ -100,7 +131,20 @@ function submitPlot(execute) {
 const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
   el("section", { className: "panel accent-amber" },
     el("div", { className: "panel-head" },
-      el("h3", { className: "panel-title amber", textContent: "ASTROGATION COURSE PLOTTER" })
+      el("div", { className: "panel-title-wrap" },
+        el("h3", { className: "panel-title amber", textContent: "ASTROGATION COURSE PLOTTER & SHARED CIC PINS" }),
+        createToggletip("cic_pins")
+      ),
+      el("button", {
+        type: "button",
+        className: "btn amber",
+        textContent: "PIN STOP PT",
+        onClick: () => {
+          const stp = client.state?.nav_guidance?.stop_point_m;
+          const pos = Array.isArray(stp) && stp.length === 3 ? stp : (client.state?.position_m || [0, 0, 0]);
+          client.sendAction("cic_pin", { action: "add", kind: "BRAKE", position_m: pos, label: "BRAKE PT" });
+        },
+      })
     ),
     el("div", { className: "btn-row" }, destIn, modeSel, thrSel),
     el("div", { className: "btn-row", style: "margin-top:8px;" },
@@ -108,11 +152,25 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
       el("button", { type: "button", className: "btn green", textContent: "EXECUTE BURN", onClick: () => submitPlot(true) }),
       el("button", { type: "button", className: "btn", textContent: "ORBIT HOLD", onClick: () => client.sendAction("assist", { mode: "ORBIT_HOLD", target_id: null }) })
     ),
-    plotInfo
+    plotInfo,
+    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "SHARED CIC TACTICAL PINS (CLICK TO LOAD DESTINATION)" }),
+    pinBar
+  ),
+  el("section", { className: "panel accent-teal" },
+    el("div", { className: "panel-head" },
+      el("div", { className: "panel-title-wrap" },
+        el("h3", { className: "panel-title", textContent: "BRIDGE ARCHITECTURE, SHUTTERS & SYNTHETIC CAM WALL" }),
+        createToggletip("bridge_wall")
+      )
+    ),
+    el("div", { className: "bridge-strip" }, bridgeStatus, wallRow)
   ),
   el("section", { className: "panel" },
     el("div", { className: "panel-head" },
-      el("h3", { className: "panel-title", textContent: "TERMINAL DOCKING SCOPE" })
+      el("div", { className: "panel-title-wrap" },
+        el("h3", { className: "panel-title", textContent: "TERMINAL DOCKING SCOPE" }),
+        createToggletip("docking_scope")
+      )
     ),
     dockCanvas,
     dockInfo,
@@ -160,7 +218,9 @@ function drawDockScope(s) {
 }
 
 function renderState(s) {
-  navball.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0));
+  navball.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0), s);
+  brakingBar.updateGuidance(s.nav_guidance || {}, Number(s.range_m || 0));
+
   const helmOwner = s.seat_owners?.helm;
   seatBadge.textContent = helmOwner ? (s.armed ? "HELM: ARMED" : "HELM: CUT") : "HELM: OPEN";
   seatBadge.className = helmOwner ? (s.armed ? "pill ok" : "pill warn") : "pill muted";
@@ -181,6 +241,43 @@ function renderState(s) {
   } else {
     plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · ETA: ${s.eta_s != null ? `${Math.round(s.eta_s)}s` : "—"}`;
   }
+
+  // Three-Class Bridge / Shutter / Cam Wall status
+  const bcls = String(s.bridge_class || "MEDIUM_DECK").toUpperCase();
+  const shut = Boolean(s.bridge_shutter_closed);
+  const opt = String(s.optics_status || "NOMINAL").toUpperCase();
+  const wmode = String(s.cam_wall_mode || "FWD_OPTICAL").toUpperCase();
+  bridgeStatus.textContent = `${bcls} · SHUTTER: ${bcls === "LARGE_CIC" ? "SEALED BUNKER" : (bcls === "SMALL_CANOPY" ? "NONE (CANOPY)" : (shut ? "CLOSED (OLED)" : "OPEN"))} · OPTICS: ${opt} · WALL: ${wmode}`;
+  shutterBtn.disabled = bcls !== "MEDIUM_DECK";
+  shutterBtn.textContent = shut ? "OPEN SHUTTERS" : "CLOSE SHUTTERS";
+  for (const [mode, btn] of Object.entries(wallBtns)) {
+    btn.disabled = bcls === "SMALL_CANOPY";
+    btn.classList.toggle("active", mode === wmode);
+  }
+
+  // Shared Multi-Crew CIC Pins
+  const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
+  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+    return el("span", { className: `pin-chip ${kindCls}` },
+      el("button", {
+        type: "button",
+        className: "pin-chip-btn",
+        textContent: `${String(p.label || p.id).toUpperCase()} [${String(p.seat || "CIC").toUpperCase()}]`,
+        onClick: () => {
+          destIn.value = p.target_id ? p.target_id : (Array.isArray(p.position_m) ? p.position_m.map((n) => Math.round(n)).join(",") : "");
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "pin-chip-del",
+        "aria-label": `Remove pin ${p.id}`,
+        textContent: "×",
+        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
+      })
+    );
+  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE CIC PINS — DROP FROM OPS, COMMAND, HELM OR GODOT 3D HOLOTABLE" })]));
+
   drawDockScope(s);
 }
 

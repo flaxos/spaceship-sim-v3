@@ -260,6 +260,7 @@ func _record(line: String) -> bool:
 			"dock_latch", "undock", "sas", "tether",
 			"eng_policy", "chat", "phrase_draft", "phrase_confirm", "fire",
 			"cruise_skip", "service", "select_berth", "contract", "sector_save", "theater_jump", "loadout", "select_ship", "alert_ack",
+			"shakedown", "cic_pin",
 		]:
 			return false
 		if record.status not in ["accepted", "limited", "denied", "superseded"]:

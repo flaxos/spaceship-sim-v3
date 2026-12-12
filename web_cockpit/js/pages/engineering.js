@@ -1,7 +1,8 @@
-// /engineering — Engineering CIC, Interactive 6-Deck Cutaway, Sparklines, Bus Splits & Services
+// /engineering — Engineering CIC, Interactive 6-Deck Cutaway, Sparklines, Bus Splits, Optics Breakers & Services
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
 const client = new ShipClient(["summary", "power", "thermal", "compartments", "subsystems", "propulsion"]);
 mountShell(client, "engineering");
@@ -51,7 +52,10 @@ const engAction = (action, params = {}) => client.sendAction("engineering", { ac
 
 const topDeckPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
-    el("h2", { className: "panel-title", textContent: "6-DECK CROSS-SECTION CUTAWAY & DAMAGE CONTROL (CLICK DECK TO DISPATCH DC)" }),
+    el("div", { className: "panel-title-wrap" },
+      el("h2", { className: "panel-title", textContent: "6-DECK CROSS-SECTION CUTAWAY & DAMAGE CONTROL (CLICK DECK TO DISPATCH DC)" }),
+      createToggletip("deck_cutaway")
+    ),
     el("div", { className: "btn-row" }, atmoBadge, seatBadge, claimBtn, releaseBtn)
   ),
   cutaway,
@@ -65,7 +69,10 @@ const topDeckPanel = el("section", { className: "panel accent-teal" },
 
 const powerPanel = el("section", { className: "panel accent-amber" },
   el("div", { className: "panel-head" },
-    el("h3", { className: "panel-title amber", textContent: "REACTOR, THERMAL & BUS ALLOCATION" })
+    el("div", { className: "panel-title-wrap" },
+      el("h3", { className: "panel-title amber", textContent: "REACTOR, THERMAL & BUS ALLOCATION" }),
+      createToggletip("sparklines")
+    )
   ),
   kpiGrid,
   el("div", { style: "margin:10px 0;" }, sparkline),
@@ -84,7 +91,7 @@ const powerPanel = el("section", { className: "panel accent-amber" },
     el("button", { type: "button", className: "btn green", textContent: "DEPLOY RAD", onClick: () => engAction("radiator_deploy", { deployed: true }) }),
     radRetractGuard
   ),
-  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "POWER BUS PRESETS & BANKS A/B" }),
+  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "POWER BUS PRESETS, BANKS A/B & CIRCUIT BREAKERS" }),
   el("div", { className: "btn-row" },
     el("button", { type: "button", className: "btn teal", textContent: "DRIVE+", onClick: () => engAction("bus_split", { drive: 0.72, rcs: 0.12, coolant: 0.12, sensors: 0.04, pd: 0.0 }) }),
     el("button", { type: "button", className: "btn teal", textContent: "COOL+", onClick: () => engAction("bus_split", { drive: 0.50, rcs: 0.12, coolant: 0.34, sensors: 0.04, pd: 0.0 }) }),
@@ -92,13 +99,21 @@ const powerPanel = el("section", { className: "panel accent-amber" },
     el("button", { type: "button", className: "btn amber", textContent: "ISO A", onClick: () => engAction("bank_state", { bank: "a", state: "isolate" }) }),
     el("button", { type: "button", className: "btn green", textContent: "RST A", onClick: () => engAction("bank_state", { bank: "a", state: "restore" }) }),
     el("button", { type: "button", className: "btn amber", textContent: "ISO B", onClick: () => engAction("bank_state", { bank: "b", state: "isolate" }) }),
-    el("button", { type: "button", className: "btn green", textContent: "RST B", onClick: () => engAction("bank_state", { bank: "b", state: "restore" }) })
+    el("button", { type: "button", className: "btn green", textContent: "RST B", onClick: () => engAction("bank_state", { bank: "b", state: "restore" }) }),
+    el("button", { type: "button", className: "btn danger", textContent: "OPTICS TRIP", onClick: () => engAction("breaker", { target: "optics", state: "trip" }) }),
+    el("button", { type: "button", className: "btn green", textContent: "OPTICS RST", onClick: () => engAction("breaker", { target: "optics", state: "reset" }) }),
+    el("button", { type: "button", className: "btn green", textContent: "HUD RST", onClick: () => engAction("breaker", { target: "hud", state: "reset" }) }),
+    el("button", { type: "button", className: "btn green", textContent: "SEN RST", onClick: () => engAction("breaker", { target: "sensors", state: "reset" }) })
   )
 );
 
 const servicePanel = el("section", { className: "panel" },
   el("div", { className: "panel-head" },
-    el("h3", { className: "panel-title", textContent: "FIELD PATCH, STANDBY POLICIES & BERTH SERVICES" })
+    el("div", { className: "panel-title-wrap" },
+      el("h3", { className: "panel-title", textContent: "FIELD PATCH, STANDBY POLICIES & BERTH SERVICES" }),
+      createToggletip("subsystems"),
+      createToggletip("optics_cam")
+    )
   ),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "SUBSYSTEM HEALTH (CLICK NODE FOR UNDERWAY FIELD PATCH · 75% CAP)" }),
   subsysGrid,
@@ -134,15 +149,18 @@ function renderState(s) {
   cutaway.updateCompartments(comp);
   sparkline.pushSnapshot(s);
 
+  const optSt = String(s.optics_status || "NOMINAL").toUpperCase();
+  const optCls = optSt === "NOMINAL" ? "green" : (optSt === "DEGRADED" ? "amber" : "danger");
+
   kpiGrid.replaceChildren(
     ...[
       ["REACTOR", `${Math.round(curReactorCap * 100)}% (${Number(s.reactor_mw || 0).toFixed(1)} MW)`, "teal"],
       ["DRIVE TEMP", `${Math.round(s.drive_temp_k || 300)} K`, (s.drive_temp_k || 300) > (s.t_warn_k || 650) ? "danger" : "amber"],
       ["RADIATORS", s.radiator_deployed === false ? `RET (${Math.round(s.heatsink_temp_k || 295)}K)` : `EXT · ${s.radiator_mode || "BAL"}`, "teal"],
-      ["G-JUICE", `${s.juice_doses ?? 0}/${s.juice_doses_cap ?? 3} · STR ${Math.round((s.crew_stress || 0) * 100)}%`, s.g_loc_active ? "danger" : "green"],
+      ["OPTICS / WALL", `${optSt} · ${String(s.cam_wall_mode || "FWD").replace("_OPTICAL", "")}`, optCls],
     ].map(([k, v, cls]) => el("div", { className: "kv-card" },
       el("div", { className: "kv-label", textContent: k }),
-      el("div", { className: `kv-val ${cls}`, style: "font-size:14px;", textContent: v })
+      el("div", { className: `kv-val ${cls}`, style: "font-size:13px;", textContent: v })
     ))
   );
 

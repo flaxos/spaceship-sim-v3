@@ -71,6 +71,7 @@ var _last_scale_w := 1.0
 var _last_max_range := 5_000.0
 var _last_vp_update_usec := 0
 var _visible_cnt := 0
+var pin_count := 0
 var _pickable_targets: Dictionary = {}  # id -> Vector3 in 3D table coords
 var _track_pts3d: Dictionary = {}       # alias for OpsMap3D test parity
 var _wake_history_sim: Array[Vector3] = []
@@ -484,7 +485,13 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 			(pc_d.get("via_waypoints_m", []) as Array).size() if pc_d.get("via_waypoints_m") is Array else 0,
 		]
 	var ping_ticks := int(snapshot.get("sensor_ping_ticks", 0))
-	var sig := "%s/%s/%d/%d/%d/%.0f/%s/%s/%s/%d/%s" % [
+	var pins_v: Variant = snapshot.get("cic_pins", [])
+	var pins_sig := ""
+	if pins_v is Array:
+		for pv in (pins_v as Array):
+			if pv is Dictionary:
+				pins_sig += str(pv.get("id", "")) + str(pv.get("kind", "")) + ","
+	var sig := "%s/%s/%d/%d/%d/%.0f/%s/%s/%s/%d/%s/%s" % [
 		str(snapshot.get("epoch", "")),
 		str(snapshot.get("ship_id", "")),
 		int(snapshot.get("revision", -1)),
@@ -496,6 +503,7 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		palette_mode,
 		ping_ticks / 4 if ping_ticks > 0 else 0,
 		selected_target_id + "|" + pc_sig,
+		pins_sig,
 	]
 	if sig == _last_sig:
 		return
@@ -865,6 +873,38 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 			_draw_elevation_stem(im, cg_c, gold)
 			_im_diamond(im, cg_c, 0.16, gold)
 
+	# 9. Shared Multi-Crew CIC Tactical Pins (ADR-055, synced across Godot + Web stations)
+	var rendered_pins := 0
+	var cic_pins_v: Variant = snapshot.get("cic_pins", [])
+	if cic_pins_v is Array:
+		for pv in (cic_pins_v as Array):
+			if not (pv is Dictionary):
+				continue
+			var p_dict: Dictionary = pv
+			var ppos_v: Variant = p_dict.get("position_m")
+			if not (ppos_v is Array and (ppos_v as Array).size() == 3):
+				continue
+			var ppos_a: Array = ppos_v
+			var p_sim := Vector3(float(ppos_a[0]), float(ppos_a[1]), float(ppos_a[2]))
+			var pg := (Frame.to_godot(p_sim) - _last_origin_g) * scale_w
+			var pg_c := pg.normalized() * WORLD_RADIUS if pg.length() > WORLD_RADIUS else pg
+			var p_kind := str(p_dict.get("kind", "WAYPOINT")).to_upper()
+			var p_col := col_ret if p_kind == "THREAT" else (
+				col_tgt if p_kind == "BRAKE" else (col_nrm if p_kind == "RENDEZVOUS" else col_pro)
+			)
+			_draw_elevation_stem(im, pg_c, p_col)
+			_im_diamond(im, pg_c, 0.18, p_col)
+			_im_ring(im, pg_c, 0.24, Color(p_col.r, p_col.g, p_col.b, 0.72), 16)
+			var p_lbl := str(p_dict.get("label", p_dict.get("id", "PIN"))).to_upper()
+			var p_seat := str(p_dict.get("seat", "CIC")).to_upper()
+			_overlay_labels.push_back({
+				"pos3": pg_c + Vector3(0.0, 0.22, 0.0),
+				"text": "[%s · %s]" % [p_lbl, p_seat],
+				"color": p_col,
+			})
+			rendered_pins += 1
+	pin_count = rendered_pins
+
 	im.surface_end()
 	_lines_mesh.mesh = im
 
@@ -1098,6 +1138,15 @@ func _resolve_range_scale(snapshot: Dictionary, origin_g: Vector3) -> float:
 			var pd := (Frame.to_godot(Vector3(float(d[0]), float(d[1]), float(d[2]))) - origin_g).length()
 			if pd > 10.0 and pd <= MAX_ZOOM_M:
 				max_d = maxf(max_d, pd * 1.2)
+	var cic_pins_s: Variant = snapshot.get("cic_pins", [])
+	if cic_pins_s is Array:
+		for pv in (cic_pins_s as Array):
+			if pv is Dictionary and (pv as Dictionary).get("position_m") is Array:
+				var pa: Array = (pv as Dictionary)["position_m"]
+				if pa.size() == 3:
+					var ppd := (Frame.to_godot(Vector3(float(pa[0]), float(pa[1]), float(pa[2]))) - origin_g).length()
+					if ppd > 10.0 and ppd <= MAX_ZOOM_M:
+						max_d = maxf(max_d, ppd * 1.2)
 	return clampf(max_d, MIN_ZOOM_M, MAX_ZOOM_M)
 
 
@@ -1108,6 +1157,7 @@ func _refresh_hud_label(max_range: float) -> void:
 	var z_tag := "AUTO " + r_txt if auto_scale else r_txt
 	var v_tag: String = "ORB" if _custom_cam else str(VIEW_MODES[view_idx])
 	var f_tag: String = str(FRAME_MODES[frame_idx])
+	var pin_tag := " · PIN %d" % pin_count if pin_count > 0 else ""
 	if station_preset == "COMMAND":
 		var tot_s := ""
 		var orders: Variant = _last_snapshot.get("c2_orders", [])
@@ -1118,11 +1168,11 @@ func _refresh_hud_label(max_range: float) -> void:
 					var rem := maxf(0.0, float(int(co["tot_tick"]) - cur_tick) / 60.0)
 					tot_s = " · TOT T-%.1fs" % rem
 					break
-		_hud_lbl.text = "C2 HOLO · %s · %s · %s%s" % [z_tag, v_tag, f_tag, tot_s]
+		_hud_lbl.text = "C2 HOLO · %s · %s · %s%s%s" % [z_tag, v_tag, f_tag, tot_s, pin_tag]
 	elif station_preset == "OPS":
-		_hud_lbl.text = "OPS HOLO · %s · %s · %s" % [z_tag, v_tag, f_tag]
+		_hud_lbl.text = "OPS HOLO · %s · %s · %s%s" % [z_tag, v_tag, f_tag, pin_tag]
 	else:
-		_hud_lbl.text = "HOLO %s · %s · %s · TRK %d" % [z_tag, v_tag, f_tag, _visible_cnt]
+		_hud_lbl.text = "HOLO %s · %s · %s · TRK %d%s" % [z_tag, v_tag, f_tag, _visible_cnt, pin_tag]
 
 
 static func _fmt_dist(m: float) -> String:

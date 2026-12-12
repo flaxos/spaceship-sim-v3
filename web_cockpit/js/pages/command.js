@@ -1,7 +1,8 @@
-// /command — Captain's Pad, Battle Stations, Narrative Radio Hails, Watch-Officers & Squadron C2
+// /command — Captain's Pad, Battle Stations, Narrative Radio Hails, Watch-Officers, Shared CIC Pins & Squadron C2
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
 const client = new ShipClient(["summary", "command", "alerts"]);
 mountShell(client, "command");
@@ -11,7 +12,14 @@ const seatBadge = el("span", { className: "pill muted", textContent: "CMD: OPEN"
 const hailBox = el("div", { style: "display:grid;gap:8px;" });
 const woGrid = el("div", { style: "display:grid;gap:8px;" });
 const c2List = el("div", { className: "roster-list" });
+const pinBar = el("div", { className: "pin-bar" });
 const repLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "REPUTATION: —");
+
+const pinKindSel = el("select", { className: "field" },
+  ...["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"].map((k) => el("option", { value: k, textContent: k }))
+);
+const pinTargetIn = el("input", { className: "field", placeholder: "Track ID or x,y,z", style: "flex:1 1 140px;" });
+const pinLabelIn = el("input", { className: "field", placeholder: "Label (optional)", style: "inline-size:130px;" });
 
 const c2ShipSel = el("select", { className: "field" });
 const c2KindSel = el("select", { className: "field" },
@@ -41,6 +49,39 @@ const topPanel = el("section", { className: "panel accent-lavender" },
     )
   ),
   repLine
+);
+
+const cicPinPanel = el("section", { className: "panel accent-teal" },
+  el("div", { className: "panel-head" },
+    el("div", { className: "panel-title-wrap" },
+      el("h3", { className: "panel-title", textContent: "SHARED MULTI-CREW CIC TACTICAL PINS (GODOT + WEB SYNC)" }),
+      createToggletip("cic_pins")
+    ),
+    el("button", { type: "button", className: "btn", textContent: "CLEAR ALL PINS", onClick: () => client.sendAction("cic_pin", { action: "clear" }) })
+  ),
+  el("div", { className: "btn-row", style: "margin-bottom:8px;" },
+    pinKindSel, pinTargetIn, pinLabelIn,
+    el("button", {
+      type: "button",
+      className: "btn teal",
+      textContent: "DROP PIN",
+      onClick: () => {
+        const raw = pinTargetIn.value.trim();
+        const payload = { action: "add", kind: pinKindSel.value };
+        if (pinLabelIn.value.trim()) payload.label = pinLabelIn.value.trim();
+        if (raw.includes(",")) {
+          const pts = raw.split(",").map((x) => Number(x.trim()));
+          if (pts.length === 3 && pts.every(Number.isFinite)) payload.position_m = pts;
+        } else if (raw) {
+          payload.target_id = raw;
+        } else {
+          payload.position_m = client.state?.position_m || [0, 0, 0];
+        }
+        client.sendAction("cic_pin", payload);
+      },
+    })
+  ),
+  pinBar
 );
 
 const hailPanel = el("section", { className: "panel accent-amber" },
@@ -84,7 +125,7 @@ const c2Panel = el("section", { className: "panel accent-lavender" },
   c2List
 );
 
-root.append(topPanel, el("div", { className: "grid-2" }, hailPanel, woPanel), c2Panel);
+root.append(topPanel, cicPinPanel, el("div", { className: "grid-2" }, hailPanel, woPanel), c2Panel);
 
 function renderState(s) {
   const cmdOwner = s.seat_owners?.command;
@@ -94,6 +135,21 @@ function renderState(s) {
   const rep = s.reputation || {};
   const repPairs = Object.entries(rep).map(([k, v]) => `${k.toUpperCase()}: ${v >= 0 ? "+" : ""}${v}`).join("  ·  ");
   repLine.textContent = `REPUTATION: ${repPairs || "NEUTRAL"}  |  DC PRIORITY: ${String(s.dc_priority_deck || "AUTO").toUpperCase()}`;
+
+  const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
+  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+    return el("span", { className: `pin-chip ${kindCls}` },
+      el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+      el("button", {
+        type: "button",
+        className: "pin-chip-del",
+        "aria-label": `Remove pin ${p.id}`,
+        textContent: "×",
+        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
+      })
+    );
+  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE SHARED CIC PINS" })]));
 
   // Populate allied C2 targets
   const allies = Array.isArray(s.datalink_allies) && s.datalink_allies.length ? s.datalink_allies : (s.fleet_ids || [s.ship_id].filter(Boolean));

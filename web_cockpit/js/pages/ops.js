@@ -1,9 +1,10 @@
-// /ops — Ops Tactical Holomap, Contact Roster, Called-Shot Subsystems, EW/IFF & Guarded Fire Control
+// /ops — Ops Tactical Holomap, Contact Roster, Called-Shot Subsystems, Shared CIC Pins, CPA Monitor & Fire Control
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "tracks", "weapons", "alerts"]);
+const client = new ShipClient(["summary", "tracks", "weapons", "alerts", "navigation"]);
 mountShell(client, "ops");
 const root = document.getElementById("workspace");
 
@@ -16,11 +17,23 @@ radar.addEventListener("target-select", (ev) => {
   selectedTarget = ev.detail.id;
   renderState(client.state || {});
 });
+radar.addEventListener("pin-drop", (ev) => {
+  const d = ev.detail || {};
+  client.sendAction("cic_pin", {
+    action: "add",
+    kind: d.kind || "WAYPOINT",
+    target_id: d.target_id || undefined,
+    position_m: d.position_m || undefined,
+    label: d.label || undefined,
+  });
+});
 
 const seatBadge = el("span", { className: "pill muted", textContent: "OPS: OPEN" });
 const boreBadge = el("span", { className: "pill muted", textContent: "BORESIGHT: STANDBY" });
 const rosterEl = el("div", { className: "roster-list" });
 const ammoGrid = el("div", { className: "kv-grid" });
+const cpaBanner = el("div", { className: "cpa-banner nominal" }, "CPA MONITOR: CLEAR — NO CONVERGING COLLISION THREATS");
+const pinBar = el("div", { className: "pin-bar", style: "margin-top:8px;" });
 
 const opsAction = (action, params = {}) => client.sendAction("ops", { action, params });
 
@@ -54,7 +67,12 @@ cmGuard.addEventListener("trigger", () => opsAction("launch_countermeasure", {})
 
 const leftPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
-    el("h2", { className: "panel-title", textContent: "OPS TACTICAL HOLOMAP (DRAG PAN · WHEEL ZOOM · CLICK TARGET)" }),
+    el("div", { className: "panel-title-wrap" },
+      el("h2", { className: "panel-title", textContent: "OPS TACTICAL HOLOMAP" }),
+      createToggletip("holomap"),
+      createToggletip("cpa_threat"),
+      createToggletip("cic_pins")
+    ),
     el("div", { className: "btn-row" },
       seatBadge,
       el("button", { type: "button", className: "btn green", textContent: "CLAIM OPS", onClick: () => client.claimSeat("ops", true) }),
@@ -62,6 +80,7 @@ const leftPanel = el("section", { className: "panel accent-teal" },
     )
   ),
   radar,
+  cpaBanner,
   el("div", { className: "btn-row", style: "margin-top:10px;" },
     el("button", { type: "button", className: "btn teal", textContent: "ACTIVE LIDAR PING (1 MJ)", onClick: () => opsAction("sensor_ping", {}) }),
     sensorBtn,
@@ -69,10 +88,36 @@ const leftPanel = el("section", { className: "panel accent-teal" },
     ...["DARK", "MERCHANT", "COALITION"].map((m) =>
       el("button", { type: "button", className: "btn", textContent: `IFF ${m}`, onClick: () => opsAction("set_iff", { mode: m }) })
     )
-  )
+  ),
+  el("div", { className: "btn-row", style: "margin-top:8px;" },
+    el("button", {
+      type: "button",
+      className: "btn danger",
+      textContent: "PIN THREAT",
+      onClick: () => {
+        if (selectedTarget) client.sendAction("cic_pin", { action: "add", kind: "THREAT", target_id: selectedTarget, label: selectedTarget.toUpperCase() });
+      },
+    }),
+    el("button", {
+      type: "button",
+      className: "btn teal",
+      textContent: "PIN WAYPOINT",
+      onClick: () => {
+        if (selectedTarget) client.sendAction("cic_pin", { action: "add", kind: "WAYPOINT", target_id: selectedTarget, label: selectedTarget.toUpperCase() });
+        else client.sendAction("cic_pin", { action: "add", kind: "WAYPOINT", position_m: client.state?.position_m || [0, 0, 0], label: "OPS MARK" });
+      },
+    }),
+    el("button", {
+      type: "button",
+      className: "btn",
+      textContent: "CLR PINS",
+      onClick: () => client.sendAction("cic_pin", { action: "clear" }),
+    })
+  ),
+  pinBar
 );
 
-const subTargets = ["auto", "drive_a", "drive_b", "reactor", "radiators", "sensors", "pd_turret", "rcs_quad"];
+const subTargets = ["auto", "drive_a", "drive_b", "reactor", "radiators", "sensors", "pd_turret", "rcs_quad", "optics_cam"];
 const subBtns = {};
 const subRow = el("div", { className: "btn-row" }, ...subTargets.map((st) => {
   const b = el("button", {
@@ -101,10 +146,13 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
   ),
   el("section", { className: "panel accent-danger" },
     el("div", { className: "panel-head" },
-      el("h3", { className: "panel-title danger", textContent: "FIRE CONTROL, CALLED SHOTS & PDC" })
+      el("div", { className: "panel-title-wrap" },
+        el("h3", { className: "panel-title danger", textContent: "FIRE CONTROL, CALLED SHOTS & PDC" }),
+        createToggletip("optics_cam")
+      )
     ),
     ammoGrid,
-    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
+    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET (INCLUDES OPTICS_CAM)" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE" }),
     pdcRow,
@@ -136,6 +184,31 @@ function renderState(s) {
 
   radar.updateSnapshot(s, selectedTarget);
 
+  const cpas = Array.isArray(s.nav_guidance?.cpa_threats) ? s.nav_guidance.cpa_threats : [];
+  if (cpas.length) {
+    const top = cpas[0];
+    cpaBanner.className = "cpa-banner";
+    cpaBanner.textContent = `◈ CPA ${top.risk}: ${String(top.id || "").toUpperCase()} · MISS ${Math.round(top.cpa_m || 0)} m IN ${Number(top.t_cpa_s || 0).toFixed(1)} s · CLOSING +${Number(top.closing_mps || 0).toFixed(1)} m/s`;
+  } else {
+    cpaBanner.className = "cpa-banner nominal";
+    cpaBanner.textContent = "CPA MONITOR: CLEAR — NO CONVERGING COLLISION THREATS";
+  }
+
+  const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
+  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+    return el("span", { className: `pin-chip ${kindCls}` },
+      el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+      el("button", {
+        type: "button",
+        className: "pin-chip-del",
+        "aria-label": `Remove pin ${p.id}`,
+        textContent: "×",
+        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
+      })
+    );
+  }) : [el("span", { className: "term-line muted", textContent: "NO SHARED CIC PINS — SHIFT+CLICK RADAR OR PIN SELECTED TARGET" })]));
+
   const curSub = String(s.target_subsystem || "auto").toLowerCase();
   for (const [k, btn] of Object.entries(subBtns)) {
     btn.classList.toggle("active", k === curSub);
@@ -154,9 +227,12 @@ function renderState(s) {
   const tracks = s.tracks || {};
   const entries = Object.entries(tracks).filter(([, t]) => !t.lost);
   if (!selectedTarget && entries.length) selectedTarget = entries[0][0];
+  const spz = Number(s.position_m?.[2] || 0);
   rosterEl.replaceChildren(...(entries.length ? entries.map(([tid, tr]) => {
     const qual = tr.bearing_only ? "BEARING_ONLY" : tr.occluded ? "OCCLUDED" : (tr.lock_quality || "TRACK");
-    const rng = tr.bearing_only ? "BRG RAY" : `${Math.round(Number(tr.range_m || 0))} m`;
+    const dz = Array.isArray(tr.position_m) ? Math.round(Number(tr.position_m[2] || 0) - spz) : 0;
+    const zTag = Math.abs(dz) >= 15 ? (dz > 0 ? ` △+${dz}m` : ` ▽${dz}m`) : "";
+    const rng = tr.bearing_only ? "BRG RAY" : `${Math.round(Number(tr.range_m || 0))} m${zTag}`;
     return el("button", {
       type: "button",
       className: `roster-row ${tid === selectedTarget ? "selected" : ""}`,

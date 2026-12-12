@@ -1,19 +1,23 @@
-// /studio — Drag-and-Drop Custom MFD & Telemetry Wallboard Composer (Sprint 45 / ADR-049)
+// /studio — Drag-and-Drop Custom MFD & Telemetry Wallboard Composer (ADR-049 / Sprint 51 Phase 11 Parity)
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createToggletip } from "../tooltips.js";
 
 const STORAGE_PROFILE = "ssv3_studio_profile_v1";
 
 const WIDGET_CATALOG = {
-  navball: { title: "ATTITUDE NAVBALL", defaultCols: 4, accent: "accent-teal" },
-  gauges: { title: "PROPELLANT & THERMAL GAUGES", defaultCols: 8, accent: "accent-amber" },
-  decks: { title: "6-DECK CUTAWAY SCHEMATIC", defaultCols: 8, accent: "accent-teal" },
-  radar: { title: "LIVE TRACK TACTICAL RADAR", defaultCols: 6, accent: "accent-danger" },
+  navball: { title: "ATTITUDE NAVBALL", defaultCols: 4, accent: "accent-teal", tip: "navball" },
+  braking: { title: "BRAKING-MARGIN LADDER", defaultCols: 6, accent: "accent-amber", tip: "braking_ladder" },
+  gauges: { title: "PROPELLANT & THERMAL GAUGES", defaultCols: 8, accent: "accent-amber", tip: "sparklines" },
+  decks: { title: "6-DECK CUTAWAY SCHEMATIC", defaultCols: 8, accent: "accent-teal", tip: "deck_cutaway" },
+  radar: { title: "LIVE TRACK TACTICAL RADAR", defaultCols: 6, accent: "accent-danger", tip: "holomap" },
+  bridge: { title: "BRIDGE SHUTTERS & CAM WALL", defaultCols: 6, accent: "accent-teal", tip: "bridge_wall" },
+  pins: { title: "SHARED CIC TACTICAL PINS", defaultCols: 6, accent: "accent-lavender", tip: "cic_pins" },
   miniterm: { title: "SHIPOS MINI-TERMINAL", defaultCols: 6, accent: "accent-teal" },
   annunciator: { title: "MASTER ANNUNCIATOR MATRIX", defaultCols: 4, accent: "accent-amber" },
   ticker: { title: "LIVE EVENT & ALERT TICKER", defaultCols: 6, accent: "accent-lavender" },
-  switches: { title: "GUARDED PUSHBUTTON ROW", defaultCols: 6, accent: "accent-danger" },
+  switches: { title: "GUARDED PUSHBUTTON ROW", defaultCols: 6, accent: "accent-danger", tip: "master_cut" },
 };
 
 const ACTION_BINDINGS = {
@@ -25,6 +29,10 @@ const ACTION_BINDINGS = {
   cond_red: { label: "COND RED", variant: "danger", run: (c) => c.sendAction("command", { action: "battle_stations", params: { condition: "RED" } }) },
   vent_all: { label: "VENT ALL", variant: "danger", run: (c) => c.sendAction("engineering", { action: "vent_comp", params: { target: "all", vent: true } }) },
   chaff: { label: "LAUNCH CM", variant: "teal", run: (c) => c.sendAction("ops", { action: "launch_countermeasure", params: {} }) },
+  shutter_toggle: { label: "SHUTTERS", variant: "teal", run: (c) => c.sendAction("engineering", { action: "bridge_shutter", params: { closed: null } }) },
+  wall_aft: { label: "WALL: AFT RETRO", variant: "teal", run: (c) => c.sendAction("engineering", { action: "cam_wall_mode", params: { mode: "AFT_RETRO" } }) },
+  wall_fwd: { label: "WALL: FWD OPT", variant: "teal", run: (c) => c.sendAction("engineering", { action: "cam_wall_mode", params: { mode: "FWD_OPTICAL" } }) },
+  pin_beacon: { label: "PIN BEACON", variant: "teal", run: (c) => c.sendAction("cic_pin", { action: "add", kind: "RENDEZVOUS", target_id: c.state?.beacon_id || "beacon", label: "RDV" }) },
 };
 
 const PRESETS = {
@@ -37,6 +45,17 @@ const PRESETS = {
       { id: "w4", kind: "switches", cols: 6, bindings: ["cut", "ping", "juice", "cond_red"] },
       { id: "w5", kind: "decks", cols: 8 },
       { id: "w6", kind: "annunciator", cols: 4 },
+    ],
+  },
+  cic_command_wall: {
+    name: "Large CIC Command Wall",
+    widgets: [
+      { id: "c1", kind: "navball", cols: 4 },
+      { id: "c2", kind: "braking", cols: 8 },
+      { id: "c3", kind: "radar", cols: 6 },
+      { id: "c4", kind: "bridge", cols: 6 },
+      { id: "c5", kind: "pins", cols: 6 },
+      { id: "c6", kind: "switches", cols: 6, bindings: ["cut", "wall_aft", "wall_fwd", "pin_beacon"] },
     ],
   },
   eng_tablet: {
@@ -53,7 +72,7 @@ const PRESETS = {
     name: "Streamer Telemetry Strip",
     widgets: [
       { id: "s1", kind: "annunciator", cols: 4 },
-      { id: "s2", kind: "gauges", cols: 8 },
+      { id: "s2", kind: "braking", cols: 8 },
       { id: "s3", kind: "radar", cols: 6 },
       { id: "s4", kind: "ticker", cols: 6 },
     ],
@@ -198,7 +217,11 @@ root.append(toolbar, gridEl);
 function buildWidgetBody(w) {
   if (w.kind === "navball") {
     const nb = document.createElement("expanse-navball");
-    return { node: nb, update: (s) => nb.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0)) };
+    return { node: nb, update: (s) => nb.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0), s) };
+  }
+  if (w.kind === "braking") {
+    const bb = document.createElement("expanse-braking-bar");
+    return { node: bb, update: (s) => bb.updateGuidance(s.nav_guidance || {}, Number(s.range_m || 0)) };
   }
   if (w.kind === "gauges") {
     const kvs = el("div", { className: "kv-grid", style: "margin-bottom:8px;" });
@@ -227,7 +250,102 @@ function buildWidgetBody(w) {
   }
   if (w.kind === "radar") {
     const r = document.createElement("expanse-radar-plot");
+    r.addEventListener("pin-drop", (ev) => {
+      const d = ev.detail || {};
+      client.sendAction("cic_pin", {
+        action: "add",
+        kind: d.kind || "WAYPOINT",
+        target_id: d.target_id || undefined,
+        position_m: d.position_m || undefined,
+        label: d.label || undefined,
+      });
+    });
     return { node: r, update: (s) => r.updateSnapshot(s) };
+  }
+  if (w.kind === "bridge") {
+    const statusLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "BRIDGE: MEDIUM_DECK · OPTICS: NOMINAL");
+    const shutBtn = el("button", {
+      type: "button",
+      className: "btn amber",
+      textContent: "TOGGLE SHUTTERS",
+      onClick: () => client.sendAction("engineering", { action: "bridge_shutter", params: { closed: null } }),
+    });
+    const modeBtns = {};
+    const row = el("div", { className: "btn-row" },
+      shutBtn,
+      ...[["FWD", "FWD_OPTICAL"], ["AFT RETRO", "AFT_RETRO"], ["DOCK", "DOCK_CAM"], ["WIRE", "SYNTHETIC_WIRE"]].map(([lbl, mode]) => {
+        const b = el("button", {
+          type: "button",
+          className: "btn teal",
+          textContent: lbl,
+          onClick: () => client.sendAction("engineering", { action: "cam_wall_mode", params: { mode } }),
+        });
+        modeBtns[mode] = b;
+        return b;
+      })
+    );
+    const wrap = el("div", { className: "bridge-strip" }, statusLine, row);
+    return {
+      node: wrap,
+      update: (s) => {
+        const bcls = String(s.bridge_class || "MEDIUM_DECK").toUpperCase();
+        const shut = Boolean(s.bridge_shutter_closed);
+        const opt = String(s.optics_status || "NOMINAL").toUpperCase();
+        const wm = String(s.cam_wall_mode || "FWD_OPTICAL").toUpperCase();
+        statusLine.textContent = `${bcls} · SHUTTER ${bcls === "LARGE_CIC" ? "SEALED" : (shut ? "CLOSED" : "OPEN")} · OPT ${opt} · ${wm}`;
+        shutBtn.disabled = bcls !== "MEDIUM_DECK";
+        shutBtn.textContent = shut ? "OPEN SHUTTERS" : "CLOSE SHUTTERS";
+        for (const [m, b] of Object.entries(modeBtns)) {
+          b.disabled = bcls === "SMALL_CANOPY";
+          b.classList.toggle("active", m === wm);
+        }
+      },
+    };
+  }
+  if (w.kind === "pins") {
+    const bar = el("div", { className: "pin-bar" });
+    const ctrls = el("div", { className: "btn-row", style: "margin-bottom:8px;" },
+      el("button", {
+        type: "button",
+        className: "btn amber",
+        textContent: "PIN STOP PT",
+        onClick: () => {
+          const pos = client.state?.nav_guidance?.stop_point_m || client.state?.position_m || [0, 0, 0];
+          client.sendAction("cic_pin", { action: "add", kind: "BRAKE", position_m: pos, label: "STOP PT" });
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "btn teal",
+        textContent: "PIN BEACON",
+        onClick: () => client.sendAction("cic_pin", { action: "add", kind: "RENDEZVOUS", target_id: client.state?.beacon_id || "beacon", label: "RDV" }),
+      }),
+      el("button", {
+        type: "button",
+        className: "btn",
+        textContent: "CLR PINS",
+        onClick: () => client.sendAction("cic_pin", { action: "clear" }),
+      })
+    );
+    const wrap = el("div", {}, ctrls, bar);
+    return {
+      node: wrap,
+      update: (s) => {
+        const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
+        bar.replaceChildren(...(pins.length ? pins.map((p) =>
+          el("span", { className: `pin-chip ${String(p.kind || "WAYPOINT").toLowerCase()}` },
+            el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+            el("button", {
+              type: "button",
+              className: "pin-chip-del",
+              "aria-label": `Remove pin ${p.id}`,
+              textContent: "×",
+              onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
+            })
+          )
+        ) : [el("span", { className: "term-line muted", textContent: "NO SHARED CIC PINS ACTIVE" })]));
+      },
+    };
   }
   if (w.kind === "miniterm") {
     const log = el("div", { className: "term-log", style: "block-size:150px;" });
@@ -354,7 +472,10 @@ function renderWallboard() {
       draggable: editMode ? "true" : "false",
     },
       el("div", { className: "panel-head" },
-        el("h3", { className: "panel-title", textContent: editMode ? `⋮⋮ ${meta.title}` : meta.title }),
+        el("div", { className: "panel-title-wrap" },
+          el("h3", { className: "panel-title", textContent: editMode ? `⋮⋮ ${meta.title}` : meta.title }),
+          meta.tip ? createToggletip(meta.tip) : null
+        ),
         el("div", { className: "btn-row" }, ...ctrlBtns)
       ),
       built.node

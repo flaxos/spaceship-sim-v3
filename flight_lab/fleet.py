@@ -224,6 +224,8 @@ class ShipActor:
         self.reasons = ["unowned"]
         self.alerts = []
         self.alert_seq = 0
+        self.cic_pins = []
+        self.cic_pin_seq = 0
         self.dwell_ticks = 0
         self.player_hit_seq = 0
         self.crew_changes = []
@@ -255,6 +257,51 @@ class ShipActor:
         })
         if len(self.alerts) > 16:
             self.alerts.pop(0)
+
+    def apply_cic_pin(self, tick, seat, act):
+        """Manage shared multi-crew CIC tactical pins (max 6 per ship, FoW-safe, replayable)."""
+        mode = str(act.get("action", "")).lower()
+        if mode == "clear":
+            self.cic_pins.clear()
+            return None, {"action": "clear", "count": 0}
+        if mode == "remove":
+            pid = str(act.get("pin_id") or "")
+            before = len(self.cic_pins)
+            self.cic_pins = [p for p in self.cic_pins if p["id"] != pid]
+            if len(self.cic_pins) == before:
+                return f"unknown_pin:{pid}", None
+            return None, {"action": "remove", "pin_id": pid}
+        if mode != "add":
+            return f"invalid_cic_pin_action:{mode}", None
+        kind = str(act.get("kind") or "WAYPOINT").upper()
+        if kind not in ("THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"):
+            return f"invalid_pin_kind:{kind}", None
+        tid = act.get("target_id")
+        pos = act.get("position_m")
+        if tid:
+            tr = self.tracks.get(tid)
+            if tr is None or tr.get("lost") or tr.get("bearing_only"):
+                return "target_lost", None
+            pos_out = [round(float(x), 1) for x in tr["position_m"]]
+        elif isinstance(pos, (list, tuple)) and len(pos) == 3:
+            pos_out = [round(float(x), 1) for x in pos]
+        else:
+            return "pin_target_or_position_required", None
+        raw_lbl = str(act.get("label") or (tid.upper() if tid else kind)).strip()[:24]
+        self.cic_pin_seq += 1
+        pin = {
+            "id": f"pin_{self.cic_pin_seq}",
+            "kind": kind,
+            "label": raw_lbl or kind,
+            "seat": str(seat or "helm"),
+            "target_id": tid if tid else None,
+            "position_m": pos_out,
+            "tick": int(tick),
+        }
+        self.cic_pins.append(pin)
+        if len(self.cic_pins) > 6:
+            self.cic_pins.pop(0)
+        return None, pin
 
     def as_contact(self):
         return {
@@ -1395,6 +1442,7 @@ class ShipActor:
             "boresight_err_deg": bore_err_deg,
             "boresight_aligned": bore_aligned,
             "nav_guidance": nav_guidance,
+            "cic_pins": [dict(cp) for cp in self.cic_pins],
             "countermeasures": self._visible_cms(world.countermeasures),
             "subsystems": self.subsystems.snapshot_dict(),
             "compartments": self.compartments.snapshot_dict(),
@@ -1542,6 +1590,8 @@ class ShipActor:
             "completed_contracts": list(self.sector.completed_contracts),
             "active_contract_id": self.sector.active_contract_id,
             "contracts": self.sector.contracts,
+            "cic_pins": [dict(cp) for cp in self.cic_pins],
+            "cic_pin_seq": int(self.cic_pin_seq),
         }
         if continuous:
             data.update({
@@ -1680,6 +1730,9 @@ class ShipActor:
         self.sector.active_contract_id = data.get("active_contract_id")
         if data.get("contracts"):
             self.sector.contracts = {k: dict(v) for k, v in data["contracts"].items()}
+        if isinstance(data.get("cic_pins"), list):
+            self.cic_pins = [dict(cp) for cp in data["cic_pins"][-6:] if isinstance(cp, dict)]
+        self.cic_pin_seq = int(data.get("cic_pin_seq", len(self.cic_pins)))
         if "assist" in data:
             a = data["assist"]
             self.assist.mode = a["mode"]

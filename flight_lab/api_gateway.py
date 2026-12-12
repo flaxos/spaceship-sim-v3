@@ -76,10 +76,12 @@ VALID_SCOPES = frozenset({
 SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "summary": (
         "tick", "revision", "epoch", "fixture", "ship_id", "hull_id", "role_class",
+        "bridge_class", "bridge_shutter_closed", "cam_wall_mode", "optics_status",
         "loadout_id", "faction", "sector_id", "sector_title", "armed", "mode",
         "alert_condition", "finished", "outcome", "dock_state", "berth_id",
         "enabled_seats", "seat_owners", "solo_mode", "watch_officers", "fleet_ids",
         "difficulty", "sim_time_s", "cruise_rate", "credits", "hud_bus_online",
+        "shakedown", "cic_pins",
     ),
     "propulsion": (
         "tick", "revision", "ship_id", "armed", "mode", "requested", "available",
@@ -116,12 +118,13 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "sensor_ping_cooldown_ticks", "jammer_enabled", "jammer_active", "jammer_mw",
         "jamming_zones", "iff_mode", "iff_code", "iff_compromised", "unmasked_ids",
         "datalink_allies", "target_id", "boresight_target_id", "boresight_aligned",
-        "boresight_err_deg", "target_subsystem",
+        "boresight_err_deg", "target_subsystem", "nav_guidance", "cic_pins",
     ),
     "subsystems": (
         "tick", "revision", "ship_id", "subsystems", "active_patch", "spare_parts",
         "spare_parts_cap", "active_service", "transfer_manifold", "dock_state",
-        "berth_id", "loadout_id", "hardpoints",
+        "berth_id", "loadout_id", "hardpoints", "optics_status", "bridge_class",
+        "bridge_shutter_closed", "cam_wall_mode",
     ),
     "alerts": (
         "tick", "revision", "ship_id", "alert_condition", "alerts", "reasons",
@@ -143,6 +146,8 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "remaining_dv_mps", "dwell_ticks", "gravity_sources", "cruise_rate",
         "cruise_reason", "contracts", "active_contract_id", "completed_contracts",
         "sector_id", "sector_title", "sector_jumps", "transit_gates",
+        "nav_guidance", "cic_pins", "bridge_class", "bridge_shutter_closed",
+        "cam_wall_mode", "optics_status", "shakedown",
     ),
     "weapons": (
         "tick", "revision", "ship_id", "railgun_ammo", "railgun_ammo_cap",
@@ -157,7 +162,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "command_overrides", "watch_officers", "c2_orders", "c2_pending_for_me",
         "datalink_allies", "fleet_ids", "fleet_order", "fleet_order_target",
         "squadron_state", "active_hail", "comms_history", "reputation", "seat_owners",
-        "enabled_seats",
+        "enabled_seats", "cic_pins", "nav_guidance",
     ),
 }
 
@@ -189,6 +194,7 @@ ACTION_REQUIRED_SCOPE: dict[str, str] = {
     "hail_reply": "seat:command",
     "watch_officer": "seat:command",
     "alert_ack": "shipos:exec",
+    "cic_pin": "shipos:exec",
     "chat": "shipos:exec",
     "lobby_ready": "shipos:exec",
     "sector_save": "shipos:exec",
@@ -227,7 +233,7 @@ def _scope_satisfies(scopes: frozenset[str], required: str, *, action_kind: str 
         return ("seat:cut" in scopes) or ("seat:helm" in scopes)
     if required == "shipos:exec":
         return bool(scopes & {"shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command"})
-    if required == "seat:engineering" and action_kind == "engineering" and (action_payload or {}).get("action") == "inject_juice":
+    if required == "seat:engineering" and action_kind == "engineering" and (action_payload or {}).get("action") in ("inject_juice", "bridge_shutter", "cam_wall_mode"):
         return bool(scopes & {"seat:engineering", "seat:helm", "seat:ops", "seat:command", "hardware"})
     if action_kind in ("hail_reply", "c2_response") and bool(scopes & {"seat:command", "seat:ops", "seat:helm"}):
         return True

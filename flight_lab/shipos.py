@@ -17,6 +17,7 @@ HELP_TEXT = (
     "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
     "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id> | "
+    "pin <threat|waypoint|brake|rendezvous> <target|x,y,z> [label] | unpin <id|all> | "
     "hud <on|reset> | shakedown <skip|replay|cal|mode> [cadet|qualified|veteran]"
 )
 
@@ -208,6 +209,28 @@ def parse_line(line):
         if sub_m not in ("fwd", "forward", "optical", "fwd_optical", "aft", "retro", "aft_retro", "dock", "dock_cam", "synth", "wire", "synthetic", "synthetic_wire"):
             raise ValueError("invalid_shipos_args")
         return ("engineering", {"action": "cam_wall_mode", "params": {"mode": sub_m}}, None)
+    if cmd == "pin" and len(args) >= 2:
+        pkind = args[0].upper()
+        if pkind not in ("THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"):
+            raise ValueError("invalid_shipos_args")
+        raw_loc = args[1]
+        pos_m, tid = None, None
+        if "," in raw_loc:
+            parts = raw_loc.split(",")
+            if len(parts) != 3:
+                raise ValueError("invalid_shipos_args")
+            try:
+                pos_m = [float(p) for p in parts]
+            except ValueError as err:
+                raise ValueError("invalid_shipos_args") from err
+        else:
+            tid = raw_loc
+        lbl = " ".join(args[2:]).strip()[:24] if len(args) > 2 else None
+        return ("cic_pin", {"action": "add", "kind": pkind, "target_id": tid, "position_m": pos_m, "label": lbl}, None)
+    if cmd == "unpin" and len(args) == 1:
+        if args[0].lower() in ("all", "clear"):
+            return ("cic_pin", {"action": "clear"}, None)
+        return ("cic_pin", {"action": "remove", "pin_id": args[0]}, None)
     if cmd == "hud" and len(args) == 1 and args[0].lower() in ("on", "reset"):
         return ("shakedown", {"action": "hud_reset", "mode": None}, None)
     if cmd == "shakedown" and 1 <= len(args) <= 2:
