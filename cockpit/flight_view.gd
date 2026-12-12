@@ -97,6 +97,12 @@ var _jitter_phase := 0.0
 var _fx_beam: MeshInstance3D
 var _fx_mat: StandardMaterial3D
 var _fx_ticks := 0
+var ghost_hints_enabled := true
+var _ghost_mesh: ImmediateMesh
+var _ghost_lines: MeshInstance3D
+var _ghost_ring: MeshInstance3D
+var _ghost_ring_mat: StandardMaterial3D
+var _ghost_active_gate := ""
 
 
 func _ready() -> void:
@@ -341,6 +347,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_tether_beam(pose, snapshot)
 		_update_contact_marker(pose, snapshot)
 		_update_projectiles(pose, snapshot)
+		_update_shakedown_ghosts(pose, snapshot)
 		if combat_vfx != null:
 			combat_vfx.update_vfx(snapshot, pose)
 	if _fx_ticks > 0:
@@ -404,6 +411,163 @@ func trigger_fx(reason: String) -> void:
 		_:
 			return
 	_fx_beam.visible = true
+
+
+func _make_shakedown_ghosts() -> void:
+	# Sprint 49 (ADR-053): Zero-cost 3D ghost trajectories & attitude rings for Mission 0 CADET mode
+	_ghost_mesh = ImmediateMesh.new()
+	_ghost_lines = MeshInstance3D.new()
+	_ghost_lines.mesh = _ghost_mesh
+	var lmat := StandardMaterial3D.new()
+	lmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	lmat.vertex_color_use_as_albedo = true
+	lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	lmat.no_depth_test = true
+	_ghost_lines.material_override = lmat
+	_ghost_lines.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ghost_lines.visible = false
+	add_child(_ghost_lines)
+
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.65
+	torus.outer_radius = 1.88
+	torus.rings = 32
+	torus.ring_segments = 8
+	_ghost_ring = MeshInstance3D.new()
+	_ghost_ring.mesh = torus
+	_ghost_ring_mat = StandardMaterial3D.new()
+	_ghost_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ghost_ring_mat.albedo_color = Color(0.49, 0.91, 1.0, 0.72)
+	_ghost_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_ghost_ring_mat.no_depth_test = true
+	_ghost_ring.material_override = _ghost_ring_mat
+	_ghost_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ghost_ring.visible = false
+	add_child(_ghost_ring)
+
+
+func _update_shakedown_ghosts(pose: Dictionary, snapshot: Dictionary) -> void:
+	var shk_v: Variant = snapshot.get("shakedown")
+	if not ghost_hints_enabled or not (shk_v is Dictionary) or not bool(snapshot.get("hud_bus_online", true)):
+		if _ghost_lines != null:
+			_ghost_lines.visible = false
+		if _ghost_ring != null:
+			_ghost_ring.visible = false
+		_ghost_active_gate = ""
+		return
+	var shk: Dictionary = shk_v
+	var gid := str(shk.get("gate_id", ""))
+	if bool(shk.get("completed", false)) or str(shk.get("mode", "CADET")).to_upper() != "CADET" or gid not in ["M0.3", "M0.4", "M0.6", "M0.7"]:
+		if _ghost_lines != null:
+			_ghost_lines.visible = false
+		if _ghost_ring != null:
+			_ghost_ring.visible = false
+		_ghost_active_gate = ""
+		return
+	if _ghost_lines == null or _ghost_ring == null:
+		_make_shakedown_ghosts()
+
+	_ghost_active_gate = gid
+	_ghost_mesh.clear_surfaces()
+	var cyan := Color(0.49, 0.91, 1.0, 0.78)
+	var amber := Color(1.0, 0.70, 0.46, 0.76)
+	var coral := Color(0.99, 0.51, 0.42, 0.86)
+	var emerald := Color(0.38, 0.96, 0.66, 0.88)
+
+	var ori: Quaternion = pose.orientation
+	var nose_dir := (ori * Vector3.FORWARD).normalized()
+	var vel_raw: Array = snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
+	var vel_g := Vector3(-float(vel_raw[1]), float(vel_raw[2]), -float(vel_raw[0])) if vel_raw.size() == 3 else Vector3.ZERO
+	var spd := vel_g.length()
+	var vdir := vel_g / spd if spd > 0.25 else nose_dir
+
+	_ghost_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	if gid == "M0.3":
+		# 3D ghost attitude slew target ring 22 deg starboard of forward
+		var target_dir := (ori * Quaternion(Vector3.UP, deg_to_rad(-22.0)) * Vector3.FORWARD).normalized()
+		for i in range(10):
+			var t0 := float(i) / 10.0
+			var t1 := minf(1.0, t0 + 0.06)
+			var p0 := nose_dir.slerp(target_dir, t0) * 18.0
+			var p1 := nose_dir.slerp(target_dir, t1) * 18.0
+			_ghost_mesh.surface_set_color(cyan)
+			_ghost_mesh.surface_add_vertex(p0)
+			_ghost_mesh.surface_add_vertex(p1)
+		_ghost_ring_mat.albedo_color = cyan
+		_place_ghost_ring(target_dir * 18.0, target_dir)
+	elif gid == "M0.4":
+		# Dotted cyan 6-DOF RCS translation rail 10m starboard without rotating hull
+		var stbd := (ori * Vector3.RIGHT).normalized()
+		var fwd_off := nose_dir * 14.0
+		for i in range(10):
+			var d0 := float(i) * 1.0
+			var d1 := d0 + 0.55
+			_ghost_mesh.surface_set_color(cyan)
+			_ghost_mesh.surface_add_vertex(fwd_off + stbd * d0)
+			_ghost_mesh.surface_add_vertex(fwd_off + stbd * d1)
+		_ghost_ring_mat.albedo_color = cyan
+		_place_ghost_ring(fwd_off + stbd * 10.0, nose_dir)
+	elif gid == "M0.6":
+		# Dotted cyan inertial velocity ray + amber separation arc between NOSE and VELOCITY
+		for i in range(18):
+			var d0 := 6.0 + float(i) * 9.0
+			var d1 := d0 + 5.0
+			_ghost_mesh.surface_set_color(cyan)
+			_ghost_mesh.surface_add_vertex(vdir * d0)
+			_ghost_mesh.surface_add_vertex(vdir * d1)
+		for i in range(12):
+			var t0 := float(i) / 12.0
+			var t1 := minf(1.0, t0 + 0.055)
+			var p0 := vdir.slerp(nose_dir, t0) * 18.0
+			var p1 := vdir.slerp(nose_dir, t1) * 18.0
+			_ghost_mesh.surface_set_color(amber)
+			_ghost_mesh.surface_add_vertex(p0)
+			_ghost_mesh.surface_add_vertex(p1)
+		_ghost_ring_mat.albedo_color = cyan
+		_place_ghost_ring(vdir * 22.0, vdir)
+	elif gid == "M0.7":
+		# Dotted braking path to stop_point_m + Coral (or Emerald when locked!) 180-deg Retrograde flip ring
+		var ng: Dictionary = snapshot.get("nav_guidance", {}) if snapshot.get("nav_guidance") is Dictionary else {}
+		var ret_locked := bool(ng.get("retro_locked", false))
+		var stop_pt_v: Variant = ng.get("stop_point_m")
+		var ship_raw: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
+		if stop_pt_v is Array and (stop_pt_v as Array).size() == 3 and ship_raw.size() == 3:
+			var sp_a: Array = stop_pt_v
+			var rel_sim := Vector3(float(sp_a[0]) - float(ship_raw[0]), float(sp_a[1]) - float(ship_raw[1]), float(sp_a[2]) - float(ship_raw[2]))
+			var rel_g := Vector3(-rel_sim.y, rel_sim.z, -rel_sim.x)
+			var dist_g := minf(rel_g.length(), 450.0)
+			if dist_g > 6.0:
+				var rdir := rel_g.normalized()
+				var segs := 16
+				for i in range(segs):
+					var f0 := float(i) / float(segs)
+					var f1 := minf(1.0, f0 + 0.038)
+					var c_seg := cyan.lerp(amber, f0)
+					_ghost_mesh.surface_set_color(c_seg)
+					_ghost_mesh.surface_add_vertex(rdir * (4.0 + f0 * dist_g))
+					_ghost_mesh.surface_add_vertex(rdir * (4.0 + f1 * dist_g))
+		var retro_dir := -vdir
+		for i in range(10):
+			var t0 := float(i) / 10.0
+			var t1 := minf(1.0, t0 + 0.055)
+			var p0 := nose_dir.slerp(retro_dir, t0) * 18.0
+			var p1 := nose_dir.slerp(retro_dir, t1) * 18.0
+			_ghost_mesh.surface_set_color(emerald if ret_locked else coral)
+			_ghost_mesh.surface_add_vertex(p0)
+			_ghost_mesh.surface_add_vertex(p1)
+		_ghost_ring_mat.albedo_color = emerald if ret_locked else coral
+		_place_ghost_ring(retro_dir * 18.0, retro_dir)
+	_ghost_mesh.surface_end()
+	_ghost_lines.visible = true
+	_ghost_ring.visible = true
+
+
+func _place_ghost_ring(pos: Vector3, normal_dir: Vector3) -> void:
+	var n := normal_dir.normalized()
+	var up := Vector3.UP if absf(n.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+	_ghost_ring.look_at_from_position(pos, pos + n, up)
+	# TorusMesh lies in XZ plane (hole along +Y); rotate +90 deg X so ring faces normal_dir
+	_ghost_ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
 
 
 func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:

@@ -232,7 +232,7 @@ func _header(width: float) -> void:
 				int(debrief.get("finish_tick", 0)),
 			]
 			_label(dtext, Vector2(width * 0.5 - 125.0, 148), 11, TEAL, true)
-	elif not shk.is_empty() and _snapshot.get("hud_bus_online", true):
+	elif not shk.is_empty() and _snapshot.get("hud_bus_online", true) and str(shk.get("mode", "CADET")).to_upper() != "VETERAN":
 		_draw_shakedown_strip(width, shk)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
 		var assist_label := "ASSIST · %s (%s) -> %s" % [

@@ -16,6 +16,8 @@ const HelmPlotPanel = preload("res://helm_plot_panel.gd")
 const DockingScope = preload("res://docking_scope.gd")
 const OrientationGhostPiP = preload("res://orientation_ghost_pip.gd")
 const CicHolotableOverlay = preload("res://cic_holotable_overlay.gd")
+const ContextualGuide = preload("res://contextual_guide.gd")
+const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
@@ -40,6 +42,8 @@ var _helm_plot: Control
 var _dock_scope: Control
 var _orientation_pip: Control
 var _cic_holotable: Control
+var _contextual_guide: Control
+var _instrument_inspector: Control
 var _main_menu: Control
 var _pause_menu: Control
 var _replay_theatre: Control
@@ -54,7 +58,12 @@ var _dock_btns: Dictionary = {}
 var _shakedown_bar: HBoxContainer
 var _shakedown_cal_btn: Button
 var _shakedown_mode_btn: Button
+var _shakedown_mute_btn: Button
 var _last_hud_tier := 5
+var _last_layout: Dictionary = {}
+var _prev_shk_gate := ""
+var _prev_shk_coach := ""
+var _prev_retro_locked := false
 var _cic_panels_enabled := true
 var _key_script: RefCounted
 var _trace_file: FileAccess
@@ -317,7 +326,7 @@ func _ready() -> void:
 		["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
-		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"],
+		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"], ["?", "inspect", "boresight"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
@@ -378,7 +387,41 @@ func _ready() -> void:
 		_send("shakedown", {"action": "set_mode", "mode": next_m}, _key_id)
 	)
 	_shakedown_bar.add_child(_shakedown_mode_btn)
+	_shakedown_mute_btn = Button.new()
+	_shakedown_mute_btn.text = "HINTS: ON"
+	_shakedown_mute_btn.focus_mode = Control.FOCUS_NONE
+	_shakedown_mute_btn.add_theme_font_size_override("font_size", 10)
+	_shakedown_mute_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_shakedown_mute_btn.pressed.connect(func() -> void:
+		if _contextual_guide != null:
+			_contextual_guide.set_hints_muted(not _contextual_guide.hints_muted)
+			_sync_cic_panels()
+	)
+	_shakedown_bar.add_child(_shakedown_mute_btn)
 	shipos_layer.add_child(_shakedown_bar)
+
+	var guide_layer := CanvasLayer.new()
+	guide_layer.layer = 12
+	add_child(guide_layer)
+	_contextual_guide = ContextualGuide.new()
+	_contextual_guide.inspector_requested.connect(func() -> void:
+		if _instrument_inspector != null:
+			_instrument_inspector.set_active(true)
+			_sync_cic_panels()
+	)
+	_contextual_guide.mute_toggled.connect(func(m: bool) -> void:
+		if _view != null:
+			_view.ghost_hints_enabled = not m
+		_notify("SPOTLIGHT HINTS: %s" % ("MUTED" if m else "ON"), 1_200_000)
+	)
+	guide_layer.add_child(_contextual_guide)
+
+	var insp_layer := CanvasLayer.new()
+	insp_layer.layer = 15
+	add_child(insp_layer)
+	_instrument_inspector = InstrumentInspector.new()
+	_instrument_inspector.closed.connect(func() -> void: _sync_cic_panels())
+	insp_layer.add_child(_instrument_inspector)
 	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
@@ -612,6 +655,23 @@ func _input(event: InputEvent) -> void:
 		_trace("joy_motion", {"device": event.device, "axis": event.axis, "raw": event.axis_value})
 	if event is InputEventKey and event.pressed and not event.echo:
 		var raw_code := Pilot.event_key(event)
+		var kev := event as InputEventKey
+		if raw_code == KEY_F1 and kev.alt_pressed and _contextual_guide != null:
+			var exp_p: bool = _contextual_guide.toggle_physics_drawer()
+			_notify("PHYSICS DRAWER: %s" % ("EXPANDED" if exp_p else "COLLAPSED"), 1_000_000)
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_H and kev.alt_pressed and _contextual_guide != null:
+			_contextual_guide.set_hints_muted(not _contextual_guide.hints_muted)
+			_sync_cic_panels()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_SLASH and kev.shift_pressed and _instrument_inspector != null:
+			var on_insp: bool = _instrument_inspector.toggle_active()
+			_sync_cic_panels()
+			_notify("INSTRUMENT INSPECTOR [?]: %s" % ("ACTIVE" if on_insp else "CLOSED"), 1_200_000)
+			get_viewport().set_input_as_handled()
+			return
 		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
 			_shipos.toggle_open()
 			get_viewport().set_input_as_handled()
@@ -651,6 +711,11 @@ func _input(event: InputEvent) -> void:
 			_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
 			return
 		if raw_code == KEY_ESCAPE:
+			if _instrument_inspector != null and _instrument_inspector.active:
+				_instrument_inspector.set_active(false)
+				_sync_cic_panels()
+				get_viewport().set_input_as_handled()
+				return
 			if _shipos != null and _shipos._active_draft_id != null:
 				_send("phrase_confirm", {"draft_id": int(_shipos._active_draft_id), "accept": false})
 				get_viewport().set_input_as_handled()
@@ -953,6 +1018,8 @@ func _on_server_event(event: Dictionary) -> void:
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
 	elif reason == "loadout_installed":
 		_notify("LOADOUT: %s" % str(event.get("loadout_id", "")).to_upper(), 2_200_000)
+	elif reason == "shakedown_gate_certified" and _view != null and _view.sound_engine != null:
+		_view.sound_engine.play_instructor_cue("gate_certified")
 	if _shipos == null:
 		return
 	if reason == "shipos_reply" and event.has("text"):
@@ -981,6 +1048,24 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 		_view.tone("alarm")
 	if not previous.get("finished", false) and snapshot.finished:
 		_view.tone("finished")
+	if _view != null and _view.sound_engine != null:
+		var ng_v: Variant = snapshot.get("nav_guidance")
+		var ret_now := bool((ng_v as Dictionary).get("retro_locked", false)) if ng_v is Dictionary else false
+		if ret_now and not _prev_retro_locked:
+			_view.sound_engine.play_instructor_cue("retro_lock")
+		_prev_retro_locked = ret_now
+		var shk_v: Variant = snapshot.get("shakedown")
+		if shk_v is Dictionary:
+			var shk_d: Dictionary = shk_v
+			var gid_now := str(shk_d.get("gate_id", ""))
+			if not _prev_shk_gate.is_empty() and gid_now != _prev_shk_gate:
+				_view.sound_engine.play_instructor_cue("gate_open")
+			_prev_shk_gate = gid_now
+			var coach_v: Variant = shk_d.get("coaching")
+			var coach_code := str((coach_v as Dictionary).get("code", "")) if coach_v is Dictionary else ""
+			if not coach_code.is_empty() and coach_code != _prev_shk_coach:
+				_view.sound_engine.play_instructor_cue("coach_caution")
+			_prev_shk_coach = coach_code
 
 
 func _on_closed(reason: String) -> void:
@@ -1111,6 +1196,7 @@ func _layout_cic_panels() -> void:
 		"cic_dock_width": maxf(460.0, dock_w),
 		"cic_right_visible": cic_right_vis,
 	})
+	_last_layout = layout
 	if _helm_nav != null:
 		_helm_nav.position = (layout["helm_nav"] as Rect2).position
 	if _helm_plot != null:
@@ -1219,17 +1305,31 @@ func _sync_cic_panels() -> void:
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
 	if _shakedown_bar != null:
 		var shk_v: Variant = _buffer.latest.get("shakedown")
-		var show_shk := (_station == "helm") and hud_online and not lobby_open and not holo_open and not _buffer.latest.is_empty() and not bool(_buffer.latest.get("finished", false)) and (shk_v is Dictionary)
+		var shk_mode := str((shk_v as Dictionary).get("mode", "CADET")).to_upper() if shk_v is Dictionary else "CADET"
+		var show_shk := (_station == "helm") and hud_online and not lobby_open and not holo_open and not _buffer.latest.is_empty() and not bool(_buffer.latest.get("finished", false)) and (shk_v is Dictionary) and (shk_mode != "VETERAN")
 		_shakedown_bar.visible = show_shk
 		if show_shk:
 			var shk_d: Dictionary = shk_v
 			if _shakedown_cal_btn != null:
 				_shakedown_cal_btn.visible = (str(shk_d.get("gate_id", "")) == "M0.2")
 			if _shakedown_mode_btn != null:
-				_shakedown_mode_btn.text = "MODE: %s" % str(shk_d.get("mode", "CADET")).to_upper()
+				_shakedown_mode_btn.text = "MODE: %s" % shk_mode
+			if _shakedown_mute_btn != null and _contextual_guide != null:
+				_shakedown_mute_btn.text = "HINTS: OFF" if _contextual_guide.hints_muted else "HINTS: ON"
+				_shakedown_mute_btn.add_theme_color_override("font_color", Color("a0a9bc") if _contextual_guide.hints_muted else Color("62f5a8"))
 			var vp_w := get_viewport().get_visible_rect().size.x
 			var ssz := _shakedown_bar.get_combined_minimum_size()
 			_shakedown_bar.position = Vector2((vp_w - ssz.x) * 0.5, 164.0)
+	var insp_open: bool = _instrument_inspector != null and bool(_instrument_inspector.active)
+	var local_ctx := {
+		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
+		"mapping": _pilot.mapping_label(),
+	}
+	if _contextual_guide != null:
+		var show_guide: bool = (_station == "helm") and not declutter_min and not right_drawer_open and bool(_contextual_guide.should_show(_buffer.latest, hud_online, holo_open, lobby_open, insp_open))
+		_contextual_guide.update_guide(_buffer.latest, local_ctx, _last_layout, show_guide)
+	if _instrument_inspector != null and insp_open:
+		_instrument_inspector.update_state(_buffer.latest, local_ctx, _last_layout)
 	var hail_waiting: bool = not _buffer.latest.is_empty() and _buffer.latest.get("active_hail", null) != null
 	for tag in _dock_btns:
 		var b: Button = _dock_btns[tag]
@@ -1254,6 +1354,8 @@ func _sync_cic_panels() -> void:
 			active = _shipos.visible
 		elif tag == "hotas" and _calibration != null:
 			active = _calibration.visible
+		elif tag == "inspect" and _instrument_inspector != null:
+			active = _instrument_inspector.active
 		var bcol := Color("62f5a8") if active else (Color("ffb275") if (tag == "comms" and hail_waiting) else Color("a0a9bc"))
 		b.add_theme_color_override("font_color", bcol)
 	if not _buffer.latest.is_empty():
@@ -1320,6 +1422,11 @@ func _handle_dock_action(tag: String) -> void:
 				_view.instruments.declutter_mode = modes[idx]
 				_sync_cic_panels()
 				_notify("HUD: %s" % modes[idx], 1_000_000)
+		"inspect":
+			if _instrument_inspector != null:
+				var on_i: bool = _instrument_inspector.toggle_active()
+				_sync_cic_panels()
+				_notify("INSTRUMENT INSPECTOR [?]: %s" % ("ACTIVE" if on_i else "CLOSED"), 1_200_000)
 
 
 func _layout_companion_panels() -> void:
@@ -1372,6 +1479,12 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 			if vols is Dictionary:
 				for bname in (vols as Dictionary):
 					_view.sound_engine.set_bus_volume_linear(str(bname), float(vols[bname]))
+			if _view.sound_engine.has_method("set_instructor_audio_mode"):
+				_view.sound_engine.set_instructor_audio_mode(str(cfg.get("instructor_audio_mode", "VOICE+TEXT")))
+	if _contextual_guide != null:
+		_contextual_guide.set_ui_scale(fscale)
+	if _instrument_inspector != null:
+		_instrument_inspector.set_ui_scale(fscale)
 
 
 func _toggle_holotable() -> void:
@@ -1406,6 +1519,10 @@ func _propagate_palette(pmode: String) -> void:
 		_ops._map.set_palette_mode(pmode)
 	if _command != null and _command._fleet_map != null and _command._fleet_map.has_method("set_palette_mode"):
 		_command._fleet_map.set_palette_mode(pmode)
+	if _contextual_guide != null and _contextual_guide.has_method("set_palette_mode"):
+		_contextual_guide.set_palette_mode(pmode)
+	if _instrument_inspector != null and _instrument_inspector.has_method("set_palette_mode"):
+		_instrument_inspector.set_palette_mode(pmode)
 
 
 func _build_pause_menu() -> Control:
@@ -1494,9 +1611,11 @@ func _return_to_main_menu() -> void:
 	_seen_link = false
 	_stale = false
 	_wait_for_cut = false
-	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _replay_theatre]:
+	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _contextual_guide, _replay_theatre]:
 		if pnl != null:
 			(pnl as Control).visible = false
+	if _instrument_inspector != null:
+		_instrument_inspector.set_active(false)
 	if _main_menu != null:
 		_main_menu.set_launching(false)
 		_main_menu.set_launch_status("", false)

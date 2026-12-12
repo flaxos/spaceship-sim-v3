@@ -9,6 +9,7 @@ const SETTINGS_PATH := "user://ui_settings.json"
 const GRAPHICS_TIERS := ["high", "ultra", "compat"]
 const PALETTES := ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]
 const SCALES := [0.9, 1.0, 1.2, 1.4]
+const INSTRUCTOR_MODES := ["VOICE+TEXT", "TEXT ONLY", "MINIMAL BEEP"]
 const AUDIO_BUSES := ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]
 
 var config: Dictionary = {
@@ -17,6 +18,7 @@ var config: Dictionary = {
 	"ui_font_scale": 1.0,
 	"freelook_sensitivity": 0.0045,
 	"onboarding_tips": true,
+	"instructor_audio_mode": "VOICE+TEXT",
 	"bus_volumes": {
 		"Master": 1.0,
 		"HullVibration": 1.0,
@@ -31,6 +33,7 @@ var _pal_btns: Dictionary = {}
 var _scale_btns: Dictionary = {}
 var _sens_lbl: Label
 var _tips_btn: Button
+var _radio_btn: Button
 var _bus_lbls: Dictionary = {}
 
 
@@ -137,6 +140,14 @@ func _ready() -> void:
 		settings_changed.emit(config.duplicate(true))
 	)
 	fl_r.add_child(_tips_btn)
+	_radio_btn = _mk_btn("RADIO: VOICE+TEXT", func() -> void:
+		var cur_r := str(config.get("instructor_audio_mode", "VOICE+TEXT")).to_upper()
+		var ridx := (INSTRUCTOR_MODES.find(cur_r) + 1) % INSTRUCTOR_MODES.size()
+		config["instructor_audio_mode"] = INSTRUCTOR_MODES[ridx]
+		_refresh_ui()
+		settings_changed.emit(config.duplicate(true))
+	)
+	fl_r.add_child(_radio_btn)
 
 	vbox.add_child(HSeparator.new())
 	var a_hdr := Label.new()
@@ -216,6 +227,8 @@ func _refresh_ui() -> void:
 		_sens_lbl.text = "FREELOOK SENS: %.4f" % float(config["freelook_sensitivity"])
 	if _tips_btn != null:
 		_tips_btn.text = "ONBOARDING TIPS: %s" % ("ON" if bool(config.get("onboarding_tips", true)) else "OFF")
+	if _radio_btn != null:
+		_radio_btn.text = "BRIEFING: %s" % str(config.get("instructor_audio_mode", "VOICE+TEXT")).to_upper()
 	var vols: Dictionary = config["bus_volumes"]
 	for bn in _bus_lbls:
 		(_bus_lbls[bn] as Label).text = "%s: %.0f%%" % [bn, float(vols.get(bn, 1.0)) * 100.0]

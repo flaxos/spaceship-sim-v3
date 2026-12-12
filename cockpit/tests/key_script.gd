@@ -147,6 +147,8 @@ func advance(now_us: int, state: Dictionary) -> void:
 		var event := InputEventKey.new()
 		event.physical_keycode = _keycode(step.key)
 		event.pressed = step.down
+		event.shift_pressed = bool(step.get("shift", false))
+		event.alt_pressed = bool(step.get("alt", false))
 		Input.parse_input_event(event)
 	if step.has("marker"):
 		marker_reached.emit(str(step.marker))
@@ -217,4 +219,5 @@ func _keycode(value: String) -> int:
 	match value:
 		"[", "BracketLeft": return KEY_BRACKETLEFT
 		"]", "BracketRight": return KEY_BRACKETRIGHT
+		"/", "Slash": return KEY_SLASH
 	return OS.find_keycode_from_string(value)

@@ -12,10 +12,14 @@ var heartbeat_gain_db := -60.0
 var hull_hum_db := -60.0
 var alert_condition := "GREEN"
 var last_cue := ""
+var instructor_audio_mode := "VOICE+TEXT"  # VOICE+TEXT | TEXT ONLY | MINIMAL BEEP
+var last_instructor_cue := ""
 
 var _hum_player: AudioStreamPlayer
 var _suit_player: AudioStreamPlayer
 var _heart_player: AudioStreamPlayer
+var _radio_player: AudioStreamPlayer
+var _radio_streams: Dictionary = {}
 var _fx_players: Dictionary = {}
 var _prev_alert := "GREEN"
 
@@ -41,6 +45,17 @@ func _ready() -> void:
 		p.stream = _load_wav(str(k[1]), false)
 		add_child(p)
 		_fx_players[str(k[0])] = p
+	_radio_player = AudioStreamPlayer.new()
+	_radio_player.bus = "SuitAndRadio"
+	_radio_player.volume_db = -8.0
+	add_child(_radio_player)
+	_radio_streams = {
+		"gate_open": _synth_radio_cue([640.0, 820.0], 0.065, true),
+		"gate_certified": _synth_radio_cue([587.3, 784.0, 1046.5], 0.070, true),
+		"coach_caution": _synth_radio_cue([660.0, 520.0], 0.075, true),
+		"retro_lock": _synth_radio_cue([880.0, 1174.6], 0.055, false),
+		"beep": _synth_radio_cue([740.0], 0.045, false),
+	}
 
 
 func _ensure_buses() -> void:
@@ -179,3 +194,58 @@ func trigger_fx(reason: String) -> void:
 	var p: AudioStreamPlayer = _fx_players.get(reason)
 	if p != null and p.stream != null:
 		p.play()
+
+
+func set_instructor_audio_mode(mode: String) -> void:
+	var m := mode.to_upper()
+	if m in ["VOICE+TEXT", "TEXT ONLY", "MINIMAL BEEP"]:
+		instructor_audio_mode = m
+
+
+func play_instructor_cue(cue_kind: String) -> void:
+	if instructor_audio_mode == "TEXT ONLY":
+		return
+	var effective := "beep" if instructor_audio_mode == "MINIMAL BEEP" else cue_kind
+	last_instructor_cue = effective
+	if DisplayServer.get_name() == "headless" or _radio_player == null:
+		return
+	var st: AudioStreamWAV = _radio_streams.get(effective, _radio_streams.get("beep"))
+	if st != null:
+		_radio_player.stream = st
+		_radio_player.play()
+
+
+func _synth_radio_cue(freqs: Array, tone_s: float, with_squelch: bool) -> AudioStreamWAV:
+	var sr := 22050
+	var squelch_n := int(round(sr * 0.028)) if with_squelch else 0
+	var tone_n := int(round(sr * tone_s))
+	var gap_n := int(round(sr * 0.018))
+	var total := squelch_n + freqs.size() * (tone_n + gap_n)
+	var pcm := PackedByteArray()
+	pcm.resize(total * 2)
+	var idx := 0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4901
+	for i in range(squelch_n):
+		var env := sin(PI * float(i) / maxf(1.0, float(squelch_n))) * 0.12
+		var s := clampi(int(round(rng.randf_range(-1.0, 1.0) * env * 32767.0)), -32768, 32767)
+		pcm.encode_s16(idx * 2, s)
+		idx += 1
+	for fv in freqs:
+		var f := float(fv)
+		for i in range(tone_n):
+			var t := float(i) / float(sr)
+			var env := minf(1.0, float(i) / 140.0) * minf(1.0, float(tone_n - i) / 180.0)
+			# Subtle radio formant harmonics (fundamental + soft 2nd harmonic)
+			var wave := (0.72 * sin(TAU * f * t) + 0.18 * sin(TAU * f * 2.0 * t)) * env * 0.30
+			pcm.encode_s16(idx * 2, clampi(int(round(wave * 32767.0)), -32768, 32767))
+			idx += 1
+		for _g in range(gap_n):
+			pcm.encode_s16(idx * 2, 0)
+			idx += 1
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.data = pcm
+	return wav

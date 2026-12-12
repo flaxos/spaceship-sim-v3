@@ -1442,5 +1442,95 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"MainMenu exposes Mission 0 shakedown_00 defaulting to corvette_escort")
 	mm48.free()
 
+	# Sprint 49 (ADR-053): ContextualGuide Spotlight Overlay, 3D Ghost Trajectories, [?] InstrumentInspector & Instructor Audio
+	var guide49 := preload("res://contextual_guide.gd").new()
+	root.add_child(guide49)
+	var s49 := snap46.duplicate(true)
+	s49["fixture"] = "shakedown_00"
+	s49["shakedown"] = {
+		"active": true, "completed": false, "mode": "CADET",
+		"gate_index": 6, "gate_count": 12,
+		"gate_id": "M0.7", "gate_short": "FLIP&BRN", "gate_title": "Flip-and-Burn Braking",
+		"target_id": "nav_buoy_alpha", "hud_tier": 3, "hud_unlock_mask": 0b1111,
+		"sub_state": "NOMINAL", "progress": 0.5, "progress_detail": "RETRO:0.5/1.5s",
+		"coaching": null, "statuses": {"M0.1": "CERTIFIED", "M0.7": "ACTIVE"},
+		"guide": {
+			"what": "Coral Red Retrograde X + Braking Ladder",
+			"measures": "Stopping distance vs range",
+			"why": "Burn aft to stop without overshooting",
+			"action_kb": "Rotate 180 deg with Arrows or press B, then burn",
+			"action_hotas": "Flip 180 deg with Right VKB onto Coral X, then Left Omni-Throttle",
+			"confirm": "RETRO LOCK < 3 deg and stopped inside 150m",
+			"if_wrong": "Overshooting enters automatic recovery guidance",
+		},
+	}
+	var loc_kb49 := {"online": true, "stale": false, "action": "SHK", "source": "KEYBOARD", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "mapping": "KB", "activity": ""}
+	var loc_vkb49 := loc_kb49.duplicate(true)
+	loc_vkb49["source"] = "HOTAS"
+	loc_vkb49["mapping"] = "DUAL VKB GLADIATOR"
+	for res49 in [Vector2(1280, 760), Vector2(1920, 1080), Vector2(2560, 1440), Vector2(3840, 2160)]:
+		var lay49: Dictionary = LayoutRails41.compute_layout(res49, {"declutter_mode": "FULL", "cic_right_visible": false})
+		guide49.update_guide(s49, loc_kb49, lay49, true)
+		var center20 := Rect2(res49 * 0.40, res49 * 0.20)
+		_check(not guide49.card_rect.intersects(center20),
+			"ContextualGuide card never overlaps center 20%% boresight reticle at %dx%d" % [int(res49.x), int(res49.y)])
+	_check("DO (KB):" in guide49._action_lbl.text, "ContextualGuide renders keyboard prompt when KEYBOARD active")
+	guide49.update_guide(s49, loc_vkb49, LayoutRails41.compute_layout(Vector2(1920, 1080), {"cic_right_visible": false}), true)
+	_check("DO (HOTAS):" in guide49._action_lbl.text and "VKB" in guide49._src_badge.text,
+		"ContextualGuide auto-switches live to VKB HOTAS prompts when HOTAS active")
+	_check(guide49.toggle_physics_drawer() and guide49._phys_box.visible and "d_stop" in guide49._eq_lbl.text,
+		"ContextualGuide Physics Drawer expands equation & live telemetry")
+	_check(guide49.should_show(s49, true, false, false, false), "ContextualGuide shows in CADET mode")
+	var s49_vet := s49.duplicate(true)
+	s49_vet["shakedown"]["mode"] = "VETERAN"
+	s49_vet["shakedown"]["hud_tier"] = 5
+	_check(not guide49.should_show(s49_vet, true, false, false, false), "ContextualGuide hides 100%% in VETERAN mode")
+	guide49.set_hints_muted(true)
+	_check(not guide49.should_show(s49, true, false, false, false), "ContextualGuide respects Hint Mute toggle")
+	guide49.set_palette_mode("TRITANOPIA")
+	_check(guide49.palette_mode == "TRITANOPIA", "ContextualGuide propagates palette mode")
+	guide49.queue_free()
+
+	# 3D Ghost Trajectories on FlightView across M0.3/M0.4/M0.6/M0.7 vs hidden in VETERAN & non-shakedown
+	for gid49 in ["M0.3", "M0.4", "M0.6", "M0.7"]:
+		var sg49 := s49.duplicate(true)
+		sg49["shakedown"]["gate_id"] = gid49
+		fv.ghost_hints_enabled = true
+		fv.show_flight(pose46, sg49, loc_kb49)
+		_check(fv._ghost_lines.visible and fv._ghost_ring.visible and fv._ghost_active_gate == gid49,
+			"FlightView renders 3D ghost trajectory & ring for %s in CADET mode" % gid49)
+	fv.show_flight(pose46, s49_vet, loc_kb49)
+	_check(not fv._ghost_lines.visible and not fv._ghost_ring.visible,
+		"FlightView hides 3D ghost trajectories cleanly in VETERAN mode")
+	fv.show_flight(pose46, s48_non, loc_kb49)
+	_check(not fv._ghost_lines.visible and not fv._ghost_ring.visible,
+		"FlightView hides 3D ghost trajectories cleanly on non-shakedown scenarios")
+
+	# Live [?] InstrumentInspector covers all 12 ship instruments cleanly even in VETERAN / non-shakedown
+	var insp49 := preload("res://instrument_inspector.gd").new()
+	root.add_child(insp49)
+	insp49.set_active(true)
+	insp49.update_state(s49_vet, loc_vkb49, LayoutRails41.compute_layout(Vector2(1920, 1080)))
+	_check(insp49.hotspots.size() == 12, "InstrumentInspector registers all 12 clickable HUD/CIC hotspots")
+	for iid49 in insp49.CATALOG:
+		var ok_i: bool = insp49.inspect_instrument(str(iid49))
+		_check(ok_i and insp49._card.visible and not insp49._title_lbl.text.is_empty() and "VKB HOTAS" in insp49._ctrl_lbl.text,
+			"InstrumentInspector populates live 6-question card for %s" % str(iid49))
+	insp49.set_active(false)
+	_check(not insp49.visible and not insp49._card.visible, "InstrumentInspector closes cleanly")
+	insp49.queue_free()
+
+	# Instructor Radio Audio Modes on SoundEngine
+	fv.sound_engine.set_instructor_audio_mode("VOICE+TEXT")
+	fv.sound_engine.play_instructor_cue("gate_certified")
+	_check(fv.sound_engine.last_instructor_cue == "gate_certified", "SoundEngine VOICE+TEXT plays full radio briefing cue")
+	fv.sound_engine.set_instructor_audio_mode("MINIMAL BEEP")
+	fv.sound_engine.play_instructor_cue("gate_open")
+	_check(fv.sound_engine.last_instructor_cue == "beep", "SoundEngine MINIMAL BEEP downgrades cue to soft pip")
+	fv.sound_engine.set_instructor_audio_mode("TEXT ONLY")
+	fv.sound_engine.last_instructor_cue = ""
+	fv.sound_engine.play_instructor_cue("coach_caution")
+	_check(fv.sound_engine.last_instructor_cue == "", "SoundEngine TEXT ONLY suppresses audio cue cleanly")
+
 	await process_frame
 	fv.queue_free()
