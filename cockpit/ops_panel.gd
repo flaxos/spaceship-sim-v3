@@ -23,10 +23,15 @@ signal sector_action_requested(req_type: String, params: Dictionary)
 class _BoreGauge extends Control:
 	var bore_err_deg := -1.0
 	var bore_aligned := false
+	var gimbal_deg := 0.0
 	var rail_ammo := 0
 	var rail_cap := 24
 	var torp_ammo := 0
 	var torp_cap := 4
+	var ord_family := ""
+	var ord_variant := ""
+	var ord_ammo := 0
+	var ord_cap := 0
 	var cm_ammo := 0
 	var pd_mj := 0.0
 	var _mono: Font
@@ -40,10 +45,15 @@ class _BoreGauge extends Control:
 		var be: Variant = snapshot.get("boresight_err_deg")
 		bore_err_deg = float(be) if be != null else -1.0
 		bore_aligned = bool(snapshot.get("boresight_aligned", false))
+		gimbal_deg = float(snapshot.get("weapon_gimbal_deg", 0.0))
 		rail_ammo = int(snapshot.get("railgun_ammo", 0))
 		rail_cap = maxi(1, int(snapshot.get("railgun_ammo_cap", 24)))
 		torp_ammo = int(snapshot.get("torpedo_ammo", 0))
 		torp_cap = maxi(1, int(snapshot.get("torpedo_ammo_cap", 4)))
+		ord_family = str(snapshot.get("ordnance_family", ""))
+		ord_variant = str(snapshot.get("ordnance_variant", ""))
+		ord_ammo = int(snapshot.get("ordnance_ammo", 0))
+		ord_cap = int(snapshot.get("ordnance_ammo_cap", 0))
 		cm_ammo = int(snapshot.get("cm_ammo", 0))
 		pd_mj = float(snapshot.get("pd_capacitor_mj", 0.0))
 		queue_redraw()
@@ -52,20 +62,28 @@ class _BoreGauge extends Control:
 		var w := size.x if size.x > 10.0 else custom_minimum_size.x
 		var h := size.y if size.y > 10.0 else custom_minimum_size.y
 		draw_rect(Rect2(0.0, 0.0, w, h), Color(0.04, 0.065, 0.115, 0.92), true)
-		var bar_w := w * 0.48
+		var bar_w := w * 0.45
 		draw_rect(Rect2(6.0, 15.0, bar_w, 7.0), Color(0.11, 0.16, 0.25, 1.0), true)
+		var m_lbl := "GMB±%.0f°" % gimbal_deg if gimbal_deg > 0.0 else "BORE"
 		if bore_err_deg >= 0.0:
 			var align_frac := 1.0 - clampf(bore_err_deg / 30.0, 0.0, 1.0)
-			var bcol := Color("62f5a8") if bore_aligned else (Color("ffb275") if bore_err_deg <= 10.0 else Color("fd826b"))
+			var bcol := Color("62f5a8") if bore_aligned else (Color("ffb275") if bore_err_deg <= 14.0 else Color("fd826b"))
 			draw_rect(Rect2(6.0, 15.0, bar_w * align_frac, 7.0), bcol, true)
 			if _mono != null:
-				draw_string(_mono, Vector2(6.0, 11.0), "BORE %.1f° %s" % [bore_err_deg, "LOCK" if bore_aligned else "ALIGN"], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
+				draw_string(_mono, Vector2(6.0, 11.0), "%s %.1f° %s" % [m_lbl, bore_err_deg, "LOCK" if bore_aligned else "ALIGN"], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
 		else:
 			if _mono != null:
-				draw_string(_mono, Vector2(6.0, 11.0), "BORE — NO LOCK", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("a0a9bc"))
+				draw_string(_mono, Vector2(6.0, 11.0), "%s — NO LOCK" % m_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("a0a9bc"))
 		if _mono != null:
-			var rx := bar_w + 14.0
-			draw_string(_mono, Vector2(rx, 11.0), "RL %d/%d  TRP %d/%d" % [rail_ammo, rail_cap, torp_ammo, torp_cap], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("8de4dd"))
+			var rx := bar_w + 12.0
+			var pod_tag := ""
+			if ord_family == "rocket":
+				pod_tag = " RKT %d" % ord_ammo
+			elif ord_family == "missile":
+				pod_tag = " MSL %d" % ord_ammo
+			elif ord_variant == "smart":
+				pod_tag = " [SMART]"
+			draw_string(_mono, Vector2(rx, 11.0), "RL %d/%d  TRP %d/%d%s" % [rail_ammo, rail_cap, torp_ammo, torp_cap, pod_tag], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("8de4dd"))
 			draw_string(_mono, Vector2(rx, 23.0), "PD %.1fMJ  CM %d" % [pd_mj, cm_ammo], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
 
 
@@ -88,6 +106,9 @@ var _sub_btn: Button
 var _pdc_btn: Button
 var _jam_btn: Button
 var _iff_btn: Button
+var _fire_btn: Button
+var _pod_btn: Button
+var _dlv_btn: Button
 var _ord_guard: HBoxContainer
 var _held := false
 var _selected_target := ""
@@ -222,11 +243,20 @@ func _ready() -> void:
 	var wpn_row := HBoxContainer.new()
 	wpn_row.add_theme_constant_override("separation", 3)
 	left_col.add_child(wpn_row)
-	var fire_btn := _btn("RAIL", Color("fff1b9"))
-	fire_btn.icon = ExpanseTheme.icon("railgun", 0.52)
-	fire_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
-	wpn_row.add_child(fire_btn)
+	_fire_btn = _btn("RAIL", Color("fff1b9"))
+	_fire_btn.icon = ExpanseTheme.icon("railgun", 0.52)
+	_fire_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_fire_btn.pressed.connect(func() -> void: ops_requested.emit("fire_forward", {}))
+	wpn_row.add_child(_fire_btn)
+	_pod_btn = _btn("RKT", Color("ffb275"))
+	_pod_btn.visible = false
+	_pod_btn.pressed.connect(func() -> void:
+		var p := {}
+		if not _selected_target.is_empty():
+			p["target_id"] = _selected_target
+		ops_requested.emit("launch_ordnance", p)
+	)
+	wpn_row.add_child(_pod_btn)
 	_ord_guard = TactileWidgets.GuardedSwitch.new("TORP", Color("fd826b"), "torpedo")
 	_ord_guard.triggered.connect(func() -> void:
 		var p := {}
@@ -342,6 +372,10 @@ func _ready() -> void:
 	var save_btn := _btn("SAVE", Color("62f5a8"))
 	save_btn.pressed.connect(func() -> void: sector_action_requested.emit("sector_save", {}))
 	sec_row.add_child(save_btn)
+	_dlv_btn = _btn("DLV", Color("62f5a8"))
+	_dlv_btn.tooltip_text = "Request salvage custody transfer at receiving berth collar"
+	_dlv_btn.pressed.connect(func() -> void: ops_requested.emit("deliver_salvage", {}))
+	sec_row.add_child(_dlv_btn)
 	_jump_btn = _btn("JMP>", Color("b3a1de"))
 	_jump_btn.disabled = true
 	_jump_btn.pressed.connect(func() -> void:
@@ -481,17 +515,38 @@ func update_state(snapshot: Dictionary) -> void:
 		_target_subsys = str(ts) if ts != null else ""
 	if _sub_btn != null:
 		_sub_btn.text = "SUB: %s" % (_target_subsys.to_upper() if not _target_subsys.is_empty() else "AUTO")
+	var gmb_deg := float(snapshot.get("weapon_gimbal_deg", 0.0))
+	var ord_fam := str(snapshot.get("ordnance_family", ""))
+	var ord_var := str(snapshot.get("ordnance_variant", ""))
+	var ord_ammo := int(snapshot.get("ordnance_ammo", 0))
+	if _fire_btn != null:
+		_fire_btn.text = "RAIL ±%.0f°" % gmb_deg if gmb_deg > 0.0 else "RAIL"
+	if _pod_btn != null:
+		if ord_fam == "rocket":
+			_pod_btn.visible = true
+			_pod_btn.text = "RKT %d" % ord_ammo
+		elif ord_fam == "missile":
+			_pod_btn.visible = true
+			_pod_btn.text = "MSL %d" % ord_ammo
+		else:
+			_pod_btn.visible = false
 	var bore_s := "BORE —"
 	if snapshot.get("boresight_err_deg") != null:
 		bore_s = "BORE %.1f° (%s)" % [float(snapshot.get("boresight_err_deg", 0.0)), "LOCK" if snapshot.get("boresight_aligned", false) else "RCS ALIGN"]
 	var cur_pol := str(snapshot.get("policy", "TRACK_ONLY"))
-	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d · PD %.1fMJ · CM %d" % [
+	var pod_s := ""
+	if ord_fam in ["rocket", "missile"]:
+		pod_s = " · %s %d" % [ord_fam.to_upper().left(3), ord_ammo]
+	elif ord_var == "smart":
+		pod_s = " [SMART]"
+	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d%s · PD %.1fMJ · CM %d" % [
 		cur_pol,
 		str(snapshot.get("policy_status", "")),
 		int(snapshot.get("railgun_ammo", 0)),
-		float(snapshot.get("weapon_gimbal_deg", 0.0)),
+		gmb_deg,
 		bore_s,
 		int(snapshot.get("torpedo_ammo", 0)),
+		pod_s,
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		int(snapshot.get("cm_ammo", 0)),
 	]
@@ -621,14 +676,17 @@ func update_state(snapshot: Dictionary) -> void:
 	_wingman_order = str(snapshot.get("fleet_order", "MANUAL"))
 	if _sector_lbl != null:
 		var wng_tag := "  |  WNG: %s" % _wingmen[0].to_upper() if not _wingmen.is_empty() else ""
+		var rcp_v: Variant = snapshot.get("salvage_receipt")
+		var rcp_tag := "  |  CUSTODY: %s" % str((rcp_v as Dictionary).get("custodian", "")).to_upper() if rcp_v is Dictionary else ""
 		var sec_tag := "SEC: %s  |  " % _cur_sector.to_upper() if bool(snapshot.get("theater_enabled", false)) and not _cur_sector.is_empty() else ""
-		_sector_lbl.text = "%sTGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s" % [
+		_sector_lbl.text = "%sTGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s%s" % [
 			sec_tag,
 			_selected_target if not _selected_target.is_empty() else "—",
 			_cur_berth if not _cur_berth.is_empty() else "—",
 			_cur_contract if not _cur_contract.is_empty() else "—",
 			_cur_cruise,
 			wng_tag,
+			rcp_tag,
 		]
 	_tracks_lbl.text = "TRACKS: " + ("  |  ".join(lines) if not lines.is_empty() else "NONE")
 	if _map != null:

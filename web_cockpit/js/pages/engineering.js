@@ -52,6 +52,29 @@ const overBtn = el("button", {
 
 const engAction = (action, params = {}) => client.sendAction("engineering", { action, params });
 
+const winchStatusEl = el("div", {
+  className: "term-line muted",
+  role: "status",
+  "aria-live": "polite",
+  style: "margin-bottom:6px;",
+  textContent: "WINCH DRUM: FREE",
+});
+let lastWinchStatus = "";
+const winchBtns = {};
+const winchRow = el("div", { className: "btn-row", style: "margin-bottom:10px;" },
+  ...[["REEL IN", "reel"], ["HOLD DRUM", "hold"], ["PAYOUT", "payout"]].map(([lbl, mode]) => {
+    const b = el("button", {
+      type: "button",
+      className: "btn teal",
+      "aria-pressed": "false",
+      textContent: lbl,
+      onClick: () => engAction("winch_spool", { mode }),
+    });
+    winchBtns[mode.toUpperCase()] = b;
+    return b;
+  })
+);
+
 const topDeckPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
     el("div", { className: "panel-title-wrap" },
@@ -119,6 +142,9 @@ const servicePanel = el("section", { className: "panel" },
   ),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "SUBSYSTEM HEALTH (CLICK NODE FOR UNDERWAY FIELD PATCH · 75% CAP)" }),
   subsysGrid,
+  el("div", { className: "kv-label", style: "margin:12px 0 4px;", textContent: "INDUSTRIAL TOW WINCH DRUM (REEL / HOLD / PAYOUT)" }),
+  winchStatusEl,
+  winchRow,
   el("div", { className: "kv-label", style: "margin:12px 0 4px;", textContent: "ENGINEERING STANDBY AUTOMATION" }),
   el("div", { className: "btn-row", style: "margin-bottom:10px;" },
     ...[["MANUAL", "MANUAL"], ["THERM SAFE", "THERMAL_SAFE"], ["COMBAT PWR", "COMBAT_POWER"], ["SILENT SOAK", "SILENT_SOAK"], ["SAFE LIMP", "SAFE_LIMP"]].map(([lbl, pol]) =>
@@ -196,6 +222,24 @@ function renderState(s) {
       onClick: () => engAction("field_patch", { target: sid }),
     });
   }));
+
+  const tState = String(s.tether_state || "FREE").toUpperCase();
+  const tSpool = String(s.tether_spool || "HOLD").toUpperCase();
+  const tRest = Number(s.tether_rest_m ?? 12).toFixed(1);
+  const tTen = Math.round(Number(s.tether_tension_n ?? 0));
+  const tPeak = Math.round(Number(s.tether_peak_n ?? 0));
+  const nextWinchText = tState === "ATTACHED"
+    ? `WINCH ATTACHED -> ${String(s.tether_target || "CARGO").toUpperCase()} · ${tRest} m · ${tSpool} · ${tTen} N (PEAK ${tPeak} N)`
+    : `WINCH ${tState} · REST ${tRest} m · LIMIT ${Math.round(Number(s.tether_max_n ?? 450))} N`;
+  if (nextWinchText !== lastWinchStatus) {
+    lastWinchStatus = nextWinchText;
+    winchStatusEl.textContent = nextWinchText;
+  }
+  for (const [mKey, btn] of Object.entries(winchBtns)) {
+    const active = tState === "ATTACHED" && mKey === tSpool;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
 }
 
 client.addEventListener("state", (ev) => renderState(ev.detail || {}));

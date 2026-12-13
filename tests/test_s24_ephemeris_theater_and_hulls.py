@@ -136,7 +136,13 @@ class Sprint24EphemerisTheaterAndHullsTests(unittest.TestCase):
         self.assertEqual(gunship.primary_ship.policy.engage_cooldown_ticks, 23)
 
     def test_drydock_loadout_physics_and_docked_swap(self):
-        self.assertEqual(set(VALID_LOADOUTS), {"standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"})
+        self.assertEqual(
+            set(VALID_LOADOUTS),
+            {
+                "standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack",
+                "rocket_pod", "guided_missile_rack", "smart_torp_bay", "gimbal_rail",
+            },
+        )
         with self.assertRaisesRegex(ValueError, "loadout_incompatible_hull"):
             Simulation("belt_theater_01", hull_id="heavy_tug", loadout_id="heavy_rail")
 

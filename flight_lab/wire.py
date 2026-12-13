@@ -258,7 +258,7 @@ def invalid_command_reason(record, version=VERSION):
             if not isinstance(record["enabled"], bool):
                 return "invalid_sas"
         elif message_type == "tether":
-            if record["action"] not in ("attach", "detach"):
+            if record["action"] not in ("attach", "detach", "reel", "payout", "hold"):
                 return "invalid_tether"
             if record["target_id"] is not None and not _valid_identity(record["target_id"]):
                 return "invalid_target"

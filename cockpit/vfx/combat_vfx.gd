@@ -90,7 +90,7 @@ func trigger_fx(reason: String) -> void:
 			if pdc_emitter != null:
 				pdc_emitter.restart()
 				pdc_emitter.emitting = true
-		"torpedo_launched":
+		"torpedo_launched", "missile_launched", "rocket_fired":
 			if torp_emitter != null:
 				torp_emitter.emitting = true
 			active_torp = true

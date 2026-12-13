@@ -96,6 +96,8 @@ var _track_mats: Array[StandardMaterial3D] = []
 var _track_models: Array[Dictionary] = []
 var _track_drums: Array[Node3D] = []
 var _proj_meshes: Array[MeshInstance3D] = []
+var _proj_slug_mat: StandardMaterial3D
+var _proj_rocket_mat: StandardMaterial3D
 var _salvo_meshes: Array[MeshInstance3D] = []
 var _cm_meshes: Array[MeshInstance3D] = []
 var _stars: MeshInstance3D
@@ -422,7 +424,10 @@ func trigger_fx(reason: String) -> void:
 		"railgun_fired":
 			_fx_mat.albedo_color = Color("fff1b9")
 			_fx_ticks = 6
-		"torpedo_launched":
+		"rocket_fired":
+			_fx_mat.albedo_color = Color("ffb275")
+			_fx_ticks = 7
+		"torpedo_launched", "missile_launched":
 			_fx_mat.albedo_color = Color("ffb275")
 			_fx_ticks = 10
 		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
@@ -934,7 +939,17 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			var p_g := Vector3(-float(pr[1]), float(pr[2]), -float(pr[0]))
 			mi.position = p_g - pose.position
 			var pkind := str(kinds[i]) if i < kinds.size() else "slug"
-			mi.scale = Vector3(0.45, 0.45, 1.35) if pkind in ["pdc_tracer", "pdc_round"] else Vector3.ONE
+			if pkind == "rocket":
+				mi.material_override = _proj_rocket_mat if _proj_rocket_mat != null else _proj_slug_mat
+				mi.scale = Vector3(0.75, 0.75, 2.2)
+			elif pkind in ["pdc_tracer", "pdc_round"]:
+				if _proj_slug_mat != null:
+					mi.material_override = _proj_slug_mat
+				mi.scale = Vector3(0.45, 0.45, 1.35)
+			else:
+				if _proj_slug_mat != null:
+					mi.material_override = _proj_slug_mat
+				mi.scale = Vector3.ONE
 			mi.visible = true
 		else:
 			mi.visible = false
@@ -1654,16 +1669,19 @@ func _make_ship_and_contact() -> void:
 	_contact_marker.material_override = cmat
 	add_child(_contact_marker)
 
-	var p_mat := StandardMaterial3D.new()
-	p_mat.albedo_color = Color("8de4dd")
-	p_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_proj_slug_mat = StandardMaterial3D.new()
+	_proj_slug_mat.albedo_color = Color("8de4dd")
+	_proj_slug_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_proj_rocket_mat = StandardMaterial3D.new()
+	_proj_rocket_mat.albedo_color = Color("ffb275")
+	_proj_rocket_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for _i in range(8):
 		var psph := SphereMesh.new()
 		psph.radius = 0.55
 		psph.height = 1.1
 		var pmi := MeshInstance3D.new()
 		pmi.mesh = psph
-		pmi.material_override = p_mat
+		pmi.material_override = _proj_slug_mat
 		pmi.visible = false
 		add_child(pmi)
 		_proj_meshes.push_back(pmi)

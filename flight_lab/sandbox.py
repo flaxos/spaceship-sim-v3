@@ -1,6 +1,7 @@
 """Seed-deterministic Living Belt Sandbox procedural contract generator (Sprint 33 / ADR-037)."""
 from __future__ import annotations
 
+import math
 import random
 
 from .narrative import FACTIONS
@@ -110,6 +111,39 @@ class LivingBeltSandbox:
             c = self.generate_contract(kind, world)
             contracts[c["id"]] = c
 
+    def _replenish_salvage_contact(self, world, delivered_target_id: str) -> dict:
+        """Archive received salvage cargo at the depot and spawn a fresh deterministic drifting wreck."""
+        world.contacts[:] = [c for c in world.contacts if c["id"] != delivered_target_id]
+        for sh in world.ships.values():
+            if sh.tether.target_id == delivered_target_id:
+                sh.tether.detach()
+            if sh.assist.target_id == delivered_target_id:
+                sh.assist.abort("cargo_received")
+            sh.cic_pins[:] = [p for p in sh.cic_pins if p.get("target_id") != delivered_target_id]
+
+        theta = self._rng.uniform(0.0, 2.0 * math.pi)
+        radius_m = self._rng.uniform(14000.0, 29000.0)
+        px = round(math.cos(theta) * radius_m, 1)
+        py = round(math.sin(theta) * radius_m, 1)
+        pz = round(self._rng.uniform(-600.0, 600.0), 1)
+        vx = round(self._rng.uniform(-0.35, 0.35), 2)
+        vy = round(self._rng.uniform(-0.35, 0.35), 2)
+        mass_kg = float(self._rng.randint(450, 1250))
+        new_id = f"salvage_pod_{self.completed_count:02d}"
+        while any(c["id"] == new_id for c in world.contacts):
+            new_id = f"{new_id}_b"
+        spawned = world._build_contact({
+            "id": new_id,
+            "kind": "salvage",
+            "position_m": [px, py, pz],
+            "velocity_mps": [vx, vy, 0.0],
+            "mass_kg": mass_kg,
+            "emission": 1.35,
+        }, len(world.contacts))
+        world.contacts.append(spawned)
+        world._refresh_all_tracks()
+        return spawned
+
     def on_contract_completed(self, world, ship, completed_id: str) -> dict:
         self.completed_count += 1
         self.escalation_level += 1
@@ -117,6 +151,8 @@ class LivingBeltSandbox:
         faction = str(done_c.get("faction") or "")
         if faction and getattr(world, "narrative", None) is not None:
             world.narrative.reputation[faction] = int(world.narrative.reputation.get(faction, 0)) + 5
+        if done_c.get("kind") == "gravity_salvage" and done_c.get("target_id"):
+            self._replenish_salvage_contact(world, str(done_c["target_id"]))
 
         kind = self._rng.choice(CONTRACT_ARCHETYPES)
         new_c = self.generate_contract(kind, world)

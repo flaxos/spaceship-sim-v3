@@ -1116,19 +1116,29 @@ func _on_hello(hello: Dictionary) -> void:
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
 	var reason := str(event.get("reason", ""))
-	if _view != null and reason in ["railgun_fired", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "sector_jumped"]:
+	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "sector_jumped"]:
 		_view.trigger_fx(reason)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
 	elif reason == "loadout_installed":
 		_notify("LOADOUT: %s" % str(event.get("loadout_id", "")).to_upper(), 2_200_000)
+	elif reason == "cargo_received":
+		_notify("CARGO RECEIVED BY %s (%s)" % [str(event.get("custodian", "")).to_upper(), str(event.get("id", ""))], 2_500_000)
+	elif reason == "salvage_transfer_rejected":
+		_notify("REJECTED AT %s -> BOOKED %s (CUSTODY: %s)" % [
+			str(event.get("berth_id", "")).to_upper(),
+			str(event.get("expected_berth", "")).to_upper(),
+			str(event.get("custodian", "")).to_upper(),
+		], 2_800_000)
+	elif reason == "smart_ordnance_retargeted":
+		_notify("SMART SEEKER RETARGET -> %s" % str(event.get("target_id", "")).to_upper(), 2_000_000)
 	elif reason == "shakedown_gate_certified" and _view != null and _view.sound_engine != null:
 		_view.sound_engine.play_instructor_cue("gate_certified")
 	if _shipos == null:
 		return
 	if reason == "shipos_reply" and event.has("text"):
 		_shipos.append_line(str(event.text))
-	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "torpedo_launched", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "berth_selected", "sector_saved", "sector_jumped", "loadout_installed", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded", "heading_commanded", "course_plotted", "course_executed", "course_cleared"]:
+	elif reason in ["manual_takeover", "assist_fault", "thermal_spike", "hud_trip", "docked_latched", "tether_attached", "tether_detached", "tether_spool_reel", "tether_spool_payout", "tether_spool_hold", "tether_snapped", "sas_changed", "cm_spoof", "eng_policy_changed", "eng_standby_yielded", "draft_executed", "draft_cancelled", "railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "smart_ordnance_retargeted", "projectile_surface_impact", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "target_subsystem_hit", "target_neutralized", "cruise_changed", "service_started", "service_completed", "contract_accepted", "contract_completed", "cargo_received", "salvage_transfer_rejected", "berth_selected", "sector_saved", "sector_jumped", "loadout_installed", "field_patch_complete", "g_stress_high", "g_loc", "fleet_order_yielded", "heading_commanded", "course_plotted", "course_executed", "course_cleared"]:
 		_shipos.append_line("EVENT: %s" % reason, "ffb275")
 
 

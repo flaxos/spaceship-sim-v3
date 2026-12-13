@@ -383,6 +383,16 @@ class StationManager:
                                     "seat": seat, "loadout_id": msg["loadout_id"]})
                 continue
 
+            if kind == "tether" and msg.get("action") in ("reel", "payout", "hold"):
+                if self.seats.get("helm") != session and not self._has_seat_or_override(session, "engineering"):
+                    ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+                else:
+                    seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                    ack.update(status="accepted", reason="tether")
+                    actions.append({"kind": "tether", "session": session, "seq": msg["seq"],
+                                    "seat": seat, "action": msg["action"], "target_id": msg["target_id"]})
+                continue
+
             # Helm-scoped flight, assist, and docking commands
             if self.seats.get("helm") != session:
                 ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
@@ -658,6 +668,15 @@ class StationManager:
                     "kind": "cic_pin", "session": session, "seq": msg["seq"],
                     "seat": held[0], "payload": dict(params),
                 })
+            return
+
+        if cmd_kind == "tether" and params.get("action") in ("reel", "payout", "hold"):
+            if self.seats.get("helm") != session and not self._has_seat_or_override(session, "engineering"):
+                ack["reason"] = "wrong_seat" if self.held_seats(session) else "unowned"
+            else:
+                seat = "engineering" if self.seats.get("engineering") == session else "helm"
+                ack.update(status="accepted", reason="tether")
+                actions.append({"kind": "tether", "session": session, "seq": msg["seq"], "seat": seat, **params})
             return
 
         if req_seat in ("engineering", "ops") and self._has_seat_or_override(session, req_seat):

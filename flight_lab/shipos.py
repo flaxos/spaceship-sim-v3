@@ -6,7 +6,7 @@ HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
     "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
     "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | addwpt <x,y,z> | avoid | clearwpt | exec | clearplot | "
-    "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach> [id] | "
+    "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach|reel|payout|hold> [id] | deliver | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm|transfer|abort_transfer> | loadout <preset> | "
     "berth <id> | contract <id> | theater | jump <sector> | save | power <0..100> | split <d> <r> <c> <s> <p> | coolant <balanced|drive|purge> | "
     "radiator <deploy|retract> | bank <a|b> <isolate|restore|reset> | breaker <hud|drive|sensors|optics> <trip|reset> | patch <subsys> | "
@@ -14,7 +14,7 @@ HELP_TEXT = (
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
     "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad|optics_cam> | "
     "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
-    "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | chaff | "
+    "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | rocket | missile [target] | ordnance [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
     "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id> | "
     "pin <threat|waypoint|brake|rendezvous> <target|x,y,z> [label] | unpin <id|all> | "
@@ -262,9 +262,11 @@ def parse_line(line):
         return ("sas", {"enabled": val}, "helm")
     if cmd == "tether" and len(args) in (1, 2):
         act = args[0].lower()
-        if act not in ("attach", "detach"):
+        if act not in ("attach", "detach", "reel", "payout", "hold"):
             raise ValueError("invalid_shipos_args")
         return ("tether", {"action": act, "target_id": args[1] if len(args) == 2 else None}, "helm")
+    if cmd == "deliver" and not args:
+        return ("ops", {"action": "deliver_salvage", "params": {}}, "ops")
     if cmd == "radiator" and len(args) == 1:
         val = {"deploy": True, "retract": False}.get(args[0].lower())
         if val is None:
@@ -274,6 +276,8 @@ def parse_line(line):
         return ("ops", {"action": "launch_countermeasure", "params": {}}, "ops")
     if cmd in ("torpedo", "torp") and len(args) <= 1:
         return ("ops", {"action": "launch_torpedo", "params": {"target_id": args[0] if args else None}}, "ops")
+    if cmd in ("rocket", "missile", "ordnance") and len(args) <= 1:
+        return ("ops", {"action": "launch_ordnance", "params": {"target_id": args[0] if args else None}}, "ops")
     if cmd == "patch" and len(args) == 1:
         return ("engineering", {"action": "field_patch", "params": {"target": args[0].lower()}}, "engineering")
     if cmd in ("vent", "depressurize") and len(args) == 1:
@@ -627,6 +631,17 @@ def parse_phrase(line):
                 "summary": f"Launch torpedo{' -> ' + tid if tid else ''}",
             })
             matched = True
+        elif any(k in low for k in ("rocket", "launch missile", "fire missile", "launch ordnance", "fire ordnance")):
+            m_ord = re.search(r"(?:rocket|missile|ordnance)\s*(?:at|on)?\s*([a-z0-9_]+)?", low)
+            tid = m_ord.group(1) if m_ord and m_ord.group(1) not in (None, "at", "on", "now") else None
+            actions.append({
+                "kind": "ops",
+                "action": "launch_ordnance",
+                "params": {"target_id": tid},
+                "required_seat": "ops",
+                "summary": f"Launch ordnance{' -> ' + tid if tid else ''}",
+            })
+            matched = True
         m_pdc = re.search(r"pdc\s+(hold|intercept|strafe|both)", low)
         if m_pdc:
             pm = m_pdc.group(1).upper()
@@ -708,7 +723,7 @@ def parse_phrase(line):
         elif "rearm" in low:
             actions.append({"kind": "service", "params": {"action": "rearm", "params": {}}, "required_seat": None, "summary": "Dock service -> rearm"})
             matched = True
-        elif (m_ldt := re.search(r"(?:install|equip|fit|loadout)\s+(standard|aux_fuel_tank|cargo_pod|jammer_pod|heavy_rail|torp_salvo_rack)", low)):
+        elif (m_ldt := re.search(r"(?:install|equip|fit|loadout)\s+(standard|aux_fuel_tank|cargo_pod|jammer_pod|heavy_rail|torp_salvo_rack|rocket_pod|guided_missile_rack|smart_torp_bay|gimbal_rail)", low)):
             lid = m_ldt.group(1)
             actions.append({"kind": "loadout", "params": {"loadout_id": lid}, "required_seat": None, "summary": f"Drydock loadout -> {lid}"})
             matched = True

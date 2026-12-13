@@ -138,6 +138,10 @@ class ShipSystems:
     railgun_recoil_ns: float = 180.0
     railgun_damage: float = 0.65
     torpedo_ammo: int = 4
+    ordnance_family: str = ""
+    ordnance_variant: str = ""
+    ordnance_ammo: int = 0
+    ordnance_ammo_cap: int = 0
     hull_id: str = "lab_ship"
     role_class: str = "courier"
     loadout_id: str = "standard"
@@ -169,6 +173,7 @@ class ShipSystems:
         self.cm_ammo_cap = max(int(self.cm_ammo_cap), int(self.cm_ammo))
         self.railgun_ammo_cap = max(int(self.railgun_ammo_cap), int(self.railgun_ammo))
         self.torpedo_ammo_cap = max(int(self.torpedo_ammo_cap), int(self.torpedo_ammo))
+        self.ordnance_ammo_cap = max(int(self.ordnance_ammo_cap), int(self.ordnance_ammo))
 
     @property
     def mass_kg(self):
@@ -446,7 +451,7 @@ class ShipSystems:
         return True, "juice_injected"
 
     def snapshot_dict(self):
-        return {
+        out = {
             "physics_model": self.physics_model,
             "mass_kg": self.mass_kg,
             "dry_mass_kg": self.dry_mass_kg,
@@ -519,3 +524,9 @@ class ShipSystems:
             "hardpoints": dict(self.hardpoints),
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }
+        if self.ordnance_family:
+            out["ordnance_family"] = self.ordnance_family
+            out["ordnance_variant"] = self.ordnance_variant
+            out["ordnance_ammo"] = int(self.ordnance_ammo)
+            out["ordnance_ammo_cap"] = int(self.ordnance_ammo_cap)
+        return out

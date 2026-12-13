@@ -120,10 +120,15 @@ class TetherController:
         self.state = "FREE"  # FREE | ATTACHED | SNAPPED
         self.target_id = None
         self.rest_length_m = 12.0
+        self.min_rest_m = 6.0
+        self.max_rest_m = 35.0
+        self.spool_mode = "HOLD"  # HOLD | REEL | PAYOUT
+        self.spool_rate_mps = 0.50
         self.max_tension_n = float(max_tension_n)
         self.k_spring = 100.0
         self.c_damp = 90.0
         self.last_tension_n = 0.0
+        self.peak_tension_n = 0.0
 
     def try_attach(self, ship_motion, target_contact, *, max_range_m=22.0, max_speed_mps=0.55):
         if target_contact is None:
@@ -139,8 +144,10 @@ class TetherController:
             return False, "relative_speed_too_high"
         self.state = "ATTACHED"
         self.target_id = target_contact["id"]
-        self.rest_length_m = max(6.0, dist_m)
+        self.rest_length_m = max(self.min_rest_m, dist_m)
+        self.spool_mode = "HOLD"
         self.last_tension_n = 0.0
+        self.peak_tension_n = 0.0
         return True, "tether_attached"
 
     def detach(self):
@@ -148,14 +155,41 @@ class TetherController:
             return False, "tether_not_attached"
         self.state = "FREE"
         self.target_id = None
+        self.spool_mode = "HOLD"
         self.last_tension_n = 0.0
         return True, "tether_detached"
+
+    def set_spool(self, mode):
+        alias = {
+            "REEL": "REEL",
+            "IN": "REEL",
+            "PAYOUT": "PAYOUT",
+            "OUT": "PAYOUT",
+            "HOLD": "HOLD",
+            "STOP": "HOLD",
+        }
+        resolved = alias.get(str(mode or "").strip().upper())
+        if resolved is None:
+            return False, "invalid_tether"
+        if self.state != "ATTACHED":
+            return False, "tether_not_attached"
+        self.spool_mode = resolved
+        return True, f"tether_spool_{resolved.lower()}"
 
     def step(self, dt, ship_motion, target_contact):
         """Return (world_force_on_ship_n, event_reason_or_none) and accelerate target symmetrically."""
         if self.state != "ATTACHED" or target_contact is None:
             self.last_tension_n = 0.0
+            self.spool_mode = "HOLD"
             return ZERO, None
+        if self.spool_mode == "REEL":
+            self.rest_length_m = max(self.min_rest_m, self.rest_length_m - self.spool_rate_mps * dt)
+            if self.rest_length_m <= self.min_rest_m + 1e-6:
+                self.spool_mode = "HOLD"
+        elif self.spool_mode == "PAYOUT":
+            self.rest_length_m = min(self.max_rest_m, self.rest_length_m + self.spool_rate_mps * dt)
+            if self.rest_length_m >= self.max_rest_m - 1e-6:
+                self.spool_mode = "HOLD"
         t_pos = tuple(float(x) for x in target_contact["position_m"])
         t_vel = tuple(float(x) for x in target_contact.get("velocity_mps", ZERO))
         r = sub(t_pos, ship_motion.position)
@@ -168,9 +202,11 @@ class TetherController:
         rel_v = sub(t_vel, ship_motion.velocity)
         sep_rate = dot(rel_v, r_hat)
         tension = self.k_spring * (dist_m - self.rest_length_m) + max(0.0, self.c_damp * sep_rate)
+        self.peak_tension_n = max(self.peak_tension_n, tension)
         if tension > self.max_tension_n:
             self.state = "SNAPPED"
             self.target_id = None
+            self.spool_mode = "HOLD"
             self.last_tension_n = tension
             return ZERO, "tether_snapped"
 
@@ -183,10 +219,14 @@ class TetherController:
         return ship_force, None
 
     def snapshot_dict(self):
-        return {
+        out = {
             "tether_state": self.state,
             "tether_target": self.target_id,
-            "tether_rest_m": self.rest_length_m,
+            "tether_rest_m": round(self.rest_length_m, 3),
             "tether_tension_n": round(self.last_tension_n, 2),
             "tether_max_n": self.max_tension_n,
         }
+        if self.state == "ATTACHED":
+            out["tether_spool"] = self.spool_mode
+            out["tether_peak_n"] = round(self.peak_tension_n, 1)
+        return out

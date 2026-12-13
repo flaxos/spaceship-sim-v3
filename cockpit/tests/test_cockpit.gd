@@ -1756,6 +1756,72 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"CicHolotableOverlay emits cic_pin_requested with THREAT kind for hostile target")
 	cic51.queue_free()
 
+	# Sprint 68 (ADR-072): Drydock 3.0 Loadout Gating, 12 deg Gimbal Rail / Ordnance OpsPanel, Engineering Winch & Rocket VFX
+	var dd68 := preload("res://menu/drydock_hangar.gd").new()
+	root.add_child(dd68)
+	dd68.select_hull("corvette_escort")
+	dd68.select_loadout("gimbal_rail")
+	_check(dd68.selected_loadout == "standard" and "INCOMPATIBLE" in dd68._compat_lbl.text,
+		"Drydock 3.0 rejects 12 deg gimbal_rail on single-rail corvette_escort")
+	dd68.select_loadout("rocket_pod")
+	_check(dd68.selected_loadout == "rocket_pod", "Drydock 3.0 accepts rocket_pod on corvette_escort")
+	dd68.select_hull("heavy_tug")
+	_check(dd68.selected_loadout == "standard", "Switching to unarmed heavy_tug resets incompatible rocket_pod to standard")
+	dd68.select_loadout("rocket_pod")
+	_check(dd68.selected_loadout == "standard" and "INCOMPATIBLE" in dd68._compat_lbl.text,
+		"Drydock 3.0 rejects rocket_pod on unarmed heavy_tug (pdc == 0)")
+	dd68.select_hull("bastion_gunship")
+	dd68.select_loadout("gimbal_rail")
+	_check(dd68.selected_loadout == "gimbal_rail" and dd68._arc_view.loadout_id == "gimbal_rail",
+		"Drydock 3.0 installs 12 deg gimbal_rail on twin-rail bastion_gunship and updates arc schematic")
+	dd68.queue_free()
+
+	var ops68 := OpsPanel.new()
+	root.add_child(ops68)
+	var ops68_reqs: Array = []
+	ops68.ops_requested.connect(func(act: String, p: Dictionary) -> void: ops68_reqs.push_back([act, p]))
+	ops68.update_state({
+		"v": 2, "ship_id": "bastion", "weapon_mount": "TRACKING_GIMBAL", "weapon_gimbal_deg": 12.0,
+		"railgun_ammo": 32, "railgun_ammo_cap": 32, "torpedo_ammo": 4, "torpedo_ammo_cap": 4,
+		"ordnance_family": "rocket", "ordnance_variant": "unguided", "ordnance_ammo": 16, "ordnance_ammo_cap": 16,
+		"salvage_receipt": {"id": "RCV-1", "custodian": "ceres_relay", "target_id": "dead_rock_salvage", "peak_load_n": 185.0},
+	})
+	_check(ops68._fire_btn.text == "RAIL ±12°" and ops68._pod_btn.visible and ops68._pod_btn.text == "RKT 16",
+		"OpsPanel displays RAIL ±12° tracking-gimbal badge and RKT 16 ordnance pod launcher")
+	_check("CUSTODY: CERES_RELAY" in ops68._sector_lbl.text,
+		"OpsPanel displays received salvage custody badge")
+	ops68._pod_btn.pressed.emit()
+	ops68._dlv_btn.pressed.emit()
+	_check(ops68_reqs.size() == 2 and ops68_reqs[0][0] == "launch_ordnance" and ops68_reqs[1][0] == "deliver_salvage",
+		"OpsPanel RKT and DLV buttons emit launch_ordnance and deliver_salvage intents")
+	ops68.queue_free()
+
+	var eng68 := EngineeringPanel.new()
+	root.add_child(eng68)
+	var eng68_reqs: Array = []
+	eng68.engineering_requested.connect(func(act: String, p: Dictionary) -> void: eng68_reqs.push_back([act, p]))
+	eng68.update_state({
+		"v": 2, "hull_id": "heavy_tug", "hardpoints": {"tether_winch": 1},
+		"tether_state": "ATTACHED", "tether_target": "dead_rock_salvage",
+		"tether_rest_m": 11.4, "tether_spool": "REEL", "tether_tension_n": 142.0, "tether_peak_n": 190.0,
+	})
+	_check(eng68._winch_row.visible and not (eng68._winch_btns["REEL"] as Button).disabled and "REEL" in eng68._winch_lbl.text,
+		"EngineeringPanel displays active winch spool controls and tension telemetry on winch-equipped tug")
+	(eng68._winch_btns["PAYOUT"] as Button).pressed.emit()
+	_check(eng68_reqs.size() == 1 and eng68_reqs[0][0] == "winch_spool" and str(eng68_reqs[0][1].get("mode", "")) == "payout",
+		"EngineeringPanel PAYOUT button emits winch_spool engineering intent")
+	eng68.queue_free()
+
+	var s68_proj := s48_non.duplicate(true)
+	s68_proj["projectiles"] = [[150.0, 0.0, 0.0], [220.0, 10.0, 0.0]]
+	s68_proj["projectile_kinds"] = ["rocket", "slug"]
+	fv.show_flight(pose46, s68_proj, loc_kb49)
+	_check(fv._proj_meshes[0].visible and fv._proj_meshes[0].material_override == fv._proj_rocket_mat and is_equal_approx(fv._proj_meshes[0].scale.z, 2.2),
+		"FlightView renders unguided 70mm rocket projectile with amber motor-streak material and elongated scale")
+	fv.trigger_fx("rocket_fired")
+	_check(fv._fx_beam.visible and fv.combat_vfx.last_event == "rocket_fired",
+		"FlightView triggers 3D launch flash & VFX on rocket_fired")
+
 	await process_frame
 	_nav_node.queue_free()
 	fv.queue_free()

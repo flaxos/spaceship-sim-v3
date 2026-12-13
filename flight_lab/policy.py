@@ -23,7 +23,7 @@ def ballistic_lead_position(ship_pos, ship_vel, target_pos, target_vel=ZERO, slu
     return est_pos
 
 
-def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=()):
+def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=(), gimbal_deg=0.0):
     """Return (target_id, err_rad, err_deg, aligned) with ballistic lead strictly against public sensor tracks."""
     tid = preferred_id if (preferred_id and preferred_id in tracks and not tracks[preferred_id].get("lost")) else None
     if tid is None:
@@ -42,7 +42,8 @@ def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_S
     aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, lead_speed, gravity_sources=gravity_sources)
     rel = sub(aim_pos, motion.position)
     err_rad = angle_between_vectors(fwd, rel)
-    return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= FIXED_BORE_CONE_RAD
+    cone_rad = max(FIXED_BORE_CONE_RAD, math.radians(float(gimbal_deg))) if float(gimbal_deg) > 0.0 else FIXED_BORE_CONE_RAD
+    return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= cone_rad
 
 VALID_POLICIES = frozenset({
     "SILENT_COAST",
@@ -63,6 +64,7 @@ class CommandPolicy:
         self.pd_cooldown_ticks = 0
         self.engage_cooldown_ticks = 0
         self.torpedo_cooldown_ticks = 0
+        self.ordnance_cooldown_ticks = 0
         self.shots_fired = 0
         self.intercepts = 0
 
@@ -93,6 +95,8 @@ class CommandPolicy:
             self.engage_cooldown_ticks -= 1
         if self.torpedo_cooldown_ticks > 0:
             self.torpedo_cooldown_ticks -= 1
+        if self.ordnance_cooldown_ticks > 0:
+            self.ordnance_cooldown_ticks -= 1
 
         # Countermeasure decoys spoof incoming salvos within capture radius (same faction / friendly CM only)
         for cm in countermeasures:
@@ -102,7 +106,8 @@ class CommandPolicy:
             if not cm_ok:
                 continue
             for s in salvor_list:
-                if s.get("active", True) and norm(sub(s["position_m"], cm["position_m"])) <= 350.0:
+                spoof_r = float(s.get("cm_spoof_radius_m", 350.0))
+                if s.get("active", True) and norm(sub(s["position_m"], cm["position_m"])) <= spoof_r:
                     s["active"] = False
                     self.intercepts += 1
                     self.last_status = "cm_spoof"

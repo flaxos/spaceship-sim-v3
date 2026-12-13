@@ -82,9 +82,10 @@ def migrate_preset(hull, preset):
     """Copy identity into an inspection record the yard can safely display."""
     known = LOADOUT_PRESETS.get(preset)
     required = known.get("requires_hardpoint") if known else None
+    min_count = int(known.get("requires_min_count", 1)) if known else 1
     if known is None:
         status = "Unrecognised · retain for review"
-    elif required and hull["hardpoints"].get(required, 0) < 1:
+    elif required and int(hull["hardpoints"].get(required, 0)) < min_count:
         status = "Incompatible hull · retain for review"
     else:
         status = "Recognised"

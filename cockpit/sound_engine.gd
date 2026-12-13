@@ -36,6 +36,8 @@ func _ready() -> void:
 		["escort_pd_intercept", "res://assets/audio/pdc_burst.wav", "HullVibration"],
 		["npc_pd_intercept", "res://assets/audio/pdc_burst.wav", "HullVibration"],
 		["torpedo_launched", "res://assets/audio/torp_launch.wav", "HullVibration"],
+		["missile_launched", "res://assets/audio/torp_launch.wav", "HullVibration"],
+		["rocket_fired", "res://assets/audio/torp_launch.wav", "HullVibration"],
 		["hull_impact", "res://assets/audio/hull_impact.wav", "HullVibration"],
 		["rcs", "res://assets/audio/rcs_hiss.wav", "HullVibration"],
 		["alert_klaxon", "res://assets/audio/alert_klaxon.wav", "CockpitAlerts"],

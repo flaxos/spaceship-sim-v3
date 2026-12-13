@@ -55,7 +55,13 @@ const jamBtn = el("button", {
 const railGuard = document.createElement("expanse-guarded-switch");
 railGuard.setAttribute("label", "FIRE RAIL (0°)");
 railGuard.setAttribute("variant", "danger");
-railGuard.addEventListener("trigger", () => client.sendAction("fire", {}));
+railGuard.addEventListener("trigger", () => opsAction("fire_forward", {}));
+
+const ordGuard = document.createElement("expanse-guarded-switch");
+ordGuard.setAttribute("label", "LAUNCH ORDNANCE");
+ordGuard.setAttribute("variant", "amber");
+ordGuard.hidden = true;
+ordGuard.addEventListener("trigger", () => opsAction("launch_ordnance", { target_id: selectedTarget || null }));
 
 const torpGuard = document.createElement("expanse-guarded-switch");
 torpGuard.setAttribute("label", "LAUNCH TORP");
@@ -66,6 +72,21 @@ const cmGuard = document.createElement("expanse-guarded-switch");
 cmGuard.setAttribute("label", "LAUNCH CHAFF/CM");
 cmGuard.setAttribute("variant", "teal");
 cmGuard.addEventListener("trigger", () => opsAction("launch_countermeasure", {}));
+
+const deliverBtn = el("button", {
+  type: "button",
+  className: "btn green",
+  textContent: "DELIVER SALVAGE",
+  onClick: () => opsAction("deliver_salvage", {}),
+});
+const custodyStatus = el("div", {
+  className: "term-line muted",
+  role: "status",
+  "aria-live": "polite",
+  style: "margin-top:8px;",
+  textContent: "SALVAGE CUSTODY: NO RECEIPT LOGGED",
+});
+let lastCustodyText = "";
 
 const leftPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
@@ -158,8 +179,9 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE" }),
     pdcRow,
-    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE RELEASE" }),
-    el("div", { className: "btn-row" }, railGuard, torpGuard, cmGuard)
+    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE & SALVAGE COLLAR RELEASE" }),
+    el("div", { className: "btn-row" }, railGuard, ordGuard, torpGuard, cmGuard, deliverBtn),
+    custodyStatus
   )
 );
 
@@ -213,15 +235,47 @@ function renderState(s) {
 
   const curSub = String(s.target_subsystem || "auto").toLowerCase();
   for (const [k, btn] of Object.entries(subBtns)) {
-    btn.classList.toggle("active", k === curSub);
+    const isSel = k === curSub;
+    btn.classList.toggle("active", isSel);
+    btn.setAttribute("aria-pressed", String(isSel));
   }
 
-  ammoGrid.replaceChildren(...[
-    ["RAIL SLUGS", `${s.railgun_ammo ?? 0}/${s.railgun_ammo_cap ?? 0}`, "amber"],
-    ["TORPEDOES", `${s.torpedo_ammo ?? 0}/${s.torpedo_ammo_cap ?? 0}`, "danger"],
+  const gmbDeg = Number(s.weapon_gimbal_deg || 0);
+  railGuard.setAttribute("label", gmbDeg > 0 ? `FIRE RAIL (±${gmbDeg}° GMB)` : "FIRE RAIL (0°)");
+  const ordFam = String(s.ordnance_family || "");
+  const ordVar = String(s.ordnance_variant || "");
+  const ordAmmo = Number(s.ordnance_ammo ?? 0);
+  const ordCap = Number(s.ordnance_ammo_cap ?? 0);
+  torpGuard.setAttribute("label", ordVar === "smart" ? "LAUNCH SMART TORP" : "LAUNCH TORP");
+  if (ordFam === "rocket") {
+    ordGuard.hidden = false;
+    ordGuard.setAttribute("label", `FIRE ROCKET (${ordAmmo})`);
+  } else if (ordFam === "missile") {
+    ordGuard.hidden = false;
+    ordGuard.setAttribute("label", `LAUNCH MISSILE (${ordAmmo})`);
+  } else {
+    ordGuard.hidden = true;
+  }
+
+  const rcp = s.salvage_receipt;
+  const nextCustodyText = rcp
+    ? `SALVAGE RECEIPT ${rcp.id}: ${String(rcp.target_id || "").toUpperCase()} -> CUSTODIAN ${String(rcp.custodian || "").toUpperCase()} (PEAK ${Math.round(rcp.peak_load_n || 0)} N)`
+    : "SALVAGE CUSTODY: NO RECEIPT LOGGED";
+  if (nextCustodyText !== lastCustodyText) {
+    lastCustodyText = nextCustodyText;
+    custodyStatus.textContent = nextCustodyText;
+  }
+
+  const ammoRows = [
+    [gmbDeg > 0 ? `GIMBAL RAIL (±${gmbDeg}°)` : "RAIL SLUGS (0°)", `${s.railgun_ammo ?? 0}/${s.railgun_ammo_cap ?? 0}`, "amber"],
+    [ordVar === "smart" ? "SMART TORPEDOES" : "TORPEDOES", `${s.torpedo_ammo ?? 0}/${s.torpedo_ammo_cap ?? 0}`, "danger"],
     ["PDC 40MM", `${s.pd_ammo ?? 0} · ${s.pdc_mode || "HOLD"}`, "teal"],
     ["CM / IFF", `${s.cm_ammo ?? 0} · ${s.iff_mode || "COALITION"}`, "green"],
-  ].map(([k, v, cls]) => el("div", { className: "kv-card" },
+  ];
+  if (ordFam === "rocket" || ordFam === "missile") {
+    ammoRows.push([ordFam === "rocket" ? "70MM ROCKETS" : "GUIDED MISSILES", `${ordAmmo}/${ordCap}`, "amber"]);
+  }
+  ammoGrid.replaceChildren(...ammoRows.map(([k, v, cls]) => el("div", { className: "kv-card" },
     el("div", { className: "kv-label", textContent: k }),
     el("div", { className: `kv-val ${cls}`, style: "font-size:14px;", textContent: v })
   )));

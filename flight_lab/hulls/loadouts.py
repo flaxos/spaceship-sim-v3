@@ -89,6 +89,76 @@ LOADOUT_PRESETS = {
         "cm_racks_delta": 0,
         "avionics_mw_delta": 0.20,
     },
+    "rocket_pod": {
+        "title": "Unguided 70mm Salvo Rocket Pod",
+        "requires_hardpoint": "pd_turrets",
+        "requires_min_count": 1,
+        "dry_mass_delta_kg": 95.0,
+        "inertia_scale": 1.04,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.05,
+        "ordnance_family": "rocket",
+        "ordnance_variant": "unguided",
+        "ordnance_ammo_cap": 16,
+    },
+    "guided_missile_rack": {
+        "title": "Guided Interceptor Missile Rack",
+        "requires_hardpoint": "torpedo_tubes",
+        "requires_min_count": 1,
+        "dry_mass_delta_kg": 130.0,
+        "inertia_scale": 1.06,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.12,
+        "ordnance_family": "missile",
+        "ordnance_variant": "guided",
+        "ordnance_ammo_cap": 10,
+    },
+    "smart_torp_bay": {
+        "title": "Smart Retargeting Torpedo Bay",
+        "requires_hardpoint": "torpedo_tubes",
+        "requires_min_count": 1,
+        "dry_mass_delta_kg": 165.0,
+        "inertia_scale": 1.08,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 4,
+        "torpedo_tubes_delta": 1,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.25,
+        "ordnance_family": "torpedo",
+        "ordnance_variant": "smart",
+    },
+    "gimbal_rail": {
+        "title": "12-Deg Tracking-Gimbal Twin-Rail Mount",
+        "requires_hardpoint": "railguns",
+        "requires_min_count": 2,
+        "dry_mass_delta_kg": 190.0,
+        "inertia_scale": 1.11,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": 0.0,
+        "railgun_ammo_cap_delta": 8,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.35,
+        "weapon_mount": "TRACKING_GIMBAL",
+        "weapon_gimbal_deg": 12.0,
+    },
 }
 VALID_LOADOUTS = tuple(LOADOUT_PRESETS.keys())
 
@@ -103,7 +173,8 @@ def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
     out = copy.deepcopy(hull_dict)
     hp = dict(out.get("hardpoints") or {})
     req_hp = preset.get("requires_hardpoint")
-    if req_hp and int(hp.get(req_hp, 0)) < 1:
+    req_min = int(preset.get("requires_min_count", 1))
+    if req_hp and int(hp.get(req_hp, 0)) < req_min:
         raise ValueError(f"loadout_incompatible_hull:{lid}")
 
     out["loadout_id"] = lid
@@ -128,4 +199,9 @@ def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
         out["railgun_damage"] = float(preset["railgun_damage"])
     if "railgun_recoil_ns" in preset:
         out["railgun_recoil_ns"] = float(preset["railgun_recoil_ns"])
+    out["weapon_mount"] = str(preset.get("weapon_mount", out.get("weapon_mount", "FIXED_FORWARD")))
+    out["weapon_gimbal_deg"] = float(preset.get("weapon_gimbal_deg", out.get("weapon_gimbal_deg", 0.0)))
+    out["ordnance_family"] = str(preset.get("ordnance_family", ""))
+    out["ordnance_variant"] = str(preset.get("ordnance_variant", ""))
+    out["ordnance_ammo_cap"] = max(0, int(preset.get("ordnance_ammo_cap", 0)))
     return out

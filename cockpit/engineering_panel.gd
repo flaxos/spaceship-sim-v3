@@ -4,7 +4,10 @@ const EngMeters = preload("res://eng_meters.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const ThermalHistory = preload("res://thermal_history.gd")
-const LOADOUT_CYCLE := ["standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"]
+const LOADOUT_CYCLE := [
+	"standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack",
+	"rocket_pod", "guided_missile_rack", "smart_torp_bay", "gimbal_rail",
+]
 
 signal seat_toggle_requested(seat: String, claim: bool)
 signal engineering_requested(action: String, params: Dictionary)
@@ -52,6 +55,9 @@ var _ldt_btn: Button
 var _umb_lbl: Label
 var _umb_row: HBoxContainer
 var _umb_partner := ""
+var _winch_lbl: Label
+var _winch_row: HBoxContainer
+var _winch_btns: Dictionary = {}
 
 
 func _ready() -> void:
@@ -324,6 +330,26 @@ func _ready() -> void:
 	var abt_btn := _btn("ABT", Color("fd826b"))
 	abt_btn.pressed.connect(func() -> void: service_abort_transfer_requested.emit())
 	_umb_row.add_child(abt_btn)
+
+	_winch_lbl = Label.new()
+	_winch_lbl.text = "WINCH DRUM: FREE"
+	_winch_lbl.visible = false
+	_winch_lbl.add_theme_font_size_override("font_size", 10)
+	_winch_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	_winch_lbl.clip_text = true
+	right_col.add_child(_winch_lbl)
+
+	_winch_row = HBoxContainer.new()
+	_winch_row.visible = false
+	_winch_row.add_theme_constant_override("separation", 4)
+	right_col.add_child(_winch_row)
+	for wpair in [["REEL IN", "reel"], ["HOLD DRUM", "hold"], ["PAYOUT", "payout"]]:
+		var wbtn := _btn(wpair[0], Color("8de4dd"))
+		wbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var wmode: String = wpair[1]
+		wbtn.pressed.connect(func() -> void: engineering_requested.emit("winch_spool", {"mode": wmode}))
+		_winch_row.add_child(wbtn)
+		_winch_btns[wmode.to_upper()] = wbtn
 
 	# Tab 2: Internal Compartment Cutaway, Bulkhead Isolation, Damage Control & G-Juice
 	_decks_body = VBoxContainer.new()
@@ -654,6 +680,33 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 		_umb_lbl.visible = umb_ok
 	if _umb_row != null:
 		_umb_row.visible = umb_ok
+
+	var hp_dict: Dictionary = snapshot.get("hardpoints", {})
+	var has_winch := int(hp_dict.get("tether_winch", 0)) >= 1
+	var t_state := str(snapshot.get("tether_state", "FREE"))
+	var show_winch := has_winch or t_state != "FREE"
+	if _winch_lbl != null:
+		_winch_lbl.visible = show_winch
+		if show_winch:
+			var t_spool := str(snapshot.get("tether_spool", "HOLD")).to_upper()
+			var t_rest := float(snapshot.get("tether_rest_m", 12.0))
+			var t_ten := float(snapshot.get("tether_tension_n", 0.0))
+			var t_peak := float(snapshot.get("tether_peak_n", 0.0))
+			var t_tgt := str(snapshot.get("tether_target", "")) if snapshot.get("tether_target") != null else "—"
+			var rcp_v2: Variant = snapshot.get("salvage_receipt")
+			var rcp_txt := " · RCV %s" % str((rcp_v2 as Dictionary).get("custodian", "")).to_upper() if rcp_v2 is Dictionary else ""
+			if t_state == "ATTACHED":
+				_winch_lbl.text = "WINCH %s -> %s (%.1fm · %s · %.0fN / PK %.0fN)%s" % [t_state, t_tgt.to_upper(), t_rest, t_spool, t_ten, t_peak, rcp_txt]
+				_winch_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+			else:
+				_winch_lbl.text = "WINCH %s (%.1fm MAX %.0fN)%s" % [t_state, t_rest, float(snapshot.get("tether_max_n", 450.0)), rcp_txt]
+				_winch_lbl.add_theme_color_override("font_color", Color("fd826b") if t_state == "SNAPPED" else Color("a0a9bc"))
+			for wkey in _winch_btns:
+				var wb2: Button = _winch_btns[wkey]
+				wb2.disabled = (t_state != "ATTACHED")
+				wb2.add_theme_color_override("font_color", Color("62f5a8") if (t_state == "ATTACHED" and wkey == t_spool) else Color("8de4dd"))
+	if _winch_row != null:
+		_winch_row.visible = show_winch
 
 	var comps_v: Variant = snapshot.get("compartments")
 	var eng_vac := false

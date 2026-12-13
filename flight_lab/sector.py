@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from .docking import Berth
-from .motion import ZERO, clamp, dist
+from .motion import ZERO, clamp, dist, norm, sub
 
 VALID_SERVICES = frozenset({"refuel", "coolant", "repair", "rearm"})
 VALID_CRUISE_RATES = frozenset({1, 4, 8})
@@ -51,6 +51,8 @@ class SectorController:
         self.active_contract_id = None
         self.completed_contracts = []
         self.credits = 0
+        self.last_salvage_receipt = None
+        self._last_rejected_berth = None
         self.active_service = None
         self.cruise_rate = 1
         self.cruise_reason = "manual_1x"
@@ -148,6 +150,7 @@ class SectorController:
         c["status"] = "ACTIVE"
         c["accepted_tick"] = int(tick)
         self.active_contract_id = contract_id
+        self._last_rejected_berth = None
         return dict(c)
 
     def start_service(self, kind, docking):
@@ -215,6 +218,7 @@ class SectorController:
             systems.pd_ammo = systems.pd_ammo_cap
             systems.railgun_ammo = systems.railgun_ammo_cap
             systems.torpedo_ammo = systems.torpedo_ammo_cap
+            systems.ordnance_ammo = systems.ordnance_ammo_cap
             systems.cm_ammo = systems.cm_ammo_cap
             systems.pd_capacitor_mj = systems.pd_capacitor_max_mj
 
@@ -224,7 +228,7 @@ class SectorController:
             return kind
         return None
 
-    def evaluate_contracts(self, tick, dt, docking, tether, contacts, motion, transfer_count=0):
+    def evaluate_contracts(self, tick, dt, docking, tether, contacts, motion, transfer_count=0, *, ship_id="ship"):
         if not self.active_contract_id:
             return None
         c = self.contracts.get(self.active_contract_id)
@@ -242,10 +246,61 @@ class SectorController:
         elif ckind in ("haul_salvage", "gravity_salvage"):
             dest = next((ct for ct in contacts if ct["id"] == c["dest_berth"]), None)
             wreck = next((ct for ct in contacts if ct["id"] == c["target_id"]), None)
-            if dest and wreck and dist(tuple(wreck["position_m"]), tuple(dest["position_m"])) <= 250.0:
-                done = True
-            elif dest and docking.latched and docking.berth and docking.berth.id == c["dest_berth"] and tether.state == "ATTACHED" and tether.target_id == c["target_id"]:
-                done = True
+            if wreck is not None:
+                near_wrong_id = None
+                for bc in contacts:
+                    if bc.get("kind") != "berth" or bc["id"] == c["dest_berth"]:
+                        continue
+                    b_dist = dist(tuple(wreck["position_m"]), tuple(bc["position_m"]))
+                    b_spd = norm(sub(tuple(wreck.get("velocity_mps", ZERO)), tuple(bc.get("velocity_mps", ZERO))))
+                    docked_wrong = (
+                        docking.latched and docking.berth is not None and docking.berth.id == bc["id"]
+                        and tether.state == "ATTACHED" and tether.target_id == c["target_id"]
+                    )
+                    if (b_dist <= 120.0 and b_spd <= 1.5) or docked_wrong:
+                        near_wrong_id = bc["id"]
+                        if self._last_rejected_berth != bc["id"]:
+                            self._last_rejected_berth = bc["id"]
+                            return (
+                                "salvage_transfer_rejected",
+                                c["id"],
+                                {
+                                    "reject_reason": "wrong_receiving_berth",
+                                    "berth_id": bc["id"],
+                                    "expected_berth": c["dest_berth"],
+                                    "target_id": c["target_id"],
+                                    "custodian": ship_id,
+                                },
+                            )
+                        break
+                    if self._last_rejected_berth == bc["id"] and b_dist <= 180.0:
+                        near_wrong_id = bc["id"]
+                if near_wrong_id is None:
+                    self._last_rejected_berth = None
+
+            if dest and wreck:
+                d_berth = dist(tuple(wreck["position_m"]), tuple(dest["position_m"]))
+                v_rel = norm(sub(tuple(wreck.get("velocity_mps", ZERO)), tuple(dest.get("velocity_mps", ZERO))))
+                docked_booked = (
+                    d_berth <= 250.0 and docking.latched and docking.berth is not None
+                    and docking.berth.id == c["dest_berth"]
+                    and tether.state == "ATTACHED" and tether.target_id == c["target_id"]
+                )
+                if (d_berth <= 120.0 and v_rel <= 1.5) or docked_booked:
+                    peak_n = round(float(getattr(tether, "peak_tension_n", tether.last_tension_n)), 1)
+                    if tether.state == "ATTACHED" and tether.target_id == c["target_id"]:
+                        tether.detach()
+                    wreck["velocity_mps"] = list(dest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                    self.last_salvage_receipt = {
+                        "id": f"RCV-{c['id']}",
+                        "contract_id": c["id"],
+                        "target_id": c["target_id"],
+                        "berth_id": c["dest_berth"],
+                        "custodian": c["dest_berth"],
+                        "peak_load_n": peak_n,
+                        "tick": int(tick),
+                    }
+                    done = True
         elif ckind == "bounty_duel":
             hostile = next((ct for ct in contacts if ct["id"] == c.get("hostile_id")), None)
             subs = hostile.get("subsystems") if hostile else None
@@ -262,16 +317,18 @@ class SectorController:
                 self.credits += int(c.get("reward_credits", 500))
             cid = c["id"]
             self.active_contract_id = None
+            self._last_rejected_berth = None
             return ("contract_completed", cid)
         if (tick - (c["accepted_tick"] or 0)) * dt > float(c.get("deadline_s", 3600.0)):
             c["status"] = "FAILED"
             cid = c["id"]
             self.active_contract_id = None
+            self._last_rejected_berth = None
             return ("contract_failed", cid)
         return None
 
     def snapshot_dict(self):
-        return {
+        out = {
             "cruise_rate": self.cruise_rate,
             "cruise_reason": self.cruise_reason,
             "active_service": dict(self.active_service) if self.active_service else None,
@@ -280,3 +337,6 @@ class SectorController:
             "credits": int(self.credits),
             "contracts": {k: dict(v) for k, v in self.contracts.items()},
         }
+        if self.last_salvage_receipt is not None:
+            out["salvage_receipt"] = dict(self.last_salvage_receipt)
+        return out

@@ -180,6 +180,7 @@ class PdcBattery:
         seed: int = 0,
         target_subsystem: str | None = None,
         gravity_sources=(),
+        projectiles=(),
     ) -> tuple[list[dict], list[dict]]:
         events: list[dict] = []
         spawned_projectiles: list[dict] = []
@@ -205,11 +206,18 @@ class PdcBattery:
 
         busy_intercept: set[str] = set()
 
-        # 1. Point-defense salvo interception (physical hull arc + slew limits)
+        # 1. Point-defense salvo & unguided rocket interception (physical hull arc + slew limits)
         if self.mode in ("INTERCEPT", "BOTH") and policy.policy in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
             incoming = [
                 s for s in salvos
                 if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= PDC_INTERCEPT_RANGE_M
+            ] + [
+                p for p in projectiles
+                if p.get("active", True)
+                and p.get("kind") == "rocket"
+                and p.get("owner_ship") != ship_id
+                and p.get("faction") != faction
+                and norm(sub(tuple(p["position_m"]), motion.position)) <= PDC_INTERCEPT_RANGE_M
             ]
             incoming.sort(key=lambda s: norm(sub(tuple(s["position_m"]), motion.position)))
             if incoming:

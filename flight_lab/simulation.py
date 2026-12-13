@@ -440,6 +440,49 @@ class Simulation:
             owner_ship.add_alert(self.tick, "INFO", "target_neutralized", f"Contact {c['id']} mission-killed ({hit_key} {hit_node['status']})")
             events.append(owner_ship.event(self.tick, "target_neutralized", extra={"target_id": c["id"], "subsystem": hit_key}))
 
+    def _retarget_smart_salvo(self, salvo, old_target_id, owner_ship, events):
+        """Find nearest unoccluded hostile contact or ship within 3,500 m when a smart seeker's target dies."""
+        s_pos = tuple(salvo["position_m"])
+        s_faction = salvo.get("faction", owner_ship.faction)
+        best = None
+        for c in self.contacts:
+            if c.get("id") == old_target_id:
+                continue
+            subs = c.get("subsystems")
+            if not (c.get("hostile") and subs and not subs.mission_kill()):
+                continue
+            if s_faction != "alpha":
+                continue
+            c_pos = tuple(c["position_m"])
+            d_m = norm(sub(c_pos, s_pos))
+            if d_m > 3500.0:
+                continue
+            if self.gravity_sources and segment_occluded_by_gravity(s_pos, c_pos, self.gravity_sources) is not None:
+                continue
+            if best is None or d_m < best[0]:
+                best = (d_m, "contact", c, c["id"])
+        for sh in self.ships.values():
+            if sh.ship_id in (old_target_id, owner_ship.ship_id) or sh.faction == s_faction or sh.subsystems.mission_kill():
+                continue
+            d_m = norm(sub(sh.motion.position, s_pos))
+            if d_m > 3500.0:
+                continue
+            if self.gravity_sources and segment_occluded_by_gravity(s_pos, sh.motion.position, self.gravity_sources) is not None:
+                continue
+            if best is None or d_m < best[0]:
+                best = (d_m, "ship", sh, sh.ship_id)
+        if best is None:
+            return None, None
+        _, r_kind, r_obj, new_id = best
+        salvo["target_id"] = new_id
+        owner_ship.add_alert(self.tick, "INFO", "smart_ordnance_retargeted", f"{salvo['id']} retargeted -> {new_id}")
+        events.append(owner_ship.event(self.tick, "smart_ordnance_retargeted", extra={
+            "salvo_id": salvo["id"],
+            "from_target_id": old_target_id,
+            "target_id": new_id,
+        }))
+        return r_kind, r_obj
+
     def _step_salvo(self, salvo, target_pos, target_vel, target_id, owner_ship, events):
         if "ttl" in salvo:
             salvo["ttl"] -= 1
@@ -454,11 +497,12 @@ class Simulation:
             if arm_left > 0:
                 salvo["arm_ticks"] = arm_left - 1
             elif target_pos is not None:
+                spoof_r = float(salvo.get("cm_spoof_radius_m", 420.0))
                 if target_id not in self.ships:
                     for cm in self.countermeasures:
                         if not cm.get("active", True):
                             continue
-                        if cm.get("owner_ship") == target_id and norm(sub(prev_pos, tuple(cm["position_m"]))) <= 420.0:
+                        if cm.get("owner_ship") == target_id and norm(sub(prev_pos, tuple(cm["position_m"]))) <= spoof_r:
                             salvo["active"] = False
                             events.append(owner_ship.event(self.tick, "cm_spoof", extra={"salvo_id": salvo["id"], "target_id": target_id}))
                             return False
@@ -466,12 +510,14 @@ class Simulation:
                     r_to = sub(target_pos, prev_pos)
                     d_to = norm(r_to)
                     if d_to > 1.0:
-                        closing_spd = clamp(d_to * 0.70, 160.0, 650.0)
+                        max_closing = float(salvo.get("max_closing", 650.0))
+                        max_acc = float(salvo.get("max_accel", 65.0))
+                        closing_spd = clamp(d_to * 0.70, 160.0, max_closing)
                         des_vel = add(target_vel, scale(r_to, closing_spd / d_to))
                         dv = sub(des_vel, prev_vel)
                         dv_m = norm(dv)
                         if dv_m > 1e-6:
-                            acc = scale(dv, min(65.0, dv_m * 4.0) / dv_m)
+                            acc = scale(dv, min(max_acc, dv_m * 4.0) / dv_m)
         if salvo.get("gravity_bound", False) and self.gravity_sources:
             new_pos, new_vel = verlet_step(prev_pos, prev_vel, acc, self.gravity_sources, DT)
         else:
@@ -761,11 +807,22 @@ class Simulation:
                         target_ship.add_alert(self.tick, "WARNING", "incoming_salvo", f"Incoming salvo from {c['id']}")
                         events.append(target_ship.event(self.tick, "incoming_salvo", extra={"salvo_id": salvo["id"]}))
 
+        transferred_to_ships = []
         for ship in self.ships.values():
             for s in ship.salvos:
                 if not s["active"]:
                     continue
                 owner_s = self.ships.get(s.get("owner_ship"), ship)
+                if s.get("variant") == "smart" and ship.subsystems.mission_kill():
+                    ret_kind, ret_obj = self._retarget_smart_salvo(s, ship.ship_id, owner_s, events)
+                    if ret_kind == "ship":
+                        transferred_to_ships.append((ret_obj, dict(s)))
+                        s["active"] = False
+                        continue
+                    if ret_kind == "contact":
+                        self.outbound_salvos.append(dict(s))
+                        s["active"] = False
+                        continue
                 if not self._step_salvo(s, ship.motion.position, ship.motion.velocity, ship.ship_id, owner_s, events):
                     continue
                 hit_rad = 40.0 if s.get("guided", False) else 35.0
@@ -774,19 +831,29 @@ class Simulation:
                     inc_dmg = float(s.get("damage", 0.45))
                     if ship.faction == "alpha":
                         inc_dmg *= float(self.balance.get("incoming_damage_scale", 1.0))
+                    hit_lbl = "Missile impact" if s.get("kind") == "missile" else ("Torpedo impact" if s.get("guided", False) else "Salvo hit")
                     ship.apply_incoming_hit(
                         self.tick, inc_dmg,
                         targeted=bool(s.get("target_subsystem")),
                         preferred_subsystem=s.get("target_subsystem"),
-                        label="Torpedo impact" if s.get("guided", False) else "Salvo hit", events=events,
+                        label=hit_lbl, events=events,
                     )
             ship.salvos[:] = [s for s in ship.salvos if s["active"]]
 
-        for s in self.outbound_salvos:
+        for s in list(self.outbound_salvos):
             if not s["active"]:
                 continue
             tc = self._find_contact(s.get("target_id"))
             owner_s = self.ships.get(s.get("owner_ship"), self.primary_ship)
+            tc_dead = (tc is None) or (not tc.get("hostile")) or (tc.get("subsystems") and tc["subsystems"].mission_kill())
+            if s.get("variant") == "smart" and tc_dead:
+                ret_kind, ret_obj = self._retarget_smart_salvo(s, s.get("target_id"), owner_s, events)
+                if ret_kind == "contact":
+                    tc = ret_obj
+                elif ret_kind == "ship":
+                    transferred_to_ships.append((ret_obj, dict(s)))
+                    s["active"] = False
+                    continue
             t_pos = tuple(tc["position_m"]) if tc else None
             t_vel = tuple(tc.get("velocity_mps", ZERO)) if tc else ZERO
             if not self._step_salvo(s, t_pos, t_vel, s.get("target_id"), owner_s, events):
@@ -801,6 +868,10 @@ class Simulation:
                         events=events,
                     )
         self.outbound_salvos = [s for s in self.outbound_salvos if s["active"]]
+        for dst_ship, new_s in transferred_to_ships:
+            dst_ship.salvos.append(new_s)
+            dst_ship.add_alert(self.tick, "WARNING", "incoming_salvo", f"Retargeted smart torpedo from {new_s.get('owner_ship', 'hostile')}")
+            events.append(dst_ship.event(self.tick, "incoming_salvo", extra={"salvo_id": new_s["id"]}))
 
         self._step_projectiles(events)
 
@@ -834,8 +905,14 @@ class Simulation:
                 continue
 
             hit_done = False
-            hit_rad = 45.0 if p.get("kind") == "pdc_round" else 55.0
-            hit_label = f"PDC strafe ({owner_ship.ship_id})" if p.get("kind") == "pdc_round" else f"Railgun impact ({owner_ship.ship_id})"
+            p_kind = p.get("kind")
+            hit_rad = 45.0 if p_kind == "pdc_round" else (48.0 if p_kind == "rocket" else 55.0)
+            hit_label = (
+                f"PDC strafe ({owner_ship.ship_id})"
+                if p_kind == "pdc_round"
+                else (f"Rocket impact ({owner_ship.ship_id})" if p_kind == "rocket" else f"Railgun impact ({owner_ship.ship_id})")
+            )
+            is_targeted = True if p_kind != "rocket" else bool(p.get("target_subsystem"))
             for c in self.contacts:
                 subs = c.get("subsystems")
                 if not (c.get("hostile") and subs and not subs.mission_kill()):
@@ -846,7 +923,7 @@ class Simulation:
                     p["active"] = False
                     hit_done = True
                     self._apply_contact_hit(
-                        c, owner_ship, p["damage"], targeted=True,
+                        c, owner_ship, p["damage"], targeted=is_targeted,
                         preferred_subsystem=p.get("target_subsystem"), events=events,
                     )
                     break
@@ -859,7 +936,7 @@ class Simulation:
                     if norm(sub(target.motion.position, add(prev_pos, scale(seg, t)))) <= hit_rad:
                         p["active"] = False
                         hit_key, hit_node = target.apply_incoming_hit(
-                            self.tick, p["damage"], targeted=True,
+                            self.tick, p["damage"], targeted=is_targeted,
                             preferred_subsystem=p.get("target_subsystem"),
                             label=hit_label, events=events,
                         )
@@ -1531,6 +1608,7 @@ class Simulation:
                 events.append(ship.event(self.tick, "sas_changed", session=act["session"], seat="helm", extra={"sas_enabled": ship.systems.sas_enabled}))
             elif kind == "tether":
                 ack = ack_lookup.get((act["session"], act["seq"]))
+                t_seat = act.get("seat", "helm")
                 if act["action"] == "attach":
                     if ship.systems.hardpoints.get("tether_winch", 1) < 1:
                         ok, reason = False, "no_tether_winch"
@@ -1545,6 +1623,11 @@ class Simulation:
                             ok, reason = ship.tether.try_attach(ship.motion, target_s.as_contact(), max_range_m=35.0, max_speed_mps=1.2)
                         else:
                             ok, reason = ship.tether.try_attach(ship.motion, self.find_entity(tid, exclude_ship=ship.ship_id))
+                elif act["action"] in ("reel", "payout", "hold"):
+                    if ship.systems.hardpoints.get("tether_winch", 1) < 1:
+                        ok, reason = False, "no_tether_winch"
+                    else:
+                        ok, reason = ship.tether.set_spool(act["action"])
                 else:
                     ok, reason = ship.tether.detach()
                     if ok:
@@ -1552,7 +1635,11 @@ class Simulation:
                 if not ok:
                     if ack: ack.update(status="denied", reason=reason)
                 else:
-                    events.append(ship.event(self.tick, reason, session=act["session"], seat="helm", extra={"target_id": ship.tether.target_id}))
+                    events.append(ship.event(self.tick, reason, session=act["session"], seat=t_seat, extra={
+                        "target_id": ship.tether.target_id,
+                        "spool_mode": ship.tether.spool_mode,
+                        "rest_length_m": round(ship.tether.rest_length_m, 3),
+                    }))
             elif kind == "cruise_skip":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 has_input = (ship.pilot.throttle > 0.0 or any(ship.pilot.translation) or any(ship.pilot.rate))
@@ -2006,7 +2093,13 @@ class Simulation:
             "pending_comms": [dict(pkt, payload=dict(pkt["payload"])) for pkt in self.pending_comms],
             "contacts": [
                 {
-                    "id": c["id"], "position_m": list(c["position_m"]), "velocity_mps": list(c["velocity_mps"]),
+                    "id": c["id"],
+                    "kind": c.get("kind", "beacon"),
+                    "position_m": list(c["position_m"]),
+                    "velocity_mps": list(c["velocity_mps"]),
+                    "mass_kg": float(c.get("mass_kg", 900.0)),
+                    "emission": float(c.get("emission", 1.0)),
+                    "gravity_bound": bool(c.get("gravity_bound", False)),
                     "hostile": bool(c.get("hostile", False)),
                     **({"forward_world": list(c["forward_world"])} if c.get("forward_world") is not None else {}),
                     **({"up_world": list(c["up_world"])} if c.get("up_world") is not None else {}),
@@ -2079,12 +2172,21 @@ class Simulation:
         sim.comms_seq = int(data.get("comms_seq", 0))
         if isinstance(data.get("pending_comms"), list):
             sim.pending_comms = [dict(pkt, payload=dict(pkt.get("payload", {}))) for pkt in data["pending_comms"]]
-        for saved_c in data.get("contacts", ()):
+        saved_contacts = data.get("contacts", ())
+        if isinstance(saved_contacts, list) and saved_contacts:
+            saved_ids = {saved_c["id"] for saved_c in saved_contacts if isinstance(saved_c, dict) and "id" in saved_c}
+            sim.contacts = [c for c in sim.contacts if c["id"] in saved_ids]
+        for saved_c in saved_contacts:
             live_c = sim._find_contact(saved_c["id"])
+            if live_c is None:
+                sim.contacts.append(sim._build_contact(saved_c, len(sim.contacts)))
+                continue
             if live_c:
                 live_c["position_m"] = list(saved_c["position_m"])
                 live_c["velocity_mps"] = list(saved_c["velocity_mps"])
                 live_c["hostile"] = bool(saved_c.get("hostile", False))
+                if "mass_kg" in saved_c:
+                    live_c["mass_kg"] = float(saved_c["mass_kg"])
                 for ck in ("forward_world", "up_world"):
                     if ck in saved_c:
                         live_c[ck] = list(saved_c[ck])
