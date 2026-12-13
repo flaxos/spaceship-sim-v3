@@ -1,0 +1,43 @@
+{
+  "scenario_id": "tactical_qualification_01",
+  "title": "Range Day — Tactical Qualification",
+  "seed": 52,
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command",
+    "tactical"
+  ],
+  "continuous_save": true,
+  "ship": {
+    "id": "meridian",
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "q": [0, 0, 0, 1],
+    "position_m": [0, 0, 0],
+    "velocity_mps": [2, 0, 0]
+  },
+  "contacts": [
+    {
+      "id": "kite_07",
+      "kind": "beacon",
+      "position_m": [420, 30, 90],
+      "velocity_mps": [2, 0, 0],
+      "emission": 1.5
+    },
+    {
+      "id": "mica_12",
+      "kind": "beacon",
+      "position_m": [300, -200, -60],
+      "velocity_mps": [2, 0, 0],
+      "emission": 1.5
+    }
+  ],
+  "objective": {
+    "type": "tactical_watch",
+    "sprint": 52,
+    "watch": "dedicated",
+    "target_id": "kite_07"
+  }
+}

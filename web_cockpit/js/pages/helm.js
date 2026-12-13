@@ -2,11 +2,13 @@
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "navigation", "propulsion", "command"]);
-mountShell(client, "helm");
+const client = new ShipClient(["summary", "navigation", "propulsion", "command", "tactical"]);
+const shell = mountShell(client, "helm");
 const root = document.getElementById("workspace");
+root.append(createTacticalWatch(client, "helm", shell));
 
 const navball = document.createElement("expanse-navball");
 const brakingBar = document.createElement("expanse-braking-bar");

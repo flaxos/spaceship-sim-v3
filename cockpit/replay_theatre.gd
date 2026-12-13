@@ -206,6 +206,14 @@ func _extract_bookmarks() -> void:
 	var prev_dock := "FREE"
 	for i in range(rows.size()):
 		var snap: Dictionary = rows[i].get("snapshot", {})
+		var events: Array = rows[i].get("events", [])
+		for event in events:
+			if event is Dictionary and event.get("reason") == "tactical_bookmark":
+				var ship_id := str(event.get("ship_id", snap.get("ship_id", "")))
+				bookmarks.push_back({
+					"idx": i, "tag": "WATCH", "color": Color("7ce8ff"),
+					"description": str(event.get("text", "Watch bookmark")), "ship_id": ship_id,
+				})
 		var reasons: Array = snap.get("reasons", [])
 		for r in reasons:
 			var rs := str(r)
@@ -235,14 +243,23 @@ func _extract_bookmarks() -> void:
 		prev_outcome = oc
 	if _bm_bar != null:
 		_bm_bar.total_rows = maxi(1, rows.size())
-		_bm_bar.bookmarks = bookmarks
+	_sync_bookmark_visibility()
+
+
+func _bookmark_visible(bookmark: Dictionary) -> bool:
+	return truth_mode or not bookmark.has("ship_id") or str(bookmark["ship_id"]) == subject_ship_id
+
+
+func _sync_bookmark_visibility() -> void:
+	if _bm_bar != null:
+		_bm_bar.bookmarks.assign(bookmarks.filter(_bookmark_visible))
 		_bm_bar.queue_redraw()
 
 
 func jump_next_bookmark() -> void:
 	for bm in bookmarks:
 		var idx := int(bm.get("idx", 0))
-		if idx > current_idx:
+		if idx > current_idx and _bookmark_visible(bm):
 			seek_index(idx)
 			if _scrub_bar != null:
 				_scrub_bar.set_value_no_signal(float(idx))
@@ -252,7 +269,7 @@ func jump_next_bookmark() -> void:
 func jump_prev_bookmark() -> void:
 	for i in range(bookmarks.size() - 1, -1, -1):
 		var idx := int(bookmarks[i].get("idx", 0))
-		if idx < current_idx:
+		if idx < current_idx and _bookmark_visible(bookmarks[i]):
 			seek_index(idx)
 			if _scrub_bar != null:
 				_scrub_bar.set_value_no_signal(float(idx))
@@ -296,6 +313,7 @@ func toggle_vision_mode() -> void:
 	if _vision_btn != null:
 		_vision_btn.text = "TRUE" if truth_mode else "FOW"
 		_vision_btn.icon = ExpanseTheme.icon("vision_true" if truth_mode else "vision_fow", 0.54)
+	_sync_bookmark_visibility()
 	_render_current()
 
 
@@ -308,6 +326,7 @@ func cycle_subject() -> void:
 		return
 	var cur := fids.find(subject_ship_id)
 	subject_ship_id = str(fids[(cur + 1) % fids.size()])
+	_sync_bookmark_visibility()
 	_render_current()
 
 
@@ -392,10 +411,17 @@ func _render_current() -> void:
 	if _ship_btn != null:
 		_ship_btn.text = "SHIP: %s" % (subject_ship_id.to_upper() if not subject_ship_id.is_empty() else "PRIMARY")
 	if _status_lbl != null:
+		var bookmark_count := _bm_bar.bookmarks.size() if _bm_bar != null else bookmarks.size()
 		_status_lbl.text = "T%d/%d · %d EVTS · %s" % [
-			int(snap.get("tick", current_idx)), rows.size(), bookmarks.size(),
+			int(snap.get("tick", current_idx)), rows.size(), bookmark_count,
 			"TRUE" if truth_mode else "FOW",
 		]
+		_status_lbl.tooltip_text = ""
+		for event in row.get("events", []):
+			if event is Dictionary and event.get("reason") == "tactical_bookmark" and (truth_mode or str(event.get("ship_id", snap.get("ship_id", ""))) == subject_ship_id):
+				_status_lbl.tooltip_text = str(event.get("text", "Watch bookmark"))
+				_status_lbl.text += "  ·  " + _status_lbl.tooltip_text
+				break
 	if _bm_bar != null:
 		_bm_bar.current_idx = current_idx
 		_bm_bar.queue_redraw()

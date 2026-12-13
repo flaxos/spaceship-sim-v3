@@ -2,7 +2,7 @@
 
 from .motion import norm, sub
 
-VALID_WATCH_SEATS = ("helm", "engineering", "ops", "command")
+VALID_WATCH_SEATS = ("helm", "engineering", "ops", "command", "tactical")
 VALID_WATCH_DOCTRINES = ("CONSERVATIVE", "AGGRESSIVE", "STEALTH")
 
 

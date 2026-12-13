@@ -9,6 +9,7 @@ signal assist_requested(mode: String, target_id: Variant)
 signal engineering_requested(action: String, params: Dictionary)
 signal ops_requested(action: String, params: Dictionary)
 signal command_requested(action: String, params: Dictionary)
+signal tactical_requested(action: String, serial: int)
 signal watch_officer_requested(seat: String, enabled: bool, doctrine: String)
 signal standby_requested(policy: String)
 signal chat_requested(text: String)
@@ -94,6 +95,9 @@ func advance(now_us: int, state: Dictionary) -> void:
 	if step.has("command"):
 		var cm: Dictionary = step.command
 		command_requested.emit(str(cm.action), cm.get("params", {}))
+	if step.has("tactical"):
+		var task: Dictionary = step.tactical
+		tactical_requested.emit(str(task.action), int(task.get("serial", -1)))
 	if step.has("watch_officer"):
 		var wo: Dictionary = step.watch_officer
 		watch_officer_requested.emit(str(wo.seat), bool(wo.enabled), str(wo.get("doctrine", "CONSERVATIVE")))

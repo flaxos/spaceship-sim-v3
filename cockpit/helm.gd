@@ -9,6 +9,7 @@ const EngineeringPanel = preload("res://engineering_panel.gd")
 const CalibrationPanel = preload("res://calibration_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
 const CommandPanel = preload("res://command_panel.gd")
+const TacticalPanel = preload("res://tactical_panel.gd")
 const CommsPanel = preload("res://comms_panel.gd")
 const LobbyPanel = preload("res://lobby_panel.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
@@ -35,6 +36,9 @@ var _engineering: Control
 var _calibration: Control
 var _ops: Control
 var _command: Control
+var _tactical: Control
+var _tactical_epoch := ""
+var _return_lobby_to_tactical := false
 var _comms: Control
 var _lobby: Control
 var _helm_nav: Control
@@ -180,6 +184,23 @@ func _ready() -> void:
 	)
 	shipos_layer.add_child(_command)
 
+	_tactical = TacticalPanel.new()
+	_tactical.seat_requested.connect(func(action: String, seat: String) -> void:
+		if _link.online and not _stale:
+			_send(action, {"seat": seat}, _key_id)
+	)
+	_tactical.action_requested.connect(_send_tactical)
+	_tactical.crew_requested.connect(func() -> void:
+		_return_lobby_to_tactical = true
+		_tactical.hide()
+		_lobby.show()
+		_lobby.update_state(_buffer.latest)
+		_layout_cic_panels()
+		_sync_cic_panels()
+	)
+	_tactical.closed.connect(func() -> void: _toggle_station_panel("tactical"))
+	shipos_layer.add_child(_tactical)
+
 	_comms = CommsPanel.new()
 	_comms.visible = false
 	_comms.position = Vector2(568, 102)
@@ -207,6 +228,7 @@ func _ready() -> void:
 	_lobby.ready_toggled.connect(func(rdy: bool) -> void:
 		_send("lobby_ready", {"ready": rdy}, _key_id)
 	)
+	_lobby.closed_requested.connect(_restore_tactical_after_lobby)
 	shipos_layer.add_child(_lobby)
 
 	_helm_nav = HelmNavPanel.new()
@@ -299,6 +321,8 @@ func _ready() -> void:
 		_link.port = int(cfg.get("port", 46000))
 		_token = str(cfg.get("token", ""))
 		_station = str(cfg.get("station", "helm"))
+		_tactical.visible = _station == "tactical"
+		_layout_companion_panels()
 		_main_menu.visible = false
 		_link.reconnect()
 	)
@@ -329,6 +353,7 @@ func _ready() -> void:
 		["MENU", "menu", "settings_gear"],
 		["CIC", "cic", "helm_nav"], ["HOLO", "holo", "target_lock"], ["PIP", "pip", "boresight"],
 		["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
+		["TAC", "tac", "watch_officer"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
 		["SHTR", "shutter", "bus_power"], ["WALL", "wall", "camera_eye"],
@@ -346,6 +371,10 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: _handle_dock_action(tag))
 		_cic_dock.add_child(btn)
 		_dock_btns[tag] = btn
+		if tag == "tac":
+			btn.visible = false
+			btn.focus_mode = Control.FOCUS_ALL
+			btn.tooltip_text = "Tactical operations [Alt+F7]"
 	_cut_guard = TactileWidgets.GuardedSwitch.new("CUT", Color("ff4c44"), "cut_power")
 	_cut_guard.triggered.connect(func() -> void:
 		_pilot.clear_demand()
@@ -452,6 +481,8 @@ func _ready() -> void:
 			_ops.visible = true
 		elif _station == "command":
 			_command.visible = true
+		elif _station == "tactical":
+			_tactical.visible = true
 		_layout_companion_panels()
 	_layout_cic_panels()
 	if options.has("token"):
@@ -487,6 +518,12 @@ func _ready() -> void:
 		_key_script.engineering_requested.connect(func(act: String, p: Dictionary) -> void: _send("engineering", {"action": act, "params": p}))
 		_key_script.ops_requested.connect(func(act: String, p: Dictionary) -> void: _send("ops", {"action": act, "params": p}))
 		_key_script.command_requested.connect(func(act: String, p: Dictionary) -> void: _send("command", {"action": act, "params": p}))
+		_key_script.tactical_requested.connect(func(action: String, serial: int) -> void:
+			if serial >= 0:
+				_send_tactical(action, serial)
+			elif _tactical.visible:
+				_tactical.submit_action(action)
+		)
 		_key_script.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void: _send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}))
 		_key_script.standby_requested.connect(func(pol: String) -> void: _send("eng_policy", {"policy": pol}))
 		_key_script.chat_requested.connect(func(txt: String) -> void: _send("chat", {"text": txt}))
@@ -512,7 +549,17 @@ func _ready() -> void:
 			if tab.to_lower() == "comms" and _comms != null:
 				_toggle_station_panel("comms")
 				return
+			if tab in ["tactical", "tactical_heat"] and _tactical != null:
+				if not _tactical.visible:
+					_toggle_station_panel("tactical")
+				if tab == "tactical_heat":
+					_tactical.show_heat_history()
+				return
 			if _engineering != null:
+				if tab == "thermal":
+					_engineering.update_state(_buffer.latest, _link.online and not _stale)
+					if not _engineering.visible:
+						_toggle_station_panel("engineering")
 				_engineering.set_tab(tab)
 				_engineering.visible = true
 				if _ops != null:
@@ -579,6 +626,8 @@ func _process(_delta: float) -> void:
 	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
 		"online": _link.online and not _buffer.latest.is_empty(),
 		"stale": _stale,
+		"station": _station,
+		"tactical_drawer_x": _tactical.position.x if _station == "helm" and _tactical.visible else -1.0,
 		"action": _next_action(now),
 		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
 		"demand": _pilot.demand(),
@@ -586,11 +635,14 @@ func _process(_delta: float) -> void:
 		"activity": _device_activity(),
 	})
 	if _engineering != null and _engineering.visible and not _buffer.latest.is_empty():
-		_engineering.update_state(_buffer.latest)
+		_engineering.update_state(_buffer.latest, _link.online and not _stale)
 	if _ops != null and _ops.visible and not _buffer.latest.is_empty():
 		_ops.update_state(_buffer.latest)
 	if _command != null and _command.visible and not _buffer.latest.is_empty():
 		_command.update_state(_buffer.latest)
+	if _tactical != null and _tactical.visible:
+		_tactical.update_state(_buffer.latest, _link.online and not _stale and not _buffer.latest.is_empty())
+		_tactical.set_camera_label(_view.camera_mode)
 	if _comms != null and _comms.visible and not _buffer.latest.is_empty():
 		_comms.update_state(_buffer.latest)
 	if _lobby != null and _lobby.visible and not _buffer.latest.is_empty():
@@ -609,6 +661,16 @@ func _process(_delta: float) -> void:
 		state["pause_visible"] = _pause_menu != null and _pause_menu.visible
 		state["camera_mode"] = _view.camera_mode
 		state["orbit_frame"] = _view.instruments.orbit_frame
+		var exercise: Dictionary = _buffer.latest.get("tactical", {})
+		state["tactical_step"] = exercise.get("step", 0)
+		state["tactical_state"] = exercise.get("state", "")
+		state["tactical_serial"] = exercise.get("serial", -1)
+		state["tactical_panel_visible"] = _tactical.visible
+		state["tactical_ready"] = _tactical.visible and _tactical.has_available_action()
+		for option in exercise.get("options", []):
+			if option is Array and option.size() >= 2:
+				var action := str(option[0])
+				state["tactical_action_" + action] = _tactical.visible and _tactical.action_available(action)
 		if _ops != null and _ops._map != null:
 			state["map_zoom"] = _ops._map.zoom_idx
 		_key_script.advance(now, state)
@@ -662,6 +724,18 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var raw_code := Pilot.event_key(event)
 		var kev := event as InputEventKey
+		if raw_code == KEY_F7 and kev.alt_pressed and _link.version >= 2:
+			_toggle_station_panel("tactical")
+			get_viewport().set_input_as_handled()
+			return
+		var ui_focus := get_viewport().gui_get_focus_owner()
+		var tac_focus: bool = _tactical != null and (_tactical.manages_focus() or ui_focus == _dock_btns.get("tac"))
+		var lobby_focus := _lobby != null and _lobby.visible and ui_focus != null and _lobby.is_ancestor_of(ui_focus)
+		var engineering_focus: bool = _engineering != null and _engineering.visible and ui_focus == _engineering._thermal_tab_btn
+		if (tac_focus or lobby_focus or engineering_focus) and raw_code in [KEY_ENTER, KEY_KP_ENTER, KEY_TAB, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
+			return
+		if (tac_focus or lobby_focus or engineering_focus) and raw_code == KEY_SPACE and not _is_pilot():
+			return
 		if raw_code == KEY_F1 and kev.alt_pressed and _contextual_guide != null:
 			var exp_p: bool = _contextual_guide.toggle_physics_drawer()
 			_notify("PHYSICS DRAWER: %s" % ("EXPANDED" if exp_p else "COLLAPSED"), 1_000_000)
@@ -717,6 +791,11 @@ func _input(event: InputEvent) -> void:
 			_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
 			return
 		if raw_code == KEY_ESCAPE:
+			if _lobby != null and _lobby.visible and _return_lobby_to_tactical:
+				_lobby.hide()
+				_restore_tactical_after_lobby()
+				get_viewport().set_input_as_handled()
+				return
 			if _instrument_inspector != null and _instrument_inspector.active:
 				_instrument_inspector.set_active(false)
 				_sync_cic_panels()
@@ -758,6 +837,8 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_F10 and _link.version >= 2 and _link.online:
 			if event.shift_pressed and _lobby != null:
 				_lobby.visible = not _lobby.visible
+				if not _lobby.visible:
+					_restore_tactical_after_lobby()
 				get_viewport().set_input_as_handled()
 				return
 			_cycle_ship()
@@ -963,6 +1044,14 @@ func _send(request: String, demand: Dictionary = {}, key_id: int = 0) -> int:
 	return seq
 
 
+func _send_tactical(action: String, serial: int) -> void:
+	if serial < 0 or _stale or _buffer.stale(Time.get_ticks_usec()):
+		return
+	var seq := _send("tactical", {"action": action, "serial": serial}, _key_id)
+	if _tactical != null:
+		_tactical.mark_pending(seq)
+
+
 func _suspend(reason: String, key_id: int = 0) -> void:
 	_pilot.clear_demand()
 	_last_demand = {}
@@ -1011,6 +1100,7 @@ func _on_device(id: int, connected: bool) -> void:
 
 func _on_hello(hello: Dictionary) -> void:
 	_seen_link = true
+	_tactical_epoch = ""
 	_buffer.clear()
 	_displayed = {}
 	_wait_for_cut = false
@@ -1047,6 +1137,16 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	if not _buffer.accept(snapshot, Time.get_ticks_usec()):
 		return
 	_stale = false
+	if _tactical != null:
+		if snapshot.get("tactical") is Dictionary and _tactical_epoch != str(snapshot["epoch"]):
+			_tactical_epoch = str(snapshot["epoch"])
+			if not _tactical.visible:
+				_toggle_station_panel("tactical")
+			else:
+				_tactical.update_state(snapshot)
+				_tactical.focus_open.call_deferred()
+		elif not snapshot.has("tactical") and _station != "tactical" and _tactical.visible:
+			_tactical.visible = false
 	if not snapshot.armed or snapshot.role != "pilot":
 		_wait_for_cut = false
 	if previous.get("role") != snapshot.role or (previous.get("armed", false) and not snapshot.armed):
@@ -1092,6 +1192,8 @@ func _on_closed(reason: String) -> void:
 
 func _on_ack(ack: Dictionary) -> void:
 	_trace("ack", ack)
+	if _tactical != null and ack.request_type == "tactical":
+		_tactical.handle_ack(ack)
 	if _shipos != null and ack.request_type == "shipos" and ack.status == "denied":
 		if ack.reason == "unknown_shipos_command" and not _last_shipos_line.is_empty():
 			var retry := _last_shipos_line
@@ -1193,7 +1295,10 @@ func _layout_cic_panels() -> void:
 		active_drawer_sz = _ops.get_combined_minimum_size()
 	elif _command != null and _command.visible:
 		active_drawer_sz = _command.get_combined_minimum_size()
-	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	var tactical_open := _tactical != null and _tactical.visible
+	if tactical_open:
+		active_drawer_sz = Vector2(742.0, 478.0)
+	var right_drawer_open := tactical_open or (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
 	if _view != null:
 		_view.right_drawer_open = right_drawer_open
 	var tier := _shakedown_hud_tier()
@@ -1230,6 +1335,11 @@ func _layout_cic_panels() -> void:
 	if _shipos != null:
 		_shipos.position = (layout["shipos"] as Rect2).position
 	if _station == "helm":
+		if _tactical != null:
+			var tac_layout := LayoutRails.compute_layout(vp, {"declutter_mode": declutter, "right_drawer_size": Vector2(742.0, 478.0), "cic_dock_width": maxf(460.0, dock_w)})
+			var tac_rect: Rect2 = tac_layout["right_drawer"]
+			_tactical.position = tac_rect.position
+			_tactical.size = tac_rect.size
 		for dp in [_ops, _engineering, _command, _comms]:
 			if dp != null:
 				var dsz := (dp as Control).get_combined_minimum_size()
@@ -1277,16 +1387,37 @@ func _toggle_station_panel(which: String) -> void:
 			target = _engineering
 		"command":
 			target = _command
+		"tactical":
+			if _station == "tactical" or _buffer.latest.has("tactical"):
+				target = _tactical
 		"comms":
 			target = _comms
 	if target == null:
 		return
 	var next_vis := not target.visible
-	for other in [_ops, _engineering, _command, _comms]:
+	for other in [_ops, _engineering, _command, _comms, _tactical]:
 		if other != null and other != target and next_vis:
 			other.visible = false
 	_layout_cic_panels()
+	if _station != "helm":
+		_layout_companion_panels()
 	_animate_drawer(target, next_vis, 26.0)
+	_sync_cic_panels()
+	if target == _tactical and next_vis:
+		_pilot.clear_demand()
+		_tactical.update_state(_buffer.latest, _link.online and not _stale)
+		_tactical.focus_open.call_deferred()
+	elif target == _tactical:
+		var opener := _dock_btns.get("tac") as Button
+		if opener != null and opener.is_visible_in_tree():
+			opener.grab_focus()
+
+
+func _restore_tactical_after_lobby() -> void:
+	if _return_lobby_to_tactical:
+		_return_lobby_to_tactical = false
+		if _buffer.latest.has("tactical") and not _tactical.visible:
+			_toggle_station_panel("tactical")
 	_sync_cic_panels()
 
 
@@ -1298,7 +1429,7 @@ func _sync_cic_panels() -> void:
 	var declutter_min: bool = declutter_mode == "MINIMAL"
 	var lobby_open := _lobby != null and _lobby.visible
 	var holo_open := _cic_holotable != null and _cic_holotable.visible
-	var right_drawer_open := (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
+	var right_drawer_open := (_tactical != null and _tactical.visible) or (_ops != null and _ops.visible) or (_engineering != null and _engineering.visible) or (_command != null and _command.visible) or (_comms != null and _comms.visible)
 	if _view != null:
 		_view.right_drawer_open = right_drawer_open
 	var tier := _shakedown_hud_tier()
@@ -1354,6 +1485,12 @@ func _sync_cic_panels() -> void:
 	var wall_m: String = str(_buffer.latest.get("cam_wall_mode", "FWD_OPTICAL")).to_upper()
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
+	if _dock_btns.has("tac"):
+		var tb: Button = _dock_btns["tac"]
+		var want_tac := _buffer.latest.has("tactical")
+		if tb.visible != want_tac:
+			tb.visible = want_tac
+			dock_changed = true
 	if _dock_btns.has("shutter"):
 		var sb: Button = _dock_btns["shutter"]
 		var want_sb: bool = (bcls == "MEDIUM_DECK")
@@ -1384,6 +1521,8 @@ func _sync_cic_panels() -> void:
 			active = _ops.visible
 		elif tag == "cmd" and _command != null:
 			active = _command.visible
+		elif tag == "tac" and _tactical != null:
+			active = _tactical.visible
 		elif tag == "comms" and _comms != null:
 			active = _comms.visible
 		elif tag == "lobby" and _lobby != null:
@@ -1438,13 +1577,18 @@ func _handle_dock_action(tag: String) -> void:
 		"cmd":
 			if _link.version >= 2 and _command != null:
 				_toggle_station_panel("command")
+		"tac":
+			_toggle_station_panel("tactical")
 		"comms":
 			if _link.version >= 2 and _comms != null:
 				_toggle_station_panel("comms")
 		"lobby":
 			if _lobby != null:
 				_lobby.visible = not _lobby.visible
-				_sync_cic_panels()
+				if not _lobby.visible:
+					_restore_tactical_after_lobby()
+				else:
+					_sync_cic_panels()
 		"shipos":
 			if _shipos != null:
 				_shipos.toggle_open()
@@ -1506,12 +1650,18 @@ func _cycle_cam_wall_mode() -> void:
 
 
 func _layout_companion_panels() -> void:
-	if _station not in ["engineering", "ops", "command"]:
+	if _station not in ["engineering", "ops", "command", "tactical"]:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if _tactical != null:
+		var tac_size := Vector2(clampf(vp.x - 32.0, 560.0, 940.0), clampf(vp.y - 140.0, 250.0, 620.0))
+		_tactical.size = tac_size
+		_tactical.position = Vector2(maxf(12.0, (vp.x - tac_size.x) * 0.5), maxf(66.0, (vp.y - tac_size.y) * 0.43))
+	if _station == "tactical":
 		return
 	var panel: Control = _engineering if _station == "engineering" else (_ops if _station == "ops" else _command)
 	if panel == null:
 		return
-	var vp := get_viewport().get_visible_rect().size
 	if vp.x <= 1.0 or vp.y <= 1.0:
 		panel.position = Vector2(360, 120)
 		return
@@ -1535,6 +1685,8 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 	var pmode := str(cfg.get("palette_mode", "DEFAULT"))
 	var fscale := float(cfg.get("ui_font_scale", 1.0))
 	var shared_theme := ExpanseTheme.build_theme(pmode, fscale)
+	if _tactical != null:
+		_tactical.set_presentation(pmode, fscale)
 	for ctrl in [
 		_shipos, _engineering, _ops, _command, _comms, _lobby,
 		_helm_nav, _helm_plot, _orientation_pip, _cic_holotable,
@@ -1571,7 +1723,7 @@ func _toggle_holotable() -> void:
 		_notify("CIC 3D HOLOTABLE unlocks at M0.8 (TIER 4) · Switch MODE to QUALIFIED to unlock early", 2_000_000)
 		return
 	if next_vis:
-		for other in [_ops, _engineering, _command, _comms, _shipos]:
+		for other in [_ops, _engineering, _command, _comms, _shipos, _tactical]:
 			if other != null:
 				other.visible = false
 	_cic_holotable.visible = next_vis
@@ -1595,6 +1747,10 @@ func _propagate_palette(pmode: String) -> void:
 		_ops._map.set_palette_mode(pmode)
 	if _command != null and _command._fleet_map != null and _command._fleet_map.has_method("set_palette_mode"):
 		_command._fleet_map.set_palette_mode(pmode)
+	if _tactical != null:
+		_tactical.set_presentation(pmode, _tactical._scale)
+	if _engineering != null:
+		_engineering.set_thermal_palette(pmode)
 	if _contextual_guide != null and _contextual_guide.has_method("set_palette_mode"):
 		_contextual_guide.set_palette_mode(pmode)
 	if _instrument_inspector != null and _instrument_inspector.has_method("set_palette_mode"):
@@ -1686,8 +1842,9 @@ func _return_to_main_menu() -> void:
 	_displayed = {}
 	_seen_link = false
 	_stale = false
+	_return_lobby_to_tactical = false
 	_wait_for_cut = false
-	for pnl in [_engineering, _ops, _command, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _contextual_guide, _replay_theatre]:
+	for pnl in [_engineering, _ops, _command, _tactical, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _contextual_guide, _replay_theatre]:
 		if pnl != null:
 			(pnl as Control).visible = false
 	if _instrument_inspector != null:

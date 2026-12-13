@@ -2,11 +2,13 @@
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "tracks", "weapons", "alerts", "navigation"]);
-mountShell(client, "ops");
+const client = new ShipClient(["summary", "tracks", "weapons", "alerts", "navigation", "tactical"]);
+const shell = mountShell(client, "ops");
 const root = document.getElementById("workspace");
+root.append(createTacticalWatch(client, "ops", shell));
 
 let selectedTarget = "";
 let curSensorMode = "PASSIVE";

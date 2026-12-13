@@ -152,7 +152,7 @@ def main():
     parser.add_argument("--nl-litert-model")
     parser.add_argument("--nl-vertex", action="store_true")
     parser.add_argument("--allow-remote-nl", action="store_true")
-    parser.add_argument("--station", choices=["helm", "engineering", "ops", "command"])
+    parser.add_argument("--station", choices=["helm", "engineering", "ops", "command", "tactical"])
     parser.add_argument("--ship", help="initial ship_id to bind in multi-ship fleet scenarios")
     parser.add_argument("--lobby", action="store_true", help="open Squadron Lobby overlay on startup")
     parser.add_argument("--server-trace")

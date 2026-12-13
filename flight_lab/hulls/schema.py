@@ -5,7 +5,7 @@ from pathlib import Path
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
 VALID_ROLES = frozenset({"courier", "tug", "escort", "recon", "patrol", "gunship"})
-VALID_SEATS = frozenset({"helm", "engineering", "ops", "command"})
+VALID_SEATS = frozenset({"helm", "engineering", "ops", "command", "tactical"})
 REQUIRED_FIELDS = (
     "hull_id", "role_class", "dry_mass_kg", "inertia_diag_kg_m2",
     "main_fuel_cap_kg", "rcs_fuel_cap_kg", "main_max_n", "main_ve",

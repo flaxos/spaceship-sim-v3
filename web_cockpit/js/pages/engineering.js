@@ -2,11 +2,13 @@
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "power", "thermal", "compartments", "subsystems", "propulsion"]);
-mountShell(client, "engineering");
+const client = new ShipClient(["summary", "power", "thermal", "compartments", "subsystems", "propulsion", "tactical"]);
+const shell = mountShell(client, "engineering");
 const root = document.getElementById("workspace");
+root.append(createTacticalWatch(client, "engineering", shell));
 
 const claimBtn = el("button", { type: "button", className: "btn green", textContent: "CLAIM ENG", onClick: () => client.claimSeat("engineering", true) });
 const releaseBtn = el("button", { type: "button", className: "btn", textContent: "RELEASE", onClick: () => client.claimSeat("engineering", false) });

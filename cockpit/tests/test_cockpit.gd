@@ -11,6 +11,7 @@ const ShipOSPanel = preload("res://shipos_panel.gd")
 const FlightView = preload("res://flight_view.gd")
 const HelmNavPanel = preload("res://helm_nav_panel.gd")
 const HelmPlotPanel = preload("res://helm_plot_panel.gd")
+const TacticalPanel = preload("res://tactical_panel.gd")
 
 const TOL := 1e-5
 var _failures: PackedStringArray = []
@@ -56,6 +57,7 @@ func _process(_delta: float) -> bool:
 
 
 func _run_async_suite() -> void:
+	await _test_tactical_panel()
 	await _test_ops_map_and_panels_and_view()
 	if _failures.is_empty():
 		print("test_cockpit: all native reference checks passed")
@@ -284,6 +286,8 @@ func _test_local_link_guards() -> void:
 		"accept set_heading ack")
 	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":3,"revision":3,"seq":3,"request_type":"plot_course","status":"accepted","reason":"plot_course"}'),
 		"accept plot_course ack")
+	_check(link2._record('{"v":2,"type":"ack","epoch":"e","session":"s","tick":4,"revision":4,"seq":4,"request_type":"tactical","status":"denied","reason":"stale_decision"}'),
+		"accept tactical ack with authority refusal")
 
 	# Wire v=3 static hello metadata + keyframe + delta reconstruction & base mismatch guard
 	var link3 := LocalLink.new()
@@ -299,6 +303,113 @@ func _test_local_link_guards() -> void:
 	_check(absf(float(box3.snap.position_m[0]) - 12.5) < 1e-6 and not box3.snap.tracks.has("stale_c") and absf(float(box3.snap.tracks.a.range_m) - 87.5) < 1e-6, "v3 delta updates nested tracks and position")
 	var bad_delta := '{"v":3,"type":"snapshot_delta","epoch":"e3","session":"s3","tick":9,"revision":9,"base_revision":99,"ship_id":"lab_ship","changed":{"sim_time_s":0.15}}'
 	_check(not link3._record(bad_delta), "reject v3 delta with mismatched base_revision")
+
+
+func _test_tactical_panel() -> void:
+	var panel := TacticalPanel.new()
+	root.add_child(panel)
+	panel.size = Vector2(742, 420)
+	panel.show()
+	var snapshot := {
+		"epoch": "range", "ship_id": "meridian", "session": "test", "revision": 1,
+		"enabled_seats": ["helm", "ops", "tactical"], "seat_owners": {"tactical": null}, "held_seats": ["helm"],
+		"velocity_mps": [55.0, 0.0, 0.0], "q": [0.0, 0.0, 0.0, 1.0], "heading_deg": 180.0,
+		"tactical": {
+			"sprint": 52, "title": "Range Day", "stage": "Take the watch", "step": 1, "total": 8,
+			"role": "tactical", "owner": "tactical", "serial": 90, "state": "ACTIVE",
+			"brief": "Review the training brief.", "hint": "Check the watch holder.",
+			"mode": "CADET", "skipped": 0, "metrics": [["Credits", "12 / 12"]],
+			"options": [["check_in", "Report ready"]], "log": [[1, "Training started"]],
+		},
+	}
+	var sent: Array = []
+	panel.action_requested.connect(func(action: String, serial: int) -> void:
+		sent.append([action, serial])
+	)
+	var claims: Array = []
+	panel.seat_requested.connect(func(action: String, seat: String) -> void:
+		claims.append([action, seat])
+	)
+	panel.update_state(snapshot)
+	panel.submit_action("check_in")
+	_check(sent.is_empty() and not panel.has_available_action(), "Helm cannot send a dedicated Tactical decision")
+	panel._claim_btn.pressed.emit()
+	_check(claims == [["release", "helm"]], "Crew station switch first releases the held watch")
+	_check("Nose   180" in panel._motion.text and "Inertial motion   000" in panel._motion.text and "Tail-first" in panel._motion.text,
+		"Tail-first motion shows the opposite inertial bearing from the nose")
+
+	snapshot["held_seats"] = ["tactical"]
+	snapshot["seat_owners"]["tactical"] = "test"
+	panel.update_state(snapshot)
+	panel.focus_open()
+	var button: Button = panel._option_buttons["check_in"]
+	_check(button.has_focus() and not button.disabled, "Action receives focus for the authorised watch")
+	var accept := InputEventAction.new()
+	accept.action = "ui_accept"
+	accept.pressed = true
+	root.push_input(accept)
+	accept.pressed = false
+	root.push_input(accept)
+	_check(sent == [["check_in", 90]], "Keyboard selection sends the displayed decision serial")
+
+	panel.mark_pending(9)
+	panel.submit_action("check_in")
+	_check(sent.size() == 1 and not panel.has_available_action(), "Pending decisions cannot be sent twice")
+	panel.handle_ack({"seq": 9, "status": "accepted", "revision": 2})
+	_check(not panel.has_available_action(), "Acknowledgement awaits the next snapshot")
+	snapshot["revision"] = 2
+	snapshot["tactical"]["serial"] = 91
+	panel.update_state(snapshot)
+	_check(panel.action_available("check_in"), "A fresh snapshot enables the next authorised decision")
+	panel.update_state(snapshot, false)
+	_check(not panel.has_available_action() and "Telemetry stale" in panel._status.text, "Stale telemetry locks the station")
+
+	snapshot["enabled_seats"] = ["helm", "ops"]
+	snapshot["held_seats"] = ["ops"]
+	snapshot["tactical"]["owner"] = "ops"
+	panel.update_state(snapshot)
+	_check(panel.action_available("check_in"), "An explicit combined watch enables the exercise on Ops")
+	snapshot["tactical"]["state"] = "QUALIFIED"
+	snapshot["tactical"]["options"] = []
+	panel.update_state(snapshot)
+	_check(panel._mode.disabled and not panel.has_available_action(), "Qualification debrief is read-only")
+	snapshot["tactical"]["sprint"] = 54
+	panel.update_state(snapshot)
+	panel._focus_btn.pressed.emit()
+	_check(not panel._map_scroll.visible and panel._metrics.get_parent() == panel._task, "Focused watch keeps the task metrics and hides the map")
+	panel._focus_btn.pressed.emit()
+	_check(panel._map_scroll.visible and panel._metrics.get_parent() == panel._map_column, "Returning to the officer view restores the map and metrics")
+	panel.set_presentation("HIGH_CONTRAST", 1.45)
+	panel.size = Vector2(585, 300)
+	await process_frame
+	_check(panel._scroll.get_global_rect().end.x <= panel.get_global_rect().end.x, "Tactical scroll viewport fits a compact high-contrast drawer")
+	_check(not panel._heat_btn.visible, "Legacy watch view hides the heat history button")
+
+	snapshot["tactical"]["sprint"] = 56
+	snapshot["tactical"]["thermal"] = {
+		"stored_mj": 64.0, "capacity_mj": 100.0, "trend_mw": 0.75, "coolant_kg": 48.0,
+		"history": [[10, 60.0, 0], [20, 62.5, 1], [30, 64.0, 0]],
+		"sources": [["Drive", 2.5], ["Cooling", -0.25]],
+		"events": [[20, "LADAR / LIDAR sweep"]],
+	}
+	panel.update_state(snapshot)
+	_check(panel._heat_btn.visible and panel._thermal._chart.history.size() == 3, "Tactical exposes the authoritative heat samples")
+	_check(panel._thermal._chart.marker_ticks == [20] and "LADAR / LIDAR" in panel._thermal._events.text,
+		"One signature event gets one marker and a non-colour label")
+	_check("64.0 / 100.0 MJ" in panel._thermal._readout.text and "+0.75 MW" in panel._thermal._readout.text,
+		"Heat and trend show separate units")
+	panel._heat_btn.pressed.emit()
+	_check(panel._thermal.get_parent() == panel._task, "Heat shortcut moves the chart into the focused view")
+	panel.update_state(snapshot, false)
+	_check("last confirmed" in panel._thermal._title.text, "Stale chart is labelled as a historic reading")
+	_eng_node.update_state(snapshot)
+	_eng_node.set_tab("thermal")
+	_check(_eng_node._thermal_tab_btn.visible and _eng_node._thermal_body.visible and not _eng_node._sys_body.visible,
+		"Engineering has a heat history tab without changing its Systems layout")
+	_eng_node.update_state({})
+	_check(not _eng_node._thermal_tab_btn.visible and _eng_node._sys_body.visible,
+		"Engineering switches back to Systems on a fixture without a heat ledger")
+	panel.queue_free()
 
 
 func _test_ops_map_and_panels_and_view() -> void:
@@ -598,7 +709,6 @@ func _test_ops_map_and_panels_and_view() -> void:
 	nav.assist_preset_requested.emit("ALIGN_PROGRADE", null)
 	nav._juice_btn.pressed.emit()
 	_check(absf(nav_seen.hdg - 120.0) < 0.1 and nav_seen.mode == "ALIGN_PROGRADE" and nav_seen.juice, "HelmNavPanel emits heading, preset, and juice signals")
-	nav.queue_free()
 
 	var pl := _plot_node
 	var plot_seen := {"exec": false, "via_cnt": 0, "ping": false}
@@ -1251,6 +1361,7 @@ func _test_ops_map_and_panels_and_view() -> void:
 	for ti in range(3):
 		var rec42 := {
 			"tick": ti + 1,
+			"events": [{"reason": "tactical_bookmark", "ship_id": "opfor", "text": "Remote watch"}] if ti == 1 else [],
 			"snapshot": {
 				"v": 2, "epoch": "r42", "session": "rep", "revision": ti + 1, "fixture": "encounter_01",
 				"tick": ti + 1, "ship_id": "rocinante", "fleet_ids": ["rocinante"],
@@ -1268,6 +1379,10 @@ func _test_ops_map_and_panels_and_view() -> void:
 	root.add_child(rt42)
 	_check(rt42.load_trace(rtrace42) and rt42.bookmarks.size() >= 2,
 		"Replay Studio 2.0 extracts event-pinned timeline bookmarks (RAIL & KILL)")
+	_check(rt42.bookmarks.size() == rt42._bm_bar.bookmarks.size() + 1, "Replay hides a different ship's watch bookmark in FOW")
+	rt42.toggle_vision_mode()
+	_check(rt42.bookmarks.size() == rt42._bm_bar.bookmarks.size(), "Replay truth mode displays the recorded watch bookmark")
+	rt42.toggle_vision_mode()
 	rt42.jump_next_bookmark()
 	_check(rt42.current_idx == 1, "Replay Studio 2.0 jumps to next event bookmark")
 	rt42.set_camera_preset("TACTICAL")
@@ -1642,4 +1757,5 @@ func _test_ops_map_and_panels_and_view() -> void:
 	cic51.queue_free()
 
 	await process_frame
+	_nav_node.queue_free()
 	fv.queue_free()

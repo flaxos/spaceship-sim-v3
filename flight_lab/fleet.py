@@ -1476,6 +1476,8 @@ class ShipActor:
             snap.update(world.sandbox.snapshot_dict())
         if getattr(world, "shakedown", None) is not None:
             snap["shakedown"] = world.shakedown.snapshot_dict()
+        if getattr(world, "operation", None) is not None:
+            snap["tactical"] = world.operation.snapshot(world, self)
         if hasattr(world, "difficulty"):
             snap["difficulty"] = str(world.difficulty)
         snap.update(self.systems.snapshot_dict())
@@ -1616,7 +1618,8 @@ class ShipActor:
                     "intercepts": self.policy.intercepts,
                 },
                 "eng_standby": self.eng_standby.policy,
-                "tether": {"state": self.tether.state, "target_id": self.tether.target_id, "rest_length_m": self.tether.rest_length_m},
+                "tether": {"state": self.tether.state, "target_id": self.tether.target_id,
+                           "rest_length_m": self.tether.rest_length_m, "last_tension_n": self.tether.last_tension_n},
                 "active_service": dict(self.sector.active_service) if self.sector.active_service else None,
                 "salvos": [dict(s) for s in self.salvos],
                 "pilot": {
@@ -1762,6 +1765,7 @@ class ShipActor:
         if "tether" in data:
             self.tether.state = data["tether"]["state"]
             self.tether.target_id = data["tether"]["target_id"]
+            self.tether.last_tension_n = float(data["tether"].get("last_tension_n", 0.0))
             if "rest_length_m" in data["tether"]:
                 self.tether.rest_length_m = float(data["tether"]["rest_length_m"])
         if "active_service" in data:

@@ -1,0 +1,34 @@
+{
+  "scenario_id": "bad_reception_01",
+  "title": "Bad Reception",
+  "seed": 57,
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command",
+    "tactical"
+  ],
+  "continuous_save": true,
+  "ship": {
+    "id": "meridian",
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "position_m": [0, 0, 0],
+    "velocity_mps": [0, 0, 0]
+  },
+  "contacts": [
+    {
+      "id": "ceres_annex",
+      "kind": "beacon",
+      "position_m": [-220, 140, 36],
+      "emission": 1.2
+    }
+  ],
+  "objective": {
+    "type": "tactical_watch",
+    "sprint": 57,
+    "watch": "dedicated",
+    "target_id": "ceres_annex"
+  }
+}

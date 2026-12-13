@@ -5,6 +5,22 @@
 import { el } from "./ship_client.js";
 
 export const TELEMETRY_TIPS = {
+  tactical_motion: {
+    title: "HEADING AND TRAVEL",
+    what: "The solid chevron is the ship's nose. The dotted arrow is its current travel direction.",
+    measures: "Heading and travel bearings share the map axes. Speed includes vertical motion.",
+    why: "Turning the ship can move the nose without changing the drift. The camera may also look in a different direction.",
+    action: "Compare the two bearings during a turn. At very low speed, the travel arrow disappears.",
+    physics: "While the ship coasts, it retains velocity as you rotate. The map view changes its reference point.",
+  },
+  tactical_pins: {
+    title: "SHARED CIC MARKERS",
+    what: "Markers the crew can see on the same plot. Each one has a label and an originating watch.",
+    measures: "A marker refers to one contact or position. The plot also reads the contact's current elevation.",
+    why: "A pin gives the crew a common reference for instructions and read-backs.",
+    action: "Select a contact to inspect it. Use Pin contact to leave a shared marker.",
+    physics: "A pin records a reference. Inspect the task and event history for confirmed outcomes.",
+  },
   navball: {
     title: "3D ATTITUDE NAVBALL & VECTOR SYMBOLS",
     what: "Orientation sphere showing ship nose boresight against inertial pitch/heading/roll plus live velocity vectors.",

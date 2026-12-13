@@ -260,7 +260,7 @@ func _record(line: String) -> bool:
 			"dock_latch", "undock", "sas", "tether",
 			"eng_policy", "chat", "phrase_draft", "phrase_confirm", "fire",
 			"cruise_skip", "service", "select_berth", "contract", "sector_save", "theater_jump", "loadout", "select_ship", "alert_ack",
-			"shakedown", "cic_pin",
+			"shakedown", "cic_pin", "tactical",
 		]:
 			return false
 		if record.status not in ["accepted", "limited", "denied", "superseded"]:
@@ -279,7 +279,7 @@ func _valid_snapshot(record: Dictionary) -> bool:
 	for key in ["fixture", "ship_id", "beacon_id", "mode"]:
 		if not record[key] is String:
 			return false
-	if record.role not in ["observer", "pilot", "helm", "engineering", "ops", "command"] or not _whole(record.seed) or not _whole(record.dwell_ticks):
+	if record.role not in ["observer", "pilot", "helm", "engineering", "ops", "command", "tactical"] or not _whole(record.seed) or not _whole(record.dwell_ticks):
 		return false
 	if record.owner != null and not record.owner is String:
 		return false

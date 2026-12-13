@@ -48,6 +48,25 @@ const SKIRMISH_LIST := [
 	["squadron_2v2_01", "Fleet Battle · 2v2 Multi-Crew Skirmish"],
 ]
 
+const TACTICAL_DRILLS := [
+	["tactical_qualification_01", "Mission 0B · Range Day — Tactical Qualification", "corvette_escort"],
+	["tactical_qualification_combined_01", "Mission 0B · Range Day — Combined Ops Watch", "corvette_escort"],
+	["tactical_escort_01", "Tactical · The Long Way Home", "corvette_escort"],
+	["tactical_watch_01", "Tactical · Taking the Watch", "corvette_escort"],
+	["thermal_debt_01", "Engineering · Heat Debt", "corvette_escort"],
+	["quiet_passage_01", "Engineering · Quiet Passage", "corvette_escort"],
+	["bad_reception_01", "Crew · Bad Reception", "corvette_escort"],
+	["reserve_watch_01", "Crew · Running on Reserve", "bastion_gunship"],
+	["drydock_fit_01", "Drydock · Fit for Purpose", "corvette_escort"],
+	["family_trials_01", "Drydock · Proving Ground", "corvette_escort"],
+	["variant_trials_01", "Drydock · Factory Acceptance", "corvette_escort"],
+	["mount_trials_01", "Drydock · Fleet Trials", "bastion_gunship"],
+	["unmarked_cargo_01", "Contract · The Unmarked Cargo", "corvette_escort"],
+	["dead_weight_01", "Salvage · Dead Weight", "heavy_tug"],
+	["finders_keepers_01", "Salvage · Finders Keepers", "heavy_tug"],
+	["after_silence_01", "Fleet · After the Silence", "corvette_escort"],
+]
+
 const SCENARIO_DEFAULT_HULL := {
 	"campaign_m01": "lab_courier",
 	"campaign_m02": "lab_courier",
@@ -217,9 +236,9 @@ func _ready() -> void:
 	_host_edit = _mk_input(_multi_box, "HOST IP:", "127.0.0.1")
 	_port_edit = _mk_input(_multi_box, "TCP PORT:", "46000")
 	_token_edit = _mk_input(_multi_box, "JOIN TOKEN:", "")
-	var st_r := HBoxContainer.new()
+	var st_r := HFlowContainer.new()
 	_multi_box.add_child(st_r)
-	for st in ["helm", "engineering", "ops", "command"]:
+	for st in ["helm", "engineering", "ops", "command", "tactical"]:
 		var skey := str(st)
 		var stb := _mk_btn(skey.to_upper(), func() -> void: _set_multi_station(skey))
 		st_r.add_child(stb)
@@ -483,7 +502,7 @@ func _build_3d_backdrop() -> void:
 func _backdrop_hull_id() -> String:
 	if _custom_outfit:
 		return _selected_hull
-	return str(SCENARIO_DEFAULT_HULL.get(_selected_scenario, "corvette_escort"))
+	return _default_hull(_selected_scenario)
 
 
 func _refresh_backdrop_ship() -> void:
@@ -550,11 +569,21 @@ func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha
 
 
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
+	for drill in TACTICAL_DRILLS:
+		if drill[0] == scenario_id:
+			return "Operations drill uses its assigned ship and equipment."
 	if scenario_id == "rescue_01" and hull_id not in WINCH_HULLS:
 		return "Rescue requires tether winch (using mission default hull)"
 	if scenario_id in ["encounter_01", "orbital_skirmish_01"] and hull_id not in COMBAT_HULLS:
 		return "Encounter requires offensive/PD hardpoints (using mission default hull)"
 	return ""
+
+
+func _default_hull(scenario_id: String) -> String:
+	for drill in TACTICAL_DRILLS:
+		if drill[0] == scenario_id:
+			return drill[2]
+	return str(SCENARIO_DEFAULT_HULL.get(scenario_id, "corvette_escort"))
 
 
 func build_launch_config() -> Dictionary:
@@ -622,7 +651,10 @@ func select_tab(tab: String) -> void:
 		_populate_list(CAMPAIGN_LIST)
 	elif _active_tab == "skirmish":
 		_selected_scenario = "shakedown_00"
-		_populate_list(SKIRMISH_LIST)
+		var drills := SKIRMISH_LIST.duplicate()
+		for i in TACTICAL_DRILLS.size():
+			drills.insert(1 + i, TACTICAL_DRILLS[i])
+		_populate_list(drills)
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"
 	_refresh_summary()
@@ -689,7 +721,7 @@ func _refresh_summary() -> void:
 		if _custom_outfit and compat_note.is_empty():
 			_outfit_lbl.text = "CUSTOM OUTFIT: %s  |  LOADOUT: %s" % [_selected_hull.to_upper(), _selected_loadout.to_upper()]
 		else:
-			var def_h := str(SCENARIO_DEFAULT_HULL.get(_selected_scenario, "corvette_escort")).to_upper()
+			var def_h := _default_hull(_selected_scenario).to_upper()
 			_outfit_lbl.text = "MISSION SHIP: %s (DEFAULT)  |  LOADOUT: STANDARD" % def_h
 	if _reset_outfit_btn != null:
 		_reset_outfit_btn.visible = _custom_outfit

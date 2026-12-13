@@ -561,10 +561,20 @@ class ExpanseRadarPlot extends HTMLElement {
       .frames { position: absolute; inset-block-start: 8px; inset-inline-start: 8px; display: flex; gap: 4px; }
       button { font: bold 10px var(--font-mono, monospace); background: rgba(10, 18, 34, 0.9); color: var(--accent-teal, #7ce8ff); border: 1px solid var(--border-muted, #293854); padding: 3px 7px; cursor: pointer; }
       button.active { border-color: var(--accent-amber, #ffb275); color: var(--accent-amber, #ffb275); background: rgba(255, 178, 117, 0.14); }
+      :host([tactical]) canvas { block-size: clamp(230px, 35dvh, 410px); background: var(--bg-panel); touch-action: none; }
+      :host([tactical]) .wrap { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 6px; }
+      :host([tactical]) .controls, :host([tactical]) .frames { position: static; flex-wrap: wrap; }
+      :host([tactical]) button { min-block-size: 36px; min-inline-size: 36px; }
+      :host([tactical]) button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+      @media (pointer: coarse) {
+        :host([tactical]) button { min-block-size: 44px; min-inline-size: 44px; }
+      }
     `;
     const wrap = document.createElement("div");
     wrap.className = "wrap";
     this._canvas = document.createElement("canvas");
+    this._canvas.setAttribute("role", "img");
+    this._canvas.setAttribute("aria-label", "CIC position plot");
     this._canvas.width = 620;
     this._canvas.height = 328;
 
@@ -576,13 +586,17 @@ class ExpanseRadarPlot extends HTMLElement {
       fb.type = "button";
       fb.textContent = fm;
       fb.className = fm === this._frameMode ? "active" : "";
+      fb.setAttribute("aria-pressed", String(fm === this._frameMode));
       fb.addEventListener("click", () => {
         this._frameMode = fm;
         if (fm === "INERTIAL") {
           const sp = this._snap.position_m || [0, 0, 0];
           this._inertialOrigin = [Number(sp[0]) || 0, Number(sp[1]) || 0, Number(sp[2]) || 0];
         }
-        for (const [k, b] of Object.entries(this._frameBtns)) b.classList.toggle("active", k === fm);
+        for (const [k, b] of Object.entries(this._frameBtns)) {
+          b.classList.toggle("active", k === fm);
+          b.setAttribute("aria-pressed", String(k === fm));
+        }
         this.render();
       });
       this._frameBtns[fm] = fb;
@@ -591,18 +605,19 @@ class ExpanseRadarPlot extends HTMLElement {
 
     const ctrls = document.createElement("div");
     ctrls.className = "controls";
-    const mkBtn = (txt, fn) => {
+    const mkBtn = (txt, label, fn) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = txt;
+      b.setAttribute("aria-label", label);
       b.addEventListener("click", fn);
       return b;
     };
     ctrls.append(
-      mkBtn("+", () => { this._autoScale = false; this._scaleM = Math.max(500, this._scaleM * 0.65); this.render(); }),
-      mkBtn("−", () => { this._autoScale = false; this._scaleM = Math.min(250000, this._scaleM * 1.5); this.render(); }),
-      mkBtn("AUTO", () => { this._autoScale = true; this._panX = 0; this._panY = 0; this.render(); }),
-      mkBtn("CTR", () => { this._panX = 0; this._panY = 0; this.render(); })
+      mkBtn("+", "Zoom in", () => { this._autoScale = false; this._scaleM = Math.max(500, this._scaleM * 0.65); this.render(); }),
+      mkBtn("−", "Zoom out", () => { this._autoScale = false; this._scaleM = Math.min(250000, this._scaleM * 1.5); this.render(); }),
+      mkBtn("AUTO", "Automatic zoom", () => { this._autoScale = true; this._panX = 0; this._panY = 0; this.render(); }),
+      mkBtn("CTR", "Center plot", () => { this._panX = 0; this._panY = 0; this.render(); })
     );
     wrap.append(this._canvas, frames, ctrls);
     this.shadowRoot.append(style, wrap);
@@ -616,8 +631,10 @@ class ExpanseRadarPlot extends HTMLElement {
 
     this._canvas.addEventListener("pointerdown", (ev) => {
       const rect = this._canvas.getBoundingClientRect();
-      const sx = (ev.clientX - rect.left) * (this._canvas.width / rect.width);
-      const sy = (ev.clientY - rect.top) * (this._canvas.height / rect.height);
+      const width = this._plotWidth || this._canvas.width;
+      const height = this._plotHeight || this._canvas.height;
+      const sx = (ev.clientX - rect.left) * (width / rect.width);
+      const sy = (ev.clientY - rect.top) * (height / rect.height);
       const hit = this._hitTargets.find((ht) => Math.hypot(sx - ht.x, sy - ht.y) <= 14);
       if (ev.shiftKey) {
         if (hit && hit.kind !== "pin") {
@@ -629,9 +646,9 @@ class ExpanseRadarPlot extends HTMLElement {
           return;
         }
         const orig = this._frameOrigin();
-        const cx = this._canvas.width / 2 + this._panX;
-        const cy = this._canvas.height / 2 + this._panY;
-        const radPx = Math.min(this._canvas.width, this._canvas.height) * 0.43;
+        const cx = width / 2 + this._panX;
+        const cy = height / 2 + this._panY;
+        const radPx = Math.min(width, height) * 0.43;
         const pxPerM = radPx / this._scaleM;
         const wx = Math.round(orig[0] + (sx - cx) / pxPerM);
         const wy = Math.round(orig[1] - (sy - cy) / pxPerM);
@@ -660,6 +677,7 @@ class ExpanseRadarPlot extends HTMLElement {
       this.render();
     });
     window.addEventListener("pointerup", () => { this._dragging = false; });
+    window.addEventListener("pointercancel", () => { this._dragging = false; });
   }
 
   _frameOrigin() {
@@ -670,6 +688,10 @@ class ExpanseRadarPlot extends HTMLElement {
     }
     if (this._frameMode === "TGT-REL") {
       const tr = this._snap.tracks?.[this._selectedId];
+      if (this.hasAttribute("tactical")) {
+        if (tr && !tr.lost && !tr.occluded && !tr.bearing_only && Array.isArray(tr.position_m)) return tr.position_m.map(Number);
+        return [Number(sp[0]) || 0, Number(sp[1]) || 0, Number(sp[2]) || 0];
+      }
       if (tr && Array.isArray(tr.position_m)) return tr.position_m.map(Number);
       if (Array.isArray(this._snap.beacon_position_m)) return this._snap.beacon_position_m.map(Number);
     }
@@ -677,21 +699,33 @@ class ExpanseRadarPlot extends HTMLElement {
   }
 
   updateSnapshot(snap, selectedId = "") {
+    if (this.hasAttribute("tactical") &&
+        (this._snap.ship_id !== snap?.ship_id || this._snap.epoch !== snap?.epoch)) {
+      this._inertialOrigin = null;
+      this._panX = 0;
+      this._panY = 0;
+    }
     this._snap = snap || {};
-    if (selectedId) this._selectedId = selectedId;
+    if (selectedId || this.hasAttribute("tactical")) this._selectedId = selectedId;
     this.render();
   }
 
   render() {
     const rect = this._canvas.getBoundingClientRect();
-    const wantW = Math.max(320, Math.round(rect.width || 620));
-    const wantH = Math.max(260, Math.round(rect.height || 328));
+    const tactical = this.hasAttribute("tactical");
+    const pixelRatio = tactical ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+    const w = Math.max(tactical ? 1 : 320, Math.round(rect.width || 620));
+    const h = Math.max(tactical ? 1 : 260, Math.round(rect.height || 328));
+    const wantW = Math.round(w * pixelRatio);
+    const wantH = Math.round(h * pixelRatio);
+    this._plotWidth = w;
+    this._plotHeight = h;
     if (this._canvas.width !== wantW || this._canvas.height !== wantH) {
       this._canvas.width = wantW;
       this._canvas.height = wantH;
     }
     const ctx = this._canvas.getContext("2d");
-    const w = this._canvas.width, h = this._canvas.height;
+    ctx.setTransform(wantW / w, 0, 0, wantH / h, 0, 0);
     const cx = w / 2 + this._panX, cy = h / 2 + this._panY;
     const radPx = Math.min(w, h) * 0.43;
     this._hitTargets = [];
@@ -704,6 +738,17 @@ class ExpanseRadarPlot extends HTMLElement {
       }
       placedLabels.push({ x, y: ly });
       return ly;
+    };
+
+    const drawLabel = (value, x, y) => {
+      if (!tactical) {
+        ctx.fillText(value, x, placeLabelY(x, y));
+        return;
+      }
+      const textWidth = ctx.measureText(value).width;
+      const labelX = x + textWidth > w - 6 ? Math.max(6, x - textWidth - 22) : Math.max(6, x);
+      const labelY = Math.max(12, Math.min(h - 25, placeLabelY(labelX, y)));
+      ctx.fillText(value, labelX, labelY, w - labelX - 6);
     };
 
     ctx.clearRect(0, 0, w, h);
@@ -724,7 +769,7 @@ class ExpanseRadarPlot extends HTMLElement {
     const sp = this._snap.position_m || [0, 0, 0];
     const orig = this._frameOrigin();
     if (this._autoScale) {
-      let maxD = 1200;
+      let maxD = tactical ? 500 : 1200;
       const pushPos = (p) => {
         if (!Array.isArray(p) || p.length < 2) return;
         const d = Math.hypot(Number(p[0]) - Number(orig[0]), Number(p[1]) - Number(orig[1]));
@@ -736,7 +781,7 @@ class ExpanseRadarPlot extends HTMLElement {
         if (!tr?.lost && !tr?.bearing_only) pushPos(tr.position_m);
       }
       for (const pin of (this._snap.cic_pins || [])) pushPos(pin?.position_m);
-      this._scaleM = Math.max(800, Math.min(250000, maxD));
+      this._scaleM = Math.max(tactical ? 400 : 800, Math.min(250000, maxD));
     }
     const pxPerM = radPx / this._scaleM;
     const toScreen = (pos) => ({
@@ -776,7 +821,7 @@ class ExpanseRadarPlot extends HTMLElement {
     const ng = this._snap.nav_guidance || {};
     const vel = Array.isArray(this._snap.velocity_mps) ? this._snap.velocity_mps : [0, 0, 0];
     const spd = Math.hypot(Number(vel[0]) || 0, Number(vel[1]) || 0, Number(vel[2]) || 0);
-    if (spd >= 0.5) {
+    if (spd >= 0.5 && !tactical) {
       const tip = toScreen([
         Number(sp[0]) + Number(vel[0]) * 20,
         Number(sp[1]) + Number(vel[1]) * 20,
@@ -805,13 +850,12 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.stroke();
       ctx.fillStyle = ng.brake_state === "OVERSHOOT" ? "#fd826b" : "#ffb275";
       ctx.font = "bold 9px 'Noto Sans Mono', monospace";
-      const stopLy = placeLabelY(stp.x + 8, stp.y - 4);
-      ctx.fillText("STOP PT", stp.x + 8, stopLy);
+      drawLabel("STOP PT", stp.x + 8, stp.y - 4);
       ctx.restore();
     }
 
     // Beacon / Berth marker
-    if (Array.isArray(this._snap.beacon_position_m)) {
+    if (Array.isArray(this._snap.beacon_position_m) && !tactical) {
       const bp = toScreen(this._snap.beacon_position_m);
       ctx.strokeStyle = "#ffb275";
       ctx.lineWidth = 1.5;
@@ -882,8 +926,7 @@ class ExpanseRadarPlot extends HTMLElement {
       const tag = `${baseTag}${zTag}${cpa ? ` ◈CPA:${Math.round(cpa.cpa_m)}m` : ""}`;
       ctx.fillStyle = cpa?.risk === "CRITICAL" ? "#ff3b30" : (sel ? "#ffb275" : col);
       ctx.font = "bold 10px 'Noto Sans Mono', monospace";
-      const ly = placeLabelY(tp.x + 11, tp.y + 3);
-      ctx.fillText(tag, tp.x + 11, ly);
+      drawLabel(tag, tp.x + 11, tp.y + 3);
       this._hitTargets.push({ id: tid, x: tp.x, y: tp.y, hostile });
     }
 
@@ -906,8 +949,7 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.fill();
       ctx.stroke();
       ctx.font = "bold 9.5px 'Noto Sans Mono', monospace";
-      const pyLbl = placeLabelY(pp.x + 9, pp.y - 4);
-      ctx.fillText(`[${String(pin.label || pin.id).toUpperCase()} · ${String(pin.seat || "CIC").toUpperCase()}]`, pp.x + 9, pyLbl);
+      drawLabel(`[${String(pin.label || pin.id).toUpperCase()} · ${String(pin.seat || "CIC").toUpperCase()}]`, pp.x + 9, pp.y - 4);
       ctx.restore();
       this._hitTargets.push({ id: String(pin.id || ""), x: pp.x, y: pp.y, kind: "pin" });
     }
@@ -917,7 +959,9 @@ class ExpanseRadarPlot extends HTMLElement {
     ctx.save();
     ctx.translate(ownPt.x, ownPt.y);
     ctx.rotate(hdgRad);
-    ctx.fillStyle = "#7ce8ff";
+    const style = tactical ? getComputedStyle(this) : null;
+    const headingColor = style?.getPropertyValue("--accent-amber").trim() || "#7ce8ff";
+    ctx.fillStyle = headingColor;
     ctx.beginPath();
     ctx.moveTo(9, 0);
     ctx.lineTo(-6, -5);
@@ -925,14 +969,49 @@ class ExpanseRadarPlot extends HTMLElement {
     ctx.lineTo(-6, 5);
     ctx.closePath();
     ctx.fill();
+    if (tactical && Number.isFinite(this._snap.heading_deg)) {
+      ctx.strokeStyle = headingColor;
+      ctx.lineWidth = 1.75;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(23, 0);
+      ctx.stroke();
+    }
     ctx.restore();
+
+    if (tactical && spd >= 0.5 && Math.hypot(vel[0], vel[1]) >= 0.05) {
+      const angle = Math.atan2(-vel[1], vel[0]);
+      ctx.save();
+      ctx.translate(ownPt.x, ownPt.y);
+      ctx.rotate(angle);
+      ctx.strokeStyle = style.getPropertyValue("--accent-teal").trim() || "#7ce8ff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(14, 0);
+      ctx.lineTo(48, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(41, -4);
+      ctx.lineTo(48, 0);
+      ctx.lineTo(41, 4);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Scale & Frame legend
     ctx.fillStyle = "#9aa8c0";
     ctx.font = "10px 'Noto Sans Mono', monospace";
     const km = this._scaleM >= 1000 ? `${(this._scaleM / 1000).toFixed(1)} km` : `${Math.round(this._scaleM)} m`;
     const pinCount = Array.isArray(this._snap.cic_pins) ? this._snap.cic_pins.length : 0;
-    ctx.fillText(`${this._frameMode} · RING ${km} · ${String(this._snap.sensor_mode || "PASSIVE")} · PINS ${pinCount}/6 · SHIFT+CLICK PIN`, 10, h - 10);
+    const selectedTrack = this._snap.tracks?.[this._selectedId];
+    const relativeFocus = selectedTrack && !selectedTrack.lost && !selectedTrack.bearing_only &&
+      !selectedTrack.occluded && Array.isArray(selectedTrack.position_m);
+    const frame = this._frameMode === "TGT-REL" && tactical && !relativeFocus ? "SHIP-REL (reference unavailable)" : this._frameMode;
+    const legend = tactical ? `${frame} · ${km}` :
+      `${frame} · RING ${km} · ${String(this._snap.sensor_mode || "PASSIVE")} · PINS ${pinCount}/6 · SHIFT+CLICK PIN`;
+    ctx.fillText(legend, 10, h - 10);
   }
 }
 

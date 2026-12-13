@@ -1,0 +1,246 @@
+.tactical-watch[hidden], .tactical-watch [hidden], .tactical-sensors[hidden] {
+  display: none;
+}
+
+.tactical-workspace {
+  inline-size: min(100%, 1700px);
+  margin-inline: auto;
+  gap: 16px;
+  padding: clamp(10px, 2vw, 28px);
+}
+
+.tactical-grid {
+  display: grid;
+  grid-template-columns: minmax(430px, 1.3fr) minmax(340px, 1fr);
+  grid-template-areas: "sensors watch";
+  align-items: start;
+  gap: 14px;
+}
+
+.tactical-grid > .tactical-watch { grid-area: watch; }
+.tactical-sensors { grid-area: sensors; }
+.tactical-sensors, .tactical-task { display: grid; gap: 12px; min-inline-size: 0; }
+
+.tactical-readouts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.tactical-grid .panel {
+  border-color: color-mix(in srgb, var(--border-muted), var(--accent-teal) 12%);
+  padding: clamp(12px, 1.6vw, 22px);
+  background: linear-gradient(135deg, var(--bg-elevated), var(--bg-panel) 70%);
+}
+
+.tactical-watch {
+  border-block-start: 2px solid var(--accent-teal);
+  overflow-wrap: anywhere;
+}
+
+.tactical-header, .tactical-stage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.tactical-header {
+  border-block-end: 1px solid var(--border-muted);
+  margin-block-end: 12px;
+  padding-block-end: 12px;
+}
+
+.tactical-kicker {
+  margin: 0;
+  color: var(--muted);
+  font: 700 11px/1.6 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+
+.tactical-title, .tactical-stage {
+  margin: 0;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.tactical-title { font-size: clamp(21px, 2vw, 32px); }
+.tactical-stage { font-size: clamp(17px, 1.5vw, 22px); }
+
+.tactical-progress {
+  accent-color: var(--accent-teal);
+  inline-size: 100%;
+  block-size: 6px;
+}
+
+.tactical-brief, .tactical-owner, .tactical-feedback, .tactical-hint,
+.tactical-secondary, .tactical-motion-status {
+  margin: 0;
+  font-size: 13px;
+}
+
+.tactical-brief { font-size: 15px; }
+.tactical-secondary, .tactical-owner, .tactical-hint, .tactical-motion-status { color: var(--muted); }
+.tactical-feedback { color: var(--accent-amber); }
+.tactical-feedback:empty { display: none; }
+
+.tactical-metrics, .tactical-vectors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(114px, 100%), 1fr));
+  gap: 1px;
+  padding: 1px;
+  margin: 0;
+  background: var(--border-muted);
+}
+
+.tactical-metrics > div, .tactical-vectors > div {
+  min-inline-size: 0;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+}
+
+.tactical-metrics dt, .tactical-vectors dt {
+  color: var(--muted);
+  font: 700 11px/1.4 var(--font-mono);
+  text-transform: uppercase;
+}
+
+.tactical-metrics dd, .tactical-vectors dd {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tactical-vectors { margin-block: 10px 6px; }
+.tactical-metrics { background: transparent; padding: 0; gap: 4px; }
+.tactical-metrics > div { border: 1px solid var(--border-muted); }
+.tactical-vectors .tactical-heading dt { color: var(--accent-amber); }
+.tactical-vectors .tactical-travel dt { color: var(--accent-teal); }
+.tactical-roster .roster-row { min-block-size: 44px; text-align: start; }
+.tactical-roster .roster-row span:last-child { text-align: end; color: var(--muted); }
+.tactical-roster .roster-row span { overflow-wrap: anywhere; }
+.tactical-pin-list, .tactical-event-list { list-style: none; padding: 0; margin: 4px 0 0; }
+.tactical-pin-list li, .tactical-event-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 6px 10px;
+  border-block-end: 1px solid var(--border-muted);
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+.tactical-event-list li span { color: var(--muted); }
+.tactical-authority { display: grid; gap: 7px; border-block-start: 1px solid var(--border-muted); padding-block-start: 10px; }
+.tactical-actions, .tactical-preferences, .tactical-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tactical-watch .btn, .tactical-contacts .btn, .tactical-mode .field {
+  min-block-size: 40px;
+  white-space: normal;
+}
+
+.tactical-watch .btn[aria-disabled="true"], .tactical-contacts .btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  color: var(--muted);
+  border-color: var(--border-muted);
+  background: var(--bg-button-disabled);
+}
+
+.tactical-watch :is(button, a, select, summary):focus-visible,
+.tactical-station :is(button, a, select, summary):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.tactical-help, .tactical-events {
+  border-block-start: 1px solid var(--border-muted);
+  padding-block-start: 6px;
+}
+.tactical-help summary, .tactical-events summary {
+  min-block-size: 35px;
+  padding-block: 8px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.tactical-watch-focused .tactical-grid {
+  grid-template-columns: minmax(0, 680px);
+  grid-template-areas: "watch";
+  justify-content: center;
+}
+.tactical-watch-focused .tactical-sensors { display: none; }
+.tactical-watch-focused .tactical-actions .btn { flex: 1 1 200px; min-block-size: 56px; }
+
+@media (max-width: 950px) {
+  .tactical-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "watch" "sensors";
+  }
+}
+
+@media (max-width: 580px) {
+  .tactical-readouts { grid-template-columns: minmax(0, 1fr); }
+  .tactical-station .topbar { position: static; }
+  .tactical-watch .pill { font-size: 10px; }
+}
+
+@media (pointer: coarse), (max-width: 580px) {
+  .tactical-watch .btn, .tactical-contacts .btn, .tactical-mode .field { min-block-size: 44px; }
+}
+
+.thermal-watch {
+  display: grid;
+  gap: 9px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border-muted);
+}
+.thermal-chart { margin: 0; }
+.thermal-chart canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 88px;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-muted);
+}
+.thermal-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: var(--muted);
+  font-size: 11px;
+  margin-block-start: 4px;
+}
+.thermal-marker { color: var(--accent-amber); }
+.thermal-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: start;
+  gap: 4px 14px;
+  font-size: 13px;
+}
+.thermal-details h5 { font-size: 13px; margin: 0; }
+.thermal-details .tactical-event-list { margin: 0; }
+.thermal-sources {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+}
+.thermal-sources dt { color: var(--muted); }
+.thermal-sources dd { margin: 0; font-variant-numeric: tabular-nums; }
+.thermal-samples table { inline-size: 100%; border-collapse: collapse; font-size: 12px; }
+.thermal-samples th, .thermal-samples td {
+  padding: 4px 6px;
+  border-block-start: 1px solid var(--border-muted);
+  text-align: start;
+}

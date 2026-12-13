@@ -18,7 +18,7 @@ HELP_TEXT = (
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
     "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id> | "
     "pin <threat|waypoint|brake|rendezvous> <target|x,y,z> [label] | unpin <id|all> | "
-    "hud <on|reset> | shakedown <skip|replay|cal|mode> [cadet|qualified|veteran]"
+    "hud <on|reset> | shakedown <skip|replay|cal|mode> [cadet|qualified|veteran] | tactical [serial choice]"
 )
 
 
@@ -39,6 +39,12 @@ def parse_line(line):
         return ("help", {}, None)
     if cmd == "status" and not args:
         return ("status", {}, None)
+    if cmd == "tactical":
+        if not args:
+            return ("tactical_status", {}, None)
+        if len(args) != 2 or not args[0].isascii() or not args[0].isdigit() or len(args[0]) > 15:
+            raise ValueError("usage_tactical_serial_choice")
+        return ("tactical", {"serial": int(args[0]), "action": args[1].lower()}, None)
     if cmd == "alerts" and not args:
         return ("alerts", {}, None)
     if cmd == "ack" and len(args) == 1:

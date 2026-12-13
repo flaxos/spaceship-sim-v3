@@ -1,0 +1,49 @@
+{
+  "scenario_id": "tactical_escort_01",
+  "title": "The Long Way Home",
+  "seed": 53,
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command",
+    "tactical"
+  ],
+  "continuous_save": true,
+  "ship": {
+    "id": "meridian",
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "position_m": [0, 0, 0],
+    "velocity_mps": [0, 0, 0]
+  },
+  "contacts": [
+    {
+      "id": "lark_17",
+      "kind": "ship",
+      "position_m": [32, 20, 0],
+      "velocity_mps": [0, 0, 0],
+      "emission": 1.6
+    },
+    {
+      "id": "haven",
+      "kind": "beacon",
+      "position_m": [2432, 20, 0],
+      "velocity_mps": [0, 0, 0],
+      "emission": 1.8
+    },
+    {
+      "id": "pier",
+      "kind": "beacon",
+      "position_m": [64, 20, 0],
+      "velocity_mps": [0, 0, 0],
+      "emission": 1.8
+    }
+  ],
+  "objective": {
+    "type": "tactical_watch",
+    "sprint": 53,
+    "watch": "dedicated",
+    "target_id": "lark_17"
+  }
+}

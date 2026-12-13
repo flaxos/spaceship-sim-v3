@@ -7,6 +7,7 @@ const STATIONS = [
   { href: "/term", id: "term", label: "TERM", icon: "bus_power" },
   { href: "/engineering", id: "engineering", label: "ENG", icon: "reactor" },
   { href: "/ops", id: "ops", label: "OPS", icon: "target_lock" },
+  { href: "/tactical", id: "tactical", label: "TACTICAL", icon: "pdc_arc" },
   { href: "/helm", id: "helm", label: "HELM", icon: "helm_nav" },
   { href: "/command", id: "command", label: "CMD", icon: "command_c2" },
   { href: "/studio", id: "studio", label: "STUDIO", icon: "boresight" },
@@ -73,17 +74,25 @@ export function mountShell(client, activeStationId) {
 
   // Admin QR generator block (visible when principal has admin scope)
   const adminBox = el("div", { style: "margin-top:14px;padding-top:12px;border-top:1px solid var(--border-muted);display:none;" });
-  const genStation = el("select", { className: "field" },
-    ...["engineering", "ops", "helm", "term", "command", "studio"].map((s) => el("option", { value: s, textContent: `/${s}` }))
+  const genStation = el("select", { className: "field", "aria-label": "Pairing destination" },
+    ...["engineering", "ops", "tactical", "helm", "term", "command", "studio"].map((s) => el("option", { value: s, textContent: `/${s}` }))
   );
-  const genScope = el("select", { className: "field" },
+  const genScope = el("select", { className: "field", "aria-label": "Pairing permissions" },
     el("option", { value: "observer", textContent: "OBSERVER (READ-ONLY)" }),
     el("option", { value: "seat:engineering,shipos:exec", textContent: "ENGINEERING + SHIPOS" }),
     el("option", { value: "seat:ops,shipos:exec", textContent: "OPS + SHIPOS" }),
+    el("option", { value: "seat:tactical,shipos:exec", textContent: "TACTICAL + SHIPOS" }),
     el("option", { value: "seat:helm,seat:cut,shipos:exec", textContent: "HELM + CUT + SHIPOS" }),
     el("option", { value: "seat:command,shipos:exec", textContent: "COMMAND + SHIPOS" }),
     el("option", { value: "admin", textContent: "ADMIN (FULL)" })
   );
+  if (activeStationId === "tactical") {
+    genStation.value = "tactical";
+    genScope.value = "seat:tactical,shipos:exec";
+  }
+  genStation.addEventListener("change", () => {
+    if (genStation.value === "tactical") genScope.value = "seat:tactical,shipos:exec";
+  });
   const genBtn = el("button", { type: "button", className: "btn amber", textContent: "GENERATE QR + PIN" });
   const qrOut = el("div", { style: "margin-top:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;" });
   adminBox.append(

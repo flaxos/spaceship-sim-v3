@@ -13,6 +13,7 @@ from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .narrative import NarrativeDirector
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
+from .operations import make_operation
 from .sandbox import LivingBeltSandbox
 from .scenarios import load_scenario
 from .sensors import ship_emission
@@ -124,6 +125,7 @@ class Simulation:
 
         self._sync_ephemeris(0.0)
         self._refresh_all_tracks()
+        self.operation = make_operation(self)
 
     def _build_contact(self, c, idx):
         item = {
@@ -387,6 +389,8 @@ class Simulation:
     def primary_target_id(self, ship):
         if self.shakedown is not None:
             return self.shakedown.active_target_id
+        if getattr(self, "operation", None) and getattr(self.operation, "captured", False):
+            return "south_berth"
         obj = self.manifest["objective"]
         otype = obj["type"]
         if otype == "dock_or_abort":
@@ -1430,6 +1434,21 @@ class Simulation:
                 )
                 if err and ack:
                     ack.update(status="denied", reason=err)
+            elif kind in ("tactical", "tactical_status"):
+                ack = ack_lookup.get((act["session"], act["seq"]))
+                if self.operation is None:
+                    if ack:
+                        ack.update(status="denied", reason="no_tactical_watch")
+                    continue
+                if kind == "tactical":
+                    error = self.operation.request(self, ship, act, events)
+                    if error:
+                        if ack:
+                            ack.update(status="denied", reason=error)
+                        continue
+                if kind == "tactical_status" or (ack and ack["request_type"] == "shipos"):
+                    events.append(ship.event(self.tick, "shipos_reply", session=act["session"],
+                                             extra={"seq": act["seq"], "text": self.operation.report(self, ship)}))
             elif kind == "shakedown":
                 ack = ack_lookup.get((act["session"], act["seq"]))
                 s_act = str(act.get("action", "")).lower()
@@ -1518,7 +1537,11 @@ class Simulation:
                     else:
                         tid = act.get("target_id") or default_target
                         target_s = self.ships.get(tid)
-                        if target_s is not None and target_s.faction == ship.faction and target_s is not ship:
+                        restriction = (self.operation.line_error(ship, tid)
+                                       if hasattr(self.operation, "line_error") else None)
+                        if restriction:
+                            ok, reason = False, restriction
+                        elif target_s is not None and target_s.faction == ship.faction and target_s is not ship:
                             ok, reason = ship.tether.try_attach(ship.motion, target_s.as_contact(), max_range_m=35.0, max_speed_mps=1.2)
                         else:
                             ok, reason = ship.tether.try_attach(ship.motion, self.find_entity(tid, exclude_ship=ship.ship_id))
@@ -1848,7 +1871,12 @@ class Simulation:
         obj = self.manifest["objective"]
         otype = obj["type"]
         p_ship = self.primary_ship
-        if otype in ("beacon_dwell", "rescue_hold"):
+        if self.operation is not None:
+            self.operation.step(self, events)
+            if self.operation.outcome:
+                self.finished = True
+                self.outcome = self.operation.outcome
+        elif otype in ("beacon_dwell", "rescue_hold"):
             c = self._find_contact(obj["target_id"])
             dist_m, speed_mps, _ = p_ship.motion.relative(tuple(c["position_m"]), tuple(c["velocity_mps"]))
             if dist_m <= obj["radius_m"] and speed_mps < obj["speed_mps"]:
@@ -1940,6 +1968,8 @@ class Simulation:
                 "drive_temp_k": round(p_ship.systems.drive_temp_k, 1),
                 "crew_changes": list(p_ship.crew_changes[-16:]),
             }
+            if self.operation is not None:
+                self.debrief["tactical"] = self.operation.receipt()
             events.append(p_ship.event(self.tick, "finished", session=p_ship.pilot.owner,
                                        extra={"outcome": self.outcome, "visibility": "global"}))
 
@@ -2004,6 +2034,9 @@ class Simulation:
             ckpt["sandbox"] = self.sandbox.export_state()
         if self.shakedown is not None:
             ckpt["shakedown"] = self.shakedown.export_state()
+        if self.operation is not None:
+            ckpt["operation"] = self.operation.export_state()
+            ckpt["debrief"] = self.debrief
         return ckpt
 
     @classmethod
@@ -2087,6 +2120,11 @@ class Simulation:
         else:
             sim.primary_ship.restore_state(data, sim.contacts, resume_armed=resume_armed)
         sim._refresh_all_tracks()
+        if sim.operation is not None:
+            sim.operation.restore(data["operation"], sim.tick)
+            if hasattr(sim.operation, "restore_world"):
+                sim.operation.restore_world(sim)
+            sim.debrief = data.get("debrief")
         return sim
 
     def snapshot_for(self, ship_id):

@@ -69,10 +69,15 @@ func _ready() -> void:
 	)
 	join_row.add_child(conn_btn)
 
+	var roster_scroll := ScrollContainer.new()
+	roster_scroll.follow_focus = true
+	roster_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	roster_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(roster_scroll)
 	_roster_box = VBoxContainer.new()
 	_roster_box.add_theme_constant_override("separation", 5)
-	_roster_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(_roster_box)
+	_roster_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	roster_scroll.add_child(_roster_box)
 
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
@@ -118,6 +123,7 @@ func update_state(snapshot: Dictionary) -> void:
 	_last_sig = sig
 
 	for child in _roster_box.get_children():
+		_roster_box.remove_child(child)
 		child.queue_free()
 
 	var ships: Array = sq_d.get("ships", [])
@@ -130,11 +136,12 @@ func update_state(snapshot: Dictionary) -> void:
 		var fac: String = str(sinfo.get("faction", "")).to_upper()
 		var is_cur: bool = (sid == _cur_ship)
 
-		var row := HBoxContainer.new()
+		var row := HFlowContainer.new()
 		row.add_theme_constant_override("separation", 4)
 		var board_btn := _btn(("%s (%s)" % [sid.to_upper(), fac]), Color("62f5a8") if is_cur else Color("8de4dd"))
 		board_btn.custom_minimum_size = Vector2(170, 0)
 		board_btn.disabled = is_cur or not _held_seats.is_empty()
+		board_btn.tooltip_text = "Present ship" if is_cur else ("Release your watch before boarding" if not _held_seats.is_empty() else "Board " + sid.to_upper())
 		var ship_arg: String = sid
 		board_btn.pressed.connect(func() -> void: select_ship_requested.emit(ship_arg))
 		row.add_child(board_btn)
@@ -150,11 +157,12 @@ func update_state(snapshot: Dictionary) -> void:
 		for st_key in sinfo.get("enabled_seats", []):
 			var st: String = str(st_key)
 			var status_str: String = str(seats_dict.get(st, "OPEN"))
-			var st_short: String = "CMD" if st == "command" else ("ENG" if st == "engineering" else st.left(4).to_upper())
+			var st_short: String = {"command": "CMD", "engineering": "ENG", "tactical": "TAC"}.get(st, st.to_upper())
 			var on_this: bool = is_cur and (st in _held_seats)
 			var col: Color = Color("62f5a8") if on_this else (Color("ffb275") if status_str == "AI" else (Color("7ce8ff") if status_str == "HUMAN" else Color("f2ecdf")))
 			var sbtn := _btn("%s:%s" % [st_short, status_str.left(3)], col)
 			sbtn.custom_minimum_size = Vector2(74, 0)
+			sbtn.tooltip_text = "%s watch · %s" % [st.capitalize(), status_str.capitalize()]
 			sbtn.disabled = (not is_cur) or (status_str == "HUMAN" and not on_this)
 			var seat_arg: String = st
 			var held_arg: bool = on_this
@@ -184,7 +192,7 @@ func _edit(val: String, ph: String, min_w: float) -> LineEdit:
 func _btn(caption: String, col: Color) -> Button:
 	var b := Button.new()
 	b.text = caption
-	b.focus_mode = Control.FOCUS_NONE
+	b.focus_mode = Control.FOCUS_ALL
 	b.add_theme_font_size_override("font_size", 10)
 	b.add_theme_color_override("font_color", col)
 	return b

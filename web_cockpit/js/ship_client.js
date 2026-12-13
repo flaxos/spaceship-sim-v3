@@ -95,6 +95,7 @@ export class ShipClient extends EventTarget {
     this.ships = [];
     this.activeShipId = localStorage.getItem(STORAGE_SHIP) || "";
     this.state = {};
+    this.topicState = new Map();
     this.events = [];
     this.connected = false;
     this.ws = null;
@@ -217,6 +218,7 @@ export class ShipClient extends EventTarget {
     this.activeShipId = shipId;
     localStorage.setItem(STORAGE_SHIP, shipId);
     this.state = {};
+    this.topicState.clear();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       if (prev) this.ws.send(JSON.stringify({ type: "unsubscribe", ship_id: prev }));
       this._subscribeActive();
@@ -232,17 +234,20 @@ export class ShipClient extends EventTarget {
     if (this.ws) {
       try { this.ws.close(); } catch {}
     }
+    this._markDisconnected();
     if (!this.token) return;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/v1/stream`);
     this.ws = ws;
 
     ws.addEventListener("open", () => {
+      if (this.ws !== ws) return;
       // First-message token auth (never passing secrets in WS URL)
       ws.send(JSON.stringify({ type: "auth", token: this.token }));
     });
 
     ws.addEventListener("message", (ev) => {
+      if (this.ws !== ws) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === "auth_ok") {
@@ -256,12 +261,17 @@ export class ShipClient extends EventTarget {
         this.dispatchEvent(new CustomEvent("auth-needed"));
       } else if (msg.type === "telemetry" && msg.ship_id === this.activeShipId) {
         if (msg.mode === "full" && msg.data) {
+          this.topicState.set(msg.topic, msg.data);
           this.state = { ...this.state, ...msg.data };
         } else if (msg.mode === "delta" && msg.changed) {
+          this.topicState.set(msg.topic, applyDelta(this.topicState.get(msg.topic) || {}, msg.changed));
           this.state = applyDelta(this.state, msg.changed);
         }
         this._syncAlertClass();
         this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
+        this.dispatchEvent(new CustomEvent("topic", { detail: {
+          topic: msg.topic, shipId: msg.ship_id, state: this.topicState.get(msg.topic),
+        }}));
       } else if (msg.type === "event" && msg.ship_id === this.activeShipId) {
         this.events.push(msg.event);
         if (this.events.length > 120) this.events.shift();
@@ -276,12 +286,8 @@ export class ShipClient extends EventTarget {
     });
 
     ws.addEventListener("close", () => {
-      this.connected = false;
-      this.dispatchEvent(new CustomEvent("connection", { detail: false }));
-      for (const [, p] of this._pendingCmds) {
-        p.resolve({ ok: false, error: "ws_closed" });
-      }
-      this._pendingCmds.clear();
+      if (this.ws !== ws) return;
+      this._markDisconnected();
       if (this.token) {
         this._reconnectTimer = setTimeout(() => {
           this._reconnectDelay = Math.min(4000, this._reconnectDelay * 1.5);
@@ -289,6 +295,17 @@ export class ShipClient extends EventTarget {
         }, this._reconnectDelay);
       }
     });
+  }
+
+  _markDisconnected() {
+    const wasConnected = this.connected;
+    this.connected = false;
+    this.topicState.clear();
+    for (const [, pending] of this._pendingCmds) {
+      pending.resolve({ ok: false, error: "ws_closed" });
+    }
+    this._pendingCmds.clear();
+    if (wasConnected) this.dispatchEvent(new CustomEvent("connection", { detail: false }));
   }
 
   _subscribeActive() {

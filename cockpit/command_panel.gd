@@ -166,7 +166,7 @@ func _ready() -> void:
 	cols.add_child(right_col)
 
 	right_col.add_child(_lbl("AI WATCH-OFFICERS (YIELD ON HUMAN CLAIM)", Color("8de4dd")))
-	for seat_pair in [["helm", "HELM"], ["engineering", "ENG "], ["ops", "OPS "], ["command", "CMD "]]:
+	for seat_pair in [["helm", "HELM"], ["engineering", "ENG "], ["ops", "OPS "], ["command", "CMD "], ["tactical", "TAC "]]:
 		var seat_id: String = seat_pair[0]
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
@@ -196,6 +196,8 @@ func _ready() -> void:
 		st_lbl.clip_text = true
 		row.add_child(st_lbl)
 		right_col.add_child(row)
+		if seat_id == "tactical":
+			row.hide()
 		_wo_rows[seat_id] = {"row": row, "tog": tog, "doc": doc_btn, "st": st_lbl}
 
 	_c2_slot = VBoxContainer.new()

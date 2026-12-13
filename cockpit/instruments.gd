@@ -177,7 +177,8 @@ func _header(width: float) -> void:
 	var plaque := Rect2(28, 21, 184, 60)
 	_round_panel(plaque, AMBER, 18)
 	_label("FLIGHT LAB", Vector2(43, 43), 11, Color("23253c"), true)
-	_label("HELM", Vector2(42, 68), 26, Color("141829"))
+	var station := "TACTICAL" if _local.get("station") == "tactical" else "HELM"
+	_label(station, Vector2(42, 68), 26, Color("141829"))
 	var stale: bool = _local.stale
 	var live: bool = _local.online and not stale
 	var role := str(_snapshot.get("role", "observer")).to_upper()
@@ -582,44 +583,57 @@ func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
 	var margin: Variant = ng.get("brake_margin_m")
 
 	var text := ""
+	var compact_text := ""
 	var border_col := WARNING
 	var text_col := INK
 	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.007)
 
 	if state == "CUT_READY":
 		text = "FLYING AFT · %.1f m/s  |  CUT DRIVE [SPACE]" % spd
+		compact_text = "CUT DRIVE [SPACE] · %.1f m/s" % spd
 		border_col = EMERALD
 		text_col = EMERALD
 	elif state == "BRAKING":
 		var stop_s := "%.1fs" % float(t_stop_live) if t_stop_live != null else "--"
 		text = "FLYING AFT · TAIL-FIRST BRAKING  |  %.1f m/s -> 0.0  |  STOP IN %s" % [spd, stop_s]
+		compact_text = "BRAKING · %.1f m/s · %s" % [spd, stop_s]
 		border_col = EMERALD if retro_locked else WARNING
 		text_col = INK
 	elif flying_aft:
 		var act := ("BURN %.0f%% TO STOP" % maxf(15.0, rec_thr)) if retro_locked else ("ALIGN CORAL X (%.1f°)" % ret_err)
 		text = "FLYING AFT · TAIL-FIRST COAST  |  %.1f m/s  |  %s" % [spd, act]
+		compact_text = "TAIL-FIRST COAST"
 		border_col = WARNING if not retro_locked else EMERALD
 		text_col = INK
 	elif state == "OVERSHOOT":
 		var m_str := "%+.0fm" % float(margin) if margin != null else "--"
 		text = "BRAKE MARGIN %s  |  FLIP 180° MAX RETRO OR OVERSHOOT RECOVERY" % m_str
+		compact_text = "BRAKE MARGIN %s · OVERSHOOT" % m_str
 		border_col = ALERT_RED
 		text_col = WARNING if pulse > 0.35 else INK
 	elif state == "BURN_NOW":
 		var ds_s := _fmt_dist_compact(float(d_stop)) if d_stop != null else "--"
 		text = "RETROGRADE LOCKED  |  FIRE DRIVE (%.0f%%) TO STOP IN %s" % [maxf(20.0, rec_thr), ds_s]
+		compact_text = "BRAKE NOW · STOP IN %s" % ds_s
 		border_col = EMERALD
 		text_col = EMERALD
 	elif state == "FLIP_NOW":
 		text = "FLIP WINDOW OPEN  |  ROTATE 180° TO CORAL X  |  FLIP ~%.1fs" % t_flip
+		compact_text = "FLIP WINDOW · ROTATE 180°"
 		border_col = AMBER
 		text_col = AMBER
 	else:
 		return
 
+	var drawer_x := float(_local.get("tactical_drawer_x", -1.0))
+	var draw_compact := drawer_x > 445.0
+	if draw_compact:
+		text = compact_text
 	var tw := _mono.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	var bw := minf(view.x - 120.0, tw + 28.0)
 	var bx := nose.x - bw * 0.5
+	if draw_compact:
+		bx = drawer_x - bw - 10.0
 	var by := clampf(nose.y - 126.0, 252.0, nose.y - 114.0)
 	var box := Rect2(bx, by, bw, 26.0)
 	var bg := Color(0.06, 0.03, 0.04, 0.90) if (border_col == WARNING or border_col == ALERT_RED) else PANEL

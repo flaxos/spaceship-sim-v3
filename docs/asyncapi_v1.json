@@ -57,7 +57,7 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "full"]
+                  "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "tactical", "full"]
                 }
               },
               "hz": { "type": "number", "minimum": 1, "maximum": 30, "default": 15 }
@@ -97,7 +97,7 @@
         },
         "CommandRequest": {
           "name": "cmd",
-          "summary": "Submit a typed station action (including cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm) or seat claim/release over WebSocket RPC",
+          "summary": "Submit a typed station action (including tactical, cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm) or seat claim/release over WebSocket RPC",
           "payload": {
             "type": "object",
             "required": ["type", "cmd_id", "ship_id", "action"],

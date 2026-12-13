@@ -65,6 +65,7 @@ V2_EXTRA_FIELDS = {
     "c2_order": frozenset({"target_ship", "kind"}),
     "c2_response": frozenset({"order_id", "decision"}),
     "hail_reply": frozenset({"hail_id", "choice"}),
+    "tactical": frozenset({"action", "serial"}),
     "shakedown": frozenset({"action"}),
     "cic_pin": frozenset({"action"}),
 }
@@ -298,7 +299,7 @@ def invalid_command_reason(record, version=VERSION):
             if not _valid_identity(record["action"]) or not _valid_params(record["params"]):
                 return "invalid_action"
         elif message_type == "watch_officer":
-            if not _valid_identity(record["seat"]) or record["seat"].lower() not in ("helm", "engineering", "ops", "command"):
+            if not _valid_identity(record["seat"]) or record["seat"].lower() not in ("helm", "engineering", "ops", "command", "tactical"):
                 return "invalid_seat"
             if not isinstance(record["enabled"], bool):
                 return "invalid_watch_officer"
@@ -361,6 +362,9 @@ def invalid_command_reason(record, version=VERSION):
         elif message_type == "alert_ack":
             if not _valid_identity(record["target"]):
                 return "invalid_target"
+        elif message_type == "tactical":
+            if not _valid_identity(record["action"]) or not _valid_tick(record["serial"]):
+                return "invalid_tactical_request"
         elif message_type == "shakedown":
             if record["action"] not in ("skip_gate", "replay_gate", "ack_cal", "set_mode", "hud_reset"):
                 return "invalid_shakedown_action"

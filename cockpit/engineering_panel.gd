@@ -3,6 +3,7 @@ extends PanelContainer
 const EngMeters = preload("res://eng_meters.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
+const ThermalHistory = preload("res://thermal_history.gd")
 const LOADOUT_CYCLE := ["standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack"]
 
 signal seat_toggle_requested(seat: String, claim: bool)
@@ -25,6 +26,7 @@ var _claim_btn: Button
 var _overdrive_btn: Button
 var _sys_tab_btn: Button
 var _decks_tab_btn: Button
+var _thermal_tab_btn: Button
 var _atmo_lbl: Label
 var _vent_all_btn: Button
 var _press_all_btn: Button
@@ -32,6 +34,8 @@ var _juice_btn: Button
 var _juice_footer_lbl: Label
 var _sys_body: HBoxContainer
 var _decks_body: VBoxContainer
+var _thermal_body: ScrollContainer
+var _thermal_history: Control
 var _meters: Control
 var _sparklines: Control
 var _deck_cutaway: Control
@@ -77,6 +81,12 @@ func _ready() -> void:
 	_decks_tab_btn = _btn("DECKS & DC", Color("f2ecdf"))
 	_decks_tab_btn.pressed.connect(func() -> void: set_tab("decks"))
 	top.add_child(_decks_tab_btn)
+	_thermal_tab_btn = _btn("HEAT HISTORY", Color("f2ecdf"))
+	_thermal_tab_btn.tooltip_text = "Read shared heat, cooling, and the ship’s signature event log"
+	_thermal_tab_btn.focus_mode = Control.FOCUS_ALL
+	_thermal_tab_btn.pressed.connect(func() -> void: set_tab("thermal"))
+	_thermal_tab_btn.hide()
+	top.add_child(_thermal_tab_btn)
 	_claim_btn = _btn("CLAIM ENG", Color("f2ecdf"))
 	_claim_btn.pressed.connect(func() -> void: seat_toggle_requested.emit("engineering", not _held))
 	top.add_child(_claim_btn)
@@ -465,19 +475,33 @@ func _ready() -> void:
 	_juice_footer_lbl.add_theme_color_override("font_color", Color("ffb275"))
 	_juice_footer_lbl.clip_text = true
 	_decks_body.add_child(_juice_footer_lbl)
+
+	_thermal_body = ScrollContainer.new()
+	_thermal_body.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_thermal_body.size_flags_vertical = SIZE_EXPAND_FILL
+	vbox.add_child(_thermal_body)
+	_thermal_history = ThermalHistory.new()
+	_thermal_history.size_flags_horizontal = SIZE_EXPAND_FILL
+	_thermal_body.add_child(_thermal_history)
 	set_tab(_active_tab)
 
 
 func set_tab(tab_name: String) -> void:
 	_active_tab = "decks" if tab_name == "decks" else "systems"
+	if tab_name == "thermal" and _thermal_tab_btn != null and _thermal_tab_btn.visible:
+		_active_tab = "thermal"
 	if _sys_body != null:
 		_sys_body.visible = (_active_tab == "systems")
 	if _decks_body != null:
 		_decks_body.visible = (_active_tab == "decks")
+	if _thermal_body != null:
+		_thermal_body.visible = (_active_tab == "thermal")
 	if _sys_tab_btn != null:
 		_sys_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "systems" else Color("f2ecdf"))
 	if _decks_tab_btn != null:
 		_decks_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "decks" else Color("f2ecdf"))
+	if _thermal_tab_btn != null:
+		_thermal_tab_btn.add_theme_color_override("font_color", Color("62f5a8") if _active_tab == "thermal" else Color("f2ecdf"))
 	reset_size()
 
 
@@ -490,7 +514,17 @@ func _btn(caption: String, col: Color = Color("f2ecdf")) -> Button:
 	return b
 
 
-func update_state(snapshot: Dictionary) -> void:
+func set_thermal_palette(palette: String) -> void:
+	if _thermal_history != null:
+		_thermal_history.apply_palette(palette)
+
+
+func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
+	if _thermal_history != null:
+		_thermal_history.update_state(snapshot, fresh)
+		_thermal_tab_btn.visible = _thermal_history.visible
+		if not _thermal_tab_btn.visible and _active_tab == "thermal":
+			set_tab("systems")
 	if snapshot.is_empty() or snapshot.get("v", 1) < 2:
 		return
 	if _meters != null:

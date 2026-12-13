@@ -23,7 +23,7 @@ signal view_changed(view_name: String)
 signal zoom_changed(range_m: float, is_auto: bool)
 signal expand_requested
 
-var station_preset := "HELM"  # "HELM" | "OPS" | "COMMAND" | "FULLSCREEN"
+var station_preset := "HELM"  # "HELM" | "OPS" | "TACTICAL" | "COMMAND" | "FULLSCREEN"
 var palette_mode := "DEFAULT"
 var is_fullscreen := false
 var show_vectors := true
@@ -110,7 +110,7 @@ func _ready() -> void:
 	_viewport.transparent_bg = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_viewport.size = Vector2i(int(maxf(278.0, custom_minimum_size.x)), int(maxf(152.0, custom_minimum_size.y)))
-	if is_fullscreen and DisplayServer.get_name() != "headless":
+	if (is_fullscreen or station_preset == "TACTICAL") and DisplayServer.get_name() != "headless":
 		_viewport.msaa_3d = Viewport.MSAA_2X
 	_viewport_box.add_child(_viewport)
 
@@ -184,17 +184,17 @@ func _ready() -> void:
 func configure_preset(preset: String, fullscreen_mode: bool = false) -> void:
 	station_preset = preset.to_upper()
 	is_fullscreen = fullscreen_mode
-	show_sensors = station_preset in ["OPS", "FULLSCREEN", "COMMAND"]
+	show_sensors = station_preset in ["OPS", "TACTICAL", "FULLSCREEN", "COMMAND"]
 	if station_preset == "OPS":
 		auto_scale = false
 		zoom_idx = 1  # Matches OpsMap3D 0=5km, 1=25km (default), 2=100km contract
 		smooth_zoom_m = 25_000.0
-	elif station_preset == "COMMAND":
+	elif station_preset in ["TACTICAL", "COMMAND"]:
 		auto_scale = true
 	if _hud_lbl != null:
 		_hud_lbl.visible = not is_fullscreen
 	if _viewport != null and DisplayServer.get_name() != "headless":
-		_viewport.msaa_3d = Viewport.MSAA_2X if is_fullscreen else Viewport.MSAA_DISABLED
+		_viewport.msaa_3d = Viewport.MSAA_2X if (is_fullscreen or station_preset == "TACTICAL") else Viewport.MSAA_DISABLED
 	_last_sig = ""
 	if not _last_snapshot.is_empty():
 		update_plot(_last_snapshot, selected_target_id)
@@ -1169,8 +1169,9 @@ func _refresh_hud_label(max_range: float) -> void:
 					tot_s = " · TOT T-%.1fs" % rem
 					break
 		_hud_lbl.text = "C2 HOLO · %s · %s · %s%s%s" % [z_tag, v_tag, f_tag, tot_s, pin_tag]
-	elif station_preset == "OPS":
-		_hud_lbl.text = "OPS HOLO · %s · %s · %s%s" % [z_tag, v_tag, f_tag, pin_tag]
+	elif station_preset in ["OPS", "TACTICAL"]:
+		var label := "TACTICAL HOLO" if station_preset == "TACTICAL" else "OPS HOLO"
+		_hud_lbl.text = "%s · %s · %s · %s%s" % [label, z_tag, v_tag, f_tag, pin_tag]
 	else:
 		_hud_lbl.text = "HOLO %s · %s · %s · TRK %d%s" % [z_tag, v_tag, f_tag, _visible_cnt, pin_tag]
 

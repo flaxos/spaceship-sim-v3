@@ -8,7 +8,7 @@ from ..hulls import VALID_LOADOUTS
 from ..theater import VALID_THEATER_SECTORS
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
-VALID_SEATS = frozenset({"helm", "engineering", "ops", "command"})
+VALID_SEATS = frozenset({"helm", "engineering", "ops", "command", "tactical"})
 VALID_OBJECTIVES = frozenset({
     "beacon_dwell",
     "dock_or_abort",
@@ -18,7 +18,7 @@ VALID_OBJECTIVES = frozenset({
     "fleet_coop",
     "fleet_skirmish",
     "campaign_mission",
-    "ship_shakedown",
+    "ship_shakedown", "tactical_watch",
 })
 
 
@@ -153,6 +153,9 @@ def validate_manifest(data):
     if obj["type"] == "fleet_skirmish":
         if len(ship_ids) < 2 or len(factions) < 2:
             raise ValueError("fleet_skirmish requires opposing ship factions")
+    if obj["type"] == "tactical_watch":
+        from ..operations import validate_operation
+        validate_operation(data, contact_ids)
     if obj["type"] == "ship_shakedown":
         if berth is None or obj.get("berth_id") not in contact_ids or obj.get("target_id") not in contact_ids:
             raise ValueError("ship_shakedown requires valid berth, berth_id, and target_id in contacts")

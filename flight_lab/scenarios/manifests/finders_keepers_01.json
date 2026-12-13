@@ -1,0 +1,53 @@
+{
+  "scenario_id": "finders_keepers_01",
+  "title": "Finders Keepers",
+  "seed": 65,
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command",
+    "tactical"
+  ],
+  "continuous_save": true,
+  "ship": {
+    "id": "resolute",
+    "hull_id": "heavy_tug",
+    "physics_model": "expanse_v1",
+    "position_m": [0, 0, 0],
+    "velocity_mps": [0, 0, 0],
+    "faction": "alpha"
+  },
+  "contacts": [
+    {
+      "id": "freight_08",
+      "kind": "salvage",
+      "position_m": [16, 0, 0],
+      "velocity_mps": [0, 0, 0],
+      "mass_kg": 340,
+      "emission": 1.2
+    },
+    {
+      "kind": "berth",
+      "id": "south_berth",
+      "position_m": [10, 0, 0],
+      "velocity_mps": [0, 0, 0],
+      "forward_world": [-1, 0, 0],
+      "up_world": [0, 0, 1],
+      "emission": 1.6
+    }
+  ],
+  "objective": {
+    "type": "tactical_watch",
+    "sprint": 65,
+    "watch": "dedicated",
+    "target_id": "freight_08"
+  },
+  "berth": {
+    "id": "south_berth",
+    "position_m": [10, 0, 0],
+    "velocity_mps": [0, 0, 0],
+    "forward_world": [-1, 0, 0],
+    "up_world": [0, 0, 1]
+  }
+}

@@ -2,11 +2,13 @@
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
 import { mountShell } from "../shell.js";
+import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "command", "alerts"]);
-mountShell(client, "command");
+const client = new ShipClient(["summary", "command", "alerts", "tactical"]);
+const shell = mountShell(client, "command");
 const root = document.getElementById("workspace");
+root.append(createTacticalWatch(client, "command", shell));
 
 const seatBadge = el("span", { className: "pill muted", textContent: "CMD: OPEN" });
 const hailBox = el("div", { style: "display:grid;gap:8px;" });

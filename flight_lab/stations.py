@@ -15,6 +15,7 @@ class StationManager:
         self.solo_mode = solo_mode
         self.join_token = join_token
         self.seats = {seat: None for seat in self.enabled_seats}
+        self.grants = dict.fromkeys(self.enabled_seats, 0)
         self.command_overrides = {"engineering": False, "ops": False}
         self.authenticated = shared_authenticated if shared_authenticated is not None else set()
         self.sequences = shared_sequences if shared_sequences is not None else {}
@@ -28,6 +29,16 @@ class StationManager:
 
     def held_seats(self, session):
         return [seat for seat, holder in self.seats.items() if holder == session]
+
+    def _queue_tactical(self, session, msg, ack, actions):
+        held = self.held_seats(session)
+        if not held:
+            ack["reason"] = "unowned"
+            return
+        ack.update(status="accepted", reason="tactical")
+        actions.append({"kind": "tactical", "session": session, "seq": msg["seq"],
+                        "action": msg["action"], "serial": msg["serial"],
+                        "grants": {seat: self.grants[seat] for seat in held}})
 
     def can_set_eng_policy(self, session):
         if "engineering" not in self.seats:
@@ -278,6 +289,10 @@ class StationManager:
                 actions.append({"kind": "lobby_ready", "session": session, "seq": msg["seq"], "ready": bool(msg["ready"])})
                 continue
 
+            if kind == "tactical":
+                self._queue_tactical(session, msg, ack, actions)
+                continue
+
             if kind == "shakedown":
                 ack.update(status="accepted", reason="shakedown")
                 actions.append({
@@ -412,6 +427,7 @@ class StationManager:
             elif not self.solo_mode and self.held_seats(session):
                 ack["reason"] = "already_seated"
             else:
+                self.grants[seat] += 1
                 self.seats[seat] = session
                 if seat in self.command_overrides:
                     self.command_overrides[seat] = False
@@ -432,6 +448,7 @@ class StationManager:
                 for old_seat in list(self.held_seats(session)):
                     if old_seat != seat:
                         vacate_seat(old_seat, "released")
+                self.grants[seat] += 1
                 self.seats[seat] = session
                 if seat in self.command_overrides:
                     self.command_overrides[seat] = False
@@ -466,8 +483,11 @@ class StationManager:
             offer = self.handoff_offers.get(seat)
             if not offer or offer[1] != session or self.seats[seat] != offer[0]:
                 ack["reason"] = "no_handoff_offer"
+            elif not self.solo_mode and self.held_seats(session):
+                ack["reason"] = "already_seated"
             else:
                 self.handoff_offers.pop(seat, None)
+                self.grants[seat] += 1
                 self.seats[seat] = session
                 if seat in self.command_overrides:
                     self.command_overrides[seat] = False
@@ -612,6 +632,15 @@ class StationManager:
             else:
                 ack.update(status="accepted", reason="hail_reply")
                 actions.append({"kind": "hail_reply", "session": session, "seq": msg["seq"], "seat": allowed_seat, **params})
+            return
+
+        if cmd_kind == "tactical":
+            self._queue_tactical(session, dict(msg, **params), ack, actions)
+            return
+
+        if cmd_kind == "tactical_status":
+            ack.update(status="accepted", reason="shipos")
+            actions.append({"kind": "tactical_status", "session": session, "seq": msg["seq"]})
             return
 
         if cmd_kind == "shakedown":

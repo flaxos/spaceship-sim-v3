@@ -68,12 +68,15 @@ VALID_SCOPES = frozenset({
     "seat:engineering",
     "seat:ops",
     "seat:command",
+    "seat:tactical",
     "seat:cut",
     "hardware",
     "admin",
 })
 
 SECTION_KEYS: dict[str, tuple[str, ...]] = {
+    "tactical": ("tick", "revision", "epoch", "ship_id", "seat_owners", "enabled_seats",
+                 "solo_mode", "tactical"),
     "summary": (
         "tick", "revision", "epoch", "fixture", "ship_id", "hull_id", "role_class",
         "bridge_class", "bridge_shutter_closed", "cam_wall_mode", "optics_status",
@@ -190,6 +193,7 @@ ACTION_REQUIRED_SCOPE: dict[str, str] = {
     "loadout": "seat:engineering",
     "ops": "seat:ops",
     "command": "seat:command",
+    "tactical": "seat:tactical",
     "c2_order": "seat:command",
     "hail_reply": "seat:command",
     "watch_officer": "seat:command",
@@ -211,6 +215,7 @@ PAGE_ROUTES = {
     "/ops": "ops.html",
     "/helm": "helm.html",
     "/command": "command.html",
+    "/tactical": "tactical.html",
     "/studio": "studio.html",
 }
 
@@ -232,7 +237,7 @@ def _scope_satisfies(scopes: frozenset[str], required: str, *, action_kind: str 
     if required == "seat:cut":
         return ("seat:cut" in scopes) or ("seat:helm" in scopes)
     if required == "shipos:exec":
-        return bool(scopes & {"shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command"})
+        return bool(scopes & {"shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command", "seat:tactical"})
     if required == "seat:engineering" and action_kind == "engineering" and (action_payload or {}).get("action") in ("inject_juice", "bridge_shutter", "cam_wall_mode"):
         return bool(scopes & {"seat:engineering", "seat:helm", "seat:ops", "seat:command", "hardware"})
     if action_kind in ("hail_reply", "c2_response") and bool(scopes & {"seat:command", "seat:ops", "seat:helm"}):
@@ -760,6 +765,17 @@ class ShipApiGateway:
             await link.close()
         self.telemetry_links.clear()
 
+    def _section_for(self, token_rec, ship_id, snap, topic):
+        view = extract_section(snap, topic)
+        if topic == "tactical":
+            link = self.control_links.get((token_rec.principal_id, ship_id))
+            view["control_session"] = link.session if link and link.connected else None
+        return view
+
+    def _watch_scope(self, ship_id):
+        card = self.ship_snapshots[ship_id].get("tactical") or {}
+        return "seat:" + card.get("owner", "tactical")
+
     def _on_ship_snapshot(self, snap: dict[str, Any]) -> None:
         sid = str(snap.get("ship_id", "lab_ship"))
         self.ship_snapshots[sid] = copy.deepcopy(snap)
@@ -839,7 +855,7 @@ class ShipApiGateway:
                         sub.last_sent_at = now
                         for topic in list(sub.topics):
                             try:
-                                cur_sec = extract_section(snap, topic)
+                                cur_sec = self._section_for(ws.token_rec, sid, snap, topic)
                             except KeyError:
                                 continue
                             prev_sec = sub.last_state.get(topic)
@@ -1089,7 +1105,7 @@ class ShipApiGateway:
                 await self._send_json(writer, 400, {"error": str(err)}, "Bad Request")
                 return
             host_hdr = headers.get("host") or f"{self.bound_host}:{self.bound_port}"
-            route = f"/{station}" if station in ("term", "engineering", "ops", "helm", "command", "studio") else "/"
+            route = f"/{station}" if station in ("term", "engineering", "ops", "helm", "command", "tactical", "studio") else "/"
             ship_q = f"&ship={sorted(pin_rec.ships)[0]}" if "*" not in pin_rec.ships and pin_rec.ships else ""
             pair_url = f"http://{host_hdr}{route}?pin={pin_rec.pin}{ship_q}"
             await self._send_json(
@@ -1176,7 +1192,7 @@ class ShipApiGateway:
                         if sname not in SECTION_KEYS and sname != "full":
                             await self._send_json(writer, 400, {"error": f"unknown_section:{sname}"}, "Bad Request")
                             return
-                        out["sections"][sname] = extract_section(snap, sname)
+                        out["sections"][sname] = self._section_for(token_rec, ship_id, snap, sname)
                     await self._send_json(writer, 200, out)
                     return
                 await self._send_json(writer, 200, snap)
@@ -1187,13 +1203,13 @@ class ShipApiGateway:
                 if sec_name not in SECTION_KEYS and sec_name != "full":
                     await self._send_json(writer, 404, {"error": f"unknown_section:{sec_name}"}, "Not Found")
                     return
-                await self._send_json(writer, 200, extract_section(snap, sec_name))
+                await self._send_json(writer, 200, self._section_for(token_rec, ship_id, snap, sec_name))
                 return
 
             if method == "POST" and len(tail) == 3 and tail[0] == "seats" and tail[2] in ("claim", "release"):
                 seat = tail[1].lower()
                 act_kind = tail[2]
-                if seat not in ("helm", "engineering", "ops", "command"):
+                if seat not in ("helm", "engineering", "ops", "command", "tactical"):
                     await self._send_json(writer, 400, {"error": "invalid_seat"}, "Bad Request")
                     return
                 if not _scope_satisfies(token_rec.scopes, f"seat:{seat}"):
@@ -1267,6 +1283,10 @@ class ShipApiGateway:
             target_seat = str(parsed_params.get("seat", "")).lower()
             if not _scope_satisfies(token_rec.scopes, f"seat:{target_seat}"):
                 return 403, {"ok": False, "error": "forbidden_scope", "required": f"seat:{target_seat}"}
+        elif parsed_kind == "tactical":
+            required = self._watch_scope(ship_id)
+            if not _scope_satisfies(token_rec.scopes, required):
+                return 403, {"ok": False, "error": "forbidden_scope", "required": required}
         elif parsed_kind == "cut":
             if not _scope_satisfies(token_rec.scopes, "seat:cut"):
                 return 403, {"ok": False, "error": "forbidden_scope", "required": "seat:cut"}
@@ -1288,6 +1308,10 @@ class ShipApiGateway:
         if kind in ("claim", "release"):
             seat = str(fields.get("seat", "")).lower()
             req_scope = f"seat:{seat}"
+        elif kind == "tactical":
+            req_scope = self._watch_scope(ship_id)
+            if set(fields) - {"action", "serial", "cmd_id"}:
+                return 400, {"ok": False, "error": "invalid_tactical_request"}
         else:
             req_scope = ACTION_REQUIRED_SCOPE.get(kind)
             if req_scope is None:

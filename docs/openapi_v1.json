@@ -52,7 +52,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["observer", "shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command", "seat:cut", "hardware", "admin"]
+              "enum": ["observer", "shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command", "seat:tactical", "seat:cut", "hardware", "admin"]
             }
           },
           "rate_limit_hz": { "type": "number" },
@@ -67,7 +67,7 @@
           "label": { "type": "string" },
           "ships": { "type": "array", "items": { "type": "string" } },
           "scopes": { "type": "array", "items": { "type": "string" } },
-          "station": { "type": "string", "enum": ["", "term", "engineering", "ops", "helm", "command", "studio"] },
+          "station": { "type": "string", "enum": ["", "term", "engineering", "ops", "helm", "command", "tactical", "studio"] },
           "rate_limit_hz": { "type": "number", "minimum": 1, "maximum": 30 },
           "ttl_s": { "type": "number", "minimum": 15, "maximum": 3600 }
         }
@@ -108,7 +108,7 @@
           "id": { "type": "string", "description": "Unique pin identifier (e.g. pin_1)" },
           "kind": { "type": "string", "enum": ["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"] },
           "label": { "type": "string", "maxLength": 24 },
-          "seat": { "type": "string", "enum": ["helm", "engineering", "ops", "command"] },
+          "seat": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] },
           "tick": { "type": "integer" },
           "target_id": { "type": ["string", "null"] },
           "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
@@ -280,7 +280,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "full"]
+              "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "tactical", "full"]
             }
           }
         ],
@@ -293,7 +293,7 @@
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command"] } }
+          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
         ],
         "responses": {
           "200": { "description": "Authoritative seat claim ack", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandResult" } } } },
@@ -307,14 +307,14 @@
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command"] } }
+          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
         ],
         "responses": { "200": { "description": "Authoritative release ack" }, "403": { "description": "Forbidden" } }
       }
     },
     "/api/v1/ships/{ship_id}/actions": {
       "post": {
-        "summary": "Submit a typed Wire v=3 ship command intention (including cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm; never writes sim state directly)",
+        "summary": "Submit a typed Wire v=3 ship command intention (including tactical, cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm; never writes sim state directly)",
         "security": [{ "bearerAuth": [] }],
         "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {

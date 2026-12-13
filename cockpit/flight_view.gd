@@ -13,6 +13,7 @@ const BridgeRigFactory = preload("res://bridge_rig_factory.gd")
 const SyntheticCamWall = preload("res://synthetic_cam_wall.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
 const OpsPanel = preload("res://ops_panel.gd")
+const TacticalPanel = preload("res://tactical_panel.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 
 var instruments: Control
@@ -82,6 +83,7 @@ var _stick_yoke: Node3D
 var _throttle_bar_mat: StandardMaterial3D
 var _eng_screen_panel: Control
 var _ops_screen_panel: Control
+var _tactical_screen_panel: Control
 var _shipos_screen_panel: Control
 var _eng_screen_mat: StandardMaterial3D
 var _ops_screen_mat: StandardMaterial3D
@@ -393,8 +395,15 @@ func update_monitors(snapshot: Dictionary) -> void:
 		_ops_screen_mat.albedo_color = Color.WHITE if hud_online else Color(0.09, 0.09, 0.12)
 	if _eng_screen_panel != null:
 		_eng_screen_panel.update_state(snapshot)
+	var show_tactical := snapshot.get("tactical") is Dictionary
+	if _tactical_screen_panel != null:
+		_tactical_screen_panel.visible = show_tactical
+		if show_tactical:
+			_tactical_screen_panel.update_state(snapshot)
 	if _ops_screen_panel != null:
-		_ops_screen_panel.update_state(snapshot)
+		_ops_screen_panel.visible = not show_tactical
+		if not show_tactical:
+			_ops_screen_panel.update_state(snapshot)
 	if _shipos_screen_panel != null:
 		_shipos_screen_panel.update_state(snapshot)
 	for vp in _monitor_viewports:
@@ -1268,6 +1277,10 @@ func _ops_screen_setup(parent: Node3D) -> void:
 	_ops_screen_panel = OpsPanel.new()
 	_ops_screen_mat = _mount_viewport_screen(parent, _ops_screen_panel, Vector2i(720, 424),
 		Vector2(0.38, 0.24), Vector3(0.48, -0.43, -0.78), Vector3(-0.55, -0.24, 0.0))
+	_tactical_screen_panel = TacticalPanel.new()
+	_tactical_screen_panel.monitor_only = true
+	_ops_screen_panel.get_parent().add_child(_tactical_screen_panel)
+	_tactical_screen_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
 func _mount_viewport_screen(parent: Node3D, panel: Control, px_size: Vector2i, quad_size: Vector2,
