@@ -4,7 +4,7 @@
 
 **Contract:** [DECISIONS.md](DECISIONS.md) `ADR-072` · Bridges Phases 14–15 ([Sprints 59–66](TACTICAL_OPERATIONS_MASTER_DESIGN.md)) directly into live 3D Newtonian flight, `DrydockHangar` outfitting, `sector_sandbox_v2`, and the Godot + Web Cockpit stations.
 
-**Status:** Active implementation sprint
+**Status:** Implemented & clean-commit verified on `3f93dd0`; Human UAT, Physical Hardware & Astra review pending
 
 ---
 
