@@ -26,7 +26,7 @@ const PALETTES := {
 		"accent_green": "#62f5a8",
 		"danger": "#fd826b",
 		"alert_red": "#ff3b30",
-		"glass_alpha": 0.84,
+		"glass_alpha": 0.91,
 	},
 	"HIGH_CONTRAST": {
 		"bg_void": "#000000",
@@ -48,7 +48,7 @@ const PALETTES := {
 		"accent_green": "#5eff9c",
 		"danger": "#ff4c4c",
 		"alert_red": "#ff2424",
-		"glass_alpha": 0.92,
+		"glass_alpha": 0.95,
 	},
 	"TRITANOPIA": {
 		"bg_void": "#04060d",
@@ -70,7 +70,7 @@ const PALETTES := {
 		"accent_green": "#58e8b8",
 		"danger": "#ff3d7f",
 		"alert_red": "#ff266b",
-		"glass_alpha": 0.86,
+		"glass_alpha": 0.92,
 	},
 }
 

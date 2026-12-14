@@ -1,6 +1,7 @@
 // /helm — Auxiliary Helm Astrogation, Navball, Braking Ladder, Bridge/Wall, Course Plotter, CIC Pins & Guarded MASTER CUT
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { bridgeClassLabel, camWallLabel, contactLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
@@ -39,7 +40,7 @@ const plotInfo = el("div", { className: "mono", style: "font-size:11px;color:var
 const dockCanvas = el("canvas", { className: "hud-canvas", width: "260", height: "210", style: "max-inline-size:260px;margin-inline:auto;" });
 const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "Docking readings pending");
 
-const bridgeStatus = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "BRIDGE: MEDIUM_DECK · OPTICS: NOMINAL");
+const bridgeStatus = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "Flight Deck · Optics nominal");
 const shutterBtn = el("button", {
   type: "button",
   className: "btn amber",
@@ -169,7 +170,7 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
   el("section", { className: "panel accent-teal" },
     el("div", { className: "panel-head" },
       el("div", { className: "panel-title-wrap" },
-        el("h3", { className: "panel-title", textContent: "BRIDGE ARCHITECTURE, SHUTTERS & SYNTHETIC CAM WALL" }),
+        el("h3", { className: "panel-title", textContent: "BRIDGE SHUTTERS & EXTERNAL CAMERAS" }),
         createToggletip("bridge_wall")
       )
     ),
@@ -248,7 +249,7 @@ function renderState(s) {
 
   const pc = s.plotted_course;
   if (pc && pc.valid) {
-    plotInfo.textContent = `PLOT READY -> ${pc.target_id || "COORD"} · dV ${Math.round(pc.est_dv_mps || 0)} m/s · ETA ${Math.round(pc.est_time_s || 0)}s · FUEL ${Number(pc.est_fuel_kg || 0).toFixed(1)} kg`;
+    plotInfo.textContent = `PLOT READY -> ${pc.target_id ? contactLabel(pc.target_id) : "COORD"} · dV ${Math.round(pc.est_dv_mps || 0)} m/s · ETA ${Math.round(pc.est_time_s || 0)}s · FUEL ${Number(pc.est_fuel_kg || 0).toFixed(1)} kg`;
   } else {
     plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · ETA: ${s.eta_s != null ? `${Math.round(s.eta_s)}s` : "—"}`;
   }
@@ -258,7 +259,8 @@ function renderState(s) {
   const shut = Boolean(s.bridge_shutter_closed);
   const opt = String(s.optics_status || "NOMINAL").toUpperCase();
   const wmode = String(s.cam_wall_mode || "FWD_OPTICAL").toUpperCase();
-  bridgeStatus.textContent = `${bcls} · SHUTTER: ${bcls === "LARGE_CIC" ? "SEALED BUNKER" : (bcls === "SMALL_CANOPY" ? "NONE (CANOPY)" : (shut ? "CLOSED (OLED)" : "OPEN"))} · OPTICS: ${opt} · WALL: ${wmode}`;
+  const shutterState = bcls === "LARGE_CIC" ? "Windowless CIC" : (bcls === "SMALL_CANOPY" ? "No shutters" : (shut ? "Closed (Cam Wall)" : "Open"));
+  bridgeStatus.textContent = `${bridgeClassLabel(bcls)} · Shutters: ${shutterState} · Optics: ${opt} · Feed: ${camWallLabel(wmode)}`;
   shutterBtn.disabled = bcls !== "MEDIUM_DECK";
   shutterBtn.textContent = shut ? "OPEN SHUTTERS" : "CLOSE SHUTTERS";
   for (const [mode, btn] of Object.entries(wallBtns)) {
@@ -287,7 +289,7 @@ function renderState(s) {
         onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
       })
     );
-  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE CIC PINS — DROP FROM OPS, COMMAND, HELM OR GODOT 3D HOLOTABLE" })]));
+  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE CIC PINS — DROP FROM OPS, COMMAND, HELM OR 3D HOLOTABLE" })]));
 
   drawDockScope(s);
 }

@@ -20,7 +20,7 @@ const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
 
 const CAMPAIGN_LIST := [
 	["campaign_m01", "Act I · M1 · Shakedown on Three Thrusters"],
-	["campaign_m02", "Act I · M2 · Blackout at Tycho Dock"],
+	["campaign_m02", "Act I · M2 · Blackout at Foundry Dock"],
 	["campaign_m03", "Act I · M3 · The Ice Hauler's Debt"],
 	["campaign_m04", "Act II · M4 · Silent Freight"],
 	["campaign_m05", "Act II · M5 · Ash on Pallas"],
@@ -45,7 +45,7 @@ const SKIRMISH_LIST := [
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
 	["belt_theater_01", "Belt Theater · 5-Sector Gate Network"],
 	["fleet_coop_01", "Squadron Co-op · Vanguard & Mule Tug"],
-	["skirmish_pvp_01", "2-Ship PvP · Rocinante vs OPFOR"],
+	["skirmish_pvp_01", "2-Ship Skirmish · Escort Corvette vs Raider"],
 	["squadron_2v2_01", "Fleet Battle · 2v2 Multi-Crew Skirmish"],
 ]
 
@@ -307,7 +307,7 @@ func _ready() -> void:
 	tools_r.add_theme_constant_override("separation", 6)
 	right_v.add_child(tools_r)
 	tools_r.add_child(_mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull"))
-	_reset_outfit_btn = _mk_btn("DEF HULL", func() -> void:
+	_reset_outfit_btn = _mk_btn("DEFAULT HULL", func() -> void:
 		_custom_outfit = false
 		_selected_loadout = "standard"
 		_refresh_summary()

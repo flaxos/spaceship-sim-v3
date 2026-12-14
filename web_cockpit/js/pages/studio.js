@@ -1,6 +1,7 @@
 // /studio — Drag-and-Drop Custom MFD & Telemetry Wallboard Composer (ADR-049 / Sprint 51 Phase 11 Parity)
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { bridgeClassLabel, camWallLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createToggletip } from "../tooltips.js";
 
@@ -263,7 +264,7 @@ function buildWidgetBody(w) {
     return { node: r, update: (s) => r.updateSnapshot(s) };
   }
   if (w.kind === "bridge") {
-    const statusLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "BRIDGE: MEDIUM_DECK · OPTICS: NOMINAL");
+    const statusLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "Flight Deck · Optics nominal");
     const shutBtn = el("button", {
       type: "button",
       className: "btn amber",
@@ -292,7 +293,7 @@ function buildWidgetBody(w) {
         const shut = Boolean(s.bridge_shutter_closed);
         const opt = String(s.optics_status || "NOMINAL").toUpperCase();
         const wm = String(s.cam_wall_mode || "FWD_OPTICAL").toUpperCase();
-        statusLine.textContent = `${bcls} · SHUTTER ${bcls === "LARGE_CIC" ? "SEALED" : (shut ? "CLOSED" : "OPEN")} · OPT ${opt} · ${wm}`;
+        statusLine.textContent = `${bridgeClassLabel(bcls)} · Shutters ${bcls === "LARGE_CIC" ? "Windowless" : (shut ? "Closed" : "Open")} · Optics ${opt} · ${camWallLabel(wm)}`;
         shutBtn.disabled = bcls !== "MEDIUM_DECK";
         shutBtn.textContent = shut ? "OPEN SHUTTERS" : "CLOSE SHUTTERS";
         for (const [m, b] of Object.entries(modeBtns)) {

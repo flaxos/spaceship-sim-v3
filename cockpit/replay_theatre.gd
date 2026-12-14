@@ -86,7 +86,7 @@ func _ready() -> void:
 	vbox.add_child(top)
 
 	var title := Label.new()
-	title.text = "REPLAY STUDIO 2.0"
+	title.text = "FLIGHT REPLAY STUDIO"
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	title.add_theme_font_size_override("font_size", 11)
 	top.add_child(title)
@@ -103,14 +103,14 @@ func _ready() -> void:
 	_cam_btn = _mk_btn("CAM: CHASE", func() -> void: cycle_camera_preset(), "camera_eye")
 	top.add_child(_cam_btn)
 
-	_vision_btn = _mk_btn("FOW", func() -> void: toggle_vision_mode(), "vision_fow")
+	_vision_btn = _mk_btn("SENSOR VIEW", func() -> void: toggle_vision_mode(), "vision_fow")
 	top.add_child(_vision_btn)
 
 	_ship_btn = _mk_btn("SHIP", func() -> void: cycle_subject())
 	top.add_child(_ship_btn)
 
-	top.add_child(_mk_btn("< EVT", func() -> void: jump_prev_bookmark()))
-	top.add_child(_mk_btn("EVT >", func() -> void: jump_next_bookmark()))
+	top.add_child(_mk_btn("< EVENT", func() -> void: jump_prev_bookmark()))
+	top.add_child(_mk_btn("EVENT >", func() -> void: jump_next_bookmark()))
 
 	_photo_btn = _mk_btn("[H] PHOTO", func() -> void: toggle_photo_mode())
 	top.add_child(_photo_btn)
@@ -311,7 +311,7 @@ func toggle_photo_mode() -> void:
 func toggle_vision_mode() -> void:
 	truth_mode = not truth_mode
 	if _vision_btn != null:
-		_vision_btn.text = "TRUE" if truth_mode else "FOW"
+		_vision_btn.text = "OMNISCIENT" if truth_mode else "SENSOR VIEW"
 		_vision_btn.icon = ExpanseTheme.icon("vision_true" if truth_mode else "vision_fow", 0.54)
 	_sync_bookmark_visibility()
 	_render_current()

@@ -18,7 +18,7 @@ const LAVENDER := Color("b3a1de")
 const WARNING := Color("fd826b")
 const EMERALD := Color("62f5a8")
 const ALERT_RED := Color("ff3b30")
-const PANEL := Color(0.028, 0.048, 0.090, 0.86)
+const PANEL := Color(0.016, 0.028, 0.056, 0.94)
 
 var camera: Camera3D
 var declutter_mode := "FULL"
@@ -70,7 +70,14 @@ func _contact_detail_rect(view: Vector2) -> Rect2:
 	# The default lesson ribbon already carries range and relative speed. V restores the details.
 	if _training() and declutter_mode != "FULL":
 		return Rect2()
-	var box_w := clampf(246.0 * (1.0 + maxf(0.0, ui_font_scale - 1.0) * 0.42), 246.0, 294.0) if view.x >= 1100.0 else 246.0
+	if bool(_local.get("fullscreen_holo_open", false)):
+		return Rect2()
+	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
+	if comp_rect.has_area():
+		return Rect2()
+	var boost := _vp_boost(view.x)
+	var base_w := 274.0 if view.x >= 1600.0 else 246.0
+	var box_w := clampf(base_w * (1.0 + maxf(0.0, ui_font_scale - 1.0) * 0.42), base_w, 336.0) if view.x >= 1100.0 else 246.0
 	var base_right := view.x - (324.0 if view.x >= 1100.0 else 28.0)
 	var plot_rect: Rect2 = _local.get("helm_plot_rect", Rect2())
 	if plot_rect.has_area():
@@ -81,10 +88,14 @@ func _contact_detail_rect(view: Vector2) -> Rect2:
 		var bar_rect: Rect2 = _local.get("shakedown_bar_rect", Rect2())
 		var min_y := (bar_rect.end.y + 6.0) if bar_rect.has_area() else (shakedown_strip_bottom_y(view.x) + 34.0)
 		y = maxf(194.0, min_y) # Keep the lesson strip and the buttons below it clear.
-	var hdr_h := float(_measure(_mono, "TGT", _scaled_size(11)).height)
-	var row_h := float(_measure(_mono, "CPA", _scaled_size(10)).height)
-	var box_h := ceilf(maxf(62.0, 14.0 + hdr_h + row_h * 2.0 + 6.0))
-	return Rect2(x, y, box_w, box_h)
+	var hdr_h := float(_measure(_mono, "TGT", _scaled_size(12 + boost)).height)
+	var row_h := float(_measure(_mono, "CPA", _scaled_size(11 + boost)).height)
+	var box_h := ceilf(maxf(66.0, 14.0 + hdr_h + row_h * 2.0 + 8.0))
+	var rect := Rect2(x, y, box_w, box_h)
+	var rd: Rect2 = _local.get("right_drawer_rect", Rect2())
+	if rd.has_area() and rect.intersects(rd.grow(4.0)):
+		return Rect2()
+	return rect
 
 
 func shakedown_strip_bottom_y(width: float) -> float:
@@ -118,7 +129,12 @@ func _draw() -> void:
 	if _font == null or _local.is_empty():
 		return
 	var view := get_viewport_rect().size
-	var dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
+	var holo_open := bool(_local.get("fullscreen_holo_open", false))
+	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
+	var full_dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
+	var use_compact_comp_ribbon := comp_rect.has_area() and declutter_mode == "FULL" and comp_rect.end.y > (view.y - full_dash_h - 26.0 - 4.0)
+	var eff_declutter := "TACTICAL" if use_compact_comp_ribbon else declutter_mode
+	var dash_h := LayoutRails.dashboard_height_for(view, eff_declutter)
 	var dashboard_y := view.y - dash_h - 26.0
 	var hud_online: bool = _snapshot.get("hud_bus_online", true)
 	var tier := _hud_tier()
@@ -126,8 +142,9 @@ func _draw() -> void:
 	_draw_g_stress_vignette(view)
 	_header(view.x)
 	if hud_online:
-		_sight(view, dashboard_y)
-		if declutter_mode == "FULL":
+		if not holo_open and not comp_rect.has_area():
+			_sight(view, dashboard_y)
+		if eff_declutter == "FULL":
 			var panel_width := (view.x - 82.0) / 3.0
 			if tier >= 3:
 				_drive_panel(Vector2(28, dashboard_y), panel_width)
@@ -136,7 +153,7 @@ func _draw() -> void:
 				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "Introduced during main-drive practice")
 				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "Introduced during main-drive practice")
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
-		elif declutter_mode == "TACTICAL":
+		elif eff_declutter == "TACTICAL":
 			_draw_tactical_ribbon(view, dashboard_y)
 		elif _training():
 			_lesson_line(_training_readings()[0] + "    V · More readings", Vector2(30, view.y - 46), view.x - 60, 13, TEAL)
@@ -421,7 +438,7 @@ func _header(width: float) -> void:
 	var badge_pad_x := 12.0
 	var badge_pad_y := 5.0
 	var badge_max_h := maxf(34.0, dock_top - 4.0 - 16.0)
-	var badge_sz := _fit_size(_mono, marker, 14, badge_avail_w - badge_pad_x * 2.0, 9)
+	var badge_sz := _fit_size(_mono, marker, 14 + _vp_boost(width), badge_avail_w - badge_pad_x * 2.0, 9)
 	var badge_m := _measure(_mono, marker, badge_sz)
 	while badge_sz > 9 and float(badge_m.height) + badge_pad_y * 2.0 > badge_max_h:
 		badge_sz -= 1
@@ -437,50 +454,61 @@ func _header(width: float) -> void:
 	hud_rects["status_badge_font_size"] = badge_sz
 
 	var shk := _shakedown_dict()
+	var holo_open := bool(_local.get("fullscreen_holo_open", false))
+	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
+	var rd: Rect2 = _local.get("right_drawer_rect", Rect2())
 	var action: String = _local.action
 	if _snapshot.get("fleet_ids", []).size() > 1:
 		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]
 		action = ship_tag + action
-	if shk.is_empty() and (not training or not onboarding_tips) and not action.is_empty():
+	if shk.is_empty() and (not training or not onboarding_tips) and not action.is_empty() and not holo_open:
 		var act_left := (dock_rect.end.x + 10.0) if dock_rect.has_area() else (plaque.end.x + 12.0)
 		var act_avail := (width - 28.0) - act_left
 		if act_avail >= 120.0:
 			var act_pad_x := 8.0
-			var act_sz := _fit_size(_mono, action, 12, act_avail - act_pad_x * 2.0, 9)
+			var act_sz := _fit_size(_mono, action, 12 + (_vp_boost(width) / 2), act_avail - act_pad_x * 2.0, 9)
 			var act_m := _measure(_mono, action, act_sz)
 			var act_w := ceilf(minf(act_avail, float(act_m.width) + act_pad_x * 2.0))
 			var act_h := ceilf(maxf(22.0, float(act_m.height) + 6.0))
 			var act_y := (dock_rect.position.y + (dock_rect.size.y - act_h) * 0.5) if dock_rect.has_area() else maxf(badge_rect.end.y + 6.0, 62.0)
 			act_y = maxf(badge_rect.end.y + 4.0, act_y)
+			if comp_rect.has_area() and act_y + act_h > comp_rect.position.y - 4.0:
+				act_y = maxf(badge_rect.end.y + 3.0, comp_rect.position.y - act_h - 4.0)
 			var act_rect := Rect2(width - 28.0 - act_w, act_y, act_w, act_h)
-			_round_panel(act_rect, PANEL, 6)
-			_draw_exact(_mono, action, Vector2(act_rect.position.x + act_pad_x, _baseline_in_rect(act_rect, act_m)), act_sz, INK, act_rect.size.x - act_pad_x * 2.0)
-			hud_rects["action_line"] = act_rect
-		elif action != "PILOT INPUT LIVE" and not _snapshot.get("finished", false) and _snapshot.get("assist_mode", "MANUAL") == "MANUAL":
+			if not comp_rect.has_area() or not act_rect.intersects(comp_rect):
+				_round_panel(act_rect, PANEL, 6)
+				_draw_exact(_mono, action, Vector2(act_rect.position.x + act_pad_x, _baseline_in_rect(act_rect, act_m)), act_sz, INK, act_rect.size.x - act_pad_x * 2.0)
+				hud_rects["action_line"] = act_rect
+		elif not comp_rect.has_area() and action != "PILOT INPUT LIVE" and not _snapshot.get("finished", false) and _snapshot.get("assist_mode", "MANUAL") == "MANUAL":
 			var nav_r: Rect2 = _local.get("helm_nav_rect", Rect2())
 			var plot_r: Rect2 = _local.get("helm_plot_rect", Rect2())
 			var cl := maxf(28.0, (nav_r.end.x + 10.0) if nav_r.has_area() else 28.0)
 			var cr := minf(width - 28.0, (plot_r.position.x - 10.0) if plot_r.has_area() else (width - 28.0))
-			var c_avail := maxf(180.0, cr - cl)
-			var act_sz := _fit_size(_mono, action, 11, c_avail - 20.0, 9)
-			var act_m := _measure(_mono, action, act_sz)
-			var act_w := ceilf(minf(c_avail, float(act_m.width) + 20.0))
-			var act_h := ceilf(maxf(24.0, float(act_m.height) + 8.0))
-			var act_x := clampf(width * 0.5 - act_w * 0.5, cl, maxf(cl, cr - act_w))
-			var act_rect := Rect2(act_x, maxf(96.0, dock_bottom + 6.0), act_w, act_h)
-			_round_panel(act_rect, PANEL, 8)
-			_draw_exact(_mono, action, Vector2(act_rect.position.x + 10.0, _baseline_in_rect(act_rect, act_m)), act_sz, AMBER, act_rect.size.x - 20.0)
-			hud_rects["action_line"] = act_rect
+			if rd.has_area():
+				cr = minf(cr, rd.position.x - 10.0)
+			var c_avail := cr - cl
+			if c_avail >= 160.0:
+				var act_sz := _fit_size(_mono, action, 11, c_avail - 20.0, 9)
+				var act_m := _measure(_mono, action, act_sz)
+				var act_w := ceilf(minf(c_avail, float(act_m.width) + 20.0))
+				var act_h := ceilf(maxf(24.0, float(act_m.height) + 8.0))
+				var act_x := clampf(width * 0.5 - act_w * 0.5, cl, maxf(cl, cr - act_w))
+				var act_rect := Rect2(act_x, maxf(96.0, dock_bottom + 6.0), act_w, act_h)
+				_round_panel(act_rect, PANEL, 8)
+				_draw_exact(_mono, action, Vector2(act_rect.position.x + 10.0, _baseline_in_rect(act_rect, act_m)), act_sz, AMBER, act_rect.size.x - 20.0)
+				hud_rects["action_line"] = act_rect
 
 	var top_banner_y := maxf(97.0, dock_bottom + 7.0)
-	if _snapshot.get("finished", false):
+	if holo_open or comp_rect.has_area():
+		pass
+	elif _snapshot.get("finished", false):
 		var outcome := str(_snapshot.get("outcome", "APPROACH COMPLETE"))
 		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else "MISSION · %s" % outcome
 		if not shk.is_empty():
 			var statuses: Dictionary = shk.get("statuses", {})
 			var passed := statuses.values().count("CERTIFIED")
 			banner = "Shakedown · %d of %d passed" % [passed, shk.get("gate_count", 12)]
-		var ban_sz := _fit_size(_mono, banner, 15, width - 96.0, 11)
+		var ban_sz := _fit_size(_mono, banner, 15 + _vp_boost(width), width - 96.0, 11)
 		var ban_m := _measure(_mono, banner, ban_sz)
 		var banner_width := ceilf(maxf(244.0, float(ban_m.width) + 36.0))
 		var banner_h := ceilf(maxf(34.0, float(ban_m.height) + 12.0))
@@ -497,7 +525,7 @@ func _header(width: float) -> void:
 				float(debrief.get("drive_temp_k", 300.0)),
 				float(debrief.get("sim_time_s", float(debrief.get("finish_tick", 0)) / 60.0)),
 			]
-			var d_sz := _fit_size(_mono, dtext, 11, width - 96.0, 9)
+			var d_sz := _fit_size(_mono, dtext, 11 + (_vp_boost(width) / 2), width - 96.0, 9)
 			var d_m := _measure(_mono, dtext, d_sz)
 			var d_w := ceilf(float(d_m.width) + 20.0)
 			var d_h := ceilf(maxf(20.0, float(d_m.height) + 6.0))
@@ -509,30 +537,37 @@ func _header(width: float) -> void:
 		if not _local.get("lesson_panel_open", false):
 			_draw_shakedown_strip(width, shk)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL" and not (_snapshot.get("fixture") == "tutorial_01" and onboarding_tips):
-		var assist_label := "ASSIST · %s (%s) -> %s" % [
-			ReadoutLabels.text(_snapshot.get("assist_mode", "")),
-			ReadoutLabels.text(_snapshot.get("assist_phase", "")),
-			ReadoutLabels.text(_snapshot.get("target_id", "")),
-		]
-		var eta: Variant = _snapshot.get("eta_s")
-		if eta != null:
-			assist_label += " · ETA %.0fs" % float(eta)
 		var nav_r: Rect2 = _local.get("helm_nav_rect", Rect2())
 		var plot_r: Rect2 = _local.get("helm_plot_rect", Rect2())
 		var left_lim := maxf(28.0, (nav_r.end.x + 10.0) if nav_r.has_area() else 28.0)
 		var right_lim := minf(width - 28.0, (plot_r.position.x - 10.0) if plot_r.has_area() else (width - 28.0))
-		var avail_w := maxf(240.0, right_lim - left_lim)
-		var as_sz := _fit_size(_mono, assist_label, 12, avail_w - 28.0, 9)
-		var as_m := _measure(_mono, assist_label, as_sz)
-		var as_w := ceilf(minf(avail_w, float(as_m.width) + 28.0))
-		var as_h := ceilf(maxf(26.0, float(as_m.height) + 8.0))
-		var ax := clampf(width * 0.5 - as_w * 0.5, left_lim, maxf(left_lim, right_lim - as_w))
-		var as_rect := Rect2(ax, top_banner_y, as_w, as_h)
-		_round_panel(as_rect, PANEL, 10)
-		_draw_exact(_mono, assist_label, Vector2(ax + 14.0, _baseline_in_rect(as_rect, as_m)), as_sz, TEAL, as_w - 28.0)
-		hud_rects["assist_banner"] = as_rect
-		hud_rects["assist_banner_text"] = Rect2(ax + 14.0, as_rect.position.y + (as_rect.size.y - float(as_m.height)) * 0.5, float(as_m.width), float(as_m.height))
-		hud_rects["critical_prompt"] = as_rect
+		if rd.has_area():
+			right_lim = minf(right_lim, rd.position.x - 10.0)
+		var avail_w := right_lim - left_lim
+		if avail_w >= 170.0:
+			var mode_s := ReadoutLabels.text(_snapshot.get("assist_mode", ""))
+			var phase_s := ReadoutLabels.text(_snapshot.get("assist_phase", ""))
+			var tgt_s := ReadoutLabels.contact_name(_snapshot.get("target_id", ""))
+			var eta: Variant = _snapshot.get("eta_s")
+			var eta_s := " · ETA %.0fs" % float(eta) if eta != null else ""
+			var assist_label := "ASSIST · %s (%s) -> %s%s" % [mode_s, phase_s, tgt_s, eta_s]
+			if avail_w < 300.0:
+				assist_label = "ASSIST · %s -> %s" % [mode_s, tgt_s]
+			elif avail_w < 420.0:
+				assist_label = "ASSIST · %s -> %s%s" % [mode_s, tgt_s, eta_s]
+			var as_sz := _fit_size(_mono, assist_label, 13 + _vp_boost(width), avail_w - 28.0, 9)
+			var as_m := _measure(_mono, assist_label, as_sz)
+			var as_w := ceilf(minf(avail_w, float(as_m.width) + 28.0))
+			var as_h := ceilf(maxf(28.0, float(as_m.height) + 9.0))
+			var ax := clampf(width * 0.5 - as_w * 0.5, left_lim, maxf(left_lim, right_lim - as_w))
+			var as_rect := Rect2(ax, top_banner_y, as_w, as_h)
+			_round_panel(as_rect, PANEL, 10)
+			var te_c := _remap_color(TEAL)
+			draw_rect(as_rect, Color(te_c.r, te_c.g, te_c.b, 0.72), false, 1.4)
+			_draw_exact(_mono, assist_label, Vector2(ax + 14.0, _baseline_in_rect(as_rect, as_m)), as_sz, TEAL, as_w - 28.0)
+			hud_rects["assist_banner"] = as_rect
+			hud_rects["assist_banner_text"] = Rect2(ax + 14.0, as_rect.position.y + (as_rect.size.y - float(as_m.height)) * 0.5, float(as_m.width), float(as_m.height))
+			hud_rects["critical_prompt"] = as_rect
 	elif _snapshot.get("fixture") == "tutorial_01" and _snapshot.get("hud_bus_online", true) and onboarding_tips:
 		_draw_tutorial_callout(width)
 	if show_compass:
@@ -631,9 +666,23 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var tier := _sight_tier()
 	var training := _training()
 	var shk := _shakedown_dict()
+	var rd: Rect2 = _local.get("right_drawer_rect", Rect2())
+	var sight_blocked := rd.has_area() and rd.position.x < nose.x + 115.0
 	if tier < 1:
-		draw_arc(nose, 8.0, 0.0, TAU, 24, Color(0.55, 0.65, 0.78, 0.25), 1.0, true)
-		draw_circle(nose, 2.0, Color(0.85, 0.88, 0.94, 0.55), true, -1, true)
+		if not sight_blocked:
+			draw_arc(nose, 8.0, 0.0, TAU, 24, Color(0.55, 0.65, 0.78, 0.25), 1.0, true)
+			draw_circle(nose, 2.0, Color(0.85, 0.88, 0.94, 0.55), true, -1, true)
+		return
+	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
+	var ship_vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
+	var gravs: Array = _snapshot.get("gravity_sources", [])
+	var tracks: Dictionary = _snapshot.get("tracks", {})
+	if sight_blocked:
+		if declutter_mode != "MINIMAL" and tier >= 4:
+			var details_b := _contact_detail_rect(view)
+			if details_b.has_area():
+				_draw_target_cpa(details_b, ship_pos, ship_vel, tracks)
+			_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
 		return
 	var soft := Color(0.72, 0.77, 0.84, 0.58)
 	draw_arc(nose, 22.0, 0.0, TAU, 48, soft, 1.0, true)
@@ -654,17 +703,14 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			var bore_err := float(_snapshot.get("boresight_err_deg", 0.0))
 			wpn_col = TEAL if aligned else AMBER
 			draw_arc(nose, 10.0, 0.0, TAU, 24, wpn_col, 1.4, true)
-			wpn_txt = "FIXED RAIL (0° GMB) · %s %.1f° · %d  |  TRP %d" % ["BORE LOCK" if aligned else "RCS AIM NOSE", bore_err, ammo, trp_ammo]
+			wpn_txt = "RAIL 0° · %s %.1f° · %d  |  TORP %d" % ["BORE LOCK" if aligned else "AIM NOSE", bore_err, ammo, trp_ammo]
 		else:
-			wpn_txt = "FIXED RAIL (0° GMB) · %d SLUGS  |  TRP %d" % [ammo, trp_ammo]
-		var wpn_sz := mini(_fit_size(_mono, wpn_txt, 10, 310.0, 9), 12)
-		var wpn_m := _measure(_mono, wpn_txt, wpn_sz)
-		_draw_exact(_mono, wpn_txt, nose + Vector2(-float(wpn_m.width) * 0.5, 70.0), wpn_sz, wpn_col)
+			wpn_txt = "RAIL 0° · %d SLUGS  |  TORP %d" % [ammo, trp_ammo]
+		var wpn_y := minf(dashboard_y - 34.0, nose.y + 114.0)
+		var wpn_r := _draw_pill_label(wpn_txt, Vector2(nose.x, wpn_y), 10 + (_vp_boost(view.x) / 2), wpn_col, true, 360.0)
+		hud_rects["weapon_status_pill"] = wpn_r
 	if _pose.is_empty() or tier < 2:
 		return
-	var ship_pos := _to_vec3(_snapshot.get("position_m", [0.0, 0.0, 0.0]))
-	var ship_vel := _to_vec3(_snapshot.get("velocity_mps", [0.0, 0.0, 0.0]))
-	var gravs: Array = _snapshot.get("gravity_sources", [])
 	var pad_l := 258.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var marker_top := 128.0 if shk.is_empty() else 204.0
@@ -713,7 +759,6 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		draw_circle(nose + Vector2(lat, 0.0), 4.0, box_color)
 		if shk.is_empty():
 			_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
-	var tracks: Dictionary = _snapshot.get("tracks", {})
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	var beacon_id := str(_snapshot.get("beacon_id", ""))
 	var lost_x := 258.0 if view.x >= 1100.0 else 140.0
@@ -724,7 +769,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			var kind := str(tr.get("kind", ""))
 			if not shk.is_empty() and str(tid) == beacon_id:
 				continue # The lesson destination already has a labelled marker.
-			var contact := ReadoutLabels.text(tid) if training else str(tid).to_upper()
+			var contact := ReadoutLabels.text(tid) if training else ReadoutLabels.contact_name(tid)
 			if kind in ["ship", "hostile", "salvage", "berth"]:
 				if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
 					if (kind in ["ship", "hostile", "salvage"]) and lost_y <= 290.0:
@@ -863,7 +908,7 @@ func _draw_flight_ladder_and_arcs(nose: Vector2, show_arcs: bool = true) -> void
 		draw_arc(nose, arc_r, l_start, lerpf(l_start, l_end, deliv), 24, t_col, 3.4, true)
 	var req_a := lerpf(l_start, l_end, req)
 	draw_circle(nose + Vector2(cos(req_a), sin(req_a)) * arc_r, 3.2, _remap_color(INK))
-	_label("THR %3.0f%%" % [deliv * 100.0], nose + Vector2(-arc_r - 48.0, 4.0), 9, AMBER, true)
+	_draw_pill_label("THR %3.0f%%" % [deliv * 100.0], nose + Vector2(-arc_r - 36.0, 0.0), 10, AMBER, true)
 
 	# Right radial thermal arc (bottom-right PI*0.28 up to top-right -PI*0.28)
 	var r_start := PI * 0.28
@@ -872,7 +917,7 @@ func _draw_flight_ladder_and_arcs(nose: Vector2, show_arcs: bool = true) -> void
 	if heat_f > 0.01:
 		var h_col := _remap_color(WARNING if temp_k >= warn_k else (AMBER if heat_f > 0.45 else TEAL))
 		draw_arc(nose, arc_r, lerpf(r_start, r_end, heat_f), r_start, 24, h_col, 3.4, true)
-	_label("%3.0fK" % temp_k, nose + Vector2(arc_r + 8.0, 4.0), 9, WARNING if temp_k >= warn_k else TEAL, true)
+	_draw_pill_label("%3.0fK" % temp_k, nose + Vector2(arc_r + 28.0, 0.0), 10, WARNING if temp_k >= warn_k else TEAL, true)
 
 
 func _fmt_dist_compact(m: float) -> String:
@@ -997,7 +1042,7 @@ func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
 
 	var bar_h := 136.0
 	var bar_w := 8.0
-	var bar_x := nose.x - 208.0
+	var bar_x := nose.x - (228.0 if view.x >= 1200.0 else 208.0)
 	var bar_y := nose.y - bar_h * 0.5
 	var bar_rect := Rect2(bar_x, bar_y, bar_w, bar_h)
 
@@ -1007,7 +1052,7 @@ func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
 	var rng_frac := clampf(range_m / maxf(1.0, scale_max), 0.02, 1.0)
 	var fill_col := ALERT_RED if margin < 0.0 else (AMBER if margin <= maxf(40.0, d_stop * 0.25) else EMERALD)
 
-	draw_rect(bar_rect, Color(0.05, 0.08, 0.14, 0.88), true)
+	draw_rect(bar_rect, Color(0.05, 0.08, 0.14, 0.94), true)
 	draw_rect(bar_rect, _remap_color(APERTURE), false, 1.0)
 	var fill_h := bar_h * stop_frac
 	draw_rect(Rect2(bar_x + 1.0, bar_y + bar_h - fill_h, bar_w - 2.0, fill_h), _remap_color(fill_col), true)
@@ -1019,21 +1064,22 @@ func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
 	var stop_y := bar_y + bar_h - fill_h
 	draw_line(Vector2(bar_x - 4.0, stop_y), Vector2(bar_x + bar_w + 4.0, stop_y), _remap_color(fill_col), 1.6)
 
-	var lx := bar_x - 86.0
+	var lx := bar_x - 94.0
 	if _training():
-		lesson_markers["braking_ladder"] = Rect2(lx - 8, bar_y - 8, 116, bar_h + 28)
-		_label("Range %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 11.0), 10, INK, true)
-		_label("Stop %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y + 4.0, bar_y + 26.0, bar_y + bar_h - 14.0)), 10, fill_col, true)
-		_label("Room %s" % _fmt_dist_compact(margin), Vector2(lx, bar_y + bar_h + 14.0), 10, fill_col, true)
+		lesson_markers["braking_ladder"] = Rect2(lx - 8, bar_y - 8, 122, bar_h + 28)
+		_draw_pill_label("Range %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 4.0), 10, INK, false)
+		_draw_pill_label("Stop %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y - 2.0, bar_y + 24.0, bar_y + bar_h - 16.0)), 10, fill_col, false)
+		_draw_pill_label("Room %s" % _fmt_dist_compact(margin), Vector2(lx, bar_y + bar_h + 12.0), 10, fill_col, false)
 		return
-	_label("RNG %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 11.0), 10, INK, true)
-	_label("STOP %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y + 4.0, bar_y + 26.0, bar_y + bar_h - 14.0)), 10, fill_col, true)
+	var lad_sz := 10 + (_vp_boost(view.x) / 2)
+	_draw_pill_label("RNG %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 4.0), lad_sz, INK, false)
+	_draw_pill_label("STOP %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y - 2.0, bar_y + 24.0, bar_y + bar_h - 16.0)), lad_sz, fill_col, false)
 	var mrg_sign := "+" if margin >= 0.0 else ""
-	_label("%s%s MRG" % [mrg_sign, _fmt_dist_compact(margin)], Vector2(lx, bar_y + bar_h + 14.0), 10, fill_col, true)
+	var mrg_r := _draw_pill_label("%s%s MRG" % [mrg_sign, _fmt_dist_compact(margin)], Vector2(lx, bar_y + bar_h + 12.0), lad_sz, fill_col, false)
 	if flying_aft and rec_thr > 1.0:
-		_label("BRN %.0f%%" % rec_thr, Vector2(bar_x + 13.0, bar_y + bar_h - 4.0), 9, AMBER, true)
+		_draw_pill_label("BRN %.0f%%" % rec_thr, Vector2(lx, mrg_r.end.y + 10.0), lad_sz, AMBER, false)
 	elif t_to_flip != null and float(t_to_flip) > 0.5 and float(t_to_flip) < 600.0:
-		_label("FLP %.0fs" % float(t_to_flip), Vector2(bar_x + 13.0, bar_y + bar_h - 4.0), 9, AMBER, true)
+		_draw_pill_label("FLIP %.0fs" % float(t_to_flip), Vector2(lx, mrg_r.end.y + 10.0), lad_sz, AMBER, false)
 
 
 func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector3) -> void:
@@ -1101,11 +1147,17 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			origin.y = maxf(origin.y, bar_r.end.y + 8.0)
 	var x_in := origin.x
 	var details := _contact_detail_rect(view)
-	var max_alert_w := 310.0 if ui_font_scale <= 1.05 else minf(420.0, maxf(310.0, (details.position.x - x_in - 14.0) if details.has_area() else (view.x - x_in - 48.0)))
+	var rd: Rect2 = _local.get("right_drawer_rect", Rect2())
+	var boost := _vp_boost(view.x)
+	var right_bound := (rd.position.x - 10.0) if rd.has_area() else ((details.position.x - 14.0) if details.has_area() else (view.x - 48.0))
+	var base_alert_w := 356.0 if view.x >= 1600.0 else 310.0
+	var max_alert_w := clampf(right_bound - x_in, 168.0, maxf(base_alert_w, 460.0 if view.x >= 1600.0 else 420.0))
+	if rd.has_area():
+		max_alert_w = maxf(160.0, rd.position.x - x_in - 10.0)
 	var alerts: Variant = _snapshot.get("alerts")
 	var y_al := origin.y
 	var alert_boxes: Array[Rect2] = []
-	if alerts is Array:
+	if alerts is Array and (not rd.has_area() or rd.position.x - x_in >= 170.0):
 		var unread: Array = []
 		for a in alerts:
 			if a is Dictionary and not bool(a.get("acked", false)):
@@ -1118,28 +1170,32 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var sev := str(al.get("severity", "INFO")).to_upper()
 			var col := WARNING if sev in ["WARNING", "CRITICAL", "ERROR"] else AMBER
 			var cap := _alert_caption(al)
-			var al_sz := _fit_size(_mono, cap, 10, max_alert_w - 16.0, 9)
+			var base_al_sz := (11 + boost) if i == 0 else (10 + (boost / 2))
+			var al_sz := _fit_size(_mono, cap, base_al_sz, max_alert_w - 18.0, 9)
 			var al_m := _measure(_mono, cap, al_sz)
-			var al_w := ceilf(clampf(float(al_m.width) + 18.0, 310.0, max_alert_w))
-			var al_h := ceilf(maxf(22.0, float(al_m.height) + 7.0))
+			var al_w := ceilf(clampf(float(al_m.width) + 20.0, minf(base_alert_w, max_alert_w), max_alert_w))
+			var al_h := ceilf(maxf(24.0 if i == 0 else 22.0, float(al_m.height) + 8.0))
 			var al_rect := Rect2(x_in, y_al, al_w, al_h)
 			_round_panel(al_rect, PANEL, 6)
-			_draw_exact(_mono, cap, Vector2(x_in + 8.0, _baseline_in_rect(al_rect, al_m)), al_sz, col, al_w - 16.0)
+			if i == 0:
+				var ac_b := _remap_color(col)
+				draw_rect(al_rect, Color(ac_b.r, ac_b.g, ac_b.b, 0.85), false, 1.5)
+			_draw_exact(_mono, cap, Vector2(x_in + 9.0, _baseline_in_rect(al_rect, al_m)), al_sz, col, al_w - 18.0)
 			alert_boxes.push_back(al_rect)
-			y_al += al_h + 4.0
+			y_al += al_h + 5.0
 	if not alert_boxes.is_empty():
 		hud_rects["alerts"] = alert_boxes
 	var dom := _dominant_gravity_source(ship_pos, gravs)
-	if not dom.is_empty():
+	if not dom.is_empty() and (not rd.has_area() or rd.position.x - x_in >= 170.0):
 		var gp := _to_vec3(dom.get("position_m", [0.0, 0.0, 0.0]))
 		var r_v := ship_pos - gp
 		var r_m := r_v.length()
 		var rad_m := float(dom.get("radius_m", 1.0))
 		if r_m <= rad_m * 1.35 and r_v.dot(ship_vel) < -2.0:
 			var alt_txt := "LOW ALT %.0fm · RADIAL SINK" % maxf(0.0, r_m - rad_m)
-			var alt_sz := _fit_size(_mono, alt_txt, 10, max_alert_w - 16.0, 9)
+			var alt_sz := _fit_size(_mono, alt_txt, 10 + (boost / 2), max_alert_w - 16.0, 9)
 			var alt_m := _measure(_mono, alt_txt, alt_sz)
-			var alt_w := ceilf(clampf(float(alt_m.width) + 18.0, 260.0, max_alert_w))
+			var alt_w := ceilf(clampf(float(alt_m.width) + 18.0, minf(260.0, max_alert_w), max_alert_w))
 			var alt_h := ceilf(maxf(22.0, float(alt_m.height) + 7.0))
 			var alt_rect := Rect2(x_in, y_al, alt_w, alt_h)
 			_round_panel(alt_rect, PANEL, 6)
@@ -1152,44 +1208,69 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		var bw := details.size.x
 		var by := details.end.y + (6.0 if view.x >= 1100.0 else 8.0)
 		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"], ["optics_cam", "OP"]]
-		var sub_sz := _fit_size(_mono, "DA", 10, (bw - 16.0) / float(pairs.size()) - 3.0, 9)
-		var sub_m := _measure(_mono, "DA", sub_sz)
-		var sub_h := ceilf(maxf(24.0, float(sub_m.height) + 8.0))
-		var sub_rect := Rect2(bx, by, bw, sub_h)
-		_round_panel(sub_rect, PANEL, 6)
-		hud_rects["subsystems_strip"] = sub_rect
-		var step_x := (bw - 16.0) / float(pairs.size())
-		var sub_base_y := _baseline_in_rect(sub_rect, sub_m)
-		for idx_p in range(pairs.size()):
-			var pair: Array = pairs[idx_p]
-			var st := str(subs.get(pair[0], {}).get("status", "NOMINAL"))
-			var scol := WARNING if st in ["OFFLINE", "DESTROYED"] else (AMBER if st == "DEGRADED" else TEAL)
-			_draw_exact(_mono, pair[1], Vector2(bx + 8.0 + float(idx_p) * step_x, sub_base_y), sub_sz, scol)
+		var all_subs_nominal := true
+		for pair in pairs:
+			if str(subs.get(pair[0], {}).get("status", "NOMINAL")) != "NOMINAL":
+				all_subs_nominal = false
+				break
 		var comps_v: Variant = _snapshot.get("compartments")
-		var py := sub_rect.end.y + 4.0
-		if comps_v is Dictionary and not comps_v.is_empty():
-			var astatus := str(comps_v.get("atmo_status", "PRESSURIZED"))
-			var fcnt := int(comps_v.get("fire_count", 0))
-			var bcnt := int(comps_v.get("breach_count", 0))
-			var vcnt := int(comps_v.get("vacuum_count", 0))
-			var acol := WARNING if (fcnt > 0 or bcnt > 0) else (Color("7ce8ff") if vcnt > 0 else TEAL)
-			var atxt := "ATMO %s" % astatus if astatus in ["PRESSURIZED", "VACUUM"] else "%s (%dV/%dF)" % [astatus, vcnt, fcnt]
-			var doses := int(_snapshot.get("juice_doses", 3))
-			var j_act := bool(_snapshot.get("juice_active", false))
-			var stim := float(_snapshot.get("stim_load", 0.0))
-			var eff_g := float(_snapshot.get("effective_max_safe_g", 1.5))
-			var jtxt := "JCE %.1fG*" % eff_g if j_act else ("STIM %.0f%%" % [stim * 100.0] if stim >= 0.45 else "JCE %d" % doses)
-			var jcol := WARNING if stim >= 0.72 else (Color("62f5a8") if j_act else AMBER)
-			var atmo_sz := _fit_size(_mono, atxt + "  " + jtxt, 10, bw - 16.0, 9)
-			var atmo_m := _measure(_mono, atxt, atmo_sz)
-			var j_m := _measure(_mono, jtxt, atmo_sz)
-			var atmo_h := ceilf(maxf(22.0, maxf(float(atmo_m.height), float(j_m.height)) + 7.0))
-			var atmo_rect := Rect2(bx, py, bw, atmo_h)
-			_round_panel(atmo_rect, PANEL, 6)
-			hud_rects["atmo_strip"] = atmo_rect
-			_draw_exact(_mono, atxt, Vector2(bx + 8.0, _baseline_in_rect(atmo_rect, atmo_m)), atmo_sz, acol)
-			_draw_exact(_mono, jtxt, Vector2(atmo_rect.end.x - 8.0 - float(j_m.width), _baseline_in_rect(atmo_rect, j_m)), atmo_sz, jcol)
-			py = atmo_rect.end.y + 4.0
+		var has_comps: bool = comps_v is Dictionary and not (comps_v as Dictionary).is_empty()
+		var astatus := str((comps_v as Dictionary).get("atmo_status", "PRESSURIZED")) if has_comps else "PRESSURIZED"
+		var fcnt := int((comps_v as Dictionary).get("fire_count", 0)) if has_comps else 0
+		var bcnt := int((comps_v as Dictionary).get("breach_count", 0)) if has_comps else 0
+		var vcnt := int((comps_v as Dictionary).get("vacuum_count", 0)) if has_comps else 0
+		var doses := int(_snapshot.get("juice_doses", 3))
+		var j_act := bool(_snapshot.get("juice_active", false))
+		var stim := float(_snapshot.get("stim_load", 0.0))
+		var eff_g := float(_snapshot.get("effective_max_safe_g", 1.5))
+		var all_atmo_nominal := (astatus == "PRESSURIZED" and fcnt == 0 and bcnt == 0 and vcnt == 0 and not j_act and stim < 0.45)
+
+		# Sprint 70 compact viewport collapse: demote all-nominal subsystem + atmosphere rows into one clean pill at 1280x760;
+		# automatically expands immediately on any fault, vacuum, fire, high stim, or wide 1080p viewport.
+		var py := by
+		if view.x < 1500.0 and all_subs_nominal and all_atmo_nominal:
+			var c_left := "SYS NOMINAL · ATMO OK"
+			var c_right := "JCE %d" % doses
+			var c_sz := _fit_size(_mono, c_left + "  " + c_right, 10, bw - 16.0, 9)
+			var cl_m := _measure(_mono, c_left, c_sz)
+			var cr_m := _measure(_mono, c_right, c_sz)
+			var c_h := ceilf(maxf(23.0, maxf(float(cl_m.height), float(cr_m.height)) + 7.0))
+			var c_rect := Rect2(bx, by, bw, c_h)
+			_round_panel(c_rect, PANEL, 6)
+			hud_rects["compact_status_pill"] = c_rect
+			_draw_exact(_mono, c_left, Vector2(bx + 8.0, _baseline_in_rect(c_rect, cl_m)), c_sz, TEAL)
+			_draw_exact(_mono, c_right, Vector2(c_rect.end.x - 8.0 - float(cr_m.width), _baseline_in_rect(c_rect, cr_m)), c_sz, AMBER)
+			py = c_rect.end.y + 4.0
+		else:
+			var sub_sz := _fit_size(_mono, "DA", 10 + (boost / 2), (bw - 16.0) / float(pairs.size()) - 3.0, 9)
+			var sub_m := _measure(_mono, "DA", sub_sz)
+			var sub_h := ceilf(maxf(24.0, float(sub_m.height) + 8.0))
+			var sub_rect := Rect2(bx, by, bw, sub_h)
+			_round_panel(sub_rect, PANEL, 6)
+			hud_rects["subsystems_strip"] = sub_rect
+			var step_x := (bw - 16.0) / float(pairs.size())
+			var sub_base_y := _baseline_in_rect(sub_rect, sub_m)
+			for idx_p in range(pairs.size()):
+				var pair: Array = pairs[idx_p]
+				var st := str(subs.get(pair[0], {}).get("status", "NOMINAL"))
+				var scol := WARNING if st in ["OFFLINE", "DESTROYED"] else (AMBER if st == "DEGRADED" else TEAL)
+				_draw_exact(_mono, pair[1], Vector2(bx + 8.0 + float(idx_p) * step_x, sub_base_y), sub_sz, scol)
+			py = sub_rect.end.y + 4.0
+			if has_comps:
+				var acol := WARNING if (fcnt > 0 or bcnt > 0) else (Color("7ce8ff") if vcnt > 0 else TEAL)
+				var atxt := "ATMO %s" % astatus if astatus in ["PRESSURIZED", "VACUUM"] else "%s (%dV/%dF)" % [astatus, vcnt, fcnt]
+				var jtxt := "JCE %.1fG*" % eff_g if j_act else ("STIM %.0f%%" % [stim * 100.0] if stim >= 0.45 else "JCE %d" % doses)
+				var jcol := WARNING if stim >= 0.72 else (Color("62f5a8") if j_act else AMBER)
+				var atmo_sz := _fit_size(_mono, atxt + "  " + jtxt, 10 + (boost / 2), bw - 16.0, 9)
+				var atmo_m := _measure(_mono, atxt, atmo_sz)
+				var j_m := _measure(_mono, jtxt, atmo_sz)
+				var atmo_h := ceilf(maxf(22.0, maxf(float(atmo_m.height), float(j_m.height)) + 7.0))
+				var atmo_rect := Rect2(bx, py, bw, atmo_h)
+				_round_panel(atmo_rect, PANEL, 6)
+				hud_rects["atmo_strip"] = atmo_rect
+				_draw_exact(_mono, atxt, Vector2(bx + 8.0, _baseline_in_rect(atmo_rect, atmo_m)), atmo_sz, acol)
+				_draw_exact(_mono, jtxt, Vector2(atmo_rect.end.x - 8.0 - float(j_m.width), _baseline_in_rect(atmo_rect, j_m)), atmo_sz, jcol)
+				py = atmo_rect.end.y + 4.0
 		var blind := bool(_snapshot.get("pdc_blind_arc", false))
 		var jam_on := bool(_snapshot.get("jammer_active", false))
 		var iff_m := str(_snapshot.get("iff_mode", "COALITION"))
@@ -1263,14 +1344,15 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 		line3 = "Nearest pass %.0f m in %.0f s" % [d_cpa, t_cpa]
 		c3 = WARNING if risk == "CRITICAL" else LAVENDER
 	else:
-		line1 = "TGT %s · %s" % [tid.to_upper(), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m]
+		line1 = "TGT %s · %s" % [ReadoutLabels.contact_name(tid), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m]
 		line2 = "VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls]
 		line3 = "CPA %.0fm %s%s" % [d_cpa, "IN %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)", " · RISK" if risk == "CRITICAL" else ""]
 		c3 = ALERT_RED if risk == "CRITICAL" else (AMBER if risk == "CAUTION" else LAVENDER)
+	var boost := _vp_boost(get_viewport_rect().size.x)
 	var inner_w := box.size.x - 18.0
-	var s1 := _fit_size(_mono, line1, 11, inner_w, 9)
-	var s2 := _fit_size(_mono, line2, 10, inner_w, 9)
-	var s3 := _fit_size(_mono, line3, 10, inner_w, 9)
+	var s1 := _fit_size(_mono, line1, 12 + boost, inner_w, 9)
+	var s2 := _fit_size(_mono, line2, 11 + boost, inner_w, 9)
+	var s3 := _fit_size(_mono, line3, 11 + boost, inner_w, 9)
 	var m1 := _measure(_mono, line1, s1)
 	var m2 := _measure(_mono, line2, s2)
 	var m3 := _measure(_mono, line3, s3)
@@ -2019,6 +2101,23 @@ func set_ui_scale(scale_val: float) -> void:
 
 func _scaled_size(font_size: int) -> int:
 	return maxi(8, int(round(float(font_size) * ui_font_scale)))
+
+
+func _vp_boost(view_w: float) -> int:
+	return 2 if view_w >= 1600.0 else 0
+
+
+func _draw_pill_label(content: String, anchor: Vector2, base_size: int, color: Color, centered: bool = false, max_w: float = 260.0) -> Rect2:
+	var eff_sz := mini(_fit_size(_mono, content, base_size, max_w - 12.0, 9), 15)
+	var m := _measure(_mono, content, eff_sz)
+	var pw := ceilf(minf(max_w, float(m.width) + 12.0))
+	var ph := ceilf(maxf(16.0, float(m.height) + 4.0))
+	var px := (anchor.x - pw * 0.5) if centered else anchor.x
+	var py := anchor.y - ph * 0.5
+	var r := Rect2(px, py, pw, ph)
+	_round_panel(r, PANEL, 4)
+	_draw_exact(_mono, content, Vector2(r.position.x + 6.0, _baseline_in_rect(r, m)), eff_sz, color, pw - 12.0)
+	return r
 
 
 func _fit_size(font: Font, content: String, base_size: int, max_width: float, min_size: int = 8) -> int:

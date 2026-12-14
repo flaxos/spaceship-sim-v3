@@ -4,6 +4,7 @@ const EngMeters = preload("res://eng_meters.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
 const ThermalHistory = preload("res://thermal_history.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 const LOADOUT_CYCLE := [
 	"standard", "aux_fuel_tank", "cargo_pod", "jammer_pod", "heavy_rail", "torp_salvo_rack",
 	"rocket_pod", "guided_missile_rack", "smart_torp_bay", "gimbal_rail",
@@ -410,7 +411,7 @@ func _ready() -> void:
 		["magazine", "MAGAZINE", "Ordnance · Crew 1"],
 		["cargo_bay", "CARGO BAY", "RCS Quad (CS) · Crew 1"],
 		["engineering", "ENGINEERING", "Reactor/Rad (-30% Patch in VAC)"],
-		["drive_bay", "DRIVE BAY", "Epstein Drives A/B"],
+		["drive_bay", "DRIVE BAY", "Fusion Drives A/B"],
 	]:
 		var cid: String = spec[0]
 		var card_panel := PanelContainer.new()

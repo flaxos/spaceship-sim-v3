@@ -1,5 +1,6 @@
 // Shared Expanse Glass CIC Topbar, Toasts, and Native <dialog> QR/PIN Pairing Console
 import { el, getPalette, setPalette } from "./ship_client.js";
+import { bridgeClassLabel, formatMissionClock } from "./labels.js";
 import { initTooltips } from "./tooltips.js";
 
 const STATIONS = [
@@ -27,7 +28,7 @@ export function mountShell(client, activeStationId) {
   client.addEventListener("toast", (ev) => showToast(ev.detail.text, ev.detail.kind));
 
   // Brand Plaque
-  const brand = el("a", { href: "/", className: "brand-plaque", textContent: "MCRN · CIC WEB" });
+  const brand = el("a", { href: "/", className: "brand-plaque", textContent: "CIC · BRIDGE" });
 
   // Station Links
   const nav = el("nav", { className: "station-nav", "aria-label": "Ship stations" });
@@ -196,12 +197,13 @@ export function mountShell(client, activeStationId) {
     const bcls = String(s.bridge_class || "").toUpperCase();
     const optSt = String(s.optics_status || "NOMINAL").toUpperCase();
     if (bcls) {
-      const shortCls = bcls === "LARGE_CIC" ? "LARGE CIC" : (bcls === "SMALL_CANOPY" ? "CANOPY" : (s.bridge_shutter_closed ? "DECK [SHUTTER]" : "MED DECK"));
-      bridgePill.textContent = optSt !== "NOMINAL" ? `${shortCls} · OPT:${optSt}` : shortCls;
+      const baseCls = bridgeClassLabel(bcls);
+      const shortCls = (bcls === "MEDIUM_DECK" && s.bridge_shutter_closed) ? `${baseCls} [Shutter]` : baseCls;
+      bridgePill.textContent = optSt !== "NOMINAL" ? `${shortCls} · Optics ${optSt}` : shortCls;
       bridgePill.className = (optSt === "OFFLINE" || optSt === "DESTROYED") ? "pill danger" : (optSt === "DEGRADED" || s.bridge_shutter_closed ? "pill warn" : "pill");
     }
     const cond = String(s.alert_condition || "GREEN").toUpperCase();
-    condPill.textContent = `COND ${cond} · T${String(s.tick || 0).padStart(5, "0")}`;
+    condPill.textContent = `COND ${cond} · ${formatMissionClock(s.tick)}`;
     condPill.className = cond === "RED" ? "pill danger" : cond === "YELLOW" ? "pill warn" : "pill ok";
   });
 

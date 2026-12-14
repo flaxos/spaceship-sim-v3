@@ -146,13 +146,13 @@ func _ready() -> void:
 	night.tonemap_exposure = 1.05
 	night.glow_enabled = true
 	night.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-	night.glow_hdr_threshold = 1.10
-	night.glow_intensity = 0.62
-	night.glow_bloom = 0.24
-	night.set_glow_level(1, 0.45)
-	night.set_glow_level(2, 0.70)
-	night.set_glow_level(3, 0.55)
-	night.set_glow_level(4, 0.25)
+	night.glow_hdr_threshold = 1.26
+	night.glow_intensity = 0.40
+	night.glow_bloom = 0.14
+	night.set_glow_level(1, 0.32)
+	night.set_glow_level(2, 0.52)
+	night.set_glow_level(3, 0.38)
+	night.set_glow_level(4, 0.18)
 	_world_env.environment = night
 	_cam_attrs = CameraAttributesPractical.new()
 	_cam_attrs.exposure_multiplier = 1.0

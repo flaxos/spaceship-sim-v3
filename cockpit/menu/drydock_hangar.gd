@@ -14,8 +14,8 @@ const HULL_SPECS := {
 	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 38.0},
 	"lab_courier": {"title": "Lab Courier", "role": "Fast Blockade Runner", "dry_kg": 900, "fuel_kg": 180, "thrust_n": 24000, "pdc": 1, "rail": 1, "torp": 1, "winch": 1, "ir_kw": 52.0},
 	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 1650, "fuel_kg": 340, "thrust_n": 38000, "pdc": 0, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
-	"corvette_escort": {"title": "Tachi Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
-	"morrigan_patrol": {"title": "Morrigan Patrol", "role": "Patrol Interceptor", "dry_kg": 860, "fuel_kg": 160, "thrust_n": 26000, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
+	"corvette_escort": {"title": "Meridian Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
+	"morrigan_patrol": {"title": "Vanguard Patrol", "role": "Patrol Interceptor", "dry_kg": 860, "fuel_kg": 160, "thrust_n": 26000, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
 	"bastion_gunship": {"title": "Bastion Gunship", "role": "Heavy Siege Cruiser", "dry_kg": 2100, "fuel_kg": 360, "thrust_n": 46000, "pdc": 4, "rail": 2, "torp": 4, "winch": 1, "ir_kw": 118.0},
 }
 
@@ -202,7 +202,7 @@ func _ready() -> void:
 	hdr.add_theme_constant_override("separation", 8)
 	root_v.add_child(hdr)
 	var title := Label.new()
-	title.text = "TYCHO DRYDOCK 3.0 · DRAG TO ORBIT · SCROLL TO ZOOM · HARDPOINT & MOUNT INSPECTION"
+	title.text = "BELT DRYDOCK · DRAG TO ORBIT · SCROLL TO ZOOM · HARDPOINT & MOUNT INSPECTION"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_override("font", ExpanseTheme.display_bold())
 	title.add_theme_font_size_override("font_size", 17)

@@ -6,6 +6,7 @@ extends Control
 const Frame = preload("res://frame.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 
 const ZOOM_STEPS := [0.0, 1_000.0, 5_000.0, 25_000.0, 100_000.0, 250_000.0]
 const VIEW_MODES := ["ISO", "TOP", "SIDE"]
@@ -36,6 +37,8 @@ var smooth_zoom_m := 5_000.0
 var view_idx := 0
 var frame_idx := 0
 var selected_target_id := ""
+var ui_font_scale := 1.0
+var telemetry_stale := false
 
 var _viewport_box: SubViewportContainer
 var _viewport: SubViewport
@@ -80,6 +83,9 @@ var _inertial_anchor_sim := Vector3.ZERO
 var _inertial_anchor_valid := false
 var _overlay_labels: Array[Dictionary] = []
 var _overlay_rim_chevrons: Array[Dictionary] = []
+var _overlay_select_pos3 := Vector3.ZERO
+var _overlay_select_active := false
+var _overlay_select_col := Color.WHITE
 var _hull_id := ""
 var _last_sig := ""
 
@@ -211,6 +217,14 @@ func set_palette_mode(mode: String) -> void:
 	_last_sig = ""
 	if not _last_snapshot.is_empty():
 		update_plot(_last_snapshot, selected_target_id)
+
+
+func set_ui_scale(scale_val: float) -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if _hud_lbl != null:
+		_hud_lbl.add_theme_font_size_override("font_size", clampi(roundi(10.0 * ui_font_scale), 10, 14))
+	if _overlay != null:
+		_overlay.queue_redraw()
 
 
 func reference_frame() -> String:
@@ -491,7 +505,8 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		for pv in (pins_v as Array):
 			if pv is Dictionary:
 				pins_sig += str(pv.get("id", "")) + str(pv.get("kind", "")) + ","
-	var sig := "%s/%s/%d/%d/%d/%.0f/%s/%s/%s/%d/%s/%s" % [
+	telemetry_stale = bool(snapshot.get("_telemetry_stale", false))
+	var sig := "%s/%s/%d/%d/%d/%.0f/%s/%s/%s/%d/%s/%s/%s" % [
 		str(snapshot.get("epoch", "")),
 		str(snapshot.get("ship_id", "")),
 		int(snapshot.get("revision", -1)),
@@ -504,6 +519,7 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		ping_ticks / 4 if ping_ticks > 0 else 0,
 		selected_target_id + "|" + pc_sig,
 		pins_sig,
+		str(telemetry_stale),
 	]
 	if sig == _last_sig:
 		return
@@ -564,17 +580,17 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	if q_arr.size() == 4:
 		q_g = Frame.orientation_to_godot(Frame.wire_orientation(q_arr)).normalized()
 	_ship_pivot.quaternion = q_g
-	var ship_vis_scale := 0.56 if is_fullscreen else 0.48
+	var ship_vis_scale := 0.64 if is_fullscreen else 0.58
 	_ship_pivot.scale = Vector3.ONE * ship_vis_scale
 
-	# Ops IR emission halo
+	# Ops IR emission halo (restrained alpha so own ship & nearby contacts remain crisp)
 	if show_sensors and station_preset == "OPS":
 		var ir_kw := float(snapshot.get("ir_signature_kw", 12.0))
-		var halo_r := clampf(0.35 + (ir_kw / 45.0), 0.35, 2.2)
+		var halo_r := clampf(0.35 + (ir_kw / 52.0), 0.35, 1.95)
 		_ir_halo.visible = true
 		_ir_halo.position = ship_local
 		_ir_halo.scale = Vector3.ONE * halo_r
-		_ir_halo_mat.albedo_color = ExpanseTokens.color(palette_mode, "accent_amber", 0.13)
+		_ir_halo_mat.albedo_color = ExpanseTokens.color(palette_mode, "accent_amber", 0.075)
 	else:
 		_ir_halo.visible = false
 
@@ -585,6 +601,7 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	_track_pts3d.clear()
 	_overlay_labels.clear()
 	_overlay_rim_chevrons.clear()
+	_overlay_select_active = false
 
 	# Batch all 3D vectors, elevation stems, wake trail, braking curve, and CPA corridors into one ImmediateMesh!
 	var im := ImmediateMesh.new()
@@ -603,6 +620,11 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	var col_cpa := ExpanseTokens.symbol_color(palette_mode, "cpa_risk")
 	var col_nrm := ExpanseTokens.symbol_color(palette_mode, "normal")
 
+	# Own-ship unmistakable base anchor ring on the reference plane (distinct shape & weight)
+	var own_ring_c := ExpanseTokens.color(palette_mode, "accent_teal", 0.85)
+	_im_ring(im, Vector3(ship_local.x, 0.0, ship_local.z), 0.34 if is_fullscreen else 0.38, own_ring_c, 28)
+	_im_ring(im, Vector3(ship_local.x, 0.0, ship_local.z), 0.24 if is_fullscreen else 0.27, Color(col_nose.r, col_nose.g, col_nose.b, 0.55), 20)
+
 	# Own-ship vertical elevation stem when in TGT-REL or INERTIAL frame and off-plane
 	if frame_name != "SHIP-REL" and absf(ship_local.y) > 0.04:
 		_draw_elevation_stem(im, ship_local, col_pro)
@@ -610,44 +632,47 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	# 1. Own-ship NOSE, VELOCITY, THRUST & WAKE vectors
 	if show_vectors:
 		var nose_dir := (q_g * Vector3.FORWARD).normalized()
-		var nose_tip := ship_local + nose_dir * (0.95 if is_fullscreen else 0.72)
-		_im_seg(im, ship_local + nose_dir * 0.25, nose_tip, col_nose)
-		if is_fullscreen:
-			_overlay_labels.push_back({"pos3": nose_tip, "text": "NOSE", "color": col_nose})
+		var nose_tip := ship_local + nose_dir * (1.02 if is_fullscreen else 0.78)
+		_im_arrow(im, ship_local + nose_dir * 0.28, nose_tip, col_nose, 0.11)
 
 		var v_disp_sim := ship_vel_sim - ref_vel_sim
 		var v_disp_g := Frame.to_godot(v_disp_sim)
 		var spd := v_disp_sim.length()
+		var has_vel_lbl := false
 		if spd >= 0.4:
 			var v_dir := v_disp_g.normalized()
 			var v_len := clampf(0.55 + log(1.0 + spd) * 0.28, 0.55, 2.05)
 			var v_tip := ship_local + v_dir * v_len
-			_im_arrow(im, ship_local + v_dir * 0.16, v_tip, col_pro, 0.14)
+			_im_arrow(im, ship_local + v_dir * 0.18, v_tip, col_pro, 0.14)
 			if is_fullscreen:
-				_overlay_labels.push_back({"pos3": v_tip, "text": "VEL %.0f m/s" % spd, "color": col_pro})
+				has_vel_lbl = true
+				_overlay_labels.push_back({"pos3": v_tip, "text": "VEL %.0f m/s" % spd, "color": col_pro, "priority": 1})
 
-		# Dotted historical wake trail
-		if _wake_history_sim.size() >= 2:
-			for wi in range(_wake_history_sim.size() - 1):
+		# Restrained dotted historical wake trail (last 14 samples, soft alpha)
+		var wake_n := _wake_history_sim.size()
+		if wake_n >= 2:
+			var w_start := maxi(0, wake_n - 14)
+			for wi in range(w_start, wake_n - 1):
 				if wi % 2 == 1:
 					continue
 				var wa := (Frame.to_godot(_wake_history_sim[wi]) - _last_origin_g) * scale_w
 				var wb := (Frame.to_godot(_wake_history_sim[wi + 1]) - _last_origin_g) * scale_w
 				if wa.length() <= WORLD_RADIUS and wb.length() <= WORLD_RADIUS:
-					var fade := float(wi + 1) / float(_wake_history_sim.size())
-					_im_seg(im, wa, wb, Color(col_pro.r, col_pro.g, col_pro.b, 0.18 + 0.55 * fade))
+					var fade := float(wi - w_start + 1) / float(maxi(1, wake_n - w_start))
+					_im_seg(im, wa, wb, Color(col_pro.r, col_pro.g, col_pro.b, 0.08 + 0.26 * fade))
 
 		# Live main drive thrust arrow
 		var deliv := clampf(float(snapshot.get("delivered", 0.0)), 0.0, 1.0)
 		if deliv >= 0.02:
 			var aft_dir := (q_g * Vector3.BACK).normalized()
-			var t_len := lerpf(0.35, 1.15, deliv)
-			var t_tip := ship_local + aft_dir * (0.28 + t_len)
-			_im_arrow(im, ship_local + aft_dir * 0.25, t_tip, col_thr, 0.12)
+			var t_len := lerpf(0.35, 1.12, deliv)
+			var t_tip := ship_local + aft_dir * (0.30 + t_len)
+			_im_arrow(im, ship_local + aft_dir * 0.26, t_tip, col_thr, 0.12)
 			if is_fullscreen:
-				_overlay_labels.push_back({"pos3": t_tip, "text": "THRUST %.0f%%" % [deliv * 100.0], "color": col_thr})
+				_overlay_labels.push_back({"pos3": t_tip, "text": "DRIVE %.0f%%" % [deliv * 100.0], "color": col_thr, "priority": 2})
 
 		# Authoritative Python braking stopping point & braking arc
+		var has_stop_lbl := false
 		var ng_v: Variant = snapshot.get("nav_guidance")
 		if ng_v is Dictionary:
 			var ng: Dictionary = ng_v
@@ -660,21 +685,24 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 					stop_local = stop_local.normalized() * WORLD_RADIUS
 				var b_state := str(ng.get("brake_state", "COAST"))
 				var stop_col := col_cpa if b_state == "OVERSHOOT" else col_thr
-				# Curved cyan-to-amber braking preview from own-ship to STOP PT
 				var seg_n := 8
 				var prev_pt := ship_local
 				for si in range(1, seg_n + 1):
 					var f := float(si) / float(seg_n)
 					var next_pt := ship_local.lerp(stop_local, f)
 					var c_seg := col_pro.lerp(stop_col, f)
-					_im_seg(im, prev_pt, next_pt, c_seg)
+					_im_seg(im, prev_pt, next_pt, Color(c_seg.r, c_seg.g, c_seg.b, 0.78))
 					prev_pt = next_pt
 				_im_ring(im, stop_local, 0.16, stop_col, 18)
 				if absf(stop_local.y) > 0.04:
 					_draw_elevation_stem(im, stop_local, stop_col)
 				if is_fullscreen:
+					has_stop_lbl = true
 					var ds_txt := "STOP PT · %s" % _fmt_dist(float(d_stop_v))
-					_overlay_labels.push_back({"pos3": stop_local + Vector3(0.0, 0.14, 0.0), "text": ds_txt, "color": stop_col})
+					_overlay_labels.push_back({"pos3": stop_local + Vector3(0.0, 0.14, 0.0), "text": ds_txt, "color": stop_col, "priority": 1})
+
+		if is_fullscreen and not has_vel_lbl and not has_stop_lbl:
+			_overlay_labels.push_back({"pos3": nose_tip, "text": "OWN NOSE", "color": col_nose, "priority": 2})
 
 	# 2. Primary Beacon (skip duplicate label if beacon already appears as an active track)
 	var tracks: Dictionary = snapshot.get("tracks", {})
@@ -685,29 +713,43 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		var b_local := (Frame.to_godot(b_sim) - _last_origin_g) * scale_w
 		var b_off := b_local.length() > WORLD_RADIUS
 		var b_clamped := b_local.normalized() * WORLD_RADIUS if b_off else b_local
+		var b_name := ReadoutLabels.contact_name(bid)
 		if not bid.is_empty():
 			_pickable_targets[bid] = b_clamped
 			_track_pts3d[bid] = b_clamped
 		if b_off:
-			_overlay_rim_chevrons.push_back({"pos3": b_clamped, "dir3": b_local.normalized(), "color": col_tgt, "tag": bid.to_upper()})
+			_overlay_rim_chevrons.push_back({"pos3": b_clamped, "dir3": b_local.normalized(), "color": col_tgt, "tag": b_name})
 		elif not (not bid.is_empty() and tracks.has(bid) and not bool((tracks[bid] as Dictionary).get("lost", false))):
 			_draw_elevation_stem(im, b_local, col_tgt)
 			_im_diamond(im, b_local, 0.14, col_tgt)
 			if is_fullscreen and not bid.is_empty():
 				var b_alt := b_sim.z - _last_ship_pos_sim.z
-				_overlay_labels.push_back({"pos3": b_local + Vector3(0.0, 0.14, 0.0), "text": "%s · %+.0fm" % [bid.to_upper(), b_alt], "color": col_tgt})
+				var alt_tag := " · %+.0fm" % b_alt if absf(b_alt) >= 5.0 else ""
+				_overlay_labels.push_back({"pos3": b_local + Vector3(0.0, 0.14, 0.0), "text": "%s%s" % [b_name, alt_tag], "color": col_tgt, "priority": 2})
 
-	# 3. Visible Contacts (Unambiguous Above-Solid / Below-Dashed Elevation Stems + Velocity Stubs + Rim Chevrons)
+	# 3. Visible Contacts (Non-colour state grammar: Selected brackets, Coarse dashed ring, Bearing dashed ray, Stale tag)
 	var visible_cnt := 0
+	var secondary_lbl_cnt := 0
+	var max_secondary_lbls := 4 if is_fullscreen else 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
+		var disp_name := ReadoutLabels.contact_name(tid)
 		if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
 			var bu: Array = tr.bearing_unit
 			var b_dir := Frame.to_godot(Vector3(float(bu[0]), float(bu[1]), float(bu[2]))).normalized()
 			var bcol := col_ret if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else col_tgt
 			var rim_p := b_dir * WORLD_RADIUS
-			_im_seg(im, ship_local, rim_p, Color(bcol.r, bcol.g, bcol.b, 0.42))
-			_overlay_rim_chevrons.push_back({"pos3": rim_p, "dir3": b_dir, "color": bcol, "tag": str(tid).to_upper()})
+			_im_dashed_seg(im, ship_local, rim_p, Color(bcol.r, bcol.g, bcol.b, 0.56), 14)
+			_overlay_rim_chevrons.push_back({"pos3": rim_p, "dir3": b_dir, "color": bcol, "tag": "%s [BRG]" % disp_name})
+			if is_fullscreen or str(tid) == selected_target_id:
+				var sel_pfx := "▶ " if str(tid) == selected_target_id else ""
+				var st_tag := " [STALE]" if telemetry_stale else ""
+				_overlay_labels.push_back({
+					"pos3": rim_p * 0.86,
+					"text": "%s%s [BRG]%s" % [sel_pfx, disp_name, st_tag],
+					"color": bcol,
+					"priority": 0 if str(tid) == selected_target_id else 2,
+				})
 			continue
 		if tr.get("lost", false) or not (tr.get("position_m") is Array):
 			continue
@@ -723,15 +765,23 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		var is_sel := (str(tid) == selected_target_id)
 		var is_hostile := bool(tr.get("hostile", false))
 		var is_gate := (str(tr.get("kind", "")) == "gate")
+		var is_coarse := str(tr.get("lock_quality", "LOCKED")).to_upper() == "COARSE"
+		var is_occ := bool(tr.get("occluded", false))
 		var c_col := col_nose if is_sel else (col_ret if is_hostile else (col_nrm if is_gate else (col_pro if str(tr.get("kind", "")) == "ship" else col_tgt)))
 
 		if off_scale:
-			_overlay_rim_chevrons.push_back({"pos3": rp_clamped, "dir3": rp.normalized(), "color": c_col, "tag": str(tid).to_upper()})
+			_overlay_rim_chevrons.push_back({"pos3": rp_clamped, "dir3": rp.normalized(), "color": c_col, "tag": disp_name})
 		else:
 			_draw_elevation_stem(im, rp, c_col)
-			_im_diamond(im, rp, 0.17 if is_sel else 0.12, c_col)
+			_im_diamond(im, rp, 0.19 if is_sel else 0.12, c_col)
 			if is_sel:
-				_im_ring(im, rp, 0.24, col_nose, 18)
+				_im_diamond(im, rp, 0.12, col_nose)
+				_im_ring(im, rp, 0.29, col_nose, 24)
+				_overlay_select_pos3 = rp
+				_overlay_select_active = true
+				_overlay_select_col = col_ret if is_hostile else col_nose
+			if is_coarse or is_occ or telemetry_stale:
+				_im_dashed_ring(im, rp, 0.26, col_tgt if is_coarse else c_col, 24)
 			if is_gate:
 				_im_ring(im, rp, 0.18, col_nrm, 16)
 			# Contact velocity vector stub (in active reference frame)
@@ -744,10 +794,22 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 					var tv_g := Frame.to_godot(tv_sim)
 					var tv_len := clampf(0.24 + log(1.0 + tv_sim.length()) * 0.14, 0.24, 0.95)
 					_im_arrow(im, rp, rp + tv_g.normalized() * tv_len, Color(c_col.r, c_col.g, c_col.b, 0.85), 0.08)
-			if is_fullscreen or is_sel:
+			var show_lbl := is_sel or (is_fullscreen and secondary_lbl_cnt < max_secondary_lbls)
+			if show_lbl:
+				if not is_sel:
+					secondary_lbl_cnt += 1
 				var rel_alt := t_sim.z - _last_ship_pos_sim.z
-				var alt_s := "%+.0fm" % rel_alt if absf(rel_alt) >= 2.0 else "0m"
-				_overlay_labels.push_back({"pos3": rp + Vector3(0.0, 0.16, 0.0), "text": "%s · %s" % [str(tid).to_upper(), alt_s], "color": c_col})
+				var alt_s := (" · %+.0fm" % rel_alt) if absf(rel_alt) >= 5.0 else ""
+				var state_s := " [STALE]" if telemetry_stale else (" [OCC]" if is_occ else (" [COARSE]" if is_coarse else ""))
+				var pfx := "▶ " if is_sel else ""
+				_overlay_labels.push_back({
+					"pos3": rp + Vector3(0.0, 0.19 if is_sel else 0.16, 0.0),
+					"text": "%s%s%s%s" % [pfx, disp_name, alt_s, state_s],
+					"color": col_nose if is_sel else c_col,
+					"priority": 0 if is_sel else 2,
+					"framed": is_sel,
+					"border_col": col_ret if (is_sel and is_hostile) else col_nose,
+				})
 
 	# 4. Crimson CPA Collision Risk Envelopes (from authoritative Python nav_guidance.cpa_threats)
 	var ng_cpa: Variant = snapshot.get("nav_guidance")
@@ -774,8 +836,15 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 			if _pickable_targets.has(th_id):
 				_im_seg(im, _pickable_targets[th_id], cpos_local, Color(rcol.r, rcol.g, rcol.b, 0.72))
 			if is_fullscreen or risk == "CRITICAL":
-				var cpa_txt := "CPA %.0fm · T-%.0fs" % [float(th.get("cpa_m", 0.0)), float(th.get("t_cpa_s", 0.0))]
-				_overlay_labels.push_back({"pos3": cpos_local + Vector3(0.0, 0.24, 0.0), "text": cpa_txt, "color": rcol})
+				var cpa_txt := "[! CPA %.0fm · T-%.0fs]" % [float(th.get("cpa_m", 0.0)), float(th.get("t_cpa_s", 0.0))] if risk == "CRITICAL" else "CPA %.0fm · T-%.0fs" % [float(th.get("cpa_m", 0.0)), float(th.get("t_cpa_s", 0.0))]
+				_overlay_labels.push_back({
+					"pos3": cpos_local + Vector3(0.0, 0.24, 0.0),
+					"text": cpa_txt,
+					"color": rcol,
+					"priority": 0 if risk == "CRITICAL" else 1,
+					"framed": risk == "CRITICAL",
+					"border_col": rcol,
+				})
 
 	# 5. Active LIDAR Ping Expanding Sweep Ring
 	if ping_ticks > 0:
@@ -901,6 +970,9 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 				"pos3": pg_c + Vector3(0.0, 0.22, 0.0),
 				"text": "[%s · %s]" % [p_lbl, p_seat],
 				"color": p_col,
+				"priority": 0,
+				"framed": true,
+				"border_col": p_col,
 			})
 			rendered_pins += 1
 	pin_count = rendered_pins
@@ -935,24 +1007,38 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 
 	# Compass azimuth labels & range-ring scale ticks in Fullscreen mode
 	if is_fullscreen:
-		var muted := ExpanseTokens.color(palette_mode, "muted", 0.78)
-		var north_c := ExpanseTokens.color(palette_mode, "accent_amber", 0.88)
-		for deg in [0, 30, 90, 120, 180, 240, 270, 330]:
+		var muted := ExpanseTokens.color(palette_mode, "muted", 0.72)
+		var north_c := ExpanseTokens.color(palette_mode, "accent_amber", 0.90)
+		var az_sz := clampi(roundi(11.0 * clampf(ui_font_scale, 0.9, 1.35)), 10, 14)
+		for deg in [0, 90, 180, 270]:
 			var a := deg_to_rad(float(deg))
 			var p3 := Vector3(sin(a) * (WORLD_RADIUS + 0.28), 0.0, -cos(a) * (WORLD_RADIUS + 0.28))
 			if not _cam.is_position_behind(p3):
 				var p2 := _cam.unproject_position(p3)
 				var pt := Vector2(p2.x * sx, p2.y * sy)
-				if pt.x >= 16.0 and pt.x <= sz.x - 24.0 and pt.y >= 12.0 and pt.y <= sz.y - 8.0:
-					ctrl.draw_string(_mono, pt + Vector2(-12.0, 4.0), "%03d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, north_c if deg == 0 else muted)
+				if pt.x >= 16.0 and pt.x <= sz.x - 28.0 and pt.y >= 14.0 and pt.y <= sz.y - 8.0:
+					ctrl.draw_string(_mono, pt + Vector2(-13.0, 4.0), "%03d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, az_sz, north_c if deg == 0 else muted)
 		# Dynamic concentric range-ring scale labels along 315° spoke
-		for frac in [0.294, 0.647, 1.0]:
+		var rng_sz := clampi(roundi(10.0 * clampf(ui_font_scale, 0.9, 1.35)), 9, 13)
+		for frac in [0.647, 1.0]:
 			var r_u: float = WORLD_RADIUS * float(frac)
 			var rp3 := Vector3(-r_u * 0.707, 0.0, -r_u * 0.707)
 			if not _cam.is_position_behind(rp3):
 				var rp2 := _cam.unproject_position(rp3)
 				var pt := Vector2(rp2.x * sx, rp2.y * sy)
-				ctrl.draw_string(_mono, pt + Vector2(-14.0, -2.0), _fmt_dist(_last_max_range * float(frac)), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, muted)
+				ctrl.draw_string(_mono, pt + Vector2(-16.0, -2.0), _fmt_dist(_last_max_range * float(frac)), HORIZONTAL_ALIGNMENT_LEFT, -1, rng_sz, muted)
+
+	# Non-colour high-contrast 2D corner brackets around the selected contact
+	if _overlay_select_active and not _cam.is_position_behind(_overlay_select_pos3):
+		var sp2 := _cam.unproject_position(_overlay_select_pos3)
+		var spt := Vector2(sp2.x * sx, sp2.y * sy)
+		var br := 15.0 if is_fullscreen else 11.0
+		var leg := 6.5 if is_fullscreen else 5.0
+		var bcol := _overlay_select_col
+		for cdir in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+			var cp: Vector2 = spt + cdir * br
+			ctrl.draw_line(cp, cp - Vector2(cdir.x * leg, 0.0), bcol, 2.0, true)
+			ctrl.draw_line(cp, cp - Vector2(0.0, cdir.y * leg), bcol, 2.0, true)
 
 	# Off-screen / off-scale rim chevrons around the outer compass bezel
 	for ch in _overlay_rim_chevrons:
@@ -970,10 +1056,15 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 		var col: Color = ch["color"]
 		ctrl.draw_polyline(PackedVector2Array([tip - d2 * 7.0 + perp * 4.5, tip, tip - d2 * 7.0 - perp * 4.5]), col, 1.8, true)
 
-	# Projected 2D MSDF telemetry callouts (clamped cleanly inside viewport)
-	var font_sz := 10 if is_fullscreen else 9
+	# Projected 2D MSDF telemetry callouts sorted by priority (selected / CPA / pins claim primary spots first)
+	var font_sz := clampi(roundi((12.0 if is_fullscreen else 10.0) * clampf(ui_font_scale, 0.9, 1.30)), 10, 16)
+	var sorted_lbls: Array[Dictionary] = _overlay_labels.duplicate()
+	sorted_lbls.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("priority", 2)) < int(b.get("priority", 2))
+	)
 	var placed: Array[Rect2] = []
-	for lbl in _overlay_labels:
+	var line_h := float(font_sz) + 6.0
+	for lbl in sorted_lbls:
 		var p3: Vector3 = lbl["pos3"]
 		if _cam.is_position_behind(p3):
 			continue
@@ -982,26 +1073,68 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 		var txt := str(lbl["text"])
 		var col: Color = lbl["color"]
 		var tw := _mono.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz).x
-		var lx := clampf(pt.x + 10.0, 6.0, maxf(6.0, sz.x - tw - 6.0))
-		var ly := clampf(pt.y - 2.0, 16.0, maxf(16.0, sz.y - 6.0))
-		var rect := Rect2(lx - 3.0, ly - float(font_sz) - 1.0, tw + 6.0, float(font_sz) + 4.0)
-		var displaced := false
-		for _pass in range(4):
-			var hit := false
+		var pad_x := 5.0
+		var box_w := tw + pad_x * 2.0
+		var box_h := line_h
+		var candidates: Array[Vector2] = [
+			Vector2(pt.x + 14.0, pt.y - box_h * 0.5),
+			Vector2(pt.x - box_w - 14.0, pt.y - box_h * 0.5),
+			Vector2(pt.x + 14.0, pt.y - box_h - 8.0),
+			Vector2(pt.x + 14.0, pt.y + 8.0),
+		]
+		var chosen := Vector2(
+			clampf(pt.x + 14.0, 6.0, maxf(6.0, sz.x - box_w - 6.0)),
+			clampf(pt.y - box_h * 0.5, 6.0, maxf(6.0, sz.y - box_h - 6.0))
+		)
+		var found_clean := false
+		for cand in candidates:
+			var cx := clampf(cand.x, 6.0, maxf(6.0, sz.x - box_w - 6.0))
+			var cy := clampf(cand.y, 6.0, maxf(6.0, sz.y - box_h - 6.0))
+			var crect := Rect2(cx, cy, box_w, box_h)
+			var hits := false
 			for prev in placed:
-				if rect.intersects(prev):
-					ly = clampf(prev.end.y + float(font_sz) + 2.0, 16.0, maxf(16.0, sz.y - 6.0))
-					rect.position.y = ly - float(font_sz) - 1.0
-					displaced = true
-					hit = true
+				if crect.intersects(prev.grow(2.0)):
+					hits = true
 					break
-			if not hit:
+			if not hits:
+				chosen = Vector2(cx, cy)
+				found_clean = true
 				break
+		var rect := Rect2(chosen.x, chosen.y, box_w, box_h)
+		if not found_clean:
+			for _pass in range(8):
+				var hit := false
+				for prev in placed:
+					if rect.intersects(prev.grow(2.0)):
+						rect.position.y = clampf(prev.end.y + 3.0, 6.0, maxf(6.0, sz.y - box_h - 6.0))
+						hit = true
+						break
+				if not hit:
+					break
 		placed.push_back(rect)
-		if displaced or is_fullscreen:
-			ctrl.draw_line(pt, Vector2(lx - 3.0, ly - float(font_sz) * 0.35), Color(col.r, col.g, col.b, 0.42), 1.0, true)
-		ctrl.draw_rect(rect, Color(0.02, 0.04, 0.08, 0.84), true)
-		ctrl.draw_string(_mono, Vector2(lx, ly), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, col)
+		var anchor_x := rect.position.x if pt.x <= rect.position.x else rect.end.x
+		var anchor_y := clampf(pt.y, rect.position.y + 2.0, rect.end.y - 2.0)
+		if is_fullscreen or not found_clean or bool(lbl.get("framed", false)):
+			ctrl.draw_line(pt, Vector2(anchor_x, anchor_y), Color(col.r, col.g, col.b, 0.52), 1.1, true)
+		ctrl.draw_rect(rect, Color(0.015, 0.028, 0.056, 0.94), true)
+		if bool(lbl.get("framed", false)):
+			var bcol_f: Color = lbl.get("border_col", col)
+			ctrl.draw_rect(rect, Color(bcol_f.r, bcol_f.g, bcol_f.b, 0.85), false, 1.2)
+		var asc := _mono.get_ascent(font_sz)
+		var baseline_y := rect.position.y + (rect.size.y - _mono.get_height(font_sz)) * 0.5 + asc
+		ctrl.draw_string(_mono, Vector2(rect.position.x + pad_x, baseline_y), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, col)
+
+	# Explicit stale-telemetry warning pill (never imply fresh certainty when link is stale)
+	if telemetry_stale:
+		var st_txt := "⚠ TELEMETRY STALE · LAST KNOWN"
+		var st_sz := clampi(roundi(11.0 * clampf(ui_font_scale, 0.9, 1.3)), 10, 14)
+		var st_w := _mono.get_string_size(st_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, st_sz).x + 14.0
+		var st_h := float(st_sz) + 8.0
+		var st_rect := Rect2(maxf(8.0, sz.x - st_w - 8.0), 8.0, st_w, st_h)
+		var warn_c := ExpanseTokens.color(palette_mode, "danger")
+		ctrl.draw_rect(st_rect, Color(0.06, 0.02, 0.03, 0.94), true)
+		ctrl.draw_rect(st_rect, warn_c, false, 1.4)
+		ctrl.draw_string(_mono, Vector2(st_rect.position.x + 7.0, st_rect.position.y + st_h - 6.0), st_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, st_sz, warn_c)
 
 
 func _rebuild_grid_mesh() -> void:
@@ -1014,28 +1147,30 @@ func _rebuild_grid_mesh() -> void:
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	im.surface_begin(Mesh.PRIMITIVE_LINES, mat)
 
-	# Frame-coded subtle grid tint: Cyan SHIP-REL, Amber TGT-REL, Steel INERTIAL
+	# Quiet frame-coded grid so own ship, contacts and vectors visually lead
 	var fname: String = FRAME_MODES[frame_idx]
-	var ring_col := ExpanseTokens.color(palette_mode, "accent_cyan", 0.44) if fname == "SHIP-REL" else (
-		ExpanseTokens.color(palette_mode, "accent_amber", 0.44) if fname == "TGT-REL" else ExpanseTokens.color(palette_mode, "border_muted", 0.55)
-	)
-	var spoke_col := Color(ring_col.r, ring_col.g, ring_col.b, 0.22)
-	var north_col := ExpanseTokens.color(palette_mode, "accent_amber", 0.82)
+	var base_tok := "accent_cyan" if fname == "SHIP-REL" else ("accent_amber" if fname == "TGT-REL" else "border_muted")
+	var inner_ring_col := ExpanseTokens.color(palette_mode, base_tok, 0.18)
+	var outer_ring_col := ExpanseTokens.color(palette_mode, base_tok, 0.30)
+	var spoke_col := ExpanseTokens.color(palette_mode, base_tok, 0.09)
+	var tick_col := ExpanseTokens.color(palette_mode, base_tok, 0.22)
+	var north_col := ExpanseTokens.color(palette_mode, "accent_amber", 0.62)
 
 	for rad in [1.0, 2.2, WORLD_RADIUS]:
-		var segs := 64 if rad >= WORLD_RADIUS - 0.1 else 48
-		_im_ring(im, Vector3.ZERO, rad, ring_col, segs)
+		var is_outer: bool = rad >= WORLD_RADIUS - 0.1
+		var segs := 64 if is_outer else 48
+		_im_ring(im, Vector3.ZERO, rad, outer_ring_col if is_outer else inner_ring_col, segs)
 
-	# 30-degree radial spokes + 5-degree outer compass bezel ticks
-	for deg in range(0, 360, 30):
+	# 45-degree quiet radial spokes + 000° reference spoke + outer compass bezel ticks
+	for deg in range(0, 360, 45):
 		var a := deg_to_rad(float(deg))
 		var d := Vector3(sin(a), 0.0, -cos(a))
-		_im_seg(im, d * 0.35, d * WORLD_RADIUS, north_col if deg == 0 else spoke_col)
-	for tdeg in range(0, 360, 5):
+		_im_seg(im, d * 0.42, d * WORLD_RADIUS, north_col if deg == 0 else spoke_col)
+	for tdeg in range(0, 360, 10):
 		var a := deg_to_rad(float(tdeg))
 		var d := Vector3(sin(a), 0.0, -cos(a))
-		var inner := WORLD_RADIUS - (0.14 if tdeg % 30 == 0 else (0.09 if tdeg % 15 == 0 else 0.05))
-		_im_seg(im, d * inner, d * WORLD_RADIUS, north_col if tdeg == 0 else ring_col)
+		var inner := WORLD_RADIUS - (0.14 if tdeg % 30 == 0 else 0.06)
+		_im_seg(im, d * inner, d * WORLD_RADIUS, north_col if tdeg == 0 else tick_col)
 
 	im.surface_end()
 	_grid_mesh.mesh = im
@@ -1045,14 +1180,15 @@ func _rebuild_own_ship_hull(hull_id: String) -> void:
 	_hull_id = hull_id
 	if _ship_wire == null or _ship_core == null:
 		return
-	var wire_col := ExpanseTokens.color(palette_mode, "accent_teal", 0.96)
-	var core_col := ExpanseTokens.color(palette_mode, "accent_cyan", 0.24)
+	var wire_col := ExpanseTokens.color(palette_mode, "ink", 0.98)
+	var accent_col := ExpanseTokens.color(palette_mode, "accent_teal", 0.98)
+	var core_col := ExpanseTokens.color(palette_mode, "accent_cyan", 0.44)
 	var bell_col := ExpanseTokens.symbol_color(palette_mode, "thrust")
 	var w_s := 1.25 if hull_id in ["heavy_tug", "bastion_gunship"] else (0.78 if hull_id == "kestrel_recon" else 1.0)
 	var l_s := 1.15 if hull_id == "bastion_gunship" else 1.0
 
 	var core := BoxMesh.new()
-	core.size = Vector3(0.32 * w_s, 0.20, 0.96 * l_s)
+	core.size = Vector3(0.34 * w_s, 0.22, 0.98 * l_s)
 	_ship_core.mesh = core
 	var cmat := StandardMaterial3D.new()
 	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1066,24 +1202,28 @@ func _rebuild_own_ship_hull(hull_id: String) -> void:
 	wmat.vertex_color_use_as_albedo = true
 	im.surface_begin(Mesh.PRIMITIVE_LINES, wmat)
 
-	var sx := 0.20 * w_s
-	var sy := 0.13
-	var z_bow := -0.72 * l_s
+	var sx := 0.22 * w_s
+	var sy := 0.14
+	var z_bow := -0.78 * l_s
 	var z_mid := -0.16 * l_s
-	var z_aft := 0.52 * l_s
+	var z_aft := 0.54 * l_s
 	var bow := Vector3(0.0, 0.0, z_bow)
 	var mid: Array[Vector3] = [Vector3(-sx, sy, z_mid), Vector3(sx, sy, z_mid), Vector3(sx, -sy, z_mid), Vector3(-sx, -sy, z_mid)]
-	var aft: Array[Vector3] = [Vector3(-sx * 1.15, sy * 1.1, z_aft), Vector3(sx * 1.15, sy * 1.1, z_aft), Vector3(sx * 1.15, -sy * 1.1, z_aft), Vector3(-sx * 1.15, -sy * 1.1, z_aft)]
+	var aft: Array[Vector3] = [Vector3(-sx * 1.18, sy * 1.12, z_aft), Vector3(sx * 1.18, sy * 1.12, z_aft), Vector3(sx * 1.18, -sy * 1.12, z_aft), Vector3(-sx * 1.18, -sy * 1.12, z_aft)]
 	for i in range(4):
 		var ni := (i + 1) % 4
 		_im_seg(im, bow, mid[i], wire_col)
-		_im_seg(im, mid[i], mid[ni], wire_col)
-		_im_seg(im, mid[i], aft[i], wire_col)
-		_im_seg(im, aft[i], aft[ni], wire_col)
+		_im_seg(im, mid[i], mid[ni], accent_col)
+		_im_seg(im, mid[i], aft[i], accent_col)
+		_im_seg(im, aft[i], aft[ni], accent_col)
+	# Crisp dorsal spine & forward bow chevron so own-ship silhouette and orientation pop immediately
+	_im_seg(im, bow, Vector3(0.0, sy * 1.25, z_aft), wire_col)
+	_im_seg(im, Vector3(0.0, 0.0, z_bow - 0.12), Vector3(-sx * 1.35, 0.0, z_mid + 0.06), wire_col)
+	_im_seg(im, Vector3(0.0, 0.0, z_bow - 0.12), Vector3(sx * 1.35, 0.0, z_mid + 0.06), wire_col)
 	for side_x in [-1.0, 1.0]:
-		_im_seg(im, Vector3(side_x * sx, 0.0, z_mid + 0.15), Vector3(side_x * sx * 2.1, 0.0, z_aft - 0.06), wire_col)
-		_im_seg(im, Vector3(side_x * sx * 2.1, 0.0, z_aft - 0.06), Vector3(side_x * sx * 1.15, 0.0, z_aft), wire_col)
-	_im_ring(im, Vector3(0.0, 0.0, z_aft + 0.10), 0.13 * w_s, bell_col, 8, true)
+		_im_seg(im, Vector3(side_x * sx, 0.0, z_mid + 0.14), Vector3(side_x * sx * 2.25, 0.0, z_aft - 0.06), wire_col)
+		_im_seg(im, Vector3(side_x * sx * 2.25, 0.0, z_aft - 0.06), Vector3(side_x * sx * 1.18, 0.0, z_aft), accent_col)
+	_im_ring(im, Vector3(0.0, 0.0, z_aft + 0.10), 0.15 * w_s, bell_col, 10, true)
 
 	im.surface_end()
 	_ship_wire.mesh = im
@@ -1229,6 +1369,21 @@ static func _im_ring(im: ImmediateMesh, c: Vector3, r: float, col: Color, segs: 
 		var p0 := c + (Vector3(cos(a0) * r, sin(a0) * r, 0.0) if xy_plane else Vector3(cos(a0) * r, 0.0, sin(a0) * r))
 		var p1 := c + (Vector3(cos(a1) * r, sin(a1) * r, 0.0) if xy_plane else Vector3(cos(a1) * r, 0.0, sin(a1) * r))
 		_im_seg(im, p0, p1, col)
+
+
+static func _im_dashed_ring(im: ImmediateMesh, c: Vector3, r: float, col: Color, segs: int = 24) -> void:
+	for i in range(0, segs, 2):
+		var a0 := (float(i) / float(segs)) * TAU
+		var a1 := (float(i + 1) / float(segs)) * TAU
+		_im_seg(im, c + Vector3(cos(a0) * r, 0.0, sin(a0) * r), c + Vector3(cos(a1) * r, 0.0, sin(a1) * r), col)
+
+
+static func _im_dashed_seg(im: ImmediateMesh, a: Vector3, b: Vector3, col: Color, dashes: int = 12) -> void:
+	var n := maxi(2, dashes)
+	for i in range(0, n, 2):
+		var f0 := float(i) / float(n)
+		var f1 := minf(1.0, float(i + 1) / float(n))
+		_im_seg(im, a.lerp(b, f0), a.lerp(b, f1), col)
 
 
 static func _im_seg(im: ImmediateMesh, a: Vector3, b: Vector3, col: Color) -> void:

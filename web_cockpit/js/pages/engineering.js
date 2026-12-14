@@ -1,6 +1,7 @@
 // /engineering — Engineering CIC, Interactive 6-Deck Cutaway, Sparklines, Bus Splits, Optics Breakers & Services
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { camWallLabel, subsystemLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
@@ -151,7 +152,7 @@ const servicePanel = el("section", { className: "panel" },
       el("button", { type: "button", className: "btn", textContent: lbl, onClick: () => client.sendAction("eng_policy", { policy: pol }) })
     )
   ),
-  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "BERTH DOCK SERVICES (HARD_LATCH REQUIRED)" }),
+  el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "BERTH DOCK SERVICES (HARD LATCH REQUIRED)" }),
   el("div", { className: "btn-row" },
     ...[["REFUEL", "refuel"], ["COOLANT", "coolant"], ["REPAIR", "repair"], ["REARM", "rearm"]].map(([lbl, act]) =>
       el("button", { type: "button", className: "btn green", textContent: lbl, onClick: () => client.sendAction("service", { action: act, params: {} }) })
@@ -185,7 +186,7 @@ function renderState(s) {
       ["REACTOR", `${Math.round(curReactorCap * 100)}% (${Number(s.reactor_mw || 0).toFixed(1)} MW)`, "teal"],
       ["DRIVE TEMP", `${Math.round(s.drive_temp_k || 300)} K`, (s.drive_temp_k || 300) > (s.t_warn_k || 650) ? "danger" : "amber"],
       ["RADIATORS", s.radiator_deployed === false ? `RET (${Math.round(s.heatsink_temp_k || 295)}K)` : `EXT · ${s.radiator_mode || "BAL"}`, "teal"],
-      ["OPTICS / WALL", `${optSt} · ${String(s.cam_wall_mode || "FWD").replace("_OPTICAL", "")}`, optCls],
+      ["OPTICS / FEED", `${optSt} · ${camWallLabel(s.cam_wall_mode || "FWD_OPTICAL")}`, optCls],
     ].map(([k, v, cls]) => el("div", { className: "kv-card" },
       el("div", { className: "kv-label", textContent: k }),
       el("div", { className: `kv-val ${cls}`, style: "font-size:13px;", textContent: v })
@@ -218,7 +219,7 @@ function renderState(s) {
     return el("button", {
       type: "button",
       className: cls,
-      textContent: `${sid.toUpperCase()} ${hp}%`,
+      textContent: `${subsystemLabel(sid)} ${hp}%`,
       onClick: () => engAction("field_patch", { target: sid }),
     });
   }));
