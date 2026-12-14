@@ -40,7 +40,9 @@
               "label": { "type": "string" },
               "ships": { "type": "array", "items": { "type": "string" } },
               "scopes": { "type": "array", "items": { "type": "string" } },
-              "rate_limit_hz": { "type": "number" }
+              "rate_limit_hz": { "type": "number" },
+              "sim_sessions": { "type": "object", "additionalProperties": { "type": "string" } },
+              "sim_online": { "type": "object", "additionalProperties": { "type": "boolean" } }
             }
           }
         },
@@ -137,7 +139,54 @@
               "status_code": { "type": "integer" },
               "ack": { "type": "object" },
               "reply": { "type": ["object", "null"] },
+              "session": { "type": ["string", "null"] },
               "error": { "type": "string" }
+            }
+          }
+        },
+        "SimLinkStatus": {
+          "name": "sim_link",
+          "summary": "Gateway-to-FlightServer link online/offline transition & reconnect epoch notification",
+          "payload": {
+            "type": "object",
+            "required": ["type", "ship_id", "online"],
+            "properties": {
+              "type": { "const": "sim_link" },
+              "ship_id": { "type": "string" },
+              "online": { "type": "boolean" },
+              "epoch": { "type": ["string", "null"] },
+              "reason": { "type": "string" },
+              "reconnect_count": { "type": "integer" }
+            }
+          }
+        },
+        "HandoffNotice": {
+          "name": "handoff_notice",
+          "summary": "Targeted notification pushed to the relief principal when a crewmate offers an atomic seat handoff",
+          "payload": {
+            "type": "object",
+            "required": ["type", "ship_id", "seat", "to_session"],
+            "properties": {
+              "type": { "const": "handoff_notice" },
+              "ship_id": { "type": "string" },
+              "seat": { "type": "string" },
+              "from_principal_id": { "type": "string" },
+              "from_label": { "type": "string" },
+              "from_session": { "type": ["string", "null"] },
+              "to_principal_id": { "type": "string" },
+              "to_session": { "type": "string" }
+            }
+          }
+        },
+        "ResyncRequest": {
+          "name": "resync",
+          "summary": "Client request to flush delta baselines and immediately send fresh lossless mode=full keyframes",
+          "payload": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "const": "resync" },
+              "ship_id": { "type": "string" }
             }
           }
         }

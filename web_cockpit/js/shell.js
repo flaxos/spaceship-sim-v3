@@ -71,10 +71,28 @@ export function mountShell(client, activeStationId) {
   const bridgePill = el("span", { className: "pill muted", textContent: "BRIDGE: —" });
   const condPill = el("span", { className: "pill ok", textContent: "COND GREEN" });
   const linkPill = el("span", { className: "pill warn", textContent: "LINKING..." });
+  const crewBtn = el("button", { type: "button", className: "btn", textContent: "CREW / HANDOFF" });
   const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "CREW PAIRING" });
 
-  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, scaleSel, bridgePill, condPill, linkPill, pairBtn);
+  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, scaleSel, bridgePill, condPill, linkPill, crewBtn, pairBtn);
   header.replaceChildren(brand, nav, controls);
+
+  // Persistent sim-offline stale warning banner (hidden when sim link is healthy)
+  const offlineStrip = el("div", { className: "topbar-offline", role: "alert", hidden: true });
+  const offlineMsgEl = el("span", { textContent: "⚠ SIMULATION BRIDGE OFFLINE — Telemetry paused; waiting for automatic reconnect..." });
+  const offlineResyncBtn = el("button", {
+    type: "button",
+    className: "btn amber",
+    textContent: "RESYNC NOW",
+    onClick: () => client.resyncNow(),
+  });
+  offlineStrip.append(offlineMsgEl, offlineResyncBtn);
+
+  // Persistent incoming seat handoff alert banner (hidden unless a handoff targets this console)
+  const handoffStrip = el("div", { className: "topbar-handoff", role: "alert", hidden: true });
+  const handoffMsgEl = el("span", { textContent: "" });
+  const handoffActionsEl = el("div", { className: "btn-row" });
+  handoffStrip.append(handoffMsgEl, handoffActionsEl);
 
   // Persistent newest unread alert banner right beneath the topbar
   const alertStrip = el("div", { className: "topbar-alert", role: "status", "aria-live": "polite", hidden: true });
@@ -87,6 +105,8 @@ export function mountShell(client, activeStationId) {
   });
   alertStrip.append(alertMsgEl, alertAckBtn);
   header.insertAdjacentElement("afterend", alertStrip);
+  header.insertAdjacentElement("afterend", handoffStrip);
+  header.insertAdjacentElement("afterend", offlineStrip);
 
   // Native <dialog> Pairing & Auth Modal (Modern Web Guidance compliant: no manual role/aria-modal)
   const dlg = el("dialog", { id: "pair-dialog", "aria-labelledby": "pair-dlg-title" });
@@ -186,9 +206,289 @@ export function mountShell(client, activeStationId) {
     qrOut.append(frame, meta);
   });
 
+  // Native <dialog> Crew & Atomic Seat Handoff Console
+  const crewDlg = el("dialog", { id: "crew-handoff-dialog", className: "crew-dialog", "aria-labelledby": "crew-dlg-title" });
+  const crewTitle = el("h1", { id: "crew-dlg-title", className: "panel-title", style: "font-size:15px;margin:0;", textContent: "BRIDGE CREW & ATOMIC SEAT HANDOFF" });
+  const crewMetaEl = el("div", { className: "kv-label mono", style: "margin-block:6px 10px;", textContent: "Loading crew roster..." });
+  const crewSeatsBox = el("div", { className: "crew-seats-list" });
+  const crewRosterBox = el("div", { className: "crew-roster-list" });
+  const crewRefreshBtn = el("button", { type: "button", className: "btn teal", textContent: "REFRESH" });
+  const crewResyncBtn = el("button", { type: "button", className: "btn amber", textContent: "RESYNC NOW" });
+  const crewHeadRow = el(
+    "div",
+    { className: "panel-head", style: "margin-block-end:8px;" },
+    crewTitle,
+    el("div", { className: "btn-row" }, crewRefreshBtn, crewResyncBtn)
+  );
+  const crewCloseForm = el("form", { method: "dialog", style: "margin-top:14px;display:flex;justify-content:flex-end;" },
+    el("button", { className: "btn", value: "close", textContent: "CLOSE" })
+  );
+  crewDlg.append(
+    crewHeadRow,
+    crewMetaEl,
+    el("div", { className: "kv-label", style: "margin-bottom:6px;", textContent: "BRIDGE STATIONS (1-TICK ATOMIC HANDOFF)" }),
+    crewSeatsBox,
+    el("div", { className: "kv-label", style: "margin-block:12px 6px;", textContent: "CONNECTED CREW CONSOLES" }),
+    crewRosterBox,
+    crewCloseForm
+  );
+  document.body.appendChild(crewDlg);
+
+  let lastCrewData = null;
+  let lastCrewSig = "";
+  const handoffFromLabels = {};
+
+  const canUseSeat = (seat) => {
+    const scopes = Array.isArray(client.principal?.scopes) ? client.principal.scopes : [];
+    return scopes.includes("admin") || scopes.includes(`seat:${seat}`);
+  };
+
+  const sessionLabelFor = (sessId, crewList) => {
+    if (!sessId) return "OPEN";
+    if (sessId === client.mySessionId()) return `YOU (${client.principal?.label || sessId})`;
+    const found = (crewList || []).find((c) => c.session === sessId);
+    if (found) return found.label;
+    return `CREW (${sessId})`;
+  };
+
+  const renderCrewDialog = (data) => {
+    lastCrewData = data;
+    if (!data) {
+      crewMetaEl.textContent = "Unable to load crew roster — verify authentication.";
+      crewSeatsBox.replaceChildren();
+      crewRosterBox.replaceChildren();
+      return;
+    }
+    const modeLabel = data.solo_mode ? "SOLO" : "CREW";
+    const linkTxt = data.sim_online ? "SIM ONLINE" : "SIM OFFLINE (STALE)";
+    const epShort = data.epoch ? String(data.epoch).slice(0, 10) : "—";
+    const rawSess = data.my_session || client.mySessionId() || "";
+    const mySess = rawSess ? String(rawSess).slice(0, 10) : "unlinked";
+    crewMetaEl.textContent = `SHIP: ${String(data.ship_id || "").toUpperCase()} · MODE: ${modeLabel} · ${linkTxt} · EPOCH: ${epShort} · SESSION: ${mySess}`;
+
+    const seats = Array.isArray(data.enabled_seats) ? data.enabled_seats : ["helm"];
+    const owners = data.seat_owners || {};
+    const offers = data.handoff_offers || {};
+    const crewList = Array.isArray(data.crew) ? data.crew : [];
+
+    crewSeatsBox.replaceChildren();
+    for (const seat of seats) {
+      const owner = owners[seat] || null;
+      const offer = offers[seat] || null;
+      const mine = Boolean(owner && data.my_session && owner === data.my_session);
+      const incoming = Boolean(offer && data.my_session && offer.to === data.my_session);
+      const outgoing = Boolean(offer && data.my_session && offer.from === data.my_session);
+
+      let badgeCls = "pill muted";
+      let badgeTxt = "OPEN";
+      if (mine) {
+        badgeCls = outgoing ? "pill warn" : "pill ok";
+        badgeTxt = outgoing ? `YOURS · OFFERED → ${sessionLabelFor(offer.to, crewList)}` : "YOUR STATION";
+      } else if (incoming) {
+        badgeCls = "pill ok";
+        badgeTxt = `INCOMING FROM ${sessionLabelFor(offer.from, crewList)}`;
+      } else if (owner) {
+        badgeCls = offer ? "pill warn" : "pill";
+        badgeTxt = offer
+          ? `${sessionLabelFor(owner, crewList)} → HANDOFF`
+          : sessionLabelFor(owner, crewList);
+      }
+
+      const actions = el("div", { className: "btn-row crew-seat-actions" });
+      if (incoming) {
+        actions.appendChild(el("button", {
+          type: "button",
+          className: "btn green",
+          dataset: { handoffAcceptSeat: seat },
+          textContent: `ACCEPT ${seat.toUpperCase()}`,
+          onClick: async () => {
+            await client.acceptHandoff(seat);
+            await refreshCrewDialog();
+          },
+        }));
+      } else if (mine) {
+        const candidates = crewList.filter((c) => {
+          if (c.is_self) return false;
+          if (c.source === "gateway") {
+            return Array.isArray(c.eligible_seats) && c.eligible_seats.includes(seat);
+          }
+          return Boolean(c.session);
+        });
+        if (candidates.length > 0) {
+          const sel = el("select", {
+            className: "field crew-target-select",
+            "aria-label": `Select relief crew for ${seat}`,
+            dataset: { handoffTargetSeat: seat },
+          });
+          for (const c of candidates) {
+            const val = c.principal_id ? `pid:${c.principal_id}` : `sess:${c.session}`;
+            const tag = c.source === "native"
+              ? "NATIVE"
+              : (c.grace_remaining_s != null ? `GRACE ${c.grace_remaining_s}s` : (c.online ? "ONLINE" : "IDLE"));
+            const heldTxt = Array.isArray(c.seats) && c.seats.length ? ` · ${c.seats.join(",").toUpperCase()}` : "";
+            sel.appendChild(el("option", { value: val, textContent: `${c.label} [${tag}${heldTxt}]` }));
+          }
+          const offerBtn = el("button", {
+            type: "button",
+            className: "btn amber",
+            dataset: { handoffOfferSeat: seat },
+            textContent: outgoing ? "RE-OFFER" : "OFFER HANDOFF",
+            onClick: async () => {
+              const raw = sel.value || "";
+              const opts = raw.startsWith("pid:")
+                ? { toPrincipalId: raw.slice(4) }
+                : { toSession: raw.slice(5) };
+              await client.offerHandoff(seat, opts);
+              await refreshCrewDialog();
+            },
+          });
+          actions.append(sel, offerBtn);
+        } else {
+          actions.appendChild(el("span", { className: "kv-label", textContent: "No eligible relief connected" }));
+        }
+        actions.appendChild(el("button", {
+          type: "button",
+          className: "btn",
+          textContent: "RELEASE",
+          onClick: async () => {
+            await client.claimSeat(seat, false);
+            await refreshCrewDialog();
+          },
+        }));
+      } else if (!owner && canUseSeat(seat)) {
+        actions.appendChild(el("button", {
+          type: "button",
+          className: "btn teal",
+          textContent: "CLAIM",
+          onClick: async () => {
+            await client.claimSeat(seat, true);
+            await refreshCrewDialog();
+          },
+        }));
+      }
+
+      const row = el(
+        "div",
+        { className: `crew-seat-row${incoming ? " incoming" : (mine ? " mine" : "")}`, dataset: { seatRow: seat } },
+        el("div", { className: "crew-seat-info" },
+          el("span", { className: "mono", style: "font-weight:700;", textContent: seat.toUpperCase() }),
+          el("span", { className: badgeCls, textContent: badgeTxt })
+        ),
+        actions
+      );
+      crewSeatsBox.appendChild(row);
+    }
+
+    crewRosterBox.replaceChildren();
+    if (!crewList.length) {
+      crewRosterBox.appendChild(el("div", { className: "kv-label", textContent: "No crew consoles connected." }));
+    } else {
+      for (const c of crewList) {
+        const stCls = c.source === "native" ? "pill" : (c.grace_remaining_s != null ? "pill warn" : (c.online ? "pill ok" : "pill muted"));
+        const stTxt = c.source === "native"
+          ? "NATIVE"
+          : (c.grace_remaining_s != null ? `GRACE ${c.grace_remaining_s}s` : (c.online ? "ONLINE" : "IDLE"));
+        const held = Array.isArray(c.seats) && c.seats.length ? c.seats.map((x) => x.toUpperCase()).join(", ") : "UNSEATED";
+        crewRosterBox.appendChild(el(
+          "div",
+          { className: "crew-roster-row" },
+          el("span", { className: "mono", textContent: `${c.label}${c.is_self ? " (YOU)" : ""}` }),
+          el("div", { className: "btn-row" },
+            el("span", { className: "pill muted", textContent: held }),
+            el("span", { className: stCls, textContent: stTxt })
+          )
+        ));
+      }
+    }
+  };
+
+  const refreshCrewDialog = async () => {
+    const res = await client.fetchCrew();
+    if (res.ok && res.data) renderCrewDialog(res.data);
+    else renderCrewDialog(null);
+  };
+
+  crewBtn.addEventListener("click", async () => {
+    crewDlg.showModal();
+    await refreshCrewDialog();
+  });
+  crewRefreshBtn.addEventListener("click", () => refreshCrewDialog());
+  crewResyncBtn.addEventListener("click", async () => {
+    await client.resyncNow();
+    await refreshCrewDialog();
+    showToast("Full keyframe resync requested", "ok");
+  });
+
+  const updateLinkUI = () => {
+    if (!client.token || !client.principal) {
+      linkPill.className = "pill danger";
+      linkPill.textContent = "AUTH NEEDED";
+      offlineStrip.hidden = true;
+      return;
+    }
+    if (!client.connected) {
+      linkPill.className = "pill warn";
+      linkPill.textContent = "RECONNECTING...";
+      offlineStrip.hidden = true;
+      return;
+    }
+    if (!client.simOnline) {
+      linkPill.className = "pill danger";
+      linkPill.textContent = "SIM OFFLINE · STALE";
+      offlineStrip.hidden = false;
+      return;
+    }
+    linkPill.className = "pill ok";
+    linkPill.textContent = `LIVE · ${client.principal?.label || "WS"}`;
+    offlineStrip.hidden = true;
+  };
+
+  const updateHandoffBanner = (s) => {
+    const incoming = client.incomingHandoffs(s);
+    const outgoing = client.outgoingHandoffs(s);
+    if (incoming.length > 0) {
+      crewBtn.className = "btn green";
+      crewBtn.textContent = `HANDOFF (${incoming.length})`;
+      handoffStrip.hidden = false;
+      const first = incoming[0];
+      const fromLabel = handoffFromLabels[first.seat] || (lastCrewData ? sessionLabelFor(first.from, lastCrewData.crew) : first.from);
+      handoffMsgEl.textContent = `⇄ INCOMING STATION HANDOFF: ${first.seat.toUpperCase()} offered by ${fromLabel} — click to accept zero-gap transfer`;
+      handoffActionsEl.replaceChildren();
+      for (const item of incoming) {
+        handoffActionsEl.appendChild(el("button", {
+          type: "button",
+          className: "btn green",
+          dataset: { bannerAcceptSeat: item.seat },
+          textContent: `ACCEPT ${item.seat.toUpperCase()} HANDOFF`,
+          onClick: async () => {
+            await client.acceptHandoff(item.seat);
+            if (crewDlg.open) await refreshCrewDialog();
+          },
+        }));
+      }
+      handoffActionsEl.appendChild(el("button", {
+        type: "button",
+        className: "btn",
+        textContent: "CREW CONSOLE",
+        onClick: async () => {
+          crewDlg.showModal();
+          await refreshCrewDialog();
+        },
+      }));
+    } else {
+      handoffStrip.hidden = true;
+      if (outgoing.length > 0) {
+        crewBtn.className = "btn amber";
+        crewBtn.textContent = `HANDOFF OUT (${outgoing.length})`;
+      } else {
+        crewBtn.className = "btn";
+        crewBtn.textContent = "CREW / HANDOFF";
+      }
+    }
+  };
+
   client.addEventListener("auth-needed", () => {
-    linkPill.className = "pill danger";
-    linkPill.textContent = "AUTH NEEDED";
+    updateLinkUI();
     if (!dlg.open) dlg.showModal();
   });
 
@@ -196,6 +496,7 @@ export function mountShell(client, activeStationId) {
     const p = ev.detail;
     const isAdmin = Array.isArray(p?.scopes) && p.scopes.includes("admin");
     adminBox.style.display = isAdmin ? "block" : "none";
+    updateLinkUI();
   });
 
   client.addEventListener("ships", (ev) => {
@@ -209,14 +510,29 @@ export function mountShell(client, activeStationId) {
     if (client.activeShipId) shipSel.value = client.activeShipId;
   });
 
-  client.addEventListener("connection", (ev) => {
-    const up = Boolean(ev.detail);
-    linkPill.className = up ? "pill ok" : "pill warn";
-    linkPill.textContent = up ? `LIVE · ${client.principal?.label || "WS"}` : "RECONNECTING";
+  client.addEventListener("connection", () => updateLinkUI());
+  client.addEventListener("sim-link", () => {
+    updateLinkUI();
+    if (crewDlg.open) refreshCrewDialog();
+  });
+  client.addEventListener("handoff-notice", (ev) => {
+    const d = ev.detail || {};
+    if (d.seat && d.from_label) handoffFromLabels[d.seat] = d.from_label;
+    updateHandoffBanner(client.state || {});
+    if (crewDlg.open) refreshCrewDialog();
   });
 
   client.addEventListener("state", (ev) => {
     const s = ev.detail || {};
+    updateLinkUI();
+    updateHandoffBanner(s);
+    if (crewDlg.open) {
+      const sig = JSON.stringify([s.seat_owners || {}, s.handoff_offers || {}, client.simOnline]);
+      if (sig !== lastCrewSig) {
+        lastCrewSig = sig;
+        refreshCrewDialog();
+      }
+    }
     const bcls = String(s.bridge_class || "").toUpperCase();
     const optSt = String(s.optics_status || "NOMINAL").toUpperCase();
     if (bcls) {
@@ -242,5 +558,12 @@ export function mountShell(client, activeStationId) {
     }
   });
 
-  return { showToast, openPairDialog: () => dlg.showModal() };
+  return {
+    showToast,
+    openPairDialog: () => dlg.showModal(),
+    openCrewDialog: async () => {
+      crewDlg.showModal();
+      await refreshCrewDialog();
+    },
+  };
 }

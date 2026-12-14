@@ -122,12 +122,16 @@ export class ShipClient extends EventTarget {
     this.topicState = new Map();
     this.events = [];
     this.connected = false;
+    this.simOnline = true;
+    this.epoch = null;
+    this.lastRxAt = 0;
     this.ws = null;
     this.mySimSessions = {};
     this._cmdSeq = 0;
     this._pendingCmds = new Map();
     this._reconnectDelay = 400;
     this._reconnectTimer = null;
+    this._hbTimer = null;
     this.hz = 15;
   }
 
@@ -218,6 +222,7 @@ export class ShipClient extends EventTarget {
       return false;
     }
     this.principal = me.data;
+    this.mySimSessions = { ...(me.data?.sim_sessions || {}) };
     const sh = await this.apiFetch("/api/v1/ships");
     if (sh.ok && Array.isArray(sh.data?.ships)) {
       this.ships = sh.data.ships;
@@ -225,6 +230,10 @@ export class ShipClient extends EventTarget {
       if (!ids.includes(this.activeShipId) && ids.length > 0) {
         this.activeShipId = ids[0];
         localStorage.setItem(STORAGE_SHIP, this.activeShipId);
+      }
+      const activeMeta = this.ships.find((s) => s.ship_id === this.activeShipId);
+      if (activeMeta && typeof activeMeta.sim_online === "boolean") {
+        this.simOnline = activeMeta.sim_online;
       }
     }
     this.dispatchEvent(new CustomEvent("principal", { detail: this.principal }));
@@ -234,6 +243,7 @@ export class ShipClient extends EventTarget {
       const snapRes = await this.apiFetch(`/api/v1/ships/${encodeURIComponent(this.activeShipId)}/snapshot`);
       if (snapRes.ok && snapRes.data) {
         this.state = snapRes.data;
+        if (snapRes.data.epoch) this.epoch = snapRes.data.epoch;
         this._syncAlertClass();
         this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
       }
@@ -248,6 +258,7 @@ export class ShipClient extends EventTarget {
     this.activeShipId = shipId;
     localStorage.setItem(STORAGE_SHIP, shipId);
     this.state = {};
+    this.epoch = null;
     this.topicState.clear();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       if (prev) this.ws.send(JSON.stringify({ type: "unsubscribe", ship_id: prev }));
@@ -256,11 +267,48 @@ export class ShipClient extends EventTarget {
     this.dispatchEvent(new CustomEvent("ship-changed", { detail: shipId }));
   }
 
+  _stopHeartbeat() {
+    if (this._hbTimer) {
+      clearInterval(this._hbTimer);
+      this._hbTimer = null;
+    }
+  }
+
+  _startHeartbeat(ws) {
+    this._stopHeartbeat();
+    this.lastRxAt = performance.now();
+    this._hbTimer = setInterval(() => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+        this._stopHeartbeat();
+        return;
+      }
+      if (performance.now() - this.lastRxAt > 4500) {
+        try { ws.close(); } catch {}
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+      } catch {}
+    }, 2000);
+  }
+
+  _syncControlSession(shipId, sessionVal) {
+    if (!shipId) return;
+    if (sessionVal) {
+      this.mySimSessions[shipId] = sessionVal;
+      if (this.principal?.sim_sessions) this.principal.sim_sessions[shipId] = sessionVal;
+    } else {
+      delete this.mySimSessions[shipId];
+      if (this.principal?.sim_sessions) delete this.principal.sim_sessions[shipId];
+    }
+  }
+
   connectWs() {
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
+    this._stopHeartbeat();
     if (this.ws) {
       try { this.ws.close(); } catch {}
     }
@@ -278,18 +326,92 @@ export class ShipClient extends EventTarget {
 
     ws.addEventListener("message", (ev) => {
       if (this.ws !== ws) return;
+      this.lastRxAt = performance.now();
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "pong") {
+        return;
+      }
       if (msg.type === "auth_ok") {
         this.connected = true;
         this._reconnectDelay = 400;
+        if (msg.sim_sessions && typeof msg.sim_sessions === "object") {
+          this.mySimSessions = { ...msg.sim_sessions };
+          if (this.principal) this.principal.sim_sessions = { ...msg.sim_sessions };
+        }
+        if (msg.sim_online && typeof msg.sim_online === "object" && this.activeShipId) {
+          if (typeof msg.sim_online[this.activeShipId] === "boolean") {
+            this.simOnline = msg.sim_online[this.activeShipId];
+          }
+        }
+        this._startHeartbeat(ws);
         this.dispatchEvent(new CustomEvent("connection", { detail: true }));
+        this.dispatchEvent(new CustomEvent("sim-link", { detail: { shipId: this.activeShipId, online: this.simOnline, epoch: this.epoch } }));
         this._subscribeActive();
       } else if (msg.type === "auth_error") {
         this.connected = false;
+        this._stopHeartbeat();
         this.dispatchEvent(new CustomEvent("connection", { detail: false }));
         this.dispatchEvent(new CustomEvent("auth-needed"));
+      } else if (msg.type === "sim_link" && (!this.activeShipId || msg.ship_id === this.activeShipId)) {
+        const online = Boolean(msg.online);
+        const prevOnline = this.simOnline;
+        this.simOnline = online;
+        if (!online) {
+          if (prevOnline) {
+            this.dispatchEvent(new CustomEvent("toast", { detail: { text: "Simulation bridge offline — waiting for reconnect", kind: "err" } }));
+          }
+        } else {
+          if (msg.epoch && this.epoch && msg.epoch !== this.epoch) {
+            this.state = {};
+            this.topicState.clear();
+            this._syncControlSession(msg.ship_id, null);
+            this.epoch = msg.epoch;
+            this.dispatchEvent(new CustomEvent("toast", { detail: { text: "Simulation restarted — resynced to new epoch", kind: "ok" } }));
+          } else if (!prevOnline) {
+            this.dispatchEvent(new CustomEvent("toast", { detail: { text: "Simulation bridge reconnected", kind: "ok" } }));
+          }
+        }
+        this.dispatchEvent(new CustomEvent("sim-link", { detail: { shipId: msg.ship_id, online, epoch: msg.epoch || this.epoch, reason: msg.reason } }));
+        if (this.state && Object.keys(this.state).length) {
+          this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
+        }
+      } else if (msg.type === "handoff_notice" && (!this.activeShipId || msg.ship_id === this.activeShipId)) {
+        if (msg.to_session) this._syncControlSession(msg.ship_id, msg.to_session);
+        const seatName = String(msg.seat || "").toUpperCase();
+        const fromWho = msg.from_label || msg.from_session || "crew";
+        this.dispatchEvent(new CustomEvent("toast", { detail: { text: `Incoming ${seatName} handoff offered by ${fromWho}`, kind: "ok" } }));
+        this.dispatchEvent(new CustomEvent("handoff-notice", { detail: msg }));
+        if (this.state && Object.keys(this.state).length) {
+          this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
+        }
       } else if (msg.type === "telemetry" && msg.ship_id === this.activeShipId) {
+        if (msg.epoch) {
+          if (this.epoch && msg.epoch !== this.epoch) {
+            this.state = {};
+            this.topicState.clear();
+            this._syncControlSession(msg.ship_id, null);
+            this.dispatchEvent(new CustomEvent("toast", { detail: { text: "Simulation epoch changed — resynced", kind: "ok" } }));
+          }
+          this.epoch = msg.epoch;
+        }
+        const payload = msg.mode === "full" ? msg.data : msg.changed;
+        if (payload && typeof payload === "object") {
+          const nextOnline = Object.prototype.hasOwnProperty.call(payload, "sim_online")
+            ? Boolean(payload.sim_online)
+            : this.simOnline;
+          if (Object.prototype.hasOwnProperty.call(payload, "control_session")) {
+            if (payload.control_session || nextOnline) {
+              this._syncControlSession(msg.ship_id, payload.control_session);
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(payload, "sim_online")) {
+            if (nextOnline !== this.simOnline) {
+              this.simOnline = nextOnline;
+              this.dispatchEvent(new CustomEvent("sim-link", { detail: { shipId: msg.ship_id, online: nextOnline, epoch: this.epoch } }));
+            }
+          }
+        }
         if (msg.mode === "full" && msg.data) {
           this.topicState.set(msg.topic, msg.data);
           this.state = { ...this.state, ...msg.data };
@@ -307,6 +429,9 @@ export class ShipClient extends EventTarget {
         if (this.events.length > 120) this.events.shift();
         this.dispatchEvent(new CustomEvent("ship-event", { detail: msg.event }));
       } else if (msg.type === "cmd_ack") {
+        if (msg.session && this.activeShipId) {
+          this._syncControlSession(this.activeShipId, msg.session);
+        }
         const p = this._pendingCmds.get(msg.cmd_id);
         if (p) {
           this._pendingCmds.delete(msg.cmd_id);
@@ -317,6 +442,7 @@ export class ShipClient extends EventTarget {
 
     ws.addEventListener("close", () => {
       if (this.ws !== ws) return;
+      this._stopHeartbeat();
       this._markDisconnected();
       if (this.token) {
         this._reconnectTimer = setTimeout(() => {
@@ -330,6 +456,7 @@ export class ShipClient extends EventTarget {
   _markDisconnected() {
     const wasConnected = this.connected;
     this.connected = false;
+    this._stopHeartbeat();
     this.topicState.clear();
     for (const [, pending] of this._pendingCmds) {
       pending.resolve({ ok: false, error: "ws_closed" });
@@ -390,7 +517,7 @@ export class ShipClient extends EventTarget {
     });
     const out = res.data || { ok: false, error: `http_${res.status}` };
     const simSess = out.ack?.session || out.session;
-    if (simSess) this.mySimSessions[this.activeShipId] = simSess;
+    if (simSess) this._syncControlSession(this.activeShipId, simSess);
     if (!out.ok) {
       const why = reasonLabel(out.ack?.reason || out.error || "denied");
       this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()}: ${why}`, kind: "err" } }));
@@ -400,12 +527,115 @@ export class ShipClient extends EventTarget {
     return out;
   }
 
+  mySessionId(shipId = this.activeShipId) {
+    if (!shipId) return null;
+    return this.mySimSessions[shipId] || null;
+  }
+
   holdsSeat(seat, snapshot = null) {
     const s = snapshot || this.state || {};
     const owner = s.seat_owners?.[seat];
     if (!owner) return false;
-    const mySess = this.mySimSessions[this.activeShipId] || this.principal?.sim_sessions?.[this.activeShipId];
+    const mySess = this.mySessionId(this.activeShipId);
     return Boolean(mySess && owner === mySess);
+  }
+
+  incomingHandoffs(snapshot = null) {
+    const s = snapshot || this.state || {};
+    const offers = s.handoff_offers || {};
+    const mySess = this.mySessionId(this.activeShipId);
+    if (!mySess) return [];
+    const out = [];
+    for (const [seat, pair] of Object.entries(offers)) {
+      if (pair && pair.to === mySess) {
+        out.push({ seat, from: pair.from, to: pair.to });
+      }
+    }
+    return out;
+  }
+
+  outgoingHandoffs(snapshot = null) {
+    const s = snapshot || this.state || {};
+    const offers = s.handoff_offers || {};
+    const mySess = this.mySessionId(this.activeShipId);
+    if (!mySess) return [];
+    const out = [];
+    for (const [seat, pair] of Object.entries(offers)) {
+      if (pair && pair.from === mySess) {
+        out.push({ seat, from: pair.from, to: pair.to });
+      }
+    }
+    return out;
+  }
+
+  async fetchCrew() {
+    if (!this.activeShipId) return { ok: false, data: null };
+    const res = await this.apiFetch(`/api/v1/ships/${encodeURIComponent(this.activeShipId)}/crew`);
+    if (res.ok && res.data) {
+      if (Object.prototype.hasOwnProperty.call(res.data, "my_session")) {
+        this._syncControlSession(this.activeShipId, res.data.my_session);
+      }
+      if (typeof res.data.sim_online === "boolean") {
+        this.simOnline = res.data.sim_online;
+      }
+    }
+    return res;
+  }
+
+  async offerHandoff(seat, { toPrincipalId = null, toSession = null } = {}) {
+    if (!this.activeShipId) return { ok: false, error: "no_ship" };
+    const body = {};
+    if (toPrincipalId) body.to_principal_id = toPrincipalId;
+    if (toSession) body.to_session = toSession;
+    const res = await this.apiFetch(
+      `/api/v1/ships/${encodeURIComponent(this.activeShipId)}/seats/${encodeURIComponent(seat)}/handoff`,
+      { method: "POST", body }
+    );
+    const out = res.data || { ok: false, error: `http_${res.status}` };
+    const simSess = out.ack?.session || out.session;
+    if (simSess) this._syncControlSession(this.activeShipId, simSess);
+    if (!out.ok) {
+      const why = reasonLabel(out.ack?.reason || out.error || "denied");
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} HANDOFF: ${why}`, kind: "err" } }));
+    } else {
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} handoff offered — awaiting relief`, kind: "ok" } }));
+    }
+    return out;
+  }
+
+  async acceptHandoff(seat) {
+    if (!this.activeShipId) return { ok: false, error: "no_ship" };
+    const res = await this.apiFetch(
+      `/api/v1/ships/${encodeURIComponent(this.activeShipId)}/seats/${encodeURIComponent(seat)}/handoff/accept`,
+      { method: "POST", body: {} }
+    );
+    const out = res.data || { ok: false, error: `http_${res.status}` };
+    const simSess = out.ack?.session || out.session;
+    if (simSess) this._syncControlSession(this.activeShipId, simSess);
+    if (!out.ok) {
+      const why = reasonLabel(out.ack?.reason || out.error || "denied");
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} ACCEPT: ${why}`, kind: "err" } }));
+    } else {
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} HANDOFF ACCEPTED — YOUR STATION`, kind: "ok" } }));
+    }
+    return out;
+  }
+
+  async resyncNow() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.connected) {
+      this.ws.send(JSON.stringify({ type: "resync", ship_id: this.activeShipId || "" }));
+    } else if (this.token) {
+      this.connectWs();
+    }
+    if (this.activeShipId) {
+      const snapRes = await this.apiFetch(`/api/v1/ships/${encodeURIComponent(this.activeShipId)}/snapshot`);
+      if (snapRes.ok && snapRes.data) {
+        this.state = snapRes.data;
+        if (snapRes.data.epoch) this.epoch = snapRes.data.epoch;
+        this._syncAlertClass();
+        this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
+      }
+    }
   }
 
   async sendShipOS(line) {
