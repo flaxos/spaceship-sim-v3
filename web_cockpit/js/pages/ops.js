@@ -323,7 +323,7 @@ function renderState(s) {
     postureDetailEl.textContent = `Intercepts: ${s.policy_intercepts ?? 0} · Shots: ${s.policy_shots ?? 0} · ${engNote}`;
   } else if (threats.length && threats[0].pdc_state === "ROE_STANDBY") {
     postureBanner.className = "status-banner danger";
-    postureTitleEl.textContent = `INCOMING SALVO (${Math.round(threats[0].range_m)} m) — PDC STANDBY UNDER ${curPol}`;
+    postureTitleEl.textContent = `INCOMING SALVO (${Math.round(threats[0].range_m)} m) — PDC STANDBY UNDER ${policyLabel(curPol).toUpperCase()}`;
     postureDetailEl.textContent = `Click DEFEND PD to intercept, EVADE to jink/disengage, or COMMIT ENGAGE to return fire · ${engNote} · PD ${pdCap.toFixed(1)} MJ (+${pdMw.toFixed(1)} MW).`;
   } else if (threats.length) {
     postureBanner.className = "status-banner warn";

@@ -1194,6 +1194,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			_draw_exact(_mono, th_cap, Vector2(x_in + 9.0, _baseline_in_rect(th_rect, th_m)), th_sz, WARNING if th_pdc != "ENGAGING" else TEAL, th_w - 18.0)
 			hud_rects["threat_strip"] = th_rect
 			y_al += th_h + 5.0
+	var has_threat_strip := hud_rects.has("threat_strip")
 	if alerts is Array and (not rd.has_area() or rd.position.x - x_in >= 170.0):
 		var unread: Array = []
 		for a in alerts:
@@ -1201,7 +1202,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 				if _training() and a.get("code") == "SHK_HUD_TRIP" and _snapshot.get("hud_bus_online", false):
 					continue # A restored display keeps the event in history, without repeating the recovery instruction.
 				unread.push_back(a)
-		var shown := mini(unread.size(), 2)
+		var shown := mini(unread.size(), 1 if has_threat_strip else 2)
 		for i in range(shown):
 			var al: Dictionary = unread[unread.size() - 1 - i]
 			var sev := str(al.get("severity", "INFO")).to_upper()
@@ -1617,13 +1618,13 @@ func _drive_panel(at: Vector2, width: float) -> void:
 				"thermal_trip":
 					mapped_reasons.push_back("THERMAL TRIP · COOL <550K (ENG)")
 				"bank_limited":
-					mapped_reasons.push_back("BANK B ISOLATED · 50% CAP (ENG)")
+					mapped_reasons.push_back("BANK B ISO · 50% CAP (ENG)")
 				"thermal_derate":
 					mapped_reasons.push_back("HOT DRIVE · THRUST DERATED")
 				"power_limited":
-					mapped_reasons.push_back("DRIVE BUS POWER-LIMITED (ENG)")
+					mapped_reasons.push_back("BUS CAP (ENG)")
 				"reactor_limited":
-					mapped_reasons.push_back("REACTOR CAP LIMIT (ENG)")
+					mapped_reasons.push_back("REACTOR CAP (ENG)")
 				_:
 					mapped_reasons.push_back(ReadoutLabels.reason_label(r_key).to_upper())
 		reason = " · ".join(mapped_reasons)

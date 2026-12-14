@@ -531,8 +531,8 @@ class SimWireLink:
                             self.on_event(record)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[SimWireLink] rx_loop error ({self.session}): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             self.connected = False
             for fut in self._ack_waiters.values():
