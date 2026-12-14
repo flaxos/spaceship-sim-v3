@@ -7,6 +7,7 @@ const LABELS := {
 	"kestrel_recon": "Kestrel scout", "heavy_tug": "Heavy Belt tug",
 	"morrigan_patrol": "Vanguard patrol", "bastion_gunship": "Bastion gunship",
 	"drift_03": "Drift 03", "tug_12": "Tug 12", "last_berth_01": "Last Berth",
+	"berth_alpha": "Berth Alpha", "abort_buoy": "Abort Buoy", "ceres_orbit_hub": "Ceres Orbit Hub",
 	"corsair_01": "Corsair 01", "safe_nav": "Safe Harbor", "lark_17": "Lark 17",
 	"strander_01": "Strander 01", "salvage_pod_01": "Salvage Pod 01",
 	"approach_beacon": "Approach beacon", "nav_beacon": "Training beacon",
@@ -25,6 +26,56 @@ const LABELS := {
 	"PASSIVE": "Passive", "ACTIVE": "Active",
 	"LOCKED": "Locked", "COARSE": "Coarse", "BEARING_ONLY": "Bearing only", "OCCLUDED": "Out of sight", "LOST": "Lost",
 	"HELM_COCKPIT": "Bridge view", "CONSOLE_LOOK": "Console view", "ORBIT_EXTERIOR": "Exterior orbit", "TARGET_TRACK": "Target camera",
+	"SILENT_COAST": "Silent hold", "TRACK_ONLY": "Track only", "EVADE_INCOMING": "Evade incoming",
+	"DEFEND_POINT": "Point defense", "ENGAGE_AUTHORIZED": "Engage weapons free",
+}
+
+const REASON_LABELS := {
+	"wrong_seat": "Claim that station first",
+	"occupied": "Station already held by another crew member",
+	"unowned": "Claim station first",
+	"not_armed": "Arm the drive first [Enter]",
+	"not_neutral": "Centre controls before arming",
+	"drive_too_hot": "Drive still above 550 K — cool before resetting",
+	"thermal_trip": "Drive tripped on heat — cool below 550 K and reset",
+	"heat_soak_trip": "Heatsink saturated — deploy radiators and cool",
+	"thermal_derate": "Drive hot — thrust reduced by thermal limiter",
+	"bank_limited": "One drive bank isolated — thrust capped at 50%",
+	"power_limited": "Drive bus power-limited — check reactor allocation",
+	"capacitor_low": "PD capacitor low — ask Engineering for PD bus power",
+	"out_of_ammo": "Magazine empty",
+	"no_sensor_lock": "No solid sensor lock on target",
+	"coarse_lock_hold": "Coarse track only — switch sensors Active or ping",
+	"off_boresight": "Align ship nose within 2.6° to fire fixed railgun",
+	"off_boresight_align_nose": "Align ship nose within 2.6° for railgun lock",
+	"pdc_blind_arc": "Threat in PDC blind arc — roll ship to unmask turret",
+	"outside_dock_corridor": "Outside docking corridor — check scope limits",
+	"need_hard_latch": "Dock and hard-latch at a berth first",
+	"bridge_already_windowless": "Armored CIC is already windowless",
+	"no_bridge_shutters": "No armor shutters on this hull",
+	"no_synthetic_wall": "No camera wall on direct canopy hull",
+	"optics_destroyed": "Hull optics destroyed — drydock repair required",
+	"stale_decision": "Situation changed — review updated options",
+	"request_pending": "Previous order still executing",
+	"g_loc": "Crew G-load limit reached — thrust throttled to 25%",
+	"drive_exhausted": "Main reaction mass exhausted",
+	"rcs_exhausted": "RCS propellant exhausted",
+	"forbidden_scope": "Your station credentials do not authorize that action",
+}
+
+const OUTCOME_LABELS := {
+	"VICTORY": "MISSION COMPLETE",
+	"DEFEAT": "SHIP DISABLED — MISSION FAILED",
+	"DOCKED": "DOCKED AT BERTH",
+	"ABORTED_SAFE": "SAFE ABORT COMPLETE",
+	"COMPLETE": "OBJECTIVE COMPLETE",
+	"RESCUED": "RESCUE COMPLETE",
+	"FAILED_DEADLINE": "DEADLINE MISSED",
+	"FAILED": "MISSION FAILED",
+	"WITHDRAWN": "WITHDRAWN SAFELY",
+	"SUCCESS": "OPERATION COMPLETE",
+	"PARTIAL": "PARTIAL COMPLETION",
+	"DRAW": "STALEMATE",
 }
 
 
@@ -33,6 +84,33 @@ static func text(value: Variant) -> String:
 		return "None"
 	var raw := str(value)
 	return LABELS.get(raw, raw.replace("_", " ").capitalize())
+
+
+static func reason_label(value: Variant) -> String:
+	if value == null or str(value).is_empty():
+		return ""
+	var raw := str(value)
+	if REASON_LABELS.has(raw):
+		return str(REASON_LABELS[raw])
+	var low := raw.to_lower()
+	if REASON_LABELS.has(low):
+		return str(REASON_LABELS[low])
+	if low.begins_with("subsystem_destroyed:"):
+		return "%s destroyed" % text(low.substr(20))
+	if low.begins_with("subsystem_offline:"):
+		return "%s offline" % text(low.substr(18))
+	return raw.replace("_", " ").capitalize()
+
+
+static func outcome_label(value: Variant) -> String:
+	if value == null or str(value).is_empty():
+		return "COMPLETE"
+	var raw := str(value).to_upper()
+	if OUTCOME_LABELS.has(raw):
+		return str(OUTCOME_LABELS[raw])
+	if raw.begins_with("VICTORY_"):
+		return "VICTORY · %s" % raw.substr(8)
+	return raw.replace("_", " ").capitalize()
 
 
 static func contact_name(value: Variant) -> String:

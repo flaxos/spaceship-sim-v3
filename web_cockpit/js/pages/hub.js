@@ -1,10 +1,10 @@
 // Station Hub (/) — Fleet Roster, Station Launchers, Live Telemetry & Pairing Quick-Access
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
-import { bridgeClassLabel, hullLabel } from "../labels.js";
+import { bridgeClassLabel, hullLabel, scopeLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 
-const client = new ShipClient(["summary", "propulsion", "thermal", "power", "compartments"]);
+const client = new ShipClient(["summary", "propulsion", "thermal", "power", "compartments", "alerts"]);
 const shell = mountShell(client, "hub");
 const root = document.getElementById("workspace");
 
@@ -51,7 +51,7 @@ const stationGrid = el("section", { className: "grid-3" },
 
 const fleetPanel = el("section", { className: "panel" },
   el("div", { className: "panel-head" },
-    el("h3", { className: "panel-title lavender", textContent: "AUTHORIZED FLEET ROSTER (FOG-OF-WAR SCOPED)" })
+    el("h3", { className: "panel-title lavender", textContent: "ACTIVE VESSEL ROSTER" })
   ),
   fleetList
 );
@@ -78,7 +78,8 @@ function renderMetrics(s) {
 
 client.addEventListener("principal", (ev) => {
   const p = ev.detail || {};
-  principalMeta.textContent = `PRINCIPAL: ${p.principal_id} (${p.label})  ·  SHIPS: ${(p.ships || []).join(", ")}  ·  SCOPES: ${(p.scopes || []).join(", ")}`;
+  const stations = (p.scopes || []).map(scopeLabel).join(", ");
+  principalMeta.textContent = `CREW: ${p.label || p.principal_id}  ·  SHIPS: ${(p.ships || []).join(", ")}  ·  STATIONS: ${stations}`;
 });
 
 client.addEventListener("ships", (ev) => {

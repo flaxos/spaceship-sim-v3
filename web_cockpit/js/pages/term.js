@@ -1,6 +1,7 @@
 // /term — ShipOS Web Terminal, Tab Completion, Interactive Draft Confirmation, Crew Chat & Alert Wall
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { formatMissionClock } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createToggletip } from "../tooltips.js";
 
@@ -200,7 +201,7 @@ function renderState(s) {
   if (chats.length !== lastChatLen) {
     lastChatLen = chats.length;
     chatBox.replaceChildren(...chats.slice(-40).map((c) =>
-      el("div", { className: "term-line sys", textContent: `T${c.tick || 0} [${String(c.seat || "crew").toUpperCase()}]: ${c.text || ""}` })
+      el("div", { className: "term-line sys", textContent: `${formatMissionClock(c.tick)} [${String(c.seat || "crew").toUpperCase()}]: ${c.text || ""}` })
     ));
     chatBox.scrollTop = chatBox.scrollHeight;
   }
@@ -210,7 +211,7 @@ function renderState(s) {
   alertBox.replaceChildren(...(alerts.length ? alerts.slice(-30).reverse().map((a) =>
     el("div", {
       className: `term-line ${a.acked ? "muted" : (a.severity === "CRITICAL" ? "err" : "cmd")}`,
-      textContent: `${a.acked ? "[ACK]" : "[!]"} T${a.tick || 0} ${a.code || a.kind || ""} — ${a.message || a.text || ""}`,
+      textContent: `${a.acked ? "[ACK]" : "[!]"} ${formatMissionClock(a.tick)} ${a.message || a.text || a.code || a.kind || ""}`,
     })
   ) : [el("div", { className: "term-line muted", textContent: "NO ACTIVE ALERTS — ALL BUSES NOMINAL" })]));
 }

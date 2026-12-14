@@ -12,6 +12,9 @@ export const CONTACT_LABELS = {
   nav_beacon: "Training Beacon",
   nav_buoy_alpha: "Buoy Alpha",
   buoy_beta: "Buoy Beta",
+  berth_alpha: "Berth Alpha",
+  abort_buoy: "Abort Buoy",
+  ceres_orbit_hub: "Ceres Orbit Hub",
   drydock_collar_02: "Drydock Collar 02",
   approach_beacon: "Approach Beacon",
 };
@@ -60,6 +63,89 @@ export const HULL_LABELS = {
   morrigan_patrol: "Vanguard Patrol",
   bastion_gunship: "Bastion Gunship",
 };
+
+export const POLICY_LABELS = {
+  SILENT_COAST: "Silent hold (Passive)",
+  TRACK_ONLY: "Track only (PDC standby)",
+  EVADE_INCOMING: "Evade incoming (RCS jink)",
+  DEFEND_POINT: "Point defense (PDC intercept)",
+  ENGAGE_AUTHORIZED: "Weapons free (Engage target)",
+};
+
+export const REASON_LABELS = {
+  wrong_seat: "Claim this station first",
+  occupied: "Station is already held by another crew member",
+  unowned: "Claim station first",
+  not_armed: "Arm the drive first",
+  not_neutral: "Center flight controls before arming",
+  drive_too_hot: "Drive still above 550 K — cool before resetting",
+  thermal_trip: "Drive tripped on heat — cool below 550 K and reset",
+  heat_soak_trip: "Heatsink saturated — deploy radiators and cool",
+  thermal_derate: "Drive hot — thrust reduced by thermal limiter",
+  bank_limited: "One drive bank isolated — thrust capped at 50%",
+  power_limited: "Drive bus power-limited — check reactor split",
+  capacitor_low: "PD capacitor low — ask Engineering for PD power",
+  out_of_ammo: "Magazine empty",
+  no_sensor_lock: "No solid sensor lock on selected contact",
+  coarse_lock_hold: "Coarse track only — switch sensors Active or ping",
+  off_boresight: "Align ship nose within 2.6° to fire fixed railgun",
+  off_boresight_align_nose: "Ask Helm to align nose within 2.6° for railgun",
+  pdc_blind_arc: "Threat in PDC blind arc — ask Helm to roll ship",
+  outside_dock_corridor: "Outside docking corridor — check alignment and speed",
+  need_hard_latch: "Hard latch at a berth first",
+  forbidden_scope: "This console is not paired for that station",
+  stale_decision: "Situation updated — review current choices",
+  request_pending: "Previous order still in progress",
+  g_loc: "Crew G-load limit reached — thrust throttled to 25%",
+  drive_exhausted: "Main reaction mass exhausted",
+  rcs_exhausted: "RCS propellant exhausted",
+};
+
+export const OUTCOME_LABELS = {
+  VICTORY: "MISSION COMPLETE",
+  DEFEAT: "SHIP DISABLED — MISSION FAILED",
+  DOCKED: "DOCKED AT BERTH",
+  ABORTED_SAFE: "SAFE ABORT COMPLETE",
+  COMPLETE: "OBJECTIVE COMPLETE",
+  RESCUED: "RESCUE COMPLETE",
+  FAILED_DEADLINE: "DEADLINE MISSED",
+  FAILED: "MISSION FAILED",
+  WITHDRAWN: "WITHDRAWN SAFELY",
+  SUCCESS: "OPERATION COMPLETE",
+  PARTIAL: "PARTIAL COMPLETION",
+};
+
+export function policyLabel(code) {
+  const key = String(code || "TRACK_ONLY").toUpperCase();
+  return POLICY_LABELS[key] || key.replaceAll("_", " ");
+}
+
+export function reasonLabel(code) {
+  if (!code) return "";
+  const raw = String(code);
+  const low = raw.toLowerCase();
+  if (REASON_LABELS[raw]) return REASON_LABELS[raw];
+  if (REASON_LABELS[low]) return REASON_LABELS[low];
+  if (low.startsWith("subsystem_destroyed:")) return `${subsystemLabel(low.slice(20))} destroyed`;
+  if (low.startsWith("subsystem_offline:")) return `${subsystemLabel(low.slice(18))} offline`;
+  return raw.replaceAll("_", " ");
+}
+
+export function outcomeLabel(code) {
+  if (!code) return "IN PROGRESS";
+  const key = String(code).toUpperCase();
+  return OUTCOME_LABELS[key] || key.replaceAll("_", " ");
+}
+
+export function scopeLabel(scope) {
+  const s = String(scope || "").toLowerCase();
+  if (s === "admin") return "All stations";
+  if (s === "observer") return "Observer";
+  if (s === "shipos:exec") return "ShipOS";
+  if (s === "seat:cut") return "Master Cut";
+  if (s.startsWith("seat:")) return s.slice(5).replace(/^\w/, (c) => c.toUpperCase());
+  return s;
+}
 
 export function contactLabel(id) {
   if (!id) return "NONE";

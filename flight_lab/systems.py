@@ -113,6 +113,7 @@ class ShipSystems:
     heatsink_max_k: float = 480.0
     heatsink_reset_k: float = 360.0
     drive_temp_k: float = 300.0
+    last_temp_rate_ks: float = 0.0
     ambient_k: float = 290.0
     t_warn_k: float = 650.0
     t_trip_k: float = 850.0
@@ -285,6 +286,7 @@ class ShipSystems:
         excess = max(0.0, self.drive_temp_k - self.ambient_k)
         rad_scale = max(0.2, self.radiator_area_m2 / 18.0)
         full_cool = (0.35 + 0.008 * excess) * cool_power * mode_mult * rad_scale * max(0.1, self.radiator_health)
+        prev_temp_k = self.drive_temp_k
         if self.radiator_deployed:
             self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate - full_cool) * dt)
             self.heatsink_temp_k = max(295.0, self.heatsink_temp_k - (0.6 + 0.02 * (self.heatsink_temp_k - 295.0)) * mode_mult * dt)
@@ -294,6 +296,7 @@ class ShipSystems:
             absorbed = (heat_rate * 0.75 + 1.8 * self.reactor_cap + max(0.0, full_cool - leak_cool) * 0.25)
             self.drive_temp_k = max(self.ambient_k, self.drive_temp_k + (heat_rate * 0.35 - leak_cool) * dt)
             self.heatsink_temp_k = self.heatsink_temp_k + absorbed * dt
+        self.last_temp_rate_ks = (self.drive_temp_k - prev_temp_k) / max(1e-6, float(dt))
 
         if self.drive_temp_k >= self.t_trip_k or self.heatsink_temp_k >= self.heatsink_max_k:
             self.thermal_trip = True
@@ -524,6 +527,8 @@ class ShipSystems:
             "hardpoints": dict(self.hardpoints),
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }
+        if abs(self.last_temp_rate_ks) >= 0.01:
+            out["drive_temp_rate_ks"] = round(float(self.last_temp_rate_ks), 2)
         if self.ordnance_family:
             out["ordnance_family"] = self.ordnance_family
             out["ordnance_variant"] = self.ordnance_variant

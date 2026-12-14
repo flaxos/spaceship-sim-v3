@@ -1162,22 +1162,32 @@ func _on_hello(hello: Dictionary) -> void:
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
 	var reason := str(event.get("reason", ""))
-	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "sector_jumped"]:
+	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "target_subsystem_hit", "sector_jumped"]:
 		_view.trigger_fx(reason)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
 	elif reason == "loadout_installed":
 		_notify("LOADOUT: %s" % str(event.get("loadout_id", "")).to_upper(), 2_200_000)
 	elif reason == "cargo_received":
-		_notify("CARGO RECEIVED BY %s (%s)" % [str(event.get("custodian", "")).to_upper(), str(event.get("id", ""))], 2_500_000)
+		_notify("CARGO DELIVERED TO %s (%s)" % [ReadoutLabels.contact_name(event.get("custodian", "")), str(event.get("id", ""))], 2_500_000)
 	elif reason == "salvage_transfer_rejected":
-		_notify("REJECTED AT %s -> BOOKED %s (CUSTODY: %s)" % [
-			str(event.get("berth_id", "")).to_upper(),
-			str(event.get("expected_berth", "")).to_upper(),
-			str(event.get("custodian", "")).to_upper(),
+		_notify("BERTH %s REFUSED · DIVERT TO %s" % [
+			ReadoutLabels.contact_name(event.get("berth_id", "")),
+			ReadoutLabels.contact_name(event.get("expected_berth", "")),
 		], 2_800_000)
 	elif reason == "smart_ordnance_retargeted":
 		_notify("SMART SEEKER RETARGET -> %s" % str(event.get("target_id", "")).to_upper(), 2_000_000)
+	elif reason == "incoming_salvo":
+		_notify("INCOMING SALVO — CHECK CIC PDC / EVADE", 2_600_000)
+	elif reason == "salvo_impact":
+		_notify("HULL IMPACT — CHECK ENGINEERING STATUS", 2_800_000)
+	elif reason == "cm_spoof":
+		_notify("COUNTERMEASURE SPOOFED INCOMING SALVO", 2_200_000)
+	elif reason == "target_subsystem_hit":
+		var sub_name := str(event.get("subsystem", "")).replace("_", " ").to_upper()
+		_notify("TARGET HIT%s" % (": " + sub_name if not sub_name.is_empty() else ""), 2_000_000)
+	elif reason == "target_neutralized":
+		_notify("HOSTILE NEUTRALIZED — %s" % ReadoutLabels.contact_name(event.get("target_id", "")), 3_000_000)
 	elif reason == "shakedown_gate_certified" and _view != null and _view.sound_engine != null:
 		_view.sound_engine.play_instructor_cue("gate_certified")
 	if _shipos == null:
@@ -1260,12 +1270,12 @@ func _on_ack(ack: Dictionary) -> void:
 	if _shipos != null and ack.request_type == "phrase_draft" and ack.status == "denied":
 		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
 	if ack.status == "denied" and ack.request_type != "input":
-		var reason := "%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")]
+		var reason := "%s · %s" % [ack.request_type.capitalize(), ReadoutLabels.reason_label(ack.reason)]
 		if _buffer.latest.has("shakedown"):
 			if ack.request_type == "dock_latch" and ack.reason == "outside_dock_corridor":
 				reason = DockingScope.latch_hint(_buffer.latest, _link.online and not _stale)
 			_lesson_notice(reason)
-		_notify(reason)
+		_notify(reason, 2_400_000)
 
 
 func _on_display(snapshot: Dictionary) -> void:
@@ -1747,7 +1757,7 @@ func _toggle_bridge_shutter() -> void:
 		return
 	var next_closed: bool = not bool(_buffer.latest.get("bridge_shutter_closed", false))
 	_send("engineering", {"action": "bridge_shutter", "params": {"closed": next_closed}}, _key_id)
-	_notify("BATTLE-SHORT SHUTTERS: %s" % ("CLOSING" if next_closed else "OPENING"), 1_500_000)
+	_notify("BLAST SHUTTERS: %s" % ("CLOSING" if next_closed else "OPENING"), 1_500_000)
 
 
 func _cycle_cam_wall_mode() -> void:

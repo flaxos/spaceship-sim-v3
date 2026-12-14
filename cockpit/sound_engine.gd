@@ -193,7 +193,12 @@ func trigger_fx(reason: String) -> void:
 	last_cue = reason
 	if DisplayServer.get_name() == "headless":
 		return
-	var p: AudioStreamPlayer = _fx_players.get(reason)
+	var mapped := reason
+	if mapped == "salvo_impact":
+		mapped = "hull_impact"
+	elif mapped == "incoming_salvo":
+		mapped = "alert_klaxon"
+	var p: AudioStreamPlayer = _fx_players.get(mapped)
 	if p != null and p.stream != null:
 		p.play()
 

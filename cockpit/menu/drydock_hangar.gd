@@ -11,17 +11,17 @@ const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const HULL_SPECS := {
-	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 720, "fuel_kg": 140, "thrust_n": 18000, "pdc": 1, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 38.0},
-	"lab_courier": {"title": "Lab Courier", "role": "Fast Blockade Runner", "dry_kg": 900, "fuel_kg": 180, "thrust_n": 24000, "pdc": 1, "rail": 1, "torp": 1, "winch": 1, "ir_kw": 52.0},
-	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 1650, "fuel_kg": 340, "thrust_n": 38000, "pdc": 0, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
+	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 680, "fuel_kg": 140, "thrust_n": 17500, "pdc": 1, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 38.0},
+	"lab_courier": {"title": "Training Courier", "role": "Fast Blockade Runner", "dry_kg": 850, "fuel_kg": 180, "thrust_n": 14000, "pdc": 1, "rail": 1, "torp": 1, "winch": 1, "ir_kw": 52.0},
+	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 2400, "fuel_kg": 340, "thrust_n": 24000, "pdc": 0, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
 	"corvette_escort": {"title": "Meridian Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
-	"morrigan_patrol": {"title": "Vanguard Patrol", "role": "Patrol Interceptor", "dry_kg": 860, "fuel_kg": 160, "thrust_n": 26000, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
-	"bastion_gunship": {"title": "Bastion Gunship", "role": "Heavy Siege Cruiser", "dry_kg": 2100, "fuel_kg": 360, "thrust_n": 46000, "pdc": 4, "rail": 2, "torp": 4, "winch": 1, "ir_kw": 118.0},
+	"morrigan_patrol": {"title": "Vanguard Patrol", "role": "Patrol Interceptor", "dry_kg": 760, "fuel_kg": 160, "thrust_n": 26500, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
+	"bastion_gunship": {"title": "Bastion Gunship", "role": "Twin-Rail Heavy Gunship", "dry_kg": 3200, "fuel_kg": 360, "thrust_n": 52000, "pdc": 4, "rail": 2, "torp": 4, "winch": 1, "ir_kw": 118.0},
 }
 
 const LOADOUT_SPECS := {
 	"standard": {"title": "Standard Baseline Fit", "req": "", "req_min": 0, "d_dry": 0, "d_fuel": 0, "d_ir": 0.0, "focus": "overview", "note": "Balanced mass, inertia, and power budget."},
-	"aux_fuel_tank": {"title": "Auxiliary Deuterium Tank", "req": "", "req_min": 0, "d_dry": 140, "d_fuel": 120, "d_ir": 4.0, "focus": "aux_tank", "note": "+120 kg main fuel, +30 kg RCS, +140 kg dry mass."},
+	"aux_fuel_tank": {"title": "Auxiliary Reaction Mass Tank", "req": "", "req_min": 0, "d_dry": 140, "d_fuel": 120, "d_ir": 4.0, "focus": "aux_tank", "note": "+120 kg main reaction mass, +30 kg RCS, +140 kg dry mass."},
 	"cargo_pod": {"title": "External Salvage Cargo Pod", "req": "", "req_min": 0, "d_dry": 180, "d_fuel": 0, "d_ir": 6.0, "focus": "aux_tank", "note": "+400 kg salvage bay, +180 kg dry mass."},
 	"jammer_pod": {"title": "Wideband EM/IR EW Pod", "req": "", "req_min": 0, "d_dry": 65, "d_fuel": 0, "d_ir": -14.0, "focus": "jammer_pod", "note": "0.85 MW high-efficiency jammer +6 CM decoys."},
 	"heavy_rail": {"title": "High-Impulse Rail Capacitor", "req": "rail", "req_min": 1, "d_dry": 95, "d_fuel": 0, "d_ir": 11.0, "focus": "rail", "note": "+12 slugs, 0.85 dmg, requires railgun mount."},
@@ -240,7 +240,7 @@ func _ready() -> void:
 	left_v.add_child(HSeparator.new())
 
 	var l_lbl := Label.new()
-	l_lbl.text = "DRYDOCK 3.0 MODULE & MOUNT PRESET (HOVER TO FOCUS)"
+	l_lbl.text = "DRYDOCK MODULE & MOUNT PRESET (HOVER TO FOCUS)"
 	l_lbl.add_theme_font_size_override("font_size", 11)
 	l_lbl.add_theme_color_override("font_color", Color("ffb275"))
 	left_v.add_child(l_lbl)

@@ -99,13 +99,15 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "power": (
         "tick", "revision", "ship_id", "reactor_cap", "reactor_mw", "reactor_health",
         "banks", "bus_split", "bus_drive_mw", "bus_coolant_mw", "bus_sensors_mw",
-        "bus_pd_mw", "pd_capacitor_mj", "hud_bus_online", "eng_policy", "eng_policy_note",
+        "bus_pd_mw", "drive_full_mw", "coolant_full_mw", "pd_capacitor_mj",
+        "pd_capacitor_max_mj", "hud_bus_online", "eng_policy", "eng_policy_note",
+        "available", "delivered", "reasons",
     ),
     "thermal": (
-        "tick", "revision", "ship_id", "drive_temp_k", "t_warn_k", "t_trip_k",
-        "thermal_limit", "thermal_trip", "radiator_deployed", "radiator_mode",
-        "radiator_health", "heatsink_temp_k", "heatsink_max_k", "ir_signature_kw",
-        "overdrive",
+        "tick", "revision", "ship_id", "drive_temp_k", "drive_temp_rate_ks", "t_warn_k",
+        "t_trip_k", "t_reset_k", "thermal_limit", "thermal_trip", "radiator_deployed",
+        "radiator_mode", "radiator_health", "heatsink_temp_k", "heatsink_max_k",
+        "ir_signature_kw", "overdrive",
     ),
     "compartments": (
         "tick", "revision", "ship_id", "compartments", "dc_priority_deck",
@@ -115,7 +117,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
     ),
     "tracks": (
         "tick", "revision", "ship_id", "position_m", "velocity_mps", "heading_deg",
-        "pitch_deg", "roll_deg", "tracks", "salvos", "projectiles", "projectile_kinds",
+        "pitch_deg", "roll_deg", "tracks", "salvos", "threats", "projectiles", "projectile_kinds",
         "countermeasures", "gravity_sources", "beacon_id", "beacon_position_m",
         "beacon_velocity_mps", "berth_id", "berth_ids", "berth_position_m",
         "sensor_mode", "sensors_online", "sensor_health", "sensor_ping_ticks",
@@ -158,10 +160,11 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "railgun_damage", "torpedo_ammo", "torpedo_ammo_cap",
         "ordnance_family", "ordnance_variant", "ordnance_ammo", "ordnance_ammo_cap",
         "cm_ammo", "cm_ammo_cap",
-        "pd_ammo", "pd_ammo_cap", "pd_capacitor_mj", "pdc", "pdc_mode", "pdc_status",
+        "pd_ammo", "pd_ammo_cap", "pd_capacitor_mj", "pd_capacitor_max_mj", "pdc", "pdc_mode", "pdc_status",
         "pdc_turrets", "pdc_blind_arc", "policy", "policy_status", "policy_target",
         "policy_shots", "policy_intercepts", "boresight_target_id", "boresight_aligned",
         "boresight_err_deg", "target_subsystem", "weapon_mount", "weapon_gimbal_deg",
+        "threats", "available", "delivered", "reasons",
     ),
     "command": (
         "tick", "revision", "ship_id", "faction", "alert_condition", "dc_priority_deck",
@@ -528,8 +531,8 @@ class SimWireLink:
                             self.on_event(record)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[SimWireLink] rx_loop error ({self.session}): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             self.connected = False
             for fut in self._ack_waiters.values():
@@ -1084,7 +1087,13 @@ class ShipApiGateway:
             return
 
         if method == "GET" and path == "/api/v1/me":
-            await self._send_json(writer, 200, token_rec.public_dict())
+            payload = token_rec.public_dict()
+            payload["sim_sessions"] = {
+                sid: link.session
+                for (pid, sid), link in self.control_links.items()
+                if pid == token_rec.principal_id and link.connected and link.session
+            }
+            await self._send_json(writer, 200, payload)
             return
 
         # Admin pairing & token lifecycle
@@ -1332,6 +1341,10 @@ class ShipApiGateway:
         return 200, {"ok": ack.get("status") == "accepted", "ack": ack, "reply": reply}
 
     async def _serve_static(self, writer: asyncio.StreamWriter, path: str) -> None:
+        if path == "/favicon.ico":
+            svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#070e1c"/><path d="M16 5l9 20-9-5-9 5z" fill="#62f5a8"/></svg>'
+            await self._send_http(writer, 200, "OK", svg, content_type="image/svg+xml")
+            return
         if path in PAGE_ROUTES:
             fpath = WEB_ROOT / PAGE_ROUTES[path]
         elif path.startswith("/icons/"):
@@ -1595,6 +1608,20 @@ async def _run_cli(args: argparse.Namespace) -> int:
         rate_limit_hz=30.0,
         ttl_s=600.0,
     )
+    ops_pin_rec = gw.registry.create_pin(
+        label="cic-ops",
+        ships=("*",),
+        scopes=("seat:ops", "shipos:exec"),
+        rate_limit_hz=20.0,
+        ttl_s=1800.0,
+    )
+    eng_pin_rec = gw.registry.create_pin(
+        label="engineering",
+        ships=("*",),
+        scopes=("seat:engineering", "shipos:exec"),
+        rate_limit_hz=20.0,
+        ttl_s=1800.0,
+    )
     info = {
         "web_host": host,
         "web_port": port,
@@ -1604,6 +1631,10 @@ async def _run_cli(args: argparse.Namespace) -> int:
         "ships": sorted(gw.ship_snapshots.keys()),
         "admin_token": gw.registry.admin_token,
         "initial_pin": pin_rec.pin,
+        "ops_pin": ops_pin_rec.pin,
+        "engineering_pin": eng_pin_rec.pin,
+        "ops_url": f"http://{host}:{port}/ops?pin={ops_pin_rec.pin}",
+        "engineering_url": f"http://{host}:{port}/engineering?pin={eng_pin_rec.pin}",
         "url": f"http://{host}:{port}/",
     }
     if args.ready_file:
@@ -1615,8 +1646,10 @@ async def _run_cli(args: argparse.Namespace) -> int:
     print(json.dumps(info), flush=True)
     print(
         f"Ship API Gateway ready at http://{host}:{port}/ (scenario={gw.scenario_id}, ships={','.join(info['ships'])})\n"
-        f"  Initial Pairing PIN: {pin_rec.pin}  |  URL: http://{host}:{port}/?pin={pin_rec.pin}\n"
-        f"  Admin Bearer Token:  {gw.registry.admin_token}",
+        f"  CIC / Ops Browser:    http://{host}:{port}/ops?pin={ops_pin_rec.pin}\n"
+        f"  Engineering Browser:  http://{host}:{port}/engineering?pin={eng_pin_rec.pin}\n"
+        f"  Hub (All Stations):   http://{host}:{port}/?pin={pin_rec.pin}\n"
+        f"  Admin Bearer Token:   {gw.registry.admin_token}",
         file=sys.stderr,
         flush=True,
     )

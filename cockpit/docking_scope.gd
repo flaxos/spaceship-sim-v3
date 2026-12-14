@@ -148,10 +148,18 @@ func _draw() -> void:
 		return
 
 	var ready := _fresh and _dock_state != "HARD_LATCH" and _corridor_ok
-	var caption := "[L] LATCH · PRESS L TO DOCK" if ready else ("DOCKED" if _dock_state == "HARD_LATCH" else "[L] LATCH · WHEN READY")
+	var caption := "[L] LATCH · PRESS L TO DOCK" if ready else ("DOCKED · [U] UNDOCK" if _dock_state == "HARD_LATCH" else "[L] LATCH · WHEN READY")
+	var hdr_sz := 11
+	while hdr_sz > 9 and _mono.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_sz).x > w - 18.0:
+		hdr_sz -= 1
 	if ready:
-		draw_style_box(style_box, Rect2(5.0, 3.0, w - 10.0, 24.0))
-	draw_string(_mono, Vector2(10.0, 20.0), caption, HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 11, GREEN if ready else border_col)
+		var ready_box := StyleBoxFlat.new()
+		ready_box.bg_color = Color(0.08, 0.34, 0.22, 0.96)
+		ready_box.border_color = GREEN
+		ready_box.set_border_width_all(2)
+		ready_box.set_corner_radius_all(6)
+		draw_style_box(ready_box, Rect2(5.0, 3.0, w - 10.0, 24.0))
+	draw_string(_mono, Vector2(9.0, 20.0), caption, HORIZONTAL_ALIGNMENT_LEFT, w - 18.0, hdr_sz, Color("f6fff9") if ready else border_col)
 
 	draw_string(_mono, Vector2(10.0, 34.0), _berth_id.replace("_", " ").capitalize(), HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 9, MUTED)
 
