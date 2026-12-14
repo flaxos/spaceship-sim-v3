@@ -9,6 +9,11 @@ export const CONTACT_LABELS = {
   tug_12: "Tug 12",
   strander_01: "Strander 01",
   salvage_pod_01: "Salvage Pod 01",
+  freight_pod_08: "Freight Pod 08",
+  ceres_north_collar: "Ceres North Collar",
+  tycho_south_collar: "Tycho South Collar",
+  salvage_ice_core_01: "Ice Core Recovery",
+  resolute: "Resolute",
   nav_beacon: "Training Beacon",
   nav_buoy_alpha: "Buoy Alpha",
   buoy_beta: "Buoy Beta",
@@ -99,6 +104,15 @@ export const REASON_LABELS = {
   g_loc: "Crew G-load limit reached — thrust throttled to 25%",
   drive_exhausted: "Main reaction mass exhausted",
   rcs_exhausted: "RCS propellant exhausted",
+  out_of_tether_range: "Too far to grapple — close within 22 m",
+  relative_speed_too_high: "Relative speed too high — match within 0.55 m/s",
+  already_attached: "Tow line already attached",
+  no_tether_winch: "This hull has no industrial tow winch",
+  wrong_receiving_berth: "Wrong receiving berth — ship keeps custody; divert to booked collar",
+  outside_receiving_collar: "Cargo outside receiving collar — bring pod within 120 m",
+  collar_speed_too_high: "Cargo moving too fast for collar — slow under 1.5 m/s",
+  no_active_salvage_contract: "No active salvage job — accept job or check completed receipt",
+  contract_already_completed: "Job already completed and paid — receipt issued once",
 };
 
 export const OUTCOME_LABELS = {

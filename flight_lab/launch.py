@@ -28,7 +28,9 @@ def launch(args):
         if args.difficulty != "spacer":
             command.extend(["--difficulty", args.difficulty])
         if args.sector_save:
-            command.extend(["--sector-save", args.sector_save])
+            save_path = Path(args.sector_save)
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            command.extend(["--sector-save", str(save_path)])
         if args.load_save:
             command.extend(["--load-save", args.load_save])
         if args.crew:
@@ -119,14 +121,26 @@ def launch(args):
                     if gw_ready_path.exists():
                         try:
                             ginfo = json.loads(gw_ready_path.read_text(encoding="utf-8"))
-                            print(
-                                f"\n=== 3-SEAT CREW BRIDGE READY [{args.scenario}] ===\n"
-                                f"  1. Helm (Native):        Godot window launching (Enter to claim & arm)\n"
-                                f"  2. CIC / Ops (Browser):  {ginfo.get('ops_url', ginfo.get('url'))}\n"
-                                f"  3. Engineering (Browser):{ginfo.get('engineering_url', ginfo.get('url'))}\n"
-                                f"  Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
-                                flush=True,
-                            )
+                            if getattr(args, "salvage_job", False):
+                                save_disp = args.sector_save or "build/saves/salvage_job_01.json"
+                                print(
+                                    f"\n=== SALVAGE JOB 01 READY [{args.scenario}] ===\n"
+                                    f"  1. Native Helm / Tug:    Godot window launching (Enter to claim & arm, F7 Ops, T Grapple, F9 Save)\n"
+                                    f"  2. Web Helm & Salvage:   http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/helm?pin={ginfo.get('initial_pin')}\n"
+                                    f"  3. Web CIC / Ops:        {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                    f"  4. Web Engineering:      {ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                    f"  Checkpoint Save Path:    {save_disp}  (reload with: python3 -m flight_lab.launch --salvage-job --load-save {save_disp})\n",
+                                    flush=True,
+                                )
+                            else:
+                                print(
+                                    f"\n=== 3-SEAT CREW BRIDGE READY [{args.scenario}] ===\n"
+                                    f"  1. Helm (Native):        Godot window launching (Enter to claim & arm)\n"
+                                    f"  2. CIC / Ops (Browser):  {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                    f"  3. Engineering (Browser):{ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                    f"  Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
+                                    flush=True,
+                                )
                         except Exception:
                             pass
                 try:
@@ -189,6 +203,11 @@ def main():
         action="store_true",
         help="One-command 3-seat crew launch: encounter_01 with --crew, --wire-v3, native Helm & Web CIC/Engineering consoles",
     )
+    parser.add_argument(
+        "--salvage-job",
+        action="store_true",
+        help="One-command salvage job launch: salvage_job_01 with --wire-v3, disk checkpointing (F9), native Helm & Web stations",
+    )
     parser.add_argument("--web-bind", default="127.0.0.1")
     parser.add_argument("--web-port", type=int, default=8765)
     parser.add_argument("--web-admin-token", default=None)
@@ -201,6 +220,15 @@ def main():
     )
     parser.add_argument("client", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.salvage_job:
+        if args.scenario == "flight_lab_01":
+            args.scenario = "salvage_job_01"
+        args.wire_v3 = True
+        args.web_gateway = True
+        if not args.sector_save:
+            args.sector_save = "build/saves/salvage_job_01.json"
+        if not args.station:
+            args.station = "helm"
     if args.crew_shakedown:
         if args.scenario == "flight_lab_01":
             args.scenario = "encounter_01"

@@ -1,7 +1,7 @@
 // /helm — Auxiliary Helm Astrogation, Navball, Braking Ladder, Bridge/Wall, Course Plotter, CIC Pins & Guarded MASTER CUT
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
-import { bridgeClassLabel, camWallLabel, contactLabel } from "../labels.js";
+import { bridgeClassLabel, camWallLabel, contactLabel, reasonLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
@@ -89,6 +89,114 @@ const client = new ShipClient(["summary", "navigation", "propulsion", "tracks", 
 const shell = mountShell(client, "helm");
 const root = document.getElementById("workspace");
 root.append(createTacticalWatch(client, "helm", shell));
+
+// Sprint 73 — Salvage Job & Industrial Winch Console (auto-hidden when scenario has no salvage job)
+let activeSalvageContractId = "";
+let activeSalvageTargetId = "";
+const salvageCreditsPill = el("span", { className: "pill ok", textContent: "CREDITS: 0 cr" });
+const salvageCustodyPill = el("span", { className: "pill muted", textContent: "CUSTODY: ADRIFT" });
+const salvageManifestEl = el("div", { className: "mono", style: "font-size:12px;color:var(--ink);" }, "Waiting for salvage manifest...");
+const salvageSteps = [
+  el("li", { className: "milestone-step", textContent: "1. ACCEPT JOB" }),
+  el("li", { className: "milestone-step", textContent: "2. ATTACH GRAPPLE" }),
+  el("li", { className: "milestone-step", textContent: "3. HAUL & DELIVER" }),
+  el("li", { className: "milestone-step", textContent: "4. RECEIPT & PAYOUT" }),
+];
+const salvageStepList = el("ol", { className: "milestone-steps", role: "list", "aria-label": "Salvage job milestones" }, ...salvageSteps);
+const salvageFeedbackEl = el("div", {
+  className: "term-line sys",
+  role: "status",
+  "aria-live": "polite",
+  textContent: "Salvage desk ready.",
+});
+const salvageRejectTitle = el("div", { className: "status-banner-title" });
+const salvageRejectDetail = el("div", { className: "status-banner-detail" });
+const salvageRejectBanner = el("div", { className: "salvage-alert", role: "alert", hidden: true }, salvageRejectTitle, salvageRejectDetail);
+const salvageReceiptTitle = el("div", { className: "status-banner-title" });
+const salvageReceiptDetail = el("div", { className: "status-banner-detail" });
+const salvageReceiptCard = el("div", { className: "salvage-receipt-card", hidden: true }, salvageReceiptTitle, salvageReceiptDetail);
+const salvageMetricsGrid = el("div", { className: "kv-grid" });
+
+async function salvageCmd(kind, payload, label) {
+  const res = await client.sendAction(kind, payload);
+  if (res?.ok && res.ack?.status === "accepted") {
+    salvageFeedbackEl.className = "term-line ok";
+    salvageFeedbackEl.textContent = `Confirmed: ${label}`;
+  } else {
+    const why = reasonLabel(res?.ack?.reason || res?.error || "denied");
+    salvageFeedbackEl.className = "term-line err";
+    salvageFeedbackEl.textContent = `Rejected (${label}): ${why}`;
+    shell.showToast(`${label}: ${why}`, "err");
+  }
+  return res;
+}
+
+const acceptJobBtn = el("button", {
+  type: "button",
+  className: "btn green",
+  textContent: "ACCEPT SALVAGE JOB",
+  onClick: () => {
+    if (activeSalvageContractId) salvageCmd("contract", { contract_id: activeSalvageContractId }, "Accept salvage job");
+  },
+});
+const grappleBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  textContent: "[T] ATTACH GRAPPLE",
+  onClick: () => {
+    const attached = String(client.state?.tether_state || "FREE").toUpperCase() === "ATTACHED";
+    if (attached) {
+      salvageCmd("tether", { action: "detach", target_id: null }, "Detach grapple");
+    } else {
+      salvageCmd("tether", { action: "attach", target_id: activeSalvageTargetId || null }, `Attach grapple -> ${contactLabel(activeSalvageTargetId)}`);
+    }
+  },
+});
+const winchReelBtn = el("button", {
+  type: "button",
+  className: "btn amber",
+  textContent: "REEL IN",
+  onClick: () => salvageCmd("tether", { action: "reel", target_id: null }, "Winch reel in"),
+});
+const winchHoldBtn = el("button", {
+  type: "button",
+  className: "btn",
+  textContent: "HOLD DRUM",
+  onClick: () => salvageCmd("tether", { action: "hold", target_id: null }, "Winch hold drum"),
+});
+const winchPayoutBtn = el("button", {
+  type: "button",
+  className: "btn",
+  textContent: "PAY OUT",
+  onClick: () => salvageCmd("tether", { action: "payout", target_id: null }, "Winch pay out"),
+});
+const deliverJobBtn = el("button", {
+  type: "button",
+  className: "btn green",
+  textContent: "DELIVER SALVAGE",
+  onClick: () => salvageCmd("ops", { action: "deliver_salvage", params: {} }, "Deliver salvage at berth"),
+});
+const saveJobBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  textContent: "[F9] SAVE CHECKPOINT",
+  onClick: () => salvageCmd("sector_save", {}, "Save sector checkpoint"),
+});
+
+const salvagePanel = el("section", { className: "panel accent-amber salvage-panel", hidden: true },
+  el("div", { className: "panel-head" },
+    el("h2", { className: "panel-title amber", textContent: "SALVAGE JOB & INDUSTRIAL WINCH" }),
+    el("div", { className: "btn-row" }, salvageCustodyPill, salvageCreditsPill)
+  ),
+  salvageManifestEl,
+  salvageStepList,
+  salvageRejectBanner,
+  salvageReceiptCard,
+  salvageMetricsGrid,
+  el("div", { className: "btn-row" }, acceptJobBtn, grappleBtn, winchReelBtn, winchHoldBtn, winchPayoutBtn, deliverJobBtn, saveJobBtn),
+  salvageFeedbackEl
+);
+root.append(salvagePanel);
 
 const navball = document.createElement("expanse-navball");
 const brakingBar = document.createElement("expanse-braking-bar");
@@ -315,7 +423,115 @@ function drawDockScope(s) {
   dockInfo.style.color = hint.ready ? "var(--accent-green)" : (hint.docked ? "var(--accent-teal)" : "var(--accent-amber)");
 }
 
+function findSalvageJob(s) {
+  const cons = s.contracts && typeof s.contracts === "object" ? s.contracts : {};
+  const aid = s.active_contract_id || "";
+  if (aid && cons[aid] && ["haul_salvage", "gravity_salvage"].includes(cons[aid].kind)) return cons[aid];
+  for (const c of Object.values(cons)) {
+    if (c && ["haul_salvage", "gravity_salvage"].includes(c.kind)) return c;
+  }
+  return null;
+}
+
+function relDistanceSpeed(posA, velA, posB, velB) {
+  if (!posA || !posB) return { dist: null, speed: null };
+  const dx = posB[0] - posA[0], dy = posB[1] - posA[1], dz = posB[2] - posA[2];
+  const dist = Math.hypot(dx, dy, dz);
+  const vx = (velB?.[0] || 0) - (velA?.[0] || 0);
+  const vy = (velB?.[1] || 0) - (velA?.[1] || 0);
+  const vz = (velB?.[2] || 0) - (velA?.[2] || 0);
+  return { dist, speed: Math.hypot(vx, vy, vz) };
+}
+
+function renderSalvagePanel(s) {
+  const job = findSalvageJob(s);
+  const rcp = s.salvage_receipt && typeof s.salvage_receipt === "object" ? s.salvage_receipt : null;
+  const rej = s.salvage_rejection && typeof s.salvage_rejection === "object" ? s.salvage_rejection : null;
+  if (!job && !rcp && !rej) {
+    salvagePanel.hidden = true;
+    return;
+  }
+  salvagePanel.hidden = false;
+  activeSalvageContractId = job?.id || "";
+  activeSalvageTargetId = job?.target_id || rcp?.target_id || "";
+  const destId = job?.dest_berth || rcp?.berth_id || "";
+  const cargoText = job?.cargo_label || rcp?.cargo_label || contactLabel(activeSalvageTargetId);
+  const customerText = job?.customer || rcp?.customer || contactLabel(destId);
+  const reward = Number(job?.reward_credits ?? rcp?.reward_credits ?? 500);
+  const credits = Number(s.credits || 0);
+  const isActive = Boolean(job && s.active_contract_id === job.id && job.status === "ACTIVE");
+  const isCompleted = Boolean((job && job.status === "COMPLETED") || (rcp && !isActive));
+  const tethered = String(s.tether_state || "FREE").toUpperCase() === "ATTACHED" && (!activeSalvageTargetId || s.tether_target === activeSalvageTargetId);
+  const shipPos = finiteVec3(s.position_m);
+  const shipVel = finiteVec3(s.velocity_mps) || [0, 0, 0];
+  const tracks = s.tracks || {};
+  const podTr = activeSalvageTargetId ? tracks[activeSalvageTargetId] : null;
+  const berthTr = destId ? tracks[destId] : null;
+  const podPos = finiteVec3(podTr?.position_m);
+  const podVel = finiteVec3(podTr?.velocity_mps) || [0, 0, 0];
+  const berthPos = finiteVec3(berthTr?.position_m);
+  const berthVel = finiteVec3(berthTr?.velocity_mps) || [0, 0, 0];
+  const toPod = relDistanceSpeed(shipPos, shipVel, podPos, podVel);
+  const podToBerth = relDistanceSpeed(podPos || shipPos, podPos ? podVel : shipVel, berthPos, berthVel);
+
+  salvageCreditsPill.textContent = `CREDITS: ${credits} cr`;
+  const custodyText = isCompleted && rcp
+    ? `CUSTODY: ${contactLabel(rcp.custodian).toUpperCase()}`
+    : (tethered ? `CUSTODY: ${contactLabel(s.ship_id || "SHIP").toUpperCase()} (TOW)` : "CUSTODY: ADRIFT");
+  salvageCustodyPill.textContent = custodyText;
+  salvageCustodyPill.className = isCompleted ? "pill ok" : (rej ? "pill danger" : (tethered ? "pill warn" : "pill muted"));
+
+  salvageManifestEl.textContent = `CARGO: ${cargoText}  ·  RECEIVER: ${customerText} (${contactLabel(destId)})  ·  PAYOUT: ${reward} cr`;
+
+  const stepIdx = isCompleted ? 3 : (!isActive ? 0 : (tethered ? 2 : 1));
+  salvageSteps.forEach((li, idx) => {
+    li.classList.toggle("done", idx < stepIdx || isCompleted);
+    if (!isCompleted && idx === stepIdx) li.setAttribute("aria-current", "step");
+    else li.removeAttribute("aria-current");
+  });
+
+  if (rej) {
+    salvageRejectBanner.hidden = false;
+    salvageRejectTitle.textContent = `HANDOVER REFUSED AT ${contactLabel(rej.berth_id).toUpperCase()} — CUSTODY REMAINS ON ${contactLabel(rej.custodian).toUpperCase()}`;
+    salvageRejectDetail.textContent = `${contactLabel(rej.target_id)} is booked for ${contactLabel(rej.expected_berth)}. Keep cargo under tow and divert to ${contactLabel(rej.expected_berth)} (<= 120 m, <= 1.5 m/s).`;
+  } else {
+    salvageRejectBanner.hidden = true;
+  }
+
+  if (isCompleted && rcp) {
+    salvageReceiptCard.hidden = false;
+    salvageReceiptTitle.textContent = `CUSTODY RECEIPT ${rcp.id} · +${Number(rcp.reward_credits ?? reward)} cr CREDITED (TOTAL ${credits} cr)`;
+    salvageReceiptDetail.textContent = `Cargo: ${rcp.cargo_label || contactLabel(rcp.target_id)} · Received by: ${rcp.customer || contactLabel(rcp.custodian)} at ${contactLabel(rcp.berth_id || rcp.custodian)} · Peak tow load: ${Math.round(Number(rcp.peak_load_n || 0))} N · Receipt issued once (press F9 to save checkpoint).`;
+  } else {
+    salvageReceiptCard.hidden = true;
+  }
+
+  const grappleReady = toPod.dist != null && toPod.dist <= 22.0 && toPod.speed <= 0.55;
+  const collarReady = podToBerth.dist != null && podToBerth.dist <= 120.0 && podToBerth.speed <= 1.5;
+  const tens = Number(s.tether_tension_n || 0);
+  const maxN = Number(s.tether_max_n || 450);
+  salvageMetricsGrid.replaceChildren(...[
+    ["POD RANGE / VREL", toPod.dist != null ? `${toPod.dist.toFixed(1)} m · ${toPod.speed.toFixed(2)} m/s` : "—", grappleReady ? "green" : "teal"],
+    ["GRAPPLE ENVELOPE", tethered ? `ATTACHED (${Number(s.tether_rest_m || 12).toFixed(1)} m)` : (grappleReady ? "READY — PRESS [T]" : "<= 22 m & <= 0.55 m/s"), tethered || grappleReady ? "green" : "amber"],
+    ["TOW LOAD / WINCH", `${Math.round(tens)} / ${Math.round(maxN)} N · ${String(s.tether_spool || "HOLD").toUpperCase()}`, tens >= maxN * 0.75 ? "danger" : (tethered ? "amber" : "muted")],
+    ["BOOKED COLLAR", podToBerth.dist != null ? `${podToBerth.dist.toFixed(0)} m · ${podToBerth.speed.toFixed(2)} m/s` : "—", collarReady ? "green" : "teal"],
+  ].map(([k, v, cls]) => el("div", { className: "kv-card" },
+    el("div", { className: "kv-label", textContent: k }),
+    el("div", { className: `kv-val ${cls}`, textContent: v })
+  )));
+
+  acceptJobBtn.disabled = !job || isActive || isCompleted;
+  acceptJobBtn.textContent = isCompleted ? "JOB COMPLETED & PAID" : (isActive ? "JOB ACTIVE" : `ACCEPT JOB (+${reward} cr)`);
+  grappleBtn.textContent = tethered ? "[T] DETACH GRAPPLE" : "[T] ATTACH GRAPPLE";
+  grappleBtn.className = tethered ? "btn amber" : (grappleReady ? "btn green" : "btn teal");
+  winchReelBtn.disabled = !tethered;
+  winchHoldBtn.disabled = !tethered;
+  winchPayoutBtn.disabled = !tethered;
+  deliverJobBtn.disabled = !isActive;
+}
+
 function renderState(s) {
+  renderSalvagePanel(s);
   navball.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0), s);
   brakingBar.updateGuidance(s.nav_guidance || {}, Number(s.range_m || 0));
 
@@ -395,6 +611,11 @@ window.addEventListener("keydown", (ev) => {
     client.sendAction("dock_latch", {});
   } else if (ev.key === "u" || ev.key === "U") {
     client.sendAction("undock", {});
+  } else if ((ev.key === "t" || ev.key === "T") && !salvagePanel.hidden) {
+    grappleBtn.click();
+  } else if (ev.key === "F9") {
+    ev.preventDefault();
+    saveJobBtn.click();
   }
 });
 client.init();

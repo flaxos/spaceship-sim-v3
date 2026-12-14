@@ -153,7 +153,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "cruise_reason", "contracts", "active_contract_id", "completed_contracts",
         "sector_id", "sector_title", "sector_jumps", "transit_gates",
         "nav_guidance", "cic_pins", "bridge_class", "bridge_shutter_closed",
-        "cam_wall_mode", "optics_status", "shakedown", "salvage_receipt",
+        "cam_wall_mode", "optics_status", "shakedown", "salvage_receipt", "salvage_rejection",
     ),
     "weapons": (
         "tick", "revision", "ship_id", "railgun_ammo", "railgun_ammo_cap",
@@ -246,7 +246,7 @@ def _scope_satisfies(scopes: frozenset[str], required: str, *, action_kind: str 
         return bool(scopes & {"shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command", "seat:tactical"})
     if required == "seat:engineering" and action_kind == "engineering" and (action_payload or {}).get("action") in ("inject_juice", "bridge_shutter", "cam_wall_mode"):
         return bool(scopes & {"seat:engineering", "seat:helm", "seat:ops", "seat:command", "hardware"})
-    if action_kind in ("hail_reply", "c2_response") and bool(scopes & {"seat:command", "seat:ops", "seat:helm"}):
+    if action_kind in ("hail_reply", "c2_response", "contract") and bool(scopes & {"seat:command", "seat:ops", "seat:helm"}):
         return True
     if action_kind in ("c2_order", "watch_officer") and bool(scopes & {"seat:command", "seat:helm"}):
         return True

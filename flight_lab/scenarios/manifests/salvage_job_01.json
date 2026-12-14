@@ -1,0 +1,100 @@
+{
+  "scenario_id": "salvage_job_01",
+  "title": "Salvage Job 01 · Ice Core Recovery (Tycho South)",
+  "seed": 73,
+  "continuous_save": true,
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
+  "ship": {
+    "id": "resolute",
+    "hull_id": "heavy_tug",
+    "physics_model": "expanse_v1",
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "tether_max_n": 900.0,
+    "faction": "alpha"
+  },
+  "contacts": [
+    {
+      "id": "freight_pod_08",
+      "kind": "salvage",
+      "position_m": [420.0, 60.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "mass_kg": 480.0,
+      "emission": 1.8
+    },
+    {
+      "id": "ceres_north_collar",
+      "kind": "berth",
+      "position_m": [210.0, -240.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [0.0, 1.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 1.6
+    },
+    {
+      "id": "tycho_south_collar",
+      "kind": "berth",
+      "position_m": [-320.0, 180.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "forward_world": [1.0, 0.0, 0.0],
+      "up_world": [0.0, 0.0, 1.0],
+      "emission": 2.0
+    }
+  ],
+  "berth": {
+    "id": "tycho_south_collar",
+    "position_m": [-320.0, 180.0, 0.0],
+    "velocity_mps": [0.0, 0.0, 0.0],
+    "forward_world": [1.0, 0.0, 0.0],
+    "up_world": [0.0, 0.0, 1.0]
+  },
+  "contracts": [
+    {
+      "id": "salvage_ice_core_01",
+      "kind": "haul_salvage",
+      "title": "Recover Freight Pod 08 (Refined Ice Core) -> Tycho South Collar",
+      "target_id": "freight_pod_08",
+      "dest_berth": "tycho_south_collar",
+      "customer": "Tycho Union Logistics",
+      "cargo_label": "Freight Pod 08 · Refined Ice Core",
+      "reward_credits": 650,
+      "deadline_s": 3600.0
+    }
+  ],
+  "objective": {
+    "type": "sector_sandbox",
+    "berth_id": "tycho_south_collar",
+    "target_id": "freight_pod_08"
+  },
+  "narrative": {
+    "mission_id": "salvage_job_01",
+    "briefing": "DISPATCH: Recover adrift Freight Pod 08 (Refined Ice Core, 480 kg) 424 m ahead and tow it to Tycho Union Logistics at Tycho South Collar for 650 cr. Warning: Ceres North Collar is closer but NOT booked for this manifest — handover there will be refused while your tug keeps custody.",
+    "initial_reputation": {
+      "tycho_union": 0
+    },
+    "comms": [
+      {
+        "id": "dispatch_salvage_01",
+        "trigger": "tick",
+        "tick": 30,
+        "sender": "TYCHO UNION DISPATCH",
+        "text": "Resolute, work order SALVAGE-01 is live: collect Freight Pod 08 (Refined Ice Core) and deliver inside Tycho South Collar (<=120 m, <=1.5 m/s) for 650 cr. Do NOT offload at Ceres North Collar — they lack custody clearance for this pod.",
+        "options": [
+          {
+            "id": "ack_manifest",
+            "label": "Copy manifest — heading for Freight Pod 08",
+            "reply_text": "Dispatch: Confirmed. Match within 22 m and 0.55 m/s to grapple [T], keep line tension below 900 N, and save any time with [F9].",
+            "reputation": {
+              "tycho_union": 1
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
