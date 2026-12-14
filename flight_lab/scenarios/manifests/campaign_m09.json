@@ -4,20 +4,37 @@
   "seed": 109,
   "comms_delay": true,
   "comms_scale_mps": 12000.0,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "rocinante",
     "hull_id": "corvette_escort",
     "loadout": "standard",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0]
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "juno_cluster",
-      "position_m": [4200.0, 1200.0, 0.0],
+      "position_m": [
+        4200.0,
+        1200.0,
+        0.0
+      ],
       "mu": 4200000.0,
       "radius_m": 620.0,
       "soi_radius_m": 9000.0
@@ -25,19 +42,51 @@
   ],
   "berth": {
     "id": "juno_listening_post",
-    "position_m": [6200.0, -400.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      6200.0,
+      -400.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "juno_listening_post",
       "kind": "berth",
-      "position_m": [6200.0, -400.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        6200.0,
+        -400.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.4
     },
     {
@@ -46,24 +95,39 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 2000.0,
-      "position_m": [4800.0, 800.0, 0.0],
-      "velocity_mps": [-6.0, 2.0, 0.0],
+      "position_m": [
+        4800.0,
+        800.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -6.0,
+        2.0,
+        0.0
+      ],
       "emission": 1.7,
       "cm_ammo": 8,
       "pd_ammo": 70,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m09",
-    "briefing": "Act IV · M9 Dead Channel: Relay sabotage enforces light-delay optical/radio comms across Juno cluster. Disable syndicate_relay_01 and recover the cipher core.",
+    "briefing": "Act IV · M9 Dead Channel: Relay sabotage enforces light-delay optical and radio comms across Juno cluster. Disable Syndicate Relay 01 and recover the cipher core.",
     "hails": [
       {
         "id": "m09_coalition_intercept",
-        "sender": "UNN COALITION MONITOR",
+        "sender": "COALITION PICKET VIGIL",
         "faction": "coalition_navy",
-        "text": "Light-delay corridor active across Juno. Hand syndicate_relay_01 cipher telemetry directly to Coalition Intelligence once neutralized.",
-        "trigger": {"tick_gte": 20},
+        "text": "Light-delay corridor active across Juno. Transfer Syndicate Relay 01 cipher telemetry directly to Coalition Intelligence once neutralized.",
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 1800,
         "timeout_choice": "belter_channel",
         "choices": [
@@ -71,16 +135,26 @@
             "id": "share_coalition",
             "label": "Commit cipher keys to Coalition Navy (+Coalition -Tycho)",
             "effects": {
-              "reputation": {"coalition_navy": 12, "tycho_union": -6},
-              "set_flag": {"m09_coalition_leak": true}
+              "reputation": {
+                "coalition_navy": 12,
+                "tycho_union": -6
+              },
+              "set_flag": {
+                "m09_coalition_leak": true
+              }
             }
           },
           {
             "id": "belter_channel",
             "label": "Route cipher telemetry exclusively to Tycho Union (+Tycho)",
             "effects": {
-              "reputation": {"tycho_union": 12, "coalition_navy": -6},
-              "set_flag": {"m09_tycho_cipher": true}
+              "reputation": {
+                "tycho_union": 12,
+                "coalition_navy": -6
+              },
+              "set_flag": {
+                "m09_tycho_cipher": true
+              }
             }
           }
         ]
@@ -100,9 +174,20 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "neutralize_contacts", "contact_ids": ["syndicate_relay_01"]},
-      {"kind": "recover_black_box", "black_box_id": "bb_m09_cipher_core"},
-      {"kind": "dock_berth", "berth_id": "juno_listening_post"}
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "syndicate_relay_01"
+        ]
+      },
+      {
+        "kind": "recover_black_box",
+        "black_box_id": "bb_m09_cipher_core"
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "juno_listening_post"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 2400.0

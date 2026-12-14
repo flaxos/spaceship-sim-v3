@@ -1,6 +1,6 @@
 {
   "hull_id": "morrigan_patrol",
-  "title": "Morrigan Fast Patrol Interceptor",
+  "title": "Vanguard Fast Patrol Interceptor",
   "role_class": "patrol",
   "dry_mass_kg": 760.0,
   "inertia_diag_kg_m2": [360.0, 820.0, 820.0],

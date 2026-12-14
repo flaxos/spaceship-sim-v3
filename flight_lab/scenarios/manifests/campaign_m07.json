@@ -2,7 +2,12 @@
   "scenario_id": "campaign_m07",
   "title": "Act III · M7 · Two Hulls, One Wire",
   "seed": 107,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ships": [
     {
@@ -11,43 +16,109 @@
       "hull_id": "corvette_escort",
       "loadout": "heavy_rail",
       "physics_model": "expanse_v1",
-      "position_m": [0.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "initial_main_fuel_kg": 120.0,
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "mule_tug",
       "faction": "alpha",
       "hull_id": "heavy_tug",
       "physics_model": "expanse_v1",
-      "position_m": [24.0, -10.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        24.0,
+        -10.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     }
   ],
   "berth": {
     "id": "halcyon_berth",
-    "position_m": [2600.0, -300.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      2600.0,
+      -300.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "halcyon_berth",
       "kind": "berth",
-      "position_m": [2600.0, -300.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        2600.0,
+        -300.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "courier_halcyon",
       "kind": "ship",
-      "position_m": [480.0, 140.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        480.0,
+        140.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "mass_kg": 950.0,
       "emission": 1.4
     },
@@ -57,24 +128,39 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 2000.0,
-      "position_m": [3800.0, 650.0, 0.0],
-      "velocity_mps": [-10.0, -1.5, 0.0],
+      "position_m": [
+        3800.0,
+        650.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -10.0,
+        -1.5,
+        0.0
+      ],
       "emission": 1.8,
       "cm_ammo": 8,
       "pd_ammo": 70,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m07",
-    "briefing": "Act III · M7 Two Hulls, One Wire: Two-ship co-op! Rocinante screens raider_corvette_01 while docking/tethering mule_tug to pump propellant or tow courier_halcyon clear.",
+    "briefing": "Act III · M7 Two Hulls, One Wire: Two-ship co-op. Meridian screens Corsair Corvette while docking or tethering Mule Tug to pump propellant or tow Courier Halcyon clear.",
     "hails": [
       {
         "id": "m07_halcyon_sos",
         "sender": "COURIER HALCYON",
         "faction": "tycho_union",
-        "text": "Tug is dry after taking fragments! Attach umbilical to Mule Tug and pump fuel across, or drive off that raider before she closes!",
-        "trigger": {"tick_gte": 20},
+        "text": "Tug is dry after taking fragments. Attach umbilical to Mule Tug and pump fuel across, or drive off that raider before she closes.",
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 3600,
         "timeout_choice": "priority_fuel",
         "choices": [
@@ -82,16 +168,25 @@
             "id": "priority_fuel",
             "label": "Rig main fuel umbilical to Mule Tug (+Tycho)",
             "effects": {
-              "reputation": {"tycho_union": 10},
-              "set_flag": {"m07_umbilical_plan": true}
+              "reputation": {
+                "tycho_union": 10
+              },
+              "set_flag": {
+                "m07_umbilical_plan": true
+              }
             }
           },
           {
             "id": "engage_screen",
             "label": "Hold PDC screen while Tug burns cold (+Coalition)",
             "effects": {
-              "reputation": {"tycho_union": 5, "coalition_navy": 5},
-              "set_flag": {"m07_screen_plan": true}
+              "reputation": {
+                "tycho_union": 5,
+                "coalition_navy": 5
+              },
+              "set_flag": {
+                "m07_screen_plan": true
+              }
             }
           }
         ]
@@ -101,7 +196,7 @@
       {
         "id": "bb_m07_halcyon_core",
         "title": "Halcyon Courier Diplomatic Burst",
-        "summary": "Carries Ceres Union evidence on illicit Combine munitions transfers.",
+        "summary": "Carries Tycho Union evidence on illicit Combine munitions transfers.",
         "source_id": "courier_halcyon",
         "proximity_m": 160.0
       }
@@ -111,9 +206,20 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "transfer_completed", "min_count": 1},
-      {"kind": "neutralize_contacts", "contact_ids": ["raider_corvette_01"]},
-      {"kind": "dock_berth", "berth_id": "halcyon_berth"}
+      {
+        "kind": "transfer_completed",
+        "min_count": 1
+      },
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "raider_corvette_01"
+        ]
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "halcyon_berth"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 2400.0

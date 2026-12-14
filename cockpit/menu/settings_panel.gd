@@ -1,18 +1,22 @@
 extends Control
-## Sprint 34 Accessibility, Audio, Graphics Tier & QoL Settings Suite (ADR-038).
+## Sprint 34 & Sprint 76 Display, Accessibility, Audio, Graphics Tier & QoL Settings Suite.
 
 signal settings_changed(cfg: Dictionary)
 signal closed
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const SETTINGS_PATH := "user://ui_settings.json"
+const DISPLAY_MODES := ["WINDOWED", "BORDERLESS", "FULLSCREEN"]
+const RESOLUTIONS := ["1280x760", "1600x900", "1920x1080", "2560x1440"]
 const GRAPHICS_TIERS := ["high", "ultra", "compat"]
 const PALETTES := ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]
-const SCALES := [0.9, 1.0, 1.2, 1.4]
+const SCALES := [0.9, 1.0, 1.2, 1.45]
 const INSTRUCTOR_MODES := ["VOICE+TEXT", "TEXT ONLY", "MINIMAL BEEP"]
 const AUDIO_BUSES := ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]
 
 var config: Dictionary = {
+	"display_mode": "WINDOWED",
+	"window_resolution": "1920x1080",
 	"graphics_tier": "high",
 	"palette_mode": "DEFAULT",
 	"ui_font_scale": 1.0,
@@ -28,6 +32,10 @@ var config: Dictionary = {
 	},
 }
 
+var _card: PanelContainer
+var _disp_mode_btns: Dictionary = {}
+var _res_btns: Dictionary = {}
+var _disp_status_lbl: Label
 var _gfx_btn: Button
 var _pal_btns: Dictionary = {}
 var _scale_btns: Dictionary = {}
@@ -38,6 +46,7 @@ var _bus_lbls: Dictionary = {}
 
 
 func _ready() -> void:
+	var has_saved := FileAccess.file_exists(SETTINGS_PATH)
 	load_settings()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
@@ -52,29 +61,64 @@ func _ready() -> void:
 	add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(680, 480)
+	_card = card
+	card.custom_minimum_size = Vector2(720, 560)
 	card.focus_mode = Control.FOCUS_NONE
 	theme = ExpanseTheme.build_theme(str(config.get("palette_mode", "DEFAULT")), float(config.get("ui_font_scale", 1.0)))
-	ExpanseTheme.apply_glass_panel(card, "border_focus", str(config.get("palette_mode", "DEFAULT")), 16, 2)
+	ExpanseTheme.apply_glass_panel(card, "border_focus", str(config.get("palette_mode", "DEFAULT")), 14, 2)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 9)
+	vbox.add_theme_constant_override("separation", 7)
 	card.add_child(vbox)
 
 	var hdr := HBoxContainer.new()
 	vbox.add_child(hdr)
 	var title := Label.new()
-	title.text = "SYSTEM SETTINGS · GRAPHICS, AUDIO BUSES & ACCESSIBILITY"
+	title.text = "SYSTEM SETTINGS · DISPLAY, GRAPHICS, AUDIO & ACCESSIBILITY"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", Color("8de4dd"))
 	hdr.add_child(title)
 	hdr.add_child(_mk_btn("APPLY & CLOSE", func() -> void:
+		apply_display_settings(true)
 		save_settings()
 		settings_changed.emit(config.duplicate(true))
 		closed.emit()
 	))
+
+	# Display mode
+	var dm_r := HBoxContainer.new()
+	dm_r.add_theme_constant_override("separation", 6)
+	vbox.add_child(dm_r)
+	var dmlbl := Label.new()
+	dmlbl.text = "DISPLAY MODE:"
+	dmlbl.custom_minimum_size = Vector2(180, 0)
+	dm_r.add_child(dmlbl)
+	for dm in DISPLAY_MODES:
+		var dkey := str(dm)
+		var dmb := _mk_btn(dkey, func() -> void: set_display_mode(dkey, true))
+		dm_r.add_child(dmb)
+		_disp_mode_btns[dkey] = dmb
+
+	# Window resolution
+	var res_r := HBoxContainer.new()
+	res_r.add_theme_constant_override("separation", 6)
+	vbox.add_child(res_r)
+	var rlbl := Label.new()
+	rlbl.text = "WINDOW RESOLUTION:"
+	rlbl.custom_minimum_size = Vector2(180, 0)
+	res_r.add_child(rlbl)
+	for rv in RESOLUTIONS:
+		var rkey := str(rv)
+		var rb := _mk_btn(rkey, func() -> void: set_resolution(rkey, true))
+		res_r.add_child(rb)
+		_res_btns[rkey] = rb
+
+	_disp_status_lbl = Label.new()
+	_disp_status_lbl.add_theme_font_size_override("font_size", 10)
+	_disp_status_lbl.add_theme_color_override("font_color", Color("a8b6cf"))
+	vbox.add_child(_disp_status_lbl)
 
 	# Graphics tier
 	var gfx_r := HBoxContainer.new()
@@ -116,7 +160,8 @@ func _ready() -> void:
 	sc_r.add_child(slbl)
 	for sv in SCALES:
 		var s_val: float = sv
-		var sb2 := _mk_btn("%.1fx" % s_val, func() -> void: set_ui_scale(s_val))
+		var s_lbl := ("%.1fx" % s_val) if absf(s_val * 10.0 - roundf(s_val * 10.0)) < 0.01 else ("%.2fx" % s_val)
+		var sb2 := _mk_btn(s_lbl, func() -> void: set_ui_scale(s_val))
 		sc_r.add_child(sb2)
 		_scale_btns[s_val] = sb2
 
@@ -125,7 +170,7 @@ func _ready() -> void:
 	fl_r.add_theme_constant_override("separation", 8)
 	vbox.add_child(fl_r)
 	_sens_lbl = Label.new()
-	_sens_lbl.custom_minimum_size = Vector2(240, 0)
+	_sens_lbl.custom_minimum_size = Vector2(210, 0)
 	fl_r.add_child(_sens_lbl)
 	for d in [-0.001, 0.001]:
 		var dd: float = d
@@ -174,6 +219,60 @@ func _ready() -> void:
 			))
 
 	_refresh_ui()
+	if DisplayServer.get_name() != "headless" and not has_cli_display_override():
+		if has_saved or _launched_in_menu_mode():
+			call_deferred("apply_display_settings", false)
+
+
+static func parse_resolution(raw: String) -> Vector2i:
+	var parts := raw.to_lower().strip_edges().split("x")
+	if parts.size() == 2:
+		var w := int(parts[0])
+		var h := int(parts[1])
+		if w >= 800 and h >= 600:
+			return Vector2i(clampi(w, 800, 7680), clampi(h, 600, 4320))
+	return Vector2i(1920, 1080)
+
+
+static func _raw_process_args() -> PackedStringArray:
+	var out := PackedStringArray()
+	for a in OS.get_cmdline_args():
+		out.append(str(a))
+	for a in OS.get_cmdline_user_args():
+		out.append(str(a))
+	if FileAccess.file_exists("/proc/self/cmdline"):
+		var f := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+		if f != null:
+			var buf := f.get_buffer(4096)
+			var cur := PackedByteArray()
+			for b in buf:
+				if b == 0:
+					if cur.size() > 0:
+						out.append(cur.get_string_from_utf8())
+						cur.clear()
+				else:
+					cur.append(b)
+			if cur.size() > 0:
+				out.append(cur.get_string_from_utf8())
+	return out
+
+
+static func has_cli_display_override() -> bool:
+	for arg in _raw_process_args():
+		var a := str(arg).to_lower()
+		if a in ["--resolution", "--fullscreen", "--windowed", "--maximized", "--fixed-size", "--key-script"]:
+			return true
+		if a.begins_with("--resolution=") or a.begins_with("--key-script="):
+			return true
+	return false
+
+
+static func _launched_in_menu_mode() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		var a := str(arg).to_lower()
+		if a == "--menu" or a.begins_with("--menu="):
+			return true
+	return false
 
 
 func _mk_btn(txt: String, cb: Callable) -> Button:
@@ -183,6 +282,55 @@ func _mk_btn(txt: String, cb: Callable) -> Button:
 	b.add_theme_font_size_override("font_size", 11)
 	b.pressed.connect(cb)
 	return b
+
+
+func set_display_mode(mode: String, apply_now: bool = true) -> void:
+	var m := _normalize_display_mode(mode)
+	config["display_mode"] = m
+	if apply_now:
+		apply_display_settings(true)
+	_refresh_ui()
+	settings_changed.emit(config.duplicate(true))
+
+
+func set_resolution(res_str: String, apply_now: bool = true) -> void:
+	var r := _normalize_resolution(res_str)
+	config["window_resolution"] = r
+	if apply_now:
+		apply_display_settings(true)
+	_refresh_ui()
+	settings_changed.emit(config.duplicate(true))
+
+
+func apply_display_settings(force: bool = false) -> bool:
+	if DisplayServer.get_name() == "headless":
+		return false
+	if not force and has_cli_display_override():
+		return false
+	var mode := _normalize_display_mode(str(config.get("display_mode", "WINDOWED")))
+	var req := parse_resolution(str(config.get("window_resolution", "1920x1080")))
+	var scr := DisplayServer.window_get_current_screen()
+	var usable := DisplayServer.screen_get_usable_rect(scr)
+	if mode == "FULLSCREEN":
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	elif mode == "BORDERLESS":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+		if usable.size.x >= 800 and usable.size.y >= 600:
+			DisplayServer.window_set_size(usable.size)
+			DisplayServer.window_set_position(usable.position)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+		var target := req
+		if usable.size.x >= 800 and usable.size.y >= 600:
+			target = Vector2i(mini(req.x, usable.size.x), mini(req.y, usable.size.y))
+		DisplayServer.window_set_size(target)
+		if usable.size.x >= target.x and usable.size.y >= target.y:
+			var pos := usable.position + (usable.size - target) / 2
+			DisplayServer.window_set_position(pos)
+	return true
 
 
 func set_palette(mode: String) -> void:
@@ -199,6 +347,16 @@ func set_ui_scale(scale_val: float) -> void:
 	settings_changed.emit(config.duplicate(true))
 
 
+func _normalize_display_mode(raw: String) -> String:
+	var m := raw.to_upper().strip_edges()
+	return m if m in DISPLAY_MODES else "WINDOWED"
+
+
+func _normalize_resolution(raw: String) -> String:
+	var r := raw.to_lower().strip_edges()
+	return r if r in RESOLUTIONS else "1920x1080"
+
+
 func _normalize_tier(raw: String) -> String:
 	var t := raw.to_lower()
 	if t == "forward_plus":
@@ -209,7 +367,24 @@ func _normalize_tier(raw: String) -> String:
 
 
 func _refresh_ui() -> void:
+	config["display_mode"] = _normalize_display_mode(str(config.get("display_mode", "WINDOWED")))
+	config["window_resolution"] = _normalize_resolution(str(config.get("window_resolution", "1920x1080")))
 	config["graphics_tier"] = _normalize_tier(str(config.get("graphics_tier", "high")))
+
+	for dm in _disp_mode_btns:
+		(_disp_mode_btns[dm] as Button).add_theme_color_override("font_color", Color("62f5a8") if dm == config["display_mode"] else Color("c8d3e6"))
+	for rv in _res_btns:
+		(_res_btns[rv] as Button).add_theme_color_override("font_color", Color("62f5a8") if rv == config["window_resolution"] else Color("c8d3e6"))
+	if _disp_status_lbl != null:
+		var dm_s := str(config["display_mode"])
+		var res_s := str(config["window_resolution"])
+		var cur_vp := get_viewport_rect().size
+		var vp_txt := "%dx%d" % [int(roundf(cur_vp.x)), int(roundf(cur_vp.y))] if cur_vp.x > 0.0 else res_s
+		if dm_s == "WINDOWED":
+			_disp_status_lbl.text = "ACTIVE VIEWPORT: %s  ·  TARGET: WINDOWED %s (centered within desktop bounds)" % [vp_txt, res_s]
+		else:
+			_disp_status_lbl.text = "ACTIVE VIEWPORT: %s  ·  MODE: %s (windowed fallback: %s)" % [vp_txt, dm_s, res_s]
+
 	if _gfx_btn != null:
 		match str(config["graphics_tier"]):
 			"ultra":
@@ -221,7 +396,7 @@ func _refresh_ui() -> void:
 	for pm in _pal_btns:
 		(_pal_btns[pm] as Button).add_theme_color_override("font_color", Color("62f5a8") if pm == config["palette_mode"] else Color("c8d3e6"))
 	for sv in _scale_btns:
-		var eq := absf(float(sv) - float(config["ui_font_scale"])) < 0.05
+		var eq := absf(float(sv) - float(config["ui_font_scale"])) < 0.04
 		(_scale_btns[sv] as Button).add_theme_color_override("font_color", Color("62f5a8") if eq else Color("c8d3e6"))
 	if _sens_lbl != null:
 		_sens_lbl.text = "FREELOOK SENS: %.4f" % float(config["freelook_sensitivity"])
@@ -250,3 +425,6 @@ func load_settings(path: String = SETTINGS_PATH) -> void:
 	if dec is Dictionary:
 		for k in (dec as Dictionary):
 			config[k] = dec[k]
+	config["display_mode"] = _normalize_display_mode(str(config.get("display_mode", "WINDOWED")))
+	config["window_resolution"] = _normalize_resolution(str(config.get("window_resolution", "1920x1080")))
+	config["graphics_tier"] = _normalize_tier(str(config.get("graphics_tier", "high")))

@@ -2,52 +2,107 @@
   "scenario_id": "campaign_m02",
   "title": "Act I · M2 · Blackout at Tycho Dock",
   "seed": 102,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "rocinante",
     "hull_id": "lab_courier",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "initial_hud_blackout": true,
     "initial_bank_b_status": "DEGRADED"
   },
   "berth": {
     "id": "tycho_dock",
-    "position_m": [1650.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      1650.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "tycho_dock",
       "kind": "berth",
-      "position_m": [1650.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        1650.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "emp_buoy_02",
       "kind": "beacon",
-      "position_m": [900.0, 240.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        900.0,
+        240.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.9
     }
   ],
   "narrative": {
     "mission_id": "campaign_m02",
-    "briefing": "Act I · M2 Blackout: EMP pulse knocked HUD bus offline and degraded reactor Bank B. Restore buses via Engineering/ShipOS and dock at tycho_dock.",
+    "briefing": "Act I · M2 Blackout: EMP pulse knocked HUD bus offline and degraded reactor Bank B. Restore buses via Engineering or ShipOS and dock at Tycho Dock.",
     "hails": [
       {
         "id": "m02_tycho_triage",
         "sender": "TYCHO HARBOR CONTROL",
         "faction": "tycho_union",
         "text": "Courier, we see your HUD carrier dropped after that dockyard arc. Cycle bus HUD via ShipOS or repair Bank B, then latch Berth Alpha.",
-        "trigger": {"tick_gte": 15},
+        "trigger": {
+          "tick_gte": 15
+        },
         "timeout_ticks": 3600,
         "timeout_choice": "stay_dark",
         "choices": [
@@ -55,16 +110,25 @@
             "id": "request_guidance",
             "label": "Request Tycho drydock triage clearance",
             "effects": {
-              "reputation": {"tycho_union": 8},
-              "set_flag": {"m02_tycho_cleared": true}
+              "reputation": {
+                "tycho_union": 8
+              },
+              "set_flag": {
+                "m02_tycho_cleared": true
+              }
             }
           },
           {
             "id": "stay_dark",
             "label": "Fly manual ShipOS backup without yard tugs",
             "effects": {
-              "reputation": {"tycho_union": 4, "ceres_combine": 4},
-              "set_flag": {"m02_manual_heroics": true}
+              "reputation": {
+                "tycho_union": 4,
+                "ceres_combine": 4
+              },
+              "set_flag": {
+                "m02_manual_heroics": true
+              }
             }
           }
         ]
@@ -84,7 +148,10 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "dock_berth", "berth_id": "tycho_dock"}
+      {
+        "kind": "dock_berth",
+        "berth_id": "tycho_dock"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 1200.0

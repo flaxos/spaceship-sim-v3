@@ -2,7 +2,12 @@
   "scenario_id": "campaign_m14",
   "title": "Act V · M14 · Perihelion Fracture",
   "seed": 114,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ships": [
     {
@@ -11,18 +16,44 @@
       "hull_id": "corvette_escort",
       "loadout": "heavy_rail",
       "physics_model": "expanse_v1",
-      "position_m": [0.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "morrigan_a",
       "faction": "alpha",
       "hull_id": "morrigan_patrol",
       "physics_model": "expanse_v1",
-      "position_m": [200.0, -320.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        200.0,
+        -320.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "bastion_ally",
@@ -30,15 +61,32 @@
       "hull_id": "bastion_gunship",
       "loadout": "torp_salvo_rack",
       "physics_model": "expanse_v1",
-      "position_m": [-160.0, 340.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        -160.0,
+        340.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     }
   ],
   "gravity_sources": [
     {
       "id": "perihelion_anchor",
-      "position_m": [2600.0, 800.0, 0.0],
+      "position_m": [
+        2600.0,
+        800.0,
+        0.0
+      ],
       "mu": 3000000.0,
       "radius_m": 480.0,
       "soi_radius_m": 9000.0
@@ -46,19 +94,51 @@
   ],
   "berth": {
     "id": "perihelion_citadel",
-    "position_m": [5800.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      5800.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "perihelion_citadel",
       "kind": "berth",
-      "position_m": [5800.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        5800.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 2.1
     },
     {
@@ -67,12 +147,25 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 1800.0,
-      "position_m": [4200.0, 420.0, 0.0],
-      "velocity_mps": [-10.0, -1.5, 0.0],
+      "position_m": [
+        4200.0,
+        420.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -10.0,
+        -1.5,
+        0.0
+      ],
       "emission": 2.4,
       "cm_ammo": 14,
       "pd_ammo": 120,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     },
     {
       "id": "iron_wing_01",
@@ -80,49 +173,80 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 2000.0,
-      "position_m": [4500.0, -520.0, 0.0],
-      "velocity_mps": [-12.0, 2.0, 0.0],
+      "position_m": [
+        4500.0,
+        -520.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -12.0,
+        2.0,
+        0.0
+      ],
       "emission": 1.8,
       "cm_ammo": 8,
       "pd_ammo": 80,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m14",
-    "briefing": "Act V · M14 Perihelion Fracture: Final battle of Iron in the Dust! Lead allied ships against Iron Crown and decide the political charter of the Outer Belt.",
+    "briefing": "Act V · M14 Perihelion Fracture: Break Iron Crown's line at Perihelion and decide the political charter of the Outer Belt.",
     "hails": [
       {
         "id": "m14_perihelion_charter",
         "sender": "FLAGSHIP IRON CROWN",
         "faction": "pallas_syndicate",
-        "text": "Last open hail before torpedoes away, Rocinante! Declare who holds Perihelion Gate once the rail slugs stop flying!",
-        "trigger": {"tick_gte": 20},
+        "text": "Last open hail before torpedoes away, Meridian. Declare who holds Perihelion Gate once the rail slugs stop flying.",
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 1800,
         "timeout_choice": "free_belt",
         "choices": [
           {
             "id": "free_belt",
-            "label": "Proclaim Free Belt Accord (Tycho & Ceres Union)",
+            "label": "Proclaim Free Belt Accord (Tycho Union & Ceres Combine)",
             "effects": {
-              "reputation": {"tycho_union": 20, "ceres_combine": 12, "pallas_syndicate": -20},
-              "set_flag": {"pact_tycho_union": true}
+              "reputation": {
+                "tycho_union": 20,
+                "ceres_combine": 12,
+                "pallas_syndicate": -20
+              },
+              "set_flag": {
+                "pact_tycho_union": true
+              }
             }
           },
           {
             "id": "coalition_mandate",
             "label": "Accept Coalition Navy Fleet Commission (+Coalition)",
             "effects": {
-              "reputation": {"coalition_navy": 25, "tycho_union": -10},
-              "set_flag": {"coalition_mandate": true}
+              "reputation": {
+                "coalition_navy": 25,
+                "tycho_union": -10
+              },
+              "set_flag": {
+                "coalition_mandate": true
+              }
             }
           },
           {
             "id": "syndicate_truce",
             "label": "Cut back-channel Syndicate Shadow Armistice (+Syndicate)",
             "effects": {
-              "reputation": {"pallas_syndicate": 25, "coalition_navy": -15},
-              "set_flag": {"syndicate_bargain": true}
+              "reputation": {
+                "pallas_syndicate": 25,
+                "coalition_navy": -15
+              },
+              "set_flag": {
+                "syndicate_bargain": true
+              }
             }
           }
         ]
@@ -142,8 +266,17 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "neutralize_contacts", "contact_ids": ["iron_crown", "iron_wing_01"]},
-      {"kind": "dock_berth", "berth_id": "perihelion_citadel"}
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "iron_crown",
+          "iron_wing_01"
+        ]
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "perihelion_citadel"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 3600.0
