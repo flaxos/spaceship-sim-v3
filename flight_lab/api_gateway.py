@@ -84,7 +84,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "alert_condition", "finished", "outcome", "dock_state", "berth_id",
         "enabled_seats", "seat_owners", "solo_mode", "watch_officers", "fleet_ids",
         "difficulty", "sim_time_s", "cruise_rate", "credits", "hud_bus_online",
-        "shakedown", "cic_pins",
+        "shakedown", "cic_pins", "handoff_offers",
     ),
     "propulsion": (
         "tick", "revision", "ship_id", "armed", "mode", "requested", "available",
@@ -171,7 +171,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "command_overrides", "watch_officers", "c2_orders", "c2_pending_for_me",
         "datalink_allies", "fleet_ids", "fleet_order", "fleet_order_target",
         "squadron_state", "active_hail", "comms_history", "reputation", "seat_owners",
-        "enabled_seats", "cic_pins", "nav_guidance",
+        "enabled_seats", "cic_pins", "nav_guidance", "handoff_offers",
     ),
 }
 
@@ -426,6 +426,7 @@ class SimWireLink:
         ship_id: str | None = None,
         on_snapshot=None,
         on_event=None,
+        on_disconnect=None,
     ):
         self.host = host
         self.port = int(port)
@@ -433,6 +434,8 @@ class SimWireLink:
         self.target_ship_id = ship_id
         self.on_snapshot = on_snapshot
         self.on_event = on_event
+        self.on_disconnect = on_disconnect
+        self._explicit_close = False
 
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
@@ -475,6 +478,7 @@ class SimWireLink:
                     await asyncio.sleep(0.015)
 
     async def close(self) -> None:
+        self._explicit_close = True
         self.connected = False
         if self._rx_task is not None and not self._rx_task.done():
             self._rx_task.cancel()
@@ -535,10 +539,20 @@ class SimWireLink:
             print(f"[SimWireLink] rx_loop error ({self.session}): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             self.connected = False
+            if self.writer is not None and not self.writer.is_closing():
+                try:
+                    self.writer.close()
+                except Exception:
+                    pass
             for fut in self._ack_waiters.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("sim_wire_disconnected"))
             self._ack_waiters.clear()
+            if not self._explicit_close and self.on_disconnect is not None:
+                try:
+                    self.on_disconnect(self)
+                except Exception:
+                    pass
 
     async def send_packet(self, msg_type: str, /, *, _timeout: float = 3.0, **fields: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if not self.connected or self.writer is None or self.latest is None:
@@ -593,6 +607,7 @@ class WsClientSession:
         self.dropped_frames = 0
         self.sent_frames = 0
         self.stalled = False
+        self.needs_keyframe = False
 
     def enqueue(self, payload: dict[str, Any], *, replaceable: bool = False) -> None:
         if self.closed:
@@ -601,7 +616,8 @@ class WsClientSession:
         frame = encode_ws_frame(raw, opcode=0x1)
         if len(self.outbound) >= MAX_WS_QUEUE:
             if replaceable:
-                # Shed oldest replaceable telemetry frame first
+                # Shed oldest replaceable telemetry frame first & schedule lossless keyframe resync
+                self.needs_keyframe = True
                 for idx, (_data, is_rep) in enumerate(self.outbound):
                     if is_rep:
                         del self.outbound[idx]
@@ -616,6 +632,7 @@ class WsClientSession:
                     if is_rep:
                         del self.outbound[idx]
                         self.dropped_frames += 1
+                        self.needs_keyframe = True
                         break
                 else:
                     self.stalled = True
@@ -679,6 +696,7 @@ class ShipApiGateway:
         web_port: int = DEFAULT_WEB_PORT,
         admin_token: str | None = None,
         allowed_origins: set[str] | None = None,
+        disconnect_grace_s: float = 5.0,
     ):
         self.sim_host = sim_host
         self.sim_port = int(sim_port)
@@ -687,15 +705,21 @@ class ShipApiGateway:
         self.web_port = int(web_port)
         self.registry = TokenRegistry(admin_token=admin_token)
         self.extra_allowed_origins = set(allowed_origins or ())
+        self.disconnect_grace_s = max(0.0, float(disconnect_grace_s))
 
         self.telemetry_links: dict[str, SimWireLink] = {}
+        self.sim_online: dict[str, bool] = {}
+        self.sim_reconnect_count = 0
         self.ship_snapshots: dict[str, dict[str, Any]] = {}
         self.ship_events: dict[str, deque[dict[str, Any]]] = {}
         self.control_links: dict[tuple[str, str], SimWireLink] = {}
         self.ws_clients: dict[str, WsClientSession] = {}
+        self._disconnect_timers: dict[str, asyncio.Task] = {}
+        self._disconnect_deadlines: dict[str, float] = {}
 
         self._server: asyncio.AbstractServer | None = None
         self._fanout_task: asyncio.Task | None = None
+        self._watchdog_task: asyncio.Task | None = None
         self._control_lock = asyncio.Lock()
         self.bound_host = web_bind
         self.bound_port = web_port
@@ -711,6 +735,7 @@ class ShipApiGateway:
             sim_token=self.sim_token,
             on_snapshot=self._on_ship_snapshot,
             on_event=self._on_ship_event,
+            on_disconnect=self._on_telemetry_disconnect,
         )
         await root_link.connect()
         assert root_link.latest is not None
@@ -719,6 +744,7 @@ class ShipApiGateway:
         first_sid = str(root_link.latest.get("ship_id", "lab_ship"))
         root_link.target_ship_id = first_sid
         self.telemetry_links[first_sid] = root_link
+        self.sim_online[first_sid] = True
         self.ship_snapshots[first_sid] = copy.deepcopy(root_link.latest)
         self.ship_events.setdefault(first_sid, deque(maxlen=64))
 
@@ -732,9 +758,11 @@ class ShipApiGateway:
                     ship_id=sid,
                     on_snapshot=self._on_ship_snapshot,
                     on_event=self._on_ship_event,
+                    on_disconnect=self._on_telemetry_disconnect,
                 )
                 await link.connect()
                 self.telemetry_links[sid] = link
+                self.sim_online[sid] = True
                 if link.latest is not None:
                     self.ship_snapshots[sid] = copy.deepcopy(link.latest)
                 self.ship_events.setdefault(sid, deque(maxlen=64))
@@ -743,10 +771,26 @@ class ShipApiGateway:
         sock = self._server.sockets[0]
         self.bound_host, self.bound_port = sock.getsockname()[:2]
         self._fanout_task = asyncio.create_task(self._ws_fanout_loop(), name="ws-fanout")
+        self._watchdog_task = asyncio.create_task(self._telemetry_watchdog_loop(), name="sim-watchdog")
         return self.bound_host, self.bound_port
 
     async def close(self) -> None:
         self._closing = True
+        for task in list(self._disconnect_timers.values()):
+            task.cancel()
+        for task in list(self._disconnect_timers.values()):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._disconnect_timers.clear()
+        self._disconnect_deadlines.clear()
+        if self._watchdog_task is not None:
+            self._watchdog_task.cancel()
+            try:
+                await self._watchdog_task
+            except asyncio.CancelledError:
+                pass
         if self._fanout_task is not None:
             self._fanout_task.cancel()
             try:
@@ -771,11 +815,22 @@ class ShipApiGateway:
             await link.close()
         self.telemetry_links.clear()
 
+    def _principal_sim_sessions(self, principal_id: str) -> dict[str, str]:
+        return {
+            sid: link.session
+            for (pid, sid), link in self.control_links.items()
+            if pid == principal_id and link.connected and link.session
+        }
+
     def _section_for(self, token_rec, ship_id, snap, topic):
         view = extract_section(snap, topic)
-        if topic == "tactical":
+        if topic in ("summary", "tactical", "command", "full"):
             link = self.control_links.get((token_rec.principal_id, ship_id))
             view["control_session"] = link.session if link and link.connected else None
+        if topic in ("summary", "command", "full"):
+            view["handoff_offers"] = copy.deepcopy(snap.get("handoff_offers") or {})
+        if topic in ("summary", "full"):
+            view["sim_online"] = self.sim_online.get(ship_id, True)
         return view
 
     def _watch_scope(self, ship_id):
@@ -803,6 +858,308 @@ class ShipApiGateway:
                 if tsid in ws.subs and ws.token_rec.allows_ship(tsid):
                     ws.enqueue({"type": "event", "ship_id": tsid, "event": event}, replaceable=False)
 
+    def _on_telemetry_disconnect(self, link: SimWireLink) -> None:
+        if self._closing:
+            return
+        sid = link.target_ship_id
+        if sid is None or self.telemetry_links.get(sid) is not link:
+            for k, v in list(self.telemetry_links.items()):
+                if v is link:
+                    sid = k
+                    break
+        if sid is None or self.telemetry_links.get(sid) is not link:
+            return
+        self.sim_online[sid] = False
+        try:
+            asyncio.get_running_loop().create_task(self._drop_ship_control_links(sid), name=f"drop-ctrl-{sid}")
+        except RuntimeError:
+            pass
+        for ws in list(self.ws_clients.values()):
+            if ws.closed or ws.token_rec is None or not ws.token_rec.is_active():
+                continue
+            if ws.token_rec.allows_ship(sid):
+                ws.enqueue(
+                    {"type": "sim_link", "ship_id": sid, "online": False, "reason": "sim_disconnected"},
+                    replaceable=False,
+                )
+                sub = ws.subs.get(sid)
+                if sub is not None:
+                    sub.last_sent_at = 0.0
+
+    def _on_control_disconnect(self, link: SimWireLink) -> None:
+        if self._closing:
+            return
+        for key, cur in list(self.control_links.items()):
+            if cur is link:
+                self.control_links.pop(key, None)
+
+    async def _drop_ship_control_links(self, ship_id: str, *, keep_epoch: str | None = None) -> None:
+        stale: list[SimWireLink] = []
+        async with self._control_lock:
+            for key in [k for k in self.control_links if k[1] == ship_id]:
+                cl = self.control_links[key]
+                if keep_epoch is None or not cl.connected or cl.epoch != keep_epoch:
+                    stale.append(self.control_links.pop(key))
+        for cl in stale:
+            await cl.close()
+
+    async def _telemetry_watchdog_loop(self) -> None:
+        backoff: dict[str, float] = {}
+        next_try: dict[str, float] = {}
+        try:
+            while not self._closing:
+                now = time.monotonic()
+                for sid, link in list(self.telemetry_links.items()):
+                    if self._closing:
+                        break
+                    if link.connected:
+                        backoff.pop(sid, None)
+                        next_try.pop(sid, None)
+                        self.sim_online[sid] = True
+                        continue
+                    if now < next_try.get(sid, 0.0):
+                        continue
+                    new_link = SimWireLink(
+                        self.sim_host,
+                        self.sim_port,
+                        sim_token=self.sim_token,
+                        ship_id=sid,
+                        on_snapshot=self._on_ship_snapshot,
+                        on_event=self._on_ship_event,
+                        on_disconnect=self._on_telemetry_disconnect,
+                    )
+                    try:
+                        await new_link.connect(timeout=2.5)
+                        if self._closing:
+                            await new_link.close()
+                            return
+                        old_link = self.telemetry_links.get(sid)
+                        self.telemetry_links[sid] = new_link
+                        if old_link is not None and old_link is not new_link:
+                            await old_link.close()
+                        self.wire_version = new_link.version
+                        if new_link.latest is not None:
+                            self.scenario_id = str(new_link.latest.get("fixture", self.scenario_id))
+                            self.ship_snapshots[sid] = copy.deepcopy(new_link.latest)
+                        self.sim_online[sid] = True
+                        self.sim_reconnect_count += 1
+                        backoff.pop(sid, None)
+                        next_try.pop(sid, None)
+                        await self._drop_ship_control_links(sid, keep_epoch=new_link.epoch)
+                        for ws in list(self.ws_clients.values()):
+                            if ws.closed or ws.token_rec is None or not ws.token_rec.is_active():
+                                continue
+                            sub = ws.subs.get(sid)
+                            if sub is not None:
+                                sub.last_state.clear()
+                                sub.last_sent_at = 0.0
+                            if ws.token_rec.allows_ship(sid):
+                                ws.enqueue(
+                                    {
+                                        "type": "sim_link",
+                                        "ship_id": sid,
+                                        "online": True,
+                                        "epoch": new_link.epoch,
+                                        "reconnect_count": self.sim_reconnect_count,
+                                    },
+                                    replaceable=False,
+                                )
+                    except asyncio.CancelledError:
+                        await new_link.close()
+                        raise
+                    except Exception:
+                        await new_link.close()
+                        delay = min(2.0, max(0.25, backoff.get(sid, 0.125) * 2.0))
+                        backoff[sid] = delay
+                        next_try[sid] = time.monotonic() + delay
+                await asyncio.sleep(0.15)
+        except asyncio.CancelledError:
+            raise
+
+    def _active_ws_count(self, principal_id: str) -> int:
+        return sum(
+            1
+            for ws in self.ws_clients.values()
+            if not ws.closed and ws.token_rec is not None and ws.token_rec.principal_id == principal_id
+        )
+
+    def _cancel_disconnect_timer(self, principal_id: str) -> None:
+        task = self._disconnect_timers.pop(principal_id, None)
+        self._disconnect_deadlines.pop(principal_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_disconnect_grace(self, principal_id: str) -> None:
+        if self._closing or self._active_ws_count(principal_id) > 0:
+            return
+        if not any(pid == principal_id for pid, _sid in self.control_links):
+            return
+        self._cancel_disconnect_timer(principal_id)
+        self._disconnect_deadlines[principal_id] = time.monotonic() + self.disconnect_grace_s
+        self._disconnect_timers[principal_id] = asyncio.create_task(
+            self._release_after_grace(principal_id), name=f"grace-{principal_id}"
+        )
+
+    async def _release_after_grace(self, principal_id: str) -> None:
+        try:
+            if self.disconnect_grace_s > 0.0:
+                await asyncio.sleep(self.disconnect_grace_s)
+            if self._closing or self._active_ws_count(principal_id) > 0:
+                return
+            stale: list[SimWireLink] = []
+            async with self._control_lock:
+                for key in [k for k in self.control_links if k[0] == principal_id]:
+                    stale.append(self.control_links.pop(key))
+            for link in stale:
+                await link.close()
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._disconnect_deadlines.pop(principal_id, None)
+            if self._disconnect_timers.get(principal_id) is asyncio.current_task():
+                self._disconnect_timers.pop(principal_id, None)
+
+    def _build_crew_roster(self, token_rec: TokenRecord, ship_id: str) -> dict[str, Any]:
+        snap = self.ship_snapshots[ship_id]
+        enabled_seats = list(snap.get("enabled_seats", ["helm"]))
+        seat_owners = dict(snap.get("seat_owners", {}))
+        handoff_offers = dict(snap.get("handoff_offers", {}))
+        now = time.monotonic()
+
+        gateway_sessions: dict[str, str] = {}
+        crew: list[dict[str, Any]] = []
+        for rec in self.registry.by_principal.values():
+            if not rec.is_active() or not rec.allows_ship(ship_id):
+                continue
+            pid = rec.principal_id
+            ws_count = self._active_ws_count(pid)
+            cl = self.control_links.get((pid, ship_id))
+            session_id = cl.session if cl is not None and cl.connected else None
+            grace_dl = self._disconnect_deadlines.get(pid)
+            grace_rem = round(max(0.0, grace_dl - now), 1) if grace_dl is not None else None
+            if session_id:
+                gateway_sessions[session_id] = pid
+            # Show caller, active WS clients, active control-link holders, or clients in grace window
+            if pid != token_rec.principal_id and ws_count == 0 and session_id is None and grace_rem is None:
+                continue
+            held = [s for s, owner in seat_owners.items() if session_id and owner == session_id]
+            eligible = [s for s in enabled_seats if _scope_satisfies(rec.scopes, f"seat:{s}")]
+            crew.append(
+                {
+                    "principal_id": pid,
+                    "label": rec.label,
+                    "is_self": pid == token_rec.principal_id,
+                    "source": "gateway",
+                    "session": session_id,
+                    "seats": held,
+                    "scopes": sorted(rec.scopes),
+                    "eligible_seats": eligible,
+                    "ws_count": ws_count,
+                    "online": ws_count > 0 or session_id is not None,
+                    "grace_remaining_s": grace_rem,
+                }
+            )
+
+        # Include native cockpit (or direct TCP) sessions holding seats or named in offers
+        native_sessions: set[str] = set()
+        for owner in seat_owners.values():
+            if owner and owner not in gateway_sessions:
+                native_sessions.add(str(owner))
+        for offer in handoff_offers.values():
+            if isinstance(offer, dict):
+                for end in (offer.get("from"), offer.get("to")):
+                    if end and str(end) not in gateway_sessions:
+                        native_sessions.add(str(end))
+        for nsid in sorted(native_sessions):
+            held = [s for s, owner in seat_owners.items() if owner == nsid]
+            crew.append(
+                {
+                    "principal_id": None,
+                    "label": f"Native Cockpit ({nsid})",
+                    "is_self": False,
+                    "source": "native",
+                    "session": nsid,
+                    "seats": held,
+                    "scopes": [],
+                    "eligible_seats": list(enabled_seats),
+                    "ws_count": 0,
+                    "online": True,
+                    "grace_remaining_s": None,
+                }
+            )
+
+        my_link = self.control_links.get((token_rec.principal_id, ship_id))
+        tlink = self.telemetry_links.get(ship_id)
+        return {
+            "ship_id": ship_id,
+            "sim_online": self.sim_online.get(ship_id, True),
+            "epoch": snap.get("epoch") or (tlink.epoch if tlink is not None else None),
+            "solo_mode": bool(snap.get("solo_mode", True)),
+            "enabled_seats": enabled_seats,
+            "seat_owners": seat_owners,
+            "handoff_offers": handoff_offers,
+            "my_principal_id": token_rec.principal_id,
+            "my_session": my_link.session if my_link is not None and my_link.connected else None,
+            "crew": crew,
+        }
+
+    async def _resolve_handoff_target(
+        self,
+        ship_id: str,
+        seat: str,
+        *,
+        to_principal_id: str | None = None,
+        to_session: str | None = None,
+    ) -> tuple[int, str | None, str | None]:
+        """Validate handoff recipient and return (http_status, target_session_or_None, error_code_or_None)."""
+        if to_principal_id:
+            target_rec = self.registry.by_principal.get(to_principal_id)
+            if target_rec is None or not target_rec.is_active():
+                return 404, None, "target_offline"
+            if not target_rec.allows_ship(ship_id):
+                return 403, None, "target_forbidden_ship"
+            if not _scope_satisfies(target_rec.scopes, f"seat:{seat}"):
+                return 403, None, "target_forbidden_scope"
+            try:
+                target_link = await self._get_control_link(to_principal_id, ship_id)
+            except (ConnectionError, OSError, TimeoutError):
+                return 503, None, "sim_disconnected"
+            if not target_link.session:
+                return 503, None, "sim_disconnected"
+            return 200, target_link.session, None
+        clean_sess = str(to_session or "").strip()
+        if not clean_sess:
+            return 400, None, "missing_handoff_target"
+        return 200, clean_sess, None
+
+    def _notify_handoff_target(
+        self,
+        *,
+        ship_id: str,
+        seat: str,
+        from_rec: TokenRecord,
+        from_session: str | None,
+        to_principal_id: str | None,
+        to_session: str,
+    ) -> None:
+        if not to_principal_id:
+            return
+        payload = {
+            "type": "handoff_notice",
+            "ship_id": ship_id,
+            "seat": seat,
+            "from_principal_id": from_rec.principal_id,
+            "from_label": from_rec.label,
+            "from_session": from_session,
+            "to_principal_id": to_principal_id,
+            "to_session": to_session,
+        }
+        for ws in list(self.ws_clients.values()):
+            if ws.closed or ws.token_rec is None:
+                continue
+            if ws.token_rec.principal_id == to_principal_id:
+                ws.enqueue(payload, replaceable=False)
+
     async def _get_control_link(self, principal_id: str, ship_id: str) -> SimWireLink:
         key = (principal_id, ship_id)
         async with self._control_lock:
@@ -817,12 +1174,14 @@ class ShipApiGateway:
                 self.sim_port,
                 sim_token=self.sim_token,
                 ship_id=ship_id,
+                on_disconnect=self._on_control_disconnect,
             )
             await link.connect()
             self.control_links[key] = link
             return link
 
     async def _revoke_principal_sessions(self, principal_id: str) -> None:
+        self._cancel_disconnect_timer(principal_id)
         # Close control links immediately so FlightServer vacates held seats
         for key in [k for k in self.control_links if k[0] == principal_id]:
             link = self.control_links.pop(key)
@@ -849,6 +1208,12 @@ class ShipApiGateway:
                         ws.closed = True
                         ws.wake_ev.set()
                         continue
+                    # Reconcile slow-consumer delta drops with a lossless full keyframe once queue drains
+                    if ws.needs_keyframe and len(ws.outbound) < max(4, MAX_WS_QUEUE // 2):
+                        for sub in ws.subs.values():
+                            sub.last_state.clear()
+                            sub.last_sent_at = 0.0
+                        ws.needs_keyframe = False
                     for sid, sub in list(ws.subs.items()):
                         if not ws.token_rec.allows_ship(sid):
                             continue
@@ -858,6 +1223,8 @@ class ShipApiGateway:
                         snap = self.ship_snapshots.get(sid)
                         if snap is None:
                             continue
+                        tlink = self.telemetry_links.get(sid)
+                        epoch = snap.get("epoch") or (tlink.epoch if tlink is not None else None)
                         sub.last_sent_at = now
                         for topic in list(sub.topics):
                             try:
@@ -873,6 +1240,7 @@ class ShipApiGateway:
                                         "mode": "full",
                                         "ship_id": sid,
                                         "topic": topic,
+                                        "epoch": epoch,
                                         "tick": snap.get("tick"),
                                         "revision": snap.get("revision"),
                                         "data": cur_sec,
@@ -889,6 +1257,7 @@ class ShipApiGateway:
                                             "mode": "delta",
                                             "ship_id": sid,
                                             "topic": topic,
+                                            "epoch": epoch,
                                             "tick": snap.get("tick"),
                                             "revision": snap.get("revision"),
                                             "changed": delta,
@@ -1033,6 +1402,9 @@ class ShipApiGateway:
                     "ok": True,
                     "gateway_version": GATEWAY_VERSION,
                     "sim_connected": any(l.connected for l in self.telemetry_links.values()),
+                    "sim_online": dict(self.sim_online),
+                    "sim_reconnect_count": self.sim_reconnect_count,
+                    "disconnect_grace_s": self.disconnect_grace_s,
                     "scenario": self.scenario_id,
                     "wire_version": self.wire_version,
                     "ships_count": len(self.ship_snapshots),
@@ -1175,6 +1547,8 @@ class ShipApiGateway:
                     "faction": snap.get("faction"),
                     "enabled_seats": snap.get("enabled_seats", ["helm"]),
                     "seat_owners": snap.get("seat_owners", {}),
+                    "handoff_offers": snap.get("handoff_offers", {}),
+                    "sim_online": self.sim_online.get(sid, True),
                     "alert_condition": snap.get("alert_condition", "GREEN"),
                     "tick": snap.get("tick", 0),
                 })
@@ -1194,6 +1568,10 @@ class ShipApiGateway:
 
             tail = parts[4:]
             snap = self.ship_snapshots[ship_id]
+
+            if method == "GET" and tail == ["crew"]:
+                await self._send_json(writer, 200, self._build_crew_roster(token_rec, ship_id))
+                return
 
             if method == "GET" and tail == ["snapshot"]:
                 sec_param = query.get("sections", [])
@@ -1228,7 +1606,46 @@ class ShipApiGateway:
                     await self._send_json(writer, 403, {"error": "forbidden_scope"}, "Forbidden")
                     return
                 status, res = await self._execute_ship_command(token_rec, ship_id, act_kind, {"seat": seat})
-                await self._send_json(writer, status, res, "OK" if status == 200 else "Forbidden")
+                reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable"}.get(status, "Error")
+                await self._send_json(writer, status, res, reason)
+                return
+
+            if method == "POST" and len(tail) == 3 and tail[0] == "seats" and tail[2] == "handoff":
+                seat = tail[1].lower()
+                if seat not in ("helm", "engineering", "ops", "command", "tactical"):
+                    await self._send_json(writer, 400, {"error": "invalid_seat"}, "Bad Request")
+                    return
+                if not _scope_satisfies(token_rec.scopes, f"seat:{seat}"):
+                    await self._send_json(writer, 403, {"error": "forbidden_scope"}, "Forbidden")
+                    return
+                try:
+                    data = json.loads(body.decode("utf-8")) if body else {}
+                except ValueError:
+                    await self._send_json(writer, 400, {"error": "invalid_json"}, "Bad Request")
+                    return
+                to_pid = str(data.get("to_principal_id") or "").strip() or None
+                to_sess = str(data.get("to_session") or "").strip() or None
+                payload: dict[str, Any] = {"seat": seat}
+                if to_pid:
+                    payload["to_principal_id"] = to_pid
+                if to_sess:
+                    payload["to_session"] = to_sess
+                status, res = await self._execute_ship_command(token_rec, ship_id, "handoff_offer", payload)
+                reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable"}.get(status, "Error")
+                await self._send_json(writer, status, res, reason)
+                return
+
+            if method == "POST" and len(tail) == 4 and tail[0] == "seats" and tail[2] == "handoff" and tail[3] == "accept":
+                seat = tail[1].lower()
+                if seat not in ("helm", "engineering", "ops", "command", "tactical"):
+                    await self._send_json(writer, 400, {"error": "invalid_seat"}, "Bad Request")
+                    return
+                if not _scope_satisfies(token_rec.scopes, f"seat:{seat}"):
+                    await self._send_json(writer, 403, {"error": "forbidden_scope"}, "Forbidden")
+                    return
+                status, res = await self._execute_ship_command(token_rec, ship_id, "handoff_accept", {"seat": seat})
+                reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 503: "Service Unavailable"}.get(status, "Error")
+                await self._send_json(writer, status, res, reason)
                 return
 
             if method == "POST" and tail == ["shipos"]:
@@ -1306,9 +1723,12 @@ class ShipApiGateway:
             if not _scope_satisfies(token_rec.scopes, f"seat:{req_seat}"):
                 return 403, {"ok": False, "error": "forbidden_scope", "required": f"seat:{req_seat}"}
 
-        link = await self._get_control_link(token_rec.principal_id, ship_id)
-        ack, reply = await link.send_packet("shipos", line=line)
-        return 200, {"ok": ack.get("status") == "accepted", "ack": ack, "reply": reply}
+        try:
+            link = await self._get_control_link(token_rec.principal_id, ship_id)
+            ack, reply = await link.send_packet("shipos", line=line)
+        except (ConnectionError, OSError, TimeoutError):
+            return 503, {"ok": False, "error": "sim_disconnected"}
+        return 200, {"ok": ack.get("status") == "accepted", "ack": ack, "reply": reply, "session": link.session}
 
     async def _execute_ship_command(
         self,
@@ -1317,8 +1737,10 @@ class ShipApiGateway:
         kind: str,
         fields: dict[str, Any],
     ) -> tuple[int, dict[str, Any]]:
-        if kind in ("claim", "release"):
+        if kind in ("claim", "release", "handoff_offer", "handoff_accept"):
             seat = str(fields.get("seat", "")).lower()
+            if seat not in ("helm", "engineering", "ops", "command", "tactical"):
+                return 400, {"ok": False, "error": "invalid_seat"}
             req_scope = f"seat:{seat}"
         elif kind == "tactical":
             req_scope = self._watch_scope(ship_id)
@@ -1334,11 +1756,45 @@ class ShipApiGateway:
         if kind == "shipos":
             return await self._execute_shipos(token_rec, ship_id, str(fields.get("line", "")))
 
-        link = await self._get_control_link(token_rec.principal_id, ship_id)
-        # Keep Wire v=3 field envelope clean (strip gateway-only helper flags if any)
         wire_fields = {k: v for k, v in fields.items() if k != "cmd_id"}
-        ack, reply = await link.send_packet(kind, **wire_fields)
-        return 200, {"ok": ack.get("status") == "accepted", "ack": ack, "reply": reply}
+        to_principal_id: str | None = None
+        if kind == "handoff_offer":
+            seat = str(wire_fields.get("seat", "")).lower()
+            wire_fields["seat"] = seat
+            to_principal_id = str(wire_fields.pop("to_principal_id", "") or "").strip() or None
+            raw_to_sess = str(wire_fields.get("to_session", "") or "").strip() or None
+            t_status, target_session, t_err = await self._resolve_handoff_target(
+                ship_id, seat, to_principal_id=to_principal_id, to_session=raw_to_sess
+            )
+            if t_err or not target_session:
+                return t_status, {"ok": False, "error": t_err or "invalid_handoff_target"}
+            wire_fields["to_session"] = target_session
+
+        try:
+            link = await self._get_control_link(token_rec.principal_id, ship_id)
+            ack, reply = await link.send_packet(kind, **wire_fields)
+        except (ConnectionError, OSError, TimeoutError):
+            return 503, {"ok": False, "error": "sim_disconnected"}
+
+        ok = ack.get("status") == "accepted"
+        res: dict[str, Any] = {"ok": ok, "ack": ack, "reply": reply, "session": link.session}
+        if kind == "handoff_offer":
+            res["seat"] = wire_fields["seat"]
+            res["to_session"] = wire_fields["to_session"]
+            if to_principal_id:
+                res["to_principal_id"] = to_principal_id
+            if ok:
+                self._notify_handoff_target(
+                    ship_id=ship_id,
+                    seat=wire_fields["seat"],
+                    from_rec=token_rec,
+                    from_session=link.session,
+                    to_principal_id=to_principal_id,
+                    to_session=wire_fields["to_session"],
+                )
+        elif kind == "handoff_accept":
+            res["seat"] = str(wire_fields.get("seat", "")).lower()
+        return 200, res
 
     async def _serve_static(self, writer: asyncio.StreamWriter, path: str) -> None:
         if path == "/favicon.ico":
@@ -1421,6 +1877,7 @@ class ShipApiGateway:
         hdr_tok = self._bearer_token(headers)
         if hdr_tok is not None:
             session.token_rec = hdr_tok
+            self._cancel_disconnect_timer(hdr_tok.principal_id)
             session.enqueue(
                 {
                     "type": "auth_ok",
@@ -1429,6 +1886,8 @@ class ShipApiGateway:
                     "ships": sorted(self.ship_snapshots.keys()) if "*" in hdr_tok.ships else sorted(hdr_tok.ships),
                     "scopes": sorted(hdr_tok.scopes),
                     "rate_limit_hz": hdr_tok.rate_limit_hz,
+                    "sim_sessions": self._principal_sim_sessions(hdr_tok.principal_id),
+                    "sim_online": dict(self.sim_online),
                 },
                 replaceable=False,
             )
@@ -1445,6 +1904,8 @@ class ShipApiGateway:
             except asyncio.CancelledError:
                 pass
             self.ws_clients.pop(cid, None)
+            if not self._closing and session.token_rec is not None:
+                self._schedule_disconnect_grace(session.token_rec.principal_id)
             try:
                 writer.close()
             except Exception:
@@ -1516,6 +1977,7 @@ class ShipApiGateway:
                     await asyncio.sleep(0.02)
                     break
                 session.token_rec = rec
+                self._cancel_disconnect_timer(rec.principal_id)
                 session.enqueue(
                     {
                         "type": "auth_ok",
@@ -1524,6 +1986,8 @@ class ShipApiGateway:
                         "ships": sorted(self.ship_snapshots.keys()) if "*" in rec.ships else sorted(rec.ships),
                         "scopes": sorted(rec.scopes),
                         "rate_limit_hz": rec.rate_limit_hz,
+                        "sim_sessions": self._principal_sim_sessions(rec.principal_id),
+                        "sim_online": dict(self.sim_online),
                     },
                     replaceable=False,
                 )
@@ -1538,6 +2002,16 @@ class ShipApiGateway:
                 session.enqueue({"type": "auth_error", "error": "token_revoked"}, replaceable=False)
                 await asyncio.sleep(0.02)
                 break
+
+            if mtype == "resync":
+                req_sid = str(msg.get("ship_id", "") or "")
+                for sid, sub in session.subs.items():
+                    if not req_sid or sid == req_sid:
+                        sub.last_state.clear()
+                        sub.last_sent_at = 0.0
+                session.needs_keyframe = False
+                session.enqueue({"type": "resync_ok", "ship_id": req_sid or "*"}, replaceable=False)
+                continue
 
             if mtype == "subscribe":
                 ship_id = str(msg.get("ship_id", ""))
@@ -1599,6 +2073,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
         web_bind=args.web_bind,
         web_port=args.web_port,
         admin_token=args.admin_token,
+        disconnect_grace_s=args.disconnect_grace,
     )
     host, port = await gw.start()
     pin_rec = gw.registry.create_pin(
@@ -1676,6 +2151,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web-bind", default=DEFAULT_WEB_BIND, help="HTTP/WS bind address (default 127.0.0.1)")
     parser.add_argument("--web-port", type=int, default=DEFAULT_WEB_PORT, help="HTTP/WS port (0 = ephemeral)")
     parser.add_argument("--admin-token", default=None, help="explicit admin bearer token (random if omitted)")
+    parser.add_argument("--disconnect-grace", type=float, default=5.0, help="seconds to hold browser seats after last WS closes (default 5.0)")
     parser.add_argument("--ready-file", default=None, help="atomically write gateway readiness JSON")
     args = parser.parse_args(argv)
     return asyncio.run(_run_cli(args))

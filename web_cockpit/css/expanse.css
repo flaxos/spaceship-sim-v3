@@ -939,6 +939,72 @@ canvas.hud-canvas {
 }
 .salvage-alert[hidden] { display: none; }
 
+/* Sprint 74 — Multi-Client Sync, Offline Warning & Atomic Seat Handoff */
+.topbar-offline,
+.topbar-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale, 1));
+  color: var(--ink);
+}
+.topbar-offline {
+  background: rgba(66, 14, 18, 0.96);
+  border-block-end: 2px solid var(--alert-red);
+}
+.topbar-handoff {
+  background: rgba(8, 44, 30, 0.96);
+  border-block-end: 2px solid var(--accent-green);
+}
+.topbar-offline[hidden],
+.topbar-handoff[hidden] { display: none; }
+
+dialog.crew-dialog {
+  max-inline-size: min(680px, 95dvw);
+}
+.crew-seats-list,
+.crew-roster-list {
+  display: grid;
+  gap: 6px;
+}
+.crew-seat-row,
+.crew-roster-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(4, 10, 20, 0.94);
+  border: 1px solid var(--border-muted);
+}
+.crew-seat-row.mine {
+  border-color: rgba(98, 245, 168, 0.55);
+  background: rgba(8, 28, 22, 0.9);
+}
+.crew-seat-row.incoming {
+  border-color: var(--accent-green);
+  border-inline-start-width: 3px;
+  background: rgba(10, 42, 30, 0.94);
+}
+.crew-seat-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.crew-seat-actions {
+  justify-content: flex-end;
+}
+.crew-target-select {
+  max-inline-size: 260px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .help-tip-btn { transition: none; }
 }

@@ -287,6 +287,14 @@
         "responses": { "200": { "description": "Section slice" }, "403": { "description": "Forbidden ship" }, "404": { "description": "Unknown section" } }
       }
     },
+    "/api/v1/ships/{ship_id}/crew": {
+      "get": {
+        "summary": "List connected gateway crew consoles and native cockpit sessions for this ship, seat owners, pending handoff_offers, epoch, and disconnect grace timers",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Live ship crew roster & handoff offers" }, "403": { "description": "Forbidden ship" } }
+      }
+    },
     "/api/v1/ships/{ship_id}/seats/{seat}/claim": {
       "post": {
         "summary": "Claim a ship station seat under FlightServer single-owner arbitration",
@@ -310,6 +318,50 @@
           { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
         ],
         "responses": { "200": { "description": "Authoritative release ack" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/api/v1/ships/{ship_id}/seats/{seat}/handoff": {
+      "post": {
+        "summary": "Offer a zero-gap atomic seat handoff to an authorized crew principal or live native session",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "to_principal_id": { "type": "string" },
+                  "to_session": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Authoritative handoff_offer ack" },
+          "403": { "description": "Caller or target lacks required seat scope or ship access" },
+          "503": { "description": "Simulation backend offline" }
+        }
+      }
+    },
+    "/api/v1/ships/{ship_id}/seats/{seat}/handoff/accept": {
+      "post": {
+        "summary": "Accept an active atomic seat handoff offer (1-tick transfer; Helm handoff automatically cuts drive and aborts assist)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+        ],
+        "responses": {
+          "200": { "description": "Authoritative handoff_accept ack" },
+          "403": { "description": "Missing seat:<seat> scope" },
+          "503": { "description": "Simulation backend offline" }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/actions": {

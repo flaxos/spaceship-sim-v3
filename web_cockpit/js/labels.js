@@ -113,6 +113,16 @@ export const REASON_LABELS = {
   collar_speed_too_high: "Cargo moving too fast for collar — slow under 1.5 m/s",
   no_active_salvage_contract: "No active salvage job — accept job or check completed receipt",
   contract_already_completed: "Job already completed and paid — receipt issued once",
+  already_seated: "Already holding another station in crew mode — release or hand off first",
+  no_handoff_offer: "No active handoff offer for this station",
+  target_forbidden_scope: "Selected crew console is not authorized for that station",
+  target_forbidden_ship: "Selected crew console is not authorized for this ship",
+  target_offline: "Selected crew console is offline or revoked",
+  missing_handoff_target: "Choose a receiving crew member first",
+  sim_disconnected: "Simulation bridge offline — waiting for reconnect",
+  handoff_offered: "Station handoff offered — awaiting relief acceptance",
+  handoff_accepted: "Station handoff accepted",
+  ws_closed: "Bridge link dropped — reconnecting",
 };
 
 export const OUTCOME_LABELS = {

@@ -1761,6 +1761,11 @@ class ShipActor:
         threats = self._incoming_threats()
         if threats:
             snap["threats"] = threats
+        if p.handoff_offers:
+            snap["handoff_offers"] = {
+                seat: {"from": pair[0], "to": pair[1]}
+                for seat, pair in p.handoff_offers.items()
+            }
         if hasattr(world, "fleet_c2"):
             snap.update(world.fleet_c2.snapshot_for(self, world))
         if hasattr(world, "narrative") and world.narrative is not None:

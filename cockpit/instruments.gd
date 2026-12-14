@@ -403,14 +403,26 @@ func _header(width: float) -> void:
 	var condition := "STALE" if stale else "LIVE" if live else "CONNECTING"
 	var state := "DOCKED" if _snapshot.get("dock_state", "FREE") == "HARD_LATCH" else ("ARMED" if armed else "CUT")
 	var seats_tag := ""
+	var ho_raw: Variant = _snapshot.get("handoff_offers")
+	var ho: Dictionary = ho_raw if ho_raw is Dictionary else {}
+	var my_sess := str(_snapshot.get("session", ""))
+	var incoming_hof_seats: PackedStringArray = PackedStringArray()
+	for h_seat in ho.keys():
+		var pair: Variant = ho.get(h_seat)
+		if pair is Dictionary and not my_sess.is_empty() and str((pair as Dictionary).get("to", "")) == my_sess:
+			incoming_hof_seats.append(str(h_seat).to_upper())
 	if _snapshot.get("v", 1) >= 2 and _snapshot.has("seat_owners"):
 		var so: Dictionary = _snapshot.seat_owners
 		if so.has("engineering"):
-			seats_tag += "  /  " + ("ENG:OK" if so.get("engineering") != null else "ENG:OPEN")
+			seats_tag += "  /  " + ("ENG:HOF" if ho.has("engineering") else ("ENG:OK" if so.get("engineering") != null else "ENG:OPEN"))
 		if so.has("ops"):
-			seats_tag += "  /  " + ("OPS:OK" if so.get("ops") != null else "OPS:OPEN")
+			seats_tag += "  /  " + ("OPS:HOF" if ho.has("ops") else ("OPS:OK" if so.get("ops") != null else "OPS:OPEN"))
 		if so.has("command"):
-			seats_tag += "  /  " + ("CMD:OK" if so.get("command") != null else "CMD:OPEN")
+			seats_tag += "  /  " + ("CMD:HOF" if ho.has("command") else ("CMD:OK" if so.get("command") != null else "CMD:OPEN"))
+		if so.has("tactical") and ho.has("tactical"):
+			seats_tag += "  /  TAC:HOF"
+		if ho.has("helm"):
+			seats_tag += "  /  HELM:HOF"
 	var cond_tag := ""
 	var ac := str(_snapshot.get("alert_condition", "GREEN")).to_upper()
 	if ac != "GREEN":
@@ -457,11 +469,14 @@ func _header(width: float) -> void:
 	var holo_open := bool(_local.get("fullscreen_holo_open", false))
 	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
 	var rd: Rect2 = _local.get("right_drawer_rect", Rect2())
+	var has_incoming_hof := incoming_hof_seats.size() > 0
 	var action: String = _local.action
-	if _snapshot.get("fleet_ids", []).size() > 1:
+	if has_incoming_hof:
+		action = "HANDOFF IN: %s OFFERED" % ", ".join(incoming_hof_seats)
+	elif _snapshot.get("fleet_ids", []).size() > 1:
 		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]
 		action = ship_tag + action
-	if shk.is_empty() and (not training or not onboarding_tips) and not action.is_empty() and not holo_open:
+	if (has_incoming_hof or (shk.is_empty() and (not training or not onboarding_tips))) and not action.is_empty() and not holo_open:
 		var act_left := (dock_rect.end.x + 10.0) if dock_rect.has_area() else (plaque.end.x + 12.0)
 		var act_avail := (width - 28.0) - act_left
 		if act_avail >= 120.0:
@@ -476,9 +491,15 @@ func _header(width: float) -> void:
 				act_y = maxf(badge_rect.end.y + 3.0, comp_rect.position.y - act_h - 4.0)
 			var act_rect := Rect2(width - 28.0 - act_w, act_y, act_w, act_h)
 			if not comp_rect.has_area() or not act_rect.intersects(comp_rect):
-				_round_panel(act_rect, PANEL, 6)
-				_draw_exact(_mono, action, Vector2(act_rect.position.x + act_pad_x, _baseline_in_rect(act_rect, act_m)), act_sz, INK, act_rect.size.x - act_pad_x * 2.0)
-				hud_rects["action_line"] = act_rect
+				if has_incoming_hof:
+					_round_panel(act_rect, Color(0.05, 0.24, 0.16, 0.96), 6)
+					draw_rect(act_rect, _remap_color(EMERALD), false, 1.5)
+					_draw_exact(_mono, action, Vector2(act_rect.position.x + act_pad_x, _baseline_in_rect(act_rect, act_m)), act_sz, EMERALD, act_rect.size.x - act_pad_x * 2.0)
+					hud_rects["handoff_banner"] = act_rect
+				else:
+					_round_panel(act_rect, PANEL, 6)
+					_draw_exact(_mono, action, Vector2(act_rect.position.x + act_pad_x, _baseline_in_rect(act_rect, act_m)), act_sz, INK, act_rect.size.x - act_pad_x * 2.0)
+					hud_rects["action_line"] = act_rect
 		elif not comp_rect.has_area() and action != "PILOT INPUT LIVE" and not _snapshot.get("finished", false) and _snapshot.get("assist_mode", "MANUAL") == "MANUAL":
 			var nav_r: Rect2 = _local.get("helm_nav_rect", Rect2())
 			var plot_r: Rect2 = _local.get("helm_plot_rect", Rect2())

@@ -111,13 +111,17 @@ func update_state(snapshot: Dictionary) -> void:
 	if not sq is Dictionary:
 		return
 	var sq_d: Dictionary = sq
+	var my_sess := str(snapshot.get("session", ""))
+	var ho_raw: Variant = snapshot.get("handoff_offers")
+	var ho: Dictionary = ho_raw if ho_raw is Dictionary else {}
 	_you_ready = bool(sq_d.get("you_ready", false))
 	var rcnt: int = int(sq_d.get("ready_count", 0))
-	_ready_lbl.text = "READY CREW: %d · SHIP %s · %s" % [rcnt, _cur_ship.to_upper(), "READY" if _you_ready else "NOT READY"]
+	var sess_tag := (" · SESS %s" % my_sess) if not my_sess.is_empty() else ""
+	_ready_lbl.text = "READY CREW: %d · SHIP %s%s · %s" % [rcnt, _cur_ship.to_upper(), sess_tag, "READY" if _you_ready else "NOT READY"]
 	_ready_lbl.add_theme_color_override("font_color", Color("62f5a8") if _you_ready else Color("ffb275"))
 	_ready_btn.text = "UNREADY" if _you_ready else "SET READY"
 
-	var sig := "%s|%s|%s" % [_cur_ship, str(_held_seats), JSON.stringify(sq_d)]
+	var sig := "%s|%s|%s|%s|%s" % [_cur_ship, my_sess, str(_held_seats), JSON.stringify(ho), JSON.stringify(sq_d)]
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -159,10 +163,18 @@ func update_state(snapshot: Dictionary) -> void:
 			var status_str: String = str(seats_dict.get(st, "OPEN"))
 			var st_short: String = {"command": "CMD", "engineering": "ENG", "tactical": "TAC"}.get(st, st.to_upper())
 			var on_this: bool = is_cur and (st in _held_seats)
-			var col: Color = Color("62f5a8") if on_this else (Color("ffb275") if status_str == "AI" else (Color("7ce8ff") if status_str == "HUMAN" else Color("f2ecdf")))
-			var sbtn := _btn("%s:%s" % [st_short, status_str.left(3)], col)
+			var hof_pair: Variant = ho.get(st) if is_cur and ho.has(st) else null
+			var hof_to_me: bool = (hof_pair is Dictionary and not my_sess.is_empty() and str((hof_pair as Dictionary).get("to", "")) == my_sess)
+			var hof_active: bool = (hof_pair is Dictionary)
+			var col: Color = Color("62f5a8") if (on_this or hof_to_me) else (Color("ffb275") if (status_str == "AI" or hof_active) else (Color("7ce8ff") if status_str == "HUMAN" else Color("f2ecdf")))
+			var btn_tag: String = "IN" if hof_to_me else ("HOF" if hof_active else status_str.left(3))
+			var sbtn := _btn("%s:%s" % [st_short, btn_tag], col)
 			sbtn.custom_minimum_size = Vector2(74, 0)
-			sbtn.tooltip_text = "%s watch · %s" % [st.capitalize(), status_str.capitalize()]
+			if hof_active:
+				var hp: Dictionary = hof_pair
+				sbtn.tooltip_text = "%s handoff pending (%s -> %s)" % [st.capitalize(), str(hp.get("from", "")), str(hp.get("to", ""))]
+			else:
+				sbtn.tooltip_text = "%s watch · %s" % [st.capitalize(), status_str.capitalize()]
 			sbtn.disabled = (not is_cur) or (status_str == "HUMAN" and not on_this)
 			var seat_arg: String = st
 			var held_arg: bool = on_this
