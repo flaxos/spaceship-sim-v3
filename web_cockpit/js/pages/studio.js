@@ -1,7 +1,7 @@
-// /studio — Drag-and-Drop Custom MFD & Telemetry Wallboard Composer (ADR-049 / Sprint 51 Phase 11 Parity)
+// /studio — Drag-and-Drop Custom MFD & Telemetry Wallboard Composer (ADR-049 / Sprint 77 Combat Parity)
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
-import { bridgeClassLabel, camWallLabel } from "../labels.js";
+import { bridgeClassLabel, camWallLabel, contactLabel, formatMissionClock } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createToggletip } from "../tooltips.js";
 
@@ -13,6 +13,7 @@ const WIDGET_CATALOG = {
   gauges: { title: "PROPELLANT & THERMAL GAUGES", defaultCols: 8, accent: "accent-amber", tip: "sparklines" },
   decks: { title: "6-DECK CUTAWAY SCHEMATIC", defaultCols: 8, accent: "accent-teal", tip: "deck_cutaway" },
   radar: { title: "LIVE TRACK TACTICAL RADAR", defaultCols: 6, accent: "accent-danger", tip: "holomap" },
+  fire_control: { title: "FIRE CONTROL & INCOMING THREATS", defaultCols: 6, accent: "accent-danger", tip: "fire_control" },
   bridge: { title: "BRIDGE SHUTTERS & CAM WALL", defaultCols: 6, accent: "accent-teal", tip: "bridge_wall" },
   pins: { title: "SHARED CIC TACTICAL PINS", defaultCols: 6, accent: "accent-lavender", tip: "cic_pins" },
   miniterm: { title: "SHIPOS MINI-TERMINAL", defaultCols: 6, accent: "accent-teal" },
@@ -21,8 +22,24 @@ const WIDGET_CATALOG = {
   switches: { title: "GUARDED PUSHBUTTON ROW", defaultCols: 6, accent: "accent-danger", tip: "master_cut" },
 };
 
+function pickCombatTargetId(c) {
+  const s = c.state || {};
+  const tracks = s.tracks && typeof s.tracks === "object" ? Object.values(s.tracks) : [];
+  const hostiles = tracks
+    .filter((t) => t && t.hostile && !t.lost && t.id)
+    .sort((a, b) => Number(a.range_m ?? 1e9) - Number(b.range_m ?? 1e9));
+  if (s.fire_control?.target_id && hostiles.some((t) => t.id === s.fire_control.target_id)) {
+    return s.fire_control.target_id;
+  }
+  return hostiles[0]?.id || undefined;
+}
+
 const ACTION_BINDINGS = {
   cut: { label: "MASTER CUT", variant: "danger", run: (c) => c.sendAction("cut", {}) },
+  designate: { label: "LOCK TGT", variant: "teal", run: (c) => c.sendAction("ops", { action: "designate", params: { target_id: pickCombatTargetId(c) } }) },
+  salvo_2: { label: "RIPPLE ×2", variant: "danger", run: (c) => c.sendAction("ops", { action: "launch_salvo", params: { count: 2, target_id: pickCombatTargetId(c) } }) },
+  pdc_burst: { label: "PDC BURST", variant: "danger", run: (c) => c.sendAction("ops", { action: "pdc_burst", params: {} }) },
+  pdc_both: { label: "PDC AUTO", variant: "teal", run: (c) => c.sendAction("ops", { action: "set_pdc_mode", params: { mode: "BOTH" } }) },
   ping: { label: "LIDAR PING", variant: "teal", run: (c) => c.sendAction("ops", { action: "sensor_ping", params: {} }) },
   juice: { label: "G-JUICE", variant: "teal", run: (c) => c.sendAction("engineering", { action: "inject_juice", params: {} }) },
   rad_ret: { label: "RAD RETRACT", variant: "danger", run: (c) => c.sendAction("engineering", { action: "radiator_deploy", params: { deployed: false } }) },
@@ -37,13 +54,24 @@ const ACTION_BINDINGS = {
 };
 
 const PRESETS = {
+  valkyrie_combat_wall: {
+    name: "Valkyrie Knife-Fight Wall",
+    widgets: [
+      { id: "vk1", kind: "fire_control", cols: 6 },
+      { id: "vk2", kind: "radar", cols: 6 },
+      { id: "vk3", kind: "navball", cols: 4 },
+      { id: "vk4", kind: "gauges", cols: 8 },
+      { id: "vk5", kind: "switches", cols: 6, bindings: ["cut", "designate", "pdc_burst", "chaff"] },
+      { id: "vk6", kind: "ticker", cols: 6 },
+    ],
+  },
   combat_wall: {
     name: "Corvette Combat Wall",
     widgets: [
       { id: "w1", kind: "navball", cols: 4 },
       { id: "w2", kind: "gauges", cols: 8 },
       { id: "w3", kind: "radar", cols: 6 },
-      { id: "w4", kind: "switches", cols: 6, bindings: ["cut", "ping", "juice", "cond_red"] },
+      { id: "w4", kind: "fire_control", cols: 6 },
       { id: "w5", kind: "decks", cols: 8 },
       { id: "w6", kind: "annunciator", cols: 4 },
     ],
@@ -263,6 +291,96 @@ function buildWidgetBody(w) {
     });
     return { node: r, update: (s) => r.updateSnapshot(s) };
   }
+  if (w.kind === "fire_control") {
+    const lblId = `studio-fc-lbl-${w.id}`;
+    const opsBadge = el("span", { className: "pill muted", textContent: "OPS: OPEN" });
+    const claimBtn = el("button", {
+      type: "button",
+      className: "btn green",
+      textContent: "CLAIM OPS",
+      onClick: () => client.claimSeat("ops", true),
+    });
+    const tgtSel = el("select", { className: "field", "aria-label": "Fire-control target" });
+    const topBar = el("div", { className: "btn-row", style: "margin-bottom:6px;justify-content:space-between;" },
+      el("div", { className: "btn-row" }, opsBadge, claimBtn),
+      tgtSel
+    );
+    const lockLbl = el("div", { id: lblId, className: "mono", style: "font-size:12px;color:var(--accent-teal);margin-bottom:4px;" }, "LOCK: IDLE");
+    const prog = el("progress", { className: "fc-progress", max: "100", value: "0", "aria-labelledby": lblId });
+    const ammoLine = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);margin:6px 0;" }, "ORDNANCE: — · PDC: —");
+    const threatList = el("div", { className: "btn-row", style: "margin:6px 0;" });
+    const selectedTarget = () => tgtSel.value || pickCombatTargetId(client);
+    const salvoSw = document.createElement("expanse-guarded-switch");
+    salvoSw.setAttribute("label", "RIPPLE ×2");
+    salvoSw.setAttribute("variant", "danger");
+    salvoSw.addEventListener("trigger", () => client.sendAction("ops", { action: "launch_salvo", params: { count: 2, target_id: selectedTarget() } }));
+    const ctrlRow = el("div", { className: "btn-row", style: "margin-top:6px;" },
+      el("button", { type: "button", className: "btn teal", textContent: "LOCK TGT", onClick: () => client.sendAction("ops", { action: "designate", params: { target_id: selectedTarget() } }) }),
+      el("button", { type: "button", className: "btn amber", textContent: "PDC BURST", onClick: () => client.sendAction("ops", { action: "pdc_burst", params: {} }) }),
+      el("button", { type: "button", className: "btn", textContent: "LAUNCH CM", onClick: () => client.sendAction("ops", { action: "launch_countermeasure", params: {} }) }),
+      salvoSw
+    );
+    const wrap = el("div", {}, topBar, lockLbl, prog, ammoLine, threatList, ctrlRow);
+    return {
+      node: wrap,
+      update: (s) => {
+        const opsOwner = s.seat_owners?.ops;
+        const heldByMe = client.holdsSeat("ops", s);
+        if (heldByMe) {
+          opsBadge.textContent = "OPS: YOUR STATION";
+          opsBadge.className = "pill ok";
+          claimBtn.hidden = true;
+        } else if (opsOwner) {
+          opsBadge.textContent = "OPS: HELD BY OTHER";
+          opsBadge.className = "pill warn";
+          claimBtn.hidden = true;
+        } else {
+          opsBadge.textContent = "OPS: OPEN";
+          opsBadge.className = "pill muted";
+          claimBtn.hidden = false;
+        }
+        const tracks = s.tracks && typeof s.tracks === "object" ? Object.values(s.tracks) : [];
+        const hostiles = tracks
+          .filter((t) => t && t.hostile && !t.lost && t.id)
+          .sort((a, b) => Number(a.range_m ?? 1e9) - Number(b.range_m ?? 1e9));
+        const prevTgt = tgtSel.value;
+        const optIds = hostiles.map((t) => String(t.id));
+        const curIds = [...tgtSel.options].map((o) => o.value);
+        if (optIds.join(",") !== curIds.join(",")) {
+          tgtSel.replaceChildren(...(hostiles.length
+            ? hostiles.map((t) => el("option", { value: t.id, textContent: `${contactLabel(t.id)} (${(Number(t.range_m || 0) / 1000).toFixed(1)} km)` }))
+            : [el("option", { value: "", textContent: "No hostile tracks" })]));
+          if (prevTgt && optIds.includes(prevTgt)) tgtSel.value = prevTgt;
+        }
+        const fc = s.fire_control || {};
+        const st = String(fc.state || "IDLE").toUpperCase();
+        const pct = Math.round(Math.max(0, Math.min(1, Number(fc.progress || 0))) * 100);
+        const tgt = fc.target_id ? contactLabel(fc.target_id) : (tgtSel.value ? contactLabel(tgtSel.value) : "No target");
+        prog.value = pct;
+        prog.className = `fc-progress ${st === "LOCKED" ? "locked" : (st === "ACQUIRING" ? "acquiring" : (st === "BROKEN" ? "broken" : ""))}`;
+        lockLbl.textContent = st === "LOCKED" ? `SOLID LOCK · ${tgt} (ECCM READY)` : (st === "ACQUIRING" ? `ACQUIRING LOCK · ${tgt} (${pct}%)` : (st === "BROKEN" ? `LOCK BROKEN · RE-DESIGNATE` : `FIRE-CONTROL IDLE · ${tgt}`));
+        lockLbl.style.color = st === "LOCKED" ? "var(--accent-green)" : (st === "ACQUIRING" ? "var(--accent-amber)" : (st === "BROKEN" ? "var(--alert-red)" : "var(--accent-teal)"));
+        const ordN = Number(s.ordnance_ammo || 0);
+        const torpN = Number(s.torpedo_ammo || 0);
+        const pdcN = Number(s.pd_ammo || 0);
+        const capMj = Number(s.pd_capacitor_mj ?? 12.0);
+        ammoLine.textContent = `MISSILES ${ordN} · TORPS ${torpN} · PDC ${pdcN} rds (${capMj.toFixed(1)} MJ) · CM ${Number(s.cm_ammo || 0)}`;
+        const threats = Array.isArray(s.threats) ? s.threats : [];
+        const prioId = String(s.pdc_priority_target || "");
+        threatList.replaceChildren(...(threats.length ? threats.slice(0, 4).map((t) => {
+          const tid = String(t.id || "");
+          const isPrio = prioId && prioId === tid;
+          return el("button", {
+            type: "button",
+            className: `btn ${isPrio ? "amber" : "danger"}`,
+            "data-threat-priority": tid,
+            textContent: `${isPrio ? "★ " : "⚠ "}${String(t.kind || "SALVO").toUpperCase()} ${Number(t.tti_s || 0).toFixed(1)}s`,
+            onClick: () => client.sendAction("ops", { action: "pdc_priority", params: { target_id: tid } }),
+          });
+        }) : [el("span", { className: "pill ok", textContent: "NO INCOMING THREATS" })]));
+      },
+    };
+  }
   if (w.kind === "bridge") {
     const statusLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "Flight Deck · Optics nominal");
     const shutBtn = el("button", {
@@ -350,7 +468,7 @@ function buildWidgetBody(w) {
   }
   if (w.kind === "miniterm") {
     const log = el("div", { className: "term-log", style: "block-size:150px;" });
-    const inp = el("input", { className: "field", placeholder: "shipos> status | ping | juice", style: "flex:1;" });
+    const inp = el("input", { className: "field", "aria-label": "ShipOS mini-terminal command", placeholder: "shipos> status | lock | salvo 2 | pdcburst", style: "flex:1;" });
     const frm = el("form", {
       className: "btn-row",
       style: "margin-top:6px;",
@@ -392,7 +510,7 @@ function buildWidgetBody(w) {
       update: (s) => {
         const items = (s.alerts || []).slice(-12).reverse();
         box.replaceChildren(...(items.length ? items.map((a) =>
-          el("div", { className: `term-line ${a.acked ? "muted" : "cmd"}`, textContent: `T${a.tick || 0} ${a.code || ""} ${a.message || a.text || ""}` })
+          el("div", { className: `term-line ${a.acked ? "muted" : "cmd"}`, textContent: `${formatMissionClock(a.tick)} ${a.code || ""} ${a.message || a.text || ""}` })
         ) : [el("div", { className: "term-line muted", textContent: "TELEMETRY STREAM NOMINAL" })]));
       },
     };
@@ -411,7 +529,7 @@ function buildWidgetBody(w) {
   }
   const wrap = el("div", {}, row);
   if (editMode) {
-    const addBindSel = el("select", { className: "field", style: "margin-top:8px;" },
+    const addBindSel = el("select", { className: "field", "aria-label": "Action binding to add", style: "margin-top:8px;" },
       ...Object.entries(ACTION_BINDINGS).map(([k, b]) => el("option", { value: k, textContent: b.label }))
     );
     wrap.appendChild(el("div", { className: "btn-row", style: "margin-top:8px;" },

@@ -7,12 +7,13 @@ import { createToggletip } from "../tooltips.js";
 
 const SHIPOS_VERBS = [
   "help", "status", "alerts", "ack", "say", "plan", "ask", "confirm", "cancel",
-  "claim", "release", "arm", "cut", "sas", "flip", "prograde", "heading", "align",
+  "claim", "release", "handoff", "arm", "cut", "sas", "flip", "prograde", "heading", "align",
   "orbit", "plot", "exec", "clearplot", "hold", "killvel", "goto", "abort", "fire",
   "dock", "undock", "tether", "standby", "cruise", "service", "power", "split",
   "coolant", "radiator", "bank", "breaker", "patch", "vent", "pressurize", "hatch",
-  "dc", "juice", "overdrive", "sensor", "ping", "targetsub", "pdc", "jammer", "iff",
-  "torpedo", "chaff", "alert", "dcprio", "hail", "watch", "c2",
+  "dc", "juice", "overdrive", "sensor", "ping", "targetsub", "lock", "designate", "unlock",
+  "salvo", "pdc", "pdcburst", "flak", "pdcprio", "rocket", "missile", "ordnance",
+  "jammer", "iff", "torpedo", "chaff", "alert", "dcprio", "hail", "watch", "c2",
   "shakedown", "hud", "shutter", "camwall", "pin", "unpin",
 ];
 
@@ -28,14 +29,15 @@ const logEl = el("div", { className: "term-log", role: "log", "aria-live": "poli
 const draftZone = el("div", { style: "display:none;margin-bottom:8px;" });
 const cmdInput = el("input", {
   className: "field",
-  placeholder: "Enter ShipOS command (Tab completes verbs, ↑/↓ history) — e.g. status, help, ping, plan cut drive",
+  "aria-label": "ShipOS command line",
+  placeholder: "Enter ShipOS command (Tab completes verbs, ↑/↓ history) — e.g. status, lock, salvo 2, pdcburst, plan cut drive",
   style: "flex:1 1 320px;",
   autocomplete: "off",
 });
 const hintLine = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);min-block-size:16px;" });
 
 const chatBox = el("div", { className: "scroll-box", style: "block-size:170px;background:#030711;border:1px solid var(--border-muted);padding:8px;font-family:var(--font-mono);font-size:11px;" });
-const chatInput = el("input", { className: "field", placeholder: "Crew channel message...", style: "flex:1 1 160px;" });
+const chatInput = el("input", { className: "field", "aria-label": "Crew channel message", placeholder: "Crew channel message...", style: "flex:1 1 160px;" });
 const alertBox = el("div", { className: "scroll-box", style: "block-size:190px;background:#030711;border:1px solid var(--border-muted);padding:8px;font-family:var(--font-mono);font-size:11px;" });
 
 function appendLog(text, cls = "sys") {
@@ -99,7 +101,7 @@ cmdInput.addEventListener("keydown", (ev) => {
 });
 
 const quickChips = el("div", { className: "btn-row", style: "margin-bottom:8px;" },
-  ...["status", "help", "alerts", "ack all", "ping", "juice", "pin waypoint 0,0,0 MARK", "plan cool drive and retract radiators"].map((q) =>
+  ...["status", "help", "alerts", "ack all", "ping", "lock", "salvo 2", "pdcburst", "juice", "pin waypoint 0,0,0 MARK", "plan cool drive and retract radiators"].map((q) =>
     el("button", { type: "button", className: "btn", textContent: q.startsWith("plan") ? "PLAN EXAMPLE" : (q.startsWith("pin ") ? "PIN MARK" : q), onClick: () => runCmd(q) })
   )
 );

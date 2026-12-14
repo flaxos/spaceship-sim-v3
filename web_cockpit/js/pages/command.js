@@ -1,35 +1,39 @@
-// /command — Captain's Pad, Battle Stations, Narrative Radio Hails, Watch-Officers, Shared CIC Pins & Squadron C2
+// /command — Captain's Pad, Live Combat Status, Battle Stations, Narrative Radio Hails, Watch-Officers, Shared CIC Pins & Squadron C2
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
-import { deckLabel } from "../labels.js";
+import { contactLabel, deckLabel, factionLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "command", "alerts", "tactical"]);
+const client = new ShipClient(["summary", "command", "alerts", "tactical", "weapons", "thermal", "compartments"]);
 const shell = mountShell(client, "command");
 const root = document.getElementById("workspace");
 root.append(createTacticalWatch(client, "command", shell));
 
 const seatBadge = el("span", { className: "pill muted", textContent: "CMD: OPEN" });
+const combatStrip = el("div", { className: "kv-grid", style: "margin-bottom:10px;" });
+const combatAnnouncer = el("div", { className: "visually-hidden", role: "status", "aria-live": "polite" });
 const hailBox = el("div", { style: "display:grid;gap:8px;" });
 const woGrid = el("div", { style: "display:grid;gap:8px;" });
 const c2List = el("div", { className: "roster-list" });
 const pinBar = el("div", { className: "pin-bar" });
-const repLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "REPUTATION: —");
+const repLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "STANDING: NEUTRAL");
 
-const pinKindSel = el("select", { className: "field" },
+let lastAnnouncedCombat = "";
+
+const pinKindSel = el("select", { className: "field", "aria-label": "Shared CIC pin type" },
   ...["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"].map((k) => el("option", { value: k, textContent: k }))
 );
-const pinTargetIn = el("input", { className: "field", placeholder: "Track ID or x,y,z", style: "flex:1 1 140px;" });
-const pinLabelIn = el("input", { className: "field", placeholder: "Label (optional)", style: "inline-size:130px;" });
+const pinTargetIn = el("input", { className: "field", "aria-label": "Pin target contact or coordinates", placeholder: "Track ID or x,y,z", style: "flex:1 1 140px;" });
+const pinLabelIn = el("input", { className: "field", "aria-label": "Pin custom label", placeholder: "Label (optional)", style: "inline-size:130px;" });
 
-const c2ShipSel = el("select", { className: "field" });
-const c2KindSel = el("select", { className: "field" },
+const c2ShipSel = el("select", { className: "field", "aria-label": "Allied ship for C2 order" });
+const c2KindSel = el("select", { className: "field", "aria-label": "Squadron C2 order type" },
   ...["WAYPOINT", "HOLD_ELLIPSE", "FLANK_ARC", "TARGET_PRIORITY", "TOT_SALVO"].map((k) => el("option", { value: k, textContent: k }))
 );
-const c2TargetIn = el("input", { className: "field", placeholder: "Target ID or x,y,z", style: "flex:1 1 150px;" });
-const c2TotIn = el("input", { className: "field", type: "number", value: "15", min: "1", max: "300", style: "inline-size:74px;" });
+const c2TargetIn = el("input", { className: "field", "aria-label": "C2 target ID or coordinates", placeholder: "Target ID or x,y,z", style: "flex:1 1 150px;" });
+const c2TotIn = el("input", { className: "field", "aria-label": "Time-on-target seconds", type: "number", value: "15", min: "1", max: "300", style: "inline-size:74px;" });
 
 const cmdAction = (action, params = {}) => client.sendAction("command", { action, params });
 
@@ -42,6 +46,8 @@ const topPanel = el("section", { className: "panel accent-lavender" },
       el("button", { type: "button", className: "btn", textContent: "RELEASE", onClick: () => client.claimSeat("command", false) })
     )
   ),
+  combatStrip,
+  combatAnnouncer,
   el("div", { className: "btn-row", style: "margin-bottom:10px;" },
     el("button", { type: "button", className: "btn green", textContent: "COND GREEN", onClick: () => cmdAction("battle_stations", { condition: "GREEN" }) }),
     el("button", { type: "button", className: "btn amber", textContent: "COND YELLOW", onClick: () => cmdAction("battle_stations", { condition: "YELLOW" }) }),
@@ -132,12 +138,62 @@ root.append(topPanel, cicPinPanel, el("div", { className: "grid-2" }, hailPanel,
 
 function renderState(s) {
   const cmdOwner = s.seat_owners?.command;
-  seatBadge.textContent = cmdOwner ? "CMD: OCCUPIED" : "CMD: OPEN";
-  seatBadge.className = cmdOwner ? "pill ok" : "pill muted";
+  const heldByMe = client.holdsSeat("command", s);
+  if (heldByMe) {
+    seatBadge.textContent = "CMD: YOUR STATION";
+    seatBadge.className = "pill ok";
+  } else if (cmdOwner) {
+    seatBadge.textContent = "CMD: HELD BY OTHER";
+    seatBadge.className = "pill warn";
+  } else {
+    seatBadge.textContent = "CMD: OPEN";
+    seatBadge.className = "pill muted";
+  }
+
+  // Live Bridge Combat Status Strip
+  const fc = s.fire_control || {};
+  const lstate = String(fc.state || "IDLE").toUpperCase();
+  const ltgt = fc.target_id ? contactLabel(fc.target_id) : "None";
+  const lpct = Math.round(Number(fc.progress || 0) * 100);
+  const lockVal = lstate === "LOCKED" ? `SOLID · ${ltgt}` : (lstate === "ACQUIRING" ? `LOCKING ${lpct}% · ${ltgt}` : (lstate === "BROKEN" ? "BROKEN" : "IDLE"));
+  const lockCls = lstate === "LOCKED" ? "green" : (lstate === "ACQUIRING" ? "amber" : (lstate === "BROKEN" ? "danger" : "teal"));
+
+  const threats = Array.isArray(s.threats) ? s.threats : [];
+  const minTti = threats.reduce((acc, t) => Math.min(acc, Number(t.tti_s ?? 999)), 999);
+  const thVal = threats.length ? `${threats.length} INBOUND (${minTti < 900 ? `${minTti.toFixed(1)}s` : "LIVE"})` : "CLEAR";
+  const thCls = threats.length ? "danger" : "green";
+
+  const pdcAmmo = Number(s.pd_ammo ?? 0);
+  const pdCapMj = Number(s.pd_capacitor_mj ?? 12.0);
+  const pdcVal = `${String(s.pdc_mode || "INTERCEPT").toUpperCase()} · ${pdcAmmo} rds · ${pdCapMj.toFixed(1)} MJ`;
+  const pdcCls = pdCapMj < 2.5 || pdcAmmo === 0 ? "danger" : (pdCapMj < 6.0 ? "amber" : "teal");
+
+  const tempK = Math.round(Number(s.drive_temp_k || 300));
+  const comp = s.compartments || {};
+  const atmoStr = comp.breach_count ? `BREACH (${comp.breach_count})` : (comp.fire_count ? `FIRE (${comp.fire_count})` : "SEALED");
+  const engCls = (s.thermal_trip || comp.breach_count || comp.fire_count) ? "danger" : (tempK > Number(s.t_warn_k || 650) ? "amber" : "green");
+
+  combatStrip.replaceChildren(...[
+    ["FIRE-CONTROL LOCK", lockVal, lockCls],
+    ["INCOMING THREATS", thVal, thCls],
+    ["PDC BATTERY", pdcVal, pdcCls],
+    ["DRIVE / HULL ATMO", `${tempK} K · ${atmoStr}`, engCls],
+  ].map(([k, v, cls]) =>
+    el("div", { className: "kv-card" },
+      el("div", { className: "kv-label", textContent: k }),
+      el("div", { className: `kv-val ${cls}`, style: "font-size:13px;", textContent: v })
+    )
+  ));
+
+  const announceKey = `${lstate}:${threats.length > 0 ? "THREAT" : "CLEAR"}`;
+  if (announceKey !== lastAnnouncedCombat) {
+    lastAnnouncedCombat = announceKey;
+    combatAnnouncer.textContent = `Fire control ${lockVal}. Incoming threats: ${thVal}.`;
+  }
 
   const rep = s.reputation || {};
-  const repPairs = Object.entries(rep).map(([k, v]) => `${k.toUpperCase()}: ${v >= 0 ? "+" : ""}${v}`).join("  ·  ");
-  repLine.textContent = `REPUTATION: ${repPairs || "NEUTRAL"}  |  DC PRIORITY: ${String(s.dc_priority_deck || "AUTO").toUpperCase()}`;
+  const repPairs = Object.entries(rep).map(([k, v]) => `${factionLabel(k)}: ${v >= 0 ? "+" : ""}${v}`).join("  ·  ");
+  repLine.textContent = `STANDING: ${repPairs || "Neutral"}  |  DC PRIORITY: ${deckLabel(s.dc_priority_deck || "none")}`;
 
   const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
   pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
@@ -154,19 +210,23 @@ function renderState(s) {
     );
   }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE SHARED CIC PINS" })]));
 
-  // Populate allied C2 targets
-  const allies = Array.isArray(s.datalink_allies) && s.datalink_allies.length ? s.datalink_allies : (s.fleet_ids || [s.ship_id].filter(Boolean));
+  // Populate allied C2 targets (wire value kept exact, display uses contactLabel)
+  const rawAllies = Array.isArray(s.datalink_allies)
+    ? s.datalink_allies
+    : (s.datalink_allies && typeof s.datalink_allies === "object" ? Object.keys(s.datalink_allies) : []);
+  const allies = rawAllies.length ? rawAllies : (s.fleet_ids || [s.ship_id].filter(Boolean));
   const curShipVal = c2ShipSel.value;
-  c2ShipSel.replaceChildren(...allies.map((aid) => el("option", { value: aid, textContent: String(aid).toUpperCase() })));
+  c2ShipSel.replaceChildren(...allies.map((aid) => el("option", { value: aid, textContent: contactLabel(aid) })));
   if (allies.includes(curShipVal)) c2ShipSel.value = curShipVal;
 
   // Active Narrative Hail Card
   const hail = s.active_hail;
   if (hail && hail.id) {
     const choices = Array.isArray(hail.choices) ? hail.choices : [];
+    const remS = hail.remaining_s != null ? Number(hail.remaining_s) : (Number(hail.ticks_left || 0) / 60);
     hailBox.replaceChildren(
       el("div", { className: "kv-card", style: "border-color:var(--accent-amber);" },
-        el("div", { className: "kv-label", style: "color:var(--accent-amber);", textContent: `INCOMING HAIL · ${String(hail.sender || "UNKNOWN").toUpperCase()} (${Number(hail.remaining_s || 0).toFixed(1)}s)` }),
+        el("div", { className: "kv-label", style: "color:var(--accent-amber);", textContent: `INCOMING HAIL · ${String(hail.sender || "UNKNOWN").toUpperCase()} (${remS.toFixed(1)}s)` }),
         el("div", { style: "margin:6px 0 10px;font-size:13px;", textContent: hail.text || "" }),
         el("div", { className: "btn-row" }, ...choices.map((ch, idx) =>
           el("button", {
@@ -216,7 +276,7 @@ function renderState(s) {
   const orders = Array.isArray(s.c2_orders) ? s.c2_orders : [];
   c2List.replaceChildren(...(orders.length ? orders.slice(-12).reverse().map((o) =>
     el("div", { className: "roster-row", style: "cursor:default;" },
-      el("span", { textContent: `${o.order_id || "ORD"} -> ${String(o.target_ship || "").toUpperCase()} · ${o.kind || ""} (${o.status || "SENT"})` }),
+      el("span", { textContent: `${o.order_id || "ORD"} -> ${contactLabel(o.target_ship || "")} · ${String(o.kind || "").replaceAll("_", " ")} (${o.status || "SENT"})` }),
       o.status === "PENDING" ? el("div", { className: "btn-row" },
         el("button", { type: "button", className: "btn green", textContent: "ACCEPT", onClick: () => client.sendAction("c2_response", { order_id: o.order_id, decision: "ACCEPT" }) }),
         el("button", { type: "button", className: "btn amber", textContent: "OVERRIDE", onClick: () => client.sendAction("c2_response", { order_id: o.order_id, decision: "OVERRIDE" }) })

@@ -99,6 +99,13 @@ export const HULL_LABELS = {
   bastion_gunship: "Bastion Gunship",
 };
 
+export const FACTION_LABELS = {
+  tycho_union: "Tycho Union",
+  ceres_combine: "Ceres Combine",
+  pallas_syndicate: "Pallas Syndicate",
+  coalition_navy: "Coalition Navy",
+};
+
 export const POLICY_LABELS = {
   SILENT_COAST: "Silent hold (Passive)",
   TRACK_ONLY: "Track only (PDC standby)",
@@ -251,6 +258,11 @@ export function deckLabel(code) {
 export function hullLabel(code) {
   const key = String(code || "").toLowerCase();
   return HULL_LABELS[key] || String(code || "").toUpperCase();
+}
+
+export function factionLabel(code) {
+  const key = String(code || "").toLowerCase();
+  return FACTION_LABELS[key] || key.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function formatMissionClock(tick) {

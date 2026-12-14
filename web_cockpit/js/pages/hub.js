@@ -1,21 +1,21 @@
 // Station Hub (/) — Fleet Roster, Station Launchers, Live Telemetry & Pairing Quick-Access
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
-import { bridgeClassLabel, hullLabel, scopeLabel } from "../labels.js";
+import { bridgeClassLabel, contactLabel, hullLabel, scopeLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 
-const client = new ShipClient(["summary", "propulsion", "thermal", "power", "compartments", "alerts"]);
+const client = new ShipClient(["summary", "propulsion", "thermal", "power", "compartments", "weapons", "alerts"]);
 const shell = mountShell(client, "hub");
 const root = document.getElementById("workspace");
 
 const cards = [
-  { href: "/term", title: "SHIPOS TERMINAL", tag: "/term", icon: "bus_power", accent: "accent-teal", desc: "ShipOS command console, Tab verb completion, crew-confirmed phrase plans, bridge chat & alert log." },
+  { href: "/term", title: "SHIPOS TERMINAL", tag: "/term", icon: "bus_power", accent: "accent-teal", desc: "ShipOS command console, Tab verb completion (incl. fire-control & PDC), crew-confirmed phrase plans, bridge chat & alert log." },
   { href: "/engineering", title: "ENGINEERING & 6-DECK DC", tag: "/engineering", icon: "reactor", accent: "accent-amber", desc: "Interactive 6-deck cutaway, hatch seals, DC dispatch, 120-sample sparklines, Bus A/B splits, guarded radiators & G-Juice." },
-  { href: "/ops", title: "OPS HOLOMAP & FIRE CONTROL", tag: "/ops", icon: "target_lock", accent: "accent-danger", desc: "Zoom/pan tactical plot (Ship/Target/Inertial frames, 3D Z-elevation tags, CPA diamonds, Shift+Click shared CIC pins), hull optics called shots & guarded ordnance." },
+  { href: "/ops", title: "OPS HOLOMAP & FIRE CONTROL", tag: "/ops", icon: "target_lock", accent: "accent-danger", desc: "Tactical radar with 900 m PDC envelope, fire-control lock progression, ×1..×4 ripple salvos, threat priority, manual PDC burst & shared CIC pins." },
   { href: "/tactical", title: "TACTICAL WATCH", tag: "/tactical", icon: "pdc_arc", accent: "accent-teal", desc: "Take the Tactical watch in Mission 0B. Follow the qualification, read the shared plot and review the crew's results." },
-  { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Prograde/Retrograde navball with Emerald Lock Ring, braking-margin ladder, bridge shutters & external cameras, shared CIC pins & guarded MASTER CUT." },
-  { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Battle stations GREEN/YELLOW/RED, shared multi-crew CIC tactical pins, interactive narrative radio hails ([1]..[3]), Watch-Officer doctrines & Squadron TOT C2." },
-  { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop MFD composer with 11 widgets (Braking Ladder, External Cameras, Shared CIC Pins, Navball, Radar), Armored CIC preset & portable JSON export." },
+  { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Prograde/Retrograde navball with Emerald Lock Ring, braking-margin ladder, docking latch readiness, bridge shutters & guarded MASTER CUT." },
+  { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Live combat status strip, Battle Stations GREEN/YELLOW/RED, shared CIC pins, interactive narrative hails ([1]..[3]), Watch-Officers & Squadron C2." },
+  { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop MFD composer with 12 widgets (Fire Control & Threats, Braking Ladder, Cameras, Navball, Radar), Valkyrie Combat Wall preset & JSON export." },
 ];
 
 const telemetryBar = el("div", { className: "kv-grid" });
@@ -59,8 +59,18 @@ const fleetPanel = el("section", { className: "panel" },
 root.append(heroPanel, stationGrid, fleetPanel);
 
 function renderMetrics(s) {
+  const threats = Array.isArray(s.threats) ? s.threats : [];
+  const fc = s.fire_control || {};
+  const lstate = String(fc.state || "IDLE").toUpperCase();
+  const minTti = threats.reduce((acc, t) => Math.min(acc, Number(t.tti_s ?? 999)), 999);
+  const combatVal = threats.length
+    ? `${threats.length} INBOUND (${minTti < 900 ? `${minTti.toFixed(1)}s` : "LIVE"})`
+    : (lstate === "LOCKED" ? `LOCK: ${contactLabel(fc.target_id || "")}` : (lstate === "ACQUIRING" ? "ACQUIRING LOCK" : "CLEAR · IDLE"));
+  const combatCls = threats.length ? "danger" : (lstate === "LOCKED" ? "green" : (lstate === "ACQUIRING" ? "amber" : "teal"));
+
   const kvs = [
-    ["SHIP", `${String(s.ship_id || "—").toUpperCase()} · ${hullLabel(s.hull_id)}`, "teal"],
+    ["SHIP", `${contactLabel(s.ship_id || "")} · ${hullLabel(s.hull_id)}`, "teal"],
+    ["COMBAT / LOCK", combatVal, combatCls],
     ["MAIN DRIVE", `${Math.round((s.delivered || 0) * 100)}% (${Number(s.accel_g || 0).toFixed(2)} G)`, "amber"],
     ["DELTA-V", `${Math.round(s.remaining_dv_mps || 0)} m/s`, "green"],
     ["DRIVE TEMP", `${Math.round(s.drive_temp_k || 300)} K`, (s.drive_temp_k || 300) > (s.t_warn_k || 650) ? "danger" : "teal"],
@@ -79,7 +89,8 @@ function renderMetrics(s) {
 client.addEventListener("principal", (ev) => {
   const p = ev.detail || {};
   const stations = (p.scopes || []).map(scopeLabel).join(", ");
-  principalMeta.textContent = `CREW: ${p.label || p.principal_id}  ·  SHIPS: ${(p.ships || []).join(", ")}  ·  STATIONS: ${stations}`;
+  const shipNames = (p.ships || []).map((sid) => contactLabel(sid)).join(", ");
+  principalMeta.textContent = `CREW: ${p.label || p.principal_id}  ·  SHIPS: ${shipNames}  ·  STATIONS: ${stations}`;
 });
 
 client.addEventListener("ships", (ev) => {
@@ -90,7 +101,7 @@ client.addEventListener("ships", (ev) => {
       className: `roster-row ${sh.ship_id === client.activeShipId ? "selected" : ""}`,
       onClick: () => client.selectShip(sh.ship_id),
     },
-      el("span", { textContent: `${sh.ship_id.toUpperCase()} [${sh.hull_id || ""}] · ${sh.faction || ""}` }),
+      el("span", { textContent: `${contactLabel(sh.ship_id)} · ${hullLabel(sh.hull_id)} (${sh.faction || ""})` }),
       el("span", { style: "color:var(--accent-teal);", textContent: seats || "READY" })
     );
   }));
