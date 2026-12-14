@@ -222,6 +222,10 @@ func run() -> void:
 		check("restored" in hud._alert_caption({"code": "hud_restored"}), "Plain display recovery confirmation")
 		hud._snapshot = {"fixture": "tutorial_01", "owner": "me", "armed": false, "held_seats": ["helm"], "neutral_ready": false}
 		hud._local = {"online": true, "stale": false}
+		check(hud._sight_tier() == 4 and hud._hud_tier() == 5, "First Flight keeps the equipment line off the compact sight")
+		hud.declutter_mode = "FULL"
+		check(hud._sight_tier() == 5, "Full detail restores the unlocked sight")
+		hud.declutter_mode = "TACTICAL"
 		check(hud._tutorial_stage().keys().has("keys") and hud._tutorial_stage()["keys"].is_empty(), "First Flight waits for neutral")
 		hud._snapshot.neutral_ready = true
 		check(hud._tutorial_stage()["keys"] == ["ENTER"], "First Flight arms only when ready")
@@ -234,6 +238,8 @@ func run() -> void:
 		check(hud._tutorial_stage().step != "5/5", "Speed must be strictly below the limit")
 		hud._snapshot.speed_mps = 0.49
 		check(hud._tutorial_stage().step == "5/5" and "2 s" in hud._tutorial_stage().text, "Approach dwell at the boundary")
+		hud._snapshot = {"fixture": "last_berth_01"}
+		check(hud._sight_tier() == 5, "Ordinary sorties keep all sight information available")
 		hud._snapshot = {}
 		hud._local = {}
 		print("Training presentation checked at ", root.get_visible_rect().size)

@@ -81,6 +81,14 @@ func _hud_tier() -> int:
 	return clampi(int(shk.get("hud_tier", 5)), 0, 5)
 
 
+func _sight_tier() -> int:
+	# V reveals the equipment line without changing which instruments the pilot has unlocked.
+	var unlocked := _hud_tier()
+	if _training() and declutter_mode != "FULL" and _shakedown_dict().get("mode", "CADET") == "CADET":
+		return mini(unlocked, 4)
+	return unlocked
+
+
 func _draw() -> void:
 	lesson_markers.clear()
 	if _font == null or _local.is_empty():
@@ -419,7 +427,7 @@ func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
 
 func _sight(view: Vector2, dashboard_y: float) -> void:
 	var nose := view * 0.5
-	var tier := _hud_tier()
+	var tier := _sight_tier()
 	var training := _training()
 	var shk := _shakedown_dict()
 	if tier < 1:
