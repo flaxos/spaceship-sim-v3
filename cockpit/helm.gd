@@ -343,11 +343,6 @@ func _ready() -> void:
 			_notify("Cannot load replay trace: %s" % trace_path, 3_000_000)
 	)
 	_main_menu.quit_requested.connect(func() -> void: _leave(0))
-	if _main_menu.settings_panel != null:
-		_main_menu.settings_panel.settings_changed.connect(_apply_ui_settings)
-		_apply_ui_settings(_main_menu.settings_panel.config)
-	if _main_menu.hotas_wizard != null:
-		_main_menu.hotas_wizard.bind(_pilot)
 	menu_layer.add_child(_main_menu)
 
 	_pause_menu = _build_pause_menu()
@@ -476,6 +471,11 @@ func _ready() -> void:
 	_instrument_inspector = InstrumentInspector.new()
 	_instrument_inspector.closed.connect(func() -> void: _sync_cic_panels())
 	insp_layer.add_child(_instrument_inspector)
+	if _main_menu.settings_panel != null:
+		_main_menu.settings_panel.settings_changed.connect(_apply_ui_settings)
+		_apply_ui_settings(_main_menu.settings_panel.config)
+	if _main_menu.hotas_wizard != null:
+		_main_menu.hotas_wizard.bind(_pilot)
 	_layout_cic_panels()
 	_link.opened.connect(_on_hello)
 	_link.closed.connect(_on_closed)
@@ -649,6 +649,10 @@ func _process(_delta: float) -> void:
 		"stale": _stale,
 		"station": _station,
 		"orientation_inset_rect": _orientation_pip.get_global_rect() if _orientation_pip.visible else Rect2(),
+		"cic_dock_rect": _cic_dock.get_global_rect() if (_cic_dock != null and _cic_dock.visible) else Rect2(),
+		"helm_nav_rect": _helm_nav.get_global_rect() if (_helm_nav != null and _helm_nav.visible) else Rect2(),
+		"helm_plot_rect": _helm_plot.get_global_rect() if (_helm_plot != null and _helm_plot.visible) else Rect2(),
+		"shakedown_bar_rect": _shakedown_bar.get_global_rect() if (_shakedown_bar != null and _shakedown_bar.visible) else Rect2(),
 		"tactical_drawer_x": _tactical.position.x if _station == "helm" and _tactical.visible else -1.0,
 		"action": _next_action(now),
 		"lesson": lesson,
@@ -1412,7 +1416,10 @@ func _layout_cic_panels() -> void:
 		_cic_dock.position = (layout["cic_dock"] as Rect2).position
 	if _shakedown_bar != null:
 		var ssz := _shakedown_bar.get_combined_minimum_size()
-		_shakedown_bar.position = Vector2((vp.x - ssz.x) * 0.5, 164.0)
+		var shk_y := 164.0
+		if _view != null and _view.instruments != null and _view.instruments.has_method("shakedown_strip_bottom_y"):
+			shk_y = maxf(164.0, float(_view.instruments.shakedown_strip_bottom_y(vp.x)) + 4.0)
+		_shakedown_bar.position = Vector2((vp.x - ssz.x) * 0.5, shk_y)
 
 
 func _animate_drawer(panel: Control, show_panel: bool, slide_dx: float = 24.0) -> void:
@@ -1553,7 +1560,10 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 				_shakedown_mute_btn.add_theme_color_override("font_color", Color("a0a9bc") if _contextual_guide.hints_muted else Color("62f5a8"))
 			var vp_w := get_viewport().get_visible_rect().size.x
 			var ssz := _shakedown_bar.get_combined_minimum_size()
-			_shakedown_bar.position = Vector2((vp_w - ssz.x) * 0.5, 164.0)
+			var shk_y := 164.0
+			if _view != null and _view.instruments != null and _view.instruments.has_method("shakedown_strip_bottom_y"):
+				shk_y = maxf(164.0, float(_view.instruments.shakedown_strip_bottom_y(vp_w)) + 4.0)
+			_shakedown_bar.position = Vector2((vp_w - ssz.x) * 0.5, shk_y)
 	var local_ctx := {
 		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
 		"mapping": _pilot.mapping_label(),
@@ -1805,6 +1815,9 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 		_contextual_guide.set_ui_scale(fscale)
 	if _instrument_inspector != null:
 		_instrument_inspector.set_ui_scale(fscale)
+	if _helm_nav != null:
+		_layout_cic_panels()
+		_sync_cic_panels()
 
 
 func _toggle_holotable() -> void:

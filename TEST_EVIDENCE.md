@@ -638,6 +638,26 @@ Tested 14 December 2026 on local `main` at `cda93b21877cf3048be479bce575d2120870
 
 Both full flights ran headless at 1280×760 with isolated settings, a local simulation and the key sequences from `tools.training_smoke`. Both exited 0. Station actions and the ShipOS command used scripted requests. The only denials were input samples at arming boundaries, two in Shakedown and one in First Flight. Two interrupted earlier attempts are excluded. Local logs, captures, traces and summaries with SHA-256 hashes are under `build/s69/cda93b2-*`.
 
+#### Sprint 69 re-verification on `0e15f72` (preserved dirty working tree, 14 Dec 2026)
+
+| Check | Command / Fixture | Observed result |
+|---|---|---|
+| Automated simulation | `python3 -m unittest discover -v -s tests -p 'test_s69*.py'` and `'test_s4[89]*.py'` | **PASS** — `4/4` (`0.150 s`) + `6/6` (`8.055 s`) passed on `0e15f72` with all 21 pre-existing local edits preserved. |
+| Native presentation | `test_guided_shakedown.gd`, `test_native_usability.gd`, `test_readout_clarity.gd`, `test_arrival_timing.gd`, `test_docking_guidance.gd`, `test_cockpit.gd` | **PASS** — `6/6` headless Godot 4.4.1 suites passed with zero script errors. |
+| Native flight smokes | `python3 -m tools.training_smoke tutorial_01` and `shakedown_00` | **PASS** — `PASS tutorial_01` (`build/training-idw00mh7`) and `PASS shakedown_00` (`build/training-5qu6ncuz`), both exited 0 on the preserved working tree. |
+
+### Sprint 70 — CIC/HUD readability baseline & scaled HUD text/backing regression (in progress on `0e15f72` + local edits)
+
+Starter slice per [docs/BRIDGE_AND_GAMEPLAY_SPRINT_RUNWAY.md](docs/BRIDGE_AND_GAMEPLAY_SPRINT_RUNWAY.md) §70 (item 1 baseline captures + first scaling regression fix). See [docs/SPRINT_70_READABILITY_BASELINE.md](docs/SPRINT_70_READABILITY_BASELINE.md) for the full visual audit and remaining Sprint 70 items (CIC/holotable pass, readability/type pass, full copy inventory). Sprint 71+ remains queued.
+
+| Check | Command / Fixture | Observed result |
+|---|---|---|
+| Native HUD scaling regression & presentation suites | `godot --headless --path cockpit --script res://tests/test_hud_scaling.gd` plus `test_guided_shakedown.gd`, `test_native_usability.gd`, `test_readout_clarity.gd`, `test_arrival_timing.gd`, `test_docking_guidance.gd`, `test_cockpit.gd` | **PASS** — `7/7` suites passed (`0` script errors). Verified `MainMenu.settings_panel` live wiring after `add_child(_main_menu)` (fixing the startup bug where `ui_settings.json` scale never applied on boot) and verified zero clipping/overflow/overlap across `1280×760` and `1920×1080` at both `1.0×` and `1.45×` for `tutorial_01` (status badge + legacy tutorial key pill + plaque + footer), `shakedown_00` (Sprint 69 lesson strip + `_shakedown_bar` clearance), and busy `encounter_01` (multi-seat status badge `14/17/20 px`, `ASSIST`, `FLIP_BURN`, alerts, CPA/subsystems/atmo, `BEACON APPROACH` timing lines, markers, footer). |
+| Automated simulation regression | `python3 -m unittest discover -v -s tests -p 'test_s69*.py'` and `'test_s4[89]*.py'` | **PASS** — `4/4` (`0.126 s`) + `6/6` (`7.187 s`) passed after Sprint 70 cockpit edits. |
+| Rendered GPU baseline (`before`) & matched scaling proof (`after`) | Live `FlightServer --wire-v3` (`seed 0`, `graphics_tier: high`) + Godot 4.4.1 `Vulkan Forward+` on RTX 3060 (`DISPLAY=:0.0`) at exact `1280×760` and `1920×1080` (`1.0×` and `1.45×`) | **CAPTURED & VISUALLY INSPECTED** — `build/s70/before/` (quiet `tutorial_01` & `shakedown_00`, busy `encounter_01` Helm/HUD, fullscreen CIC Holotable, Engineering `F6`, Ops `F7`, `tactical_escort_01` Tactical station, plus `1.45×` pre-fix probe captures showing clipped status badges, overflowing legacy tutorial key pill, plaque collision, and overlapping `BEACON APPROACH` timing lines) and `build/s70/after/` (`12/12` matched `1.0×` & `1.45×` captures loaded through real `ui_settings.json`, verified pixel-exact `[1280, 760]` / `[1920, 1080]` with zero clipping or backing overflow). |
+| Rendered browser layout baseline (`before`) | Headless Google Chrome (`1280×760` & `1920×1080`) paired via `/` PIN dialog to live `encounter_01` `ShipApiGateway` (`/helm` and `/ops`) | **CAPTURED** (`build/s70/before/browser_{helm,ops}_{1280x760,1920x1080}_1.0x.png`, `0` horizontal overflow; logged `/favicon.ico` 404 console error to clean up later). |
+| Physical controls / hardware & human normal-seat readability check | `1280×760` and `1920×1080` normal-seat check in the busy scene, physical keyboard/mouse/HOTAS | **NOT RUN / PENDING** — Screenshot inspection confirms zero clipping/overlap only; human normal-seat readability and remaining Sprint 70 CIC/copy items remain open. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
