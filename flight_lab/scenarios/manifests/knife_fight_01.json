@@ -1,0 +1,74 @@
+{
+  "scenario_id": "knife_fight_01",
+  "title": "Valkyrie Pass · Missile Duel & PDC Knife-Fight",
+  "seed": 75,
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "continuous_save": true,
+  "ships": [
+    {
+      "id": "vanguard",
+      "faction": "alpha",
+      "hull_id": "corvette_escort",
+      "loadout": "guided_missile_rack",
+      "physics_model": "expanse_v1",
+      "position_m": [0.0, 0.0, 0.0],
+      "velocity_mps": [28.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0],
+      "sensor_mode": "ACTIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "BOTH",
+      "alert_condition": "RED"
+    },
+    {
+      "id": "corsair_raider",
+      "faction": "beta",
+      "hull_id": "morrigan_patrol",
+      "loadout": "torp_salvo_rack",
+      "physics_model": "expanse_v1",
+      "position_m": [3900.0, 260.0, 45.0],
+      "velocity_mps": [-85.0, -8.0, 0.0],
+      "q": [0.0, 0.0, 0.0, 1.0],
+      "sensor_mode": "ACTIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "BOTH",
+      "alert_condition": "RED",
+      "initial_watch_officers": {
+        "helm": "AGGRESSIVE",
+        "ops": "AGGRESSIVE",
+        "engineering": "AGGRESSIVE",
+        "command": "AGGRESSIVE"
+      }
+    },
+    {
+      "id": "jackal_skiff",
+      "faction": "beta",
+      "hull_id": "kestrel_recon",
+      "loadout": "rocket_pod",
+      "physics_model": "expanse_v1",
+      "position_m": [4150.0, -1450.0, 180.0],
+      "velocity_mps": [-95.0, 38.0, -5.0],
+      "q": [0.0, 0.0, 0.0, 1.0],
+      "sensor_mode": "ACTIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "BOTH",
+      "alert_condition": "RED",
+      "initial_watch_officers": {
+        "helm": "AGGRESSIVE",
+        "ops": "AGGRESSIVE",
+        "engineering": "CONSERVATIVE"
+      }
+    }
+  ],
+  "contacts": [
+    {
+      "id": "valkyrie_relay",
+      "kind": "beacon",
+      "position_m": [2100.0, -280.0, 30.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.4
+    }
+  ],
+  "objective": {
+    "type": "fleet_skirmish"
+  }
+}

@@ -12,11 +12,22 @@ from .policy import ballistic_lead_position
 VALID_PDC_MODES = frozenset({"HOLD", "INTERCEPT", "STRAFE", "BOTH"})
 
 PDC_INTERCEPT_RANGE_M = 900.0
+PDC_MANUAL_FLAK_RANGE_M = 1150.0
 PDC_STRAFE_RANGE_M = 1500.0
 PDC_TRACER_SPEED_MPS = 2400.0
 PDC_SLEW_RATE_DEG_S = 240.0
 PDC_FIRE_CONE_DEG = 8.0
 PDC_ARC_COS_LIMIT = -0.15
+
+
+def _pdc_hit_roll(seed: int, tick: int, shot_seq: int, salvo_id: str) -> float:
+    """Process-independent deterministic pseudo-random roll in [0.0, 1.0) for PDC hit solutions."""
+    acc = (int(seed) * 1103515245 + int(tick) * 2654435761 + int(shot_seq) * 40503) & 0xFFFFFFFF
+    for idx, ch in enumerate(str(salvo_id)):
+        acc = (acc ^ ((ord(ch) + idx * 31) * 2246822519)) & 0xFFFFFFFF
+        acc = ((acc << 13) | (acc >> 19)) & 0xFFFFFFFF
+    acc = (acc * 1664525 + 1013904223) & 0xFFFFFFFF
+    return (acc & 0xFFFFFF) / float(0x1000000)
 
 
 def _rotate_toward(cur: tuple[float, float, float], target: tuple[float, float, float], max_step_rad: float) -> tuple[tuple[float, float, float], float]:
@@ -126,6 +137,10 @@ class PdcBattery:
         self.mode = "INTERCEPT"
         self.last_status = "nominal"
         self.blind_arc_active = False
+        self.priority_target_id: str | None = None
+        self.last_intercept_prob: float | None = None
+        self._manual_burst_requested: bool = False
+        self._manual_burst_target: str | None = None
 
     def set_mode(self, mode: str) -> str:
         upper = str(mode).upper()
@@ -134,6 +149,44 @@ class PdcBattery:
         self.mode = upper
         self.last_status = f"mode:{upper.lower()}"
         return self.mode
+
+    def set_priority_target(self, target_id: str | None) -> str | None:
+        raw = str(target_id or "").strip()
+        if not raw or raw.lower() in ("none", "clear", "auto"):
+            self.priority_target_id = None
+        else:
+            self.priority_target_id = raw
+        return self.priority_target_id
+
+    def request_manual_burst(self, target_id: str | None = None) -> None:
+        raw = str(target_id or "").strip()
+        self._manual_burst_requested = True
+        self._manual_burst_target = raw if raw and raw.lower() not in ("none", "auto") else None
+
+    @staticmethod
+    def compute_intercept_prob(motion, threat: dict, *, jammed: bool = False) -> float:
+        """Compute deterministic rotary PDC single-burst hit probability [0.28, 0.96]."""
+        spos = tuple(threat["position_m"])
+        svel = tuple(threat.get("velocity_mps") or ZERO)
+        rel = sub(spos, motion.position)
+        rng = max(1.0, norm(rel))
+        r_hat = normalize(rel, fallback=(1.0, 0.0, 0.0))
+        rel_v = sub(svel, motion.velocity)
+        v_close = max(0.0, -dot(rel_v, r_hat))
+        v_rad = scale(r_hat, dot(rel_v, r_hat))
+        v_perp = norm(sub(rel_v, v_rad))
+        omega_cross = v_perp / max(90.0, rng)
+        prob = (
+            0.90
+            - 0.08 * clamp(rng / PDC_INTERCEPT_RANGE_M, 0.0, 1.0)
+            - 0.16 * clamp(v_close / 900.0, 0.0, 1.0)
+            - 0.34 * clamp(omega_cross / 1.2, 0.0, 1.0)
+        )
+        if threat.get("variant") == "smart":
+            prob -= 0.10
+        if jammed:
+            prob -= 0.16
+        return round(clamp(prob, 0.28, 0.96), 2)
 
     def operational_turrets(self, subsystems) -> list[PdcTurret]:
         if not self.turrets:
@@ -164,6 +217,40 @@ class PdcBattery:
         turret.aim_body = new_aim
         return rem_deg
 
+    def _spawn_tracer_burst(
+        self,
+        spawned_projectiles: list[dict],
+        motion,
+        aim_world: tuple[float, float, float],
+        *,
+        ship_id: str,
+        faction: str,
+        seed: int,
+        tick: int,
+        shot_seq: int,
+        count: int = 3,
+        kind: str = "pdc_tracer",
+        ttl: int = 12,
+        damage: float = 0.0,
+        target_subsystem: str | None = None,
+        max_rad: float = 0.007,
+    ) -> None:
+        for idx in range(count):
+            t_dir = _apply_flak_jitter(aim_world, seed, tick, shot_seq * 7 + idx, max_rad=max_rad)
+            # Slight staggered offset along tracer vector so the 3 rounds read as a crisp rotary stream
+            pos = add(motion.position, scale(t_dir, 4.0 + idx * 14.0))
+            spawned_projectiles.append({
+                "kind": kind,
+                "owner_ship": ship_id,
+                "faction": faction,
+                "position_m": list(pos),
+                "velocity_mps": list(add(motion.velocity, scale(t_dir, PDC_TRACER_SPEED_MPS))),
+                "ttl": ttl,
+                "damage": damage,
+                "target_subsystem": target_subsystem,
+                "active": True,
+            })
+
     def step(
         self,
         dt: float,
@@ -181,6 +268,7 @@ class PdcBattery:
         target_subsystem: str | None = None,
         gravity_sources=(),
         projectiles=(),
+        jammed: bool = False,
     ) -> tuple[list[dict], list[dict]]:
         events: list[dict] = []
         spawned_projectiles: list[dict] = []
@@ -192,21 +280,173 @@ class PdcBattery:
             if t.burst_ticks > 0:
                 t.burst_ticks -= 1
 
-        if policy.policy == "SILENT_COAST" or self.mode == "HOLD":
+        if self.priority_target_id:
+            active_ids = {str(s.get("id")) for s in salvos if s.get("active", True)} | {
+                str(p.get("id")) for p in projectiles if p.get("active", True) and p.get("kind") == "rocket"
+            }
+            if self.priority_target_id not in active_ids:
+                self.priority_target_id = None
+
+        manual_req = self._manual_burst_requested
+        manual_tgt = self._manual_burst_target
+        self._manual_burst_requested = False
+        self._manual_burst_target = None
+
+        if policy.policy == "SILENT_COAST":
             for t in self.turrets:
                 if t.last_status != "OFFLINE":
-                    t.last_status = "HOLD" if self.mode == "HOLD" else "IDLE"
-            self.last_status = "hold" if self.mode == "HOLD" else "silent"
+                    t.last_status = "IDLE"
+            self.last_status = "silent"
+            self.last_intercept_prob = None
             return events, spawned_projectiles
 
         op_turrets = self.operational_turrets(subsystems)
         if not op_turrets:
             self.last_status = "pdc_offline"
+            self.last_intercept_prob = None
             return events, spawned_projectiles
 
         busy_intercept: set[str] = set()
 
-        # 1. Point-defense salvo & unguided rocket interception (physical hull arc + slew limits)
+        # 0. Direct manual PDC flak / CQB burst (overrides HOLD and TRACK_ONLY standby when ordered)
+        if manual_req:
+            flak_cands = [
+                s for s in salvos
+                if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= PDC_MANUAL_FLAK_RANGE_M
+            ] + [
+                p for p in projectiles
+                if p.get("active", True)
+                and p.get("kind") == "rocket"
+                and p.get("owner_ship") != ship_id
+                and p.get("faction") != faction
+                and norm(sub(tuple(p["position_m"]), motion.position)) <= PDC_MANUAL_FLAK_RANGE_M
+            ]
+            pref_flak = manual_tgt or self.priority_target_id
+            flak_cands.sort(key=lambda s: (0 if str(s.get("id")) == pref_flak else 1, norm(sub(tuple(s["position_m"]), motion.position))))
+
+            if flak_cands:
+                tgt = flak_cands[0]
+                rel_world = sub(tuple(tgt["position_m"]), motion.position)
+                dir_body = normalize(rotate_inv(motion.q, rel_world), fallback=(1.0, 0.0, 0.0))
+                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body)]
+                if not in_arc_list:
+                    self.blind_arc_active = True
+                    self.last_status = "blind_arc"
+                    policy.last_status = "pdc_blind_arc"
+                elif systems.pd_ammo < 2:
+                    self.last_status = "out_of_ammo"
+                    policy.last_status = "out_of_ammo"
+                elif systems.pd_capacitor_mj < 1.2:
+                    self.last_status = "capacitor_low"
+                    policy.last_status = "capacitor_low"
+                else:
+                    turret = min(in_arc_list, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
+                    turret.aim_body = dir_body
+                    busy_intercept.add(turret.mount_id)
+                    systems.pd_ammo -= 2
+                    systems.pd_capacitor_mj -= 1.2
+                    turret.cooldown_ticks = 12
+                    turret.burst_ticks = 12
+                    turret.last_status = "FIRING"
+                    turret.last_target_id = str(tgt.get("id"))
+                    policy.shots_fired += 1
+                    aim_world = rotate(motion.q, turret.aim_body)
+                    self._spawn_tracer_burst(
+                        spawned_projectiles, motion, aim_world,
+                        ship_id=ship_id, faction=faction, seed=seed, tick=tick,
+                        shot_seq=policy.shots_fired, count=3, kind="pdc_tracer", ttl=12, max_rad=0.008,
+                    )
+                    prob = round(min(0.96, self.compute_intercept_prob(motion, tgt, jammed=jammed) + 0.12), 2)
+                    self.last_intercept_prob = prob
+                    hp = int(tgt.get("pdc_hp", 1))
+                    hit = True if hp <= 1 else (_pdc_hit_roll(seed, tick, policy.shots_fired, str(tgt.get("id"))) <= prob)
+                    events.append({"reason": "pdc_manual_burst", "target_id": tgt.get("id"), "mount_id": turret.mount_id, "mode": "flak"})
+                    if hit:
+                        hp -= 1
+                        tgt["pdc_hp"] = max(0, hp)
+                        if hp <= 0:
+                            tgt["active"] = False
+                            policy.intercepts += 1
+                            policy.last_status = "pd_intercept"
+                            self.last_status = "pd_intercept"
+                            events.append({"reason": "pd_intercept", "salvo_id": tgt["id"], "mount_id": turret.mount_id, "prob": prob, "manual": True})
+                        else:
+                            policy.last_status = "pdc_flak_hit"
+                            self.last_status = "pdc_flak_hit"
+                            events.append({"reason": "pdc_flak_hit", "salvo_id": tgt["id"], "mount_id": turret.mount_id, "hp_left": hp, "prob": prob})
+                    else:
+                        self.last_status = "pdc_miss"
+                        events.append({"reason": "pdc_miss", "salvo_id": tgt["id"], "mount_id": turret.mount_id, "prob": prob})
+            else:
+                # Try close-range CQB strafe burst against nearest hostile within PDC_STRAFE_RANGE_M
+                tid = None
+                for cand in (manual_tgt, policy.target_id):
+                    if cand and cand in tracks:
+                        tr = tracks[cand]
+                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M:
+                            tid = cand
+                            break
+                if tid is None:
+                    hcands = [
+                        (tr.get("range_m", 99999.0), cid)
+                        for cid, tr in tracks.items()
+                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M
+                    ]
+                    if hcands:
+                        hcands.sort()
+                        tid = hcands[0][1]
+                if tid is not None:
+                    tr = tracks[tid]
+                    lead_pos = ballistic_lead_position(
+                        motion.position, motion.velocity,
+                        tuple(tr["position_m"]), tuple(tr.get("velocity_mps") or ZERO),
+                        PDC_TRACER_SPEED_MPS, gravity_sources=gravity_sources,
+                    )
+                    dir_body = normalize(rotate_inv(motion.q, sub(lead_pos, motion.position)), fallback=(1.0, 0.0, 0.0))
+                else:
+                    dir_body = (1.0, 0.0, 0.0)
+                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body)] or op_turrets
+                if systems.pd_ammo < 2:
+                    self.last_status = "out_of_ammo"
+                elif systems.pd_capacitor_mj < 1.2:
+                    self.last_status = "capacitor_low"
+                else:
+                    turret = min(in_arc_list, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
+                    turret.aim_body = dir_body
+                    busy_intercept.add(turret.mount_id)
+                    systems.pd_ammo -= 2
+                    systems.pd_capacitor_mj -= 1.2
+                    turret.cooldown_ticks = 12
+                    turret.burst_ticks = 12
+                    turret.last_status = "FIRING"
+                    turret.last_target_id = tid
+                    policy.shots_fired += 1
+                    aim_world = rotate(motion.q, turret.aim_body)
+                    self._spawn_tracer_burst(
+                        spawned_projectiles, motion, aim_world,
+                        ship_id=ship_id, faction=faction, seed=seed, tick=tick,
+                        shot_seq=policy.shots_fired, count=3,
+                        kind="pdc_round" if tid is not None else "pdc_tracer",
+                        ttl=45 if tid is not None else 16,
+                        damage=0.14 if tid is not None else 0.0,
+                        target_subsystem=(target_subsystem or "radiators") if tid is not None else None,
+                        max_rad=0.008,
+                    )
+                    self.last_status = "pdc_strafe" if tid is not None else "pdc_manual_burst"
+                    events.append({"reason": "pdc_manual_burst", "target_id": tid, "mount_id": turret.mount_id, "mode": "strafe" if tid else "curtain"})
+                    if tid is not None:
+                        events.append({"reason": "pdc_strafe", "target_id": tid, "mount_id": turret.mount_id})
+
+        if self.mode == "HOLD":
+            for t in op_turrets:
+                if t.mount_id not in busy_intercept and t.last_status != "OFFLINE":
+                    t.last_status = "HOLD"
+            if not manual_req:
+                self.last_status = "hold"
+                self.last_intercept_prob = None
+            return events, spawned_projectiles
+
+        # 1. Point-defense salvo & unguided rocket interception (physical hull arc + slew + multi-turret saturation)
         if self.mode in ("INTERCEPT", "BOTH") and policy.policy in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
             incoming = [
                 s for s in salvos
@@ -219,61 +459,76 @@ class PdcBattery:
                 and p.get("faction") != faction
                 and norm(sub(tuple(p["position_m"]), motion.position)) <= PDC_INTERCEPT_RANGE_M
             ]
-            incoming.sort(key=lambda s: norm(sub(tuple(s["position_m"]), motion.position)))
-            if incoming:
-                nearest = incoming[0]
-                rel_world = sub(tuple(nearest["position_m"]), motion.position)
+            incoming.sort(key=lambda s: (0 if str(s.get("id")) == self.priority_target_id else 1, norm(sub(tuple(s["position_m"]), motion.position))))
+            if not incoming and not manual_req:
+                self.last_intercept_prob = None
+            for idx_inc, threat in enumerate(incoming):
+                rel_world = sub(tuple(threat["position_m"]), motion.position)
                 dir_body = normalize(rotate_inv(motion.q, rel_world), fallback=(1.0, 0.0, 0.0))
-                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body)]
-                if not in_arc_list:
-                    self.blind_arc_active = True
-                    self.last_status = "blind_arc"
-                    policy.last_status = "pdc_blind_arc"
-                    for t in op_turrets:
-                        t.last_status = "BLIND_ARC"
-                else:
-                    turret = min(in_arc_list, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
-                    busy_intercept.add(turret.mount_id)
-                    err_deg = self.slew_toward(turret, dir_body, dt)
-                    if err_deg > PDC_FIRE_CONE_DEG:
-                        turret.last_status = "SLEWING"
-                        turret.last_target_id = nearest["id"]
+                free_in_arc = [t for t in op_turrets if t.mount_id not in busy_intercept and self.in_arc(t, dir_body)]
+                if not free_in_arc:
+                    any_in_arc = any(self.in_arc(t, dir_body) for t in op_turrets)
+                    if not any_in_arc and idx_inc == 0:
+                        self.blind_arc_active = True
+                        self.last_status = "blind_arc"
+                        policy.last_status = "pdc_blind_arc"
+                        for t in op_turrets:
+                            if t.mount_id not in busy_intercept:
+                                t.last_status = "BLIND_ARC"
+                    continue
+                turret = min(free_in_arc, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
+                busy_intercept.add(turret.mount_id)
+                err_deg = self.slew_toward(turret, dir_body, dt)
+                prob = self.compute_intercept_prob(motion, threat, jammed=jammed)
+                if idx_inc == 0:
+                    self.last_intercept_prob = prob
+                if err_deg > PDC_FIRE_CONE_DEG:
+                    turret.last_status = "SLEWING"
+                    turret.last_target_id = threat["id"]
+                    if idx_inc == 0:
                         self.last_status = "slewing"
-                    elif turret.cooldown_ticks == 0:
-                        if systems.pd_ammo <= 0:
-                            policy.last_status = "out_of_ammo"
-                            self.last_status = "out_of_ammo"
-                            turret.last_status = "DRY"
-                        elif systems.pd_capacitor_mj < 2.0:
-                            policy.last_status = "capacitor_low"
-                            self.last_status = "capacitor_low"
-                            turret.last_status = "LOW_CAP"
+                elif turret.cooldown_ticks == 0:
+                    hp = int(threat.get("pdc_hp", 1))
+                    cap_cost = 1.4 if hp >= 2 else 2.0
+                    if systems.pd_ammo <= 0:
+                        policy.last_status = "out_of_ammo"
+                        self.last_status = "out_of_ammo"
+                        turret.last_status = "DRY"
+                    elif systems.pd_capacitor_mj < cap_cost:
+                        policy.last_status = "capacitor_low"
+                        self.last_status = "capacitor_low"
+                        turret.last_status = "LOW_CAP"
+                    else:
+                        systems.pd_ammo -= 1
+                        systems.pd_capacitor_mj -= cap_cost
+                        turret.cooldown_ticks = 14 if hp >= 2 else 30
+                        turret.burst_ticks = 12
+                        turret.last_status = "FIRING"
+                        turret.last_target_id = threat["id"]
+                        policy.shots_fired += 1
+                        aim_world = rotate(motion.q, turret.aim_body)
+                        self._spawn_tracer_burst(
+                            spawned_projectiles, motion, aim_world,
+                            ship_id=ship_id, faction=faction, seed=seed, tick=tick,
+                            shot_seq=policy.shots_fired, count=3, kind="pdc_tracer", ttl=12, max_rad=0.006,
+                        )
+                        hit = True if hp <= 1 else (_pdc_hit_roll(seed, tick, policy.shots_fired, str(threat["id"])) <= prob)
+                        if hit:
+                            hp -= 1
+                            threat["pdc_hp"] = max(0, hp)
+                            if hp <= 0:
+                                threat["active"] = False
+                                policy.intercepts += 1
+                                policy.last_status = "pd_intercept"
+                                self.last_status = "pd_intercept"
+                                events.append({"reason": "pd_intercept", "salvo_id": threat["id"], "mount_id": turret.mount_id, "prob": prob})
+                            else:
+                                policy.last_status = "pdc_flak_hit"
+                                self.last_status = "pdc_flak_hit"
+                                events.append({"reason": "pdc_flak_hit", "salvo_id": threat["id"], "mount_id": turret.mount_id, "hp_left": hp, "prob": prob})
                         else:
-                            systems.pd_ammo -= 1
-                            systems.pd_capacitor_mj -= 2.0
-                            turret.cooldown_ticks = 30
-                            turret.burst_ticks = 12
-                            turret.last_status = "FIRING"
-                            turret.last_target_id = nearest["id"]
-                            nearest["active"] = False
-                            policy.shots_fired += 1
-                            policy.intercepts += 1
-                            policy.last_status = "pd_intercept"
-                            self.last_status = "pd_intercept"
-                            events.append({"reason": "pd_intercept", "salvo_id": nearest["id"], "mount_id": turret.mount_id})
-                            aim_world = rotate(motion.q, turret.aim_body)
-                            tracer_dir = _apply_flak_jitter(aim_world, seed, tick, policy.shots_fired, max_rad=0.005)
-                            spawned_projectiles.append({
-                                "kind": "pdc_tracer",
-                                "owner_ship": ship_id,
-                                "faction": faction,
-                                "position_m": list(motion.position),
-                                "velocity_mps": list(add(motion.velocity, scale(tracer_dir, PDC_TRACER_SPEED_MPS))),
-                                "ttl": 8,
-                                "damage": 0.0,
-                                "target_subsystem": None,
-                                "active": True,
-                            })
+                            self.last_status = "pdc_miss"
+                            events.append({"reason": "pdc_miss", "salvo_id": threat["id"], "mount_id": turret.mount_id, "prob": prob})
 
         # 2. Close-range offensive rotary PDC strafe (< 1.5 km) against locked hostiles
         if self.mode in ("STRAFE", "BOTH"):
@@ -343,7 +598,10 @@ class PdcBattery:
                         else:
                             turret.last_status = "LOW_CAP"
 
-        if not busy_intercept and self.last_status not in ("blind_arc", "slewing", "pdc_intercept", "pdc_strafe", "out_of_ammo", "capacitor_low"):
+        if not busy_intercept and self.last_status not in (
+            "blind_arc", "slewing", "pd_intercept", "pdc_flak_hit", "pdc_miss",
+            "pdc_strafe", "pdc_manual_burst", "out_of_ammo", "capacitor_low",
+        ):
             for t in op_turrets:
                 if t.burst_ticks == 0 and t.last_status not in ("BLIND_ARC", "OFFLINE", "DRY", "LOW_CAP"):
                     t.last_status = "READY"
@@ -352,20 +610,33 @@ class PdcBattery:
         return events, spawned_projectiles
 
     def snapshot_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "pdc_mode": self.mode,
             "pdc_status": self.last_status,
             "pdc_blind_arc": bool(self.blind_arc_active),
             "pdc_turrets": [t.snapshot_dict() for t in self.turrets],
         }
+        if self.priority_target_id is not None:
+            out["pdc_priority_target"] = self.priority_target_id
+        if self.last_intercept_prob is not None:
+            out["pdc_intercept_prob"] = self.last_intercept_prob
+        return out
 
     def export_state(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "mode": self.mode,
             "last_status": self.last_status,
             "blind_arc_active": bool(self.blind_arc_active),
             "turrets": [t.export_state() for t in self.turrets],
         }
+        if self.priority_target_id is not None:
+            data["priority_target_id"] = self.priority_target_id
+        if self.last_intercept_prob is not None:
+            data["last_intercept_prob"] = self.last_intercept_prob
+        if self._manual_burst_requested:
+            data["manual_burst_requested"] = True
+            data["manual_burst_target"] = self._manual_burst_target
+        return data
 
     def restore_state(self, state: dict[str, object]) -> None:
         if not isinstance(state, dict):
@@ -374,6 +645,13 @@ class PdcBattery:
         self.mode = mode if mode in VALID_PDC_MODES else "INTERCEPT"
         self.last_status = str(state.get("last_status", "nominal"))
         self.blind_arc_active = bool(state.get("blind_arc_active", False))
+        prio = state.get("priority_target_id")
+        self.priority_target_id = str(prio) if prio else None
+        lp = state.get("last_intercept_prob")
+        self.last_intercept_prob = float(lp) if lp is not None else None
+        self._manual_burst_requested = bool(state.get("manual_burst_requested", False))
+        mt = state.get("manual_burst_target")
+        self._manual_burst_target = str(mt) if mt else None
         saved_turrets = state.get("turrets", ())
         if isinstance(saved_turrets, list):
             by_id = {str(item.get("mount_id")): item for item in saved_turrets if isinstance(item, dict)}

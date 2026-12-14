@@ -1005,6 +1005,84 @@ dialog.crew-dialog {
   max-inline-size: 260px;
 }
 
+/* Sprint 75 — Fire-Control Lock Meter (<progress>), Ripple Salvo Toolbar & Turret Badges (Modern Web Guidance) */
+.fc-lock-box {
+  background: rgba(4, 10, 22, 0.94);
+  border: 1px solid var(--border-muted);
+  padding: 9px 11px;
+  display: grid;
+  gap: 7px;
+  margin-block-end: 10px;
+}
+.fc-lock-box.locked {
+  border-color: var(--accent-green);
+  background: rgba(8, 30, 22, 0.92);
+}
+.fc-lock-box.broken {
+  border-color: var(--alert-red);
+  background: rgba(58, 12, 16, 0.92);
+}
+.fc-lock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+progress.fc-progress {
+  appearance: none;
+  border: 0 solid;
+  display: block;
+  inline-size: 100%;
+  block-size: 10px;
+  overflow: clip;
+  border-radius: 3px;
+  background-color: rgba(16, 26, 44, 0.95);
+  --fc-fill: var(--accent-teal);
+}
+progress.fc-progress.acquiring { --fc-fill: var(--accent-amber); }
+progress.fc-progress.locked { --fc-fill: var(--accent-green); }
+progress.fc-progress.broken { --fc-fill: var(--alert-red); }
+progress.fc-progress::-webkit-progress-bar {
+  background-color: rgba(16, 26, 44, 0.95);
+  border-radius: 3px;
+}
+progress.fc-progress::-webkit-progress-value {
+  background-color: var(--fc-fill);
+  border-radius: 3px;
+  transition: width 120ms linear;
+}
+progress.fc-progress::-moz-progress-bar {
+  background-color: var(--fc-fill);
+  border-radius: 3px;
+}
+[role="toolbar"].fc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+[role="toolbar"].fc-toolbar .btn[aria-pressed="true"] {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+  background: rgba(98, 245, 168, 0.14);
+}
+.pdc-turrets-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 6px;
+}
+.threat-row.priority {
+  border-color: var(--alert-red);
+  border-inline-start-width: 3px;
+  background: rgba(74, 14, 20, 0.94);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .help-tip-btn { transition: none; }
+  progress.fc-progress::-webkit-progress-value { transition: none; }
 }

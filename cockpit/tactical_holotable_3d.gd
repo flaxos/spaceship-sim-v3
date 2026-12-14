@@ -75,6 +75,8 @@ var _last_max_range := 5_000.0
 var _last_vp_update_usec := 0
 var _visible_cnt := 0
 var pin_count := 0
+var threat_count := 0
+var pdc_ring_drawn := false
 var _pickable_targets: Dictionary = {}  # id -> Vector3 in 3D table coords
 var _track_pts3d: Dictionary = {}       # alias for OpsMap3D test parity
 var _wake_history_sim: Array[Vector3] = []
@@ -845,6 +847,86 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 					"framed": risk == "CRITICAL",
 					"border_col": rcol,
 				})
+
+	# 4b. Sprint 75: 900 m PDC Intercept Envelope, Incoming Threats, Outbound Salvos & Fire-Control Lock Ring
+	var pdc_mode := str(snapshot.get("pdc_mode", "HOLD")).to_upper()
+	var pdc_blind := bool(snapshot.get("pdc_blind_arc", false))
+	var threats_v: Variant = snapshot.get("threats")
+	var threats_arr: Array = threats_v if threats_v is Array else []
+	pdc_ring_drawn = false
+	var pdc_r := 900.0 * scale_w
+	if (pdc_mode != "HOLD" or not threats_arr.is_empty()) and pdc_r >= 0.14 and pdc_r <= WORLD_RADIUS * 1.05:
+		var pdc_col := Color(col_cpa.r, col_cpa.g, col_cpa.b, 0.85) if pdc_blind else Color(col_pro.r, col_pro.g, col_pro.b, 0.42)
+		if pdc_blind:
+			_im_dashed_ring(im, ship_local, pdc_r, pdc_col, 32)
+		else:
+			_im_ring(im, ship_local, pdc_r, pdc_col, 36)
+		pdc_ring_drawn = true
+
+	var rendered_threats := 0
+	for ti in range(threats_arr.size()):
+		var th_item: Variant = threats_arr[ti]
+		if not (th_item is Dictionary):
+			continue
+		var thd: Dictionary = th_item
+		var tpos_v: Variant = thd.get("position_m")
+		if not (tpos_v is Array and (tpos_v as Array).size() == 3):
+			continue
+		var tp_a: Array = tpos_v
+		var t_sim := Vector3(float(tp_a[0]), float(tp_a[1]), float(tp_a[2]))
+		var tg := (Frame.to_godot(t_sim) - _last_origin_g) * scale_w
+		if tg.length() > WORLD_RADIUS:
+			tg = tg.normalized() * WORLD_RADIUS
+		var is_prio := bool(thd.get("priority", false))
+		var t_col := Color("ff3b30") if is_prio else col_cpa
+		_draw_elevation_stem(im, tg, t_col)
+		_im_diamond(im, tg, 0.16 if is_prio else 0.13, t_col)
+		_im_diamond(im, tg, 0.09, Color("fff1b9"))
+		_im_seg(im, tg, ship_local, Color(t_col.r, t_col.g, t_col.b, 0.65 if is_prio else 0.42))
+		rendered_threats += 1
+		if (is_fullscreen and (ti < 3 or is_prio)) or (not is_fullscreen and ti == 0):
+			var kind_tag := "MSL" if str(thd.get("kind", "")) == "missile" else "TRP"
+			var tti_v: Variant = thd.get("tti_s")
+			var tti_s := "T-%.1fs" % float(tti_v) if tti_v != null else "%.0fm" % float(thd.get("range_m", 0.0))
+			var prio_s := " [PRI]" if is_prio else ""
+			_overlay_labels.push_back({
+				"pos3": tg + Vector3(0.0, 0.18 if is_fullscreen else -0.20, 0.0),
+				"text": "%s %s%s" % [kind_tag, tti_s, prio_s],
+				"color": t_col,
+				"priority": 0,
+				"framed": is_prio or ti == 0,
+				"border_col": t_col,
+			})
+	threat_count = rendered_threats
+
+	# Outbound friendly salvos (positions beyond incoming threat count)
+	var salvos_v: Variant = snapshot.get("salvos")
+	if salvos_v is Array:
+		var s_arr: Array = salvos_v
+		for si in range(threats_arr.size(), s_arr.size()):
+			var sp_v: Variant = s_arr[si]
+			if sp_v is Array and (sp_v as Array).size() == 3:
+				var sp_a: Array = sp_v
+				var sg := (Frame.to_godot(Vector3(float(sp_a[0]), float(sp_a[1]), float(sp_a[2]))) - _last_origin_g) * scale_w
+				if sg.length() <= WORLD_RADIUS:
+					_draw_elevation_stem(im, sg, col_tgt)
+					_im_diamond(im, sg, 0.11, col_tgt)
+
+	# Fire-control target lock ring
+	var fc_v: Variant = snapshot.get("fire_control")
+	if fc_v is Dictionary:
+		var fc_d: Dictionary = fc_v
+		var fc_tid := str(fc_d.get("target_id", ""))
+		var fc_st := str(fc_d.get("state", "IDLE")).to_upper()
+		if not fc_tid.is_empty() and _pickable_targets.has(fc_tid) and fc_st != "IDLE":
+			var fc_pos: Vector3 = _pickable_targets[fc_tid]
+			if fc_st == "LOCKED":
+				_im_ring(im, fc_pos, 0.24, col_cmd, 24)
+				_im_ring(im, fc_pos, 0.30, col_cmd, 24)
+			elif fc_st == "ACQUIRING":
+				_im_ring(im, fc_pos, 0.26, col_tgt, 20)
+			elif fc_st == "BROKEN":
+				_im_dashed_ring(im, fc_pos, 0.28, col_cpa, 20)
 
 	# 5. Active LIDAR Ping Expanding Sweep Ring
 	if ping_ticks > 0:

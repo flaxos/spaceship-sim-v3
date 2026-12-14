@@ -802,6 +802,27 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.stroke();
     }
 
+    // Sprint 75: 900 m PDC Intercept Envelope Ring
+    const pdcMode = String(this._snap.pdc_mode || "HOLD").toUpperCase();
+    const threats = Array.isArray(this._snap.threats) ? this._snap.threats : [];
+    const pdcR = 900 * pxPerM;
+    if ((pdcMode !== "HOLD" || threats.length > 0) && pdcR >= 10 && pdcR <= radPx * 1.15) {
+      const blind = Boolean(this._snap.pdc_blind_arc);
+      ctx.save();
+      if (blind) ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = blind ? "rgba(255, 59, 48, 0.8)" : "rgba(124, 232, 255, 0.34)";
+      ctx.lineWidth = blind ? 1.6 : 1.1;
+      ctx.beginPath();
+      ctx.arc(ownPt.x, ownPt.y, pdcR, 0, Math.PI * 2);
+      ctx.stroke();
+      if (pdcR >= 26) {
+        ctx.fillStyle = blind ? "#ff3b30" : "rgba(141, 228, 221, 0.65)";
+        ctx.font = "9px 'Noto Sans Mono', monospace";
+        ctx.fillText(blind ? "PDC 900m BLIND!" : "PDC 900m", ownPt.x + pdcR * 0.68, ownPt.y - pdcR * 0.68);
+      }
+      ctx.restore();
+    }
+
     // Gravity planetoids
     for (const g of (this._snap.gravity_sources || [])) {
       const gp = toScreen(g.position_m || [0, 0, 0]);
@@ -874,6 +895,10 @@ class ExpanseRadarPlot extends HTMLElement {
       if (c?.id) cpaById[c.id] = c;
     }
     const tracks = this._snap.tracks || {};
+    const fcObj = this._snap.fire_control && typeof this._snap.fire_control === "object" ? this._snap.fire_control : null;
+    const fcTid = fcObj ? String(fcObj.target_id || "") : "";
+    const fcState = fcObj ? String(fcObj.state || "IDLE").toUpperCase() : "IDLE";
+    const fcProg = fcObj ? Math.max(0, Math.min(1, Number(fcObj.progress || 0))) : 0;
     for (const [tid, tr] of Object.entries(tracks)) {
       if (tr.lost) continue;
       const hostile = Boolean(tr.hostile);
@@ -939,6 +964,40 @@ class ExpanseRadarPlot extends HTMLElement {
           ctx.stroke();
         }
       }
+      if (tid === fcTid && fcState !== "IDLE") {
+        ctx.save();
+        if (fcState === "ACQUIRING") {
+          ctx.strokeStyle = "rgba(255, 178, 117, 0.32)";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(tp.x, tp.y, 16, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = "#ffb275";
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(tp.x, tp.y, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.06, fcProg));
+          ctx.stroke();
+        } else if (fcState === "LOCKED") {
+          ctx.strokeStyle = "#62f5a8";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(tp.x, tp.y, 15, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(tp.x, tp.y - 20); ctx.lineTo(tp.x + 20, tp.y);
+          ctx.lineTo(tp.x, tp.y + 20); ctx.lineTo(tp.x - 20, tp.y);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (fcState === "BROKEN") {
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = "#ff3b30";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(tp.x, tp.y, 17, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       ctx.strokeStyle = sel ? "#f2ecdf" : col;
       ctx.lineWidth = sel ? 2.2 : 1.6;
       ctx.beginPath();
@@ -956,6 +1015,52 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.font = "bold 10px 'Noto Sans Mono', monospace";
       drawLabel(tag, tp.x + 15, tp.y + 3);
       this._hitTargets.push({ id: tid, x: tp.x, y: tp.y, hostile });
+    }
+
+    // Sprint 75: Incoming hostile threats (crimson chevrons + approach lines) & outbound friendly salvos (amber)
+    for (let ti = 0; ti < threats.length; ti++) {
+      const th = threats[ti];
+      if (!Array.isArray(th?.position_m) || th.position_m.length !== 3) continue;
+      const thp = toScreen(th.position_m);
+      const isPrio = Boolean(th.priority);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = isPrio ? "rgba(255, 59, 48, 0.85)" : "rgba(253, 130, 107, 0.55)";
+      ctx.lineWidth = isPrio ? 1.6 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(thp.x, thp.y);
+      ctx.lineTo(ownPt.x, ownPt.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = isPrio ? "#ff3b30" : "#fd826b";
+      ctx.strokeStyle = "#fff1b9";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(thp.x, thp.y - 6); ctx.lineTo(thp.x + 6, thp.y);
+      ctx.lineTo(thp.x, thp.y + 6); ctx.lineTo(thp.x - 6, thp.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (ti < 2) {
+        const kTag = String(th.kind || "TRP").toUpperCase().slice(0, 3);
+        const ttiTag = th.tti_s != null ? `T-${Number(th.tti_s).toFixed(1)}s` : `${Math.round(Number(th.range_m || 0))}m`;
+        ctx.fillStyle = isPrio ? "#ff3b30" : "#fd826b";
+        ctx.font = "bold 9.5px 'Noto Sans Mono', monospace";
+        drawLabel(`${isPrio ? "★ " : "⚠ "}${kTag} ${ttiTag}`, thp.x + 9, thp.y - 3);
+      }
+      ctx.restore();
+    }
+    const allSalvos = Array.isArray(this._snap.salvos) ? this._snap.salvos : [];
+    for (let si = threats.length; si < allSalvos.length; si++) {
+      const spArr = allSalvos[si];
+      if (!Array.isArray(spArr) || spArr.length !== 3) continue;
+      const op = toScreen(spArr);
+      ctx.fillStyle = "#ffb275";
+      ctx.beginPath();
+      ctx.moveTo(op.x, op.y - 4.5); ctx.lineTo(op.x + 4.5, op.y);
+      ctx.lineTo(op.x, op.y + 4.5); ctx.lineTo(op.x - 4.5, op.y);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Shared Multi-Crew CIC Tactical Pins (ADR-055)

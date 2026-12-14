@@ -138,7 +138,7 @@ class WatchOfficerRoster:
                     entry["last_tick"] = tick
                     planned.append(act)
             elif seat == "helm":
-                act = self._plan_helm(tick, ship, doc, hostile_id)
+                act = self._plan_helm(tick, ship, doc, hostile_id, hostile_dist)
                 if act is not None:
                     entry["last_action"] = act["summary"]
                     entry["last_tick"] = tick
@@ -202,10 +202,41 @@ class WatchOfficerRoster:
                 return {"kind": "ops", "seat": "ops", "action": "sensor_mode", "params": {"mode": "ACTIVE"}, "summary": "sensor_active"}
             if ship.pdc.mode != "BOTH":
                 return {"kind": "ops", "seat": "ops", "action": "set_pdc_mode", "params": {"mode": "BOTH"}, "summary": "pdc_both"}
+            if incoming_close and ship.systems.cm_ammo > 0 and len(ship.salvos) > 0 and tick % 45 == 0:
+                return {"kind": "ops", "seat": "ops", "action": "launch_countermeasure", "params": {}, "summary": "deploy_cm"}
             if hostile_id and (ship.policy.policy != "ENGAGE_AUTHORIZED" or ship.policy.target_id != hostile_id):
                 return {"kind": "ops", "seat": "ops", "action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": hostile_id}, "summary": f"engage_{hostile_id}"}
-            if hostile_id and ship.systems.torpedo_ammo > 0 and ship.policy.torpedo_cooldown_ticks == 0 and hostile_dist <= 5500.0 and ship.systems.pd_capacitor_mj >= 2.0 and tick % 90 == 0:
-                return {"kind": "ops", "seat": "ops", "action": "launch_torpedo", "params": {"target_id": hostile_id}, "summary": f"torp_{hostile_id}"}
+            if hostile_id:
+                tr_h = ship.tracks.get(hostile_id) or {}
+                if ship.fc_target_id != hostile_id or ship.fc_state in ("IDLE", "BROKEN"):
+                    if not tr_h.get("bearing_only"):
+                        return {"kind": "ops", "seat": "ops", "action": "designate", "params": {"target_id": hostile_id}, "summary": f"lock_{hostile_id}"}
+                if (tr_h.get("jammed") or tr_h.get("lock_quality") != "LOCKED") and ship.sensors.ping_cooldown_ticks == 0 and ship.sensors.ping_active_ticks == 0 and ship.systems.pd_capacitor_mj >= 2.0:
+                    return {"kind": "ops", "seat": "ops", "action": "sensor_ping", "params": {}, "summary": "lidar_ping"}
+                has_salvo_ammo = (
+                    (ship.systems.ordnance_family in ("missile", "rocket") and ship.systems.ordnance_ammo > 0)
+                    or ship.systems.torpedo_ammo > 0
+                )
+                salvo_cd_ok = (
+                    (ship.systems.ordnance_family in ("missile", "rocket") and ship.policy.ordnance_cooldown_ticks == 0)
+                    or (ship.systems.torpedo_ammo > 0 and ship.policy.torpedo_cooldown_ticks == 0)
+                )
+                if (
+                    has_salvo_ammo
+                    and salvo_cd_ok
+                    and not ship.salvo_queue
+                    and hostile_dist <= 6500.0
+                    and ship.systems.pd_capacitor_mj >= 2.5
+                    and tick % 240 == 0
+                ):
+                    if ship.systems.ordnance_family == "rocket" and hostile_dist <= 2600.0:
+                        return {"kind": "ops", "seat": "ops", "action": "launch_salvo", "params": {"target_id": hostile_id, "count": 2, "ordnance": "rocket", "require_lock": False}, "summary": f"rkt_salvo_{hostile_id}"}
+                    if ship.fc_state == "LOCKED" and ship.fc_target_id == hostile_id:
+                        return {"kind": "ops", "seat": "ops", "action": "launch_salvo", "params": {"target_id": hostile_id, "count": 2, "ordnance": "auto", "require_lock": True}, "summary": f"salvo_{hostile_id}"}
+            if len(ship.salvos) > 0 and not ship.systems.jammer_enabled and ship.systems.reactor_cap >= 0.8:
+                return {"kind": "ops", "seat": "ops", "action": "set_jammer", "params": {"enabled": True}, "summary": "jammer_on"}
+            if not ship.salvos and ship.systems.jammer_enabled and tick % 180 == 0:
+                return {"kind": "ops", "seat": "ops", "action": "set_jammer", "params": {"enabled": False}, "summary": "jammer_off"}
         else:
             if ship.pdc.mode != "INTERCEPT":
                 return {"kind": "ops", "seat": "ops", "action": "set_pdc_mode", "params": {"mode": "INTERCEPT"}, "summary": "pdc_intercept"}
@@ -232,12 +263,13 @@ class WatchOfficerRoster:
             return {"kind": "engineering", "seat": "command", "action": "inject_juice", "params": {}, "summary": "inject_juice"}
         return None
 
-    def _plan_helm(self, tick, ship, doc, hostile_id):
+    def _plan_helm(self, tick, ship, doc, hostile_id, hostile_dist=0.0):
         if ship.pilot.owner is not None or ship.docking.latched or ship.fleet_order != "MANUAL":
             return None
         if doc == "AGGRESSIVE" and hostile_id:
-            if ship.assist.mode != "ALIGN_TARGET" or ship.assist.target_id != hostile_id:
-                return {"kind": "helm_watch_assist", "seat": "helm", "mode": "ALIGN_TARGET", "target_id": hostile_id, "summary": f"align_{hostile_id}"}
+            want_mode = "GOTO_TARGET" if hostile_dist > 2800.0 else "ALIGN_TARGET"
+            if ship.assist.mode != want_mode or ship.assist.target_id != hostile_id:
+                return {"kind": "helm_watch_assist", "seat": "helm", "mode": want_mode, "target_id": hostile_id, "summary": f"{want_mode.lower()}_{hostile_id}"}
         else:
             if norm(ship.motion.velocity) > 3.0 and ship.assist.mode != "KILL_VELOCITY":
                 return {"kind": "helm_watch_assist", "seat": "helm", "mode": "KILL_VELOCITY", "target_id": None, "summary": "kill_velocity"}
