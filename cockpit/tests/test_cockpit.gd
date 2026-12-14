@@ -1604,9 +1604,9 @@ func _test_ops_map_and_panels_and_view() -> void:
 		var center20 := Rect2(res49 * 0.40, res49 * 0.20)
 		_check(not guide49.card_rect.intersects(center20),
 			"ContextualGuide card never overlaps center 20%% boresight reticle at %dx%d" % [int(res49.x), int(res49.y)])
-	_check("DO (KB):" in guide49._action_lbl.text, "ContextualGuide renders keyboard prompt when KEYBOARD active")
+	_check(guide49._action_lbl.text == s49.shakedown.guide.action_kb, "ContextualGuide renders keyboard prompt when KEYBOARD active")
 	guide49.update_guide(s49, loc_vkb49, LayoutRails41.compute_layout(Vector2(1920, 1080), {"cic_right_visible": false}), true)
-	_check("DO (HOTAS):" in guide49._action_lbl.text and "VKB" in guide49._src_badge.text,
+	_check(guide49._action_lbl.text == s49.shakedown.guide.action_hotas and "VKB" in guide49._src_badge.text,
 		"ContextualGuide auto-switches live to VKB HOTAS prompts when HOTAS active")
 	_check(guide49.toggle_physics_drawer() and guide49._phys_box.visible and "d_stop" in guide49._eq_lbl.text,
 		"ContextualGuide Physics Drawer expands equation & live telemetry")

@@ -35,8 +35,8 @@ const CAMPAIGN_LIST := [
 ]
 
 const SKIRMISH_LIST := [
-	["shakedown_00", "Mission 0 · Ship Shakedown (12-Gate Commissioning)"],
-	["tutorial_01", "Training Drill · First Cold Launch & Beacon (5-Min Quick)"],
+	["shakedown_00", "Mission 0 · Ship Shakedown (12 lessons)"],
+	["tutorial_01", "First Flight · Approach a beacon"],
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
 	["last_berth_01", "Crew Drill · Degraded Bank Docking"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],

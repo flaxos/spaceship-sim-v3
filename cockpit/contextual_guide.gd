@@ -22,7 +22,7 @@ const GATE_PHYSICS := {
 	"M0.8": {"eq": "v_rel = v_ship - v_tgt  |  r_rel = r_tgt - r_ship", "note": "Rendezvous requires matching BOTH position AND relative velocity vector."},
 	"M0.9": {"eq": "dT/dt = (P_waste - P_rad) / C_th", "note": "Radiators reject heat into vacuum; high temps derate thrust before thermal trip."},
 	"M0.10": {"eq": "R_det = R_base · E_ir · M_mode  (PING = 10×)", "note": "Active radar / LIDAR resolves cold hulls but spikes your own IR/EM signature."},
-	"M0.11": {"eq": "CORRIDOR = (lat ≤ 1.8m) ∧ (ang ≤ 8°) ∧ (v_cls ≤ 0.6 m/s)", "note": "Final approach uses pure RCS inside 60 m to avoid docking collar impact."},
+	"M0.11": {"eq": "Offset ≤ 0.75 m · Nose ≤ 8° · Closing ≤ 0.35 m/s", "note": "Check roll, sideways drift and range on the docking scope, too."},
 	"M0.12": {"eq": "BUS_EMERGENCY ⊥ HUD_GLASS  →  ShipOS (~) LIVE", "note": "Emergency battery keeps ShipOS command line live through total HUD blackout."},
 }
 
@@ -225,20 +225,20 @@ func update_guide(snapshot: Dictionary, local: Dictionary, layout: Dictionary, s
 	var is_hotas := (active_source == "HOTAS")
 	var mapping_s := str(local.get("mapping", "VKB HOTAS"))
 
-	_hdr_lbl.text = "SPOTLIGHT · %s %s" % [gid, gshort]
+	_hdr_lbl.text = str(shk.get("gate_title", gshort))
 	_src_badge.text = ("VKB · " + mapping_s.left(14)) if is_hotas else "KEYBOARD"
 
 	var guide: Dictionary = shk.get("guide", {}) if shk.get("guide") is Dictionary else {}
 	_what_lbl.text = "WHAT: %s" % str(guide.get("what", ""))
 	_measures_lbl.text = "MEASURES: %s" % str(guide.get("measures", ""))
 	_why_lbl.text = "WHY: %s" % str(guide.get("why", ""))
-	_action_lbl.text = "DO (%s): %s" % ["HOTAS" if is_hotas else "KB", str(guide.get("action_hotas" if is_hotas else "action_kb", ""))]
-	_confirm_lbl.text = "CHECK: %s" % str(guide.get("confirm", ""))
+	_action_lbl.text = str(guide.get("action_hotas" if is_hotas else "action_kb", ""))
+	_confirm_lbl.text = str(guide.get("confirm", ""))
 
 	var pinfo: Dictionary = GATE_PHYSICS.get(gid, {}) if GATE_PHYSICS.has(gid) else {}
 	_eq_lbl.text = "EQ: %s" % str(pinfo.get("eq", "F = m · a"))
 	_live_math_lbl.text = "LIVE: %s" % _format_live_physics(gid, snapshot)
-	_wrong_lbl.text = "IF WRONG: %s" % str(guide.get("if_wrong", ""))
+	_wrong_lbl.text = str(guide.get("if_wrong", ""))
 
 	_reposition_card()
 	_compute_target_anchor(gid)

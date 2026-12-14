@@ -234,20 +234,24 @@ func _header(width: float) -> void:
 	if _snapshot.get("finished", false):
 		var outcome := str(_snapshot.get("outcome", "APPROACH COMPLETE"))
 		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else "MISSION · %s" % outcome
+		if not shk.is_empty():
+			var statuses: Dictionary = shk.get("statuses", {})
+			var passed := statuses.values().count("CERTIFIED")
+			banner = "SHAKEDOWN · %d OF 12 PASSED" % passed
 		var finish_x := width * 0.5 - 122.0
 		_round_panel(Rect2(finish_x, 97, 244, 34), TEAL, 12)
 		_label(banner, Vector2(finish_x + 18, 120), 15, Color("102635"), true)
 		var debrief: Variant = _snapshot.get("debrief")
 		if debrief is Dictionary:
-			var dtext := "FUEL %.1f kg · TEMP %.0f K · TICKS %d" % [
+			var dtext := "Fuel %.1f kg · Drive %.0f K · %.1f s" % [
 				float(debrief.get("main_fuel_remaining_kg", 0.0)),
 				float(debrief.get("drive_temp_k", 300.0)),
-				int(debrief.get("finish_tick", 0)),
+				float(debrief.get("sim_time_s", float(debrief.get("finish_tick", 0)) / 60.0)),
 			]
 			_label(dtext, Vector2(width * 0.5 - 125.0, 148), 11, TEAL, true)
 	elif not shk.is_empty() and _snapshot.get("hud_bus_online", true) and str(shk.get("mode", "CADET")).to_upper() != "VETERAN":
 		_draw_shakedown_strip(width, shk)
-	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL" and not (_snapshot.get("fixture") == "tutorial_01" and onboarding_tips):
 		var assist_label := "ASSIST · %s (%s) -> %s" % [
 			ReadoutLabels.text(_snapshot.get("assist_mode", "")),
 			ReadoutLabels.text(_snapshot.get("assist_phase", "")),
@@ -406,7 +410,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		_marker(velocity, TEAL, pro_cap, true, "prograde")
 		if tier >= 3 and vel_vec.length() > 1.0:
 			var retro := _project(-vel_vec, marker_bounds, nose)
-			var ret_cap := "RETRO LOCK %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
+			var ret_cap := "Ready to brake %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
 			_marker(retro, WARNING, ret_cap, true, "retrograde", ret_locked)
 	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
@@ -1167,14 +1171,21 @@ func _motion_panel(at: Vector2, width: float) -> void:
 
 func _tutorial_stage() -> Dictionary:
 	if _snapshot.get("owner") == null:
-		return {"step": "1/5", "keys": ["ENTER"], "hotas": "TRIGGER", "text": "CLAIM HELM SEAT"}
+		return {"step": "1/5", "keys": ["ENTER"], "hotas": "Centre sticks", "text": "Claim Helm. Wait for the arm prompt."}
 	if not _snapshot.get("armed", false):
-		return {"step": "2/5", "keys": ["NEUTRAL", "ENTER"], "hotas": "CENTER STICKS", "text": "RELEASE KEYS & ARM"}
-	if _snapshot.get("range_m", 600.0) > 520.0 and _snapshot.get("speed_mps", 0.0) < 0.5:
-		return {"step": "3/5", "keys": ["A/D", "1", "G"], "hotas": "OMNI-THR", "text": "RCS NUDGE · BURN OR ASSIST"}
-	if _snapshot.get("range_m", 600.0) > 40.0:
-		return {"step": "4/5", "keys": ["←/→", "G"], "hotas": "VKB STICK", "text": "FLIP AFT & BRAKE ON REL VEL"}
-	return {"step": "5/5", "keys": ["SPACE"], "hotas": "CUT GUARD", "text": "HOLD < 0.5 m/s INSIDE 25m · CUT"}
+		return {"step": "2/5", "keys": ["ENTER"], "hotas": "Throttle idle", "text": "Release the controls, then arm."}
+	var distance := float(_snapshot.get("range_m", 600.0))
+	var speed := float(_snapshot.get("speed_mps", 0.0))
+	var closing := float(_snapshot.get("closing_mps", 0.0))
+	if distance <= 25.0 and speed < 0.5:
+		return {"step": "5/5", "keys": ["0"], "hotas": "Throttle idle", "text": "Hold here for 2 s. Wait for Approach Complete."}
+	if _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+		return {"step": "4/5", "keys": ["X"], "hotas": "Hands clear", "text": "Assist is flying the approach. Press X to take over."}
+	if distance > 25.0 and speed < 0.5:
+		return {"step": "3/5", "keys": ["G"], "hotas": "Or fly manually", "text": "Start the beacon approach. Watch the range fall."}
+	if closing < -0.1:
+		return {"step": "4/5", "keys": ["0", "G"], "hotas": "Throttle idle", "text": "Range is growing. Idle the drive and approach again."}
+	return {"step": "4/5", "keys": ["0", "B"], "hotas": "Watch relative speed", "text": "Idle, turn against travel, then brake. Stop within 25 m."}
 
 
 func _tutorial_hint() -> String:
@@ -1277,7 +1288,7 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 		draw_rect(Rect2(bar_r.position, Vector2(bar_r.size.x * prog, bar_r.size.y)), _remap_color(EMERALD if prog >= 0.95 else TEAL), true)
 
 	# Row 2: Gate title + live telemetry progress detail
-	var gtitle := "%s · %s" % [active_gid, str(shk.get("gate_title", ""))]
+	var gtitle := str(shk.get("gate_title", ""))
 	var detail := str(shk.get("progress_detail", ""))
 	var assist_m := str(_snapshot.get("assist_mode", "MANUAL"))
 	if assist_m != "MANUAL":
@@ -1290,7 +1301,7 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 	var guide: Dictionary = shk.get("guide", {}) if shk.get("guide") is Dictionary else {}
 	var act_txt := str(guide.get("action_hotas" if _local.source == "HOTAS" else "action_kb", ""))
 	if not act_txt.is_empty():
-		var prefix := "VKB: " if _local.source == "HOTAS" else "ACTION: "
+		var prefix := ""
 		_label(prefix + act_txt, Vector2(bx + 10.0, by + 56.0), 10, AMBER, true, strip_w - 20.0)
 
 	# Reactive Coaching Toast cleanly beneath the Shakedown Controls Bar (y = 192)
@@ -1298,7 +1309,7 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 	if coach_v is Dictionary:
 		var coach: Dictionary = coach_v
 		var sev := str(coach.get("severity", "INFO")).to_upper()
-		var ctxt := "[COACH] %s" % str(coach.get("text", ""))
+		var ctxt := str(coach.get("text", ""))
 		var ccol := ALERT_RED if sev == "CRITICAL" else (WARNING if sev in ["WARNING", "CAUTION"] else TEAL)
 		var cw := minf(strip_w, _mono.get_string_size(ctxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 28.0)
 		var cx := (width - cw) * 0.5
