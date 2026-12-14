@@ -47,7 +47,7 @@ var _last_sig := ""
 func _ready() -> void:
 	custom_minimum_size = Vector2(296, 422)
 	theme = ExpanseTheme.build_theme()
-	ExpanseTheme.apply_glass_panel(self, "border_muted", "DEFAULT", 8, 1)
+	add_theme_stylebox_override("panel", ExpanseTheme.make_panel_style("border_muted", "DEFAULT", 1, 8, 0.92))
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 5)

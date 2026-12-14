@@ -1,6 +1,7 @@
 // /command — Captain's Pad, Battle Stations, Narrative Radio Hails, Watch-Officers, Shared CIC Pins & Squadron C2
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { deckLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
@@ -47,7 +48,7 @@ const topPanel = el("section", { className: "panel accent-lavender" },
     el("button", { type: "button", className: "btn danger", textContent: "BATTLE STATIONS RED", onClick: () => cmdAction("battle_stations", { condition: "RED" }) }),
     el("span", { className: "pill muted", textContent: "DC PRIORITY:" }),
     ...["bridge", "ops_deck", "magazine", "engineering", "drive_bay", "none"].map((dk) =>
-      el("button", { type: "button", className: "btn", textContent: dk.toUpperCase(), onClick: () => cmdAction("dc_priority", { deck: dk === "none" ? null : dk }) })
+      el("button", { type: "button", className: "btn", textContent: deckLabel(dk), onClick: () => cmdAction("dc_priority", { deck: dk === "none" ? null : dk }) })
     )
   ),
   repLine
@@ -56,7 +57,7 @@ const topPanel = el("section", { className: "panel accent-lavender" },
 const cicPinPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
     el("div", { className: "panel-title-wrap" },
-      el("h3", { className: "panel-title", textContent: "SHARED MULTI-CREW CIC TACTICAL PINS (GODOT + WEB SYNC)" }),
+      el("h3", { className: "panel-title", textContent: "SHARED MULTI-CREW CIC TACTICAL PINS (BRIDGE SYNC)" }),
       createToggletip("cic_pins")
     ),
     el("button", { type: "button", className: "btn", textContent: "CLEAR ALL PINS", onClick: () => client.sendAction("cic_pin", { action: "clear" }) })

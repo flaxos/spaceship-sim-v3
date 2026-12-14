@@ -43,10 +43,10 @@ func _ready() -> void:
 		["ALERTS", "alerts"],
 		["ACK ALL", "ack all"],
 		["HOLD", "hold"],
-		["KILLVEL", "killvel"],
-		["THERMAL SBY", "standby thermal"],
+		["STOP DRIFT", "killvel"],
+		["THERMAL SAFE", "standby thermal"],
 		["CUT", "cut"],
-		["RST HUD", "breaker hud reset"],
+		["RESTORE HUD", "breaker hud reset"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
@@ -93,7 +93,7 @@ func _ready() -> void:
 	vbox.add_child(_log)
 
 	_input = LineEdit.new()
-	_input.placeholder_text = "Command, `say <msg>`, `plan <phrase>`, or `ask <local LLM>`..."
+	_input.placeholder_text = "Command, `say <msg>`, `plan <phrase>`, or `ask <advisor>`..."
 	_input.text_submitted.connect(_on_submit)
 	vbox.add_child(_input)
 

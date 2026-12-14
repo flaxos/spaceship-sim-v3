@@ -3,6 +3,7 @@ extends PanelContainer
 const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 const SUBSYS_CYCLE := ["", "drive_a", "reactor", "pd_turret", "sensors", "radiators", "rcs_quad"]
 const SUBSYS_BTNS := [
 	["AUTO", ""],
@@ -607,13 +608,14 @@ func update_state(snapshot: Dictionary) -> void:
 			ew_tag += " [SPOOF!]"
 		elif str(tr.get("iff_mode", "")) in ["MERCHANT", "DARK", "CUSTOM"] and not bool(tr.get("iff_unmasked", true)):
 			ew_tag += " [%s]" % str(tr.get("iff_mode", "")).left(4)
-		var prefix := "*" if s_tid == _selected_target else ""
-		lines.push_back("%s%s [%s]%s %s%s" % [prefix, tid, qual_s, ew_tag, rng, sub_tag])
+		var prefix := "▶ " if s_tid == _selected_target else ""
+		var disp_c := ReadoutLabels.contact_name(s_tid)
+		lines.push_back("%s%s [%s]%s %s%s" % [prefix, disp_c, qual_s, ew_tag, rng, sub_tag])
 		var rcol := Color("f2ecdf") if s_tid == _selected_target else (Color("a0a9bc") if is_occ else (Color("ffb275") if is_brg else (Color("fd826b") if tr.get("hostile", false) else Color("8de4dd"))))
 		roster_items.push_back({
 			"id": s_tid,
 			"pickable": not is_lost,
-			"line": "%s%s [%s]%s %s%s" % [prefix, s_tid.to_upper(), qual_s, ew_tag, rng, cls_txt],
+			"line": "%s%s [%s]%s %s%s" % [prefix, disp_c, qual_s, ew_tag, rng, cls_txt],
 			"color": rcol,
 		})
 	_known_targets = targets

@@ -1,6 +1,7 @@
 // /ops — Ops Tactical Holomap, Contact Roster, Called-Shot Subsystems, Shared CIC Pins, CPA Monitor & Fire Control
 import "../components.js";
 import { ShipClient, el } from "../ship_client.js";
+import { contactLabel, subsystemLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
@@ -146,7 +147,7 @@ const subRow = el("div", { className: "btn-row" }, ...subTargets.map((st) => {
   const b = el("button", {
     type: "button",
     className: "btn",
-    textContent: st.toUpperCase(),
+    textContent: subsystemLabel(st),
     onClick: () => opsAction("target_subsystem", { subsystem: st }),
   });
   subBtns[st] = b;
@@ -175,7 +176,7 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
       )
     ),
     ammoGrid,
-    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET (INCLUDES OPTICS_CAM)" }),
+    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE" }),
     pdcRow,
@@ -212,7 +213,7 @@ function renderState(s) {
   if (cpas.length) {
     const top = cpas[0];
     cpaBanner.className = "cpa-banner";
-    cpaBanner.textContent = `◈ CPA ${top.risk}: ${String(top.id || "").toUpperCase()} · MISS ${Math.round(top.cpa_m || 0)} m IN ${Number(top.t_cpa_s || 0).toFixed(1)} s · CLOSING +${Number(top.closing_mps || 0).toFixed(1)} m/s`;
+    cpaBanner.textContent = `◈ CPA ${top.risk}: ${contactLabel(top.id)} · MISS ${Math.round(top.cpa_m || 0)} m IN ${Number(top.t_cpa_s || 0).toFixed(1)} s · CLOSING +${Number(top.closing_mps || 0).toFixed(1)} m/s`;
   } else {
     cpaBanner.className = "cpa-banner nominal";
     cpaBanner.textContent = "CPA MONITOR: CLEAR — NO CONVERGING COLLISION THREATS";
@@ -285,16 +286,18 @@ function renderState(s) {
   if (!selectedTarget && entries.length) selectedTarget = entries[0][0];
   const spz = Number(s.position_m?.[2] || 0);
   rosterEl.replaceChildren(...(entries.length ? entries.map(([tid, tr]) => {
-    const qual = tr.bearing_only ? "BEARING_ONLY" : tr.occluded ? "OCCLUDED" : (tr.lock_quality || "TRACK");
+    const qual = tr.bearing_only ? "BEARING ONLY" : tr.occluded ? "OUT OF SIGHT" : (tr.lock_quality || "TRACK");
     const dz = Array.isArray(tr.position_m) ? Math.round(Number(tr.position_m[2] || 0) - spz) : 0;
     const zTag = Math.abs(dz) >= 15 ? (dz > 0 ? ` △+${dz}m` : ` ▽${dz}m`) : "";
-    const rng = tr.bearing_only ? "BRG RAY" : `${Math.round(Number(tr.range_m || 0))} m${zTag}`;
+    const rng = tr.bearing_only ? "Bearing ray" : `${Math.round(Number(tr.range_m || 0))} m${zTag}`;
+    const isSel = tid === selectedTarget;
     return el("button", {
       type: "button",
-      className: `roster-row ${tid === selectedTarget ? "selected" : ""}`,
+      className: `roster-row ${isSel ? "selected" : ""}`,
+      "aria-pressed": String(isSel),
       onClick: () => { selectedTarget = tid; renderState(client.state || {}); },
     },
-      el("span", { style: `color:${tr.hostile ? "var(--danger)" : "var(--accent-green)"};font-weight:700;`, textContent: `${tid.toUpperCase()} [${qual}]` }),
+      el("span", { style: `color:${tr.hostile ? "var(--danger)" : "var(--accent-green)"};font-weight:700;`, textContent: `${isSel ? "▶ " : ""}${contactLabel(tid)} [${qual}]` }),
       el("span", { textContent: rng })
     );
   }) : [el("div", { className: "term-line muted", style: "padding:8px;", textContent: "NO CONTACTS IN SENSOR VOLUME — TRIGGER LIDAR PING" })]));

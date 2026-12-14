@@ -644,10 +644,24 @@ func _process(_delta: float) -> void:
 	if _stale or not _link.online:
 		pose_time = _buffer.received_us + SnapshotBuffer.STALE_US
 	var lesson := _training_prompt(now, active_tgt)
+	var active_rd_rect := Rect2()
+	var active_comp_rect := Rect2()
+	if _station == "helm":
+		for dp in [_tactical, _ops, _engineering, _command, _comms]:
+			if dp != null and (dp as Control).visible:
+				active_rd_rect = (dp as Control).get_global_rect()
+				break
+	else:
+		var cp_ctrl: Control = _tactical if _station == "tactical" else (_engineering if _station == "engineering" else (_ops if _station == "ops" else _command))
+		if cp_ctrl != null and cp_ctrl.visible:
+			active_comp_rect = cp_ctrl.get_global_rect()
 	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
 		"online": _link.online and not _buffer.latest.is_empty(),
 		"stale": _stale,
 		"station": _station,
+		"fullscreen_holo_open": _cic_holotable != null and _cic_holotable.visible,
+		"right_drawer_rect": active_rd_rect,
+		"companion_panel_rect": active_comp_rect,
 		"orientation_inset_rect": _orientation_pip.get_global_rect() if _orientation_pip.visible else Rect2(),
 		"cic_dock_rect": _cic_dock.get_global_rect() if (_cic_dock != null and _cic_dock.visible) else Rect2(),
 		"helm_nav_rect": _helm_nav.get_global_rect() if (_helm_nav != null and _helm_nav.visible) else Rect2(),
@@ -1644,7 +1658,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 		if _helm_plot.visible:
 			_helm_plot.update_state(_buffer.latest, tgt)
 		if holo_open:
-			_cic_holotable.update_state(_buffer.latest, tgt)
+			_cic_holotable.update_state(_buffer.latest, tgt, _stale)
 
 
 func _handle_dock_action(tag: String) -> void:
@@ -1755,20 +1769,32 @@ func _layout_companion_panels() -> void:
 	if _station not in ["engineering", "ops", "command", "tactical"]:
 		return
 	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		vp = Vector2(1280.0, 760.0)
+	var declutter := str(_view.instruments.declutter_mode) if (_view != null and _view.instruments != null) else "FULL"
+	var layout := LayoutRails.compute_layout(vp, {"declutter_mode": declutter})
+	var rail_top := maxf(88.0, float(layout["rail_top"]))
+	var rail_bottom := float(layout["rail_bottom"])
+	if _station == "tactical" and vp.y < 900.0:
+		var compact_dash_y := vp.y - LayoutRails.dashboard_height_for(vp, "TACTICAL") - 26.0
+		rail_bottom = compact_dash_y - 8.0
+	var avail_h := maxf(240.0, rail_bottom - rail_top)
 	if _tactical != null:
-		var tac_size := Vector2(clampf(vp.x - 32.0, 560.0, 940.0), clampf(vp.y - 140.0, 250.0, 620.0))
+		var min_h := _tactical.get_combined_minimum_size().y
+		var target_h := clampf(maxf(min_h, avail_h), 250.0, minf(620.0, avail_h))
+		var tac_size := Vector2(clampf(vp.x - 36.0, 560.0, 960.0), target_h)
 		_tactical.size = tac_size
-		_tactical.position = Vector2(maxf(12.0, (vp.x - tac_size.x) * 0.5), maxf(66.0, (vp.y - tac_size.y) * 0.43))
+		var actual_h := maxf(tac_size.y, _tactical.get_combined_minimum_size().y)
+		var tac_y := clampf(rail_top + maxf(0.0, (avail_h - actual_h) * 0.5), 84.0, maxf(84.0, rail_bottom - actual_h))
+		_tactical.position = Vector2(maxf(18.0, (vp.x - tac_size.x) * 0.5), tac_y)
 	if _station == "tactical":
 		return
 	var panel: Control = _engineering if _station == "engineering" else (_ops if _station == "ops" else _command)
 	if panel == null:
 		return
-	if vp.x <= 1.0 or vp.y <= 1.0:
-		panel.position = Vector2(360, 120)
-		return
 	var psz := panel.get_combined_minimum_size()
-	panel.position = Vector2(maxf(12.0, (vp.x - psz.x) * 0.5), maxf(86.0, (vp.y - psz.y) * 0.48))
+	var clamped_h := minf(psz.y, avail_h)
+	panel.position = Vector2(maxf(18.0, (vp.x - psz.x) * 0.5), rail_top + maxf(0.0, (avail_h - clamped_h) * 0.5))
 
 
 func _leave(exit_code: int) -> void:
@@ -1815,6 +1841,14 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 		_contextual_guide.set_ui_scale(fscale)
 	if _instrument_inspector != null:
 		_instrument_inspector.set_ui_scale(fscale)
+	if _cic_holotable != null and _cic_holotable.has_method("set_ui_scale"):
+		_cic_holotable.set_ui_scale(fscale)
+	if _helm_plot != null and _helm_plot.plot_3d != null and _helm_plot.plot_3d.has_method("set_ui_scale"):
+		_helm_plot.plot_3d.set_ui_scale(fscale)
+	if _ops != null and _ops._map != null and _ops._map.has_method("set_ui_scale"):
+		_ops._map.set_ui_scale(fscale)
+	if _command != null and _command._fleet_map != null and _command._fleet_map.has_method("set_ui_scale"):
+		_command._fleet_map.set_ui_scale(fscale)
 	if _helm_nav != null:
 		_layout_cic_panels()
 		_sync_cic_panels()
@@ -1884,7 +1918,7 @@ func _build_pause_menu() -> Control:
 	card.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "SYSTEM MENU  //  FLIGHT PAUSED"
+	title.text = "SYSTEM MENU  //  LIVE SHIP (SIM RUNNING)"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", ExpanseTheme.display_bold())
 	title.add_theme_font_size_override("font_size", 16)

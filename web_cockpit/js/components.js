@@ -1,5 +1,6 @@
 // Reusable Expanse Glass Web Components (ADR-048 / ADR-049)
 // Open Shadow DOM, inherited CSS custom properties, semantic native controls, zero innerHTML sinks.
+import { contactLabel } from "./labels.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -462,7 +463,7 @@ class ExpanseBrakingBar extends HTMLElement {
     top.className = "top";
     const lbl = document.createElement("span");
     lbl.className = "lbl";
-    lbl.textContent = "BRAKING-MARGIN LADDER (PYTHON AUTHORITATIVE)";
+    lbl.textContent = "BRAKING-MARGIN LADDER";
     this._badge = document.createElement("span");
     this._badge.className = "badge";
     this._badge.textContent = "STATIONARY";
@@ -479,7 +480,7 @@ class ExpanseBrakingBar extends HTMLElement {
     const grid = document.createElement("div");
     grid.className = "grid";
     this._vals = {};
-    for (const [k, t] of [["stop", "D_STOP"], ["flip", "T_FLIP"], ["mrg", "MARGIN"], ["ret", "RETRO ERR"]]) {
+    for (const [k, t] of [["stop", "STOP DIST"], ["flip", "FLIP TIME"], ["mrg", "MARGIN"], ["ret", "RETRO ERR"]]) {
       const cell = document.createElement("div");
       cell.className = "cell";
       const ck = document.createElement("div");
@@ -863,7 +864,7 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.fillStyle = "#ffb275";
       ctx.font = "10px 'Noto Sans Mono', monospace";
       const bLy = placeLabelY(bp.x + 9, bp.y + 4);
-      ctx.fillText(String(this._snap.beacon_id || "BEACON").toUpperCase(), bp.x + 9, bLy);
+      ctx.fillText(contactLabel(this._snap.beacon_id || "BEACON"), bp.x + 9, bLy);
       this._hitTargets.push({ id: String(this._snap.beacon_id || "beacon"), x: bp.x, y: bp.y, hostile: false });
     }
 
@@ -877,6 +878,7 @@ class ExpanseRadarPlot extends HTMLElement {
       if (tr.lost) continue;
       const hostile = Boolean(tr.hostile);
       const col = hostile ? "#fd826b" : "#62f5a8";
+      const dispName = contactLabel(tid);
       if (tr.bearing_only && Array.isArray(tr.bearing_unit)) {
         const bx = Number(tr.bearing_unit[0]) || 1;
         const by = Number(tr.bearing_unit[1]) || 0;
@@ -893,7 +895,7 @@ class ExpanseRadarPlot extends HTMLElement {
         ctx.restore();
         ctx.fillStyle = "#ffb275";
         ctx.font = "10px 'Noto Sans Mono', monospace";
-        ctx.fillText(`${tid} [BRG]`, ex - 22, ey - 5);
+        ctx.fillText(`${dispName} [BRG]`, ex - 22, ey - 5);
         this._hitTargets.push({ id: tid, x: ex, y: ey, hostile });
         continue;
       }
@@ -901,6 +903,7 @@ class ExpanseRadarPlot extends HTMLElement {
       const tp = toScreen(tr.position_m);
       const sel = tid === this._selectedId;
       const cpa = cpaById[tid];
+      const isCoarse = String(tr.lock_quality || "").toUpperCase() === "COARSE";
       const dz = Math.round(Number(tr.position_m[2] || 0) - Number(sp[2] || 0));
       const zTag = Math.abs(dz) >= 15 ? (dz > 0 ? ` △+${dz}m` : ` ▽${dz}m`) : "";
 
@@ -913,8 +916,31 @@ class ExpanseRadarPlot extends HTMLElement {
         ctx.closePath();
         ctx.stroke();
       }
-      ctx.strokeStyle = sel ? "#ffb275" : col;
-      ctx.lineWidth = sel ? 2.4 : 1.6;
+      if (isCoarse) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = "#ffb275";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(tp.x, tp.y, 13, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (sel) {
+        ctx.strokeStyle = "#f2ecdf";
+        ctx.lineWidth = 1.8;
+        const br = 12, leg = 4.5;
+        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          ctx.beginPath();
+          ctx.moveTo(tp.x + sx * br, tp.y + sy * br);
+          ctx.lineTo(tp.x + sx * (br - leg), tp.y + sy * br);
+          ctx.moveTo(tp.x + sx * br, tp.y + sy * br);
+          ctx.lineTo(tp.x + sx * br, tp.y + sy * (br - leg));
+          ctx.stroke();
+        }
+      }
+      ctx.strokeStyle = sel ? "#f2ecdf" : col;
+      ctx.lineWidth = sel ? 2.2 : 1.6;
       ctx.beginPath();
       ctx.moveTo(tp.x, tp.y - 7);
       ctx.lineTo(tp.x + 7, tp.y);
@@ -922,11 +948,13 @@ class ExpanseRadarPlot extends HTMLElement {
       ctx.lineTo(tp.x - 7, tp.y);
       ctx.closePath();
       ctx.stroke();
-      const baseTag = tr.occluded ? `${tid} [OCC]` : `${tid} ${Math.round(Number(tr.range_m || 0))}m`;
+      const selPfx = sel ? "▶ " : "";
+      const stateTag = tr.occluded ? " [OCC]" : (isCoarse ? " [COARSE]" : "");
+      const baseTag = `${selPfx}${dispName} ${Math.round(Number(tr.range_m || 0))}m${stateTag}`;
       const tag = `${baseTag}${zTag}${cpa ? ` ◈CPA:${Math.round(cpa.cpa_m)}m` : ""}`;
-      ctx.fillStyle = cpa?.risk === "CRITICAL" ? "#ff3b30" : (sel ? "#ffb275" : col);
+      ctx.fillStyle = cpa?.risk === "CRITICAL" ? "#ff3b30" : (sel ? "#f2ecdf" : col);
       ctx.font = "bold 10px 'Noto Sans Mono', monospace";
-      drawLabel(tag, tp.x + 11, tp.y + 3);
+      drawLabel(tag, tp.x + 15, tp.y + 3);
       this._hitTargets.push({ id: tid, x: tp.x, y: tp.y, hostile });
     }
 
