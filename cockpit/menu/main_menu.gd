@@ -143,6 +143,7 @@ var _scenario_list_box: VBoxContainer
 var _sandbox_box: VBoxContainer
 var _seed_edit: LineEdit
 var _main_content: MarginContainer
+var _manifest_brief_cache: Dictionary = {}
 
 # Live 3D Tycho Drydock orbit backdrop nodes
 var _backdrop_vp: SubViewport
@@ -719,6 +720,26 @@ func _mission_name() -> String:
 	return ReadoutLabels.text(_selected_scenario)
 
 
+func _load_manifest_briefing(sid: String) -> String:
+	if sid.is_empty():
+		return ""
+	if _manifest_brief_cache.has(sid):
+		return str(_manifest_brief_cache[sid])
+	var path := ProjectSettings.globalize_path("res://").path_join("../flight_lab/scenarios/manifests/%s.json" % sid)
+	var brief := ""
+	if FileAccess.file_exists(path):
+		var raw := FileAccess.get_file_as_string(path)
+		var parsed: Variant = JSON.parse_string(raw)
+		if parsed is Dictionary:
+			var narr: Variant = parsed.get("narrative", {})
+			if narr is Dictionary:
+				brief = str(narr.get("briefing", "")).strip_edges()
+			if brief.is_empty():
+				brief = str(parsed.get("briefing", "")).strip_edges()
+	_manifest_brief_cache[sid] = brief
+	return brief
+
+
 func _briefing() -> String:
 	match _selected_scenario:
 		"shakedown_00":
@@ -735,7 +756,9 @@ func _briefing() -> String:
 			return "Contested transit past raider Corsair 01 toward Safe Harbor. Coordinate Helm, Engineering (hot Bank B), and CIC to hold, disengage, or commit."
 		"salvage_job_01":
 			return "Accept Tycho Union salvage job, grapple adrift Freight Pod 08 (<=22 m, <=0.55 m/s), haul it to Tycho South Collar (avoiding Ceres North Collar) for 650 cr, and press F9 to test save/reload."
-	return ""
+		"sector_sandbox_v2":
+			return "Open Belt sector with live factions, traffic, salvage jobs, orbital drydocks, and persistent ship state."
+	return _load_manifest_briefing(_selected_scenario)
 
 
 func _refresh_summary() -> void:

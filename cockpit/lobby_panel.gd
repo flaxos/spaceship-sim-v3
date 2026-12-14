@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 
 signal connect_requested(host: String, port: int, token: String)
 signal select_ship_requested(ship_id: String)
@@ -25,7 +26,7 @@ var _last_sig := ""
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(656, 384)
+	custom_minimum_size = Vector2(720, 384)
 	theme = ExpanseTheme.build_theme()
 	ExpanseTheme.apply_glass_panel(self, "accent_teal", "DEFAULT", 10, 2)
 
@@ -117,7 +118,8 @@ func update_state(snapshot: Dictionary) -> void:
 	_you_ready = bool(sq_d.get("you_ready", false))
 	var rcnt: int = int(sq_d.get("ready_count", 0))
 	var sess_tag := (" · SESS %s" % my_sess) if not my_sess.is_empty() else ""
-	_ready_lbl.text = "READY CREW: %d · SHIP %s%s · %s" % [rcnt, _cur_ship.to_upper(), sess_tag, "READY" if _you_ready else "NOT READY"]
+	var cur_ship_disp := ReadoutLabels.contact_name(_cur_ship) if not _cur_ship.is_empty() else "—"
+	_ready_lbl.text = "READY CREW: %d · SHIP %s%s · %s" % [rcnt, cur_ship_disp, sess_tag, "READY" if _you_ready else "NOT READY"]
 	_ready_lbl.add_theme_color_override("font_color", Color("62f5a8") if _you_ready else Color("ffb275"))
 	_ready_btn.text = "UNREADY" if _you_ready else "SET READY"
 
@@ -136,23 +138,27 @@ func update_state(snapshot: Dictionary) -> void:
 			continue
 		var sinfo: Dictionary = item
 		var sid: String = str(sinfo.get("ship_id", ""))
+		var ship_disp: String = ReadoutLabels.contact_name(sid)
 		var hull: String = str(sinfo.get("hull_id", ""))
+		var hull_disp: String = ReadoutLabels.text(hull)
 		var fac: String = str(sinfo.get("faction", "")).to_upper()
 		var is_cur: bool = (sid == _cur_ship)
 
 		var row := HFlowContainer.new()
 		row.add_theme_constant_override("separation", 4)
-		var board_btn := _btn(("%s (%s)" % [sid.to_upper(), fac]), Color("62f5a8") if is_cur else Color("8de4dd"))
-		board_btn.custom_minimum_size = Vector2(170, 0)
+		var board_btn := _btn(("%s (%s)" % [ship_disp, fac]), Color("62f5a8") if is_cur else Color("8de4dd"))
+		board_btn.custom_minimum_size = Vector2(182, 0)
 		board_btn.disabled = is_cur or not _held_seats.is_empty()
-		board_btn.tooltip_text = "Present ship" if is_cur else ("Release your watch before boarding" if not _held_seats.is_empty() else "Board " + sid.to_upper())
+		board_btn.tooltip_text = "Present ship" if is_cur else ("Release your watch before boarding" if not _held_seats.is_empty() else "Board " + ship_disp)
 		var ship_arg: String = sid
 		board_btn.pressed.connect(func() -> void: select_ship_requested.emit(ship_arg))
 		row.add_child(board_btn)
 
 		var h_lbl := Label.new()
-		h_lbl.text = hull.left(10).to_upper()
-		h_lbl.custom_minimum_size = Vector2(78, 0)
+		h_lbl.text = hull_disp
+		h_lbl.custom_minimum_size = Vector2(138, 0)
+		h_lbl.clip_text = true
+		h_lbl.tooltip_text = hull_disp
 		h_lbl.add_theme_font_size_override("font_size", 10)
 		h_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 		row.add_child(h_lbl)
