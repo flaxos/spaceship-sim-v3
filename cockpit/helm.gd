@@ -629,6 +629,7 @@ func _process(_delta: float) -> void:
 		"online": _link.online and not _buffer.latest.is_empty(),
 		"stale": _stale,
 		"station": _station,
+		"orientation_inset_rect": _orientation_pip.get_global_rect() if _orientation_pip.visible else Rect2(),
 		"tactical_drawer_x": _tactical.position.x if _station == "helm" and _tactical.visible else -1.0,
 		"action": _next_action(now),
 		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
@@ -1470,7 +1471,7 @@ func _sync_cic_panels() -> void:
 		var show_scope: bool = (_station == "helm") and tier >= 4 and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
 		_dock_scope.visible = show_scope
 		if show_scope:
-			_dock_scope.update_scope(_buffer.latest)
+			_dock_scope.update_scope(_buffer.latest, _link.online and not _stale)
 	if _orientation_pip != null:
 		var shipos_open2 := _shipos != null and _shipos.visible
 		if not _buffer.latest.is_empty():

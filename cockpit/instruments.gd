@@ -1,9 +1,12 @@
 extends Control
 
+const ReadoutLabels = preload("res://readout_labels.gd")
+
 signal telemetry_drawn(snapshot: Dictionary)
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
+const ArrivalTiming = preload("res://arrival_timing.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
 
 const INK := Color("f2ecdf")
@@ -80,8 +83,8 @@ func _draw() -> void:
 				_drive_panel(Vector2(28, dashboard_y), panel_width)
 				_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
 			else:
-				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "LOCK / PENDING · UNLOCKS AT M0.5 (TIER 3)")
-				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "LOCK / PENDING · UNLOCKS AT M0.5 (TIER 3)")
+				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "Introduced during main-drive practice")
+				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "Introduced during main-drive practice")
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
 		elif declutter_mode == "TACTICAL":
 			_draw_tactical_ribbon(view, dashboard_y)
@@ -117,7 +120,11 @@ func _draw_tactical_ribbon(view: Vector2, dashboard_y: float) -> void:
 	if str(_snapshot.get("fixture", "")) in ["tutorial_01", "shakedown_00"]:
 		_label("RANGE %.0f m   SPEED %.1f m/s   THRUST %.0f%%   ·   [V] HUD DETAILS   ·   CIC PANELS" % [
 			_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
-		], Vector2(44.0, dashboard_y + 37.0), 14, TEAL, true, view.x - 88.0)
+		], Vector2(44.0, dashboard_y + 20.0), 14, TEAL, true, view.x - 88.0)
+		var timing := ArrivalTiming.readings(_snapshot, bool(_local.get("online", false)) and not bool(_local.get("stale", true)))
+		if timing.eligible:
+			_label(timing.coast + " · " + timing.plan, Vector2(44.0, dashboard_y + 37.0), 10, TEAL, true, view.x - 88.0)
+			_label(timing.action, Vector2(44.0, dashboard_y + 51.0), 10, AMBER, true, view.x - 88.0)
 		return
 	var deliv := float(_snapshot.get("delivered", 0.0)) * 100.0
 	var temp_k := float(_snapshot.get("drive_temp_k", 300.0))
@@ -242,9 +249,9 @@ func _header(width: float) -> void:
 		_draw_shakedown_strip(width, shk)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
 		var assist_label := "ASSIST · %s (%s) -> %s" % [
-			_snapshot.get("assist_mode", ""),
-			_snapshot.get("assist_phase", ""),
-			str(_snapshot.get("target_id", "")),
+			ReadoutLabels.text(_snapshot.get("assist_mode", "")),
+			ReadoutLabels.text(_snapshot.get("assist_phase", "")),
+			ReadoutLabels.text(_snapshot.get("target_id", "")),
 		]
 		var eta: Variant = _snapshot.get("eta_s")
 		if eta != null:
@@ -755,9 +762,10 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 
 
 func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
-	var x_in := 258.0 if view.x >= 1100.0 else 28.0
+	var origin := LayoutRails.alert_origin(view, not _shakedown_dict().is_empty(), _local.get("orientation_inset_rect", Rect2()))
+	var x_in := origin.x
 	var alerts: Variant = _snapshot.get("alerts")
-	var y_al := 228.0 if not _shakedown_dict().is_empty() else 136.0
+	var y_al := origin.y
 	if alerts is Array:
 		var unread: Array = []
 		for a in alerts:
@@ -769,7 +777,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var sev := str(al.get("severity", "INFO")).to_upper()
 			var col := WARNING if sev in ["WARNING", "CRITICAL", "ERROR"] else AMBER
 			_round_panel(Rect2(x_in, y_al, 310, 22), PANEL, 6)
-			_label("[!] %s ([;] ACK)" % str(al.get("text", al.get("code", "ALERT"))), Vector2(x_in + 8, y_al + 15), 10, col, true, 294)
+			_label("[!] %s ([;] ACK)" % (str(al["text"]) if al.has("text") else ReadoutLabels.text(al.get("code", "Alert"))), Vector2(x_in + 8, y_al + 15), 10, col, true, 294)
 			y_al += 26.0
 	var dom := _dominant_gravity_source(ship_pos, gravs)
 	if not dom.is_empty():
@@ -938,7 +946,7 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · ESCAPE" % [alt_km, vel.length(), v_circ]
 	var fx := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
 	if frame_vel.length_squared() < 0.04 and gravs.is_empty():
-		_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(fx, 114), 10, LAVENDER, true)
+		_label("FRAME %s [O]%s" % [ReadoutLabels.text(orbit_frame), orbit_tag], Vector2(fx, 114), 10, LAVENDER, true)
 		return
 	var cur_p := pos
 	var cur_v := vel
@@ -959,7 +967,7 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 	if pts.size() >= 2:
 		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.7), 1.3)
 	var fx2 := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
-	_label("FRAME %s [O]%s" % [orbit_frame, orbit_tag], Vector2(fx2, 114), 10, LAVENDER, true)
+	_label("FRAME %s [O]%s" % [ReadoutLabels.text(orbit_frame), orbit_tag], Vector2(fx2, 114), 10, LAVENDER, true)
 
 
 func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
@@ -1094,8 +1102,14 @@ func _motion_panel(at: Vector2, width: float) -> void:
 	_panel(at, width, "BEACON APPROACH", TEAL)
 	var range_m: float = _snapshot.get("range_m", 0.0)
 	var range_value := "—" if _snapshot.is_empty() else "%.2f km" % (range_m / 1000.0) if range_m >= 1000.0 else "%.1f m" % range_m
-	_label(range_value, at + Vector2(16, 78), 39, INK, true)
-	_label("RANGE", at + Vector2(17, 99), 11, MUTED, true)
+	var timing := ArrivalTiming.readings(_snapshot, bool(_local.get("online", false)) and not bool(_local.get("stale", true)))
+	_label(range_value, at + Vector2(16, 67 if timing.eligible else 78), 29 if timing.eligible else 39, INK, true)
+	if timing.eligible:
+		_label(timing.coast, at + Vector2(17, 84), 10, TEAL, true, width - 30)
+		_label(timing.plan, at + Vector2(17, 99), 10, MUTED, true, width - 30)
+		_label(timing.action, at + Vector2(17, 114), 10, AMBER, true, width - 30)
+	else:
+		_label("RANGE", at + Vector2(17, 99), 11, MUTED, true)
 	_label("RELATIVE SPEED", at + Vector2(17, 126), 11, MUTED, true)
 	_label("CLOSING RATE", at + Vector2(width * 0.53, 126), 11, MUTED, true)
 	var closing_mps: float = float(_snapshot.get("closing_mps", 0.0))
@@ -1250,7 +1264,7 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 		_label(mark, Vector2(badge_x + 4.0, badge_y + 11.0), 9, fg, true)
 		badge_x += badge_w + 2.5
 
-	var tier_txt := "HUD T%d/5 · %s" % [tier, mode_s]
+	var tier_txt := "Instruments %d/5 · %s" % [tier, ReadoutLabels.text(mode_s)]
 	var tw := _mono.get_string_size(tier_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
 	_round_panel(Rect2(box.end.x - tw - 18.0, badge_y, tw + 10.0, 15.0), Color(0.09, 0.16, 0.26, 0.92), 3)
 	_label(tier_txt, Vector2(box.end.x - tw - 13.0, badge_y + 11.0), 9, TEAL, true)
@@ -1267,7 +1281,7 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 	var detail := str(shk.get("progress_detail", ""))
 	var assist_m := str(_snapshot.get("assist_mode", "MANUAL"))
 	if assist_m != "MANUAL":
-		detail = "ASSIST:%s · %s" % [assist_m, detail]
+		detail = "%s · %s" % [ReadoutLabels.text(assist_m), detail]
 	var det_w := minf(strip_w * 0.50, _mono.get_string_size(detail, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 6.0)
 	_label(gtitle, Vector2(bx + 10.0, by + 40.0), 11, INK, true, strip_w - det_w - 26.0)
 	_label(detail, Vector2(box.end.x - det_w - 10.0, by + 40.0), 10, TEAL, true, det_w)
@@ -1333,14 +1347,14 @@ func _footer(view: Vector2) -> void:
 	var hull_s := ""
 	var hid := str(_snapshot.get("hull_id", ""))
 	var lid := str(_snapshot.get("loadout_id", "standard"))
-	var sec_s := "%s · " % str(_snapshot.get("sector_id", "")).to_upper() if bool(_snapshot.get("theater_enabled", false)) else ""
+	var sec_s := "%s · " % ReadoutLabels.text(_snapshot.get("sector_id", "")) if bool(_snapshot.get("theater_enabled", false)) else ""
 	if not hid.is_empty() and hid != "lab_ship":
-		hull_s = "%s%s[%s] · " % [sec_s, hid.to_upper(), lid.to_upper()] if lid != "standard" else "%s%s · " % [sec_s, hid.to_upper()]
+		hull_s = "%s%s[%s] · " % [sec_s, ReadoutLabels.text(hid), ReadoutLabels.text(lid)] if lid != "standard" else "%s%s · " % [sec_s, ReadoutLabels.text(hid)]
 	elif not sec_s.is_empty():
 		hull_s = sec_s
 	var cr := int(_snapshot.get("cruise_rate", 1))
 	var cr_s := " %dx" % cr if cr > 1 else ""
-	var identity := "%s%s%s  ·  T%06d" % [hull_s, _snapshot.get("fixture", "LOCAL LINK"), cr_s, _snapshot.get("tick", 0)]
+	var identity := "%s%s%s" % [hull_s, ReadoutLabels.text(_snapshot.get("fixture", "Local flight")), cr_s]
 	var width := _mono.get_string_size(identity, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 	_label(identity, Vector2(view.x - width - 30, base), 11, LAVENDER, true)
 

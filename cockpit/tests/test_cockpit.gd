@@ -719,7 +719,7 @@ func _test_ops_map_and_panels_and_view() -> void:
 		"commanded_heading": {"heading_deg": 120.0, "pitch_deg": 10.0, "roll_deg": 0.0},
 		"tracks": {},
 	}, "")
-	_check("HDG 090" in nav._att_lbl.text and "PIT -15" in nav._att_lbl.text and nav._juice_btn.text == "JCE*", "HelmNavPanel updates heading/pitch telemetry and juice indicator")
+	_check("Heading 090" in nav._att_lbl.text and "Pitch -15" in nav._att_lbl.text and nav._juice_btn.text == "Juice active", "HelmNavPanel updates heading/pitch telemetry and juice indicator")
 	nav.heading_requested.emit(120.0, 10.0, 0.0)
 	nav.assist_preset_requested.emit("ALIGN_PROGRADE", null)
 	nav._juice_btn.pressed.emit()
@@ -754,7 +754,7 @@ func _test_ops_map_and_panels_and_view() -> void:
 		},
 		"plotted_course": {"active": false, "target_id": "nav_beacon", "arrival_mode": "RENDEZVOUS", "range_m": 600.0, "dv_mps": 48.0, "peak_g": 0.10, "flip_range_m": 300.0, "flip_point_m": [300.0, 2.0, 0.0], "eta_s": 56.0, "feasibility_note": "PLANETOID_HAZARD", "hazard_body": "ceres_rock", "suggested_via_m": [300.0, 250.0, 0.0], "via_waypoints_m": [[180.0, 120.0, 0.0]], "leg_index": 0, "leg_count": 2, "waypoints_m": [[0.0, 0.0, 0.0], [180.0, 120.0, 0.0], [600.0, 4.0, 0.0]]},
 	}, "nav_beacon")
-	_check("HAZARD: CERES_ROCK" in pl._plan_lbl.text and "L1/2" in pl._plan_lbl.text and not pl._avoid_btn.disabled,
+	_check("HAZARD: Ceres Rock" in pl._plan_lbl.text and "L1/2" in pl._plan_lbl.text and not pl._avoid_btn.disabled,
 		"HelmPlotPanel displays hazard warning, leg counter, and enables AVOID")
 	_check("TRK 1" in pl.plot_3d._hud_lbl.text and pl._ping_btn.text == "SWP", "SpatialPlot3D renders track/bearing/ping and HelmPlotPanel shows SWP")
 	pl.course_requested.emit(pl.build_payload(true))

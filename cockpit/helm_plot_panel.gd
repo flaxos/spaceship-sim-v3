@@ -1,5 +1,7 @@
 extends PanelContainer
 
+const ReadoutLabels = preload("res://readout_labels.gd")
+
 const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const BurnTimeline = preload("res://burn_timeline.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
@@ -116,7 +118,7 @@ func _ready() -> void:
 	dst_row.add_theme_constant_override("separation", 4)
 	vbox.add_child(dst_row)
 	_dst_lbl = Label.new()
-	_dst_lbl.text = "DST: BEACON"
+	_dst_lbl.text = "Destination: Beacon"
 	_dst_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dst_lbl.add_theme_font_size_override("font_size", 10)
 	_dst_lbl.add_theme_color_override("font_color", Color("ffb275"))
@@ -363,7 +365,7 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 			_avoid_btn.disabled = false
 			_avoid_btn.add_theme_color_override("font_color", Color("fd826b"))
 			_plan_lbl.text = "%s %s -> %s%s · HAZARD: %s\nCLICK AVOID OR STAGE BYPASS · ETA %.0fs" % [
-				st_tag, str(pc.get("arrival_mode", "")), tgt_name.to_upper(), leg_txt, str(haz_body).to_upper(), float(pc.get("eta_s", 0.0)),
+				st_tag, ReadoutLabels.text(pc.get("arrival_mode", "")), ReadoutLabels.text(tgt_name), leg_txt, ReadoutLabels.text(haz_body), float(pc.get("eta_s", 0.0)),
 			]
 			_plan_lbl.add_theme_color_override("font_color", Color("fd826b"))
 		else:
@@ -371,11 +373,11 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 			_avoid_btn.add_theme_color_override("font_color", Color("a0a9bc"))
 			_plan_lbl.text = "%s %s -> %s%s · %.0fm · %s\ndV %.1fm/s · %.2fG · FLIP %.0fm · ETA %.0fs" % [
 				st_tag,
-				str(pc.get("arrival_mode", "")),
-				tgt_name.to_upper(),
+				ReadoutLabels.text(pc.get("arrival_mode", "")),
+				ReadoutLabels.text(tgt_name),
 				leg_txt,
 				float(pc.get("range_m", 0.0)),
-				str(pc.get("feasibility_note", "NOMINAL")),
+				ReadoutLabels.text(pc.get("feasibility_note", "NOMINAL")),
 				float(pc.get("dv_mps", 0.0)),
 				float(pc.get("peak_g", 0.0)),
 				float(pc.get("flip_range_m", 0.0)),
@@ -420,17 +422,17 @@ func _sync_dest_ui() -> void:
 	_src_btn.text = "XYZ" if _use_custom_xyz else "TRK"
 	_xyz_lbl.text = "X%.0f Y%.0f Z%.0f" % [_custom_dest.x, _custom_dest.y, _custom_dest.z]
 	if _use_custom_xyz:
-		_dst_lbl.text = "DST: CUSTOM XYZ"
+		_dst_lbl.text = "Destination: Coordinates"
 	else:
-		var lbl := _selected_target.to_upper() if not _selected_target.is_empty() else "NONE"
-		_dst_lbl.text = "DST: %s" % lbl
+		var lbl := ReadoutLabels.text(_selected_target)
+		_dst_lbl.text = "Destination: %s" % lbl
 
 
 func _sync_profile_ui() -> void:
 	for i in range(THR_STEPS.size()):
 		var col := Color("62f5a8") if absf(THR_STEPS[i] - _max_thr) < 0.01 else Color("a0a9bc")
 		_thr_btns[i].add_theme_color_override("font_color", col)
-	_mode_btn.text = ARRIVAL_MODES[_arrival_idx]
+	_mode_btn.text = ReadoutLabels.text(ARRIVAL_MODES[_arrival_idx])
 
 
 func _btn(caption: String) -> Button:
