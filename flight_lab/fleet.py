@@ -1710,8 +1710,6 @@ class ShipActor:
             snap.update(world.narrative.snapshot_for(self))
         if getattr(world, "sandbox", None) is not None:
             snap.update(world.sandbox.snapshot_dict())
-        if getattr(world, "shakedown", None) is not None:
-            snap["shakedown"] = world.shakedown.snapshot_dict()
         if getattr(world, "operation", None) is not None:
             snap["tactical"] = world.operation.snapshot(world, self)
         if hasattr(world, "difficulty"):
@@ -1724,6 +1722,8 @@ class ShipActor:
         snap.update(self.policy.snapshot_dict())
         snap.update(self.eng_standby.snapshot_dict())
         snap.update(self.sector.snapshot_dict())
+        if getattr(world, "shakedown", None) is not None:
+            snap["shakedown"] = world.shakedown.snapshot_dict(snap)
         return snap
 
     def apply_drydock_loadout(self, loadout_id: str, *, require_docked: bool = True) -> str | None:

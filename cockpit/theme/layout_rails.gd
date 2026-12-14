@@ -159,3 +159,10 @@ static func center_occlusion_ratio(vp: Vector2, panels: Array[Rect2]) -> float:
 		if p.intersects(center_zone):
 			occ_area += p.intersection(center_zone).get_area()
 	return clampf(occ_area / total_area, 0.0, 1.0)
+
+
+static func alert_origin(vp: Vector2, shakedown: bool, inset: Rect2 = Rect2()) -> Vector2:
+	var origin := Vector2(258.0 if vp.x >= 1100.0 else 28.0, 228.0 if shakedown else 136.0)
+	if inset.has_area() and Rect2(origin, Vector2(310.0, 48.0)).intersects(inset):
+		origin.y = inset.end.y + 8.0
+	return origin

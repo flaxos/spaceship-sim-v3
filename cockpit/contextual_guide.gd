@@ -22,7 +22,7 @@ const GATE_PHYSICS := {
 	"M0.8": {"eq": "v_rel = v_ship - v_tgt  |  r_rel = r_tgt - r_ship", "note": "Rendezvous requires matching BOTH position AND relative velocity vector."},
 	"M0.9": {"eq": "dT/dt = (P_waste - P_rad) / C_th", "note": "Radiators reject heat into vacuum; high temps derate thrust before thermal trip."},
 	"M0.10": {"eq": "R_det = R_base · E_ir · M_mode  (PING = 10×)", "note": "Active radar / LIDAR resolves cold hulls but spikes your own IR/EM signature."},
-	"M0.11": {"eq": "CORRIDOR = (lat ≤ 1.8m) ∧ (ang ≤ 8°) ∧ (v_cls ≤ 0.6 m/s)", "note": "Final approach uses pure RCS inside 60 m to avoid docking collar impact."},
+	"M0.11": {"eq": "Offset ≤ 0.75 m · Nose ≤ 8° · Closing ≤ 0.35 m/s", "note": "Check roll, sideways drift and range on the docking scope, too."},
 	"M0.12": {"eq": "BUS_EMERGENCY ⊥ HUD_GLASS  →  ShipOS (~) LIVE", "note": "Emergency battery keeps ShipOS command line live through total HUD blackout."},
 }
 
@@ -86,7 +86,7 @@ func _build_card() -> void:
 	vbox.add_child(hdr)
 
 	_hdr_lbl = Label.new()
-	_hdr_lbl.text = "SPOTLIGHT · M0.1"
+	_hdr_lbl.text = "Flight guide"
 	_hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_hdr_lbl.add_theme_font_override("font", _font)
 	_hdr_lbl.add_theme_font_size_override("font_size", 12)
@@ -102,11 +102,11 @@ func _build_card() -> void:
 
 	vbox.add_child(HSeparator.new())
 
-	_what_lbl = _mk_row(vbox, "WHAT", Color("f2ecdf"), 11)
-	_measures_lbl = _mk_row(vbox, "MEASURES", Color("a0a9bc"), 10)
-	_why_lbl = _mk_row(vbox, "WHY NOW", Color("c8d3e6"), 10)
-	_action_lbl = _mk_row(vbox, "ACTION", Color("ffb275"), 10)
-	_confirm_lbl = _mk_row(vbox, "CONFIRM", Color("62f5a8"), 10)
+	_what_lbl = _mk_row(vbox, "WHAT", Color("f2ecdf"), 12)
+	_measures_lbl = _mk_row(vbox, "MEASURES", Color("c8d3e6"), 12)
+	_why_lbl = _mk_row(vbox, "WHY NOW", Color("c8d3e6"), 12)
+	_action_lbl = _mk_row(vbox, "ACTION", Color("ffb275"), 12)
+	_confirm_lbl = _mk_row(vbox, "CONFIRM", Color("62f5a8"), 12)
 
 	_phys_box = VBoxContainer.new()
 	_phys_box.add_theme_constant_override("separation", 3)
@@ -132,7 +132,7 @@ func _build_card() -> void:
 func _mk_row(parent: VBoxContainer, tag: String, col: Color, sz: int) -> Label:
 	var l := Label.new()
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.custom_minimum_size = Vector2(320.0, 0.0)
+	l.custom_minimum_size = Vector2(286.0, 0.0)
 	l.add_theme_font_override("font", _mono)
 	l.add_theme_font_size_override("font_size", sz)
 	l.add_theme_color_override("font_color", col)
@@ -225,20 +225,21 @@ func update_guide(snapshot: Dictionary, local: Dictionary, layout: Dictionary, s
 	var is_hotas := (active_source == "HOTAS")
 	var mapping_s := str(local.get("mapping", "VKB HOTAS"))
 
-	_hdr_lbl.text = "SPOTLIGHT · %s %s" % [gid, gshort]
+	_hdr_lbl.text = str(shk.get("gate_title", gshort))
 	_src_badge.text = ("VKB · " + mapping_s.left(14)) if is_hotas else "KEYBOARD"
 
 	var guide: Dictionary = shk.get("guide", {}) if shk.get("guide") is Dictionary else {}
-	_what_lbl.text = "WHAT: %s" % str(guide.get("what", ""))
-	_measures_lbl.text = "MEASURES: %s" % str(guide.get("measures", ""))
-	_why_lbl.text = "WHY: %s" % str(guide.get("why", ""))
-	_action_lbl.text = "DO (%s): %s" % ["HOTAS" if is_hotas else "KB", str(guide.get("action_hotas" if is_hotas else "action_kb", ""))]
-	_confirm_lbl.text = "CHECK: %s" % str(guide.get("confirm", ""))
+	var lesson: Dictionary = local.get("lesson", {})
+	_what_lbl.text = str(guide.get("what", ""))
+	_measures_lbl.text = str(guide.get("measures", ""))
+	_why_lbl.text = str(guide.get("why", ""))
+	_action_lbl.text = str(lesson.get("action", guide.get("action_hotas" if is_hotas else "action_kb", "")))
+	_confirm_lbl.text = str(lesson.get("check", guide.get("confirm", "")))
 
 	var pinfo: Dictionary = GATE_PHYSICS.get(gid, {}) if GATE_PHYSICS.has(gid) else {}
 	_eq_lbl.text = "EQ: %s" % str(pinfo.get("eq", "F = m · a"))
 	_live_math_lbl.text = "LIVE: %s" % _format_live_physics(gid, snapshot)
-	_wrong_lbl.text = "IF WRONG: %s" % str(guide.get("if_wrong", ""))
+	_wrong_lbl.text = str(guide.get("if_wrong", ""))
 
 	_reposition_card()
 	_compute_target_anchor(gid)
@@ -319,9 +320,9 @@ func _reposition_card() -> void:
 	var shk_v: Variant = _snapshot.get("shakedown")
 	if shk_v is Dictionary:
 		tier = int((shk_v as Dictionary).get("hud_tier", 5))
-	var right_busy := (tier >= 4) and plot_r.intersects(cand_br)
-	var pip_busy := (tier >= 2) and pip_r.intersects(cand_br)
-	var nav_busy := (tier >= 1) and nav_r.intersects(cand_bl)
+	var right_busy: bool = _local.get("plot_visible", tier >= 4) and plot_r.intersects(cand_br)
+	var pip_busy: bool = _local.get("pip_visible", tier >= 2) and pip_r.intersects(cand_br)
+	var nav_busy: bool = _local.get("nav_visible", tier >= 1) and nav_r.intersects(cand_bl)
 
 	var chosen := cand_br
 	if not right_busy and not pip_busy and not center_keepout.intersects(cand_br):
@@ -331,8 +332,10 @@ func _reposition_card() -> void:
 	elif tier < 4 and not pip_r.intersects(cand_mr) and cand_mr.end.y <= dash_r.position.y - 8.0:
 		chosen = cand_mr
 	else:
-		# Fallback on compact 760p viewports at TIER 4+: anchor right beside bottom-left edge cleanly clear of nose
-		chosen = Rect2(right_x, maxf(98.0, low_y), card_w, card_h)
+		# If both wings fill the rails the strip keeps the next action. Never cover a control.
+		visible = false
+		card_rect = Rect2()
+		return
 
 	_card.position = chosen.position
 	_card.size = Vector2(card_w, card_h)
@@ -353,14 +356,31 @@ func _compute_target_anchor(gid: String) -> void:
 	var drive_r := Rect2(28.0, dash_r.position.y, pw, dash_r.size.y)
 	var ctrl_r := Rect2(54.0 + pw * 2.0, dash_r.position.y, pw, dash_r.size.y)
 	var nose := vp * 0.5
+	# In compact mode the three full dashboard panels do not exist. Follow the visible ribbon.
+	var compact: bool = _local.get("declutter") == "TACTICAL"
+	var ribbon := Rect2(28, dash_r.position.y + 4, vp.x - 56, 56)
+	var point_to_ribbon := compact and gid in ["M0.1", "M0.5", "M0.9", "M0.12"]
+	point_to_ribbon = point_to_ribbon or (gid in ["M0.4", "M0.6"] and not _local.get("pip_visible", true))
+	point_to_ribbon = point_to_ribbon or (gid in ["M0.8", "M0.10"] and not _local.get("plot_visible", true))
+	point_to_ribbon = point_to_ribbon or (gid == "M0.11" and not _local.get("scope_visible", true))
+	var markers: Dictionary = _local.get("markers", {})
+	point_to_ribbon = point_to_ribbon or (gid == "M0.7" and _local.has("markers") and not markers.has("braking_ladder"))
+	if point_to_ribbon:
+		target_highlight_rect = ribbon if compact else Rect2(41 + pw, dash_r.position.y, pw, dash_r.size.y)
+		target_anchor = Vector2(clampf(card_rect.get_center().x, target_highlight_rect.position.x + 12, target_highlight_rect.end.x - 12), target_highlight_rect.position.y)
+		return
 
 	match gid:
 		"M0.1":
 			target_highlight_rect = ctrl_r
 			target_anchor = Vector2(ctrl_r.position.x + ctrl_r.size.x * 0.5, ctrl_r.position.y + 4.0)
 		"M0.2", "M0.3":
-			target_highlight_rect = nav_r
-			target_anchor = Vector2(nav_r.end.x, nav_r.position.y + nav_r.size.y * 0.38)
+			if _local.get("nav_visible", false):
+				target_highlight_rect = nav_r
+				target_anchor = Vector2(nav_r.end.x, nav_r.position.y + nav_r.size.y * 0.38)
+			else:
+				target_highlight_rect = Rect2(minf(vp.x * 0.42, 468.0) - 114.0, 22, 228, 42)
+				target_anchor = Vector2(target_highlight_rect.end.x, target_highlight_rect.get_center().y)
 		"M0.4":
 			target_highlight_rect = pip_r
 			target_anchor = Vector2(pip_r.position.x + pip_r.size.x * 0.5, pip_r.end.y)
@@ -371,8 +391,8 @@ func _compute_target_anchor(gid: String) -> void:
 			target_highlight_rect = pip_r
 			target_anchor = Vector2(pip_r.position.x + pip_r.size.x * 0.5, pip_r.end.y)
 		"M0.7":
-			target_highlight_rect = Rect2(nose.x - 302.0, nose.y - 76.0, 146.0, 172.0)
-			target_anchor = Vector2(nose.x - 156.0, nose.y + 72.0)
+			target_highlight_rect = markers.get("braking_ladder", Rect2(nose.x - 302.0, nose.y - 76.0, 146.0, 172.0))
+			target_anchor = target_highlight_rect.end - Vector2(0, 20)
 		"M0.8":
 			target_highlight_rect = plot_r
 			target_anchor = Vector2(plot_r.position.x, plot_r.position.y + plot_r.size.y * 0.5)
@@ -450,7 +470,7 @@ func _best_card_exit(anchor: Vector2) -> Vector2:
 
 
 func _draw_directional_turn_chevron(pulse: float, amber: Color, coral: Color) -> void:
-	if active_gate_id not in ["M0.3", "M0.6", "M0.7"]:
+	if active_gate_id not in ["M0.6", "M0.7"] or _local.get("lesson", {}).get("blocked", false):
 		return
 	var ng_v: Variant = _snapshot.get("nav_guidance")
 	if not (ng_v is Dictionary):
@@ -459,18 +479,14 @@ func _draw_directional_turn_chevron(pulse: float, amber: Color, coral: Color) ->
 	var need_dir := 0.0
 	var col := amber
 	var label_s := ""
-	if active_gate_id == "M0.7" and float(ng.get("retro_err_deg", 0.0)) > 10.0 and float(_snapshot.get("speed_mps", 0.0)) > 3.0:
+	if active_gate_id == "M0.7" and float(ng.get("retro_err_deg", 0.0)) > 8.0 and float(_snapshot.get("speed_mps", 0.0)) > 3.0 and _snapshot.get("assist_mode") != "GOTO_TARGET":
 		need_dir = 1.0
 		col = coral
-		label_s = "FLIP 180° TO ⊗"
-	elif active_gate_id == "M0.6" and float(ng.get("prograde_err_deg", 0.0)) < 35.0 and float(_snapshot.get("speed_mps", 0.0)) > 15.0:
+		label_s = "Turn towards the X"
+	elif active_gate_id == "M0.6" and float(ng.get("prograde_err_deg", 0.0)) < 35.0 and float(_snapshot.get("speed_mps", 0.0)) >= 20.0 and float(_snapshot.get("delivered", 0.0)) < 0.02:
 		need_dir = 1.0
 		col = amber
-		label_s = "YAW >35° OFF ○"
-	elif active_gate_id == "M0.3":
-		need_dir = 1.0
-		col = amber
-		label_s = "SLEW NOSE"
+		label_s = "Turn 35° from travel"
 	if need_dir == 0.0:
 		return
 	var nose := get_viewport_rect().size * 0.5

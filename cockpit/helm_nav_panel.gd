@@ -35,13 +35,14 @@ func _ready() -> void:
 	add_child(vbox)
 
 	var title := Label.new()
-	title.text = "CIC HEADING & ATTITUDE"
+	title.text = "HEADING & ATTITUDE"
 	title.add_theme_font_size_override("font_size", 11)
 	title.add_theme_color_override("font_color", Color("8de4dd"))
 	vbox.add_child(title)
 
 	_att_lbl = Label.new()
-	_att_lbl.text = "HDG 000°  PIT +00°  ROL +00°"
+	_att_lbl.text = "Heading 000°
+Pitch +00° · Roll +00°"
 	_att_lbl.add_theme_font_size_override("font_size", 11)
 	_att_lbl.add_theme_color_override("font_color", Color("f2ecdf"))
 	vbox.add_child(_att_lbl)
@@ -56,8 +57,8 @@ func _ready() -> void:
 	hdg_row.add_theme_constant_override("separation", 3)
 	vbox.add_child(hdg_row)
 	_hdg_val_lbl = Label.new()
-	_hdg_val_lbl.text = "HDG 000"
-	_hdg_val_lbl.custom_minimum_size = Vector2(56, 0)
+	_hdg_val_lbl.text = "Heading 000"
+	_hdg_val_lbl.custom_minimum_size = Vector2(76, 0)
 	_hdg_val_lbl.add_theme_font_size_override("font_size", 10)
 	_hdg_val_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	hdg_row.add_child(_hdg_val_lbl)
@@ -74,8 +75,8 @@ func _ready() -> void:
 	pit_row.add_theme_constant_override("separation", 3)
 	vbox.add_child(pit_row)
 	_pit_val_lbl = Label.new()
-	_pit_val_lbl.text = "PIT +00"
-	_pit_val_lbl.custom_minimum_size = Vector2(56, 0)
+	_pit_val_lbl.text = "Pitch +00"
+	_pit_val_lbl.custom_minimum_size = Vector2(76, 0)
 	_pit_val_lbl.add_theme_font_size_override("font_size", 10)
 	_pit_val_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	pit_row.add_child(_pit_val_lbl)
@@ -91,12 +92,13 @@ func _ready() -> void:
 	var cmd_row := HBoxContainer.new()
 	cmd_row.add_theme_constant_override("separation", 4)
 	vbox.add_child(cmd_row)
-	var slew_btn := _btn("SLEW HDG")
+	var slew_btn := _btn("Turn")
 	slew_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slew_btn.add_theme_color_override("font_color", Color("62f5a8"))
 	slew_btn.pressed.connect(func() -> void: heading_requested.emit(_cmd_hdg, _cmd_pit, 0.0))
 	cmd_row.add_child(slew_btn)
-	var sync_btn := _btn("CUR")
+	var sync_btn := _btn("Now")
+	sync_btn.tooltip_text = "Copy the current heading and pitch into the turn controls"
 	sync_btn.pressed.connect(func() -> void:
 		_cmd_hdg = snappedf(_cur_hdg, 1.0)
 		_cmd_pit = clampf(snappedf(_cur_pit, 1.0), -90.0, 90.0)
@@ -104,9 +106,10 @@ func _ready() -> void:
 	)
 	cmd_row.add_child(sync_btn)
 	_sas_btn = _btn("SAS ON")
+	_sas_btn.tooltip_text = "Attitude stability assistance"
 	_sas_btn.pressed.connect(func() -> void: sas_toggle_requested.emit())
 	cmd_row.add_child(_sas_btn)
-	_juice_btn = _btn("JCE 3")
+	_juice_btn = _btn("Juice 3")
 	_juice_btn.add_theme_color_override("font_color", Color("ffb275"))
 	_juice_btn.pressed.connect(func() -> void: juice_requested.emit())
 	cmd_row.add_child(_juice_btn)
@@ -114,7 +117,7 @@ func _ready() -> void:
 	var p_row1 := HBoxContainer.new()
 	p_row1.add_theme_constant_override("separation", 4)
 	vbox.add_child(p_row1)
-	for pair in [["PRO", "ALIGN_PROGRADE"], ["RET", "FLIP_RETROGRADE"], ["TGT", "ALIGN_TARGET"], ["HOLD", "HOLD_ATTITUDE"]]:
+	for pair in [["TRAVEL", "ALIGN_PROGRADE"], ["REVERSE", "FLIP_RETROGRADE"], ["TARGET", "ALIGN_TARGET"], ["HOLD", "HOLD_ATTITUDE"]]:
 		var btn := _btn(pair[0])
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var m: String = pair[1]
@@ -143,7 +146,7 @@ func _ready() -> void:
 		heading_requested.emit(_cmd_hdg, -90.0, 0.0)
 	)
 	p_row2.add_child(nrm_dn)
-	var kv_btn := _btn("KILL V")
+	var kv_btn := _btn("STOP DRIFT")
 	kv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	kv_btn.pressed.connect(func() -> void: assist_preset_requested.emit("KILL_VELOCITY", null))
 	p_row2.add_child(kv_btn)
@@ -167,22 +170,23 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	_cur_hdg = float(snapshot.get("heading_deg", 0.0))
 	_cur_pit = float(snapshot.get("pitch_deg", 0.0))
 	var cur_rol := float(snapshot.get("roll_deg", 0.0))
-	_att_lbl.text = "HDG %03d°  PIT %+03d°  ROL %+03d°" % [int(round(_cur_hdg)) % 360, int(round(_cur_pit)), int(round(cur_rol))]
+	_att_lbl.text = "Heading %03d°
+Pitch %+03d° · Roll %+03d°" % [int(round(_cur_hdg)) % 360, int(round(_cur_pit)), int(round(cur_rol))]
 	_cur_sas = bool(snapshot.get("sas_enabled", true))
 	_sas_btn.text = "SAS ON" if _cur_sas else "SAS OFF"
 	_sas_btn.add_theme_color_override("font_color", Color("8de4dd") if _cur_sas else Color("ffb275"))
 	if _juice_btn != null:
 		var doses := int(snapshot.get("juice_doses", 3))
 		var j_act := bool(snapshot.get("juice_active", false))
-		_juice_btn.text = "JCE*" if j_act else "JCE %d" % doses
+		_juice_btn.text = "Juice active" if j_act else "Juice %d" % doses
 		_juice_btn.add_theme_color_override("font_color", Color("62f5a8") if j_act else (Color("a0a9bc") if doses <= 0 else Color("ffb275")))
 	if navball != null:
 		navball.update_state(snapshot, selected_target)
 
 
 func _sync_dial_labels() -> void:
-	_hdg_val_lbl.text = "HDG %03d" % (int(round(_cmd_hdg)) % 360)
-	_pit_val_lbl.text = "PIT %+03d" % int(round(_cmd_pit))
+	_hdg_val_lbl.text = "Heading %03d" % (int(round(_cmd_hdg)) % 360)
+	_pit_val_lbl.text = "Pitch %+03d" % int(round(_cmd_pit))
 
 
 func _btn(caption: String) -> Button:

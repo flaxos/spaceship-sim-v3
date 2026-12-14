@@ -24,6 +24,37 @@ var _angle_deg := 0.0
 var _roll_deg := 0.0
 var _closing_mps := 0.0
 var _corridor_ok := false
+var _fresh := true
+
+
+static func latch_hint(snapshot: Dictionary, fresh: bool = true) -> String:
+	if not fresh:
+		return "Await fresh docking readings"
+	if snapshot.get("dock_state", "FREE") == "HARD_LATCH":
+		return "Latched · [U] undock"
+	var dm: Variant = snapshot.get("dock_metrics")
+	if not dm is Dictionary:
+		return "Await docking readings"
+	if bool(dm.get("corridor_ok", false)):
+		return "[L] LATCH · PRESS L TO DOCK"
+	for key in ["axial_m", "lateral_m", "angle_deg", "roll_deg", "closing_mps", "lateral_mps"]:
+		if not dm.has(key):
+			return "Await docking readings"
+	# Explain the first unmet condition using the existing Last Berth envelope.
+	# Only the server's corridor_ok flag authorises the ready cue.
+	if absf(float(dm.closing_mps)) > 0.35:
+		return "Match speed · max 0.35 m/s"
+	if float(dm.lateral_mps) > 0.15:
+		return "Stop drift · limit 0.15 m/s"
+	if float(dm.angle_deg) > 8.0:
+		return "Align nose · within 8 deg"
+	if float(dm.roll_deg) > 15.0:
+		return "Level roll · within 15 deg"
+	if float(dm.lateral_m) > 0.75:
+		return "Centre pip · within 0.75 m"
+	if Vector2(float(dm.axial_m), float(dm.lateral_m)).length() > 5.0:
+		return "Approach · within 5 m"
+	return "Wait for latch clearance"
 
 
 func _ready() -> void:
@@ -50,7 +81,8 @@ func should_show(snapshot: Dictionary) -> bool:
 	return false
 
 
-func update_scope(snapshot: Dictionary) -> void:
+func update_scope(snapshot: Dictionary, fresh: bool = true) -> void:
+	_fresh = fresh
 	_snap = snapshot
 	if snapshot.is_empty():
 		return
@@ -96,6 +128,7 @@ func update_scope(snapshot: Dictionary) -> void:
 	status_text = "DOCK SCOPE · %s · AXL %.1fm · LAT %.2fm · ANG %.1f° · CLS %+.2fm/s · %s" % [
 		_berth_id.to_upper(), _axial_m, _lat_m, _angle_deg, _closing_mps, ok_tag
 	]
+	status_text += " · " + latch_hint(snapshot, fresh)
 	queue_redraw()
 
 
@@ -103,6 +136,8 @@ func _draw() -> void:
 	var w := size.x if size.x > 20.0 else custom_minimum_size.x
 	var h := size.y if size.y > 20.0 else custom_minimum_size.y
 	var border_col := GREEN if (_dock_state == "HARD_LATCH" or _corridor_ok) else (AMBER if _dock_state in ["CORRIDOR", "SOFT_CAPTURE"] else Color("3a5378"))
+	if not _fresh:
+		border_col = MUTED
 	var style_box := StyleBoxFlat.new()
 	style_box.bg_color = PANEL
 	style_box.border_color = border_col
@@ -112,7 +147,13 @@ func _draw() -> void:
 	if _mono == null:
 		return
 
-	draw_string(_mono, Vector2(10.0, 15.0), "DOCK SCOPE · %s" % _berth_id.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 10, border_col)
+	var ready := _fresh and _dock_state != "HARD_LATCH" and _corridor_ok
+	var caption := "[L] LATCH · PRESS L TO DOCK" if ready else ("DOCKED" if _dock_state == "HARD_LATCH" else "[L] LATCH · WHEN READY")
+	if ready:
+		draw_style_box(style_box, Rect2(5.0, 3.0, w - 10.0, 24.0))
+	draw_string(_mono, Vector2(10.0, 20.0), caption, HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 11, GREEN if ready else border_col)
+
+	draw_string(_mono, Vector2(10.0, 34.0), _berth_id.replace("_", " ").capitalize(), HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 9, MUTED)
 
 	var center := Vector2(w * 0.46, h * 0.48)
 	var outer_r := 62.0
@@ -157,5 +198,5 @@ func _draw() -> void:
 	# Bottom alignment + latch telemetry
 	var ang_col := GREEN if _angle_deg <= 8.0 and _roll_deg <= 15.0 else AMBER
 	draw_string(_mono, Vector2(10.0, h - 25.0), "AXL %.1fm LAT %.2fm ANG %.1f° R%.0f°" % [_axial_m, _lat_m, _angle_deg, _roll_deg], HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 9, ang_col)
-	var bot := "HARD LATCHED · [U] UNDOCK" if _dock_state == "HARD_LATCH" else ("CORRIDOR OK · [L] LATCH" if _corridor_ok else "%s · CLS %+.2fm/s" % [_dock_state, _closing_mps])
+	var bot := latch_hint(_snap, _fresh)
 	draw_string(_mono, Vector2(10.0, h - 10.0), bot, HORIZONTAL_ALIGNMENT_LEFT, w - 20.0, 9, border_col)

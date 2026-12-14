@@ -5,6 +5,13 @@ import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
+const assistNames = {
+  MANUAL: "Manual flight", ALIGN_PROGRADE: "Facing travel", FLIP_RETROGRADE: "Turning to brake",
+  HOLD_ATTITUDE: "Holding heading", KILL_VELOCITY: "Cancelling drift",
+  GOTO_TARGET: "Approaching destination", DOCK_ALIGN: "Aligning for docking", PLOT_COURSE: "Following course",
+};
+const assistLabel = (mode) => assistNames[mode || "MANUAL"] ?? String(mode).toLowerCase().replaceAll("_", " ");
+
 const client = new ShipClient(["summary", "navigation", "propulsion", "command", "tactical"]);
 const shell = mountShell(client, "helm");
 const root = document.getElementById("workspace");
@@ -19,9 +26,10 @@ const hdgIn = el("input", { className: "field", type: "number", value: "0", min:
 const pitIn = el("input", { className: "field", type: "number", value: "0", min: "-89", max: "89", style: "inline-size:72px;" });
 const rolIn = el("input", { className: "field", type: "number", value: "0", min: "-180", max: "180", style: "inline-size:72px;" });
 
-const destIn = el("input", { className: "field", placeholder: "Target ID or x,y,z (e.g. beacon)", style: "flex:1 1 180px;" });
+const destIn = el("input", { className: "field", placeholder: "Destination or x, y, z coordinates", style: "flex:1 1 180px;" });
 const modeSel = el("select", { className: "field" },
-  ...["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"].map((m) => el("option", { value: m, textContent: m }))
+  ...Object.entries({ RENDEZVOUS: "Match velocity", FLYBY: "Fly past", ORBIT: "Enter orbit", DOCK: "Dock" })
+    .map(([value, textContent]) => el("option", { value, textContent }))
 );
 const thrSel = el("select", { className: "field" },
   ...[["100%", "1.0"], ["75%", "0.75"], ["50%", "0.5"], ["25%", "0.25"]].map(([l, v]) => el("option", { value: v, textContent: `THR ${l}` }))
@@ -29,7 +37,7 @@ const thrSel = el("select", { className: "field" },
 const plotInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);margin-top:8px;" }, "NO COURSE PLOTTED");
 
 const dockCanvas = el("canvas", { className: "hud-canvas", width: "260", height: "210", style: "max-inline-size:260px;margin-inline:auto;" });
-const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "DOCK STATE: FREE");
+const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "Docking readings pending");
 
 const bridgeStatus = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "BRIDGE: MEDIUM_DECK · OPTICS: NOMINAL");
 const shutterBtn = el("button", {
@@ -88,12 +96,12 @@ const helmPanel = el("section", { className: "panel accent-teal" },
   ),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "RCS ATTITUDE & ASSIST MODES" }),
   el("div", { className: "btn-row", style: "margin-bottom:12px;" },
-    el("button", { type: "button", className: "btn teal", textContent: "PROGRADE", onClick: () => client.sendAction("assist", { mode: "ALIGN_PROGRADE", target_id: null }) }),
-    el("button", { type: "button", className: "btn amber", textContent: "FLIP RETRO", onClick: () => client.sendAction("assist", { mode: "FLIP_RETROGRADE", target_id: null }) }),
-    el("button", { type: "button", className: "btn teal", textContent: "HOLD ATT", onClick: () => client.sendAction("assist", { mode: "HOLD_ATTITUDE", target_id: null }) }),
-    el("button", { type: "button", className: "btn amber", textContent: "KILL VEL", onClick: () => client.sendAction("assist", { mode: "KILL_VELOCITY", target_id: null }) }),
+    el("button", { type: "button", className: "btn teal", textContent: "Face travel", onClick: () => client.sendAction("assist", { mode: "ALIGN_PROGRADE", target_id: null }) }),
+    el("button", { type: "button", className: "btn amber", textContent: "Turn to brake", onClick: () => client.sendAction("assist", { mode: "FLIP_RETROGRADE", target_id: null }) }),
+    el("button", { type: "button", className: "btn teal", textContent: "Hold heading", onClick: () => client.sendAction("assist", { mode: "HOLD_ATTITUDE", target_id: null }) }),
+    el("button", { type: "button", className: "btn amber", textContent: "Cancel drift", onClick: () => client.sendAction("assist", { mode: "KILL_VELOCITY", target_id: null }) }),
     el("button", { type: "button", className: "btn green", textContent: "ARM NEUTRAL", onClick: () => client.sendAction("arm", { throttle: 0.0, translation: [0, 0, 0], rate: [0, 0, 0] }) }),
-    el("button", { type: "button", className: "btn danger", textContent: "ABORT ASSIST", onClick: () => client.sendAction("abort_assist", {}) })
+    el("button", { type: "button", className: "btn danger", textContent: "Take manual control", onClick: () => client.sendAction("abort_assist", {}) })
   ),
   el("div", { style: "padding-top:10px;border-top:1px solid var(--border-muted);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;" },
     el("div", { className: "panel-title-wrap" }, masterCut, createToggletip("master_cut")),
@@ -177,7 +185,7 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
     dockCanvas,
     dockInfo,
     el("div", { className: "btn-row", style: "justify-content:center;margin-top:8px;" },
-      el("button", { type: "button", className: "btn teal", textContent: "DOCK ALIGN", onClick: () => client.sendAction("assist", { mode: "DOCK_ALIGN", target_id: client.state?.berth_id || null }) }),
+      el("button", { type: "button", className: "btn teal", textContent: "Align for docking", onClick: () => client.sendAction("assist", { mode: "DOCK_ALIGN", target_id: client.state?.berth_id || null }) }),
       el("button", { type: "button", className: "btn green", textContent: "HARD LATCH", onClick: () => client.sendAction("dock_latch", {}) }),
       el("button", { type: "button", className: "btn amber", textContent: "UNDOCK", onClick: () => client.sendAction("undock", {}) })
     )
@@ -216,7 +224,8 @@ function drawDockScope(s) {
   ctx.beginPath();
   ctx.arc(px, py, 5, 0, Math.PI * 2);
   ctx.fill();
-  dockInfo.textContent = `DOCK ${s.dock_state || "FREE"} · LAT ${Number(dm.lateral_m || 0).toFixed(2)} m · ANG ${Number(dm.angle_deg || 0).toFixed(1)}° · RNG ${Number(s.range_m || 0).toFixed(1)} m`;
+  const docking = s.dock_state === "HARD_LATCH" ? "Docked" : ok ? "Ready to latch" : "Waiting for alignment and speed";
+  dockInfo.textContent = `${docking} · Side offset ${Number(dm.lateral_m || 0).toFixed(2)} m · Nose angle ${Number(dm.angle_deg || 0).toFixed(1)}°`;
 }
 
 function renderState(s) {
@@ -231,7 +240,7 @@ function renderState(s) {
     ["RANGE", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
     ["REL SPEED", `${Number(s.speed_mps || 0).toFixed(2)} m/s`, "teal"],
     ["CLOSING", `${Number(s.closing_mps || 0) >= 0 ? "+" : ""}${Number(s.closing_mps || 0).toFixed(2)} m/s`, "amber"],
-    ["ASSIST", `${s.assist_mode || "MANUAL"}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
+    ["ASSIST", `${assistLabel(s.assist_mode)}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
   ].map(([k, v, cls]) => el("div", { className: "kv-card" },
     el("div", { className: "kv-label", textContent: k }),
     el("div", { className: `kv-val ${cls}`, style: "font-size:14px;", textContent: v })

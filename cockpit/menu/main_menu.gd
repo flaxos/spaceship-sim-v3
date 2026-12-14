@@ -13,6 +13,7 @@ const HotasWizard = preload("res://menu/hotas_wizard.gd")
 const SettingsPanel = preload("res://menu/settings_panel.gd")
 const AssetLoader = preload("res://asset_loader.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const PlanetoidShader = preload("res://shaders/planetoid_surface.gdshader")
 const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
@@ -35,10 +36,10 @@ const CAMPAIGN_LIST := [
 ]
 
 const SKIRMISH_LIST := [
-	["shakedown_00", "Mission 0 · Ship Shakedown (12-Gate Commissioning)"],
-	["tutorial_01", "Training Drill · First Cold Launch & Beacon (5-Min Quick)"],
+	["shakedown_00", "Mission 0 · Ship Shakedown (12 lessons)"],
+	["tutorial_01", "First Flight · Approach a beacon"],
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
-	["last_berth_01", "Crew Drill · Degraded Bank Docking"],
+	["last_berth_01", "Last Berth · Dock with reduced thrust"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
 	["encounter_01", "Encounter · Hostile Corsair vs Safe Harbor"],
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
@@ -322,7 +323,7 @@ func _ready() -> void:
 	rep_box.add_theme_constant_override("separation", 6)
 	right_v.add_child(rep_box)
 	_replay_edit = LineEdit.new()
-	_replay_edit.placeholder_text = "Trace path (e.g. build/.../server.jsonl)"
+	_replay_edit.placeholder_text = "Path to a saved flight recording"
 	_replay_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rep_box.add_child(_replay_edit)
 	rep_box.add_child(_mk_btn("REPLAY", func() -> void:
@@ -343,7 +344,7 @@ func _ready() -> void:
 	_status_lbl.text = ""
 	right_v.add_child(_status_lbl)
 
-	_launch_btn = _mk_btn("LAUNCH SORTIE  [WIRE v3]", func() -> void: trigger_launch(), "helm_nav")
+	_launch_btn = _mk_btn("LAUNCH SORTIE", func() -> void: trigger_launch(), "helm_nav")
 	_launch_btn.custom_minimum_size = Vector2(0, 44)
 	_launch_btn.add_theme_font_size_override("font_size", 14)
 	_launch_btn.add_theme_color_override("font_color", Color("62f5a8"))
@@ -604,7 +605,7 @@ func trigger_launch() -> void:
 		return
 	var cfg := build_launch_config()
 	set_launching(true)
-	set_launch_status("STARTING PYTHON FLIGHT SERVER · %s..." % str(cfg["scenario"]).to_upper(), false)
+	set_launch_status("Preparing %s…" % _mission_name(), false)
 	launch_local_requested.emit(cfg)
 
 
@@ -612,7 +613,7 @@ func set_launching(busy: bool) -> void:
 	_launching = busy
 	if _launch_btn != null:
 		_launch_btn.disabled = busy
-		_launch_btn.text = "LAUNCHING SORTIE..." if busy else "LAUNCH SORTIE  [WIRE v3]"
+		_launch_btn.text = "LAUNCHING…" if busy else "LAUNCH SORTIE"
 
 
 func set_launch_status(msg: String, is_error: bool = false) -> void:
@@ -653,7 +654,7 @@ func select_tab(tab: String) -> void:
 		_selected_scenario = "shakedown_00"
 		var drills := SKIRMISH_LIST.duplicate()
 		for i in TACTICAL_DRILLS.size():
-			drills.insert(1 + i, TACTICAL_DRILLS[i])
+			drills.insert(2 + i, TACTICAL_DRILLS[i])
 		_populate_list(drills)
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"
@@ -702,6 +703,27 @@ func _set_multi_station(st: String) -> void:
 		(_station_btns[sk] as Button).add_theme_color_override("font_color", Color("62f5a8") if sk == _station_val else Color("c8d3e6"))
 
 
+func _mission_name() -> String:
+	if _scenario_btn_map.has(_selected_scenario):
+		return str(_scenario_btn_map[_selected_scenario].get_meta("raw_label"))
+	if _selected_scenario == "sector_sandbox_v2":
+		return "Living Belt Sandbox"
+	return ReadoutLabels.text(_selected_scenario)
+
+
+func _briefing() -> String:
+	match _selected_scenario:
+		"shakedown_00":
+			return "Learn the ship one system at a time, from your first turn to docking at Ceres. Press Enter to take the helm after launch."
+		"tutorial_01":
+			return "Try a short flight to a stationary beacon. Take the helm with Enter, then fly by hand or use approach assist."
+		"last_berth_01":
+			return "Bring the ship to the berth with reduced thrust. Watch your closing speed and use the docking scope to line up."
+		"flight_lab_02":
+			return "Practise turning to brake, try flight assist and learn how to restore the display with ShipOS."
+	return ""
+
+
 func _refresh_summary() -> void:
 	for sid_v in _scenario_btn_map:
 		var sid := str(sid_v)
@@ -712,17 +734,18 @@ func _refresh_summary() -> void:
 		btn.add_theme_color_override("font_color", Color("62f5a8") if active else Color("d8e2f0"))
 	var compat_note := _is_custom_hull_compatible(_selected_scenario, _selected_hull) if _custom_outfit else ""
 	if _detail_lbl != null:
-		var crew_txt := "MULTI-CREW (1 SEAT)" if _crew_mode else "SOLO (ALL SEATS)"
-		var extra := ("\nNOTE: " + compat_note) if not compat_note.is_empty() else ""
-		_detail_lbl.text = "SELECTED MISSION: %s\nMODE: %s  |  DIFFICULTY: %s  |  %s\nStation-keeping outside Tycho Drydock · Click LAUNCH SORTIE to start the authoritative Python server over Wire v3.%s" % [
-			_selected_scenario.to_upper(), _active_tab.to_upper(), _selected_difficulty.to_upper(), crew_txt, extra
-		]
+		var crew_txt := "Multi-crew · one seat" if _crew_mode else "Solo · all seats"
+		var lines := PackedStringArray([_mission_name(), ReadoutLabels.text(_selected_difficulty) + "  ·  " + crew_txt])
+		if not _briefing().is_empty():
+			lines.append(_briefing())
+		if not compat_note.is_empty():
+			lines.append(compat_note)
+		_detail_lbl.text = "\n".join(lines)
 	if _outfit_lbl != null:
 		if _custom_outfit and compat_note.is_empty():
-			_outfit_lbl.text = "CUSTOM OUTFIT: %s  |  LOADOUT: %s" % [_selected_hull.to_upper(), _selected_loadout.to_upper()]
+			_outfit_lbl.text = "%s  ·  %s equipment" % [ReadoutLabels.text(_selected_hull), ReadoutLabels.text(_selected_loadout)]
 		else:
-			var def_h := _default_hull(_selected_scenario).to_upper()
-			_outfit_lbl.text = "MISSION SHIP: %s (DEFAULT)  |  LOADOUT: STANDARD" % def_h
+			_outfit_lbl.text = "%s  ·  Standard equipment" % ReadoutLabels.text(_default_hull(_selected_scenario))
 	if _reset_outfit_btn != null:
 		_reset_outfit_btn.visible = _custom_outfit
 
