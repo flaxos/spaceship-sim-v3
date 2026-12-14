@@ -8,3 +8,11 @@ Read [README.md](README.md), [GDD.md](GDD.md) and the active sprint's document. 
 - Log proof per exact commit and scenario: automated simulation, native integration, physical device, and human play are separate rows. State explicitly when a threshold is provisional or a check wasn't run. A snapshot or dashboard is not evidence the ship moved.
 - After two bounded attempts on the same symptom, preserve logs, compare against known-good behaviour, and choose repair, rethink or park with an owner. Continue unrelated work rather than tuning blindly.
 - Use GPT‑6.2 Astra xhigh for the foundation and scope/contract decisions, GPT‑6.2 Sol high for bounded code and checks, and independent Astra for timing/authority/physics review. Antigravity can take a bounded cockpit or test slice with the same interface and acceptance evidence.
+
+## One checkout, one sprint
+
+- Use `~/games/spaceship-sim-v3` as the only normal checkout and playtest path. A Git branch in that folder is fine; do not create extra directories, clones, or worktrees for routine sprints, tests, or reviews. Ask Flax first if a second checkout is genuinely necessary.
+- Run one writing agent at a time. Check status before starting and after handing off. Preserve existing edits and saves. If another agent is editing the same files, wait or hand off; do not solve the conflict by making another folder or silently stashing, resetting, or discarding work.
+- Finish small changes before starting the next sprint: run focused checks, commit only the task's changes, and open and merge the PR into main when the existing authorised remote and checks permit. Return the same checkout to current main so Flax can play from the usual folder. Never force a merge past failed checks; do not claim human acceptance without a human run.
+- If there is no usable authorised remote, keep the commit and give the exact PR blocker. Never make a first public upload, change visibility or access, or publish unrelated work as part of a routine PR. Keep the working game and any uncommitted files available.
+- Existing review folders are temporary. Bring their tested changes back into the normal checkout serially, after active work stops. Remove nothing until the individual changes are accounted for and cleanup is approved.
