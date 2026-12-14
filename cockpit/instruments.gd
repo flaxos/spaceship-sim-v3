@@ -27,6 +27,8 @@ var selected_target_id := ""
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
 var onboarding_tips := true
+# The inspector follows the last drawn instruments, including off-centre travel arrows.
+var lesson_markers := {}
 var _palette: Dictionary = {
 	"ink": INK, "amber": AMBER, "teal": TEAL, "lavender": LAVENDER, "warning": WARNING,
 	"emerald": EMERALD, "alert_red": ALERT_RED,
@@ -57,6 +59,21 @@ func _shakedown_dict() -> Dictionary:
 	return sv if sv is Dictionary else {}
 
 
+func _training() -> bool:
+	return _snapshot.get("fixture") in ["tutorial_01", "shakedown_00"]
+
+
+func _contact_detail_rect(view: Vector2) -> Rect2:
+	# The default lesson ribbon already carries range and relative speed. V restores the details.
+	if _training() and declutter_mode != "FULL":
+		return Rect2()
+	var x := view.x - (570.0 if view.x >= 1100.0 else 274.0)
+	var y := 128.0 if view.x >= 1100.0 else 92.0
+	if not _shakedown_dict().is_empty():
+		y = 194.0 # Keep the lesson strip and the buttons below it clear.
+	return Rect2(x, y, 246, 62)
+
+
 func _hud_tier() -> int:
 	var shk := _shakedown_dict()
 	if shk.is_empty():
@@ -65,6 +82,7 @@ func _hud_tier() -> int:
 
 
 func _draw() -> void:
+	lesson_markers.clear()
 	if _font == null or _local.is_empty():
 		return
 	var view := get_viewport_rect().size
@@ -88,6 +106,8 @@ func _draw() -> void:
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
 		elif declutter_mode == "TACTICAL":
 			_draw_tactical_ribbon(view, dashboard_y)
+		elif _training():
+			_lesson_line(_training_readings()[0] + "    V · More readings", Vector2(30, view.y - 46), view.x - 60, 13, TEAL)
 		else:
 			_label("MINIMAL HUD  ·  RNG %.1f m  SPD %.2f m/s  DELIV %.0f%%  [V] EXPAND" % [
 				_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
@@ -114,17 +134,59 @@ func _locked_panel(at: Vector2, width: float, title: String, note: String) -> vo
 	_label(note, at + Vector2(maxf(16.0, (width - nw) * 0.5), h * 0.58), 11, Color(0.62, 0.70, 0.80, 0.52), true, width - 32.0)
 
 
+func _training_readings() -> Array[String]:
+	var shk := _shakedown_dict()
+	if _snapshot.get("finished", false):
+		return ["Shakedown complete" if not shk.is_empty() else "Beacon approach complete", "Esc · Menu    F5 · Fly again"]
+	var gid := str(shk.get("gate_id", ""))
+	var speed := float(_snapshot.get("speed_mps", 0.0))
+	var thrust := float(_snapshot.get("delivered", 0.0)) * 100.0
+	var heading := "Heading %03d°" % roundi(float(_snapshot.get("heading_deg", 0.0)))
+	var first := "Range %.0f m    Relative speed %.2f m/s    Thrust %.0f%%" % [_snapshot.get("range_m", 0.0), speed, thrust]
+	var second := "V · More readings     F11 · Navigation     ? · Explain an instrument"
+	match gid:
+		"M0.1":
+			first = "Helm is yours" if "helm" in _snapshot.get("held_seats", []) else ("Helm open" if _snapshot.get("owner") == null else "Helm occupied")
+			first += "    ·    Controls neutral" if _snapshot.get("neutral_ready", false) else "    ·    Drive safe"
+			second = "Helm steers the ship. Arming lets the drive respond to your controls."
+		"M0.2", "M0.3":
+			var omega: Array = _snapshot.get("omega_body_rad_s", [0.0, 0.0, 0.0])
+			first = "%s    Turning %.1f°/s    Attitude hold %s" % [heading, rad_to_deg(_to_vec3(omega).length()), "on" if _snapshot.get("sas_enabled", true) else "off"]
+			second = "The centre dot shows where the nose points." if gid == "M0.2" else "With hold on, releasing the controls stops the turn."
+		"M0.4":
+			first = "%s    Drift %.2f m/s    Main drive %.0f%%" % [heading, speed, thrust]
+			second = "A / D · Left / right     W / S · Forward / back     R / F · Up / down"
+			if _local.get("source") == "HOTAS":
+				second = "Use the translation stick to slide. Push the other way to slow down."
+		"M0.5", "M0.6", "M0.7":
+			first = "%s    Speed %.1f m/s    Main drive %.0f%%" % [heading, speed, thrust]
+			second = "Nose shows where you point. Travel shows where you move. The coral X shows where to brake."
+			if gid == "M0.5":
+				second = "Selected · %s    Tab · Change selection    N · Face selection    0 · Coast" % ReadoutLabels.text(selected_target_id)
+			elif gid == "M0.7":
+				second = "Buoy Alpha · %.0f m away    Selected · %s    Tab · Change selection" % [_snapshot.get("range_m", 0.0), ReadoutLabels.text(selected_target_id)]
+		"M0.8", "M0.11":
+			second = "Selected · %s     Tab · Change selection     X · Cancel assist" % ReadoutLabels.text(selected_target_id)
+		"M0.9":
+			second = "Drive %.1f K    Radiators %s    F6 · Engineering" % [_snapshot.get("drive_temp_k", 0.0), "extended" if _snapshot.get("radiator_deployed", false) else "retracted"]
+		"M0.10":
+			second = "Sensors · %s     F7 · Ops" % ReadoutLabels.text(_snapshot.get("sensor_mode"))
+	if _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+		second = "Assist · %s    %s    X · Take over" % [ReadoutLabels.text(_snapshot.assist_mode), ReadoutLabels.text(_snapshot.get("assist_phase"))]
+	return [first, second]
+
+
 func _draw_tactical_ribbon(view: Vector2, dashboard_y: float) -> void:
 	var r := Rect2(28.0, dashboard_y + 4.0, view.x - 56.0, 56.0)
 	_round_panel(r, PANEL, 8)
-	if str(_snapshot.get("fixture", "")) in ["tutorial_01", "shakedown_00"]:
-		_label("RANGE %.0f m   SPEED %.1f m/s   THRUST %.0f%%   ·   [V] HUD DETAILS   ·   CIC PANELS" % [
-			_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
-		], Vector2(44.0, dashboard_y + 20.0), 14, TEAL, true, view.x - 88.0)
-		var timing := ArrivalTiming.readings(_snapshot, bool(_local.get("online", false)) and not bool(_local.get("stale", true)))
-		if timing.eligible:
-			_label(timing.coast + " · " + timing.plan, Vector2(44.0, dashboard_y + 37.0), 10, TEAL, true, view.x - 88.0)
-			_label(timing.action, Vector2(44.0, dashboard_y + 51.0), 10, AMBER, true, view.x - 88.0)
+	if _training():
+		var shk := _shakedown_dict()
+		if _local.get("lesson_panel_open", false) and not shk.is_empty() and not shk.get("completed", false) and shk.get("mode") != "VETERAN":
+			_draw_shakedown_strip(view.x, shk)
+			return
+		var lines := _training_readings()
+		_lesson_line(lines[0], Vector2(44, dashboard_y + 26), view.x - 88, 15, TEAL)
+		_lesson_line(lines[1], Vector2(44, dashboard_y + 47), view.x - 88, 12, INK)
 		return
 	var deliv := float(_snapshot.get("delivered", 0.0)) * 100.0
 	var temp_k := float(_snapshot.get("drive_temp_k", 300.0))
@@ -175,6 +237,13 @@ func _draw_g_stress_vignette(view: Vector2) -> void:
 
 
 func _hud_blackout(view: Vector2, dashboard_y: float) -> void:
+	if not _shakedown_dict().is_empty():
+		var box_y := dashboard_y + 4.0
+		var lesson: Dictionary = _local.get("lesson", {})
+		_round_panel(Rect2(28, box_y, view.x - 56, 56), PANEL, 8)
+		_lesson_line("Training fault · Display offline. " + str(lesson.get("action", "Press F1 to open ShipOS.")), Vector2(44, box_y + 21), view.x - 88, 14, WARNING)
+		_lesson_line(str(lesson.get("check", "Type hud on and press Enter to restore the display.")), Vector2(44, box_y + 43), view.x - 88, 13, INK)
+		return
 	var box := Rect2(view.x * 0.5 - 290.0, view.y * 0.40, 580.0, 114.0)
 	_round_panel(box, PANEL, 12)
 	draw_rect(box, _remap_color(WARNING), false, 1.5)
@@ -188,7 +257,8 @@ func _hud_blackout(view: Vector2, dashboard_y: float) -> void:
 func _header(width: float) -> void:
 	var plaque := Rect2(28, 21, 184, 60)
 	_round_panel(plaque, AMBER, 18)
-	_label("FLIGHT LAB", Vector2(43, 43), 11, Color("23253c"), true)
+	var training := _training()
+	_label("FLIGHT TRAINING" if training else "FLIGHT LAB", Vector2(43, 43), 11, Color("23253c"), true)
 	var station := "TACTICAL" if _local.get("station") == "tactical" else "HELM"
 	_label(station, Vector2(42, 68), 26, Color("141829"))
 	var stale: bool = _local.stale
@@ -219,6 +289,9 @@ func _header(width: float) -> void:
 		if wo_cnt > 0:
 			cond_tag += " [WO:%d]" % wo_cnt
 	var marker := "%s  /  %s  /  %s%s%s" % [condition, role, state, seats_tag, cond_tag] if live or stale else condition
+	if training and live:
+		var seat := "Helm is yours" if "helm" in _snapshot.get("held_seats", []) else ("Helm open" if _snapshot.get("owner") == null else "Helm occupied")
+		marker = "%s  ·  %s" % [seat, "Drive armed" if armed else "Drive safe"]
 	var color := WARNING if stale else TEAL if live else AMBER
 	var size := _mono.get_string_size(marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
 	_round_panel(Rect2(width - size.x - 52.0, 22, size.x + 24.0, 34), PANEL, 12)
@@ -228,7 +301,7 @@ func _header(width: float) -> void:
 	if _snapshot.get("fleet_ids", []).size() > 1:
 		var ship_tag := "SHIP %s (%s) · " % [str(_snapshot.get("ship_id", "")), str(_snapshot.get("faction", "")).to_upper()]
 		action = ship_tag + action
-	if shk.is_empty():
+	if shk.is_empty() and (not training or not onboarding_tips):
 		var action_size := _mono.get_string_size(action, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 		_label(action, Vector2(maxf(229.0, width - action_size.x - 28.0), 75), 12, MUTED, true)
 	if _snapshot.get("finished", false):
@@ -237,9 +310,10 @@ func _header(width: float) -> void:
 		if not shk.is_empty():
 			var statuses: Dictionary = shk.get("statuses", {})
 			var passed := statuses.values().count("CERTIFIED")
-			banner = "SHAKEDOWN · %d OF 12 PASSED" % passed
-		var finish_x := width * 0.5 - 122.0
-		_round_panel(Rect2(finish_x, 97, 244, 34), TEAL, 12)
+			banner = "Shakedown · %d of %d passed" % [passed, shk.get("gate_count", 12)]
+		var banner_width := maxf(244.0, _mono.get_string_size(banner, HORIZONTAL_ALIGNMENT_LEFT, -1, roundi(15 * ui_font_scale)).x + 36.0)
+		var finish_x := (width - banner_width) * 0.5
+		_round_panel(Rect2(finish_x, 97, banner_width, 34), TEAL, 12)
 		_label(banner, Vector2(finish_x + 18, 120), 15, Color("102635"), true)
 		var debrief: Variant = _snapshot.get("debrief")
 		if debrief is Dictionary:
@@ -250,7 +324,8 @@ func _header(width: float) -> void:
 			]
 			_label(dtext, Vector2(width * 0.5 - 125.0, 148), 11, TEAL, true)
 	elif not shk.is_empty() and _snapshot.get("hud_bus_online", true) and str(shk.get("mode", "CADET")).to_upper() != "VETERAN":
-		_draw_shakedown_strip(width, shk)
+		if not _local.get("lesson_panel_open", false):
+			_draw_shakedown_strip(width, shk)
 	elif _snapshot.get("assist_mode", "MANUAL") != "MANUAL" and not (_snapshot.get("fixture") == "tutorial_01" and onboarding_tips):
 		var assist_label := "ASSIST · %s (%s) -> %s" % [
 			ReadoutLabels.text(_snapshot.get("assist_mode", "")),
@@ -345,6 +420,8 @@ func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
 func _sight(view: Vector2, dashboard_y: float) -> void:
 	var nose := view * 0.5
 	var tier := _hud_tier()
+	var training := _training()
+	var shk := _shakedown_dict()
 	if tier < 1:
 		draw_arc(nose, 8.0, 0.0, TAU, 24, Color(0.55, 0.65, 0.78, 0.25), 1.0, true)
 		draw_circle(nose, 2.0, Color(0.85, 0.88, 0.94, 0.55), true, -1, true)
@@ -377,14 +454,16 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var gravs: Array = _snapshot.get("gravity_sources", [])
 	var pad_l := 258.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
-	var marker_bounds := Rect2(pad_l, 128, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - 150))
+	var marker_top := 128.0 if shk.is_empty() else 204.0
+	var marker_bounds := Rect2(pad_l, marker_top, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - marker_top - 22.0))
 	var beacon: Vector3 = _pose.beacon - _pose.position
 	if tier >= 3 and not beacon.is_zero_approx():
 		var target := _project(beacon, marker_bounds, nose)
-		_marker(target, AMBER, "BEACON", false)
+		var destination := ReadoutLabels.text(_snapshot.get("beacon_id")) if not shk.is_empty() else "BEACON"
+		_marker(target, AMBER, destination, false)
 	var vel_vec: Vector3 = _pose.relative_velocity
-	var vel_label := "REL VEL"
-	var retro_label := "RETRO FLIP"
+	var vel_label := "Travel" if training else "REL VEL"
+	var retro_label := "Brake" if training else "RETRO FLIP"
 	if orbit_frame == "SECTOR_INERTIAL":
 		vel_vec = _sim_to_godot_vec(ship_vel)
 		vel_label = "SEC VEL"
@@ -412,35 +491,41 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			var retro := _project(-vel_vec, marker_bounds, nose)
 			var ret_cap := "Ready to brake %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
 			_marker(retro, WARNING, ret_cap, true, "retrograde", ret_locked)
-	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0:
+	if _snapshot.get("berth_id") != null and _snapshot.get("range_m", 9999.0) <= 150.0 and (shk.is_empty() or shk.get("gate_id") == "M0.11"):
 		var dm: Dictionary = _snapshot.get("dock_metrics", {})
-		var ok := bool(dm.get("corridor_ok", false))
+		var ok: bool = dm.get("corridor_ok", false) and _local.get("online", false) and not _local.get("stale", true)
 		var box_color := TEAL if ok else AMBER
 		draw_rect(Rect2(nose - Vector2(36, 36), Vector2(72, 72)), box_color, false, 1.5)
 		var lat := clampf(float(dm.get("lateral_m", 0.0)) * 8.0, -30.0, 30.0)
 		draw_circle(nose + Vector2(lat, 0.0), 4.0, box_color)
-		_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
+		if shk.is_empty():
+			_label("CORRIDOR OK · L TO LATCH" if ok else "ALIGN DOCK COLLAR", nose + Vector2(-78, -46), 11, box_color, true)
 	var tracks: Dictionary = _snapshot.get("tracks", {})
 	var bore_id := str(_snapshot.get("boresight_target_id", "")) if _snapshot.get("boresight_target_id") != null else ""
 	var beacon_id := str(_snapshot.get("beacon_id", ""))
 	var lost_x := 258.0 if view.x >= 1100.0 else 140.0
-	var lost_y := 228.0 if not _shakedown_dict().is_empty() else 196.0
+	var lost_y := 284.0 if not shk.is_empty() else 196.0
 	if tier >= 4:
 		for tid in tracks:
 			var tr: Dictionary = tracks[tid]
 			var kind := str(tr.get("kind", ""))
+			if not shk.is_empty() and str(tid) == beacon_id:
+				continue # The lesson destination already has a labelled marker.
+			var contact := ReadoutLabels.text(tid) if training else str(tid).to_upper()
 			if kind in ["ship", "hostile", "salvage", "berth"]:
 				if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
 					if (kind in ["ship", "hostile", "salvage"]) and lost_y <= 290.0:
 						var bu: Array = tr.bearing_unit
 						var brg_deg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
 						var bcol := WARNING if (tr.get("hostile", false) or str(tr.get("emission_band", "")) == "TORCH") else AMBER
-						_label("%s BRG %03d° (%s)" % [str(tid).to_upper(), brg_deg, str(tr.get("emission_band", "IR"))], Vector2(lost_x, lost_y), 11, bcol, true)
+						var bearing := "%s · bearing %03d°" % [contact, brg_deg] if training else "%s BRG %03d° (%s)" % [contact, brg_deg, str(tr.get("emission_band", "IR"))]
+						_label(bearing, Vector2(lost_x, lost_y), 11, bcol, true)
 						lost_y += 15.0
 				elif tr.get("lost", false):
 					var is_occ := bool(tr.get("occluded", false))
 					if (kind in ["ship", "hostile"] or is_occ) and lost_y <= 290.0:
-						_label("%s %s" % [str(tid).to_upper(), "LOS OCCLUDED" if is_occ else "TRACK LOST"], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)
+						var lost := ("out of sight" if is_occ else "signal lost") if training else ("LOS OCCLUDED" if is_occ else "TRACK LOST")
+						_label("%s %s" % [contact, lost], Vector2(lost_x, lost_y), 11, AMBER if is_occ else WARNING, true)
 						lost_y += 15.0
 				else:
 					if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
@@ -453,7 +538,8 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 						var qual := str(tr.get("lock_quality", "LOCKED"))
 						var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
 						var prefix := "* " if str(tid) == selected_target_id else ""
-						_marker(tproj, col, "%s%s [%s]" % [prefix, str(tid).to_upper(), qual], false)
+						var caption := prefix + contact if training else "%s%s [%s]" % [prefix, contact, qual]
+						_marker(tproj, col, caption, false)
 						if str(tid) == selected_target_id:
 							var at_pt: Vector2 = tproj.at
 							if not tproj.edge:
@@ -491,11 +577,13 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					if not cproj.behind and not cproj.edge:
 						draw_circle(cproj.at, 4.0, AMBER)
 	if declutter_mode != "MINIMAL":
-		if tier >= 3:
+		if tier >= 3 and not (training and declutter_mode == "TACTICAL" and shk.get("gate_id") in ["M0.5", "M0.6"]):
 			_draw_flip_burn_banner(view, nose)
 			_draw_braking_ladder(view, nose)
 		if tier >= 4:
-			_draw_target_cpa(view, ship_pos, ship_vel, tracks)
+			var details := _contact_detail_rect(view)
+			if details.has_area():
+				_draw_target_cpa(details, ship_pos, ship_vel, tracks)
 			_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
 	if tier >= 3 and (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
@@ -582,6 +670,8 @@ func _fmt_dist_compact(m: float) -> String:
 
 
 func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
+	if _training() and declutter_mode == "TACTICAL":
+		return
 	# Sprint 46 (ADR-050): High-visibility Tail-First / Flip-and-Burn HUD banner fed by Python nav_guidance
 	var ng_v: Variant = _snapshot.get("nav_guidance")
 	if not (ng_v is Dictionary):
@@ -712,6 +802,12 @@ func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
 	draw_line(Vector2(bar_x - 4.0, stop_y), Vector2(bar_x + bar_w + 4.0, stop_y), _remap_color(fill_col), 1.6)
 
 	var lx := bar_x - 86.0
+	if _training():
+		lesson_markers["braking_ladder"] = Rect2(lx - 8, bar_y - 8, 116, bar_h + 28)
+		_label("Range %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 11.0), 10, INK, true)
+		_label("Stop %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y + 4.0, bar_y + 26.0, bar_y + bar_h - 14.0)), 10, fill_col, true)
+		_label("Room %s" % _fmt_dist_compact(margin), Vector2(lx, bar_y + bar_h + 14.0), 10, fill_col, true)
+		return
 	_label("RNG %s" % _fmt_dist_compact(range_m), Vector2(lx, bar_y + 11.0), 10, INK, true)
 	_label("STOP %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y + 4.0, bar_y + 26.0, bar_y + bar_h - 14.0)), 10, fill_col, true)
 	var mrg_sign := "+" if margin >= 0.0 else ""
@@ -765,6 +861,20 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 				_label("FLIP", fpr.at + Vector2(9, 4), 9, AMBER, true)
 
 
+func _alert_caption(alert: Dictionary) -> String:
+	var message := str(alert["text"]) if alert.has("text") else ReadoutLabels.text(alert.get("code", "Alert"))
+	if _training():
+		match alert.get("code"):
+			"sensor_ping":
+				message = "Lidar scan sent"
+			"hud_restored":
+				message = "Flight display restored"
+			"SHK_HUD_TRIP":
+				message = "Flight display lost power"
+		return "%s   [;] Dismiss" % message
+	return "[!] %s ([;] ACK)" % message
+
+
 func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
 	var origin := LayoutRails.alert_origin(view, not _shakedown_dict().is_empty(), _local.get("orientation_inset_rect", Rect2()))
 	var x_in := origin.x
@@ -774,6 +884,8 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		var unread: Array = []
 		for a in alerts:
 			if a is Dictionary and not bool(a.get("acked", false)):
+				if _training() and a.get("code") == "SHK_HUD_TRIP" and _snapshot.get("hud_bus_online", false):
+					continue # A restored display keeps the event in history, without repeating the recovery instruction.
 				unread.push_back(a)
 		var shown := mini(unread.size(), 2)
 		for i in range(shown):
@@ -781,7 +893,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var sev := str(al.get("severity", "INFO")).to_upper()
 			var col := WARNING if sev in ["WARNING", "CRITICAL", "ERROR"] else AMBER
 			_round_panel(Rect2(x_in, y_al, 310, 22), PANEL, 6)
-			_label("[!] %s ([;] ACK)" % (str(al["text"]) if al.has("text") else ReadoutLabels.text(al.get("code", "Alert"))), Vector2(x_in + 8, y_al + 15), 10, col, true, 294)
+			_label(_alert_caption(al), Vector2(x_in + 8, y_al + 15), 10, col, true, 294)
 			y_al += 26.0
 	var dom := _dominant_gravity_source(ship_pos, gravs)
 	if not dom.is_empty():
@@ -792,10 +904,13 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		if r_m <= rad_m * 1.35 and r_v.dot(ship_vel) < -2.0:
 			_round_panel(Rect2(x_in, y_al, 260, 22), PANEL, 6)
 			_label("LOW ALT %.0fm · RADIAL SINK" % maxf(0.0, r_m - rad_m), Vector2(x_in + 8, y_al + 15), 10, WARNING, true, 244)
+	var details := _contact_detail_rect(view)
+	if not details.has_area():
+		return
 	var subs: Variant = _snapshot.get("subsystems")
 	if subs is Dictionary and not subs.is_empty():
-		var bx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
-		var by := 196.0 if view.x >= 1100.0 else 162.0
+		var bx := details.position.x
+		var by := details.end.y + (6.0 if view.x >= 1100.0 else 8.0)
 		_round_panel(Rect2(bx, by, 246.0, 24.0), PANEL, 6)
 		var pairs := [["drive_a", "DA"], ["drive_b", "DB"], ["reactor", "RC"], ["radiators", "RD"], ["sensors", "SN"], ["pd_turret", "PD"], ["rcs_quad", "CS"], ["optics_cam", "OP"]]
 		var cx := bx + 8.0
@@ -844,7 +959,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			_label(" · ".join(ew_parts), Vector2(bx + 8.0, py + 14.0), 10, ew_col, true, 230.0)
 
 
-func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
+func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
 	var tid := selected_target_id
 	var ng_v: Variant = _snapshot.get("nav_guidance")
 	var threats: Array = ng_v.get("cpa_threats", []) if (ng_v is Dictionary and ng_v.get("cpa_threats") is Array) else []
@@ -875,13 +990,15 @@ func _draw_target_cpa(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, track
 	var t_cpa := float(matched_cpa.get("t_cpa_s", clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0))
 	var d_cpa := float(matched_cpa.get("cpa_m", (rel_p + rel_v * t_cpa).length()))
 	var risk := str(matched_cpa.get("risk", "CRITICAL" if (d_cpa <= 150.0 and t_cpa <= 60.0) else ("CAUTION" if d_cpa <= 400.0 else "LOW")))
-	var cx := (view.x - 570.0) if view.x >= 1100.0 else (view.x - 274.0)
-	var cy := 128.0 if view.x >= 1100.0 else 92.0
-	var box := Rect2(cx, cy, 246.0, 62.0)
 	_round_panel(box, PANEL, 10)
 	if risk == "CRITICAL":
 		draw_rect(box, _remap_color(ALERT_RED), false, 1.5)
 	var col := WARNING if tr.get("hostile", false) else TEAL
+	if _training():
+		_label("%s · %s" % [ReadoutLabels.text(tid), _fmt_dist_compact(dist_m)], box.position + Vector2(10, 20), 11, col, true, 228)
+		_label("Relative %.1f · Closing %+.1f m/s" % [v_rel, cls], box.position + Vector2(10, 37), 10, INK, true, 228)
+		_label("Nearest pass %.0f m in %.0f s" % [d_cpa, t_cpa], box.position + Vector2(10, 52), 10, WARNING if risk == "CRITICAL" else LAVENDER, true, 228)
+		return
 	_label("TGT %s · %s" % [tid.to_upper(), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m],
 		box.position + Vector2(10, 20), 11, col, true, 228)
 	_label("VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls], box.position + Vector2(10, 37), 10, INK, true, 228)
@@ -1041,7 +1158,7 @@ func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, 
 	else:
 		_line([at - Vector2(size, 0), at - Vector2(0, size), at + Vector2(size, 0),
 			at + Vector2(0, size), at - Vector2(size, 0)], color, 1.4)
-	var label_text := caption + (" · AFT" if marker.behind else "")
+	var label_text := caption + ((" · behind" if _training() else " · AFT") if marker.behind else "")
 	var label_size := _mono.get_string_size(label_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	var label_at := at + Vector2(-label_size.x - 24, 5) if velocity else at + Vector2(24, 5)
 	if effective_style == "retrograde" and locked and not marker.edge and not marker.behind:
@@ -1050,6 +1167,8 @@ func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, 
 		label_at.x = at.x - label_size.x - 24
 	if label_at.x < 35.0:
 		label_at.x = at.x + 24
+	if _training() and style == "prograde":
+		lesson_markers["prograde_retro"] = Rect2(at - Vector2(24, 24), Vector2(48, 48)).merge(Rect2(label_at - Vector2(4, 12), label_size + Vector2(8, 0)))
 	var cap_col := EMERALD if (effective_style == "retrograde" and locked and not marker.edge and not marker.behind) else color
 	_round_panel(Rect2(label_at.x - 4, label_at.y - 12, label_size.x + 8, 16), PANEL, 4)
 	_label(label_text, label_at, 12, cap_col, true)
@@ -1170,17 +1289,29 @@ func _motion_panel(at: Vector2, width: float) -> void:
 
 
 func _tutorial_stage() -> Dictionary:
+	if _local.get("stale", false) or not _local.get("online", true):
+		return {"step": "1/5", "keys": [], "hotas": "Hands clear", "text": "Wait for live readings before flying."}
+	if _local.get("shipos", false):
+		return {"step": "1/5", "keys": ["F1"], "hotas": "", "text": "Close ShipOS to return to the flight controls."}
+	if _local.get("cut_pending", false):
+		return {"step": "2/5", "keys": [], "hotas": "Throttle idle", "text": "Wait for the drive to cut. Release the controls."}
 	if _snapshot.get("owner") == null:
-		return {"step": "1/5", "keys": ["ENTER"], "hotas": "Centre sticks", "text": "Claim Helm. Wait for the arm prompt."}
+		return {"step": "1/5", "keys": ["ENTER"], "hotas": "Centre sticks", "text": "Take the helm. Look for ‘Helm is yours’."}
+	if _snapshot.has("held_seats") and "helm" not in _snapshot.held_seats:
+		return {"step": "1/5", "keys": [], "hotas": "Hands clear", "text": "Another pilot has the helm. Wait for release."}
 	if not _snapshot.get("armed", false):
-		return {"step": "2/5", "keys": ["ENTER"], "hotas": "Throttle idle", "text": "Release the controls, then arm."}
+		if not _snapshot.get("neutral_ready", false) or not _local.get("neutral", true):
+			return {"step": "2/5", "keys": [], "hotas": "Throttle idle", "text": "Release the flight controls. Wait for the arm prompt."}
+		return {"step": "2/5", "keys": ["ENTER"], "hotas": "Throttle idle", "text": "Arm the drive. Look for ‘Drive armed’."}
 	var distance := float(_snapshot.get("range_m", 600.0))
 	var speed := float(_snapshot.get("speed_mps", 0.0))
 	var closing := float(_snapshot.get("closing_mps", 0.0))
 	if distance <= 25.0 and speed < 0.5:
 		return {"step": "5/5", "keys": ["0"], "hotas": "Throttle idle", "text": "Hold here for 2 s. Wait for Approach Complete."}
-	if _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+	if _snapshot.get("assist_mode") == "GOTO_TARGET":
 		return {"step": "4/5", "keys": ["X"], "hotas": "Hands clear", "text": "Assist is flying the approach. Press X to take over."}
+	if _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
+		return {"step": "4/5", "keys": ["X"], "hotas": "Hands clear", "text": "%s assist is on. Press X to take over." % ReadoutLabels.text(_snapshot.assist_mode)}
 	if distance > 25.0 and speed < 0.5:
 		return {"step": "3/5", "keys": ["G"], "hotas": "Or fly manually", "text": "Start the beacon approach. Watch the range fall."}
 	if closing < -0.1:
@@ -1199,7 +1330,7 @@ func _draw_tutorial_callout(width: float) -> void:
 	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.005)
 	var step_txt := "STEP %s" % str(st["step"])
 	var main_txt := str(st["text"])
-	var hotas_txt := "VKB: %s" % str(st["hotas"])
+	var hotas_txt := str(st["hotas"]) if _local.get("source") == "HOTAS" else ""
 
 	var pill_w := 62.0 + _mono.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + _mono.get_string_size(hotas_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 36.0
 	for k in keys:
@@ -1223,101 +1354,66 @@ func _draw_tutorial_callout(width: float) -> void:
 		_label(kt, Vector2(x + 6.0, by + 19.0), 10, AMBER, true)
 		x += kw + 6.0
 	_label(main_txt, Vector2(x + 2.0, by + 19.0), 11, INK, true)
+	if hotas_txt.is_empty():
+		return
 	x += _mono.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 14.0
 	var hw := _mono.get_string_size(hotas_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 12.0
 	_round_panel(Rect2(x, by + 5.0, hw, 20.0), Color(0.12, 0.14, 0.28, 0.92), 4)
 	_label(hotas_txt, Vector2(x + 6.0, by + 19.0), 10, LAVENDER, true)
 
 
+func _lesson_line(text: String, pos: Vector2, max_width: float, points: int, color: Color) -> void:
+	# Keep the instruction intact on the narrow rail, including at larger UI scales.
+	var sz := roundi(points * ui_font_scale)
+	while sz > 11 and _mono.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x > max_width:
+		sz -= 1
+	draw_string(_mono, pos, text, HORIZONTAL_ALIGNMENT_LEFT, max_width, sz, _remap_color(color))
+
+
 func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
-	# Sprint 48 (ADR-052): Mission 0 Commissioning Progress Strip (M0.1..M0.12) + Reactive Coaching Toast
-	var strip_w := clampf(width - 660.0, 560.0, 740.0)
-	var bx := (width - strip_w) * 0.5
-	var by := 96.0
-	var bh := 64.0
-	var box := Rect2(bx, by, strip_w, bh)
-	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.0055)
-	_round_panel(box, PANEL, 8)
-	var border_col := _remap_color(TEAL).lerp(_remap_color(AMBER), pulse * 0.45)
-	draw_rect(box, Color(border_col.r, border_col.g, border_col.b, 0.78), false, 1.4)
-
-	# Row 1: 12 compact gate certification badges + HUD TIER / MODE badge
-	var statuses: Dictionary = shk.get("statuses", {}) if shk.get("statuses") is Dictionary else {}
-	var active_gid := str(shk.get("gate_id", "M0.1"))
-	var tier := _hud_tier()
-	var mode_s := str(shk.get("mode", "CADET")).to_upper()
-	var badge_x := bx + 10.0
-	var badge_y := by + 6.0
-	var badge_w := 30.0
-	for i in range(1, 13):
-		var gid := "M0.%d" % i
-		var st := str(statuses.get(gid, "PENDING"))
-		var is_act := (gid == active_gid)
-		var bg := Color(0.08, 0.12, 0.20, 0.78)
-		var fg := MUTED
-		var mark := "%02d" % i
-		if st == "CERTIFIED":
-			bg = Color(0.08, 0.28, 0.20, 0.92)
-			fg = EMERALD
-			mark = "✓%d" % i
-		elif st == "SKIPPED":
-			bg = Color(0.14, 0.16, 0.24, 0.85)
-			fg = LAVENDER
-			mark = "»%d" % i
-		elif is_act or st == "ACTIVE":
-			bg = Color(0.26, 0.18, 0.08, 0.95)
-			fg = AMBER
-			mark = "●%d" % i
-		var br := Rect2(badge_x, badge_y, badge_w, 15.0)
-		_round_panel(br, bg, 3)
-		if is_act:
-			draw_rect(br, _remap_color(AMBER), false, 1.0)
-		_label(mark, Vector2(badge_x + 4.0, badge_y + 11.0), 9, fg, true)
-		badge_x += badge_w + 2.5
-
-	var tier_txt := "Instruments %d/5 · %s" % [tier, ReadoutLabels.text(mode_s)]
-	var tw := _mono.get_string_size(tier_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-	_round_panel(Rect2(box.end.x - tw - 18.0, badge_y, tw + 10.0, 15.0), Color(0.09, 0.16, 0.26, 0.92), 3)
-	_label(tier_txt, Vector2(box.end.x - tw - 13.0, badge_y + 11.0), 9, TEAL, true)
-
-	# Progress track bar
-	var prog := clampf(float(shk.get("progress", 0.0)), 0.0, 1.0)
-	var bar_r := Rect2(bx + 10.0, by + 24.0, strip_w - 20.0, 3.0)
-	draw_rect(bar_r, Color(0.12, 0.18, 0.28, 0.85), true)
-	if prog > 0.005:
-		draw_rect(Rect2(bar_r.position, Vector2(bar_r.size.x * prog, bar_r.size.y)), _remap_color(EMERALD if prog >= 0.95 else TEAL), true)
-
-	# Row 2: Gate title + live telemetry progress detail
-	var gtitle := str(shk.get("gate_title", ""))
+	var lesson: Dictionary = _local.get("lesson", {})
 	var detail := str(shk.get("progress_detail", ""))
-	var assist_m := str(_snapshot.get("assist_mode", "MANUAL"))
-	if assist_m != "MANUAL":
-		detail = "%s · %s" % [ReadoutLabels.text(assist_m), detail]
-	var det_w := minf(strip_w * 0.50, _mono.get_string_size(detail, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 6.0)
-	_label(gtitle, Vector2(bx + 10.0, by + 40.0), 11, INK, true, strip_w - det_w - 26.0)
-	_label(detail, Vector2(box.end.x - det_w - 10.0, by + 40.0), 10, TEAL, true, det_w)
+	var guide: Dictionary = shk.get("guide", {})
+	var action := str(lesson.get("action", guide.get("action_hotas" if _local.source == "HOTAS" else "action_kb", "")))
+	var feedback := str(_local.get("lesson_feedback", ""))
+	var coach: Variant = shk.get("coaching")
+	if feedback.is_empty() and not lesson.get("blocked", false) and coach is Dictionary and coach.get("severity") in ["WARNING", "CAUTION"] and _snapshot.get("assist_mode") != "KILL_VELOCITY":
+		feedback = str(coach.get("text", ""))
+	if lesson.get("blocked", false):
+		detail = str(lesson.get("check", ""))
+	if _local.get("lesson_panel_open", false) and declutter_mode == "TACTICAL":
+		# The open station covers the upper strip. Use the same two lines on the clear dashboard.
+		var dash_y := get_viewport_rect().size.y - LayoutRails.dashboard_height_for(get_viewport_rect().size, declutter_mode) - 26.0
+		_lesson_line(action, Vector2(44, dash_y + 25), width - 88, 15, AMBER)
+		_lesson_line(feedback if feedback else detail, Vector2(44, dash_y + 46), width - 88, 12, TEAL)
+		return
 
-	# Row 3: Contextual action line (auto-switched for HOTAS vs Keyboard)
-	var guide: Dictionary = shk.get("guide", {}) if shk.get("guide") is Dictionary else {}
-	var act_txt := str(guide.get("action_hotas" if _local.source == "HOTAS" else "action_kb", ""))
-	if not act_txt.is_empty():
-		var prefix := ""
-		_label(prefix + act_txt, Vector2(bx + 10.0, by + 56.0), 10, AMBER, true, strip_w - 20.0)
-
-	# Reactive Coaching Toast cleanly beneath the Shakedown Controls Bar (y = 192)
-	var coach_v: Variant = shk.get("coaching")
-	if coach_v is Dictionary:
-		var coach: Dictionary = coach_v
-		var sev := str(coach.get("severity", "INFO")).to_upper()
-		var ctxt := str(coach.get("text", ""))
-		var ccol := ALERT_RED if sev == "CRITICAL" else (WARNING if sev in ["WARNING", "CAUTION"] else TEAL)
-		var cw := minf(strip_w, _mono.get_string_size(ctxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 28.0)
-		var cx := (width - cw) * 0.5
-		var cy := 192.0
-		var cbox := Rect2(cx, cy, cw, 24.0)
-		_round_panel(cbox, Color(0.06, 0.04, 0.05, 0.92) if sev != "INFO" else PANEL, 6)
-		draw_rect(cbox, _remap_color(ccol), false, 1.4)
-		_label(ctxt, Vector2(cx + 12.0, cy + 16.0), 10, ccol, true, cw - 24.0)
+	var strip_w := clampf(width - 660.0, 560.0, 740.0)
+	var left := (width - strip_w) * 0.5
+	var inset: Rect2 = _local.get("orientation_inset_rect", Rect2())
+	if inset.has_area() and inset.position.x < left and inset.end.y > 96.0:
+		var shift := maxf(0.0, inset.end.x + 10.0 - left)
+		left += shift
+		strip_w -= shift
+	var box := Rect2(left, 96, strip_w, 64)
+	_round_panel(box, PANEL, 8)
+	var statuses: Dictionary = shk.get("statuses", {})
+	var count := int(shk.get("gate_count", 12))
+	var index := int(shk.get("gate_index", 0))
+	var title := "Lesson %d of %d  ·  %s" % [index + 1, count, str(shk.get("gate_title", ""))]
+	_lesson_line(title, box.position + Vector2(12, 17), strip_w - 188, 12, INK)
+	# Each segment keeps its own result. Only the active segment shows partial progress.
+	for i in range(count):
+		var status := str(statuses.get("M0.%d" % (i + 1), "PENDING"))
+		var mark := Rect2(box.end.x - 12 - (count - i) * 14, box.position.y + 10, 11, 5)
+		var base := EMERALD if status == "CERTIFIED" else (LAVENDER if status == "SKIPPED" else APERTURE)
+		draw_rect(mark, _remap_color(base))
+		if i == index:
+			draw_rect(mark.grow(1.0), _remap_color(AMBER), false)
+			mark.size.x *= clampf(float(shk.get("progress", 0.0)), 0.0, 1.0)
+			draw_rect(mark, _remap_color(AMBER))
+	_lesson_line(action, box.position + Vector2(12, 39), strip_w - 24, 15, AMBER)
+	_lesson_line(feedback if feedback else detail, box.position + Vector2(12, 56), strip_w - 24, 12, WARNING if feedback else TEAL)
 
 
 func _control_panel(at: Vector2, width: float) -> void:
@@ -1353,8 +1449,15 @@ func _control_panel(at: Vector2, width: float) -> void:
 
 func _footer(view: Vector2) -> void:
 	var base := view.y - 10.0
-	_label("ESC MENU   ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET",
-		Vector2(30, base), 11, MUTED, true, view.x - 360)
+	var keys := "ESC MENU   ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET"
+	if _training():
+		keys = "Esc · Menu    Space · Cut drive    V · Display detail    ? · Explain instruments    F5 · Restart"
+	var lesson: Dictionary = _local.get("lesson", {})
+	if _local.get("lesson_panel_open", false) and declutter_mode != "TACTICAL" and not lesson.is_empty() and _snapshot.get("hud_bus_online", true) and not _snapshot.get("finished", false) and _shakedown_dict().get("mode") != "VETERAN":
+		# Full and minimal modes have no spare ribbon. Keep the action clear of station drawers.
+		_lesson_line(lesson.action, Vector2(30, base), view.x - 360, 13, AMBER)
+	else:
+		_label(keys, Vector2(30, base), 11, MUTED, true, view.x - 360)
 	var hull_s := ""
 	var hid := str(_snapshot.get("hull_id", ""))
 	var lid := str(_snapshot.get("loadout_id", "standard"))

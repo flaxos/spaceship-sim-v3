@@ -1486,8 +1486,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 		s47["hull_id"] = hid47
 		pip47.update_state(s47, true)
 		_check(pip47._hull_id == hid47, "OrientationGhostPiP builds silhouette for hull %s" % hid47)
-	_check(pip47._badge_lbl.text == "RET LOCK" and pip47._label_tips.size() >= 3,
-		"OrientationGhostPiP shows RET LOCK badge and NOSE/TRV/BRK 3D tips during tail-first braking")
+	_check(pip47._badge_lbl.text == "Facing back" and pip47._label_tips.size() >= 3 and pip47._label_tips[1].text == "TRAVEL",
+		"First Flight distinguishes the nose from travel during tail-first braking")
 	_check(pip47.should_be_visible("FULL", false, true) and not pip47.should_be_visible("FULL", true, true) and not pip47.should_be_visible("MINIMAL", false, true),
 		"OrientationGhostPiP respects fullscreen Holotable and MINIMAL HUD visibility rules")
 	_check(pip47.cycle_display_mode() == "AUTO" and pip47.should_be_visible("FULL", false, true),

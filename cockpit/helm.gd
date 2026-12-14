@@ -18,6 +18,8 @@ const DockingScope = preload("res://docking_scope.gd")
 const OrientationGhostPiP = preload("res://orientation_ghost_pip.gd")
 const CicHolotableOverlay = preload("res://cic_holotable_overlay.gd")
 const ContextualGuide = preload("res://contextual_guide.gd")
+const TrainingGuidance = preload("res://training_guidance.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
@@ -82,6 +84,9 @@ var _wait_for_cut := false
 var _key_id := 0
 var _notice := ""
 var _notice_until_us := 0
+var _lesson_feedback := ""
+var _lesson_feedback_until_us := 0
+var _feedback_gate := ""
 var _station := "helm"
 var _token := ""
 var _target_ship := ""
@@ -93,6 +98,9 @@ var _freelook_dragging := false
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
 	var options := _command_line()
+	if DisplayServer.get_name() == "headless" and options.has("key-script"):
+		# Headless Godot can supply a 64×64 dummy window even with --resolution.
+		get_window().size = get_window().size.max(get_window().content_scale_size)
 	if options.has("error"):
 		push_error(options.error)
 		get_tree().quit(2)
@@ -362,6 +370,13 @@ func _ready() -> void:
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
+		btn.tooltip_text = {
+			"cic": "Navigation panels [F11]", "holo": "3D map", "pip": "Nose and travel inset",
+			"eng": "Engineering [F6]", "ops": "Operations [F7]", "cmd": "Command [F12]",
+			"comms": "Communications", "lobby": "Crew lobby", "shipos": "ShipOS terminal [F1]",
+			"hotas": "Stick settings [F8]", "shutter": "Bridge shutters", "wall": "Camera wall",
+			"cam": "Change camera [C]", "hud": "Change display detail [V]", "inspect": "Explain an instrument [?]",
+		}.get(pair[1], pair[0])
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_font_size_override("font_size", 10)
 		var ic := ExpanseTheme.icon(str(pair[2]), 0.58)
@@ -391,28 +406,31 @@ func _ready() -> void:
 	_shakedown_bar.add_theme_constant_override("separation", 6)
 	_shakedown_bar.theme = ExpanseTheme.build_theme()
 	_shakedown_cal_btn = Button.new()
-	_shakedown_cal_btn.text = "ACK OPTICS CAL"
+	_shakedown_cal_btn.text = "Check display"
 	_shakedown_cal_btn.focus_mode = Control.FOCUS_NONE
 	_shakedown_cal_btn.add_theme_font_size_override("font_size", 10)
 	_shakedown_cal_btn.add_theme_color_override("font_color", Color("62f5a8"))
 	_shakedown_cal_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "ack_cal"}, _key_id))
 	_shakedown_bar.add_child(_shakedown_cal_btn)
 	var skip_btn := Button.new()
-	skip_btn.text = "SKIP GATE"
+	skip_btn.text = "Skip lesson"
+	skip_btn.tooltip_text = "Move on without marking this lesson as passed."
 	skip_btn.focus_mode = Control.FOCUS_NONE
 	skip_btn.add_theme_font_size_override("font_size", 10)
 	skip_btn.add_theme_color_override("font_color", Color("ffb275"))
 	skip_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "skip_gate"}, _key_id))
 	_shakedown_bar.add_child(skip_btn)
 	var replay_btn := Button.new()
-	replay_btn.text = "REPLAY GATE"
+	replay_btn.text = "Retry lesson"
+	replay_btn.tooltip_text = "Restart this lesson from your current position and speed."
 	replay_btn.focus_mode = Control.FOCUS_NONE
 	replay_btn.add_theme_font_size_override("font_size", 10)
 	replay_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	replay_btn.pressed.connect(func() -> void: _send("shakedown", {"action": "replay_gate"}, _key_id))
 	_shakedown_bar.add_child(replay_btn)
 	_shakedown_mode_btn = Button.new()
-	_shakedown_mode_btn.text = "MODE: CADET"
+	_shakedown_mode_btn.text = "Cadet"
+	_shakedown_mode_btn.tooltip_text = "Cadet introduces instruments gradually. Qualified shows all instruments. Veteran hides lessons."
 	_shakedown_mode_btn.focus_mode = Control.FOCUS_NONE
 	_shakedown_mode_btn.add_theme_font_size_override("font_size", 10)
 	_shakedown_mode_btn.add_theme_color_override("font_color", Color("b3a1de"))
@@ -625,6 +643,7 @@ func _process(_delta: float) -> void:
 	var pose_time := now
 	if _stale or not _link.online:
 		pose_time = _buffer.received_us + SnapshotBuffer.STALE_US
+	var lesson := _training_prompt(now, active_tgt)
 	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
 		"online": _link.online and not _buffer.latest.is_empty(),
 		"stale": _stale,
@@ -632,6 +651,10 @@ func _process(_delta: float) -> void:
 		"orientation_inset_rect": _orientation_pip.get_global_rect() if _orientation_pip.visible else Rect2(),
 		"tactical_drawer_x": _tactical.position.x if _station == "helm" and _tactical.visible else -1.0,
 		"action": _next_action(now),
+		"lesson": lesson,
+		"lesson_feedback": _lesson_feedback if now < _lesson_feedback_until_us else "",
+		"lesson_panel_open": _engineering.visible or _ops.visible or _shipos.visible,
+		"neutral": _pilot.can_recover(), "cut_pending": _wait_for_cut, "shipos": _shipos.visible,
 		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
 		"demand": _pilot.demand(),
 		"mapping": _pilot.mapping_label(),
@@ -652,7 +675,7 @@ func _process(_delta: float) -> void:
 		_lobby.update_state(_buffer.latest)
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
-	_sync_cic_panels()
+	_sync_cic_panels(lesson)
 	if _calibration != null and _calibration.visible:
 		_calibration.refresh()
 	if _key_script != null:
@@ -663,6 +686,9 @@ func _process(_delta: float) -> void:
 		state["menu_visible"] = false
 		state["pause_visible"] = _pause_menu != null and _pause_menu.visible
 		state["camera_mode"] = _view.camera_mode
+		if not lesson.is_empty():
+			state["lesson_action"] = lesson.action
+			state["lesson_selected"] = active_tgt
 		state["orbit_frame"] = _view.instruments.orbit_frame
 		var exercise: Dictionary = _buffer.latest.get("tactical", {})
 		state["tactical_step"] = exercise.get("step", 0)
@@ -784,9 +810,8 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F11:
-			_cic_panels_enabled = not _cic_panels_enabled
-			_sync_cic_panels()
-			_notify("CIC PANELS: %s" % ("ON" if _cic_panels_enabled else "OFF"), 1_000_000)
+			_handle_dock_action("cic")
+			_notify("Navigation panels %s" % ("on" if _cic_panels_enabled else "off"), 1_000_000)
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F3 and _link.version >= 2 and _link.online:
@@ -831,7 +856,7 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_TAB and _link.version >= 2 and not _buffer.latest.is_empty():
 			var new_tgt := _cycle_target()
 			if not new_tgt.is_empty():
-				_notify("TARGET: %s" % new_tgt.to_upper(), 1_400_000)
+				_notify("Selected · %s" % ReadoutLabels.text(new_tgt), 1_400_000)
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F9 and _link.version >= 2 and _link.online:
@@ -1217,7 +1242,12 @@ func _on_ack(ack: Dictionary) -> void:
 	if _shipos != null and ack.request_type == "phrase_draft" and ack.status == "denied":
 		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
 	if ack.status == "denied" and ack.request_type != "input":
-		_notify("%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")])
+		var reason := "%s · %s" % [ack.request_type.capitalize(), ack.reason.replace("_", " ")]
+		if _buffer.latest.has("shakedown"):
+			if ack.request_type == "dock_latch" and ack.reason == "outside_dock_corridor":
+				reason = DockingScope.latch_hint(_buffer.latest, _link.online and not _stale)
+			_lesson_notice(reason)
+		_notify(reason)
 
 
 func _on_display(snapshot: Dictionary) -> void:
@@ -1294,6 +1324,7 @@ func _apply_sortie_presentation() -> void:
 	if epoch.is_empty() or epoch == _presentation_epoch:
 		return
 	_presentation_epoch = epoch
+	_lesson_feedback_until_us = 0
 	var tutorial := str(_buffer.latest.get("fixture", "")) in ["tutorial_01", "shakedown_00"]
 	_cic_panels_enabled = not tutorial
 	_view.instruments.declutter_mode = "TACTICAL" if tutorial else "FULL"
@@ -1447,7 +1478,26 @@ func _restore_tactical_after_lobby() -> void:
 	_sync_cic_panels()
 
 
-func _sync_cic_panels() -> void:
+func _lesson_notice(message: String) -> void:
+	_lesson_feedback = message
+	_feedback_gate = str(_buffer.latest.get("shakedown", {}).get("gate_id", ""))
+	_lesson_feedback_until_us = Time.get_ticks_usec() + 3_000_000
+
+
+func _training_prompt(now: int, selected: String) -> Dictionary:
+	if not _buffer.latest.get("shakedown") is Dictionary:
+		return {}
+	if _feedback_gate != _buffer.latest.shakedown.get("gate_id", ""):
+		_lesson_feedback_until_us = 0
+	return TrainingGuidance.prompt(_buffer.latest, {
+		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
+		"fresh": _link.online and not _stale and not _buffer.stale(now),
+		"neutral": _pilot.can_recover(), "focused": _focused, "cut_pending": _wait_for_cut,
+		"selected": selected, "shipos": _shipos.visible, "engineering": _engineering.visible, "ops": _ops.visible,
+	})
+
+
+func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	if _helm_nav == null or _helm_plot == null or _cic_dock == null:
 		return
 	var hud_online: bool = true if _buffer.latest.is_empty() else bool(_buffer.latest.get("hud_bus_online", true))
@@ -1463,12 +1513,19 @@ func _sync_cic_panels() -> void:
 		_last_hud_tier = tier
 		_layout_cic_panels()
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
+	if lesson.is_empty() and _buffer.latest.get("shakedown") is Dictionary:
+		lesson = _training_prompt(Time.get_ticks_usec(), _active_target(""))
 	var shipos_covers_nav := _shipos != null and _shipos.visible and _shipos.get_global_rect().intersects(_helm_nav.get_global_rect())
 	_helm_nav.visible = show_wings and tier >= 1 and not shipos_covers_nav and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and tier >= 4 and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:
 		var shipos_open := _shipos != null and _shipos.visible
 		var show_scope: bool = (_station == "helm") and tier >= 4 and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
+		if _buffer.latest.get("shakedown") is Dictionary:
+			show_scope = show_scope and _buffer.latest.shakedown.get("gate_id") == "M0.11"
+			# A geometrically valid latch can still be unavailable after a cut or a seat change.
+			if lesson.get("blocked", false) and _buffer.latest.get("dock_metrics") is Dictionary and _buffer.latest.dock_metrics.get("corridor_ok", false):
+				show_scope = false
 		_dock_scope.visible = show_scope
 		if show_scope:
 			_dock_scope.update_scope(_buffer.latest, _link.online and not _stale)
@@ -1479,30 +1536,34 @@ func _sync_cic_panels() -> void:
 		var show_pip: bool = (_station == "helm") and tier >= 2 and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
 		_orientation_pip.visible = show_pip
 	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	var insp_open: bool = _instrument_inspector != null and bool(_instrument_inspector.active)
 	if _shakedown_bar != null:
 		var shk_v: Variant = _buffer.latest.get("shakedown")
 		var shk_mode := str((shk_v as Dictionary).get("mode", "CADET")).to_upper() if shk_v is Dictionary else "CADET"
 		var show_shk := (_station == "helm") and hud_online and not lobby_open and not holo_open and not _buffer.latest.is_empty() and not bool(_buffer.latest.get("finished", false)) and (shk_v is Dictionary) and (shk_mode != "VETERAN")
-		_shakedown_bar.visible = show_shk
+		_shakedown_bar.visible = show_shk and not right_drawer_open and not _shipos.visible and not insp_open
 		if show_shk:
 			var shk_d: Dictionary = shk_v
 			if _shakedown_cal_btn != null:
 				_shakedown_cal_btn.visible = (str(shk_d.get("gate_id", "")) == "M0.2")
 			if _shakedown_mode_btn != null:
-				_shakedown_mode_btn.text = "MODE: %s" % shk_mode
+				_shakedown_mode_btn.text = "Mode · %s" % ReadoutLabels.text(shk_mode)
 			if _shakedown_mute_btn != null and _contextual_guide != null:
-				_shakedown_mute_btn.text = "HINTS: OFF" if _contextual_guide.hints_muted else "HINTS: ON"
+				_shakedown_mute_btn.text = "Show tips" if _contextual_guide.hints_muted else "Hide tips"
 				_shakedown_mute_btn.add_theme_color_override("font_color", Color("a0a9bc") if _contextual_guide.hints_muted else Color("62f5a8"))
 			var vp_w := get_viewport().get_visible_rect().size.x
 			var ssz := _shakedown_bar.get_combined_minimum_size()
 			_shakedown_bar.position = Vector2((vp_w - ssz.x) * 0.5, 164.0)
-	var insp_open: bool = _instrument_inspector != null and bool(_instrument_inspector.active)
 	var local_ctx := {
 		"source": "HOTAS" if _pilot.device_active else "KEYBOARD",
 		"mapping": _pilot.mapping_label(),
+		"lesson": lesson, "declutter": declutter_mode,
+		"markers": _view.instruments.lesson_markers, "fresh": _link.online and not _stale,
+		"nav_visible": _helm_nav.visible, "plot_visible": _helm_plot.visible,
+		"pip_visible": _orientation_pip.visible, "scope_visible": _dock_scope.visible,
 	}
 	if _contextual_guide != null:
-		var show_guide: bool = (_station == "helm") and not declutter_min and not right_drawer_open and bool(_contextual_guide.should_show(_buffer.latest, hud_online, holo_open, lobby_open, insp_open))
+		var show_guide: bool = (_station == "helm") and not declutter_min and not right_drawer_open and not _shipos.visible and bool(_contextual_guide.should_show(_buffer.latest, hud_online, holo_open, lobby_open, insp_open))
 		_contextual_guide.update_guide(_buffer.latest, local_ctx, _last_layout, show_guide)
 	if _instrument_inspector != null and insp_open:
 		_instrument_inspector.update_state(_buffer.latest, local_ctx, _last_layout)
@@ -1585,12 +1646,16 @@ func _handle_dock_action(tag: String) -> void:
 					_pilot.clear_demand()
 		"cic":
 			_cic_panels_enabled = not _cic_panels_enabled
+			if _shakedown_hud_tier() < 1:
+				_lesson_notice("Navigation opens in lesson 2. Choose Qualified for all instruments.")
 			_layout_cic_panels()
 			_sync_cic_panels()
 		"holo":
 			_toggle_holotable()
 		"pip":
 			if _orientation_pip != null:
+				if _shakedown_hud_tier() < 2:
+					_lesson_notice("The nose and travel inset opens in lesson 4.")
 				var pm_pip: String = _orientation_pip.cycle_display_mode()
 				_layout_cic_panels()
 				_sync_cic_panels()
@@ -1747,7 +1812,7 @@ func _toggle_holotable() -> void:
 		return
 	var next_vis := not _cic_holotable.visible
 	if next_vis and _shakedown_hud_tier() < 4:
-		_notify("CIC 3D HOLOTABLE unlocks at M0.8 (TIER 4) · Switch MODE to QUALIFIED to unlock early", 2_000_000)
+		_lesson_notice("The 3D map opens in lesson 8. Choose Qualified to use it now.")
 		return
 	if next_vis:
 		for other in [_ops, _engineering, _command, _comms, _shipos, _tactical]:

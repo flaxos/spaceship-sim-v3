@@ -234,9 +234,11 @@ func update_state(snapshot: Dictionary, force_render: bool = false) -> void:
 		_plume_mesh.visible = false
 
 	# Update header badge & border accent state
+	var training: bool = snapshot.get("fixture") in ["shakedown_00", "tutorial_01"]
+	_title_lbl.text = "Nose & travel" if training else "ORIENTATION GHOST"
 	var next_border := "NORMAL"
 	if _retro_locked:
-		_badge_lbl.text = "RET LOCK"
+		_badge_lbl.text = "Facing back" if training else "RET LOCK"
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.symbol_color(palette_mode, "retro_lock"))
 		next_border = "LOCK"
 	elif _flying_aft:
@@ -244,14 +246,14 @@ func update_state(snapshot: Dictionary, force_render: bool = false) -> void:
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.symbol_color(palette_mode, "retrograde"))
 		next_border = "AFT"
 	elif _high_drift:
-		_badge_lbl.text = "DRIFT %02.0f°" % pro_err
+		_badge_lbl.text = ("%.0f° apart" if training else "DRIFT %02.0f°") % pro_err
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
 		next_border = "DRIFT"
 	elif spd >= 0.5:
-		_badge_lbl.text = "PROGRADE"
+		_badge_lbl.text = ("%.0f° apart" % pro_err) if training else "PROGRADE"
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.symbol_color(palette_mode, "prograde"))
 	else:
-		_badge_lbl.text = "INERTIAL"
+		_badge_lbl.text = "Low speed" if training else "INERTIAL"
 		_badge_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
 	_apply_border_style(next_border)
 
@@ -284,7 +286,7 @@ func update_state(snapshot: Dictionary, force_render: bool = false) -> void:
 		var vel_tip := vel_dir * vel_len
 		var col_pro := ExpanseTokens.symbol_color(palette_mode, "prograde")
 		_im_arrow(im, vel_dir * 0.18, vel_tip, col_pro, 0.15)
-		_label_tips.push_back({"pos3": vel_tip, "text": "TRV %.0fm/s" % spd, "color": col_pro})
+		_label_tips.push_back({"pos3": vel_tip, "text": "TRAVEL" if training else "TRV %.0fm/s" % spd, "color": col_pro})
 
 	if deliv >= 0.02:
 		var aft_dir := (q_g * Vector3.BACK).normalized()
