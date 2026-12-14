@@ -20,7 +20,7 @@ const PlanetoidRingShader = preload("res://shaders/planetoid_ring.gdshader")
 
 const CAMPAIGN_LIST := [
 	["campaign_m01", "Act I · M1 · Shakedown on Three Thrusters"],
-	["campaign_m02", "Act I · M2 · Blackout at Foundry Dock"],
+	["campaign_m02", "Act I · M2 · Blackout at Tycho Dock"],
 	["campaign_m03", "Act I · M3 · The Ice Hauler's Debt"],
 	["campaign_m04", "Act II · M4 · Silent Freight"],
 	["campaign_m05", "Act II · M5 · Ash on Pallas"],
@@ -38,11 +38,12 @@ const CAMPAIGN_LIST := [
 const SKIRMISH_LIST := [
 	["shakedown_00", "Mission 0 · Ship Shakedown (12 lessons)"],
 	["tutorial_01", "First Flight · Approach a beacon"],
+	["knife_fight_01", "Valkyrie Pass · Missile Duel & PDC Knife-Fight"],
+	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
+	["salvage_job_01", "Salvage Job 01 · Ice Core Recovery (Tycho South)"],
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
 	["last_berth_01", "Last Berth · Dock with reduced thrust"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
-	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
-	["salvage_job_01", "Salvage Job 01 · Ice Core Recovery (Tycho South)"],
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
 	["belt_theater_01", "Belt Theatre · Five-Station Transit"],
 	["fleet_coop_01", "Squadron Co-op · Vanguard & Mule Tug"],
@@ -86,6 +87,7 @@ const SCENARIO_DEFAULT_HULL := {
 	"campaign_m14": "corvette_escort",
 	"sector_sandbox_v2": "corvette_escort",
 	"shakedown_00": "corvette_escort",
+	"knife_fight_01": "corvette_escort",
 	"tutorial_01": "lab_courier",
 	"flight_lab_02": "lab_courier",
 	"last_berth_01": "lab_courier",
@@ -97,6 +99,10 @@ const SCENARIO_DEFAULT_HULL := {
 	"fleet_coop_01": "corvette_escort",
 	"skirmish_pvp_01": "corvette_escort",
 	"squadron_2v2_01": "corvette_escort",
+}
+
+const SCENARIO_DEFAULT_LOADOUT := {
+	"knife_fight_01": "Guided Interceptor Missile Rack (scenario fit)",
 }
 
 const WINCH_HULLS := ["lab_courier", "heavy_tug", "bastion_gunship"]
@@ -656,7 +662,7 @@ func select_tab(tab: String) -> void:
 		_selected_scenario = "shakedown_00"
 		var drills := SKIRMISH_LIST.duplicate()
 		for i in TACTICAL_DRILLS.size():
-			drills.insert(2 + i, TACTICAL_DRILLS[i])
+			drills.insert(5 + i, TACTICAL_DRILLS[i])
 		_populate_list(drills)
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"
@@ -717,6 +723,8 @@ func _briefing() -> String:
 	match _selected_scenario:
 		"shakedown_00":
 			return "Learn the ship one system at a time, from your first turn to docking at Ceres. Press Enter to take the helm after launch."
+		"knife_fight_01":
+			return "High-tempo missile duel and 40mm PDC knife-fight against Corsair Raider and Jackal Skiff at Valkyrie Relay. Acquire fire-control lock, launch 2x ripple salvos, time CM bursts, and cut down incoming salvos with PDC."
 		"tutorial_01":
 			return "Try a short flight to a stationary beacon. Take the helm with Enter, then fly by hand or use approach assist."
 		"last_berth_01":
@@ -751,7 +759,8 @@ func _refresh_summary() -> void:
 		if _custom_outfit and compat_note.is_empty():
 			_outfit_lbl.text = "%s  ·  %s equipment" % [ReadoutLabels.text(_selected_hull), ReadoutLabels.text(_selected_loadout)]
 		else:
-			_outfit_lbl.text = "%s  ·  Standard equipment" % ReadoutLabels.text(_default_hull(_selected_scenario))
+			var def_fit := str(SCENARIO_DEFAULT_LOADOUT.get(_selected_scenario, "Standard equipment"))
+			_outfit_lbl.text = "%s  ·  %s" % [ReadoutLabels.text(_default_hull(_selected_scenario)), def_fit]
 	if _reset_outfit_btn != null:
 		_reset_outfit_btn.visible = _custom_outfit
 

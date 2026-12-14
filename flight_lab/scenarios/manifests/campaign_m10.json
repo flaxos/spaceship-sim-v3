@@ -2,7 +2,12 @@
   "scenario_id": "campaign_m10",
   "title": "Act IV · M10 · Salvage Rights",
   "seed": 110,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ships": [
     {
@@ -11,9 +16,22 @@
       "hull_id": "corvette_escort",
       "loadout": "heavy_rail",
       "physics_model": "expanse_v1",
-      "position_m": [0.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "mule_tug",
@@ -21,33 +39,86 @@
       "hull_id": "heavy_tug",
       "loadout": "cargo_pod",
       "physics_model": "expanse_v1",
-      "position_m": [85.0, -60.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        85.0,
+        -60.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     }
   ],
   "berth": {
     "id": "salvage_extract_point",
-    "position_m": [-900.0, -450.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      -900.0,
+      -450.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "salvage_extract_point",
       "kind": "berth",
-      "position_m": [-900.0, -450.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        -900.0,
+        -450.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.4
     },
     {
       "id": "gunship_hulk_04",
       "kind": "ship",
-      "position_m": [1600.0, 220.0, 0.0],
-      "velocity_mps": [1.0, -0.5, 0.0],
+      "position_m": [
+        1600.0,
+        220.0,
+        0.0
+      ],
+      "velocity_mps": [
+        1.0,
+        -0.5,
+        0.0
+      ],
       "mass_kg": 1950.0,
       "emission": 1.3
     },
@@ -57,24 +128,39 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 1900.0,
-      "position_m": [3900.0, 650.0, 0.0],
-      "velocity_mps": [-12.0, -2.0, 0.0],
+      "position_m": [
+        3900.0,
+        650.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -12.0,
+        -2.0,
+        0.0
+      ],
       "emission": 1.8,
       "cm_ammo": 8,
       "pd_ammo": 75,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m10",
-    "briefing": "Act IV · M10 Salvage Rights: Extract the black box off drifting gunship_hulk_04 before coalition_scrapper_01 closes in to claim the wreck.",
+    "briefing": "Act IV · M10 Salvage Rights: Extract the black box off drifting Gunship Hulk 04 before Coalition Salvage Cutter closes in to claim the wreck.",
     "hails": [
       {
         "id": "m10_scrapper_warning",
         "sender": "COALITION SALVAGE CUTTER",
         "faction": "coalition_navy",
-        "text": "That gunship hulk is tagged Coalition naval property! Break approach immediately or be classified hostile.",
-        "trigger": {"tick_gte": 20},
+        "text": "That gunship hulk is tagged Coalition naval property. Break approach immediately or be classified hostile.",
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 1200,
         "timeout_choice": "contest_salvage",
         "choices": [
@@ -82,16 +168,26 @@
             "id": "contest_salvage",
             "label": "Claim lawful Belt salvage under Tycho charter (+Tycho -Coalition)",
             "effects": {
-              "reputation": {"tycho_union": 10, "coalition_navy": -10},
-              "set_flag": {"m10_contested": true}
+              "reputation": {
+                "tycho_union": 10,
+                "coalition_navy": -10
+              },
+              "set_flag": {
+                "m10_contested": true
+              }
             }
           },
           {
             "id": "file_bond",
             "label": "Negotiate joint Coalition data custody (+Coalition)",
             "effects": {
-              "reputation": {"coalition_navy": 12, "tycho_union": -6},
-              "set_flag": {"m10_joint_custody": true}
+              "reputation": {
+                "coalition_navy": 12,
+                "tycho_union": -6
+              },
+              "set_flag": {
+                "m10_joint_custody": true
+              }
             }
           }
         ]
@@ -111,9 +207,20 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "recover_black_box", "black_box_id": "bb_m10_gunship_core"},
-      {"kind": "neutralize_contacts", "contact_ids": ["coalition_scrapper_01"]},
-      {"kind": "dock_berth", "berth_id": "salvage_extract_point"}
+      {
+        "kind": "recover_black_box",
+        "black_box_id": "bb_m10_gunship_core"
+      },
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "coalition_scrapper_01"
+        ]
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "salvage_extract_point"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 2400.0

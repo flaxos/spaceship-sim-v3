@@ -2,19 +2,36 @@
   "scenario_id": "campaign_m01",
   "title": "Act I · M1 · Shakedown on Three Thrusters",
   "seed": 101,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "rocinante",
     "hull_id": "lab_courier",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0]
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "ceres_prime",
-      "position_m": [28000.0, 14000.0, 0.0],
+      "position_m": [
+        28000.0,
+        14000.0,
+        0.0
+      ],
       "mu": 1400000000.0,
       "radius_m": 1500.0,
       "soi_radius_m": 32000.0
@@ -22,47 +39,97 @@
   ],
   "berth": {
     "id": "ceres_berth",
-    "position_m": [2600.0, 40.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      2600.0,
+      40.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_berth",
       "kind": "berth",
-      "position_m": [2600.0, 40.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        2600.0,
+        40.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "prospect_barge_01",
       "kind": "ship",
-      "position_m": [1400.0, -180.0, 0.0],
-      "velocity_mps": [0.4, -0.2, 0.0],
+      "position_m": [
+        1400.0,
+        -180.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.4,
+        -0.2,
+        0.0
+      ],
       "mass_kg": 1150.0,
       "emission": 1.4
     },
     {
       "id": "ceres_nav_beacon",
       "kind": "beacon",
-      "position_m": [1900.0, 300.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        1900.0,
+        300.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.3
     }
   ],
   "narrative": {
     "mission_id": "campaign_m01",
-    "briefing": "Act I · M1 Shakedown: Cold launch around Ceres, latch magnetic tether to drifting prospect_barge_01, and bring her safe to ceres_berth.",
+    "briefing": "Act I · M1 Shakedown: Cold launch around Ceres, latch magnetic tether to drifting Prospector Barge 01, and bring her safe to Ceres Berth.",
     "hails": [
       {
         "id": "m01_tycho_dispatch",
         "sender": "TYCHO UNION DISPATCH",
         "faction": "tycho_union",
         "text": "Courier, prospector barge 01 lost RCS trim off Ceres Rock. Haul it inside 250 m of Ceres Berth or dock tethered.",
-        "trigger": {"tick_gte": 20},
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 3600,
         "timeout_choice": "ack_salvage",
         "choices": [
@@ -70,17 +137,26 @@
             "id": "ack_salvage",
             "label": "Acknowledge salvage priority (+Tycho Union)",
             "effects": {
-              "reputation": {"tycho_union": 8},
-              "set_flag": {"m01_priority_salvage": true}
+              "reputation": {
+                "tycho_union": 8
+              },
+              "set_flag": {
+                "m01_priority_salvage": true
+              }
             }
           },
           {
             "id": "demand_hazard_pay",
             "label": "Demand Belt hazard bonus (+Combine -Tycho)",
             "effects": {
-              "reputation": {"tycho_union": -4, "ceres_combine": 6},
+              "reputation": {
+                "tycho_union": -4,
+                "ceres_combine": 6
+              },
               "grant_credits": 250,
-              "set_flag": {"m01_hazard_pay": true}
+              "set_flag": {
+                "m01_hazard_pay": true
+              }
             }
           }
         ]
@@ -100,8 +176,15 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "dock_berth", "berth_id": "ceres_berth", "tether_target_id": "prospect_barge_01"},
-      {"kind": "dock_berth", "berth_id": "ceres_berth"}
+      {
+        "kind": "dock_berth",
+        "berth_id": "ceres_berth",
+        "tether_target_id": "prospect_barge_01"
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "ceres_berth"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 1800.0

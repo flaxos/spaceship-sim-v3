@@ -15,7 +15,7 @@ export const TELEMETRY_TIPS = {
   },
   tactical_pins: {
     title: "SHARED CIC MARKERS",
-    what: "Markers the crew can see on the same plot. Each one has a label and an originating watch.",
+    what: "Markers the crew can see on the same plot. Each one has a label and an originating station.",
     measures: "A marker refers to one contact or position. The plot also reads the contact's current elevation.",
     why: "A pin gives the crew a common reference for instructions and confirmations.",
     action: "Select a contact to inspect it. Use Pin contact to leave a shared marker.",

@@ -1,6 +1,6 @@
 {
   "hull_id": "corvette_escort",
-  "title": "Tachi-Class Belt Escort",
+  "title": "Meridian-Class Belt Escort",
   "role_class": "escort",
   "dry_mass_kg": 1100.0,
   "inertia_diag_kg_m2": [520.0, 1250.0, 1250.0],

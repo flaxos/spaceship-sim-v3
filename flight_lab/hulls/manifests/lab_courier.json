@@ -1,6 +1,6 @@
 {
   "hull_id": "lab_courier",
-  "title": "Flight Lab Courier",
+  "title": "Hesper-Class Training Courier",
   "role_class": "courier",
   "dry_mass_kg": 850.0,
   "inertia_diag_kg_m2": [420.0, 950.0, 950.0],

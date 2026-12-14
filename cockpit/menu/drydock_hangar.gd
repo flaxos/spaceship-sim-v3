@@ -11,21 +11,21 @@ const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 const HULL_SPECS := {
-	"kestrel_recon": {"title": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 680, "fuel_kg": 140, "thrust_n": 17500, "pdc": 1, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 38.0},
-	"lab_courier": {"title": "Training Courier", "role": "Fast Blockade Runner", "dry_kg": 850, "fuel_kg": 180, "thrust_n": 14000, "pdc": 1, "rail": 1, "torp": 1, "winch": 1, "ir_kw": 52.0},
-	"heavy_tug": {"title": "Heavy Belt Tug", "role": "Salvage & Tender", "dry_kg": 2400, "fuel_kg": 340, "thrust_n": 24000, "pdc": 0, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
-	"corvette_escort": {"title": "Meridian Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
-	"morrigan_patrol": {"title": "Vanguard Patrol", "role": "Patrol Interceptor", "dry_kg": 760, "fuel_kg": 160, "thrust_n": 26500, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
-	"bastion_gunship": {"title": "Bastion Gunship", "role": "Twin-Rail Heavy Gunship", "dry_kg": 3200, "fuel_kg": 360, "thrust_n": 52000, "pdc": 4, "rail": 2, "torp": 4, "winch": 1, "ir_kw": 118.0},
+	"kestrel_recon": {"title": "Kestrel Stealth Recon & EW Boat", "short": "Kestrel Recon", "role": "Stealth Scout", "dry_kg": 680, "fuel_kg": 170, "thrust_n": 17500, "main_ve": 34000, "pdc": 1, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 38.0},
+	"lab_courier": {"title": "Hesper-Class Training Courier", "short": "Hesper Courier", "role": "Fast Blockade Runner", "dry_kg": 850, "fuel_kg": 180, "thrust_n": 14000, "main_ve": 25000, "pdc": 1, "rail": 1, "torp": 1, "winch": 1, "ir_kw": 52.0},
+	"heavy_tug": {"title": "Belt Salvage Tug", "short": "Belt Salvage Tug", "role": "Salvage & Tender", "dry_kg": 2400, "fuel_kg": 450, "thrust_n": 24000, "main_ve": 28000, "pdc": 0, "rail": 0, "torp": 0, "winch": 1, "ir_kw": 88.0},
+	"corvette_escort": {"title": "Meridian-Class Belt Escort", "short": "Meridian Corvette", "role": "Fast Attack Escort", "dry_kg": 1100, "fuel_kg": 220, "thrust_n": 30000, "main_ve": 32000, "pdc": 2, "rail": 1, "torp": 2, "winch": 0, "ir_kw": 68.0},
+	"morrigan_patrol": {"title": "Vanguard Fast Patrol Interceptor", "short": "Vanguard Patrol", "role": "Patrol Interceptor", "dry_kg": 760, "fuel_kg": 165, "thrust_n": 26500, "main_ve": 30000, "pdc": 2, "rail": 1, "torp": 1, "winch": 0, "ir_kw": 56.0},
+	"bastion_gunship": {"title": "Bastion Twin-Rail Heavy Gunship", "short": "Bastion Gunship", "role": "Twin-Rail Heavy Gunship", "dry_kg": 3200, "fuel_kg": 520, "thrust_n": 52000, "main_ve": 33000, "pdc": 4, "rail": 2, "torp": 4, "winch": 1, "ir_kw": 118.0},
 }
 
 const LOADOUT_SPECS := {
 	"standard": {"title": "Standard Baseline Fit", "req": "", "req_min": 0, "d_dry": 0, "d_fuel": 0, "d_ir": 0.0, "focus": "overview", "note": "Balanced mass, inertia, and power budget."},
-	"aux_fuel_tank": {"title": "Auxiliary Reaction Mass Tank", "req": "", "req_min": 0, "d_dry": 140, "d_fuel": 120, "d_ir": 4.0, "focus": "aux_tank", "note": "+120 kg main reaction mass, +30 kg RCS, +140 kg dry mass."},
+	"aux_fuel_tank": {"title": "Auxiliary Deuterium Tank", "req": "", "req_min": 0, "d_dry": 140, "d_fuel": 120, "d_ir": 4.0, "focus": "aux_tank", "note": "+120 kg main reaction mass, +30 kg RCS, +140 kg dry mass."},
 	"cargo_pod": {"title": "External Salvage Cargo Pod", "req": "", "req_min": 0, "d_dry": 180, "d_fuel": 0, "d_ir": 6.0, "focus": "aux_tank", "note": "+400 kg salvage bay, +180 kg dry mass."},
-	"jammer_pod": {"title": "Wideband EM/IR EW Pod", "req": "", "req_min": 0, "d_dry": 65, "d_fuel": 0, "d_ir": -14.0, "focus": "jammer_pod", "note": "0.85 MW high-efficiency jammer +6 CM decoys."},
-	"heavy_rail": {"title": "High-Impulse Rail Capacitor", "req": "rail", "req_min": 1, "d_dry": 95, "d_fuel": 0, "d_ir": 11.0, "focus": "rail", "note": "+12 slugs, 0.85 dmg, requires railgun mount."},
-	"torp_salvo_rack": {"title": "Conformal Torpedo Rack", "req": "torp", "req_min": 1, "d_dry": 110, "d_fuel": 0, "d_ir": 5.0, "focus": "pdc", "note": "+6 torpedoes & +2 tubes, requires torpedo bays."},
+	"jammer_pod": {"title": "Wideband EM/IR EW Pod", "req": "", "req_min": 0, "d_dry": 90, "d_fuel": 0, "d_ir": -14.0, "focus": "jammer_pod", "note": "0.85 MW high-efficiency jammer +6 CM decoys, +90 kg dry mass."},
+	"heavy_rail": {"title": "High-Impulse Rail Capacitor", "req": "rail", "req_min": 1, "d_dry": 260, "d_fuel": 0, "d_ir": 11.0, "focus": "rail", "note": "+12 slugs, 0.85 dmg, +260 kg dry mass, requires railgun mount."},
+	"torp_salvo_rack": {"title": "Conformal Torpedo Rack", "req": "torp", "req_min": 1, "d_dry": 210, "d_fuel": 0, "d_ir": 5.0, "focus": "pdc", "note": "+6 torpedoes & +2 tubes, +210 kg dry mass, requires torpedo bays."},
 	"rocket_pod": {"title": "Unguided 70mm Rocket Pod", "req": "pdc", "req_min": 1, "d_dry": 95, "d_fuel": 0, "d_ir": 3.0, "focus": "pdc", "note": "16x lock-free 70mm salvo rockets, immune to CM flares."},
 	"guided_missile_rack": {"title": "Guided Interceptor Missile Rack", "req": "torp", "req_min": 1, "d_dry": 130, "d_fuel": 0, "d_ir": 6.0, "focus": "pdc", "note": "10x agile 90 m/s² guided interceptors, fast 28t cycle."},
 	"smart_torp_bay": {"title": "Smart Retargeting Torpedo Bay", "req": "torp", "req_min": 1, "d_dry": 165, "d_fuel": 0, "d_ir": 8.0, "focus": "pdc", "note": "+4 flare-resistant torpedoes with autonomous retargeting."},
@@ -82,7 +82,7 @@ class _ArcSchematic extends Control:
 				draw_string(font, Vector2(cx - 8, cy - 16), "GIMBAL RAIL ±12°", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("62f5a8"))
 			else:
 				draw_line(Vector2(cx, cy - 10), Vector2(cx + 46, cy - 10), Color("ffb275"), 2.0)
-				draw_string(font, Vector2(cx - 4, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("ffb275"))
+				draw_string(font, Vector2(cx - 26, cy - 16), "FIXED RAIL 0°", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("ffb275"))
 		draw_rect(Rect2(cx - 24, cy - 8, 48, 16), Color("f2ecdf"), false, 1.5)
 		draw_string(font, Vector2(10, 16), "PDC ARCS (%d) & 6-DECK LAYOUT" % pdc_n, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("8de4dd"))
 		var decks := ["BRIDGE", "OPS", "MAG", "ENG", "DRIVE", "CARGO"]
@@ -110,7 +110,7 @@ class _StatBars extends Control:
 		_mono = ExpanseTheme.mono_bold()
 
 	func update_stats(hs: Dictionary, ls: Dictionary) -> void:
-		var isp_ve := 24_500.0
+		var isp_ve := maxf(10_000.0, float(hs.get("main_ve", 28_000.0)))
 		var b_dry := maxf(100.0, float(hs.get("dry_kg", 1000.0)))
 		var b_fuel := maxf(10.0, float(hs.get("fuel_kg", 200.0)))
 		var thr := float(hs.get("thrust_n", 25000.0))
@@ -129,7 +129,7 @@ class _StatBars extends Control:
 		var w := size.x if size.x > 40.0 else custom_minimum_size.x
 		var font := _mono if _mono != null else ExpanseTheme.mono_bold()
 		var rows := [
-			["dV", dv_mps, dv_base, 7200.0, "%.0f m/s", Color("7ce8ff")],
+			["dV", dv_mps, dv_base, 11000.0, "%.0f m/s", Color("7ce8ff")],
 			["TWR", twr_g, twr_base, 4.0, "%.2f G", Color("62f5a8")],
 			["IR", ir_kw, ir_base, 140.0, "%.0f kW", Color("ffb275")],
 		]
@@ -156,7 +156,9 @@ var focused_hardpoint := "overview"
 var orbit_yaw := -1.08
 var orbit_pitch := 0.30
 var orbit_dist := 6.4
+var manifest_sync_count := 0
 
+var _hull_specs: Dictionary = {}
 var _target_yaw := -1.08
 var _target_pitch := 0.30
 var _target_dist := 6.4
@@ -178,7 +180,48 @@ var _loadout_btns: Dictionary = {}
 var _focus_btns: Dictionary = {}
 
 
+func _load_hull_specs_from_manifests() -> void:
+	_hull_specs = {}
+	manifest_sync_count = 0
+	var base_dir := ProjectSettings.globalize_path("res://").path_join("../flight_lab/hulls/manifests")
+	for hid_v in HULL_SPECS.keys():
+		var hid := str(hid_v)
+		var spec: Dictionary = (HULL_SPECS[hid] as Dictionary).duplicate(true)
+		var mpath := base_dir.path_join("%s.json" % hid)
+		if FileAccess.file_exists(mpath):
+			var f := FileAccess.open(mpath, FileAccess.READ)
+			if f != null:
+				var parsed: Variant = JSON.parse_string(f.get_as_text())
+				if parsed is Dictionary:
+					var d: Dictionary = parsed
+					if d.has("title"):
+						spec["title"] = str(d["title"])
+					if d.has("dry_mass_kg"):
+						spec["dry_kg"] = int(roundf(float(d["dry_mass_kg"])))
+					if d.has("main_fuel_cap_kg"):
+						spec["fuel_kg"] = int(roundf(float(d["main_fuel_cap_kg"])))
+					if d.has("main_max_n"):
+						spec["thrust_n"] = int(roundf(float(d["main_max_n"])))
+					if d.has("main_ve"):
+						spec["main_ve"] = float(d["main_ve"])
+					if d.get("hardpoints") is Dictionary:
+						var hp: Dictionary = d["hardpoints"]
+						spec["pdc"] = int(hp.get("pd_turrets", spec.get("pdc", 0)))
+						spec["rail"] = int(hp.get("railguns", spec.get("rail", 0)))
+						spec["torp"] = int(hp.get("torpedo_tubes", spec.get("torp", 0)))
+						spec["winch"] = int(hp.get("tether_winch", spec.get("winch", 0)))
+					manifest_sync_count += 1
+		_hull_specs[hid] = spec
+
+
+func _hull_spec(hid: String) -> Dictionary:
+	if _hull_specs.is_empty():
+		_load_hull_specs_from_manifests()
+	return _hull_specs.get(hid, HULL_SPECS.get(hid, {}))
+
+
 func _ready() -> void:
+	_load_hull_specs_from_manifests()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	focus_mode = Control.FOCUS_NONE
 	theme = ExpanseTheme.build_theme()
@@ -231,8 +274,8 @@ func _ready() -> void:
 	left_v.add_child(h_lbl)
 	for hid in HULL_SPECS.keys():
 		var hkey := str(hid)
-		var hs: Dictionary = HULL_SPECS[hkey]
-		var b := _mk_btn("%s  —  %s" % [hs["title"], hs["role"]], func() -> void: select_hull(hkey))
+		var hs: Dictionary = _hull_spec(hkey)
+		var b := _mk_btn("%s  —  %s" % [hs.get("short", hs["title"]), hs["role"]], func() -> void: select_hull(hkey))
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		left_v.add_child(b)
 		_hull_btns[hkey] = b
@@ -485,12 +528,12 @@ func _is_loadout_compatible(hid: String, lid: String) -> bool:
 	if req.is_empty():
 		return true
 	var req_min := maxi(1, int(spec.get("req_min", 1)))
-	var hs: Dictionary = HULL_SPECS.get(hid, {})
+	var hs: Dictionary = _hull_spec(hid)
 	return int(hs.get(req, 0)) >= req_min
 
 
 func select_hull(hid: String) -> void:
-	if not HULL_SPECS.has(hid):
+	if _hull_spec(hid).is_empty():
 		return
 	selected_hull = hid
 	if not _is_loadout_compatible(selected_hull, selected_loadout):
@@ -523,7 +566,7 @@ func select_loadout(lid: String) -> void:
 
 
 func _refresh_labels() -> void:
-	var hs: Dictionary = HULL_SPECS.get(selected_hull, {})
+	var hs: Dictionary = _hull_spec(selected_hull)
 	var ls: Dictionary = LOADOUT_SPECS.get(selected_loadout, {})
 	for hid in _hull_btns:
 		(_hull_btns[hid] as Button).add_theme_color_override("font_color", Color("62f5a8") if hid == selected_hull else Color("d7e0ef"))
@@ -545,5 +588,6 @@ func _refresh_labels() -> void:
 			str(ls.get("note", "")),
 		]
 	if _compat_lbl != null:
-		_compat_lbl.text = "DRYDOCK FIT READY · ALL HARDPOINTS VERIFIED"
+		var sync_tag := "  ·  LIVE MANIFESTS (%d/6)" % manifest_sync_count if manifest_sync_count > 0 else ""
+		_compat_lbl.text = "DRYDOCK FIT READY · ALL HARDPOINTS VERIFIED%s" % sync_tag
 		_compat_lbl.add_theme_color_override("font_color", Color("62f5a8"))

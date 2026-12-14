@@ -2,20 +2,37 @@
   "scenario_id": "campaign_m11",
   "title": "Act IV · M11 · Cold Knife",
   "seed": 111,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "rocinante",
     "hull_id": "kestrel_recon",
     "loadout": "jammer_pod",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0]
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "ganymede_lane_rock",
-      "position_m": [3000.0, -700.0, 0.0],
+      "position_m": [
+        3000.0,
+        -700.0,
+        0.0
+      ],
       "mu": 3600000.0,
       "radius_m": 540.0,
       "soi_radius_m": 8500.0
@@ -23,19 +40,51 @@
   ],
   "berth": {
     "id": "ganymede_dark_slip",
-    "position_m": [6600.0, -350.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      6600.0,
+      -350.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "ganymede_dark_slip",
       "kind": "berth",
-      "position_m": [6600.0, -350.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        6600.0,
+        -350.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.3
     },
     {
@@ -44,42 +93,69 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 1800.0,
-      "position_m": [3600.0, 500.0, 0.0],
-      "velocity_mps": [-7.0, -1.5, 0.0],
+      "position_m": [
+        3600.0,
+        500.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -7.0,
+        -1.5,
+        0.0
+      ],
       "emission": 2.1,
       "cm_ammo": 10,
       "pd_ammo": 75,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m11",
-    "briefing": "Act IV · M11 Cold Knife: Retract radiators, engage EM jammer pod, and knife through Ganymede lanes to silence syndicate_jammer_01.",
+    "briefing": "Act IV · M11 Cold Knife: Retract radiators, engage EM jammer pod, and slip through Ganymede lanes to silence Syndicate Jammer 01.",
     "hails": [
       {
         "id": "m11_stealth_channel",
         "sender": "GANYMEDE UNDERGROUND",
         "faction": "tycho_union",
         "text": "Syndicate EW picket is sweeping Ganymede Lane Four. Strike cold or bribe the lane controller before the convoy enters Perihelion.",
-        "trigger": {"tick_gte": 20},
+        "trigger": {
+          "tick_gte": 20
+        },
         "timeout_ticks": 1200,
         "timeout_choice": "cold_strike",
         "choices": [
           {
             "id": "cold_strike",
-            "label": "Run silent & kill syndicate_jammer_01 (+Tycho)",
+            "label": "Run silent & disable Syndicate Jammer 01 (+Tycho)",
             "effects": {
-              "reputation": {"tycho_union": 10, "pallas_syndicate": -10},
-              "set_flag": {"m11_cold_strike": true}
+              "reputation": {
+                "tycho_union": 10,
+                "pallas_syndicate": -10
+              },
+              "set_flag": {
+                "m11_cold_strike": true
+              }
             }
           },
           {
             "id": "syndicate_deal",
-            "label": "Bribe lane broker with salvaged chits (+Syndicate)",
+            "label": "Bribe lane broker with salvaged credits (+Syndicate)",
             "effects": {
-              "reputation": {"pallas_syndicate": 12, "coalition_navy": -8},
-              "set_flag": {"m11_lane_bribe": true},
-              "set_contact_hostile": {"syndicate_jammer_01": false}
+              "reputation": {
+                "pallas_syndicate": 12,
+                "coalition_navy": -8
+              },
+              "set_flag": {
+                "m11_lane_bribe": true
+              },
+              "set_contact_hostile": {
+                "syndicate_jammer_01": false
+              }
             }
           }
         ]
@@ -99,9 +175,20 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "neutralize_contacts", "contact_ids": ["syndicate_jammer_01"]},
-      {"kind": "dock_berth", "berth_id": "ganymede_dark_slip"},
-      {"kind": "recover_black_box", "black_box_id": "bb_m11_fleet_orders"}
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "syndicate_jammer_01"
+        ]
+      },
+      {
+        "kind": "dock_berth",
+        "berth_id": "ganymede_dark_slip"
+      },
+      {
+        "kind": "recover_black_box",
+        "black_box_id": "bb_m11_fleet_orders"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 2400.0

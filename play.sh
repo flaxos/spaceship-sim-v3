@@ -10,8 +10,14 @@ if [[ "$(uname -s)" == "Linux" && "${XDG_SESSION_TYPE:-x11}" != "wayland" ]]; th
   export __GL_THREADED_OPTIMIZATIONS="${__GL_THREADED_OPTIMIZATIONS:-0}"
 fi
 
+EXTRA_ARGS=()
+if [[ -n "${RESOLUTION:-}" ]]; then
+  EXTRA_ARGS+=(--resolution "$RESOLUTION")
+fi
+
 exec "$GODOT_BIN" \
   --single-window \
   --rendering-driver "$DRIVER" \
+  "${EXTRA_ARGS[@]}" \
   --path "$ROOT_DIR/cockpit" \
   -- --menu 1 "$@"
