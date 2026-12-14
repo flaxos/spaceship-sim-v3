@@ -42,6 +42,7 @@ const SKIRMISH_LIST := [
 	["last_berth_01", "Last Berth · Dock with reduced thrust"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
 	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
+	["salvage_job_01", "Salvage Job 01 · Ice Core Recovery (Tycho South)"],
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
 	["belt_theater_01", "Belt Theatre · Five-Station Transit"],
 	["fleet_coop_01", "Squadron Co-op · Vanguard & Mule Tug"],
@@ -90,6 +91,7 @@ const SCENARIO_DEFAULT_HULL := {
 	"last_berth_01": "lab_courier",
 	"rescue_01": "lab_courier",
 	"encounter_01": "corvette_escort",
+	"salvage_job_01": "heavy_tug",
 	"orbital_skirmish_01": "corvette_escort",
 	"belt_theater_01": "corvette_escort",
 	"fleet_coop_01": "corvette_escort",
@@ -723,6 +725,8 @@ func _briefing() -> String:
 			return "Practise turning to brake, try flight assist and learn how to restore the display with ShipOS."
 		"encounter_01":
 			return "Contested transit past raider Corsair 01 toward Safe Harbor. Coordinate Helm, Engineering (hot Bank B), and CIC to hold, disengage, or commit."
+		"salvage_job_01":
+			return "Accept Tycho Union salvage job, grapple adrift Freight Pod 08 (<=22 m, <=0.55 m/s), haul it to Tycho South Collar (avoiding Ceres North Collar) for 650 cr, and press F9 to test save/reload."
 	return ""
 
 

@@ -38,7 +38,7 @@ def _is_vec3(val):
 def _validate_ship_cfg(ship, label="ship"):
     if not isinstance(ship, dict) or not _is_vec3(ship.get("position_m")) or not _is_vec3(ship.get("velocity_mps")):
         raise ValueError(f"invalid {label} kinematics")
-    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg", "main_max_n", "main_ve", "rcs_max_n", "rcs_torque_nm", "max_safe_g"):
+    for num_key in ("dry_mass_kg", "main_fuel_kg", "rcs_fuel_kg", "main_max_n", "main_ve", "rcs_max_n", "rcs_torque_nm", "max_safe_g", "tether_max_n"):
         if num_key in ship:
             val = ship[num_key]
             if type(val) not in (int, float) or not math.isfinite(val) or val < 0:

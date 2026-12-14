@@ -52,6 +52,7 @@ class SectorController:
         self.completed_contracts = []
         self.credits = 0
         self.last_salvage_receipt = None
+        self.last_salvage_rejection = None
         self._last_rejected_berth = None
         self.active_service = None
         self.cruise_rate = 1
@@ -145,12 +146,13 @@ class SectorController:
         c = self.contracts.get(contract_id)
         if c is None:
             raise ValueError(f"unknown_contract:{contract_id}")
-        if c["status"] == "COMPLETED":
+        if c["status"] == "COMPLETED" or contract_id in self.completed_contracts:
             raise ValueError(f"contract_already_completed:{contract_id}")
         c["status"] = "ACTIVE"
         c["accepted_tick"] = int(tick)
         self.active_contract_id = contract_id
         self._last_rejected_berth = None
+        self.last_salvage_rejection = None
         return dict(c)
 
     def start_service(self, kind, docking):
@@ -259,24 +261,27 @@ class SectorController:
                     )
                     if (b_dist <= 120.0 and b_spd <= 1.5) or docked_wrong:
                         near_wrong_id = bc["id"]
+                        rej_info = {
+                            "reject_reason": "wrong_receiving_berth",
+                            "berth_id": bc["id"],
+                            "expected_berth": c["dest_berth"],
+                            "target_id": c["target_id"],
+                            "custodian": ship_id,
+                        }
+                        self.last_salvage_rejection = dict(rej_info)
                         if self._last_rejected_berth != bc["id"]:
                             self._last_rejected_berth = bc["id"]
                             return (
                                 "salvage_transfer_rejected",
                                 c["id"],
-                                {
-                                    "reject_reason": "wrong_receiving_berth",
-                                    "berth_id": bc["id"],
-                                    "expected_berth": c["dest_berth"],
-                                    "target_id": c["target_id"],
-                                    "custodian": ship_id,
-                                },
+                                rej_info,
                             )
                         break
                     if self._last_rejected_berth == bc["id"] and b_dist <= 180.0:
                         near_wrong_id = bc["id"]
                 if near_wrong_id is None:
                     self._last_rejected_berth = None
+                    self.last_salvage_rejection = None
 
             if dest and wreck:
                 d_berth = dist(tuple(wreck["position_m"]), tuple(dest["position_m"]))
@@ -291,15 +296,23 @@ class SectorController:
                     if tether.state == "ATTACHED" and tether.target_id == c["target_id"]:
                         tether.detach()
                     wreck["velocity_mps"] = list(dest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                    wreck["custodian"] = c["dest_berth"]
+                    wreck["delivered"] = True
+                    reward = int(c.get("reward_credits", 500))
                     self.last_salvage_receipt = {
                         "id": f"RCV-{c['id']}",
                         "contract_id": c["id"],
                         "target_id": c["target_id"],
+                        "cargo_label": str(c.get("cargo_label") or c["target_id"]),
                         "berth_id": c["dest_berth"],
                         "custodian": c["dest_berth"],
+                        "customer": str(c.get("customer") or c["dest_berth"]),
+                        "reward_credits": reward,
                         "peak_load_n": peak_n,
                         "tick": int(tick),
+                        "credited": True,
                     }
+                    self.last_salvage_rejection = None
                     done = True
         elif ckind == "bounty_duel":
             hostile = next((ct for ct in contacts if ct["id"] == c.get("hostile_id")), None)
@@ -318,12 +331,14 @@ class SectorController:
             cid = c["id"]
             self.active_contract_id = None
             self._last_rejected_berth = None
+            self.last_salvage_rejection = None
             return ("contract_completed", cid)
         if (tick - (c["accepted_tick"] or 0)) * dt > float(c.get("deadline_s", 3600.0)):
             c["status"] = "FAILED"
             cid = c["id"]
             self.active_contract_id = None
             self._last_rejected_berth = None
+            self.last_salvage_rejection = None
             return ("contract_failed", cid)
         return None
 
@@ -339,4 +354,6 @@ class SectorController:
         }
         if self.last_salvage_receipt is not None:
             out["salvage_receipt"] = dict(self.last_salvage_receipt)
+        if self.last_salvage_rejection is not None:
+            out["salvage_rejection"] = dict(self.last_salvage_rejection)
         return out

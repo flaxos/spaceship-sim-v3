@@ -881,6 +881,64 @@ canvas.hud-canvas {
   color: var(--accent-green);
 }
 
+/* Sprint 73 — Salvage Job Milestone Stepper, Wrong-Berth Recovery & Receipt Card */
+.salvage-panel { display: grid; gap: 10px; }
+.salvage-panel[hidden] { display: none; }
+.milestone-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+@media (max-width: 780px) {
+  .milestone-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.milestone-step {
+  padding: 6px 10px;
+  border: 1px solid var(--border-muted);
+  background: rgba(4, 11, 22, 0.88);
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--ui-scale, 1));
+  color: var(--muted);
+}
+.milestone-step[aria-current="step"] {
+  border-color: var(--accent-amber);
+  background: rgba(44, 28, 10, 0.92);
+  color: var(--ink);
+  font-weight: 700;
+}
+.milestone-step.done {
+  border-color: rgba(98, 245, 168, 0.55);
+  background: rgba(9, 34, 24, 0.88);
+  color: var(--accent-green);
+}
+.salvage-receipt-card {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--accent-green);
+  border-inline-start-width: 4px;
+  background: rgba(8, 34, 25, 0.94);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale, 1));
+  color: var(--ink);
+}
+.salvage-receipt-card[hidden] { display: none; }
+.salvage-alert {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--alert-red);
+  border-inline-start-width: 4px;
+  background: rgba(58, 13, 18, 0.95);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale, 1));
+  color: var(--ink);
+}
+.salvage-alert[hidden] { display: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .help-tip-btn { transition: none; }
 }

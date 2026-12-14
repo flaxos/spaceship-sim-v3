@@ -843,7 +843,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			var details := _contact_detail_rect(view)
 			if details.has_area():
 				_draw_target_cpa(details, ship_pos, ship_vel, tracks)
-			_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs)
+			_draw_alert_and_subs_hud(view, ship_pos, ship_vel, gravs, dashboard_y)
 	if tier >= 3 and (orbit_frame != "TARGET_REL" or not gravs.is_empty()) and not _snapshot.is_empty():
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
 	if tier >= 3:
@@ -1140,7 +1140,7 @@ func _alert_caption(alert: Dictionary) -> String:
 	return "[!] %s ([;] ACK)" % message
 
 
-func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array) -> void:
+func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector3, gravs: Array, dashboard_y: float = -1.0) -> void:
 	var origin := LayoutRails.alert_origin(view, not _shakedown_dict().is_empty(), _local.get("orientation_inset_rect", Rect2()))
 	if not _shakedown_dict().is_empty():
 		var bar_r: Rect2 = _local.get("shakedown_bar_rect", Rect2())
@@ -1334,6 +1334,166 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var ew_col := WARNING if blind else AMBER
 			_draw_exact(_mono, ew_txt, Vector2(bx + 8.0, _baseline_in_rect(ew_rect, ew_m)), ew_sz, ew_col, bw - 16.0)
 			hud_rects["ew_strip"] = ew_rect
+			py = ew_rect.end.y + 4.0
+		_draw_salvage_job_card(bx, py, bw, dashboard_y, ship_pos, ship_vel, boost)
+
+
+func _salvage_contract_info() -> Dictionary:
+	var cons_v: Variant = _snapshot.get("contracts")
+	if not (cons_v is Dictionary):
+		return {}
+	var cons: Dictionary = cons_v
+	var active_id := str(_snapshot.get("active_contract_id", "")) if _snapshot.get("active_contract_id") != null else ""
+	if not active_id.is_empty() and cons.has(active_id) and cons[active_id] is Dictionary:
+		var ac: Dictionary = cons[active_id]
+		if str(ac.get("kind", "")) in ["haul_salvage", "gravity_salvage"]:
+			return ac
+	for cid in cons:
+		var c: Variant = cons[cid]
+		if c is Dictionary and str(c.get("kind", "")) in ["haul_salvage", "gravity_salvage"]:
+			return c
+	return {}
+
+
+func _draw_salvage_job_card(bx: float, py: float, bw: float, dashboard_y: float, ship_pos: Vector3, ship_vel: Vector3, boost: int) -> void:
+	var job := _salvage_contract_info()
+	var rcp_v: Variant = _snapshot.get("salvage_receipt")
+	var rej_v: Variant = _snapshot.get("salvage_rejection")
+	if job.is_empty() and not (rcp_v is Dictionary) and not (rej_v is Dictionary):
+		return
+	var max_y := (dashboard_y - 8.0) if dashboard_y > 0.0 else (get_viewport_rect().size.y - 230.0)
+	if py + 62.0 > max_y:
+		return
+	var tracks: Dictionary = _snapshot.get("tracks", {}) if _snapshot.get("tracks") is Dictionary else {}
+	var tgt_id := str(job.get("target_id", ""))
+	var dest_id := str(job.get("dest_berth", ""))
+	var reward_cr := int(job.get("reward_credits", 500))
+	var credits_cr := int(_snapshot.get("credits", 0))
+	var active_id := str(_snapshot.get("active_contract_id", "")) if _snapshot.get("active_contract_id") != null else ""
+	var job_id := str(job.get("id", ""))
+	var job_status := str(job.get("status", "AVAILABLE")).to_upper()
+	var tether_state := str(_snapshot.get("tether_state", "FREE")).to_upper()
+	var tether_tgt := str(_snapshot.get("tether_target", "")) if _snapshot.get("tether_target") != null else ""
+	var tens_n := float(_snapshot.get("tether_tension_n", 0.0))
+	var max_n := maxf(1.0, float(_snapshot.get("tether_max_n", 450.0)))
+	var spool_m := str(_snapshot.get("tether_spool", "HOLD")).to_upper()
+	var cargo_name := ReadoutLabels.contact_name(tgt_id) if not tgt_id.is_empty() else "CARGO"
+	var dest_name := ReadoutLabels.contact_name(dest_id) if not dest_id.is_empty() else "BERTH"
+
+	var line1 := ""
+	var line2 := ""
+	var line3 := ""
+	var border_col := AMBER
+	var bg_col := PANEL
+	var col1 := AMBER
+	var col2 := INK
+	var col3 := TEAL
+
+	if rej_v is Dictionary:
+		var rej: Dictionary = rej_v
+		var bad_berth := ReadoutLabels.contact_name(rej.get("berth_id", ""))
+		var exp_berth := ReadoutLabels.contact_name(rej.get("expected_berth", dest_id))
+		var cust_name := ReadoutLabels.contact_name(rej.get("custodian", _snapshot.get("ship_id", "SHIP")))
+		line1 = "WRONG BERTH · CUSTODY: %s" % cust_name
+		line2 = "%s refused %s" % [bad_berth, cargo_name]
+		line3 = "Divert to %s (<=120m, <=1.5m/s)" % exp_berth
+		border_col = ALERT_RED
+		bg_col = Color(0.18, 0.04, 0.06, 0.94)
+		col1 = WARNING
+		col2 = INK
+		col3 = AMBER
+	elif rcp_v is Dictionary and (active_id.is_empty() or job_status == "COMPLETED"):
+		var rcp: Dictionary = rcp_v
+		var rcp_id := str(rcp.get("id", "RECEIPT"))
+		var rcp_cust := ReadoutLabels.contact_name(rcp.get("custodian", dest_id))
+		var rcp_rew := int(rcp.get("reward_credits", reward_cr))
+		var rcp_peak := float(rcp.get("peak_load_n", 0.0))
+		line1 = "RECEIPT %s · +%d cr" % [rcp_id, rcp_rew]
+		line2 = "Custody: %s · %d cr" % [rcp_cust, credits_cr]
+		line3 = "Peak load %.0f N · Issued once · [F9] Save" % rcp_peak
+		border_col = EMERALD
+		bg_col = Color(0.03, 0.12, 0.09, 0.94)
+		col1 = EMERALD
+		col2 = INK
+		col3 = TEAL
+	elif active_id == job_id and not active_id.is_empty():
+		var attached := (tether_state == "ATTACHED" and (tether_tgt == tgt_id or tgt_id.is_empty()))
+		if attached:
+			var d_berth := -1.0
+			var v_berth := 0.0
+			if tracks.has(dest_id) and tracks[dest_id] is Dictionary and tracks[dest_id].get("position_m") is Array:
+				var dtr: Dictionary = tracks[dest_id]
+				var dp := _to_vec3(dtr.position_m)
+				var dv := _to_vec3(dtr.get("velocity_mps", [0.0, 0.0, 0.0]))
+				var cpos := ship_pos
+				var cvel := ship_vel
+				if tracks.has(tgt_id) and tracks[tgt_id] is Dictionary and tracks[tgt_id].get("position_m") is Array:
+					cpos = _to_vec3(tracks[tgt_id].position_m)
+					cvel = _to_vec3(tracks[tgt_id].get("velocity_mps", [0.0, 0.0, 0.0]))
+				d_berth = (cpos - dp).length()
+				v_berth = (cvel - dv).length()
+			var high_load := tens_n >= max_n * 0.75
+			line1 = "SALVAGE 3/4 · HAUL (%.0f/%.0f N)" % [tens_n, max_n]
+			line2 = "%s -> %s%s" % [cargo_name, dest_name, (" · %.0fm" % d_berth) if d_berth >= 0.0 else ""]
+			if d_berth >= 0.0 and d_berth <= 120.0:
+				line3 = "IN COLLAR (%.1fm/s) · Slow <=1.5 or [F7] DELIVER" % v_berth
+				border_col = EMERALD
+				col3 = EMERALD
+			else:
+				line3 = "Winch %s [F6] · Avoid wrong berth · [F9] Save" % spool_m
+				border_col = WARNING if high_load else AMBER
+				col3 = WARNING if high_load else TEAL
+			col1 = WARNING if high_load else AMBER
+		else:
+			var d_pod := -1.0
+			var v_pod := 0.0
+			if tracks.has(tgt_id) and tracks[tgt_id] is Dictionary and tracks[tgt_id].get("position_m") is Array:
+				var ptr: Dictionary = tracks[tgt_id]
+				d_pod = (_to_vec3(ptr.position_m) - ship_pos).length()
+				v_pod = (_to_vec3(ptr.get("velocity_mps", [0.0, 0.0, 0.0])) - ship_vel).length()
+			var in_env := (d_pod >= 0.0 and d_pod <= 22.0 and v_pod <= 0.55)
+			line1 = "SALVAGE 2/4 · GRAPPLE POD (+%d cr)" % reward_cr
+			line2 = "%s · %s · %.2f m/s" % [cargo_name, ("%.0fm" % d_pod) if d_pod >= 0.0 else "—", v_pod]
+			if in_env:
+				line3 = "GRAPPLE READY — Select pod [Tab], press [T]"
+				border_col = EMERALD
+				col1 = EMERALD
+				col3 = EMERALD
+			else:
+				line3 = "Close <=22m & <=0.55m/s · [Tab] select · [T] grapple"
+				border_col = TEAL
+				col1 = TEAL
+				col3 = AMBER
+	else:
+		line1 = "SALVAGE 1/4 · ACCEPT JOB (+%d cr)" % reward_cr
+		line2 = "%s -> %s" % [cargo_name, dest_name]
+		line3 = "Open Ops [F7] & click ACCEPT JOB"
+		border_col = AMBER
+		col1 = AMBER
+		col3 = TEAL
+
+	var inner_w := bw - 16.0
+	var s1 := _fit_size(_mono, line1, 11 + (boost / 2), inner_w, 9)
+	var s2 := _fit_size(_mono, line2, 10 + (boost / 2), inner_w, 9)
+	var s3 := _fit_size(_mono, line3, 10 + (boost / 2), inner_w, 9)
+	var m1 := _measure(_mono, line1, s1)
+	var m2 := _measure(_mono, line2, s2)
+	var m3 := _measure(_mono, line3, s3)
+	var gap := 4.0
+	var card_h := ceilf(maxf(62.0, float(m1.height) + float(m2.height) + float(m3.height) + gap * 2.0 + 14.0))
+	if py + card_h > max_y:
+		return
+	var card_rect := Rect2(bx, py, bw, card_h)
+	_round_panel(card_rect, bg_col, 7)
+	var bc := _remap_color(border_col)
+	draw_rect(card_rect, Color(bc.r, bc.g, bc.b, 0.88), false, 1.5)
+	hud_rects["salvage_job_card"] = card_rect
+	var y1 := py + 7.0 + float(m1.ascent)
+	var y2 := py + 7.0 + float(m1.height) + gap + float(m2.ascent)
+	var y3 := py + 7.0 + float(m1.height) + gap + float(m2.height) + gap + float(m3.ascent)
+	_draw_exact(_mono, line1, Vector2(bx + 8.0, y1), s1, col1, inner_w)
+	_draw_exact(_mono, line2, Vector2(bx + 8.0, y2), s2, col2, inner_w)
+	_draw_exact(_mono, line3, Vector2(bx + 8.0, y3), s3, col3, inner_w)
 
 
 func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
@@ -1764,9 +1924,13 @@ func _motion_panel(at: Vector2, width: float) -> void:
 			foot_col = AMBER if range_m <= d_stop * 1.6 else EMERALD
 	elif _snapshot.get("active_contract_id") != null:
 		foot_txt = "CONTRACT: %s · CRUISE %dx" % [
-			str(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
+			ReadoutLabels.text(_snapshot.get("active_contract_id", "")), int(_snapshot.get("cruise_rate", 1)),
 		]
 		foot_col = AMBER if int(_snapshot.get("cruise_rate", 1)) > 1 else LAVENDER
+	elif _snapshot.get("salvage_receipt") is Dictionary:
+		var rcp_f: Dictionary = _snapshot.salvage_receipt
+		foot_txt = "RECEIPT %s · CREDITS %d cr" % [str(rcp_f.get("id", "")), int(_snapshot.get("credits", 0))]
+		foot_col = EMERALD
 	var foot_sz := mini(_fit_size(_mono, foot_txt, foot_base, max_w, 9), 13)
 	_draw_exact(_mono, foot_txt, at + Vector2(17, 174), foot_sz, foot_col, max_w)
 

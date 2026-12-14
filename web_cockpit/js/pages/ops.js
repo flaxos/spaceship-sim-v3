@@ -101,11 +101,54 @@ cmGuard.setAttribute("label", "LAUNCH CHAFF/CM");
 cmGuard.setAttribute("variant", "teal");
 cmGuard.addEventListener("trigger", () => opsAction("launch_countermeasure", {}, "Launch Countermeasure"));
 
+let pendingSalvageJobId = "";
+const acceptSalvageBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  hidden: true,
+  textContent: "ACCEPT SALVAGE JOB",
+  onClick: async () => {
+    if (!pendingSalvageJobId) return;
+    const res = await client.sendAction("contract", { contract_id: pendingSalvageJobId });
+    if (res?.ok && res.ack?.status === "accepted") {
+      opsFeedbackEl.className = "term-line ok";
+      opsFeedbackEl.textContent = `Confirmed: Accepted salvage job ${pendingSalvageJobId}`;
+    } else {
+      const why = reasonLabel(res?.ack?.reason || res?.error || "denied");
+      opsFeedbackEl.className = "term-line err";
+      opsFeedbackEl.textContent = `Rejected (Accept salvage job): ${why}`;
+      shell.showToast(`Accept salvage job: ${why}`, "err");
+    }
+  },
+});
 const deliverBtn = el("button", {
   type: "button",
   className: "btn green",
   textContent: "DELIVER SALVAGE",
   onClick: () => opsAction("deliver_salvage", {}, "Deliver Salvage"),
+});
+const saveSectorBtn = el("button", {
+  type: "button",
+  className: "btn",
+  hidden: true,
+  textContent: "SAVE CHECKPOINT",
+  onClick: async () => {
+    const res = await client.sendAction("sector_save", {});
+    if (res?.ok && res.ack?.status === "accepted") {
+      opsFeedbackEl.className = "term-line ok";
+      opsFeedbackEl.textContent = "Confirmed: Sector checkpoint saved to disk";
+    } else {
+      const why = reasonLabel(res?.ack?.reason || res?.error || "denied");
+      opsFeedbackEl.className = "term-line err";
+      opsFeedbackEl.textContent = `Rejected (Save checkpoint): ${why}`;
+    }
+  },
+});
+const salvageRejAlert = el("div", {
+  className: "salvage-alert",
+  role: "alert",
+  hidden: true,
+  style: "margin-top:8px;",
 });
 const custodyStatus = el("div", {
   className: "term-line muted",
@@ -241,7 +284,8 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE & SALVAGE HANDOVER" }),
-    el("div", { className: "btn-row" }, railGuard, ordGuard, torpGuard, cmGuard, deliverBtn),
+    el("div", { className: "btn-row" }, railGuard, ordGuard, torpGuard, cmGuard, acceptSalvageBtn, deliverBtn, saveSectorBtn),
+    salvageRejAlert,
     custodyStatus
   ),
   el("section", { className: "panel accent-amber" },
@@ -400,13 +444,36 @@ function renderState(s) {
     ordGuard.hidden = true;
   }
 
+  const consObj = s.contracts && typeof s.contracts === "object" ? s.contracts : {};
+  const salvageJob = Object.values(consObj).find((c) => c && ["haul_salvage", "gravity_salvage"].includes(c.kind)) || null;
+  pendingSalvageJobId = salvageJob?.id || "";
+  const jobAvailable = Boolean(salvageJob && salvageJob.status === "AVAILABLE" && !s.active_contract_id);
+  acceptSalvageBtn.hidden = !salvageJob;
+  acceptSalvageBtn.disabled = !jobAvailable;
+  acceptSalvageBtn.textContent = salvageJob?.status === "COMPLETED"
+    ? "JOB PAID"
+    : (s.active_contract_id === pendingSalvageJobId ? "JOB ACTIVE" : `ACCEPT JOB (+${Number(salvageJob?.reward_credits ?? 500)} cr)`);
+  saveSectorBtn.hidden = !salvageJob && !s.salvage_receipt;
+
+  const rej = s.salvage_rejection && typeof s.salvage_rejection === "object" ? s.salvage_rejection : null;
+  if (rej) {
+    salvageRejAlert.hidden = false;
+    salvageRejAlert.textContent = `WRONG RECEIVING BERTH: ${contactLabel(rej.berth_id)} refused ${contactLabel(rej.target_id)}. Custody remains on ${contactLabel(rej.custodian)} — divert to ${contactLabel(rej.expected_berth)}.`;
+  } else {
+    salvageRejAlert.hidden = true;
+  }
+
   const rcp = s.salvage_receipt;
+  const crTotal = Number(s.credits || 0);
   const nextCustodyText = rcp
-    ? `SALVAGE HANDOVER ${rcp.id}: ${String(rcp.target_id || "").toUpperCase()} -> BERTH ${String(rcp.custodian || "").toUpperCase()} (PEAK ${Math.round(rcp.peak_load_n || 0)} N)`
-    : "SALVAGE HANDOVER: NONE LOGGED";
+    ? `RECEIPT ${rcp.id}: ${rcp.cargo_label || contactLabel(rcp.target_id)} -> ${rcp.customer || contactLabel(rcp.custodian)} (${contactLabel(rcp.berth_id || rcp.custodian)}) · +${Number(rcp.reward_credits ?? 0)} cr (TOTAL ${crTotal} cr · PEAK ${Math.round(rcp.peak_load_n || 0)} N)`
+    : (salvageJob
+      ? `SALVAGE JOB (${salvageJob.status || "AVAILABLE"}): ${salvageJob.cargo_label || contactLabel(salvageJob.target_id)} -> ${contactLabel(salvageJob.dest_berth)} (+${Number(salvageJob.reward_credits ?? 500)} cr · CREDITS ${crTotal} cr)`
+      : "SALVAGE HANDOVER: NONE LOGGED");
   if (nextCustodyText !== lastCustodyText) {
     lastCustodyText = nextCustodyText;
     custodyStatus.textContent = nextCustodyText;
+    custodyStatus.className = rcp ? "term-line ok" : "term-line muted";
   }
 
   const ammoRows = [

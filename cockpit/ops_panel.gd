@@ -109,6 +109,7 @@ var _jam_btn: Button
 var _iff_btn: Button
 var _fire_btn: Button
 var _pod_btn: Button
+var _con_btn: Button
 var _dlv_btn: Button
 var _ord_guard: HBoxContainer
 var _held := false
@@ -358,13 +359,14 @@ func _ready() -> void:
 			sector_action_requested.emit("select_berth", {"berth_id": _known_berths[bidx]})
 	)
 	sec_row.add_child(bth_btn)
-	var con_btn := _btn("CON>", Color("ffb275"))
-	con_btn.pressed.connect(func() -> void:
+	_con_btn = _btn("CON>", Color("ffb275"))
+	_con_btn.tooltip_text = "Accept or cycle sector contract"
+	_con_btn.pressed.connect(func() -> void:
 		if not _known_contracts.is_empty():
 			var cidx := (_known_contracts.find(_cur_contract) + 1) % _known_contracts.size()
 			sector_action_requested.emit("contract", {"contract_id": _known_contracts[cidx]})
 	)
-	sec_row.add_child(con_btn)
+	sec_row.add_child(_con_btn)
 	for rate_val in [1, 4, 8]:
 		var cr_btn := _btn("%dx" % rate_val, Color("a0a9bc"))
 		var rv: int = rate_val
@@ -647,15 +649,44 @@ func update_state(snapshot: Dictionary) -> void:
 
 	_known_contracts.clear()
 	var cons: Variant = snapshot.get("contracts")
+	var avail_salvage_id := ""
+	var all_salvage_done := false
 	if cons is Dictionary:
+		var salvage_seen := 0
+		var salvage_done := 0
 		for cid in cons:
-			_known_contracts.push_back(str(cid))
+			var s_cid := str(cid)
+			_known_contracts.push_back(s_cid)
+			var cobj: Variant = cons[cid]
+			if cobj is Dictionary and str(cobj.get("kind", "")) in ["haul_salvage", "gravity_salvage"]:
+				salvage_seen += 1
+				var cst := str(cobj.get("status", "AVAILABLE")).to_upper()
+				if cst == "COMPLETED":
+					salvage_done += 1
+				elif cst == "AVAILABLE" and avail_salvage_id.is_empty():
+					avail_salvage_id = s_cid
+		all_salvage_done = salvage_seen > 0 and salvage_done == salvage_seen
 	elif cons is Array:
 		for item in cons:
 			if item is Dictionary and item.has("id"):
 				_known_contracts.push_back(str(item.id))
 	_cur_berth = str(snapshot.get("berth_id", "")) if snapshot.get("berth_id") != null else ""
 	_cur_contract = str(snapshot.get("active_contract_id", "")) if snapshot.get("active_contract_id") != null else ""
+	if _con_btn != null:
+		if not avail_salvage_id.is_empty() and _cur_contract.is_empty():
+			_con_btn.text = "ACCEPT JOB"
+			_con_btn.disabled = false
+			_con_btn.add_theme_color_override("font_color", Color("62f5a8"))
+		elif all_salvage_done and _cur_contract.is_empty():
+			_con_btn.text = "JOB PAID"
+			_con_btn.disabled = true
+			_con_btn.add_theme_color_override("font_color", Color("a0a9bc"))
+		else:
+			_con_btn.text = "CON>"
+			_con_btn.disabled = _known_contracts.is_empty()
+			_con_btn.add_theme_color_override("font_color", Color("ffb275"))
+	if _dlv_btn != null:
+		_dlv_btn.text = "DELIVER" if not _cur_contract.is_empty() else "DLV"
 	_cur_cruise = int(snapshot.get("cruise_rate", 1))
 	_cur_sector = str(snapshot.get("sector_id", ""))
 	_known_gates.clear()
@@ -687,7 +718,25 @@ func update_state(snapshot: Dictionary) -> void:
 	if _sector_lbl != null:
 		var wng_tag := "  |  WNG: %s" % _wingmen[0].to_upper() if not _wingmen.is_empty() else ""
 		var rcp_v: Variant = snapshot.get("salvage_receipt")
-		var rcp_tag := "  |  CUSTODY: %s" % str((rcp_v as Dictionary).get("custodian", "")).to_upper() if rcp_v is Dictionary else ""
+		var rej_v: Variant = snapshot.get("salvage_rejection")
+		var credits_i := int(snapshot.get("credits", 0))
+		var rcp_tag := ""
+		if rej_v is Dictionary:
+			var rej: Dictionary = rej_v
+			rcp_tag = "  |  WRONG BERTH %s · DIVERT -> %s" % [
+				ReadoutLabels.contact_name(rej.get("berth_id", "")),
+				ReadoutLabels.contact_name(rej.get("expected_berth", "")),
+			]
+		elif rcp_v is Dictionary:
+			var rcp: Dictionary = rcp_v
+			var rew_s := " +%d cr" % int(rcp.get("reward_credits", 0)) if rcp.has("reward_credits") else ""
+			rcp_tag = "  |  RECEIPT %s%s · CUSTODY: %s" % [
+				str(rcp.get("id", "")),
+				rew_s,
+				str(rcp.get("custodian", "")).to_upper(),
+			]
+		elif credits_i > 0:
+			rcp_tag = "  |  CR %d" % credits_i
 		var sec_tag := "SEC: %s  |  " % _cur_sector.to_upper() if bool(snapshot.get("theater_enabled", false)) and not _cur_sector.is_empty() else ""
 		_sector_lbl.text = "%sTGT: %s  |  BERTH: %s  |  CON: %s  |  CRUISE %dx%s%s" % [
 			sec_tag,

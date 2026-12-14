@@ -3,6 +3,11 @@ extends RefCounted
 const LABELS := {
 	"tutorial_01": "Flight training", "shakedown_00": "Ship shakedown",
 	"encounter_01": "Encounter 01", "tactical_escort_01": "Tactical Escort 01",
+	"salvage_job_01": "Salvage Job 01",
+	"salvage_ice_core_01": "Ice Core Recovery",
+	"freight_pod_08": "Freight Pod 08",
+	"ceres_north_collar": "Ceres North Collar",
+	"tycho_south_collar": "Tycho South Collar",
 	"lab_courier": "Training courier", "corvette_escort": "Escort corvette",
 	"kestrel_recon": "Kestrel scout", "heavy_tug": "Heavy Belt tug",
 	"morrigan_patrol": "Vanguard patrol", "bastion_gunship": "Bastion gunship",
@@ -61,6 +66,15 @@ const REASON_LABELS := {
 	"drive_exhausted": "Main reaction mass exhausted",
 	"rcs_exhausted": "RCS propellant exhausted",
 	"forbidden_scope": "Your station credentials do not authorize that action",
+	"out_of_tether_range": "Too far to grapple — close within 22 m",
+	"relative_speed_too_high": "Relative speed too high — match within 0.55 m/s",
+	"already_attached": "Tow line already attached",
+	"no_tether_winch": "This hull has no industrial tow winch",
+	"wrong_receiving_berth": "Wrong receiving berth — ship keeps custody; divert to booked collar",
+	"outside_receiving_collar": "Cargo outside receiving collar — bring pod within 120 m",
+	"collar_speed_too_high": "Cargo moving too fast for collar — slow under 1.5 m/s",
+	"no_active_salvage_contract": "No active salvage job — accept job or check completed receipt",
+	"contract_already_completed": "Job already completed and paid — receipt issued once",
 }
 
 const OUTCOME_LABELS := {

@@ -173,7 +173,7 @@ class ShipActor:
         self.sector = SectorController(manifest)
         self.subsystems = SubsystemSet(seed=self.seed + index * 31, initial=ship_cfg.get("subsystems"))
         self.compartments = CompartmentGraph()
-        self.tether = TetherController()
+        self.tether = TetherController(max_tension_n=float(ship_cfg.get("tether_max_n", 450.0)))
         seats = ship_cfg.get("enabled_seats", manifest["enabled_seats"])
         self.pilot = StationManager(
             epoch,
@@ -1188,11 +1188,12 @@ class ShipActor:
         ev_name, cid = contract_res
         rcp = self.sector.last_salvage_receipt
         if ev_name == "contract_completed" and isinstance(rcp, dict) and rcp.get("contract_id") == cid:
+            reward_txt = f", +{int(rcp['reward_credits'])} cr" if rcp.get("reward_credits") is not None else ""
             self.add_alert(
                 tick,
                 "INFO",
                 "cargo_received",
-                f"Cargo {rcp['target_id']} received by {rcp['custodian']} ({rcp['id']}, peak {rcp['peak_load_n']:.0f} N)",
+                f"Cargo {rcp['target_id']} received by {rcp['custodian']} ({rcp['id']}, peak {rcp['peak_load_n']:.0f} N{reward_txt})",
             )
             events.append(self.event(tick, "cargo_received", session=session, extra=dict(rcp)))
         events.append(self.event(tick, ev_name, session=session, extra={"contract_id": cid}))
@@ -1217,6 +1218,8 @@ class ShipActor:
                 "target_id": c["target_id"],
                 "custodian": self.ship_id,
             }
+            self.sector._last_rejected_berth = info["berth_id"]
+            self.sector.last_salvage_rejection = dict(info)
             self._emit_salvage_contract_result(tick, ("salvage_transfer_rejected", cid, info), events, world, session=session)
             return "wrong_receiving_berth"
         if berths:
@@ -1230,6 +1233,8 @@ class ShipActor:
                     "target_id": c["target_id"],
                     "custodian": self.ship_id,
                 }
+                self.sector._last_rejected_berth = info["berth_id"]
+                self.sector.last_salvage_rejection = dict(info)
                 self._emit_salvage_contract_result(tick, ("salvage_transfer_rejected", cid, info), events, world, session=session)
                 return "wrong_receiving_berth"
         dest = world._find_contact(c["dest_berth"])
@@ -1892,6 +1897,7 @@ class ShipActor:
             "active_contract_id": self.sector.active_contract_id,
             "contracts": self.sector.contracts,
             "last_salvage_receipt": dict(self.sector.last_salvage_receipt) if self.sector.last_salvage_receipt else None,
+            "last_salvage_rejection": dict(self.sector.last_salvage_rejection) if self.sector.last_salvage_rejection else None,
             "last_rejected_berth": self.sector._last_rejected_berth,
             "cic_pins": [dict(cp) for cp in self.cic_pins],
             "cic_pin_seq": int(self.cic_pin_seq),
@@ -2043,8 +2049,13 @@ class ShipActor:
         self.sector.active_contract_id = data.get("active_contract_id")
         if data.get("contracts"):
             self.sector.contracts = {k: dict(v) for k, v in data["contracts"].items()}
+        for cid in self.sector.completed_contracts:
+            if cid in self.sector.contracts:
+                self.sector.contracts[cid]["status"] = "COMPLETED"
         if "last_salvage_receipt" in data:
             self.sector.last_salvage_receipt = dict(data["last_salvage_receipt"]) if data["last_salvage_receipt"] else None
+        if "last_salvage_rejection" in data:
+            self.sector.last_salvage_rejection = dict(data["last_salvage_rejection"]) if data["last_salvage_rejection"] else None
         if "last_rejected_berth" in data:
             self.sector._last_rejected_berth = data["last_rejected_berth"]
         if isinstance(data.get("cic_pins"), list):
