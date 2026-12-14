@@ -114,6 +114,11 @@ func _locked_panel(at: Vector2, width: float, title: String, note: String) -> vo
 func _draw_tactical_ribbon(view: Vector2, dashboard_y: float) -> void:
 	var r := Rect2(28.0, dashboard_y + 4.0, view.x - 56.0, 56.0)
 	_round_panel(r, PANEL, 8)
+	if str(_snapshot.get("fixture", "")) in ["tutorial_01", "shakedown_00"]:
+		_label("RANGE %.0f m   SPEED %.1f m/s   THRUST %.0f%%   ·   [V] HUD DETAILS   ·   CIC PANELS" % [
+			_snapshot.get("range_m", 0.0), _snapshot.get("speed_mps", 0.0), _snapshot.get("delivered", 0.0) * 100.0
+		], Vector2(44.0, dashboard_y + 37.0), 14, TEAL, true, view.x - 88.0)
+		return
 	var deliv := float(_snapshot.get("delivered", 0.0)) * 100.0
 	var temp_k := float(_snapshot.get("drive_temp_k", 300.0))
 	var rng := float(_snapshot.get("range_m", 0.0))

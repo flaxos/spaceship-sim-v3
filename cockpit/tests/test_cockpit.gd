@@ -27,6 +27,19 @@ var _plot_node: Control
 
 
 func _initialize() -> void:
+	call_deferred("_start_at_native_size")
+
+
+func _start_at_native_size() -> void:
+	# Headless windows initially report 100x100 with native canvas sizing.
+	# Settle the requested viewport before creating controls that draw polygons.
+	root.size = Vector2i(1280, 760)
+	await process_frame
+	await process_frame
+	_initialize_sized_suite()
+
+
+func _initialize_sized_suite() -> void:
 	_test_frame_basis_and_rotations()
 	_test_snapshot_buffer()
 	_test_pilot_input()
@@ -48,6 +61,8 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
+	if _map_node == null:
+		return false
 	_frames += 1
 	if _frames < 2 or _started:
 		return false
