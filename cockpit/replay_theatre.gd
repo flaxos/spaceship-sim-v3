@@ -4,6 +4,7 @@ extends PanelContainer
 ## 4 camera presets (CHASE / TARGET / TACTICAL / TORPEDO), event-pinned timeline bookmarks & [H] Photo Mode.
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 
 signal exited_to_menu
 
@@ -207,27 +208,31 @@ func _extract_bookmarks() -> void:
 	for i in range(rows.size()):
 		var snap: Dictionary = rows[i].get("snapshot", {})
 		var events: Array = rows[i].get("events", [])
+		var added_tags := {}
 		for event in events:
-			if event is Dictionary and event.get("reason") == "tactical_bookmark":
+			if not (event is Dictionary):
+				continue
+			var er := str(event.get("reason", ""))
+			if er == "tactical_bookmark":
 				var ship_id := str(event.get("ship_id", snap.get("ship_id", "")))
 				bookmarks.push_back({
 					"idx": i, "tag": "WATCH", "color": Color("7ce8ff"),
 					"description": str(event.get("text", "Watch bookmark")), "ship_id": ship_id,
 				})
+				added_tags["WATCH"] = true
+			else:
+				_maybe_add_combat_bookmark(i, er, added_tags)
 		var reasons: Array = snap.get("reasons", [])
 		for r in reasons:
 			var rs := str(r)
-			if rs in ["railgun_fired", "target_subsystem_hit"]:
-				bookmarks.push_back({"idx": i, "tag": "RAIL HIT" if rs == "target_subsystem_hit" else "RAIL", "color": Color("ffb275")})
-				break
-			elif rs == "torpedo_launched":
-				bookmarks.push_back({"idx": i, "tag": "TORP", "color": Color("fd826b")})
-				break
-			elif rs in ["hail_received", "hail_reply"]:
+			if _maybe_add_combat_bookmark(i, rs, added_tags):
+				continue
+			if rs in ["hail_received", "hail_reply"] and not added_tags.has("HAIL"):
 				bookmarks.push_back({"idx": i, "tag": "HAIL", "color": Color("7ce8ff")})
-				break
-		if snap.get("active_hail") is Dictionary and (bookmarks.is_empty() or int(bookmarks[-1]["idx"]) != i):
+				added_tags["HAIL"] = true
+		if snap.get("active_hail") is Dictionary and not added_tags.has("HAIL") and (bookmarks.is_empty() or int(bookmarks[-1]["idx"]) != i):
 			bookmarks.push_back({"idx": i, "tag": "HAIL", "color": Color("7ce8ff")})
+			added_tags["HAIL"] = true
 		var comps: Variant = snap.get("compartments")
 		var br := int(comps.get("breach_count", 0)) if comps is Dictionary else 0
 		if br > prev_breaches:
@@ -244,6 +249,45 @@ func _extract_bookmarks() -> void:
 	if _bm_bar != null:
 		_bm_bar.total_rows = maxi(1, rows.size())
 	_sync_bookmark_visibility()
+
+
+func _maybe_add_combat_bookmark(idx: int, code: String, added_tags: Dictionary) -> bool:
+	var tag := ""
+	var col := Color("ffb275")
+	match code:
+		"target_subsystem_hit":
+			tag = "RAIL HIT"
+			col = Color("ffb275")
+		"railgun_fired":
+			tag = "RAIL"
+			col = Color("ffb275")
+		"salvo_ripple_queued":
+			tag = "SALVO"
+			col = Color("fd826b")
+		"torpedo_launched":
+			tag = "TORP"
+			col = Color("fd826b")
+		"lock_acquired":
+			tag = "LOCK"
+			col = Color("62f5a8")
+		"lock_broken":
+			tag = "JAM"
+			col = Color("ffb275")
+		"pd_intercept":
+			tag = "INTCPT"
+			col = Color("8de4dd")
+		"pdc_burst_ordered":
+			tag = "PDC"
+			col = Color("8de4dd")
+		"hull_impact":
+			tag = "IMPACT"
+			col = Color("ff4c44")
+		_:
+			return false
+	if not added_tags.has(tag):
+		bookmarks.push_back({"idx": idx, "tag": tag, "color": col})
+		added_tags[tag] = true
+	return true
 
 
 func _bookmark_visible(bookmark: Dictionary) -> bool:
@@ -409,12 +453,15 @@ func _render_current() -> void:
 	var row := rows[current_idx]
 	var snap := build_display_snapshot(row)
 	if _ship_btn != null:
-		_ship_btn.text = "SHIP: %s" % (subject_ship_id.to_upper() if not subject_ship_id.is_empty() else "PRIMARY")
+		_ship_btn.text = "SHIP: %s" % (ReadoutLabels.contact_name(subject_ship_id) if not subject_ship_id.is_empty() else "PRIMARY")
 	if _status_lbl != null:
 		var bookmark_count := _bm_bar.bookmarks.size() if _bm_bar != null else bookmarks.size()
-		_status_lbl.text = "T%d/%d · %d EVTS · %s" % [
-			int(snap.get("tick", current_idx)), rows.size(), bookmark_count,
-			"TRUE" if truth_mode else "FOW",
+		var t_val := int(snap.get("tick", current_idx))
+		var sec_tot := maxi(0, t_val / 60)
+		var clk := "%02d:%02d" % [sec_tot / 60, sec_tot % 60]
+		_status_lbl.text = "%s (%d/%d) · %d EVTS · %s" % [
+			clk, current_idx + 1, rows.size(), bookmark_count,
+			"OMNISCIENT" if truth_mode else "SENSOR",
 		]
 		_status_lbl.tooltip_text = ""
 		for event in row.get("events", []):
@@ -439,7 +486,7 @@ func _render_current() -> void:
 		}
 		_flight_view.show_flight(pose, snap, {
 			"online": true, "stale": false,
-			"action": "REPLAY %s · %s · %s" % [camera_preset, "TRUE" if truth_mode else "FOW", str(snap.get("ship_id", ""))],
+			"action": "REPLAY %s · %s · %s" % [camera_preset, "OMNISCIENT" if truth_mode else "SENSOR", ReadoutLabels.contact_name(snap.get("ship_id", ""))],
 			"source": "REPLAY", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]},
-			"mapping": "REPLAY STUDIO 2.0", "activity": "SCRUB",
+			"mapping": "FLIGHT REPLAY STUDIO", "activity": "SCRUB",
 		})

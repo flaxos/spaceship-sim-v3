@@ -138,7 +138,32 @@ def launch(args):
                                     f"  1. Helm / Weapons (Native): Godot window launching (Enter to arm, F7 Ops, Space Railgun, F9 Save)\n"
                                     f"  2. Web CIC / Fire-Control:  {ginfo.get('ops_url', ginfo.get('url'))}\n"
                                     f"  3. Web Engineering:         {ginfo.get('engineering_url', ginfo.get('url'))}\n"
-                                    f"  4. Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
+                                    f"  4. Web MFD Studio:          http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/studio?pin={ginfo.get('initial_pin')}\n"
+                                    f"  5. Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
+                                    flush=True,
+                                )
+                            elif getattr(args, "campaign", False):
+                                save_disp = args.sector_save or f"build/saves/{args.scenario}.json"
+                                print(
+                                    f"\n=== IRON IN THE DUST CAMPAIGN READY [{args.scenario}] ===\n"
+                                    f"  1. Native Bridge (Helm):    Godot window launching (Enter to arm, F2 Comms, F7 Ops, F12 Command, F9 Save)\n"
+                                    f"  2. Web Captain's Pad:       http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/command?pin={ginfo.get('initial_pin')}\n"
+                                    f"  3. Web CIC / Fire-Control:  {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                    f"  4. Web Engineering:         {ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                    f"  5. Web MFD Studio:          http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/studio?pin={ginfo.get('initial_pin')}\n"
+                                    f"  Checkpoint Save Path:       {save_disp}\n",
+                                    flush=True,
+                                )
+                            elif getattr(args, "sandbox", False):
+                                save_disp = args.sector_save or "build/saves/sector_sandbox_v2.json"
+                                print(
+                                    f"\n=== LIVING BELT SANDBOX READY [{args.scenario}] ===\n"
+                                    f"  1. Native Bridge (Helm):    Godot window launching (Enter to arm, F6 Eng, F7 Ops, F9 Save)\n"
+                                    f"  2. Web Captain's Pad:       http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/command?pin={ginfo.get('initial_pin')}\n"
+                                    f"  3. Web CIC / Fire-Control:  {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                    f"  4. Web Engineering:         {ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                    f"  5. Web MFD Studio:          http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/studio?pin={ginfo.get('initial_pin')}\n"
+                                    f"  Checkpoint Save Path:       {save_disp}\n",
                                     flush=True,
                                 )
                             else:
@@ -222,6 +247,24 @@ def main():
         action="store_true",
         help="One-command tactical duel launch: knife_fight_01 (Valkyrie Pass missile duel & PDC knife-fight) with native Helm + Web CIC/Engineering",
     )
+    parser.add_argument(
+        "--campaign",
+        action="store_true",
+        help="One-command Iron in the Dust campaign launch (default M1; pair with --campaign-mission 1..14) with Wire v=3, checkpointing & Web Cockpit",
+    )
+    parser.add_argument(
+        "--campaign-mission",
+        type=int,
+        choices=range(1, 15),
+        default=None,
+        metavar="1..14",
+        help="Select Iron in the Dust campaign mission number (1..14); implies --campaign",
+    )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="One-command Living Belt Sandbox launch (sector_sandbox_v2) with Wire v=3, checkpointing & Web Cockpit",
+    )
     parser.add_argument("--web-bind", default="127.0.0.1")
     parser.add_argument("--web-port", type=int, default=8765)
     parser.add_argument("--web-admin-token", default=None)
@@ -234,6 +277,27 @@ def main():
     )
     parser.add_argument("client", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.campaign_mission is not None:
+        args.campaign = True
+    if args.campaign:
+        m_num = args.campaign_mission or 1
+        if args.scenario == "flight_lab_01":
+            args.scenario = f"campaign_m{m_num:02d}"
+        args.wire_v3 = True
+        args.web_gateway = True
+        if not args.sector_save:
+            args.sector_save = f"build/saves/{args.scenario}.json"
+        if not args.station:
+            args.station = "helm"
+    if args.sandbox:
+        if args.scenario == "flight_lab_01":
+            args.scenario = "sector_sandbox_v2"
+        args.wire_v3 = True
+        args.web_gateway = True
+        if not args.sector_save:
+            args.sector_save = "build/saves/sector_sandbox_v2.json"
+        if not args.station:
+            args.station = "helm"
     if args.knife_fight:
         if args.scenario == "flight_lab_01":
             args.scenario = "knife_fight_01"

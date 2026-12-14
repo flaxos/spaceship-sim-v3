@@ -2,6 +2,7 @@ extends PanelContainer
 
 const TacticalHolotable3D = preload("res://tactical_holotable_3d.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 
 const DOCTRINES := ["CONSERVATIVE", "AGGRESSIVE", "STEALTH"]
 const DC_DECKS := [["AUTO", ""], ["BRDG", "bridge"], ["OPS", "ops_deck"], ["ENG", "engineering"], ["DRV", "drive_bay"], ["MAG", "magazine"], ["CRGO", "cargo_bay"]]
@@ -15,6 +16,7 @@ signal c2_order_requested(payload: Dictionary)
 var _status_lbl: Label
 var _claim_btn: Button
 var _alert_lbl: Label
+var _combat_lbl: Label
 var _alert_btns: Dictionary = {}
 var _dc_btns: Dictionary = {}
 var _iff_btn: Button
@@ -115,6 +117,9 @@ func _ready() -> void:
 
 	_alert_lbl = _lbl("CONDITION GREEN · DC AUTO · IFF COALITION", Color("62f5a8"))
 	left_col.add_child(_alert_lbl)
+	_combat_lbl = _lbl("LOCK IDLE · INCOMING 0 · PDC STANDBY", Color("8de4dd"))
+	_combat_lbl.clip_text = true
+	left_col.add_child(_combat_lbl)
 
 	var alert_row := HBoxContainer.new()
 	alert_row.add_theme_constant_override("separation", 3)
@@ -273,7 +278,11 @@ func _cycle_ally() -> void:
 func _sync_ally_btn() -> void:
 	if _c2_ally_btn == null:
 		return
-	_c2_ally_btn.text = ("ALLY:%s" % _selected_ally.to_upper().left(6)) if not _selected_ally.is_empty() else "ALLY: —"
+	if _selected_ally.is_empty():
+		_c2_ally_btn.text = "ALLY: —"
+	else:
+		var disp := ReadoutLabels.contact_name(_selected_ally)
+		_c2_ally_btn.text = "ALLY:%s" % disp.left(12)
 
 
 func _emit_c2_order(ckind: String) -> void:
@@ -312,8 +321,35 @@ func update_state(snapshot: Dictionary) -> void:
 	_dc_prio = "" if dcp == null else str(dcp)
 	_iff_mode = str(snapshot.get("iff_mode", "COALITION")).to_upper()
 	_iff_btn.text = "IFF:%s" % _iff_mode.left(4)
-	_alert_lbl.text = "COND %s · DC %s · IFF %s" % [_alert_cond, "AUTO" if _dc_prio.is_empty() else _dc_prio.to_upper(), _iff_mode]
+	var dc_disp := "AUTO" if _dc_prio.is_empty() else ReadoutLabels.text(_dc_prio).to_upper()
+	_alert_lbl.text = "COND %s · DC %s · IFF %s" % [_alert_cond, dc_disp, _iff_mode]
 	_alert_lbl.add_theme_color_override("font_color", Color("fd826b") if _alert_cond == "RED" else (Color("ffb275") if _alert_cond == "YELLOW" else Color("62f5a8")))
+	if _combat_lbl != null:
+		var fc: Dictionary = snapshot.get("fire_control", {}) if snapshot.get("fire_control") is Dictionary else {}
+		var lstate := str(fc.get("state", fc.get("lock_state", "IDLE"))).to_upper()
+		var ltgt := str(fc.get("target_id", fc.get("lock_target", "")))
+		var lprog := float(fc.get("progress", fc.get("lock_progress", 0.0)))
+		var ltxt := "LOCK IDLE"
+		if lstate == "LOCKED" and not ltgt.is_empty():
+			ltxt = "LOCK: %s [SOLID]" % ReadoutLabels.contact_name(ltgt)
+		elif lstate == "ACQUIRING" and not ltgt.is_empty():
+			ltxt = "LOCKING %s (%d%%)" % [ReadoutLabels.contact_name(ltgt), int(roundf(lprog * 100.0))]
+		elif lstate == "BROKEN":
+			ltxt = "LOCK BROKEN"
+		var threats: Array = snapshot.get("threats", []) if snapshot.get("threats") is Array else []
+		var th_cnt := threats.size()
+		var min_tti := 999.0
+		for th in threats:
+			if th is Dictionary:
+				var tv := float(th.get("tti_s", 999.0))
+				if tv < min_tti:
+					min_tti = tv
+		var th_txt := ("INCOMING %d (%.1fs)" % [th_cnt, min_tti]) if th_cnt > 0 else "INCOMING 0"
+		var pdc_ammo := int(snapshot.get("pd_ammo", snapshot.get("pdc_ammo", 0)))
+		var pdc_mode := str(snapshot.get("pdc_mode", "INTERCEPT")).to_upper()
+		_combat_lbl.text = "%s · %s · PDC %s (%d)" % [ltxt, th_txt, pdc_mode.left(4), pdc_ammo]
+		var ccol := Color("ff4c44") if th_cnt > 0 else (Color("62f5a8") if lstate == "LOCKED" else (Color("ffb275") if lstate in ["ACQUIRING", "BROKEN"] else Color("8de4dd")))
+		_combat_lbl.add_theme_color_override("font_color", ccol)
 	for c in _alert_btns:
 		var ab: Button = _alert_btns[c]
 		var on: bool = (str(c) == _alert_cond)

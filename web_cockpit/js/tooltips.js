@@ -117,6 +117,14 @@ export const TELEMETRY_TIPS = {
     action: "Flip GUARD open, then press MASTER CUT. Re-arm requires neutral controls.",
     physics: "Zeroes thrust immediately while preserving current Newtonian inertial velocity (coasting).",
   },
+  fire_control: {
+    title: "FIRE-CONTROL LOCK, RIPPLE SALVOS & PDC",
+    what: "Unified tactical fire-control tile tracking active weapon lock, staggered ripple launches, and incoming threats.",
+    measures: "Lock solution progress (0-100%), incoming threat time-to-impact (TTI), PDC magazine rounds, and capacitor charge.",
+    why: "Solid Lock upgrades guided ordnance with terminal ECCM immunity and multi-hit resilience against enemy PDCs.",
+    action: "Designate a hostile contact, wait for SOLID LOCK, launch staggered salvos, or click an inbound threat to prioritize PDC fire.",
+    physics: "Enemy countermeasures or jamming can break lock; manual PDC bursts draw capacitor power outside Silent Hold.",
+  },
 };
 
 let _initialized = false;

@@ -54,6 +54,27 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: command_submitted.emit(cmd))
 		actions.add_child(btn)
 
+	var combat_actions := HBoxContainer.new()
+	combat_actions.add_theme_constant_override("separation", 6)
+	vbox.add_child(combat_actions)
+	var c_lbl := Label.new()
+	c_lbl.text = "COMBAT:"
+	c_lbl.add_theme_font_size_override("font_size", 10)
+	c_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	combat_actions.add_child(c_lbl)
+	for cpair in [
+		["LOCK TGT", "lock"],
+		["SALVO x2", "salvo 2"],
+		["PDC BURST", "pdcburst"],
+		["PDC AUTO", "pdc both"],
+		["LAUNCH CM", "chaff"],
+	]:
+		var cbtn := Button.new()
+		cbtn.text = cpair[0]
+		var ccmd: String = cpair[1]
+		cbtn.pressed.connect(func() -> void: command_submitted.emit(ccmd))
+		combat_actions.add_child(cbtn)
+
 	_alert_lbl = Label.new()
 	_alert_lbl.text = "ALERTS: NONE"
 	_alert_lbl.add_theme_color_override("font_color", Color("8de4dd"))
@@ -86,7 +107,7 @@ func _ready() -> void:
 	drow.add_child(no_btn)
 
 	_log = RichTextLabel.new()
-	_log.custom_minimum_size = Vector2(0, 145)
+	_log.custom_minimum_size = Vector2(0, 120)
 	_log.scroll_following = true
 	_log.selection_enabled = true
 	_log.add_theme_color_override("default_color", Color("8de4dd"))
