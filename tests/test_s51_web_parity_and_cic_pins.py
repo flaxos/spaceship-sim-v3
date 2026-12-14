@@ -127,12 +127,12 @@ class Sprint51WebParityAndCicPinsTests(unittest.TestCase):
 
         # Validate OpenAPI 3.1 & AsyncAPI 3.0 JSON schemas
         openapi = json.loads((ROOT / "docs" / "openapi_v1.json").read_text(encoding="utf-8"))
-        self.assertEqual(openapi["info"]["version"], "1.1.0")
+        self.assertEqual(openapi["info"]["version"], "1.2.0")
         for schema_name in ("CicPin", "CicPinAction", "NavGuidance", "BridgeArchitectureState", "ShakedownState"):
             self.assertIn(schema_name, openapi["components"]["schemas"])
 
         asyncapi = json.loads((ROOT / "docs" / "asyncapi_v1.json").read_text(encoding="utf-8"))
-        self.assertEqual(asyncapi["info"]["version"], "1.1.0")
+        self.assertEqual(asyncapi["info"]["version"], "1.2.0")
         self.assertIn("cic_pin_changed", asyncapi["channels"]["stream"]["messages"]["ShipEvent"]["summary"])
 
     def test_mixed_godot_and_web_cic_pins_and_bridge_parity_replay(self):

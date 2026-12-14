@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Spaceship Sim V3 — Ship API Gateway",
-    "version": "1.1.0",
-    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth, Phase 11 nav_guidance/bridge/shakedown/cic_pins parity, and strict per-ship Fog-of-War isolation (ADR-047 / ADR-055)."
+    "version": "1.2.0",
+    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth, atomic seat handoffs, FireControlLock/ripple-salvo/saturation-PDC telemetry, salvage job/receipt custody, post-sortie debrief summaries, and strict per-ship Fog-of-War isolation (ADR-047 / ADR-055 / Sprints 73–78)."
   },
   "servers": [
     {
@@ -167,6 +167,78 @@
           "gates_passed": { "type": "integer" },
           "gates_total": { "type": "integer" },
           "certified": { "type": "boolean" }
+        }
+      },
+      "FireControlLock": {
+        "type": "object",
+        "description": "Authoritative fire-control target lock state, acquisition progress, queued ripple count, and CM/ECM break reason (Sprint 75)",
+        "properties": {
+          "state": { "type": "string", "enum": ["IDLE", "ACQUIRING", "LOCKED", "BROKEN"] },
+          "target_id": { "type": ["string", "null"] },
+          "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+          "queued_count": { "type": "integer", "minimum": 0 },
+          "break_reason": { "type": ["string", "null"] }
+        }
+      },
+      "IncomingThreat": {
+        "type": "object",
+        "description": "Live incoming missile/torpedo threat tracked by ship sensors and PDC engagement logic (Sprint 75)",
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["torpedo", "missile", "rocket", "salvo"] },
+          "range_m": { "type": "number" },
+          "tti_s": { "type": ["number", "null"] },
+          "bearing_deg": { "type": "number" },
+          "pdc_state": { "type": "string" },
+          "pdc_hp": { "type": "integer", "minimum": 1 },
+          "pdc_prob": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+        }
+      },
+      "PdcTurretStatus": {
+        "type": "object",
+        "description": "Per-turret 40mm rotary PDC mount status and arc clearance",
+        "properties": {
+          "id": { "type": "string" },
+          "arc": { "type": "string" },
+          "status": { "type": "string" },
+          "tracking": { "type": ["string", "null"] }
+        }
+      },
+      "SalvageJob": {
+        "type": "object",
+        "description": "Active single-job salvage contract metadata, grapple/tow custody, and destination collar (Sprint 73)",
+        "properties": {
+          "job_id": { "type": "string" },
+          "status": { "type": "string", "enum": ["AVAILABLE", "ACCEPTED", "TOWING", "DELIVERED", "COMPLETED"] },
+          "target_id": { "type": "string" },
+          "cargo_label": { "type": "string" },
+          "dest_berth": { "type": "string" },
+          "reward_credits": { "type": "integer" }
+        }
+      },
+      "SalvageReceipt": {
+        "type": "object",
+        "description": "Single-issue verified custody handover receipt persisted across cold save/reload (Sprint 73)",
+        "properties": {
+          "receipt_id": { "type": "string" },
+          "job_id": { "type": "string" },
+          "berth_id": { "type": "string" },
+          "payout_credits": { "type": "integer" },
+          "tick": { "type": "integer" }
+        }
+      },
+      "MissionDebrief": {
+        "type": "object",
+        "description": "Post-sortie telemetry summary projected in summary section when finished=true (Sprint 78)",
+        "properties": {
+          "outcome": { "type": "string" },
+          "finish_tick": { "type": "integer" },
+          "sim_time_s": { "type": "number" },
+          "main_fuel_remaining_kg": { "type": "number" },
+          "rcs_fuel_remaining_kg": { "type": "number" },
+          "drive_temp_k": { "type": "number" },
+          "crew_changes": { "type": "array", "items": { "type": "object" } },
+          "tactical": { "type": "object" }
         }
       }
     }
@@ -379,7 +451,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "description": "Wire v=3 action type (e.g. cic_pin, engineering [incl. bridge_shutter/cam_wall_mode/breaker], ops [incl. target_subsystem optics_cam], assist, plot_course, cut, arm, command, c2_order)"
+                    "description": "Wire v=3 action type (e.g. cic_pin, engineering [incl. bridge_shutter/cam_wall_mode/breaker/field_patch], ops [incl. designate/launch_salvo/pdc_burst/pdc_priority/grapple/winch_mode/release_tether/target_subsystem], assist, plot_course, cut, arm, command, c2_order)"
                   }
                 }
               }

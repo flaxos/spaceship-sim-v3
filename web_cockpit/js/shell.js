@@ -1,6 +1,6 @@
 // Shared Expanse Glass CIC Topbar, Toasts, and Native <dialog> QR/PIN Pairing Console
 import { el, getPalette, getTextScale, setPalette, setTextScale } from "./ship_client.js";
-import { bridgeClassLabel, formatMissionClock } from "./labels.js";
+import { bridgeClassLabel, contactLabel, formatMissionClock, outcomeLabel } from "./labels.js";
 import { initTooltips } from "./tooltips.js";
 
 const STATIONS = [
@@ -104,6 +104,33 @@ export function mountShell(client, activeStationId) {
     onClick: () => client.sendShipOS("ack all"),
   });
   alertStrip.append(alertMsgEl, alertAckBtn);
+
+  // Sprint 78 — Compact, non-blocking Post-Sortie Mission Debrief banner (hidden until finished === true)
+  const debriefStrip = el("div", {
+    id: "mission-debrief-banner",
+    className: "topbar-debrief",
+    role: "status",
+    "aria-live": "polite",
+    hidden: true,
+  });
+  const debriefBadgeEl = el("span", { className: "pill ok", textContent: "SORTIE COMPLETE" });
+  const debriefMetricsEl = el("span", { className: "debrief-metrics", textContent: "" });
+  const debriefSummaryEl = el("div", { className: "debrief-summary" }, debriefBadgeEl, debriefMetricsEl);
+  let dismissedDebriefKey = "";
+  let activeDebriefKey = "";
+  const debriefDismissBtn = el("button", {
+    id: "debrief-dismiss-btn",
+    type: "button",
+    className: "btn",
+    textContent: "DISMISS",
+    onClick: () => {
+      dismissedDebriefKey = activeDebriefKey;
+      debriefStrip.hidden = true;
+    },
+  });
+  debriefStrip.append(debriefSummaryEl, debriefDismissBtn);
+
+  header.insertAdjacentElement("afterend", debriefStrip);
   header.insertAdjacentElement("afterend", alertStrip);
   header.insertAdjacentElement("afterend", handoffStrip);
   header.insertAdjacentElement("afterend", offlineStrip);
@@ -504,7 +531,7 @@ export function mountShell(client, activeStationId) {
     for (const s of ev.detail || []) {
       shipSel.appendChild(el("option", {
         value: s.ship_id,
-        textContent: `${s.ship_id.toUpperCase()} (${s.faction || "IND"})`,
+        textContent: `${contactLabel(s.ship_id)} (${s.faction || "IND"})`,
       }));
     }
     if (client.activeShipId) shipSel.value = client.activeShipId;
@@ -555,6 +582,42 @@ export function mountShell(client, activeStationId) {
       alertMsgEl.textContent = `⚠ LATEST ALERT (${unread.length} unread · ${formatMissionClock(latest.tick ?? s.tick)}): ${latest.message || latest.text || latest.code || "Alert"}`;
     } else {
       alertStrip.hidden = true;
+    }
+
+    // Sprint 78 — Shared Post-Sortie Mission Debrief Banner
+    if (s.finished === true) {
+      const outCode = String(s.outcome || (s.debrief && s.debrief.outcome) || "COMPLETE").toUpperCase();
+      activeDebriefKey = `${s.epoch ?? 0}:${outCode}`;
+      if (dismissedDebriefKey !== activeDebriefKey) {
+        const isFail = ["DEFEAT", "FAILED", "FAILED_DEADLINE", "VICTORY_BETA"].includes(outCode);
+        const isWarn = ["ABORTED_SAFE", "WITHDRAWN", "PARTIAL", "DRAW"].includes(outCode);
+        const tone = isFail ? "danger" : (isWarn ? "warn" : "ok");
+        debriefStrip.className = `topbar-debrief ${tone}`;
+        debriefBadgeEl.className = `pill ${tone}`;
+        debriefBadgeEl.textContent = outcomeLabel(outCode);
+        const d = (s.debrief && typeof s.debrief === "object") ? s.debrief : {};
+        const finTick = d.finish_tick ?? (d.sim_time_s != null ? Math.round(Number(d.sim_time_s) * 60) : s.tick);
+        const fuelKg = d.main_fuel_remaining_kg ?? s.main_fuel_kg;
+        const tempK = d.drive_temp_k ?? s.drive_temp_k;
+        const parts = [`TIME ${formatMissionClock(finTick)}`];
+        if (fuelKg != null) parts.push(`FUEL ${Number(fuelKg).toFixed(1)} kg`);
+        if (tempK != null) parts.push(`DRIVE ${Math.round(Number(tempK))} K`);
+        const shots = Number(s.policy_shots || 0);
+        const intercepts = Number(s.policy_intercepts || 0);
+        if (shots > 0 || intercepts > 0) parts.push(`PDC ${intercepts}/${shots}`);
+        const rcpt = s.salvage_receipt;
+        if (rcpt && typeof rcpt === "object" && rcpt.payout_credits != null) {
+          parts.push(`PAYOUT +${Math.round(Number(rcpt.payout_credits))} cr`);
+        } else if (s.credits != null) {
+          parts.push(`CREDITS ${Math.round(Number(s.credits))} cr`);
+        }
+        debriefMetricsEl.textContent = parts.join(" · ");
+        debriefStrip.hidden = false;
+      }
+    } else {
+      activeDebriefKey = "";
+      dismissedDebriefKey = "";
+      debriefStrip.hidden = true;
     }
   });
 

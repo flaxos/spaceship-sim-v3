@@ -11,11 +11,12 @@ const KEYBIND_ROWS := [
 	["FLIGHT", "Pitch / Yaw / Roll", "↑/↓  ←/→  Q/E", "Right VKB Stick X/Y/Twist"],
 	["RCS", "Translate Fore/Aft/Lat/Vert", "W/S  A/D  R/F", "Left Omni-Throttle X/Y"],
 	["DRIVE", "Main Throttle & Hard Cut", "[ / ]  1 / 0  SPACE", "Omni-Throttle Z + Cut Switch"],
-	["ASSIST", "GoTo / Brake / Retro / Orbit / Dock", "G  B  N  J  I", "Stick Hat / Panel"],
-	["WEAPONS", "Fire Fixed Railgun / Torpedo / CM", "Ops Panel / Guarded Switch", "Trigger / Pickle Button"],
-	["SENSORS", "Cycle Target / LIDAR Ping / Ack Alert", "TAB  P  ;", "Stick Pinky / Thumb"],
-	["CIC", "ShipOS / Comms / Eng / Ops / Command", "F1/~  F2  F6  F7  F12", "CIC Dock Rail"],
-	["CAMERA", "Cycle Cockpit / Console / Orbit / Photo", "V  RMB-Drag  H (Replay)", "POV Hat / Mouse"],
+	["ASSIST", "GoTo / Brake / Retro / Orbit/Dock", "G  B  N  J  I", "Stick Hat / Panel"],
+	["WEAPONS", "Lock / Salvo / Railgun / PDC / CM", "F7 Ops · LOCK / SALVO", "Trigger / Pickle Button"],
+	["DOCK", "Dock Latch / Undock / Grapple/Save", "L / U · T (Winch) · F9", "Throttle Pinky / Panel"],
+	["SENSORS", "Cycle Target / LIDAR Ping / Ack", "TAB  P  ;", "Stick Pinky / Thumb"],
+	["CIC", "ShipOS / Comms / Eng / Ops / Cmd", "F1/~  F2  F6  F7  F12", "CIC Dock Rail"],
+	["CAMERA", "Cockpit / Console / Orbit / Replay", "V  RMB-Drag  H (Replay)", "POV Hat / Mouse"],
 ]
 
 
@@ -126,7 +127,7 @@ func _ready() -> void:
 	add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(740, 540)
+	card.custom_minimum_size = Vector2(760, 560)
 	card.focus_mode = Control.FOCUS_NONE
 	ExpanseTheme.apply_glass_panel(card, "accent_lavender", "DEFAULT", 16, 2)
 	center.add_child(card)
@@ -138,7 +139,7 @@ func _ready() -> void:
 	var hdr := HBoxContainer.new()
 	vbox.add_child(hdr)
 	var title := Label.new()
-	title.text = "DUAL-VKB HOTAS WIZARD 2.0 & FILTERABLE KEYBIND SUITE"
+	title.text = "DUAL-VKB HOTAS & BRIDGE KEYBIND SUITE"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_override("font", ExpanseTheme.display_bold())
 	title.add_theme_font_size_override("font_size", 16)
@@ -227,7 +228,7 @@ func _ready() -> void:
 	filt_row.add_child(_filter_edit)
 
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 126)
+	scroll.custom_minimum_size = Vector2(0, 148)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.focus_mode = Control.FOCUS_NONE
 	vbox.add_child(scroll)
