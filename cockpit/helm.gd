@@ -69,6 +69,7 @@ var _prev_shk_gate := ""
 var _prev_shk_coach := ""
 var _prev_retro_locked := false
 var _cic_panels_enabled := true
+var _presentation_epoch := ""
 var _key_script: RefCounted
 var _trace_file: FileAccess
 var _displayed: Dictionary = {}
@@ -616,6 +617,7 @@ func _process(_delta: float) -> void:
 		_stale = true
 		_suspend("Telemetry stale")
 	_link.poll(now)
+	_apply_sortie_presentation()
 	_refresh(now)
 	var active_tgt := _active_target("")
 	_view.selected_target_id = active_tgt
@@ -873,7 +875,7 @@ func _input(event: InputEvent) -> void:
 			_notify("FRAME: %s" % frames[oidx], 1_000_000)
 			return
 		if raw_code == KEY_V:
-			var modes := ["FULL", "TACTICAL", "MINIMAL"]
+			var modes := ["TACTICAL", "FULL", "MINIMAL"] if str(_buffer.latest.get("fixture", "")) in ["tutorial_01", "shakedown_00"] else ["FULL", "TACTICAL", "MINIMAL"]
 			var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
 			_view.instruments.declutter_mode = modes[idx]
 			_layout_cic_panels()
@@ -1284,6 +1286,19 @@ func _capture(path: String) -> void:
 		image.save_png(path)
 
 
+func _apply_sortie_presentation() -> void:
+	if _buffer.latest.is_empty():
+		return
+	var epoch := str(_buffer.latest.get("epoch", ""))
+	if epoch.is_empty() or epoch == _presentation_epoch:
+		return
+	_presentation_epoch = epoch
+	var tutorial := str(_buffer.latest.get("fixture", "")) in ["tutorial_01", "shakedown_00"]
+	_cic_panels_enabled = not tutorial
+	_view.instruments.declutter_mode = "TACTICAL" if tutorial else "FULL"
+	_layout_cic_panels()
+
+
 func _shakedown_hud_tier() -> int:
 	var shk_v: Variant = _buffer.latest.get("shakedown")
 	if shk_v is Dictionary:
@@ -1447,7 +1462,8 @@ func _sync_cic_panels() -> void:
 		_last_hud_tier = tier
 		_layout_cic_panels()
 	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
-	_helm_nav.visible = show_wings and tier >= 1 and not _buffer.latest.is_empty()
+	var shipos_covers_nav := _shipos != null and _shipos.visible and _shipos.get_global_rect().intersects(_helm_nav.get_global_rect())
+	_helm_nav.visible = show_wings and tier >= 1 and not shipos_covers_nav and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and tier >= 4 and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:
 		var shipos_open := _shipos != null and _shipos.visible
@@ -1617,7 +1633,7 @@ func _handle_dock_action(tag: String) -> void:
 				_notify("CAMERA: %s" % cams[cidx], 1_000_000)
 		"hud":
 			if _view != null and _view.instruments != null:
-				var modes := ["FULL", "TACTICAL", "MINIMAL"]
+				var modes := ["TACTICAL", "FULL", "MINIMAL"] if str(_buffer.latest.get("fixture", "")) in ["tutorial_01", "shakedown_00"] else ["FULL", "TACTICAL", "MINIMAL"]
 				var idx := (modes.find(_view.instruments.declutter_mode) + 1) % modes.size()
 				_view.instruments.declutter_mode = modes[idx]
 				_sync_cic_panels()
