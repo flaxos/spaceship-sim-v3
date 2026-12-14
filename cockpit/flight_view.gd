@@ -97,11 +97,15 @@ var _track_models: Array[Dictionary] = []
 var _track_drums: Array[Node3D] = []
 var _proj_meshes: Array[MeshInstance3D] = []
 var _proj_slug_mat: StandardMaterial3D
+var _proj_pdc_mat: StandardMaterial3D
 var _proj_rocket_mat: StandardMaterial3D
 var _salvo_meshes: Array[MeshInstance3D] = []
 var _salvo_in_mat: StandardMaterial3D
 var _salvo_out_mat: StandardMaterial3D
 var _cm_meshes: Array[MeshInstance3D] = []
+var _burst_fx: Array[Dictionary] = []
+var _prev_threat_positions: Dictionary = {}
+var _active_burst_count := 0
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
 var _drive_player: AudioStreamPlayer
@@ -268,6 +272,26 @@ func _process(delta: float) -> void:
 	for td in _track_drums:
 		if td != null and td.is_visible_in_tree():
 			td.rotate_z(delta * 0.45)
+	var live_bursts := 0
+	for b in _burst_fx:
+		var age: float = float(b.age)
+		var dur: float = float(b.duration)
+		if age < dur:
+			age += delta
+			b.age = age
+			var t := clampf(age / maxf(0.05, dur), 0.0, 1.0)
+			var mesh_node: MeshInstance3D = b.mesh
+			var mat_node: StandardMaterial3D = b.mat
+			if t >= 1.0:
+				mesh_node.visible = false
+			else:
+				live_bursts += 1
+				var sc := lerpf(1.4, float(b.max_scale), sqrt(t))
+				mesh_node.scale = Vector3.ONE * sc
+				var c: Color = b.base_col
+				mat_node.albedo_color = Color(c.r, c.g, c.b, (1.0 - t) * 0.85)
+				mesh_node.visible = true
+	_active_burst_count = live_bursts
 
 
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
@@ -432,12 +456,12 @@ func trigger_fx(reason: String) -> void:
 		"torpedo_launched", "missile_launched":
 			_fx_mat.albedo_color = Color("ffb275")
 			_fx_ticks = 10
-		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
+		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_flak_hit":
 			_fx_mat.albedo_color = Color("8de4dd")
 			_fx_ticks = 8
-		"pdc_strafe":
+		"pdc_strafe", "pdc_manual_burst", "pdc_burst_ordered":
 			_fx_mat.albedo_color = Color("ffb275")
-			_fx_ticks = 5
+			_fx_ticks = 6
 		"sector_jumped":
 			_fx_mat.albedo_color = Color("b3a1de")
 			_fx_ticks = 14
@@ -931,6 +955,23 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 		_contact_marker.visible = false
 
 
+func _spawn_world_burst(world_offset: Vector3, col: Color, max_scale: float = 18.0, duration: float = 0.55) -> void:
+	for b in _burst_fx:
+		if float(b.age) >= float(b.duration):
+			var mesh_node: MeshInstance3D = b.mesh
+			var mat_node: StandardMaterial3D = b.mat
+			mesh_node.position = world_offset
+			mesh_node.scale = Vector3.ONE * 1.4
+			mesh_node.visible = true
+			b.base_col = col
+			b.max_scale = max_scale
+			b.duration = duration
+			b.age = 0.0
+			mat_node.albedo_color = Color(col.r, col.g, col.b, 0.85)
+			_active_burst_count += 1
+			return
+
+
 func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 	var projs: Array = snapshot.get("projectiles", [])
 	var kinds: Array = snapshot.get("projectile_kinds", [])
@@ -945,19 +986,35 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 				mi.material_override = _proj_rocket_mat if _proj_rocket_mat != null else _proj_slug_mat
 				mi.scale = Vector3(0.75, 0.75, 2.2)
 			elif pkind in ["pdc_tracer", "pdc_round"]:
-				if _proj_slug_mat != null:
-					mi.material_override = _proj_slug_mat
-				mi.scale = Vector3(0.45, 0.45, 1.35)
+				mi.material_override = _proj_pdc_mat if _proj_pdc_mat != null else _proj_slug_mat
+				mi.scale = Vector3(0.42, 0.42, 2.25)
 			else:
 				if _proj_slug_mat != null:
 					mi.material_override = _proj_slug_mat
-				mi.scale = Vector3.ONE
+				mi.scale = Vector3(0.55, 0.55, 3.0)
 			mi.visible = true
 		else:
 			mi.visible = false
 	var salvos: Array = snapshot.get("salvos", [])
 	var th_v: Variant = snapshot.get("threats")
-	var in_count: int = (th_v as Array).size() if th_v is Array else 0
+	var th_arr: Array = th_v if th_v is Array else []
+	var in_count: int = th_arr.size()
+	# Detect intercepted / detonated incoming threats and trigger world-space 3D flak bursts
+	var cur_threats: Dictionary = {}
+	for th in th_arr:
+		if th is Dictionary and th.get("position_m") is Array and (th.position_m as Array).size() == 3:
+			var tp: Array = th.position_m
+			var tg := Vector3(-float(tp[1]), float(tp[2]), -float(tp[0]))
+			cur_threats[str(th.get("id", ""))] = tg
+	var pose_pos: Vector3 = pose.position
+	for old_id in _prev_threat_positions.keys():
+		if not cur_threats.has(old_id):
+			var old_g: Vector3 = _prev_threat_positions[old_id]
+			var rel_off: Vector3 = old_g - pose_pos
+			if rel_off.length() <= 1450.0:
+				var is_hit: bool = rel_off.length() <= 85.0
+				_spawn_world_burst(rel_off, Color("ff5c4a") if is_hit else Color("8de4dd"), 24.0 if is_hit else 16.0, 0.65 if is_hit else 0.45)
+	_prev_threat_positions = cur_threats
 	for i in range(_salvo_meshes.size()):
 		var sm := _salvo_meshes[i]
 		if i < salvos.size() and salvos[i] is Array and salvos[i].size() == 3:
@@ -966,10 +1023,10 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			sm.position = s_g - pose.position
 			if i < in_count and _salvo_in_mat != null:
 				sm.material_override = _salvo_in_mat
-				sm.scale = Vector3.ONE * 1.35
+				sm.scale = Vector3.ONE * 1.45
 			elif _salvo_out_mat != null:
 				sm.material_override = _salvo_out_mat
-				sm.scale = Vector3.ONE
+				sm.scale = Vector3.ONE * 1.15
 			sm.visible = true
 		else:
 			sm.visible = false
@@ -1680,12 +1737,15 @@ func _make_ship_and_contact() -> void:
 	add_child(_contact_marker)
 
 	_proj_slug_mat = StandardMaterial3D.new()
-	_proj_slug_mat.albedo_color = Color("8de4dd")
+	_proj_slug_mat.albedo_color = Color("b2f5ff")
 	_proj_slug_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_proj_pdc_mat = StandardMaterial3D.new()
+	_proj_pdc_mat.albedo_color = Color("ffd470")
+	_proj_pdc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_proj_rocket_mat = StandardMaterial3D.new()
-	_proj_rocket_mat.albedo_color = Color("ffb275")
+	_proj_rocket_mat.albedo_color = Color("ff8c42")
 	_proj_rocket_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	for _i in range(8):
+	for _i in range(24):
 		var psph := SphereMesh.new()
 		psph.radius = 0.55
 		psph.height = 1.1
@@ -1702,10 +1762,10 @@ func _make_ship_and_contact() -> void:
 	_salvo_in_mat = StandardMaterial3D.new()
 	_salvo_in_mat.albedo_color = Color("ff4e5b")
 	_salvo_in_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	for _i in range(8):
+	for _i in range(16):
 		var sb := SphereMesh.new()
-		sb.radius = 0.75
-		sb.height = 1.5
+		sb.radius = 0.78
+		sb.height = 1.56
 		var smi := MeshInstance3D.new()
 		smi.mesh = sb
 		smi.material_override = _salvo_out_mat
@@ -1716,7 +1776,7 @@ func _make_ship_and_contact() -> void:
 	var cm_mat := StandardMaterial3D.new()
 	cm_mat.albedo_color = Color("fff1b9")
 	cm_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	for _i in range(8):
+	for _i in range(12):
 		var cmb := SphereMesh.new()
 		cmb.radius = 0.9
 		cmb.height = 1.8
@@ -1726,6 +1786,30 @@ func _make_ship_and_contact() -> void:
 		cmi.visible = false
 		add_child(cmi)
 		_cm_meshes.push_back(cmi)
+
+	for _i in range(8):
+		var bsph := SphereMesh.new()
+		bsph.radius = 0.6
+		bsph.height = 1.2
+		bsph.radial_segments = 14
+		bsph.rings = 8
+		var bmat := StandardMaterial3D.new()
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bmat.albedo_color = Color(0.55, 0.90, 0.87, 0.0)
+		var bmi := MeshInstance3D.new()
+		bmi.mesh = bsph
+		bmi.material_override = bmat
+		bmi.visible = false
+		add_child(bmi)
+		_burst_fx.push_back({
+			"mesh": bmi,
+			"mat": bmat,
+			"age": 1.0,
+			"duration": 0.5,
+			"max_scale": 16.0,
+			"base_col": Color("8de4dd"),
+		})
 
 	for _i in range(8):
 		var trig := Node3D.new()

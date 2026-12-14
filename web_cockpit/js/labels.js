@@ -2,6 +2,10 @@
 // Commands, protocol payloads, and snapshot IDs keep their exact wire values.
 
 export const CONTACT_LABELS = {
+  vanguard: "UCS Vanguard",
+  corsair_raider: "Corsair Raider",
+  jackal_skiff: "Jackal Skiff",
+  valkyrie_relay: "Valkyrie Relay",
   corsair_01: "Corsair 01",
   safe_nav: "Safe Harbor",
   lark_17: "Lark 17",
@@ -123,10 +127,30 @@ export const REASON_LABELS = {
   handoff_offered: "Station handoff offered — awaiting relief acceptance",
   handoff_accepted: "Station handoff accepted",
   ws_closed: "Bridge link dropped — reconnecting",
+  lock_required: "Designate fire-control lock first",
+  lock_acquiring: "Fire-control solution acquiring — wait for solid lock",
+  lock_broken: "Weapon lock broken by enemy countermeasures or jamming — re-designate",
+  invalid_lock_target: "Cannot lock navigational beacons or docking berths",
+  invalid_torpedo_target: "Torpedoes require a ship or combat contact",
+  invalid_missile_target: "Missiles require a ship or combat contact",
+  out_of_torpedoes: "Torpedo tubes dry",
+  out_of_ordnance: "Ordnance rack dry",
+  no_torpedo_tubes: "No torpedo tubes fitted on this hull",
+  no_ordnance_pod: "No external ordnance pod fitted",
+  weapon_cycling: "Launch tube cycling",
+  silent_coast_hold: "PDC inhibited in Silent Hold — switch ROE to Point Defense",
+  pdc_offline: "PDC turret ring offline — dispatch Engineering patch",
+  pdc_burst_ordered: "Manual 40mm PDC burst fired",
+  salvo_ripple_queued: "Ripple salvo away — staggered tubes firing",
+  lock_started: "Acquiring fire-control lock solution",
+  lock_acquired: "Solid weapon lock achieved — ECCM seeker ready",
+  lock_cleared: "Fire-control lock dropped",
 };
 
 export const OUTCOME_LABELS = {
   VICTORY: "MISSION COMPLETE",
+  VICTORY_ALPHA: "HOSTILES NEUTRALIZED — VICTORY",
+  VICTORY_BETA: "SHIP DISABLED — HOSTILES PREVAILED",
   DEFEAT: "SHIP DISABLED — MISSION FAILED",
   DOCKED: "DOCKED AT BERTH",
   ABORTED_SAFE: "SAFE ABORT COMPLETE",

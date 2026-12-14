@@ -13,7 +13,8 @@ HELP_TEXT = (
     "shutter <open|close|toggle> | camwall <fwd|aft|dock|synth> | "
     "vent <deck|all> | pressurize <deck|all> | hatch <deck|all> <seal|open> | dc <deck|none> | juice | "
     "overdrive <on|off> | sensor <passive|active> | ping | targetsub <auto|drive_a|drive_b|reactor|radiators|sensors|pd_turret|rcs_quad|optics_cam> | "
-    "pdc <hold|intercept|strafe|both> | jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
+    "pdc <hold|intercept|strafe|both> | pdcburst [target] | pdcprio <salvo|clear> | lock <target> | unlock | salvo [1..4] [target] | "
+    "jammer <on|off> | iff <dark|merchant|coalition|custom> [code] | "
     "policy <mode> [target] | wingman <ship> <escort|dock|manual> [target] | torpedo [target] | rocket | missile [target] | ordnance [target] | chaff | "
     "alert <green|yellow|red> | dcprio <deck|none> | hail <target> <msg> | override <engineering|ops> <on|off> | "
     "watch <seat> <on|off> [conservative|aggressive|stealth] | c2 <ship> <waypoint|hold|flank|target|tot> <x,y,z|target_id> [tot_s] | c2 <accept|override> <id> | "
@@ -278,6 +279,31 @@ def parse_line(line):
         return ("ops", {"action": "launch_torpedo", "params": {"target_id": args[0] if args else None}}, "ops")
     if cmd in ("rocket", "missile", "ordnance") and len(args) <= 1:
         return ("ops", {"action": "launch_ordnance", "params": {"target_id": args[0] if args else None}}, "ops")
+    if cmd in ("lock", "designate") and len(args) <= 1:
+        return ("ops", {"action": "designate", "params": {"target_id": args[0] if args else None}}, "ops")
+    if cmd == "unlock" and not args:
+        return ("ops", {"action": "designate", "params": {"target_id": None}}, "ops")
+    if cmd == "salvo" and len(args) <= 2:
+        cnt = 2
+        tid = None
+        if len(args) == 1:
+            if args[0].isdigit():
+                cnt = int(args[0])
+            else:
+                tid = args[0]
+        elif len(args) == 2:
+            if not args[0].isdigit():
+                raise ValueError("invalid_shipos_args")
+            cnt = int(args[0])
+            tid = args[1]
+        if not 1 <= cnt <= 4:
+            raise ValueError("invalid_shipos_args")
+        return ("ops", {"action": "launch_salvo", "params": {"count": cnt, "target_id": tid}}, "ops")
+    if cmd in ("pdcburst", "flak") and len(args) <= 1:
+        return ("ops", {"action": "pdc_burst", "params": {"target_id": args[0] if args else None}}, "ops")
+    if cmd == "pdcprio" and len(args) == 1:
+        val = None if args[0].lower() in ("none", "clear", "auto") else args[0]
+        return ("ops", {"action": "pdc_priority", "params": {"target_id": val}}, "ops")
     if cmd == "patch" and len(args) == 1:
         return ("engineering", {"action": "field_patch", "params": {"target": args[0].lower()}}, "engineering")
     if cmd in ("vent", "depressurize") and len(args) == 1:
@@ -618,6 +644,38 @@ def parse_phrase(line):
                 "params": {},
                 "required_seat": "ops",
                 "summary": "Launch countermeasure",
+            })
+            matched = True
+        m_lock = re.search(r"(?:lock\s+on(?:\s+to)?|designate|target\s+lock)\s+([a-z0-9_]+)", low)
+        if m_lock:
+            tid = m_lock.group(1)
+            actions.append({
+                "kind": "ops",
+                "action": "designate",
+                "params": {"target_id": tid},
+                "required_seat": "ops",
+                "summary": f"Designate lock -> {tid}",
+            })
+            matched = True
+        if any(k in low for k in ("pdc burst", "fire pdc", "flak burst")):
+            actions.append({
+                "kind": "ops",
+                "action": "pdc_burst",
+                "params": {},
+                "required_seat": "ops",
+                "summary": "Fire manual 40mm PDC burst",
+            })
+            matched = True
+        m_salvo = re.search(r"(?:ripple\s+salvo|launch\s+salvo|fire\s+salvo|salvo)\s*(?:x?([1-4]))?(?:\s*(?:at|on)?\s*([a-z0-9_]+))?", low)
+        if m_salvo and "salvo" in low:
+            cnt = int(m_salvo.group(1)) if m_salvo.group(1) else 2
+            tid = m_salvo.group(2) if m_salvo.group(2) not in (None, "at", "on", "now") else None
+            actions.append({
+                "kind": "ops",
+                "action": "launch_salvo",
+                "params": {"count": cnt, "target_id": tid},
+                "required_seat": "ops",
+                "summary": f"Launch ripple salvo x{cnt}{' -> ' + tid if tid else ''}",
             })
             matched = True
         if any(k in low for k in ("torpedo", "launch torp", "fire torp")):

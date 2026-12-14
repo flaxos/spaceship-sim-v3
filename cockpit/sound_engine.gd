@@ -12,6 +12,10 @@ var heartbeat_gain_db := -60.0
 var hull_hum_db := -60.0
 var alert_condition := "GREEN"
 var last_cue := ""
+var last_combat_cue := ""
+var last_rwr_cue := ""
+var rwr_active := false
+var rwr_interval_ms := 900
 var instructor_audio_mode := "VOICE+TEXT"  # VOICE+TEXT | TEXT ONLY | MINIMAL BEEP
 var last_instructor_cue := ""
 
@@ -19,9 +23,14 @@ var _hum_player: AudioStreamPlayer
 var _suit_player: AudioStreamPlayer
 var _heart_player: AudioStreamPlayer
 var _radio_player: AudioStreamPlayer
+var _combat_cue_player: AudioStreamPlayer
+var _rwr_player: AudioStreamPlayer
 var _radio_streams: Dictionary = {}
 var _fx_players: Dictionary = {}
 var _prev_alert := "GREEN"
+var _prev_fc_state := "IDLE"
+var _last_acq_pulse_ms := 0
+var _last_rwr_pulse_ms := 0
 
 
 func _ready() -> void:
@@ -51,12 +60,25 @@ func _ready() -> void:
 	_radio_player.bus = "SuitAndRadio"
 	_radio_player.volume_db = -8.0
 	add_child(_radio_player)
+	_combat_cue_player = AudioStreamPlayer.new()
+	_combat_cue_player.bus = "CockpitAlerts"
+	_combat_cue_player.volume_db = -7.0
+	add_child(_combat_cue_player)
+	_rwr_player = AudioStreamPlayer.new()
+	_rwr_player.bus = "CockpitAlerts"
+	_rwr_player.volume_db = -8.0
+	add_child(_rwr_player)
 	_radio_streams = {
 		"gate_open": _synth_radio_cue([640.0, 820.0], 0.065, true),
 		"gate_certified": _synth_radio_cue([587.3, 784.0, 1046.5], 0.070, true),
 		"coach_caution": _synth_radio_cue([660.0, 520.0], 0.075, true),
 		"retro_lock": _synth_radio_cue([880.0, 1174.6], 0.055, false),
 		"beep": _synth_radio_cue([740.0], 0.045, false),
+		"lock_acquiring": _synth_radio_cue([680.0], 0.042, false),
+		"lock_acquired": _synth_radio_cue([920.0, 1280.0], 0.065, false),
+		"lock_broken": _synth_radio_cue([620.0, 390.0], 0.075, false),
+		"missile_rwr": _synth_radio_cue([1180.0, 1480.0], 0.038, false),
+		"cm_spoof": _synth_radio_cue([760.0, 1020.0], 0.045, false),
 	}
 
 
@@ -171,11 +193,63 @@ func update_audio(snapshot: Dictionary) -> void:
 		trigger_fx("alert_klaxon")
 	_prev_alert = alert_condition
 
+	var now_ms := Time.get_ticks_msec()
+	var fc_v: Variant = snapshot.get("fire_control")
+	var fc_state := str((fc_v as Dictionary).get("state", "IDLE")).to_upper() if fc_v is Dictionary else "IDLE"
+	var fc_prog := float((fc_v as Dictionary).get("progress", 0.0)) if fc_v is Dictionary else 0.0
+	if fc_state == "LOCKED" and _prev_fc_state != "LOCKED":
+		_play_combat_cue("lock_acquired", 1.0)
+	elif fc_state == "BROKEN" and _prev_fc_state != "BROKEN":
+		_play_combat_cue("lock_broken", 1.0)
+	elif fc_state == "ACQUIRING":
+		if now_ms - _last_acq_pulse_ms >= 360 or _prev_fc_state != "ACQUIRING":
+			_last_acq_pulse_ms = now_ms
+			_play_combat_cue("lock_acquiring", lerpf(0.92, 1.24, clampf(fc_prog, 0.0, 1.0)))
+	_prev_fc_state = fc_state
+
+	var threats_v: Variant = snapshot.get("threats")
+	if threats_v is Array and not (threats_v as Array).is_empty():
+		rwr_active = true
+		var min_tti := 12.0
+		for th in (threats_v as Array):
+			if th is Dictionary and th.get("tti_s") != null:
+				min_tti = minf(min_tti, float(th.get("tti_s", 12.0)))
+		var urgency := 1.0 - clampf((min_tti - 1.5) / 8.5, 0.0, 1.0)
+		rwr_interval_ms = int(round(lerpf(900.0, 240.0, urgency)))
+		if now_ms - _last_rwr_pulse_ms >= rwr_interval_ms:
+			_last_rwr_pulse_ms = now_ms
+			_play_rwr_cue(lerpf(0.96, 1.18, urgency))
+	else:
+		rwr_active = false
+		rwr_interval_ms = 900
+
 	if DisplayServer.get_name() == "headless":
 		return
 	_sync_loop_player(_hum_player, hull_hum_db, delivered > 0.01, lerpf(0.85, 1.18, delivered))
 	_sync_loop_player(_suit_player, suit_gain_db, suit_gain_db > -50.0, 1.0)
 	_sync_loop_player(_heart_player, heartbeat_gain_db, heartbeat_gain_db > -50.0, 1.0)
+
+
+func _play_combat_cue(cue_kind: String, pitch: float = 1.0) -> void:
+	last_combat_cue = cue_kind
+	if DisplayServer.get_name() == "headless" or _combat_cue_player == null:
+		return
+	var st: AudioStreamWAV = _radio_streams.get(cue_kind)
+	if st != null:
+		_combat_cue_player.stream = st
+		_combat_cue_player.pitch_scale = pitch
+		_combat_cue_player.play()
+
+
+func _play_rwr_cue(pitch: float = 1.0) -> void:
+	last_rwr_cue = "missile_rwr"
+	if DisplayServer.get_name() == "headless" or _rwr_player == null:
+		return
+	var st: AudioStreamWAV = _radio_streams.get("missile_rwr")
+	if st != null:
+		_rwr_player.stream = st
+		_rwr_player.pitch_scale = pitch
+		_rwr_player.play()
 
 
 func _sync_loop_player(p: AudioStreamPlayer, vol_db: float, active: bool, pitch: float) -> void:
@@ -191,6 +265,9 @@ func _sync_loop_player(p: AudioStreamPlayer, vol_db: float, active: bool, pitch:
 
 func trigger_fx(reason: String) -> void:
 	last_cue = reason
+	if reason in ["lock_acquired", "lock_broken", "cm_spoof", "lock_acquiring"]:
+		_play_combat_cue(reason, 1.0)
+		return
 	if DisplayServer.get_name() == "headless":
 		return
 	var mapped := reason
@@ -198,6 +275,8 @@ func trigger_fx(reason: String) -> void:
 		mapped = "hull_impact"
 	elif mapped == "incoming_salvo":
 		mapped = "alert_klaxon"
+	elif mapped in ["pdc_flak_hit", "pdc_manual_burst", "pdc_burst_ordered"]:
+		mapped = "pd_intercept"
 	var p: AudioStreamPlayer = _fx_players.get(mapped)
 	if p != null and p.stream != null:
 		p.play()

@@ -14,6 +14,35 @@ root.append(createTacticalWatch(client, "ops", shell));
 let selectedTarget = "";
 let curSensorMode = "PASSIVE";
 let curJammer = false;
+let salvoCount = 2;
+let curFcState = "IDLE";
+let curFcTarget = "";
+
+function wireToolbarRoving(toolbar) {
+  if ("focusGroup" in HTMLElement.prototype) return;
+  const items = () => Array.from(toolbar.querySelectorAll("button:not([disabled])"));
+  const setActive = (target) => {
+    for (const btn of items()) btn.tabIndex = btn === target ? 0 : -1;
+  };
+  const initItems = items();
+  if (initItems.length) setActive(initItems[0]);
+  toolbar.addEventListener("keydown", (ev) => {
+    const list = items();
+    if (!list.length) return;
+    const idx = list.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (ev.key === "ArrowRight") next = (idx + 1) % list.length;
+    else if (ev.key === "ArrowLeft") next = (idx - 1 + list.length) % list.length;
+    else if (ev.key === "Home") next = 0;
+    else if (ev.key === "End") next = list.length - 1;
+    if (next >= 0) {
+      ev.preventDefault();
+      setActive(list[next]);
+      list[next].focus();
+    }
+  });
+}
 
 const radar = document.createElement("expanse-radar-plot");
 radar.addEventListener("target-select", (ev) => {
@@ -252,7 +281,12 @@ const subRow = el("div", { className: "btn-row" }, ...subTargets.map((st) => {
 }));
 
 const pdcBtns = {};
-const pdcRow = el("div", { className: "btn-row" },
+const pdcRow = el("div", {
+  className: "fc-toolbar",
+  role: "toolbar",
+  "aria-label": "40mm rotary PDC operating mode",
+  focusgroup: "toolbar wrap",
+},
   ...["HOLD", "INTERCEPT", "STRAFE", "BOTH"].map((m) => {
     const b = el("button", {
       type: "button",
@@ -263,24 +297,111 @@ const pdcRow = el("div", { className: "btn-row" },
     });
     pdcBtns[m] = b;
     return b;
+  }),
+  el("button", {
+    type: "button",
+    className: "btn amber",
+    "data-fc-action": "pdc_burst",
+    textContent: "PDC BURST (FLAK / CQB)",
+    onClick: () => opsAction("pdc_burst", { target_id: selectedTarget || null }, "Manual 40mm PDC Burst"),
   })
+);
+wireToolbarRoving(pdcRow);
+
+const pdcTurretRow = el("div", { className: "pdc-turrets-row" });
+
+const fcLockLabel = el("span", { id: "fc-lock-label", style: "font-weight:700;color:var(--accent-teal);", textContent: "FIRE-CONTROL LOCK: IDLE" });
+const fcLockDetail = el("span", { role: "status", "aria-live": "polite", style: "color:var(--muted);", textContent: "Select a hostile contact and designate lock for ECCM ripple salvos." });
+const fcProgress = el("progress", {
+  className: "fc-progress",
+  value: 0,
+  max: 100,
+  "aria-labelledby": "fc-lock-label",
+});
+const fcLockBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  "data-fc-action": "designate",
+  textContent: "DESIGNATE LOCK",
+  onClick: () => {
+    const unlock = (curFcState === "LOCKED" || curFcState === "ACQUIRING") && curFcTarget === selectedTarget;
+    opsAction(
+      "designate",
+      { target_id: unlock ? null : (selectedTarget || null) },
+      unlock ? "Break Fire-Control Lock" : `Designate Lock -> ${contactLabel(selectedTarget)}`
+    );
+  },
+});
+
+const salvoCountBtns = {};
+const salvoGuard = document.createElement("expanse-guarded-switch");
+salvoGuard.setAttribute("label", "FIRE RIPPLE SALVO ×2");
+salvoGuard.setAttribute("variant", "danger");
+salvoGuard.dataset.fcAction = "launch_salvo";
+salvoGuard.addEventListener("trigger", () => opsAction(
+  "launch_salvo",
+  { target_id: selectedTarget || null, count: salvoCount },
+  `Ripple Salvo ×${salvoCount} -> ${contactLabel(selectedTarget)}`
+));
+
+function refreshSalvoToolbar() {
+  for (const [k, btn] of Object.entries(salvoCountBtns)) {
+    const active = Number(k) === salvoCount;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  salvoGuard.setAttribute("label", `FIRE RIPPLE SALVO ×${salvoCount}`);
+}
+
+const salvoToolbar = el("div", {
+  className: "fc-toolbar",
+  role: "toolbar",
+  "aria-label": "Ripple salvo tube count",
+  focusgroup: "toolbar wrap",
+},
+  fcLockBtn,
+  ...[1, 2, 3, 4].map((n) => {
+    const b = el("button", {
+      type: "button",
+      className: "btn",
+      "data-salvo-count": String(n),
+      "aria-pressed": String(n === salvoCount),
+      textContent: `×${n}`,
+      onClick: () => {
+        salvoCount = n;
+        refreshSalvoToolbar();
+      },
+    });
+    salvoCountBtns[n] = b;
+    return b;
+  })
+);
+wireToolbarRoving(salvoToolbar);
+refreshSalvoToolbar();
+
+const fcLockBox = el("div", { className: "fc-lock-box" },
+  el("div", { className: "fc-lock-head" }, fcLockLabel, fcLockDetail),
+  fcProgress,
+  el("div", { className: "btn-row" }, salvoToolbar, salvoGuard)
 );
 
 const rightPanel = el("div", { style: "display:grid;gap:12px;" },
   el("section", { className: "panel accent-danger" },
     el("div", { className: "panel-head" },
       el("div", { className: "panel-title-wrap" },
-        el("h3", { className: "panel-title danger", textContent: "ENGAGEMENT ROE, THREATS & FIRE CONTROL" }),
+        el("h3", { className: "panel-title danger", textContent: "ENGAGEMENT ROE, LOCK-ON & FIRE CONTROL" }),
         createToggletip("optics_cam")
       )
     ),
     opsFeedbackEl,
+    fcLockBox,
     el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "CREW ENGAGEMENT POSTURE (HOLD = DEFEND PD · DISENGAGE = EVADE · COMMIT = ENGAGE)" }),
     roeRow,
     threatListEl,
     ammoGrid,
-    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE" }),
+    el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE & TURRET RING" }),
     pdcRow,
+    pdcTurretRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE & SALVAGE HANDOVER" }),
@@ -361,7 +482,7 @@ function renderState(s) {
 
   const threats = Array.isArray(s.threats) ? s.threats : [];
   if (s.finished) {
-    const isFail = ["DEFEAT", "FAILED", "FAILED_DEADLINE"].includes(String(s.outcome || "").toUpperCase());
+    const isFail = ["DEFEAT", "FAILED", "FAILED_DEADLINE", "VICTORY_BETA"].includes(String(s.outcome || "").toUpperCase());
     postureBanner.className = isFail ? "status-banner danger" : "status-banner ok";
     postureTitleEl.textContent = outcomeLabel(s.outcome);
     postureDetailEl.textContent = `Intercepts: ${s.policy_intercepts ?? 0} · Shots: ${s.policy_shots ?? 0} · ${engNote}`;
@@ -379,12 +500,74 @@ function renderState(s) {
     postureDetailEl.textContent = `${engNote} · PD Cap ${pdCap.toFixed(1)}/12.0 MJ (+${pdMw.toFixed(1)} MW) · Helm ${s.armed ? "ARMED" : "CUT"}`;
   }
 
-  // Live incoming threat rows
+  // Live Fire-Control Target Lock Meter & Per-Turret PDC Ring Status
+  const fc = s.fire_control && typeof s.fire_control === "object" ? s.fire_control : null;
+  curFcState = fc ? String(fc.state || "IDLE").toUpperCase() : "IDLE";
+  curFcTarget = fc ? String(fc.target_id || "") : "";
+  const fcPct = fc ? Math.round(Math.max(0, Math.min(1, Number(fc.progress || 0))) * 100) : 0;
+  const fcQueued = fc ? Number(fc.queued_count || 0) : 0;
+  fcProgress.value = fcPct;
+  fcProgress.className = `fc-progress ${curFcState.toLowerCase()}`;
+  fcLockBox.className = `fc-lock-box${curFcState === "LOCKED" ? " locked" : (curFcState === "BROKEN" ? " broken" : "")}`;
+  if (curFcState === "LOCKED") {
+    fcLockLabel.style.color = "var(--accent-green)";
+    fcLockLabel.textContent = `SOLID LOCK · ${contactLabel(curFcTarget)} (100% ECCM)`;
+    fcLockDetail.textContent = fcQueued > 0 ? `Ripple tubes firing (${fcQueued} queued)…` : "ECCM seeker synced — ripple salvo cleared.";
+  } else if (curFcState === "ACQUIRING") {
+    fcLockLabel.style.color = "var(--accent-amber)";
+    fcLockLabel.textContent = `ACQUIRING LOCK · ${contactLabel(curFcTarget)} (${fcPct}%)`;
+    fcLockDetail.textContent = "Hold sensor track steady (ACTIVE / LIDAR PING accelerates lock).";
+  } else if (curFcState === "BROKEN") {
+    fcLockLabel.style.color = "var(--danger)";
+    fcLockLabel.textContent = `LOCK BROKEN · ${contactLabel(curFcTarget)}`;
+    fcLockDetail.textContent = `Broken by ${reasonLabel(fc?.break_reason || "track_lost")} — re-designate or ping LIDAR.`;
+  } else {
+    fcLockLabel.style.color = "var(--accent-teal)";
+    fcLockLabel.textContent = `FIRE-CONTROL LOCK: IDLE`;
+    fcLockDetail.textContent = selectedTarget ? `Click DESIGNATE LOCK to acquire ${contactLabel(selectedTarget)}.` : "Select a hostile contact to designate weapon lock.";
+  }
+  const lockedOnSelected = (curFcState === "LOCKED" || curFcState === "ACQUIRING") && curFcTarget === selectedTarget && Boolean(selectedTarget);
+  fcLockBtn.textContent = lockedOnSelected ? "BREAK LOCK" : (curFcState === "BROKEN" ? "RE-LOCK TGT" : "DESIGNATE LOCK");
+  fcLockBtn.className = lockedOnSelected ? "btn green" : (curFcState === "BROKEN" ? "btn danger" : "btn teal");
+
+  const turrets = Array.isArray(s.pdc_turrets) ? s.pdc_turrets : [];
+  const turretChips = turrets.map((t) => {
+    const st = String(t.status || "READY").toUpperCase();
+    const cls = st === "FIRING" ? "pill ok" : (["BLIND_ARC", "OFFLINE", "DRY", "LOW_CAP"].includes(st) ? "pill danger" : (st === "SLEWING" ? "pill warn" : "pill muted"));
+    return el("span", { className: cls, textContent: `${String(t.mount_id || "PDC").toUpperCase()}: ${st}` });
+  });
+  if (s.pdc_intercept_prob != null) {
+    const solnPct = Math.round(Number(s.pdc_intercept_prob) * 100);
+    turretChips.push(el("span", { className: solnPct >= 65 ? "pill ok" : "pill warn", textContent: `HIT SOLN ${solnPct}%` }));
+  }
+  pdcTurretRow.replaceChildren(...turretChips);
+
+  // Live incoming threat rows with clickable PDC priority & intercept probability
   if (threats.length) {
-    threatListEl.replaceChildren(...threats.map((th) => el("div", { className: "threat-row" },
-      el("span", { style: "font-weight:700;color:var(--danger);", textContent: `⚠ ${String(th.kind || "salvo").toUpperCase()} ${th.id} · ${Math.round(th.range_m)} m · TTI ${th.tti_s != null ? `${th.tti_s}s` : "—"} · BRG ${Math.round(th.bearing_deg)}°` }),
-      el("span", { style: `color:${th.pdc_state === "ENGAGING" ? "var(--accent-green)" : "var(--accent-amber)"};font-weight:700;`, textContent: pdcStateLabel(th.pdc_state) })
-    )));
+    threatListEl.replaceChildren(...threats.map((th) => {
+      const isPrio = Boolean(th.priority);
+      const probPct = th.pdc_prob != null ? ` · ${Math.round(Number(th.pdc_prob) * 100)}%` : "";
+      const hpTag = Number(th.pdc_hp || 1) > 1 ? ` · HP ${th.pdc_hp}` : "";
+      return el("div", { className: `threat-row${isPrio ? " priority" : ""}` },
+        el("span", {
+          style: "font-weight:700;color:var(--danger);",
+          textContent: `${isPrio ? "★ " : "⚠ "}${String(th.kind || "salvo").toUpperCase()} ${th.id} · ${Math.round(th.range_m)} m · TTI ${th.tti_s != null ? `${th.tti_s}s` : "—"} · BRG ${Math.round(th.bearing_deg)}°${hpTag}`,
+        }),
+        el("div", { className: "btn-row" },
+          el("span", {
+            style: `color:${th.pdc_state === "ENGAGING" ? "var(--accent-green)" : "var(--accent-amber)"};font-weight:700;`,
+            textContent: `${pdcStateLabel(th.pdc_state)}${probPct}`,
+          }),
+          el("button", {
+            type: "button",
+            className: isPrio ? "btn danger" : "btn",
+            "data-threat-priority": String(th.id),
+            textContent: isPrio ? "★ PRIORITY" : "SET PRIORITY",
+            onClick: () => opsAction("pdc_priority", { target_id: isPrio ? "clear" : th.id }, isPrio ? "Clear PDC Priority" : `PDC Priority -> ${th.id}`),
+          })
+        )
+      );
+    }));
   } else {
     const pdcReady = (curPol === "DEFEND_POINT" || curPol === "ENGAGE_AUTHORIZED") && curPdc !== "HOLD";
     threatListEl.replaceChildren(el("div", { className: "threat-row nominal" },
@@ -492,7 +675,10 @@ function renderState(s) {
 
   const tracks = s.tracks || {};
   const entries = Object.entries(tracks).filter(([, t]) => !t.lost);
-  if (!selectedTarget && entries.length) selectedTarget = entries[0][0];
+  if ((!selectedTarget || !tracks[selectedTarget] || tracks[selectedTarget].lost) && entries.length) {
+    const firstHostile = entries.find(([, t]) => Boolean(t.hostile));
+    selectedTarget = firstHostile ? firstHostile[0] : entries[0][0];
+  }
   const spz = Number(s.position_m?.[2] || 0);
   rosterEl.replaceChildren(...(entries.length ? entries.map(([tid, tr]) => {
     const qual = tr.bearing_only ? "BEARING ONLY" : tr.occluded ? "OUT OF SIGHT" : (tr.lock_quality || "TRACK");
@@ -539,7 +725,22 @@ client.addEventListener("ship-event", (ev) => {
   const r = String(e.reason || "");
   if (r === "pd_intercept") {
     opsFeedbackEl.className = "term-line ok";
-    opsFeedbackEl.textContent = `PDC intercepted incoming salvo (${e.salvo_id || ""})!`;
+    opsFeedbackEl.textContent = `PDC destroyed incoming threat (${e.salvo_id || ""})!`;
+  } else if (r === "pdc_flak_hit") {
+    opsFeedbackEl.className = "term-line sys";
+    opsFeedbackEl.textContent = `PDC flak hit ${e.salvo_id || ""} (${e.hp_left ?? 1} HP remaining) — firing follow-up burst!`;
+  } else if (r === "pdc_manual_burst") {
+    opsFeedbackEl.className = "term-line ok";
+    opsFeedbackEl.textContent = `Manual 40mm PDC ${e.mode || "flak"} burst fired!`;
+  } else if (r === "lock_acquired") {
+    opsFeedbackEl.className = "term-line ok";
+    opsFeedbackEl.textContent = `Solid fire-control lock achieved on ${contactLabel(e.target_id)} — ECCM ready!`;
+  } else if (r === "lock_broken") {
+    opsFeedbackEl.className = "term-line err";
+    opsFeedbackEl.textContent = `Fire-control lock broken on ${contactLabel(e.target_id)} (${reasonLabel(e.detail || "track_lost")})!`;
+  } else if (r === "salvo_ripple_queued") {
+    opsFeedbackEl.className = "term-line ok";
+    opsFeedbackEl.textContent = `Ripple salvo ×${e.count || 1} away toward ${contactLabel(e.target_id)}!`;
   } else if (r === "cm_spoof") {
     opsFeedbackEl.className = "term-line ok";
     opsFeedbackEl.textContent = `Countermeasure decoy spoofed incoming salvo!`;

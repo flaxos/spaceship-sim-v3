@@ -535,7 +535,7 @@ func _header(width: float) -> void:
 		var banner_h := ceilf(maxf(34.0, float(ban_m.height) + 12.0))
 		var finish_x := (width - banner_width) * 0.5
 		var finish_rect := Rect2(finish_x, top_banner_y, banner_width, banner_h)
-		var is_fail := outcome in ["DEFEAT", "FAILED", "FAILED_DEADLINE"]
+		var is_fail := outcome in ["DEFEAT", "FAILED", "FAILED_DEADLINE", "VICTORY_BETA"]
 		_round_panel(finish_rect, WARNING if is_fail else TEAL, 12)
 		_draw_exact(_mono, banner, Vector2(finish_x + (banner_width - float(ban_m.width)) * 0.5, _baseline_in_rect(finish_rect, ban_m)), ban_sz, Color("1a0a0c") if is_fail else Color("102635"), banner_width - 24.0)
 		hud_rects["finish_banner"] = finish_rect
@@ -715,22 +715,90 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	if declutter_mode != "MINIMAL":
 		_draw_flight_ladder_and_arcs(nose, tier >= 3)
 	_label("NOSE", nose + Vector2(-18, 53), 11, MUTED, true)
+	var wpn_r := Rect2()
+	var fc_raw: Variant = _snapshot.get("fire_control")
+	var fc_dict: Dictionary = fc_raw if fc_raw is Dictionary else {}
+	var fc_tid := str(fc_dict.get("target_id", ""))
+	var fc_state := str(fc_dict.get("state", "IDLE")).to_upper()
+	var fc_prog := clampf(float(fc_dict.get("progress", 0.0)), 0.0, 1.0)
 	if tier >= 5 and _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
 		var ammo := int(_snapshot.get("railgun_ammo", 0))
 		var trp_ammo := int(_snapshot.get("torpedo_ammo", 0))
+		var ord_fam := str(_snapshot.get("ordnance_family", ""))
+		var ord_ammo := int(_snapshot.get("ordnance_ammo", 0))
+		var pdc_m := str(_snapshot.get("pdc_mode", "INTERCEPT")).to_upper()
+		var cm_n := int(_snapshot.get("cm_ammo", 0))
+		var pod_tag := ""
+		if ord_fam == "missile":
+			pod_tag = " · MSL %d" % ord_ammo
+		elif ord_fam == "rocket":
+			pod_tag = " · RKT %d" % ord_ammo
+		var fc_tag := ""
+		if fc_state == "LOCKED":
+			fc_tag = " · LOCKED"
+		elif fc_state == "ACQUIRING":
+			fc_tag = " · ACQ %d%%" % int(round(fc_prog * 100.0))
+		elif fc_state == "BROKEN":
+			fc_tag = " · LOCK BRK"
 		var wpn_txt := ""
 		var wpn_col := MUTED
 		if _snapshot.get("boresight_target_id") != null:
 			var aligned := bool(_snapshot.get("boresight_aligned", false))
 			var bore_err := float(_snapshot.get("boresight_err_deg", 0.0))
-			wpn_col = TEAL if aligned else AMBER
-			draw_arc(nose, 10.0, 0.0, TAU, 24, wpn_col, 1.4, true)
-			wpn_txt = "RAIL 0° · %s %.1f° · %d  |  TORP %d" % ["BORE LOCK" if aligned else "AIM NOSE", bore_err, ammo, trp_ammo]
+			wpn_col = EMERALD if fc_state == "LOCKED" else (ALERT_RED if fc_state == "BROKEN" else (TEAL if aligned else AMBER))
+			draw_arc(nose, 10.0, 0.0, TAU, 24, TEAL if aligned else AMBER, 1.4, true)
+			wpn_txt = "RAIL %s %.1f° (%d)%s · TRP %d · PDC %s · CM %d%s" % [
+				"BORE" if aligned else "AIM", bore_err, ammo, pod_tag, trp_ammo, pdc_m.left(4), cm_n, fc_tag
+			]
 		else:
-			wpn_txt = "RAIL 0° · %d SLUGS  |  TORP %d" % [ammo, trp_ammo]
+			wpn_col = EMERALD if fc_state == "LOCKED" else (ALERT_RED if fc_state == "BROKEN" else MUTED)
+			wpn_txt = "RAIL %d%s · TRP %d · PDC %s · CM %d%s" % [ammo, pod_tag, trp_ammo, pdc_m.left(4), cm_n, fc_tag]
 		var wpn_y := minf(dashboard_y - 34.0, nose.y + 114.0)
-		var wpn_r := _draw_pill_label(wpn_txt, Vector2(nose.x, wpn_y), 10 + (_vp_boost(view.x) / 2), wpn_col, true, 360.0)
+		var wpn_max_w := clampf(view.x - 580.0, 320.0, 540.0)
+		wpn_r = _draw_pill_label(wpn_txt, Vector2(nose.x, wpn_y), 10 + (_vp_boost(view.x) / 2), wpn_col, true, wpn_max_w)
 		hud_rects["weapon_status_pill"] = wpn_r
+	var threats_v: Variant = _snapshot.get("threats")
+	if tier >= 4 and threats_v is Array and not (threats_v as Array).is_empty() and (threats_v as Array)[0] is Dictionary:
+		var th_arr: Array = threats_v
+		var th0: Dictionary = th_arr[0]
+		var th_tti := float(th0.get("tti_s", 0.0)) if th0.get("tti_s") != null else -1.0
+		var th_brg := int(round(float(th0.get("bearing_deg", 0.0)))) % 360
+		var th_pdc := str(th0.get("pdc_state", "TRACKING")).to_upper()
+		var th_prob := int(round(float(th0.get("pdc_prob", 0.0)) * 100.0))
+		var action_cue := "PDC TRACKING %d%%" % th_prob
+		match th_pdc:
+			"BLIND_ARC":
+				action_cue = "ROLL SHIP — PDC BLIND ARC"
+			"ROE_STANDBY":
+				action_cue = "AUTHORIZE PDC [DEF PD]"
+			"PDC_HOLD":
+				action_cue = "PDC HOLD — SWITCH INTERCEPT"
+			"SILENT_HOLD":
+				action_cue = "SILENT COAST — PDC INHIBITED"
+			"DRY":
+				action_cue = "PDC DRY — DEPLOY CM!"
+			"LOW_CAP":
+				action_cue = "PDC CAP LOW — DEPLOY CM!"
+			"OFFLINE":
+				action_cue = "PDC OFFLINE — EVADE / CM!"
+			"ENGAGING":
+				action_cue = "PDC ENGAGING %d%%" % th_prob
+		var tti_part := "TTI %.1fs" % th_tti if th_tti >= 0.0 else "%.0fm" % float(th0.get("range_m", 0.0))
+		var th_txt := "INCOMING ×%d · %s · BRG %03d° · %s" % [th_arr.size(), tti_part, th_brg, action_cue]
+		var strip_max_w := clampf(view.x - 580.0, 320.0, 560.0)
+		var th_sz := _fit_size(_mono, th_txt, 10 + (_vp_boost(view.x) / 2), strip_max_w - 22.0, 9)
+		var th_m := _measure(_mono, th_txt, th_sz)
+		var sw := ceilf(minf(strip_max_w, float(th_m.width) + 22.0))
+		var sh := ceilf(maxf(22.0, float(th_m.height) + 7.0))
+		var sy := (wpn_r.position.y - sh - 6.0) if wpn_r.has_area() else minf(dashboard_y - 64.0, nose.y + 84.0)
+		sy = maxf(nose.y + 56.0, sy)
+		var t_rect := Rect2(nose.x - sw * 0.5, sy, sw, sh)
+		var pulse := 0.55 + 0.45 * sin(float(Time.get_ticks_msec()) * 0.014)
+		_round_panel(t_rect, Color(0.24, 0.035, 0.055, 0.94), 6)
+		var brd_c := _remap_color(ALERT_RED)
+		draw_rect(t_rect, Color(brd_c.r, brd_c.g, brd_c.b, 0.65 + 0.35 * pulse), false, 1.5)
+		_draw_exact(_mono, th_txt, Vector2(t_rect.position.x + 11.0, _baseline_in_rect(t_rect, th_m)), th_sz, ALERT_RED if th_pdc in ["BLIND_ARC", "ROE_STANDBY", "DRY", "OFFLINE"] else Color("ffb275"), sw - 22.0)
+		hud_rects["threat_tti_strip"] = t_rect
 	if _pose.is_empty() or tier < 2:
 		return
 	var pad_l := 258.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
@@ -838,6 +906,32 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 								_line([tip - ptr_dir * 10.0 + perp * 6.0, tip, tip - ptr_dir * 10.0 - perp * 6.0], col, 2.0)
 						if qual == "COARSE":
 							draw_arc(tproj.at, 28.0, 0, TAU, 24, col, 1.0, true)
+						if not fc_tid.is_empty() and str(tid) == fc_tid and fc_state != "IDLE" and not tproj.edge:
+							var at_fc: Vector2 = tproj.at
+							if fc_state == "ACQUIRING":
+								draw_arc(at_fc, 22.0, 0.0, TAU, 32, Color(AMBER.r, AMBER.g, AMBER.b, 0.28), 1.4, true)
+								draw_arc(at_fc, 22.0, -PI * 0.5, -PI * 0.5 + TAU * maxf(0.05, fc_prog), 32, _remap_color(AMBER), 2.5, true)
+								_label("LOCK %d%%" % int(round(fc_prog * 100.0)), at_fc + Vector2(-24.0, 34.0), 10, AMBER, true)
+							elif fc_state == "LOCKED":
+								var em_c := _remap_color(EMERALD)
+								draw_arc(at_fc, 20.0, 0.0, TAU, 32, em_c, 2.0, true)
+								var dpts := PackedVector2Array([
+									at_fc + Vector2(0.0, -26.0),
+									at_fc + Vector2(26.0, 0.0),
+									at_fc + Vector2(0.0, 26.0),
+									at_fc + Vector2(-26.0, 0.0),
+									at_fc + Vector2(0.0, -26.0),
+								])
+								draw_polyline(dpts, em_c, 1.6, true)
+								_label("SOLID LOCK · ECCM", at_fc + Vector2(-46.0, 36.0), 10, EMERALD, true)
+							elif fc_state == "BROKEN":
+								var brk_c := _remap_color(ALERT_RED)
+								draw_arc(at_fc, 24.0, 0.25, 1.35, 10, brk_c, 2.2, true)
+								draw_arc(at_fc, 24.0, 1.85, 2.95, 10, brk_c, 2.2, true)
+								draw_arc(at_fc, 24.0, 3.40, 4.50, 10, brk_c, 2.2, true)
+								draw_arc(at_fc, 24.0, 4.95, 6.05, 10, brk_c, 2.2, true)
+								_label("LOCK BROKEN", at_fc + Vector2(-34.0, 36.0), 10, ALERT_RED, true)
+							hud_rects["fc_lock_reticle"] = Rect2(at_fc - Vector2(26.0, 26.0), Vector2(52.0, 52.0))
 						if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
 							var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
 							var tp := _to_vec3(p_raw)
@@ -1180,7 +1274,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 	var y_al := origin.y
 	var alert_boxes: Array[Rect2] = []
 	var inc_threats: Variant = _snapshot.get("threats")
-	if inc_threats is Array and not (inc_threats as Array).is_empty() and (not rd.has_area() or rd.position.x - x_in >= 170.0):
+	if not hud_rects.has("threat_tti_strip") and inc_threats is Array and not (inc_threats as Array).is_empty() and (not rd.has_area() or rd.position.x - x_in >= 170.0):
 		var first_th: Variant = (inc_threats as Array)[0]
 		if first_th is Dictionary:
 			var th_d: Dictionary = first_th

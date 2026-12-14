@@ -35,10 +35,14 @@ class _BoreGauge extends Control:
 	var ord_cap := 0
 	var cm_ammo := 0
 	var pd_mj := 0.0
+	var fc_state := "IDLE"
+	var fc_progress := 0.0
+	var fc_target := ""
+	var fc_break := ""
 	var _mono: Font
 
 	func _ready() -> void:
-		custom_minimum_size = Vector2(308, 28)
+		custom_minimum_size = Vector2(308, 42)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_mono = ExpanseTheme.mono_font()
 
@@ -57,6 +61,18 @@ class _BoreGauge extends Control:
 		ord_cap = int(snapshot.get("ordnance_ammo_cap", 0))
 		cm_ammo = int(snapshot.get("cm_ammo", 0))
 		pd_mj = float(snapshot.get("pd_capacitor_mj", 0.0))
+		var fc_v: Variant = snapshot.get("fire_control")
+		if fc_v is Dictionary:
+			var fc_d: Dictionary = fc_v
+			fc_state = str(fc_d.get("state", "IDLE")).to_upper()
+			fc_progress = clampf(float(fc_d.get("progress", 0.0)), 0.0, 1.0)
+			fc_target = str(fc_d.get("target_id", ""))
+			fc_break = str(fc_d.get("break_reason", ""))
+		else:
+			fc_state = "IDLE"
+			fc_progress = 0.0
+			fc_target = ""
+			fc_break = ""
 		queue_redraw()
 
 	func _draw() -> void:
@@ -64,18 +80,31 @@ class _BoreGauge extends Control:
 		var h := size.y if size.y > 10.0 else custom_minimum_size.y
 		draw_rect(Rect2(0.0, 0.0, w, h), Color(0.04, 0.065, 0.115, 0.92), true)
 		var bar_w := w * 0.45
-		draw_rect(Rect2(6.0, 15.0, bar_w, 7.0), Color(0.11, 0.16, 0.25, 1.0), true)
+		draw_rect(Rect2(6.0, 15.0, bar_w, 6.0), Color(0.11, 0.16, 0.25, 1.0), true)
 		var m_lbl := "GMB±%.0f°" % gimbal_deg if gimbal_deg > 0.0 else "BORE"
 		if bore_err_deg >= 0.0:
 			var align_frac := 1.0 - clampf(bore_err_deg / 30.0, 0.0, 1.0)
 			var bcol := Color("62f5a8") if bore_aligned else (Color("ffb275") if bore_err_deg <= 14.0 else Color("fd826b"))
-			draw_rect(Rect2(6.0, 15.0, bar_w * align_frac, 7.0), bcol, true)
+			draw_rect(Rect2(6.0, 15.0, bar_w * align_frac, 6.0), bcol, true)
 			if _mono != null:
 				draw_string(_mono, Vector2(6.0, 11.0), "%s %.1f° %s" % [m_lbl, bore_err_deg, "LOCK" if bore_aligned else "ALIGN"], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bcol)
 		else:
 			if _mono != null:
 				draw_string(_mono, Vector2(6.0, 11.0), "%s — NO LOCK" % m_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("a0a9bc"))
+		# Fire-control target lock progress bar
+		draw_rect(Rect2(6.0, 33.0, bar_w, 6.0), Color(0.11, 0.16, 0.25, 1.0), true)
+		var fc_col := Color("62f5a8") if fc_state == "LOCKED" else (Color("ff3b30") if fc_state == "BROKEN" else (Color("ffb275") if fc_state == "ACQUIRING" else Color("a0a9bc")))
+		if fc_progress > 0.0:
+			draw_rect(Rect2(6.0, 33.0, bar_w * fc_progress, 6.0), fc_col, true)
 		if _mono != null:
+			var fc_lbl := "FC: IDLE (LOCK TGT)"
+			if fc_state == "LOCKED":
+				fc_lbl = "FC: SOLID LOCK · ECCM"
+			elif fc_state == "ACQUIRING":
+				fc_lbl = "FC: ACQUIRING %d%%" % int(round(fc_progress * 100.0))
+			elif fc_state == "BROKEN":
+				fc_lbl = "FC: BROKEN (%s)" % (fc_break.to_upper() if not fc_break.is_empty() else "LOST")
+			draw_string(_mono, Vector2(6.0, 30.0), fc_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, fc_col)
 			var rx := bar_w + 12.0
 			var pod_tag := ""
 			if ord_family == "rocket":
@@ -85,7 +114,9 @@ class _BoreGauge extends Control:
 			elif ord_variant == "smart":
 				pod_tag = " [SMART]"
 			draw_string(_mono, Vector2(rx, 11.0), "RL %d/%d  TRP %d/%d%s" % [rail_ammo, rail_cap, torp_ammo, torp_cap, pod_tag], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("8de4dd"))
-			draw_string(_mono, Vector2(rx, 23.0), "PD %.1fMJ  CM %d" % [pd_mj, cm_ammo], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
+			draw_string(_mono, Vector2(rx, 24.0), "PD %.1fMJ  CM %d" % [pd_mj, cm_ammo], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("ffb275"))
+			var tgt_short := ReadoutLabels.contact_name(fc_target) if not fc_target.is_empty() else "—"
+			draw_string(_mono, Vector2(rx, 37.0), "LOCK: %s" % tgt_short, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, fc_col)
 
 
 var _status_lbl: Label
@@ -109,6 +140,13 @@ var _jam_btn: Button
 var _iff_btn: Button
 var _fire_btn: Button
 var _pod_btn: Button
+var _lock_btn: Button
+var _salvo_btn: Button
+var _pdc_burst_btn: Button
+var _salvo_btns: Dictionary = {}
+var _salvo_count := 2
+var _fc_state := "IDLE"
+var _fc_target := ""
 var _con_btn: Button
 var _dlv_btn: Button
 var _ord_guard: HBoxContainer
@@ -281,6 +319,47 @@ func _ready() -> void:
 	)
 	wpn_row.add_child(view_btn)
 
+	# Sprint 75 Fire-Control Lock-On, Multi-Tube Ripple Salvo & Manual 40mm PDC Burst Row
+	var fc_row := HBoxContainer.new()
+	fc_row.add_theme_constant_override("separation", 3)
+	left_col.add_child(fc_row)
+	_lock_btn = _btn("LOCK TGT", Color("62f5a8"))
+	_lock_btn.tooltip_text = "Designate or clear fire-control target lock (grants ECCM & ripple salvo clearance)"
+	_lock_btn.pressed.connect(func() -> void:
+		var unlock_now := (_fc_state in ["ACQUIRING", "LOCKED"] and _fc_target == _selected_target)
+		ops_requested.emit("designate", {"target_id": "" if unlock_now else _selected_target})
+	)
+	fc_row.add_child(_lock_btn)
+	for cnt in [1, 2, 3, 4]:
+		var cbtn := _btn("×%d" % cnt, Color("a0a9bc"))
+		var cv: int = cnt
+		cbtn.pressed.connect(func() -> void:
+			_salvo_count = cv
+			_refresh_salvo_btns()
+		)
+		fc_row.add_child(cbtn)
+		_salvo_btns[cv] = cbtn
+	_salvo_btn = _btn("SALVO ×2", Color("ffb275"))
+	_salvo_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_salvo_btn.tooltip_text = "Launch staggered ripple salvo with lateral dispersion (requires solid lock for guided warheads)"
+	_salvo_btn.pressed.connect(func() -> void:
+		var p := {"count": _salvo_count}
+		if not _selected_target.is_empty():
+			p["target_id"] = _selected_target
+		ops_requested.emit("launch_salvo", p)
+	)
+	fc_row.add_child(_salvo_btn)
+	_pdc_burst_btn = _btn("PDC BURST", Color("ffd470"))
+	_pdc_burst_btn.tooltip_text = "Fire immediate manual 40mm rotary PDC flak or close-quarters strafe burst"
+	_pdc_burst_btn.pressed.connect(func() -> void:
+		var p := {}
+		if not _selected_target.is_empty():
+			p["target_id"] = _selected_target
+		ops_requested.emit("pdc_burst", p)
+	)
+	fc_row.add_child(_pdc_burst_btn)
+	_refresh_salvo_btns()
+
 	var ew_row := HBoxContainer.new()
 	ew_row.add_theme_constant_override("separation", 3)
 	left_col.add_child(ew_row)
@@ -437,6 +516,14 @@ func cycle_map_zoom() -> void:
 		_map.cycle_zoom()
 
 
+func _refresh_salvo_btns() -> void:
+	for cv in _salvo_btns:
+		var sb: Button = _salvo_btns[cv]
+		sb.add_theme_color_override("font_color", Color("62f5a8") if int(cv) == _salvo_count else Color("a0a9bc"))
+	if _salvo_btn != null:
+		_salvo_btn.text = "SALVO ×%d" % _salvo_count
+
+
 func _cycle_target_subsys() -> void:
 	var idx := (SUBSYS_CYCLE.find(_target_subsys) + 1) % SUBSYS_CYCLE.size()
 	_target_subsys = str(SUBSYS_CYCLE[idx])
@@ -460,7 +547,11 @@ func _sync_roster_buttons(roster_items: Array) -> void:
 			var tid: String = str(it.id)
 			rbtn.pressed.connect(func() -> void:
 				var tr_ok: bool = bool(rbtn.get_meta("pickable", false))
-				if tr_ok:
+				if not tr_ok:
+					return
+				if bool(rbtn.get_meta("is_threat", false)):
+					ops_requested.emit("pdc_priority", {"target_id": tid})
+				else:
 					_selected_target = tid
 					target_selected.emit(tid)
 			)
@@ -472,6 +563,7 @@ func _sync_roster_buttons(roster_items: Array) -> void:
 			continue
 		var rbtn: Button = _roster_rows[tid]
 		rbtn.set_meta("pickable", bool(it.pickable))
+		rbtn.set_meta("is_threat", bool(it.get("is_threat", false)))
 		rbtn.disabled = not bool(it.pickable)
 		rbtn.text = str(it.line)
 		rbtn.add_theme_color_override("font_color", it.color)
@@ -566,6 +658,29 @@ func update_state(snapshot: Dictionary) -> void:
 		pb.add_theme_color_override("font_color", Color("62f5a8") if pname == cur_pol else Color("f2ecdf"))
 	if _bore_gauge != null:
 		_bore_gauge.update_fc(snapshot)
+	var fc_v: Variant = snapshot.get("fire_control")
+	if fc_v is Dictionary:
+		var fc_d: Dictionary = fc_v
+		_fc_state = str(fc_d.get("state", "IDLE")).to_upper()
+		_fc_target = str(fc_d.get("target_id", ""))
+	else:
+		_fc_state = "IDLE"
+		_fc_target = ""
+	if _lock_btn != null:
+		if _fc_state == "LOCKED" and _fc_target == _selected_target:
+			_lock_btn.text = "UNLOCK"
+			_lock_btn.add_theme_color_override("font_color", Color("62f5a8"))
+		elif _fc_state == "ACQUIRING" and _fc_target == _selected_target:
+			_lock_btn.text = "LOCKING..."
+			_lock_btn.add_theme_color_override("font_color", Color("ffb275"))
+		elif _fc_state == "BROKEN":
+			_lock_btn.text = "RE-LOCK"
+			_lock_btn.add_theme_color_override("font_color", Color("ff3b30"))
+		else:
+			_lock_btn.text = "LOCK TGT"
+			_lock_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	if _salvo_btn != null:
+		_salvo_btn.add_theme_color_override("font_color", Color("62f5a8") if _fc_state == "LOCKED" else Color("ffb275"))
 
 	var ship_p_arr: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
 	var ship_v_arr: Array = snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
@@ -578,6 +693,22 @@ func update_state(snapshot: Dictionary) -> void:
 	var berths: Array = []
 	var first_hostile := ""
 	var roster_items: Array = []
+	if inc_threats is Array:
+		for th_raw in (inc_threats as Array):
+			if th_raw is Dictionary:
+				var thd: Dictionary = th_raw
+				var th_id := str(thd.get("id", "salvo"))
+				var is_prio := bool(thd.get("priority", false))
+				var tti_s := "T-%.1fs" % float(thd.get("tti_s", 0.0)) if thd.get("tti_s") != null else "%.0fm" % float(thd.get("range_m", 0.0))
+				var prob_p := int(round(float(thd.get("pdc_prob", 0.0)) * 100.0))
+				var prio_lbl := "★ PRI " if is_prio else "⚠ INCOMING "
+				roster_items.push_back({
+					"id": th_id,
+					"pickable": true,
+					"is_threat": true,
+					"line": "%s%s %s · %s (%d%%) [CLICK PRI]" % [prio_lbl, str(thd.get("kind", "torp")).to_upper().left(4), tti_s, str(thd.get("pdc_state", "")), prob_p],
+					"color": Color("ff3b30") if is_prio else Color("fd826b"),
+				})
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
 		var s_tid := str(tid)

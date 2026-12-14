@@ -132,6 +132,15 @@ def launch(args):
                                     f"  Checkpoint Save Path:    {save_disp}  (reload with: python3 -m flight_lab.launch --salvage-job --load-save {save_disp})\n",
                                     flush=True,
                                 )
+                            elif getattr(args, "knife_fight", False):
+                                print(
+                                    f"\n=== VALKYRIE PASS COMBAT DUEL READY [{args.scenario}] ===\n"
+                                    f"  1. Helm / Weapons (Native): Godot window launching (Enter to arm, F7 Ops, Space Railgun, F9 Save)\n"
+                                    f"  2. Web CIC / Fire-Control:  {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                    f"  3. Web Engineering:         {ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                    f"  4. Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
+                                    flush=True,
+                                )
                             else:
                                 print(
                                     f"\n=== 3-SEAT CREW BRIDGE READY [{args.scenario}] ===\n"
@@ -208,6 +217,11 @@ def main():
         action="store_true",
         help="One-command salvage job launch: salvage_job_01 with --wire-v3, disk checkpointing (F9), native Helm & Web stations",
     )
+    parser.add_argument(
+        "--knife-fight",
+        action="store_true",
+        help="One-command tactical duel launch: knife_fight_01 (Valkyrie Pass missile duel & PDC knife-fight) with native Helm + Web CIC/Engineering",
+    )
     parser.add_argument("--web-bind", default="127.0.0.1")
     parser.add_argument("--web-port", type=int, default=8765)
     parser.add_argument("--web-admin-token", default=None)
@@ -220,6 +234,13 @@ def main():
     )
     parser.add_argument("client", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.knife_fight:
+        if args.scenario == "flight_lab_01":
+            args.scenario = "knife_fight_01"
+        args.wire_v3 = True
+        args.web_gateway = True
+        if not args.station:
+            args.station = "helm"
     if args.salvage_job:
         if args.scenario == "flight_lab_01":
             args.scenario = "salvage_job_01"

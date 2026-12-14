@@ -84,7 +84,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "alert_condition", "finished", "outcome", "dock_state", "berth_id",
         "enabled_seats", "seat_owners", "solo_mode", "watch_officers", "fleet_ids",
         "difficulty", "sim_time_s", "cruise_rate", "credits", "hud_bus_online",
-        "shakedown", "cic_pins", "handoff_offers",
+        "shakedown", "cic_pins", "handoff_offers", "fire_control",
     ),
     "propulsion": (
         "tick", "revision", "ship_id", "armed", "mode", "requested", "available",
@@ -161,10 +161,11 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "ordnance_family", "ordnance_variant", "ordnance_ammo", "ordnance_ammo_cap",
         "cm_ammo", "cm_ammo_cap",
         "pd_ammo", "pd_ammo_cap", "pd_capacitor_mj", "pd_capacitor_max_mj", "pdc", "pdc_mode", "pdc_status",
-        "pdc_turrets", "pdc_blind_arc", "policy", "policy_status", "policy_target",
+        "pdc_turrets", "pdc_blind_arc", "pdc_priority_target", "pdc_intercept_prob",
+        "policy", "policy_status", "policy_target",
         "policy_shots", "policy_intercepts", "boresight_target_id", "boresight_aligned",
         "boresight_err_deg", "target_subsystem", "weapon_mount", "weapon_gimbal_deg",
-        "threats", "available", "delivered", "reasons",
+        "threats", "fire_control", "available", "delivered", "reasons",
     ),
     "command": (
         "tick", "revision", "ship_id", "faction", "alert_condition", "dc_priority_deck",
@@ -829,6 +830,13 @@ class ShipApiGateway:
             view["control_session"] = link.session if link and link.connected else None
         if topic in ("summary", "command", "full"):
             view["handoff_offers"] = copy.deepcopy(snap.get("handoff_offers") or {})
+        if topic in ("weapons", "tracks", "full"):
+            view["threats"] = copy.deepcopy(snap.get("threats") or [])
+        if topic in ("weapons", "summary", "full"):
+            view["fire_control"] = copy.deepcopy(snap.get("fire_control"))
+        if topic in ("weapons", "full"):
+            view["pdc_priority_target"] = snap.get("pdc_priority_target")
+            view["pdc_intercept_prob"] = snap.get("pdc_intercept_prob")
         if topic in ("summary", "full"):
             view["sim_online"] = self.sim_online.get(ship_id, True)
         return view

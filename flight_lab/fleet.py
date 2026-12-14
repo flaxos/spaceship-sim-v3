@@ -12,7 +12,7 @@ from .motion import ZERO, Motion, add, angle_between_vectors, attitude_euler_deg
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import translate_intent
 from .pdc import PdcBattery
-from .policy import RAILGUN_SLUG_SPEED_MPS, CommandPolicy, ballistic_lead_position, forward_boresight
+from .policy import RAILGUN_SLUG_SPEED_MPS, VALID_POLICIES, CommandPolicy, ballistic_lead_position, forward_boresight
 from .sector import SectorController
 from .sensors import VALID_IFF_MODES, SensorSuite, ship_emission
 from .shipos import HELP_TEXT, format_status
@@ -197,7 +197,14 @@ class ShipActor:
         if ship_cfg.get("sensor_mode"):
             self.sensors.set_mode(ship_cfg["sensor_mode"])
         self.policy = CommandPolicy()
+        if ship_cfg.get("initial_policy"):
+            init_pol = str(ship_cfg["initial_policy"]).upper()
+            if init_pol in VALID_POLICIES:
+                self.policy.policy = init_pol
+                self.policy.target_id = ship_cfg.get("initial_policy_target")
         self.pdc = PdcBattery(int(self.systems.hardpoints.get("pd_turrets", 1)))
+        if ship_cfg.get("initial_pdc_mode"):
+            self.pdc.set_mode(ship_cfg["initial_pdc_mode"])
         self.iff_mode = str(ship_cfg.get("iff_mode", "COALITION")).upper()
         if self.iff_mode not in VALID_IFF_MODES:
             self.iff_mode = "COALITION"
@@ -216,11 +223,23 @@ class ShipActor:
         self.fleet_order = "MANUAL"
         self.fleet_order_target = None
         self.target_subsystem = None
+        self.fc_target_id = None
+        self.fc_state = "IDLE"
+        self.fc_progress = 0.0
+        self.fc_break_reason = ""
+        self.fc_broken_ticks = 0
+        self.fc_salvo_size = 2
+        self.salvo_queue = []
         self.alert_condition = str(ship_cfg.get("alert_condition", "GREEN")).upper()
         if self.alert_condition not in ("GREEN", "YELLOW", "RED"):
             self.alert_condition = "GREEN"
         self.dc_priority_deck = None
         self.watch_officers = WatchOfficerRoster(self.pilot.enabled_seats)
+        init_wo = ship_cfg.get("initial_watch_officers")
+        if isinstance(init_wo, dict):
+            for wo_seat, wo_doc in init_wo.items():
+                if str(wo_seat).lower() in self.watch_officers.officers:
+                    self.watch_officers.configure(str(wo_seat).lower(), True, str(wo_doc).upper())
 
         self.requested = 0.0
         self.available, _, _ = self.systems.available_limits(DT)
@@ -469,7 +488,248 @@ class ShipActor:
         events.append(self.event(tick, "railgun_fired", session=session, seat=seat, extra=ev_extra))
         return None
 
-    def launch_forward_torpedo(self, tick, session, seat, target_id, events, world):
+    def designate_target(self, tick, session, seat, target_id, events, world):
+        """Designate or clear the active fire-control weapon lock target."""
+        raw = str(target_id or "").strip()
+        if not raw or raw.lower() in ("none", "clear", "unlock"):
+            was_tgt = self.fc_target_id
+            self.fc_target_id = None
+            self.fc_state = "IDLE"
+            self.fc_progress = 0.0
+            self.fc_break_reason = ""
+            self.fc_broken_ticks = 0
+            if was_tgt:
+                events.append(self.event(tick, "lock_cleared", session=session, seat=seat, extra={"target_id": was_tgt}))
+            return None
+        if not self.systems.sensors_online or self.sensors.health <= 0.05:
+            return "no_sensor_lock"
+        tid = self.resolve_target_id("ALIGN_TARGET", raw, world.primary_target_id(self))
+        tr = self.tracks.get(tid) if tid else None
+        if tr is None or tr.get("lost") or tr.get("bearing_only"):
+            return "target_lost"
+        if tr.get("kind") in ("beacon", "berth"):
+            return "invalid_lock_target"
+        if self.fc_target_id == tid and self.fc_state == "LOCKED":
+            return None
+        self.fc_target_id = tid
+        self.fc_state = "ACQUIRING"
+        self.fc_progress = 0.0
+        self.fc_break_reason = ""
+        self.fc_broken_ticks = 0
+        if self.policy.policy != "SILENT_COAST":
+            self.policy.target_id = tid
+        events.append(self.event(tick, "lock_started", session=session, seat=seat, extra={"target_id": tid}))
+        return None
+
+    def _break_fire_control_lock(self, tick, reason, events):
+        prev_tid = self.fc_target_id
+        self.fc_state = "BROKEN"
+        self.fc_progress = 0.0
+        self.fc_break_reason = str(reason)
+        self.fc_broken_ticks = 120
+        label_map = {
+            "cm_spoof": "enemy chaff/flare countermeasure",
+            "occluded": "line-of-sight occlusion",
+            "sensors_offline": "sensors offline",
+            "jammed": "hostile ECM jamming",
+            "track_lost": "sensor track lost",
+            "track_degraded": "coarse track degradation",
+        }
+        why = label_map.get(reason, str(reason))
+        pretty_tid = str(prev_tid or "target").replace("_", " ").title()
+        self.add_alert(tick, "WARNING", "lock_broken", f"Fire-control lock broken on {pretty_tid} ({why})")
+        events.append(self.event(tick, "lock_broken", extra={"target_id": prev_tid, "detail": reason}))
+
+    def _step_fire_control(self, tick, world, events):
+        """Advance weapon lock-on acquisition, CM/jam lock-break, and staggered ripple salvo launches."""
+        if self.fc_state == "BROKEN":
+            self.fc_broken_ticks -= 1
+            if self.fc_broken_ticks <= 0:
+                self.fc_state = "IDLE"
+                self.fc_target_id = None
+                self.fc_break_reason = ""
+                self.fc_progress = 0.0
+        elif self.fc_target_id and self.fc_state in ("ACQUIRING", "LOCKED"):
+            if not self.systems.sensors_online or self.sensors.health <= 0.05:
+                self._break_fire_control_lock(tick, "sensors_offline", events)
+            else:
+                tr = self.tracks.get(self.fc_target_id)
+                if tr is None or tr.get("lost") or tr.get("bearing_only") or tr.get("position_m") is None:
+                    why = "occluded" if (tr and tr.get("occluded")) else "track_lost"
+                    self._break_fire_control_lock(tick, why, events)
+                else:
+                    t_pos = tuple(tr["position_m"])
+                    t_rng = float(tr.get("range_m") or norm(sub(t_pos, self.motion.position)))
+                    ping_active = self.sensors.ping_active_ticks > 0
+                    cm_spoofed = False
+                    if not (ping_active and t_rng < 1800.0):
+                        for cm in world.countermeasures:
+                            if not cm.get("active", True):
+                                continue
+                            if cm.get("owner_ship") == self.fc_target_id or (cm.get("faction") is not None and cm.get("faction") != self.faction):
+                                if norm(sub(t_pos, tuple(cm["position_m"]))) <= 700.0:
+                                    cm_spoofed = True
+                                    break
+                    if cm_spoofed:
+                        self._break_fire_control_lock(tick, "cm_spoof", events)
+                    else:
+                        lq = str(tr.get("lock_quality", "COARSE"))
+                        jammed = bool(tr.get("jammed", False))
+                        if ping_active:
+                            rate, cap = 1.55, 1.0
+                        elif lq == "LOCKED" and not jammed:
+                            rate = 0.92 if self.sensors.mode == "ACTIVE" else 0.50
+                            cap = 1.0
+                        elif lq == "LOCKED" and jammed:
+                            rate = 0.65 if self.sensors.mode == "ACTIVE" else 0.25
+                            cap = 1.0 if (self.sensors.mode == "ACTIVE" and t_rng <= 3800.0) else 0.55
+                        else:
+                            rate = 0.35 if self.sensors.mode == "ACTIVE" else 0.18
+                            cap = 0.55
+                        if self.fc_progress < cap:
+                            self.fc_progress = min(cap, self.fc_progress + rate * DT)
+                        elif cap < 1.0 and self.fc_state == "LOCKED":
+                            self.fc_progress = max(cap, self.fc_progress - 0.35 * DT)
+                            if self.fc_progress < 0.72:
+                                self._break_fire_control_lock(tick, "jammed" if jammed else "track_degraded", events)
+                        if self.fc_state == "ACQUIRING" and self.fc_progress >= 0.999:
+                            self.fc_progress = 1.0
+                            self.fc_state = "LOCKED"
+                            self.fc_break_reason = ""
+                            pretty_tid = str(self.fc_target_id or "target").replace("_", " ").title()
+                            self.add_alert(tick, "INFO", "lock_acquired", f"Solid fire-control lock on {pretty_tid} — ECCM seeker ready")
+                            events.append(self.event(tick, "lock_acquired", extra={"target_id": self.fc_target_id}))
+
+        # Drain staggered ripple salvo queue
+        if self.salvo_queue:
+            remaining = []
+            aborted = False
+            for item in self.salvo_queue:
+                if aborted:
+                    continue
+                if int(item["fire_tick"]) <= tick:
+                    fam = str(item.get("ordnance", "torpedo"))
+                    if fam == "torpedo":
+                        err = self.launch_forward_torpedo(
+                            tick, item.get("session"), item.get("seat", "ops"),
+                            item.get("target_id"), events, world,
+                            lateral_mps=float(item.get("lateral_mps", 0.0)),
+                            ignore_cooldown=True,
+                            solid_lock=bool(item.get("solid_lock", False)),
+                        )
+                    else:
+                        err = self.launch_ordnance(
+                            tick, item.get("session"), item.get("seat", "ops"),
+                            item.get("target_id"), events, world,
+                            lateral_mps=float(item.get("lateral_mps", 0.0)),
+                            ignore_cooldown=True,
+                            solid_lock=bool(item.get("solid_lock", False)),
+                        )
+                    if err:
+                        aborted = True
+                else:
+                    remaining.append(item)
+            self.salvo_queue = remaining
+
+    def launch_ripple_salvo(self, tick, session, seat, params, events, world):
+        """Launch a staggered 1-4 warhead ripple salvo with lateral dispersion and lock-on verification."""
+        if self.docking.latched:
+            return "docked_latched"
+        raw_count = int(params.get("count", self.fc_salvo_size or 2))
+        count = max(1, min(4, raw_count))
+        self.fc_salvo_size = count
+        spread_ticks = max(4, min(30, int(params.get("spread_ticks", 12))))
+        require_lock = bool(params.get("require_lock", True))
+
+        req_ord = str(params.get("ordnance", "auto")).lower()
+        if req_ord == "auto":
+            if self.systems.ordnance_family in ("missile", "rocket") and self.systems.ordnance_ammo > 0:
+                ord_kind = self.systems.ordnance_family
+            elif self.systems.torpedo_ammo > 0:
+                ord_kind = "torpedo"
+            elif self.systems.ordnance_family:
+                ord_kind = self.systems.ordnance_family
+            else:
+                ord_kind = "torpedo"
+        else:
+            ord_kind = req_ord
+
+        if ord_kind not in ("torpedo", "missile", "rocket"):
+            return f"unknown_ordnance_family:{ord_kind}"
+        if ord_kind == "torpedo":
+            if self.systems.hardpoints.get("torpedo_tubes", 0) < 1 and self.systems.torpedo_ammo_cap == 0:
+                return "no_torpedo_tubes"
+            avail_ammo = self.systems.torpedo_ammo
+            if avail_ammo <= 0:
+                return "out_of_torpedoes"
+        else:
+            if self.systems.ordnance_family != ord_kind:
+                return "no_ordnance_pod"
+            avail_ammo = self.systems.ordnance_ammo
+            if avail_ammo <= 0:
+                return "out_of_ordnance"
+
+        tid = params.get("target_id") or self.fc_target_id
+        if ord_kind in ("torpedo", "missile"):
+            if not self.systems.sensors_online or self.sensors.health <= 0.05:
+                return "no_sensor_lock"
+            tid = self.resolve_target_id("ALIGN_TARGET", tid, world.primary_target_id(self))
+            tr = self.tracks.get(tid) if tid else None
+            if tr is None or tr.get("lost") or tr.get("bearing_only"):
+                return "target_lost"
+            if tr.get("kind") in ("beacon", "berth"):
+                return "invalid_torpedo_target" if ord_kind == "torpedo" else "invalid_missile_target"
+            if require_lock:
+                if self.fc_state == "BROKEN":
+                    return "lock_broken"
+                if self.fc_target_id != tid or self.fc_state == "IDLE":
+                    return "lock_required"
+                if self.fc_state != "LOCKED":
+                    return "lock_acquiring"
+
+        actual_n = min(count, avail_ammo)
+        fan_table = {
+            1: (0.0,),
+            2: (-16.0, 16.0),
+            3: (-22.0, 0.0, 22.0),
+            4: (-28.0, -10.0, 10.0, 28.0),
+        }
+        fan = fan_table[actual_n]
+        solid = (self.fc_state == "LOCKED" and self.fc_target_id == tid)
+
+        # Fire round #1 immediately so response and event are synchronous
+        if ord_kind == "torpedo":
+            err = self.launch_forward_torpedo(
+                tick, session, seat, tid, events, world,
+                lateral_mps=fan[0], ignore_cooldown=False, solid_lock=solid,
+            )
+        else:
+            err = self.launch_ordnance(
+                tick, session, seat, tid, events, world,
+                lateral_mps=fan[0], ignore_cooldown=False, solid_lock=solid,
+            )
+        if err:
+            return err
+
+        # Enqueue remaining ripple rounds with lateral fan dispersion
+        for idx in range(1, actual_n):
+            self.salvo_queue.append({
+                "fire_tick": int(tick + idx * spread_ticks),
+                "target_id": tid,
+                "ordnance": ord_kind,
+                "lateral_mps": float(fan[idx]),
+                "session": session,
+                "seat": seat,
+                "solid_lock": bool(solid),
+            })
+        if actual_n > 1:
+            self.add_alert(tick, "INFO", "salvo_ripple", f"Ripple salvo ×{actual_n} {ord_kind.upper()} -> {(tid or 'FWD').upper()}")
+        events.append(self.event(tick, "salvo_ripple_queued", session=session, seat=seat, extra={
+            "target_id": tid, "count": actual_n, "ordnance": ord_kind, "solid_lock": solid,
+        }))
+        return None
+
+    def launch_forward_torpedo(self, tick, session, seat, target_id, events, world, *, lateral_mps=0.0, ignore_cooldown=False, solid_lock=None):
         """Eject a guided (or smart retargeting) torpedo cold along hull +X nose toward an active sensor track."""
         if self.docking.latched:
             return "docked_latched"
@@ -479,7 +739,7 @@ class ShipActor:
             return "out_of_torpedoes"
         if self.systems.pd_capacitor_mj < 1.5:
             return "capacitor_low"
-        if self.policy.torpedo_cooldown_ticks > 0:
+        if not ignore_cooldown and self.policy.torpedo_cooldown_ticks > 0:
             return "weapon_cycling"
         if not self.systems.sensors_online or self.sensors.health <= 0.05:
             return "no_sensor_lock"
@@ -494,20 +754,24 @@ class ShipActor:
         self.policy.torpedo_cooldown_ticks = 45
         world.salvo_seq += 1
         fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
-        vel = add(self.motion.velocity, scale(fwd, 45.0))
+        side = rotate(self.motion.q, (0.0, 1.0, 0.0))
+        vel = add(add(self.motion.velocity, scale(fwd, 45.0)), scale(side, float(lateral_mps)))
         sid = f"torp_{world.salvo_seq}"
         is_smart = self.systems.ordnance_variant == "smart"
+        is_solid = (self.fc_state == "LOCKED" and self.fc_target_id == tid) if solid_lock is None else bool(solid_lock)
         salvo = {
             "id": sid,
             "kind": "torpedo",
             "variant": "smart" if is_smart else "guided",
+            "lock_mode": "solid" if is_solid else "snap",
             "owner_ship": self.ship_id,
             "faction": self.faction,
             "target_id": tid,
             "guided": True,
-            "arm_ticks": 12 if is_smart else 15,
+            "arm_ticks": (8 if is_solid else 12) if is_smart else (10 if is_solid else 15),
             "ttl": 720,
             "damage": 0.65 if is_smart else 0.60,
+            "pdc_hp": (3 if is_smart else 2) if is_solid else 1,
             "target_subsystem": self.target_subsystem,
             "position_m": list(self.motion.position),
             "velocity_mps": list(vel),
@@ -517,7 +781,9 @@ class ShipActor:
         if is_smart:
             salvo["max_accel"] = 80.0
             salvo["max_closing"] = 700.0
-            salvo["cm_spoof_radius_m"] = 110.0
+            salvo["cm_spoof_radius_m"] = 95.0 if is_solid else 110.0
+        elif is_solid:
+            salvo["cm_spoof_radius_m"] = 150.0
         target_ship = world.ships.get(tid)
         if target_ship is not None and target_ship.ship_id != self.ship_id:
             target_ship.salvos.append(salvo)
@@ -525,27 +791,30 @@ class ShipActor:
             events.append(target_ship.event(tick, "incoming_salvo", extra={"salvo_id": sid}))
         else:
             world.outbound_salvos.append(salvo)
-        ev_extra = {"salvo_id": sid, "target_id": tid}
+        ev_extra = {"salvo_id": sid, "target_id": tid, "lock_mode": salvo["lock_mode"]}
         if is_smart:
             ev_extra["variant"] = "smart"
         events.append(self.event(tick, "torpedo_launched", session=session, seat=seat, extra=ev_extra))
         self.iff_compromised = True
         return None
 
-    def launch_ordnance(self, tick, session, seat, target_id, events, world):
+    def launch_ordnance(self, tick, session, seat, target_id, events, world, *, lateral_mps=0.0, ignore_cooldown=False, solid_lock=None):
         """Fire installed Drydock 3.0 rocket pod, guided missile rack, or smart torpedo bay."""
         if self.docking.latched:
             return "docked_latched"
         fam = self.systems.ordnance_family
         if fam == "torpedo":
-            return self.launch_forward_torpedo(tick, session, seat, target_id, events, world)
+            return self.launch_forward_torpedo(
+                tick, session, seat, target_id, events, world,
+                lateral_mps=lateral_mps, ignore_cooldown=ignore_cooldown, solid_lock=solid_lock,
+            )
         if not fam:
             return "no_ordnance_pod"
         if self.subsystems.node("pd_turret").status == "DESTROYED":
             return "weapon_destroyed"
         if self.systems.ordnance_ammo <= 0:
             return "out_of_ordnance"
-        if self.policy.ordnance_cooldown_ticks > 0:
+        if not ignore_cooldown and self.policy.ordnance_cooldown_ticks > 0:
             return "weapon_cycling"
 
         if fam == "rocket":
@@ -557,7 +826,8 @@ class ShipActor:
             self.policy.shots_fired += 1
             world.proj_seq += 1
             fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
-            vel = add(self.motion.velocity, scale(fwd, 850.0))
+            side = rotate(self.motion.q, (0.0, 1.0, 0.0))
+            vel = add(add(self.motion.velocity, scale(fwd, 850.0)), scale(side, float(lateral_mps) * 0.6))
             rkt_id = f"rkt_{world.proj_seq}"
             world.projectiles.append({
                 "id": rkt_id,
@@ -591,22 +861,26 @@ class ShipActor:
             self.policy.ordnance_cooldown_ticks = 28
             world.salvo_seq += 1
             fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
-            vel = add(self.motion.velocity, scale(fwd, 95.0))
+            side = rotate(self.motion.q, (0.0, 1.0, 0.0))
+            vel = add(add(self.motion.velocity, scale(fwd, 95.0)), scale(side, float(lateral_mps)))
             sid = f"msl_{world.salvo_seq}"
+            is_solid = (self.fc_state == "LOCKED" and self.fc_target_id == tid) if solid_lock is None else bool(solid_lock)
             salvo = {
                 "id": sid,
                 "kind": "missile",
                 "variant": "guided",
+                "lock_mode": "solid" if is_solid else "snap",
                 "owner_ship": self.ship_id,
                 "faction": self.faction,
                 "target_id": tid,
                 "guided": True,
-                "arm_ticks": 8,
+                "arm_ticks": 6 if is_solid else 8,
                 "ttl": 540,
                 "damage": 0.42,
                 "max_accel": 90.0,
                 "max_closing": 850.0,
-                "cm_spoof_radius_m": 420.0,
+                "cm_spoof_radius_m": 140.0 if is_solid else 420.0,
+                "pdc_hp": 2 if is_solid else 1,
                 "target_subsystem": self.target_subsystem,
                 "position_m": list(self.motion.position),
                 "velocity_mps": list(vel),
@@ -620,7 +894,7 @@ class ShipActor:
                 events.append(target_ship.event(tick, "incoming_salvo", extra={"salvo_id": sid}))
             else:
                 world.outbound_salvos.append(salvo)
-            events.append(self.event(tick, "missile_launched", session=session, seat=seat, extra={"salvo_id": sid, "target_id": tid}))
+            events.append(self.event(tick, "missile_launched", session=session, seat=seat, extra={"salvo_id": sid, "target_id": tid, "lock_mode": salvo["lock_mode"]}))
             self.iff_compromised = True
             return None
 
@@ -825,6 +1099,14 @@ class ShipActor:
                     refresh_cb()
             elif action == "fire_forward":
                 return self.fire_forward_railgun(tick, session, "ops", ev_out, world)
+            elif action == "designate":
+                err = self.designate_target(tick, session, "ops", params.get("target_id"), ev_out, world)
+                if err:
+                    return err
+            elif action == "launch_salvo":
+                err = self.launch_ripple_salvo(tick, session, "ops", params, ev_out, world)
+                if err:
+                    return err
             elif action == "launch_torpedo":
                 return self.launch_forward_torpedo(tick, session, "ops", params.get("target_id"), ev_out, world)
             elif action == "launch_ordnance":
@@ -833,6 +1115,20 @@ class ShipActor:
                 mode = self.pdc.set_mode(params["mode"])
                 self.add_alert(tick, "INFO", "pdc_mode", f"PDC battery mode -> {mode}")
                 ev_out.append(self.event(tick, "pdc_mode_changed", session=session, seat="ops", extra={"pdc_mode": mode}))
+            elif action == "pdc_burst":
+                if self.policy.policy == "SILENT_COAST":
+                    return "silent_coast_hold"
+                if not self.pdc.operational_turrets(self.subsystems):
+                    return "pdc_offline"
+                if self.systems.pd_ammo < 2:
+                    return "out_of_ammo"
+                if self.systems.pd_capacitor_mj < 1.2:
+                    return "capacitor_low"
+                self.pdc.request_manual_burst(params.get("target_id"))
+                ev_out.append(self.event(tick, "pdc_burst_ordered", session=session, seat="ops", extra={"target_id": params.get("target_id")}))
+            elif action == "pdc_priority":
+                prio = self.pdc.set_priority_target(params.get("target_id"))
+                ev_out.append(self.event(tick, "pdc_priority_set", session=session, seat="ops", extra={"target_id": prio}))
             elif action == "set_jammer":
                 self.systems.jammer_enabled = bool(params["enabled"])
                 refresh_cb()
@@ -1285,6 +1581,7 @@ class ShipActor:
         if self.eng_standby.policy != "MANUAL":
             self._refresh_world_tracks(tick, world)
 
+        self._step_fire_control(tick, world, events)
         _, _, _, bore_aligned = forward_boresight(
             self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
             gimbal_deg=self.systems.weapon_gimbal_deg,
@@ -1295,11 +1592,15 @@ class ShipActor:
             self.salvos, world.countermeasures, bore_aligned=bore_aligned, engage_range_m=engage_range,
             faction=self.faction, pdc_battery=self.pdc,
         )
+        hostile_jamming = any(
+            tr.get("jammed") for tr in self.tracks.values() if tr.get("hostile") and not tr.get("lost")
+        )
         pdc_events, pdc_projectiles = self.pdc.step(
             DT, tick, self.motion, self.systems, self.subsystems, self.policy,
             self.tracks, self.salvos, ship_id=self.ship_id, faction=self.faction,
             seed=self.seed, target_subsystem=self.target_subsystem,
             gravity_sources=world.gravity_sources, projectiles=world.projectiles,
+            jammed=hostile_jamming,
         )
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
@@ -1616,7 +1917,7 @@ class ShipActor:
                 pdc_state = "ENGAGING" if rng <= 900.0 else "TRACKING"
             out.append({
                 "id": str(s.get("id", "salvo")),
-                "kind": "torpedo" if s.get("guided") else "salvo",
+                "kind": str(s.get("kind", "torpedo" if s.get("guided") else "salvo")),
                 "range_m": round(rng, 1),
                 "closing_mps": round(closing, 1),
                 "tti_s": tti_s,
@@ -1624,8 +1925,15 @@ class ShipActor:
                 "position_m": [round(float(x), 1) for x in spos],
                 "in_pdc_range": rng <= 900.0,
                 "pdc_state": pdc_state,
+                "pdc_hp": int(s.get("pdc_hp", 1)),
+                "pdc_prob": self.pdc.compute_intercept_prob(
+                    self.motion,
+                    s,
+                    jammed=any(tr.get("jammed") for tr in self.tracks.values() if tr.get("hostile") and not tr.get("lost")),
+                ),
+                "priority": str(s.get("id", "")) == str(self.pdc.priority_target_id or ""),
             })
-        out.sort(key=lambda item: item["range_m"])
+        out.sort(key=lambda item: (0 if item["priority"] else 1, item["range_m"]))
         return out
 
     def snapshot_dict(self, world):
@@ -1761,6 +2069,16 @@ class ShipActor:
         threats = self._incoming_threats()
         if threats:
             snap["threats"] = threats
+        if self.fc_target_id is not None or self.fc_state != "IDLE" or self.salvo_queue:
+            snap["fire_control"] = {
+                "target_id": self.fc_target_id,
+                "state": self.fc_state,
+                "progress": round(float(self.fc_progress), 3),
+                "break_reason": self.fc_break_reason,
+                "salvo_size": int(self.fc_salvo_size),
+                "queued_count": len(self.salvo_queue),
+                "eccm_ready": self.fc_state == "LOCKED",
+            }
         if p.handoff_offers:
             snap["handoff_offers"] = {
                 seat: {"from": pair[0], "to": pair[1]}
@@ -1873,6 +2191,13 @@ class ShipActor:
             "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
             "unmasked_ids": sorted(self.sensors.unmasked_ids),
             "target_subsystem": self.target_subsystem,
+            "fc_target_id": self.fc_target_id,
+            "fc_state": self.fc_state,
+            "fc_progress": float(self.fc_progress),
+            "fc_break_reason": self.fc_break_reason,
+            "fc_broken_ticks": int(self.fc_broken_ticks),
+            "fc_salvo_size": int(self.fc_salvo_size),
+            "salvo_queue": [dict(item) for item in self.salvo_queue],
             "iff_mode": self.iff_mode,
             "iff_code": self.iff_code,
             "iff_compromised": self.iff_compromised,
@@ -2037,6 +2362,20 @@ class ShipActor:
             self.pdc.restore_state(data["pdc"])
         if "target_subsystem" in data:
             self.target_subsystem = data["target_subsystem"]
+        if "fc_target_id" in data:
+            self.fc_target_id = data["fc_target_id"]
+        if "fc_state" in data:
+            self.fc_state = str(data.get("fc_state", "IDLE")).upper()
+        if "fc_progress" in data:
+            self.fc_progress = clamp(float(data.get("fc_progress", 0.0)), 0.0, 1.0)
+        if "fc_break_reason" in data:
+            self.fc_break_reason = str(data.get("fc_break_reason", ""))
+        if "fc_broken_ticks" in data:
+            self.fc_broken_ticks = max(0, int(data.get("fc_broken_ticks", 0)))
+        if "fc_salvo_size" in data:
+            self.fc_salvo_size = max(1, min(4, int(data.get("fc_salvo_size", 2))))
+        if isinstance(data.get("salvo_queue"), list):
+            self.salvo_queue = [dict(item) for item in data["salvo_queue"] if isinstance(item, dict)]
         self.subsystems = SubsystemSet(seed=self.seed, initial=data.get("subsystems"))
         if data.get("active_berth_id") and data["active_berth_id"] in self.sector.berth_ids:
             self.sector.select_berth(data["active_berth_id"], contacts, self.docking)
