@@ -35,7 +35,7 @@ func _init() -> void:
 	var top_bar := HBoxContainer.new()
 	vbox.add_child(top_bar)
 	_hdr_lbl = Label.new()
-	_hdr_lbl.text = "COMMS DIRECTOR [F2]"
+	_hdr_lbl.text = "COMMS [F2]"
 	_hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_hdr_lbl.add_theme_font_size_override("font_size", 12)
 	_hdr_lbl.add_theme_color_override("font_color", Color("8de4dd"))
@@ -93,7 +93,7 @@ func _init() -> void:
 	_rep_lbl = Label.new()
 	_rep_lbl.add_theme_font_size_override("font_size", 10)
 	_rep_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	_rep_lbl.text = "REP TU:0  CC:0  PS:0  CN:0"
+	_rep_lbl.text = "STANDING · Union (TU:0) · Combine (CC:0) · Syndicate (PS:0) · Navy (CN:0)"
 	vbox.add_child(_rep_lbl)
 
 
@@ -159,7 +159,7 @@ func update_state(snapshot: Dictionary) -> void:
 		_active_hail_id = ""
 		_active_choice_ids.clear()
 		_hail_box.visible = false
-		_hdr_lbl.text = "COMMS DIRECTOR [F2]"
+		_hdr_lbl.text = "COMMS [F2]"
 
 	var lines: PackedStringArray = []
 	if _tab == "BBOX":
@@ -186,11 +186,12 @@ func update_state(snapshot: Dictionary) -> void:
 					var ch_v: Variant = hd.get("choice", null)
 					var ch_str := "" if ch_v == null else str(ch_v)
 					var tail := (" -> " + ch_str) if not ch_str.is_empty() else " [OPEN]"
-					lines.append("T%d %s: %s%s" % [int(hd.get("tick", 0)), str(hd.get("sender", "")), str(hd.get("text", "")), tail])
+					var sec_t := maxi(0, int(int(hd.get("tick", 0)) / 60))
+					lines.append("%02d:%02d %s: %s%s" % [sec_t / 60, sec_t % 60, str(hd.get("sender", "")), str(hd.get("text", "")), tail])
 	_log_lbl.text = "\n".join(lines)
 
 	var rep: Dictionary = snapshot.get("reputation", {}) if snapshot.get("reputation") is Dictionary else {}
-	_rep_lbl.text = "REP TU:%d  CC:%d  PS:%d  CN:%d" % [
+	_rep_lbl.text = "STANDING · Union (TU:%d) · Combine (CC:%d) · Syndicate (PS:%d) · Navy (CN:%d)" % [
 		int(rep.get("tycho_union", 0)),
 		int(rep.get("ceres_combine", 0)),
 		int(rep.get("pallas_syndicate", 0)),

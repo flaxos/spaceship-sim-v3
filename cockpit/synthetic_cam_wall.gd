@@ -222,10 +222,10 @@ func _draw_wall_badge(vp: Vector2) -> void:
 	else:
 		if optics_status in ["OFFLINE", "DESTROYED"]:
 			tag_col = CORAL
-			label_txt = "BATTLE-SHORT SHUTTERS CLOSED · OPTICS %s · SYNTHETIC WIREFRAME FALLBACK" % optics_status
+			label_txt = "BLAST SHUTTERS CLOSED · OPTICS %s · SYNTHETIC WIREFRAME FALLBACK" % optics_status
 		else:
 			tag_col = AMBER
-			label_txt = "BATTLE-SHORT ARMOR SHUTTERS CLOSED · SYNTH OLED: %s [ALT+B / ALT+C]" % _mode_short(effective_mode)
+			label_txt = "BLAST ARMOR SHUTTERS CLOSED · SYNTH OLED: %s [ALT+B / ALT+C]" % _mode_short(effective_mode)
 
 	# Draw subtle OLED panoramic wall corner framing ticks on LARGE_CIC or shuttered MEDIUM_DECK
 	var frame_col := Color(tag_col.r, tag_col.g, tag_col.b, 0.36)

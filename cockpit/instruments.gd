@@ -503,7 +503,7 @@ func _header(width: float) -> void:
 		pass
 	elif _snapshot.get("finished", false):
 		var outcome := str(_snapshot.get("outcome", "APPROACH COMPLETE"))
-		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else "MISSION · %s" % outcome
+		var banner := "APPROACH COMPLETE" if outcome == "COMPLETE" or outcome == "IN_PROGRESS" else ReadoutLabels.outcome_label(outcome)
 		if not shk.is_empty():
 			var statuses: Dictionary = shk.get("statuses", {})
 			var passed := statuses.values().count("CERTIFIED")
@@ -514,8 +514,9 @@ func _header(width: float) -> void:
 		var banner_h := ceilf(maxf(34.0, float(ban_m.height) + 12.0))
 		var finish_x := (width - banner_width) * 0.5
 		var finish_rect := Rect2(finish_x, top_banner_y, banner_width, banner_h)
-		_round_panel(finish_rect, TEAL, 12)
-		_draw_exact(_mono, banner, Vector2(finish_x + (banner_width - float(ban_m.width)) * 0.5, _baseline_in_rect(finish_rect, ban_m)), ban_sz, Color("102635"), banner_width - 24.0)
+		var is_fail := outcome in ["DEFEAT", "FAILED", "FAILED_DEADLINE"]
+		_round_panel(finish_rect, WARNING if is_fail else TEAL, 12)
+		_draw_exact(_mono, banner, Vector2(finish_x + (banner_width - float(ban_m.width)) * 0.5, _baseline_in_rect(finish_rect, ban_m)), ban_sz, Color("1a0a0c") if is_fail else Color("102635"), banner_width - 24.0)
 		hud_rects["finish_banner"] = finish_rect
 		hud_rects["critical_prompt"] = finish_rect
 		var debrief: Variant = _snapshot.get("debrief")

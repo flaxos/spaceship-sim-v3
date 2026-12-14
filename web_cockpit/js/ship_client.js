@@ -1,9 +1,32 @@
 // Spaceship Sim V3 — Shared Realtime Ship API Client (ADR-047 / ADR-048)
 // Zero external dependencies; first-message WebSocket auth; sparse delta reconstruction.
+import { reasonLabel } from "./labels.js";
 
 const STORAGE_TOKEN = "ssv3_api_token";
 const STORAGE_SHIP = "ssv3_active_ship";
 const STORAGE_PALETTE = "ssv3_palette";
+const STORAGE_TEXT_SCALE = "ssv3_text_scale";
+const VALID_SCALES = ["1", "1.2", "1.35"];
+
+export function setTextScale(scale) {
+  const num = Number(scale);
+  let val = "1";
+  if (Number.isFinite(num)) {
+    if (num >= 1.3) val = "1.35";
+    else if (num >= 1.12) val = "1.2";
+  }
+  if (!VALID_SCALES.includes(val)) val = "1";
+  localStorage.setItem(STORAGE_TEXT_SCALE, val);
+  document.documentElement.style.setProperty("--ui-scale", val);
+  document.documentElement.dataset.textScale = val;
+  window.dispatchEvent(new CustomEvent("ssv3-text-scale", { detail: val }));
+  return val;
+}
+
+export function getTextScale() {
+  const raw = localStorage.getItem(STORAGE_TEXT_SCALE) || "1";
+  return VALID_SCALES.includes(raw) ? raw : "1";
+}
 
 export function applyDelta(base, changed) {
   if (!base || typeof base !== "object" || Array.isArray(base)) {
@@ -29,6 +52,7 @@ export function applyDelta(base, changed) {
 }
 
 export async function loadThemeTokens() {
+  setTextScale(getTextScale());
   const saved = localStorage.getItem(STORAGE_PALETTE) || "DEFAULT";
   setPalette(saved);
   try {
@@ -99,6 +123,7 @@ export class ShipClient extends EventTarget {
     this.events = [];
     this.connected = false;
     this.ws = null;
+    this.mySimSessions = {};
     this._cmdSeq = 0;
     this._pendingCmds = new Map();
     this._reconnectDelay = 400;
@@ -111,6 +136,8 @@ export class ShipClient extends EventTarget {
     const params = new URLSearchParams(window.location.search);
     const urlPalette = params.get("palette");
     if (urlPalette) setPalette(urlPalette.toUpperCase());
+    const urlScale = params.get("scale");
+    if (urlScale) setTextScale(urlScale);
     const urlShip = params.get("ship");
     if (urlShip) {
       this.activeShipId = urlShip;
@@ -123,10 +150,11 @@ export class ShipClient extends EventTarget {
       const cleanUrl = window.location.pathname;
       window.history.replaceState({}, "", cleanUrl);
     }
+    const isolatedPin = Boolean(pin && window.location.pathname !== "/");
     if (pin) {
-      await this.claimPin(pin);
+      await this.claimPin(pin, { sessionOnly: isolatedPin });
     } else if (urlToken) {
-      this.setToken(urlToken);
+      this.setToken(urlToken, { sessionOnly: window.location.pathname !== "/" });
     }
 
     if (this.token) {
@@ -136,11 +164,13 @@ export class ShipClient extends EventTarget {
     }
   }
 
-  setToken(token) {
+  setToken(token, { sessionOnly = false } = {}) {
     this.token = String(token || "").trim();
     if (this.token) {
       sessionStorage.setItem(STORAGE_TOKEN, this.token);
-      localStorage.setItem(STORAGE_TOKEN, this.token);
+      if (!sessionOnly || !localStorage.getItem(STORAGE_TOKEN)) {
+        localStorage.setItem(STORAGE_TOKEN, this.token);
+      }
     } else {
       sessionStorage.removeItem(STORAGE_TOKEN);
       localStorage.removeItem(STORAGE_TOKEN);
@@ -161,17 +191,17 @@ export class ShipClient extends EventTarget {
     return { ok: resp.ok, status: resp.status, data };
   }
 
-  async claimPin(pin) {
+  async claimPin(pin, opts = {}) {
     const res = await this.apiFetch("/api/v1/pair/claim", {
       method: "POST",
       body: { pin: String(pin).trim() },
       auth: false,
     });
     if (!res.ok || !res.data?.token) {
-      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `PIN claim failed: ${res.data?.error || res.status}`, kind: "err" } }));
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `Pairing failed: ${reasonLabel(res.data?.error || res.status)}`, kind: "err" } }));
       return false;
     }
-    this.setToken(res.data.token);
+    this.setToken(res.data.token, opts);
     this.dispatchEvent(new CustomEvent("toast", { detail: { text: `Paired as ${res.data.label}`, kind: "ok" } }));
     return true;
   }
@@ -359,12 +389,23 @@ export class ShipClient extends EventTarget {
       body: {},
     });
     const out = res.data || { ok: false, error: `http_${res.status}` };
+    const simSess = out.ack?.session || out.session;
+    if (simSess) this.mySimSessions[this.activeShipId] = simSess;
     if (!out.ok) {
-      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} ${op}: ${out.ack?.reason || out.error || "denied"}`, kind: "err" } }));
+      const why = reasonLabel(out.ack?.reason || out.error || "denied");
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()}: ${why}`, kind: "err" } }));
     } else {
-      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} ${claim ? "CLAIMED" : "RELEASED"}`, kind: "ok" } }));
+      this.dispatchEvent(new CustomEvent("toast", { detail: { text: `${seat.toUpperCase()} ${claim ? "ACTIVE (YOUR STATION)" : "RELEASED"}`, kind: "ok" } }));
     }
     return out;
+  }
+
+  holdsSeat(seat, snapshot = null) {
+    const s = snapshot || this.state || {};
+    const owner = s.seat_owners?.[seat];
+    if (!owner) return false;
+    const mySess = this.mySimSessions[this.activeShipId] || this.principal?.sim_sessions?.[this.activeShipId];
+    return Boolean(mySess && owner === mySess);
   }
 
   async sendShipOS(line) {

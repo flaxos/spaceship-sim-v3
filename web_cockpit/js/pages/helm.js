@@ -13,7 +13,79 @@ const assistNames = {
 };
 const assistLabel = (mode) => assistNames[mode || "MANUAL"] ?? String(mode).toLowerCase().replaceAll("_", " ");
 
-const client = new ShipClient(["summary", "navigation", "propulsion", "command", "tactical"]);
+function finiteVec3(v) {
+  return Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n))) ? v.map(Number) : null;
+}
+
+function dockLatchHint(s, fresh) {
+  if (!fresh) return { ready: false, docked: false, headline: "[L] LATCH · TELEMETRY STALE", detail: "Await fresh docking readings" };
+  if (s.dock_state === "HARD_LATCH") return { ready: false, docked: true, headline: "DOCKED · [U] UNDOCK", detail: "Hard-latched at berth — drive zeroed" };
+  const dm = s.dock_metrics;
+  if (!dm || typeof dm !== "object") return { ready: false, docked: false, headline: "[L] LATCH · WHEN READY", detail: "Await docking readings" };
+  if (dm.corridor_ok) return { ready: true, docked: false, headline: "[L] LATCH · PRESS L TO DOCK", detail: "Corridor locked — press L or click HARD LATCH" };
+  for (const k of ["axial_m", "lateral_m", "angle_deg", "roll_deg", "closing_mps", "lateral_mps"]) {
+    if (dm[k] === undefined || dm[k] === null || !Number.isFinite(Number(dm[k]))) {
+      return { ready: false, docked: false, headline: "[L] LATCH · WHEN READY", detail: "Await docking readings" };
+    }
+  }
+  if (Math.abs(Number(dm.closing_mps)) > 0.35) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Match speed · max 0.35 m/s" };
+  if (Number(dm.lateral_mps) > 0.15) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Stop drift · limit 0.15 m/s" };
+  if (Number(dm.angle_deg) > 8.0) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Align nose · within 8 deg" };
+  if (Number(dm.roll_deg) > 15.0) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Level roll · within 15 deg" };
+  if (Number(dm.lateral_m) > 0.75) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Center pip · within 0.75 m" };
+  if (Math.hypot(Number(dm.axial_m), Number(dm.lateral_m)) > 5.0) return { ready: false, docked: false, headline: "[L] LATCH · BLOCKED", detail: "Approach · within 5 m" };
+  return { ready: false, docked: false, headline: "[L] LATCH · WHEN READY", detail: "Wait for latch clearance" };
+}
+
+function arrivalTimingReadings(s, fresh) {
+  const out = {
+    coast: "Closing estimate unavailable",
+    plan: "Rendezvous plan unavailable",
+    flip: "Flip timing unavailable · Max-thrust estimate unavailable",
+  };
+  const target = String(s.beacon_id || s.berth_id || "");
+  const track = s.tracks?.[target];
+  if (!fresh || (track && (track.lost || track.bearing_only))) {
+    out.coast = "Closing estimate unavailable · stale readings";
+    return out;
+  }
+  const pos = finiteVec3(s.position_m);
+  const vel = finiteVec3(s.velocity_mps);
+  const dst = finiteVec3(s.beacon_position_m || s.berth_position_m);
+  const tvel = finiteVec3(s.beacon_velocity_mps) || [0, 0, 0];
+  if (pos && vel && dst) {
+    const off = [dst[0] - pos[0], dst[1] - pos[1], dst[2] - pos[2]];
+    const dist = Math.hypot(off[0], off[1], off[2]);
+    const rel = [vel[0] - tvel[0], vel[1] - tvel[1], vel[2] - tvel[2]];
+    const dir = dist > 0.01 ? [off[0] / dist, off[1] / dist, off[2] / dist] : [1, 0, 0];
+    const closing = dist > 0.01 ? (rel[0] * dir[0] + rel[1] * dir[1] + rel[2] * dir[2]) : 0;
+    const sw = [rel[0] - dir[0] * closing, rel[1] - dir[1] * closing, rel[2] - dir[2] * closing];
+    const sideways = Math.hypot(sw[0], sw[1], sw[2]);
+    if (closing <= 0.05) {
+      out.coast = `Closing ${closing >= 0 ? "+" : ""}${closing.toFixed(2)} m/s · no closing estimate`;
+    } else if (sideways > Math.max(0.05, closing * 0.02)) {
+      out.coast = `Closing +${closing.toFixed(2)} m/s · sideways drift; no estimate`;
+    } else {
+      out.coast = `Coast ~${Math.round(dist / closing)}s at +${closing.toFixed(2)} m/s · no stop`;
+    }
+  }
+  const pc = s.plotted_course;
+  if (pc && typeof pc === "object" && pc.feasible && pc.arrival_mode === "RENDEZVOUS" &&
+      !pc.hazard_body && pc.feasibility_note === "NOMINAL" &&
+      (!target || !pc.target_id || pc.target_id === target) &&
+      Number.isFinite(Number(pc.eta_s)) && Number(pc.eta_s) > 0) {
+    out.plan = `Rendezvous plan total ~${Math.round(Number(pc.eta_s))}s · at staging`;
+    const legs = Number(pc.leg_count ?? 1);
+    const via = Array.isArray(pc.via_waypoints_m) ? pc.via_waypoints_m : [];
+    const flipS = Number(pc.flip_time_s);
+    if (legs === 1 && via.length === 0 && Number.isFinite(flipS) && flipS >= 0 && flipS <= Number(pc.eta_s)) {
+      out.flip = `Plan flip +${Math.round(flipS)}s (at staging) · Max-thrust estimate unavailable`;
+    }
+  }
+  return out;
+}
+
+const client = new ShipClient(["summary", "navigation", "propulsion", "tracks", "command", "alerts", "tactical"]);
 const shell = mountShell(client, "helm");
 const root = document.getElementById("workspace");
 root.append(createTacticalWatch(client, "helm", shell));
@@ -35,10 +107,19 @@ const modeSel = el("select", { className: "field" },
 const thrSel = el("select", { className: "field" },
   ...[["100%", "1.0"], ["75%", "0.75"], ["50%", "0.5"], ["25%", "0.25"]].map(([l, v]) => el("option", { value: v, textContent: `THR ${l}` }))
 );
-const plotInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);margin-top:8px;" }, "NO COURSE PLOTTED");
+const plotInfo = el("div", { className: "mono", style: "font-size:12px;color:var(--accent-teal);margin-top:8px;" }, "NO COURSE PLOTTED");
+const timingCoastEl = el("span", { textContent: "Closing estimate unavailable" });
+const timingPlanEl = el("span", { textContent: "Rendezvous plan unavailable" });
+const timingFlipEl = el("span", { textContent: "Flip timing unavailable · Max-thrust estimate unavailable" });
+const timingBox = el("div", { className: "timing-box" },
+  el("div", { className: "timing-row" }, el("span", { className: "kv-label", textContent: "COAST ETA" }), timingCoastEl),
+  el("div", { className: "timing-row" }, el("span", { className: "kv-label", textContent: "PLANNED RENDEZVOUS" }), timingPlanEl),
+  el("div", { className: "timing-row" }, el("span", { className: "kv-label", textContent: "WHEN TO FLIP" }), timingFlipEl)
+);
 
+const dockReadyBanner = el("div", { className: "dock-ready-banner", role: "status", "aria-live": "polite", textContent: "[L] LATCH · WHEN READY" });
 const dockCanvas = el("canvas", { className: "hud-canvas", width: "260", height: "210", style: "max-inline-size:260px;margin-inline:auto;" });
-const dockInfo = el("div", { className: "mono", style: "font-size:11px;color:var(--muted);text-align:center;margin-top:6px;" }, "Docking readings pending");
+const dockInfo = el("div", { className: "mono", style: "font-size:12px;color:var(--muted);text-align:center;margin-top:6px;" }, "Await docking readings");
 
 const bridgeStatus = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "Flight Deck · Optics nominal");
 const shutterBtn = el("button", {
@@ -164,6 +245,7 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
       el("button", { type: "button", className: "btn", textContent: "ORBIT HOLD", onClick: () => client.sendAction("assist", { mode: "ORBIT_HOLD", target_id: null }) })
     ),
     plotInfo,
+    timingBox,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "SHARED CIC TACTICAL PINS (CLICK TO LOAD DESTINATION)" }),
     pinBar
   ),
@@ -183,12 +265,13 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
         createToggletip("docking_scope")
       )
     ),
+    dockReadyBanner,
     dockCanvas,
     dockInfo,
     el("div", { className: "btn-row", style: "justify-content:center;margin-top:8px;" },
       el("button", { type: "button", className: "btn teal", textContent: "Align for docking", onClick: () => client.sendAction("assist", { mode: "DOCK_ALIGN", target_id: client.state?.berth_id || null }) }),
-      el("button", { type: "button", className: "btn green", textContent: "HARD LATCH", onClick: () => client.sendAction("dock_latch", {}) }),
-      el("button", { type: "button", className: "btn amber", textContent: "UNDOCK", onClick: () => client.sendAction("undock", {}) })
+      el("button", { type: "button", className: "btn green", textContent: "[L] HARD LATCH", onClick: () => client.sendAction("dock_latch", {}) }),
+      el("button", { type: "button", className: "btn amber", textContent: "[U] UNDOCK", onClick: () => client.sendAction("undock", {}) })
     )
   )
 );
@@ -225,8 +308,11 @@ function drawDockScope(s) {
   ctx.beginPath();
   ctx.arc(px, py, 5, 0, Math.PI * 2);
   ctx.fill();
-  const docking = s.dock_state === "HARD_LATCH" ? "Docked" : ok ? "Ready to latch" : "Waiting for alignment and speed";
-  dockInfo.textContent = `${docking} · Side offset ${Number(dm.lateral_m || 0).toFixed(2)} m · Nose angle ${Number(dm.angle_deg || 0).toFixed(1)}°`;
+  const hint = dockLatchHint(s, client.connected);
+  dockReadyBanner.textContent = hint.headline;
+  dockReadyBanner.className = hint.ready ? "dock-ready-banner ready" : (hint.docked ? "dock-ready-banner docked" : "dock-ready-banner");
+  dockInfo.textContent = `${hint.detail} · Side ${Number(dm.lateral_m || 0).toFixed(2)} m · Nose ${Number(dm.angle_deg || 0).toFixed(1)}° · Roll ${Number(dm.roll_deg || 0).toFixed(0)}°`;
+  dockInfo.style.color = hint.ready ? "var(--accent-green)" : (hint.docked ? "var(--accent-teal)" : "var(--accent-amber)");
 }
 
 function renderState(s) {
@@ -234,8 +320,9 @@ function renderState(s) {
   brakingBar.updateGuidance(s.nav_guidance || {}, Number(s.range_m || 0));
 
   const helmOwner = s.seat_owners?.helm;
-  seatBadge.textContent = helmOwner ? (s.armed ? "HELM: ARMED" : "HELM: CUT") : "HELM: OPEN";
-  seatBadge.className = helmOwner ? (s.armed ? "pill ok" : "pill warn") : "pill muted";
+  const mine = client.holdsSeat("helm", s);
+  seatBadge.textContent = !helmOwner ? "HELM: OPEN" : (mine ? (s.armed ? "HELM: YOURS · ARMED" : "HELM: YOURS · CUT") : (s.armed ? "HELM: HELD · ARMED" : "HELM: HELD · CUT"));
+  seatBadge.className = !helmOwner ? "pill muted" : (s.armed ? "pill ok" : "pill warn");
 
   kpiGrid.replaceChildren(...[
     ["RANGE", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
@@ -244,15 +331,20 @@ function renderState(s) {
     ["ASSIST", `${assistLabel(s.assist_mode)}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
   ].map(([k, v, cls]) => el("div", { className: "kv-card" },
     el("div", { className: "kv-label", textContent: k }),
-    el("div", { className: `kv-val ${cls}`, style: "font-size:14px;", textContent: v })
+    el("div", { className: `kv-val ${cls}`, textContent: v })
   )));
 
   const pc = s.plotted_course;
-  if (pc && pc.valid) {
-    plotInfo.textContent = `PLOT READY -> ${pc.target_id ? contactLabel(pc.target_id) : "COORD"} · dV ${Math.round(pc.est_dv_mps || 0)} m/s · ETA ${Math.round(pc.est_time_s || 0)}s · FUEL ${Number(pc.est_fuel_kg || 0).toFixed(1)} kg`;
+  if (pc && pc.feasible) {
+    const destName = pc.target_id ? contactLabel(pc.target_id) : "COORD";
+    plotInfo.textContent = `STAGED PLOT -> ${destName} · dV ${Math.round(pc.est_dv_mps || pc.dv_mps || 0)} m/s · FUEL ${Number(pc.est_fuel_kg || pc.fuel_kg || 0).toFixed(1)} kg`;
   } else {
-    plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · ETA: ${s.eta_s != null ? `${Math.round(s.eta_s)}s` : "—"}`;
+    plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · DRIVE CAP: ${Math.round(Number(s.available ?? 1) * 100)}%`;
   }
+  const timing = arrivalTimingReadings(s, client.connected);
+  timingCoastEl.textContent = timing.coast;
+  timingPlanEl.textContent = timing.plan;
+  timingFlipEl.textContent = timing.flip;
 
   // Three-Class Bridge / Shutter / Cam Wall status
   const bcls = String(s.bridge_class || "MEDIUM_DECK").toUpperCase();
@@ -295,4 +387,14 @@ function renderState(s) {
 }
 
 client.addEventListener("state", (ev) => renderState(ev.detail || {}));
+window.addEventListener("keydown", (ev) => {
+  if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  const tag = String(document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (ev.key === "l" || ev.key === "L") {
+    client.sendAction("dock_latch", {});
+  } else if (ev.key === "u" || ev.key === "U") {
+    client.sendAction("undock", {});
+  }
+});
 client.init();

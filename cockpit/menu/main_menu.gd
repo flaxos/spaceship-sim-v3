@@ -41,9 +41,9 @@ const SKIRMISH_LIST := [
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
 	["last_berth_01", "Last Berth · Dock with reduced thrust"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
-	["encounter_01", "Encounter · Hostile Corsair vs Safe Harbor"],
+	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
-	["belt_theater_01", "Belt Theater · 5-Sector Gate Network"],
+	["belt_theater_01", "Belt Theatre · Five-Station Transit"],
 	["fleet_coop_01", "Squadron Co-op · Vanguard & Mule Tug"],
 	["skirmish_pvp_01", "2-Ship Skirmish · Escort Corvette vs Raider"],
 	["squadron_2v2_01", "Fleet Battle · 2v2 Multi-Crew Skirmish"],
@@ -169,7 +169,7 @@ func _ready() -> void:
 	hdr.add_theme_constant_override("separation", 8)
 	hdr_p.add_child(hdr)
 	var title := Label.new()
-	title.text = "SPACESHIP SIM V3  ·  IRON IN THE DUST"
+	title.text = "IRON IN THE DUST  ·  BRIDGE SIM"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_override("font", ExpanseTheme.display_bold())
 	title.add_theme_font_size_override("font_size", 21)
@@ -213,7 +213,7 @@ func _ready() -> void:
 	_sandbox_box.add_theme_constant_override("separation", 6)
 	left_v.add_child(_sandbox_box)
 	var sb_hdr := Label.new()
-	sb_hdr.text = "LIVING BELT SANDBOX V2 · PROCEDURAL BELT ECONOMY"
+	sb_hdr.text = "LIVING BELT SANDBOX · PROCEDURAL BELT ECONOMY"
 	sb_hdr.add_theme_color_override("font_color", Color("62f5a8"))
 	_sandbox_box.add_child(sb_hdr)
 	var sr := HBoxContainer.new()
@@ -721,6 +721,8 @@ func _briefing() -> String:
 			return "Bring the ship to the berth with reduced thrust. Watch your closing speed and use the docking scope to line up."
 		"flight_lab_02":
 			return "Practise turning to brake, try flight assist and learn how to restore the display with ShipOS."
+		"encounter_01":
+			return "Contested transit past raider Corsair 01 toward Safe Harbor. Coordinate Helm, Engineering (hot Bank B), and CIC to hold, disengage, or commit."
 	return ""
 
 

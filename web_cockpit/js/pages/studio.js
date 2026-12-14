@@ -38,7 +38,7 @@ const ACTION_BINDINGS = {
 
 const PRESETS = {
   combat_wall: {
-    name: "Rocinante Combat Wall",
+    name: "Corvette Combat Wall",
     widgets: [
       { id: "w1", kind: "navball", cols: 4 },
       { id: "w2", kind: "gauges", cols: 8 },

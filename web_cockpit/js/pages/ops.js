@@ -85,7 +85,7 @@ const custodyStatus = el("div", {
   role: "status",
   "aria-live": "polite",
   style: "margin-top:8px;",
-  textContent: "SALVAGE CUSTODY: NO RECEIPT LOGGED",
+  textContent: "SALVAGE HANDOVER: NONE LOGGED",
 });
 let lastCustodyText = "";
 
@@ -260,8 +260,8 @@ function renderState(s) {
 
   const rcp = s.salvage_receipt;
   const nextCustodyText = rcp
-    ? `SALVAGE RECEIPT ${rcp.id}: ${String(rcp.target_id || "").toUpperCase()} -> CUSTODIAN ${String(rcp.custodian || "").toUpperCase()} (PEAK ${Math.round(rcp.peak_load_n || 0)} N)`
-    : "SALVAGE CUSTODY: NO RECEIPT LOGGED";
+    ? `SALVAGE HANDOVER ${rcp.id}: ${String(rcp.target_id || "").toUpperCase()} -> BERTH ${String(rcp.custodian || "").toUpperCase()} (PEAK ${Math.round(rcp.peak_load_n || 0)} N)`
+    : "SALVAGE HANDOVER: NONE LOGGED";
   if (nextCustodyText !== lastCustodyText) {
     lastCustodyText = nextCustodyText;
     custodyStatus.textContent = nextCustodyText;

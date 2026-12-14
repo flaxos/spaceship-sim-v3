@@ -1,5 +1,5 @@
 // Shared Expanse Glass CIC Topbar, Toasts, and Native <dialog> QR/PIN Pairing Console
-import { el, getPalette, setPalette } from "./ship_client.js";
+import { el, getPalette, getTextScale, setPalette, setTextScale } from "./ship_client.js";
 import { bridgeClassLabel, formatMissionClock } from "./labels.js";
 import { initTooltips } from "./tooltips.js";
 
@@ -57,21 +57,44 @@ export function mountShell(client, activeStationId) {
     if (ev.detail) palSel.value = ev.detail;
   });
 
+  const scaleSel = el("select", { className: "field", "aria-label": "Text size" },
+    el("option", { value: "1", textContent: "TEXT 100%" }),
+    el("option", { value: "1.2", textContent: "TEXT 120%" }),
+    el("option", { value: "1.35", textContent: "TEXT 135%" })
+  );
+  scaleSel.value = getTextScale();
+  scaleSel.addEventListener("change", () => setTextScale(scaleSel.value));
+  window.addEventListener("ssv3-text-scale", (ev) => {
+    if (ev.detail) scaleSel.value = ev.detail;
+  });
+
   const bridgePill = el("span", { className: "pill muted", textContent: "BRIDGE: —" });
   const condPill = el("span", { className: "pill ok", textContent: "COND GREEN" });
   const linkPill = el("span", { className: "pill warn", textContent: "LINKING..." });
-  const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "PAIR / AUTH" });
+  const pairBtn = el("button", { type: "button", className: "btn teal", textContent: "CREW PAIRING" });
 
-  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, bridgePill, condPill, linkPill, pairBtn);
+  const controls = el("div", { className: "topbar-controls" }, shipSel, palSel, scaleSel, bridgePill, condPill, linkPill, pairBtn);
   header.replaceChildren(brand, nav, controls);
+
+  // Persistent newest unread alert banner right beneath the topbar
+  const alertStrip = el("div", { className: "topbar-alert", role: "status", "aria-live": "polite", hidden: true });
+  const alertMsgEl = el("span", { textContent: "" });
+  const alertAckBtn = el("button", {
+    type: "button",
+    className: "btn amber",
+    textContent: "ACK ALERTS",
+    onClick: () => client.sendShipOS("ack all"),
+  });
+  alertStrip.append(alertMsgEl, alertAckBtn);
+  header.insertAdjacentElement("afterend", alertStrip);
 
   // Native <dialog> Pairing & Auth Modal (Modern Web Guidance compliant: no manual role/aria-modal)
   const dlg = el("dialog", { id: "pair-dialog", "aria-labelledby": "pair-dlg-title" });
-  const dlgTitle = el("h1", { id: "pair-dlg-title", className: "panel-title", style: "font-size:15px;margin-bottom:10px;", textContent: "SHIP API PAIRING & AUTHENTICATION" });
+  const dlgTitle = el("h1", { id: "pair-dlg-title", className: "panel-title", style: "font-size:15px;margin-bottom:10px;", textContent: "BRIDGE STATION PAIRING" });
   const pinInput = el("input", { className: "field", placeholder: "6-digit Pairing PIN", maxLength: "6", style: "inline-size:160px;" });
   const claimBtn = el("button", { type: "button", className: "btn green", textContent: "CLAIM PIN" });
-  const tokInput = el("input", { className: "field", placeholder: "Or paste Bearer Token", type: "password", style: "flex:1 1 200px;" });
-  const tokBtn = el("button", { type: "button", className: "btn teal", textContent: "CONNECT TOKEN" });
+  const tokInput = el("input", { className: "field", placeholder: "Or paste crew access key", type: "password", style: "flex:1 1 200px;" });
+  const tokBtn = el("button", { type: "button", className: "btn teal", textContent: "CONNECT KEY" });
 
   // Admin QR generator block (visible when principal has admin scope)
   const adminBox = el("div", { style: "margin-top:14px;padding-top:12px;border-top:1px solid var(--border-muted);display:none;" });
@@ -81,11 +104,11 @@ export function mountShell(client, activeStationId) {
   const genScope = el("select", { className: "field", "aria-label": "Pairing permissions" },
     el("option", { value: "observer", textContent: "OBSERVER (READ-ONLY)" }),
     el("option", { value: "seat:engineering,shipos:exec", textContent: "ENGINEERING + SHIPOS" }),
-    el("option", { value: "seat:ops,shipos:exec", textContent: "OPS + SHIPOS" }),
+    el("option", { value: "seat:ops,shipos:exec", textContent: "OPS / CIC + SHIPOS" }),
     el("option", { value: "seat:tactical,shipos:exec", textContent: "TACTICAL + SHIPOS" }),
     el("option", { value: "seat:helm,seat:cut,shipos:exec", textContent: "HELM + CUT + SHIPOS" }),
     el("option", { value: "seat:command,shipos:exec", textContent: "COMMAND + SHIPOS" }),
-    el("option", { value: "admin", textContent: "ADMIN (FULL)" })
+    el("option", { value: "admin", textContent: "COMMANDER (ALL STATIONS)" })
   );
   if (activeStationId === "tactical") {
     genStation.value = "tactical";
@@ -110,7 +133,7 @@ export function mountShell(client, activeStationId) {
     dlgTitle,
     el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "JOIN WITH 6-DIGIT PAIRING PIN" }),
     el("div", { className: "btn-row", style: "margin-bottom:12px;" }, pinInput, claimBtn),
-    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "DIRECT BEARER TOKEN" }),
+    el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "DIRECT CREW ACCESS KEY" }),
     el("div", { className: "btn-row" }, tokInput, tokBtn),
     adminBox,
     closeForm
@@ -131,7 +154,7 @@ export function mountShell(client, activeStationId) {
     tokInput.value = "";
     const ok = await client.bootstrapAuth();
     if (ok) dlg.close();
-    else showToast("Invalid or expired bearer token", "err");
+    else showToast("Invalid or expired crew access key", "err");
   });
   genBtn.addEventListener("click", async () => {
     const scopes = genScope.value.split(",");
@@ -205,6 +228,18 @@ export function mountShell(client, activeStationId) {
     const cond = String(s.alert_condition || "GREEN").toUpperCase();
     condPill.textContent = `COND ${cond} · ${formatMissionClock(s.tick)}`;
     condPill.className = cond === "RED" ? "pill danger" : cond === "YELLOW" ? "pill warn" : "pill ok";
+
+    const alerts = Array.isArray(s.alerts) ? s.alerts : [];
+    const unread = alerts.filter((a) => !a.acked);
+    if (unread.length) {
+      const latest = unread[unread.length - 1];
+      const sev = String(latest.severity || "WARNING").toUpperCase();
+      alertStrip.hidden = false;
+      alertStrip.className = sev === "CRITICAL" ? "topbar-alert" : "topbar-alert warn";
+      alertMsgEl.textContent = `⚠ LATEST ALERT (${unread.length} unread · ${formatMissionClock(latest.tick ?? s.tick)}): ${latest.message || latest.text || latest.code || "Alert"}`;
+    } else {
+      alertStrip.hidden = true;
+    }
   });
 
   return { showToast, openPairDialog: () => dlg.showModal() };
