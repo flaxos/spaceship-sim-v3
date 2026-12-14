@@ -17,6 +17,8 @@
     "rcs_torque_nm": 450.0,
     "inertia_diag": [420.0, 950.0, 950.0],
     "railgun_ammo": 16,
+    "bank_b_status": "DEGRADED",
+    "bank_b_heat_multiplier": 1.85,
     "bus_split": {
       "drive": 0.52,
       "rcs": 0.14,

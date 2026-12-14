@@ -6,6 +6,8 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,17 +96,39 @@ def launch(args):
                 command.extend(["--", "--port", str(port), *extra, *client_options])
                 print(f"Flight lab [{args.scenario}] on {args.bind}:{port} (ceiling {args.ceiling:.0%})", flush=True)
                 gw_proc = None
+                gw_ready_path = None
                 if args.web_gateway:
+                    gw_ready_fd, gw_ready_str = tempfile.mkstemp(prefix="ssv3_gw_", suffix=".json")
+                    os.close(gw_ready_fd)
+                    gw_ready_path = Path(gw_ready_str)
+                    gw_ready_path.unlink(missing_ok=True)
                     gw_cmd = [
                         sys.executable, "-m", "flight_lab.api_gateway",
                         "--sim-host", "127.0.0.1", "--sim-port", str(port),
                         "--web-bind", args.web_bind, "--web-port", str(args.web_port),
+                        "--ready-file", str(gw_ready_path),
                     ]
                     if args.join_token:
                         gw_cmd.extend(["--sim-token", args.join_token])
                     if args.web_admin_token:
                         gw_cmd.extend(["--admin-token", args.web_admin_token])
                     gw_proc = subprocess.Popen(gw_cmd, cwd=ROOT)
+                    deadline = time.monotonic() + 5.0
+                    while not gw_ready_path.exists() and gw_proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    if gw_ready_path.exists():
+                        try:
+                            ginfo = json.loads(gw_ready_path.read_text(encoding="utf-8"))
+                            print(
+                                f"\n=== 3-SEAT CREW BRIDGE READY [{args.scenario}] ===\n"
+                                f"  1. Helm (Native):        Godot window launching (Enter to claim & arm)\n"
+                                f"  2. CIC / Ops (Browser):  {ginfo.get('ops_url', ginfo.get('url'))}\n"
+                                f"  3. Engineering (Browser):{ginfo.get('engineering_url', ginfo.get('url'))}\n"
+                                f"  Hub / All Stations:      http://{ginfo.get('web_host')}:{ginfo.get('web_port')}/?pin={ginfo.get('initial_pin')}\n",
+                                flush=True,
+                            )
+                        except Exception:
+                            pass
                 try:
                     with subprocess.Popen(command, env=client_env) as client:
                         try:
@@ -113,6 +137,8 @@ def launch(args):
                             if client.poll() is None:
                                 client.terminate()
                 finally:
+                    if gw_ready_path is not None:
+                        gw_ready_path.unlink(missing_ok=True)
                     if gw_proc is not None and gw_proc.poll() is None:
                         gw_proc.terminate()
                         try:
@@ -158,6 +184,11 @@ def main():
     parser.add_argument("--server-trace")
     parser.add_argument("--stats")
     parser.add_argument("--web-gateway", action="store_true", help="opt-in: spawn decoupled Ship API Gateway + Web Cockpit")
+    parser.add_argument(
+        "--crew-shakedown",
+        action="store_true",
+        help="One-command 3-seat crew launch: encounter_01 with --crew, --wire-v3, native Helm & Web CIC/Engineering consoles",
+    )
     parser.add_argument("--web-bind", default="127.0.0.1")
     parser.add_argument("--web-port", type=int, default=8765)
     parser.add_argument("--web-admin-token", default=None)
@@ -170,6 +201,14 @@ def main():
     )
     parser.add_argument("client", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.crew_shakedown:
+        if args.scenario == "flight_lab_01":
+            args.scenario = "encounter_01"
+        args.crew = True
+        args.wire_v3 = True
+        args.web_gateway = True
+        if not args.station:
+            args.station = "helm"
     if args.client[:1] == ["--"]:
         args.client.pop(0)
     def interrupt(_signal, _frame):

@@ -1158,6 +1158,42 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 	var alerts: Variant = _snapshot.get("alerts")
 	var y_al := origin.y
 	var alert_boxes: Array[Rect2] = []
+	var inc_threats: Variant = _snapshot.get("threats")
+	if inc_threats is Array and not (inc_threats as Array).is_empty() and (not rd.has_area() or rd.position.x - x_in >= 170.0):
+		var first_th: Variant = (inc_threats as Array)[0]
+		if first_th is Dictionary:
+			var th_d: Dictionary = first_th
+			var th_kind := str(th_d.get("kind", "salvo")).to_upper()
+			var th_rng := float(th_d.get("range_m", 0.0))
+			var th_tti := float(th_d.get("tti_s", 0.0))
+			var th_pdc := str(th_d.get("pdc_state", "TRACKING"))
+			var pdc_note := "PDC ENGAGING" if th_pdc == "ENGAGING" else (
+				"PDC STANDBY (CIC)" if th_pdc == "ROE_STANDBY" else (
+				"PDC HOLD (CIC)" if th_pdc == "PDC_HOLD" else (
+				"PDC SILENT (CIC)" if th_pdc == "SILENT_HOLD" else (
+				"PDC LOW CAP (ENG)" if th_pdc == "LOW_CAP" else (
+				"PDC BLIND · ROLL" if th_pdc == "BLIND_ARC" else (
+				"PDC DRY" if th_pdc == "DRY" else "TRACKING"
+			))))))
+			var th_cnt := (inc_threats as Array).size()
+			var th_cap := "INCOMING %s%s · %.0fm · TTI %.1fs · %s" % [
+				th_kind,
+				(" x%d" % th_cnt) if th_cnt > 1 else "",
+				th_rng,
+				th_tti,
+				pdc_note,
+			]
+			var th_sz := _fit_size(_mono, th_cap, 11 + boost, max_alert_w - 18.0, 9)
+			var th_m := _measure(_mono, th_cap, th_sz)
+			var th_w := ceilf(clampf(float(th_m.width) + 20.0, minf(base_alert_w, max_alert_w), max_alert_w))
+			var th_h := ceilf(maxf(25.0, float(th_m.height) + 9.0))
+			var th_rect := Rect2(x_in, y_al, th_w, th_h)
+			_round_panel(th_rect, Color(0.18, 0.04, 0.06, 0.94), 6)
+			var th_bcol := _remap_color(TEAL if th_pdc == "ENGAGING" else WARNING)
+			draw_rect(th_rect, Color(th_bcol.r, th_bcol.g, th_bcol.b, 0.92), false, 1.8)
+			_draw_exact(_mono, th_cap, Vector2(x_in + 9.0, _baseline_in_rect(th_rect, th_m)), th_sz, WARNING if th_pdc != "ENGAGING" else TEAL, th_w - 18.0)
+			hud_rects["threat_strip"] = th_rect
+			y_al += th_h + 5.0
 	if alerts is Array and (not rd.has_area() or rd.position.x - x_in >= 170.0):
 		var unread: Array = []
 		for a in alerts:
@@ -1574,7 +1610,23 @@ func _drive_panel(at: Vector2, width: float) -> void:
 	draw_line(Vector2(cap_x, bar.position.y - 2), Vector2(cap_x, bar.end.y + 2), LAVENDER, 1.5)
 	var reason := "AWAITING TELEMETRY"
 	if not _snapshot.is_empty():
-		reason = ", ".join(PackedStringArray(_snapshot.reasons)).replace("_", " ").to_upper()
+		var mapped_reasons := PackedStringArray()
+		for raw_r in _snapshot.reasons:
+			var r_key := str(raw_r).to_lower()
+			match r_key:
+				"thermal_trip":
+					mapped_reasons.push_back("THERMAL TRIP · COOL <550K (ENG)")
+				"bank_limited":
+					mapped_reasons.push_back("BANK B ISOLATED · 50% CAP (ENG)")
+				"thermal_derate":
+					mapped_reasons.push_back("HOT DRIVE · THRUST DERATED")
+				"power_limited":
+					mapped_reasons.push_back("DRIVE BUS POWER-LIMITED (ENG)")
+				"reactor_limited":
+					mapped_reasons.push_back("REACTOR CAP LIMIT (ENG)")
+				_:
+					mapped_reasons.push_back(ReadoutLabels.reason_label(r_key).to_upper())
+		reason = " · ".join(mapped_reasons)
 		if reason.is_empty():
 			reason = "OUTPUT AVAILABLE" if _snapshot.armed else "DRIVE CUT"
 	var r_sz := _fit_size(_mono, reason, 13, width - 34.0, 10)
@@ -1582,16 +1634,19 @@ func _drive_panel(at: Vector2, width: float) -> void:
 	_draw_exact(_mono, reason, Vector2(at.x + 17.0, at.y + 128.0 + float(r_m.ascent)), r_sz, WARNING if delivered + 0.001 < requested or _snapshot.get("thermal_trip", false) else AMBER, width - 34.0)
 	if _snapshot.get("v", 1) >= 2:
 		var temp_k: float = _snapshot.get("drive_temp_k", 300.0)
+		var rate_ks: float = float(_snapshot.get("drive_temp_rate_ks", 0.0))
+		var rate_s := ("(%+.1f/s)" % rate_ks) if absf(rate_ks) >= 0.05 else ""
 		var stress: float = float(_snapshot.get("crew_stress", 0.0))
 		var g_loc: bool = bool(_snapshot.get("g_loc_active", false))
-		var temp_col := WARNING if (g_loc or stress >= 0.75 or temp_k >= _snapshot.get("t_warn_k", 650.0)) else (AMBER if stress >= 0.50 else MUTED)
+		var temp_col := WARNING if (g_loc or stress >= 0.75 or temp_k >= _snapshot.get("t_warn_k", 650.0)) else (AMBER if (stress >= 0.50 or rate_ks > 3.0) else MUTED)
 		var g_val: float = _snapshot.get("accel_g", 0.0)
 		var rad_s := "" if _snapshot.get("radiator_deployed", true) else " RAD:RET"
 		var stress_s := " G-LOC" if g_loc else (" STR %.0f%%" % [stress * 100.0] if stress >= 0.15 else "")
-		var fuel_txt := "FUEL %.0fkg (dV %.0f) %.0fK%s %.2fG%s BUS %.0f%%" % [
+		var fuel_txt := "FUEL %.0fkg (dV %.0f) %.0fK%s%s %.2fG%s BUS %.0f%%" % [
 			_snapshot.get("main_fuel_kg", 0.0),
 			_snapshot.get("remaining_dv_mps", 0.0),
 			temp_k,
+			rate_s,
 			rad_s,
 			g_val,
 			stress_s,

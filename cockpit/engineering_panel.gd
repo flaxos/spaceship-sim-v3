@@ -170,9 +170,9 @@ func _ready() -> void:
 	bus_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 	bus_row.add_child(bus_lbl)
 	for preset in [
-		["DRIVE+", {"drive": 0.72, "rcs": 0.12, "coolant": 0.12, "sensors": 0.04, "pd": 0.0}],
-		["COOL+", {"drive": 0.50, "rcs": 0.12, "coolant": 0.34, "sensors": 0.04, "pd": 0.0}],
-		["COMBAT", {"drive": 0.50, "rcs": 0.14, "coolant": 0.14, "sensors": 0.10, "pd": 0.12}],
+		["PUSH DRV", {"drive": 0.62, "rcs": 0.12, "coolant": 0.10, "sensors": 0.06, "pd": 0.10}],
+		["COOL+PD", {"drive": 0.36, "rcs": 0.12, "coolant": 0.30, "sensors": 0.08, "pd": 0.14}],
+		["COMBAT", {"drive": 0.50, "rcs": 0.14, "coolant": 0.16, "sensors": 0.08, "pd": 0.12}],
 	]:
 		var bbtn := _btn(preset[0], Color("8de4dd"))
 		bbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -564,11 +564,11 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 	var eng_owner: Variant = owners.get("engineering")
 	_claim_btn.text = "RELEASE ENG" if _held else "CLAIM ENG"
 	_status_lbl.text = "ENGINEERING CIC // %s" % ("HELD BY YOU" if _held else "OCCUPIED" if eng_owner != null else "OPEN [F6]")
-	_helm_lbl.text = "HELM REQ %.0f%%  AVAIL %.0f%%  DELIV %.0f%%  RNG %.1fm  %s" % [
+	_helm_lbl.text = "HELM REQ %.0f%%  AVAIL %.0f%%  DELIV %.0f%%  PD %.1fMJ  %s" % [
 		snapshot.get("requested", 0.0) * 100.0,
 		snapshot.get("available", 0.0) * 100.0,
 		snapshot.get("delivered", 0.0) * 100.0,
-		snapshot.get("range_m", 0.0),
+		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		str(snapshot.get("dock_state", "FREE")),
 	]
 	_reactor_cap = float(snapshot.get("reactor_cap", 1.0))
@@ -577,8 +577,11 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 		snapshot.get("reactor_mw", 10.0),
 	]
 	var rad_tag := "EXT" if snapshot.get("radiator_deployed", true) else "RET %.0fK" % float(snapshot.get("heatsink_temp_k", 295.0))
-	_temp_lbl.text = "TEMP %.0f K (LIM %.0f%%) · %s · %s · IR %.1fkW" % [
+	var rate_ks := float(snapshot.get("drive_temp_rate_ks", 0.0))
+	var rate_tag := (" (%+.1f/s)" % rate_ks) if absf(rate_ks) >= 0.05 else ""
+	_temp_lbl.text = "TEMP %.0f K%s (LIM %.0f%%) · %s · %s · IR %.1fkW" % [
 		snapshot.get("drive_temp_k", 300.0),
+		rate_tag,
 		snapshot.get("thermal_limit", 1.0) * 100.0,
 		str(snapshot.get("radiator_mode", "BALANCED")),
 		rad_tag,

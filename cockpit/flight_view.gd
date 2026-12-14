@@ -99,6 +99,8 @@ var _proj_meshes: Array[MeshInstance3D] = []
 var _proj_slug_mat: StandardMaterial3D
 var _proj_rocket_mat: StandardMaterial3D
 var _salvo_meshes: Array[MeshInstance3D] = []
+var _salvo_in_mat: StandardMaterial3D
+var _salvo_out_mat: StandardMaterial3D
 var _cm_meshes: Array[MeshInstance3D] = []
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
@@ -954,12 +956,20 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 		else:
 			mi.visible = false
 	var salvos: Array = snapshot.get("salvos", [])
+	var th_v: Variant = snapshot.get("threats")
+	var in_count: int = (th_v as Array).size() if th_v is Array else 0
 	for i in range(_salvo_meshes.size()):
 		var sm := _salvo_meshes[i]
 		if i < salvos.size() and salvos[i] is Array and salvos[i].size() == 3:
 			var sr: Array = salvos[i]
 			var s_g := Vector3(-float(sr[1]), float(sr[2]), -float(sr[0]))
 			sm.position = s_g - pose.position
+			if i < in_count and _salvo_in_mat != null:
+				sm.material_override = _salvo_in_mat
+				sm.scale = Vector3.ONE * 1.35
+			elif _salvo_out_mat != null:
+				sm.material_override = _salvo_out_mat
+				sm.scale = Vector3.ONE
 			sm.visible = true
 		else:
 			sm.visible = false
@@ -1686,16 +1696,19 @@ func _make_ship_and_contact() -> void:
 		add_child(pmi)
 		_proj_meshes.push_back(pmi)
 
-	var sv_mat := StandardMaterial3D.new()
-	sv_mat.albedo_color = Color("ffb275")
-	sv_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_salvo_out_mat = StandardMaterial3D.new()
+	_salvo_out_mat.albedo_color = Color("ffb275")
+	_salvo_out_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_salvo_in_mat = StandardMaterial3D.new()
+	_salvo_in_mat.albedo_color = Color("ff4e5b")
+	_salvo_in_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for _i in range(8):
 		var sb := SphereMesh.new()
 		sb.radius = 0.75
 		sb.height = 1.5
 		var smi := MeshInstance3D.new()
 		smi.mesh = sb
-		smi.material_override = sv_mat
+		smi.material_override = _salvo_out_mat
 		smi.visible = false
 		add_child(smi)
 		_salvo_meshes.push_back(smi)

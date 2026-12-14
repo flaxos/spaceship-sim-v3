@@ -2003,6 +2003,9 @@ class Simulation:
             if neutralized or p_ship.dwell_ticks >= obj["dwell_ticks"]:
                 self.finished = True
                 self.outcome = "VICTORY"
+            elif p_ship.subsystems.mission_kill():
+                self.finished = True
+                self.outcome = "DEFEAT"
         elif otype == "fleet_coop":
             hostile = self._find_contact(obj.get("hostile_id")) if obj.get("hostile_id") else None
             h_subs = hostile.get("subsystems") if hostile else None

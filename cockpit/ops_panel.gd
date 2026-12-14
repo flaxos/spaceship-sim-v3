@@ -540,7 +540,14 @@ func update_state(snapshot: Dictionary) -> void:
 		pod_s = " · %s %d" % [ord_fam.to_upper().left(3), ord_ammo]
 	elif ord_var == "smart":
 		pod_s = " [SMART]"
-	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d%s · PD %.1fMJ · CM %d" % [
+	var inc_threats: Variant = snapshot.get("threats")
+	var th_suffix := ""
+	if inc_threats is Array and not (inc_threats as Array).is_empty() and (inc_threats as Array)[0] is Dictionary:
+		var th0: Dictionary = (inc_threats as Array)[0]
+		var tpdc := str(th0.get("pdc_state", "TRACKING"))
+		var pdc_s := "PDC INTERCEPTING" if tpdc == "ENGAGING" else ("PDC STANDBY (DEF PD/ENGAGE)" if tpdc == "ROE_STANDBY" else tpdc)
+		th_suffix = " · INCOMING %d (TTI %.1fs · %s)" % [(inc_threats as Array).size(), float(th0.get("tti_s", 0.0)), pdc_s]
+	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d%s · PD %.1fMJ · CM %d%s" % [
 		cur_pol,
 		str(snapshot.get("policy_status", "")),
 		int(snapshot.get("railgun_ammo", 0)),
@@ -550,6 +557,7 @@ func update_state(snapshot: Dictionary) -> void:
 		pod_s,
 		float(snapshot.get("pd_capacitor_mj", 0.0)),
 		int(snapshot.get("cm_ammo", 0)),
+		th_suffix,
 	]
 	for pname in _pol_btns:
 		var pb: Button = _pol_btns[pname]

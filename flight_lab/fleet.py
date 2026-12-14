@@ -1574,6 +1574,55 @@ class ShipActor:
                 out.append(list(s["position_m"]))
         return out
 
+    def _incoming_threats(self):
+        """Return FoW-safe incoming threat feed with range, closing speed, TTI, and PDC readiness."""
+        if not self.salvos:
+            return []
+        op_turrets = self.pdc.operational_turrets(self.subsystems)
+        out = []
+        for s in self.salvos:
+            if not s.get("active", True):
+                continue
+            spos = tuple(s["position_m"])
+            svel = tuple(s.get("velocity_mps", ZERO))
+            rel = sub(spos, self.motion.position)
+            rng = norm(rel)
+            rel_v = sub(self.motion.velocity, svel)
+            closing = dot(rel_v, normalize(rel, fallback=(1.0, 0.0, 0.0))) if rng > 0.01 else 0.0
+            tti_s = round(rng / closing, 1) if closing > 1.0 else None
+            bearing_deg = round((math.degrees(math.atan2(rel[1], rel[0])) + 360.0) % 360.0, 1)
+            dir_body = normalize(rotate_inv(self.motion.q, rel), fallback=(1.0, 0.0, 0.0))
+            in_arc = any(self.pdc.in_arc(t, dir_body) for t in op_turrets)
+            if not op_turrets:
+                pdc_state = "OFFLINE"
+            elif self.policy.policy == "SILENT_COAST":
+                pdc_state = "SILENT_HOLD"
+            elif self.pdc.mode == "HOLD":
+                pdc_state = "PDC_HOLD"
+            elif self.policy.policy not in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
+                pdc_state = "ROE_STANDBY"
+            elif self.systems.pd_ammo <= 0:
+                pdc_state = "DRY"
+            elif self.systems.pd_capacitor_mj < 2.0:
+                pdc_state = "LOW_CAP"
+            elif not in_arc:
+                pdc_state = "BLIND_ARC"
+            else:
+                pdc_state = "ENGAGING" if rng <= 900.0 else "TRACKING"
+            out.append({
+                "id": str(s.get("id", "salvo")),
+                "kind": "torpedo" if s.get("guided") else "salvo",
+                "range_m": round(rng, 1),
+                "closing_mps": round(closing, 1),
+                "tti_s": tti_s,
+                "bearing_deg": bearing_deg,
+                "position_m": [round(float(x), 1) for x in spos],
+                "in_pdc_range": rng <= 900.0,
+                "pdc_state": pdc_state,
+            })
+        out.sort(key=lambda item: item["range_m"])
+        return out
+
     def snapshot_dict(self, world):
         """Return strictly Fog-of-War scoped snapshot containing ONLY this ship's internals + tracks."""
         primary_id = world.primary_target_id(self)
@@ -1704,6 +1753,9 @@ class ShipActor:
             "comms_delay": bool(world.comms_delay),
             "pending_comms": world.visible_comms_for(self.ship_id),
         }
+        threats = self._incoming_threats()
+        if threats:
+            snap["threats"] = threats
         if hasattr(world, "fleet_c2"):
             snap.update(world.fleet_c2.snapshot_for(self, world))
         if hasattr(world, "narrative") and world.narrative is not None:

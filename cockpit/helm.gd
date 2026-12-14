@@ -1162,7 +1162,7 @@ func _on_hello(hello: Dictionary) -> void:
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
 	var reason := str(event.get("reason", ""))
-	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "sector_jumped"]:
+	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "target_subsystem_hit", "sector_jumped"]:
 		_view.trigger_fx(reason)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
@@ -1177,6 +1177,17 @@ func _on_server_event(event: Dictionary) -> void:
 		], 2_800_000)
 	elif reason == "smart_ordnance_retargeted":
 		_notify("SMART SEEKER RETARGET -> %s" % str(event.get("target_id", "")).to_upper(), 2_000_000)
+	elif reason == "incoming_salvo":
+		_notify("INCOMING SALVO — CHECK CIC PDC / EVADE", 2_600_000)
+	elif reason == "salvo_impact":
+		_notify("HULL IMPACT — CHECK ENGINEERING STATUS", 2_800_000)
+	elif reason == "cm_spoof":
+		_notify("COUNTERMEASURE SPOOFED INCOMING SALVO", 2_200_000)
+	elif reason == "target_subsystem_hit":
+		var sub_name := str(event.get("subsystem", "")).replace("_", " ").to_upper()
+		_notify("TARGET HIT%s" % (": " + sub_name if not sub_name.is_empty() else ""), 2_000_000)
+	elif reason == "target_neutralized":
+		_notify("HOSTILE NEUTRALIZED — %s" % ReadoutLabels.contact_name(event.get("target_id", "")), 3_000_000)
 	elif reason == "shakedown_gate_certified" and _view != null and _view.sound_engine != null:
 		_view.sound_engine.play_instructor_cue("gate_certified")
 	if _shipos == null:
