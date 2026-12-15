@@ -42,6 +42,20 @@ var _local: Dictionary = {}
 var _last_shown := ""
 var _font: Font
 var _mono: Font
+var _hit_marker_tag := ""
+var _hit_marker_kind := "hit"
+var _hit_marker_started_us := 0
+var _hit_marker_until_us := 0
+
+
+func trigger_hit_marker(tag: String, kind: String = "hit", now_us: int = 0) -> void:
+	var t_now := now_us if now_us > 0 else Time.get_ticks_usec()
+	_hit_marker_tag = tag
+	_hit_marker_kind = kind
+	_hit_marker_started_us = t_now
+	var dur_us := 1_650_000 if kind == "kill" else (900_000 if kind in ["precision", "crit"] else 680_000)
+	_hit_marker_until_us = t_now + dur_us
+	queue_redraw()
 
 
 func _ready() -> void:
@@ -739,11 +753,19 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 
 		var aligned := false
 		var bore_err := 0.0
+		var bore_prec := bool(_snapshot.get("boresight_precision", false))
 		var has_bore := _snapshot.get("boresight_target_id") != null
 		if has_bore:
 			aligned = bool(_snapshot.get("boresight_aligned", false))
 			bore_err = float(_snapshot.get("boresight_err_deg", 0.0))
-			draw_arc(nose, 10.0, 0.0, TAU, 24, TEAL if aligned else AMBER, 1.4, true)
+			var ring_col := _remap_color(EMERALD if bore_prec else (TEAL if aligned else AMBER))
+			draw_arc(nose, 10.0, 0.0, TAU, 24, ring_col, 1.8 if bore_prec else 1.4, true)
+			if aligned:
+				var tick_r0 := 13.0 if bore_prec else 15.0
+				var tick_r1 := 20.0 if bore_prec else 21.0
+				for ang_d in [0.0, 90.0, 180.0, 270.0]:
+					var rv := Vector2.from_angle(deg_to_rad(ang_d))
+					draw_line(nose + rv * tick_r0, nose + rv * tick_r1, ring_col, 1.8 if bore_prec else 1.3, true)
 
 		var rail_lbl := "[LMB] BORE %.1f° (%d)" % [bore_err, ammo] if (has_bore and aligned) else ("[LMB] AIM %.1f° (%d)" % [bore_err, ammo] if has_bore else "[LMB] RAIL %d" % ammo)
 		var rail_col := EMERALD if (has_bore and aligned) else (AMBER if has_bore else (TEAL if ammo > 0 else WARNING))
@@ -1022,14 +1044,57 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 						if str(tid) == bore_id and qual == "LOCKED" and tr.get("velocity_mps") is Array:
 							var tv := _to_vec3(tr.get("velocity_mps", [0.0, 0.0, 0.0]))
 							var tp := _to_vec3(p_raw)
-							var t_flight := clampf((tp - ship_pos).length() / 6000.0, 0.0, 4.0)
-							var lead_sim := tp + (tv - ship_vel) * t_flight
+							var auth_lead: Variant = _snapshot.get("boresight_lead_pos_m")
+							var t_flight := float(_snapshot.get("boresight_tof_s", clampf((tp - ship_pos).length() / 6000.0, 0.0, 4.0)))
+							var lead_sim := _to_vec3(auth_lead) if (auth_lead is Array and (auth_lead as Array).size() == 3) else (tp + (tv - ship_vel) * t_flight)
 							var lead_g := _sim_to_godot_vec(lead_sim)
 							var lead_dir: Vector3 = lead_g - _pose.position
 							if not lead_dir.is_zero_approx():
 								var lproj := _project(lead_dir, marker_bounds, nose)
-								draw_line(tproj.at, lproj.at, Color(col.r, col.g, col.b, 0.45), 1.0, true)
-								draw_arc(lproj.at, 7.0, 0.0, TAU, 16, col, 1.4, true)
+								var l_aligned := bool(_snapshot.get("boresight_aligned", false))
+								var l_prec := bool(_snapshot.get("boresight_precision", false))
+								var l_err := float(_snapshot.get("boresight_err_deg", 99.0))
+								var l_col := EMERALD if l_prec else (TEAL if l_aligned else (AMBER if l_err <= 6.0 else col))
+								var l_remapped := _remap_color(l_col)
+								# Dashed lead-tether from target diamond to ballistic lead pip
+								var t_at: Vector2 = tproj.at
+								var l_at: Vector2 = lproj.at
+								var seg_v: Vector2 = l_at - t_at
+								var seg_len := seg_v.length()
+								if seg_len > 10.0:
+									var steps := clampi(int(seg_len / 12.0), 2, 16)
+									for si in range(0, steps, 2):
+										var p0: Vector2 = t_at + seg_v * (float(si) / float(steps))
+										var p1: Vector2 = t_at + seg_v * minf(1.0, float(si + 1) / float(steps))
+										draw_line(p0, p1, Color(l_remapped.r, l_remapped.g, l_remapped.b, 0.55), 1.2, true)
+								# Glowing ballistic lead pip + convergence ticks
+								var pip_r := 9.0 if l_prec else (10.5 if l_aligned else 12.0)
+								draw_circle(lproj.at, pip_r + 3.0, Color(l_remapped.r, l_remapped.g, l_remapped.b, 0.16 if l_aligned else 0.08))
+								draw_arc(lproj.at, pip_r, 0.0, TAU, 24, l_remapped, 2.0 if l_prec else 1.5, true)
+								draw_circle(lproj.at, 2.5, l_remapped)
+								if l_aligned:
+									for ad in [45.0, 135.0, 225.0, 315.0]:
+										var dv := Vector2.from_angle(deg_to_rad(ad))
+										draw_line(lproj.at + dv * (pip_r + 1.5), lproj.at + dv * (pip_r + 6.0), l_remapped, 1.6, true)
+								var sub_v_l: Variant = _snapshot.get("target_subsystem", null)
+								var sub_s_l := str(sub_v_l).to_lower() if sub_v_l != null else ""
+								var pip_tag := "TOF %.1fs" % t_flight
+								if l_prec and not sub_s_l.is_empty() and sub_s_l != "auto":
+									pip_tag = "PREC · %s · %.1fs" % [ReadoutLabels.text(sub_s_l).to_upper(), t_flight]
+								elif l_aligned:
+									pip_tag = "FIRE · %.1fs" % t_flight
+								elif l_err <= 6.0:
+									pip_tag = "LEAD · %.1fs" % t_flight
+								var pip_tag_sz := _scaled_size(10)
+								var pip_tag_m := _measure(_mono, pip_tag, pip_tag_sz)
+								var tag_w := float(pip_tag_m.width) + 10.0
+								var tag_h := float(pip_tag_m.height) + 4.0
+								var tag_x := (l_at.x - pip_r - 8.0 - tag_w) if l_at.x < nose.x - 4.0 else (l_at.x + pip_r + 8.0)
+								tag_x = clampf(tag_x, 12.0, view.x - tag_w - 12.0)
+								var tag_rect := Rect2(tag_x, l_at.y - tag_h * 0.5, tag_w, tag_h)
+								draw_rect(tag_rect, Color(0.025, 0.04, 0.07, 0.82), true)
+								_draw_exact(_mono, pip_tag, Vector2(tag_rect.position.x + 5.0, _baseline_in_rect(tag_rect, pip_tag_m)), pip_tag_sz, l_col)
+								hud_rects["ballistic_lead_pip"] = Rect2(l_at - Vector2(pip_r + 4.0, pip_r + 4.0), Vector2((pip_r + 4.0) * 2.0, (pip_r + 4.0) * 2.0))
 		for cm_pos in _snapshot.get("countermeasures", []):
 			if cm_pos is Array and cm_pos.size() == 3:
 				var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
@@ -1050,6 +1115,41 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		_draw_trajectory_arc(nose, marker_bounds, gravs)
 	if tier >= 3:
 		_draw_plotted_course_overlay(nose, marker_bounds, ship_pos)
+	_draw_hit_marker(nose, view)
+
+
+func _draw_hit_marker(nose: Vector2, view: Vector2) -> void:
+	var now_us := Time.get_ticks_usec()
+	if _hit_marker_until_us <= now_us or _hit_marker_tag.is_empty():
+		return
+	var total_us := maxf(1.0, float(_hit_marker_until_us - _hit_marker_started_us))
+	var rem := clampf(float(_hit_marker_until_us - now_us) / total_us, 0.0, 1.0)
+	var alpha := clampf(rem / 0.35, 0.0, 1.0) if rem < 0.35 else 1.0
+	var base_c := AMBER
+	if _hit_marker_kind == "precision":
+		base_c = EMERALD
+	elif _hit_marker_kind in ["crit", "kill"]:
+		base_c = ALERT_RED
+	var c := _remap_color(base_c)
+	var draw_c := Color(c.r, c.g, c.b, alpha)
+	var thick := 2.8 if _hit_marker_kind in ["precision", "kill"] else 2.1
+	var r0 := 7.0
+	var r1 := 21.0 if _hit_marker_kind == "kill" else 17.0
+	for ang_d in [45.0, 135.0, 225.0, 315.0]:
+		var dv := Vector2.from_angle(deg_to_rad(ang_d))
+		draw_line(nose + dv * r0, nose + dv * r1, draw_c, thick, true)
+	if _hit_marker_kind == "kill":
+		draw_arc(nose, 24.0 + (1.0 - rem) * 10.0, 0.0, TAU, 28, Color(c.r, c.g, c.b, alpha * 0.7), 2.0, true)
+	var tag_txt := "× " + _hit_marker_tag
+	var sz := _fit_size(_mono, tag_txt, 11 + (_vp_boost(view.x) / 2), 340.0, 9)
+	var tm := _measure(_mono, tag_txt, sz)
+	var tw := ceilf(float(tm.width) + 18.0)
+	var th := ceilf(maxf(20.0, float(tm.height) + 6.0))
+	var trect := Rect2(nose.x - tw * 0.5, nose.y - 46.0 - th, tw, th)
+	_round_panel(trect, Color(0.05, 0.03, 0.05, 0.90 * alpha), 5)
+	draw_rect(trect, draw_c, false, 1.4)
+	_draw_exact(_mono, tag_txt, Vector2(trect.position.x + 9.0, _baseline_in_rect(trect, tm)), sz, draw_c, tw - 18.0)
+	hud_rects["hit_marker"] = trect
 
 
 func _draw_flight_ladder_and_arcs(nose: Vector2, show_arcs: bool = true) -> void:
@@ -1538,6 +1638,89 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			hud_rects["ew_strip"] = ew_rect
 			py = ew_rect.end.y + 4.0
 		_draw_salvage_job_card(bx, py, bw, dashboard_y, ship_pos, ship_vel, boost)
+		var sub_y: float = ((hud_rects["salvage_job_card"] as Rect2).end.y + 4.0) if hud_rects.has("salvage_job_card") else py
+		_draw_target_subsystems_card(bx, sub_y, bw, dashboard_y, boost)
+
+
+func _draw_target_subsystems_card(bx: float, py: float, bw: float, dashboard_y: float, boost: int) -> void:
+	var tracks_v: Variant = _snapshot.get("tracks")
+	if not (tracks_v is Dictionary):
+		return
+	var tracks: Dictionary = tracks_v
+	var cand_ids: Array[String] = []
+	if not selected_target_id.is_empty():
+		cand_ids.push_back(selected_target_id)
+	var fc_v: Variant = _snapshot.get("fire_control")
+	if fc_v is Dictionary and not str((fc_v as Dictionary).get("target_id", "")).is_empty():
+		cand_ids.push_back(str((fc_v as Dictionary).get("target_id", "")))
+	if _snapshot.get("boresight_target_id") != null:
+		cand_ids.push_back(str(_snapshot.get("boresight_target_id")))
+	var tgt_tid := ""
+	var tgt_subs: Dictionary = {}
+	for cid in cand_ids:
+		if tracks.has(cid) and tracks[cid] is Dictionary:
+			var tr: Dictionary = tracks[cid]
+			if not bool(tr.get("lost", false)) and bool(tr.get("hostile", false)) and tr.get("subsystems") is Dictionary and not (tr.subsystems as Dictionary).is_empty():
+				tgt_tid = cid
+				tgt_subs = tr.subsystems
+				break
+	if tgt_tid.is_empty():
+		return
+	var max_y := (dashboard_y - 12.0) if dashboard_y > 0.0 else (get_viewport_rect().size.y - 230.0)
+	var aim_v: Variant = _snapshot.get("target_subsystem", null)
+	var aim_key := str(aim_v).to_lower() if aim_v != null else ""
+	if aim_key == "<null>":
+		aim_key = ""
+	var hdr_l := "TGT SUBS · %s" % ReadoutLabels.contact_name(tgt_tid)
+	var hdr_r := "AIM %s" % (ReadoutLabels.text(aim_key).to_upper() if (not aim_key.is_empty() and aim_key != "auto") else "AUTO")
+	var hdr_sz := _fit_size(_mono, hdr_l + "  " + hdr_r, 9 + (boost / 2), bw - 16.0, 8)
+	var hl_m := _measure(_mono, hdr_l, hdr_sz)
+	var hr_m := _measure(_mono, hdr_r, hdr_sz)
+
+	var cols := [
+		["drive_a", "DRV"],
+		["reactor", "RCT"],
+		["pd_turret", "PDC"],
+		["sensors", "SNS"],
+		["radiators", "RAD"],
+	]
+	var gap := 4.0
+	var inner_w := bw - 16.0
+	var cw := floorf((inner_w - gap * float(cols.size() - 1)) / float(cols.size()))
+	var lbl_sz := _fit_size(_mono, "PDC", 9, cw - 4.0, 8)
+	var lbl_m := _measure(_mono, "PDC", lbl_sz)
+	var row_h := ceilf(maxf(20.0, float(lbl_m.height) + 11.0))
+	var card_h := ceilf(6.0 + float(hl_m.height) + 4.0 + row_h + 6.0)
+	if py + card_h > max_y:
+		return
+	var card_rect := Rect2(bx, py, bw, card_h)
+	_round_panel(card_rect, PANEL, 6)
+	var brd_c := _remap_color(AMBER if (not aim_key.is_empty() and aim_key != "auto") else WARNING)
+	draw_rect(card_rect, Color(brd_c.r, brd_c.g, brd_c.b, 0.55), false, 1.1)
+	var hy := py + 5.0 + float(hl_m.ascent)
+	_draw_exact(_mono, hdr_l, Vector2(bx + 8.0, hy), hdr_sz, WARNING, bw - 20.0 - float(hr_m.width))
+	_draw_exact(_mono, hdr_r, Vector2(card_rect.end.x - 8.0 - float(hr_m.width), hy), hdr_sz, AMBER if (not aim_key.is_empty() and aim_key != "auto") else MUTED)
+	var row_y := py + 6.0 + float(hl_m.height) + 4.0
+	for ci in range(cols.size()):
+		var ckey := str(cols[ci][0])
+		var clbl := str(cols[ci][1])
+		var cx := bx + 8.0 + float(ci) * (cw + gap)
+		var crect := Rect2(cx, row_y, cw, row_h)
+		var nd: Dictionary = tgt_subs.get(ckey, {}) if tgt_subs.get(ckey) is Dictionary else {}
+		var hp := clampf(float(nd.get("health", 1.0)), 0.0, 1.0)
+		var st := str(nd.get("status", "NOMINAL")).to_upper()
+		var scol := ALERT_RED if st in ["OFFLINE", "DESTROYED"] or hp <= 0.01 else (AMBER if st == "DEGRADED" or hp < 0.70 else EMERALD)
+		var is_aim := (aim_key == ckey)
+		draw_rect(crect, Color(0.14, 0.09, 0.03, 0.92) if is_aim else Color(0.035, 0.055, 0.095, 0.88), true)
+		if is_aim:
+			draw_rect(crect, _remap_color(AMBER), false, 1.4)
+		var lx := cx + maxf(2.0, (cw - float(lbl_m.width)) * 0.5)
+		_draw_exact(_mono, clbl, Vector2(lx, row_y + 2.0 + float(lbl_m.ascent)), lbl_sz, AMBER if is_aim else scol, cw - 2.0)
+		var bar_r := Rect2(cx + 3.0, crect.end.y - 6.0, maxf(4.0, cw - 6.0), 3.5)
+		draw_rect(bar_r, Color(0.12, 0.16, 0.24, 0.95), true)
+		if hp > 0.005:
+			draw_rect(Rect2(bar_r.position, Vector2(bar_r.size.x * hp, bar_r.size.y)), _remap_color(scol), true)
+	hud_rects["target_subs_card"] = card_rect
 
 
 func _salvage_contract_info() -> Dictionary:

@@ -114,6 +114,24 @@ var _jitter_phase := 0.0
 var _fx_beam: MeshInstance3D
 var _fx_mat: StandardMaterial3D
 var _fx_ticks := 0
+var _recoil_kick := 0.0
+var _recoil_pitch := 0.0
+var _muzzle_flash_light: OmniLight3D
+var _muzzle_flash_age := 1.0
+var _kill_flash_light: OmniLight3D
+var _kill_flash_age := 2.0
+var _shockwave_ring: MeshInstance3D
+var _shockwave_mat: StandardMaterial3D
+var _shockwave_age := 2.0
+var _shockwave_dur := 1.05
+var _shockwave_max_scale := 60.0
+var _debris_multimesh: MultiMeshInstance3D
+var _debris_chunks: Array[Dictionary] = []
+var _debris_age := 6.0
+var _debris_dur := 5.0
+var _destroyed_track_ids: Dictionary = {}
+var _last_pose_position := Vector3.ZERO
+var _kill_breakup_count := 0
 var ghost_hints_enabled := true
 var _ghost_mesh: ImmediateMesh
 var _ghost_lines: MeshInstance3D
@@ -292,19 +310,74 @@ func _process(delta: float) -> void:
 				mat_node.albedo_color = Color(c.r, c.g, c.b, (1.0 - t) * 0.85)
 				mesh_node.visible = true
 	_active_burst_count = live_bursts
+	if _recoil_kick > 0.0:
+		_recoil_kick = move_toward(_recoil_kick, 0.0, delta * 1.45)
+	if _recoil_pitch > 0.0:
+		_recoil_pitch = move_toward(_recoil_pitch, 0.0, delta * 0.14)
+	if _muzzle_flash_light != null:
+		if _muzzle_flash_age < 0.16:
+			_muzzle_flash_age += delta
+			var mt := clampf(_muzzle_flash_age / 0.16, 0.0, 1.0)
+			_muzzle_flash_light.light_energy = 9.0 * (1.0 - mt)
+			_muzzle_flash_light.visible = mt < 1.0
+		else:
+			_muzzle_flash_light.visible = false
+	if _kill_flash_light != null:
+		if _kill_flash_age < 0.90:
+			_kill_flash_age += delta
+			var kt := clampf(_kill_flash_age / 0.90, 0.0, 1.0)
+			_kill_flash_light.light_energy = 24.0 * pow(1.0 - kt, 1.7)
+			_kill_flash_light.visible = kt < 1.0
+		else:
+			_kill_flash_light.visible = false
+	if _shockwave_ring != null and _shockwave_mat != null:
+		if _shockwave_age < _shockwave_dur:
+			_shockwave_age += delta
+			var st := clampf(_shockwave_age / maxf(0.05, _shockwave_dur), 0.0, 1.0)
+			if st >= 1.0:
+				_shockwave_ring.visible = false
+			else:
+				var sc := lerpf(2.4, _shockwave_max_scale, sqrt(st))
+				_shockwave_ring.scale = Vector3(sc, sc * 0.36, sc)
+				var col := _shockwave_mat.albedo_color
+				_shockwave_mat.albedo_color = Color(col.r, col.g, col.b, (1.0 - st) * 0.88)
+				_shockwave_ring.visible = true
+		else:
+			_shockwave_ring.visible = false
+	if _debris_multimesh != null and _debris_multimesh.multimesh != null:
+		if _debris_age < _debris_dur and not _debris_chunks.is_empty():
+			_debris_age += delta
+			var dt_frac := clampf(_debris_age / maxf(0.1, _debris_dur), 0.0, 1.0)
+			if dt_frac >= 1.0:
+				_debris_multimesh.visible = false
+			else:
+				var fade_s := maxf(0.08, 1.0 - pow(dt_frac, 3.0))
+				var mm := _debris_multimesh.multimesh
+				for i in range(mini(_debris_chunks.size(), mm.instance_count)):
+					var c: Dictionary = _debris_chunks[i]
+					c.pos = (c.pos as Vector3) + (c.vel as Vector3) * delta
+					c.rot = (c.rot as Vector3) + (c.spin as Vector3) * delta
+					var b := Basis.from_euler(c.rot as Vector3).scaled((c.scale as Vector3) * fade_s)
+					mm.set_instance_transform(i, Transform3D(b, c.pos as Vector3))
+				_debris_multimesh.visible = true
+		else:
+			_debris_multimesh.visible = false
 
 
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
 	if not pose.is_empty():
+		_last_pose_position = pose.position
 		var delivered: float = float(snapshot.get("delivered", 0.0))
 		var jitter := Vector3.ZERO
 		if delivered > 0.01 and DisplayServer.get_name() != "headless":
 			_jitter_phase += 0.37
 			jitter = Vector3(sin(_jitter_phase * 2.1), cos(_jitter_phase * 1.7), 0.0) * (0.005 * delivered)
+		var recoil_off: Vector3 = pose.orientation * Vector3(0.0, _recoil_kick * 0.14, _recoil_kick * 0.48)
+		var recoil_q := Quaternion(Vector3.RIGHT, _recoil_pitch)
 		var fl_q := Quaternion.from_euler(Vector3(clampf(freelook_pitch, -0.48, 0.48), clampf(freelook_yaw, -0.72, 0.72), 0.0))
 		# Camera modes only alter client presentation; Python remains authoritative.
 		if camera_mode == "ORBIT_EXTERIOR":
-			var cam_off: Vector3 = pose.orientation * Vector3(5.2, 2.1, 5.6) + jitter
+			var cam_off: Vector3 = pose.orientation * Vector3(5.2, 2.1, 5.6) + jitter + recoil_off
 			var target_pt: Vector3 = pose.orientation * Vector3(0.0, -0.55, -0.2) + jitter
 			var up_dir: Vector3 = (pose.orientation * Vector3.UP).normalized()
 			_camera.look_at_from_position(cam_off, target_pt, up_dir)
@@ -315,7 +388,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			if _cockpit_rig != null:
 				_cockpit_rig.visible = false
 		elif camera_mode == "REPLAY_TACTICAL":
-			var cam_off_t: Vector3 = pose.orientation * Vector3(11.5, 14.5, 13.5) + jitter
+			var cam_off_t: Vector3 = pose.orientation * Vector3(11.5, 14.5, 13.5) + jitter + recoil_off
 			var target_pt_t: Vector3 = pose.orientation * Vector3(0.0, 0.0, -4.0) + jitter
 			_camera.look_at_from_position(cam_off_t, target_pt_t, Vector3.UP)
 			if _ship_rig != null:
@@ -325,7 +398,7 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			if _cockpit_rig != null:
 				_cockpit_rig.visible = false
 		elif camera_mode == "REPLAY_TORPEDO":
-			var cam_off_p: Vector3 = pose.orientation * Vector3(-3.6, -0.8, -5.4) + jitter
+			var cam_off_p: Vector3 = pose.orientation * Vector3(-3.6, -0.8, -5.4) + jitter + recoil_off
 			var target_pt_p: Vector3 = pose.orientation * Vector3(0.0, 0.1, 0.8) + jitter
 			var up_p: Vector3 = (pose.orientation * Vector3.UP).normalized()
 			_camera.look_at_from_position(cam_off_p, target_pt_p, up_p)
@@ -338,17 +411,17 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		elif camera_mode == "TARGET_TRACK":
 			var look_dir: Vector3 = (pose.beacon - pose.position).normalized()
 			if look_dir.length_squared() > 0.001:
-				_camera.look_at_from_position(Vector3.ZERO + jitter, look_dir * 10.0, Vector3.UP)
+				_camera.look_at_from_position(Vector3.ZERO + jitter + recoil_off, look_dir * 10.0, Vector3.UP)
 			else:
-				_camera.quaternion = pose.orientation
-				_camera.position = jitter
+				_camera.quaternion = (pose.orientation * recoil_q).normalized()
+				_camera.position = jitter + recoil_off
 			if _ship_rig != null:
 				_ship_rig.visible = false
 			if _cockpit_rig != null:
 				_cockpit_rig.visible = false
 		elif camera_mode == "CONSOLE_LOOK":
-			_camera.quaternion = (pose.orientation * Quaternion(Vector3.RIGHT, -0.34) * fl_q).normalized()
-			_camera.position = pose.orientation * Vector3(0.0, -0.18, 0.05) + jitter
+			_camera.quaternion = (pose.orientation * Quaternion(Vector3.RIGHT, -0.34) * fl_q * recoil_q).normalized()
+			_camera.position = pose.orientation * Vector3(0.0, -0.18, 0.05) + jitter + recoil_off
 			if _ship_rig != null:
 				_ship_rig.visible = false
 			if _cockpit_rig != null:
@@ -356,8 +429,8 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				_cockpit_rig.position = jitter
 				_cockpit_rig.visible = true
 		else:
-			_camera.quaternion = (pose.orientation * fl_q).normalized()
-			_camera.position = jitter
+			_camera.quaternion = (pose.orientation * fl_q * recoil_q).normalized()
+			_camera.position = jitter + recoil_off
 			if _ship_rig != null:
 				_ship_rig.visible = false
 			if _cockpit_rig != null:
@@ -448,8 +521,14 @@ func trigger_fx(reason: String) -> void:
 		return
 	match reason:
 		"railgun_fired":
-			_fx_mat.albedo_color = Color("fff1b9")
-			_fx_ticks = 6
+			_recoil_kick = 0.24
+			_recoil_pitch = 0.018
+			_muzzle_flash_age = 0.0
+			if _muzzle_flash_light != null:
+				_muzzle_flash_light.light_energy = 9.0
+				_muzzle_flash_light.visible = true
+			_fx_mat.albedo_color = Color(0.78, 0.96, 1.0, 0.94)
+			_fx_ticks = 9
 		"rocket_fired":
 			_fx_mat.albedo_color = Color("ffb275")
 			_fx_ticks = 7
@@ -932,17 +1011,24 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
 							ug = Vector3.RIGHT
 						rig.look_at_from_position(rig.position, rig.position + fg, ug)
+				var is_dead := _destroyed_track_ids.has(str(tid)) or bool(tr.get("destroyed", false))
 				var tkind := str(tr.get("kind", "ship"))
-				_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if tkind == "gate" else (Color("ffb275") if tkind == "salvage" else Color("8de4dd")))
+				if is_dead:
+					rig.rotate_x(_vfx_time * 0.35)
+					rig.rotate_y(_vfx_time * 0.22)
+					_track_mats[idx].albedo_color = Color("3a2b28")
+				else:
+					_track_mats[idx].albedo_color = Color("fd826b") if tr.get("hostile", false) else (Color("b3a1de") if tkind == "gate" else (Color("ffb275") if tkind == "salvage" else Color("8de4dd")))
 				if idx < _track_models.size():
 					var tmods: Dictionary = _track_models[idx]
-					var active_key := "corvette"
-					if tkind == "salvage":
-						active_key = "wreck"
-					elif tkind == "berth" or "station" in str(tid) or "depot" in str(tid) or "yards" in str(tid):
-						active_key = "station"
-					elif "tug" in str(tid) or "freight" in str(tid) or "hauler" in str(tid):
-						active_key = "freighter"
+					var active_key := "wreck" if is_dead else "corvette"
+					if not is_dead:
+						if tkind == "salvage":
+							active_key = "wreck"
+						elif tkind == "berth" or "station" in str(tid) or "depot" in str(tid) or "yards" in str(tid):
+							active_key = "station"
+						elif "tug" in str(tid) or "freight" in str(tid) or "hauler" in str(tid):
+							active_key = "freighter"
 					for mkey in tmods:
 						var mnode: Node3D = tmods[mkey]
 						if mnode != null:
@@ -953,6 +1039,69 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 		_track_rigs[j].visible = false
 	if _contact_marker != null:
 		_contact_marker.visible = false
+
+
+func trigger_kill_breakup(pos_sim: Vector3, vel_sim: Vector3 = Vector3.ZERO, kill_kind: String = "hull_shatter", target_id: String = "") -> void:
+	# Sprint 80 (ADR-074): Multi-stage ship breakup VFX (plasma flash, shockwave torus, 32 tumbling hull shards, audio)
+	_kill_breakup_count += 1
+	if not target_id.is_empty():
+		_destroyed_track_ids[target_id] = true
+	trigger_fx("ship_detonation")
+	var pos_g := Vector3(-pos_sim.y, pos_sim.z, -pos_sim.x)
+	var vel_g := Vector3(-vel_sim.y, vel_sim.z, -vel_sim.x)
+	var rel := pos_g - _last_pose_position
+	if rel.length() < 0.01:
+		rel = Vector3(0.0, 0.0, -140.0)
+	var d_scale := clampf(rel.length() / 320.0, 1.0, 4.2)
+	var core_col := Color("a6f2ff") if kill_kind == "reactor_breach" else (Color("ff9e44") if kill_kind == "mobility_kill" else Color("ffb86b"))
+	var ring_col := Color(0.58, 0.94, 1.0, 0.92) if kill_kind == "reactor_breach" else Color(1.0, 0.62, 0.28, 0.90)
+	_spawn_world_burst(rel, core_col, 28.0 * d_scale, 0.78)
+	_spawn_world_burst(rel, Color("ff6c36"), 46.0 * d_scale, 1.28)
+	if _kill_flash_light != null:
+		_kill_flash_light.position = rel
+		_kill_flash_light.light_color = core_col
+		_kill_flash_light.omni_range = 240.0 * d_scale
+		_kill_flash_light.light_energy = 24.0
+		_kill_flash_light.visible = true
+		_kill_flash_age = 0.0
+	if _shockwave_ring != null and _shockwave_mat != null:
+		_shockwave_ring.position = rel
+		var look_target := Vector3.ZERO
+		if rel.length() > 1.0:
+			var n := (look_target - rel).normalized()
+			var up := Vector3.UP if absf(n.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+			_shockwave_ring.look_at_from_position(rel, look_target, up)
+			_shockwave_ring.rotate_object_local(Vector3.RIGHT, PI * 0.5 + 0.28)
+		_shockwave_mat.albedo_color = ring_col
+		_shockwave_dur = 1.05
+		_shockwave_max_scale = 58.0 * d_scale
+		_shockwave_age = 0.0
+		_shockwave_ring.scale = Vector3.ONE * 2.4
+		_shockwave_ring.visible = true
+	if _debris_multimesh != null and _debris_multimesh.multimesh != null:
+		var mm := _debris_multimesh.multimesh
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 8000 + _kill_breakup_count * 131
+		_debris_chunks.clear()
+		var shard_boost := clampf(d_scale * 0.65, 1.0, 2.5)
+		for i in range(mm.instance_count):
+			var dir := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
+			if dir.length_squared() < 0.01:
+				dir = Vector3.UP
+			dir = dir.normalized()
+			var spd := rng.randf_range(44.0, 118.0) * clampf(d_scale * 0.65, 1.0, 2.4)
+			var c_pos := rel + dir * rng.randf_range(4.0, 16.0)
+			var c_vel := vel_g * 0.35 + dir * spd
+			var c_rot := Vector3(rng.randf_range(0.0, TAU), rng.randf_range(0.0, TAU), rng.randf_range(0.0, TAU))
+			var c_spin := Vector3(rng.randf_range(-4.8, 4.8), rng.randf_range(-4.8, 4.8), rng.randf_range(-4.8, 4.8))
+			var c_scale := Vector3(rng.randf_range(1.1, 3.0), rng.randf_range(0.55, 1.5), rng.randf_range(1.4, 3.8)) * shard_boost
+			_debris_chunks.push_back({
+				"pos": c_pos, "vel": c_vel, "rot": c_rot, "spin": c_spin, "scale": c_scale,
+			})
+			mm.set_instance_transform(i, Transform3D(Basis.from_euler(c_rot).scaled(c_scale), c_pos))
+		_debris_age = 0.0
+		_debris_dur = 5.0
+		_debris_multimesh.visible = true
 
 
 func _spawn_world_burst(world_offset: Vector3, col: Color, max_scale: float = 18.0, duration: float = 0.55) -> void:
@@ -1708,22 +1857,78 @@ func _make_ship_and_contact() -> void:
 		_rcs_jets[rk] = rmi
 
 	var fx_mesh := CylinderMesh.new()
-	fx_mesh.top_radius = 0.08
-	fx_mesh.bottom_radius = 0.24
-	fx_mesh.height = 18.0
+	fx_mesh.top_radius = 0.07
+	fx_mesh.bottom_radius = 0.26
+	fx_mesh.height = 28.0
 	_fx_mat = StandardMaterial3D.new()
-	_fx_mat.albedo_color = Color("fff1b9")
+	_fx_mat.albedo_color = Color(0.78, 0.96, 1.0, 0.92)
+	_fx_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_fx_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_fx_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_fx_beam = MeshInstance3D.new()
 	_fx_beam.mesh = fx_mesh
 	_fx_beam.rotation.x = PI / 2.0
-	_fx_beam.position = Vector3(0.0, -0.35, -10.5)
+	_fx_beam.position = Vector3(0.0, -0.32, -15.5)
 	_fx_beam.material_override = _fx_mat
 	_fx_beam.visible = false
 	if _camera != null:
 		_camera.add_child(_fx_beam)
 	else:
 		add_child(_fx_beam)
+
+	_muzzle_flash_light = OmniLight3D.new()
+	_muzzle_flash_light.position = Vector3(0.0, -0.32, -3.2)
+	_muzzle_flash_light.light_color = Color("b6f3ff")
+	_muzzle_flash_light.omni_range = 28.0
+	_muzzle_flash_light.light_energy = 0.0
+	_muzzle_flash_light.visible = false
+	if _camera != null:
+		_camera.add_child(_muzzle_flash_light)
+	else:
+		add_child(_muzzle_flash_light)
+
+	_kill_flash_light = OmniLight3D.new()
+	_kill_flash_light.light_color = Color("ff9e4a")
+	_kill_flash_light.omni_range = 240.0
+	_kill_flash_light.light_energy = 0.0
+	_kill_flash_light.visible = false
+	add_child(_kill_flash_light)
+
+	var sw_torus := TorusMesh.new()
+	sw_torus.inner_radius = 0.87
+	sw_torus.outer_radius = 1.0
+	sw_torus.rings = 64
+	sw_torus.ring_segments = 12
+	_shockwave_mat = StandardMaterial3D.new()
+	_shockwave_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shockwave_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shockwave_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_shockwave_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_shockwave_mat.albedo_color = Color(1.0, 0.72, 0.35, 0.0)
+	_shockwave_ring = MeshInstance3D.new()
+	_shockwave_ring.mesh = sw_torus
+	_shockwave_ring.material_override = _shockwave_mat
+	_shockwave_ring.visible = false
+	add_child(_shockwave_ring)
+
+	var deb_box := BoxMesh.new()
+	deb_box.size = Vector3(1.5, 0.65, 2.4)
+	var deb_mat := StandardMaterial3D.new()
+	deb_mat.albedo_color = Color("523a32")
+	deb_mat.metallic = 0.65
+	deb_mat.roughness = 0.42
+	deb_mat.emission_enabled = true
+	deb_mat.emission = Color("ff8038")
+	deb_mat.emission_energy_multiplier = 2.65
+	deb_box.material = deb_mat
+	var deb_mm := MultiMesh.new()
+	deb_mm.transform_format = MultiMesh.TRANSFORM_3D
+	deb_mm.mesh = deb_box
+	deb_mm.instance_count = 32
+	_debris_multimesh = MultiMeshInstance3D.new()
+	_debris_multimesh.multimesh = deb_mm
+	_debris_multimesh.visible = false
+	add_child(_debris_multimesh)
 
 	var target := BoxMesh.new()
 	target.size = Vector3(3.2, 2.2, 6.0)

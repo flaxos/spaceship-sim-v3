@@ -5,6 +5,8 @@ from .gravity import gravity_accel
 from .motion import ZERO, add, angle_between_vectors, bounded, clamp, norm, normalize, rotate, rotate_inv, scale, sub
 
 FIXED_BORE_CONE_RAD = 0.045  # ~2.58 deg hard-fixed forward nose cone (0 deg gimbal)
+PRECISION_BORE_CONE_RAD = 0.031416  # ~1.80 deg precision subsystem-aiming cone (ADR-074)
+PRECISION_DAMAGE_MULT = 1.35  # +35% component damage on precision subsystem hits
 RAILGUN_SLUG_SPEED_MPS = 6000.0
 
 
@@ -23,8 +25,8 @@ def ballistic_lead_position(ship_pos, ship_vel, target_pos, target_vel=ZERO, slu
     return est_pos
 
 
-def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=(), gimbal_deg=0.0):
-    """Return (target_id, err_rad, err_deg, aligned) with ballistic lead strictly against public sensor tracks."""
+def forward_boresight_solution(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=(), gimbal_deg=0.0):
+    """Return authoritative lead/precision solution dict against public sensor tracks (or None)."""
     tid = preferred_id if (preferred_id and preferred_id in tracks and not tracks[preferred_id].get("lost")) else None
     if tid is None:
         for cid, tr in tracks.items():
@@ -32,18 +34,41 @@ def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_S
                 tid = cid
                 break
     if tid is None:
-        return None, None, None, False
+        return None
     tr = tracks[tid]
-    if tr.get("position_m") is None:
-        return tid, None, None, False
+    if tr.get("position_m") is None or tr.get("bearing_only"):
+        return {"target_id": tid, "err_rad": None, "err_deg": None, "aligned": False, "precision": False, "lead_pos_m": None, "tof_s": None}
     fwd = rotate(motion.q, (1.0, 0.0, 0.0))
     t_pos = tuple(tr["position_m"])
     t_vel = tuple(tr.get("velocity_mps") or ZERO)
     aim_pos = ballistic_lead_position(motion.position, motion.velocity, t_pos, t_vel, lead_speed, gravity_sources=gravity_sources)
     rel = sub(aim_pos, motion.position)
+    dist = norm(rel)
+    t_flight = clamp(dist / max(1.0, float(lead_speed)), 0.0, 4.0)
     err_rad = angle_between_vectors(fwd, rel)
-    cone_rad = max(FIXED_BORE_CONE_RAD, math.radians(float(gimbal_deg))) if float(gimbal_deg) > 0.0 else FIXED_BORE_CONE_RAD
-    return tid, err_rad, round(math.degrees(err_rad), 2), err_rad <= cone_rad
+    g_deg = float(gimbal_deg)
+    cone_rad = max(FIXED_BORE_CONE_RAD, math.radians(g_deg)) if g_deg > 0.0 else FIXED_BORE_CONE_RAD
+    prec_rad = max(PRECISION_BORE_CONE_RAD, math.radians(g_deg)) if g_deg > 0.0 else PRECISION_BORE_CONE_RAD
+    return {
+        "target_id": tid,
+        "err_rad": err_rad,
+        "err_deg": round(math.degrees(err_rad), 2),
+        "aligned": err_rad <= cone_rad,
+        "precision": err_rad <= prec_rad,
+        "lead_pos_m": [round(float(x), 2) for x in aim_pos],
+        "tof_s": round(float(t_flight), 2),
+    }
+
+
+def forward_boresight(motion, tracks, preferred_id=None, *, lead_speed=RAILGUN_SLUG_SPEED_MPS, gravity_sources=(), gimbal_deg=0.0):
+    """Return (target_id, err_rad, err_deg, aligned) with ballistic lead strictly against public sensor tracks."""
+    sol = forward_boresight_solution(
+        motion, tracks, preferred_id, lead_speed=lead_speed,
+        gravity_sources=gravity_sources, gimbal_deg=gimbal_deg,
+    )
+    if sol is None:
+        return None, None, None, False
+    return sol["target_id"], sol["err_rad"], sol["err_deg"], sol["aligned"]
 
 VALID_POLICIES = frozenset({
     "SILENT_COAST",
