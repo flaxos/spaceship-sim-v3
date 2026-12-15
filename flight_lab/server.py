@@ -21,6 +21,7 @@ from .wire import (
     FrameError,
     KEYFRAME_INTERVAL,
     LineBuffer,
+    MAX_LINE_BYTES,
     V3_STATIC_SCENARIO_KEYS,
     V3_STATIC_SHIP_KEYS,
     VERSION,
@@ -444,26 +445,26 @@ class FlightServer:
         wire_target = strip_static_snapshot(view, self.static_meta)
         wire_target["v"] = self.version
         key_rec = make_v3_keyframe(wire_target)
-        key_bytes = send_frame(key_rec)
+        key_raw_len = len(json.dumps(key_rec, allow_nan=False, separators=(",", ":")).encode("utf-8")) + 1
         full_len = len(json.dumps(view, separators=(",", ":"), allow_nan=False).encode("utf-8")) + 1
         force_key = (
             base_snap is None
             or base_snap.get("ship_id") != wire_target.get("ship_id")
             or base_snap.get("sector_id") != wire_target.get("sector_id")
             or base_snap.get("loadout_id") != wire_target.get("loadout_id")
-            or peer.deltas_since_keyframe >= KEYFRAME_INTERVAL
+            or (peer.deltas_since_keyframe >= KEYFRAME_INTERVAL and key_raw_len <= MAX_LINE_BYTES)
         )
         if not force_key:
             delta_rec = make_v3_delta(base_snap, wire_target)
             delta_bytes = send_frame(delta_rec)
-            if len(delta_bytes) < len(key_bytes):
+            if len(delta_bytes) < key_raw_len or key_raw_len > MAX_LINE_BYTES:
                 rec, data, is_delta = delta_rec, delta_bytes, True
                 peer.deltas_since_keyframe += 1
             else:
-                rec, data, is_delta = key_rec, key_bytes, False
+                rec, data, is_delta = key_rec, send_frame(key_rec), False
                 peer.deltas_since_keyframe = 0
         else:
-            rec, data, is_delta = key_rec, key_bytes, False
+            rec, data, is_delta = key_rec, send_frame(key_rec), False
             peer.deltas_since_keyframe = 0
 
         self._wire_metrics.add_wire(len(data), full_len, is_delta=is_delta)

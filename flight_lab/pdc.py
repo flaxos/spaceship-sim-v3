@@ -234,11 +234,13 @@ class PdcBattery:
         damage: float = 0.0,
         target_subsystem: str | None = None,
         max_rad: float = 0.007,
+        muzzle_offset_m: float = 16.0,
     ) -> None:
+        base_off = max(12.0, float(muzzle_offset_m)) if kind == "pdc_tracer" else max(4.0, min(14.0, float(muzzle_offset_m) * 0.5))
         for idx in range(count):
             t_dir = _apply_flak_jitter(aim_world, seed, tick, shot_seq * 7 + idx, max_rad=max_rad)
-            # Slight staggered offset along tracer vector so the 3 rounds read as a crisp rotary stream
-            pos = add(motion.position, scale(t_dir, 4.0 + idx * 14.0))
+            # Clear 1:1 hull geometry cleanly so tracer streams never spawn inside cockpit glass
+            pos = add(motion.position, scale(t_dir, base_off + idx * 14.0))
             spawned_projectiles.append({
                 "kind": kind,
                 "owner_ship": ship_id,
@@ -269,6 +271,7 @@ class PdcBattery:
         gravity_sources=(),
         projectiles=(),
         jammed: bool = False,
+        muzzle_offset_m: float = 16.0,
     ) -> tuple[list[dict], list[dict]]:
         events: list[dict] = []
         spawned_projectiles: list[dict] = []
@@ -355,6 +358,7 @@ class PdcBattery:
                         spawned_projectiles, motion, aim_world,
                         ship_id=ship_id, faction=faction, seed=seed, tick=tick,
                         shot_seq=policy.shots_fired, count=3, kind="pdc_tracer", ttl=12, max_rad=0.008,
+                        muzzle_offset_m=muzzle_offset_m,
                     )
                     prob = round(min(0.96, self.compute_intercept_prob(motion, tgt, jammed=jammed) + 0.12), 2)
                     self.last_intercept_prob = prob
@@ -431,6 +435,7 @@ class PdcBattery:
                         damage=0.14 if tid is not None else 0.0,
                         target_subsystem=(target_subsystem or "radiators") if tid is not None else None,
                         max_rad=0.008,
+                        muzzle_offset_m=muzzle_offset_m,
                     )
                     self.last_status = "pdc_strafe" if tid is not None else "pdc_manual_burst"
                     events.append({"reason": "pdc_manual_burst", "target_id": tid, "mount_id": turret.mount_id, "mode": "strafe" if tid else "curtain"})
@@ -511,6 +516,7 @@ class PdcBattery:
                             spawned_projectiles, motion, aim_world,
                             ship_id=ship_id, faction=faction, seed=seed, tick=tick,
                             shot_seq=policy.shots_fired, count=3, kind="pdc_tracer", ttl=12, max_rad=0.006,
+                            muzzle_offset_m=muzzle_offset_m,
                         )
                         hit = True if hp <= 1 else (_pdc_hit_roll(seed, tick, policy.shots_fired, str(threat["id"])) <= prob)
                         if hit:

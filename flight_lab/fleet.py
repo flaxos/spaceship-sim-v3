@@ -21,6 +21,7 @@ from .policy import (
     forward_boresight,
     forward_boresight_solution,
 )
+from .scale_registry import hull_geometry
 from .sector import SectorController
 from .sensors import VALID_IFF_MODES, SensorSuite, ship_emission
 from .shipos import HELP_TEXT, format_status
@@ -1625,12 +1626,14 @@ class ShipActor:
         hostile_jamming = any(
             tr.get("jammed") for tr in self.tracks.values() if tr.get("hostile") and not tr.get("lost")
         )
+        hull_len_m = float(hull_geometry(self.systems.hull_id)["dimensions_m"][0])
         pdc_events, pdc_projectiles = self.pdc.step(
             DT, tick, self.motion, self.systems, self.subsystems, self.policy,
             self.tracks, self.salvos, ship_id=self.ship_id, faction=self.faction,
             seed=self.seed, target_subsystem=self.target_subsystem,
             gravity_sources=world.gravity_sources, projectiles=world.projectiles,
             jammed=hostile_jamming,
+            muzzle_offset_m=round(hull_len_m * 0.44, 1),
         )
         if self.policy.policy == "SILENT_COAST":
             if self.systems.physics_model == "expanse_v1" and self.systems.radiator_deployed:
@@ -1866,28 +1869,31 @@ class ShipActor:
         if drop_reason:
             events.append(self.event(tick, "cruise_changed", extra={"cruise_rate": 1, "detail": drop_reason}))
 
-    def _visible_projectiles(self, projectiles):
+    def _iter_visible_projectiles(self, projectiles, limit=24):
         max_vis = max(6500.0, 4500.0 * (3.0 if self.sensors.mode == "ACTIVE" else 1.0) * max(0.2, self.sensors.health))
-        out = []
+        vis = []
         for p in projectiles:
             if not p.get("active", True):
                 continue
-            if p.get("owner_ship") == self.ship_id:
-                out.append(list(p["position_m"]))
-            elif self.systems.sensors_online and norm(sub(tuple(p["position_m"]), self.motion.position)) <= max_vis:
-                out.append(list(p["position_m"]))
-        return out
+            d_sq = norm(sub(tuple(p["position_m"]), self.motion.position))
+            if p.get("owner_ship") == self.ship_id or (self.systems.sensors_online and d_sq <= max_vis):
+                vis.append((d_sq, p))
+        if len(vis) > limit:
+            vis.sort(key=lambda item: item[0])
+            vis = vis[:limit]
+        return [item[1] for item in vis]
+
+    def _visible_projectiles(self, projectiles):
+        return [[round(float(x), 1) for x in p["position_m"]] for p in self._iter_visible_projectiles(projectiles)]
 
     def _visible_projectile_kinds(self, projectiles):
-        max_vis = max(6500.0, 4500.0 * (3.0 if self.sensors.mode == "ACTIVE" else 1.0) * max(0.2, self.sensors.health))
+        return [str(p.get("kind", "slug")) for p in self._iter_visible_projectiles(projectiles)]
+
+    def _visible_projectile_dirs(self, projectiles):
         out = []
-        for p in projectiles:
-            if not p.get("active", True):
-                continue
-            if p.get("owner_ship") == self.ship_id:
-                out.append(str(p.get("kind", "slug")))
-            elif self.systems.sensors_online and norm(sub(tuple(p["position_m"]), self.motion.position)) <= max_vis:
-                out.append(str(p.get("kind", "slug")))
+        for p in self._iter_visible_projectiles(projectiles):
+            d = normalize(tuple(p.get("velocity_mps") or (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+            out.append([round(float(x), 2) for x in d])
         return out
 
     def _visible_cms(self, countermeasures):
@@ -1897,17 +1903,44 @@ class ShipActor:
             if not cm.get("active", True):
                 continue
             if cm.get("owner_ship") == self.ship_id or (self.systems.sensors_online and norm(sub(tuple(cm["position_m"]), self.motion.position)) <= max_vis):
-                out.append(list(cm["position_m"]))
+                out.append([round(float(x), 1) for x in cm["position_m"]])
+                if len(out) >= 16:
+                    break
         return out
 
-    def _visible_salvos(self, world):
+    def _iter_visible_salvos(self, world, limit=16):
         max_vis = max(6500.0, 4500.0 * (3.0 if self.sensors.mode == "ACTIVE" else 1.0) * max(0.2, self.sensors.health))
-        out = [list(s["position_m"]) for s in self.salvos if s.get("active", True)]
+        # Incoming threats to this ship come first so indices match threats[] ordering.
+        vis = [s for s in self.salvos if s.get("active", True)]
+        if len(vis) >= limit:
+            return vis[:limit]
+        for other_id, other_ship in getattr(world, "ships", {}).items():
+            if other_id == self.ship_id:
+                continue
+            for s in other_ship.salvos:
+                if not s.get("active", True):
+                    continue
+                if s.get("owner_ship") == self.ship_id or (self.systems.sensors_online and norm(sub(tuple(s["position_m"]), self.motion.position)) <= max_vis):
+                    vis.append(s)
+                    if len(vis) >= limit:
+                        return vis
         for s in world.outbound_salvos:
             if not s.get("active", True):
                 continue
             if s.get("owner_ship") == self.ship_id or (self.systems.sensors_online and norm(sub(tuple(s["position_m"]), self.motion.position)) <= max_vis):
-                out.append(list(s["position_m"]))
+                vis.append(s)
+                if len(vis) >= limit:
+                    return vis
+        return vis
+
+    def _visible_salvos(self, world):
+        return [[round(float(x), 1) for x in s["position_m"]] for s in self._iter_visible_salvos(world)]
+
+    def _visible_salvo_dirs(self, world):
+        out = []
+        for s in self._iter_visible_salvos(world):
+            d = normalize(tuple(s.get("velocity_mps") or (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+            out.append([round(float(x), 2) for x in d])
         return out
 
     def _incoming_threats(self):
@@ -2102,6 +2135,12 @@ class ShipActor:
         threats = self._incoming_threats()
         if threats:
             snap["threats"] = threats
+        proj_dirs = self._visible_projectile_dirs(world.projectiles)
+        if proj_dirs:
+            snap["projectile_dirs"] = proj_dirs
+        salvo_dirs = self._visible_salvo_dirs(world)
+        if salvo_dirs:
+            snap["salvo_dirs"] = salvo_dirs
         if self.fc_target_id is not None or self.fc_state != "IDLE" or self.salvo_queue:
             snap["fire_control"] = {
                 "target_id": self.fc_target_id,

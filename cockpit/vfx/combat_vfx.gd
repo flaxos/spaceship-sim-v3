@@ -1,6 +1,8 @@
 extends Node3D
-## Sprint 38 (ADR-042): Soft radial billboard GPU particle VFX coordinator
-## (oriented cold-gas RCS plumes, 40mm PDC muzzle/flak, railgun EM arc & spall, torpedo flares, breach ice vent).
+## Sprint 38 & Sprint 83 (ADR-042 / ADR-077): Soft radial billboard GPU particle VFX coordinator
+## scaled natively to 1:1 28-108 m ship dimensions & mounted at exact hull bow/dorsal/stern offsets.
+
+const ScaleRegistry = preload("res://scale_registry.gd")
 
 var rcs_emitter: GPUParticles3D
 var pdc_emitter: GPUParticles3D
@@ -19,12 +21,13 @@ var _particle_shader: Shader
 
 func _ready() -> void:
 	_particle_shader = load("res://shaders/vfx_particle.gdshader")
-	rcs_emitter = _make_emitter(48, 0.42, false, Color("9ce8f5"), 4.2, 0.14, 1.8)
-	pdc_emitter = _make_emitter(64, 0.32, true, Color("ffb86b"), 11.5, 0.16, 3.2)
-	rail_emitter = _make_emitter(56, 0.26, true, Color("c8f4ff"), 18.0, 0.22, 4.4)
-	spall_emitter = _make_emitter(48, 0.55, true, Color("ff9440"), 9.2, 0.14, 3.8)
-	torp_emitter = _make_emitter(44, 0.52, false, Color("ffaa5c"), 6.8, 0.20, 2.8)
-	breach_emitter = _make_emitter(56, 0.72, false, Color("84d8ff"), 4.8, 0.18, 2.2)
+	# 1:1 readable particle quad sizes (0.55..1.25 m) and ejection speeds for 28..108 m ships
+	rcs_emitter = _make_emitter(48, 0.45, false, Color("9ce8f5"), 12.0, 0.55, 1.9)
+	pdc_emitter = _make_emitter(64, 0.34, true, Color("ffb86b"), 28.0, 0.68, 3.4)
+	rail_emitter = _make_emitter(56, 0.28, true, Color("c8f4ff"), 48.0, 1.15, 4.8)
+	spall_emitter = _make_emitter(48, 0.60, true, Color("ff9440"), 26.0, 0.95, 4.0)
+	torp_emitter = _make_emitter(44, 0.56, false, Color("ffaa5c"), 18.0, 0.85, 3.0)
+	breach_emitter = _make_emitter(56, 0.78, false, Color("84d8ff"), 14.0, 0.80, 2.4)
 
 
 func _make_emitter(count: int, lifetime_s: float, one_shot: bool, color: Color, speed: float,
@@ -75,6 +78,18 @@ func _make_emitter(count: int, lifetime_s: float, one_shot: bool, color: Color, 
 	return gp
 
 
+func reset_vfx() -> void:
+	last_event = ""
+	active_rcs = false
+	active_torp = false
+	active_breach = false
+	for gp in [rcs_emitter, pdc_emitter, rail_emitter, spall_emitter, torp_emitter, breach_emitter]:
+		if gp != null:
+			(gp as GPUParticles3D).emitting = false
+			(gp as GPUParticles3D).restart()
+			(gp as GPUParticles3D).emitting = false
+
+
 func trigger_fx(reason: String) -> void:
 	last_event = reason
 	match reason:
@@ -109,6 +124,25 @@ func trigger_fx(reason: String) -> void:
 func update_vfx(snapshot: Dictionary, pose: Dictionary) -> void:
 	if not pose.is_empty():
 		quaternion = pose.get("orientation", Quaternion.IDENTITY)
+		if pose.has("ship_origin"):
+			position = pose.get("ship_origin", Vector3.ZERO)
+
+	var hid := str(snapshot.get("hull_id", "lab_courier"))
+	var hspec := ScaleRegistry.hull_spec(hid)
+	var h_len := float(hspec.length_m)
+	var h_ht := float(hspec.height_m)
+	if rail_emitter != null:
+		rail_emitter.position = Vector3(0.0, -h_ht * 0.08, -h_len * 0.48)
+	if pdc_emitter != null:
+		pdc_emitter.position = Vector3(0.0, h_ht * 0.36, -h_len * 0.24)
+	if torp_emitter != null:
+		torp_emitter.position = Vector3(0.0, -h_ht * 0.22, -h_len * 0.12)
+	if rcs_emitter != null:
+		rcs_emitter.position = Vector3(0.0, 0.0, -h_len * 0.28)
+	if spall_emitter != null:
+		spall_emitter.position = Vector3(0.0, 0.0, -h_len * 0.15)
+	if breach_emitter != null:
+		breach_emitter.position = Vector3(0.0, 0.0, h_len * 0.12)
 
 	var rcs: Array = snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
 	var rcs_mag := 0.0

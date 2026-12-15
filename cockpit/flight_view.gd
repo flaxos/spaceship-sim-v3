@@ -119,6 +119,8 @@ var _salvo_out_mat: StandardMaterial3D
 var _cm_meshes: Array[MeshInstance3D] = []
 var _burst_fx: Array[Dictionary] = []
 var _prev_threat_positions: Dictionary = {}
+var _prev_proj_positions: Array[Vector3] = []
+var _prev_salvo_positions: Array[Vector3] = []
 var _active_burst_count := 0
 var _stars: MeshInstance3D
 var _player: AudioStreamPlayer
@@ -146,6 +148,7 @@ var _debris_dur := 5.0
 var _destroyed_track_ids: Dictionary = {}
 var _last_pose_position := Vector3.ZERO
 var _kill_breakup_count := 0
+var _last_vfx_tick := -1
 var ghost_hints_enabled := true
 var _ghost_mesh: ImmediateMesh
 var _ghost_lines: MeshInstance3D
@@ -396,6 +399,11 @@ func _process(delta: float) -> void:
 
 
 func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> void:
+	var snap_tick := int(snapshot.get("tick", -1))
+	if snap_tick >= 0:
+		if _last_vfx_tick >= 0 and snap_tick < _last_vfx_tick:
+			clear_transient_fx()
+		_last_vfx_tick = snap_tick
 	if not pose.is_empty():
 		_last_pose_position = pose.position
 		var hid := str(snapshot.get("hull_id", "lab_courier"))
@@ -518,8 +526,27 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_contact_marker(pose, snapshot)
 		_update_projectiles(pose, snapshot)
 		_update_shakedown_ghosts(pose, snapshot)
+		var ship_ori: Quaternion = pose.orientation
+		var eye_offset_g: Vector3 = hspec.bridge_eye_g
+		var ship_rel_origin: Vector3 = jitter
+		if _ship_rig != null and _ship_rig.visible:
+			ship_rel_origin = _ship_rig.position
+		elif in_cockpit_cam:
+			ship_rel_origin = jitter - (ship_ori * eye_offset_g)
+		if _fx_beam != null:
+			var beam_len := clampf(float(hspec.length_m) * 2.8, 96.0, 280.0)
+			var beam_mid_z := -(float(hspec.length_m) * 0.50 + beam_len * 0.50)
+			var beam_y := -float(hspec.height_m) * 0.06
+			_fx_beam.position = ship_rel_origin + (ship_ori * Vector3(0.0, beam_y, beam_mid_z))
+			_fx_beam.quaternion = ship_ori * Quaternion(Vector3.RIGHT, -PI * 0.5)
+			_fx_beam.scale = Vector3(1.0, beam_len, 1.0)
+		if _muzzle_flash_light != null:
+			_muzzle_flash_light.omni_range = clampf(float(hspec.length_m) * 1.15, 36.0, 128.0)
+			_muzzle_flash_light.position = ship_rel_origin + (ship_ori * Vector3(0.0, -float(hspec.height_m) * 0.06, -(float(hspec.length_m) * 0.52)))
 		if combat_vfx != null:
-			combat_vfx.update_vfx(snapshot, pose)
+			var vfx_pose := pose.duplicate()
+			vfx_pose["ship_origin"] = ship_rel_origin
+			combat_vfx.update_vfx(snapshot, vfx_pose)
 	if _fx_ticks > 0:
 		_fx_ticks -= 1
 	if _fx_beam != null:
@@ -562,6 +589,40 @@ func update_monitors(snapshot: Dictionary) -> void:
 	for vp in _monitor_viewports:
 		if vp != null:
 			vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func clear_transient_fx() -> void:
+	## Reset transient weapon/breakup/debris FX cleanly across scenario reset or switch.
+	_fx_ticks = 0
+	_recoil_kick = 0.0
+	_recoil_pitch = 0.0
+	_muzzle_flash_age = 1.0
+	_kill_flash_age = 2.0
+	_shockwave_age = _shockwave_dur
+	_debris_age = _debris_dur
+	_debris_chunks.clear()
+	_prev_threat_positions.clear()
+	_prev_proj_positions.clear()
+	_prev_salvo_positions.clear()
+	_destroyed_track_ids.clear()
+	if _fx_beam != null:
+		_fx_beam.visible = false
+	if _muzzle_flash_light != null:
+		_muzzle_flash_light.visible = false
+	if _kill_flash_light != null:
+		_kill_flash_light.visible = false
+	if _shockwave_ring != null:
+		_shockwave_ring.visible = false
+	if _debris_multimesh != null:
+		_debris_multimesh.visible = false
+	for b in _burst_fx:
+		b.age = float(b.duration)
+		var mesh_node: MeshInstance3D = b.mesh
+		if mesh_node != null:
+			mesh_node.visible = false
+	_active_burst_count = 0
+	if combat_vfx != null and combat_vfx.has_method("reset_vfx"):
+		combat_vfx.reset_vfx()
 
 
 func trigger_fx(reason: String) -> void:
@@ -1075,7 +1136,9 @@ func _update_tether_beam(pose: Dictionary, snapshot: Dictionary) -> void:
 	var mid := winch_g + rel * 0.5
 	var dir := rel / length
 	var q_tether := Quaternion.IDENTITY if dir.y > 0.999 else (Quaternion(Vector3.RIGHT, PI) if dir.y < -0.999 else Quaternion(Vector3.UP, dir))
-	_tether_beam.transform = Transform3D(Basis(q_tether).scaled(Vector3(1.8, length, 1.8)), mid)
+	_tether_beam.position = mid
+	_tether_beam.quaternion = q_tether
+	_tether_beam.scale = Vector3(1.8, length, 1.8)
 	var ratio := clampf(float(snapshot.get("tether_tension_n", 0.0)) / maxf(1.0, float(snapshot.get("tether_max_n", 450.0))), 0.0, 1.0)
 	if _tether_mat != null:
 		_tether_mat.albedo_color = Color("8de4dd").lerp(Color("fd826b"), ratio)
@@ -1271,27 +1334,55 @@ func _spawn_world_burst(world_offset: Vector3, col: Color, max_scale: float = 18
 func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 	var projs: Array = snapshot.get("projectiles", [])
 	var kinds: Array = snapshot.get("projectile_kinds", [])
+	var pdirs: Array = snapshot.get("projectile_dirs", [])
+	var hid := str(snapshot.get("hull_id", "lab_courier"))
+	var h_len := float(ScaleRegistry.hull_spec(hid).length_m)
+	var ship_rel: Vector3 = _ship_rig.position if (_ship_rig != null and _ship_rig.visible) else Vector3.ZERO
+	var default_fwd: Vector3 = ((pose.orientation as Quaternion) * Vector3.FORWARD).normalized()
+	var next_proj_pos: Array[Vector3] = []
 	for i in range(_proj_meshes.size()):
 		var mi := _proj_meshes[i]
 		if i < projs.size() and projs[i] is Array and projs[i].size() == 3:
 			var pr: Array = projs[i]
 			var p_g := Vector3(-float(pr[1]), float(pr[2]), -float(pr[0]))
-			mi.position = p_g - pose.position
+			var dir_g := default_fwd
+			if i < pdirs.size() and pdirs[i] is Array and (pdirs[i] as Array).size() == 3:
+				var pd: Array = pdirs[i]
+				var dv := Vector3(-float(pd[1]), float(pd[2]), -float(pd[0]))
+				if dv.length_squared() > 0.001:
+					dir_g = dv.normalized()
+			elif i < _prev_proj_positions.size():
+				var delta_v := p_g - _prev_proj_positions[i]
+				if delta_v.length_squared() > 0.05:
+					dir_g = delta_v.normalized()
+			next_proj_pos.push_back(p_g)
+			var rel_pos: Vector3 = p_g - (pose.position as Vector3)
+			# Offset CoM-spawned ordnance cleanly ahead of the 1:1 bow railgun muzzle on frame 0
+			if (rel_pos - ship_rel).length() < 4.5:
+				rel_pos += dir_g * (h_len * 0.50)
+			var dist_m := rel_pos.length()
+			var w_boost := clampf(1.0 + dist_m / 1150.0, 1.0, 3.8)
 			var pkind := str(kinds[i]) if i < kinds.size() else "slug"
+			var sc := Vector3(0.46 * w_boost, 0.46 * w_boost, clampf(16.0 + maxf(0.0, dist_m - 250.0) * 0.011, 16.0, 52.0))
 			if pkind == "rocket":
 				mi.material_override = _proj_rocket_mat if _proj_rocket_mat != null else _proj_slug_mat
-				mi.scale = Vector3(0.75, 0.75, 2.2)
+				var rkt_z := 2.2 + maxf(0.0, dist_m - 900.0) * 0.0055
+				sc = Vector3(0.75 * w_boost, 0.75 * w_boost, clampf(rkt_z, 2.2, 18.0))
 			elif pkind in ["pdc_tracer", "pdc_round"]:
 				mi.material_override = _proj_pdc_mat if _proj_pdc_mat != null else _proj_slug_mat
-				mi.scale = Vector3(0.42, 0.42, 2.25)
+				sc = Vector3(0.36 * w_boost, 0.36 * w_boost, clampf(10.0 + maxf(0.0, dist_m - 250.0) * 0.008, 10.0, 32.0))
 			else:
 				if _proj_slug_mat != null:
 					mi.material_override = _proj_slug_mat
-				mi.scale = Vector3(0.55, 0.55, 3.0)
+			var up_ref := Vector3.UP if absf(dir_g.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+			mi.look_at_from_position(rel_pos, rel_pos + dir_g, up_ref)
+			mi.scale = sc
 			mi.visible = true
 		else:
 			mi.visible = false
+	_prev_proj_positions = next_proj_pos
 	var salvos: Array = snapshot.get("salvos", [])
+	var sdirs: Array = snapshot.get("salvo_dirs", [])
 	var th_v: Variant = snapshot.get("threats")
 	var th_arr: Array = th_v if th_v is Array else []
 	var in_count: int = th_arr.size()
@@ -1309,23 +1400,40 @@ func _update_projectiles(pose: Dictionary, snapshot: Dictionary) -> void:
 			var rel_off: Vector3 = old_g - pose_pos
 			if rel_off.length() <= 1450.0:
 				var is_hit: bool = rel_off.length() <= 85.0
-				_spawn_world_burst(rel_off, Color("ff5c4a") if is_hit else Color("8de4dd"), 24.0 if is_hit else 16.0, 0.65 if is_hit else 0.45)
+				_spawn_world_burst(rel_off, Color("ff5c4a") if is_hit else Color("8de4dd"), 28.0 if is_hit else 18.0, 0.68 if is_hit else 0.48)
 	_prev_threat_positions = cur_threats
+	var next_salvo_pos: Array[Vector3] = []
 	for i in range(_salvo_meshes.size()):
 		var sm := _salvo_meshes[i]
 		if i < salvos.size() and salvos[i] is Array and salvos[i].size() == 3:
 			var sr: Array = salvos[i]
 			var s_g := Vector3(-float(sr[1]), float(sr[2]), -float(sr[0]))
-			sm.position = s_g - pose.position
+			var sdir_g := default_fwd
+			if i < sdirs.size() and sdirs[i] is Array and (sdirs[i] as Array).size() == 3:
+				var sd: Array = sdirs[i]
+				var sv := Vector3(-float(sd[1]), float(sd[2]), -float(sd[0]))
+				if sv.length_squared() > 0.001:
+					sdir_g = sv.normalized()
+			elif i < _prev_salvo_positions.size():
+				var sdelta := s_g - _prev_salvo_positions[i]
+				if sdelta.length_squared() > 0.05:
+					sdir_g = sdelta.normalized()
+			next_salvo_pos.push_back(s_g)
+			var srel := s_g - pose_pos
+			var sdist := srel.length()
+			var sw_boost := clampf(1.0 + sdist / 1200.0, 1.0, 3.6)
+			var s_up := Vector3.UP if absf(sdir_g.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+			sm.look_at_from_position(srel, srel + sdir_g, s_up)
 			if i < in_count and _salvo_in_mat != null:
 				sm.material_override = _salvo_in_mat
-				sm.scale = Vector3.ONE * 1.45
+				sm.scale = Vector3(0.85 * sw_boost, 0.85 * sw_boost, clampf(8.5 + sdist * 0.007, 8.5, 28.0))
 			elif _salvo_out_mat != null:
 				sm.material_override = _salvo_out_mat
-				sm.scale = Vector3.ONE * 1.15
+				sm.scale = Vector3(0.75 * sw_boost, 0.75 * sw_boost, clampf(7.5 + sdist * 0.006, 7.5, 24.0))
 			sm.visible = true
 		else:
 			sm.visible = false
+	_prev_salvo_positions = next_salvo_pos
 	var cms: Array = snapshot.get("countermeasures", [])
 	for i in range(_cm_meshes.size()):
 		var cm_m := _cm_meshes[i]
@@ -2090,35 +2198,29 @@ func _make_ship_and_contact() -> void:
 		_rcs_jets[rk] = rmi
 
 	var fx_mesh := CylinderMesh.new()
-	fx_mesh.top_radius = 0.07
-	fx_mesh.bottom_radius = 0.26
-	fx_mesh.height = 28.0
+	fx_mesh.top_radius = 0.09
+	fx_mesh.bottom_radius = 0.34
+	fx_mesh.height = 1.0
 	_fx_mat = StandardMaterial3D.new()
-	_fx_mat.albedo_color = Color(0.78, 0.96, 1.0, 0.92)
+	_fx_mat.albedo_color = Color(0.84, 1.25, 1.45, 0.92)
 	_fx_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_fx_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_fx_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_fx_beam = MeshInstance3D.new()
 	_fx_beam.mesh = fx_mesh
-	_fx_beam.rotation.x = PI / 2.0
-	_fx_beam.position = Vector3(0.0, -0.32, -15.5)
+	_fx_beam.rotation.x = -PI / 2.0
+	_fx_beam.position = Vector3(0.0, -0.32, -60.0)
 	_fx_beam.material_override = _fx_mat
 	_fx_beam.visible = false
-	if _camera != null:
-		_camera.add_child(_fx_beam)
-	else:
-		add_child(_fx_beam)
+	add_child(_fx_beam)
 
 	_muzzle_flash_light = OmniLight3D.new()
-	_muzzle_flash_light.position = Vector3(0.0, -0.32, -3.2)
+	_muzzle_flash_light.position = Vector3(0.0, -0.32, -24.0)
 	_muzzle_flash_light.light_color = Color("b6f3ff")
-	_muzzle_flash_light.omni_range = 28.0
+	_muzzle_flash_light.omni_range = 52.0
 	_muzzle_flash_light.light_energy = 0.0
 	_muzzle_flash_light.visible = false
-	if _camera != null:
-		_camera.add_child(_muzzle_flash_light)
-	else:
-		add_child(_muzzle_flash_light)
+	add_child(_muzzle_flash_light)
 
 	_kill_flash_light = OmniLight3D.new()
 	_kill_flash_light.light_color = Color("ff9e4a")
@@ -2175,13 +2277,13 @@ func _make_ship_and_contact() -> void:
 	add_child(_contact_marker)
 
 	_proj_slug_mat = StandardMaterial3D.new()
-	_proj_slug_mat.albedo_color = Color("b2f5ff")
+	_proj_slug_mat.albedo_color = Color(0.78, 1.38, 1.65, 1.0)
 	_proj_slug_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_proj_pdc_mat = StandardMaterial3D.new()
-	_proj_pdc_mat.albedo_color = Color("ffd470")
+	_proj_pdc_mat.albedo_color = Color(1.42, 1.08, 0.42, 1.0)
 	_proj_pdc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_proj_rocket_mat = StandardMaterial3D.new()
-	_proj_rocket_mat.albedo_color = Color("ff8c42")
+	_proj_rocket_mat.albedo_color = Color(1.50, 0.72, 0.28, 1.0)
 	_proj_rocket_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for _i in range(24):
 		var psph := SphereMesh.new()
@@ -2195,10 +2297,10 @@ func _make_ship_and_contact() -> void:
 		_proj_meshes.push_back(pmi)
 
 	_salvo_out_mat = StandardMaterial3D.new()
-	_salvo_out_mat.albedo_color = Color("ffb275")
+	_salvo_out_mat.albedo_color = Color(1.45, 0.92, 0.45, 1.0)
 	_salvo_out_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_salvo_in_mat = StandardMaterial3D.new()
-	_salvo_in_mat.albedo_color = Color("ff4e5b")
+	_salvo_in_mat.albedo_color = Color(1.65, 0.35, 0.42, 1.0)
 	_salvo_in_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for _i in range(16):
 		var sb := SphereMesh.new()
