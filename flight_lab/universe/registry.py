@@ -144,6 +144,9 @@ class UniverseRegistry:
     def records(self, *, kind: str | None = None, lifecycle: str | None = None) -> list[EntityRecord]:
         return [self._records[eid] for eid in self.ids(kind=kind, lifecycle=lifecycle)]
 
+    def all_records(self) -> list[EntityRecord]:
+        return self.records()
+
     def active_ships(self) -> list[EntityRecord]:
         return self.records(kind="SHIP", lifecycle="ACTIVE")
 

@@ -46,6 +46,9 @@ from .frames import (
     StateVector,
     rebase_for_float32_render,
 )
+from .importer import import_legacy_checkpoint
+from .migrations import SCHEMA_VERSION_LATEST, apply_migrations
+from .recovery import OutageRecoveryManager
 from .registry import (
     VALID_ENTITY_KINDS,
     VALID_ENTITY_LIFECYCLES,
@@ -57,6 +60,12 @@ from .runtime import (
     MANUAL_WATCHDOG_WALL_NS,
     VALID_UNIVERSE_LIFECYCLES,
     UniverseRuntime,
+)
+from .storage import (
+    DatabaseQuarantineError,
+    SingleWriterLockError,
+    StorageBudgetError,
+    UniverseStore,
 )
 
 __all__ = [

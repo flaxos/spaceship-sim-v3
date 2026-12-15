@@ -673,8 +673,9 @@ class UniverseRuntime:
         }
 
     def canonical_state_hash(self) -> str:
-        """Deterministic SHA-256 over canonical logical state (excluding volatile UTC wall strings)."""
+        """Deterministic SHA-256 over canonical logical state (excluding volatile UTC/host-shutdown fields)."""
         bundle = self.export_snapshot_bundle()
+        bundle["clean_shutdown"] = False
         bundle["clock"]["last_wall_utc"] = ""
         for entry in bundle["clock"].get("rate_history", ()):
             entry["wall_utc"] = ""

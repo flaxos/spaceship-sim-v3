@@ -1,0 +1,619 @@
+"""Durable single-writer SQLite WAL store, transactional commands, checkpoints & online backups (PU-03)."""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import uuid
+import zlib
+from typing import Any, Callable
+
+from ..fleet import ShipActor
+from .clock import default_utc_iso
+from .migrations import SCHEMA_VERSION_LATEST, apply_migrations, configure_connection
+from .runtime import UniverseRuntime
+
+
+class SingleWriterLockError(RuntimeError):
+    """Raised when a second writer attempts to acquire an already-locked universe database."""
+
+
+class StorageBudgetError(RuntimeError):
+    """Raised when disk free headroom falls below the safe minimum before writing."""
+
+
+class DatabaseQuarantineError(RuntimeError):
+    """Raised when DB integrity, migration checksum, payload hash, or catalogue hash fails validation."""
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+class UniverseStore:
+    """Single-writer durable SQLite WAL persistence engine for Persistent Universe (ADR-081)."""
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        min_free_bytes: int = 8 * 1024 * 1024,
+        read_only: bool = False,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.lock_path = Path(f"{self.db_path}.lock")
+        self.min_free_bytes = int(min_free_bytes)
+        self.read_only = bool(read_only)
+        self._lock_fd: int | None = None
+        self._conn: sqlite3.Connection | None = None
+        self._outbox_seq = 0
+        self.generation = 1
+        self._open()
+
+    def _check_disk_budget(self) -> None:
+        target = self.db_path.parent if self.db_path.parent.exists() else Path(".")
+        usage = shutil.disk_usage(target)
+        if usage.free < self.min_free_bytes:
+            raise StorageBudgetError(
+                f"insufficient_disk_headroom:free={usage.free}<min={self.min_free_bytes}"
+            )
+
+    def _acquire_writer_lock(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            raise SingleWriterLockError(f"universe_db_locked:{self.db_path}") from exc
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        self._lock_fd = fd
+
+    def _open(self) -> None:
+        if not self.read_only:
+            self._check_disk_budget()
+            self._acquire_writer_lock()
+        try:
+            if self.read_only:
+                uri = f"file:{self.db_path}?mode=ro"
+                conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON")
+            else:
+                conn = sqlite3.connect(str(self.db_path), isolation_level=None)
+                configure_connection(conn)
+            self._conn = conn
+            self._verify_integrity()
+            if not self.read_only:
+                apply_migrations(conn)
+        except Exception as exc:
+            self.close()
+            if isinstance(exc, (SingleWriterLockError, StorageBudgetError, DatabaseQuarantineError)):
+                raise
+            raise DatabaseQuarantineError(f"database_open_failed:{exc}") from exc
+
+    def _verify_integrity(self) -> None:
+        assert self._conn is not None
+        try:
+            rows = self._conn.execute("PRAGMA integrity_check").fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise DatabaseQuarantineError(f"sqlite_corrupt:{exc}") from exc
+        if not rows or any(str(r[0]).lower() != "ok" for r in rows):
+            raise DatabaseQuarantineError(f"integrity_check_failed:{[r[0] for r in rows]}")
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise RuntimeError("store_closed")
+        return self._conn
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+        if self._lock_fd is not None:
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self._lock_fd)
+            except OSError:
+                pass
+            self._lock_fd = None
+
+    def __enter__(self) -> "UniverseStore":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+    def save_runtime(
+        self,
+        runtime: UniverseRuntime,
+        *,
+        create_checkpoint: bool = True,
+        generation: int | None = None,
+        clean_shutdown: bool | None = None,
+        recovery_choice: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically persist the complete UniverseRuntime state and optional verified checkpoint."""
+        if self.read_only:
+            raise PermissionError("store_is_read_only")
+        self._check_disk_budget()
+        gen = int(generation if generation is not None else self.generation)
+        self.generation = gen
+        uid = runtime.universe_id
+        now_utc = runtime.utc_now_fn()
+        c_shut = int(runtime.clean_shutdown if clean_shutdown is None else bool(clean_shutdown))
+        runtime.clean_shutdown = bool(c_shut)
+
+        bundle = runtime.export_snapshot_bundle()
+        bundle["generation"] = gen
+        state_hash = runtime.canonical_state_hash()
+
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                """
+                INSERT INTO universes(
+                  universe_id, name, seed, catalogue_hash, model_version, ephemeris_epoch,
+                  sim_time_ns, tick_index, rate_num, rate_den, generation, epoch, revision,
+                  event_seq, lifecycle, last_wall_utc, clean_shutdown, clock_phase_json,
+                  rate_history_json, recovery_choice_json, config_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(universe_id) DO UPDATE SET
+                  name=excluded.name,
+                  catalogue_hash=excluded.catalogue_hash,
+                  model_version=excluded.model_version,
+                  sim_time_ns=excluded.sim_time_ns,
+                  tick_index=excluded.tick_index,
+                  rate_num=excluded.rate_num,
+                  rate_den=excluded.rate_den,
+                  generation=excluded.generation,
+                  epoch=excluded.epoch,
+                  revision=excluded.revision,
+                  event_seq=excluded.event_seq,
+                  lifecycle=excluded.lifecycle,
+                  last_wall_utc=excluded.last_wall_utc,
+                  clean_shutdown=excluded.clean_shutdown,
+                  clock_phase_json=excluded.clock_phase_json,
+                  rate_history_json=excluded.rate_history_json,
+                  recovery_choice_json=excluded.recovery_choice_json,
+                  config_json=excluded.config_json
+                """,
+                (
+                    uid,
+                    runtime.name,
+                    int(runtime.seed),
+                    runtime.catalogue_hash,
+                    runtime.model_version,
+                    runtime.clock.ephemeris_epoch_utc,
+                    int(runtime.clock.sim_time_ns),
+                    int(runtime.clock.tick_index),
+                    int(runtime.clock.rate_num),
+                    int(runtime.clock.rate_den),
+                    gen,
+                    runtime.epoch,
+                    int(runtime.revision),
+                    int(runtime.event_seq),
+                    runtime.lifecycle,
+                    now_utc,
+                    c_shut,
+                    _canonical_json(runtime.clock.export_state()),
+                    _canonical_json(runtime.clock.rate_history),
+                    _canonical_json(recovery_choice or {}),
+                    _canonical_json(runtime.config),
+                ),
+            )
+
+            # Persist all entities, ships, kinematics & full ship_state with SHA-256 payload hashes
+            for rec in runtime.registry.all_records():
+                self.conn.execute(
+                    """
+                    INSERT INTO entities(
+                      universe_id, entity_id, kind, lifecycle, faction, created_ns,
+                      destroyed_ns, destroy_reason, revision, entity_seed, manifest_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, entity_id) DO UPDATE SET
+                      lifecycle=excluded.lifecycle,
+                      faction=excluded.faction,
+                      destroyed_ns=excluded.destroyed_ns,
+                      destroy_reason=excluded.destroy_reason,
+                      revision=excluded.revision,
+                      manifest_json=excluded.manifest_json
+                    """,
+                    (
+                        uid,
+                        rec.entity_id,
+                        rec.kind,
+                        rec.lifecycle,
+                        rec.faction,
+                        int(rec.created_ns),
+                        int(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
+                        rec.destroy_reason,
+                        int(rec.revision),
+                        str(rec.rng_seed),
+                        _canonical_json(rec.manifest),
+                    ),
+                )
+                if rec.kind == "SHIP" and isinstance(rec.actor, ShipActor):
+                    a = rec.actor
+                    self.conn.execute(
+                        """
+                        INSERT INTO ships(universe_id, ship_id, owner_account_id, hull_id, loadout_id, drive_profile)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(universe_id, ship_id) DO UPDATE SET
+                          owner_account_id=excluded.owner_account_id,
+                          hull_id=excluded.hull_id,
+                          loadout_id=excluded.loadout_id,
+                          drive_profile=excluded.drive_profile
+                        """,
+                        (
+                            uid,
+                            rec.entity_id,
+                            rec.owner_account_id,
+                            a.systems.hull_id,
+                            a.systems.loadout_id,
+                            str(rec.manifest.get("drive_profile", "chemical_high_thrust")),
+                        ),
+                    )
+                    pos = a.motion.position
+                    vel = a.motion.velocity
+                    q = a.motion.q
+                    w = a.motion.omega_body
+                    self.conn.execute(
+                        """
+                        INSERT INTO kinematics(
+                          universe_id, entity_id, epoch_ns, frame_id, frame_revision,
+                          rx_m, ry_m, rz_m, vx_mps, vy_mps, vz_mps,
+                          qw, qx, qy, qz, wx_rad_s, wy_rad_s, wz_rad_s, fidelity, propagator_json
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(universe_id, entity_id) DO UPDATE SET
+                          epoch_ns=excluded.epoch_ns,
+                          frame_id=excluded.frame_id,
+                          frame_revision=excluded.frame_revision,
+                          rx_m=excluded.rx_m, ry_m=excluded.ry_m, rz_m=excluded.rz_m,
+                          vx_mps=excluded.vx_mps, vy_mps=excluded.vy_mps, vz_mps=excluded.vz_mps,
+                          qw=excluded.qw, qx=excluded.qx, qy=excluded.qy, qz=excluded.qz,
+                          wx_rad_s=excluded.wx_rad_s, wy_rad_s=excluded.wy_rad_s, wz_rad_s=excluded.wz_rad_s,
+                          fidelity=excluded.fidelity,
+                          propagator_json=excluded.propagator_json
+                        """,
+                        (
+                            uid, rec.entity_id, int(rec.epoch_ns), rec.frame_id, int(rec.frame_revision),
+                            float(pos[0]), float(pos[1]), float(pos[2]),
+                            float(vel[0]), float(vel[1]), float(vel[2]),
+                            float(q[0]), float(q[1]), float(q[2]), float(q[3]),
+                            float(w[0]), float(w[1]), float(w[2]),
+                            rec.fidelity,
+                            _canonical_json({"mode": rec.fidelity}),
+                        ),
+                    )
+                    st_json = _canonical_json(rec.export_record(continuous=True))
+                    st_hash = _sha256_bytes(st_json.encode("utf-8"))
+                    self.conn.execute(
+                        """
+                        INSERT INTO ship_state(universe_id, ship_id, epoch_ns, format_version, payload_json, payload_hash)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(universe_id, ship_id) DO UPDATE SET
+                          epoch_ns=excluded.epoch_ns,
+                          format_version=excluded.format_version,
+                          payload_json=excluded.payload_json,
+                          payload_hash=excluded.payload_hash
+                        """,
+                        (uid, rec.entity_id, int(rec.epoch_ns), 1, st_json, st_hash),
+                    )
+
+            # Persist applied/consumed event IDs & recent events
+            for eid in sorted(runtime.consumed_event_ids):
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO applied_events(universe_id, event_id, applied_ns) VALUES(?,?,?)",
+                    (uid, eid, int(runtime.clock.sim_time_ns)),
+                )
+            for ev in runtime.events_log:
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO events(
+                      universe_id, event_seq, event_id, generation, effective_ns,
+                      priority, entity_id, principal_id, command_id, kind, payload_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        uid,
+                        int(ev["event_seq"]),
+                        str(ev["event_id"]),
+                        gen,
+                        int(ev["effective_ns"]),
+                        int(ev["priority"]),
+                        ev.get("entity_id"),
+                        ev.get("principal_id"),
+                        ev.get("command_id"),
+                        str(ev["kind"]),
+                        _canonical_json(ev.get("payload", {})),
+                    ),
+                )
+            for sev in runtime.scheduled_events:
+                self.conn.execute(
+                    """
+                    INSERT INTO scheduled_events(
+                      universe_id, event_id, due_ns, priority, entity_id, kind, status, payload_json
+                    ) VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, event_id) DO UPDATE SET
+                      status=excluded.status,
+                      payload_json=excluded.payload_json
+                    """,
+                    (
+                        uid,
+                        str(sev["event_id"]),
+                        int(sev["due_ns"]),
+                        int(sev["priority"]),
+                        sev.get("entity_id"),
+                        str(sev["kind"]),
+                        str(sev["status"]),
+                        _canonical_json(sev.get("payload", {})),
+                    ),
+                )
+
+            ckpt_id = None
+            if create_checkpoint:
+                ckpt_id = f"ckpt_{gen}_{runtime.clock.sim_time_ns}_{uuid.uuid4().hex[:8]}"
+                raw_bytes = _canonical_json(bundle).encode("utf-8")
+                blob = zlib.compress(raw_bytes, level=6)
+                blob_sha = _sha256_bytes(blob)
+                self.conn.execute(
+                    """
+                    INSERT INTO checkpoints(
+                      universe_id, checkpoint_id, generation, sim_time_ns, event_highwater,
+                      schema_version, model_version, catalogue_hash, state_hash,
+                      payload, payload_sha256, created_utc
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        uid,
+                        ckpt_id,
+                        gen,
+                        int(runtime.clock.sim_time_ns),
+                        int(runtime.event_seq),
+                        SCHEMA_VERSION_LATEST,
+                        runtime.model_version,
+                        runtime.catalogue_hash,
+                        state_hash,
+                        blob,
+                        blob_sha,
+                        now_utc,
+                    ),
+                )
+            self.conn.execute("COMMIT")
+            return {
+                "universe_id": uid,
+                "generation": gen,
+                "sim_time_ns": int(runtime.clock.sim_time_ns),
+                "event_seq": int(runtime.event_seq),
+                "state_hash": state_hash,
+                "checkpoint_id": ckpt_id,
+            }
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+
+    def load_runtime(
+        self,
+        universe_id: str,
+        *,
+        expected_catalogue_hash: str | None = None,
+        require_recovery_if_unclean: bool = True,
+        monotonic_ns_fn: Callable[[], int] | None = None,
+        utc_now_fn: Callable[[], str] | None = None,
+    ) -> UniverseRuntime:
+        """Load and validate persisted UniverseRuntime from latest verified checkpoint & row integrity checks."""
+        u_row = self.conn.execute(
+            "SELECT * FROM universes WHERE universe_id = ?", (str(universe_id),)
+        ).fetchone()
+        if u_row is None:
+            raise KeyError(f"unknown_universe:{universe_id}")
+
+        if expected_catalogue_hash is not None and str(u_row["catalogue_hash"]) != str(expected_catalogue_hash):
+            raise DatabaseQuarantineError(
+                f"catalogue_hash_mismatch:db={u_row['catalogue_hash']}!=expected={expected_catalogue_hash}"
+            )
+
+        # Verify every ship_state row's payload SHA-256 against silent DB corruption
+        for srow in self.conn.execute(
+            "SELECT ship_id, payload_json, payload_hash FROM ship_state WHERE universe_id = ?",
+            (str(universe_id),),
+        ):
+            actual = _sha256_bytes(str(srow["payload_json"]).encode("utf-8"))
+            if actual != str(srow["payload_hash"]):
+                raise DatabaseQuarantineError(
+                    f"ship_state_hash_mismatch:{srow['ship_id']}:actual={actual}!=stored={srow['payload_hash']}"
+                )
+
+        ckpt = self.conn.execute(
+            """
+            SELECT * FROM checkpoints WHERE universe_id = ?
+            ORDER BY generation DESC, sim_time_ns DESC, event_highwater DESC LIMIT 1
+            """,
+            (str(universe_id),),
+        ).fetchone()
+        if ckpt is None:
+            raise DatabaseQuarantineError(f"missing_checkpoint:{universe_id}")
+
+        blob = bytes(ckpt["payload"])
+        if _sha256_bytes(blob) != str(ckpt["payload_sha256"]):
+            raise DatabaseQuarantineError(f"checkpoint_sha256_mismatch:{ckpt['checkpoint_id']}")
+        try:
+            bundle = json.loads(zlib.decompress(blob).decode("utf-8"))
+        except Exception as exc:
+            raise DatabaseQuarantineError(f"checkpoint_corrupt_payload:{exc}") from exc
+
+        if expected_catalogue_hash is not None and bundle.get("catalogue_hash") != expected_catalogue_hash:
+            raise DatabaseQuarantineError("checkpoint_catalogue_hash_mismatch")
+
+        kwargs: dict[str, Any] = {}
+        if monotonic_ns_fn is not None:
+            kwargs["monotonic_ns_fn"] = monotonic_ns_fn
+        if utc_now_fn is not None:
+            kwargs["utc_now_fn"] = utc_now_fn
+        rt = UniverseRuntime.from_snapshot_bundle(bundle, **kwargs)
+        # Fresh session epoch on every process start!
+        rt.epoch = uuid.uuid4().hex
+        rt.registry.epoch = rt.epoch
+        for rec in rt.registry.active_ships():
+            if isinstance(rec.actor, ShipActor):
+                rec.actor.epoch = rt.epoch
+                rec.actor.pilot.epoch = rt.epoch
+                # Invalidate ephemeral seat leases across restart (ADR-081)
+                for sname in list(rec.actor.pilot.seats.keys()):
+                    rec.actor.pilot.seats[sname] = None
+                rec.actor.pilot.latch(rt.clock.tick_index, "server_restarted")
+
+        # Restore consumed event uniqueness set from durable table
+        for arow in self.conn.execute(
+            "SELECT event_id FROM applied_events WHERE universe_id = ?", (str(universe_id),)
+        ):
+            rt.consumed_event_ids.add(str(arow["event_id"]))
+
+        self.generation = int(u_row["generation"])
+        if require_recovery_if_unclean and int(u_row["clean_shutdown"]) == 0:
+            rt.lifecycle = "RECOVERY_REQUIRED"
+        elif str(u_row["lifecycle"]) in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED"):
+            rt.lifecycle = str(u_row["lifecycle"])
+        else:
+            rt.lifecycle = "READY"
+        return rt
+
+    def get_universe_metadata(self, universe_id: str) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM universes WHERE universe_id = ?", (str(universe_id),)).fetchone()
+        if row is None:
+            raise KeyError(f"unknown_universe:{universe_id}")
+        return dict(row)
+
+    def execute_durable_command(
+        self,
+        runtime: UniverseRuntime,
+        *,
+        principal_id: str,
+        command_id: str,
+        command: dict[str, Any],
+        session: str = "s1",
+    ) -> dict[str, Any]:
+        """Execute an idempotent durable command with (universe_id, principal_id, command_id) + payload digest."""
+        if self.read_only:
+            raise PermissionError("store_is_read_only")
+        self._check_disk_budget()
+        uid = runtime.universe_id
+        pid = str(principal_id)
+        cid = str(command_id)
+        payload_json = _canonical_json(command)
+        payload_hash = _sha256_bytes(payload_json.encode("utf-8"))
+
+        existing = self.conn.execute(
+            "SELECT payload_hash, outcome_json FROM commands WHERE universe_id=? AND principal_id=? AND command_id=?",
+            (uid, pid, cid),
+        ).fetchone()
+        if existing is not None:
+            if str(existing["payload_hash"]) != payload_hash:
+                return {
+                    "status": "conflict",
+                    "http_status": 409,
+                    "reason": "command_id_payload_mismatch",
+                    "command_id": cid,
+                }
+            stored = json.loads(str(existing["outcome_json"]))
+            stored["replayed"] = True
+            return stored
+
+        # Execute against authoritative runtime
+        msg = dict(command)
+        msg["principal_id"] = pid
+        msg["session"] = session
+        outcome = runtime.dispatch(msg)
+
+        now_utc = runtime.utc_now_fn()
+        agg_id = str(command.get("ship_id") or command.get("entity_id") or uid)
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                """
+                INSERT INTO commands(
+                  universe_id, principal_id, command_id, aggregate_id, generation,
+                  payload_hash, payload_json, received_utc, effective_ns, aggregate_revision, outcome_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    uid, pid, cid, agg_id, int(self.generation),
+                    payload_hash, payload_json, now_utc,
+                    int(runtime.clock.sim_time_ns), int(runtime.revision), _canonical_json(outcome),
+                ),
+            )
+            if outcome.get("event_seq"):
+                self._outbox_seq += 1
+                self.conn.execute(
+                    "INSERT INTO outbox(universe_id, outbox_seq, event_seq, topic, payload_json) VALUES(?,?,?,?,?)",
+                    (uid, self._outbox_seq, int(outcome["event_seq"]), f"ship:{agg_id}", _canonical_json(outcome)),
+                )
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+
+        # Persist updated world state if command was accepted
+        if outcome.get("status") == "accepted":
+            self.save_runtime(runtime, create_checkpoint=True)
+        outcome_copy = dict(outcome)
+        outcome_copy["replayed"] = False
+        return outcome_copy
+
+    def backup_to(self, dest_path: str | Path) -> dict[str, Any]:
+        """Create a consistent SQLite online backup using SQLite's native Backup API."""
+        self._check_disk_budget()
+        dst = Path(dest_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst.unlink()
+        dst_conn = sqlite3.connect(str(dst))
+        try:
+            self.conn.backup(dst_conn)
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+        return {
+            "backup_path": str(dst),
+            "size_bytes": dst.stat().st_size,
+            "sha256": _sha256_bytes(dst.read_bytes()),
+        }
+
+    @staticmethod
+    def verify_backup(
+        backup_path: str | Path,
+        universe_id: str,
+        *,
+        expected_catalogue_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """Open a backup in an isolated read-only store and verify integrity, hashes, and loadability."""
+        with UniverseStore(backup_path, read_only=True) as ro:
+            rt = ro.load_runtime(
+                universe_id,
+                expected_catalogue_hash=expected_catalogue_hash,
+                require_recovery_if_unclean=False,
+            )
+            return {
+                "ok": True,
+                "universe_id": rt.universe_id,
+                "sim_time_ns": rt.clock.sim_time_ns,
+                "state_hash": rt.canonical_state_hash(),
+                "entity_count": len(rt.registry.all_records()),
+            }
