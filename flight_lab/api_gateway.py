@@ -126,7 +126,8 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "sensor_ping_cooldown_ticks", "jammer_enabled", "jammer_active", "jammer_mw",
         "jamming_zones", "iff_mode", "iff_code", "iff_compromised", "unmasked_ids",
         "datalink_allies", "target_id", "boresight_target_id", "boresight_aligned",
-        "boresight_err_deg", "target_subsystem", "nav_guidance", "cic_pins",
+        "boresight_err_deg", "boresight_precision", "boresight_lead_pos_m",
+        "boresight_tof_s", "target_subsystem", "nav_guidance", "cic_pins",
     ),
     "subsystems": (
         "tick", "revision", "ship_id", "subsystems", "active_patch", "spare_parts",
@@ -166,7 +167,8 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "pdc_turrets", "pdc_blind_arc", "pdc_priority_target", "pdc_intercept_prob",
         "policy", "policy_status", "policy_target",
         "policy_shots", "policy_intercepts", "boresight_target_id", "boresight_aligned",
-        "boresight_err_deg", "target_subsystem", "weapon_mount", "weapon_gimbal_deg",
+        "boresight_err_deg", "boresight_precision", "boresight_lead_pos_m",
+        "boresight_tof_s", "target_subsystem", "weapon_mount", "weapon_gimbal_deg",
         "threats", "fire_control", "available", "delivered", "reasons",
     ),
     "command": (

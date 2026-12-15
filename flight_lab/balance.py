@@ -23,7 +23,7 @@ DIFFICULTY_PRESETS = {
         "g_stress_scale": 1.0,
     },
     "belter_hardcore": {
-        "title": "Belter Hardcore",
+        "title": "Hardcore Belt Spacer",
         "incoming_damage_scale": 1.30,
         "outgoing_damage_scale": 0.90,
         "hostile_cooldown_scale": 0.80,

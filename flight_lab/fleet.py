@@ -12,7 +12,15 @@ from .motion import ZERO, Motion, add, angle_between_vectors, attitude_euler_deg
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import translate_intent
 from .pdc import PdcBattery
-from .policy import RAILGUN_SLUG_SPEED_MPS, VALID_POLICIES, CommandPolicy, ballistic_lead_position, forward_boresight
+from .policy import (
+    PRECISION_DAMAGE_MULT,
+    RAILGUN_SLUG_SPEED_MPS,
+    VALID_POLICIES,
+    CommandPolicy,
+    ballistic_lead_position,
+    forward_boresight,
+    forward_boresight_solution,
+)
 from .sector import SectorController
 from .sensors import VALID_IFF_MODES, SensorSuite, ship_emission
 from .shipos import HELP_TEXT, format_status
@@ -468,6 +476,18 @@ class ShipActor:
                     break
         vel = add(self.motion.velocity, scale(shot_dir, RAILGUN_SLUG_SPEED_MPS))
         slug_id = f"slug_{world.proj_seq}"
+        bore_sol = forward_boresight_solution(
+            self.motion, self.tracks, self.fc_target_id or self.policy.target_id,
+            gravity_sources=world.gravity_sources, gimbal_deg=g_max,
+        )
+        is_precision = bool(
+            self.target_subsystem
+            and (
+                (gimbal_used > 0.0)
+                or (bore_sol is not None and bool(bore_sol.get("precision", False)))
+            )
+        )
+        slug_dmg = round(float(self.systems.railgun_damage) * (PRECISION_DAMAGE_MULT if is_precision else 1.0), 4)
         world.projectiles.append({
             "id": slug_id,
             "owner_ship": self.ship_id,
@@ -475,8 +495,9 @@ class ShipActor:
             "position_m": list(self.motion.position),
             "velocity_mps": list(vel),
             "ttl": 90,
-            "damage": float(self.systems.railgun_damage),
-            "target_subsystem": self.target_subsystem,
+            "damage": slug_dmg,
+            "target_subsystem": self.target_subsystem if is_precision else None,
+            "precision": is_precision,
             "active": True,
         })
         dv = -self.systems.railgun_recoil_ns / max(1.0, self.systems.mass_kg)
@@ -485,6 +506,9 @@ class ShipActor:
         ev_extra = {"slug_id": slug_id}
         if g_max > 0.0:
             ev_extra["gimbal_deg"] = gimbal_used
+        if is_precision:
+            ev_extra["precision"] = True
+            ev_extra["target_subsystem"] = self.target_subsystem
         events.append(self.event(tick, "railgun_fired", session=session, seat=seat, extra=ev_extra))
         return None
 
@@ -759,6 +783,8 @@ class ShipActor:
         sid = f"torp_{world.salvo_seq}"
         is_smart = self.systems.ordnance_variant == "smart"
         is_solid = (self.fc_state == "LOCKED" and self.fc_target_id == tid) if solid_lock is None else bool(solid_lock)
+        is_precision = bool(self.target_subsystem and is_solid)
+        base_dmg = 0.65 if is_smart else 0.60
         salvo = {
             "id": sid,
             "kind": "torpedo",
@@ -770,9 +796,10 @@ class ShipActor:
             "guided": True,
             "arm_ticks": (8 if is_solid else 12) if is_smart else (10 if is_solid else 15),
             "ttl": 720,
-            "damage": 0.65 if is_smart else 0.60,
+            "damage": round(base_dmg * (PRECISION_DAMAGE_MULT if is_precision else 1.0), 4),
             "pdc_hp": (3 if is_smart else 2) if is_solid else 1,
             "target_subsystem": self.target_subsystem,
+            "precision": is_precision,
             "position_m": list(self.motion.position),
             "velocity_mps": list(vel),
             "gravity_bound": bool(world.gravity_sources),
@@ -865,6 +892,7 @@ class ShipActor:
             vel = add(add(self.motion.velocity, scale(fwd, 95.0)), scale(side, float(lateral_mps)))
             sid = f"msl_{world.salvo_seq}"
             is_solid = (self.fc_state == "LOCKED" and self.fc_target_id == tid) if solid_lock is None else bool(solid_lock)
+            is_precision = bool(self.target_subsystem and is_solid)
             salvo = {
                 "id": sid,
                 "kind": "missile",
@@ -876,12 +904,13 @@ class ShipActor:
                 "guided": True,
                 "arm_ticks": 6 if is_solid else 8,
                 "ttl": 540,
-                "damage": 0.42,
+                "damage": round(0.42 * (PRECISION_DAMAGE_MULT if is_precision else 1.0), 4),
                 "max_accel": 90.0,
                 "max_closing": 850.0,
                 "cm_spoof_radius_m": 140.0 if is_solid else 420.0,
                 "pdc_hp": 2 if is_solid else 1,
                 "target_subsystem": self.target_subsystem,
+                "precision": is_precision,
                 "position_m": list(self.motion.position),
                 "velocity_mps": list(vel),
                 "gravity_bound": bool(world.gravity_sources),
@@ -1958,10 +1987,13 @@ class ShipActor:
         hdg_deg, pit_deg, rol_deg = attitude_euler_deg(self.motion.q)
         p = self.pilot
         self.subsystems.apply_player_sync(self.systems, self.sensors)
-        bore_tid, _, bore_err_deg, bore_aligned = forward_boresight(
-            self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
-            gimbal_deg=self.systems.weapon_gimbal_deg,
+        bore_sol = forward_boresight_solution(
+            self.motion, self.tracks, self.fc_target_id or self.policy.target_id,
+            gravity_sources=world.gravity_sources, gimbal_deg=self.systems.weapon_gimbal_deg,
         )
+        bore_tid = bore_sol["target_id"] if bore_sol else None
+        bore_err_deg = bore_sol["err_deg"] if bore_sol else None
+        bore_aligned = bool(bore_sol["aligned"]) if bore_sol else False
         nav_guidance = compute_nav_guidance(
             self.motion,
             self.systems,
@@ -2079,6 +2111,12 @@ class ShipActor:
                 "queued_count": len(self.salvo_queue),
                 "eccm_ready": self.fc_state == "LOCKED",
             }
+        if bore_sol is not None and bore_sol.get("lead_pos_m") is not None:
+            btr = self.tracks.get(bore_tid, {})
+            if btr.get("hostile") or self.fc_target_id == bore_tid:
+                snap["boresight_precision"] = bool(bore_sol.get("precision", False))
+                snap["boresight_lead_pos_m"] = bore_sol["lead_pos_m"]
+                snap["boresight_tof_s"] = bore_sol["tof_s"]
         if p.handoff_offers:
             snap["handoff_offers"] = {
                 seat: {"from": pair[0], "to": pair[1]}

@@ -47,6 +47,7 @@ const LABELS := {
 	"HELM_COCKPIT": "Bridge view", "CONSOLE_LOOK": "Console view", "ORBIT_EXTERIOR": "Exterior orbit", "TARGET_TRACK": "Target camera",
 	"SILENT_COAST": "Silent hold", "TRACK_ONLY": "Track only", "EVADE_INCOMING": "Evade incoming",
 	"DEFEND_POINT": "Point defense", "ENGAGE_AUTHORIZED": "Engage weapons free",
+	"reactor_breach": "Reactor breach", "mobility_kill": "Mobility kill", "hull_shatter": "Hull shatter",
 }
 
 const REASON_LABELS := {

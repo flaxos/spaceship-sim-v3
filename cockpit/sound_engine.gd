@@ -79,6 +79,9 @@ func _ready() -> void:
 		"lock_broken": _synth_radio_cue([620.0, 390.0], 0.075, false),
 		"missile_rwr": _synth_radio_cue([1180.0, 1480.0], 0.038, false),
 		"cm_spoof": _synth_radio_cue([760.0, 1020.0], 0.045, false),
+		"hit_confirm": _synth_radio_cue([540.0, 820.0], 0.036, false),
+		"precision_hit": _synth_radio_cue([760.0, 1180.0, 1520.0], 0.042, false),
+		"ship_detonation": _synth_detonation_cue(),
 	}
 
 
@@ -265,8 +268,14 @@ func _sync_loop_player(p: AudioStreamPlayer, vol_db: float, active: bool, pitch:
 
 func trigger_fx(reason: String) -> void:
 	last_cue = reason
-	if reason in ["lock_acquired", "lock_broken", "cm_spoof", "lock_acquiring"]:
+	if reason in ["lock_acquired", "lock_broken", "cm_spoof", "lock_acquiring", "hit_confirm", "precision_hit", "ship_detonation"]:
 		_play_combat_cue(reason, 1.0)
+		return
+	if reason == "target_subsystem_hit":
+		_play_combat_cue("hit_confirm", 1.0)
+		return
+	if reason == "target_neutralized":
+		_play_combat_cue("ship_detonation", 1.0)
 		return
 	if DisplayServer.get_name() == "headless":
 		return
@@ -329,6 +338,35 @@ func _synth_radio_cue(freqs: Array, tone_s: float, with_squelch: bool) -> AudioS
 		for _g in range(gap_n):
 			pcm.encode_s16(idx * 2, 0)
 			idx += 1
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.data = pcm
+	return wav
+
+
+func _synth_detonation_cue() -> AudioStreamWAV:
+	# Sprint 80 (ADR-074): Synthesized sub-bass reactor/hull detonation rumble + metallic fracture crack
+	var sr := 22050
+	var dur_s := 0.36
+	var total := int(round(sr * dur_s))
+	var pcm := PackedByteArray()
+	pcm.resize(total * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8042
+	var phase := 0.0
+	for i in range(total):
+		var t := float(i) / float(sr)
+		var u := float(i) / maxf(1.0, float(total))
+		var freq := lerpf(118.0, 38.0, sqrt(u))
+		phase += TAU * freq / float(sr)
+		var attack := minf(1.0, float(i) / 110.0)
+		var decay := exp(-u * 3.4)
+		var sub_boom := sin(phase) * 0.65 + sin(phase * 1.52) * 0.22
+		var crack := rng.randf_range(-1.0, 1.0) * exp(-u * 9.5) * 0.55
+		var sample := clampf((sub_boom + crack) * attack * decay * 0.52, -1.0, 1.0)
+		pcm.encode_s16(i * 2, clampi(int(round(sample * 32767.0)), -32768, 32767))
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = sr

@@ -746,10 +746,19 @@ client.addEventListener("ship-event", (ev) => {
     opsFeedbackEl.textContent = `Countermeasure decoy spoofed incoming salvo!`;
   } else if (r === "target_subsystem_hit") {
     opsFeedbackEl.className = "term-line ok";
-    opsFeedbackEl.textContent = `Hit confirmed on ${contactLabel(e.target_id)} · ${subsystemLabel(e.subsystem || "")}!`;
+    const subTxt = subsystemLabel(e.subsystem || "") || "Hull";
+    const statusTxt = e.status === "OFFLINE" || e.status === "DESTROYED" ? ` (${e.status})` : "";
+    const prefix = e.precision ? "PRECISION HIT" : "Hit confirmed";
+    opsFeedbackEl.textContent = `${prefix} on ${contactLabel(e.target_id)} · ${subTxt}${statusTxt}!`;
   } else if (r === "target_neutralized") {
     opsFeedbackEl.className = "term-line ok";
-    opsFeedbackEl.textContent = `${contactLabel(e.target_id)} neutralized!`;
+    const killMap = {
+      reactor_breach: "REACTOR BREACH",
+      mobility_kill: "MOBILITY KILL",
+      hull_shatter: "HULL SHATTER",
+    };
+    const kTxt = killMap[String(e.kill_kind || "").toLowerCase()] || "DESTROYED";
+    opsFeedbackEl.textContent = `${contactLabel(e.target_id)} destroyed — ${kTxt}!`;
   } else if (r === "incoming_salvo") {
     opsFeedbackEl.className = "term-line err";
     opsFeedbackEl.textContent = `Warning: Incoming hostile salvo detected (${e.salvo_id || ""})!`;

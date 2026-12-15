@@ -1189,7 +1189,7 @@ func _on_hello(hello: Dictionary) -> void:
 func _on_server_event(event: Dictionary) -> void:
 	_trace("server_event", event)
 	var reason := str(event.get("reason", ""))
-	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "target_subsystem_hit", "sector_jumped"]:
+	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "sector_jumped"]:
 		_view.trigger_fx(reason)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
@@ -1212,9 +1212,46 @@ func _on_server_event(event: Dictionary) -> void:
 		_notify("COUNTERMEASURE SPOOFED INCOMING SALVO", 2_200_000)
 	elif reason == "target_subsystem_hit":
 		var sub_name := str(event.get("subsystem", "")).replace("_", " ").to_upper()
-		_notify("TARGET HIT%s" % (": " + sub_name if not sub_name.is_empty() else ""), 2_000_000)
+		var sub_status := str(event.get("status", "")).to_upper()
+		var is_prec := bool(event.get("precision", false))
+		var hit_body := sub_name if not sub_name.is_empty() else "HULL"
+		var status_tag := (" · %s" % sub_status) if sub_status in ["OFFLINE", "DESTROYED"] else ""
+		var hit_prefix := "PRECISION" if is_prec else "HIT"
+		var hit_kind := "crit" if sub_status in ["OFFLINE", "DESTROYED"] else ("precision" if is_prec else "hit")
+		if _view != null:
+			_view.trigger_fx("precision_hit" if is_prec else "target_subsystem_hit")
+			if _view.instruments != null:
+				_view.instruments.trigger_hit_marker("%s · %s%s" % [hit_prefix, hit_body, status_tag], hit_kind)
+		_notify("%s · %s%s" % ["PRECISION HIT" if is_prec else "TARGET HIT", hit_body, status_tag], 2_200_000)
 	elif reason == "target_neutralized":
-		_notify("HOSTILE NEUTRALIZED — %s" % ReadoutLabels.contact_name(event.get("target_id", "")), 3_000_000)
+		var tid := str(event.get("target_id", ""))
+		var kill_kind := str(event.get("kill_kind", "hull_shatter"))
+		var klabel := ReadoutLabels.text(kill_kind).to_upper()
+		var pos_sim := Vector3.ZERO
+		var has_pos := false
+		var pv: Variant = event.get("position_m")
+		if pv is Array and (pv as Array).size() == 3:
+			pos_sim = Vector3(float(pv[0]), float(pv[1]), float(pv[2]))
+			has_pos = true
+		else:
+			var tr_v: Variant = _displayed.get("tracks", {}).get(tid)
+			if tr_v is Dictionary and (tr_v as Dictionary).get("position_m") is Array:
+				var tp: Array = (tr_v as Dictionary).get("position_m")
+				if tp.size() == 3:
+					pos_sim = Vector3(float(tp[0]), float(tp[1]), float(tp[2]))
+					has_pos = true
+		var vel_sim := Vector3.ZERO
+		var vv: Variant = event.get("velocity_mps")
+		if vv is Array and (vv as Array).size() == 3:
+			vel_sim = Vector3(float(vv[0]), float(vv[1]), float(vv[2]))
+		if _view != null:
+			if has_pos:
+				_view.trigger_kill_breakup(pos_sim, vel_sim, kill_kind, tid)
+			else:
+				_view.trigger_fx("ship_detonation")
+			if _view.instruments != null:
+				_view.instruments.trigger_hit_marker("KILL · %s" % klabel, "kill")
+		_notify("HOSTILE DESTROYED · %s (%s)" % [ReadoutLabels.contact_name(tid), klabel], 3_200_000)
 	elif reason == "shakedown_gate_certified" and _view != null and _view.sound_engine != null:
 		_view.sound_engine.play_instructor_cue("gate_certified")
 	if _shipos == null:

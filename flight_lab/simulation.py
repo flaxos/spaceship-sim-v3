@@ -423,7 +423,15 @@ class Simulation:
         for ship in all_ships:
             ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources, sensor_scale=s_scale)
 
-    def _apply_contact_hit(self, c, owner_ship, damage, *, targeted, preferred_subsystem=None, events):
+    @staticmethod
+    def _kill_kind_for(hit_key):
+        if hit_key == "reactor":
+            return "reactor_breach"
+        if hit_key in ("drive_a", "drive_b"):
+            return "mobility_kill"
+        return "hull_shatter"
+
+    def _apply_contact_hit(self, c, owner_ship, damage, *, targeted, preferred_subsystem=None, precision=False, events):
         subs = c.get("subsystems")
         scaled_dmg = float(damage) * float(self.balance.get("outgoing_damage_scale", 1.0))
         hit_key, hit_node = subs.apply_hit(
@@ -431,15 +439,28 @@ class Simulation:
         )
         self.npc_hit_seq += 1
         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
-            "target_id": c["id"], "subsystem": hit_key, "status": hit_node["status"],
+            "target_id": c["id"],
+            "subsystem": hit_key,
+            "status": hit_node["status"],
+            "precision": bool(precision),
+            "health_after": round(float(hit_node["health"]), 3),
+            "damage": round(scaled_dmg, 3),
         }))
+        pre_kill_vel = [round(float(v), 2) for v in c.get("velocity_mps", ZERO)]
         if subs.node("drive_a").status in ("OFFLINE", "DESTROYED") or subs.node("drive_b").status in ("OFFLINE", "DESTROYED"):
             c["velocity_mps"] = [v * 0.5 for v in c["velocity_mps"]]
         if subs.mission_kill():
             c["hostile"] = False
             c["velocity_mps"] = [0.0, 0.0, 0.0]
+            kkind = self._kill_kind_for(hit_key)
             owner_ship.add_alert(self.tick, "INFO", "target_neutralized", f"Contact {c['id']} mission-killed ({hit_key} {hit_node['status']})")
-            events.append(owner_ship.event(self.tick, "target_neutralized", extra={"target_id": c["id"], "subsystem": hit_key}))
+            events.append(owner_ship.event(self.tick, "target_neutralized", extra={
+                "target_id": c["id"],
+                "subsystem": hit_key,
+                "kill_kind": kkind,
+                "position_m": [round(float(x), 2) for x in c["position_m"]],
+                "velocity_mps": pre_kill_vel,
+            }))
 
     def _retarget_smart_salvo(self, salvo, old_target_id, owner_ship, events):
         """Find nearest unoccluded hostile contact or ship within 3,500 m when a smart seeker's target dies."""
@@ -833,12 +854,32 @@ class Simulation:
                     if ship.faction == "alpha":
                         inc_dmg *= float(self.balance.get("incoming_damage_scale", 1.0))
                     hit_lbl = "Missile impact" if s.get("kind") == "missile" else ("Torpedo impact" if s.get("guided", False) else "Salvo hit")
-                    ship.apply_incoming_hit(
+                    was_dead = ship.subsystems.mission_kill()
+                    hit_key, hit_node = ship.apply_incoming_hit(
                         self.tick, inc_dmg,
                         targeted=bool(s.get("target_subsystem")),
                         preferred_subsystem=s.get("target_subsystem"),
                         label=hit_lbl, events=events,
                     )
+                    if owner_s is not None and owner_s.ship_id != ship.ship_id and hit_key is not None:
+                        events.append(owner_s.event(self.tick, "target_subsystem_hit", extra={
+                            "target_id": ship.ship_id,
+                            "subsystem": hit_key,
+                            "status": hit_node["status"],
+                            "precision": bool(s.get("precision", False)),
+                            "health_after": round(float(hit_node["health"]), 3),
+                            "damage": round(inc_dmg, 3),
+                        }))
+                        if not was_dead and ship.subsystems.mission_kill():
+                            kkind = self._kill_kind_for(hit_key)
+                            owner_s.add_alert(self.tick, "INFO", "target_neutralized", f"Vessel {ship.ship_id} mission-killed ({hit_key} {hit_node['status']})")
+                            events.append(owner_s.event(self.tick, "target_neutralized", extra={
+                                "target_id": ship.ship_id,
+                                "subsystem": hit_key,
+                                "kill_kind": kkind,
+                                "position_m": [round(float(x), 2) for x in ship.motion.position],
+                                "velocity_mps": [round(float(v), 2) for v in ship.motion.velocity],
+                            }))
             ship.salvos[:] = [s for s in ship.salvos if s["active"]]
 
         for s in list(self.outbound_salvos):
@@ -866,6 +907,7 @@ class Simulation:
                         tc, owner_s, float(s.get("damage", 0.60)),
                         targeted=bool(s.get("target_subsystem")),
                         preferred_subsystem=s.get("target_subsystem"),
+                        precision=bool(s.get("precision", False)),
                         events=events,
                     )
         self.outbound_salvos = [s for s in self.outbound_salvos if s["active"]]
@@ -925,7 +967,9 @@ class Simulation:
                     hit_done = True
                     self._apply_contact_hit(
                         c, owner_ship, p["damage"], targeted=is_targeted,
-                        preferred_subsystem=p.get("target_subsystem"), events=events,
+                        preferred_subsystem=p.get("target_subsystem"),
+                        precision=bool(p.get("precision", False)),
+                        events=events,
                     )
                     break
 
@@ -942,12 +986,22 @@ class Simulation:
                             label=hit_label, events=events,
                         )
                         events.append(owner_ship.event(self.tick, "target_subsystem_hit", extra={
-                            "target_id": target.ship_id, "subsystem": hit_key, "status": hit_node["status"],
+                            "target_id": target.ship_id,
+                            "subsystem": hit_key,
+                            "status": hit_node["status"],
+                            "precision": bool(p.get("precision", False)),
+                            "health_after": round(float(hit_node["health"]), 3),
+                            "damage": round(float(p["damage"]), 3),
                         }))
                         if target.subsystems.mission_kill():
+                            kkind = self._kill_kind_for(hit_key)
                             owner_ship.add_alert(self.tick, "INFO", "target_neutralized", f"Vessel {target.ship_id} mission-killed ({hit_key} {hit_node['status']})")
                             events.append(owner_ship.event(self.tick, "target_neutralized", extra={
-                                "target_id": target.ship_id, "subsystem": hit_key,
+                                "target_id": target.ship_id,
+                                "subsystem": hit_key,
+                                "kill_kind": kkind,
+                                "position_m": [round(float(x), 2) for x in target.motion.position],
+                                "velocity_mps": [round(float(v), 2) for v in target.motion.velocity],
                             }))
                         break
 

@@ -82,10 +82,20 @@ func trigger_fx(reason: String) -> void:
 			if rail_emitter != null:
 				rail_emitter.restart()
 				rail_emitter.emitting = true
-		"target_subsystem_hit", "salvo_impact", "armor_spall":
+		"target_subsystem_hit", "precision_hit", "salvo_impact", "armor_spall":
 			if spall_emitter != null:
 				spall_emitter.restart()
 				spall_emitter.emitting = true
+		"ship_detonation", "target_neutralized":
+			if spall_emitter != null:
+				spall_emitter.restart()
+				spall_emitter.emitting = true
+			if rail_emitter != null:
+				rail_emitter.restart()
+				rail_emitter.emitting = true
+			if pdc_emitter != null:
+				pdc_emitter.restart()
+				pdc_emitter.emitting = true
 		"pdc_strafe", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
 			if pdc_emitter != null:
 				pdc_emitter.restart()
