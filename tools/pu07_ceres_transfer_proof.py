@@ -32,6 +32,7 @@ async def _capture_web_universe(out_dir: Path) -> dict:
         db = Path(tmp) / "proof_ceres.db"
         world, tokens = create_ceres_universe(db)
         cap_tok = tokens["accounts"]["captain"]["token"]
+        adm_tok = tokens["accounts"]["admin"]["token"]
         # Plan & approve BALANCED Ceres Low -> High transfer, then advance 35 min mid-transfer!
         plans = world.autonomy.request_transfer_plans(
             ship_id="hesper_01",
@@ -43,6 +44,7 @@ async def _capture_web_universe(out_dir: Path) -> dict:
             bal["plan_id"], "acc_captain", {"candidate_hash": bal["candidate_hash"], "allow_offline_execution": True}
         )
         world.runtime.start()
+        world.runtime.set_shared_rate(4, 1, principal_id="acc_admin", reason="proof_rate")
         world.advance_by_seconds(2100.0)  # 35 min into Ceres Low -> High transfer!
 
         gw = PersistentApiGateway(
@@ -54,27 +56,33 @@ async def _capture_web_universe(out_dir: Path) -> dict:
         )
         host, port = await gw.start()
         web_png = out_dir / "pu07_web_universe_1080p.png"
+        web_401_png = out_dir / "pu07_web_universe_401_1080p.png"
         try:
-            url = f"http://{host}:{port}/universe?token={cap_tok}&ship=hesper_01"
+            url = f"http://{host}:{port}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}"
+            url_401 = f"http://{host}:{port}/universe#token=invalid_demo_token_401&ship=hesper_01"
             if chrome:
-                proc = await asyncio.create_subprocess_exec(
-                    chrome,
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--no-sandbox",
-                    "--window-size=1920,1080",
-                    "--virtual-time-budget=2500",
-                    f"--screenshot={web_png}",
-                    url,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                await asyncio.wait_for(proc.communicate(), timeout=25.0)
-                if proc.returncode != 0:
-                    raise RuntimeError(f"chrome_screenshot_failed:rc={proc.returncode}")
+                for shot_path, target_url in [(web_png, url), (web_401_png, url_401)]:
+                    with tempfile.TemporaryDirectory(prefix="pu-shot-") as prof:
+                        proc = await asyncio.create_subprocess_exec(
+                            chrome,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-sandbox",
+                            f"--user-data-dir={prof}",
+                            "--window-size=1920,1080",
+                            "--virtual-time-budget=3000",
+                            f"--screenshot={shot_path}",
+                            target_url,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        await asyncio.wait_for(proc.communicate(), timeout=25.0)
+                        if proc.returncode != 0:
+                            raise RuntimeError(f"chrome_screenshot_failed:rc={proc.returncode}")
             return {
                 "chrome": chrome,
                 "web_png": str(web_png) if web_png.exists() else None,
+                "web_401_png": str(web_401_png) if web_401_png.exists() else None,
                 "ship_fidelity": world.scheduler.nodes["hesper_01"].fidelity,
                 "sim_time_s": round(world.runtime.clock.sim_time_ns / 1e9, 1),
                 "plan_status": world.autonomy.active_plan_for_ship("hesper_01").status if world.autonomy.active_plan_for_ship("hesper_01") else "NONE",

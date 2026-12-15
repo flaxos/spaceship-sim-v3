@@ -234,7 +234,10 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                 self.assertTrue(qs["ok"])
                 self.assertTrue(qs["created_now"])
                 cap_tok = qs["accounts"]["captain"]["token"]
+                adm_tok = qs["accounts"]["admin"]["token"]
                 srv_url = qs["server_url"]
+                self.assertTrue(qs.get("verified_live"))
+                self.assertIn("#token=", qs["web_url"])
 
                 # Second quickstart call detects already_running cleanly without crashing or locking!
                 r_qs2 = subprocess.run(
@@ -250,6 +253,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                 g_env = dict(os.environ)
                 g_env["PU_TEST_URL"] = srv_url
                 g_env["PU_TEST_TOKEN"] = cap_tok
+                g_env["PU_TEST_ADMIN_TOKEN"] = adm_tok
                 g_env["PU_TEST_SHIP"] = "hesper_01"
                 g_res = subprocess.run(
                     [
@@ -260,6 +264,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                     capture_output=True, text=True, timeout=25,
                 )
                 self.assertEqual(g_res.returncode, 0, msg=f"Godot live PU test failed:\n{g_res.stdout}\n{g_res.stderr}")
+                self.assertIn("[PASS] Live Godot PuClient caught 401 cleanly", g_res.stdout)
                 self.assertIn("[PASS] Live Godot APPROVE AUTONOMOUS PLAN committed on persistent server", g_res.stdout)
 
                 # Confirm persistent server is STILL running & advancing unattended after Godot closed!
@@ -272,6 +277,174 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                     capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(r_stop.returncode, 0)
+
+    def test_quickstart_reuses_external_server_and_detects_token_mismatch(self) -> None:
+        """Regression for Flax's live playtest bug: external serve DB on port must NEVER get mismatched 401 tokens!"""
+        import os
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_dir = Path(tmp) / "manual_home"
+            ext_dir.mkdir()
+            ext_db = ext_dir / "ceres_pu.db"
+            ext_tok = ext_dir / "ceres_tokens.json"
+            pu_fresh_dir = Path(tmp) / "fresh_pu"
+            empty_home = Path(tmp) / "empty_home"
+            empty_home.mkdir()
+
+            subprocess.run(
+                [sys.executable, "-m", "flight_lab.universe_cli", "create", "--db", str(ext_db), "--out-tokens", str(ext_tok)],
+                capture_output=True, text=True, check=True, timeout=15,
+            )
+            srv_proc = subprocess.Popen(
+                [sys.executable, "-m", "flight_lab.universe_cli", "serve", "--db", str(ext_db), "--port", str(port), "--rate", "4"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                # Wait for manual server to listen
+                import time
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    try:
+                        st, _ = _http_json(f"http://127.0.0.1:{port}/health")
+                        if st == 200:
+                            break
+                    except Exception:
+                        time.sleep(0.1)
+
+                # 1. Calling quickstart from a brand-new empty pu_dir with HOME=ext_dir MUST discover ext_tok (ZERO 401 & NO stray DB!)
+                env_match = dict(os.environ)
+                env_match["HOME"] = str(ext_dir)
+                r_match = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "quickstart", "--dir", str(pu_fresh_dir), "--port", str(port)],
+                    env=env_match, capture_output=True, text=True, check=True, timeout=10,
+                )
+                qm = json.loads(r_match.stdout)
+                self.assertTrue(qm["ok"])
+                self.assertTrue(qm["already_running"])
+                self.assertTrue(qm["verified_live"])
+                self.assertFalse((pu_fresh_dir / "ceres_pu.db").exists())  # Must NOT create duplicate conflicting DB!
+                self.assertEqual(Path(qm["tokens_path"]).resolve(), ext_tok.resolve())
+                st_ok, _ = _http_json(f"http://127.0.0.1:{port}/api/v2/ships/hesper_01/state", token=qm["accounts"]["captain"]["token"])
+                self.assertEqual(st_ok, 200)
+
+                # 2. Calling quickstart when NO matching token file exists MUST fail cleanly with port_in_use_token_mismatch (NOT silent 401!)
+                env_miss = dict(os.environ)
+                env_miss["HOME"] = str(empty_home)
+                r_miss = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "quickstart", "--dir", str(pu_fresh_dir), "--port", str(port)],
+                    env=env_miss, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(r_miss.returncode, 3)
+                qmiss = json.loads(r_miss.stdout)
+                self.assertFalse(qmiss["ok"])
+                self.assertEqual(qmiss["reason"], "port_in_use_token_mismatch")
+
+                # 3. discover reports matched=True vs matched=False cleanly
+                r_disc_ok = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "discover", "--url", f"http://127.0.0.1:{port}"],
+                    env=env_match, capture_output=True, text=True, check=True, timeout=10,
+                )
+                self.assertTrue(json.loads(r_disc_ok.stdout)["matched"])
+                r_disc_no = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "discover", "--url", f"http://127.0.0.1:{port}"],
+                    env=env_miss, capture_output=True, text=True, check=True, timeout=10,
+                )
+                self.assertFalse(json.loads(r_disc_no.stdout)["matched"])
+            finally:
+                srv_proc.terminate()
+                srv_proc.wait(timeout=5)
+
+    def test_web_universe_live_chrome_interactive_and_401_recovery(self) -> None:
+        """Drive real headless Google Chrome (CDP) through /universe: 401 banner recovery + full live interactive flow!"""
+        import shutil
+        chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+        if not chrome_bin:
+            self.skipTest("Chrome/Chromium binary not available")
+
+        from tools.tactical_browser_smoke import chrome as cdp_chrome
+
+        async def _run_browser_e2e() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_p = Path(tmp)
+                db = tmp_p / "web_e2e.db"
+                world, tokens = create_ceres_universe(db)
+                world.runtime.start()
+                cap_tok = tokens["accounts"]["captain"]["token"]
+                adm_tok = tokens["accounts"]["admin"]["token"]
+                gw = PersistentApiGateway(
+                    world.runtime, world.store, world.auth, world.catalogue, port=0,
+                    recovery_mgr=world.recovery,
+                    planner_handler=world.autonomy.request_transfer_plans,
+                    autonomy_handler=world.autonomy,
+                    service_handler=world.services,
+                )
+                host, port = await gw.start()
+                base = f"http://{host}:{port}"
+                try:
+                    async with cdp_chrome(chrome_bin, tmp_p, "pu-web") as browser:
+                        await browser.call(
+                            "Emulation.setDeviceMetricsOverride",
+                            width=1440, height=960, deviceScaleFactor=1, mobile=False,
+                        )
+                        # 1. Navigate with bogus token -> MUST display explicit 401 banner & clear localStorage!
+                        await browser.navigate(f"{base}/universe#token=bogus_401_token&ship=hesper_01")
+                        await browser.text("#puAuthAlertTitle", "AUTHENTICATION REJECTED (HTTP 401)")
+                        alert_visible = await browser.evaluate("!document.querySelector('#puAuthAlert').hidden")
+                        self.assertTrue(alert_visible)
+                        cleared_ls = await browser.evaluate("window.localStorage.getItem('pu_ceres_bearer_token')")
+                        self.assertIsNone(cleared_ls)
+
+                        # 2. Navigate with verified Captain + Admin URL fragment -> zero 401, clean URL scrub, WS v4 LIVE!
+                        browser.errors.clear()
+                        await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}")
+                        await browser.text("#puPrincipalPill", "CAPTAIN")
+                        await browser.text("#puAbsenceHeadline", "HESPER_01")
+                        await browser.text("#puStreamPill", "WS v4 LIVE")
+                        alert_hidden = await browser.evaluate("Boolean(document.querySelector('#puAuthAlert').hidden)")
+                        self.assertTrue(alert_hidden)
+                        clean_url = await browser.evaluate("({hash: location.hash, search: location.search})")
+                        self.assertEqual(clean_url, {"hash": "", "search": ""})
+
+                        # 3. Interactive clicks: compute plans -> approve -> switch clock 8x -> claim helm -> save standing orders -> sign out!
+                        await browser.button("COMPUTE TRANSFER PLANS")
+                        await browser.text("#puCandList", "BALANCED")
+                        await browser.button("APPROVE AUTONOMOUS PLAN")
+                        await browser.text("#puAdminMsg", "APPROVED")
+
+                        await browser.button("8x")
+                        await browser.text("#puClockPill", "8x")
+                        self.assertEqual(world.runtime.clock.rate_num, 8)
+
+                        await browser.button("PAUSE (0x)")
+                        await browser.text("#puClockPill", "PAUSED")
+                        self.assertEqual(world.runtime.lifecycle, "PAUSED")
+
+                        await browser.button("4x")
+                        await browser.text("#puClockPill", "4x")
+                        self.assertEqual(world.runtime.lifecycle, "RUNNING")
+                        self.assertEqual(world.runtime.clock.rate_num, 4)
+
+                        await browser.button("CLAIM HELM SEAT")
+                        await browser.text("#puSeatsRow", "HELM: acc_captain")
+
+                        await browser.button("SAVE ORDERS")
+                        await browser.text("#puAdminMsg", "Standing orders saved")
+
+                        await browser.button("SIGN OUT")
+                        await browser.text("#puAuthAlertTitle", "SIGNED OUT")
+
+                        # ZERO unexpected console/runtime/404 errors (only expected /ready 503 during deliberate PAUSE!)
+                        unexpected = [e for e in browser.errors if "/ready" not in e or "503" not in e]
+                        self.assertEqual(unexpected, [], msg=f"Unexpected browser errors: {unexpected}")
+                finally:
+                    await gw.close()
+                    world.close(clean_shutdown=True)
+
+        asyncio.run(_run_browser_e2e())
 
 
 if __name__ == "__main__":

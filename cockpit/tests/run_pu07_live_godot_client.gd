@@ -1,18 +1,22 @@
 extends SceneTree
 ## Live Godot-to-Python PU-07 Integration Test:
-## Boots real Helm scene (or PuClient + CicOverlay), fires join_persistent_requested against a live
-## PersistentApiGateway, verifies real HTTP /ready + /state + /plans + /trajectory + /approve!
+## Boots real Helm scene, tests 401 error recovery banner, then fires join_persistent_requested
+## with real Captain + Admin tokens against a live PersistentApiGateway and verifies
+## /ready, /universe, /state, /standing-orders, /commands (claim/release helm), /admin/clock,
+## /plans, /trajectory, /approve, and clean Main Menu exit!
 
 const HelmScene = preload("res://helm.tscn")
 
 var _url := ""
 var _token := ""
+var _admin_token := ""
 var _ship := "hesper_01"
 
 
 func _init() -> void:
 	_url = OS.get_environment("PU_TEST_URL")
 	_token = OS.get_environment("PU_TEST_TOKEN")
+	_admin_token = OS.get_environment("PU_TEST_ADMIN_TOKEN")
 	var env_ship := OS.get_environment("PU_TEST_SHIP")
 	if not env_ship.is_empty():
 		_ship = env_ship
@@ -30,7 +34,7 @@ func _wait_for(pred: Callable, timeout_s: float = 8.0) -> bool:
 
 func _run() -> void:
 	if _url.is_empty() or _token.is_empty():
-		push_error("Missing --url or --token")
+		push_error("Missing PU_TEST_URL or PU_TEST_TOKEN")
 		quit(2)
 		return
 
@@ -39,12 +43,30 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 
-	# 1. Trigger join_persistent_requested directly through MainMenu -> helm._enter_persistent_universe!
 	var snap_box := {"snap": {}}
 	helm._pu_client.state_updated.connect(func(s: Dictionary) -> void: snap_box["snap"] = s)
+
+	# 1. Verify 401 bad-token path shows explicit recovery banner & stops spam polling!
+	helm._main_menu.join_persistent_requested.emit({
+		"server_url": _url,
+		"account_token": "bogus_invalid_token_401",
+		"ship_id": _ship,
+	})
+	var got_401 := await _wait_for(func() -> bool:
+		return not str(snap_box["snap"].get("auth_error", "")).is_empty()
+	, 6.0)
+	if not got_401 or not helm._cic_holotable.orbital_panel._auth_bar.visible:
+		push_error("FAIL: Bad token did not surface visible 401 auth recovery bar")
+		quit(1)
+		return
+	print("[PASS] Live Godot PuClient caught 401 cleanly & displayed RE-SYNC recovery banner")
+
+	# 2. Reconnect with real verified Captain + Admin tokens -> persistent mode header & live state
+	snap_box["snap"] = {}
 	helm._main_menu.join_persistent_requested.emit({
 		"server_url": _url,
 		"account_token": _token,
+		"admin_token": _admin_token,
 		"ship_id": _ship,
 	})
 	await process_frame
@@ -53,18 +75,56 @@ func _run() -> void:
 		push_error("FAIL: join_persistent_requested did not open CIC ORBITAL VIEW")
 		quit(1)
 		return
+	if helm._cic_holotable._exit_btn.text != "← MAIN MENU" or helm._cic_holotable._orbital_toggle_btn.visible:
+		push_error("FAIL: Persistent mode did not clean up tactical CIC top bar")
+		quit(1)
+		return
 
-	# 2. Wait for real HTTP GET /ready + /api/v2/ships/hesper_01/state
 	var got_state := await _wait_for(func() -> bool:
-		return str(snap_box["snap"].get("docked_station_id", "")) == "ceres_low_depot"
+		return str(snap_box["snap"].get("docked_station_id", "")) == "ceres_low_depot" and str(snap_box["snap"].get("auth_error", "")).is_empty()
 	, 8.0)
-	if not got_state:
+	if not got_state or helm._cic_holotable.orbital_panel._auth_bar.visible:
 		push_error("FAIL: PuClient never received initial docked state: " + str(snap_box["snap"]))
 		quit(1)
 		return
-	print("[PASS] Live Godot Helm -> PuClient fetched hesper_01 docked at ceres_low_depot")
+	print("[PASS] Live Godot Helm -> PuClient authenticated cleanly & fetched hesper_01 docked at ceres_low_depot")
 
-	# 3. Click COMPUTE TRANSFER PLANS via OrbitalTransferPanel signal -> real HTTP POST /plans + GET /trajectory
+	# 3. Verify Standing Orders update & durable Helm seat claim over live REST v2
+	helm._cic_holotable.orbital_panel.standing_orders_changed.emit({"min_fuel_reserve_kg": 80.0})
+	var got_so := await _wait_for(func() -> bool:
+		var so: Dictionary = snap_box["snap"].get("standing_orders", {})
+		return absf(float(so.get("min_fuel_reserve_kg", 0.0)) - 80.0) < 0.1
+	, 6.0)
+	if not got_so:
+		push_error("FAIL: Standing orders update did not commit on server")
+		quit(1)
+		return
+	print("[PASS] Live Godot Standing Orders update committed (min_fuel_reserve_kg=80)")
+
+	helm._cic_holotable.orbital_panel.helm_seat_toggled.emit(true)
+	var got_seat := await _wait_for(func() -> bool:
+		var seats: Dictionary = snap_box["snap"].get("seat_owners", {})
+		return not str(seats.get("helm", "") if seats.get("helm") != null else "").is_empty()
+	, 6.0)
+	if not got_seat:
+		push_error("FAIL: Durable Helm seat claim did not appear in seat_owners")
+		quit(1)
+		return
+	print("[PASS] Live Godot durable Helm seat claim committed on server")
+
+	# 4. Verify shared clock rate switch (if admin token provided)
+	if not _admin_token.is_empty():
+		helm._cic_holotable.orbital_panel.clock_rate_requested.emit(8)
+		var got_rate := await _wait_for(func() -> bool:
+			return int(snap_box["snap"].get("rate_num", 1)) == 8
+		, 6.0)
+		if not got_rate:
+			push_error("FAIL: Shared clock switch to 8x did not take effect")
+			quit(1)
+			return
+		print("[PASS] Live Godot shared clock rate switched to 8x cleanly")
+
+	# 5. Click COMPUTE TRANSFER PLANS via OrbitalTransferPanel signal -> real HTTP POST /plans + GET /trajectory
 	helm._cic_holotable.orbital_panel.plan_compute_requested.emit("ceres_high_depot")
 	var got_plans := await _wait_for(func() -> bool:
 		var cands: Array = snap_box["snap"].get("candidates", [])
@@ -80,7 +140,7 @@ func _run() -> void:
 		Array(snap_box["snap"]["trajectory_samples"]).size(),
 	])
 
-	# 4. Approve BALANCED candidate over real HTTP POST /api/v2/plans/{id}/approve!
+	# 6. Approve BALANCED candidate over real HTTP POST /api/v2/plans/{id}/approve!
 	var bal := {}
 	for c in snap_box["snap"]["candidates"]:
 		if c is Dictionary and str((c as Dictionary).get("profile_name", "")) == "BALANCED":
@@ -100,14 +160,18 @@ func _run() -> void:
 		return
 	print("[PASS] Live Godot APPROVE AUTONOMOUS PLAN committed on persistent server")
 
-	# 5. Return to Main Menu cleanly (disconnects PuClient without killing server!)
+	# 7. Return to Main Menu cleanly (disconnects PuClient without killing server & restores CIC!)
 	helm._cic_holotable.orbital_panel.return_to_menu_requested.emit()
 	await process_frame
 	if not (helm._main_menu.visible and not helm._pu_client.active):
 		push_error("FAIL: return_to_menu_requested did not return cleanly to MainMenu")
 		quit(1)
 		return
-	print("[PASS] Return to Main Menu cleanly disconnected PuClient while leaving PU server running")
+	if helm._cic_holotable._exit_btn.text != "← COCKPIT [\\]":
+		push_error("FAIL: Exiting persistent mode did not restore CIC header")
+		quit(1)
+		return
+	print("[PASS] Return to Main Menu cleanly disconnected PuClient & restored CIC header")
 
 	helm.queue_free()
 	quit(0)

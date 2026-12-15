@@ -4,7 +4,8 @@ extends PanelContainer
 ## Renders Dawn Ceres (469.73 km), Ceres Low Depot (700 km), Ceres High Depot (1,000 km),
 ## live ship position/velocity, Lambert transfer arc, multi-profile Pareto comparison,
 ## explicit APPROVE AUTONOMOUS PLAN / HOLD / RESUME / ABORT / TAKE HELM controls,
-## shared clock controls, outage recovery bar, and committed event log.
+## shared clock controls, standing orders, helm seat claim, outage recovery bar,
+## 401 token re-sync recovery banner, and committed voyage event log.
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
@@ -19,10 +20,14 @@ signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
 signal open_web_requested
 signal return_to_menu_requested
+signal resync_tokens_requested
+signal standing_orders_changed(orders: Dictionary)
+signal helm_seat_toggled(claim: bool)
 
 const CERES_R_M := 469730.0
 const LOW_R_M := 700000.0
 const HIGH_R_M := 1000000.0
+const CERES_GM := 62.62905e9
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -30,13 +35,19 @@ var _state: Dictionary = {}
 var _candidates: Array = []
 var _selected_idx := 0
 var _dest_station_id := "ceres_high_depot"
+var _last_auto_dock_id := ""
+var _reserve_choices := [20.0, 40.0, 80.0, 120.0]
 
 var _absence_banner: PanelContainer
 var _absence_title: Label
 var _absence_body: Label
+var _auth_bar: PanelContainer
+var _auth_bar_lbl: Label
 var _recovery_bar: PanelContainer
 var _commit_rec_btn: Button
 var _map_canvas: Control
+var _phase_lbl: Label
+var _phase_bar: ProgressBar
 var _status_lbl: Label
 var _events_lbl: Label
 var _feedback_lbl: Label
@@ -54,6 +65,10 @@ var _rcs_btn: Button
 var _repair_btn: Button
 var _dock_lbl: Label
 var _clock_lbl: Label
+var _rate_btns: Dictionary = {}
+var _offline_auto_btn: Button
+var _reserve_btn: Button
+var _helm_seat_btn: Button
 
 
 class CeresOrbitCanvas extends Control:
@@ -65,64 +80,79 @@ class CeresOrbitCanvas extends Control:
 		var sz := size
 		if sz.x < 40.0 or sz.y < 40.0:
 			return
-		draw_rect(Rect2(Vector2.ZERO, sz), Color(0.018, 0.032, 0.060, 0.96), true)
+		draw_rect(Rect2(Vector2.ZERO, sz), Color(0.015, 0.028, 0.052, 0.98), true)
 		var cx := sz.x * 0.5
 		var cy := sz.y * 0.5
 		var center := Vector2(cx, cy)
 		var px_per_m: float = (minf(sz.x, sz.y) * 0.42) / 1120000.0
 		var font := ExpanseTheme.mono_bold()
 
+		# Subtle polar crosshair & range reference ticks
+		var grid_col := Color(0.28, 0.56, 0.72, 0.14)
+		var max_r := HIGH_R_M * px_per_m * 1.08
+		draw_line(center - Vector2(max_r, 0), center + Vector2(max_r, 0), grid_col, 1.0)
+		draw_line(center - Vector2(0, max_r), center + Vector2(0, max_r), grid_col, 1.0)
+
 		# Concentric orbital tracks (700 km & 1,000 km)
-		draw_arc(center, LOW_R_M * px_per_m, 0.0, TAU, 96, Color(0.38, 0.96, 0.66, 0.32), 1.5, true)
-		draw_arc(center, HIGH_R_M * px_per_m, 0.0, TAU, 96, Color(1.0, 0.74, 0.30, 0.32), 1.5, true)
+		draw_arc(center, LOW_R_M * px_per_m, 0.0, TAU, 96, Color(0.38, 0.96, 0.66, 0.36), 1.6, true)
+		draw_arc(center, HIGH_R_M * px_per_m, 0.0, TAU, 96, Color(1.0, 0.74, 0.30, 0.36), 1.6, true)
 
 		# Dawn Ceres body (469.73 km)
 		var r_ceres := CERES_R_M * px_per_m
-		draw_circle(center, r_ceres, Color(0.24, 0.29, 0.36, 1.0))
-		draw_arc(center, r_ceres, 0.0, TAU, 72, Color(0.68, 0.80, 0.92, 0.65), 1.8, true)
+		draw_circle(center, r_ceres, Color(0.22, 0.27, 0.35, 1.0))
+		draw_circle(center + Vector2(-r_ceres * 0.22, -r_ceres * 0.20), r_ceres * 0.55, Color(0.30, 0.36, 0.45, 0.35))
+		draw_arc(center, r_ceres, 0.0, TAU, 72, Color(0.68, 0.80, 0.92, 0.68), 1.8, true)
 		draw_string(font, center + Vector2(-34, -2), "1 CERES", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.92, 0.96, 1.0))
 		draw_string(font, center + Vector2(-42, 14), "469.7 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.66, 0.78, 0.90))
 
-		# Orbital ring labels
-		draw_string(font, center + Vector2(LOW_R_M * px_per_m + 6.0, -4.0), "LOW 700 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.38, 0.96, 0.66, 0.9))
-		draw_string(font, center + Vector2(HIGH_R_M * px_per_m + 6.0, 14.0), "HIGH 1,000 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.74, 0.30, 0.9))
+		# Orbital ring labels placed cleanly at 6 o'clock so they never overlap B1 or depots at 0 deg
+		draw_string(font, center + Vector2(-38.0, LOW_R_M * px_per_m - 6.0), "LOW 700 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.38, 0.96, 0.66, 0.9))
+		draw_string(font, center + Vector2(-46.0, HIGH_R_M * px_per_m + 14.0), "HIGH 1,000 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.74, 0.30, 0.9))
 
 		# Depots & transfer arc from panel state
 		var st: Dictionary = owner_panel.get("_state")
 		var sim_s := float(st.get("sim_time_s", 0.0))
-		var gm := 62.62905e9
 		var depots := [
 			{"name": "LOW DEPOT", "r": LOW_R_M, "m0": 0.0, "col": Color(0.38, 0.96, 0.66)},
 			{"name": "HIGH DEPOT", "r": HIGH_R_M, "m0": deg_to_rad(38.9426), "col": Color(1.0, 0.74, 0.30)},
 		]
 		for d in depots:
-			var n := sqrt(gm / pow(float(d["r"]), 3.0))
+			var n := sqrt(CERES_GM / pow(float(d["r"]), 3.0))
 			var ang := float(d["m0"]) + n * sim_s
 			var p := center + Vector2(cos(ang), -sin(ang)) * float(d["r"]) * px_per_m
 			draw_rect(Rect2(p - Vector2(5, 5), Vector2(10, 10)), d["col"], true)
-			draw_string(font, p + Vector2(9, 4), str(d["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, d["col"])
+			draw_arc(p, 9.0, 0.0, TAU, 20, Color(d["col"].r, d["col"].g, d["col"].b, 0.45), 1.2, true)
+			draw_string(font, p + Vector2(10, 4), str(d["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, d["col"])
 
-		# Draw transfer trajectory samples if present
+		# Draw transfer trajectory samples & burn nodes if present
 		var samples: Array = st.get("trajectory_samples", [])
 		if samples.size() > 1:
 			var pts := PackedVector2Array()
 			for sp in samples:
 				var rv: Array = sp.get("r_m", [0.0, 0.0, 0.0])
 				pts.append(center + Vector2(float(rv[0]), -float(rv[1])) * px_per_m)
-			draw_polyline(pts, Color(0.38, 0.96, 0.66, 0.92), 2.2, true)
-			for node_pt in [pts[0], pts[pts.size() - 1]]:
-				draw_circle(node_pt, 5.0, Color(1.0, 0.74, 0.30, 0.95))
+			draw_polyline(pts, Color(0.38, 0.96, 0.66, 0.92), 2.4, true)
+			var b1 := pts[0]
+			var b2 := pts[pts.size() - 1]
+			draw_circle(b1, 5.0, Color(0.38, 0.96, 0.66, 0.95))
+			draw_string(font, b1 + Vector2(8, -6), "B1", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.38, 0.96, 0.66))
+			draw_circle(b2, 5.0, Color(1.0, 0.74, 0.30, 0.95))
+			draw_string(font, b2 + Vector2(8, -6), "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.74, 0.30))
 
-		# Draw ship position & velocity arrow
-		var ship_r: Array = st.get("position_m", [LOW_R_M, 0.0, 0.0])
-		var ship_v: Array = st.get("velocity_mps", [0.0, 299.1, 0.0])
-		var sp_pos := center + Vector2(float(ship_r[0]), -float(ship_r[1])) * px_per_m
-		var v_vec := Vector2(float(ship_v[0]), -float(ship_v[1]))
-		if v_vec.length() > 1e-3:
-			draw_line(sp_pos, sp_pos + v_vec.normalized() * 28.0, Color(0.30, 0.88, 1.0), 2.2, true)
-		draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
-		draw_arc(sp_pos, 8.5, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
-		draw_string(font, sp_pos + Vector2(11, -8), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
+		# Draw player ship position, current altitude ring & velocity arrow (only when ship is visible)
+		if bool(st.get("ship_visible", true)):
+			var ship_r: Array = st.get("position_m", [LOW_R_M, 0.0, 0.0])
+			var ship_v: Array = st.get("velocity_mps", [0.0, 299.1, 0.0])
+			var cur_r := Vector2(float(ship_r[0]), float(ship_r[1])).length()
+			if cur_r > CERES_R_M:
+				draw_arc(center, cur_r * px_per_m, 0.0, TAU, 80, Color(0.30, 0.88, 1.0, 0.16), 1.0, true)
+			var sp_pos := center + Vector2(float(ship_r[0]), -float(ship_r[1])) * px_per_m
+			var v_vec := Vector2(float(ship_v[0]), -float(ship_v[1]))
+			if v_vec.length() > 1e-3:
+				draw_line(sp_pos, sp_pos + v_vec.normalized() * 30.0, Color(0.30, 0.88, 1.0), 2.2, true)
+			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
+			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
+			draw_string(font, sp_pos + Vector2(12, -8), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
 
 
 func _ready() -> void:
@@ -184,6 +214,7 @@ func _ready() -> void:
 		rb.focus_mode = Control.FOCUS_NONE
 		rb.pressed.connect(func() -> void: clock_rate_requested.emit(rv))
 		top_actions.add_child(rb)
+		_rate_btns[rv] = rb
 	var web_btn := Button.new()
 	web_btn.text = "WEB UI"
 	web_btn.focus_mode = Control.FOCUS_NONE
@@ -197,6 +228,31 @@ func _ready() -> void:
 	menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
 	menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
 	top_actions.add_child(menu_btn)
+
+	# 1A. Visible 401 Auth Recovery Bar (hidden unless authentication failed!)
+	_auth_bar = PanelContainer.new()
+	_auth_bar.visible = false
+	var auth_sb := StyleBoxFlat.new()
+	auth_sb.bg_color = Color(0.24, 0.06, 0.06, 0.96)
+	auth_sb.border_color = Color(1.0, 0.42, 0.36, 0.95)
+	auth_sb.set_border_width_all(1)
+	auth_sb.set_content_margin_all(7)
+	_auth_bar.add_theme_stylebox_override("panel", auth_sb)
+	root_v.add_child(_auth_bar)
+	var auth_r := HBoxContainer.new()
+	auth_r.add_theme_constant_override("separation", 8)
+	_auth_bar.add_child(auth_r)
+	_auth_bar_lbl = Label.new()
+	_auth_bar_lbl.text = "Authentication failed (401)"
+	_auth_bar_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_auth_bar_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_auth_bar_lbl.add_theme_color_override("font_color", Color("ffd0cc"))
+	auth_r.add_child(_auth_bar_lbl)
+	var resync_btn := Button.new()
+	resync_btn.text = "RE-SYNC LOCAL TOKENS"
+	resync_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	resync_btn.pressed.connect(func() -> void: resync_tokens_requested.emit())
+	auth_r.add_child(resync_btn)
 
 	# 1B. Staged Outage Recovery Bar (only visible when server reports RECOVERY_REQUIRED!)
 	_recovery_bar = PanelContainer.new()
@@ -231,7 +287,7 @@ func _ready() -> void:
 	_commit_rec_btn.pressed.connect(func() -> void: recovery_commit_requested.emit())
 	rec_r.add_child(_commit_rec_btn)
 
-	# 2. Split: Left Orbital Map + Telemetry + Events | Right Transfer Planner & Autonomy Deck
+	# 2. Split: Left Orbital Map + Transfer Progress + Telemetry + Events | Right Planner & Controls
 	var split := HBoxContainer.new()
 	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -249,9 +305,26 @@ func _ready() -> void:
 	canvas.owner_panel = self
 	canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	canvas.custom_minimum_size = Vector2(360, 240)
+	canvas.custom_minimum_size = Vector2(360, 220)
 	_map_canvas = canvas
 	left_v.add_child(_map_canvas)
+
+	var phase_row := HBoxContainer.new()
+	phase_row.add_theme_constant_override("separation", 8)
+	left_v.add_child(phase_row)
+	_phase_lbl = Label.new()
+	_phase_lbl.text = "VOYAGE PHASE: IDLE · DOCKED AT LOW DEPOT"
+	_phase_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_phase_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	phase_row.add_child(_phase_lbl)
+	_phase_bar = ProgressBar.new()
+	_phase_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_phase_bar.min_value = 0.0
+	_phase_bar.max_value = 100.0
+	_phase_bar.value = 0.0
+	_phase_bar.show_percentage = false
+	_phase_bar.custom_minimum_size = Vector2(120, 12)
+	phase_row.add_child(_phase_bar)
 
 	_status_lbl = Label.new()
 	_status_lbl.text = "FRAME: BCI:ceres · MODE: DOCKED · FUEL: 620.0 kg · RCS: 120.0 kg · TEMP: 310 K"
@@ -267,7 +340,7 @@ func _ready() -> void:
 	_events_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
 	left_v.add_child(_events_lbl)
 
-	# Right: Destination + Profile picker + explicit approval + controls + station service
+	# Right: Destination + Profile picker + explicit approval + controls + station service + standing orders
 	var right_scroll := ScrollContainer.new()
 	right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -276,7 +349,7 @@ func _ready() -> void:
 
 	var right_v := VBoxContainer.new()
 	right_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_v.add_theme_constant_override("separation", 8)
+	right_v.add_theme_constant_override("separation", 7)
 	right_scroll.add_child(right_v)
 
 	var hdr := Label.new()
@@ -373,6 +446,46 @@ func _ready() -> void:
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
 
+	# Standing orders & Helm seat authority strip
+	var so_row := HFlowContainer.new()
+	so_row.add_theme_constant_override("h_separation", 6)
+	so_row.add_theme_constant_override("v_separation", 6)
+	right_v.add_child(so_row)
+
+	_offline_auto_btn = Button.new()
+	_offline_auto_btn.text = "AUTO-DOCK: ON"
+	_offline_auto_btn.pressed.connect(func() -> void:
+		var cur_so: Dictionary = _state.get("standing_orders", {})
+		var cur_on := bool(cur_so.get("auto_dock_authorized", true))
+		standing_orders_changed.emit({"auto_dock_authorized": not cur_on})
+	)
+	so_row.add_child(_offline_auto_btn)
+
+	_reserve_btn = Button.new()
+	_reserve_btn.text = "FUEL RESERVE: 30 kg"
+	_reserve_btn.pressed.connect(func() -> void:
+		var cur_so: Dictionary = _state.get("standing_orders", {})
+		var cur_val := float(cur_so.get("min_fuel_reserve_kg", 30.0))
+		var next_val := 30.0
+		for rv in _reserve_choices:
+			if rv > cur_val + 0.5:
+				next_val = rv
+				break
+		if cur_val >= _reserve_choices[_reserve_choices.size() - 1] - 0.5:
+			next_val = _reserve_choices[0]
+		standing_orders_changed.emit({"min_fuel_reserve_kg": next_val})
+	)
+	so_row.add_child(_reserve_btn)
+
+	_helm_seat_btn = Button.new()
+	_helm_seat_btn.text = "CLAIM HELM"
+	_helm_seat_btn.pressed.connect(func() -> void:
+		var seats: Dictionary = _state.get("seat_owners", {})
+		var helm_owner := str(seats.get("helm", "") if seats.get("helm") != null else "")
+		helm_seat_toggled.emit(helm_owner.is_empty())
+	)
+	so_row.add_child(_helm_seat_btn)
+
 	_feedback_lbl = Label.new()
 	_feedback_lbl.text = ""
 	_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -410,8 +523,27 @@ func apply_scale(font_scale: float) -> void:
 		_status_lbl.add_theme_font_size_override("font_size", base_sz)
 	if _dock_lbl != null:
 		_dock_lbl.add_theme_font_size_override("font_size", base_sz)
+	if _phase_lbl != null:
+		_phase_lbl.add_theme_font_size_override("font_size", int(round(11.0 * ui_font_scale)))
 	if _events_lbl != null:
 		_events_lbl.add_theme_font_size_override("font_size", int(round(11.0 * ui_font_scale)))
+
+
+func _phase_progress_pct(phase: String, status: String) -> float:
+	if status == "COMPLETED":
+		return 100.0
+	match phase.to_upper():
+		"UNDOCK", "ALIGN", "BURN_1", "DEPART":
+			return 22.0
+		"COAST", "TRANSIT":
+			return 55.0
+		"INSERT", "BURN_2", "ARRIVE":
+			return 80.0
+		"RENDEZVOUS", "DOCK", "FINAL_APPROACH":
+			return 92.0
+		"DOCKED", "COMPLETE", "COMPLETED":
+			return 100.0
+	return 0.0
 
 
 func set_orbital_snapshot(snapshot: Dictionary) -> void:
@@ -419,6 +551,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_candidates = Array(_state.get("candidates", []))
 	if _selected_idx >= _candidates.size():
 		_selected_idx = 0
+
+	var auth_err := str(_state.get("auth_error", ""))
+	if _auth_bar != null:
+		_auth_bar.visible = not auth_err.is_empty()
+	if _auth_bar_lbl != null and not auth_err.is_empty():
+		_auth_bar_lbl.text = auth_err
 
 	var lc := str(_state.get("lifecycle", "RUNNING"))
 	if _recovery_bar != null:
@@ -429,16 +567,20 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var sim_s := float(_state.get("sim_time_s", 0.0))
 	var mins := int(sim_s / 60.0)
 	var secs := int(fmod(sim_s, 60.0))
+	var is_paused := bool(_state.get("paused", false))
+	var cur_rate := 0 if is_paused else int(_state.get("rate_num", 1))
 	if _clock_lbl != null:
-		var rtxt := "PAUSED" if bool(_state.get("paused", false)) else "%dx" % int(_state.get("rate_num", 1))
+		var rtxt := "PAUSED" if is_paused else "%dx" % cur_rate
 		_clock_lbl.text = "T+%dm %02ds · %s" % [mins, secs, rtxt]
+	for rv in _rate_btns:
+		var rb: Button = _rate_btns[rv]
+		rb.add_theme_color_override("font_color", Color("62f5a8") if int(rv) == cur_rate else Color("b8d7ee"))
 
 	var abs_sum: Dictionary = _state.get("absence_summary", {})
+	var plan_status := str(abs_sum.get("plan_status", "IDLE")).to_upper()
+	var plan_phase := str(abs_sum.get("plan_phase", "IDLE")).to_upper()
 	if not abs_sum.is_empty():
-		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [
-			str(abs_sum.get("plan_status", "IDLE")).to_upper(),
-			str(abs_sum.get("plan_phase", "IDLE")).to_upper(),
-		]
+		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [plan_status, plan_phase]
 		var eta_txt := ""
 		if abs_sum.get("eta_s") != null:
 			eta_txt = " · ETA %.0f min" % (float(abs_sum.get("eta_s", 0.0)) / 60.0)
@@ -459,21 +601,42 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				var ev: Dictionary = evs[k]
 				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, str(ev.get("kind", ""))])
 			_events_lbl.text = "VOYAGE LOG: " + "  |  ".join(lines)
+	elif str(_state.get("principal_role", "")) == "ADMIN" and not bool(_state.get("ship_visible", true)):
+		_absence_title.text = "HOST ADMIN CONSOLE · CERES PERSISTENT SECTOR"
+		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly hesper_01."
+
+	if _phase_lbl != null and _phase_bar != null:
+		_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [plan_phase, plan_status]
+		_phase_bar.value = _phase_progress_pct(plan_phase, plan_status)
 
 	var r_arr: Array = _state.get("position_m", [LOW_R_M, 0.0, 0.0])
 	var v_arr: Array = _state.get("velocity_mps", [0.0, 0.0, 0.0])
-	var r_km := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length() / 1000.0
+	var r_m := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length()
+	var r_km := r_m / 1000.0
+	var alt_km := maxf(0.0, (r_m - CERES_R_M) / 1000.0)
 	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length()
-	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
+	var period_min := (TAU * sqrt(pow(maxf(r_m, CERES_R_M), 3.0) / CERES_GM)) / 60.0
+	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (ALT %.1f km · T %.0fm) · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
 		str(_state.get("frame_id", "BCI:ceres")),
 		str(_state.get("fidelity", "ACTIVE")),
 		r_km,
+		alt_km,
+		period_min,
 		v_mps,
 		float(_state.get("main_fuel_kg", 0.0)),
 		float(_state.get("rcs_fuel_kg", 0.0)),
 		float(_state.get("temp_k", 300.0)),
 	]
 	var dock_st := str(_state.get("docked_station_id", ""))
+	if not dock_st.is_empty() and dock_st != _last_auto_dock_id:
+		_last_auto_dock_id = dock_st
+		if dock_st == "ceres_low_depot":
+			_set_destination("ceres_high_depot")
+		elif dock_st == "ceres_high_depot":
+			_set_destination("ceres_low_depot")
+	elif dock_st.is_empty():
+		_last_auto_dock_id = ""
+
 	if dock_st.is_empty():
 		_dock_lbl.text = "IN ORBIT · Dock at Ceres Low or High Depot for refuel/repair"
 	else:
@@ -491,6 +654,19 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()
 
+	var so: Dictionary = _state.get("standing_orders", {})
+	if _offline_auto_btn != null:
+		var dock_ok := bool(so.get("auto_dock_authorized", true))
+		_offline_auto_btn.text = "AUTO-DOCK: %s" % ("ON" if dock_ok else "OFF")
+		_offline_auto_btn.add_theme_color_override("font_color", Color("62f5a8") if dock_ok else Color("ffb84d"))
+	if _reserve_btn != null:
+		_reserve_btn.text = "FUEL RESERVE: %.0f kg" % float(so.get("min_fuel_reserve_kg", 30.0))
+	if _helm_seat_btn != null:
+		var seats: Dictionary = _state.get("seat_owners", {})
+		var helm_o := str(seats.get("helm", "") if seats.get("helm") != null else "")
+		_helm_seat_btn.text = ("RELEASE HELM (%s)" % helm_o.split(":")[0]) if not helm_o.is_empty() else "CLAIM HELM"
+		_helm_seat_btn.add_theme_color_override("font_color", Color("ffb84d") if not helm_o.is_empty() else Color("8de4dd"))
+
 	# Rebuild candidate selection buttons
 	for child in _cand_box.get_children():
 		child.queue_free()
@@ -501,8 +677,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		var b := Button.new()
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
-			"▸ " if idx == _selected_idx else "  ",
-			str(c.get("profile_name", "PLAN")),
+			("▸ " if idx == _selected_idx else "  "),
+			str(c.get("profile_name", "PROFILE")),
 			float(c.get("tof_s", 0.0)) / 60.0,
 			float(c.get("total_dv_mps", 0.0)),
 			float(c.get("estimated_propellant_kg", 0.0)),
@@ -510,10 +686,19 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		b.pressed.connect(func() -> void:
 			_selected_idx = idx
 			candidate_selected.emit(str(c.get("plan_id", "")))
-			set_orbital_snapshot(_state)
+			_refresh_candidate_highlights()
 		)
 		_cand_box.add_child(b)
-		_cand_btns.append(b)
+		_cand_btns.push_back(b)
 	_approve_btn.disabled = _candidates.is_empty()
+	_refresh_candidate_highlights()
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
+
+
+func _refresh_candidate_highlights() -> void:
+	for i in range(_cand_btns.size()):
+		var b := _cand_btns[i]
+		var txt := b.text.trim_prefix("▸ ").trim_prefix("  ")
+		b.text = ("▸ " if i == _selected_idx else "  ") + txt
+		b.add_theme_color_override("font_color", Color("62f5a8") if i == _selected_idx else Color("d8e2f0"))

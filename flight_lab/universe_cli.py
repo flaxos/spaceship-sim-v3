@@ -19,7 +19,9 @@ import signal
 import subprocess
 import sys
 import time
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 from .universe.ceres_world import (
     DEFAULT_UNIVERSE_ID,
@@ -44,31 +46,198 @@ def _probe_health(host: str, port: int, timeout_s: float = 0.7) -> dict | None:
     return None
 
 
+def _probe_ready(base_url: str, timeout_s: float = 0.7) -> tuple[int, dict | None]:
+    url = base_url.rstrip("/") + "/ready"
+    try:
+        with urlopen(url, timeout=timeout_s) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except HTTPError as err:
+        try:
+            return err.code, json.loads(err.read().decode("utf-8"))
+        except Exception:
+            return err.code, None
+    except Exception:
+        return 0, None
+
+
+def _verify_token_live(base_url: str, token: str, timeout_s: float = 0.8) -> dict | None:
+    if not token:
+        return None
+    req = Request(
+        base_url.rstrip("/") + "/api/v2/universe",
+        headers={"Authorization": f"Bearer {token.strip()}"},
+        method="GET",
+    )
+    try:
+        with urlopen(req, timeout=timeout_s) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    return None
+
+
+def _candidate_token_files(extra_paths: list[Path] | None = None) -> list[Path]:
+    raw: list[Path] = []
+    if extra_paths:
+        raw.extend(extra_paths)
+    raw.extend([
+        DEFAULT_PU_DIR / "ceres_tokens.json",
+        Path.home() / "ceres_tokens.json",
+        Path.cwd() / "ceres_tokens.json",
+    ])
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in raw:
+        try:
+            key = str(p.expanduser().resolve())
+        except Exception:
+            key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p.expanduser())
+    return out
+
+
+def _discover_matching_tokens(
+    base_url: str,
+    extra_paths: list[Path] | None = None,
+) -> tuple[Path | None, dict | None, dict | None]:
+    """Find the local ceres_tokens.json file whose credentials actually authenticate with base_url (HTTP 200)."""
+    for path in _candidate_token_files(extra_paths):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("accounts"), dict):
+            continue
+        accounts = data["accounts"]
+        # Prefer captain, then crew, then admin, then any role
+        probe_order = ["captain", "crew", "admin"] + [k for k in accounts.keys() if k not in ("captain", "crew", "admin")]
+        for role_key in probe_order:
+            acc = accounts.get(role_key)
+            if not isinstance(acc, dict):
+                continue
+            tok = str(acc.get("token", "")).strip()
+            info = _verify_token_live(base_url, tok)
+            if info is not None:
+                return path, data, info
+    return None, None, None
+
+
+def _build_web_url(base_url: str, accounts: dict, ship_id: str) -> str:
+    cap_tok = str((accounts.get("captain") or {}).get("token", "")).strip()
+    adm_tok = str((accounts.get("admin") or {}).get("token", "")).strip()
+    if not cap_tok:
+        return f"{base_url}/universe"
+    frag = f"token={quote(cap_tok, safe='')}&ship={quote(ship_id, safe='')}"
+    if adm_tok:
+        frag += f"&admin_token={quote(adm_tok, safe='')}"
+    return f"{base_url}/universe#{frag}"
+
+
+def _discover_local(args: argparse.Namespace) -> int:
+    base_url = str(args.url or "http://127.0.0.1:8770").strip().rstrip("/")
+    extra = [Path(args.tokens)] if getattr(args, "tokens", "") else []
+    status, ready_doc = _probe_ready(base_url)
+    if status == 0 or ready_doc is None:
+        print(json.dumps({
+            "ok": True,
+            "online": False,
+            "ready": False,
+            "lifecycle": "OFFLINE",
+            "server_url": base_url,
+            "matched": False,
+            "reason": "server_offline",
+            "accounts": {},
+        }, indent=2))
+        return 0
+    matched_path, tokens, info = _discover_matching_tokens(base_url, extra)
+    if matched_path is not None and tokens is not None:
+        ship_id = str(tokens.get("ship_id", "hesper_01"))
+        accounts = tokens.get("accounts", {})
+        print(json.dumps({
+            "ok": True,
+            "online": True,
+            "ready": bool(ready_doc.get("ready", False)),
+            "lifecycle": str(ready_doc.get("lifecycle", "UNKNOWN")),
+            "server_url": base_url,
+            "matched": True,
+            "tokens_path": str(matched_path),
+            "ship_id": ship_id,
+            "universe_id": str((info or {}).get("universe_id", tokens.get("universe_id", DEFAULT_UNIVERSE_ID))),
+            "web_url": _build_web_url(base_url, accounts, ship_id),
+            "accounts": accounts,
+        }, indent=2))
+        return 0
+    print(json.dumps({
+        "ok": True,
+        "online": True,
+        "ready": bool(ready_doc.get("ready", False)),
+        "lifecycle": str(ready_doc.get("lifecycle", "UNKNOWN")),
+        "server_url": base_url,
+        "matched": False,
+        "reason": "no_matching_local_tokens",
+        "accounts": {},
+    }, indent=2))
+    return 0
+
+
 def _quickstart_local(args: argparse.Namespace) -> int:
     pu_dir = Path(args.dir) if args.dir else DEFAULT_PU_DIR
-    pu_dir.mkdir(parents=True, exist_ok=True)
     db_path = Path(args.db) if args.db else (pu_dir / "ceres_pu.db")
     tok_path = Path(args.tokens) if args.tokens else (pu_dir / "ceres_tokens.json")
     pid_path = pu_dir / "ceres_server.pid"
     log_path = pu_dir / "ceres_server.log"
 
-    created_now = False
-    if not db_path.exists():
-        world, tokens = create_ceres_universe(db_path, universe_id=args.universe_id, seed=args.seed)
-        world.close(clean_shutdown=True)
-        tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
-        tok_path.chmod(0o600)
-        created_now = True
-    elif tok_path.exists():
-        tokens = json.loads(tok_path.read_text(encoding="utf-8"))
-    else:
-        tokens = {"universe_id": args.universe_id, "ship_id": "hesper_01", "accounts": {}}
-
     host = str(args.bind)
     port = int(args.port)
-    already_running = _probe_health(host, port) is not None
+    base_url = f"http://{host}:{port}"
+
+    # 1. Check whether a Persistent Universe server is ALREADY healthy on host:port BEFORE creating any DB!
+    health = _probe_health(host, port)
+    already_running = health is not None
+    created_now = False
     pid = None
-    if not already_running:
+
+    if already_running:
+        # Probe local token files live against /api/v2/universe so we NEVER return mismatched 401 tokens!
+        extra_search = [tok_path] if args.tokens else [tok_path]
+        matched_path, matched_tokens, _info = _discover_matching_tokens(base_url, extra_search)
+        if matched_path is None or matched_tokens is None:
+            print(json.dumps({
+                "ok": False,
+                "reason": "port_in_use_token_mismatch",
+                "server_url": base_url,
+                "message": (
+                    f"A Persistent Universe server is already running at {base_url}, "
+                    "but none of your local ceres_tokens.json files authenticate with it. "
+                    "Stop that server or supply its matching --tokens file or a different --port."
+                ),
+            }, indent=2))
+            return 3
+        tok_path = matched_path
+        tokens = matched_tokens
+        if pid_path.exists():
+            try:
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+            except Exception:
+                pid = None
+    else:
+        pu_dir.mkdir(parents=True, exist_ok=True)
+        if not db_path.exists():
+            world, tokens = create_ceres_universe(db_path, universe_id=args.universe_id, seed=args.seed)
+            world.close(clean_shutdown=True)
+            tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
+            tok_path.chmod(0o600)
+            created_now = True
+        elif tok_path.exists():
+            tokens = json.loads(tok_path.read_text(encoding="utf-8"))
+        else:
+            tokens = {"universe_id": args.universe_id, "ship_id": "hesper_01", "accounts": {}}
+
         cmd = [
             sys.executable, "-m", "flight_lab.universe_cli", "serve",
             "--db", str(db_path),
@@ -100,20 +269,33 @@ def _quickstart_local(args: argparse.Namespace) -> int:
         if healthy is None:
             print(json.dumps({"ok": False, "reason": "server_failed_to_become_healthy", "log": str(log_path)}, indent=2))
             return 2
-    elif pid_path.exists():
-        try:
-            pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except Exception:
-            pid = None
 
-    cap_tok = (tokens.get("accounts") or {}).get("captain", {}).get("token", "")
+        # Verify live auth right after startup so we guarantee 200 OK credentials!
+        matched_path, matched_tokens, _info = _discover_matching_tokens(base_url, [tok_path])
+        if matched_path is None or matched_tokens is None:
+            print(json.dumps({
+                "ok": False,
+                "reason": "tokens_file_missing_or_stale",
+                "server_url": base_url,
+                "db_path": str(db_path),
+                "tokens_path": str(tok_path),
+                "message": (
+                    f"Server started using {db_path}, but {tok_path} does not authenticate against it. "
+                    "Restore its original ceres_tokens.json or create a fresh universe."
+                ),
+            }, indent=2))
+            return 3
+        tok_path = matched_path
+        tokens = matched_tokens
+
+    accounts = tokens.get("accounts", {})
     ship_id = str(tokens.get("ship_id", "hesper_01"))
-    base_url = f"http://{host}:{port}"
-    web_url = f"{base_url}/universe?token={cap_tok}&ship={ship_id}" if cap_tok else f"{base_url}/universe"
+    web_url = _build_web_url(base_url, accounts, ship_id)
     out = {
         "ok": True,
         "created_now": created_now,
         "already_running": already_running,
+        "verified_live": True,
         "pid": pid,
         "server_url": base_url,
         "web_url": web_url,
@@ -121,7 +303,7 @@ def _quickstart_local(args: argparse.Namespace) -> int:
         "tokens_path": str(tok_path),
         "log_path": str(log_path),
         "ship_id": ship_id,
-        "accounts": tokens.get("accounts", {}),
+        "accounts": accounts,
     }
     print(json.dumps(out, indent=2))
     return 0
@@ -289,6 +471,10 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8))
     p_qs.add_argument("--auto-recover", choices=("freeze", "advance", ""), default="freeze")
 
+    p_disc = sub.add_parser("discover", help="Probe a PU server and match local ceres_tokens.json credentials live")
+    p_disc.add_argument("--url", default="http://127.0.0.1:8770")
+    p_disc.add_argument("--tokens", default="")
+
     p_stop = sub.add_parser("stop", help="Cleanly stop the detached local PU server (SIGTERM + WAL checkpoint)")
     p_stop.add_argument("--dir", default="")
 
@@ -296,6 +482,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "quickstart":
         return _quickstart_local(args)
+
+    if args.cmd == "discover":
+        return _discover_local(args)
 
     if args.cmd == "stop":
         return _stop_local(args)
