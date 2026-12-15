@@ -7,6 +7,7 @@ const MOVEMENT_KEYS := [
 const DEVICE_AXES := ["roll", "pitch", "yaw", "forward", "left", "up", "throttle"]
 const FLIGHT_AXES := ["roll", "pitch", "yaw"]
 const THROTTLE_AXES := ["throttle", "forward", "left", "up"]
+const COMBAT_BUTTONS := ["trigger", "pickle", "lock", "pdc_burst", "cm", "subsys", "cut"]
 const NEUTRAL := {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}
 
 var throttle := 0.0
@@ -22,6 +23,8 @@ var _down: Dictionary = {}
 var _blocked: Dictionary = {}
 var _profile: Dictionary = {}
 var _bindings: Dictionary = {}
+var _button_bindings: Dictionary = {}
+var _prev_buttons: Dictionary = {}
 
 
 func _joy_ids() -> Array:
@@ -46,6 +49,13 @@ func _joy_axis(id: int, axis: int) -> float:
 	if _joy_provider.is_valid():
 		return float(_joy_provider.call("axis", id, axis))
 	return Input.get_joy_axis(id, axis)
+
+
+func _joy_button(id: int, button: int) -> bool:
+	if _joy_provider.is_valid():
+		var v: Variant = _joy_provider.call("button", id, button)
+		return bool(v) if v != null else false
+	return Input.is_joy_button_pressed(id, button)
 
 
 static func event_key(event: InputEventKey) -> int:
@@ -139,6 +149,8 @@ func swap_roles() -> void:
 
 func confirm_roles() -> void:
 	for ch in _profile:
+		if ch == "buttons":
+			continue
 		var b: Dictionary = _profile[ch]
 		var r := str(b.get("role", ""))
 		if r in ["flight_stick", "throttle"]:
@@ -151,6 +163,20 @@ func confirm_roles() -> void:
 				else:
 					b.erase("guid")
 				_confirmed_role_guids[r] = g
+	if _profile.has("buttons") and _profile["buttons"] is Dictionary:
+		var btns: Dictionary = _profile["buttons"]
+		for bk in btns:
+			var bb: Dictionary = btns[bk]
+			var br := str(bb.get("role", ""))
+			if br in ["flight_stick", "throttle"]:
+				var bjid := int(role_assignments.get(br, -1))
+				if bjid >= 0 and (bjid in _joy_ids()):
+					bb["device"] = _joy_name(bjid)
+					var bg := _joy_guid(bjid)
+					if not bg.is_empty():
+						bb["guid"] = bg
+					else:
+						bb.erase("guid")
 	needs_role_confirm = false
 	role_ambiguity_reason = ""
 	resolve_devices()
@@ -192,6 +218,21 @@ func build_dual_vkb_profile(flight_id: int, throttle_id: int) -> Dictionary:
 	prof["throttle"]["invert"] = true
 	prof["forward"]["axis"] = 2
 	prof["up"]["axis"] = 3
+	var flt_btn := {"device": flt_name, "role": "flight_stick"}
+	if not flt_guid.is_empty():
+		flt_btn["guid"] = flt_guid
+	var thr_btn := {"device": thr_name, "role": "throttle"}
+	if not thr_guid.is_empty():
+		thr_btn["guid"] = thr_guid
+	prof["buttons"] = {
+		"trigger": flt_btn.merged({"button": 0}),
+		"pickle": flt_btn.merged({"button": 1}),
+		"lock": flt_btn.merged({"button": 2}),
+		"pdc_burst": flt_btn.merged({"button": 3}),
+		"subsys": flt_btn.merged({"button": 4}),
+		"cm": thr_btn.merged({"button": 0}),
+		"cut": thr_btn.merged({"button": 1}),
+	}
 	_profile = prof
 	profile_issue = ""
 	assign_role("flight_stick", flight_id)
@@ -212,6 +253,17 @@ func load_profile(path: String) -> void:
 		device_issue = profile_issue
 		return
 	for name in decoded:
+		if name == "buttons":
+			if not (decoded[name] is Dictionary):
+				profile_issue = "Invalid HOTAS buttons section"
+				device_issue = profile_issue
+				return
+			for bk in decoded[name]:
+				if bk not in COMBAT_BUTTONS or not _valid_button_binding(decoded[name][bk]):
+					profile_issue = "Invalid HOTAS button binding for %s" % bk
+					device_issue = profile_issue
+					return
+			continue
 		if name not in DEVICE_AXES or not _valid_binding(decoded[name]):
 			profile_issue = "Invalid HOTAS binding for %s" % name
 			device_issue = profile_issue
@@ -221,8 +273,45 @@ func load_profile(path: String) -> void:
 	resolve_devices()
 
 
+func _resolve_device_id(binding: Dictionary, pads: Array) -> int:
+	var ch_role := str(binding.get("role", ""))
+	var b_guid := str(binding.get("guid", ""))
+	if not b_guid.is_empty():
+		var guid_matches: Array[int] = []
+		for raw_id in pads:
+			var jid := int(raw_id)
+			if _joy_guid(jid) == b_guid:
+				guid_matches.push_back(jid)
+		if guid_matches.size() == 1:
+			if ch_role in ["flight_stick", "throttle"]:
+				role_assignments[ch_role] = guid_matches[0]
+			return guid_matches[0]
+	if ch_role in ["flight_stick", "throttle"]:
+		var assigned_id := int(role_assignments.get(ch_role, -1))
+		if assigned_id >= 0 and (assigned_id in pads):
+			if _device_matches(binding.device, assigned_id):
+				if _confirmed_role_guids.get(ch_role, "") == _joy_guid(assigned_id) or not needs_role_confirm:
+					return assigned_id
+	var matches: Array[int] = []
+	for raw_id in pads:
+		var jid := int(raw_id)
+		if _device_matches(binding.device, jid):
+			matches.push_back(jid)
+	if matches.is_empty():
+		device_issue = "Missing device · %s" % binding.device
+		return -1
+	if matches.size() > 1:
+		needs_role_confirm = true
+		role_ambiguity_reason = "Ambiguous duplicate devices for %s — confirm Flight/Throttle roles in F8" % str(binding.device)
+		device_issue = "Ambiguous device · %s" % binding.device
+		return -1
+	return matches[0]
+
+
 func resolve_devices() -> void:
 	_bindings.clear()
+	_button_bindings.clear()
+	_prev_buttons.clear()
 	needs_role_confirm = false
 	role_ambiguity_reason = ""
 	device_issue = profile_issue
@@ -233,53 +322,26 @@ func resolve_devices() -> void:
 		if int(role_assignments.get(r_k, -1)) >= 0 and not (int(role_assignments[r_k]) in pads):
 			role_assignments[r_k] = -1
 	for ch in _profile:
+		if ch == "buttons":
+			continue
 		var binding: Dictionary = _profile[ch]
-		var ch_role := str(binding.get("role", ""))
-		var b_guid := str(binding.get("guid", ""))
-		var chosen := -1
-
-		# 1. Unique hardware GUID match persists cleanly across USB numeric ID swaps.
-		if not b_guid.is_empty():
-			var guid_matches: Array[int] = []
-			for raw_id in pads:
-				var jid := int(raw_id)
-				if _joy_guid(jid) == b_guid:
-					guid_matches.push_back(jid)
-			if guid_matches.size() == 1:
-				chosen = guid_matches[0]
-				if ch_role in ["flight_stick", "throttle"]:
-					role_assignments[ch_role] = chosen
-
-		# 2. Explicit user-confirmed role assignment disambiguates duplicate names/GUIDs.
-		if chosen < 0 and ch_role in ["flight_stick", "throttle"]:
-			var assigned_id := int(role_assignments.get(ch_role, -1))
-			if assigned_id >= 0 and (assigned_id in pads):
-				if _device_matches(binding.device, assigned_id):
-					if _confirmed_role_guids.get(ch_role, "") == _joy_guid(assigned_id) or not needs_role_confirm:
-						chosen = assigned_id
-
-		# 3. Fallback to unique ID / unique name matching (fail-safe on ambiguous identical sticks).
+		var chosen := _resolve_device_id(binding, pads)
 		if chosen < 0:
-			var matches: Array[int] = []
-			for raw_id in pads:
-				var jid := int(raw_id)
-				if _device_matches(binding.device, jid):
-					matches.push_back(jid)
-			if matches.is_empty():
-				device_issue = "Missing device · %s" % binding.device
-				_bindings.clear()
-				return
-			if matches.size() > 1:
-				needs_role_confirm = true
-				role_ambiguity_reason = "Ambiguous duplicate devices for %s — confirm Flight/Throttle roles in F8" % str(binding.device)
-				device_issue = "Ambiguous device · %s" % binding.device
-				_bindings.clear()
-				return
-			chosen = matches[0]
-
+			_bindings.clear()
+			_button_bindings.clear()
+			return
 		_bindings[ch] = binding.duplicate()
 		_bindings[ch].id = chosen
 		_bindings[ch].axis = int(binding.axis)
+	if _profile.has("buttons") and _profile["buttons"] is Dictionary:
+		var btns: Dictionary = _profile["buttons"]
+		for bk in btns:
+			var bb: Dictionary = btns[bk]
+			var bchosen := _resolve_device_id(bb, pads)
+			if bchosen >= 0:
+				_button_bindings[bk] = bb.duplicate()
+				_button_bindings[bk].id = bchosen
+				_button_bindings[bk].button = int(bb.button)
 
 
 func _device_matches(binding_device: Variant, joy_id: int) -> bool:
@@ -309,10 +371,38 @@ func raw_activity() -> Dictionary:
 	return values
 
 
+func button_states() -> Dictionary:
+	var states := {}
+	for bk in COMBAT_BUTTONS:
+		if _button_bindings.has(bk):
+			var bb: Dictionary = _button_bindings[bk]
+			states[bk] = _joy_button(int(bb.id), int(bb.button))
+		else:
+			states[bk] = false
+	states["hat"] = bool(states.get("lock", false)) or bool(states.get("subsys", false))
+	return states
+
+
+func poll_button_presses() -> Array[String]:
+	var pressed: Array[String] = []
+	for bk in COMBAT_BUTTONS:
+		var cur := false
+		if _button_bindings.has(bk):
+			var bb: Dictionary = _button_bindings[bk]
+			cur = _joy_button(int(bb.id), int(bb.button))
+		var prev := bool(_prev_buttons.get(bk, false))
+		_prev_buttons[bk] = cur
+		if cur and not prev:
+			pressed.push_back(bk)
+	return pressed
+
+
 func apply_tuning(deadzone: float, curve: float) -> void:
 	var dz := clampf(deadzone, 0.0, 0.45)
 	var cv := clampf(curve, 0.25, 4.0)
 	for name in _profile:
+		if name == "buttons":
+			continue
 		_profile[name]["deadzone"] = dz
 		_profile[name]["curve"] = cv
 	resolve_devices()
@@ -371,6 +461,21 @@ static func _demand(main: float, translation: Vector3, rate: Vector3) -> Diction
 	translation = translation.limit_length()
 	rate = rate.limit_length()
 	return {"throttle": main, "translation": [translation.x, translation.y, translation.z], "rate": [rate.x, rate.y, rate.z]}
+
+
+func _valid_button_binding(binding: Variant) -> bool:
+	if not binding is Dictionary or not binding.has_all(["device", "button"]):
+		return false
+	for field in binding:
+		if field not in ["device", "button", "guid", "role"]:
+			return false
+	if binding.has("guid") and (not (binding.guid is String) or binding.guid.is_empty()):
+		return false
+	if binding.has("role") and str(binding.role) not in ["flight_stick", "throttle"]:
+		return false
+	if not ((binding.device is String and not binding.device.is_empty()) or _integral(binding.device, 0, 255)):
+		return false
+	return _integral(binding.button, 0, 63)
 
 
 func _valid_binding(binding: Variant) -> bool:

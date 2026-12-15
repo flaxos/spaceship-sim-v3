@@ -721,42 +721,129 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var fc_tid := str(fc_dict.get("target_id", ""))
 	var fc_state := str(fc_dict.get("state", "IDLE")).to_upper()
 	var fc_prog := clampf(float(fc_dict.get("progress", 0.0)), 0.0, 1.0)
-	if tier >= 5 and _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo"):
+	var has_wpns := int(_snapshot.get("railgun_ammo_cap", _snapshot.get("railgun_ammo", 0))) > 0 \
+		or int(_snapshot.get("torpedo_ammo_cap", _snapshot.get("torpedo_ammo", 0))) > 0 \
+		or int(_snapshot.get("ordnance_ammo_cap", _snapshot.get("ordnance_ammo", 0))) > 0 \
+		or int(_snapshot.get("pd_ammo", 0)) > 0
+	if tier >= 5 and declutter_mode != "MINIMAL" and _snapshot.get("v", 1) >= 2 and _snapshot.has("railgun_ammo") and has_wpns:
 		var ammo := int(_snapshot.get("railgun_ammo", 0))
 		var trp_ammo := int(_snapshot.get("torpedo_ammo", 0))
 		var ord_fam := str(_snapshot.get("ordnance_family", ""))
 		var ord_ammo := int(_snapshot.get("ordnance_ammo", 0))
+		var pd_ammo := int(_snapshot.get("pd_ammo", 0))
 		var pdc_m := str(_snapshot.get("pdc_mode", "INTERCEPT")).to_upper()
 		var cm_n := int(_snapshot.get("cm_ammo", 0))
-		var pod_tag := ""
-		if ord_fam == "missile":
-			pod_tag = " · MSL %d" % ord_ammo
-		elif ord_fam == "rocket":
-			pod_tag = " · RKT %d" % ord_ammo
-		var fc_tag := ""
-		if fc_state == "LOCKED":
-			fc_tag = " · LOCKED"
-		elif fc_state == "ACQUIRING":
-			fc_tag = " · ACQ %d%%" % int(round(fc_prog * 100.0))
-		elif fc_state == "BROKEN":
-			fc_tag = " · LOCK BRK"
-		var wpn_txt := ""
-		var wpn_col := MUTED
-		if _snapshot.get("boresight_target_id") != null:
-			var aligned := bool(_snapshot.get("boresight_aligned", false))
-			var bore_err := float(_snapshot.get("boresight_err_deg", 0.0))
-			wpn_col = EMERALD if fc_state == "LOCKED" else (ALERT_RED if fc_state == "BROKEN" else (TEAL if aligned else AMBER))
+		var salvo_n := clampi(int(_local.get("salvo_count", 2)), 1, 4)
+		var flash_slot := str(_local.get("hotkey_flash_slot", ""))
+		var threats_now: Array = _snapshot.get("threats", []) if _snapshot.get("threats") is Array else []
+
+		var aligned := false
+		var bore_err := 0.0
+		var has_bore := _snapshot.get("boresight_target_id") != null
+		if has_bore:
+			aligned = bool(_snapshot.get("boresight_aligned", false))
+			bore_err = float(_snapshot.get("boresight_err_deg", 0.0))
 			draw_arc(nose, 10.0, 0.0, TAU, 24, TEAL if aligned else AMBER, 1.4, true)
-			wpn_txt = "RAIL %s %.1f° (%d)%s · TRP %d · PDC %s · CM %d%s" % [
-				"BORE" if aligned else "AIM", bore_err, ammo, pod_tag, trp_ammo, pdc_m.left(4), cm_n, fc_tag
-			]
-		else:
-			wpn_col = EMERALD if fc_state == "LOCKED" else (ALERT_RED if fc_state == "BROKEN" else MUTED)
-			wpn_txt = "RAIL %d%s · TRP %d · PDC %s · CM %d%s" % [ammo, pod_tag, trp_ammo, pdc_m.left(4), cm_n, fc_tag]
-		var wpn_y := minf(dashboard_y - 34.0, nose.y + 114.0)
-		var wpn_max_w := clampf(view.x - 580.0, 320.0, 540.0)
-		wpn_r = _draw_pill_label(wpn_txt, Vector2(nose.x, wpn_y), 10 + (_vp_boost(view.x) / 2), wpn_col, true, wpn_max_w)
+
+		var rail_lbl := "[LMB] BORE %.1f° (%d)" % [bore_err, ammo] if (has_bore and aligned) else ("[LMB] AIM %.1f° (%d)" % [bore_err, ammo] if has_bore else "[LMB] RAIL %d" % ammo)
+		var rail_col := EMERALD if (has_bore and aligned) else (AMBER if has_bore else (TEAL if ammo > 0 else WARNING))
+
+		var lock_lbl := "[2] LOCK"
+		var lock_col := MUTED
+		if fc_state == "LOCKED":
+			lock_lbl = "[2] SOLID"
+			lock_col = EMERALD
+		elif fc_state == "ACQUIRING":
+			lock_lbl = "[2] ACQ %d%%" % int(round(fc_prog * 100.0))
+			lock_col = AMBER
+		elif fc_state == "BROKEN":
+			lock_lbl = "[2] BRK"
+			lock_col = ALERT_RED
+
+		var salvo_tag := "MSL" if ord_fam == "missile" else ("RKT" if ord_fam == "rocket" else "TRP")
+		var salvo_stock := ord_ammo if ord_fam in ["missile", "rocket"] else trp_ammo
+		var salvo_lbl := "[3/4] %s×%d (%d)" % [salvo_tag, salvo_n, salvo_stock]
+		var salvo_col := EMERALD if (fc_state == "LOCKED" and salvo_stock > 0) else (AMBER if salvo_stock > 0 else MUTED)
+
+		var pdc_lbl := "[5] PDC %d" % pd_ammo if pd_ammo > 0 else "[5] PDC %s" % pdc_m.left(4)
+		var pdc_col := ALERT_RED if not threats_now.is_empty() else (TEAL if pd_ammo > 0 else MUTED)
+
+		var cm_lbl := "[6] CM %d" % cm_n
+		var cm_col := AMBER if (not threats_now.is_empty() and cm_n > 0) else (INK if cm_n > 0 else MUTED)
+
+		var sub_v: Variant = _snapshot.get("target_subsystem", null)
+		var sub_raw := str(sub_v).to_lower() if sub_v != null else ""
+		var sub_short := "AUTO"
+		match sub_raw:
+			"drive_a": sub_short = "DRV A"
+			"drive_b": sub_short = "DRV B"
+			"reactor": sub_short = "REACT"
+			"pd_turret": sub_short = "PDC"
+			"sensors": sub_short = "SENS"
+			"radiators": sub_short = "RAD"
+			"rcs_quad": sub_short = "RCS"
+		var aim_lbl := "[7] %s" % sub_short
+		var aim_col := AMBER if sub_short != "AUTO" else MUTED
+
+		var cells := [
+			{"id": "rail", "text": rail_lbl, "col": rail_col},
+			{"id": "lock", "text": lock_lbl, "col": lock_col},
+			{"id": "salvo", "text": salvo_lbl, "col": salvo_col},
+			{"id": "pdc", "text": pdc_lbl, "col": pdc_col},
+			{"id": "cm", "text": cm_lbl, "col": cm_col},
+			{"id": "aim", "text": aim_lbl, "col": aim_col},
+		]
+		var nav_r: Rect2 = _local.get("helm_nav_rect", Rect2())
+		var plot_r: Rect2 = _local.get("helm_plot_rect", Rect2())
+		var rd_r: Rect2 = _local.get("right_drawer_rect", Rect2())
+		var left_lim := maxf(24.0, (nav_r.end.x + 8.0) if nav_r.has_area() else 24.0)
+		var right_lim := minf(view.x - 24.0, (plot_r.position.x - 8.0) if plot_r.has_area() else (view.x - 24.0))
+		if rd_r.has_area():
+			right_lim = minf(right_lim, rd_r.position.x - 8.0)
+		var max_bar_w := clampf(right_lim - left_lim, 360.0, 760.0)
+		var gap := 4.0
+		var cell_pad := 10.0
+		var base_sz := 10 + (_vp_boost(view.x) / 2)
+		var font_sz := _scaled_size(base_sz)
+		var cell_widths: Array[float] = []
+		var total_w := 0.0
+		var max_h := 22.0
+		while font_sz >= 8:
+			cell_widths.clear()
+			total_w = 0.0
+			max_h = 22.0
+			for ci in range(cells.size()):
+				var cm_m := _measure(_mono, str(cells[ci].text), font_sz)
+				var cw := ceilf(float(cm_m.width) + cell_pad)
+				cell_widths.push_back(cw)
+				total_w += cw + (gap if ci > 0 else 0.0)
+				max_h = maxf(max_h, ceilf(float(cm_m.height) + 7.0))
+			if total_w <= max_bar_w or font_sz <= 8:
+				break
+			font_sz -= 1
+		var bar_w := minf(max_bar_w, total_w)
+		var bar_cx := clampf(nose.x, left_lim + bar_w * 0.5, right_lim - bar_w * 0.5)
+		var bar_x := bar_cx - bar_w * 0.5
+		var bar_y := minf(dashboard_y - max_h - 14.0, nose.y + 114.0)
+		wpn_r = Rect2(bar_x, bar_y, bar_w, max_h)
+		var cur_x := bar_x
+		var scale_x := (bar_w / total_w) if total_w > bar_w and total_w > 1.0 else 1.0
+		for ci in range(cells.size()):
+			var cdef: Dictionary = cells[ci]
+			var cw := floorf(cell_widths[ci] * scale_x)
+			var crect := Rect2(cur_x, bar_y, cw, max_h)
+			var is_flash := (not flash_slot.is_empty() and str(cdef.id) == flash_slot)
+			var ccol: Color = _remap_color(cdef.col)
+			var bg_col := Color(ccol.r * 0.22, ccol.g * 0.22, ccol.b * 0.22, 0.96) if is_flash else Color(0.032, 0.052, 0.092, 0.93)
+			_round_panel(crect, bg_col, 4)
+			var brd := ccol if is_flash else Color(ccol.r, ccol.g, ccol.b, 0.55)
+			draw_rect(crect, brd, false, 1.6 if is_flash else 1.0)
+			var cm_m := _measure(_mono, str(cdef.text), font_sz)
+			var tx := crect.position.x + maxf(4.0, (crect.size.x - float(cm_m.width)) * 0.5)
+			_draw_exact(_mono, str(cdef.text), Vector2(tx, _baseline_in_rect(crect, cm_m)), font_sz, Color("ffffff") if is_flash else cdef.col, crect.size.x - 6.0)
+			cur_x += cw + gap * scale_x
 		hud_rects["weapon_status_pill"] = wpn_r
+		hud_rects["weapons_hotbar"] = wpn_r
 	var threats_v: Variant = _snapshot.get("threats")
 	if tier >= 4 and threats_v is Array and not (threats_v as Array).is_empty() and (threats_v as Array)[0] is Dictionary:
 		var th_arr: Array = threats_v

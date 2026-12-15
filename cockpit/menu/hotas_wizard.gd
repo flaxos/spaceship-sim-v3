@@ -12,9 +12,9 @@ const KEYBIND_ROWS := [
 	["RCS", "Translate Fore/Aft/Lat/Vert", "W/S  A/D  R/F", "Left Omni-Throttle X/Y"],
 	["DRIVE", "Main Throttle & Hard Cut", "[ / ]  1 / 0  SPACE", "Omni-Throttle Z + Cut Switch"],
 	["ASSIST", "GoTo / Brake / Retro / Orbit/Dock", "G  B  N  J  I", "Stick Hat / Panel"],
-	["WEAPONS", "Lock / Salvo / Railgun / PDC / CM", "F7 Ops · LOCK / SALVO", "Trigger / Pickle Button"],
+	["WEAPONS", "Railgun / Lock / Salvo / PDC / CM", "LMB/P · 2 · 3/4 · 5 · 6", "Trg / Thm / Pkl / Sec / Pnk"],
 	["DOCK", "Dock Latch / Undock / Grapple/Save", "L / U · T (Winch) · F9", "Throttle Pinky / Panel"],
-	["SENSORS", "Cycle Target / LIDAR Ping / Ack", "TAB  P  ;", "Stick Pinky / Thumb"],
+	["SENSORS", "Target / Subsys Aim / Threat / Ack", "TAB/Sh+TAB · 7 · 8 · ;", "Stick Hat / Omni Thumb"],
 	["CIC", "ShipOS / Comms / Eng / Ops / Cmd", "F1/~  F2  F6  F7  F12", "CIC Dock Rail"],
 	["CAMERA", "Cockpit / Console / Orbit / Replay", "V  RMB-Drag  H (Replay)", "POV Hat / Mouse"],
 ]
@@ -27,7 +27,7 @@ class _VkbSchematic extends Control:
 	var stick_twist := 0.0
 	var thr_lever := 0.0
 	var thr_strafe := Vector2.ZERO
-	var active_buttons: Dictionary = {"trigger": false, "pickle": false, "hat": false, "cut": false}
+	var active_buttons: Dictionary = {"trigger": false, "pickle": false, "lock": false, "pdc_burst": false, "cm": false, "hat": false, "cut": false}
 	var _mono: Font
 
 	func _init() -> void:
@@ -67,16 +67,23 @@ class _VkbSchematic extends Control:
 		draw_circle(Vector2(288 + clampf(stick_twist, -1.0, 1.0) * 48.0, 167.5), 4.0, Color("b3a1de"))
 		draw_string(font, Vector2(216, 20), "RIGHT VKB GLADIATOR STICK", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("ffb275"))
 
-		# Live Button Illumination Strip (Trigger / Pickle / Hat / Cut)
-		var b_defs := [["TRG", "trigger", Color("62f5a8")], ["PKL", "pickle", Color("fd826b")], ["HAT", "hat", Color("7ce8ff")], ["CUT", "cut", Color("ffb275")]]
+		# Live Button Illumination Strip (Trigger / Pickle / Lock / PDC / CM / Cut)
+		var b_defs := [
+			["TRG", "trigger", Color("62f5a8")],
+			["PKL", "pickle", Color("fd826b")],
+			["LCK", "lock", Color("7ce8ff")],
+			["PDC", "pdc_burst", Color("ffd470")],
+			["CM", "cm", Color("b3a1de")],
+			["CUT", "cut", Color("ffb275")],
+		]
 		for bi in range(b_defs.size()):
 			var bd: Array = b_defs[bi]
-			var bx := 214.0 + float(bi) * 44.0
+			var bx := 182.0 + float(bi) * 38.0
 			var on := bool(active_buttons.get(str(bd[1]), false))
 			var bcol: Color = bd[2] if on else Color("293854")
-			draw_rect(Rect2(bx, 182.0, 38.0, 18.0), Color(bcol.r, bcol.g, bcol.b, 0.28 if on else 0.65), true)
-			draw_rect(Rect2(bx, 182.0, 38.0, 18.0), bd[2] if on else Color("3a4c6a"), false, 1.5 if on else 1.0)
-			draw_string(font, Vector2(bx + 6.0, 195.0), str(bd[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bd[2] if on else Color("8b9ab2"))
+			draw_rect(Rect2(bx, 182.0, 34.0, 18.0), Color(bcol.r, bcol.g, bcol.b, 0.28 if on else 0.65), true)
+			draw_rect(Rect2(bx, 182.0, 34.0, 18.0), bd[2] if on else Color("3a4c6a"), false, 1.5 if on else 1.0)
+			draw_string(font, Vector2(bx + 5.0, 195.0), str(bd[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, bd[2] if on else Color("8b9ab2"))
 
 		# 3. Deadzone + Exponent Response Curve Preview
 		var gr := Rect2(436, 36, 224, 148)
@@ -293,6 +300,11 @@ func refresh() -> void:
 			_schematic.stick_twist = float(r[2])
 			_schematic.thr_lever = float(dem.get("throttle", 0.0))
 			_schematic.thr_strafe = Vector2(float(tr[1]), float(tr[2]))
+			if _pilot_ref.has_method("button_states"):
+				var bst: Dictionary = _pilot_ref.button_states()
+				for bk in _schematic.active_buttons:
+					if bst.has(bk):
+						_schematic.active_buttons[bk] = bool(bst[bk])
 		_schematic.queue_redraw()
 	if _device_lbl != null:
 		if _pilot_ref == null:
