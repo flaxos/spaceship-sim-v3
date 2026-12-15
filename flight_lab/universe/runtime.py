@@ -1,0 +1,719 @@
+"""Authoritative Persistent Universe runtime boundary, lifecycle FSM & deterministic stepping (PU-01)."""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+import time
+import uuid
+from typing import Any, Callable
+
+from ..fleet import DT, ShipActor
+from ..motion import ZERO, norm
+from .clock import NS_PER_SECOND, UniverseClock, boundary_ns_for_tick, default_utc_iso
+from .registry import EntityRecord, UniverseRegistry
+
+MANUAL_WATCHDOG_WALL_NS = 250_000_000  # 250 ms real monotonic deadline
+MANUAL_WATCHDOG_ACTIVE_TICKS = 15       # 15 active 60 Hz ticks
+
+VALID_UNIVERSE_LIFECYCLES = frozenset({
+    "NEW", "INITIALISING", "READY", "RUNNING", "PAUSED",
+    "STOPPING", "STOPPED", "RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED",
+})
+
+FORBIDDEN_PERSISTENT_COMMANDS = {
+    "cruise_skip": "SHARED_TIME_REQUIRED",
+    "theater_jump": "FORBIDDEN_IN_PERSISTENT_MODE",
+    "restart_scenario": "FORBIDDEN_IN_PERSISTENT_MODE",
+    "reset": "FORBIDDEN_IN_PERSISTENT_MODE",
+    "set_unlimited_rcs": "TRAINING_EXEMPTION_FORBIDDEN",
+}
+
+
+class UniverseRuntime:
+    """Single-writer authoritative Persistent Universe runtime (ADR-078)."""
+
+    def __init__(
+        self,
+        universe_id: str,
+        *,
+        name: str = "Sol Private Universe",
+        seed: int = 1,
+        catalogue_hash: str = "sol-ceres-v1",
+        model_version: str = "pu-1.0",
+        ephemeris_epoch_utc: str = "2026-01-01T00:00:00Z",
+        monotonic_ns_fn: Callable[[], int] = time.monotonic_ns,
+        utc_now_fn: Callable[[], str] = default_utc_iso,
+        config: dict[str, Any] | None = None,
+        epoch: str | None = None,
+    ) -> None:
+        self.universe_id = str(universe_id)
+        self.name = str(name)
+        self.seed = int(seed)
+        self.catalogue_hash = str(catalogue_hash)
+        self.model_version = str(model_version)
+        self.epoch = epoch or uuid.uuid4().hex
+        self.config = dict(config or {})
+        self.monotonic_ns_fn = monotonic_ns_fn
+        self.utc_now_fn = utc_now_fn
+
+        self.lifecycle = "NEW"
+        self.revision = 0
+        self.event_seq = 0
+        self.events_log: list[dict[str, Any]] = []
+        self.consumed_event_ids: set[str] = set()
+        self.scheduled_events: list[dict[str, Any]] = []
+        self.grants: dict[str, dict[str, set[str]]] = {}  # ship_id -> account_id -> roles
+        self.admins: set[str] = set()
+        self.clean_shutdown = False
+
+        # Manual control watchdog tracking per (ship_id) -> {"session", "last_mono_ns", "last_tick"}
+        self._manual_watchdogs: dict[str, dict[str, Any]] = {}
+        self._pending_commands: list[dict[str, Any]] = []
+        self._disconnected_sessions: set[str] = set()
+
+        self.clock = UniverseClock(
+            sim_time_ns=0,
+            tick_index=0,
+            rate_num=1,
+            rate_den=1,
+            ephemeris_epoch_utc=ephemeris_epoch_utc,
+            monotonic_ns_fn=monotonic_ns_fn,
+            utc_now_fn=utc_now_fn,
+        )
+        self.registry = UniverseRegistry(self.seed, epoch=self.epoch)
+        self.gravity_sources: list = []
+        self.contacts: list = []
+        self.countermeasures: list = []
+        self.probes: list = []
+        self.projectiles: list = []
+        self.proj_seq: int = 0
+        self.transfer_completed_count: int = 0
+
+    @classmethod
+    def create(
+        cls,
+        universe_id: str,
+        *,
+        name: str = "Sol Private Universe",
+        seed: int = 1,
+        catalogue_hash: str = "sol-ceres-v1",
+        ephemeris_epoch_utc: str = "2026-01-01T00:00:00Z",
+        monotonic_ns_fn: Callable[[], int] = time.monotonic_ns,
+        utc_now_fn: Callable[[], str] = default_utc_iso,
+        config: dict[str, Any] | None = None,
+    ) -> "UniverseRuntime":
+        rt = cls(
+            universe_id,
+            name=name,
+            seed=seed,
+            catalogue_hash=catalogue_hash,
+            ephemeris_epoch_utc=ephemeris_epoch_utc,
+            monotonic_ns_fn=monotonic_ns_fn,
+            utc_now_fn=utc_now_fn,
+            config=config,
+        )
+        rt.lifecycle = "INITIALISING"
+        rt.lifecycle = "READY"
+        return rt
+
+    def start(self) -> None:
+        if self.lifecycle not in ("READY", "PAUSED"):
+            raise RuntimeError(f"cannot_start_from:{self.lifecycle}")
+        self.lifecycle = "RUNNING"
+        self.clean_shutdown = False
+        self.clock.reanchor_now()
+
+    def pause(self, *, principal_id: str = "system", reason: str = "admin_pause") -> dict[str, Any]:
+        if self.lifecycle not in ("RUNNING", "READY"):
+            raise RuntimeError(f"cannot_pause_from:{self.lifecycle}")
+        self.clock.set_rate(0, 1, reason=reason, update_requested=True)
+        self.lifecycle = "PAUSED"
+        return self._record_event(
+            kind="universe_paused",
+            priority=0,
+            entity_id=None,
+            principal_id=principal_id,
+            payload={"reason": reason},
+        )
+
+    def resume(self, *, rate_num: int = 1, rate_den: int = 1, principal_id: str = "system", reason: str = "admin_resume") -> dict[str, Any]:
+        if self.lifecycle not in ("PAUSED", "READY"):
+            raise RuntimeError(f"cannot_resume_from:{self.lifecycle}")
+        self.clock.set_rate(rate_num, rate_den, reason=reason, update_requested=True)
+        self.lifecycle = "RUNNING"
+        return self._record_event(
+            kind="universe_resumed",
+            priority=0,
+            entity_id=None,
+            principal_id=principal_id,
+            payload={"rate": f"{rate_num}/{rate_den}", "reason": reason},
+        )
+
+    def shutdown(self) -> dict[str, Any]:
+        self.lifecycle = "STOPPING"
+        # Cut all active human manual demands cleanly on shutdown
+        for rec in self.registry.active_ships():
+            if isinstance(rec.actor, ShipActor):
+                rec.actor.pilot.clear_demand()
+                rec.actor.pilot.armed = False
+        self._manual_watchdogs.clear()
+        self.clean_shutdown = True
+        self.lifecycle = "STOPPED"
+        self.clock.last_wall_utc = str(self.utc_now_fn())
+        return self.export_snapshot_bundle()
+
+    def grant_admin(self, account_id: str) -> None:
+        self.admins.add(str(account_id))
+
+    def grant_ship_role(self, ship_id: str, account_id: str, role: str) -> None:
+        self.grants.setdefault(str(ship_id), {}).setdefault(str(account_id), set()).add(str(role).upper())
+
+    def revoke_ship_role(self, ship_id: str, account_id: str, role: str | None = None) -> None:
+        by_acc = self.grants.get(str(ship_id))
+        if not by_acc or str(account_id) not in by_acc:
+            return
+        if role is None:
+            by_acc.pop(str(account_id), None)
+        else:
+            by_acc[str(account_id)].discard(str(role).upper())
+            if not by_acc[str(account_id)]:
+                by_acc.pop(str(account_id), None)
+
+    def has_ship_access(self, principal_id: str | None, ship_id: str) -> bool:
+        if not principal_id:
+            return False
+        rec = self.registry.get(ship_id)
+        if rec is None or rec.kind != "SHIP":
+            return False
+        if rec.owner_account_id == principal_id:
+            return True
+        roles = self.grants.get(ship_id, {}).get(principal_id)
+        return bool(roles)
+
+    def spawn_ship(self, ship_id: str, hull_id: str, **kwargs) -> EntityRecord:
+        rec = self.registry.spawn_ship(ship_id, hull_id, created_ns=self.clock.sim_time_ns, **kwargs)
+        self.revision += 1
+        self._record_event(
+            kind="entity_spawned",
+            priority=20,
+            entity_id=ship_id,
+            payload={"kind": "SHIP", "hull_id": hull_id, "owner_account_id": rec.owner_account_id},
+        )
+        return rec
+
+    def spawn_entity(self, entity_id: str, kind: str, **kwargs) -> EntityRecord:
+        rec = self.registry.spawn_entity(entity_id, kind, created_ns=self.clock.sim_time_ns, **kwargs)
+        self.revision += 1
+        self._record_event(
+            kind="entity_spawned",
+            priority=20,
+            entity_id=entity_id,
+            payload={"kind": rec.kind},
+        )
+        return rec
+
+    def destroy_entity(self, entity_id: str, *, reason: str = "destroyed", spawn_wreck: bool = True) -> tuple[EntityRecord, EntityRecord | None]:
+        rec, wreck = self.registry.destroy_entity(
+            entity_id,
+            destroyed_ns=self.clock.sim_time_ns,
+            reason=reason,
+            spawn_wreck=spawn_wreck,
+        )
+        self._manual_watchdogs.pop(entity_id, None)
+        self.revision += 1
+        self._record_event(
+            kind="entity_destroyed",
+            priority=10,
+            entity_id=entity_id,
+            payload={"reason": reason, "wreck_id": wreck.entity_id if wreck else None},
+        )
+        return rec, wreck
+
+    def schedule_event(self, event_id: str, due_ns: int, kind: str, *, priority: int = 30, entity_id: str | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if event_id in self.consumed_event_ids:
+            raise ValueError(f"event_already_consumed:{event_id}")
+        item = {
+            "event_id": str(event_id),
+            "due_ns": int(due_ns),
+            "priority": int(priority),
+            "entity_id": entity_id,
+            "kind": str(kind),
+            "status": "PENDING",
+            "payload": deepcopy(payload or {}),
+        }
+        self.scheduled_events.append(item)
+        return item
+
+    def _has_manual_control_or_hazard(self) -> bool:
+        for rec in self.registry.active_ships():
+            if not isinstance(rec.actor, ShipActor):
+                continue
+            if rec.actor.pilot.owner is not None and (rec.actor.pilot.armed or rec.actor.pilot.throttle > 0.0 or any(rec.actor.pilot.translation) or any(rec.actor.pilot.rate)):
+                return True
+            if rec.actor.salvos:
+                return True
+        return False
+
+    def set_shared_rate(self, rate_num: int, rate_den: int = 1, *, principal_id: str, reason: str = "admin_rate") -> dict[str, Any]:
+        if principal_id not in self.admins:
+            return {"status": "denied", "reason": "admin_required"}
+        try:
+            rn, rd = self.clock._validate_rate(rate_num, rate_den)
+        except ValueError as exc:
+            return {"status": "denied", "reason": str(exc)}
+        if rn > rd and self._has_manual_control_or_hazard():
+            return {"status": "denied", "reason": "unsafe_rate_manual_or_hazard_active"}
+        entry = self.clock.set_rate(rn, rd, reason=reason, update_requested=True)
+        if rn == 0 and self.lifecycle == "RUNNING":
+            self.lifecycle = "PAUSED"
+        elif rn > 0 and self.lifecycle == "PAUSED":
+            self.lifecycle = "RUNNING"
+        self.revision += 1
+        ev = self._record_event(
+            kind="clock_rate_changed",
+            priority=0,
+            entity_id=None,
+            principal_id=principal_id,
+            payload=entry,
+        )
+        return {"status": "accepted", "reason": "rate_updated", "rate": entry, "event_seq": ev["event_seq"]}
+
+    def notify_disconnect(self, session: str) -> None:
+        self._disconnected_sessions.add(str(session))
+
+    def dispatch(self, command: dict[str, Any]) -> dict[str, Any]:
+        """Authoritative command intake; urgent cuts execute immediately even when paused."""
+        kind = str(command.get("type", "")).lower()
+        if kind in FORBIDDEN_PERSISTENT_COMMANDS:
+            return {"status": "denied", "reason": FORBIDDEN_PERSISTENT_COMMANDS[kind]}
+
+        principal_id = command.get("principal_id")
+        ship_id = command.get("ship_id")
+        session = str(command.get("session") or principal_id or "")
+
+        if kind == "set_rate":
+            return self.set_shared_rate(
+                int(command.get("rate_num", 1)),
+                int(command.get("rate_den", 1)),
+                principal_id=str(principal_id or ""),
+                reason=str(command.get("reason", "admin_rate")),
+            )
+
+        if not ship_id or not self.has_ship_access(principal_id, str(ship_id)):
+            return {"status": "denied", "reason": "not_visible_or_unauthorized"}
+
+        rec = self.registry.get(str(ship_id))
+        if rec is None or rec.lifecycle != "ACTIVE" or not isinstance(rec.actor, ShipActor):
+            return {"status": "denied", "reason": "ship_not_active"}
+
+        # Reject training exemptions anywhere in payload
+        if command.get("unlimited_rcs"):
+            return {"status": "denied", "reason": "TRAINING_EXEMPTION_FORBIDDEN"}
+
+        # Urgent cut is ALWAYS honored immediately, even while PAUSED or under backlog!
+        if kind == "cut":
+            return self._apply_urgent_cut(rec, session=session, principal_id=str(principal_id), reason="manual_cut")
+
+        if self.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+            return {"status": "denied", "reason": f"universe_unavailable:{self.lifecycle}"}
+
+        # Manual flight input / arming forces automatic shared-clock return to 1x if >1x!
+        if kind in ("input", "arm", "claim") and self.clock.rate_num > self.clock.rate_den:
+            self.clock.set_rate(1, 1, reason="auto_downgrade_manual_control", update_requested=False)
+            self._record_event(
+                kind="clock_auto_downgraded",
+                priority=0,
+                entity_id=rec.entity_id,
+                principal_id=str(principal_id),
+                payload={"to_rate": "1/1", "reason": "manual_control"},
+            )
+
+        # Apply immediately at current boundary via StationManager semantics
+        return self._apply_ship_command(rec, command, session=session, principal_id=str(principal_id))
+
+    def _apply_urgent_cut(self, rec: EntityRecord, *, session: str, principal_id: str, reason: str) -> dict[str, Any]:
+        actor: ShipActor = rec.actor
+        actor.pilot.latch(self.clock.tick_index, reason)
+        actor.assist.abort(reason)
+        self._manual_watchdogs.pop(rec.entity_id, None)
+        rec.revision += 1
+        self.revision += 1
+        ev = self._record_event(
+            kind="urgent_cut",
+            priority=0,
+            entity_id=rec.entity_id,
+            principal_id=principal_id,
+            payload={"session": session, "reason": reason},
+        )
+        return {"status": "accepted", "reason": "cut_latched", "revision": rec.revision, "event_seq": ev["event_seq"]}
+
+    def _apply_ship_command(self, rec: EntityRecord, command: dict[str, Any], *, session: str, principal_id: str) -> dict[str, Any]:
+        actor: ShipActor = rec.actor
+        kind = str(command.get("type", "")).lower()
+        now_m = int(self.monotonic_ns_fn())
+        tick = int(self.clock.tick_index)
+
+        if kind == "claim":
+            seat = str(command.get("seat", "helm")).lower()
+            if seat not in actor.pilot.seats:
+                return {"status": "denied", "reason": f"invalid_seat:{seat}"}
+            cur = actor.pilot.seats.get(seat)
+            if cur is not None and cur != session:
+                return {"status": "denied", "reason": "occupied"}
+            actor.pilot.seats[seat] = session
+            if seat == "helm":
+                actor.pilot.latch(tick, "claimed")
+                self._manual_watchdogs[rec.entity_id] = {
+                    "session": session, "last_mono_ns": now_m, "last_tick": tick,
+                }
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(kind="seat_claimed", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload={"seat": seat, "session": session})
+            return {"status": "accepted", "reason": "claimed", "seat": seat, "revision": rec.revision, "event_seq": ev["event_seq"]}
+
+        if kind == "release":
+            seat = str(command.get("seat", "helm")).lower()
+            if actor.pilot.seats.get(seat) != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            actor.pilot.seats[seat] = None
+            if seat == "helm":
+                actor.pilot.latch(tick, "unowned")
+                self._manual_watchdogs.pop(rec.entity_id, None)
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(kind="seat_released", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload={"seat": seat, "session": session})
+            return {"status": "accepted", "reason": "released", "seat": seat, "revision": rec.revision, "event_seq": ev["event_seq"]}
+
+        if kind == "arm":
+            if actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            thr = float(command.get("throttle", 0.0))
+            tr = tuple(float(x) for x in command.get("translation", [0.0, 0.0, 0.0]))
+            rt = tuple(float(x) for x in command.get("rate", [0.0, 0.0, 0.0]))
+            if abs(thr) > 1e-6 or any(abs(x) > 1e-6 for x in tr) or any(abs(x) > 1e-6 for x in rt):
+                return {"status": "denied", "reason": "not_neutral"}
+            if self.clock.rate_num > self.clock.rate_den:
+                self.clock.set_rate(1, 1, reason="auto_downgrade_manual_arm", update_requested=False)
+            actor.pilot.armed = True
+            actor.pilot.throttle = 0.0
+            actor.pilot.translation = ZERO
+            actor.pilot.rate = ZERO
+            self._manual_watchdogs[rec.entity_id] = {
+                "session": session, "last_mono_ns": now_m, "last_tick": tick,
+            }
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(kind="helm_armed", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload={"session": session})
+            return {"status": "accepted", "reason": "armed", "revision": rec.revision, "event_seq": ev["event_seq"]}
+
+        if kind == "input":
+            if actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            if not actor.pilot.armed:
+                return {"status": "denied", "reason": "not_armed"}
+            thr = max(0.0, min(1.0, float(command.get("throttle", 0.0))))
+            tr = tuple(max(-1.0, min(1.0, float(x))) for x in command.get("translation", [0.0, 0.0, 0.0]))
+            rt = tuple(max(-1.0, min(1.0, float(x))) for x in command.get("rate", [0.0, 0.0, 0.0]))
+            actor.pilot.throttle = thr
+            actor.pilot.translation = tr
+            actor.pilot.rate = rt
+            self._manual_watchdogs[rec.entity_id] = {
+                "session": session, "last_mono_ns": now_m, "last_tick": tick,
+            }
+            rec.revision += 1
+            self.revision += 1
+            return {"status": "accepted", "reason": "input_applied", "revision": rec.revision}
+
+        return {"status": "denied", "reason": f"unsupported_command:{kind}"}
+
+    def _record_event(
+        self,
+        *,
+        kind: str,
+        priority: int,
+        entity_id: str | None,
+        principal_id: str | None = None,
+        command_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+        event_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.event_seq += 1
+        eid = event_id or f"ev_{self.event_seq}"
+        ev = {
+            "event_seq": int(self.event_seq),
+            "event_id": eid,
+            "effective_ns": int(self.clock.sim_time_ns),
+            "priority": int(priority),
+            "entity_id": entity_id,
+            "principal_id": principal_id,
+            "command_id": command_id,
+            "kind": str(kind),
+            "payload": deepcopy(payload or {}),
+        }
+        self.events_log.append(ev)
+        self.consumed_event_ids.add(eid)
+        if len(self.events_log) > 2048:
+            del self.events_log[:-2048]
+        return ev
+
+    def _step_one_boundary(self) -> list[dict[str, Any]]:
+        """Execute one deterministic 60 Hz boundary in strict ADR-078 phase order."""
+        next_tick = self.clock.tick_index + 1
+        self.clock.advance_to_tick(next_tick)
+        now_ns = self.clock.sim_time_ns
+        now_m = int(self.monotonic_ns_fn())
+        emitted: list[dict[str, Any]] = []
+
+        # Phase 0: Safety, Disconnects & Manual Watchdog Expiry (min(250 ms real, 15 active ticks))
+        if self._disconnected_sessions:
+            disc = set(self._disconnected_sessions)
+            self._disconnected_sessions.clear()
+            for rec in self.registry.active_ships():
+                actor: ShipActor = rec.actor
+                changed = False
+                for sname, owner in list(actor.pilot.seats.items()):
+                    if owner in disc:
+                        actor.pilot.seats[sname] = None
+                        changed = True
+                        if sname == "helm":
+                            actor.pilot.latch(next_tick, "disconnected")
+                            actor.assist.abort("disconnected")
+                            self._manual_watchdogs.pop(rec.entity_id, None)
+                if changed:
+                    rec.revision += 1
+                    self.revision += 1
+                    emitted.append(self._record_event(kind="session_disconnected", priority=0, entity_id=rec.entity_id, payload={"sessions": sorted(disc)}))
+
+        for rec in self.registry.active_ships():
+            wd = self._manual_watchdogs.get(rec.entity_id)
+            actor: ShipActor = rec.actor
+            if wd is not None and actor.pilot.armed:
+                wall_elapsed = now_m - int(wd["last_mono_ns"])
+                tick_elapsed = next_tick - int(wd["last_tick"])
+                if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS or tick_elapsed >= MANUAL_WATCHDOG_ACTIVE_TICKS:
+                    why = "manual_wall_timeout" if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS else "manual_tick_timeout"
+                    actor.pilot.latch(next_tick, why)
+                    self._manual_watchdogs.pop(rec.entity_id, None)
+                    rec.revision += 1
+                    self.revision += 1
+                    emitted.append(self._record_event(
+                        kind="manual_watchdog_expired",
+                        priority=0,
+                        entity_id=rec.entity_id,
+                        payload={"reason": why, "wall_elapsed_ns": wall_elapsed, "tick_elapsed": tick_elapsed},
+                    ))
+
+        # Phase 1: Scheduled due events in deterministic tie order (due_ns, priority, entity_id, event_id)
+        due = [
+            ev for ev in self.scheduled_events
+            if ev["status"] == "PENDING" and int(ev["due_ns"]) <= now_ns
+        ]
+        due.sort(key=lambda e: (int(e["due_ns"]), int(e["priority"]), str(e["entity_id"] or ""), str(e["event_id"])))
+        for sev in due:
+            if sev["event_id"] in self.consumed_event_ids:
+                sev["status"] = "APPLIED"
+                continue
+            sev["status"] = "APPLIED"
+            emitted.append(self._apply_scheduled_event(sev))
+
+        # Phase 2 & 3: Physical dynamics for active ships in deterministic sorted ID order
+        step_events: list[dict[str, Any]] = []
+        for rec in self.registry.active_ships():
+            actor: ShipActor = rec.actor
+            actor.systems.unlimited_rcs = False
+            # Never permit unapproved ownerless legacy assist in PU-01!
+            if actor.pilot.owner is None and actor.assist.mode != "MANUAL":
+                actor.assist.abort("ownerless_unapproved")
+            alerts_before = len(actor.alerts)
+            actor.step_dynamics(
+                next_tick,
+                self,
+                step_events,
+                alerts_before,
+                multi_ship=True,
+            )
+            rec.epoch_ns = now_ns
+            rec.revision += 1
+
+        self.revision += 1
+        return emitted
+
+    def _apply_scheduled_event(self, sev: dict[str, Any]) -> dict[str, Any]:
+        eid = sev.get("entity_id")
+        kind = sev["kind"]
+        payload = sev.get("payload", {})
+        if kind == "thermal_spike" and eid:
+            rec = self.registry.get(eid)
+            if rec and rec.lifecycle == "ACTIVE" and isinstance(rec.actor, ShipActor):
+                rec.actor.systems.drive_temp_k += float(payload.get("delta_k", 120.0))
+                rec.revision += 1
+        return self._record_event(
+            kind=kind,
+            priority=int(sev["priority"]),
+            entity_id=eid,
+            payload=payload,
+            event_id=sev["event_id"],
+        )
+
+    # Minimal world shim attributes required by ShipActor.step_dynamics()
+    def _find_contact(self, cid):
+        return None
+
+    def find_entity(self, tid, exclude_ship=None):
+        return None
+
+    def primary_target_id(self, ship):
+        return None
+
+    @property
+    def ships(self) -> dict[str, ShipActor]:
+        return {r.entity_id: r.actor for r in self.registry.active_ships() if isinstance(r.actor, ShipActor)}
+
+    @property
+    def balance(self) -> dict[str, float]:
+        return {"incoming_damage_scale": 1.0, "hostile_cooldown_scale": 1.0}
+
+    def advance_until(self, target_sim_ns: int, *, max_steps: int | None = None) -> dict[str, Any]:
+        """Advance logical time to `target_sim_ns` across exact 60 Hz boundaries without skipping ticks."""
+        if target_sim_ns < self.clock.sim_time_ns:
+            raise ValueError(f"cannot_rewind:{target_sim_ns}<{self.clock.sim_time_ns}")
+        if self.lifecycle not in ("READY", "RUNNING"):
+            return {"steps": 0, "sim_time_ns": self.clock.sim_time_ns, "events": []}
+        if self.lifecycle == "READY":
+            self.lifecycle = "RUNNING"
+        steps = 0
+        all_events: list[dict[str, Any]] = []
+        while self.clock.next_tick_boundary_ns() <= target_sim_ns:
+            if max_steps is not None and steps >= max_steps:
+                break
+            all_events.extend(self._step_one_boundary())
+            steps += 1
+        return {"steps": steps, "sim_time_ns": self.clock.sim_time_ns, "tick_index": self.clock.tick_index, "events": all_events}
+
+    def step_live(self, *, max_steps: int = 60) -> dict[str, Any]:
+        """Advance bounded work toward live monotonic clock target; preserves unpaid debt cleanly."""
+        if self.lifecycle != "RUNNING" or self.clock.paused:
+            return {"steps": 0, "sim_time_ns": self.clock.sim_time_ns, "debt_ns": 0, "events": []}
+        target_ns = self.clock.target_sim_time_ns()
+        res = self.advance_until(target_ns, max_steps=max_steps)
+        res["debt_ns"] = self.clock.debt_ns
+        return res
+
+    def snapshot_for(self, principal_id: str | None, ship_id: str) -> dict[str, Any] | None:
+        """Pure read-only scoped projection. NEVER falls back to another ship or mutates state!"""
+        if not self.has_ship_access(principal_id, ship_id):
+            return None
+        rec = self.registry.get(ship_id)
+        if rec is None or rec.kind != "SHIP":
+            return None
+        out: dict[str, Any] = {
+            "universe_id": self.universe_id,
+            "epoch": self.epoch,
+            "lifecycle": self.lifecycle,
+            "universe_revision": int(self.revision),
+            "event_seq": int(self.event_seq),
+            "clock": self.clock.snapshot_dict(),
+            "ship_id": rec.entity_id,
+            "entity_lifecycle": rec.lifecycle,
+            "entity_revision": int(rec.revision),
+            "owner_account_id": rec.owner_account_id,
+            "faction": rec.faction,
+            "frame": {"id": rec.frame_id, "revision": int(rec.frame_revision)},
+            "epoch_ns": str(rec.epoch_ns),
+            "fidelity": rec.fidelity,
+            "destroyed_ns": str(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
+            "destroy_reason": rec.destroy_reason,
+        }
+        if isinstance(rec.actor, ShipActor):
+            a = rec.actor
+            out.update({
+                "hull_id": a.systems.hull_id,
+                "loadout_id": a.systems.loadout_id,
+                "position_m": [float(x) for x in a.motion.position],
+                "velocity_mps": [float(v) for v in a.motion.velocity],
+                "q_wxyz": [float(c) for c in a.motion.q],
+                "omega_body_rad_s": [float(w) for w in a.motion.omega_body],
+                "armed": bool(a.pilot.armed),
+                "seat_owners": dict(a.pilot.seats),
+                "requested": float(a.requested),
+                "available": float(a.available),
+                "delivered": float(a.delivered),
+                "main_fuel_kg": float(a.systems.main_fuel_kg),
+                "rcs_fuel_kg": float(a.systems.rcs_fuel_kg),
+                "unlimited_rcs": False,
+                "drive_temp_k": float(a.systems.drive_temp_k),
+                "mass_kg": float(a.systems.mass_kg),
+                "assist_mode": a.assist.mode,
+            })
+        return out
+
+    def export_snapshot_bundle(self) -> dict[str, Any]:
+        return {
+            "format_version": 1,
+            "universe_id": self.universe_id,
+            "name": self.name,
+            "seed": int(self.seed),
+            "catalogue_hash": self.catalogue_hash,
+            "model_version": self.model_version,
+            "lifecycle": self.lifecycle,
+            "revision": int(self.revision),
+            "event_seq": int(self.event_seq),
+            "clean_shutdown": bool(self.clean_shutdown),
+            "config": deepcopy(self.config),
+            "clock": self.clock.export_state(),
+            "registry": self.registry.export_state(continuous=True),
+            "consumed_event_ids": sorted(self.consumed_event_ids),
+            "scheduled_events": deepcopy(self.scheduled_events),
+            "grants": {
+                sid: {acc: sorted(roles) for acc, roles in sorted(accs.items())}
+                for sid, accs in sorted(self.grants.items())
+            },
+            "admins": sorted(self.admins),
+        }
+
+    def canonical_state_hash(self) -> str:
+        """Deterministic SHA-256 over canonical logical state (excluding volatile UTC wall strings)."""
+        bundle = self.export_snapshot_bundle()
+        bundle["clock"]["last_wall_utc"] = ""
+        for entry in bundle["clock"].get("rate_history", ()):
+            entry["wall_utc"] = ""
+        raw = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    @classmethod
+    def from_snapshot_bundle(
+        cls,
+        bundle: dict[str, Any],
+        *,
+        monotonic_ns_fn: Callable[[], int] = time.monotonic_ns,
+        utc_now_fn: Callable[[], str] = default_utc_iso,
+        epoch: str | None = None,
+    ) -> "UniverseRuntime":
+        rt = cls(
+            str(bundle["universe_id"]),
+            name=str(bundle.get("name", "Sol Private Universe")),
+            seed=int(bundle["seed"]),
+            catalogue_hash=str(bundle.get("catalogue_hash", "sol-ceres-v1")),
+            model_version=str(bundle.get("model_version", "pu-1.0")),
+            monotonic_ns_fn=monotonic_ns_fn,
+            utc_now_fn=utc_now_fn,
+            config=deepcopy(bundle.get("config") or {}),
+            epoch=epoch,
+        )
+        rt.clock = UniverseClock.from_state(
+            bundle["clock"], monotonic_ns_fn=monotonic_ns_fn, utc_now_fn=utc_now_fn,
+        )
+        rt.registry = UniverseRegistry.from_state(bundle["registry"], epoch=rt.epoch)
+        rt.lifecycle = "READY"
+        rt.revision = int(bundle.get("revision", 0))
+        rt.event_seq = int(bundle.get("event_seq", 0))
+        rt.clean_shutdown = bool(bundle.get("clean_shutdown", False))
+        rt.consumed_event_ids = set(bundle.get("consumed_event_ids", ()))
+        rt.scheduled_events = deepcopy(bundle.get("scheduled_events", []))
+        rt.grants = {
+            str(sid): {str(acc): set(roles) for acc, roles in accs.items()}
+            for sid, accs in (bundle.get("grants") or {}).items()
+        }
+        rt.admins = set(bundle.get("admins", ()))
+        return rt
