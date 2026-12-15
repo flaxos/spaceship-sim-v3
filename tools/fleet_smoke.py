@@ -258,6 +258,7 @@ def check_fleet_2v2(godot, output):
     # PROPOSED non-overriding C2 order and ACCEPTs it before both Alpha ships neutralize Beta -> VICTORY_ALPHA.
     roci_script = [{"wait_min": {"tick": 140}}] + entry() + [
         {"watch_officer": {"seat": "ops", "enabled": True, "doctrine": "AGGRESSIVE"}},
+        {"wait_min": {"tick": 320}},
         {"c2_order": {"target_ship": "morrigan_a", "kind": "WAYPOINT", "position_m": [1100.0, -320.0, 0.0]}, "marker": "alpha_c2_issued"},
         {"wait": {"tracks.opfor_lead.lost": False, "tracks.opfor_lead.lock_quality": "LOCKED"}, "timeout_ms": 15000, "marker": "roci_locked_opfor"},
         {"assist": {"mode": "ALIGN_TARGET", "target_id": "opfor_lead"}},
@@ -283,6 +284,7 @@ def check_fleet_2v2(godot, output):
         {"wait_min": {"tick": 140}},
         press("Enter"), press("Enter", False, wait={"role": "pilot", "neutral_ready": True}),
         press("Enter"), press("Enter", False, wait={"armed": True}, marker="opfor_lead_armed"),
+        {"wait_min": {"tick": 320}},
         {"c2_order": {"target_ship": "opfor_wing", "kind": "HOLD_ELLIPSE", "position_m": [4550.0, -320.0, 0.0]}, "marker": "beta_c2_issued"},
         press("1"),
         {"after_ms": 180, **press("1", False)},

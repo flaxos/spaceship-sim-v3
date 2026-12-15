@@ -7,6 +7,7 @@ signal selection_confirmed(hull_id: String, loadout_id: String)
 signal back_requested
 
 const AssetLoader = preload("res://asset_loader.gd")
+const ScaleRegistry = preload("res://scale_registry.gd")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
@@ -33,11 +34,11 @@ const LOADOUT_SPECS := {
 }
 
 const HARDPOINT_PRESETS := {
-	"overview": {"yaw": -1.08, "pitch": 0.30, "dist": 6.4, "target": Vector3(0.0, 0.05, 0.0), "label": "OVERVIEW"},
-	"rail": {"yaw": -0.58, "pitch": 0.22, "dist": 3.8, "target": Vector3(0.0, 0.42, -1.65), "label": "BOW RAIL"},
-	"pdc": {"yaw": 0.72, "pitch": 0.48, "dist": 3.9, "target": Vector3(0.0, 0.55, 0.15), "label": "PDC TURRET"},
-	"aux_tank": {"yaw": -1.65, "pitch": 0.16, "dist": 4.2, "target": Vector3(0.0, -0.05, 0.45), "label": "PROPELLANT"},
-	"jammer_pod": {"yaw": 2.35, "pitch": 0.26, "dist": 4.3, "target": Vector3(0.0, 0.25, 1.35), "label": "DRIVE / EW"},
+	"overview": {"yaw": -1.04, "pitch": 0.28, "dist_mult": 1.38, "target_frac": Vector3(0.0, -0.02, 0.0), "label": "OVERVIEW"},
+	"rail": {"yaw": -0.56, "pitch": 0.22, "dist_mult": 0.56, "target_frac": Vector3(0.0, 0.08, -0.34), "label": "BOW RAIL"},
+	"pdc": {"yaw": 0.72, "pitch": 0.44, "dist_mult": 0.62, "target_frac": Vector3(0.0, 0.22, 0.04), "label": "PDC TURRET"},
+	"aux_tank": {"yaw": -1.62, "pitch": 0.16, "dist_mult": 0.74, "target_frac": Vector3(0.0, -0.04, 0.10), "label": "PROPELLANT"},
+	"jammer_pod": {"yaw": 2.35, "pitch": 0.24, "dist_mult": 0.76, "target_frac": Vector3(0.0, 0.06, 0.36), "label": "DRIVE / EW"},
 }
 
 
@@ -153,22 +154,27 @@ class _StatBars extends Control:
 var selected_hull := "corvette_escort"
 var selected_loadout := "standard"
 var focused_hardpoint := "overview"
-var orbit_yaw := -1.08
-var orbit_pitch := 0.30
-var orbit_dist := 6.4
+var orbit_yaw := -1.04
+var orbit_pitch := 0.28
+var orbit_dist := 63.5
 var manifest_sync_count := 0
+var scale_grid_spacing_m := 10.0
+var eva_tech_height_m := 1.8
 
 var _hull_specs: Dictionary = {}
-var _target_yaw := -1.08
-var _target_pitch := 0.30
-var _target_dist := 6.4
-var _cam_target := Vector3(0.0, 0.05, 0.0)
-var _cam_target_goal := Vector3(0.0, 0.05, 0.0)
+var _target_yaw := -1.04
+var _target_pitch := 0.28
+var _target_dist := 63.5
+var _cam_target := Vector3.ZERO
+var _cam_target_goal := Vector3.ZERO
 var _dragging := false
 var _auto_spin := true
 
 var _turntable_pivot: Node3D
 var _turntable_root: Node3D
+var _scale_grid_root: Node3D
+var _scale_grid_mesh: ImmediateMesh
+var _eva_tech_rig: Node3D
 var _cam: Camera3D
 var _svc: SubViewportContainer
 var _spec_lbl: Label
@@ -378,7 +384,9 @@ func _ready() -> void:
 	vp.add_child(env)
 
 	_cam = Camera3D.new()
-	_cam.fov = 48.0
+	_cam.fov = 46.0
+	_cam.near = 0.4
+	_cam.far = 2500.0
 	vp.add_child(_cam)
 
 	var rim_l := DirectionalLight3D.new()
@@ -397,6 +405,7 @@ func _ready() -> void:
 	vp.add_child(_turntable_root)
 	_turntable_pivot = Node3D.new()
 	_turntable_root.add_child(_turntable_pivot)
+	_build_scale_reference(_turntable_root)
 
 	var info_row := HBoxContainer.new()
 	info_row.add_theme_constant_override("separation", 12)
@@ -432,17 +441,197 @@ func _ready() -> void:
 	_apply_camera_orbit()
 
 
+func _build_scale_reference(parent: Node3D) -> void:
+	# Sprint 82 (ADR-076): True 1:1 10 m Hangar Floor Scale Grid & 1.8 m EVA Technician Reference
+	_scale_grid_root = Node3D.new()
+	_scale_grid_root.name = "DrydockScaleGrid10m"
+	parent.add_child(_scale_grid_root)
+
+	_scale_grid_mesh = ImmediateMesh.new()
+	var gmi := MeshInstance3D.new()
+	gmi.name = "GridLines10m"
+	gmi.mesh = _scale_grid_mesh
+	var gmat := StandardMaterial3D.new()
+	gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gmat.vertex_color_use_as_albedo = true
+	gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gmi.material_override = gmat
+	gmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_scale_grid_root.add_child(gmi)
+
+	# Sculpted 1.80 m tall EVA Technician standing on a lit drydock gantry deck pad
+	_eva_tech_rig = Node3D.new()
+	_eva_tech_rig.name = "EvaTechnician1_8m"
+	_scale_grid_root.add_child(_eva_tech_rig)
+
+	var suit_mat := StandardMaterial3D.new()
+	suit_mat.albedo_color = Color("e8edf5")
+	suit_mat.metallic = 0.25
+	suit_mat.roughness = 0.45
+	suit_mat.emission_enabled = true
+	suit_mat.emission = Color("a8d8ff")
+	suit_mat.emission_energy_multiplier = 0.45
+
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = Color("ffb275")
+	trim_mat.metallic = 0.40
+	trim_mat.roughness = 0.35
+	trim_mat.emission_enabled = true
+	trim_mat.emission = Color("ffb275")
+	trim_mat.emission_energy_multiplier = 1.65
+
+	var visor_mat := StandardMaterial3D.new()
+	visor_mat.albedo_color = Color("ffd270")
+	visor_mat.metallic = 0.92
+	visor_mat.roughness = 0.12
+	visor_mat.emission_enabled = true
+	visor_mat.emission = Color("ffd885")
+	visor_mat.emission_energy_multiplier = 1.4
+
+	# Illuminated calibration deck pad + outer amber reference ring
+	var pad_mesh := CylinderMesh.new()
+	pad_mesh.top_radius = 1.65
+	pad_mesh.bottom_radius = 1.85
+	pad_mesh.height = 0.14
+	var pad_mi := MeshInstance3D.new()
+	pad_mi.mesh = pad_mesh
+	pad_mi.position = Vector3(0.0, -0.07, 0.0)
+	var pad_mat := StandardMaterial3D.new()
+	pad_mat.albedo_color = Color("182436")
+	pad_mat.metallic = 0.65
+	pad_mat.roughness = 0.42
+	pad_mi.material_override = pad_mat
+	_eva_tech_rig.add_child(pad_mi)
+
+	var ring_m := TorusMesh.new()
+	ring_m.inner_radius = 1.52
+	ring_m.outer_radius = 1.72
+	ring_m.rings = 32
+	ring_m.ring_segments = 8
+	var ring_mi := MeshInstance3D.new()
+	ring_mi.mesh = ring_m
+	ring_mi.position = Vector3(0.0, 0.04, 0.0)
+	ring_mi.material_override = trim_mat
+	_eva_tech_rig.add_child(ring_mi)
+
+	# Exact 1.80 m human EVA hard-suit silhouette (boots y=0.00 -> helmet crown y=1.80 m)
+	for lx in [-0.14, 0.14]:
+		var leg_m := CapsuleMesh.new()
+		leg_m.radius = 0.095
+		leg_m.height = 0.88
+		var leg_mi := MeshInstance3D.new()
+		leg_mi.mesh = leg_m
+		leg_mi.position = Vector3(lx, 0.44, 0.0)
+		leg_mi.material_override = suit_mat
+		_eva_tech_rig.add_child(leg_mi)
+
+	var torso_m := BoxMesh.new()
+	torso_m.size = Vector3(0.46, 0.62, 0.28)
+	var torso_mi := MeshInstance3D.new()
+	torso_mi.mesh = torso_m
+	torso_mi.position = Vector3(0.0, 1.17, 0.0)
+	torso_mi.material_override = suit_mat
+	_eva_tech_rig.add_child(torso_mi)
+
+	var plss_m := BoxMesh.new()
+	plss_m.size = Vector3(0.38, 0.56, 0.22)
+	var plss_mi := MeshInstance3D.new()
+	plss_mi.mesh = plss_m
+	plss_mi.position = Vector3(0.0, 1.20, 0.22)
+	plss_mi.material_override = trim_mat
+	_eva_tech_rig.add_child(plss_mi)
+
+	for ax in [-0.30, 0.30]:
+		var arm_m := CapsuleMesh.new()
+		arm_m.radius = 0.075
+		arm_m.height = 0.62
+		var arm_mi := MeshInstance3D.new()
+		arm_mi.mesh = arm_m
+		arm_mi.position = Vector3(ax, 1.15, 0.0)
+		arm_mi.material_override = suit_mat
+		_eva_tech_rig.add_child(arm_mi)
+
+	var helm_m := SphereMesh.new()
+	helm_m.radius = 0.165
+	helm_m.height = 0.33
+	var helm_mi := MeshInstance3D.new()
+	helm_mi.mesh = helm_m
+	helm_mi.position = Vector3(0.0, 1.635, -0.02)
+	helm_mi.material_override = visor_mat
+	_eva_tech_rig.add_child(helm_mi)
+
+	# Tall vertical amber scale-post beside the EVA tech (5.0 m marker beacon for reading at 108 m Bastion zoom)
+	var post_m := CylinderMesh.new()
+	post_m.top_radius = 0.06
+	post_m.bottom_radius = 0.06
+	post_m.height = 1.80
+	var post_mi := MeshInstance3D.new()
+	post_mi.mesh = post_m
+	post_mi.position = Vector3(0.85, 0.90, 0.0)
+	post_mi.material_override = trim_mat
+	_eva_tech_rig.add_child(post_mi)
+
+	var eva_light := OmniLight3D.new()
+	eva_light.position = Vector3(0.0, 2.6, -0.6)
+	eva_light.light_color = Color("ffd494")
+	eva_light.light_energy = 2.8
+	eva_light.omni_range = 14.0
+	_eva_tech_rig.add_child(eva_light)
+
+
+func _update_scale_reference(hid: String, hull_aabb: AABB) -> void:
+	if _scale_grid_root == null or _scale_grid_mesh == null:
+		return
+	var sspec := ScaleRegistry.hull_spec(hid)
+	var h_len := float(sspec.get("length_m", 46.0))
+	var h_beam := maxf(float(sspec.get("beam_m", 12.0)), hull_aabb.size.x)
+	var floor_y := (hull_aabb.position.y - 1.5) if hull_aabb.size.y > 0.5 else (-float(sspec.get("height_m", 12.0)) * 0.5 - 1.5)
+	_scale_grid_root.position = Vector3(0.0, floor_y, 0.0)
+
+	# Redraw crisp 10 m hangar floor grid + ship-length ruler bracket
+	_scale_grid_mesh.clear_surfaces()
+	_scale_grid_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	var half_span := 100.0
+	var minor_col := Color(0.24, 0.62, 0.76, 0.34)
+	var major_col := Color(0.48, 0.92, 0.98, 0.68)
+	var ruler_col := Color(1.0, 0.72, 0.42, 0.92)
+	for i in range(-10, 11):
+		var c := float(i) * scale_grid_spacing_m
+		var col := major_col if (i == 0 or abs(i) == 5 or abs(i) == 10) else minor_col
+		_scale_grid_mesh.surface_set_color(col)
+		_scale_grid_mesh.surface_add_vertex(Vector3(c, 0.0, -half_span))
+		_scale_grid_mesh.surface_add_vertex(Vector3(c, 0.0, half_span))
+		_scale_grid_mesh.surface_set_color(col)
+		_scale_grid_mesh.surface_add_vertex(Vector3(-half_span, 0.0, c))
+		_scale_grid_mesh.surface_add_vertex(Vector3(half_span, 0.0, c))
+	# Ship axial 1:1 length ruler bracket alongside foreground port hull edge
+	var rx := -(h_beam * 0.5 + 2.4)
+	var half_l := h_len * 0.5
+	_scale_grid_mesh.surface_set_color(ruler_col)
+	_scale_grid_mesh.surface_add_vertex(Vector3(rx, 0.08, -half_l))
+	_scale_grid_mesh.surface_add_vertex(Vector3(rx, 0.08, half_l))
+	for zend in [-half_l, half_l]:
+		_scale_grid_mesh.surface_set_color(ruler_col)
+		_scale_grid_mesh.surface_add_vertex(Vector3(rx - 2.2, 0.08, zend))
+		_scale_grid_mesh.surface_add_vertex(Vector3(rx + 2.2, 0.08, zend))
+	_scale_grid_mesh.surface_end()
+
+	if _eva_tech_rig != null:
+		_eva_tech_rig.position = Vector3(-(h_beam * 0.5 + 4.4), 0.0, -h_len * 0.22)
+
+
 func _on_turntable_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		var step := maxf(2.5, float(ScaleRegistry.hull_spec(selected_hull).get("length_m", 46.0)) * 0.10)
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			_dragging = mb.pressed
 			if _dragging:
 				_auto_spin = false
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			zoom_delta(-0.55)
+			zoom_delta(-step)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			zoom_delta(0.55)
+			zoom_delta(step)
 	elif event is InputEventMouseMotion and _dragging:
 		var rel := (event as InputEventMouseMotion).relative
 		drag_orbit(rel.x, rel.y)
@@ -458,7 +647,10 @@ func drag_orbit(dx: float, dy: float) -> void:
 
 
 func zoom_delta(d_dist: float) -> void:
-	_target_dist = clampf(_target_dist + d_dist, 3.2, 10.5)
+	var h_len := float(ScaleRegistry.hull_spec(selected_hull).get("length_m", 46.0))
+	var min_d := maxf(8.0, h_len * 0.36)
+	var max_d := maxf(48.0, h_len * 2.8)
+	_target_dist = clampf(_target_dist + d_dist, min_d, max_d)
 	orbit_dist = _target_dist
 	_apply_camera_orbit()
 
@@ -469,10 +661,14 @@ func focus_hardpoint(part: String) -> void:
 		key = "overview"
 	focused_hardpoint = key
 	var pr: Dictionary = HARDPOINT_PRESETS[key]
+	var sspec := ScaleRegistry.hull_spec(selected_hull)
+	var h_len := float(sspec.get("length_m", 46.0))
+	var h_ht := float(sspec.get("height_m", 12.0))
+	var tf: Vector3 = pr["target_frac"]
 	_target_yaw = float(pr["yaw"])
 	_target_pitch = float(pr["pitch"])
-	_target_dist = float(pr["dist"])
-	_cam_target_goal = pr["target"]
+	_target_dist = maxf(10.0, h_len * float(pr["dist_mult"]))
+	_cam_target_goal = Vector3(tf.x * h_len, tf.y * h_ht, tf.z * h_len)
 	_auto_spin = (key == "overview")
 	for fk in _focus_btns:
 		(_focus_btns[fk] as Button).add_theme_color_override("font_color", Color("62f5a8") if fk == key else Color("c8d3e6"))
@@ -538,14 +734,25 @@ func select_hull(hid: String) -> void:
 	selected_hull = hid
 	if not _is_loadout_compatible(selected_hull, selected_loadout):
 		selected_loadout = "standard"
+	var hull_aabb := AABB()
 	if _turntable_pivot != null:
 		for ch in _turntable_pivot.get_children():
 			_turntable_pivot.remove_child(ch)
 			ch.free()
 		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid, true)
 		if inst != null:
-			inst.scale = Vector3.ONE * 1.45
+			var target_len := float(ScaleRegistry.hull_spec(hid).get("length_m", 46.0))
+			var fit := AssetLoader.fit_node_to_length_m(inst, target_len, "z")
+			hull_aabb = AssetLoader.measure_node_aabb(inst)
+			hull_aabb.position *= fit
+			hull_aabb.size *= fit
 			_turntable_pivot.add_child(inst)
+	_update_scale_reference(hid, hull_aabb)
+	focus_hardpoint(focused_hardpoint)
+	# Snap camera immediately on hull change so frame 1 is perfectly framed for every hull size
+	orbit_dist = _target_dist
+	_cam_target = _cam_target_goal
+	_apply_camera_orbit()
 	_refresh_labels()
 
 
@@ -579,8 +786,12 @@ func _refresh_labels() -> void:
 	if _stat_bars != null:
 		_stat_bars.update_stats(hs, ls)
 	if _spec_lbl != null:
-		_spec_lbl.text = "%s [%s]\nDry Mass: %d kg  |  Main Fuel: %d kg\nMax Thrust: %.1f kN  |  PDC: %d  Rail: %d  Torp: %d  Winch: %d\nLoadout: %s" % [
+		var sspec := ScaleRegistry.hull_spec(selected_hull)
+		var bcls_str := str(sspec.get("bridge_class", "MEDIUM_DECK")).replace("_", " ")
+		_spec_lbl.text = "%s [%s]\n1:1 Scale: %.0fm L × %.0fm W × %.0fm H  |  Bridge: %s  (10m Grid · 1.8m EVA)\nDry Mass: %d kg  |  Main Fuel: %d kg  |  Thrust: %.1f kN  |  PDC:%d Rail:%d Torp:%d Winch:%d\nLoadout: %s" % [
 			str(hs.get("title", selected_hull)), selected_loadout.to_upper(),
+			float(sspec.get("length_m", 46.0)), float(sspec.get("beam_m", 12.0)), float(sspec.get("height_m", 12.0)),
+			bcls_str,
 			int(hs.get("dry_kg", 0)) + int(ls.get("d_dry", 0)),
 			int(hs.get("fuel_kg", 0)) + int(ls.get("d_fuel", 0)),
 			float(hs.get("thrust_n", 0)) / 1000.0,

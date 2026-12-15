@@ -1378,8 +1378,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 	_check(absf(dd42.orbit_yaw - y_before) > 0.1 and dd42.orbit_dist < d_before,
 		"Drydock 2.0 supports drag-to-orbit and scroll-zoom")
 	dd42.focus_hardpoint("rail")
-	_check(dd42.focused_hardpoint == "rail" and dd42.orbit_dist <= 4.0,
-		"Drydock 2.0 hardpoint focus zooms onto bow railgun")
+	_check(dd42.focused_hardpoint == "rail" and dd42.orbit_dist < d_before,
+		"Drydock 2.0 hardpoint focus zooms onto 1:1 bow railgun")
 	dd42.select_hull("corvette_escort")
 	dd42.select_loadout("aux_fuel_tank")
 	_check(dd42._stat_bars.dv_mps > dd42._stat_bars.dv_base and dd42._stat_bars.twr_g < dd42._stat_bars.twr_base,

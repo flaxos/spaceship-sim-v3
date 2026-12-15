@@ -462,9 +462,9 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 				var show_prow := show_own_prow_in_cockpit and (bcls == "SMALL_CANOPY" or (bcls == "MEDIUM_DECK" and not shuttered))
 				_ship_rig.visible = show_prow
 				if show_prow:
+					# Native 1:1 hulls (ADR-076) guarantee >=2.0 m clear sightline ahead of bridge_eye_g,
+					# letting the sleek forward prow & recessed spinal railgun frame the lower canopy naturally!
 					var eye_g: Vector3 = hspec.bridge_eye_g
-					var top_y: float = float(_hull_prow_top_y.get(hid, eye_g.y))
-					eye_g.y = maxf(eye_g.y, top_y + 1.85)
 					_ship_rig.quaternion = pose.orientation
 					_ship_rig.position = jitter - (pose.orientation * eye_g)
 
@@ -845,7 +845,7 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 	if _hull_courier != null:
 		_hull_courier.visible = (hid not in ["corvette_escort", "heavy_tug", "kestrel_recon", "morrigan_patrol", "bastion_gunship"])
 	if _bridge_tug != null:
-		_bridge_tug.visible = (hid == "heavy_tug")
+		_bridge_tug.visible = (hid in ["heavy_tug", "bastion_gunship"])
 	if _bridge_courier != null:
 		_bridge_courier.visible = (hid in ["lab_courier", "kestrel_recon"])
 	if _bridge_corvette != null:

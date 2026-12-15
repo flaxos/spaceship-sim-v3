@@ -12,6 +12,7 @@ const DrydockHangar = preload("res://menu/drydock_hangar.gd")
 const HotasWizard = preload("res://menu/hotas_wizard.gd")
 const SettingsPanel = preload("res://menu/settings_panel.gd")
 const AssetLoader = preload("res://asset_loader.gd")
+const ScaleRegistry = preload("res://scale_registry.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ReadoutLabels = preload("res://readout_labels.gd")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
@@ -455,18 +456,19 @@ func _build_3d_backdrop() -> void:
 	_backdrop_vp.add_child(env)
 
 	_backdrop_cam = Camera3D.new()
-	_backdrop_cam.fov = 52.0
-	_backdrop_cam.far = 2000.0
-	_backdrop_cam.look_at_from_position(Vector3(4.6, 1.8, 6.2), Vector3(-0.2, 0.0, -1.8), Vector3.UP)
+	_backdrop_cam.fov = 48.0
+	_backdrop_cam.near = 1.0
+	_backdrop_cam.far = 25_000.0
+	_backdrop_cam.look_at_from_position(Vector3(46.0, 18.0, 62.0), Vector3(-2.0, 0.0, -18.0), Vector3.UP)
 	_backdrop_vp.add_child(_backdrop_cam)
 
-	# Sunlit Voronoi-cratered Belt planetoid + shadowed dust ring in background
+	# Sunlit Voronoi-cratered Belt planetoid + shadowed dust ring in deep orbital background (1:1 scale)
 	var p_root := Node3D.new()
-	p_root.position = Vector3(-18.0, 5.5, -52.0)
+	p_root.position = Vector3(-1150.0, 340.0, -3200.0)
 	_backdrop_vp.add_child(p_root)
 	var pmesh := SphereMesh.new()
-	pmesh.radius = 12.5
-	pmesh.height = 25.0
+	pmesh.radius = 740.0
+	pmesh.height = 1480.0
 	pmesh.radial_segments = 64
 	pmesh.rings = 32
 	var pmi := MeshInstance3D.new()
@@ -484,7 +486,7 @@ func _build_3d_backdrop() -> void:
 	rmesh.ring_segments = 8
 	var rmi := MeshInstance3D.new()
 	rmi.mesh = rmesh
-	rmi.scale = Vector3(31.0, 0.2, 31.0)
+	rmi.scale = Vector3(1850.0, 12.0, 1850.0)
 	rmi.rotation = Vector3(0.24, 0.0, -0.14)
 	var rmat := ShaderMaterial.new()
 	rmat.shader = PlanetoidRingShader
@@ -492,18 +494,18 @@ func _build_3d_backdrop() -> void:
 	rmi.material_override = rmat
 	p_root.add_child(rmi)
 
-	# Spinning Tycho Belt Station in mid-ground
+	# Colossal 640 m / 260 m Ø Spinning Tycho Belt Station in true 1:1 mid-ground
 	var sta := AssetLoader.load_glb_instance("res://assets/models/belt_station.glb", true)
 	if sta != null:
-		sta.position = Vector3(6.2, 2.2, -16.5)
-		sta.rotation_degrees = Vector3(8.0, -28.0, -6.0)
-		sta.scale = Vector3.ONE * 0.95
+		sta.position = Vector3(-560.0, 95.0, -760.0)
+		sta.rotation_degrees = Vector3(12.0, -148.0, -6.0)
+		AssetLoader.fit_node_to_length_m(sta, float(ScaleRegistry.structure_spec("belt_station").length_m), "z")
 		_backdrop_vp.add_child(sta)
 		_backdrop_station_drum = sta.find_child("CentrifugeDrum", true, false) as Node3D
 
-	# Foreground player outfitted hero ship gently station-keeping outside Tycho
+	# Foreground player outfitted 1:1 hero ship gently station-keeping outside the 640 m Ring Station
 	_backdrop_ship_pivot = Node3D.new()
-	_backdrop_ship_pivot.position = Vector3(-0.3, -0.45, -0.8)
+	_backdrop_ship_pivot.position = Vector3(-2.0, -2.5, 0.0)
 	_backdrop_ship_pivot.rotation_degrees = Vector3(4.0, -48.0, 3.0)
 	_backdrop_vp.add_child(_backdrop_ship_pivot)
 	_refresh_backdrop_ship()
@@ -521,10 +523,23 @@ func _refresh_backdrop_ship() -> void:
 	for ch in _backdrop_ship_pivot.get_children():
 		_backdrop_ship_pivot.remove_child(ch)
 		ch.free()
-	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % _backdrop_hull_id(), true)
+	var hid := _backdrop_hull_id()
+	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid, true)
 	if ship != null:
-		ship.scale = Vector3.ONE * 0.88
+		AssetLoader.fit_node_to_length_m(ship, float(ScaleRegistry.hull_spec(hid).length_m), "z")
 		_backdrop_ship_pivot.add_child(ship)
+	_update_backdrop_camera()
+
+
+func _update_backdrop_camera() -> void:
+	if _backdrop_cam == null:
+		return
+	var h_len := float(ScaleRegistry.hull_spec(_backdrop_hull_id()).get("length_m", 46.0))
+	var d := maxf(36.0, h_len * 1.48)
+	var cx := d * 0.68 + sin(_backdrop_time * 0.18) * (d * 0.06)
+	var cy := d * 0.26 + cos(_backdrop_time * 0.22) * (d * 0.03)
+	var cz := d * 0.94
+	_backdrop_cam.look_at_from_position(Vector3(cx, cy, cz), Vector3(-2.0, 0.0, -h_len * 0.22), Vector3.UP)
 
 
 func _process(delta: float) -> void:
@@ -532,14 +547,11 @@ func _process(delta: float) -> void:
 		return
 	_backdrop_time += delta
 	if _backdrop_station_drum != null:
-		_backdrop_station_drum.rotate_z(delta * 0.35)
+		_backdrop_station_drum.rotate_z(delta * 0.22)
 	if _backdrop_ship_pivot != null:
-		_backdrop_ship_pivot.position.y = -0.45 + sin(_backdrop_time * 0.7) * 0.08
+		_backdrop_ship_pivot.position.y = -2.5 + sin(_backdrop_time * 0.7) * 0.45
 		_backdrop_ship_pivot.rotation.y = -0.84 + sin(_backdrop_time * 0.28) * 0.14
-	if _backdrop_cam != null:
-		var cx := 4.6 + sin(_backdrop_time * 0.18) * 0.45
-		var cy := 1.8 + cos(_backdrop_time * 0.22) * 0.18
-		_backdrop_cam.look_at_from_position(Vector3(cx, cy, 6.2), Vector3(-0.2, 0.0, -1.8), Vector3.UP)
+	_update_backdrop_camera()
 
 
 func _mk_btn(txt: String, cb: Callable, icon_name: String = "") -> Button:
