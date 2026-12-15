@@ -198,7 +198,7 @@ class SensorSuite:
             est_vel = add(cvel, self._noise_vec(tick, idx + 17, vel_noise))
             fw_raw = contact.get("forward_world")
             uw_raw = contact.get("up_world")
-            tracks[cid] = {
+            tr_entry = {
                 "id": cid,
                 "kind": contact.get("kind", "contact"),
                 "lock_quality": quality,
@@ -219,5 +219,8 @@ class SensorSuite:
                 "up_world": [round(float(x), 4) for x in uw_raw] if uw_raw is not None else None,
                 "subsystems": contact["subsystems"].compact_snapshot_dict() if ("subsystems" in contact and quality == "LOCKED") else None,
             }
+            if quality == "LOCKED" and contact.get("hull_id"):
+                tr_entry["hull_id"] = str(contact["hull_id"])
+            tracks[cid] = tr_entry
         self.tracks = tracks
         return tracks

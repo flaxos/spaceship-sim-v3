@@ -352,6 +352,7 @@ class ShipActor:
             "jammer_active": self.systems.jammer_active(),
             "iff_mode": self.iff_mode,
             "iff_code": self.iff_code,
+            "hull_id": self.systems.hull_id,
             "subsystems": self.subsystems,
         }
 

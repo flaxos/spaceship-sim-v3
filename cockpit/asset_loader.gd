@@ -89,17 +89,17 @@ static func _apply_lods_and_pbr(root: Node, res_path: String) -> void:
 			var nm := mi.name
 			if nm.ends_with("_LOD0") or nm == "LOD0":
 				mi.visibility_range_begin = 0.0
-				mi.visibility_range_end = 150.0
-				mi.visibility_range_end_margin = 12.0
+				mi.visibility_range_end = 450.0
+				mi.visibility_range_end_margin = 30.0
 			elif nm.ends_with("_LOD1") or nm == "LOD1":
-				mi.visibility_range_begin = 150.0
-				mi.visibility_range_begin_margin = 12.0
-				mi.visibility_range_end = 1200.0
-				mi.visibility_range_end_margin = 40.0
+				mi.visibility_range_begin = 450.0
+				mi.visibility_range_begin_margin = 30.0
+				mi.visibility_range_end = 4500.0
+				mi.visibility_range_end_margin = 160.0
 			elif nm.ends_with("_LOD2") or nm == "LOD2":
-				mi.visibility_range_begin = 1200.0
-				mi.visibility_range_begin_margin = 40.0
-				mi.visibility_range_end = 36_000.0
+				mi.visibility_range_begin = 4500.0
+				mi.visibility_range_begin_margin = 160.0
+				mi.visibility_range_end = 250_000.0
 			if mi.mesh != null:
 				for si in range(mi.mesh.get_surface_count()):
 					var smat := mi.mesh.surface_get_material(si)
@@ -186,6 +186,64 @@ static func extract_mesh(res_path: String, lod_suffix: String = "_LOD1") -> Mesh
 			stack.push_back(ch)
 	inst.free()
 	return found if found != null else fallback
+
+
+static func measure_node_aabb(root: Node3D) -> AABB:
+	## Measure local AABB across LOD0 meshes (or all MeshInstance3Ds when un-suffixed).
+	if root == null:
+		return AABB()
+	var lod0_meshes: Array[MeshInstance3D] = []
+	var all_meshes: Array[MeshInstance3D] = []
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				all_meshes.push_back(mi)
+				if mi.name.ends_with("_LOD0") or mi.name == "LOD0":
+					lod0_meshes.push_back(mi)
+		for ch in cur.get_children():
+			stack.push_back(ch)
+	var chosen := lod0_meshes if not lod0_meshes.is_empty() else all_meshes
+	if chosen.is_empty():
+		return AABB()
+	var merged := AABB()
+	var has_any := false
+	for mi in chosen:
+		var rel := Transform3D.IDENTITY
+		var p: Node = mi
+		while p != null and p != root:
+			if p is Node3D:
+				rel = (p as Node3D).transform * rel
+			p = p.get_parent()
+		var box := rel * mi.mesh.get_aabb()
+		if not has_any:
+			merged = box
+			has_any = true
+		else:
+			merged = merged.merge(box)
+	return merged
+
+
+static func fit_node_to_length_m(node: Node3D, target_length_m: float, axis: String = "longest") -> float:
+	## Uniformly scale a loaded GLB node to exact 1:1 physical meter length.
+	## Automatically converges to 1.0x when native 1:1 Sprint 82 GLBs are installed.
+	if node == null or target_length_m <= 0.0:
+		return 1.0
+	var box := measure_node_aabb(node)
+	var raw_len := 0.0
+	if axis == "z":
+		raw_len = box.size.z
+	elif axis == "y":
+		raw_len = box.size.y
+	else:
+		raw_len = maxf(box.size.x, maxf(box.size.y, box.size.z))
+	if raw_len <= 0.01:
+		return 1.0
+	var factor := clampf(target_length_m / raw_len, 0.1, 120.0)
+	node.scale = Vector3.ONE * factor
+	return factor
 
 
 static func clear_cache() -> void:

@@ -38,5 +38,18 @@
     "cm_racks": 24,
     "tether_winch": 1
   },
+  "geometry": {
+    "dimensions_m": [108.0, 28.0, 24.0],
+    "bounding_radius_m": 58.0,
+    "bridge_class": "LARGE_CIC",
+    "bridge_eye_offset_m": [18.0, 0.0, 9.5],
+    "dock_collar_offset_m": [54.0, 0.0, 0.0],
+    "drive_bell_offset_m": [-54.0, 0.0, 0.0],
+    "tether_hardpoint_m": [48.0, 0.0, -6.0],
+    "muzzle_offsets_m": {
+      "railgun": [[52.0, 4.5, -2.8], [52.0, -4.5, -2.8]],
+      "pdc": [[22.0, 9.5, 7.5], [22.0, -9.5, 7.5], [-16.0, 9.5, -7.5], [-16.0, -9.5, -7.5]]
+    }
+  },
   "enabled_seats": ["helm", "engineering", "ops", "command", "tactical"]
 }
