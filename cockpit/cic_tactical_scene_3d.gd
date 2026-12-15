@@ -24,6 +24,7 @@ signal target_picked(target_id: String)
 signal flare_picked(flare_id: String)
 signal point_picked(sim_pos: Vector3)
 signal coord_picked(sim_pos: Vector3, add_waypoint: bool)
+signal quick_ping_requested(screen_pos: Vector2, pick_info: Dictionary)
 signal focus_changed(info: Dictionary)
 signal frame_changed(frame_name: String)
 signal view_changed(view_name: String)
@@ -147,8 +148,21 @@ var _last_scale_bar_m := 1000.0
 var _last_scale_bar_px := 100.0
 var _pulse_time := 0.0
 var _last_pulse_bucket := -1
+var _last_interp_bucket := -1
 var _last_plot_sig := ""
 var _dirty_3d := true
+
+# Sprint 86: Per-frame smooth kinematic interpolation, sticky label hysteresis & transient 3D combat FX
+var _snap_elapsed_s := 0.0
+var _smooth_own_pos_sim := Vector3.ZERO
+var _smooth_own_valid := false
+var _smooth_tracks: Dictionary = {}    # tid -> {"pos": Vector3, "vel": Vector3, "vis": Vector3}
+var _smooth_threats: Dictionary = {}   # threat_id -> {"pos": Vector3, "vel": Vector3, "vis": Vector3}
+var _label_slot_cache: Dictionary = {} # key -> int preferred slot index
+var _label_pos_cache: Dictionary = {}  # key -> Vector2 smoothed screen pos
+var _cic_fx: Array[Dictionary] = []    # [{"kind", "pos_sim", "label", "color", "age", "dur"}]
+var projectile_render_count := 0
+var cm_render_count := 0
 
 
 class _CicOverlay2D extends Control:
@@ -669,6 +683,21 @@ func handle_camera_key(key_code: int, pressed: bool, shift: bool = false) -> boo
 		KEY_3:
 			set_view_mode("SIDE", false)
 			return true
+		KEY_P:
+			var mpos := get_local_mouse_position()
+			var rpick: Dictionary = {}
+			if Rect2(Vector2.ZERO, size).has_point(mpos) and mpos.length() > 1.0:
+				rpick = pick_at(mpos, false)
+			elif _overlay_select_active and _cam != null and _viewport != null and not _cam.is_position_behind(_overlay_select_pos3):
+				var vp_sz := Vector2(_viewport.size)
+				var sp2 := _cam.unproject_position(_overlay_select_pos3)
+				mpos = Vector2(sp2.x * size.x / maxf(1.0, vp_sz.x), sp2.y * size.y / maxf(1.0, vp_sz.y))
+				rpick = {"kind": "target", "target_id": selected_target_id}
+			else:
+				mpos = size * 0.5
+				rpick = pick_at(mpos, false)
+			quick_ping_requested.emit(mpos, rpick)
+			return true
 	return false
 
 
@@ -714,7 +743,8 @@ func _process(delta: float) -> void:
 			_detach_focus_to_free_pan()
 
 	# Enforce own-ship anti-clip distance when pivot is close to own ship
-	var ship_local := Frame.to_godot(_last_ship_pos_sim) - _last_origin_g
+	var own_sim_now := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
+	var ship_local := Frame.to_godot(own_sim_now) - _last_origin_g
 	var min_d := _own_min_dist_m if _goal_pivot_g.distance_to(ship_local) < _own_min_dist_m * 1.4 else 35.0
 	_goal_dist = clampf(_goal_dist, min_d, MAX_CAM_DIST_M)
 
@@ -735,6 +765,51 @@ func _process(delta: float) -> void:
 		_rebuild_adaptive_grid(false)
 		cam_moved = true
 
+	# Sprint 86: Smooth kinematic interpolation for live contacts, own ship, threats & transient 3D combat FX
+	var fx_alive := false
+	if not _cic_fx.is_empty():
+		var kept_fx: Array[Dictionary] = []
+		for fx in _cic_fx:
+			fx["age"] = float(fx.get("age", 0.0)) + delta
+			if float(fx["age"]) < float(fx.get("dur", 1.8)):
+				kept_fx.push_back(fx)
+		_cic_fx = kept_fx
+		fx_alive = true
+
+	var smooth_moved := false
+	if not _last_snapshot.is_empty() and not telemetry_stale and not disconnected:
+		_snap_elapsed_s = minf(_snap_elapsed_s + delta, 0.14)
+		var alpha := 1.0 - exp(-delta * 14.0)
+		if _smooth_own_valid:
+			var goal_own := _last_ship_pos_sim + _last_ship_vel_sim * _snap_elapsed_s
+			var next_own := _smooth_own_pos_sim.lerp(goal_own, alpha)
+			if next_own.distance_to(_smooth_own_pos_sim) > 0.08:
+				_smooth_own_pos_sim = next_own
+				smooth_moved = true
+		for tid in _smooth_tracks:
+			var rec: Dictionary = _smooth_tracks[tid]
+			var goal_p: Vector3 = (rec["pos"] as Vector3) + (rec["vel"] as Vector3) * _snap_elapsed_s
+			var cur_vis: Vector3 = rec["vis"]
+			var next_vis := cur_vis.lerp(goal_p, alpha)
+			if next_vis.distance_to(cur_vis) > 0.12:
+				rec["vis"] = next_vis
+				smooth_moved = true
+		for th_id in _smooth_threats:
+			var trec: Dictionary = _smooth_threats[th_id]
+			var goal_tp: Vector3 = (trec["pos"] as Vector3) + (trec["vel"] as Vector3) * _snap_elapsed_s
+			var cur_tv: Vector3 = trec["vis"]
+			var next_tv := cur_tv.lerp(goal_tp, alpha)
+			if next_tv.distance_to(cur_tv) > 0.12:
+				trec["vis"] = next_tv
+				smooth_moved = true
+
+	var interp_bucket := int(_pulse_time * 60.0)
+	if (smooth_moved or fx_alive) and interp_bucket != _last_interp_bucket and not _last_snapshot.is_empty():
+		_last_interp_bucket = interp_bucket
+		_refresh_floating_origin(_last_snapshot)
+		_update_focus_tracking(_last_snapshot)
+		_dirty_3d = true
+
 	if _dirty_3d and not _last_snapshot.is_empty():
 		_rebuild_dynamic_scene(_last_snapshot)
 		_dirty_3d = false
@@ -744,7 +819,7 @@ func _process(delta: float) -> void:
 	var flare_tick := (not _pickable_flares.is_empty()) and (pulse_bucket != _last_pulse_bucket)
 	if flare_tick:
 		_last_pulse_bucket = pulse_bucket
-	if cam_moved or absf(_cam_dist - prev_dist) > 1.0 or flare_tick:
+	if cam_moved or absf(_cam_dist - prev_dist) > 1.0 or flare_tick or fx_alive:
 		_update_scale_bar()
 		if _overlay != null:
 			_overlay.queue_redraw()
@@ -854,7 +929,11 @@ func _gui_input(event: InputEvent) -> void:
 				_press_pos = mb.position
 				_drag_dist = 0.0
 			else:
+				var was_rtap := _pan_dragging and mb.button_index == MOUSE_BUTTON_RIGHT and _drag_dist < 5.0
 				_pan_dragging = false
+				if was_rtap:
+					var rpick := pick_at(mb.position, false)
+					quick_ping_requested.emit(mb.position, rpick)
 			accept_event()
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
@@ -990,6 +1069,13 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		_wake_last_tick = -999
 		_inertial_anchor_valid = false
 		_cam_initialized = false
+		_smooth_own_valid = false
+		_smooth_tracks.clear()
+		_smooth_threats.clear()
+		_label_slot_cache.clear()
+		_label_pos_cache.clear()
+		_cic_fx.clear()
+		_snap_elapsed_s = 0.0
 		focus_kind = "OWN"
 		focus_id = ""
 		focus_label = "Own ship"
@@ -1005,6 +1091,72 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	var vel_arr: Array = snapshot.get("velocity_mps", [0.0, 0.0, 0.0])
 	_last_ship_vel_sim = Vector3(float(vel_arr[0]), float(vel_arr[1]), float(vel_arr[2])) if vel_arr.size() == 3 else Vector3.ZERO
 
+	# Sprint 86: Update smooth kinematic interpolation targets (snap only on first sighting or >600 m teleport)
+	_snap_elapsed_s = 0.0
+	if not _smooth_own_valid or _smooth_own_pos_sim.distance_to(_last_ship_pos_sim) > 600.0:
+		_smooth_own_pos_sim = _last_ship_pos_sim
+		_smooth_own_valid = true
+
+	var live_tids: Dictionary = {}
+	var tracks_sync: Dictionary = snapshot.get("tracks", {})
+	for tid in tracks_sync:
+		var tr_s: Dictionary = tracks_sync[tid]
+		if bool(tr_s.get("lost", false)) or bool(tr_s.get("bearing_only", false)):
+			continue
+		var pa_s: Variant = tr_s.get("position_m")
+		if not (pa_s is Array and (pa_s as Array).size() == 3):
+			continue
+		var p_arr_s: Array = pa_s
+		var tp_s := Vector3(float(p_arr_s[0]), float(p_arr_s[1]), float(p_arr_s[2]))
+		var tv_s := Vector3.ZERO
+		var va_s: Variant = tr_s.get("velocity_mps")
+		if va_s is Array and (va_s as Array).size() == 3:
+			var v_arr_s: Array = va_s
+			tv_s = Vector3(float(v_arr_s[0]), float(v_arr_s[1]), float(v_arr_s[2]))
+		var key_t := str(tid)
+		live_tids[key_t] = true
+		if _smooth_tracks.has(key_t):
+			var prev_vis: Vector3 = (_smooth_tracks[key_t] as Dictionary)["vis"]
+			if prev_vis.distance_to(tp_s) > 600.0:
+				prev_vis = tp_s
+			_smooth_tracks[key_t] = {"pos": tp_s, "vel": tv_s, "vis": prev_vis}
+		else:
+			_smooth_tracks[key_t] = {"pos": tp_s, "vel": tv_s, "vis": tp_s}
+	for old_tk in _smooth_tracks.keys():
+		if not live_tids.has(old_tk):
+			_smooth_tracks.erase(old_tk)
+
+	var live_th_keys: Dictionary = {}
+	var th_sync_v: Variant = snapshot.get("threats")
+	if th_sync_v is Array:
+		var th_sync: Array = th_sync_v
+		for ti in range(th_sync.size()):
+			var thd: Variant = th_sync[ti]
+			if not (thd is Dictionary):
+				continue
+			var tpa_v: Variant = (thd as Dictionary).get("position_m")
+			if not (tpa_v is Array and (tpa_v as Array).size() == 3):
+				continue
+			var tpa_a: Array = tpa_v
+			var thp := Vector3(float(tpa_a[0]), float(tpa_a[1]), float(tpa_a[2]))
+			var thv := Vector3.ZERO
+			var tva_v: Variant = (thd as Dictionary).get("velocity_mps")
+			if tva_v is Array and (tva_v as Array).size() == 3:
+				var tva_a: Array = tva_v
+				thv = Vector3(float(tva_a[0]), float(tva_a[1]), float(tva_a[2]))
+			var thk := str((thd as Dictionary).get("id", "th_%d" % ti))
+			live_th_keys[thk] = true
+			if _smooth_threats.has(thk):
+				var ptv: Vector3 = (_smooth_threats[thk] as Dictionary)["vis"]
+				if ptv.distance_to(thp) > 600.0:
+					ptv = thp
+				_smooth_threats[thk] = {"pos": thp, "vel": thv, "vis": ptv}
+			else:
+				_smooth_threats[thk] = {"pos": thp, "vel": thv, "vis": thp}
+	for old_thk in _smooth_threats.keys():
+		if not live_th_keys.has(old_thk):
+			_smooth_threats.erase(old_thk)
+
 	# Update historical wake trail (max 28 samples)
 	var cur_tick := int(snapshot.get("tick", 0))
 	if cur_tick < _wake_last_tick:
@@ -1017,25 +1169,15 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 			_wake_history_sim.pop_front()
 
 	# Resolve reference-frame floating origin
-	var frame_name: String = FRAME_MODES[frame_idx]
-	_last_origin_sim = _last_ship_pos_sim
-	if frame_name == "TGT-REL":
-		var t_pos_v: Variant = _resolve_target_pos_sim(snapshot, selected_target_id)
-		if t_pos_v is Vector3:
-			_last_origin_sim = t_pos_v as Vector3
-	elif frame_name == "INERTIAL":
-		if not _inertial_anchor_valid:
-			_inertial_anchor_sim = _last_ship_pos_sim
-			_inertial_anchor_valid = true
-		_last_origin_sim = _inertial_anchor_sim
-	_last_origin_g = Frame.to_godot(_last_origin_sim)
+	_refresh_floating_origin(snapshot)
 
 	# Sensible mission-aware starting overview on first snapshot of an epoch
 	if not _cam_initialized:
 		_cam_initialized = true
 		_goal_dist = _recommended_overview_dist(snapshot)
 		_cam_dist = _goal_dist
-		_goal_pivot_g = Frame.to_godot(_last_ship_pos_sim) - _last_origin_g
+		var own_init := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
+		_goal_pivot_g = Frame.to_godot(own_init) - _last_origin_g
 		_pivot_g = _goal_pivot_g
 		_sync_camera_transform()
 		_rebuild_adaptive_grid(true)
@@ -1052,9 +1194,160 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		_overlay.queue_redraw()
 
 
+func _refresh_floating_origin(snapshot: Dictionary) -> void:
+	var frame_name: String = FRAME_MODES[frame_idx]
+	var own_sim := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
+	_last_origin_sim = own_sim
+	if frame_name == "TGT-REL":
+		if not selected_target_id.is_empty() and _smooth_tracks.has(selected_target_id):
+			_last_origin_sim = (_smooth_tracks[selected_target_id] as Dictionary)["vis"] as Vector3
+		else:
+			var t_pos_v: Variant = _resolve_target_pos_sim(snapshot, selected_target_id)
+			if t_pos_v is Vector3:
+				_last_origin_sim = t_pos_v as Vector3
+	elif frame_name == "INERTIAL":
+		if not _inertial_anchor_valid:
+			_inertial_anchor_sim = own_sim
+			_inertial_anchor_valid = true
+		_last_origin_sim = _inertial_anchor_sim
+	_last_origin_g = Frame.to_godot(_last_origin_sim)
+
+
+func spawn_ping_fx(sim_pos: Vector3, col: Color, label: String = "PING") -> void:
+	_cic_fx.push_back({
+		"kind": "ping",
+		"pos_sim": sim_pos,
+		"color": col,
+		"label": label,
+		"age": 0.0,
+		"dur": 2.4,
+		"radius_m": clampf(_cam_dist * 0.14, 180.0, 2600.0),
+	})
+	if _cic_fx.size() > 28:
+		_cic_fx.pop_front()
+	_dirty_3d = true
+
+
+func trigger_cic_event(ev: Dictionary) -> void:
+	## Render live combat & tactical events directly in the 3D CIC without leaking unspotted contacts.
+	var reason := str(ev.get("reason", ""))
+	if reason.is_empty():
+		return
+	var own_sim := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
+	var tid := str(ev.get("target_id", ""))
+	var target_pos_v: Variant = null
+	if not tid.is_empty():
+		if _smooth_tracks.has(tid):
+			target_pos_v = (_smooth_tracks[tid] as Dictionary)["vis"]
+		elif _last_snapshot.get("tracks") is Dictionary and (_last_snapshot["tracks"] as Dictionary).has(tid):
+			var tr_e: Dictionary = (_last_snapshot["tracks"] as Dictionary)[tid]
+			if not bool(tr_e.get("lost", false)) and tr_e.get("position_m") is Array and (tr_e.position_m as Array).size() == 3:
+				var pa: Array = tr_e.position_m
+				target_pos_v = Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+
+	match reason:
+		"target_subsystem_hit":
+			if target_pos_v is Vector3:
+				var sub := str(ev.get("subsystem", "hull")).replace("_", " ").to_upper()
+				var prec := bool(ev.get("precision", false))
+				var lbl := "HIT · %s%s" % [sub, " [PREC]" if prec else ""]
+				_cic_fx.push_back({
+					"kind": "hit",
+					"pos_sim": target_pos_v as Vector3,
+					"color": Color("ffcf5c") if prec else Color("ff9f43"),
+					"label": lbl,
+					"age": 0.0,
+					"dur": 2.0,
+					"radius_m": clampf(_cam_dist * 0.09, 120.0, 1400.0),
+				})
+		"target_neutralized":
+			var kpos: Variant = target_pos_v
+			if kpos == null and ev.get("position_m") is Array and (ev.position_m as Array).size() == 3:
+				var ka: Array = ev.position_m
+				kpos = Vector3(float(ka[0]), float(ka[1]), float(ka[2]))
+			if kpos is Vector3:
+				var kkind := str(ev.get("kill_kind", "hull_shatter")).replace("_", " ").to_upper()
+				_cic_fx.push_back({
+					"kind": "kill",
+					"pos_sim": kpos as Vector3,
+					"color": Color("ff5c5c"),
+					"label": "KILL · %s" % kkind,
+					"age": 0.0,
+					"dur": 3.4,
+					"radius_m": clampf(_cam_dist * 0.22, 260.0, 3200.0),
+				})
+		"pd_intercept", "escort_pd_intercept", "npc_pd_intercept":
+			var ipos := own_sim
+			var sid := str(ev.get("salvo_id", ""))
+			if not sid.is_empty() and _smooth_threats.has(sid):
+				ipos = (_smooth_threats[sid] as Dictionary)["vis"] as Vector3
+			elif not str(ev.get("contact_id", "")).is_empty() and _smooth_tracks.has(str(ev.get("contact_id", ""))):
+				ipos = (_smooth_tracks[str(ev.get("contact_id", ""))] as Dictionary)["vis"] as Vector3
+			elif not _smooth_threats.is_empty():
+				var first_k: Variant = _smooth_threats.keys()[0]
+				ipos = (_smooth_threats[first_k] as Dictionary)["vis"] as Vector3
+			_cic_fx.push_back({
+				"kind": "intercept",
+				"pos_sim": ipos,
+				"color": Color("6ef2d6"),
+				"label": "PDC INTERCEPT",
+				"age": 0.0,
+				"dur": 1.6,
+				"radius_m": clampf(_cam_dist * 0.075, 95.0, 1100.0),
+			})
+		"cm_spoof":
+			var cpos := own_sim
+			var sid_c := str(ev.get("salvo_id", ""))
+			if not sid_c.is_empty() and _smooth_threats.has(sid_c):
+				cpos = (_smooth_threats[sid_c] as Dictionary)["vis"] as Vector3
+			_cic_fx.push_back({
+				"kind": "spoof",
+				"pos_sim": cpos,
+				"color": Color("ffd97d"),
+				"label": "DECOY SPOOFED",
+				"age": 0.0,
+				"dur": 1.8,
+				"radius_m": clampf(_cam_dist * 0.085, 110.0, 1200.0),
+			})
+		"railgun_fired":
+			_cic_fx.push_back({
+				"kind": "muzzle",
+				"pos_sim": own_sim,
+				"color": Color("7ceeff"),
+				"label": "",
+				"age": 0.0,
+				"dur": 0.65,
+				"radius_m": clampf(_cam_dist * 0.055, 70.0, 700.0),
+			})
+		"missile_launched", "torpedo_launched":
+			_cic_fx.push_back({
+				"kind": "launch",
+				"pos_sim": own_sim,
+				"color": Color("ffad5c"),
+				"label": "",
+				"age": 0.0,
+				"dur": 0.9,
+				"radius_m": clampf(_cam_dist * 0.06, 80.0, 800.0),
+			})
+		"sensor_ping":
+			_cic_fx.push_back({
+				"kind": "ping",
+				"pos_sim": own_sim,
+				"color": Color("58d9ff"),
+				"label": "LIDAR SWEEP",
+				"age": 0.0,
+				"dur": 2.2,
+				"radius_m": clampf(_cam_dist * 0.25, 450.0, 4800.0),
+			})
+	if _cic_fx.size() > 28:
+		_cic_fx = _cic_fx.slice(_cic_fx.size() - 28)
+	_dirty_3d = true
+
+
 func _update_focus_tracking(snapshot: Dictionary) -> void:
+	var own_sim := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
 	if focus_kind == "OWN":
-		_goal_pivot_g = Frame.to_godot(_last_ship_pos_sim) - _last_origin_g
+		_goal_pivot_g = Frame.to_godot(own_sim) - _last_origin_g
 		if telemetry_stale:
 			focus_status_note = "Telemetry stale — displaying last received own-ship state"
 		else:
@@ -1082,7 +1375,7 @@ func _update_focus_tracking(snapshot: Dictionary) -> void:
 				_emit_focus_state()
 				return
 			var pa: Array = tr.position_m
-			var p_sim := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+			var p_sim := ((_smooth_tracks[focus_id] as Dictionary)["vis"] as Vector3) if _smooth_tracks.has(focus_id) else Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
 			_focus_hold_sim = p_sim
 			_focus_hold_valid = true
 			_goal_pivot_g = Frame.to_godot(p_sim) - _last_origin_g
@@ -1248,7 +1541,8 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 	if _lines_im == null or _fill_im == null or _own_ship_pivot == null:
 		return
 
-	var sp_g := Frame.to_godot(_last_ship_pos_sim)
+	var own_sim := _smooth_own_pos_sim if _smooth_own_valid else _last_ship_pos_sim
+	var sp_g := Frame.to_godot(own_sim)
 	var ship_local := sp_g - _last_origin_g
 	var q_arr: Array = snapshot.get("q", [1.0, 0.0, 0.0, 0.0])
 	var q_g := Quaternion.IDENTITY
@@ -1367,11 +1661,18 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		if ping_ticks > 0:
 			var prog := 1.0 - clampf(float(ping_ticks) / 180.0, 0.0, 1.0)
 			var ping_r := lerpf(250.0, maxf(active_rng, 18_000.0), prog)
-			_im_ring(_lines_im, Vector3(ship_local.x, 0.0, ship_local.z), ping_r, Color(col_pro.r, col_pro.g, col_pro.b, 0.72 * (1.0 - prog * 0.5)), 64)
+			var ping_alpha := 0.78 * (1.0 - prog * 0.55)
+			var ping_c := Color(col_pro.r, col_pro.g, col_pro.b, ping_alpha)
+			var base_ping := Vector3(ship_local.x, 0.0, ship_local.z)
+			_im_ring(_lines_im, base_ping, ping_r, ping_c, 72)
+			_im_ring(_lines_im, base_ping, maxf(40.0, ping_r * 0.97), Color(col_teal.r, col_teal.g, col_teal.b, ping_alpha * 0.45), 56)
+			_im_disc_ring(_fill_im, Vector3(ship_local.x, -0.3, ship_local.z), maxf(20.0, ping_r * 0.965), ping_r, Color(col_pro.r, col_pro.g, col_pro.b, 0.09 * (1.0 - prog * 0.65)), 56)
+			_im_ring(_lines_im, ship_local, ping_r, Color(col_pro.r, col_pro.g, col_pro.b, ping_alpha * 0.30), 48, true)
 
 		# 900 m PDC Intercept Ring
-		var pdc_mode := str(snapshot.get("pdc_mode", "HOLD")).to_upper()
-		var pdc_blind := bool(snapshot.get("pdc_blind_arc", false))
+		var pdc_d: Dictionary = snapshot.get("pdc", {}) if snapshot.get("pdc") is Dictionary else {}
+		var pdc_mode := str(pdc_d.get("mode", snapshot.get("pdc_mode", "HOLD"))).to_upper()
+		var pdc_blind := bool(pdc_d.get("blind_arc_active", snapshot.get("pdc_blind_arc", false)))
 		var threats_arr0: Array = snapshot.get("threats", []) if snapshot.get("threats") is Array else []
 		pdc_ring_drawn = false
 		if pdc_mode != "HOLD" or not threats_arr0.is_empty():
@@ -1410,6 +1711,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			var pick_pt := ship_local + b_dir * minf(ray_len * 0.55, _cam_dist * 0.75)
 			_pickable_targets[str(tid)] = pick_pt
 			_overlay_labels.push_back({
+				"key": "brg_" + str(tid),
 				"pos3": pick_pt,
 				"text": "%s%s · BEARING ONLY" % ["▶ " if is_sel else "", disp_name],
 				"color": bcol,
@@ -1439,6 +1741,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 					_overlay_select_pos3 = lk_g
 					_overlay_select_col = col_tgt
 				_overlay_labels.push_back({
+					"key": "lk_" + str(tid),
 					"pos3": lk_g,
 					"text": "%s%s · LAST KNOWN %.0fs AGO" % ["▶ " if is_sel else "", disp_name, age_s],
 					"color": ghost_c,
@@ -1452,7 +1755,8 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		if not (tr.get("position_m") is Array) or (tr.position_m as Array).size() != 3:
 			continue
 		var pa: Array = tr.position_m
-		var t_sim := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		var raw_t_sim := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		var t_sim := ((_smooth_tracks[str(tid)] as Dictionary)["vis"] as Vector3) if _smooth_tracks.has(str(tid)) else raw_t_sim
 		var rp := Frame.to_godot(t_sim) - _last_origin_g
 		_pickable_targets[str(tid)] = rp
 
@@ -1519,6 +1823,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			elif _cam_dist < 18_000.0:
 				detail_tag = " · %s" % _fmt_dist(rng_m)
 			_overlay_labels.push_back({
+				"key": "trk_" + str(tid),
 				"pos3": rp,
 				"text": "%s%s%s" % ["▶ " if is_sel else "", disp_name, detail_tag],
 				"color": col_nose if is_sel else c_col,
@@ -1578,6 +1883,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			var brg := int(round(fposmod(rad_to_deg(atan2(-float(bu[1]), float(bu[0]))), 360.0))) % 360
 			var age_lbl := "ACTIVE BURN" if active_burn else "%.0fs AGO" % age_s
 			_overlay_labels.push_back({
+				"key": "flr_" + fid,
 				"pos3": label_p3,
 				"text": "%sHEAT FLARE %03d° · %s · NO RNG/ID" % ["▶ " if is_fl_sel else "", brg, age_lbl],
 				"color": f_col,
@@ -1587,9 +1893,11 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			})
 			_overlay_offscreen.push_back({"pos3": label_p3, "color": f_col, "label": "FLARE %03d°" % brg})
 
-	# 6. Incoming Threats & Outbound Salvos + Fire-Control Lock Ring
+	# 6. Incoming Threats, Outbound Salvos, Live 3D Projectiles, Countermeasures & Combat VFX
 	var threats_v: Variant = snapshot.get("threats")
 	var threats_arr: Array = threats_v if threats_v is Array else []
+	var salvo_dirs_v: Variant = snapshot.get("salvo_dirs")
+	var salvo_dirs_arr: Array = salvo_dirs_v if salvo_dirs_v is Array else []
 	var rendered_threats := 0
 	for ti in range(threats_arr.size()):
 		var thd: Variant = threats_arr[ti]
@@ -1599,12 +1907,18 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		if not (tp_v is Array and (tp_v as Array).size() == 3):
 			continue
 		var tpa: Array = tp_v
-		var tg := Frame.to_godot(Vector3(float(tpa[0]), float(tpa[1]), float(tpa[2]))) - _last_origin_g
+		var thk := str((thd as Dictionary).get("id", "th_%d" % ti))
+		var th_sim := ((_smooth_threats[thk] as Dictionary)["vis"] as Vector3) if _smooth_threats.has(thk) else Vector3(float(tpa[0]), float(tpa[1]), float(tpa[2]))
+		var tg := Frame.to_godot(th_sim) - _last_origin_g
 		var is_prio := bool((thd as Dictionary).get("priority", false))
 		var t_col := Color("ff3b30") if is_prio else col_cpa
 		if show_stems and absf(tg.y) > 4.0:
 			_draw_elevation_stem(_lines_im, tg, t_col, mk_r * 0.8)
 		_im_seg(_lines_im, tg, ship_local, Color(t_col.r, t_col.g, t_col.b, 0.55 if is_prio else 0.35))
+		if ti < salvo_dirs_arr.size() and salvo_dirs_arr[ti] is Array and (salvo_dirs_arr[ti] as Array).size() == 3:
+			var sd_a: Array = salvo_dirs_arr[ti]
+			var s_dir := Frame.to_godot(Vector3(float(sd_a[0]), float(sd_a[1]), float(sd_a[2]))).normalized()
+			_im_seg(_lines_im, tg, tg - s_dir * clampf(mk_r * 3.8, 35.0, 720.0), Color(1.0, 0.72, 0.38, 0.85))
 		_overlay_markers.push_back({"pos3": tg, "shape": "THREAT", "color": t_col, "selected": is_prio, "hostile": true})
 		rendered_threats += 1
 		if ti < 4 or is_prio:
@@ -1612,6 +1926,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			var tti_v: Variant = (thd as Dictionary).get("tti_s")
 			var tti_s := "T-%.1fs" % float(tti_v) if tti_v != null else _fmt_dist(float((thd as Dictionary).get("range_m", 0.0)))
 			_overlay_labels.push_back({
+				"key": "thr_" + thk,
 				"pos3": tg,
 				"text": "%s %s%s" % [kind_tag, tti_s, " [PRI]" if is_prio else ""],
 				"color": t_col,
@@ -1630,7 +1945,111 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			if sp_v is Array and (sp_v as Array).size() == 3:
 				var spa: Array = sp_v
 				var sg := Frame.to_godot(Vector3(float(spa[0]), float(spa[1]), float(spa[2]))) - _last_origin_g
-				_overlay_markers.push_back({"pos3": sg, "shape": "SALVO", "color": col_tgt, "selected": false, "hostile": false})
+				var out_col := Color("ffbe5c")
+				if show_stems and absf(sg.y) > 4.0:
+					_draw_elevation_stem(_lines_im, sg, Color(out_col.r, out_col.g, out_col.b, 0.45), mk_r * 0.55)
+				if si < salvo_dirs_arr.size() and salvo_dirs_arr[si] is Array and (salvo_dirs_arr[si] as Array).size() == 3:
+					var osd: Array = salvo_dirs_arr[si]
+					var od := Frame.to_godot(Vector3(float(osd[0]), float(osd[1]), float(osd[2]))).normalized()
+					var trail_len := clampf(mk_r * 4.5, 45.0, 950.0)
+					_im_arrow(_lines_im, sg - od * trail_len, sg, out_col, mk_r * 0.52)
+					_im_seg(_lines_im, sg - od * (trail_len * 0.45), sg - od * (trail_len * 1.35), Color(1.0, 0.55, 0.22, 0.45))
+				_overlay_markers.push_back({"pos3": sg, "shape": "SALVO", "color": out_col, "selected": false, "hostile": false})
+
+	# 6b. Live 3D Projectiles (Railgun Slugs, 40mm PDC Tracers, Unguided Rockets)
+	var proj_v: Variant = snapshot.get("projectiles")
+	var pk_v: Variant = snapshot.get("projectile_kinds")
+	var pd_v: Variant = snapshot.get("projectile_dirs")
+	var proj_arr: Array = proj_v if proj_v is Array else []
+	var pk_arr: Array = pk_v if pk_v is Array else []
+	var pd_arr: Array = pd_v if pd_v is Array else []
+	var rendered_proj := 0
+	for pi in range(proj_arr.size()):
+		var pp_v: Variant = proj_arr[pi]
+		if not (pp_v is Array and (pp_v as Array).size() == 3):
+			continue
+		var ppa: Array = pp_v
+		var pg := Frame.to_godot(Vector3(float(ppa[0]), float(ppa[1]), float(ppa[2]))) - _last_origin_g
+		var pkind := str(pk_arr[pi]) if pi < pk_arr.size() else "railgun"
+		var pdir := Vector3.FORWARD
+		if pi < pd_arr.size() and pd_arr[pi] is Array and (pd_arr[pi] as Array).size() == 3:
+			var pda: Array = pd_arr[pi]
+			var raw_d := Frame.to_godot(Vector3(float(pda[0]), float(pda[1]), float(pda[2])))
+			if raw_d.length_squared() > 0.001:
+				pdir = raw_d.normalized()
+		if pkind == "railgun":
+			var r_len := clampf(mk_r * 9.0, 120.0, 2600.0)
+			_im_seg(_lines_im, pg - pdir * r_len, pg + pdir * (r_len * 0.22), Color(0.55, 0.96, 1.0, 0.98))
+			_im_seg(_lines_im, pg - pdir * (r_len * 1.45), pg - pdir * (r_len * 0.35), Color(0.24, 0.72, 1.0, 0.55))
+			_im_ring(_lines_im, pg, clampf(mk_r * 0.45, 5.0, 140.0), Color(0.85, 0.98, 1.0, 0.85), 10)
+		elif pkind == "pdc_tracer":
+			var t_len := clampf(mk_r * 3.0, 28.0, 520.0)
+			_im_seg(_lines_im, pg - pdir * t_len, pg, Color(1.0, 0.82, 0.36, 0.92))
+		else:
+			var k_len := clampf(mk_r * 4.2, 42.0, 780.0)
+			_im_arrow(_lines_im, pg - pdir * k_len, pg, Color(1.0, 0.60, 0.22, 0.94), mk_r * 0.42)
+		rendered_proj += 1
+	projectile_render_count = rendered_proj
+
+	# 6c. Live Countermeasures (Chaff / Thermal Flare Blooms)
+	var cm_v: Variant = snapshot.get("countermeasures")
+	var cm_arr: Array = cm_v if cm_v is Array else []
+	var rendered_cm := 0
+	for cm_p in cm_arr:
+		if not (cm_p is Array and (cm_p as Array).size() == 3):
+			continue
+		var cma: Array = cm_p
+		var cg := Frame.to_godot(Vector3(float(cma[0]), float(cma[1]), float(cma[2]))) - _last_origin_g
+		var cm_r := clampf(mk_r * 0.95, 16.0, 260.0)
+		var cm_col := Color(1.0, 0.90, 0.56, 0.82)
+		_im_dashed_ring(_lines_im, cg, cm_r, cm_col, 14)
+		_im_seg(_lines_im, cg - Vector3(cm_r * 0.7, 0, 0), cg + Vector3(cm_r * 0.7, 0, 0), cm_col)
+		_im_seg(_lines_im, cg - Vector3(0, cm_r * 0.7, 0), cg + Vector3(0, cm_r * 0.7, 0), cm_col)
+		_im_seg(_lines_im, cg - Vector3(0, 0, cm_r * 0.7), cg + Vector3(0, 0, cm_r * 0.7), cm_col)
+		rendered_cm += 1
+	cm_render_count = rendered_cm
+
+	# 6d. Transient Combat & Ping 3D VFX (Hits, Kills, PDC Intercepts, Decoy Spoofs, Quick-Pings)
+	for fxi in range(_cic_fx.size()):
+		var fx: Dictionary = _cic_fx[fxi]
+		var dur := maxf(0.1, float(fx.get("dur", 1.8)))
+		var prog := clampf(float(fx.get("age", 0.0)) / dur, 0.0, 1.0)
+		var fade := 1.0 - prog
+		var fg := Frame.to_godot(fx.get("pos_sim", Vector3.ZERO) as Vector3) - _last_origin_g
+		var fc: Color = fx.get("color", col_pro)
+		var fkind := str(fx.get("kind", "ping"))
+		var max_r := float(fx.get("radius_m", 400.0))
+		var cur_r := lerpf(maxf(mk_r * 0.5, 14.0), max_r, 1.0 - pow(1.0 - prog, 2.0))
+		var ring_c := Color(fc.r, fc.g, fc.b, fade * 0.92)
+		_im_ring(_lines_im, fg, cur_r, ring_c, 28)
+		if fkind == "kill":
+			_im_ring(_lines_im, fg, cur_r * 0.72, Color(1.0, 0.84, 0.48, fade * 0.85), 24, true)
+			_im_disc_ring(_fill_im, fg, maxf(4.0, cur_r * 0.84), cur_r, Color(fc.r, fc.g, fc.b, fade * 0.22), 28)
+			for di in range(8):
+				var ang := float(di) * (TAU / 8.0) + 0.35
+				var elev := 0.35 if (di % 2 == 0) else -0.35
+				var ddir := Vector3(cos(ang), elev, sin(ang)).normalized()
+				_im_seg(_lines_im, fg + ddir * (cur_r * 0.25), fg + ddir * (cur_r * 1.15), Color(1.0, 0.65, 0.32, fade * 0.85))
+		elif fkind == "ping":
+			_im_ring(_lines_im, fg, cur_r * 0.62, Color(fc.r, fc.g, fc.b, fade * 0.60), 20)
+			if show_stems and absf(fg.y) > 4.0:
+				_draw_elevation_stem(_lines_im, fg, ring_c, mk_r * 0.75)
+		elif fkind in ["hit", "intercept", "spoof"]:
+			var star_r := cur_r * 0.55
+			_im_seg(_lines_im, fg - Vector3(star_r, 0, 0), fg + Vector3(star_r, 0, 0), ring_c)
+			_im_seg(_lines_im, fg - Vector3(0, star_r, 0), fg + Vector3(0, star_r, 0), ring_c)
+			_im_seg(_lines_im, fg - Vector3(0, 0, star_r), fg + Vector3(0, 0, star_r), ring_c)
+		var flbl := str(fx.get("label", ""))
+		if not flbl.is_empty() and prog < 0.85:
+			_overlay_labels.push_back({
+				"key": "fx_%d_%s" % [fxi, fkind],
+				"pos3": fg,
+				"text": flbl,
+				"color": Color(fc.r, fc.g, fc.b, minf(1.0, fade * 1.4)),
+				"priority": 0 if fkind in ["kill", "hit"] else 1,
+				"framed": true,
+				"border_col": ring_c,
+			})
 
 	var fc_v: Variant = snapshot.get("fire_control")
 	if fc_v is Dictionary:
@@ -1717,6 +2136,7 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 			var p_lbl := str((pv as Dictionary).get("label", (pv as Dictionary).get("id", "PIN"))).to_upper()
 			var p_seat := str((pv as Dictionary).get("seat", "CIC")).to_upper()
 			_overlay_labels.push_back({
+				"key": "pin_" + str((pv as Dictionary).get("id", p_lbl)),
 				"pos3": pg,
 				"text": "[PIN %s · %s]" % [p_lbl, p_seat],
 				"color": p_col,
@@ -1941,13 +2361,14 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 			ctrl.draw_line(cp, cp - Vector2(cdir.x * leg, 0.0), _overlay_select_col, 2.2, true)
 			ctrl.draw_line(cp, cp - Vector2(0.0, cdir.y * leg), _overlay_select_col, 2.2, true)
 
-	# 4. Priority-sorted, non-overlapping, dark-backed screen-facing telemetry callouts
+	# 4. Priority-sorted, non-overlapping, sticky-slot dark-backed screen-facing telemetry callouts
 	var font_sz := clampi(roundi(12.5 * clampf(ui_font_scale, 0.9, 1.40)), 12, 17)
 	var sorted_lbls: Array[Dictionary] = _overlay_labels.duplicate()
 	sorted_lbls.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a.get("priority", 2)) < int(b.get("priority", 2))
 	)
 	var placed: Array[Rect2] = []
+	var seen_keys: Dictionary = {}
 	var line_h := float(font_sz) + 7.0
 	for lbl in sorted_lbls:
 		var p3: Vector3 = lbl["pos3"]
@@ -1958,6 +2379,8 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 		if pt.x < 0.0 or pt.x > sz.x or pt.y < 0.0 or pt.y > sz.y:
 			continue
 		var txt := str(lbl["text"])
+		var lkey := str(lbl.get("key", txt))
+		seen_keys[lkey] = true
 		var col: Color = lbl["color"]
 		var prio := int(lbl.get("priority", 2))
 		var tw := _mono.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz).x
@@ -1971,9 +2394,17 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 			Vector2(pt.x + 15.0, pt.y + 10.0),
 			Vector2(pt.x - box_w * 0.5, pt.y - box_h - 14.0),
 		]
+		# Sticky slot hysteresis: prefer the previous slot index if it still avoids overlap!
+		var slot_order: Array[int] = [0, 1, 2, 3, 4]
+		if _label_slot_cache.has(lkey):
+			var prev_slot := clampi(int(_label_slot_cache[lkey]), 0, candidates.size() - 1)
+			slot_order.erase(prev_slot)
+			slot_order.push_front(prev_slot)
 		var chosen := Vector2.ZERO
+		var chosen_slot := 0
 		var found := false
-		for cand in candidates:
+		for si in slot_order:
+			var cand: Vector2 = candidates[si]
 			var cx := clampf(cand.x, 8.0, maxf(8.0, sz.x - box_w - 8.0))
 			var cy := clampf(cand.y, 8.0, maxf(8.0, sz.y - box_h - 8.0))
 			var crect := Rect2(cx, cy, box_w, box_h)
@@ -1984,6 +2415,7 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 					break
 			if not hits:
 				chosen = Vector2(cx, cy)
+				chosen_slot = si
 				found = true
 				break
 		if not found:
@@ -2002,6 +2434,23 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 				if not hit:
 					break
 			chosen = rect_f.position
+			chosen_slot = 0
+		_label_slot_cache[lkey] = chosen_slot
+		# Damp tiny screen-space jitter on moving tracks while snapping immediately on camera jumps
+		if _label_pos_cache.has(lkey) and not _orbit_dragging and not _pan_dragging:
+			var prev_pos: Vector2 = _label_pos_cache[lkey]
+			var step_px := prev_pos.distance_to(chosen)
+			if step_px > 0.5 and step_px < 48.0:
+				var lerped := prev_pos.lerp(chosen, 0.38)
+				var lrect := Rect2(lerped.x, lerped.y, box_w, box_h)
+				var lhit := false
+				for prev in placed:
+					if lrect.intersects(prev.grow(2.0)):
+						lhit = true
+						break
+				if not lhit:
+					chosen = lerped
+		_label_pos_cache[lkey] = chosen
 		var rect := Rect2(chosen.x, chosen.y, box_w, box_h)
 		placed.push_back(rect)
 		var anchor_x := rect.position.x if pt.x <= rect.position.x else rect.end.x
@@ -2012,6 +2461,11 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 		ctrl.draw_rect(rect, border_c, false, 1.3 if bool(lbl.get("framed", false)) else 1.0)
 		var baseline_y := rect.position.y + (rect.size.y - _mono.get_height(font_sz)) * 0.5 + _mono.get_ascent(font_sz)
 		ctrl.draw_string(_mono, Vector2(rect.position.x + pad_x, baseline_y), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, col)
+	if _label_slot_cache.size() > 64:
+		for ok in _label_slot_cache.keys():
+			if not seen_keys.has(ok):
+				_label_slot_cache.erase(ok)
+				_label_pos_cache.erase(ok)
 
 	# 5. Off-screen directional edge chevrons for threats, flares, and selected contacts
 	var ctr := sz * 0.5

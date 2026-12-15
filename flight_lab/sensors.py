@@ -208,12 +208,13 @@ class SensorSuite:
     def _noise_vec(self, tick, idx, magnitude):
         if magnitude <= 0.0:
             return ZERO
-        # Deterministic trigonometric hash keyed on seed, tick, and entity index.
-        phase = (self.seed + 1) * 1.13 + tick * 0.37 + idx * 2.17
+        # Smooth, low-frequency bounded drift inside uncertainty_m (no 60 Hz teleport jitter).
+        t = float(tick) * 0.0045
+        base = (self.seed + 1) * 1.13 + idx * 2.17
         return (
-            math.sin(phase) * magnitude,
-            math.cos(phase * 1.7) * magnitude,
-            math.sin(phase * 2.3 + 0.7) * magnitude,
+            math.sin(base + t * 0.71) * math.cos(base * 0.5 + t * 0.31) * magnitude,
+            math.cos(base * 1.3 + t * 0.59) * math.sin(base * 0.7 + t * 0.23) * magnitude,
+            math.sin(base * 1.9 + t * 0.43 + 0.7) * 0.65 * magnitude,
         )
 
     def _valid_last_known(self, cid, tick):
@@ -327,14 +328,15 @@ class SensorSuite:
             ):
                 rel_f = sub(cpos, ship_pos)
                 raw_f = scale(rel_f, 1.0 / max(1e-6, dist_m))
-                # Broad deterministic directional blur (~cone_deg) so exact bearing/position is never leaked
+                # Broad deterministic directional blur anchored to flare first_tick (smooth, never 5 Hz snapping)
+                existing = self.flares.get(cid)
+                flare_seed_tick = int(existing["first_tick"]) if existing is not None else int(tick)
                 cone_rad = math.radians(flare_cone * 0.45)
-                blur = self._noise_vec(tick // 12, idx + 71, max(0.03, cone_rad))
+                blur = self._noise_vec(flare_seed_tick, idx + 71, max(0.03, cone_rad))
                 f_dir = add(raw_f, blur)
                 f_n = max(1e-6, norm(f_dir))
                 f_unit = [round(c / f_n, 4) for c in f_dir]
                 f_band = "TORCH" if emission >= 2.0 else "THERMAL"
-                existing = self.flares.get(cid)
                 if existing is None:
                     self.flare_seq += 1
                     fid = f"flare_{self.flare_seq}"
