@@ -1,0 +1,513 @@
+"""Bounded strategic trajectory planner: Universal Lambert solver & finite-burn refinement (PU-06, A17-A19)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import math
+import time
+import uuid
+from typing import Any
+
+from ..motion import ZERO, add, cross, dot, norm, normalize, scale, sub
+from .astrodynamics import (
+    ceres_hohmann_reference,
+    multi_body_accel_bci,
+    orbital_elements,
+    propagate_numeric_adaptive,
+    propagate_universal,
+    stumpff_c_s,
+)
+from .clock import NS_PER_SECOND
+from .engineering import ShipEngineeringState
+from .ephemeris import CelestialCatalogue
+from .propulsion import PropulsionProfile, propellant_required_kg
+from .scheduler import HybridPropagationScheduler, HybridShipNode
+
+
+@dataclass(frozen=True)
+class LambertSolution:
+    ok: bool
+    v1_mps: tuple[float, float, float]
+    v2_mps: tuple[float, float, float]
+    iterations: int = 0
+    reason: str = "ok"
+
+
+def solve_lambert_universal(
+    r1: tuple[float, float, float],
+    r2: tuple[float, float, float],
+    tof_s: float,
+    mu: float,
+    *,
+    prograde: bool = True,
+    tol: float = 1e-10,
+    max_iter: int = 80,
+) -> LambertSolution:
+    """Safeguarded universal-variable Lambert solver (0-rev) returning exact departure & arrival velocities."""
+    tof = float(tof_s)
+    mu = float(mu)
+    if tof <= 0.0 or mu <= 0.0:
+        return LambertSolution(False, ZERO, ZERO, 0, "invalid_tof_or_mu")
+    r1_m = norm(r1)
+    r2_m = norm(r2)
+    if r1_m <= 1e-6 or r2_m <= 1e-6:
+        return LambertSolution(False, ZERO, ZERO, 0, "degenerate_radius")
+
+    cos_dnu = max(-1.0, min(1.0, dot(r1, r2) / (r1_m * r2_m)))
+    cz = cross(r1, r2)[2]
+    if prograde:
+        dnu = math.acos(cos_dnu) if cz >= 0.0 else (2.0 * math.pi - math.acos(cos_dnu))
+    else:
+        dnu = math.acos(cos_dnu) if cz < 0.0 else (2.0 * math.pi - math.acos(cos_dnu))
+
+    # Guard exact 0 or pi transfer singularity cleanly by small plane hint
+    if abs(math.sin(dnu)) < 1e-10:
+        return LambertSolution(False, ZERO, ZERO, 0, "collinear_transfer_singularity")
+
+    denom_1mc = max(1e-15, 1.0 - cos_dnu)
+    A = math.sin(dnu) * math.sqrt((r1_m * r2_m) / denom_1mc)
+    if abs(A) < 1e-12:
+        return LambertSolution(False, ZERO, ZERO, 0, "degenerate_transfer_geometry")
+
+    sqrt_mu = math.sqrt(mu)
+
+    def _tof_of_z(z: float) -> tuple[float | None, float, float, float]:
+        C, S = stumpff_c_s(z)
+        if C <= 1e-15:
+            return None, 0.0, C, S
+        y = r1_m + r2_m + A * (z * S - 1.0) / math.sqrt(C)
+        if y <= 0.0:
+            return None, y, C, S
+        chi = math.sqrt(y / C)
+        t_val = (chi * chi * chi * S + A * math.sqrt(y)) / sqrt_mu
+        return t_val, y, C, S
+
+    # Bracket z in (-4*pi^2, 4*pi^2 - eps) where t(z) is strictly increasing!
+    z_lo = -4.0 * math.pi * math.pi
+    z_hi = 4.0 * math.pi * math.pi - 1e-4
+
+    # Shrink z_lo upward until y(z_lo) > 0
+    for _ in range(80):
+        t_lo, _, _, _ = _tof_of_z(z_lo)
+        if t_lo is not None and t_lo <= tof:
+            break
+        if t_lo is not None and t_lo > tof:
+            # Need even more hyperbolic z_lo
+            z_lo *= 2.0
+            if z_lo < -2000.0:
+                return LambertSolution(False, ZERO, ZERO, 0, "tof_too_short")
+        else:
+            z_lo = 0.5 * (z_lo + z_hi)
+
+    t_hi, _, _, _ = _tof_of_z(z_hi)
+    if t_hi is None or t_hi < tof:
+        return LambertSolution(False, ZERO, ZERO, 0, "tof_exceeds_zero_rev_limit")
+
+    z = 0.5 * (z_lo + z_hi)
+    y_final = 0.0
+    for it in range(1, max_iter + 1):
+        t_cur, y_cur, C, S = _tof_of_z(z)
+        if t_cur is None:
+            z_lo = z
+            z = 0.5 * (z_lo + z_hi)
+            continue
+        err = t_cur - tof
+        if abs(err) <= tol * max(1.0, tof) or abs(z_hi - z_lo) <= 1e-13:
+            y_final = y_cur
+            f = 1.0 - y_final / r1_m
+            g = A * math.sqrt(y_final / mu)
+            g_dot = 1.0 - y_final / r2_m
+            if abs(g) <= 1e-12:
+                return LambertSolution(False, ZERO, ZERO, it, "singular_g")
+            v1 = scale(sub(r2, scale(r1, f)), 1.0 / g)
+            v2 = scale(sub(scale(r2, g_dot), r1), 1.0 / g)
+            return LambertSolution(True, v1, v2, it, "ok")
+        if err < 0.0:
+            z_lo = z
+        else:
+            z_hi = z
+        z = 0.5 * (z_lo + z_hi)
+
+    return LambertSolution(False, ZERO, ZERO, max_iter, "lambert_non_convergence")
+
+
+@dataclass
+class ManoeuvreStage:
+    sequence: int
+    manoeuvre_id: str
+    kind: str  # ALIGN | BURN | COAST | CORRECT | INSERT | RENDEZVOUS | DOCK | HOLD
+    earliest_ns: int
+    latest_ns: int
+    duration_s: float
+    thrust_n: float = 0.0
+    direction_bci: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    direction_mode: str = "FIXED"  # FIXED | PROGRADE | RETROGRADE | TARGET_PORT
+    target_dv_mps: float = 0.0
+    target_station_id: str | None = None
+    target_berth_id: str | None = None
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sequence": int(self.sequence),
+            "manoeuvre_id": self.manoeuvre_id,
+            "kind": self.kind,
+            "earliest_ns": str(self.earliest_ns),
+            "latest_ns": str(self.latest_ns),
+            "duration_s": round(float(self.duration_s), 6),
+            "thrust_n": round(float(self.thrust_n), 6),
+            "direction_bci": [round(float(c), 9) for c in self.direction_bci],
+            "direction_mode": self.direction_mode,
+            "target_dv_mps": round(float(self.target_dv_mps), 6),
+            "target_station_id": self.target_station_id,
+            "target_berth_id": self.target_berth_id,
+            "notes": self.notes,
+        }
+
+
+@dataclass
+class PlanCandidate:
+    plan_id: str
+    profile_name: str  # FAST | BALANCED | FUEL_SAVER | LOW_G | LOW_SIG | CONTINUOUS_BURN
+    ship_id: str
+    primary_body_id: str
+    dest_station_id: str | None
+    dest_berth_id: str | None
+    depart_epoch_ns: int
+    arrival_epoch_ns: int
+    valid_until_ns: int
+    total_dv_mps: float
+    estimated_propellant_kg: float
+    fuel_reserve_after_kg: float
+    peak_temp_k: float
+    stages: list[ManoeuvreStage]
+    trajectory_samples: list[dict[str, Any]]
+    candidate_hash: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.candidate_hash:
+            canonical = {
+                "profile_name": self.profile_name,
+                "ship_id": self.ship_id,
+                "primary_body_id": self.primary_body_id,
+                "dest_station_id": self.dest_station_id,
+                "dest_berth_id": self.dest_berth_id,
+                "depart_epoch_ns": str(self.depart_epoch_ns),
+                "arrival_epoch_ns": str(self.arrival_epoch_ns),
+                "stages": [s.to_dict() for s in self.stages],
+            }
+            self.candidate_hash = hashlib.sha256(
+                json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+
+    def summary_dict(self) -> dict[str, Any]:
+        return {
+            "plan_id": self.plan_id,
+            "candidate_hash": self.candidate_hash,
+            "profile_name": self.profile_name,
+            "ship_id": self.ship_id,
+            "primary_body_id": self.primary_body_id,
+            "dest_station_id": self.dest_station_id,
+            "dest_berth_id": self.dest_berth_id,
+            "depart_epoch_ns": str(self.depart_epoch_ns),
+            "arrival_epoch_ns": str(self.arrival_epoch_ns),
+            "tof_s": round((self.arrival_epoch_ns - self.depart_epoch_ns) / float(NS_PER_SECOND), 2),
+            "valid_until_ns": str(self.valid_until_ns),
+            "total_dv_mps": round(self.total_dv_mps, 3),
+            "estimated_propellant_kg": round(self.estimated_propellant_kg, 3),
+            "fuel_reserve_after_kg": round(self.fuel_reserve_after_kg, 3),
+            "peak_temp_k": round(self.peak_temp_k, 2),
+            "stages": [s.to_dict() for s in self.stages],
+            "sample_count": len(self.trajectory_samples),
+            "warnings": list(self.warnings),
+        }
+
+
+def _finite_burn_duration_s(m0_kg: float, dv_mps: float, thrust_n: float, isp_s: float) -> tuple[float, float]:
+    dm = propellant_required_kg(m0_kg, dv_mps, isp_s)
+    ve = float(isp_s) * 9.80665
+    mdot = max(1e-9, float(thrust_n) / ve)
+    return dm / mdot, dm
+
+
+def _sample_coast_trajectory(
+    r0: tuple[float, float, float],
+    v0: tuple[float, float, float],
+    t0_ns: int,
+    dur_s: float,
+    mu: float,
+    n_points: int = 24,
+) -> list[dict[str, Any]]:
+    samples: list[dict[str, Any]] = []
+    for k in range(n_points + 1):
+        dt = dur_s * (k / max(1, n_points))
+        pr = propagate_universal(r0, v0, dt, mu)
+        if pr.ok:
+            samples.append({
+                "epoch_ns": str(t0_ns + int(round(dt * NS_PER_SECOND))),
+                "r_m": [round(c, 2) for c in pr.r],
+                "v_mps": [round(c, 4) for c in pr.v],
+            })
+    return samples
+
+
+def plan_station_transfer(
+    catalogue: CelestialCatalogue,
+    node: HybridShipNode,
+    dest_station_id: str,
+    dest_berth_id: str = "berth_alpha",
+    *,
+    depart_epoch_ns: int | None = None,
+    min_fuel_reserve_kg: float = 30.0,
+    max_wall_s: float = 3.0,
+    profiles: tuple[str, ...] = ("FAST", "BALANCED", "FUEL_SAVER", "LOW_G", "LOW_SIG"),
+) -> dict[str, Any]:
+    """Solve moving-station Lambert + finite-burn transfer candidates under real ship & gravity limits."""
+    t_wall_start = time.perf_counter()
+    if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+        return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "ship_destroyed"}
+    if dest_station_id not in catalogue.stations:
+        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_station:{dest_station_id}"}
+
+    st_dest = catalogue.stations[dest_station_id]
+    if st_dest.parent_body_id != node.primary_body_id:
+        return {"ok": False, "reason": "OUTSIDE_MODEL", "detail": "cross_body_planner_queued_for_pu09"}
+
+    body = catalogue.bodies[node.primary_body_id]
+    mu = body.gm_m3_s2
+    t_dep_ns = int(depart_epoch_ns if depart_epoch_ns is not None else node.epoch_ns)
+    if t_dep_ns < node.epoch_ns:
+        return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "departure_in_past"}
+
+    # Propagate departure pose to t_dep_ns
+    if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
+        ps = catalogue.port_state_bci(node.docked_station_id, node.docked_berth_id, t_dep_ns)
+        r_dep, v_dep = ps.position_m, ps.velocity_mps
+    elif t_dep_ns > node.epoch_ns:
+        pr = propagate_universal(node.position_m, node.velocity_mps, (t_dep_ns - node.epoch_ns) / float(NS_PER_SECOND), mu)
+        if not pr.ok:
+            return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": pr.reason}
+        r_dep, v_dep = pr.r, pr.v
+    else:
+        r_dep, v_dep = node.position_m, node.velocity_mps
+
+    r1_m = norm(r_dep)
+    r2_m = st_dest.elements.a_m
+    hoh = ceres_hohmann_reference(r1_m, r2_m, mu)
+    t_hoh = hoh["t_transfer_s"]
+
+    # Profile multipliers for TOF & thrust throttle
+    profile_specs: dict[str, tuple[float, float]] = {
+        "FAST": (0.72, 1.00),
+        "BALANCED": (0.95, 0.85),
+        "FUEL_SAVER": (1.02, 0.70),
+        "LOW_G": (1.08, 0.35),
+        "LOW_SIG": (1.15, 0.25),
+    }
+
+    candidates: list[PlanCandidate] = []
+    failure_reasons: list[str] = []
+
+    for pname in profiles:
+        if time.perf_counter() - t_wall_start > max_wall_s:
+            if not candidates:
+                return {"ok": False, "reason": "TIME_BUDGET_EXCEEDED", "detail": f"exceeded {max_wall_s}s"}
+            break
+        tof_mul, thr_frac = profile_specs.get(pname, (1.0, 0.8))
+        # Search a small TOF fan around target multiplier to guarantee clean non-singular Lambert arc
+        best_sol: tuple[float, float, LambertSolution, tuple[float, float, float], tuple[float, float, float]] | None = None
+        for delta_f in (0.0, -0.06, 0.06, -0.12, 0.12):
+            tof_s = max(600.0, t_hoh * max(0.45, tof_mul + delta_f))
+            t_arr_ns = t_dep_ns + int(round(tof_s * NS_PER_SECOND))
+            dest_port = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_ns)
+            sol = solve_lambert_universal(r_dep, dest_port.position_m, tof_s, mu, prograde=True)
+            if not sol.ok:
+                continue
+            # Reject trajectories whose periapsis crashes into primary body!
+            el_t = orbital_elements(r_dep, sol.v1_mps, mu)
+            if el_t.periapsis_m <= body.radius_m * 1.04:
+                continue
+            dv1_vec = sub(sol.v1_mps, v_dep)
+            dv2_vec = sub(dest_port.velocity_mps, sol.v2_mps)
+            dv_tot = norm(dv1_vec) + norm(dv2_vec)
+            if best_sol is None or dv_tot < best_sol[0]:
+                best_sol = (dv_tot, tof_s, sol, dv1_vec, dv2_vec)
+
+        if best_sol is None:
+            failure_reasons.append(f"{pname}:NO_FEASIBLE_ROUTE")
+            continue
+
+        dv_tot, tof_s, sol, dv1_vec, dv2_vec = best_sol
+        dv1 = norm(dv1_vec)
+        dv2 = norm(dv2_vec)
+        # Include 15% finite-burn & terminal rendezvous reserve budget
+        dv_budget = dv_tot * 1.15 + 6.0
+
+        f_max = node.profile.max_available_thrust_n(
+            available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+            mass_kg=node.engineering.total_mass_kg,
+            thermal_derate=1.0,
+        )
+        f_burn = max(1.0, f_max * thr_frac)
+        m0 = node.engineering.total_mass_kg
+        dur1_s, fuel1_kg = _finite_burn_duration_s(m0, dv1, f_burn, node.profile.isp_s)
+        dur2_s, fuel2_kg = _finite_burn_duration_s(max(1.0, m0 - fuel1_kg), dv2, f_burn, node.profile.isp_s)
+        rendez_fuel_kg = propellant_required_kg(max(1.0, m0 - fuel1_kg - fuel2_kg), dv_tot * 0.15 + 6.0, node.profile.isp_s)
+        est_fuel_kg = fuel1_kg + fuel2_kg + rendez_fuel_kg
+
+        if est_fuel_kg > node.engineering.main_fuel_kg - min_fuel_reserve_kg:
+            failure_reasons.append(f"{pname}:INSUFFICIENT_RESOURCES")
+            continue
+
+        # Build finite-burn multi-stage plan: BURN (departure) -> COAST -> INSERT (arrival match) -> RENDEZVOUS -> DOCK!
+        align_s = 10.0
+        coast_s = max(30.0, tof_s - 0.5 * dur1_s - 0.5 * dur2_s)
+        rendez_s = 480.0  # Up to 8 min closed-loop terminal rendezvous onto moving port
+        t_s0 = t_dep_ns
+        t_s1 = t_s0 + int(round(align_s * NS_PER_SECOND))
+        t_s2 = t_s1 + int(round(dur1_s * NS_PER_SECOND))
+        t_s3 = t_s2 + int(round(coast_s * NS_PER_SECOND))
+        t_s4 = t_s3 + int(round(dur2_s * NS_PER_SECOND))
+        t_s5 = t_s4 + int(round(rendez_s * NS_PER_SECOND))
+
+        plan_id = f"plan_{node.ship_id}_{pname.lower()}_{uuid.uuid4().hex[:8]}"
+        stages = [
+            ManoeuvreStage(
+                sequence=0, manoeuvre_id=f"{plan_id}_s0_align", kind="ALIGN",
+                earliest_ns=t_s0, latest_ns=t_s1, duration_s=align_s,
+                direction_bci=normalize(dv1_vec, fallback=(0.0, 1.0, 0.0)),
+                notes="Slew to departure burn vector",
+            ),
+            ManoeuvreStage(
+                sequence=1, manoeuvre_id=f"{plan_id}_s1_depart", kind="BURN",
+                earliest_ns=t_s1, latest_ns=t_s2, duration_s=dur1_s,
+                thrust_n=f_burn,
+                direction_bci=normalize(dv1_vec, fallback=(0.0, 1.0, 0.0)),
+                direction_mode="FIXED",
+                target_dv_mps=dv1,
+                notes=f"Finite departure transfer injection ({dv1:.2f} m/s, {dur1_s:.1f}s)",
+            ),
+            ManoeuvreStage(
+                sequence=2, manoeuvre_id=f"{plan_id}_s2_coast", kind="COAST",
+                earliest_ns=t_s2, latest_ns=t_s3, duration_s=coast_s,
+                notes=f"Orbital transfer coast ({coast_s / 60.0:.1f} min)",
+            ),
+            ManoeuvreStage(
+                sequence=3, manoeuvre_id=f"{plan_id}_s3_insert", kind="INSERT",
+                earliest_ns=t_s3, latest_ns=t_s4, duration_s=dur2_s,
+                thrust_n=f_burn,
+                direction_bci=normalize(dv2_vec, fallback=(0.0, 1.0, 0.0)),
+                direction_mode="FIXED",
+                target_dv_mps=dv2,
+                notes=f"Arrival circularisation burn ({dv2:.2f} m/s, {dur2_s:.1f}s)",
+            ),
+            ManoeuvreStage(
+                sequence=4, manoeuvre_id=f"{plan_id}_s4_rendezvous", kind="RENDEZVOUS",
+                earliest_ns=t_s4, latest_ns=t_s5, duration_s=rendez_s,
+                thrust_n=f_burn,
+                direction_mode="TARGET_PORT",
+                target_station_id=dest_station_id,
+                target_berth_id=dest_berth_id,
+                notes=f"Closed-loop moving collar approach ({dest_station_id}:{dest_berth_id})",
+            ),
+            ManoeuvreStage(
+                sequence=5, manoeuvre_id=f"{plan_id}_s5_dock", kind="DOCK",
+                earliest_ns=t_s5, latest_ns=t_s5 + 60 * NS_PER_SECOND, duration_s=10.0,
+                target_station_id=dest_station_id,
+                target_berth_id=dest_berth_id,
+                notes=f"Hard latch at {dest_station_id}:{dest_berth_id}",
+            ),
+        ]
+
+        samples = _sample_coast_trajectory(r_dep, sol.v1_mps, t_s1, tof_s, mu, n_points=32)
+        cand = PlanCandidate(
+            plan_id=plan_id,
+            profile_name=pname,
+            ship_id=node.ship_id,
+            primary_body_id=node.primary_body_id,
+            dest_station_id=dest_station_id,
+            dest_berth_id=dest_berth_id,
+            depart_epoch_ns=t_dep_ns,
+            arrival_epoch_ns=t_s5,
+            valid_until_ns=t_dep_ns + 1800 * NS_PER_SECOND,
+            total_dv_mps=dv_budget,
+            estimated_propellant_kg=est_fuel_kg,
+            fuel_reserve_after_kg=max(0.0, node.engineering.main_fuel_kg - est_fuel_kg),
+            peak_temp_k=min(node.engineering.t_warn_k - 30.0, node.engineering.temp_k + dur1_s * 0.4),
+            stages=stages,
+            trajectory_samples=samples,
+        )
+        candidates.append(cand)
+
+    if not candidates:
+        primary_reason = "INSUFFICIENT_RESOURCES" if any("INSUFFICIENT_RESOURCES" in r for r in failure_reasons) else "NO_FEASIBLE_ROUTE"
+        return {"ok": False, "reason": primary_reason, "details": failure_reasons}
+
+    return {
+        "ok": True,
+        "ship_id": node.ship_id,
+        "dest_station_id": dest_station_id,
+        "dest_berth_id": dest_berth_id,
+        "hohmann_reference": hoh,
+        "candidates": candidates,
+    }
+
+
+def plan_continuous_burn(
+    node: HybridShipNode,
+    *,
+    duration_s: float = 2700.0,
+    throttle: float = 0.65,
+    direction_mode: str = "PROGRADE",
+    start_epoch_ns: int | None = None,
+    min_fuel_reserve_kg: float = 30.0,
+) -> dict[str, Any]:
+    """Create an immutable approved long-duration finite burn plan (e.g. A09 45-min continuous burn)."""
+    t0_ns = int(start_epoch_ns if start_epoch_ns is not None else node.epoch_ns)
+    dur = float(duration_s)
+    f_max = node.profile.max_available_thrust_n(
+        available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+        mass_kg=node.engineering.total_mass_kg,
+        thermal_derate=1.0,
+    )
+    f_burn = max(1.0, f_max * max(0.05, min(1.0, float(throttle))))
+    est_fuel = node.profile.mass_flow_kg_s(f_burn) * dur
+    if est_fuel > node.engineering.main_fuel_kg - min_fuel_reserve_kg:
+        return {"ok": False, "reason": "INSUFFICIENT_RESOURCES", "required_kg": est_fuel, "available_kg": node.engineering.main_fuel_kg}
+
+    m0 = node.engineering.total_mass_kg
+    mf = max(1.0, m0 - est_fuel)
+    dv = node.profile.exhaust_velocity_mps * math.log(m0 / mf)
+    t1_ns = t0_ns + int(round(dur * NS_PER_SECOND))
+    plan_id = f"plan_{node.ship_id}_burn_{uuid.uuid4().hex[:8]}"
+    stages = [
+        ManoeuvreStage(
+            sequence=0, manoeuvre_id=f"{plan_id}_s0_burn", kind="BURN",
+            earliest_ns=t0_ns, latest_ns=t1_ns, duration_s=dur,
+            thrust_n=f_burn,
+            direction_bci=normalize(node.velocity_mps, fallback=(0.0, 1.0, 0.0)),
+            direction_mode=str(direction_mode).upper(),
+            target_dv_mps=dv,
+            notes=f"Continuous {dur / 60.0:.1f}-minute finite burn ({f_burn:.0f} N)",
+        )
+    ]
+    cand = PlanCandidate(
+        plan_id=plan_id,
+        profile_name="CONTINUOUS_BURN",
+        ship_id=node.ship_id,
+        primary_body_id=node.primary_body_id,
+        dest_station_id=None,
+        dest_berth_id=None,
+        depart_epoch_ns=t0_ns,
+        arrival_epoch_ns=t1_ns,
+        valid_until_ns=t0_ns + 3600 * NS_PER_SECOND,
+        total_dv_mps=dv,
+        estimated_propellant_kg=est_fuel,
+        fuel_reserve_after_kg=max(0.0, node.engineering.main_fuel_kg - est_fuel),
+        peak_temp_k=min(node.engineering.t_warn_k, node.engineering.temp_k + 120.0),
+        stages=stages,
+        trajectory_samples=[],
+    )
+    return {"ok": True, "candidate": cand}
