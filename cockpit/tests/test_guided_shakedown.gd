@@ -125,7 +125,7 @@ func run() -> void:
 	scene.set_process(false)
 	var menu = scene._main_menu
 	menu.select_tab("skirmish")
-	check("Shakedown" in menu._scenario_btns[0].text and "Tactical Lesson" in menu._scenario_btns[1].text and "Valkyrie Pass" in menu._scenario_btns[2].text, "Recommended path lists Flight Tutorial -> Tactical Lesson -> Knife Fight")
+	check("Shakedown" in menu._scenario_btns[0].text and "Tactical CIC" in menu._scenario_btns[1].text and "Tactical Weapons" in menu._scenario_btns[2].text and "Valkyrie Pass" in menu._scenario_btns[3].text, "Recommended path lists Flight Tutorial -> Tactical CIC (2A) -> Tactical Weapons (2B) -> Knife Fight")
 	check("Ceres" in menu._detail_lbl.text and "shakedown_00" not in menu._detail_lbl.text, "Mission briefing")
 	check(menu.build_launch_config().scenario == "shakedown_00", "Keep launch ID")
 	menu.select_scenario("tutorial_01")

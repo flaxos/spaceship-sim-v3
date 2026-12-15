@@ -1233,7 +1233,7 @@ func _on_hello(hello: Dictionary) -> void:
 	var hello_fix := str((sm_v as Dictionary).get("fixture", "")) if sm_v is Dictionary else ""
 	if en_v is Array and ("tactical" in (en_v as Array)) and not ("helm" in (en_v as Array)):
 		_station = "tactical"
-		if hello_fix == "tactical_lesson_01":
+		if hello_fix in ["tactical_lesson_01", "tactical_weapons_01"]:
 			if _tactical != null:
 				_tactical.visible = false
 			if _cic_holotable != null:
@@ -1342,7 +1342,7 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	if _tactical != null:
 		if snapshot.get("tactical") is Dictionary and _tactical_epoch != str(snapshot["epoch"]):
 			_tactical_epoch = str(snapshot["epoch"])
-			if str(snapshot.get("fixture", "")) == "tactical_lesson_01" and _cic_holotable != null:
+			if str(snapshot.get("fixture", "")) in ["tactical_lesson_01", "tactical_weapons_01"] and _cic_holotable != null:
 				_tactical.visible = false
 				if not _cic_holotable.visible:
 					_cic_holotable.visible = true
@@ -2268,7 +2268,7 @@ func _poll_embedded_server() -> void:
 		_embedded_ready_path = ""
 		if dec is Dictionary and (dec as Dictionary).has("port"):
 			var d: Dictionary = dec
-			_station = "tactical" if str(_last_launch_cfg.get("scenario", "")) == "tactical_lesson_01" else "helm"
+			_station = "tactical" if str(_last_launch_cfg.get("scenario", "")) in ["tactical_lesson_01", "tactical_weapons_01"] else "helm"
 			_seen_link = false
 			_stale = false
 			_buffer.clear()

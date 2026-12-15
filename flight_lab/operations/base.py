@@ -43,6 +43,10 @@ class Operation:
     def metrics(self, world, ship):
         return []
 
+    def coach_card(self, world, ship):
+        """Optional concise low-text spotlight coach metadata (sparse: omitted when None)."""
+        return None
+
     def duty(self, ship, role, *, occupied=None):
         # The scenario assigns support decisions to the lead only on vacant
         # watches. A dedicated Tactical post never falls back to Ops or Helm.
@@ -62,7 +66,7 @@ class Operation:
 
     def snapshot(self, world, ship):
         card = self.card(world, ship)
-        return {
+        out = {
             "sprint": self.sprint, "title": self.title, "step": self.index, "total": self.steps,
             "stage": card.stage, "brief": card.brief, "hint": card.hint, "role": card.role,
             "owner": self.duty(ship, card.role), "serial": self.serial, "mode": self.mode,
@@ -71,6 +75,10 @@ class Operation:
             "metrics": [[label, str(value)] for label, value in self.metrics(world, ship)],
             "log": [list(item) for item in self.log[-4:]],
         }
+        coach = self.coach_card(world, ship)
+        if coach:
+            out["coach"] = coach
+        return out
 
     def report(self, world, ship):
         view = self.snapshot(world, ship)
