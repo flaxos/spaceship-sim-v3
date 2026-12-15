@@ -74,7 +74,7 @@ func _ready() -> void:
 	_title.add_theme_font_override("font", ExpanseTheme.display_bold())
 	_readout = _add_label(box)
 	_chart = HeatChart.new()
-	_chart.tooltip_text = "Stored heat uses a scale from zero to ship capacity. Triangles mark events in the ship’s history."
+	_chart.tooltip_text = "Stored heat (MJ) uses up room for new work. A negative trend (MW) means cooling is freeing room. Coolant (kg) carries the heat. Triangles mark events by tick."
 	box.add_child(_chart)
 	_time_axis = _add_label(box)
 	_sources = _add_label(box)
@@ -117,7 +117,8 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 	var trend := float(raw.get("trend_mw", 0.0))
 	var coolant := float(raw.get("coolant_kg", 0.0))
 	_title.text = "Linked heat history" if fresh else "Linked heat history · last confirmed"
-	_readout.text = "%.1f / %.1f MJ stored  ·  %+.2f MW  ·  %.1f kg coolant" % [stored, capacity, trend, coolant]
+	var direction := "Falling" if trend < 0 else ("Rising" if trend > 0 else "Steady")
+	_readout.text = "%.1f / %.1f MJ stored  ·  %s %+.2f MW  ·  %.2f kg coolant" % [stored, capacity, direction, trend, coolant]
 
 	_chart.history = _rows(raw.get("history", []), 3)
 	_chart.marker_ticks.clear()

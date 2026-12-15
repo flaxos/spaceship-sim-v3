@@ -84,7 +84,8 @@
 }
 
 .tactical-brief { font-size: 15px; }
-.tactical-secondary, .tactical-owner, .tactical-hint, .tactical-motion-status { color: var(--muted); }
+.tactical-secondary { color: var(--muted); }
+.tactical-owner, .tactical-hint, .tactical-motion-status { font-size: 14px; }
 .tactical-feedback { color: var(--accent-amber); }
 .tactical-feedback:empty { display: none; }
 
@@ -194,7 +195,8 @@
 }
 
 @media (pointer: coarse), (max-width: 580px) {
-  .tactical-watch .btn, .tactical-contacts .btn, .tactical-mode .field { min-block-size: 44px; }
+  .tactical-watch .btn, .tactical-contacts .btn, .tactical-mode .field,
+  .tactical-help summary, .tactical-events summary { min-block-size: 44px; }
 }
 
 .thermal-watch {

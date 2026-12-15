@@ -1,9 +1,33 @@
 """Heat conservation, shared incident costs and explicit recovery boundaries."""
-from test_tactical_watch import WatchCase
+from test_tactical_watch import WatchCase, packet
 from flight_lab.wire import send_frame
 
 
 class ServiceTests(WatchCase):
+    def test_support_decision_must_be_authorised_when_queued_and_applied(self):
+        for release_first in (False, True):
+            with self.subTest(release_first=release_first):
+                self.start("thermal_debt_01")
+                self.send("claim", "e", seat="engineering")
+                self.assertEqual(self.view["owner"], "engineering")
+                batch = [packet(self.sim, "t", "tactical", action="baseline", serial=self.view["serial"]),
+                         packet(self.sim, "e", "release", seat="engineering")]
+                acks, _ = self.sim.step(batch[::-1] if release_first else batch)
+                decision = next(a for a in acks if a["session"] == "t")
+                self.assertEqual(decision["reason"], "tactical" if release_first else "wrong_seat")
+                self.assertEqual(self.view["step"], 2 if release_first else 1)
+                self.assertEqual(self.view["owner"], "tactical")
+                if not release_first:
+                    self.assertLess(self.sim.operation.sources["Cabin"], 1)
+                    self.act("baseline")
+        self.start("thermal_debt_01")
+        acks, _ = self.sim.step([
+            packet(self.sim, "t", "shipos", line="tactical 1 baseline"),
+            packet(self.sim, "e", "claim", seat="engineering"),
+        ])
+        self.assertEqual(acks[0]["reason"], "wrong_seat")
+        self.assertEqual(self.view["step"], 1)
+
     def assert_balanced(self):
         ledger = self.sim.operation
         self.assertAlmostEqual(ledger.opening + sum(ledger.sources.values()) - ledger.rejected,
@@ -97,6 +121,58 @@ class ServiceTests(WatchCase):
         self.assertEqual(self.sim.outcome, "EXPIRED")
         self.assertEqual(self.sim.operation.results["stores"], 2)
         self.assertEqual(self.sim.operation.results["cost"], 0)
+
+    def test_inspector_reviews_the_entire_tick_in_both_orders(self):
+        for event_first in (True, False):
+            for filed in (False, True):
+                with self.subTest(event_first=event_first, filed=filed):
+                    self.start("quiet_passage_01")
+                    self.do("sign", "sample" if filed else "clean", "file" if filed else "submit")
+                    self.send("claim", "o", seat="ops")
+                    batch = [packet(self.sim, "o", "ops", action="sensor_ping", params={}),
+                             packet(self.sim, "t", "tactical", action="approve" if filed else "review",
+                                    serial=self.view["serial"])]
+                    acks, events = self.sim.step(batch if event_first else batch[::-1])
+                    self.assertEqual([a["status"] for a in acks], ["accepted", "accepted"])
+                    self.assertEqual(sum(e["reason"] == "sensor_ping" for e in events), 1)
+                    self.assertFalse(self.sim.finished)
+                    self.assertEqual(self.view["step"], 3)
+                    self.assertFalse(self.sim.operation.results["filed"])
+                    self.assertEqual(self.sim.operation.results["events"], 2 if filed else 1)
+                    self.assertEqual(self.view["thermal"]["events"][-1][0], self.sim.tick)
+                    self.restore()
+                    self.send("claim", seat="tactical")
+                    self.do("file", "approve")
+                    self.assertEqual(self.sim.outcome, "EXCEPTION")
+                    self.assertEqual(self.sim.debrief["tactical"]["events"], 2 if filed else 1)
+
+    def test_deadline_precedes_same_tick_verdict_or_service_delivery(self):
+        self.start("quiet_passage_01")
+        self.do("sign", "clean", "submit")
+        self.sim.operation.expiry = self.sim.tick + 1
+        self.act("review", denied="watch_complete")
+        self.assertEqual(self.sim.outcome, "EXPIRED")
+        self.assertEqual(self.sim.debrief["tactical"]["fee"], 25)
+        for offset in (-1, 0, 1):
+            with self.subTest(expiry_minus_delivery=offset):
+                self.start("bad_reception_01")
+                self.do("compare", "review", "reserve")
+                self.act("voucher", settle=False)
+                op = self.sim.operation
+                op.expiry = op.pending["until"] + offset
+                results = []
+                while self.sim.tick < op.expiry:
+                    _, events = self.sim.step()
+                    results.extend(e for e in events if e["reason"] == "tactical_result")
+                delivered = offset > 0
+                self.assertEqual(self.sim.outcome, "EXPIRED")
+                self.assertEqual([e["cancelled"] for e in results], [not delivered])
+                self.assertIsNone(op.pending)
+                self.assertEqual(op.results["cost"], 4 if delivered else 0)
+                self.assertEqual(op.results["stores"], 1 if delivered else 2)
+                self.assertEqual(op.results["channel"], "confirmed" if delivered else "contested")
+                self.assertEqual(op.sources["Watch"], op.results["cost"])
+                self.assert_balanced()
 
     def test_separate_display_service_and_crew_conditions(self):
         self.start("reserve_watch_01")

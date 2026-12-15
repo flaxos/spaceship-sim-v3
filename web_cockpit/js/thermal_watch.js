@@ -39,6 +39,12 @@ export function createThermalWatch() {
   const panel = el("section", { className: "thermal-watch", hidden: true },
     el("h4", { className: "panel-title", textContent: "Thermal ledger" }),
     readings, chart, noSamples,
+    el("details", { className: "tactical-help" },
+      el("summary", { textContent: "How to read this loop" }),
+      el("p", { className: "tactical-hint" },
+        "Stored heat (MJ) uses up room for new work. A negative trend (MW) means cooling is freeing room. " +
+        "Coolant (kg) is the fluid moving that heat. The sources below add up all heat received since departure. " +
+        "Diamonds mark ship events. Open Sample readings to compare the exact tick.")),
     el("div", { className: "thermal-details" }, contributions, latest),
     sampleDetails);
 

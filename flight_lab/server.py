@@ -164,6 +164,7 @@ class FlightServer:
         if async_nl_translator is not None and hasattr(flight, "defer_async_nl"):
             flight.defer_async_nl = True
         self.trace = trace
+        self._trace_origin = self._checkpoint_trace_origin() if trace is not None else None
         self.stats = stats
         self.timing = Timing(wire_version=self.version) if stats is not None else None
         self._wire_metrics = Timing(wire_version=self.version)
@@ -188,6 +189,34 @@ class FlightServer:
 
     def wire_stats(self):
         return self._wire_metrics.wire_summary()
+
+    def _checkpoint_trace_origin(self):
+        origin = getattr(self.flight, "_trace_checkpoint_origin", None)
+        if origin is None:
+            return None
+        saved, resume_armed = origin
+        if self.flight.tick != int(saved.get("tick", 0)):
+            return None
+        # Limit provenance to the existing save format. Restore consumes neither
+        # arbitrary file metadata nor live station/authentication state.
+        shape = self.flight.export_checkpoint(continuous=True)
+        checkpoint = {key: val for key, val in saved.items() if key in shape}
+        if isinstance(checkpoint.get("ships"), dict):
+            checkpoint["ships"] = {
+                sid: {key: val for key, val in saved_ship.items() if key in shape["ships"][sid]}
+                for sid, saved_ship in checkpoint["ships"].items() if sid in shape["ships"]
+            }
+        operation = checkpoint.get("operation")
+        if isinstance(operation, dict) and operation.get("pending"):
+            # The restore path only needs to know a decision was interrupted.
+            pending = operation["pending"]
+            marker = {"action": pending.get("action")} if isinstance(pending, dict) else True
+            checkpoint["operation"] = {**operation, "pending": marker}
+        return {
+            "checkpoint": checkpoint,
+            "resume_armed": resume_armed,
+            "auth_required": self.flight.pilot.join_token is not None,
+        }
 
     def _build_static_meta(self):
         current = self.flight.snapshot()
@@ -593,7 +622,10 @@ class FlightServer:
                     row["comms_scale_mps"] = getattr(self.flight, "comms_scale_mps", 15000.0)
                 if hasattr(self.flight, "primary_ship") and getattr(self.flight.primary_ship.systems, "loadout_id", "standard") != "standard":
                     row["loadout_id"] = self.flight.primary_ship.systems.loadout_id
+            if self._trace_origin is not None:
+                row["checkpoint_origin"] = self._trace_origin
             self.trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
+            self._trace_origin = None
 
     def _advance(self, now, debt_s, *, wall_expired=None, backlog=None):
         self._collect_nl_results()

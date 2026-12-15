@@ -39,9 +39,12 @@ fleet-smoke:
 web-smoke:
 	$(PYTHON) -m tools.web_smoke --godot "$(GODOT)" $(ARGS)
 
-.PHONY: tactical-smoke tactical-browser-smoke
+.PHONY: tactical-smoke tactical-progression tactical-browser-smoke
 tactical-smoke:
 	$(PYTHON) -m tools.tactical_smoke --godot "$(GODOT)" $(ARGS)
+
+tactical-progression:
+	$(PYTHON) -m tools.tactical_smoke --godot "$(GODOT)" --progression $(ARGS)
 
 tactical-browser-smoke:
 	$(PYTHON) -m tools.tactical_browser_smoke $(ARGS)

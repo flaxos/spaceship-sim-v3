@@ -43,10 +43,11 @@ class Operation:
     def metrics(self, world, ship):
         return []
 
-    def duty(self, ship, role):
+    def duty(self, ship, role, *, occupied=None):
         # The scenario assigns support decisions to the lead only on vacant
         # watches. A dedicated Tactical post never falls back to Ops or Helm.
-        if role == "tactical" or ship.pilot.seats.get(role) is None:
+        vacant = ship.pilot.seats.get(role) is None if occupied is None else role not in occupied
+        if role == "tactical" or vacant:
             return self.lead
         return role
 
@@ -98,10 +99,13 @@ class Operation:
         card = self.describe(world, ship)
         seat = self.duty(ship, card.role)
         session = act["session"]
-        if (ship.pilot.seats.get(seat) != session
+        # A later release in this batch cannot retroactively delegate a duty.
+        if (seat != self.duty(ship, card.role, occupied=act["occupied"])
+                or ship.pilot.seats.get(seat) != session
+                or act["grants"].get(card.role) != ship.pilot.grants.get(card.role)
                 or act["grants"].get(seat) != ship.pilot.grants.get(seat)):
             return "wrong_seat"
-        if act["serial"] != self.serial:
+        if act["serial"] != self.serial or self.last_change == world.tick:
             return "stale_decision"
         if self.pending:
             return "request_pending"
@@ -115,7 +119,8 @@ class Operation:
             if error:
                 return error
         if self.pending:
-            self.pending.update(session=session, seat=seat, grant=ship.pilot.grants[seat], seq=act["seq"])
+            self.pending.update(session=session, seat=seat, grant=ship.pilot.grants[seat], seq=act["seq"],
+                                role=card.role, role_grant=ship.pilot.grants.get(card.role))
         self.serial += 1
         self.last_change = world.tick
         events.append(ship.event(world.tick, "tactical_request", session, seat, {
@@ -131,6 +136,9 @@ class Operation:
     def resolve(self, world, ship, action, events):
         raise NotImplementedError
 
+    def check_deadline(self, world, ship):
+        """Close expired duties before commands, line forces or deferred work."""
+
     def update(self, world, ship, events):
         """Optional autonomous world progress after the physics step."""
 
@@ -139,15 +147,16 @@ class Operation:
         pending = self.pending
         if pending:
             seat, session = pending["seat"], pending["session"]
-            interrupted = (ship.pilot.seats.get(seat) != session
+            interrupted = (bool(self.outcome) or ship.pilot.seats.get(seat) != session
                            or ship.pilot.grants[seat] != pending["grant"]
+                           or ship.pilot.grants.get(pending["role"]) != pending["role_grant"]
                            or self.duty(ship, self.describe(world, ship).role) != seat)
             if interrupted or world.tick >= pending["until"]:
                 self.pending = None
-                if interrupted:
-                    self.note(world, "Watch changed. Uncommitted request cancelled. No charge.")
-                else:
+                if not interrupted:
                     self.resolve(world, ship, pending["action"], events)
+                elif not self.outcome:
+                    self.note(world, "Watch changed. Uncommitted request cancelled. No charge.")
                 self.serial += 1
                 self.last_change = world.tick
                 events.append(ship.event(world.tick, "tactical_result", session, seat, {

@@ -38,7 +38,10 @@ class StationManager:
         ack.update(status="accepted", reason="tactical")
         actions.append({"kind": "tactical", "session": session, "seq": msg["seq"],
                         "action": msg["action"], "serial": msg["serial"],
-                        "grants": {seat: self.grants[seat] for seat in held}})
+                        "occupied": {seat for seat, owner in self.seats.items() if owner is not None},
+                        # Include vacant support seats. A brief human takeover
+                        # also changes the grant generation of a delegated duty.
+                        "grants": self.grants.copy()})
 
     def can_set_eng_policy(self, session):
         if "engineering" not in self.seats:
