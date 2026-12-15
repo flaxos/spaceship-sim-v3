@@ -119,7 +119,7 @@ Automated Python unit tests (`make flight-test`), cockpit unit checks (`test_coc
 
 | Sprint | Player or server outcome | Depends on | Exit evidence |
 |---|---|---|---|
-| [PU-00](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md#pu-00) · Baseline | Preserve the cockpit, guidance, missions, saves and replay | CIC handoff | Reproduce restore gaps and establish a clean regression baseline |
+| [PU-00](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md#pu-00) · Baseline | Preserve the cockpit, guidance, missions, saves and replay | CIC handoff (`f334f4a`) | **Verified & merging (PR #26):** [PU-00 inventory](docs/persistent/PU00_BASELINE_AND_STATE_INVENTORY.md), `ADR-078..083`, `tests/test_pu00_baseline_characterization.py` (`5/5` probes reproduced), `326/326` Py + `24/24` Godot baseline |
 | [PU-01](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md#pu-01) · Runtime | A shared clock and dynamic world run without clients | 00 | Rate, pause, debt, safety and deterministic boundary tests |
 | [PU-02](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md#pu-02) · Orbits | Navigate real distances in reliable reference frames | 00 | Independent orbital comparisons and rotating-port transforms · G1 |
 | [PU-03](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md#pu-03) · Persistence | Resume a verified world after an explicit outage decision | 01 | Restore dynamic actors, replay events, recover failed writes and verify backups |

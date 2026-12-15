@@ -931,6 +931,16 @@ Added optional showcase scenario **`probe_ambush_01`** ("Ceres Shadow Ambush": `
 | Physical Dual-VKB HOTAS / hardware | Physical Dual-VKB Gladiator EVO + Omni-Throttle sticks | **NOT RUN / OPEN** — Queued for live hardware session. |
 | Human desktop playtest (Phase 20 end-to-end: Lesson 2A → Lesson 2B → Knife Fight → Ceres Shadow Ambush) | `make cockpit ARGS="--scenario tactical_lesson_01"`, `tactical_weapons_01`, `knife_fight_01`, `probe_ambush_01` | **NOT RUN / OPEN** — Automated suites, live RTX 3060 visual captures, uncapped benchmarks, 3-session multi-crew proof, and smokes verify implementation and rendering; human playtest is required to sign off on live feel, tutorial pacing, and combat satisfaction. |
 
+### PU-00 — Persistent Universe Baseline Audit, 4 Restore-Gap Probes & Contracts (`antigravity/pu-00-baseline-and-contracts` → `main`, 16 Dec 2026)
+
+Established clean post-Phase 20 PU baseline on `f334f4a` (`flax-lab`, Python `3.12.3`, SQLite `3.45.1-1ubuntu2.12`, Godot `4.4.1`, `2.8 GiB` free, `50` scenario manifests). Authored [`docs/persistent/PU00_BASELINE_AND_STATE_INVENTORY.md`](docs/persistent/PU00_BASELINE_AND_STATE_INVENTORY.md) (call graph, state-field inventory, hull endurance & timing baseline, `A01–A32` / `P01–P10` traceability matrix), recorded cross-sprint architectural contracts `ADR-078` through `ADR-083` in `DECISIONS.md`, and reproduced all four legacy restore gaps plus unknown-ship snapshot fallback in read-only characterization suite `tests/test_pu00_baseline_characterization.py` with zero changes to gameplay behavior.
+
+| Category | Command / Fixture | Observed result |
+|---|---|---|
+| PU-00 characterization probes (`5/5`) | `python3 -m unittest tests/test_pu00_baseline_characterization.py -v` | **PASS (`5/5` in `0.249 s`)** — Reproduced on `f334f4a`: Probe 1 (`dyn_freighter_99` omitted on manifest restore), Probe 2 (`last_berth_01` tick-1201 `432.85 K` orig vs `572.84 K` restored, `+139.98 K`), Probe 3 (`mule_tug` subsystem seed `36 → 5`), Probe 4 (`fleet_coop_01` continuous `GOTO_TARGET` restore peak `0.4242` throttle / `0.150148 kg` / `3.897189 m` while `owner=None, armed=False` vs direct disconnect `MANUAL` / `0.0`), and legacy `snapshot_for` primary-ship fallback. |
+| P01 legacy timing baseline (`f334f4a`, `120` warmup + `1,200` ticks) | Inline diagnostic on `sector_01` (4), `fleet_coop_01` (5), `squadron_2v2_01` (27) | **PASS (`< 8 ms` P01 target)** — `sector_01`: step p99 `0.425 ms`, snap p99 `0.365 ms`; `fleet_coop_01`: step p99 `0.706 ms`, snap p99 `1.187 ms`; `squadron_2v2_01`: step p99 `1.481 ms`, snap p99 `2.233 ms`. |
+| Legacy regression baseline (`A01`) | Inherited clean `f334f4a` (`321/321` Py, `24/24` Godot, `3/3` smokes) + `5` new PU-00 tests (`326` total) | **PASS** — Zero gameplay code touched in PU-00; full `A01` suite re-verified on PU-00 commit. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
