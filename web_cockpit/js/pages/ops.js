@@ -108,6 +108,35 @@ const jamBtn = el("button", {
   textContent: "JAMMER: OFF",
   onClick: () => opsAction("set_jammer", { enabled: !curJammer }, curJammer ? "Jammer Off" : "Jammer On"),
 });
+const probeBtn = el("button", {
+  type: "button",
+  className: "btn green",
+  "data-fc-action": "launch_probe",
+  textContent: "LAUNCH PROBE (4)",
+  onClick: () => opsAction("launch_probe", selectedTarget ? { target_id: selectedTarget } : {}, "Launch Recon Probe"),
+});
+const pulseProbeBtn = el("button", {
+  type: "button",
+  className: "btn teal",
+  "data-fc-action": "pulse_probe",
+  textContent: "PULSE PROBE",
+  disabled: true,
+  onClick: () => opsAction("pulse_probe", {}, "Pulse Recon Probe (5.5 km)"),
+});
+let curRailAlignActive = false;
+const railAlignBtn = el("button", {
+  type: "button",
+  className: "btn amber",
+  "data-fc-action": "request_rail_align",
+  textContent: "REQ HELM RAIL ALIGN",
+  onClick: () => {
+    if (curRailAlignActive) {
+      opsAction("cancel_rail_align", {}, "Cancel Rail Align");
+    } else {
+      opsAction("request_rail_align", { target_id: selectedTarget || null }, `Rail Align -> ${contactLabel(selectedTarget)}`);
+    }
+  },
+});
 
 const railGuard = document.createElement("expanse-guarded-switch");
 railGuard.setAttribute("label", "FIRE RAIL (0°)");
@@ -233,6 +262,8 @@ const leftPanel = el("section", { className: "panel accent-teal" },
   cpaBanner,
   el("div", { className: "btn-row", style: "margin-top:10px;" },
     el("button", { type: "button", className: "btn teal", textContent: "ACTIVE LIDAR PING (1 MJ)", onClick: () => opsAction("sensor_ping", {}, "LIDAR Ping") }),
+    probeBtn,
+    pulseProbeBtn,
     sensorBtn,
     jamBtn,
     ...["DARK", "MERCHANT", "COALITION"].map((m) =>
@@ -405,7 +436,7 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE & SALVAGE HANDOVER" }),
-    el("div", { className: "btn-row" }, railGuard, ordGuard, torpGuard, cmGuard, acceptSalvageBtn, deliverBtn, saveSectorBtn),
+    el("div", { className: "btn-row" }, railAlignBtn, railGuard, ordGuard, torpGuard, cmGuard, acceptSalvageBtn, deliverBtn, saveSectorBtn),
     salvageRejAlert,
     custodyStatus
   ),
@@ -663,8 +694,20 @@ function renderState(s) {
     [gmbDeg > 0 ? `GIMBAL RAIL (±${gmbDeg}°)` : "RAIL SLUGS (0°)", `${s.railgun_ammo ?? 0}/${s.railgun_ammo_cap ?? 0}`, "amber"],
     [ordVar === "smart" ? "SMART TORPEDOES" : "TORPEDOES", `${s.torpedo_ammo ?? 0}/${s.torpedo_ammo_cap ?? 0}`, "danger"],
     ["PDC 40MM & CAP", `${s.pd_ammo ?? 0} rds · ${pdCap.toFixed(1)} MJ`, pdCap < 2.5 ? "danger" : "teal"],
-    ["CM / INTERCEPTS", `${s.cm_ammo ?? 0} CM · ${s.policy_intercepts ?? 0} int`, "green"],
+    ["CM / PROBES", `${s.cm_ammo ?? 0} CM · ${s.probe_ammo ?? 0}/${s.probe_ammo_cap ?? 0} PRB`, "green"],
   ];
+  const activeProbes = Array.isArray(s.probes) ? s.probes : [];
+  probeBtn.textContent = `LAUNCH PROBE (${s.probe_ammo ?? 0})`;
+  probeBtn.disabled = !hasOps || (s.probe_ammo ?? 0) <= 0 || pdCap < 0.4;
+  const pulseReady = activeProbes.some((p) => p && !p.pulse_used);
+  pulseProbeBtn.textContent = activeProbes.length ? `PULSE PROBE (${activeProbes.length})` : "PULSE PROBE";
+  pulseProbeBtn.disabled = !hasOps || !pulseReady;
+  const rar = s.rail_align_request && typeof s.rail_align_request === "object" ? s.rail_align_request : null;
+  curRailAlignActive = Boolean(rar);
+  const helmOwn = s.seat_owners?.helm || "";
+  const otherHelm = Boolean(helmOwn) && Boolean(client.session) && helmOwn !== client.session;
+  railAlignBtn.textContent = curRailAlignActive ? "CANCEL RAIL ALIGN" : (otherHelm ? "REQ HELM RAIL ALIGN" : "ALIGN & FIRE RAIL");
+  railAlignBtn.disabled = !hasOps || ((s.railgun_ammo ?? 0) <= 0 && !curRailAlignActive);
   if (ordFam === "rocket" || ordFam === "missile") {
     ammoRows.push([ordFam === "rocket" ? "70MM ROCKETS" : "GUIDED MISSILES", `${ordAmmo}/${ordCap}`, "amber"]);
   }

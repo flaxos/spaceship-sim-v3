@@ -774,6 +774,35 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					var rv := Vector2.from_angle(deg_to_rad(ang_d))
 					draw_line(nose + rv * tick_r0, nose + rv * tick_r1, ring_col, 1.8 if bore_prec else 1.3, true)
 
+		# Sprint 88: Multi-crew / CIC Spinal Railgun Alignment Request Cue on Helm HUD
+		var rar_v: Variant = _snapshot.get("rail_align_request")
+		if rar_v is Dictionary:
+			var rar: Dictionary = rar_v
+			var rar_tgt := ReadoutLabels.contact_name(str(rar.get("target_id", "")))
+			var rar_sub_v: Variant = rar.get("subsystem")
+			var rar_sub := (" (%s)" % str(rar_sub_v).replace("_", " ").to_upper()) if (rar_sub_v != null and not str(rar_sub_v).is_empty()) else ""
+			var rar_mode := str(rar.get("mode", "HELM_CUE"))
+			var rar_txt := ""
+			var rar_col := AMBER
+			if has_bore and aligned:
+				rar_txt = "CIC RAIL ALIGNED · %.1f° — READY (%s%s)" % [bore_err, rar_tgt, rar_sub]
+				rar_col = EMERALD
+			elif rar_mode == "AUTO_SLEW":
+				rar_txt = "AUTO-ALIGNING RAIL -> %s%s · %.1f°" % [rar_tgt, rar_sub, bore_err]
+				rar_col = TEAL
+			else:
+				rar_txt = "CIC RAIL REQUEST · ALIGN %s%s · %.1f°" % [rar_tgt, rar_sub, bore_err]
+				rar_col = AMBER
+			var rsz := clampi(roundi(13.0 * clampf(ui_font_scale, 0.9, 1.35)), 12, 18)
+			var rw := _mono.get_string_size(rar_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, rsz).x + 22.0
+			var rh := float(rsz) + 12.0
+			var rrect := Rect2(clampf(nose.x - rw * 0.5, 16.0, maxf(16.0, size.x - rw - 16.0)), maxf(86.0, nose.y - 68.0), rw, rh)
+			var rc := _remap_color(rar_col)
+			draw_rect(rrect, Color(0.03, 0.05, 0.08, 0.92), true)
+			draw_rect(rrect, rc, false, 1.8)
+			var rby := rrect.position.y + (rh - _mono.get_height(rsz)) * 0.5 + _mono.get_ascent(rsz)
+			draw_string(_mono, Vector2(rrect.position.x + 11.0, rby), rar_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, rsz, rc)
+
 		var rail_lbl := "[LMB] BORE %.1f° (%d)" % [bore_err, ammo] if (has_bore and aligned) else ("[LMB] AIM %.1f° (%d)" % [bore_err, ammo] if has_bore else "[LMB] RAIL %d" % ammo)
 		var rail_col := EMERALD if (has_bore and aligned) else (AMBER if has_bore else (TEAL if ammo > 0 else WARNING))
 

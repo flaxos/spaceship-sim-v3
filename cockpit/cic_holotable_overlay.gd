@@ -91,6 +91,11 @@ var _actions_hdr: Label
 var _actions_note: Label
 var _actions_grid: GridContainer
 var _act_btns: Dictionary = {}
+var _sub_btns: Dictionary = {}
+var _deck_hdrs: Array[Label] = []
+var _tgt_subs_lbl: Label
+var _bore_status_lbl: Label
+var _salvo_size := 2
 
 var _alert_box: PanelContainer
 var _alert_hdr: Label
@@ -614,32 +619,77 @@ func _ready() -> void:
 	_actions_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_actions_note.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
 	av_act.add_child(_actions_note)
-	_actions_grid = GridContainer.new()
-	_actions_grid.columns = 2
-	_actions_grid.add_theme_constant_override("h_separation", 5)
-	_actions_grid.add_theme_constant_override("v_separation", 5)
-	av_act.add_child(_actions_grid)
+
+	# Sprint 88: 4-Group Tactical Deck (Sensors & Recon | Fire Control & Subsystem Aim | Offensive Weapons | Point Defence)
+	_add_deck_section_hdr(av_act, "1 · SENSORS & RECON")
+	_actions_grid = _make_deck_grid(av_act, 2)
 	for act_def in [
-		["ping", "LIDAR Ping", "Pulse active LIDAR sweep to resolve cold/coarse tracks"],
+		["ping", "LIDAR Ping", "Pulse active LIDAR sweep to resolve cold/coarse tracks (1.0 MJ)"],
 		["sensor_mode", "Sensors: Passive", "Toggle Passive IR vs Active Radar"],
 		["probe", "Launch Probe", "Launch ballistic Recon Probe (3.5 km remote sensor bubble) toward selected flare, contact, or point"],
 		["pulse_probe", "Pulse Probe", "Fire one-shot 5.5 km active pulse on your newest active Recon Probe"],
-		["lock", "Designate Lock", "Build fire-control lock on selected confirmed contact"],
+		["jammer", "Jammer: Off", "Toggle EM/IR defensive jammer (1.2 MW; raises IR signature)"],
+	]:
+		_add_deck_btn(_actions_grid, str(act_def[0]), str(act_def[1]), str(act_def[2]))
+
+	_add_deck_section_hdr(av_act, "2 · FIRE CONTROL & SUBSYSTEM AIM")
+	var fc_grid := _make_deck_grid(av_act, 1)
+	_add_deck_btn(fc_grid, "lock", "Designate Lock", "Build solid fire-control lock on selected confirmed contact")
+	var sub_row := HBoxContainer.new()
+	sub_row.add_theme_constant_override("separation", 3)
+	av_act.add_child(sub_row)
+	for sdef in [
+		["auto", "AUTO", "General hull aim (default)"],
+		["drive_a", "DRV", "Aim at enemy Drive to cripple thrust (+35% precision bonus)"],
+		["reactor", "RCT", "Aim at enemy Reactor for decisive mission kill (+35% precision bonus)"],
+		["sensors", "SEN", "Aim at enemy Sensors to blind fire control (+35% precision bonus)"],
+		["pd_turret", "PDC", "Aim at enemy PDC Turret to open missile corridors (+35% precision bonus)"],
+	]:
+		var sb := Button.new()
+		sb.text = str(sdef[1])
+		sb.tooltip_text = str(sdef[2])
+		sb.focus_mode = Control.FOCUS_NONE
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var sk := str(sdef[0])
+		sb.pressed.connect(func() -> void: _trigger_station_action("sub_" + sk))
+		sub_row.add_child(sb)
+		_sub_btns[sk] = sb
+		_act_btns["sub_" + sk] = sb
+	_tgt_subs_lbl = Label.new()
+	_tgt_subs_lbl.visible = false
+	_tgt_subs_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tgt_subs_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_tgt_subs_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_cyan"))
+	av_act.add_child(_tgt_subs_lbl)
+
+	_add_deck_section_hdr(av_act, "3 · OFFENSIVE WEAPONS")
+	var wep_grid := _make_deck_grid(av_act, 2)
+	for wdef in [
+		["salvo_cnt", "Salvo: 2×", "Cycle missile/torpedo ripple salvo size (1× / 2× / 4×)"],
+		["salvo", "Missiles (0)", "Launch ripple missile salvo at fire-control locked target"],
+		["torp", "Torpedo (0)", "Launch heavy guided torpedo (or rocket pod) at selected confirmed target"],
+		["rail_fire", "Fire Rail (0)", "Fire fixed spinal railgun along ship nose (<=2.6° boresight)"],
+	]:
+		_add_deck_btn(wep_grid, str(wdef[0]), str(wdef[1]), str(wdef[2]))
+	_bore_status_lbl = Label.new()
+	_bore_status_lbl.text = "RAIL BORESIGHT: STANDING BY"
+	_bore_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bore_status_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
+	av_act.add_child(_bore_status_lbl)
+	var rail_row := _make_deck_grid(av_act, 1)
+	_add_deck_btn(rail_row, "rail_align", "Align & Fire Rail (0)", "Solo/auto-helm: slew ship onto target lead and fire railgun on boresight lock. Multi-crew: send Rail Align Request cue to Helm HUD.")
+
+	_add_deck_section_hdr(av_act, "4 · POINT DEFENCE & HELM")
+	var pd_grid := _make_deck_grid(av_act, 2)
+	for pdef in [
 		["pdc_mode", "PDC: Hold", "Cycle 40mm PDC defense mode (Hold / Intercept / Both)"],
+		["pdc_prio", "PDC Priority", "Assign 40mm PDC priority to nearest inbound threat"],
 		["pdc_burst", "PDC Burst", "Order manual 40mm defensive burst"],
 		["decoy", "Launch Decoy", "Deploy countermeasure decoy against inbound seekers"],
-		["salvo", "Launch Salvo", "Fire ordnance salvo at fire-control locked target"],
 		["plot_sel", "Stage Course", "Stage Helm course to selected contact or point (no immediate burn)"],
 	]:
-		var ab := Button.new()
-		ab.text = str(act_def[1])
-		ab.tooltip_text = str(act_def[2])
-		ab.focus_mode = Control.FOCUS_NONE
-		ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var akey := str(act_def[0])
-		ab.pressed.connect(func() -> void: _trigger_station_action(akey))
-		_actions_grid.add_child(ab)
-		_act_btns[akey] = ab
+		_add_deck_btn(pd_grid, str(pdef[0]), str(pdef[1]), str(pdef[2]))
 
 	# Prioritised Latest Alert & Recent Event History ("What just changed?")
 	_alert_box = PanelContainer.new()
@@ -691,6 +741,36 @@ func _make_solid_style(bg: Color, border: Color, border_w: int = 1, pad: int = 8
 	st.content_margin_top = pad * 0.75
 	st.content_margin_bottom = pad * 0.75
 	return st
+
+
+func _add_deck_section_hdr(parent: VBoxContainer, title: String) -> void:
+	var h := Label.new()
+	h.text = title
+	h.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	h.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
+	parent.add_child(h)
+	_deck_hdrs.push_back(h)
+
+
+func _make_deck_grid(parent: VBoxContainer, cols: int) -> GridContainer:
+	var g := GridContainer.new()
+	g.columns = cols
+	g.add_theme_constant_override("h_separation", 4)
+	g.add_theme_constant_override("v_separation", 4)
+	parent.add_child(g)
+	return g
+
+
+func _add_deck_btn(parent: Control, key: String, label: String, tip: String) -> Button:
+	var ab := Button.new()
+	ab.text = label
+	ab.tooltip_text = tip
+	ab.focus_mode = Control.FOCUS_NONE
+	ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ab.pressed.connect(func() -> void: _trigger_station_action(key))
+	parent.add_child(ab)
+	_act_btns[key] = ab
+	return ab
 
 
 func _layer_enabled(lkey: String) -> bool:
@@ -785,7 +865,13 @@ func _apply_type_scale(force: bool = false) -> void:
 	if _actions_note != null:
 		_actions_note.add_theme_font_size_override("font_size", clampi(roundi(float(11 + (1 if wide else 0)) * sc), 10, 15))
 	for ak in _act_btns:
-		(_act_btns[ak] as Button).add_theme_font_size_override("font_size", clampi(roundi(float(11 + (1 if wide else 0)) * sc), 10, 15))
+		(_act_btns[ak] as Button).add_theme_font_size_override("font_size", clampi(roundi(float(10 + (1 if wide else 0)) * sc), 9, 14))
+	for dh in _deck_hdrs:
+		dh.add_theme_font_size_override("font_size", clampi(roundi(float(10 + (1 if wide else 0)) * sc), 9, 14))
+	if _tgt_subs_lbl != null:
+		_tgt_subs_lbl.add_theme_font_size_override("font_size", clampi(roundi(float(10 + (1 if wide else 0)) * sc), 9, 14))
+	if _bore_status_lbl != null:
+		_bore_status_lbl.add_theme_font_size_override("font_size", clampi(roundi(float(10 + (1 if wide else 0)) * sc), 9, 14))
 	if _contacts_hdr != null:
 		_contacts_hdr.add_theme_font_size_override("font_size", clampi(roundi(float(12 + (1 if wide else 0)) * sc), 11, 16))
 	if _lesson_hdr != null:
@@ -1621,9 +1707,33 @@ func _refresh_actions() -> void:
 		if pv is Dictionary and not bool((pv as Dictionary).get("pulse_used", false)):
 			has_pulse_ready = true
 			break
-	var ord_ammo := int(_last_snapshot.get("ordnance_ammo", _last_snapshot.get("torpedo_ammo", 0)))
+	var ord_fam := str(_last_snapshot.get("ordnance_family", "")).to_lower()
+	var ord_ammo := int(_last_snapshot.get("ordnance_ammo", 0))
+	var trp_ammo := int(_last_snapshot.get("torpedo_ammo", 0))
+	var trp_cap := int(_last_snapshot.get("torpedo_ammo_cap", 0))
+	var rg_ammo := int(_last_snapshot.get("railgun_ammo", 0))
+	var rg_cap := int(_last_snapshot.get("railgun_ammo_cap", 0))
+	var jam_on := bool(_last_snapshot.get("jammer_enabled", false))
 	var fc_v: Variant = _last_snapshot.get("fire_control")
-	var fc_locked := fc_v is Dictionary and str((fc_v as Dictionary).get("state", "")).to_upper() == "LOCKED"
+	var fc_state := str((fc_v as Dictionary).get("state", "IDLE")).to_upper() if fc_v is Dictionary else "IDLE"
+	var fc_locked := fc_state == "LOCKED"
+	var fc_prog := float((fc_v as Dictionary).get("progress", 0.0)) if fc_v is Dictionary else 0.0
+	var threats_arr: Array = _last_snapshot.get("threats", []) if _last_snapshot.get("threats") is Array else []
+	var hp_d: Dictionary = _last_snapshot.get("hardpoints", {}) if _last_snapshot.get("hardpoints") is Dictionary else {}
+	var has_rail := int(hp_d.get("railguns", 1 if rg_cap > 0 else 0)) > 0 or rg_cap > 0 or rg_ammo > 0
+	var has_torp := int(hp_d.get("torpedo_tubes", 1 if trp_cap > 0 else 0)) > 0 or trp_cap > 0 or trp_ammo > 0
+	var is_rocket_pod := ord_fam == "rocket"
+	var msl_ammo := ord_ammo if ord_fam == "missile" else trp_ammo
+	var rar_v: Variant = _last_snapshot.get("rail_align_request")
+	var rar_active := rar_v is Dictionary
+	var seat_owners_d: Dictionary = _last_snapshot.get("seat_owners", {}) if _last_snapshot.get("seat_owners") is Dictionary else {}
+	var my_sess := str(_last_snapshot.get("session", ""))
+	var helm_owner := str(seat_owners_d.get("helm", "")) if seat_owners_d.get("helm") != null else ""
+	var other_human_helm := (not helm_owner.is_empty()) and (not my_sess.is_empty()) and (helm_owner != my_sess)
+	var bore_tid_v: Variant = _last_snapshot.get("boresight_target_id")
+	var bore_aligned := bool(_last_snapshot.get("boresight_aligned", false))
+	var bore_prec := bool(_last_snapshot.get("boresight_precision", false))
+	var bore_err := float(_last_snapshot.get("boresight_err_deg", 99.0)) if _last_snapshot.get("boresight_err_deg") != null else 99.0
 
 	var b_ping: Button = _act_btns["ping"]
 	b_ping.text = "LIDAR %.1fs" % (float(ping_act) / 60.0) if ping_act > 0 else ("LIDAR CD %.0fs" % (float(ping_cd) / 60.0) if ping_cd > 0 else "LIDAR Ping")
@@ -1641,13 +1751,110 @@ func _refresh_actions() -> void:
 	b_pprb.text = "Pulse Probe (%d)" % probes_arr.size() if not probes_arr.is_empty() else "Pulse Probe"
 	b_pprb.disabled = (not tac_ok) or (not has_pulse_ready)
 
+	var b_jam: Button = _act_btns["jammer"]
+	b_jam.text = "Jammer: ON" if jam_on else "Jammer: Off"
+	b_jam.disabled = not tac_ok
+	b_jam.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber" if jam_on else "muted"))
+
 	var b_lock: Button = _act_btns["lock"]
-	b_lock.text = "Lock: %s" % ReadoutLabels.contact_name(_selected_target_id) if sel_lockable else "Designate Lock"
+	if fc_state == "ACQUIRING":
+		b_lock.text = "Acquiring Lock %d%%" % int(round(fc_prog * 100.0))
+	elif fc_locked and sel_lockable and str((fc_v as Dictionary).get("target_id", "")) == _selected_target_id:
+		b_lock.text = "SOLID LOCK · %s" % ReadoutLabels.contact_name(_selected_target_id)
+	else:
+		b_lock.text = "Lock: %s" % ReadoutLabels.contact_name(_selected_target_id) if sel_lockable else "Designate Lock"
 	b_lock.disabled = (not tac_ok) or (not sel_lockable)
+	b_lock.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_green" if fc_locked else ("accent_amber" if fc_state == "ACQUIRING" else "ink")))
+
+	# Subsystem aim pills + live LOCKED target subsystem health readout
+	var cur_sub_v: Variant = _last_snapshot.get("target_subsystem")
+	var cur_sub := str(cur_sub_v).to_lower() if (cur_sub_v != null and not str(cur_sub_v).is_empty()) else "auto"
+	for sk in _sub_btns:
+		var sb: Button = _sub_btns[sk]
+		sb.disabled = not tac_ok
+		sb.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber" if sk == cur_sub else "muted"))
+	if _tgt_subs_lbl != null:
+		var subs_v: Variant = sel_tr.get("subsystems")
+		if sel_lockable and str(sel_tr.get("lock_quality", "")).to_upper() == "LOCKED" and subs_v is Dictionary and not (subs_v as Dictionary).is_empty():
+			var sd: Dictionary = subs_v
+			var parts: Array[String] = []
+			for pair in [["drive_a", "DRV"], ["reactor", "RCT"], ["pd_turret", "PDC"], ["sensors", "SEN"]]:
+				var pk := str(pair[0])
+				if sd.has(pk) and sd[pk] is Dictionary:
+					var hp_pct := int(round(float((sd[pk] as Dictionary).get("health", 1.0)) * 100.0))
+					parts.push_back("%s %d%%" % [str(pair[1]), hp_pct])
+			_tgt_subs_lbl.visible = not parts.is_empty()
+			_tgt_subs_lbl.text = "TGT SUBS: " + " · ".join(parts)
+		else:
+			_tgt_subs_lbl.visible = false
+
+	var b_scnt: Button = _act_btns["salvo_cnt"]
+	b_scnt.text = "Salvo: %d×" % _salvo_size
+	b_scnt.disabled = not tac_ok
+
+	var b_salvo: Button = _act_btns["salvo"]
+	b_salvo.text = "Missiles (%d)" % msl_ammo if ord_fam == "missile" else "Salvo (%d)" % msl_ammo
+	b_salvo.disabled = (not tac_ok) or (not fc_locked) or msl_ammo <= 0
+
+	var b_torp: Button = _act_btns["torp"]
+	if is_rocket_pod:
+		b_torp.visible = true
+		b_torp.text = "Rockets (%d)" % ord_ammo
+		b_torp.disabled = (not tac_ok) or ord_ammo <= 0
+	else:
+		b_torp.visible = has_torp
+		b_torp.text = "Torpedo (%d)" % trp_ammo
+		b_torp.disabled = (not tac_ok) or (not sel_lockable) or trp_ammo <= 0 or cap_mj < 1.5
+
+	var b_rfire: Button = _act_btns["rail_fire"]
+	b_rfire.visible = has_rail
+	b_rfire.text = "Fire Rail (%d)" % rg_ammo
+	b_rfire.disabled = (not tac_ok) or rg_ammo <= 0 or cap_mj < 2.5
+
+	if _bore_status_lbl != null:
+		_bore_status_lbl.visible = has_rail
+		if rar_active:
+			var rar_d: Dictionary = rar_v
+			var rar_m := str(rar_d.get("mode", "AUTO_SLEW"))
+			if bore_aligned:
+				_bore_status_lbl.text = "RAIL: ALIGNED %.1f°%s" % [bore_err, " [PREC]" if bore_prec else ""]
+				_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_green"))
+			elif rar_m == "HELM_CUE":
+				_bore_status_lbl.text = "RAIL: HELM CUE SENT (%.1f°)" % bore_err
+				_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
+			else:
+				_bore_status_lbl.text = "RAIL: AUTO-ALIGNING (%.1f°)" % bore_err
+				_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_cyan"))
+		elif bore_tid_v != null and bore_aligned:
+			_bore_status_lbl.text = "RAIL: ALIGNED %.1f°%s" % [bore_err, " [PREC]" if bore_prec else ""]
+			_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_green"))
+		elif bore_tid_v != null:
+			_bore_status_lbl.text = "RAIL: OFF-AXIS %.1f°" % bore_err
+			_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
+		else:
+			_bore_status_lbl.text = "RAIL BORESIGHT: STANDING BY"
+			_bore_status_lbl.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "muted"))
+
+	var b_ralign: Button = _act_btns["rail_align"]
+	b_ralign.visible = has_rail
+	if rar_active:
+		b_ralign.text = "Cancel Rail Align"
+		b_ralign.disabled = not tac_ok
+	elif other_human_helm:
+		b_ralign.text = "Req Helm Align (%d)" % rg_ammo
+		b_ralign.disabled = (not tac_ok) or (not sel_lockable) or rg_ammo <= 0
+	else:
+		b_ralign.text = "Align & Fire Rail (%d)" % rg_ammo
+		b_ralign.disabled = (not tac_ok) or (not sel_lockable) or rg_ammo <= 0 or cap_mj < 2.5
 
 	var b_pdc: Button = _act_btns["pdc_mode"]
 	b_pdc.text = "PDC: %s" % pdc_m.capitalize()
 	b_pdc.disabled = not tac_ok
+
+	var b_pprio: Button = _act_btns["pdc_prio"]
+	var cur_prio := str(pdc_d.get("priority_target_id", ""))
+	b_pprio.text = "PDC Prio: %s" % cur_prio.to_upper() if not cur_prio.is_empty() else "PDC Priority"
+	b_pprio.disabled = (not tac_ok) or threats_arr.is_empty()
 
 	var b_burst: Button = _act_btns["pdc_burst"]
 	b_burst.text = "PDC Burst (%d)" % pd_ammo
@@ -1657,10 +1864,6 @@ func _refresh_actions() -> void:
 	b_cm.text = "Decoy (%d)" % cm_ammo
 	b_cm.disabled = (not tac_ok) or cm_ammo <= 0
 
-	var b_salvo: Button = _act_btns["salvo"]
-	b_salvo.text = "Salvo (%d)" % ord_ammo
-	b_salvo.disabled = (not tac_ok) or (not fc_locked) or ord_ammo <= 0
-
 	var b_plot: Button = _act_btns["plot_sel"]
 	b_plot.visible = "helm" in _enabled_seats()
 	b_plot.text = "Stage Course"
@@ -1669,6 +1872,11 @@ func _refresh_actions() -> void:
 
 func _trigger_station_action(akey: String) -> void:
 	if _telemetry_stale or _disconnected:
+		return
+	if akey.begins_with("sub_"):
+		if _can_tactical_ops():
+			var sub_k := akey.substr(4)
+			ops_action_requested.emit("target_subsystem", {"subsystem": sub_k})
 		return
 	match akey:
 		"ping":
@@ -1691,24 +1899,61 @@ func _trigger_station_action(akey: String) -> void:
 		"pulse_probe":
 			if _can_tactical_ops():
 				ops_action_requested.emit("pulse_probe", {})
+		"jammer":
+			if _can_tactical_ops():
+				ops_action_requested.emit("set_jammer", {"enabled": not bool(_last_snapshot.get("jammer_enabled", false))})
 		"lock":
 			if _can_tactical_ops() and not _selected_target_id.is_empty():
 				ops_action_requested.emit("designate", {"target_id": _selected_target_id})
+		"salvo_cnt":
+			_salvo_size = 2 if _salvo_size == 1 else (4 if _salvo_size == 2 else 1)
+			_refresh_actions()
+		"salvo":
+			if _can_tactical_ops():
+				var sp: Dictionary = {"count": _salvo_size}
+				if not _selected_target_id.is_empty():
+					sp["target_id"] = _selected_target_id
+				ops_action_requested.emit("launch_salvo", sp)
+		"torp":
+			if _can_tactical_ops():
+				var ord_fam2 := str(_last_snapshot.get("ordnance_family", "")).to_lower()
+				if ord_fam2 == "rocket":
+					ops_action_requested.emit("launch_ordnance", {"target_id": _selected_target_id})
+				else:
+					ops_action_requested.emit("launch_torpedo", {"target_id": _selected_target_id})
+		"rail_fire":
+			if _can_tactical_ops():
+				ops_action_requested.emit("fire_forward", {})
+		"rail_align":
+			if _can_tactical_ops():
+				if _last_snapshot.get("rail_align_request") is Dictionary:
+					ops_action_requested.emit("cancel_rail_align", {})
+				else:
+					var seat_o: Dictionary = _last_snapshot.get("seat_owners", {}) if _last_snapshot.get("seat_owners") is Dictionary else {}
+					var my_s := str(_last_snapshot.get("session", ""))
+					var h_own := str(seat_o.get("helm", "")) if seat_o.get("helm") != null else ""
+					var other_h := (not h_own.is_empty()) and (not my_s.is_empty()) and (h_own != my_s)
+					var rp: Dictionary = {"auto_fire": not other_h}
+					if not _selected_target_id.is_empty():
+						rp["target_id"] = _selected_target_id
+					ops_action_requested.emit("request_rail_align", rp)
 		"pdc_mode":
 			if _can_tactical_ops():
 				var pdc_d2: Dictionary = _last_snapshot.get("pdc", {}) if _last_snapshot.get("pdc") is Dictionary else {}
 				var cur_p := str(pdc_d2.get("mode", _last_snapshot.get("pdc_mode", "HOLD"))).to_upper()
 				var nxt := "INTERCEPT" if cur_p == "HOLD" else ("BOTH" if cur_p == "INTERCEPT" else "HOLD")
 				ops_action_requested.emit("set_pdc_mode", {"mode": nxt})
+		"pdc_prio":
+			if _can_tactical_ops():
+				var ths: Array = _last_snapshot.get("threats", []) if _last_snapshot.get("threats") is Array else []
+				if not ths.is_empty() and ths[0] is Dictionary:
+					ops_action_requested.emit("pdc_priority", {"target_id": str((ths[0] as Dictionary).get("id", ""))})
 		"pdc_burst":
 			if _can_tactical_ops():
 				ops_action_requested.emit("pdc_burst", {})
 		"decoy":
 			if _can_tactical_ops():
 				ops_action_requested.emit("launch_countermeasure", {})
-		"salvo":
-			if _can_tactical_ops():
-				ops_action_requested.emit("launch_salvo", {"count": 2})
 		"plot_sel":
 			if _can_helm():
 				var tracks: Dictionary = _last_snapshot.get("tracks", {})
