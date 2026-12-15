@@ -40,8 +40,8 @@
       "hull_id": "heavy_tug",
       "physics_model": "expanse_v1",
       "position_m": [
-        24.0,
-        -10.0,
+        4.0,
+        -24.0,
         0.0
       ],
       "velocity_mps": [
