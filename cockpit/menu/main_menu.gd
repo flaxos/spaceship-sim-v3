@@ -38,6 +38,7 @@ const CAMPAIGN_LIST := [
 
 const SKIRMISH_LIST := [
 	["shakedown_00", "Mission 0 · Ship Shakedown (12 lessons)"],
+	["probe_ambush_01", "Ceres Shadow Ambush · Recon Probes & Asteroid Occlusion"],
 	["tutorial_01", "First Flight · Approach a beacon"],
 	["knife_fight_01", "Valkyrie Pass · Missile Duel & PDC Knife-Fight"],
 	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
