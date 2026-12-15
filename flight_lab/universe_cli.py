@@ -13,10 +13,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
+from urllib.request import urlopen
 
 from .universe.ceres_world import (
     DEFAULT_UNIVERSE_ID,
@@ -27,6 +30,131 @@ from .universe.clock import NS_PER_SECOND
 from .universe.gateway_v2 import PersistentApiGateway
 from .universe.importer import import_legacy_checkpoint
 from .universe.storage import UniverseStore
+
+DEFAULT_PU_DIR = Path.home() / ".local" / "share" / "spaceship-sim-v3" / "pu"
+
+
+def _probe_health(host: str, port: int, timeout_s: float = 0.7) -> dict | None:
+    try:
+        with urlopen(f"http://{host}:{port}/health", timeout=timeout_s) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    return None
+
+
+def _quickstart_local(args: argparse.Namespace) -> int:
+    pu_dir = Path(args.dir) if args.dir else DEFAULT_PU_DIR
+    pu_dir.mkdir(parents=True, exist_ok=True)
+    db_path = Path(args.db) if args.db else (pu_dir / "ceres_pu.db")
+    tok_path = Path(args.tokens) if args.tokens else (pu_dir / "ceres_tokens.json")
+    pid_path = pu_dir / "ceres_server.pid"
+    log_path = pu_dir / "ceres_server.log"
+
+    created_now = False
+    if not db_path.exists():
+        world, tokens = create_ceres_universe(db_path, universe_id=args.universe_id, seed=args.seed)
+        world.close(clean_shutdown=True)
+        tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
+        tok_path.chmod(0o600)
+        created_now = True
+    elif tok_path.exists():
+        tokens = json.loads(tok_path.read_text(encoding="utf-8"))
+    else:
+        tokens = {"universe_id": args.universe_id, "ship_id": "hesper_01", "accounts": {}}
+
+    host = str(args.bind)
+    port = int(args.port)
+    already_running = _probe_health(host, port) is not None
+    pid = None
+    if not already_running:
+        cmd = [
+            sys.executable, "-m", "flight_lab.universe_cli", "serve",
+            "--db", str(db_path),
+            "--universe-id", str(args.universe_id),
+            "--bind", host,
+            "--port", str(port),
+            "--rate", str(int(args.rate)),
+        ]
+        if args.auto_recover:
+            cmd.extend(["--auto-recover", str(args.auto_recover)])
+        with open(log_path, "a", encoding="utf-8") as lf:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=lf,
+                stderr=lf,
+                start_new_session=True,
+                close_fds=True,
+            )
+            pid = int(proc.pid)
+        pid_path.write_text(f"{pid}\n", encoding="utf-8")
+        deadline = time.monotonic() + 6.0
+        healthy = None
+        while time.monotonic() < deadline:
+            healthy = _probe_health(host, port, timeout_s=0.5)
+            if healthy is not None:
+                break
+            time.sleep(0.15)
+        if healthy is None:
+            print(json.dumps({"ok": False, "reason": "server_failed_to_become_healthy", "log": str(log_path)}, indent=2))
+            return 2
+    elif pid_path.exists():
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            pid = None
+
+    cap_tok = (tokens.get("accounts") or {}).get("captain", {}).get("token", "")
+    ship_id = str(tokens.get("ship_id", "hesper_01"))
+    base_url = f"http://{host}:{port}"
+    web_url = f"{base_url}/universe?token={cap_tok}&ship={ship_id}" if cap_tok else f"{base_url}/universe"
+    out = {
+        "ok": True,
+        "created_now": created_now,
+        "already_running": already_running,
+        "pid": pid,
+        "server_url": base_url,
+        "web_url": web_url,
+        "db_path": str(db_path),
+        "tokens_path": str(tok_path),
+        "log_path": str(log_path),
+        "ship_id": ship_id,
+        "accounts": tokens.get("accounts", {}),
+    }
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _stop_local(args: argparse.Namespace) -> int:
+    pu_dir = Path(args.dir) if args.dir else DEFAULT_PU_DIR
+    pid_path = pu_dir / "ceres_server.pid"
+    if not pid_path.exists():
+        print(json.dumps({"ok": True, "stopped": False, "reason": "no_pid_file"}))
+        return 0
+    try:
+        pid = int(pid_path.read_text(encoding="utf-8").strip())
+    except Exception:
+        pid_path.unlink(missing_ok=True)
+        print(json.dumps({"ok": True, "stopped": False, "reason": "invalid_pid"}))
+        return 0
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pid_path.unlink(missing_ok=True)
+        print(json.dumps({"ok": True, "stopped": False, "reason": "already_exited", "pid": pid}))
+        return 0
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.1)
+        except ProcessLookupError:
+            break
+    pid_path.unlink(missing_ok=True)
+    print(json.dumps({"ok": True, "stopped": True, "pid": pid}))
+    return 0
 
 
 async def _serve_loop(args: argparse.Namespace) -> int:
@@ -150,7 +278,27 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--owner", default="acc_captain")
     p_imp.add_argument("--dry-run", action="store_true")
 
+    p_qs = sub.add_parser("quickstart", help="One-step create (if needed) + detached local Dawn Ceres PU server")
+    p_qs.add_argument("--dir", default="", help="State directory (default ~/.local/share/spaceship-sim-v3/pu)")
+    p_qs.add_argument("--db", default="")
+    p_qs.add_argument("--tokens", default="")
+    p_qs.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_qs.add_argument("--seed", type=int, default=2026)
+    p_qs.add_argument("--bind", default="127.0.0.1")
+    p_qs.add_argument("--port", type=int, default=8770)
+    p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8))
+    p_qs.add_argument("--auto-recover", choices=("freeze", "advance", ""), default="freeze")
+
+    p_stop = sub.add_parser("stop", help="Cleanly stop the detached local PU server (SIGTERM + WAL checkpoint)")
+    p_stop.add_argument("--dir", default="")
+
     args = ap.parse_args(argv)
+
+    if args.cmd == "quickstart":
+        return _quickstart_local(args)
+
+    if args.cmd == "stop":
+        return _stop_local(args)
 
     if args.cmd == "create":
         world, tokens = create_ceres_universe(args.db, universe_id=args.universe_id, seed=args.seed)

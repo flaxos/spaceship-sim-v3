@@ -4,8 +4,20 @@ const CERES_R_M = 469_730.0;
 const LOW_R_M = 700_000.0;
 const HIGH_R_M = 1_000_000.0;
 
-let token = new URLSearchParams(window.location.search).get("token") || "";
-let activeShipId = new URLSearchParams(window.location.search).get("ship") || "";
+const STORAGE_TOKEN_KEY = "pu_ceres_bearer_token";
+const STORAGE_SHIP_KEY = "pu_ceres_ship_id";
+const urlParams = new URLSearchParams(window.location.search);
+let token = urlParams.get("token") || window.localStorage.getItem(STORAGE_TOKEN_KEY) || "";
+let activeShipId = urlParams.get("ship") || window.localStorage.getItem(STORAGE_SHIP_KEY) || "";
+if (urlParams.get("token")) {
+  try {
+    window.localStorage.setItem(STORAGE_TOKEN_KEY, token);
+    if (activeShipId) window.localStorage.setItem(STORAGE_SHIP_KEY, activeShipId);
+    // Clean token out of visible address bar after saving locally!
+    const cleanUrl = window.location.pathname;
+    window.history.replaceState({}, "", cleanUrl);
+  } catch (_e) {}
+}
 let latestState = null;
 let latestCatalogue = null;
 let candidates = [];
@@ -32,6 +44,7 @@ function mkEl(tag, attrs = {}, ...children) {
 
 if (token) {
   $("puTokenInput").value = token;
+  if ($("puSignOutBtn")) $("puSignOutBtn").style.display = "inline-flex";
 }
 
 async function api(path, { method = "GET", body = null } = {}) {
@@ -293,9 +306,33 @@ async function refreshAll() {
 $("puConnectBtn").addEventListener("click", async () => {
   token = $("puTokenInput").value.trim();
   activeShipId = "";
+  try {
+    if (token) window.localStorage.setItem(STORAGE_TOKEN_KEY, token);
+  } catch (_e) {}
+  if ($("puSignOutBtn")) $("puSignOutBtn").style.display = token ? "inline-flex" : "none";
   await refreshAll();
   if (!pollTimer) pollTimer = setInterval(refreshAll, 1000);
 });
+
+if ($("puSignOutBtn")) {
+  $("puSignOutBtn").addEventListener("click", () => {
+    token = "";
+    activeShipId = "";
+    latestState = null;
+    candidates = [];
+    selectedCandidate = null;
+    try {
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.localStorage.removeItem(STORAGE_SHIP_KEY);
+    } catch (_e) {}
+    $("puTokenInput").value = "";
+    $("puSignOutBtn").style.display = "none";
+    $("puAbsenceHeadline").textContent = "Signed out. Paste an Account Bearer Token or click OPEN WEB UI from Godot MainMenu to reconnect.";
+    $("puAbsenceStats").textContent = "";
+    renderCandidates();
+    drawCeresMap();
+  });
+}
 
 $("puPlanBtn").addEventListener("click", async () => {
   if (!activeShipId) return;

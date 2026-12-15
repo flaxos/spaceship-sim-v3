@@ -216,6 +216,63 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
             b = json.loads(r3.stdout)
             self.assertTrue(b["verified"]["ok"])
 
+    def test_quickstart_detached_server_and_live_godot_join_persistent_e2e(self) -> None:
+        """Prove 1-click quickstart + real Godot MainMenu join_persistent_requested -> PuClient -> server -> clean stop!"""
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pu_dir = Path(tmp) / "pu_local"
+            try:
+                r_qs = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "quickstart", "--dir", str(pu_dir), "--port", str(port), "--rate", "4"],
+                    capture_output=True, text=True, check=True, timeout=15,
+                )
+                qs = json.loads(r_qs.stdout)
+                self.assertTrue(qs["ok"])
+                self.assertTrue(qs["created_now"])
+                cap_tok = qs["accounts"]["captain"]["token"]
+                srv_url = qs["server_url"]
+
+                # Second quickstart call detects already_running cleanly without crashing or locking!
+                r_qs2 = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "quickstart", "--dir", str(pu_dir), "--port", str(port), "--rate", "4"],
+                    capture_output=True, text=True, check=True, timeout=10,
+                )
+                qs2 = json.loads(r_qs2.stdout)
+                self.assertTrue(qs2["ok"])
+                self.assertTrue(qs2["already_running"])
+
+                # Run real headless Godot Helm scene connecting via join_persistent_requested -> PuClient -> real HTTP!
+                import os
+                g_env = dict(os.environ)
+                g_env["PU_TEST_URL"] = srv_url
+                g_env["PU_TEST_TOKEN"] = cap_tok
+                g_env["PU_TEST_SHIP"] = "hesper_01"
+                g_res = subprocess.run(
+                    [
+                        "godot", "--headless", "--path", "cockpit",
+                        "--script", "res://tests/run_pu07_live_godot_client.gd",
+                    ],
+                    env=g_env,
+                    capture_output=True, text=True, timeout=25,
+                )
+                self.assertEqual(g_res.returncode, 0, msg=f"Godot live PU test failed:\n{g_res.stdout}\n{g_res.stderr}")
+                self.assertIn("[PASS] Live Godot APPROVE AUTONOMOUS PLAN committed on persistent server", g_res.stdout)
+
+                # Confirm persistent server is STILL running & advancing unattended after Godot closed!
+                st_after, sn_after = _http_json(f"{srv_url}/api/v2/ships/hesper_01/state", token=cap_tok)
+                self.assertEqual(st_after, 200)
+                self.assertIsNotNone(sn_after.get("active_plan"))
+            finally:
+                r_stop = subprocess.run(
+                    [sys.executable, "-m", "flight_lab.universe_cli", "stop", "--dir", str(pu_dir)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(r_stop.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

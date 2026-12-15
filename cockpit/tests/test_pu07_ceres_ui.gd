@@ -40,6 +40,10 @@ func _run() -> void:
 		"MainMenu exposes Persistent Universe URL, secret Account Token & Ship ID fields")
 	_check(tok_edit != null and tok_edit.secret,
 		"MainMenu masks Account Token field as secret")
+	menu.select_tab("persistent")
+	await process_frame
+	_check(menu._pu_box != null and menu._pu_box.visible and menu._launch_btn.text == "ENTER PERSISTENT UNIVERSE",
+		"MainMenu PERSISTENT UNIVERSE tab reveals 1-click PU panel and updates primary launch CTA")
 	menu.queue_free()
 
 	# 2. CicHolotableOverlay toggles cleanly between TACTICAL 3D and ORBITAL VIEW without breaking existing panels
