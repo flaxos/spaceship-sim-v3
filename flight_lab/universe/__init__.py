@@ -47,10 +47,19 @@ from .frames import (
     rebase_for_float32_render,
 )
 from .auth import AuthService, Principal, hash_secret, verify_secret
+from .autonomy import AutonomyController, ManagedFlightPlan, PlanProgress
 from .engineering import ENGINEERING_CLASSIFICATION, ShipEngineeringState, advance_engineering_interval
 from .gateway_v2 import PersistentApiGateway
 from .importer import import_legacy_checkpoint
 from .migrations import SCHEMA_VERSION_LATEST, apply_migrations
+from .planner import (
+    LambertSolution,
+    ManoeuvreStage,
+    PlanCandidate,
+    plan_continuous_burn,
+    plan_station_transfer,
+    solve_lambert_universal,
+)
 from .propulsion import (
     PROPULSION_PROFILES,
     PropulsionProfile,
