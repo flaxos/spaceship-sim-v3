@@ -698,16 +698,16 @@ function renderState(s) {
   ];
   const activeProbes = Array.isArray(s.probes) ? s.probes : [];
   probeBtn.textContent = `LAUNCH PROBE (${s.probe_ammo ?? 0})`;
-  probeBtn.disabled = !hasOps || (s.probe_ammo ?? 0) <= 0 || pdCap < 0.4;
+  probeBtn.disabled = !mine || (s.probe_ammo ?? 0) <= 0 || pdCap < 0.4;
   const pulseReady = activeProbes.some((p) => p && !p.pulse_used);
   pulseProbeBtn.textContent = activeProbes.length ? `PULSE PROBE (${activeProbes.length})` : "PULSE PROBE";
-  pulseProbeBtn.disabled = !hasOps || !pulseReady;
+  pulseProbeBtn.disabled = !mine || !pulseReady;
   const rar = s.rail_align_request && typeof s.rail_align_request === "object" ? s.rail_align_request : null;
   curRailAlignActive = Boolean(rar);
   const helmOwn = s.seat_owners?.helm || "";
-  const otherHelm = Boolean(helmOwn) && Boolean(client.session) && helmOwn !== client.session;
+  const otherHelm = Boolean(helmOwn) && !client.holdsSeat("helm", s);
   railAlignBtn.textContent = curRailAlignActive ? "CANCEL RAIL ALIGN" : (otherHelm ? "REQ HELM RAIL ALIGN" : "ALIGN & FIRE RAIL");
-  railAlignBtn.disabled = !hasOps || ((s.railgun_ammo ?? 0) <= 0 && !curRailAlignActive);
+  railAlignBtn.disabled = !mine || ((s.railgun_ammo ?? 0) <= 0 && !curRailAlignActive);
   if (ordFam === "rocket" || ordFam === "missile") {
     ammoRows.push([ordFam === "rocket" ? "70MM ROCKETS" : "GUIDED MISSILES", `${ordAmmo}/${ordCap}`, "amber"]);
   }

@@ -167,6 +167,8 @@ def _valid_params(value):
             continue
         if type(v) in (int, float) and math.isfinite(v):
             continue
+        if isinstance(v, list) and 1 <= len(v) <= 4 and all(type(x) in (int, float) and math.isfinite(x) for x in v):
+            continue
         if isinstance(v, dict) and _valid_params(v):
             continue
         return False

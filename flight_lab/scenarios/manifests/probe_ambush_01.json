@@ -1,0 +1,103 @@
+{
+  "scenario_id": "probe_ambush_01",
+  "title": "Ceres Shadow Ambush · Recon Probes & Asteroid Occlusion",
+  "seed": 90,
+  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "continuous_save": true,
+  "sensor_config": {
+    "passive_range_m": 5200.0,
+    "active_range_mult": 1.6,
+    "ping_range_mult": 2.6,
+    "bearing_range_mult": 2.2,
+    "flare_detect_range_m": 45000.0,
+    "flare_emission_threshold": 1.65,
+    "flare_persist_ticks": 1500,
+    "flare_cone_deg": 9.0,
+    "last_known_ttl_ticks": 3600
+  },
+  "gravity_sources": [
+    {
+      "id": "ceres_ridge_rock",
+      "position_m": [2600.0, 0.0, 0.0],
+      "mu": 1200.0,
+      "radius_m": 650.0,
+      "soi_radius_m": 1400.0
+    }
+  ],
+  "ships": [
+    {
+      "id": "vanguard",
+      "faction": "alpha",
+      "hull_id": "corvette_escort",
+      "loadout": "guided_missile_rack",
+      "physics_model": "expanse_v1",
+      "position_m": [0.0, 0.0, 0.0],
+      "velocity_mps": [12.0, 0.0, 0.0],
+      "q": [1.0, 0.0, 0.0, 0.0],
+      "sensor_mode": "PASSIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "INTERCEPT",
+      "alert_condition": "YELLOW"
+    },
+    {
+      "id": "ambush_raider_01",
+      "faction": "beta",
+      "hull_id": "morrigan_patrol",
+      "loadout": "guided_missile_rack",
+      "physics_model": "expanse_v1",
+      "position_m": [4800.0, 90.0, 0.0],
+      "velocity_mps": [12.0, 0.0, 0.0],
+      "q": [0.0, 0.0, 0.0, 1.0],
+      "standoff_m": 1800.0,
+      "cm_ammo": 2,
+      "pd_ammo": 8,
+      "sensor_mode": "ACTIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "BOTH",
+      "alert_condition": "RED",
+      "ai_designate_hold_until_tick": 600,
+      "ai_salvo_hold_until_tick": 1200,
+      "initial_watch_officers": {
+        "helm": "CONSERVATIVE",
+        "ops": "AGGRESSIVE",
+        "engineering": "CONSERVATIVE"
+      }
+    },
+    {
+      "id": "ambush_skiff_02",
+      "faction": "beta",
+      "hull_id": "kestrel_recon",
+      "loadout": "rocket_pod",
+      "physics_model": "expanse_v1",
+      "position_m": [11800.0, 3800.0, 180.0],
+      "velocity_mps": [-65.0, -20.0, 0.0],
+      "q": [0.0, 0.0, 0.0, 1.0],
+      "standoff_m": 2000.0,
+      "cm_ammo": 1,
+      "pd_ammo": 4,
+      "sensor_mode": "ACTIVE",
+      "initial_policy": "DEFEND_POINT",
+      "initial_pdc_mode": "INTERCEPT",
+      "alert_condition": "RED",
+      "ai_designate_hold_until_tick": 900,
+      "ai_salvo_hold_until_tick": 1500,
+      "initial_watch_officers": {
+        "helm": "CONSERVATIVE",
+        "ops": "AGGRESSIVE",
+        "engineering": "CONSERVATIVE"
+      }
+    }
+  ],
+  "contacts": [
+    {
+      "id": "ceres_marker",
+      "kind": "beacon",
+      "position_m": [1400.0, -1400.0, 60.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.5
+    }
+  ],
+  "objective": {
+    "type": "fleet_skirmish"
+  }
+}
