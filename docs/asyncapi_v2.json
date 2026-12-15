@@ -1,0 +1,21 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Spaceship Sim V3 Persistent Universe Wire v=4 / WS v2",
+    "version": "2.0.0",
+    "description": "Capability-negotiated Wire v=4 and RFC-6455 /ws/v2/stream scoped telemetry and reliable safety event protocol."
+  },
+  "channels": {
+    "/ws/v2/stream": {
+      "description": "Authenticated scoped replication channel with CSWSH Origin validation, 16 KiB frame ceiling, keyframe/delta resync, and immediate revocation termination.",
+      "messages": {
+        "hello": { "summary": "Minimal unauthenticated capability handshake (zero fleet/ship/account leaks)" },
+        "auth": { "summary": "First-message bearer authentication" },
+        "subscribe": { "summary": "Subscribe to an authorized ship ID (uniform not_visible on denial)" },
+        "keyframe": { "summary": "Full frame-tagged state snapshot with decimal-string sim_time_ns & frame_revision" },
+        "delta": { "summary": "Sparse field diff against base_revision" },
+        "subscription_revoked": { "summary": "Immediate push termination when crew grant or credential is revoked" }
+      }
+    }
+  }
+}

@@ -1,0 +1,268 @@
+"""Capability-negotiated Wire v=4 framing, paginated public catalogues & scoped keyframe/delta replication (PU-04)."""
+from __future__ import annotations
+
+from collections import deque
+from copy import deepcopy
+import json
+from typing import Any
+
+from .ephemeris import CelestialCatalogue
+
+WIRE_V4 = 4
+MAX_WIRE_V4_FRAME_BYTES = 16 * 1024
+WIRE_V4_CAPABILITIES = (
+    "persistent_universe",
+    "catalogue_paging",
+    "frame_local",
+    "durable_commands",
+    "plan_jobs",
+)
+
+
+def encode_v4_frame(payload: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_FRAME_BYTES) -> bytes:
+    """Serialize a Wire v=4 frame as compact UTF-8 NDJSON, enforcing the 16 KiB frame ceiling."""
+    msg = dict(payload)
+    msg.setdefault("v", WIRE_V4)
+    raw = (json.dumps(msg, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
+    if len(raw) > max_bytes:
+        raise ValueError(f"wire_v4_frame_oversize:{len(raw)}>{max_bytes}")
+    return raw
+
+
+class WireV4LineDecoder:
+    """Incremental NDJSON line decoder handling arbitrary TCP fragmentation & strict 16 KiB overflow rejection."""
+
+    def __init__(self, *, max_bytes: int = MAX_WIRE_V4_FRAME_BYTES) -> None:
+        self.max_bytes = int(max_bytes)
+        self._buf = bytearray()
+
+    def feed(self, chunk: bytes) -> list[dict[str, Any]]:
+        self._buf.extend(chunk)
+        frames: list[dict[str, Any]] = []
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl == -1:
+                if len(self._buf) > self.max_bytes:
+                    self._buf.clear()
+                    raise ValueError(f"wire_v4_overflow:>{self.max_bytes}")
+                break
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            if len(line) > self.max_bytes:
+                raise ValueError(f"wire_v4_overflow:{len(line)}>{self.max_bytes}")
+            text = line.strip()
+            if not text:
+                continue
+            obj = json.loads(text.decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise ValueError("wire_v4_frame_not_object")
+            frames.append(obj)
+        return frames
+
+
+def build_minimal_hello(
+    *,
+    universe_id: str,
+    epoch: str,
+    catalogue_hash: str,
+    lifecycle: str,
+) -> dict[str, Any]:
+    """Minimal unauthenticated Wire v=4 handshake — leaks ZERO fleet_ids, ship IDs, accounts or contacts!"""
+    return {
+        "v": WIRE_V4,
+        "type": "hello",
+        "universe_id": str(universe_id),
+        "epoch": str(epoch),
+        "catalogue_hash": str(catalogue_hash),
+        "lifecycle": str(lifecycle),
+        "requires_auth": True,
+        "capabilities": list(WIRE_V4_CAPABILITIES),
+    }
+
+
+def paginate_catalogue(
+    catalogue: CelestialCatalogue,
+    *,
+    page: int = 0,
+    max_frame_bytes: int = 14_000,
+) -> dict[str, Any]:
+    """Page public celestial bodies & published stations cleanly under the 16 KiB Wire v=4 frame ceiling."""
+    all_items: list[dict[str, Any]] = []
+    for bid in sorted(catalogue.bodies.keys()):
+        all_items.append({"item_kind": "BODY", **catalogue.bodies[bid].to_dict()})
+    for sid in sorted(catalogue.stations.keys()):
+        all_items.append({"item_kind": "STATION", **catalogue.stations[sid].to_dict()})
+
+    pages: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_bytes = 256
+    for item in all_items:
+        item_size = len(json.dumps(item, separators=(",", ":")).encode("utf-8")) + 4
+        if cur and cur_bytes + item_size > max_frame_bytes:
+            pages.append(cur)
+            cur = [item]
+            cur_bytes = 256 + item_size
+        else:
+            cur.append(item)
+            cur_bytes += item_size
+    if cur or not pages:
+        pages.append(cur)
+
+    idx = max(0, int(page))
+    items = pages[idx] if idx < len(pages) else []
+    return {
+        "v": WIRE_V4,
+        "type": "catalogue_page",
+        "version": catalogue.version,
+        "catalogue_hash": catalogue.catalogue_hash,
+        "page": idx,
+        "total_pages": len(pages),
+        "has_more": idx + 1 < len(pages),
+        "items": items,
+    }
+
+
+def paginate_trajectory_samples(
+    plan_id: str,
+    samples: list[dict[str, Any]],
+    *,
+    page: int = 0,
+    max_frame_bytes: int = 14_000,
+) -> dict[str, Any]:
+    """Page route trajectory samples cleanly under the 16 KiB frame ceiling."""
+    pages: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_bytes = 256
+    for s in samples:
+        sz = len(json.dumps(s, separators=(",", ":")).encode("utf-8")) + 4
+        if cur and cur_bytes + sz > max_frame_bytes:
+            pages.append(cur)
+            cur = [s]
+            cur_bytes = 256 + sz
+        else:
+            cur.append(s)
+            cur_bytes += sz
+    if cur or not pages:
+        pages.append(cur)
+    idx = max(0, int(page))
+    return {
+        "v": WIRE_V4,
+        "type": "trajectory_page",
+        "plan_id": str(plan_id),
+        "page": idx,
+        "total_pages": len(pages),
+        "has_more": idx + 1 < len(pages),
+        "samples": pages[idx] if idx < len(pages) else [],
+    }
+
+
+def compute_sparse_delta(prev: dict[str, Any], cur: dict[str, Any]) -> dict[str, Any]:
+    delta: dict[str, Any] = {}
+    for k, v in cur.items():
+        if k not in prev or prev[k] != v:
+            delta[k] = deepcopy(v)
+    return delta
+
+
+class ScopedReplicationChannel:
+    """Per-subscriber Wire v=4 replication queue with non-droppable ACKs/safety events & frame-rebase resync."""
+
+    def __init__(self, principal_id: str, ship_id: str, *, max_reliable: int = 256) -> None:
+        self.principal_id = str(principal_id)
+        self.ship_id = str(ship_id)
+        self._reliable_queue: deque[dict[str, Any]] = deque(maxlen=max_reliable)
+        self._pending_telemetry: dict[str, Any] | None = None
+        self._last_sent: dict[str, Any] | None = None
+        self._last_revision: int | None = None
+        self._last_frame_id: str | None = None
+        self._last_frame_revision: int | None = None
+        self.dropped_telemetry_count = 0
+
+    def enqueue_reliable(self, frame: dict[str, Any]) -> None:
+        """Queue non-droppable ACKs and safety events (cut, watchdog, revocation)."""
+        msg = dict(frame)
+        msg.setdefault("v", WIRE_V4)
+        self._reliable_queue.append(msg)
+
+    def push_snapshot(self, snapshot: dict[str, Any], *, force_keyframe: bool = False) -> dict[str, Any]:
+        """Compute keyframe or delta; auto-resyncs on frame rebase, epoch change, or revision gap."""
+        rev = int(snapshot.get("entity_revision", snapshot.get("universe_revision", 0)))
+        frame_info = snapshot.get("frame") or {}
+        fid = str(frame_info.get("id", "SOL_ICRF"))
+        frev = int(frame_info.get("revision", 0))
+        sim_time_ns = str(snapshot.get("clock", {}).get("sim_time_ns", snapshot.get("epoch_ns", "0")))
+
+        need_keyframe = force_keyframe or self._last_sent is None
+        resync_reason = None
+        if not need_keyframe:
+            if fid != self._last_frame_id or frev != self._last_frame_revision:
+                need_keyframe = True
+                resync_reason = "frame_rebase"
+            elif self._last_sent.get("epoch") != snapshot.get("epoch"):
+                need_keyframe = True
+                resync_reason = "epoch_change"
+            elif self._last_revision is not None and rev < self._last_revision:
+                need_keyframe = True
+                resync_reason = "revision_rewind"
+
+        if need_keyframe:
+            frame = {
+                "v": WIRE_V4,
+                "type": "keyframe",
+                "ship_id": self.ship_id,
+                "epoch": snapshot.get("epoch"),
+                "sim_time_ns": sim_time_ns,
+                "revision": rev,
+                "frame_id": fid,
+                "frame_revision": frev,
+                "resync_reason": resync_reason,
+                "state": deepcopy(snapshot),
+            }
+        else:
+            changes = compute_sparse_delta(self._last_sent or {}, snapshot)
+            frame = {
+                "v": WIRE_V4,
+                "type": "delta",
+                "ship_id": self.ship_id,
+                "epoch": snapshot.get("epoch"),
+                "sim_time_ns": sim_time_ns,
+                "base_revision": int(self._last_revision or 0),
+                "revision": rev,
+                "frame_id": fid,
+                "frame_revision": frev,
+                "changes": changes,
+            }
+
+        # Coalesce replaceable ordinary telemetry if subscriber hasn't drained prior telemetry yet!
+        if self._pending_telemetry is not None:
+            self.dropped_telemetry_count += 1
+            # When coalescing over an unsent delta, promote to keyframe so client never sees a base_revision gap!
+            if frame["type"] == "delta":
+                frame = {
+                    "v": WIRE_V4,
+                    "type": "keyframe",
+                    "ship_id": self.ship_id,
+                    "epoch": snapshot.get("epoch"),
+                    "sim_time_ns": sim_time_ns,
+                    "revision": rev,
+                    "frame_id": fid,
+                    "frame_revision": frev,
+                    "resync_reason": "coalesced_resync",
+                    "state": deepcopy(snapshot),
+                }
+        self._pending_telemetry = frame
+        self._last_sent = deepcopy(snapshot)
+        self._last_revision = rev
+        self._last_frame_id = fid
+        self._last_frame_revision = frev
+        return frame
+
+    def drain_outbound(self) -> list[dict[str, Any]]:
+        """Drain reliable ACKs/safety events first, then latest coalesced telemetry frame."""
+        out: list[dict[str, Any]] = []
+        while self._reliable_queue:
+            out.append(self._reliable_queue.popleft())
+        if self._pending_telemetry is not None:
+            out.append(self._pending_telemetry)
+            self._pending_telemetry = None
+        return out
