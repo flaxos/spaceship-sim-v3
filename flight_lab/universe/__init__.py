@@ -4,6 +4,19 @@ Strictly opt-in and isolated from legacy scenario Simulation behavior so all
 existing scenarios, tutorials, campaign missions, Wire V1-V3, and replays
 remain untouched.
 """
+from .astrodynamics import (
+    NumericIntegrationResult,
+    OrbitalSummary,
+    PropagationResult,
+    ceres_hohmann_reference,
+    multi_body_accel_bci,
+    multi_body_accel_sol,
+    orbital_elements,
+    propagate_numeric_adaptive,
+    propagate_universal,
+    stumpff_c_s,
+    third_body_perturbation_bci,
+)
 from .clock import (
     MAX_SIM_TIME_NS,
     NS_PER_SECOND,
@@ -11,6 +24,27 @@ from .clock import (
     UniverseClock,
     boundary_ns_for_tick,
     tick_for_sim_ns,
+)
+from .ephemeris import (
+    CERES_GM_M3_S2,
+    CERES_HIGH_DEPOT_RADIUS_M,
+    CERES_LOW_DEPOT_RADIUS_M,
+    CERES_RADIUS_M,
+    BodySpec,
+    CelestialCatalogue,
+    OrbitalElements,
+    PortSpec,
+    StationSpec,
+    build_sol_ceres_catalogue,
+    solve_kepler_elliptic,
+)
+from .frames import (
+    AU_M,
+    SOL_ICRF,
+    FrameResolver,
+    FrameTransform,
+    StateVector,
+    rebase_for_float32_render,
 )
 from .registry import (
     VALID_ENTITY_KINDS,
