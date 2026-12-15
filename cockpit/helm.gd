@@ -1261,7 +1261,7 @@ func _on_server_event(event: Dictionary) -> void:
 	var reason := str(event.get("reason", ""))
 	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "sector_jumped"]:
 		_view.trigger_fx(reason)
-	if _cic_holotable != null and _cic_holotable.has_method("trigger_cic_event") and reason in ["railgun_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "cm_spoof", "target_subsystem_hit", "target_neutralized", "sensor_ping"]:
+	if _cic_holotable != null and _cic_holotable.has_method("trigger_cic_event") and reason in ["railgun_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "cm_spoof", "target_subsystem_hit", "target_neutralized", "sensor_ping", "probe_launched", "probe_pulsed", "probe_destroyed"]:
 		_cic_holotable.trigger_cic_event(event)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)

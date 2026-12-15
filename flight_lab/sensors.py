@@ -263,7 +263,7 @@ class SensorSuite:
             })
         return wedges
 
-    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=(), gravity_sources=(), *, sensor_scale=1.0):
+    def update(self, tick, ship_pos, ship_vel, systems, contacts, countermeasures=(), gravity_sources=(), *, sensor_scale=1.0, remote_observers=()):
         """Return track dict keyed by contact id; degraded/unpowered/occluded sensors obscure truth."""
         cfg = self.config
         bus_frac = clamp(systems.bus_mw("sensors") / 0.35, 0.0, 1.0)
@@ -315,11 +315,50 @@ class SensorSuite:
             anon_only = bool(contact.get("anonymous_until_tracked", False))
             prev_q = self.prev_quality.get(cid)
 
+            # Sprint 87: Evaluate active friendly Recon / Sensor Probes from each probe's own 3D LOS
+            best_probe = None
+            if remote_observers:
+                for obs in remote_observers:
+                    obs_pos = tuple(float(c) for c in obs["position_m"])
+                    obs_rng = float(obs.get("range_m", 3500.0)) * float(sensor_scale)
+                    obs_pulsing = bool(obs.get("pulsing", False))
+                    if gravity_sources and segment_occluded_by_gravity(obs_pos, cpos, gravity_sources) is not None:
+                        continue
+                    obs_dist = norm(sub(cpos, obs_pos))
+                    obs_detect = obs_rng * em_clamped
+                    if not is_nav_aid and obs_dist > obs_detect:
+                        continue
+                    if is_nav_aid and obs_dist > max(obs_rng, 6000.0):
+                        continue
+                    if obs_pulsing or is_nav_aid or obs_dist <= obs_detect * 0.72:
+                        pq = "LOCKED"
+                        p_unc = 0.0
+                        p_vnoise = 0.0
+                    else:
+                        pq = "COARSE"
+                        p_unc = max(12.0, obs_dist * 0.018)
+                        p_vnoise = p_unc * 0.04
+                    cand = {
+                        "id": str(obs.get("id", "probe")),
+                        "quality": pq,
+                        "unc_m": p_unc,
+                        "vel_noise": p_vnoise,
+                        "dist_m": obs_dist,
+                        "pulsing": obs_pulsing,
+                    }
+                    if best_probe is None:
+                        best_probe = cand
+                    elif cand["quality"] == "LOCKED" and best_probe["quality"] != "LOCKED":
+                        best_probe = cand
+                    elif cand["quality"] == best_probe["quality"] and cand["dist_m"] < best_probe["dist_m"]:
+                        best_probe = cand
+
             # Distant hot thermal flare beyond ordinary tracking range ("something burned out there")
             # Fires when a hot burn occurs beyond bearing_range, or on an anonymous_until_tracked source beyond detect_range.
             beyond_for_flare = (dist_m > bearing_range) or (anon_only and dist_m > detect_range and cid not in self.last_known)
             if (
-                eff > 0.05
+                best_probe is None
+                and eff > 0.05
                 and not occluded
                 and not is_nav_aid
                 and beyond_for_flare
@@ -367,7 +406,8 @@ class SensorSuite:
                 refreshed_flare_sources.add(cid)
 
             if (
-                eff > 0.05
+                best_probe is None
+                and eff > 0.05
                 and not occluded
                 and not is_nav_aid
                 and dist_m > detect_range
@@ -432,7 +472,8 @@ class SensorSuite:
                 self.prev_quality[cid] = "BEARING_ONLY"
                 continue
 
-            if eff <= 0.05 or occluded or (not is_nav_aid and dist_m > detect_range):
+            ship_can_track = (eff > 0.05) and (not occluded) and (is_nav_aid or dist_m <= detect_range)
+            if not ship_can_track and best_probe is None:
                 lk = self._valid_last_known(cid, tick)
                 if anon_only and lk is None and not occluded:
                     self.prev_quality[cid] = "NONE"
@@ -501,23 +542,39 @@ class SensorSuite:
                 self.prev_quality[cid] = "LOST"
                 continue
 
-            if spoofable and (self.ping_active_ticks > 0 or dist_m <= 1200.0 or emission >= 1.65 or jam_on):
+            probe_unmask = best_probe is not None and (best_probe["pulsing"] or best_probe["dist_m"] <= 1200.0)
+            if spoofable and (self.ping_active_ticks > 0 or dist_m <= 1200.0 or emission >= 1.65 or jam_on or probe_unmask):
                 self.unmasked_ids.add(cid)
             unmasked = (not spoofable) or (cid in self.unmasked_ids)
             shown_hostile = true_hostile if unmasked else False
 
-            if self.ping_active_ticks > 0 and eff >= 0.50:
-                quality = "LOCKED"
-                unc_m = 0.0 if eff >= 0.75 else max(0.0, (1.0 - eff) * 16.0)
-                vel_noise = 0.0
-            elif eff >= 0.75 and (is_nav_aid or self.mode == "ACTIVE" or dist_m <= detect_range * 0.65):
-                quality = "LOCKED"
-                unc_m = 0.0 if is_nav_aid and eff >= 0.75 else max(0.0, (1.0 - eff) * 20.0)
-                vel_noise = 0.0
+            used_probe = None
+            if ship_can_track:
+                if self.ping_active_ticks > 0 and eff >= 0.50:
+                    quality = "LOCKED"
+                    unc_m = 0.0 if eff >= 0.75 else max(0.0, (1.0 - eff) * 16.0)
+                    vel_noise = 0.0
+                elif eff >= 0.75 and (is_nav_aid or self.mode == "ACTIVE" or dist_m <= detect_range * 0.65):
+                    quality = "LOCKED"
+                    unc_m = 0.0 if is_nav_aid and eff >= 0.75 else max(0.0, (1.0 - eff) * 20.0)
+                    vel_noise = 0.0
+                else:
+                    quality = "COARSE"
+                    unc_m = max(12.0, (1.0 - eff) * 140.0 + dist_m * (0.025 if self.mode == "PASSIVE" else 0.008))
+                    vel_noise = unc_m * 0.04
+                if best_probe is not None and (
+                    (best_probe["quality"] == "LOCKED" and quality != "LOCKED")
+                    or (best_probe["quality"] == quality and best_probe["unc_m"] + 5.0 < unc_m)
+                ):
+                    used_probe = best_probe
+                    quality = best_probe["quality"]
+                    unc_m = best_probe["unc_m"]
+                    vel_noise = best_probe["vel_noise"]
             else:
-                quality = "COARSE"
-                unc_m = max(12.0, (1.0 - eff) * 140.0 + dist_m * (0.025 if self.mode == "PASSIVE" else 0.008))
-                vel_noise = unc_m * 0.04
+                used_probe = best_probe
+                quality = best_probe["quality"]
+                unc_m = best_probe["unc_m"]
+                vel_noise = best_probe["vel_noise"]
 
             if not is_nav_aid and countermeasures:
                 for cm in countermeasures:
@@ -530,7 +587,8 @@ class SensorSuite:
                         break
 
             jammed = False
-            if not is_nav_aid and jam_on and not (self.ping_active_ticks > 0 and dist_m <= 2500.0):
+            probe_burn_through = used_probe is not None and used_probe["pulsing"] and used_probe["dist_m"] <= 2200.0
+            if not is_nav_aid and jam_on and not (self.ping_active_ticks > 0 and dist_m <= 2500.0) and not probe_burn_through:
                 quality = "COARSE"
                 unc_m = max(unc_m, 140.0 + dist_m * 0.035)
                 vel_noise = max(vel_noise, 14.0)
@@ -549,13 +607,16 @@ class SensorSuite:
             )
             track_source = (
                 "NAV_TRANSPONDER" if is_nav_aid else (
-                    "LIDAR_PING" if self.ping_active_ticks > 0 else (
-                        "ACTIVE_RADAR" if self.mode == "ACTIVE" else "PASSIVE_IR"
+                    "RECON_PROBE" if used_probe is not None else (
+                        "LIDAR_PING" if self.ping_active_ticks > 0 else (
+                            "ACTIVE_RADAR" if self.mode == "ACTIVE" else "PASSIVE_IR"
+                        )
                     )
                 )
             )
+            eff_conf = 0.96 if used_probe is not None else eff
             confidence = (
-                round(clamp(0.88 + 0.12 * eff - unc_m * 0.005, 0.80, 1.0), 2)
+                round(clamp(0.88 + 0.12 * eff_conf - unc_m * 0.005, 0.80, 1.0), 2)
                 if quality == "LOCKED"
                 else round(clamp(0.74 - unc_m / 360.0 - (0.18 if jammed else 0.0), 0.22, 0.72), 2)
             )
@@ -563,20 +624,46 @@ class SensorSuite:
             # Correlate & promote any prior anonymous thermal flare into this real track
             if cid in self.flares:
                 prior_flare = self.flares.pop(cid)
-                via = "Active LIDAR sweep" if self.ping_active_ticks > 0 else ("active radar" if self.mode == "ACTIVE" else "closing passive range")
+                via = (
+                    "Recon Probe" if used_probe is not None else (
+                        "Active LIDAR sweep" if self.ping_active_ticks > 0 else (
+                            "active radar" if self.mode == "ACTIVE" else "closing passive range"
+                        )
+                    )
+                )
                 chg_txt = f"Resolved earlier thermal flare via {via}"
                 self.track_changes[cid] = {"tick": int(tick), "text": chg_txt, "from_flare": prior_flare["id"]}
-                self.pending_events.append({
+                ev_prom = {
                     "kind": "track_promoted",
                     "target_id": cid,
                     "flare_id": prior_flare["id"],
                     "quality": quality,
+                    "via": track_source,
                     "text": chg_txt,
-                })
-            elif not is_nav_aid and prev_q in ("BEARING_ONLY", "LOST", "COARSE", "NONE") and quality == "LOCKED":
-                via = "Active LIDAR sweep" if self.ping_active_ticks > 0 else ("active radar" if self.mode == "ACTIVE" else "range closure")
-                chg_txt = f"Track upgraded ({prev_q.lower().replace('_', ' ')} -> confirmed) via {via}"
-                self.track_changes[cid] = {"tick": int(tick), "text": chg_txt, "from_flare": None}
+                }
+                if used_probe is not None:
+                    ev_prom["probe_id"] = used_probe["id"]
+                self.pending_events.append(ev_prom)
+            elif not is_nav_aid and prev_q in ("BEARING_ONLY", "LOST", "COARSE", "NONE", None) and (quality == "LOCKED" or used_probe is not None):
+                if used_probe is not None:
+                    chg_txt = (
+                        "Detected by Recon Probe (cleared occlusion)" if occluded
+                        else "Detected by Recon Probe"
+                    )
+                    self.track_changes[cid] = {"tick": int(tick), "text": chg_txt, "from_flare": None}
+                    if prev_q in ("BEARING_ONLY", "LOST", "NONE", None):
+                        self.pending_events.append({
+                            "kind": "track_promoted",
+                            "target_id": cid,
+                            "quality": quality,
+                            "via": "RECON_PROBE",
+                            "probe_id": used_probe["id"],
+                            "text": chg_txt,
+                        })
+                elif prev_q in ("BEARING_ONLY", "LOST", "COARSE", "NONE"):
+                    via = "Active LIDAR sweep" if self.ping_active_ticks > 0 else ("active radar" if self.mode == "ACTIVE" else "range closure")
+                    chg_txt = f"Track upgraded ({prev_q.lower().replace('_', ' ')} -> confirmed) via {via}"
+                    self.track_changes[cid] = {"tick": int(tick), "text": chg_txt, "from_flare": None}
 
             pos_list = [round(float(x), 3) for x in est_pos]
             vel_list = [round(float(x), 3) for x in est_vel]
@@ -603,8 +690,10 @@ class SensorSuite:
             }
             if quality != "LOCKED" or confidence < 0.99:
                 tr_entry["confidence"] = confidence
-            if not is_nav_aid and (quality != "LOCKED" or track_source == "LIDAR_PING"):
+            if not is_nav_aid and (quality != "LOCKED" or track_source in ("LIDAR_PING", "RECON_PROBE")):
                 tr_entry["track_source"] = track_source
+            if used_probe is not None:
+                tr_entry["probe_id"] = used_probe["id"]
             if quality == "LOCKED" and contact.get("hull_id"):
                 tr_entry["hull_id"] = str(contact["hull_id"])
             chg = self.track_changes.get(cid)

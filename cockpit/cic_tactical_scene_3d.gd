@@ -158,11 +158,13 @@ var _smooth_own_pos_sim := Vector3.ZERO
 var _smooth_own_valid := false
 var _smooth_tracks: Dictionary = {}    # tid -> {"pos": Vector3, "vel": Vector3, "vis": Vector3}
 var _smooth_threats: Dictionary = {}   # threat_id -> {"pos": Vector3, "vel": Vector3, "vis": Vector3}
+var _smooth_probes: Dictionary = {}    # probe_id -> {"pos": Vector3, "vel": Vector3, "vis": Vector3}
 var _label_slot_cache: Dictionary = {} # key -> int preferred slot index
 var _label_pos_cache: Dictionary = {}  # key -> Vector2 smoothed screen pos
 var _cic_fx: Array[Dictionary] = []    # [{"kind", "pos_sim", "label", "color", "age", "dur"}]
 var projectile_render_count := 0
 var cm_render_count := 0
+var probe_render_count := 0
 
 
 class _CicOverlay2D extends Control:
@@ -802,6 +804,14 @@ func _process(delta: float) -> void:
 			if next_tv.distance_to(cur_tv) > 0.12:
 				trec["vis"] = next_tv
 				smooth_moved = true
+		for prb_id in _smooth_probes:
+			var prec: Dictionary = _smooth_probes[prb_id]
+			var goal_pp: Vector3 = (prec["pos"] as Vector3) + (prec["vel"] as Vector3) * _snap_elapsed_s
+			var cur_pv: Vector3 = prec["vis"]
+			var next_pv := cur_pv.lerp(goal_pp, alpha)
+			if next_pv.distance_to(cur_pv) > 0.12:
+				prec["vis"] = next_pv
+				smooth_moved = true
 
 	var interp_bucket := int(_pulse_time * 60.0)
 	if (smooth_moved or fx_alive) and interp_bucket != _last_interp_bucket and not _last_snapshot.is_empty():
@@ -1072,6 +1082,7 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 		_smooth_own_valid = false
 		_smooth_tracks.clear()
 		_smooth_threats.clear()
+		_smooth_probes.clear()
 		_label_slot_cache.clear()
 		_label_pos_cache.clear()
 		_cic_fx.clear()
@@ -1156,6 +1167,36 @@ func update_plot(snapshot: Dictionary, target_id: String = "") -> void:
 	for old_thk in _smooth_threats.keys():
 		if not live_th_keys.has(old_thk):
 			_smooth_threats.erase(old_thk)
+
+	var live_prb_keys: Dictionary = {}
+	var prb_sync_v: Variant = snapshot.get("probes")
+	if prb_sync_v is Array:
+		for pv in (prb_sync_v as Array):
+			if not (pv is Dictionary):
+				continue
+			var pd: Dictionary = pv
+			var ppa_v: Variant = pd.get("position_m")
+			if not (ppa_v is Array and (ppa_v as Array).size() == 3):
+				continue
+			var ppa_a: Array = ppa_v
+			var prbp := Vector3(float(ppa_a[0]), float(ppa_a[1]), float(ppa_a[2]))
+			var prbv := Vector3.ZERO
+			var pva_v: Variant = pd.get("velocity_mps")
+			if pva_v is Array and (pva_v as Array).size() == 3:
+				var pva_a: Array = pva_v
+				prbv = Vector3(float(pva_a[0]), float(pva_a[1]), float(pva_a[2]))
+			var pk := str(pd.get("id", "prb"))
+			live_prb_keys[pk] = true
+			if _smooth_probes.has(pk):
+				var ppv: Vector3 = (_smooth_probes[pk] as Dictionary)["vis"]
+				if ppv.distance_to(prbp) > 600.0:
+					ppv = prbp
+				_smooth_probes[pk] = {"pos": prbp, "vel": prbv, "vis": ppv}
+			else:
+				_smooth_probes[pk] = {"pos": prbp, "vel": prbv, "vis": prbp}
+	for old_pk in _smooth_probes.keys():
+		if not live_prb_keys.has(old_pk):
+			_smooth_probes.erase(old_pk)
 
 	# Update historical wake trail (max 28 samples)
 	var cur_tick := int(snapshot.get("tick", 0))
@@ -1338,6 +1379,48 @@ func trigger_cic_event(ev: Dictionary) -> void:
 				"age": 0.0,
 				"dur": 2.2,
 				"radius_m": clampf(_cam_dist * 0.25, 450.0, 4800.0),
+			})
+		"probe_launched":
+			var lp_sim := own_sim
+			if ev.get("position_m") is Array and (ev.position_m as Array).size() == 3:
+				var lpa: Array = ev.position_m
+				lp_sim = Vector3(float(lpa[0]), float(lpa[1]), float(lpa[2]))
+			_cic_fx.push_back({
+				"kind": "ping",
+				"pos_sim": lp_sim,
+				"color": Color("6ef2d6"),
+				"label": "PROBE LAUNCHED",
+				"age": 0.0,
+				"dur": 1.8,
+				"radius_m": clampf(_cam_dist * 0.11, 160.0, 1800.0),
+			})
+		"probe_pulsed":
+			var pp_sim := own_sim
+			if ev.get("position_m") is Array and (ev.position_m as Array).size() == 3:
+				var ppa: Array = ev.position_m
+				pp_sim = Vector3(float(ppa[0]), float(ppa[1]), float(ppa[2]))
+			_cic_fx.push_back({
+				"kind": "ping",
+				"pos_sim": pp_sim,
+				"color": Color("58e8ff"),
+				"label": "PROBE PULSE 5.5 km",
+				"age": 0.0,
+				"dur": 2.5,
+				"radius_m": 5500.0,
+			})
+		"probe_destroyed":
+			var dp_sim := own_sim
+			if ev.get("position_m") is Array and (ev.position_m as Array).size() == 3:
+				var dpa: Array = ev.position_m
+				dp_sim = Vector3(float(dpa[0]), float(dpa[1]), float(dpa[2]))
+			_cic_fx.push_back({
+				"kind": "hit",
+				"pos_sim": dp_sim,
+				"color": Color("ff5c5c"),
+				"label": "PROBE DESTROYED · PDC",
+				"age": 0.0,
+				"dur": 2.4,
+				"radius_m": clampf(_cam_dist * 0.12, 180.0, 1800.0),
 			})
 	if _cic_fx.size() > 28:
 		_cic_fx = _cic_fx.slice(_cic_fx.size() - 28)
@@ -2009,6 +2092,57 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		rendered_cm += 1
 	cm_render_count = rendered_cm
 
+	# 6e. Sprint 87: Active Friendly Recon / Sensor Probes (Moving Sensor Bubbles + Trajectory)
+	var probes_v: Variant = snapshot.get("probes")
+	var rendered_probes := 0
+	if probes_v is Array:
+		for pv in (probes_v as Array):
+			if not (pv is Dictionary):
+				continue
+			var prd: Dictionary = pv
+			var ppa_v: Variant = prd.get("position_m")
+			if not (ppa_v is Array and (ppa_v as Array).size() == 3):
+				continue
+			var pk := str(prd.get("id", "prb"))
+			var ppa_a: Array = ppa_v
+			var prb_sim := ((_smooth_probes[pk] as Dictionary)["vis"] as Vector3) if _smooth_probes.has(pk) else Vector3(float(ppa_a[0]), float(ppa_a[1]), float(ppa_a[2]))
+			var pg := Frame.to_godot(prb_sim) - _last_origin_g
+			var is_pulsing := bool(prd.get("pulsing", false))
+			var prb_rng := float(prd.get("range_m", 3500.0))
+			var batt := int(prd.get("battery_pct", 100))
+			var p_col := Color("58f0ff") if is_pulsing else Color("5be2c8")
+			if show_stems and absf(pg.y) > 4.0:
+				_draw_elevation_stem(_lines_im, pg, Color(p_col.r, p_col.g, p_col.b, 0.70), mk_r * 0.75)
+			if show_sensors and prb_rng > 50.0:
+				var p_floor := Vector3(pg.x, 0.0, pg.z)
+				if is_pulsing:
+					_im_ring(_lines_im, p_floor, prb_rng, Color(p_col.r, p_col.g, p_col.b, 0.72), 56)
+					_im_ring(_lines_im, pg, prb_rng, Color(p_col.r, p_col.g, p_col.b, 0.34), 40, true)
+					_im_disc_ring(_fill_im, Vector3(pg.x, -0.4, pg.z), prb_rng * 0.96, prb_rng, Color(p_col.r, p_col.g, p_col.b, 0.10), 48)
+				else:
+					_im_dashed_ring(_lines_im, p_floor, prb_rng, Color(p_col.r, p_col.g, p_col.b, 0.36), 48)
+					_im_disc_ring(_fill_im, Vector3(pg.x, -0.4, pg.z), prb_rng * 0.96, prb_rng, Color(p_col.r, p_col.g, p_col.b, 0.05), 40)
+			if show_vectors and prd.get("velocity_mps") is Array and (prd["velocity_mps"] as Array).size() == 3:
+				var pva: Array = prd["velocity_mps"]
+				var pv_sim := Vector3(float(pva[0]), float(pva[1]), float(pva[2])) - ref_vel_sim
+				if pv_sim.length() >= 1.0:
+					var pv_g := Frame.to_godot(pv_sim)
+					_im_dashed_seg(_lines_im, pg, pg + pv_g * 12.0, Color(p_col.r, p_col.g, p_col.b, 0.52), 10)
+			_overlay_markers.push_back({"pos3": pg, "shape": "PROBE", "color": p_col, "selected": is_pulsing, "hostile": false})
+			var p_lbl := str(prd.get("label", pk.to_upper()))
+			var p_txt := "%s · PULSE 5.5km" % p_lbl if is_pulsing else "%s · %d%%" % [p_lbl, batt]
+			_overlay_labels.push_back({
+				"key": "prb_" + pk,
+				"pos3": pg,
+				"text": p_txt,
+				"color": p_col,
+				"priority": 1,
+				"framed": is_pulsing,
+				"border_col": p_col,
+			})
+			rendered_probes += 1
+	probe_render_count = rendered_probes
+
 	# 6d. Transient Combat & Ping 3D VFX (Hits, Kills, PDC Intercepts, Decoy Spoofs, Quick-Pings)
 	for fxi in range(_cic_fx.size()):
 		var fx: Dictionary = _cic_fx[fxi]
@@ -2343,6 +2477,12 @@ func _draw_2d_overlay(ctrl: Control) -> void:
 			ctrl.draw_circle(pt, 2.8, Color("fff1b9"))
 		elif shape == "SALVO":
 			ctrl.draw_circle(pt, 3.2, col)
+		elif shape == "PROBE":
+			var pts := PackedVector2Array([pt + Vector2(0, -r), pt + Vector2(r, 0), pt + Vector2(0, r), pt + Vector2(-r, 0), pt + Vector2(0, -r)])
+			ctrl.draw_polyline(pts, col, 1.8, true)
+			ctrl.draw_line(pt + Vector2(0, -r * 1.45), pt + Vector2(0, -r), col, 1.6, true)
+			ctrl.draw_line(pt + Vector2(-r * 0.55, -r * 1.45), pt + Vector2(r * 0.55, -r * 1.45), col, 1.4, true)
+			ctrl.draw_circle(pt, 2.2, col)
 		elif shape == "BERTH":
 			ctrl.draw_rect(Rect2(pt - Vector2(r * 0.85, r * 0.85), Vector2(r * 1.7, r * 1.7)), col, false, 1.8)
 		else:
