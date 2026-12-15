@@ -175,10 +175,10 @@ func _pdc_burst(snapshot: Dictionary, now_us: int) -> Dictionary:
 	if th_v is Array and not (th_v as Array).is_empty():
 		for t in th_v:
 			if t is Dictionary and bool((t as Dictionary).get("priority", false)):
-				params["threat_id"] = str((t as Dictionary).get("id", ""))
+				params["target_id"] = str((t as Dictionary).get("id", ""))
 				break
-		if not params.has("threat_id") and (th_v as Array)[0] is Dictionary:
-			params["threat_id"] = str(((th_v as Array)[0] as Dictionary).get("id", ""))
+		if not params.has("target_id") and (th_v as Array)[0] is Dictionary:
+			params["target_id"] = str(((th_v as Array)[0] as Dictionary).get("id", ""))
 	return _ops_action("pdc_burst", params, "pdc", "Manual 40mm PDC burst", snapshot, now_us)
 
 
@@ -191,7 +191,7 @@ func _cycle_priority(snapshot: Dictionary, now_us: int) -> Dictionary:
 	var tid := next_threat_priority(snapshot)
 	if tid.is_empty():
 		return {"handled": true, "denied": true, "toast": "No incoming threats to prioritize"}
-	return _ops_action("pdc_priority", {"threat_id": tid}, "pdc", "PDC priority · %s" % tid.to_upper(), snapshot, now_us)
+	return _ops_action("pdc_priority", {"target_id": tid}, "pdc", "PDC priority · %s" % tid.to_upper(), snapshot, now_us)
 
 
 func resolve_key(raw_code: int, shift_pressed: bool, snapshot: Dictionary, selected_target: String, is_pilot: bool, now_us: int = 0) -> Dictionary:

@@ -410,6 +410,9 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			_cockpit_layer.visible = false
 		if _cockpit_vp != null:
 			_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_update_drive_audio(snapshot)
+		if sound_engine != null:
+			sound_engine.update_audio(snapshot)
 		instruments.update_flight(pose, snapshot, local)
 		return
 	if not pose.is_empty():
@@ -1477,6 +1480,16 @@ func _update_drive_audio(snapshot: Dictionary) -> void:
 		_drive_player.pitch_scale = 1.22 if "thermal_derate" in snapshot.get("reasons", []) else lerpf(0.85, 1.15, delivered)
 	elif _drive_player.playing:
 		_drive_player.stop()
+
+
+func stop_all_audio() -> void:
+	clear_transient_fx()
+	if _drive_player != null and _drive_player.playing:
+		_drive_player.stop()
+	if _player != null and _player.playing:
+		_player.stop()
+	if sound_engine != null and sound_engine.has_method("stop_all_audio"):
+		sound_engine.stop_all_audio()
 
 
 func tone(action: String) -> void:

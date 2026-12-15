@@ -111,7 +111,7 @@ func _run() -> void:
 		"KEY_3 emits launch_salvo with updated ripple count 3")
 
 	var a_pdc := hk.resolve_key(KEY_5, false, snap, "corsair_raider", true, 1400)
-	_check(a_pdc.handled and not a_pdc.denied and a_pdc.demand.action == "pdc_burst" and a_pdc.demand.params.threat_id == "torp_10",
+	_check(a_pdc.handled and not a_pdc.denied and a_pdc.demand.action == "pdc_burst" and a_pdc.demand.params.target_id == "torp_10",
 		"KEY_5 fires manual 40mm PDC burst on priority threat torp_10")
 
 	var a_cm := hk.resolve_key(KEY_6, false, snap, "corsair_raider", true, 1500)
@@ -128,7 +128,7 @@ func _run() -> void:
 		"KEY_7 cycles Python null target_subsystem -> drive_a (not stuck on auto)")
 
 	var a_pri := hk.resolve_key(KEY_8, false, snap, "corsair_raider", true, 1700)
-	_check(a_pri.handled and not a_pri.denied and a_pri.demand.action == "pdc_priority" and a_pri.demand.params.threat_id == "torp_11",
+	_check(a_pri.handled and not a_pri.denied and a_pri.demand.action == "pdc_priority" and a_pri.demand.params.target_id == "torp_11",
 		"KEY_8 cycles PDC threat priority torp_10 -> torp_11")
 
 	var a_rail := hk.resolve_key(KEY_P, false, snap, "corsair_raider", true, 1800)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import math
 import time
 import uuid
 from typing import Any, Callable
@@ -71,6 +72,7 @@ class UniverseRuntime:
         self._manual_watchdogs: dict[str, dict[str, Any]] = {}
         self._pending_commands: list[dict[str, Any]] = []
         self._disconnected_sessions: set[str] = set()
+        self.on_urgent_cut: Callable[[str, str, str], None] | None = None
 
         self.clock = UniverseClock(
             sim_time_ns=0,
@@ -140,14 +142,19 @@ class UniverseRuntime:
     def resume(self, *, rate_num: int = 1, rate_den: int = 1, principal_id: str = "system", reason: str = "admin_resume") -> dict[str, Any]:
         if self.lifecycle not in ("PAUSED", "READY"):
             raise RuntimeError(f"cannot_resume_from:{self.lifecycle}")
-        self.clock.set_rate(rate_num, rate_den, reason=reason, update_requested=True)
+        rn, rd = self.clock._validate_rate(rate_num, rate_den)
+        if rn <= 0:
+            raise ValueError("resume_requires_positive_rate")
+        if rn > rd and self._has_manual_control_or_hazard():
+            raise ValueError("unsafe_rate_manual_or_hazard_active")
+        self.clock.set_rate(rn, rd, reason=reason, update_requested=True)
         self.lifecycle = "RUNNING"
         return self._record_event(
             kind="universe_resumed",
             priority=0,
             entity_id=None,
             principal_id=principal_id,
-            payload={"rate": f"{rate_num}/{rate_den}", "reason": reason},
+            payload={"rate": f"{rn}/{rd}", "reason": reason},
         )
 
     def shutdown(self) -> dict[str, Any]:
@@ -337,6 +344,8 @@ class UniverseRuntime:
         actor.pilot.latch(self.clock.tick_index, reason)
         actor.assist.abort(reason)
         self._manual_watchdogs.pop(rec.entity_id, None)
+        if self.on_urgent_cut is not None:
+            self.on_urgent_cut(rec.entity_id, principal_id, reason)
         rec.revision += 1
         self.revision += 1
         ev = self._record_event(
@@ -388,9 +397,14 @@ class UniverseRuntime:
         if kind == "arm":
             if actor.pilot.seats.get("helm") != session:
                 return {"status": "denied", "reason": "wrong_seat"}
-            thr = float(command.get("throttle", 0.0))
-            tr = tuple(float(x) for x in command.get("translation", [0.0, 0.0, 0.0]))
-            rt = tuple(float(x) for x in command.get("rate", [0.0, 0.0, 0.0]))
+            try:
+                thr = float(command.get("throttle", 0.0))
+                tr = tuple(float(x) for x in command.get("translation", [0.0, 0.0, 0.0]))
+                rt = tuple(float(x) for x in command.get("rate", [0.0, 0.0, 0.0]))
+            except (TypeError, ValueError):
+                return {"status": "denied", "reason": "invalid_control_vector"}
+            if len(tr) != 3 or len(rt) != 3 or not math.isfinite(thr) or not all(math.isfinite(x) for x in tr) or not all(math.isfinite(x) for x in rt):
+                return {"status": "denied", "reason": "non_finite_control_vector"}
             if abs(thr) > 1e-6 or any(abs(x) > 1e-6 for x in tr) or any(abs(x) > 1e-6 for x in rt):
                 return {"status": "denied", "reason": "not_neutral"}
             if self.clock.rate_num > self.clock.rate_den:
@@ -412,9 +426,17 @@ class UniverseRuntime:
                 return {"status": "denied", "reason": "wrong_seat"}
             if not actor.pilot.armed:
                 return {"status": "denied", "reason": "not_armed"}
-            thr = max(0.0, min(1.0, float(command.get("throttle", 0.0))))
-            tr = tuple(max(-1.0, min(1.0, float(x))) for x in command.get("translation", [0.0, 0.0, 0.0]))
-            rt = tuple(max(-1.0, min(1.0, float(x))) for x in command.get("rate", [0.0, 0.0, 0.0]))
+            try:
+                raw_thr = float(command.get("throttle", 0.0))
+                raw_tr = [float(x) for x in command.get("translation", [0.0, 0.0, 0.0])]
+                raw_rt = [float(x) for x in command.get("rate", [0.0, 0.0, 0.0])]
+            except (TypeError, ValueError):
+                return {"status": "denied", "reason": "invalid_control_vector"}
+            if len(raw_tr) != 3 or len(raw_rt) != 3 or not math.isfinite(raw_thr) or not all(math.isfinite(x) for x in raw_tr) or not all(math.isfinite(x) for x in raw_rt):
+                return {"status": "denied", "reason": "non_finite_control_vector"}
+            thr = max(0.0, min(1.0, raw_thr))
+            tr = tuple(max(-1.0, min(1.0, x)) for x in raw_tr)
+            rt = tuple(max(-1.0, min(1.0, x)) for x in raw_rt)
             actor.pilot.throttle = thr
             actor.pilot.translation = tr
             actor.pilot.rate = rt

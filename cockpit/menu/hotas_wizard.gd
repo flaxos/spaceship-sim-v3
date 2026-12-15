@@ -111,12 +111,30 @@ var _visible_bind_count := 0
 var _deadzone := 0.05
 var _curve := 1.0
 var _save_path := "user://hotas_profile.json"
+var _live_poll_t := 0.0
+
+
+func _process(delta: float) -> void:
+	if not visible or _pilot_ref == null:
+		return
+	_live_poll_t += delta
+	if _live_poll_t >= 0.05:
+		_live_poll_t = 0.0
+		refresh()
 
 
 func bind(pilot: RefCounted, save_path: String = "user://hotas_profile.json") -> void:
 	_pilot_ref = pilot
 	if not save_path.is_empty():
 		_save_path = save_path
+	_sync_from_pilot()
+
+
+func _sync_from_pilot() -> void:
+	if _pilot_ref != null and _pilot_ref.has_method("get_tuning"):
+		var t: Dictionary = _pilot_ref.get_tuning()
+		_deadzone = float(t.get("deadzone", _deadzone))
+		_curve = float(t.get("curve", _curve))
 
 
 func _ready() -> void:
@@ -245,6 +263,7 @@ func _ready() -> void:
 	_bind_list.add_theme_constant_override("separation", 3)
 	scroll.add_child(_bind_list)
 
+	_sync_from_pilot()
 	filter_bindings("")
 	refresh()
 

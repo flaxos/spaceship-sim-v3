@@ -79,8 +79,17 @@ class OutageRecoveryManager:
         mode_u = str(mode).upper()
         if mode_u not in ("FREEZE", "ADVANCE"):
             return {"ok": False, "reason": f"invalid_recovery_mode:{mode}"}
+        try:
+            r_num = int(rate_num)
+            r_den = int(rate_den)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_rate"}
+        if r_num <= 0 or r_den <= 0:
+            return {"ok": False, "reason": "invalid_rate"}
 
         info = self.inspect_outage()
+        if str(info["lifecycle"]) not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING"):
+            return {"ok": False, "reason": "recovery_not_required", "lifecycle": info["lifecycle"]}
         if mode_u == "FREEZE":
             adv_ns = 0
         else:
@@ -97,7 +106,7 @@ class OutageRecoveryManager:
                     }
                 if info["wall_elapsed_s"] is None:
                     return {"ok": False, "reason": "missing_wall_anchor_requires_explicit_duration"}
-                adv_ns = int(max(0.0, info["wall_elapsed_s"]) * (int(rate_num) / max(1, int(rate_den))) * NS_PER_SECOND)
+                adv_ns = int(max(0.0, info["wall_elapsed_s"]) * (r_num / r_den) * NS_PER_SECOND)
 
         # Load an isolated in-memory clone from the verified DB checkpoint
         clone = self.store.load_runtime(
@@ -122,11 +131,56 @@ class OutageRecoveryManager:
         if mode_u == "ADVANCE" and adv_ns > 0:
             clone.lifecycle = "RUNNING"
             target_ns = start_sim_ns + adv_ns
-            res = clone.advance_until(target_ns, max_steps=max_steps)
-            steps = int(res["steps"])
-            events = list(res["events"])
-            if clone.clock.next_tick_boundary_ns() <= target_ns:
-                capacity_reached = True
+            saved_auto = clone.config.get("_pu_autonomy_state")
+            if isinstance(saved_auto, dict):
+                from .autonomy import AutonomyController
+                from .ephemeris import build_sol_ceres_catalogue
+                from .scheduler import HybridPropagationScheduler
+
+                cat_params = clone.config.get("_pu_catalogue_params") or {}
+                cat = build_sol_ceres_catalogue(
+                    high_depot_phase_deg=float(cat_params.get("high_depot_phase_deg", 38.9426))
+                )
+                sched = HybridPropagationScheduler(cat)
+                auto = AutonomyController(cat, sched, universe_id=self.universe_id)
+                auto.restore_state(saved_auto)
+
+                start_tick = clone.clock.tick_index
+                target_tick = (target_ns * 60) // NS_PER_SECOND
+                if max_steps is not None and (target_tick - start_tick) > int(max_steps):
+                    target_tick = start_tick + int(max_steps)
+                    capacity_reached = True
+                clone.clock.advance_to_tick(max(start_tick, target_tick))
+                steps = clone.clock.tick_index - start_tick
+                now_ns = int(clone.clock.sim_time_ns)
+                for sid in sorted(sched.nodes.keys()):
+                    res_a = auto.advance_ship_to(sid, now_ns)
+                    events.extend(res_a.get("events", []))
+                    node = sched.nodes[sid]
+                    rec = clone.registry.get(sid)
+                    if rec is not None:
+                        rec.frame_id = node.frame_id
+                        rec.epoch_ns = int(node.epoch_ns)
+                        rec.fidelity = node.fidelity
+                        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+                            rec.lifecycle = "DESTROYED"
+                            rec.destroyed_ns = int(node.epoch_ns)
+                            rec.destroy_reason = node.engineering.destroy_reason or "outage_destruction"
+                        if rec.actor is not None:
+                            rec.actor.motion.position = tuple(node.position_m)
+                            rec.actor.motion.velocity = tuple(node.velocity_mps)
+                            rec.actor.motion.q = tuple(node.q_wxyz)
+                            rec.actor.systems.main_fuel_kg = float(node.engineering.main_fuel_kg)
+                            rec.actor.systems.rcs_fuel_kg = float(node.engineering.rcs_fuel_kg)
+                            rec.actor.systems.drive_temp_k = float(node.engineering.temp_k)
+                            rec.actor.systems.unlimited_rcs = False
+                clone.config["_pu_autonomy_state"] = auto.export_state()
+            else:
+                res = clone.advance_until(target_ns, max_steps=max_steps)
+                steps = int(res["steps"])
+                events = list(res["events"])
+                if clone.clock.next_tick_boundary_ns() <= target_ns:
+                    capacity_reached = True
         clone.lifecycle = "PREVIEW"
 
         fuel_after = {

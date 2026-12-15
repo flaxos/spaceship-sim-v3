@@ -423,7 +423,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _drag_dist >= 4.0:
 				_custom_cam = true
 				_cam_yaw -= mm.relative.x * 0.011
-				_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.011, -1.35, 1.45)
+				_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.011, -1.35, 1.41)
 				_goal_yaw = _cam_yaw
 				_goal_pitch = _cam_pitch
 				_sync_camera_transform()

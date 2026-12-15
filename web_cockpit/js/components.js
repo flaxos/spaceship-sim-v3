@@ -156,6 +156,15 @@ class ExpanseSparkline extends HTMLElement {
 
   pushSnapshot(snap) {
     if (!snap) return;
+    const shipId = snap.ship_id || "";
+    if (this._lastShipId && shipId && shipId !== this._lastShipId) {
+      for (const ch of Object.values(this._channels)) ch.data.length = 0;
+      this._lastSig = "";
+    }
+    if (shipId) this._lastShipId = shipId;
+    const sig = `${shipId}:${snap.tick ?? ""}:${snap.revision ?? ""}`;
+    if (snap.tick != null && sig === this._lastSig) return;
+    this._lastSig = sig;
     const vals = {
       temp: Number(snap.drive_temp_k ?? 300),
       reac: Number(snap.reactor_mw ?? 0),
@@ -211,6 +220,12 @@ class ExpanseDeckCutaway extends HTMLElement {
     for (const d of (comp?.decks || [])) {
       if (d?.id) byId[d.id] = d;
     }
+    const sig = this._order.map(([did]) => {
+      const ds = byId[did] || {};
+      return `${Math.round(ds.pressure_kpa ?? 101.3)}:${Boolean(ds.fire) || Number(ds.fire_level ?? 0) > 0.02}:${Boolean(ds.breached) || Number(ds.breach_rate ?? 0) > 0.02}:${Boolean(ds.hatch_sealed)}:${Boolean(ds.dc_team) || Boolean(ds.dc_present)}`;
+    }).join("|");
+    if (sig === this._lastDeckSig) return;
+    this._lastDeckSig = sig;
     this._svg.replaceChildren();
     // Outer tapered hull silhouette
     this._svg.appendChild(svgEl("polygon", {

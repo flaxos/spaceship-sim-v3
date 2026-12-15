@@ -128,6 +128,7 @@ export function createTacticalWatch(client, pageSeat, shell) {
   }
 
   document.addEventListener("keydown", (ev) => {
+    if (document.querySelector("dialog[open]")) return;
     if (focused && ev.key === "Escape" && !ev.defaultPrevented) toggleFocus();
   });
 

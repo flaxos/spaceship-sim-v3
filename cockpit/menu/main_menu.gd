@@ -157,6 +157,20 @@ var _pu_local_tokens: Dictionary = {}
 var _pu_admin_token := ""
 var _pu_selected_role := "captain"
 var _pu_probe_http: HTTPRequest
+var _pu_worker_thread: Thread
+var _pu_worker_busy := false
+var _pu_last_online := false
+var _pu_probed_once := false
+var _pu_offline_warned := false
+var _pu_loaded_initial := false
+var _pu_url_dirty := false
+var _pu_ship_dirty := false
+var _pu_tok_dirty := false
+var _diff_row: HBoxContainer
+var _crew_row: HBoxContainer
+var _drydock_btn: Button
+var _rep_box: HBoxContainer
+var _qs_btn: Button
 var _scenario_scroll: ScrollContainer
 var _scenario_list_box: VBoxContainer
 var _optional_box: VBoxContainer
@@ -173,6 +187,33 @@ var _backdrop_cam: Camera3D
 var _backdrop_ship_pivot: Node3D
 var _backdrop_station_drum: Node3D
 var _backdrop_time := 0.0
+
+
+func _exit_tree() -> void:
+	if _pu_worker_thread != null and _pu_worker_thread.is_started():
+		_pu_worker_thread.wait_to_finish()
+
+
+func _multi_emit_connect() -> void:
+	var host := _host_edit.text.strip_edges() if _host_edit != null else ""
+	var port_txt := _port_edit.text.strip_edges() if _port_edit != null else ""
+	if host.is_empty():
+		set_launch_status("Enter a Host IP or hostname to join.", true)
+		return
+	if not port_txt.is_valid_int():
+		set_launch_status("TCP Port must be an integer between 1 and 65535.", true)
+		return
+	var port_v := int(port_txt)
+	if port_v < 1 or port_v > 65535:
+		set_launch_status("TCP Port must be between 1 and 65535.", true)
+		return
+	set_launch_status("Connecting to %s:%d as %s..." % [host, port_v, _station_val.to_upper()], false)
+	join_remote_requested.emit({
+		"host": host,
+		"port": port_v,
+		"token": _token_edit.text.strip_edges() if _token_edit != null else "",
+		"station": _station_val,
+	})
 
 
 func _ready() -> void:
@@ -278,14 +319,7 @@ func _ready() -> void:
 		st_r.add_child(stb)
 		_station_btns[skey] = stb
 	_set_multi_station("helm")
-	_multi_box.add_child(_mk_btn("JOIN REMOTE SQUADRON", func() -> void:
-		join_remote_requested.emit({
-			"host": _host_edit.text.strip_edges(),
-			"port": int(_port_edit.text.strip_edges()),
-			"token": _token_edit.text.strip_edges(),
-			"station": _station_val,
-		})
-	))
+	_multi_box.add_child(_mk_btn("JOIN REMOTE SQUADRON", func() -> void: _multi_emit_connect()))
 
 	# Shortcut to dedicated Persistent Universe tab
 	_multi_box.add_child(HSeparator.new())
@@ -314,10 +348,10 @@ func _ready() -> void:
 	_pu_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_pu_box.add_child(_pu_status_lbl)
 
-	var qs_btn := _mk_btn("START & ENTER LOCAL CERES UNIVERSE (4×)", func() -> void: _pu_quickstart_and_connect(), "helm_nav")
-	qs_btn.add_theme_color_override("font_color", Color("62f5a8"))
-	qs_btn.add_theme_font_size_override("font_size", 12)
-	_pu_box.add_child(qs_btn)
+	_qs_btn = _mk_btn("START & ENTER LOCAL CERES UNIVERSE (4×)", func() -> void: _pu_quickstart_and_connect(), "helm_nav")
+	_qs_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_qs_btn.add_theme_font_size_override("font_size", 12)
+	_pu_box.add_child(_qs_btn)
 
 	var pu_host_row := HBoxContainer.new()
 	pu_host_row.add_theme_constant_override("separation", 6)
@@ -346,11 +380,17 @@ func _ready() -> void:
 
 	_pu_url_edit = _mk_input(_pu_box, "SERVER URL:", "http://127.0.0.1:8770")
 	_pu_url_edit.name = "PersistentUrlEdit"
+	_pu_url_edit.text_changed.connect(func(_t: String) -> void:
+		_pu_url_dirty = true
+		_pu_offline_warned = false
+	)
 	_pu_tok_edit = _mk_input(_pu_box, "ACCOUNT TOKEN:", "")
 	_pu_tok_edit.name = "PersistentTokenEdit"
 	_pu_tok_edit.secret = true
+	_pu_tok_edit.text_changed.connect(func(_t: String) -> void: _pu_tok_dirty = true)
 	_pu_ship_edit = _mk_input(_pu_box, "SHIP ID:", "hesper_01")
 	_pu_ship_edit.name = "PersistentShipEdit"
+	_pu_ship_edit.text_changed.connect(func(_t: String) -> void: _pu_ship_dirty = true)
 
 	var conn_pu_btn := _mk_btn("CONNECT PERSISTENT UNIVERSE", func() -> void: _pu_emit_connect())
 	conn_pu_btn.add_theme_color_override("font_color", Color("8de4dd"))
@@ -387,34 +427,35 @@ func _ready() -> void:
 	_outfit_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	right_v.add_child(_outfit_lbl)
 
-	var diff_r := HBoxContainer.new()
-	diff_r.add_theme_constant_override("separation", 6)
-	right_v.add_child(diff_r)
+	_diff_row = HBoxContainer.new()
+	_diff_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(_diff_row)
 	var dl := Label.new()
 	dl.text = "DIFFICULTY:"
-	diff_r.add_child(dl)
+	_diff_row.add_child(dl)
 	for dp in [["ROOKIE", "rookie"], ["SPACER", "spacer"], ["HARDCORE", "belter_hardcore"]]:
 		var dkey := str(dp[1])
 		var db := _mk_btn(str(dp[0]), func() -> void: _set_difficulty(dkey))
-		diff_r.add_child(db)
+		_diff_row.add_child(db)
 		_diff_btns[dkey] = db
 
-	var crew_r := HBoxContainer.new()
-	crew_r.add_theme_constant_override("separation", 6)
-	right_v.add_child(crew_r)
+	_crew_row = HBoxContainer.new()
+	_crew_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(_crew_row)
 	var cl := Label.new()
 	cl.text = "CREW MODE:"
-	crew_r.add_child(cl)
+	_crew_row.add_child(cl)
 	for cp in [["SOLO (ALL SEATS)", false], ["MULTI-CREW (1 SEAT)", true]]:
 		var cval: bool = cp[1]
 		var cb := _mk_btn(str(cp[0]), func() -> void: _set_crew_mode(cval))
-		crew_r.add_child(cb)
+		_crew_row.add_child(cb)
 		_crew_btns[cval] = cb
 
 	var tools_r := HBoxContainer.new()
 	tools_r.add_theme_constant_override("separation", 6)
 	right_v.add_child(tools_r)
-	tools_r.add_child(_mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull"))
+	_drydock_btn = _mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull")
+	tools_r.add_child(_drydock_btn)
 	_reset_outfit_btn = _mk_btn("DEFAULT HULL", func() -> void:
 		_custom_outfit = false
 		_selected_loadout = "standard"
@@ -427,14 +468,14 @@ func _ready() -> void:
 	tools_r.add_child(_mk_btn("SETTINGS", func() -> void: open_subpanel("settings"), "settings_gear"))
 	tools_r.add_child(_mk_btn("QUIT", func() -> void: quit_requested.emit()))
 
-	var rep_box := HBoxContainer.new()
-	rep_box.add_theme_constant_override("separation", 6)
-	right_v.add_child(rep_box)
+	_rep_box = HBoxContainer.new()
+	_rep_box.add_theme_constant_override("separation", 6)
+	right_v.add_child(_rep_box)
 	_replay_edit = LineEdit.new()
 	_replay_edit.placeholder_text = "Path to a saved flight recording"
 	_replay_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rep_box.add_child(_replay_edit)
-	rep_box.add_child(_mk_btn("REPLAY", func() -> void:
+	_rep_box.add_child(_replay_edit)
+	_rep_box.add_child(_mk_btn("REPLAY", func() -> void:
 		var rp := _replay_edit.text.strip_edges()
 		if not rp.is_empty():
 			replay_requested.emit(rp)
@@ -725,10 +766,16 @@ func trigger_launch() -> void:
 	if _launching:
 		return
 	if _active_tab == "persistent":
-		if _pu_tok_edit != null and not _pu_tok_edit.text.strip_edges().is_empty():
+		var url := _pu_url_edit.text.strip_edges() if _pu_url_edit != null else "http://127.0.0.1:8770"
+		if _pu_is_local_url(url) and not _pu_last_online:
+			_pu_quickstart_and_connect()
+		elif _pu_tok_edit != null and not _pu_tok_edit.text.strip_edges().is_empty():
 			_pu_emit_connect()
 		else:
 			_pu_quickstart_and_connect()
+		return
+	if _active_tab == "multiplayer":
+		_multi_emit_connect()
 		return
 	var cfg := build_launch_config()
 	set_launching(true)
@@ -742,8 +789,12 @@ func set_launching(busy: bool) -> void:
 		_launch_btn.disabled = busy
 		if busy:
 			_launch_btn.text = "LAUNCHING…"
+		elif _active_tab == "persistent":
+			_launch_btn.text = "ENTER PERSISTENT UNIVERSE"
+		elif _active_tab == "multiplayer":
+			_launch_btn.text = "JOIN REMOTE SQUADRON"
 		else:
-			_launch_btn.text = "ENTER PERSISTENT UNIVERSE" if _active_tab == "persistent" else "LAUNCH SORTIE"
+			_launch_btn.text = "LAUNCH SORTIE"
 
 
 func set_launch_status(msg: String, is_error: bool = false) -> void:
@@ -779,6 +830,7 @@ func select_tab(tab: String) -> void:
 	_scenario_btns.clear()
 	_scenario_btn_map.clear()
 	var show_scenarios := _active_tab in ["campaign", "skirmish"]
+	var show_sortie_cfg := not (_active_tab in ["persistent", "multiplayer"])
 	if _scenario_scroll != null:
 		_scenario_scroll.visible = show_scenarios
 	_scenario_list_box.visible = show_scenarios
@@ -786,11 +838,21 @@ func select_tab(tab: String) -> void:
 	_multi_box.visible = (_active_tab == "multiplayer")
 	if _pu_box != null:
 		_pu_box.visible = (_active_tab == "persistent")
+	for ctrl in [_diff_row, _crew_row, _drydock_btn, _rep_box, _outfit_lbl]:
+		if ctrl != null:
+			(ctrl as Control).visible = show_sortie_cfg
+	if _reset_outfit_btn != null:
+		_reset_outfit_btn.visible = show_sortie_cfg and _custom_outfit
 	if _active_tab == "persistent":
 		_pu_load_saved_and_local_tokens()
 		probe_persistent_server()
 	if _launch_btn != null and not _launching:
-		_launch_btn.text = "ENTER PERSISTENT UNIVERSE" if _active_tab == "persistent" else "LAUNCH SORTIE"
+		if _active_tab == "persistent":
+			_launch_btn.text = "ENTER PERSISTENT UNIVERSE"
+		elif _active_tab == "multiplayer":
+			_launch_btn.text = "JOIN REMOTE SQUADRON"
+		else:
+			_launch_btn.text = "LAUNCH SORTIE"
 
 	if _active_tab == "campaign":
 		_selected_scenario = "campaign_m01"
@@ -953,6 +1015,8 @@ func _refresh_summary() -> void:
 	if _detail_lbl != null:
 		if _active_tab == "persistent":
 			_detail_lbl.text = "PERSISTENT UNIVERSE · DAWN CERES SECTOR\nReal-time orbital server (Ceres Low Depot 700 km ↔ Ceres High Depot 1,000 km).\n\nClick START & ENTER LOCAL CERES UNIVERSE to auto-create and start a detached background server on 127.0.0.1:8770, or enter a friend's Server URL & Account Token.\n\nClosing Godot leaves your persistent universe running unattended."
+		elif _active_tab == "multiplayer":
+			_detail_lbl.text = "MULTIPLAYER SQUADRON / DEDICATED BRIDGE\nConnect to a running multiplayer session by entering Host IP, TCP Port, optional Join Token, and picking your bridge station on the left."
 		else:
 			var crew_txt := "Multi-crew · one seat" if _crew_mode else "Solo · all seats"
 			var lines := PackedStringArray([_mission_name(), ReadoutLabels.text(_selected_difficulty) + "  ·  " + crew_txt])
@@ -961,14 +1025,16 @@ func _refresh_summary() -> void:
 			if not compat_note.is_empty():
 				lines.append(compat_note)
 			_detail_lbl.text = "\n".join(lines)
+	var show_sortie_cfg := not (_active_tab in ["persistent", "multiplayer"])
 	if _outfit_lbl != null:
+		_outfit_lbl.visible = show_sortie_cfg
 		if _custom_outfit and compat_note.is_empty():
 			_outfit_lbl.text = "%s  ·  %s equipment" % [ReadoutLabels.text(_selected_hull), ReadoutLabels.text(_selected_loadout)]
 		else:
 			var def_fit := str(SCENARIO_DEFAULT_LOADOUT.get(_selected_scenario, "Standard equipment"))
 			_outfit_lbl.text = "%s  ·  %s" % [ReadoutLabels.text(_default_hull(_selected_scenario)), def_fit]
 	if _reset_outfit_btn != null:
-		_reset_outfit_btn.visible = _custom_outfit
+		_reset_outfit_btn.visible = show_sortie_cfg and _custom_outfit
 
 
 func open_subpanel(which: String) -> void:
@@ -988,17 +1054,23 @@ func _pu_connection_save_path() -> String:
 
 
 func _pu_load_saved_and_local_tokens() -> void:
+	# Skip overwriting edits when returning to the Persistent tab if already loaded once
+	if _pu_loaded_initial:
+		_pu_refresh_role_buttons()
+		return
+	_pu_loaded_initial = true
+
 	# 1. Load saved user connection settings if present
 	var save_p := _pu_connection_save_path()
 	if FileAccess.file_exists(save_p):
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_p))
 		if parsed is Dictionary:
 			var d: Dictionary = parsed
-			if _pu_url_edit != null and not str(d.get("server_url", "")).is_empty():
+			if _pu_url_edit != null and not _pu_url_dirty and not str(d.get("server_url", "")).is_empty():
 				_pu_url_edit.text = str(d.get("server_url"))
-			if _pu_ship_edit != null and not str(d.get("ship_id", "")).is_empty():
+			if _pu_ship_edit != null and not _pu_ship_dirty and not str(d.get("ship_id", "")).is_empty():
 				_pu_ship_edit.text = str(d.get("ship_id"))
-			if _pu_tok_edit != null and _pu_tok_edit.text.is_empty() and not str(d.get("account_token", "")).is_empty():
+			if _pu_tok_edit != null and not _pu_tok_dirty and _pu_tok_edit.text.is_empty() and not str(d.get("account_token", "")).is_empty():
 				_pu_tok_edit.text = str(d.get("account_token"))
 			if not str(d.get("admin_token", "")).is_empty():
 				_pu_admin_token = str(d.get("admin_token"))
@@ -1016,7 +1088,7 @@ func _pu_load_saved_and_local_tokens() -> void:
 				_pu_local_tokens = (raw as Dictionary).get("accounts", {})
 				if _pu_local_tokens.has("admin"):
 					_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
-				if _pu_tok_edit != null and _pu_tok_edit.text.is_empty():
+				if _pu_tok_edit != null and not _pu_tok_dirty and _pu_tok_edit.text.is_empty():
 					_pu_select_local_role("captain")
 				break
 	_pu_refresh_role_buttons()
@@ -1035,6 +1107,7 @@ func _pu_select_local_role(role_key: String) -> void:
 	if _pu_local_tokens.has(role_key) and _pu_tok_edit != null:
 		var acc: Dictionary = _pu_local_tokens[role_key]
 		_pu_tok_edit.text = str(acc.get("token", ""))
+		_pu_tok_dirty = false
 	_pu_refresh_role_buttons()
 
 
@@ -1052,14 +1125,22 @@ func _pu_save_connection() -> void:
 		f.close()
 
 
-func _pu_emit_connect() -> void:
+func _pu_emit_connect(force_offline: bool = false) -> void:
 	_pu_save_connection()
 	var url := _pu_url_edit.text.strip_edges() if _pu_url_edit != null else "http://127.0.0.1:8770"
 	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 	var ship := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "hesper_01"
+	if not (url.begins_with("http://") or url.begins_with("https://")):
+		set_launch_status("Server URL must start with http:// or https://", true)
+		return
 	if tok.is_empty():
 		set_launch_status("Paste an Account Token or click START & ENTER LOCAL CERES UNIVERSE.", true)
 		return
+	if _pu_probed_once and not _pu_last_online and not force_offline and not _pu_offline_warned:
+		_pu_offline_warned = true
+		set_launch_status("Server is currently offline at %s — click START & ENTER LOCAL CERES UNIVERSE, or click CONNECT again to connect anyway." % url, true)
+		return
+	_pu_offline_warned = false
 	join_persistent_requested.emit({
 		"server_url": url,
 		"account_token": tok,
@@ -1073,17 +1154,114 @@ func _pu_is_local_url(url: String) -> bool:
 	return u.begins_with("http://127.0.0.1") or u.begins_with("http://localhost") or u.begins_with("http://[::1]")
 
 
-func _pu_discover_live_tokens(url: String) -> Dictionary:
-	if not _pu_is_local_url(url):
-		return {}
+func _start_pu_worker(action: String, cli_args: PackedStringArray, ctx: Dictionary = {}) -> void:
+	if _pu_worker_busy:
+		set_launch_status("Persistent Universe operation already in progress...", false)
+		return
+	if _pu_worker_thread != null and _pu_worker_thread.is_started():
+		_pu_worker_thread.wait_to_finish()
+	_pu_worker_busy = true
 	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
-	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['discover', '--url', sys.argv[2]]))"
-	var output := []
-	var rc := OS.execute("python3", PackedStringArray(["-c", py_code, repo_root, url]), output, true)
-	if rc != 0:
-		return {}
-	var parsed: Variant = JSON.parse_string("\n".join(output).strip_edges())
-	return parsed if parsed is Dictionary else {}
+	var args_arr := Array(cli_args)
+	_pu_worker_thread = Thread.new()
+	_pu_worker_thread.start(func() -> void:
+		var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(sys.argv[2:]))"
+		var argv := PackedStringArray(["-c", py_code, repo_root])
+		for a in args_arr:
+			argv.push_back(str(a))
+		var output := []
+		var rc := OS.execute("python3", argv, output, true)
+		var raw_out := "\n".join(output).strip_edges()
+		var parsed: Variant = JSON.parse_string(raw_out)
+		call_deferred("_on_pu_worker_finished", action, rc, parsed, ctx)
+	)
+
+
+func _on_pu_worker_finished(action: String, rc: int, parsed: Variant, ctx: Dictionary) -> void:
+	_pu_worker_busy = false
+	if _pu_worker_thread != null and _pu_worker_thread.is_started():
+		_pu_worker_thread.wait_to_finish()
+	if not is_inside_tree():
+		return
+	var d: Dictionary = parsed if parsed is Dictionary else {}
+	if action == "discover":
+		var url := str(ctx.get("url", ""))
+		if _pu_url_edit != null and _pu_url_edit.text.strip_edges().trim_suffix("/") != url.trim_suffix("/"):
+			return
+		var lc := str(d.get("lifecycle", str(ctx.get("lifecycle", "UNKNOWN"))))
+		var rdy := bool(d.get("ready", ctx.get("ready", false)))
+		if rc == 0 and bool(d.get("matched", false)):
+			_pu_local_tokens = d.get("accounts", {})
+			if _pu_local_tokens.has("admin"):
+				_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
+			if _pu_ship_edit != null and not _pu_ship_dirty and not str(d.get("ship_id", "")).is_empty():
+				_pu_ship_edit.text = str(d.get("ship_id"))
+			if not _pu_tok_dirty:
+				var role_pick := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
+				_pu_select_local_role(role_pick)
+			_pu_save_connection()
+			if _pu_status_lbl != null:
+				var tok_name := str(d.get("tokens_path", "ceres_tokens.json")).get_file()
+				_pu_status_lbl.text = (
+					"SERVER STATUS: ONLINE · %s · CREDENTIALS VERIFIED (%s)" % [lc, tok_name]
+					if rdy else
+					"SERVER STATUS: ONLINE · %s (Recovery required · credentials verified)" % lc
+				)
+				_pu_status_lbl.add_theme_color_override("font_color", Color("62f5a8") if rdy else Color("ff8066"))
+		elif _pu_status_lbl != null and bool(d.get("online", false)):
+			_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s — Token mismatch! Paste matching Account Token for this server." % lc
+			_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+	elif action == "quickstart":
+		if _qs_btn != null:
+			_qs_btn.disabled = false
+		if rc != 0 or not bool(d.get("ok", false)):
+			var msg := str(d.get("message", d.get("reason", "Could not start local Persistent Universe (rc=%d)" % rc))) if not d.is_empty() else ("Could not start local Persistent Universe (rc=%d)" % rc)
+			set_launch_status(msg, true)
+			return
+		_pu_last_online = true
+		_pu_probed_once = true
+		_pu_offline_warned = false
+		if _pu_url_edit != null:
+			_pu_url_edit.text = str(d.get("server_url", "http://127.0.0.1:8770"))
+			_pu_url_dirty = false
+		if _pu_ship_edit != null:
+			_pu_ship_edit.text = str(d.get("ship_id", "hesper_01"))
+			_pu_ship_dirty = false
+		_pu_local_tokens = d.get("accounts", {})
+		if _pu_local_tokens.has("admin"):
+			_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
+		var rk := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
+		_pu_select_local_role(rk)
+		var reused_txt := "Connected to running Ceres server" if bool(d.get("already_running", false)) else "Started local Ceres server"
+		set_launch_status("%s! Credentials verified — entering as %s..." % [reused_txt, rk.to_upper()], false)
+		_pu_emit_connect(true)
+	elif action == "stop":
+		_pu_last_online = false
+		if not d.is_empty() and not bool(d.get("stopped", false)):
+			set_launch_status("No quickstart PID found — if you started the server in a terminal, press Ctrl+C there.", false)
+		else:
+			set_launch_status("Sent clean shutdown (SIGTERM) to local Persistent Universe server.", false)
+		probe_persistent_server()
+	elif action == "open_web":
+		var url := str(ctx.get("url", "http://127.0.0.1:8770"))
+		var ship := str(ctx.get("ship", "hesper_01"))
+		var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
+		if rc == 0 and bool(d.get("matched", false)):
+			_pu_local_tokens = d.get("accounts", {})
+			if _pu_local_tokens.has("admin"):
+				_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
+			var rk := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
+			_pu_select_local_role(rk)
+			tok = _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else tok
+			_pu_save_connection()
+		var full := url + "/universe"
+		if not tok.is_empty():
+			var frag := "token=%s&ship=%s" % [tok.uri_encode(), ship.uri_encode()]
+			if not _pu_admin_token.is_empty():
+				frag += "&admin_token=%s" % _pu_admin_token.uri_encode()
+			full = "%s/universe#%s" % [url, frag]
+		OS.shell_open(full)
+		set_launch_status("Opened Web Station in browser (%s/universe) with verified credentials" % url, false)
 
 
 func probe_persistent_server() -> void:
@@ -1094,40 +1272,6 @@ func probe_persistent_server() -> void:
 		return
 	if _pu_status_lbl != null:
 		_pu_status_lbl.text = "SERVER STATUS: Probing %s..." % url
-	# For local loopback servers, live-verify which local ceres_tokens.json matches the running DB (ZERO 401!)
-	if _pu_is_local_url(url):
-		var disc := _pu_discover_live_tokens(url)
-		if bool(disc.get("ok", false)):
-			if not bool(disc.get("online", false)):
-				if _pu_status_lbl != null:
-					_pu_status_lbl.text = "SERVER STATUS: OFFLINE — Click START & ENTER LOCAL CERES UNIVERSE"
-					_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
-				return
-			var lc := str(disc.get("lifecycle", "UNKNOWN"))
-			var rdy := bool(disc.get("ready", false))
-			if bool(disc.get("matched", false)):
-				_pu_local_tokens = disc.get("accounts", {})
-				if _pu_local_tokens.has("admin"):
-					_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
-				if _pu_ship_edit != null and not str(disc.get("ship_id", "")).is_empty():
-					_pu_ship_edit.text = str(disc.get("ship_id"))
-				var role_pick := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
-				_pu_select_local_role(role_pick)
-				_pu_save_connection()
-				if _pu_status_lbl != null:
-					var tok_name := str(disc.get("tokens_path", "ceres_tokens.json")).get_file()
-					_pu_status_lbl.text = (
-						"SERVER STATUS: ONLINE · %s · CREDENTIALS VERIFIED (%s)" % [lc, tok_name]
-						if rdy else
-						"SERVER STATUS: ONLINE · %s (Recovery required · credentials verified)" % lc
-					)
-					_pu_status_lbl.add_theme_color_override("font_color", Color("62f5a8") if rdy else Color("ff8066"))
-				return
-			else:
-				if _pu_status_lbl != null:
-					_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s — Token mismatch! Paste matching Account Token for this server." % lc
-					_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
-				return
 	_pu_probe_http.cancel_request()
 	_pu_probe_http.request(url + "/ready", PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1135,75 +1279,49 @@ func probe_persistent_server() -> void:
 func _on_pu_probe_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if _pu_status_lbl == null:
 		return
+	_pu_probed_once = true
 	if result != HTTPRequest.RESULT_SUCCESS:
+		_pu_last_online = false
 		_pu_status_lbl.text = "SERVER STATUS: OFFLINE — Click START & ENTER LOCAL CERES UNIVERSE"
 		_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
 		return
+	_pu_last_online = true
+	_pu_offline_warned = false
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 	var d: Dictionary = parsed if parsed is Dictionary else {}
 	var lc := str(d.get("lifecycle", "UNKNOWN"))
-	if response_code == 200 and bool(d.get("ready", false)):
+	var rdy := response_code == 200 and bool(d.get("ready", false))
+	if rdy:
 		_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s (Ready to connect!)" % lc
 		_pu_status_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	else:
 		_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s (Needs admin recovery or resume)" % lc
 		_pu_status_lbl.add_theme_color_override("font_color", Color("ff8066"))
+	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else ""
+	if _pu_is_local_url(url) and not _pu_worker_busy:
+		_start_pu_worker("discover", PackedStringArray(["discover", "--url", url]), {"url": url, "lifecycle": lc, "ready": rdy})
 
 
 func _pu_quickstart_and_connect() -> void:
-	set_launch_status("Starting detached local Dawn Ceres Persistent Universe...", false)
-	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
-	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['quickstart', '--port', '8770', '--rate', '4']))"
-	var output := []
-	var rc := OS.execute("python3", PackedStringArray(["-c", py_code, repo_root]), output, true)
-	var raw_out := "\n".join(output).strip_edges()
-	var parsed: Variant = JSON.parse_string(raw_out)
-	if rc != 0 or not (parsed is Dictionary) or not bool((parsed as Dictionary).get("ok", false)):
-		var msg := str((parsed as Dictionary).get("message", (parsed as Dictionary).get("reason", "rc=%d" % rc))) if parsed is Dictionary else ("Could not start local Persistent Universe (rc=%d)" % rc)
-		set_launch_status(msg, true)
+	if _pu_worker_busy:
 		return
-	var info: Dictionary = parsed
-	if _pu_url_edit != null:
-		_pu_url_edit.text = str(info.get("server_url", "http://127.0.0.1:8770"))
-	if _pu_ship_edit != null:
-		_pu_ship_edit.text = str(info.get("ship_id", "hesper_01"))
-	_pu_local_tokens = info.get("accounts", {})
-	if _pu_local_tokens.has("admin"):
-		_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
-	_pu_select_local_role("captain")
-	var reused_txt := "Connected to running Ceres server" if bool(info.get("already_running", false)) else "Started local Ceres server"
-	set_launch_status("%s! Credentials verified — entering as Captain..." % reused_txt, false)
-	_pu_emit_connect()
+	if _qs_btn != null:
+		_qs_btn.disabled = true
+	set_launch_status("Starting detached local Dawn Ceres Persistent Universe...", false)
+	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--port", "8770", "--rate", "4"]))
 
 
 func _pu_stop_local_server() -> void:
-	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
-	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['stop']))"
-	var output := []
-	OS.execute("python3", PackedStringArray(["-c", py_code, repo_root]), output, true)
-	var parsed: Variant = JSON.parse_string("\n".join(output).strip_edges())
-	if parsed is Dictionary and not bool((parsed as Dictionary).get("stopped", false)):
-		set_launch_status("No quickstart PID found — if you started the server in a terminal, press Ctrl+C there.", false)
-	else:
-		set_launch_status("Sent clean shutdown (SIGTERM) to local Persistent Universe server.", false)
-	probe_persistent_server()
+	_start_pu_worker("stop", PackedStringArray(["stop"]))
 
 
 func _pu_open_web_station() -> void:
 	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else "http://127.0.0.1:8770"
-	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 	var ship := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "hesper_01"
-	# Refresh live-verified local tokens right before opening browser so Web UI NEVER gets a stale 401 token!
-	if _pu_is_local_url(url):
-		var disc := _pu_discover_live_tokens(url)
-		if bool(disc.get("matched", false)):
-			_pu_local_tokens = disc.get("accounts", {})
-			if _pu_local_tokens.has("admin"):
-				_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
-			var rk := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
-			_pu_select_local_role(rk)
-			tok = _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else tok
-			_pu_save_connection()
+	if _pu_is_local_url(url) and not _pu_worker_busy:
+		_start_pu_worker("open_web", PackedStringArray(["discover", "--url", url]), {"url": url, "ship": ship})
+		return
+	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 	var full := url + "/universe"
 	if not tok.is_empty():
 		var frag := "token=%s&ship=%s" % [tok.uri_encode(), ship.uri_encode()]

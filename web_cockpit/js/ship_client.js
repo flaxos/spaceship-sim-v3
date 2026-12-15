@@ -132,6 +132,7 @@ export class ShipClient extends EventTarget {
     this._reconnectDelay = 400;
     this._reconnectTimer = null;
     this._hbTimer = null;
+    this._authBlocked = false;
     this.hz = 15;
   }
 
@@ -170,9 +171,10 @@ export class ShipClient extends EventTarget {
 
   setToken(token, { sessionOnly = false } = {}) {
     this.token = String(token || "").trim();
+    this._authBlocked = false;
     if (this.token) {
       sessionStorage.setItem(STORAGE_TOKEN, this.token);
-      if (!sessionOnly || !localStorage.getItem(STORAGE_TOKEN)) {
+      if (!sessionOnly) {
         localStorage.setItem(STORAGE_TOKEN, this.token);
       }
     } else {
@@ -252,7 +254,7 @@ export class ShipClient extends EventTarget {
     return true;
   }
 
-  selectShip(shipId) {
+  async selectShip(shipId) {
     if (!shipId || shipId === this.activeShipId) return;
     const prev = this.activeShipId;
     this.activeShipId = shipId;
@@ -265,6 +267,15 @@ export class ShipClient extends EventTarget {
       this._subscribeActive();
     }
     this.dispatchEvent(new CustomEvent("ship-changed", { detail: shipId }));
+    if (this.token) {
+      const snapRes = await this.apiFetch(`/api/v1/ships/${encodeURIComponent(shipId)}/snapshot`);
+      if (snapRes.ok && snapRes.data && this.activeShipId === shipId) {
+        this.state = snapRes.data;
+        if (snapRes.data.epoch) this.epoch = snapRes.data.epoch;
+        this._syncAlertClass();
+        this.dispatchEvent(new CustomEvent("state", { detail: this.state }));
+      }
+    }
   }
 
   _stopHeartbeat() {
@@ -350,7 +361,9 @@ export class ShipClient extends EventTarget {
         this._subscribeActive();
       } else if (msg.type === "auth_error") {
         this.connected = false;
+        this._authBlocked = true;
         this._stopHeartbeat();
+        try { ws.close(); } catch {}
         this.dispatchEvent(new CustomEvent("connection", { detail: false }));
         this.dispatchEvent(new CustomEvent("auth-needed"));
       } else if (msg.type === "sim_link" && (!this.activeShipId || msg.ship_id === this.activeShipId)) {
@@ -440,10 +453,17 @@ export class ShipClient extends EventTarget {
       }
     });
 
-    ws.addEventListener("close", () => {
+    ws.addEventListener("close", (ev) => {
       if (this.ws !== ws) return;
       this._stopHeartbeat();
       this._markDisconnected();
+      if (ev?.code === 4401 || this._authBlocked) {
+        this._authBlocked = true;
+        this.token = "";
+        sessionStorage.removeItem(STORAGE_TOKEN);
+        this.dispatchEvent(new CustomEvent("auth-needed"));
+        return;
+      }
       if (this.token) {
         this._reconnectTimer = setTimeout(() => {
           this._reconnectDelay = Math.min(4000, this._reconnectDelay * 1.5);

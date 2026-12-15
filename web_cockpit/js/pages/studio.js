@@ -279,15 +279,18 @@ function buildWidgetBody(w) {
   }
   if (w.kind === "radar") {
     const r = document.createElement("expanse-radar-plot");
-    r.addEventListener("pin-drop", (ev) => {
+    r.addEventListener("pin-drop", async (ev) => {
       const d = ev.detail || {};
-      client.sendAction("cic_pin", {
+      const res = await client.sendAction("cic_pin", {
         action: "add",
         kind: d.kind || "WAYPOINT",
         target_id: d.target_id || undefined,
         position_m: d.position_m || undefined,
-        label: d.label || undefined,
+        label: d.label ? String(d.label).slice(0, 24) : undefined,
       });
+      if (!res?.ok || (res.ack && res.ack.status !== "accepted")) {
+        shell.showToast(`Pin: ${res?.ack?.reason || res?.error || "denied"}`, "err");
+      }
     });
     return { node: r, update: (s) => r.updateSnapshot(s) };
   }
@@ -367,17 +370,24 @@ function buildWidgetBody(w) {
         ammoLine.textContent = `MISSILES ${ordN} · TORPS ${torpN} · PDC ${pdcN} rds (${capMj.toFixed(1)} MJ) · CM ${Number(s.cm_ammo || 0)}`;
         const threats = Array.isArray(s.threats) ? s.threats : [];
         const prioId = String(s.pdc_priority_target || "");
-        threatList.replaceChildren(...(threats.length ? threats.slice(0, 4).map((t) => {
-          const tid = String(t.id || "");
-          const isPrio = prioId && prioId === tid;
-          return el("button", {
-            type: "button",
-            className: `btn ${isPrio ? "amber" : "danger"}`,
-            "data-threat-priority": tid,
-            textContent: `${isPrio ? "★ " : "⚠ "}${String(t.kind || "SALVO").toUpperCase()} ${Number(t.tti_s || 0).toFixed(1)}s`,
-            onClick: () => client.sendAction("ops", { action: "pdc_priority", params: { target_id: tid } }),
-          });
-        }) : [el("span", { className: "pill ok", textContent: "NO INCOMING THREATS" })]));
+        const thSig = JSON.stringify([prioId, threats.slice(0, 4).map((t) => [t.id, t.kind, Number(t.tti_s || 0).toFixed(1)])]);
+        if (thSig !== ammoLine._lastThSig) {
+          ammoLine._lastThSig = thSig;
+          threatList.replaceChildren(...(threats.length ? threats.slice(0, 4).map((t) => {
+            const tid = String(t.id || "");
+            const isPrio = prioId && prioId === tid;
+            return el("button", {
+              type: "button",
+              className: `btn ${isPrio ? "amber" : "danger"}`,
+              "data-threat-priority": tid,
+              textContent: `${isPrio ? "★ " : "⚠ "}${String(t.kind || "SALVO").toUpperCase()} ${Number(t.tti_s || 0).toFixed(1)}s`,
+              onClick: async () => {
+                const res = await client.sendAction("ops", { action: "pdc_priority", params: { target_id: tid } });
+                if (!res?.ok || (res.ack && res.ack.status !== "accepted")) shell.showToast(`PDC Priority: ${res?.ack?.reason || res?.error || "denied"}`, "err");
+              },
+            });
+          }) : [el("span", { className: "pill ok", textContent: "NO INCOMING THREATS" })]));
+        }
       },
     };
   }
@@ -447,13 +457,17 @@ function buildWidgetBody(w) {
       })
     );
     const wrap = el("div", {}, ctrls, bar);
+    let lastStudioPinSig = "";
     return {
       node: wrap,
       update: (s) => {
         const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
+        const pSig = JSON.stringify(pins);
+        if (pSig === lastStudioPinSig) return;
+        lastStudioPinSig = pSig;
         bar.replaceChildren(...(pins.length ? pins.map((p) =>
           el("span", { className: `pin-chip ${String(p.kind || "WAYPOINT").toLowerCase()}` },
-            el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+            el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).slice(0, 24).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
             el("button", {
               type: "button",
               className: "pin-chip-del",
@@ -487,6 +501,7 @@ function buildWidgetBody(w) {
   }
   if (w.kind === "annunciator") {
     const grid = el("div", { className: "ann-grid" });
+    let lastAnnSig = "";
     return {
       node: grid,
       update: (s) => {
@@ -499,16 +514,23 @@ function buildWidgetBody(w) {
           ["RADIATOR", s.radiator_deployed === false ? "RETRACT" : "EXT", s.radiator_deployed === false ? "warn" : "ok"],
           ["ALERT", String(s.alert_condition || "GREEN"), s.alert_condition === "RED" ? "danger" : (s.alert_condition === "YELLOW" ? "warn" : "ok")],
         ];
+        const sig = JSON.stringify(lamps);
+        if (sig === lastAnnSig) return;
+        lastAnnSig = sig;
         grid.replaceChildren(...lamps.map(([k, v, cls]) => el("div", { className: `ann-lamp ${cls}`, textContent: `${k}: ${v}` })));
       },
     };
   }
   if (w.kind === "ticker") {
     const box = el("div", { className: "term-log", style: "block-size:180px;" });
+    let lastTickSig = "";
     return {
       node: box,
       update: (s) => {
         const items = (s.alerts || []).slice(-12).reverse();
+        const sig = JSON.stringify(items.map((a) => [a.tick, a.acked, a.code, a.message || a.text || ""]));
+        if (sig === lastTickSig) return;
+        lastTickSig = sig;
         box.replaceChildren(...(items.length ? items.map((a) =>
           el("div", { className: `term-line ${a.acked ? "muted" : "cmd"}`, textContent: `${formatMissionClock(a.tick)} ${a.code || ""} ${a.message || a.text || ""}` })
         ) : [el("div", { className: "term-line muted", textContent: "TELEMETRY STREAM NOMINAL" })]));
@@ -586,24 +608,36 @@ function renderWallboard() {
       );
     }
 
+    const headEl = el("div", {
+      className: "panel-head",
+      draggable: editMode ? "true" : "false",
+      style: editMode ? "cursor:grab;" : "",
+    },
+      el("div", { className: "panel-title-wrap" },
+        el("h3", { className: "panel-title", textContent: editMode ? `⋮⋮ ${meta.title}` : meta.title }),
+        meta.tip ? createToggletip(meta.tip) : null
+      ),
+      el("div", { className: "btn-row" }, ...ctrlBtns)
+    );
+
     const tile = el("article", {
       className: `panel studio-tile ${meta.accent}`,
-      draggable: editMode ? "true" : "false",
     },
-      el("div", { className: "panel-head" },
-        el("div", { className: "panel-title-wrap" },
-          el("h3", { className: "panel-title", textContent: editMode ? `⋮⋮ ${meta.title}` : meta.title }),
-          meta.tip ? createToggletip(meta.tip) : null
-        ),
-        el("div", { className: "btn-row" }, ...ctrlBtns)
-      ),
+      headEl,
       built.node
     );
     tile.style.setProperty("--cols", String(w.cols || meta.defaultCols));
 
     if (editMode) {
-      tile.addEventListener("dragstart", () => { dragId = w.id; tile.classList.add("dragging"); });
-      tile.addEventListener("dragend", () => { dragId = null; tile.classList.remove("dragging"); });
+      headEl.addEventListener("dragstart", (ev) => {
+        dragId = w.id;
+        tile.classList.add("dragging");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("text/plain", w.id);
+        }
+      });
+      headEl.addEventListener("dragend", () => { dragId = null; tile.classList.remove("dragging"); });
       tile.addEventListener("dragover", (ev) => { ev.preventDefault(); tile.classList.add("drop-target"); });
       tile.addEventListener("dragleave", () => tile.classList.remove("drop-target"));
       tile.addEventListener("drop", (ev) => {

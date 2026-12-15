@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import uuid
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .auth import AuthService, Principal
 from .ephemeris import CelestialCatalogue
@@ -18,8 +18,10 @@ from .recovery import OutageRecoveryManager
 from .runtime import UniverseRuntime
 from .storage import UniverseStore
 from .wire_v4 import (
+    MAX_WIRE_V4_FRAME_BYTES,
     ScopedReplicationChannel,
     build_minimal_hello,
+    fit_v4_frame_budget,
     paginate_catalogue,
     paginate_trajectory_samples,
 )
@@ -35,8 +37,18 @@ WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_HTTP_BODY_BYTES = 256 * 1024
 
 
+def _ws_close_frame(code: int = 1000, reason: str = "") -> bytes:
+    payload = struct.pack("!H", int(code)) + str(reason)[:100].encode("utf-8")
+    n = len(payload)
+    return bytes([0x88, n]) + payload
+
+
 def _ws_encode_text(payload: dict[str, Any]) -> bytes:
-    data = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    msg = fit_v4_frame_budget(payload)
+    data = json.dumps(msg, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
+    if len(data) > MAX_WIRE_V4_FRAME_BYTES:
+        fallback = {"v": 4, "type": str(payload.get("type", "error")), "truncated": True, "reason": "frame_oversize"}
+        data = json.dumps(fallback, separators=(",", ":"), sort_keys=True).encode("utf-8")
     n = len(data)
     if n < 126:
         hdr = bytes([0x81, n])
@@ -50,20 +62,20 @@ def _ws_encode_text(payload: dict[str, Any]) -> bytes:
 async def _ws_read_frame(reader: asyncio.StreamReader, *, max_bytes: int = 65536) -> tuple[int, bytes] | None:
     try:
         hdr = await reader.readexactly(2)
-    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        b1, b2 = hdr[0], hdr[1]
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", await reader.readexactly(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", await reader.readexactly(8))[0]
+        if length > max_bytes:
+            return (0x8, b"oversize")
+        mask = await reader.readexactly(4) if masked else b""
+        payload = await reader.readexactly(length) if length else b""
+    except (asyncio.IncompleteReadError, ConnectionError, OSError, struct.error):
         return None
-    b1, b2 = hdr[0], hdr[1]
-    opcode = b1 & 0x0F
-    masked = bool(b2 & 0x80)
-    length = b2 & 0x7F
-    if length == 126:
-        length = struct.unpack("!H", await reader.readexactly(2))[0]
-    elif length == 127:
-        length = struct.unpack("!Q", await reader.readexactly(8))[0]
-    if length > max_bytes:
-        return (0x8, b"oversize")
-    mask = await reader.readexactly(4) if masked else b""
-    payload = await reader.readexactly(length) if length else b""
     if masked:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
     return opcode, payload
@@ -86,6 +98,7 @@ class PersistentApiGateway:
         autonomy_handler: Any | None = None,
         service_handler: Any | None = None,
         allowed_origins: set[str] | None = None,
+        on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
     ) -> None:
         self.runtime = runtime
         self.store = store
@@ -101,6 +114,7 @@ class PersistentApiGateway:
         self.autonomy_handler = autonomy_handler
         self.service_handler = service_handler
         self.allowed_origins = set(allowed_origins or ())
+        self.on_recovery_committed = on_recovery_committed
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
         self._ws_sessions: dict[str, dict[str, Any]] = {}
@@ -114,9 +128,12 @@ class PersistentApiGateway:
             channels: dict[str, ScopedReplicationChannel] = sess.get("channels", {})
             if ship_id == "*":
                 channels.clear()
+                sess["revoked"] = True
                 writer: asyncio.StreamWriter = sess["writer"]
                 try:
                     writer.write(_ws_encode_text({"v": 4, "type": "session_revoked", "reason": "credential_rotated"}))
+                    writer.write(_ws_close_frame(4401, "credential_rotated"))
+                    writer.close()
                 except Exception:
                     pass
                 self._ws_sessions.pop(wsid, None)
@@ -172,6 +189,14 @@ class PersistentApiGateway:
         hdr = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {content_type}\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "X-Frame-Options: SAMEORIGIN\r\n"
+            "Referrer-Policy: no-referrer\r\n"
+            "Cross-Origin-Resource-Policy: same-origin\r\n"
+            "Permissions-Policy: camera=(), geolocation=(), microphone=()\r\n"
+            "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self' ws: wss:; img-src 'self' data:; font-src 'self'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'self'\r\n"
             f"Content-Length: {len(body)}\r\n"
             f"Cache-Control: no-store\r\n"
             f"Connection: close\r\n\r\n"
@@ -179,9 +204,34 @@ class PersistentApiGateway:
         writer.write(hdr + body)
         await writer.drain()
 
-    async def _send_json(self, writer: asyncio.StreamWriter, status: int, payload: Any, reason: str = "OK") -> None:
-        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        await self._send_http(writer, status, reason, raw)
+    @staticmethod
+    def _status_reason(status: int, default: str = "OK") -> str:
+        return {
+            200: "OK",
+            400: "Bad Request",
+            401: "Unauthorized",
+            403: "Forbidden",
+            404: "Not Found",
+            405: "Method Not Allowed",
+            408: "Request Timeout",
+            409: "Conflict",
+            413: "Payload Too Large",
+            500: "Internal Server Error",
+            503: "Service Unavailable",
+        }.get(int(status), default)
+
+    async def _send_json(self, writer: asyncio.StreamWriter, status: int, payload: Any, reason: str | None = None) -> None:
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
+        await self._send_http(writer, status, reason or self._status_reason(status), raw)
+
+    @staticmethod
+    def _parse_int(val: Any, *, field: str = "value") -> tuple[int | None, str | None]:
+        if isinstance(val, bool):
+            return None, f"invalid_{field}"
+        try:
+            return int(val), None
+        except (TypeError, ValueError):
+            return None, f"invalid_{field}"
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -201,7 +251,7 @@ class PersistentApiGateway:
                 headers[k.strip().lower()] = v.strip()
 
         parsed = urlparse(raw_target)
-        path = parsed.path
+        path = unquote(parsed.path)
         query = parse_qs(parsed.query)
 
         # WebSocket upgrade check for /ws/v2/stream
@@ -209,15 +259,33 @@ class PersistentApiGateway:
             await self._handle_ws(reader, writer, headers)
             return
 
-        content_len = int(headers.get("content-length", "0") or "0")
-        if content_len > MAX_HTTP_BODY_BYTES:
-            await self._send_json(writer, 413, {"error": "payload_too_large"}, "Payload Too Large")
+        content_len_raw = headers.get("content-length", "0") or "0"
+        content_len, cl_err = self._parse_int(content_len_raw, field="content_length")
+        if cl_err or content_len is None or content_len < 0:
+            await self._send_json(writer, 400, {"error": "invalid_content_length"})
             writer.close()
             return
-        body = await reader.readexactly(content_len) if content_len > 0 else b""
+        if content_len > MAX_HTTP_BODY_BYTES:
+            await self._send_json(writer, 413, {"error": "payload_too_large"})
+            writer.close()
+            return
+        try:
+            body = await asyncio.wait_for(reader.readexactly(content_len), timeout=5.0) if content_len > 0 else b""
+        except Exception:
+            try:
+                await self._send_json(writer, 408, {"error": "request_body_timeout"})
+            except Exception:
+                pass
+            writer.close()
+            return
 
         try:
             await self._dispatch_http(writer, method.upper(), path, query, headers, body)
+        except Exception as exc:
+            try:
+                await self._send_json(writer, 500, {"error": "internal_server_error", "detail": str(exc)})
+            except Exception:
+                pass
         finally:
             try:
                 writer.close()
@@ -322,7 +390,10 @@ class PersistentApiGateway:
             return
 
         if method == "GET" and path == "/api/v2/catalogue/bodies":
-            page = int((query.get("page") or ["0"])[0])
+            page, err = self._parse_int((query.get("page") or ["0"])[0], field="page")
+            if err or page is None or page < 0:
+                await self._send_json(writer, 400, {"error": err or "invalid_page"})
+                return
             await self._send_json(writer, 200, paginate_catalogue(self.catalogue, page=page))
             return
 
@@ -362,7 +433,10 @@ class PersistentApiGateway:
                 return
 
             if method == "GET" and sub == ["events"]:
-                after_seq = int((query.get("after_seq") or ["0"])[0])
+                after_seq, err = self._parse_int((query.get("after_seq") or ["0"])[0], field="after_seq")
+                if err or after_seq is None or after_seq < 0:
+                    await self._send_json(writer, 400, {"error": err or "invalid_after_seq"})
+                    return
                 evs = [
                     e for e in self.runtime.events_log
                     if e.get("entity_id") == ship_id and int(e.get("event_seq", 0)) > after_seq
@@ -372,15 +446,23 @@ class PersistentApiGateway:
 
             if method == "POST" and sub == ["commands"]:
                 cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
-                cmd = dict(data.get("command") or data)
+                cmd_raw = data["command"] if "command" in data else data
+                if not isinstance(cmd_raw, dict):
+                    await self._send_json(writer, 400, {"error": "invalid_command_object"})
+                    return
+                cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
                 if kind in ("claim", "release", "arm", "input", "cut"):
-                    seat = str(cmd.get("seat", "helm")).lower()
+                    seat = "helm" if kind in ("arm", "input", "cut") else str(cmd.get("seat", "helm")).lower()
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
-                        await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat}, "Forbidden")
+                        await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
                         return
-                sess_id = str(data.get("session") or f"{principal.account_id}:http")
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                if raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:"):
+                    sess_id = raw_sess
+                else:
+                    sess_id = f"{principal.account_id}:{raw_sess}"
                 out = self.store.execute_durable_command(
                     self.runtime,
                     principal_id=principal.account_id,
@@ -392,12 +474,22 @@ class PersistentApiGateway:
                 await self._send_json(writer, code, out)
                 return
 
+            if method == "GET" and sub == ["grants"]:
+                res = self.auth.list_ship_grants(principal.account_id, ship_id)
+                await self._send_json(writer, 200 if res.get("ok") else 403, res)
+                return
+
             if method == "POST" and sub == ["grants"]:
                 res = self.auth.grant_ship_role(
                     principal.account_id, ship_id,
                     str(data.get("account_id", "")), str(data.get("role", "")),
                 )
-                await self._send_json(writer, 200 if res.get("ok") else 403, res)
+                if res.get("ok"):
+                    st_code = 200
+                else:
+                    rsn = str(res.get("reason", ""))
+                    st_code = 400 if rsn.startswith("invalid_role") else (404 if rsn == "target_not_member" else 403)
+                await self._send_json(writer, st_code, res)
                 return
 
             if method == "DELETE" and len(sub) == 2 and sub[0] == "grants":
@@ -406,11 +498,23 @@ class PersistentApiGateway:
                 return
 
             if method == "POST" and sub == ["plans"] and self.planner_handler is not None:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.planner_handler(ship_id=ship_id, principal_id=principal.account_id, request=data)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
 
             if method == "POST" and sub == ["services"] and self.service_handler is not None:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.service_handler.request_service(ship_id=ship_id, principal_id=principal.account_id, request=data)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
@@ -420,6 +524,12 @@ class PersistentApiGateway:
                     await self._send_json(writer, 200, self.autonomy_handler.get_standing_orders(ship_id))
                     return
                 if method == "PUT":
+                    if not self.auth.can_command_ship(principal.account_id, ship_id):
+                        await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                        return
+                    if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                        await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                        return
                     res = self.autonomy_handler.set_standing_orders(ship_id, principal.account_id, data)
                     await self._send_json(writer, 200 if res.get("ok") else 400, res)
                     return
@@ -429,31 +539,50 @@ class PersistentApiGateway:
             plan_id = parts[3]
             plan_ship = self.autonomy_handler.ship_for_plan(plan_id)
             if not plan_ship or not self.auth.can_view_ship(principal.account_id, plan_ship):
-                await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                await self._send_json(writer, 404, {"error": "not_visible"})
                 return
             sub = parts[4:]
             if method == "GET" and sub == ["trajectory"]:
-                page = int((query.get("page") or ["0"])[0])
+                page, err = self._parse_int((query.get("page") or ["0"])[0], field="page")
+                if err or page is None or page < 0:
+                    await self._send_json(writer, 400, {"error": err or "invalid_page"})
+                    return
                 samples = self.autonomy_handler.trajectory_samples(plan_id)
                 await self._send_json(writer, 200, paginate_trajectory_samples(plan_id, samples, page=page))
                 return
             if method == "POST" and sub == ["approve"]:
+                if not self.auth.can_command_ship(principal.account_id, plan_ship):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.autonomy_handler.approve_plan(plan_id, principal.account_id, data)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
             if method == "POST" and sub == ["actions"]:
+                if not self.auth.can_command_ship(principal.account_id, plan_ship):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.autonomy_handler.plan_action(plan_id, principal.account_id, data)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
 
         if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "services" and self.service_handler is not None:
-            await self._send_json(writer, 200, self.service_handler.station_services(parts[3]))
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            st_res = self.service_handler.station_services(parts[3])
+            await self._send_json(writer, 200 if st_res.get("ok") else 404, st_res)
             return
 
         # 4. Admin-only clock & outage recovery endpoints
         if path.startswith("/api/v2/admin/"):
             if not self.auth.is_admin(principal.account_id):
-                await self._send_json(writer, 403, {"error": "admin_required"}, "Forbidden")
+                await self._send_json(writer, 403, {"error": "admin_required"})
                 return
             if method == "POST" and path == "/api/v2/admin/clock":
                 action = str(data.get("action", "set_rate")).lower()
@@ -461,7 +590,6 @@ class PersistentApiGateway:
                     await self._send_json(
                         writer, 409,
                         {"ok": False, "error": "lifecycle_blocks_clock", "lifecycle": self.runtime.lifecycle},
-                        "Conflict",
                     )
                     return
                 if action == "pause":
@@ -471,15 +599,22 @@ class PersistentApiGateway:
                     ev = self.runtime.pause(principal_id=principal.account_id, reason=str(data.get("reason", "admin_pause")))
                     await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
                     return
-                rate_num = int(data.get("rate_num", 1))
-                rate_den = int(data.get("rate_den", 1))
+                rate_num, err_rn = self._parse_int(data.get("rate_num", 1), field="rate_num")
+                rate_den, err_rd = self._parse_int(data.get("rate_den", 1), field="rate_den")
+                if err_rn or err_rd or rate_num is None or rate_den is None:
+                    await self._send_json(writer, 400, {"ok": False, "error": err_rn or err_rd or "invalid_rate"})
+                    return
                 if action == "resume":
                     if self.runtime.lifecycle in ("PAUSED", "READY"):
-                        ev = self.runtime.resume(
-                            rate_num=rate_num,
-                            rate_den=rate_den,
-                            principal_id=principal.account_id,
-                        )
+                        try:
+                            ev = self.runtime.resume(
+                                rate_num=rate_num,
+                                rate_den=rate_den,
+                                principal_id=principal.account_id,
+                            )
+                        except (ValueError, RuntimeError) as exc:
+                            await self._send_json(writer, 400, {"ok": False, "error": str(exc), "reason": str(exc)})
+                            return
                         await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
                         return
                     res = self.runtime.set_shared_rate(rate_num, rate_den, principal_id=principal.account_id)
@@ -490,7 +625,11 @@ class PersistentApiGateway:
                     )
                     return
                 if self.runtime.lifecycle == "PAUSED" and rate_num > 0:
-                    ev = self.runtime.resume(rate_num=rate_num, rate_den=rate_den, principal_id=principal.account_id)
+                    try:
+                        ev = self.runtime.resume(rate_num=rate_num, rate_den=rate_den, principal_id=principal.account_id)
+                    except (ValueError, RuntimeError) as exc:
+                        await self._send_json(writer, 400, {"ok": False, "error": str(exc), "reason": str(exc)})
+                        return
                     await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
                     return
                 res = self.runtime.set_shared_rate(rate_num, rate_den, principal_id=principal.account_id)
@@ -500,51 +639,74 @@ class PersistentApiGateway:
                 await self._send_json(writer, 200, self.recovery_mgr.inspect_outage())
                 return
             if method == "POST" and path == "/api/v2/admin/recovery/preview":
+                if self.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING"):
+                    await self._send_json(writer, 409, {"ok": False, "reason": "recovery_not_required", "lifecycle": self.runtime.lifecycle})
+                    return
+                raw_dur = data.get("duration_ns")
+                dur_ns: int | None = None
+                if raw_dur is not None:
+                    dur_ns, err_d = self._parse_int(raw_dur, field="duration_ns")
+                    if err_d:
+                        await self._send_json(writer, 400, {"ok": False, "error": err_d, "reason": err_d})
+                        return
+                r_num, err_rn = self._parse_int(data.get("rate_num", 1), field="rate_num")
+                r_den, err_rd = self._parse_int(data.get("rate_den", 1), field="rate_den")
+                if err_rn or err_rd or r_num is None or r_den is None:
+                    await self._send_json(writer, 400, {"ok": False, "error": err_rn or err_rd or "invalid_rate"})
+                    return
                 res = self.recovery_mgr.preview(
                     mode=str(data.get("mode", "FREEZE")),
                     admin_principal_id=principal.account_id,
-                    duration_ns=data.get("duration_ns"),
-                    rate_num=int(data.get("rate_num", 1)),
-                    rate_den=int(data.get("rate_den", 1)),
+                    duration_ns=dur_ns,
+                    rate_num=r_num,
+                    rate_den=r_den,
                 )
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
             if method == "POST" and path == "/api/v2/admin/recovery/commit":
+                if self.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING"):
+                    await self._send_json(writer, 409, {"ok": False, "reason": "recovery_not_required", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.recovery_mgr.commit(str(data.get("preview_hash", "")), admin_principal_id=principal.account_id)
                 if res.get("ok"):
                     self.runtime = res["runtime"]
                     self.auth.runtime = self.runtime
+                    if self.on_recovery_committed is not None:
+                        self.on_recovery_committed(self.runtime)
                     res_out = {k: v for k, v in res.items() if k != "runtime"}
                     await self._send_json(writer, 200, res_out)
                 else:
                     await self._send_json(writer, 400, res)
                 return
             if method == "POST" and path == "/api/v2/admin/recovery/cancel":
+                if self.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING"):
+                    await self._send_json(writer, 409, {"ok": False, "reason": "recovery_not_required", "lifecycle": self.runtime.lifecycle})
+                    return
                 res = self.recovery_mgr.cancel(data.get("preview_hash"))
                 await self._send_json(writer, 200, res)
                 return
 
-        await self._send_json(writer, 404, {"error": "not_found"}, "Not Found")
+        await self._send_json(writer, 404, {"error": "not_found"})
 
     async def _serve_static(self, writer: asyncio.StreamWriter, path: str) -> None:
+        if ".." in path:
+            await self._send_json(writer, 403, {"error": "forbidden"})
+            return
         if path in ("/", "/universe"):
             target = WEB_ROOT / "universe.html"
             if not target.exists():
                 target = WEB_ROOT / "index.html"
-        elif path.startswith("/assets/icons/"):
+        elif path.startswith("/assets/icons/") or path.startswith("/icons/"):
             target = ICONS_DIR / Path(path).name
-        elif path.startswith("/assets/fonts/"):
+        elif path.startswith("/assets/fonts/") or path.startswith("/fonts/"):
             target = FONTS_DIR / Path(path).name
         else:
             rel = path.lstrip("/")
-            if ".." in rel:
-                await self._send_json(writer, 403, {"error": "forbidden"}, "Forbidden")
-                return
             target = WEB_ROOT / rel
             if not target.exists() and not rel.endswith(".html"):
                 target = WEB_ROOT / f"{rel}.html"
         if not target.exists() or not target.is_file():
-            await self._send_json(writer, 404, {"error": "not_found"}, "Not Found")
+            await self._send_json(writer, 404, {"error": "not_found"})
             return
         ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         await self._send_http(writer, 200, "OK", target.read_bytes(), content_type=ctype)
@@ -581,14 +743,31 @@ class PersistentApiGateway:
         ws_id = f"ws_{uuid.uuid4().hex[:8]}"
         principal: Principal | None = None
         channels: dict[str, ScopedReplicationChannel] = {}
+        ping_sent = False
         try:
             while True:
-                frame = await asyncio.wait_for(_ws_read_frame(reader), timeout=15.0)
+                try:
+                    frame = await asyncio.wait_for(_ws_read_frame(reader), timeout=15.0)
+                except asyncio.TimeoutError:
+                    if ping_sent or principal is None:
+                        break
+                    ping_sent = True
+                    writer.write(b"\x89\x00")
+                    await writer.drain()
+                    continue
+                ping_sent = False
                 if frame is None:
                     break
                 opcode, payload = frame
                 if opcode == 0x8:  # Close
+                    if payload == b"oversize":
+                        writer.write(_ws_close_frame(1009, "frame_too_large"))
+                    else:
+                        writer.write(_ws_close_frame(1000, ""))
+                    await writer.drain()
                     break
+                if opcode == 0xA:  # Pong
+                    continue
                 if opcode == 0x9:  # Ping
                     writer.write(b"\x8a\x00")
                     await writer.drain()
@@ -601,11 +780,16 @@ class PersistentApiGateway:
                     writer.write(_ws_encode_text({"v": 4, "type": "error", "reason": "invalid_json"}))
                     await writer.drain()
                     continue
+                if not isinstance(msg, dict):
+                    writer.write(_ws_encode_text({"v": 4, "type": "error", "reason": "invalid_json_object"}))
+                    await writer.drain()
+                    continue
                 mtype = str(msg.get("type", "")).lower()
                 if mtype == "auth":
                     principal = self.auth.authenticate_token(msg.get("token"))
                     if principal is None:
                         writer.write(_ws_encode_text({"v": 4, "type": "auth_error", "reason": "unauthorized"}))
+                        writer.write(_ws_close_frame(4401, "unauthorized"))
                         await writer.drain()
                         break
                     self._ws_sessions[ws_id] = {"writer": writer, "account_id": principal.account_id, "channels": channels}
@@ -617,8 +801,13 @@ class PersistentApiGateway:
                     await writer.drain()
                     continue
 
-                if principal is None:
-                    writer.write(_ws_encode_text({"v": 4, "type": "error", "reason": "auth_required"}))
+                if principal is None or ws_id not in self._ws_sessions or self._ws_sessions[ws_id].get("revoked"):
+                    reason = "session_revoked" if principal is not None else "auth_required"
+                    writer.write(_ws_encode_text({"v": 4, "type": "session_revoked" if principal is not None else "error", "reason": reason}))
+                    if principal is not None:
+                        writer.write(_ws_close_frame(4401, reason))
+                        await writer.drain()
+                        break
                     await writer.drain()
                     continue
 
@@ -638,10 +827,12 @@ class PersistentApiGateway:
                             writer.write(_ws_encode_text(out))
                         await writer.drain()
                 elif mtype == "poll":
+                    wrote = False
                     for sid, ch in list(channels.items()):
                         if not self.auth.can_view_ship(principal.account_id, sid):
                             channels.pop(sid, None)
                             writer.write(_ws_encode_text({"v": 4, "type": "subscription_revoked", "ship_id": sid, "reason": "not_visible"}))
+                            wrote = True
                             continue
                         sn = self.auth.scoped_snapshot(principal.account_id, sid)
                         if sn is not None:
@@ -649,9 +840,13 @@ class PersistentApiGateway:
                                 self.autonomy_handler.enrich_snapshot(sid, sn)
                             ch.push_snapshot(sn)
                             for out in ch.drain_outbound():
+                                if out.get("type") == "delta" and not out.get("changes") and not out.get("removals"):
+                                    continue
                                 writer.write(_ws_encode_text(out))
-                    await writer.drain()
-        except (asyncio.TimeoutError, ConnectionError, OSError):
+                                wrote = True
+                    if wrote:
+                        await writer.drain()
+        except (ConnectionError, OSError):
             pass
         finally:
             self._ws_sessions.pop(ws_id, None)

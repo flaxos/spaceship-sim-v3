@@ -1,12 +1,12 @@
 // /command — Captain's Pad, Live Combat Status, Battle Stations, Narrative Radio Hails, Watch-Officers, Shared CIC Pins & Squadron C2
 import "../components.js";
-import { ShipClient, el } from "../ship_client.js";
+import { ShipClient, el, reasonLabel } from "../ship_client.js";
 import { contactLabel, deckLabel, factionLabel } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createTacticalWatch } from "../tactical_watch.js";
 import { createToggletip } from "../tooltips.js";
 
-const client = new ShipClient(["summary", "command", "alerts", "tactical", "weapons", "thermal", "compartments"]);
+const client = new ShipClient(["summary", "command", "alerts", "tactical", "weapons", "thermal", "compartments", "navigation"]);
 const shell = mountShell(client, "command");
 const root = document.getElementById("workspace");
 root.append(createTacticalWatch(client, "command", shell));
@@ -21,12 +21,27 @@ const pinBar = el("div", { className: "pin-bar" });
 const repLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "STANDING: NEUTRAL");
 
 let lastAnnouncedCombat = "";
+let lastPinSig = "";
+let lastAllySig = "";
+let lastHailSig = "";
+let lastWoSig = "";
+let lastC2Sig = "";
+let rafPending = false;
+
+async function sendCmdAction(action, payload = {}, label = "") {
+  const res = await client.sendAction(action, payload);
+  if (!res?.ok || (res.ack && res.ack.status !== "accepted")) {
+    const why = reasonLabel(res?.ack?.reason || res?.error || "denied");
+    shell.showToast(`${label || action}: ${why}`, "err");
+  }
+  return res;
+}
 
 const pinKindSel = el("select", { className: "field", "aria-label": "Shared CIC pin type" },
   ...["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"].map((k) => el("option", { value: k, textContent: k }))
 );
 const pinTargetIn = el("input", { className: "field", "aria-label": "Pin target contact or coordinates", placeholder: "Track ID or x,y,z", style: "flex:1 1 140px;" });
-const pinLabelIn = el("input", { className: "field", "aria-label": "Pin custom label", placeholder: "Label (optional)", style: "inline-size:130px;" });
+const pinLabelIn = el("input", { className: "field", "aria-label": "Pin custom label", placeholder: "Label (optional)", maxlength: "24", style: "inline-size:130px;" });
 
 const c2ShipSel = el("select", { className: "field", "aria-label": "Allied ship for C2 order" });
 const c2KindSel = el("select", { className: "field", "aria-label": "Squadron C2 order type" },
@@ -35,7 +50,7 @@ const c2KindSel = el("select", { className: "field", "aria-label": "Squadron C2 
 const c2TargetIn = el("input", { className: "field", "aria-label": "C2 target ID or coordinates", placeholder: "Target ID or x,y,z", style: "flex:1 1 150px;" });
 const c2TotIn = el("input", { className: "field", "aria-label": "Time-on-target seconds", type: "number", value: "15", min: "1", max: "300", style: "inline-size:74px;" });
 
-const cmdAction = (action, params = {}) => client.sendAction("command", { action, params });
+const cmdAction = (action, params = {}) => sendCmdAction("command", { action, params }, `Command ${action}`);
 
 const topPanel = el("section", { className: "panel accent-lavender" },
   el("div", { className: "panel-head" },
@@ -66,7 +81,7 @@ const cicPinPanel = el("section", { className: "panel accent-teal" },
       el("h3", { className: "panel-title", textContent: "SHARED MULTI-CREW CIC TACTICAL PINS (BRIDGE SYNC)" }),
       createToggletip("cic_pins")
     ),
-    el("button", { type: "button", className: "btn", textContent: "CLEAR ALL PINS", onClick: () => client.sendAction("cic_pin", { action: "clear" }) })
+    el("button", { type: "button", className: "btn", textContent: "CLEAR ALL PINS", onClick: () => sendCmdAction("cic_pin", { action: "clear" }, "Clear Pins") })
   ),
   el("div", { className: "btn-row", style: "margin-bottom:8px;" },
     pinKindSel, pinTargetIn, pinLabelIn,
@@ -77,7 +92,8 @@ const cicPinPanel = el("section", { className: "panel accent-teal" },
       onClick: () => {
         const raw = pinTargetIn.value.trim();
         const payload = { action: "add", kind: pinKindSel.value };
-        if (pinLabelIn.value.trim()) payload.label = pinLabelIn.value.trim();
+        const cleanLbl = pinLabelIn.value.trim().slice(0, 24);
+        if (cleanLbl) payload.label = cleanLbl;
         if (raw.includes(",")) {
           const pts = raw.split(",").map((x) => Number(x.trim()));
           if (pts.length === 3 && pts.every(Number.isFinite)) payload.position_m = pts;
@@ -86,7 +102,7 @@ const cicPinPanel = el("section", { className: "panel accent-teal" },
         } else {
           payload.position_m = client.state?.position_m || [0, 0, 0];
         }
-        client.sendAction("cic_pin", payload);
+        sendCmdAction("cic_pin", payload, "Drop Pin");
       },
     })
   ),
@@ -196,94 +212,126 @@ function renderState(s) {
   repLine.textContent = `STANDING: ${repPairs || "Neutral"}  |  DC PRIORITY: ${deckLabel(s.dc_priority_deck || "none")}`;
 
   const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
-  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
-    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
-    return el("span", { className: `pin-chip ${kindCls}` },
-      el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
-      el("button", {
-        type: "button",
-        className: "pin-chip-del",
-        "aria-label": `Remove pin ${p.id}`,
-        textContent: "×",
-        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
-      })
-    );
-  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE SHARED CIC PINS" })]));
+  const pinSig = JSON.stringify(pins);
+  if (pinSig !== lastPinSig) {
+    lastPinSig = pinSig;
+    pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+      const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+      return el("span", { className: `pin-chip ${kindCls}` },
+        el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).slice(0, 24).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+        el("button", {
+          type: "button",
+          className: "pin-chip-del",
+          "aria-label": `Remove pin ${p.id}`,
+          textContent: "×",
+          onClick: () => sendCmdAction("cic_pin", { action: "remove", pin_id: p.id }, "Remove Pin"),
+        })
+      );
+    }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE SHARED CIC PINS" })]));
+  }
 
   // Populate allied C2 targets (wire value kept exact, display uses contactLabel)
   const rawAllies = Array.isArray(s.datalink_allies)
     ? s.datalink_allies
     : (s.datalink_allies && typeof s.datalink_allies === "object" ? Object.keys(s.datalink_allies) : []);
   const allies = rawAllies.length ? rawAllies : (s.fleet_ids || [s.ship_id].filter(Boolean));
-  const curShipVal = c2ShipSel.value;
-  c2ShipSel.replaceChildren(...allies.map((aid) => el("option", { value: aid, textContent: contactLabel(aid) })));
-  if (allies.includes(curShipVal)) c2ShipSel.value = curShipVal;
-
-  // Active Narrative Hail Card
-  const hail = s.active_hail;
-  if (hail && hail.id) {
-    const choices = Array.isArray(hail.choices) ? hail.choices : [];
-    const remS = hail.remaining_s != null ? Number(hail.remaining_s) : (Number(hail.ticks_left || 0) / 60);
-    hailBox.replaceChildren(
-      el("div", { className: "kv-card", style: "border-color:var(--accent-amber);" },
-        el("div", { className: "kv-label", style: "color:var(--accent-amber);", textContent: `INCOMING HAIL · ${String(hail.sender || "UNKNOWN").toUpperCase()} (${remS.toFixed(1)}s)` }),
-        el("div", { style: "margin:6px 0 10px;font-size:13px;", textContent: hail.text || "" }),
-        el("div", { className: "btn-row" }, ...choices.map((ch, idx) =>
-          el("button", {
-            type: "button",
-            className: "btn amber",
-            textContent: `[${idx + 1}] ${ch.label || ch.id || idx + 1}`,
-            onClick: () => client.sendAction("hail_reply", { hail_id: hail.id, choice: ch.id || (idx + 1) }),
-          })
-        ))
-      )
-    );
-  } else {
-    const hist = Array.isArray(s.comms_history) ? s.comms_history : [];
-    hailBox.replaceChildren(
-      el("div", { className: "term-line muted", textContent: hist.length ? `LAST COMMS: ${hist[hist.length - 1].sender || ""} — ${hist[hist.length - 1].text || ""}` : "COMMS CHANNEL QUIET — NO ACTIVE HAILS" })
-    );
+  const allySig = allies.join(",");
+  if (allySig !== lastAllySig) {
+    lastAllySig = allySig;
+    const curShipVal = c2ShipSel.value;
+    c2ShipSel.replaceChildren(...allies.map((aid) => el("option", { value: aid, textContent: contactLabel(aid) })));
+    if (allies.includes(curShipVal)) c2ShipSel.value = curShipVal;
   }
 
-  // Watch-Officer matrix
+  // Active Narrative Hail Card (signature-diffed so clicks never race 15Hz DOM rebuilds)
+  const hail = s.active_hail;
+  const hist = Array.isArray(s.comms_history) ? s.comms_history : [];
+  const hailSig = hail && hail.id
+    ? `H:${hail.id}:${Math.round(Number(hail.remaining_s ?? (Number(hail.ticks_left || 0) / 60)) * 2)}`
+    : `Q:${hist.length}:${hist.length ? hist[hist.length - 1].text || "" : ""}`;
+  if (hailSig !== lastHailSig) {
+    lastHailSig = hailSig;
+    if (hail && hail.id) {
+      const choices = Array.isArray(hail.choices) ? hail.choices : [];
+      const remS = hail.remaining_s != null ? Number(hail.remaining_s) : (Number(hail.ticks_left || 0) / 60);
+      hailBox.replaceChildren(
+        el("div", { className: "kv-card", style: "border-color:var(--accent-amber);" },
+          el("div", { className: "kv-label", style: "color:var(--accent-amber);", textContent: `INCOMING HAIL · ${String(hail.sender || "UNKNOWN").toUpperCase()} (${remS.toFixed(1)}s)` }),
+          el("div", { style: "margin:6px 0 10px;font-size:13px;", textContent: hail.text || "" }),
+          el("div", { className: "btn-row" }, ...choices.map((ch, idx) =>
+            el("button", {
+              type: "button",
+              className: "btn amber",
+              textContent: `[${idx + 1}] ${ch.label || ch.id || idx + 1}`,
+              onClick: () => sendCmdAction("hail_reply", { hail_id: hail.id, choice: ch.id || (idx + 1) }, "Hail Reply"),
+            })
+          ))
+        )
+      );
+    } else {
+      hailBox.replaceChildren(
+        el("div", { className: "term-line muted", textContent: hist.length ? `LAST COMMS: ${hist[hist.length - 1].sender || ""} — ${hist[hist.length - 1].text || ""}` : "COMMS CHANNEL QUIET — NO ACTIVE HAILS" })
+      );
+    }
+  }
+
+  // Watch-Officer matrix (signature-diffed)
   const womap = s.watch_officers || {};
-  woGrid.replaceChildren(...["helm", "engineering", "ops", "command"].map((seat) => {
+  const woSig = ["helm", "engineering", "ops", "command"].map((seat) => {
     const st = womap[seat] || {};
-    const active = Boolean(st.active);
-    const doc = String(st.doctrine || "CONSERVATIVE").toUpperCase();
-    return el("div", { className: "roster-row", style: "cursor:default;" },
-      el("span", { textContent: `${seat.toUpperCase()} · ${active ? `ACTIVE (${doc})` : "STANDBY"}` }),
-      el("div", { className: "btn-row" },
-        el("button", {
-          type: "button",
-          className: active ? "btn danger" : "btn green",
-          textContent: active ? "DISABLE" : "ENABLE",
-          onClick: () => client.sendAction("watch_officer", { seat, enabled: !active, doctrine: doc }),
-        }),
-        ...["CONSERVATIVE", "AGGRESSIVE", "STEALTH"].map((d) =>
+    return `${seat}:${Boolean(st.active)}:${String(st.doctrine || "CONSERVATIVE").toUpperCase()}`;
+  }).join("|");
+  if (woSig !== lastWoSig) {
+    lastWoSig = woSig;
+    woGrid.replaceChildren(...["helm", "engineering", "ops", "command"].map((seat) => {
+      const st = womap[seat] || {};
+      const active = Boolean(st.active);
+      const doc = String(st.doctrine || "CONSERVATIVE").toUpperCase();
+      return el("div", { className: "roster-row", style: "cursor:default;" },
+        el("span", { textContent: `${seat.toUpperCase()} · ${active ? `ACTIVE (${doc})` : "STANDBY"}` }),
+        el("div", { className: "btn-row" },
           el("button", {
             type: "button",
-            className: `btn ${doc === d ? "active" : ""}`,
-            textContent: d.slice(0, 4),
-            onClick: () => client.sendAction("watch_officer", { seat, enabled: true, doctrine: d }),
-          })
+            className: active ? "btn danger" : "btn green",
+            textContent: active ? "DISABLE" : "ENABLE",
+            onClick: () => sendCmdAction("watch_officer", { seat, enabled: !active, doctrine: doc }, `Watch Officer ${seat}`),
+          }),
+          ...["CONSERVATIVE", "AGGRESSIVE", "STEALTH"].map((d) =>
+            el("button", {
+              type: "button",
+              className: `btn ${doc === d ? "active" : ""}`,
+              textContent: d.slice(0, 4),
+              onClick: () => sendCmdAction("watch_officer", { seat, enabled: true, doctrine: d }, `Watch Doctrine ${d}`),
+            })
+          )
         )
-      )
-    );
-  }));
+      );
+    }));
+  }
 
-  // C2 Orders log
+  // C2 Orders log (signature-diffed)
   const orders = Array.isArray(s.c2_orders) ? s.c2_orders : [];
-  c2List.replaceChildren(...(orders.length ? orders.slice(-12).reverse().map((o) =>
-    el("div", { className: "roster-row", style: "cursor:default;" },
-      el("span", { textContent: `${o.order_id || "ORD"} -> ${contactLabel(o.target_ship || "")} · ${String(o.kind || "").replaceAll("_", " ")} (${o.status || "SENT"})` }),
-      o.status === "PENDING" ? el("div", { className: "btn-row" },
-        el("button", { type: "button", className: "btn green", textContent: "ACCEPT", onClick: () => client.sendAction("c2_response", { order_id: o.order_id, decision: "ACCEPT" }) }),
-        el("button", { type: "button", className: "btn amber", textContent: "OVERRIDE", onClick: () => client.sendAction("c2_response", { order_id: o.order_id, decision: "OVERRIDE" }) })
-      ) : el("span", { className: "pill muted", textContent: o.status || "OK" })
-    )
-  ) : [el("div", { className: "term-line muted", style: "padding:8px;", textContent: "NO SQUADRON C2 ORDERS TRANSMITTED" })]));
+  const c2Sig = JSON.stringify(orders.slice(-12));
+  if (c2Sig !== lastC2Sig) {
+    lastC2Sig = c2Sig;
+    c2List.replaceChildren(...(orders.length ? orders.slice(-12).reverse().map((o) =>
+      el("div", { className: "roster-row", style: "cursor:default;" },
+        el("span", { textContent: `${o.order_id || "ORD"} -> ${contactLabel(o.target_ship || "")} · ${String(o.kind || "").replaceAll("_", " ")} (${o.status || "SENT"})` }),
+        o.status === "PENDING" ? el("div", { className: "btn-row" },
+          el("button", { type: "button", className: "btn green", textContent: "ACCEPT", onClick: () => sendCmdAction("c2_response", { order_id: o.order_id, decision: "ACCEPT" }, "Accept C2") }),
+          el("button", { type: "button", className: "btn amber", textContent: "OVERRIDE", onClick: () => sendCmdAction("c2_response", { order_id: o.order_id, decision: "OVERRIDE" }, "Override C2") })
+        ) : el("span", { className: "pill muted", textContent: o.status || "OK" })
+      )
+    ) : [el("div", { className: "term-line muted", style: "padding:8px;", textContent: "NO SQUADRON C2 ORDERS TRANSMITTED" })]));
+  }
 }
 
-client.addEventListener("state", (ev) => renderState(ev.detail || {}));
+client.addEventListener("state", () => {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    renderState(client.state || {});
+  });
+});
 client.init();

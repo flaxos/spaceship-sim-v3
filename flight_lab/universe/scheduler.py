@@ -200,7 +200,12 @@ class HybridPropagationScheduler:
             prev_t, prev_alt = tk, alt
         return None
 
-    def _detect_swept_pair_encounters(self, target_epoch_ns: int) -> list[tuple[float, str, str, str]]:
+    def _detect_swept_pair_encounters(
+        self,
+        target_epoch_ns: int,
+        *,
+        ignore_pairs: set[tuple[str, str]] | None = None,
+    ) -> list[tuple[float, str, str, str]]:
         """Broad-phase + curved-orbit swept encounter/collision check across active non-destroyed ships."""
         ships = [n for n in self.nodes.values() if n.fidelity not in ("DESTROYED", "DOCKED")]
         if len(ships) < 2:
@@ -212,33 +217,40 @@ class HybridPropagationScheduler:
                 b = ships[j]
                 if a.primary_body_id != b.primary_body_id:
                     continue
+                pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
+                if ignore_pairs and pair_key in ignore_pairs:
+                    continue
                 t0_ns = max(a.epoch_ns, b.epoch_ns)
                 dt_s = (target_epoch_ns - t0_ns) / float(NS_PER_SECOND)
                 if dt_s <= 1e-9:
                     continue
+                off_a = (t0_ns - a.epoch_ns) / float(NS_PER_SECOND)
+                off_b = (t0_ns - b.epoch_ns) / float(NS_PER_SECOND)
                 hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
                 thresh_col = a.collision_radius_m + b.collision_radius_m
                 thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
-                # Quick coarse orbital distance bound using instantaneous relative state + max gravity diff
-                d0 = norm(sub(a.position_m, b.position_m))
-                vrel0 = norm(sub(a.velocity_mps, b.velocity_mps))
+                # Quick coarse orbital distance bound using states synchronized to t0_ns
+                pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, self.catalogue.bodies[a.primary_body_id].gm_m3_s2) if abs(off_a) > 1e-9 else None
+                pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, self.catalogue.bodies[b.primary_body_id].gm_m3_s2) if abs(off_b) > 1e-9 else None
+                ra0, va0 = (pa0.r, pa0.v) if (pa0 and pa0.ok) else (a.position_m, a.velocity_mps)
+                rb0, vb0 = (pb0.r, pb0.v) if (pb0 and pb0.ok) else (b.position_m, b.velocity_mps)
+                d0 = norm(sub(ra0, rb0))
+                vrel0 = norm(sub(va0, vb0))
                 if d0 > thresh_enc + (vrel0 + 10.0) * dt_s + 50_000.0 and dt_s < 3600.0:
                     continue
                 mu = self.catalogue.bodies[a.primary_body_id].gm_m3_s2
                 n_samp = max(12, min(96, int(dt_s / 20.0) + 8))
                 prev_t = 0.0
-                prev_d = d0
+                r_rel0 = sub(ra0, rb0)
                 for k in range(1, n_samp + 1):
                     tk = dt_s * (k / n_samp)
-                    pa = propagate_universal(a.position_m, a.velocity_mps, tk, mu)
-                    pb = propagate_universal(b.position_m, b.velocity_mps, tk, mu)
+                    pa = propagate_universal(a.position_m, a.velocity_mps, off_a + tk, mu)
+                    pb = propagate_universal(b.position_m, b.velocity_mps, off_b + tk, mu)
                     if not (pa.ok and pb.ok):
                         continue
-                    dk = norm(sub(pa.r, pb.r))
-                    # Check both direct sample hit AND linear chord minimum between samples (catches grazing!)
-                    r_rel0 = sub(propagate_universal(a.position_m, a.velocity_mps, prev_t, mu).r,
-                                 propagate_universal(b.position_m, b.velocity_mps, prev_t, mu).r)
                     r_rel1 = sub(pa.r, pb.r)
+                    dk = norm(r_rel1)
+                    # Check both direct sample hit AND linear chord minimum between samples (catches grazing!)
                     seg = sub(r_rel1, r_rel0)
                     seg_sq = dot(seg, seg)
                     u = max(0.0, min(1.0, -dot(r_rel0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
@@ -248,7 +260,7 @@ class HybridPropagationScheduler:
                         kind = "collision" if min(dk, d_chord) <= thresh_col else "hostile_encounter"
                         hits.append((t_hit, kind, a.ship_id, b.ship_id))
                         break
-                    prev_t, prev_d = tk, dk
+                    prev_t, r_rel0 = tk, r_rel1
         hits.sort(key=lambda h: h[0])
         return hits
 
@@ -417,12 +429,14 @@ class HybridPropagationScheduler:
     def advance_all(self, target_epoch_ns: int, *, force_numeric: bool = False) -> dict[str, Any]:
         """Advance all registered ships to `target_epoch_ns` with swept encounter/collision splitting!"""
         all_events: list[dict[str, Any]] = []
+        processed_pairs: set[tuple[str, str]] = set()
         # Check for swept pairwise collisions or hostile encounters and split at earliest root
         for _guard in range(16):
-            hits = self._detect_swept_pair_encounters(target_epoch_ns)
+            hits = self._detect_swept_pair_encounters(target_epoch_ns, ignore_pairs=processed_pairs)
             if not hits:
                 break
             t_hit_s, kind, sid_a, sid_b = hits[0]
+            processed_pairs.add((min(sid_a, sid_b), max(sid_a, sid_b)))
             a = self.nodes[sid_a]
             b = self.nodes[sid_b]
             hit_ns = max(a.epoch_ns, b.epoch_ns) + int(round(t_hit_s * NS_PER_SECOND))
@@ -456,9 +470,6 @@ class HybridPropagationScheduler:
                         n.engineering.destroyed = True
                         n.engineering.destroy_reason = "offline_hostile_destruction"
                         n.fidelity = "DESTROYED"
-            # Stop re-triggering the exact same encounter pair for remaining sub-step after processing
-            a.hostile_to.discard(b.faction)
-            b.hostile_to.discard(a.faction)
             if hit_ns >= target_epoch_ns:
                 break
 

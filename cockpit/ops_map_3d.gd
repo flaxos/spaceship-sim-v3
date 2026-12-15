@@ -24,6 +24,7 @@ var _custom_cam := false
 var _dragging := false
 var _press_pos := Vector2.ZERO
 var _drag_dist := 0.0
+var _last_sig := ""
 
 
 func _ready() -> void:
@@ -111,12 +112,18 @@ func _ready() -> void:
 
 func cycle_zoom() -> float:
 	zoom_idx = (zoom_idx + 1) % ZOOM_STEPS.size()
+	_last_sig = ""
+	if not _last_snapshot.is_empty():
+		update_map(_last_snapshot, selected_target_id)
+	elif _hud_lbl != null:
+		_hud_lbl.text = "3D HOLOMAP · %.0f km · %s" % [ZOOM_STEPS[zoom_idx] / 1000.0, VIEW_MODES[view_idx]]
 	return ZOOM_STEPS[zoom_idx]
 
 
 func cycle_view() -> String:
 	view_idx = (view_idx + 1) % VIEW_MODES.size()
 	_custom_cam = false
+	_last_sig = ""
 	_apply_camera_view()
 	if not _last_snapshot.is_empty():
 		update_map(_last_snapshot, selected_target_id)
@@ -215,6 +222,11 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	_last_snapshot = snapshot
 	if not sel_target.is_empty():
 		selected_target_id = sel_target
+	var rev_v := int(snapshot.get("revision", -1))
+	var sig := "%d|%d|%d|%d|%s|%d" % [rev_v, zoom_idx, view_idx, 1 if _custom_cam else 0, selected_target_id, snapshot.hash()]
+	if sig == _last_sig:
+		return
+	_last_sig = sig
 	var max_range: float = ZOOM_STEPS[zoom_idx]
 	var scale_world := 3.4 / max_range
 	var q_arr: Array = snapshot.get("q", [1.0, 0.0, 0.0, 0.0])
@@ -231,7 +243,7 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 	_track_pts3d.clear()
 
 	var ship_p: Array = snapshot.get("position_m", [0.0, 0.0, 0.0])
-	var sp := Vector3(-float(ship_p[1]), float(ship_p[2]), -float(ship_p[0]))
+	var sp := Vector3(-float(ship_p[1]), float(ship_p[2]), -float(ship_p[0])) if ship_p.size() == 3 else Vector3.ZERO
 	var tracks: Dictionary = snapshot.get("tracks", {})
 	var active_count := 0
 	var brg_count := 0

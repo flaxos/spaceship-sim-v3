@@ -262,17 +262,32 @@ def _quickstart_local(args: argparse.Namespace) -> int:
         deadline = time.monotonic() + 6.0
         healthy = None
         while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
             healthy = _probe_health(host, port, timeout_s=0.5)
             if healthy is not None:
                 break
             time.sleep(0.15)
         if healthy is None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            pid_path.unlink(missing_ok=True)
             print(json.dumps({"ok": False, "reason": "server_failed_to_become_healthy", "log": str(log_path)}, indent=2))
             return 2
 
         # Verify live auth right after startup so we guarantee 200 OK credentials!
         matched_path, matched_tokens, _info = _discover_matching_tokens(base_url, [tok_path])
         if matched_path is None or matched_tokens is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+            pid_path.unlink(missing_ok=True)
             print(json.dumps({
                 "ok": False,
                 "reason": "tokens_file_missing_or_stale",
@@ -321,19 +336,34 @@ def _stop_local(args: argparse.Namespace) -> int:
         pid_path.unlink(missing_ok=True)
         print(json.dumps({"ok": True, "stopped": False, "reason": "invalid_pid"}))
         return 0
+    cmdline_p = Path(f"/proc/{pid}/cmdline")
+    if cmdline_p.exists():
+        try:
+            cmdline = cmdline_p.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            if "universe_cli" not in cmdline and "flight_lab" not in cmdline:
+                pid_path.unlink(missing_ok=True)
+                print(json.dumps({"ok": False, "stopped": False, "reason": "pid_reused_mismatch", "pid": pid}))
+                return 1
+        except Exception:
+            pass
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pid_path.unlink(missing_ok=True)
         print(json.dumps({"ok": True, "stopped": False, "reason": "already_exited", "pid": pid}))
         return 0
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 6.0
+    exited = False
     while time.monotonic() < deadline:
         try:
             os.kill(pid, 0)
             time.sleep(0.1)
         except ProcessLookupError:
+            exited = True
             break
+    if not exited:
+        print(json.dumps({"ok": False, "stopped": False, "reason": "stop_timeout", "pid": pid}))
+        return 1
     pid_path.unlink(missing_ok=True)
     print(json.dumps({"ok": True, "stopped": True, "pid": pid}))
     return 0
@@ -356,13 +386,18 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             print(json.dumps({"error": "auto_recover_commit_failed", **com}, indent=2), file=sys.stderr)
             world.store.close()
             return 2
-        world.runtime = com["runtime"]
-        world.auth.runtime = world.runtime
+        world.rebind_runtime(com["runtime"])
 
     if world.runtime.lifecycle == "READY":
         world.runtime.start()
-        if args.rate in (1, 4, 8):
-            world.runtime.set_shared_rate(int(args.rate), 1, principal_id="acc_admin", reason="cli_startup_rate")
+        if args.rate is not None and args.rate in (1, 4, 8):
+            admin_id = sorted(world.runtime.admins)[0] if world.runtime.admins else "acc_admin"
+            world.runtime.set_shared_rate(int(args.rate), 1, principal_id=admin_id, reason="cli_startup_rate")
+
+    def _on_gw_recovery(new_rt):
+        world.rebind_runtime(new_rt)
+        if world.runtime.lifecycle == "READY":
+            world.runtime.start()
 
     gw = PersistentApiGateway(
         world.runtime,
@@ -375,6 +410,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         planner_handler=world.autonomy.request_transfer_plans,
         autonomy_handler=world.autonomy,
         service_handler=world.services,
+        on_recovery_committed=_on_gw_recovery,
     )
     host, port = await gw.start()
     print(
@@ -391,17 +427,16 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         except NotImplementedError:
             pass
 
-    last_wall = time.monotonic()
-    last_ckpt = last_wall
+    last_ckpt = time.monotonic()
+    last_mono = last_ckpt
     try:
         while not stop_ev.is_set():
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.1 if world.runtime._manual_watchdogs else 0.25)
             now = time.monotonic()
-            dt_wall = now - last_wall
-            last_wall = now
-            # Reload runtime ref if admin committed recovery over REST!
+            dt_wall = max(0.0, min(0.5, now - last_mono))
+            last_mono = now
             if gw.runtime is not world.runtime:
-                world.runtime = gw.runtime
+                world.rebind_runtime(gw.runtime)
                 if world.runtime.lifecycle == "READY":
                     world.runtime.start()
             if world.runtime.lifecycle == "RUNNING" and not world.runtime.clock.paused:
@@ -412,7 +447,8 @@ async def _serve_loop(args: argparse.Namespace) -> int:
                 last_ckpt = now
     finally:
         await gw.close()
-        world.close(clean_shutdown=True)
+        clean = world.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED")
+        world.close(clean_shutdown=clean)
         print("[PU] Clean shutdown committed.", flush=True)
     return 0
 
@@ -432,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_serve.add_argument("--bind", default="127.0.0.1", help="Bind address (default 127.0.0.1 loopback only)")
     p_serve.add_argument("--port", type=int, default=8770)
-    p_serve.add_argument("--rate", type=int, default=1, choices=(1, 4, 8))
+    p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8))
     p_serve.add_argument("--auto-recover", choices=("freeze", "advance"), default="")
     p_serve.add_argument("--recover-duration-s", type=float, default=None)
 
@@ -504,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_serve_loop(args))
 
     if args.cmd == "status":
-        world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
+        world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True, read_only=True)
         try:
             out = {
                 "outage": world.recovery.inspect_outage(),
@@ -529,6 +565,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(prev, indent=2))
                 return 0 if prev.get("ok") else 1
             com = world.recovery.commit(prev["preview_hash"])
+            if com.get("ok"):
+                world.rebind_runtime(com["runtime"])
             out = {k: v for k, v in com.items() if k != "runtime"}
             print(json.dumps(out, indent=2))
             return 0 if com.get("ok") else 1
@@ -536,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
             world.store.close()
 
     if args.cmd == "backup":
-        with UniverseStore(args.db) as store:
+        with UniverseStore(args.db, read_only=True) as store:
             b = store.backup_to(args.dest)
             if args.verify:
                 b["verified"] = UniverseStore.verify_backup(args.dest, args.universe_id)
@@ -547,7 +585,8 @@ def main(argv: list[str] | None = None) -> int:
         world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
         try:
             rep = import_legacy_checkpoint(
-                world.store, world.runtime, args.source, owner_account_id=args.owner, dry_run=args.dry_run
+                world.store, world.runtime, args.source, owner_account_id=args.owner,
+                dry_run=args.dry_run, scheduler=world.scheduler,
             )
             print(json.dumps(rep, indent=2))
             return 0 if rep.get("ok") else 1

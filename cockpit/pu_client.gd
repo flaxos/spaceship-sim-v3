@@ -27,14 +27,19 @@ var principal_name := ""
 
 var _poll_timer := 0.0
 var _poll_in_flight := false
+var _poll_cycle_count := 0
 var _auth_blocked := false
 var _poll_stage := 0  # 0=/ready, 1=/universe, 2=/ships/{id}/state, 3=/stations/{id}/services, 4=/standing-orders
 var _poll_http: HTTPRequest
 var _action_http: HTTPRequest
 var _traj_http: HTTPRequest
 var _pending_action_kind := ""
+var _action_in_flight := false
+var _action_queue: Array[Dictionary] = []
 var _selected_plan_id := ""
 var _traj_plan_id := ""
+var _resync_thread: Thread
+var _resync_running := false
 
 
 func _ready() -> void:
@@ -52,6 +57,11 @@ func _ready() -> void:
 	_traj_http.timeout = 6.0
 	_traj_http.request_completed.connect(_on_traj_completed)
 	add_child(_traj_http)
+
+
+func _exit_tree() -> void:
+	if _resync_thread != null and _resync_thread.is_started():
+		_resync_thread.wait_to_finish()
 
 
 func connect_to_server(url: String, token: String, ship: String = "hesper_01", adm_tok: String = "") -> void:
@@ -78,8 +88,16 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	last_preview_hash = ""
 	_selected_plan_id = ""
 	_traj_plan_id = ""
+	_pending_action_kind = ""
+	_action_in_flight = false
+	_action_queue.clear()
 	_poll_in_flight = false
+	_poll_cycle_count = 0
 	_poll_timer = 0.0
+	if _action_http != null:
+		_action_http.cancel_request()
+	if _traj_http != null:
+		_traj_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_start_poll_cycle()
 
@@ -87,6 +105,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 func disconnect_from_server() -> void:
 	active = false
 	_poll_in_flight = false
+	_action_in_flight = false
+	_pending_action_kind = ""
+	_action_queue.clear()
 	_auth_blocked = false
 	if _poll_http != null:
 		_poll_http.cancel_request()
@@ -98,36 +119,70 @@ func disconnect_from_server() -> void:
 
 
 func resync_local_tokens() -> bool:
+	if _resync_running:
+		return true
+	if _resync_thread != null and _resync_thread.is_started():
+		_resync_thread.wait_to_finish()
+	_resync_running = true
+	var target_url := server_url
+	var cur_tok := account_token
+	var cur_role := principal_role.to_lower()
 	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
-	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['discover', '--url', sys.argv[2]]))"
-	var output := []
-	var rc := OS.execute("python3", PackedStringArray(["-c", py_code, repo_root, server_url]), output, true)
-	var raw := "\n".join(output).strip_edges()
-	var parsed: Variant = JSON.parse_string(raw)
+	status_message.emit("Scanning local token files for %s..." % target_url, false)
+	_resync_thread = Thread.new()
+	_resync_thread.start(func() -> void:
+		var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['discover', '--url', sys.argv[2]]))"
+		var output := []
+		var rc := OS.execute("python3", PackedStringArray(["-c", py_code, repo_root, target_url]), output, true)
+		var raw := "\n".join(output).strip_edges()
+		var parsed: Variant = JSON.parse_string(raw)
+		call_deferred("_finish_resync_local_tokens", rc, parsed, target_url, cur_tok, cur_role)
+	)
+	return true
+
+
+func _finish_resync_local_tokens(rc: int, parsed: Variant, target_url: String, prev_tok: String, prev_role: String) -> void:
+	_resync_running = false
+	if _resync_thread != null and _resync_thread.is_started():
+		_resync_thread.wait_to_finish()
+	if target_url != server_url:
+		return
 	if rc != 0 or not (parsed is Dictionary) or not bool((parsed as Dictionary).get("matched", false)):
 		status_message.emit("No matching local ceres_tokens.json found for %s — check Main Menu." % server_url, true)
-		return false
+		return
 	var d: Dictionary = parsed
 	var accs: Dictionary = d.get("accounts", {})
-	var new_cap := str((accs.get("captain", {}) as Dictionary).get("token", ""))
+	var chosen_role := ""
+	for rk in accs.keys():
+		var rv: Variant = accs.get(rk)
+		if rv is Dictionary and str((rv as Dictionary).get("token", "")) == prev_tok and not prev_tok.is_empty():
+			chosen_role = str(rk)
+			break
+	if chosen_role.is_empty() and not prev_role.is_empty() and accs.has(prev_role):
+		chosen_role = prev_role
+	if chosen_role.is_empty():
+		for fallback_r in ["captain", "crew", "admin", "observer"]:
+			if accs.has(fallback_r):
+				chosen_role = fallback_r
+				break
+	var new_tok := str((accs.get(chosen_role, {}) as Dictionary).get("token", ""))
 	var new_adm := str((accs.get("admin", {}) as Dictionary).get("token", ""))
-	if new_cap.is_empty():
-		status_message.emit("Matched token file lacked a captain token.", true)
-		return false
+	if new_tok.is_empty():
+		status_message.emit("Matched token file lacked a usable account token.", true)
+		return
 	# Persist refreshed working connection so next launch also succeeds
 	var save_p := ProjectSettings.globalize_path("user://pu_connection.json")
 	var f := FileAccess.open(save_p, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify({
 			"server_url": server_url,
-			"account_token": new_cap,
+			"account_token": new_tok,
 			"admin_token": new_adm,
 			"ship_id": str(d.get("ship_id", ship_id)),
 		}, "\t"))
 		f.close()
-	connect_to_server(server_url, new_cap, str(d.get("ship_id", ship_id)), new_adm)
-	status_message.emit("Re-synced verified local credentials from %s!" % str(d.get("tokens_path", "ceres_tokens.json")), false)
-	return true
+	connect_to_server(server_url, new_tok, str(d.get("ship_id", ship_id)), new_adm)
+	status_message.emit("Re-synced verified %s credentials from %s!" % [chosen_role.to_upper(), str(d.get("tokens_path", "ceres_tokens.json"))], false)
 
 
 func _process(delta: float) -> void:
@@ -155,12 +210,32 @@ func _start_poll_cycle() -> void:
 	if _poll_in_flight:
 		_poll_http.cancel_request()
 	_poll_in_flight = true
+	_poll_cycle_count += 1
 	_poll_stage = 0
 	var err := _poll_http.request(server_url + "/ready", PackedStringArray(), HTTPClient.METHOD_GET)
 	if err != OK:
 		_poll_in_flight = false
 		connection_changed.emit(false, "OFFLINE")
 		status_message.emit("Cannot reach %s (err %d)" % [server_url, err], true)
+
+
+func _handle_auth_failed(msg: String) -> void:
+	_poll_in_flight = false
+	_action_in_flight = false
+	_pending_action_kind = ""
+	_action_queue.clear()
+	_auth_blocked = true
+	auth_error_message = msg
+	status_message.emit(auth_error_message, true)
+	auth_failed.emit(401, auth_error_message)
+	_emit_combined_snapshot()
+
+
+func _has_candidate_id(pid: String) -> bool:
+	for c in latest_candidates:
+		if c is Dictionary and str((c as Dictionary).get("plan_id", "")) == pid:
+			return true
+	return false
 
 
 func _on_poll_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -172,7 +247,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 		connection_changed.emit(false, "OFFLINE")
 		status_message.emit("Persistent server unreachable at %s" % server_url, true)
 		return
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	var data: Dictionary = parsed if parsed is Dictionary else {}
 
 	if _poll_stage == 0:
@@ -180,11 +256,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 		var lc := str(data.get("lifecycle", "UNKNOWN"))
 		connection_changed.emit(true, lc)
 		if response_code == 503:
-			_poll_in_flight = false
 			status_message.emit("Server requires outage recovery or resume (%s)" % lc, true)
-			_emit_combined_snapshot()
-			return
-		# Stage 1: verify account & universe metadata (also fetches live clock & role!)
+		# Always fetch /api/v2/universe (Stage 1) even during 503 so principal role, admin flag & live clock update!
 		_poll_stage = 1
 		var err := _poll_http.request(
 			server_url + "/api/v2/universe",
@@ -197,12 +270,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 
 	if _poll_stage == 1:
 		if response_code == 401:
-			_poll_in_flight = false
-			_auth_blocked = true
-			auth_error_message = "Authentication failed (401) — token does not match the running server database. Click RE-SYNC LOCAL TOKENS or check Main Menu."
-			status_message.emit(auth_error_message, true)
-			auth_failed.emit(401, auth_error_message)
-			_emit_combined_snapshot()
+			_handle_auth_failed("Authentication failed (401) — token does not match the running server database. Click RE-SYNC LOCAL TOKENS or check Main Menu.")
 			return
 		if response_code == 200:
 			latest_universe = data
@@ -210,6 +278,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			principal_role = str(prin.get("role", ""))
 			principal_name = str(prin.get("display_name", prin.get("account_id", "")))
 			auth_error_message = ""
+		elif response_code >= 400:
+			status_message.emit("Universe metadata error (%d)" % response_code, true)
 		# Stage 2: fetch scoped ship state
 		_poll_stage = 2
 		var err := _poll_http.request(
@@ -224,12 +294,24 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 	if _poll_stage == 2:
 		if response_code == 200:
 			latest_raw_state = data
-			# Auto-fetch trajectory for an executing/holding plan on reconnect (Return-After-Absence!)
+			# Auto-fetch trajectory for an executing/holding plan on reconnect, or clear stale trajectories after completion/abort!
 			var ap: Variant = data.get("active_plan")
 			if ap is Dictionary:
-				var ap_id := str((ap as Dictionary).get("plan_id", ""))
-				if not ap_id.is_empty() and ap_id != _traj_plan_id:
-					fetch_trajectory(ap_id)
+				var ap_d: Dictionary = ap
+				var ap_id := str(ap_d.get("plan_id", ""))
+				var ap_st := str(ap_d.get("status", "")).to_upper()
+				if ap_st in ["COMPLETED", "ABORTED"]:
+					if not _traj_plan_id.is_empty() and _traj_plan_id == ap_id and not _has_candidate_id(_traj_plan_id):
+						latest_trajectory = []
+						_traj_plan_id = ""
+				else:
+					if _has_candidate_id(ap_id):
+						latest_candidates = []
+					if not ap_id.is_empty() and ap_id != _traj_plan_id:
+						fetch_trajectory(ap_id)
+			elif not _traj_plan_id.is_empty() and not _has_candidate_id(_traj_plan_id):
+				latest_trajectory = []
+				_traj_plan_id = ""
 			var orb: Dictionary = data.get("orbital_state", {})
 			var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
 			if not dock_st.is_empty():
@@ -241,7 +323,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				)
 				if err == OK:
 					return
-			if latest_standing_orders.is_empty():
+			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
 					"%s/api/v2/ships/%s/standing-orders" % [server_url, ship_id],
@@ -254,12 +336,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			_emit_combined_snapshot()
 			return
 		elif response_code == 401:
-			_poll_in_flight = false
-			_auth_blocked = true
-			auth_error_message = "Authentication failed (401) — token rejected. Click RE-SYNC LOCAL TOKENS."
-			status_message.emit(auth_error_message, true)
-			auth_failed.emit(401, auth_error_message)
-			_emit_combined_snapshot()
+			_handle_auth_failed("Authentication failed (401) — token rejected. Click RE-SYNC LOCAL TOKENS.")
 			return
 		elif response_code == 404:
 			_poll_in_flight = false
@@ -270,12 +347,14 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			_emit_combined_snapshot()
 			return
 		_poll_in_flight = false
+		status_message.emit("Ship state error (%d): %s" % [response_code, str(data.get("reason", data.get("error", "")))], true)
+		_emit_combined_snapshot()
 		return
 
 	if _poll_stage == 3:
 		if response_code == 200 and data.has("stock"):
 			latest_station_stock = data.get("stock", {})
-		if latest_standing_orders.is_empty():
+		if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 			_poll_stage = 4
 			var err_so := _poll_http.request(
 				"%s/api/v2/ships/%s/standing-orders" % [server_url, ship_id],
@@ -305,12 +384,16 @@ func _emit_combined_snapshot() -> void:
 	var ap: Variant = latest_raw_state.get("active_plan")
 	var sim_ns_str := str(clk.get("sim_time_ns", latest_ready.get("sim_time_ns", "0")))
 	var sim_s := float(sim_ns_str) / 1e9
+	var prin: Dictionary = latest_universe.get("principal", {})
 
 	var snap := {
 		"connected": active and not _auth_blocked,
 		"auth_error": auth_error_message,
+		"account_id": str(prin.get("account_id", "")),
 		"principal_role": principal_role,
 		"principal_name": principal_name,
+		"principal_is_admin": str(principal_role).to_upper() == "ADMIN" or not admin_token.is_empty(),
+		"pending_action": _pending_action_kind if _action_in_flight else "",
 		"universe_id": str(latest_universe.get("universe_id", "ceres_persistent_01")),
 		"server_url": server_url,
 		"lifecycle": str(latest_ready.get("lifecycle", latest_raw_state.get("lifecycle", "UNKNOWN"))),
@@ -343,18 +426,67 @@ func _emit_combined_snapshot() -> void:
 	state_updated.emit(snap)
 
 
-func compute_plans(dest_station_id: String = "ceres_high_depot") -> void:
+func _enqueue_action(kind: String, url: String, use_admin: bool, method: int, body: String = "", start_status: String = "") -> void:
 	if not active or _action_http == null or _auth_blocked:
 		return
-	_action_http.cancel_request()
-	_pending_action_kind = "plans"
+	var req := {
+		"kind": kind,
+		"url": url,
+		"use_admin": use_admin,
+		"method": method,
+		"body": body,
+		"status": start_status,
+	}
+	if _action_in_flight:
+		if _action_queue.size() < 16:
+			_action_queue.push_back(req)
+		return
+	_dispatch_action_req(req)
+
+
+func _dispatch_action_req(req: Dictionary) -> void:
+	if not active or _action_http == null or _auth_blocked:
+		_action_in_flight = false
+		_pending_action_kind = ""
+		return
+	_action_in_flight = true
+	_pending_action_kind = str(req.get("kind", ""))
+	var st_msg := str(req.get("status", ""))
+	if not st_msg.is_empty():
+		status_message.emit(st_msg, false)
+	var body_str := str(req.get("body", ""))
+	var use_adm := bool(req.get("use_admin", false))
+	var headers := _auth_headers(use_adm, not body_str.is_empty())
+	var err := _action_http.request(
+		str(req.get("url", "")),
+		headers,
+		int(req.get("method", HTTPClient.METHOD_POST)),
+		body_str
+	)
+	if err != OK:
+		_action_in_flight = false
+		var k := _pending_action_kind
+		_pending_action_kind = ""
+		status_message.emit("%s failed to send (err %d)" % [k.to_upper(), err], true)
+		_drain_action_queue()
+
+
+func _drain_action_queue() -> void:
+	if _action_in_flight or _action_queue.is_empty() or not active or _auth_blocked:
+		return
+	var nxt: Dictionary = _action_queue.pop_front()
+	_dispatch_action_req(nxt)
+
+
+func compute_plans(dest_station_id: String = "ceres_high_depot") -> void:
 	var body := JSON.stringify({"dest_station_id": dest_station_id, "dest_berth_id": "berth_alpha"})
-	status_message.emit("Solving finite-burn Lambert routes to %s..." % dest_station_id, false)
-	_action_http.request(
+	_enqueue_action(
+		"plans",
 		"%s/api/v2/ships/%s/plans" % [server_url, ship_id],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_POST,
-		body
+		body,
+		"Solving finite-burn Lambert routes to %s..." % dest_station_id
 	)
 
 
@@ -372,21 +504,20 @@ func fetch_trajectory(plan_id: String) -> void:
 
 
 func approve_plan(plan_id: String, candidate_hash: String) -> void:
-	if not active or _action_http == null or plan_id.is_empty() or _auth_blocked:
+	if plan_id.is_empty():
 		return
-	_action_http.cancel_request()
-	_pending_action_kind = "approve"
 	var body := JSON.stringify({
 		"candidate_hash": candidate_hash,
 		"allow_offline_execution": true,
 		"supersede_existing": true,
 	})
-	status_message.emit("Approving autonomous transfer plan...", false)
-	_action_http.request(
+	_enqueue_action(
+		"approve",
 		"%s/api/v2/plans/%s/approve" % [server_url, plan_id],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_POST,
-		body
+		body,
+		"Approving autonomous transfer plan..."
 	)
 
 
@@ -400,102 +531,86 @@ func plan_action(action: String) -> void:
 	if pid.is_empty():
 		status_message.emit("No active or selected plan for %s" % action.to_upper(), true)
 		return
-	_action_http.cancel_request()
-	_pending_action_kind = "action_" + action
 	var body := JSON.stringify({"action": action})
-	_action_http.request(
+	_enqueue_action(
+		"action_" + action,
 		"%s/api/v2/plans/%s/actions" % [server_url, pid],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_POST,
 		body
 	)
 
 
 func request_service(service: String, amount_kg: float = 150.0) -> void:
-	if not active or _action_http == null or _auth_blocked:
-		return
-	_action_http.cancel_request()
-	_pending_action_kind = "service_" + service
 	var body := JSON.stringify({"service": service, "amount_kg": amount_kg})
-	_action_http.request(
+	_enqueue_action(
+		"service_" + service,
 		"%s/api/v2/ships/%s/services" % [server_url, ship_id],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_POST,
 		body
 	)
 
 
 func update_standing_orders(orders: Dictionary) -> void:
-	if not active or _action_http == null or _auth_blocked:
-		return
-	_action_http.cancel_request()
-	_pending_action_kind = "standing_orders"
-	_action_http.request(
+	_enqueue_action(
+		"standing_orders",
 		"%s/api/v2/ships/%s/standing-orders" % [server_url, ship_id],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_PUT,
 		JSON.stringify(orders)
 	)
 
 
 func toggle_helm_seat(claim: bool) -> void:
-	if not active or _action_http == null or _auth_blocked:
-		return
-	_action_http.cancel_request()
-	_pending_action_kind = "claim_helm" if claim else "release_helm"
-	var cmd_id := "godot-%s-%d" % [_pending_action_kind, Time.get_ticks_usec()]
+	var kind := "claim_helm" if claim else "release_helm"
+	var cmd_id := "godot-%s-%d" % [kind, Time.get_ticks_usec()]
 	var acct := str((latest_universe.get("principal", {}) as Dictionary).get("account_id", "captain"))
 	var body := JSON.stringify({
 		"command_id": cmd_id,
 		"session": "%s:godot" % acct,
 		"command": {"type": "claim" if claim else "release", "seat": "helm"},
 	})
-	_action_http.request(
+	_enqueue_action(
+		kind,
 		"%s/api/v2/ships/%s/commands" % [server_url, ship_id],
-		_auth_headers(false, true),
+		false,
 		HTTPClient.METHOD_POST,
 		body
 	)
 
 
 func set_clock_rate(rate: int) -> void:
-	if not active or _action_http == null or _auth_blocked:
-		return
-	_action_http.cancel_request()
-	_pending_action_kind = "clock"
 	var payload := {"action": "pause"} if rate <= 0 else {"action": "resume", "rate_num": rate, "rate_den": 1}
-	_action_http.request(
+	_enqueue_action(
+		"clock",
 		server_url + "/api/v2/admin/clock",
-		_auth_headers(true, true),
+		true,
 		HTTPClient.METHOD_POST,
 		JSON.stringify(payload)
 	)
 
 
 func preview_recovery(mode: String, duration_s: float = 60.0) -> void:
-	if not active or _action_http == null or _auth_blocked:
-		return
-	_action_http.cancel_request()
-	_pending_action_kind = "rec_preview"
 	var payload := {"mode": mode.to_upper()}
 	if mode.to_upper() == "ADVANCE":
 		payload["duration_ns"] = int(round(duration_s * 1e9))
-	_action_http.request(
+	_enqueue_action(
+		"rec_preview",
 		server_url + "/api/v2/admin/recovery/preview",
-		_auth_headers(true, true),
+		true,
 		HTTPClient.METHOD_POST,
 		JSON.stringify(payload)
 	)
 
 
 func commit_recovery() -> void:
-	if not active or _action_http == null or last_preview_hash.is_empty() or _auth_blocked:
+	if last_preview_hash.is_empty():
 		return
-	_action_http.cancel_request()
-	_pending_action_kind = "rec_commit"
-	_action_http.request(
+	_enqueue_action(
+		"rec_commit",
 		server_url + "/api/v2/admin/recovery/commit",
-		_auth_headers(true, true),
+		true,
 		HTTPClient.METHOD_POST,
 		JSON.stringify({"preview_hash": last_preview_hash})
 	)
@@ -504,25 +619,33 @@ func commit_recovery() -> void:
 func _on_traj_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
 		return
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	if parsed is Dictionary:
 		latest_trajectory = Array((parsed as Dictionary).get("samples", []))
 		_emit_combined_snapshot()
 
 
 func _on_action_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var kind := _pending_action_kind
+	_action_in_flight = false
+	_pending_action_kind = ""
+	if not active:
+		return
 	if result != HTTPRequest.RESULT_SUCCESS:
 		status_message.emit("Request failed (network error)", true)
+		_drain_action_queue()
 		return
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	var data: Dictionary = parsed if parsed is Dictionary else {}
 	var ok := response_code >= 200 and response_code < 300
 
 	if response_code == 401:
-		status_message.emit("401 Unauthorized — click RE-SYNC LOCAL TOKENS to refresh credentials.", true)
+		_handle_auth_failed("401 Unauthorized — click RE-SYNC LOCAL TOKENS to refresh credentials.")
 		return
 
-	if _pending_action_kind == "plans":
+	if kind == "plans":
 		if ok and data.has("candidates"):
 			latest_candidates = Array(data.get("candidates", []))
 			var pick_id := ""
@@ -538,13 +661,14 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_emit_combined_snapshot()
 		else:
 			status_message.emit("Planner error: %s" % str(data.get("reason", data.get("error", response_code))), true)
-	elif _pending_action_kind == "approve":
+	elif kind == "approve":
 		if ok:
+			latest_candidates = []
 			status_message.emit("Autonomous transfer APPROVED — ship departing & executing offline!", false)
 			_start_poll_cycle()
 		else:
 			status_message.emit("Approval rejected: %s" % str(data.get("reason", data.get("error", response_code))), true)
-	elif _pending_action_kind == "standing_orders":
+	elif kind == "standing_orders":
 		if ok:
 			var so_val: Variant = data.get("standing_orders", data)
 			if so_val is Dictionary:
@@ -553,14 +677,14 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_emit_combined_snapshot()
 		else:
 			status_message.emit("Standing orders failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
-	elif _pending_action_kind == "rec_preview":
+	elif kind == "rec_preview":
 		if ok and data.has("preview_hash"):
 			last_preview_hash = str(data.get("preview_hash", ""))
 			status_message.emit("Recovery preview ready (%s) — click COMMIT RECOVERY" % last_preview_hash.substr(0, 10), false)
 			_emit_combined_snapshot()
 		else:
 			status_message.emit("Recovery preview failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
-	elif _pending_action_kind == "rec_commit":
+	elif kind == "rec_commit":
 		if ok:
 			last_preview_hash = ""
 			status_message.emit("Outage recovery COMMITTED (gen %s) — universe READY!" % str(data.get("generation", "?")), false)
@@ -569,7 +693,12 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			status_message.emit("Recovery commit failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
 	else:
 		if ok:
-			status_message.emit("%s: OK" % _pending_action_kind.to_upper(), false)
+			if kind == "action_abort" or kind == "action_cut":
+				latest_candidates = []
+				latest_trajectory = []
+				_traj_plan_id = ""
+			status_message.emit("%s: OK" % kind.to_upper(), false)
 			_start_poll_cycle()
 		else:
-			status_message.emit("%s failed: %s" % [_pending_action_kind.to_upper(), str(data.get("reason", data.get("error", response_code)))], true)
+			status_message.emit("%s failed: %s" % [kind.to_upper(), str(data.get("reason", data.get("error", response_code)))], true)
+	_drain_action_queue()

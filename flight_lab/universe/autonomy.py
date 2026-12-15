@@ -101,6 +101,11 @@ class AutonomyController:
         self.standing_orders: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self._event_seq = 0
+        self.on_state_mutated: Any | None = None
+
+    def _notify_mutated(self, ship_id: str | None = None, *, persist: bool = True) -> None:
+        if self.on_state_mutated is not None:
+            self.on_state_mutated(ship_id, persist=persist)
 
     def _emit(self, ship_id: str, epoch_ns: int, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         self._event_seq += 1
@@ -112,6 +117,8 @@ class AutonomyController:
             "payload": dict(payload or {}),
         }
         self.events.append(ev)
+        if len(self.events) > 512:
+            del self.events[:-512]
         return ev
 
     def ship_for_plan(self, plan_id: str) -> str | None:
@@ -132,14 +139,39 @@ class AutonomyController:
         }))
 
     def set_standing_orders(self, ship_id: str, principal_id: str, policy: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(policy, dict):
+            return {"ok": False, "reason": "invalid_policy_object"}
         cur = self.get_standing_orders(ship_id)
+        validated: dict[str, Any] = {}
+        bounds = {
+            "min_fuel_reserve_kg": (0.0, 5000.0),
+            "max_temp_k": (300.0, 2000.0),
+        }
+        for k, (lo, hi) in bounds.items():
+            if k in policy:
+                raw = policy[k]
+                if isinstance(raw, bool):
+                    return {"ok": False, "reason": f"invalid_{k}"}
+                try:
+                    val = float(raw)
+                except (TypeError, ValueError):
+                    return {"ok": False, "reason": f"invalid_{k}"}
+                if not math.isfinite(val) or val < lo or val > hi:
+                    return {"ok": False, "reason": f"out_of_range_{k}"}
+                validated[k] = val
+        for k in ("abort_on_hostile", "auto_dock_authorized"):
+            if k in policy:
+                if not isinstance(policy[k], bool):
+                    return {"ok": False, "reason": f"invalid_{k}"}
+                validated[k] = policy[k]
         updated = {
             **cur,
-            **{k: v for k, v in policy.items() if k in ("min_fuel_reserve_kg", "max_temp_k", "abort_on_hostile", "auto_dock_authorized")},
+            **validated,
             "revision": int(cur.get("revision", 0)) + 1,
             "approved_by": str(principal_id),
         }
         self.standing_orders[str(ship_id)] = updated
+        self._notify_mutated(str(ship_id), persist=True)
         return {"ok": True, "standing_orders": updated}
 
     def active_plan_for_ship(self, ship_id: str) -> ManagedFlightPlan | None:
@@ -167,10 +199,27 @@ class AutonomyController:
         dest_station = str(request.get("dest_station_id", "ceres_high_depot"))
         dest_berth = str(request.get("dest_berth_id", "berth_alpha"))
         orders = self.get_standing_orders(ship_id)
-        min_res = float(request.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0)))
+        raw_res = request.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))
+        if isinstance(raw_res, bool):
+            return {"ok": False, "reason": "invalid_min_fuel_reserve_kg"}
+        try:
+            min_res = float(raw_res)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_min_fuel_reserve_kg"}
+        if not math.isfinite(min_res) or min_res < 0.0:
+            return {"ok": False, "reason": "invalid_min_fuel_reserve_kg"}
+        raw_dep = request.get("depart_epoch_ns")
+        dep_ns: int | None = None
+        if raw_dep is not None:
+            if isinstance(raw_dep, bool):
+                return {"ok": False, "reason": "invalid_depart_epoch_ns"}
+            try:
+                dep_ns = int(raw_dep)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "invalid_depart_epoch_ns"}
         res = plan_station_transfer(
             self.catalogue, node, dest_station, dest_berth,
-            depart_epoch_ns=request.get("depart_epoch_ns"),
+            depart_epoch_ns=dep_ns,
             min_fuel_reserve_kg=min_res,
         )
         if not res.get("ok"):
@@ -209,7 +258,7 @@ class AutonomyController:
             return {"ok": False, "reason": "ship_not_active"}
 
         now_ns = node.epoch_ns
-        if now_ns > mp.candidate.valid_until_ns:
+        if now_ns > mp.candidate.valid_until_ns or now_ns > mp.candidate.depart_epoch_ns + 120 * NS_PER_SECOND:
             mp.status = "EXPIRED"
             self._persist_plan(mp)
             return {"ok": False, "reason": "candidate_expired"}
@@ -218,17 +267,28 @@ class AutonomyController:
         existing = self.active_plan_for_ship(mp.candidate.ship_id)
         if existing is not None and existing.candidate.plan_id != plan_id:
             if approval.get("supersede_existing"):
+                node.thrust_controller = None
+                if node.fidelity == "POWERED":
+                    node.fidelity = "ACTIVE"
                 existing.status = "SUPERSEDED"
                 self._persist_plan(existing)
             else:
                 return {"ok": False, "reason": "one_active_plan_conflict", "active_plan_id": existing.candidate.plan_id}
 
         orders = self.get_standing_orders(mp.candidate.ship_id)
+        try:
+            max_prop = float(approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * 1.35 + 10.0))
+            min_res = float(approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0)))
+            max_t = float(approval.get("max_temp_k", orders.get("max_temp_k", 900.0)))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        if not (math.isfinite(max_prop) and max_prop > 0.0 and math.isfinite(min_res) and min_res >= 0.0 and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0):
+            return {"ok": False, "reason": "invalid_authority_limits"}
         limits = {
             "allow_offline_execution": bool(approval.get("allow_offline_execution", True)),
-            "max_propellant_kg": float(approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * 1.35 + 10.0)),
-            "min_fuel_reserve_kg": float(approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))),
-            "max_temp_k": float(approval.get("max_temp_k", orders.get("max_temp_k", 900.0))),
+            "max_propellant_kg": max_prop,
+            "min_fuel_reserve_kg": min_res,
+            "max_temp_k": max_t,
         }
 
         mp.status = "APPROVED"
@@ -244,6 +304,7 @@ class AutonomyController:
         mp.progress.event_cursor = ev["event_seq"]
         mp.history.append({"epoch_ns": str(now_ns), "event": "plan_approved", "by": principal_id})
         self._persist_plan(mp)
+        self._notify_mutated(mp.candidate.ship_id, persist=False)
         return {"ok": True, "plan": mp.to_dict()}
 
     def hard_cut(self, ship_id: str, principal_id: str, *, reason: str = "manual_hard_cut") -> dict[str, Any]:
@@ -265,8 +326,18 @@ class AutonomyController:
             mp.progress.event_cursor = ev["event_seq"]
             mp.history.append({"epoch_ns": str(now_ns), "event": "hard_cut", "reason": reason})
             self._persist_plan(mp)
+            self._notify_mutated(ship_id, persist=False)
             return {"ok": True, "status": "HOLDING", "plan_id": mp.candidate.plan_id, "reason": reason}
         return {"ok": True, "status": "IDLE", "reason": reason}
+
+    def hold_plans_for_principal(self, ship_id: str, account_id: str, *, reason: str = "grant_revoked") -> int:
+        """Hold any active plan on `ship_id` approved by `account_id` immediately in memory + SQLite."""
+        held = 0
+        for mp in self.plans.values():
+            if mp.candidate.ship_id == str(ship_id) and mp.approved_by == str(account_id) and mp.status in ("APPROVED", "QUEUED", "EXECUTING"):
+                self.hard_cut(str(ship_id), str(account_id), reason=reason)
+                held += 1
+        return held
 
     def plan_action(self, plan_id: str, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         mp = self.plans.get(str(plan_id))
@@ -277,15 +348,23 @@ class AutonomyController:
         now_ns = node.epoch_ns if node else mp.progress.last_epoch_ns
 
         if action in ("cut", "hold"):
+            if mp.status not in ACTIVE_PLAN_STATUSES:
+                return {"ok": False, "reason": f"plan_not_active:{mp.status}"}
             return self.hard_cut(mp.candidate.ship_id, principal_id, reason=str(payload.get("reason", action)))
         if action == "abort":
+            if mp.status not in ("PROPOSED", "APPROVED", "QUEUED", "EXECUTING", "HOLDING"):
+                return {"ok": False, "reason": f"cannot_abort_from:{mp.status}"}
             if node:
                 node.thrust_controller = None
+                if node.fidelity == "POWERED":
+                    node.fidelity = "ACTIVE"
             mp.status = "ABORTED"
             mp.progress.phase = "ABORTED"
             mp.progress.suspended_reason = str(payload.get("reason", "crew_abort"))
             self._emit(mp.candidate.ship_id, now_ns, "plan_aborted", {"plan_id": plan_id, "principal_id": principal_id})
+            mp.history.append({"epoch_ns": str(now_ns), "event": "plan_aborted", "by": principal_id})
             self._persist_plan(mp)
+            self._notify_mutated(mp.candidate.ship_id, persist=False)
             return {"ok": True, "status": "ABORTED", "plan_id": plan_id}
         if action == "resume":
             if mp.status != "HOLDING":
@@ -295,12 +374,17 @@ class AutonomyController:
             min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 30.0))
             if node.engineering.main_fuel_kg <= min_res:
                 return {"ok": False, "reason": "insufficient_fuel_reserve_to_resume"}
+            if node.fidelity == "DOCKED":
+                u_res = self.scheduler.undock_ship(mp.candidate.ship_id, now_ns, push_off_mps=0.1)
+                self._emit(mp.candidate.ship_id, now_ns, "plan_auto_undock", u_res)
             mp.status = "EXECUTING"
             mp.progress.phase = mp.candidate.stages[mp.progress.sequence].kind if mp.progress.sequence < len(mp.candidate.stages) else "COMPLETED"
             mp.progress.suspended_reason = None
             mp.progress.last_epoch_ns = now_ns
             self._emit(mp.candidate.ship_id, now_ns, "plan_resumed", {"plan_id": plan_id, "principal_id": principal_id})
+            mp.history.append({"epoch_ns": str(now_ns), "event": "plan_resumed", "by": principal_id})
             self._persist_plan(mp)
+            self._notify_mutated(mp.candidate.ship_id, persist=False)
             return {"ok": True, "status": "EXECUTING", "plan_id": plan_id}
         return {"ok": False, "reason": f"unsupported_action:{action}"}
 
@@ -388,6 +472,15 @@ class AutonomyController:
                 emitted.extend(rv_evs)
                 if done_rv:
                     mp.progress.stage_elapsed_s = stage.duration_s
+                elif mp.status == "EXECUTING" and mp.progress.stage_elapsed_s >= stage.duration_s - 1e-6:
+                    mp.status = "HOLDING"
+                    mp.progress.phase = "HOLDING"
+                    mp.progress.suspended_reason = "rendezvous_timeout"
+                    node.thrust_controller = None
+                    emitted.append(self._emit(ship_id, node.epoch_ns, "plan_held_rendezvous_timeout", {"plan_id": mp.candidate.plan_id}))
+                    mp.history.append({"epoch_ns": str(node.epoch_ns), "event": "rendezvous_timeout"})
+                    self._persist_plan(mp)
+                    continue
             elif stage.kind == "DOCK":
                 d_res = self.scheduler.dock_ship(
                     ship_id,
@@ -524,7 +617,6 @@ class AutonomyController:
         b_id = str(stage.target_berth_id)
         port_spec = next(p for p in self.catalogue.stations[st_id].ports if p.berth_id == b_id)
 
-        dt_step_ns = 2 * NS_PER_SECOND
         while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
             t_cur = node.epoch_ns
             ps = self.catalogue.port_state_bci(st_id, b_id, t_cur)
@@ -535,18 +627,21 @@ class AutonomyController:
             if dist <= port_spec.capture_radius_m * 0.6 and vrel <= port_spec.max_rel_speed_mps * 0.5:
                 return True, events
 
+            dt_step_ns = NS_PER_SECOND if dist < 400.0 else 2 * NS_PER_SECOND
             t_nxt = min(step_end_ns, t_cur + dt_step_ns)
             dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
-            # Compute desired relative approach velocity toward moving collar (clamped to smooth braking curve)
+            if dt_s <= 0.0:
+                break
+            # Compute desired relative approach velocity toward moving collar with overshoot-safe braking envelope
             a_max = max(0.05, stage.thrust_n / max(1.0, node.engineering.total_mass_kg))
-            v_des_mag = min(math.sqrt(max(0.0, 1.4 * a_max * dist)), 80.0)
+            v_cap_mps = 18.0 if dist > 1500.0 else (10.0 if dist > 200.0 else 3.5)
+            v_des_mag = min(math.sqrt(max(0.0, 0.8 * a_max * dist)), v_cap_mps)
             v_des_rel = scale(normalize(dr, fallback=ZERO), v_des_mag) if dist > 1.0 else ZERO
             # Velocity error in BCI frame: want (v_ship - v_port) == v_des_rel -> dv_err = (v_port + v_des_rel) - v_ship
             dv_cmd = sub(add(ps.velocity_mps, v_des_rel), node.velocity_mps)
-            # Add gravity-gradient compensation so ship tracks moving collar smoothly
             a_port = multi_body_accel_bci(ps.position_m, node.primary_body_id, t_cur, self.catalogue)
             a_ship = multi_body_accel_bci(node.position_m, node.primary_body_id, t_cur, self.catalogue)
-            a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.5)), sub(a_port, a_ship))
+            a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.25)), sub(a_port, a_ship))
             req_f = min(stage.thrust_n, norm(a_cmd) * node.engineering.total_mass_kg)
             u_dir = normalize(a_cmd, fallback=(1.0, 0.0, 0.0))
 
@@ -567,19 +662,49 @@ class AutonomyController:
                 return add(ag, scale(u_dir, f_eff / max(1.0, m0 - mdot * t)))
 
             rk = propagate_numeric_adaptive(node.position_m, node.velocity_mps, 0.0, dt_s, _rv_acc, rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7)
+            if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = f"rendezvous_prop_error:{rk.reason}"
+                break
+
             node.position_m = rk.r
             node.velocity_mps = rk.v
             node.epoch_ns = t_nxt
-            node.fidelity = "ACTIVE"
+            node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
             mp.progress.stage_elapsed_s += dt_s
             mp.progress.last_epoch_ns = t_nxt
             mp.progress.delivered_impulse_n_s += eng_out.delivered_impulse_n_s
             mp.progress.consumed_propellant_kg += eng_out.consumed_main_fuel_kg
 
+            self.scheduler._apply_eng_events(node, t_nxt, eng_out.events)
+            for ev in eng_out.events:
+                events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
+            if node.engineering.destroyed:
+                node.fidelity = "DESTROYED"
+                mp.status = "FAILED"
+                mp.progress.phase = "FAILED"
+                break
+            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
+            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
+            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = "thermal_limit_reached"
+                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
+                break
+            if node.engineering.main_fuel_kg <= min_res:
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = "reserve_limit_reached"
+                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+                break
+
         # Final arrival check at end of step
         ps_end = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
         arrived = (
-            norm(sub(ps_end.position_m, node.position_m)) <= port_spec.capture_radius_m
+            not node.engineering.destroyed
+            and norm(sub(ps_end.position_m, node.position_m)) <= port_spec.capture_radius_m
             and norm(sub(ps_end.velocity_mps, node.velocity_mps)) <= port_spec.max_rel_speed_mps
         )
         return arrived, events
@@ -638,6 +763,7 @@ class AutonomyController:
         return {
             "universe_id": self.universe_id,
             "event_seq": self._event_seq,
+            "events": list(self.events[-256:]),
             "standing_orders": dict(self.standing_orders),
             "nodes": {sid: n.to_dict() for sid, n in sorted(self.scheduler.nodes.items())},
             "plans": {
@@ -657,12 +783,15 @@ class AutonomyController:
                     "peak_temp_k": mp.candidate.peak_temp_k,
                     "candidate_hash": mp.candidate.candidate_hash,
                     "stages": [s.to_dict() for s in mp.candidate.stages],
+                    "trajectory_samples": list(mp.candidate.trajectory_samples),
+                    "warnings": list(mp.candidate.warnings),
                     "revision": mp.revision,
                     "status": mp.status,
                     "approved_by": mp.approved_by,
                     "approved_ns": mp.approved_ns,
                     "authority_limits": dict(mp.authority_limits),
                     "progress": mp.progress.to_dict(),
+                    "history": list(mp.history[-64:]),
                 }
                 for pid, mp in sorted(self.plans.items())
             },
@@ -674,6 +803,7 @@ class AutonomyController:
         from .propulsion import get_propulsion_profile
 
         self._event_seq = int(saved.get("event_seq", 0))
+        self.events = [dict(e) for e in saved.get("events", ())]
         self.standing_orders = dict(saved.get("standing_orders", {}))
         self.scheduler.nodes.clear()
         for sid, nd in saved.get("nodes", {}).items():
@@ -729,8 +859,9 @@ class AutonomyController:
                 fuel_reserve_after_kg=float(pd["fuel_reserve_after_kg"]),
                 peak_temp_k=float(pd["peak_temp_k"]),
                 stages=stages,
-                trajectory_samples=[],
+                trajectory_samples=list(pd.get("trajectory_samples", ())),
                 candidate_hash=str(pd["candidate_hash"]),
+                warnings=list(pd.get("warnings", ())),
             )
             mp = ManagedFlightPlan(
                 candidate=cand,
@@ -739,6 +870,7 @@ class AutonomyController:
                 approved_by=pd.get("approved_by"),
                 approved_ns=int(pd["approved_ns"]) if pd.get("approved_ns") is not None else None,
                 authority_limits=dict(pd.get("authority_limits", {})),
+                history=list(pd.get("history", ())),
             )
             pr = pd["progress"]
             mp.progress = PlanProgress(
@@ -755,6 +887,33 @@ class AutonomyController:
                 suspended_reason=pr.get("suspended_reason"),
             )
             self.plans[str(pid)] = mp
+        self._reconcile_store_plans()
+
+    def _reconcile_store_plans(self) -> None:
+        """Reconcile any uncheckpointed active flight_plans rows left by an unclean crash."""
+        if self.store is None:
+            return
+        rows = self.store.conn.execute(
+            """
+            SELECT plan_id, revision, status
+            FROM flight_plans
+            WHERE universe_id=? AND status IN('APPROVED','QUEUED','EXECUTING','HOLDING')
+            """,
+            (self.universe_id,),
+        ).fetchall()
+        stale_ids = [str(r["plan_id"]) for r in rows if str(r["plan_id"]) not in self.plans]
+        if stale_ids:
+            self.store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                for pid in stale_ids:
+                    self.store.conn.execute(
+                        "UPDATE flight_plans SET status='SUPERSEDED' WHERE universe_id=? AND plan_id=? AND status IN('APPROVED','QUEUED','EXECUTING','HOLDING')",
+                        (self.universe_id, pid),
+                    )
+                self.store.conn.execute("COMMIT")
+            except Exception:
+                self.store.conn.execute("ROLLBACK")
+                raise
 
     def _persist_plan(self, mp: ManagedFlightPlan) -> None:
         """Persist plan & progress into SQLite when bound to a UniverseStore (best-effort if ship exists)."""
@@ -768,6 +927,16 @@ class AutonomyController:
             return
         self.store.conn.execute("BEGIN IMMEDIATE")
         try:
+            if mp.status in ACTIVE_PLAN_STATUSES:
+                self.store.conn.execute(
+                    """
+                    UPDATE flight_plans
+                    SET status='SUPERSEDED'
+                    WHERE universe_id=? AND ship_id=? AND plan_id!=?
+                      AND status IN('APPROVED','QUEUED','EXECUTING','HOLDING')
+                    """,
+                    (self.universe_id, mp.candidate.ship_id, mp.candidate.plan_id),
+                )
             self.store.conn.execute(
                 """
                 INSERT INTO flight_plans(
