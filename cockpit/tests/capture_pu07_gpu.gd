@@ -22,7 +22,8 @@ func _run() -> void:
 	cic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(cic)
 	cic.visible = true
-	cic.set_orbital_view_enabled(true)
+	cic.set_persistent_mode(true)
+	cic.update_persistent_header("CAPTAIN · HESPER_01 · RUNNING", "CERES SECTOR · R 820.0 km · V 276.4 m/s · MODE COAST_ANALYTIC")
 
 	# Realistic mid-transfer Dawn Ceres snapshot + Lambert arc samples
 	var samples := []

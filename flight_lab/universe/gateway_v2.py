@@ -457,19 +457,43 @@ class PersistentApiGateway:
                 return
             if method == "POST" and path == "/api/v2/admin/clock":
                 action = str(data.get("action", "set_rate")).lower()
+                if self.runtime.lifecycle not in ("RUNNING", "PAUSED", "READY"):
+                    await self._send_json(
+                        writer, 409,
+                        {"ok": False, "error": "lifecycle_blocks_clock", "lifecycle": self.runtime.lifecycle},
+                        "Conflict",
+                    )
+                    return
                 if action == "pause":
+                    if self.runtime.lifecycle == "PAUSED":
+                        await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict()})
+                        return
                     ev = self.runtime.pause(principal_id=principal.account_id, reason=str(data.get("reason", "admin_pause")))
                     await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
                     return
+                rate_num = int(data.get("rate_num", 1))
+                rate_den = int(data.get("rate_den", 1))
                 if action == "resume":
-                    ev = self.runtime.resume(
-                        rate_num=int(data.get("rate_num", 1)),
-                        rate_den=int(data.get("rate_den", 1)),
-                        principal_id=principal.account_id,
+                    if self.runtime.lifecycle in ("PAUSED", "READY"):
+                        ev = self.runtime.resume(
+                            rate_num=rate_num,
+                            rate_den=rate_den,
+                            principal_id=principal.account_id,
+                        )
+                        await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
+                        return
+                    res = self.runtime.set_shared_rate(rate_num, rate_den, principal_id=principal.account_id)
+                    await self._send_json(
+                        writer,
+                        200 if res.get("status") == "accepted" else 400,
+                        {"ok": res.get("status") == "accepted", "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), **res},
                     )
+                    return
+                if self.runtime.lifecycle == "PAUSED" and rate_num > 0:
+                    ev = self.runtime.resume(rate_num=rate_num, rate_den=rate_den, principal_id=principal.account_id)
                     await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict(), "event_seq": ev["event_seq"]})
                     return
-                res = self.runtime.set_shared_rate(int(data.get("rate_num", 1)), int(data.get("rate_den", 1)), principal_id=principal.account_id)
+                res = self.runtime.set_shared_rate(rate_num, rate_den, principal_id=principal.account_id)
                 await self._send_json(writer, 200 if res.get("status") == "accepted" else 400, res)
                 return
             if method == "GET" and path == "/api/v2/admin/recovery":

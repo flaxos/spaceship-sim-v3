@@ -1068,6 +1068,24 @@ func _pu_emit_connect() -> void:
 	})
 
 
+func _pu_is_local_url(url: String) -> bool:
+	var u := url.to_lower()
+	return u.begins_with("http://127.0.0.1") or u.begins_with("http://localhost") or u.begins_with("http://[::1]")
+
+
+func _pu_discover_live_tokens(url: String) -> Dictionary:
+	if not _pu_is_local_url(url):
+		return {}
+	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()
+	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['discover', '--url', sys.argv[2]]))"
+	var output := []
+	var rc := OS.execute("python3", PackedStringArray(["-c", py_code, repo_root, url]), output, true)
+	if rc != 0:
+		return {}
+	var parsed: Variant = JSON.parse_string("\n".join(output).strip_edges())
+	return parsed if parsed is Dictionary else {}
+
+
 func probe_persistent_server() -> void:
 	if _pu_probe_http == null or _pu_url_edit == null:
 		return
@@ -1076,6 +1094,40 @@ func probe_persistent_server() -> void:
 		return
 	if _pu_status_lbl != null:
 		_pu_status_lbl.text = "SERVER STATUS: Probing %s..." % url
+	# For local loopback servers, live-verify which local ceres_tokens.json matches the running DB (ZERO 401!)
+	if _pu_is_local_url(url):
+		var disc := _pu_discover_live_tokens(url)
+		if bool(disc.get("ok", false)):
+			if not bool(disc.get("online", false)):
+				if _pu_status_lbl != null:
+					_pu_status_lbl.text = "SERVER STATUS: OFFLINE — Click START & ENTER LOCAL CERES UNIVERSE"
+					_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+				return
+			var lc := str(disc.get("lifecycle", "UNKNOWN"))
+			var rdy := bool(disc.get("ready", false))
+			if bool(disc.get("matched", false)):
+				_pu_local_tokens = disc.get("accounts", {})
+				if _pu_local_tokens.has("admin"):
+					_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
+				if _pu_ship_edit != null and not str(disc.get("ship_id", "")).is_empty():
+					_pu_ship_edit.text = str(disc.get("ship_id"))
+				var role_pick := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
+				_pu_select_local_role(role_pick)
+				_pu_save_connection()
+				if _pu_status_lbl != null:
+					var tok_name := str(disc.get("tokens_path", "ceres_tokens.json")).get_file()
+					_pu_status_lbl.text = (
+						"SERVER STATUS: ONLINE · %s · CREDENTIALS VERIFIED (%s)" % [lc, tok_name]
+						if rdy else
+						"SERVER STATUS: ONLINE · %s (Recovery required · credentials verified)" % lc
+					)
+					_pu_status_lbl.add_theme_color_override("font_color", Color("62f5a8") if rdy else Color("ff8066"))
+				return
+			else:
+				if _pu_status_lbl != null:
+					_pu_status_lbl.text = "SERVER STATUS: ONLINE · %s — Token mismatch! Paste matching Account Token for this server." % lc
+					_pu_status_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+				return
 	_pu_probe_http.cancel_request()
 	_pu_probe_http.request(url + "/ready", PackedStringArray(), HTTPClient.METHOD_GET)
 
@@ -1107,7 +1159,8 @@ func _pu_quickstart_and_connect() -> void:
 	var raw_out := "\n".join(output).strip_edges()
 	var parsed: Variant = JSON.parse_string(raw_out)
 	if rc != 0 or not (parsed is Dictionary) or not bool((parsed as Dictionary).get("ok", false)):
-		set_launch_status("Could not start local Persistent Universe (rc=%d)" % rc, true)
+		var msg := str((parsed as Dictionary).get("message", (parsed as Dictionary).get("reason", "rc=%d" % rc))) if parsed is Dictionary else ("Could not start local Persistent Universe (rc=%d)" % rc)
+		set_launch_status(msg, true)
 		return
 	var info: Dictionary = parsed
 	if _pu_url_edit != null:
@@ -1118,7 +1171,8 @@ func _pu_quickstart_and_connect() -> void:
 	if _pu_local_tokens.has("admin"):
 		_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
 	_pu_select_local_role("captain")
-	set_launch_status("Local Ceres server online! Connecting as Captain...", false)
+	var reused_txt := "Connected to running Ceres server" if bool(info.get("already_running", false)) else "Started local Ceres server"
+	set_launch_status("%s! Credentials verified — entering as Captain..." % reused_txt, false)
 	_pu_emit_connect()
 
 
@@ -1127,7 +1181,11 @@ func _pu_stop_local_server() -> void:
 	var py_code := "import os, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); from flight_lab.universe_cli import main; sys.exit(main(['stop']))"
 	var output := []
 	OS.execute("python3", PackedStringArray(["-c", py_code, repo_root]), output, true)
-	set_launch_status("Sent clean shutdown (SIGTERM) to local Persistent Universe server.", false)
+	var parsed: Variant = JSON.parse_string("\n".join(output).strip_edges())
+	if parsed is Dictionary and not bool((parsed as Dictionary).get("stopped", false)):
+		set_launch_status("No quickstart PID found — if you started the server in a terminal, press Ctrl+C there.", false)
+	else:
+		set_launch_status("Sent clean shutdown (SIGTERM) to local Persistent Universe server.", false)
 	probe_persistent_server()
 
 
@@ -1135,6 +1193,22 @@ func _pu_open_web_station() -> void:
 	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else "http://127.0.0.1:8770"
 	var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 	var ship := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "hesper_01"
-	var full := "%s/universe?token=%s&ship=%s" % [url, tok.uri_encode(), ship.uri_encode()] if not tok.is_empty() else (url + "/universe")
+	# Refresh live-verified local tokens right before opening browser so Web UI NEVER gets a stale 401 token!
+	if _pu_is_local_url(url):
+		var disc := _pu_discover_live_tokens(url)
+		if bool(disc.get("matched", false)):
+			_pu_local_tokens = disc.get("accounts", {})
+			if _pu_local_tokens.has("admin"):
+				_pu_admin_token = str((_pu_local_tokens["admin"] as Dictionary).get("token", ""))
+			var rk := _pu_selected_role if _pu_local_tokens.has(_pu_selected_role) else "captain"
+			_pu_select_local_role(rk)
+			tok = _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else tok
+			_pu_save_connection()
+	var full := url + "/universe"
+	if not tok.is_empty():
+		var frag := "token=%s&ship=%s" % [tok.uri_encode(), ship.uri_encode()]
+		if not _pu_admin_token.is_empty():
+			frag += "&admin_token=%s" % _pu_admin_token.uri_encode()
+		full = "%s/universe#%s" % [url, frag]
 	OS.shell_open(full)
-	set_launch_status("Opened Web Station in browser (%s/universe)" % url, false)
+	set_launch_status("Opened Web Station in browser (%s/universe) with verified credentials" % url, false)

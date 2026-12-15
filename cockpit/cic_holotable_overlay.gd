@@ -2284,6 +2284,35 @@ func set_orbital_view_enabled(enabled: bool) -> void:
 		_orbital_toggle_btn.text = "TACTICAL 3D" if enabled else "ORBITAL VIEW"
 
 
+func set_persistent_mode(enabled: bool) -> void:
+	if _exit_btn != null:
+		_exit_btn.text = "← MAIN MENU" if enabled else "← COCKPIT [\\]"
+		_exit_btn.tooltip_text = (
+			"Disconnect view and return to Main Menu (persistent server stays running)"
+			if enabled else
+			"Return to cockpit view without changing seats or ship controls [\\ or Esc]"
+		)
+	if _title_lbl != null:
+		_title_lbl.text = "PERSISTENT UNIVERSE" if enabled else "CIC"
+	for ctrl in [_focus_pill, _recenter_btn, _contacts_toggle_btn, _orbital_toggle_btn, _help_btn]:
+		if ctrl != null:
+			(ctrl as Control).visible = not enabled
+	if enabled:
+		set_orbital_view_enabled(true)
+	else:
+		if _role_pill != null:
+			_role_pill.text = "OBSERVER · VIEW ONLY"
+		if _own_status_lbl != null:
+			_own_status_lbl.text = "HDG 000° · SPD 0 m/s · SEN PASSIVE"
+
+
+func update_persistent_header(role_text: String, status_text: String) -> void:
+	if _role_pill != null and not role_text.is_empty():
+		_role_pill.text = role_text
+	if _own_status_lbl != null and not status_text.is_empty():
+		_own_status_lbl.text = status_text
+
+
 func update_orbital_snapshot(snapshot: Dictionary) -> void:
 	if orbital_panel != null and orbital_panel.has_method("set_orbital_snapshot"):
 		orbital_panel.set_orbital_snapshot(snapshot)

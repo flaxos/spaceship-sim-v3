@@ -342,6 +342,17 @@ func _ready() -> void:
 	_pu_client.state_updated.connect(func(snap: Dictionary) -> void:
 		if _cic_holotable != null:
 			_cic_holotable.update_orbital_snapshot(snap)
+			if _pu_client.active:
+				var pname := str(snap.get("principal_name", snap.get("principal_role", "CREW"))).to_upper()
+				var sid := str(snap.get("ship_id", "HESPER_01")).to_upper()
+				var lc := str(snap.get("lifecycle", "RUNNING"))
+				var r_arr: Array = snap.get("position_m", [700000.0, 0.0, 0.0])
+				var v_arr: Array = snap.get("velocity_mps", [0.0, 0.0, 0.0])
+				var r_km := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length() / 1000.0
+				var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length()
+				var role_txt := ("%s · %s · %s" % [pname, sid, lc]) if str(snap.get("auth_error", "")).is_empty() else "AUTH ERROR (401)"
+				var stat_txt := "CERES SECTOR · R %.1f km · V %.1f m/s · MODE %s" % [r_km, v_mps, str(snap.get("fidelity", "DOCKED"))]
+				_cic_holotable.update_persistent_header(role_txt, stat_txt)
 	)
 	_pu_client.status_message.connect(func(msg: String, is_err: bool) -> void:
 		if _cic_holotable != null and _cic_holotable.orbital_panel != null and _cic_holotable.orbital_panel.has_method("set_feedback"):
@@ -350,8 +361,11 @@ func _ready() -> void:
 			_main_menu.set_launch_status(msg, is_err)
 	)
 	_pu_client.connection_changed.connect(func(online: bool, lifecycle: String) -> void:
-		if _cic_holotable != null and _cic_holotable._role_pill != null and _pu_client.active:
-			_cic_holotable._role_pill.text = ("PERSISTENT UNIVERSE · " + lifecycle) if online else "PERSISTENT UNIVERSE · OFFLINE"
+		if _cic_holotable != null and _pu_client.active:
+			_cic_holotable.update_persistent_header(
+				("PERSISTENT UNIVERSE · " + lifecycle) if online else "PERSISTENT UNIVERSE · OFFLINE",
+				""
+			)
 	)
 	if _cic_holotable.orbital_panel != null:
 		var op: Control = _cic_holotable.orbital_panel
@@ -363,13 +377,17 @@ func _ready() -> void:
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())
+		op.resync_tokens_requested.connect(func() -> void: _pu_client.resync_local_tokens())
+		op.standing_orders_changed.connect(func(orders: Dictionary) -> void: _pu_client.update_standing_orders(orders))
+		op.helm_seat_toggled.connect(func(claim: bool) -> void: _pu_client.toggle_helm_seat(claim))
 		op.open_web_requested.connect(func() -> void:
-			var url := "%s/universe?token=%s&ship=%s" % [
-				_pu_client.server_url,
+			var frag := "token=%s&ship=%s" % [
 				_pu_client.account_token.uri_encode(),
 				_pu_client.ship_id.uri_encode(),
 			]
-			OS.shell_open(url)
+			if not _pu_client.admin_token.is_empty():
+				frag += "&admin_token=%s" % _pu_client.admin_token.uri_encode()
+			OS.shell_open("%s/universe#%s" % [_pu_client.server_url, frag])
 		)
 		op.return_to_menu_requested.connect(_exit_persistent_to_menu)
 
@@ -2122,8 +2140,8 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 		_pause_menu.visible = false
 	if _cic_holotable != null:
 		_cic_holotable.visible = true
-		_cic_holotable.set_orbital_view_enabled(true)
-		_cic_holotable._role_pill.text = "PERSISTENT UNIVERSE · CONNECTING"
+		_cic_holotable.set_persistent_mode(true)
+		_cic_holotable.update_persistent_header("PERSISTENT UNIVERSE · CONNECTING", "CERES ORBITAL SECTOR")
 		_layout_cic_panels()
 	if _pu_client != null:
 		_pu_client.connect_to_server(
@@ -2138,6 +2156,7 @@ func _exit_persistent_to_menu() -> void:
 	if _pu_client != null:
 		_pu_client.disconnect_from_server()
 	if _cic_holotable != null:
+		_cic_holotable.set_persistent_mode(false)
 		_cic_holotable.set_orbital_view_enabled(false)
 		_cic_holotable.visible = false
 	if _main_menu != null:

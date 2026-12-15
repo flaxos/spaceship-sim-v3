@@ -3,27 +3,66 @@
 const CERES_R_M = 469_730.0;
 const LOW_R_M = 700_000.0;
 const HIGH_R_M = 1_000_000.0;
+const CERES_GM = 62.62905e9;
 
 const STORAGE_TOKEN_KEY = "pu_ceres_bearer_token";
+const STORAGE_ADMIN_KEY = "pu_ceres_admin_token";
 const STORAGE_SHIP_KEY = "pu_ceres_ship_id";
-const urlParams = new URLSearchParams(window.location.search);
-let token = urlParams.get("token") || window.localStorage.getItem(STORAGE_TOKEN_KEY) || "";
-let activeShipId = urlParams.get("ship") || window.localStorage.getItem(STORAGE_SHIP_KEY) || "";
-if (urlParams.get("token")) {
+const STORAGE_ROLES_KEY = "pu_ceres_role_accounts";
+
+// Support BOTH secure URL fragment (#token=...&ship=...&admin_token=...) AND legacy query (?token=...)
+const hashParams = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
+const queryParams = new URLSearchParams(window.location.search);
+
+function readSavedJson(key, fallback) {
   try {
-    window.localStorage.setItem(STORAGE_TOKEN_KEY, token);
-    if (activeShipId) window.localStorage.setItem(STORAGE_SHIP_KEY, activeShipId);
-    // Clean token out of visible address bar after saving locally!
-    const cleanUrl = window.location.pathname;
-    window.history.replaceState({}, "", cleanUrl);
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_e) {
+    return fallback;
+  }
+}
+
+function saveStorage(key, val) {
+  try {
+    if (val) window.localStorage.setItem(key, val);
+    else window.localStorage.removeItem(key);
   } catch (_e) {}
 }
+
+let savedRoles = readSavedJson(STORAGE_ROLES_KEY, {});
+const incomingToken = hashParams.get("token") || queryParams.get("token") || "";
+const incomingAdmin = hashParams.get("admin_token") || queryParams.get("admin_token") || "";
+const incomingShip = hashParams.get("ship") || queryParams.get("ship") || "";
+
+let token = incomingToken || window.localStorage.getItem(STORAGE_TOKEN_KEY) || "";
+let adminToken = incomingAdmin || window.localStorage.getItem(STORAGE_ADMIN_KEY) || "";
+let activeShipId = incomingShip || window.localStorage.getItem(STORAGE_SHIP_KEY) || "";
+
+if (incomingToken || incomingAdmin || incomingShip) {
+  if (incomingToken) saveStorage(STORAGE_TOKEN_KEY, incomingToken);
+  if (incomingAdmin) saveStorage(STORAGE_ADMIN_KEY, incomingAdmin);
+  if (incomingShip) saveStorage(STORAGE_SHIP_KEY, incomingShip);
+  try {
+    window.history.replaceState({}, "", window.location.pathname);
+  } catch (_e) {}
+}
+
+let latestUniverse = null;
 let latestState = null;
-let latestCatalogue = null;
+let latestStandingOrders = null;
 let candidates = [];
 let selectedCandidate = null;
+let activeTrajPlanId = "";
+let activeTrajSamples = [];
 let lastPreviewHash = null;
 let pollTimer = null;
+let wsConn = null;
+let wsPollTimer = null;
+let wsLive = false;
+let authRejected = false;
+let lastAutoDockId = "";
+let standingOrdersDirty = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -42,18 +81,84 @@ function mkEl(tag, attrs = {}, ...children) {
   return node;
 }
 
-if (token) {
-  $("puTokenInput").value = token;
-  if ($("puSignOutBtn")) $("puSignOutBtn").style.display = "inline-flex";
+function showAuthBanner(title, text, { isError = false, visible = true } = {}) {
+  const box = $("puAuthAlert");
+  if (!box) return;
+  box.hidden = !visible;
+  box.className = isError ? "pu-auth-alert" : "pu-auth-alert info";
+  $("puAuthAlertTitle").textContent = title;
+  $("puAuthAlertText").textContent = text;
+  $("puTokenInput").setAttribute("aria-invalid", isError ? "true" : "false");
 }
 
-async function api(path, { method = "GET", body = null } = {}) {
+function setStatusMsg(msg, isError = false) {
+  const el = $("puAdminMsg");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = isError ? "#ff8066" : "#62f5a8";
+}
+
+function refreshAdminCapPill() {
+  const pill = $("puAdminCapPill");
+  if (!pill) return;
+  const hasAdm = Boolean(adminToken || latestUniverse?.principal?.role === "ADMIN");
+  pill.textContent = hasAdm ? "ADMIN READY" : "CAPTAIN ONLY";
+  pill.className = `pill mono ${hasAdm ? "green" : "muted"}`;
+}
+
+function renderRoleButtons() {
+  const bar = $("puRoleBar");
+  if (!bar) return;
+  const keys = Object.keys(savedRoles || {}).filter((k) => savedRoles[k]?.token);
+  if (!keys.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren(...keys.map((roleKey) => {
+    const acc = savedRoles[roleKey];
+    const isActive = token && acc.token === token;
+    return mkEl("button", {
+      type: "button",
+      className: `btn ${isActive ? "active-rate" : ""}`,
+      textContent: roleKey.toUpperCase(),
+      onClick: async () => {
+        token = acc.token;
+        if (savedRoles.admin?.token) adminToken = savedRoles.admin.token;
+        activeShipId = "";
+        authRejected = false;
+        saveStorage(STORAGE_TOKEN_KEY, token);
+        saveStorage(STORAGE_ADMIN_KEY, adminToken);
+        $("puTokenInput").value = token;
+        $("puSignOutBtn").hidden = false;
+        renderRoleButtons();
+        setStatusMsg(`Switched to ${roleKey.toUpperCase()} (${acc.account_id || roleKey})`);
+        await startSession();
+      },
+    });
+  }));
+}
+
+if (token) {
+  $("puTokenInput").value = token;
+  $("puSignOutBtn").hidden = false;
+}
+renderRoleButtons();
+refreshAdminCapPill();
+
+async function api(path, { method = "GET", body = null, useAdmin = false } = {}) {
   const headers = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const tok = useAdmin && adminToken ? adminToken : token;
+  if (tok) headers["Authorization"] = `Bearer ${tok}`;
   if (body !== null) headers["Content-Type"] = "application/json";
-  const resp = await fetch(path, { method, headers, body: body !== null ? JSON.stringify(body) : undefined });
-  const data = await resp.json().catch(() => ({}));
-  return { status: resp.status, data };
+  try {
+    const resp = await fetch(path, { method, headers, body: body !== null ? JSON.stringify(body) : undefined });
+    const data = await resp.json().catch(() => ({}));
+    return { status: resp.status, data };
+  } catch (err) {
+    return { status: 0, data: { error: "network_error", message: String(err?.message || err) } };
+  }
 }
 
 function fmtTime(s) {
@@ -64,25 +169,81 @@ function fmtTime(s) {
   return h > 0 ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`;
 }
 
+function phaseProgressPct(phase, status) {
+  if (String(status || "").toUpperCase() === "COMPLETED") return 100;
+  switch (String(phase || "").toUpperCase()) {
+    case "UNDOCK":
+    case "ALIGN":
+    case "BURN_1":
+    case "DEPART":
+      return 22;
+    case "COAST":
+    case "TRANSIT":
+      return 55;
+    case "INSERT":
+    case "BURN_2":
+    case "ARRIVE":
+      return 80;
+    case "RENDEZVOUS":
+    case "DOCK":
+    case "FINAL_APPROACH":
+      return 92;
+    case "DOCKED":
+    case "COMPLETE":
+    case "COMPLETED":
+      return 100;
+    default:
+      return 0;
+  }
+}
+
+function setupCanvasHiDpi(canvas) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(320, Math.round(rect.width || 760));
+  const cssH = Math.max(280, Math.round(rect.height || 430));
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, W: cssW, H: cssH };
+}
+
 function drawCeresMap() {
   const canvas = $("ceresCanvas");
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width;
-  const H = canvas.height;
+  const { ctx, W, H } = setupCanvasHiDpi(canvas);
   ctx.clearRect(0, 0, W, H);
 
   const cx = W * 0.5;
   const cy = H * 0.5;
-  const scale = (Math.min(W, H) * 0.42) / 1_150_000.0; // fits 1,000 km + margin
+  const scale = (Math.min(W, H) * 0.42) / 1_150_000.0;
 
-  // Subtle range grid
-  ctx.strokeStyle = "rgba(114, 212, 232, 0.14)";
+  // Polar reference axes
+  ctx.strokeStyle = "rgba(114, 212, 232, 0.12)";
   ctx.lineWidth = 1;
-  for (const r of [LOW_R_M, HIGH_R_M]) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  const maxR = HIGH_R_M * scale * 1.08;
+  ctx.beginPath();
+  ctx.moveTo(cx - maxR, cy);
+  ctx.lineTo(cx + maxR, cy);
+  ctx.moveTo(cx, cy - maxR);
+  ctx.lineTo(cx, cy + maxR);
+  ctx.stroke();
+
+  // Concentric depot orbital tracks
+  ctx.strokeStyle = "rgba(98, 245, 168, 0.30)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, LOW_R_M * scale, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(255, 184, 77, 0.30)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, HIGH_R_M * scale, 0, Math.PI * 2);
+  ctx.stroke();
 
   // Dawn Ceres body (469.73 km)
   const rCeres = CERES_R_M * scale;
@@ -94,48 +255,55 @@ function drawCeresMap() {
   ctx.beginPath();
   ctx.arc(cx, cy, rCeres, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "rgba(180, 210, 235, 0.5)";
+  ctx.strokeStyle = "rgba(180, 210, 235, 0.55)";
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  ctx.fillStyle = "#c8ddf0";
+  ctx.fillStyle = "#eef4ff";
   ctx.font = "bold 12px monospace";
   ctx.textAlign = "center";
   ctx.fillText("1 CERES", cx, cy - 3);
-  ctx.fillStyle = "#8ca8c4";
+  ctx.fillStyle = "#9ab6d1";
   ctx.font = "11px monospace";
   ctx.fillText("R = 469.7 km", cx, cy + 12);
 
-  // Orbit labels
+  // Orbit labels placed cleanly at 6 o'clock so they never collide with B1 or depots at 0 deg
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(98, 245, 168, 0.88)";
+  ctx.fillText("LOW · 700 km", cx, cy + LOW_R_M * scale - 6);
+  ctx.fillStyle = "rgba(255, 184, 77, 0.90)";
+  ctx.fillText("HIGH · 1,000 km", cx, cy + HIGH_R_M * scale + 14);
   ctx.textAlign = "left";
-  ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
-  ctx.fillText("LOW DEPOT · 700 km", cx + LOW_R_M * scale + 6, cy - 4);
-  ctx.fillStyle = "rgba(255, 200, 102, 0.82)";
-  ctx.fillText("HIGH DEPOT · 1,000 km", cx + HIGH_R_M * scale + 6, cy + 14);
 
-  // Draw moving depots from current sim time using exact circular motion n = sqrt(GM/r^3)
-  const simS = latestState ? Number(latestState.clock?.sim_time_ns || 0) / 1e9 : 0;
-  const gm = 62.62905e9;
+  // Moving orbital depots
+  const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
   const depots = [
     { id: "ceres_low_depot", name: "LOW DEPOT", r: LOW_R_M, m0: 0, color: "#62f5a8" },
     { id: "ceres_high_depot", name: "HIGH DEPOT", r: HIGH_R_M, m0: (38.9426 * Math.PI) / 180, color: "#ffb84d" },
   ];
   for (const d of depots) {
-    const n = Math.sqrt(gm / (d.r ** 3));
+    const n = Math.sqrt(CERES_GM / (d.r ** 3));
     const ang = d.m0 + n * simS;
     const px = cx + Math.cos(ang) * d.r * scale;
     const py = cy - Math.sin(ang) * d.r * scale;
     ctx.fillStyle = d.color;
     ctx.fillRect(px - 5, py - 5, 10, 10);
+    ctx.strokeStyle = d.color;
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath();
+    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1.0;
     ctx.font = "bold 11px monospace";
-    ctx.fillText(d.name, px + 9, py + 4);
+    ctx.fillText(d.name, px + 11, py + 4);
   }
 
-  // Draw active or selected trajectory transfer arc
-  const samples = selectedCandidate?.trajectory_samples || [];
+  // Active or selected trajectory arc with B1/B2 burn nodes
+  const samples = (selectedCandidate?.trajectory_samples?.length ? selectedCandidate.trajectory_samples : activeTrajSamples) || [];
   if (samples.length > 1) {
     ctx.strokeStyle = "#62f5a8";
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     samples.forEach((pt, idx) => {
       const px = cx + pt.r_m[0] * scale;
@@ -145,22 +313,42 @@ function drawCeresMap() {
     });
     ctx.stroke();
     ctx.setLineDash([]);
+
+    const b1 = samples[0];
+    const b2 = samples[samples.length - 1];
+    for (const [pt, lbl, col] of [[b1, "B1", "#62f5a8"], [b2, "B2", "#ffb84d"]]) {
+      const bx = cx + pt.r_m[0] * scale;
+      const by = cy - pt.r_m[1] * scale;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "bold 10px monospace";
+      ctx.fillText(lbl, bx + 7, by - 5);
+    }
   }
 
-  // Draw player ship position & velocity vector
+  // Player ship position, current altitude circle & velocity vector
   const orb = latestState?.orbital_state;
   if (orb && Array.isArray(orb.position_m)) {
+    const rShip = Math.hypot(orb.position_m[0], orb.position_m[1]);
+    if (rShip > CERES_R_M) {
+      ctx.strokeStyle = "rgba(79, 227, 255, 0.18)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rShip * scale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     const sx = cx + orb.position_m[0] * scale;
     const sy = cy - orb.position_m[1] * scale;
-    // Velocity vector
     const vx = orb.velocity_mps[0] || 0;
     const vy = orb.velocity_mps[1] || 0;
     const vmag = Math.hypot(vx, vy) || 1;
     ctx.strokeStyle = "#4fe3ff";
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(sx, sy);
-    ctx.lineTo(sx + (vx / vmag) * 28, sy - (vy / vmag) * 28);
+    ctx.lineTo(sx + (vx / vmag) * 30, sy - (vy / vmag) * 30);
     ctx.stroke();
 
     ctx.fillStyle = "#ffffff";
@@ -168,19 +356,47 @@ function drawCeresMap() {
     ctx.arc(sx, sy, 5.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = "#4fe3ff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 9, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = "#eef4ff";
     ctx.font = "bold 12px monospace";
-    ctx.fillText(orb.ship_id.toUpperCase(), sx + 10, sy - 8);
+    ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), sx + 12, sy - 8);
   }
+}
+
+function updateClockUi(clk) {
+  if (!clk) return;
+  const simS = Number(clk.sim_time_ns || 0) / 1e9;
+  const rawRate = Number(clk.rate?.num ?? clk.rate_num ?? 1);
+  const paused = Boolean(clk.paused) || rawRate === 0;
+  const rateNum = paused ? 0 : rawRate;
+  $("puClockPill").textContent = `T+${fmtTime(simS)} · ${paused ? "PAUSED" : `${rateNum}x`}`;
+  document.querySelectorAll("[data-rate]").forEach((btn) => {
+    const r = Number(btn.dataset.rate);
+    btn.classList.toggle("active-rate", r === rateNum);
+  });
+}
+
+function renderSeats(seatOwners) {
+  const row = $("puSeatsRow");
+  if (!row) return;
+  const seats = ["helm", "engineering", "ops", "tactical"];
+  row.replaceChildren(...seats.map((seat) => {
+    const owner = seatOwners?.[seat];
+    return mkEl("span", {
+      className: `pill mono ${owner ? "green" : "muted"}`,
+      textContent: `${seat.toUpperCase()}: ${owner ? String(owner).split(":")[0] : "OPEN"}`,
+    });
+  }));
 }
 
 function renderState() {
   if (!latestState) return;
-  const clk = latestState.clock || {};
-  const simS = Number(clk.sim_time_ns || 0) / 1e9;
-  $("puClockPill").textContent = `T+${fmtTime(simS)} · ${clk.paused ? "PAUSED" : `${clk.rate_num || 1}x`}`;
+  updateClockUi(latestState.clock);
   $("puFramePill").textContent = latestState.orbital_state?.frame_id || latestState.frame?.id || "BCI:ceres";
+  $("puShipPill").textContent = String(latestState.ship_id || activeShipId || "HESPER_01").toUpperCase();
 
   const orb = latestState.orbital_state || {};
   const eng = orb.engineering || {};
@@ -190,21 +406,46 @@ function renderState() {
   const rMag = orb.position_m ? Math.hypot(...orb.position_m) : 0;
   const vMag = orb.velocity_mps ? Math.hypot(...orb.velocity_mps) : 0;
   const altKm = Math.max(0, (rMag - CERES_R_M) / 1000);
+  const periodMin = rMag > CERES_R_M ? ((2 * Math.PI * Math.sqrt((rMag ** 3) / CERES_GM)) / 60) : 0;
+
+  const planStatus = ap?.status || abs.plan_status || "IDLE";
+  const planPhase = ap?.progress?.phase || abs.plan_phase || (orb.docked_station_id ? "DOCKED" : "IN_ORBIT");
 
   $("puAbsenceHeadline").textContent =
-    `SHIP ${String(latestState.ship_id || "").toUpperCase()} · MODE ${orb.fidelity || "ACTIVE"} · PLAN ${abs.plan_status || "NONE"} (${abs.plan_phase || "IDLE"})` +
-    (orb.docked_station_id ? ` · DOCKED AT ${orb.docked_station_id.toUpperCase()}` : ` · ALT ${(altKm).toFixed(1)} km`);
+    `SHIP ${String(latestState.ship_id || "").toUpperCase()} · MODE ${orb.fidelity || "ACTIVE"} · PLAN ${planStatus} (${planPhase})` +
+    (orb.docked_station_id ? ` · DOCKED AT ${orb.docked_station_id.toUpperCase()}` : ` · ALT ${altKm.toFixed(1)} km`);
   $("puAbsenceStats").textContent =
     `IMPULSE ${(abs.delivered_impulse_n_s || 0).toFixed(0)} N·s · FUEL USED ${(abs.consumed_propellant_kg || 0).toFixed(1)} kg` +
     (abs.eta_s != null ? ` · ETA ${fmtTime(abs.eta_s)}` : "");
 
-  $("puPlanStatusPill").textContent = ap ? `${ap.status} · ${ap.progress?.phase || ""}` : (abs.plan_status || "IDLE");
-  $("puDockPill").textContent = orb.docked_station_id ? `DOCKED · ${orb.docked_station_id}` : "IN ORBIT";
+  $("puPhaseLabel").textContent = `PHASE: ${planPhase} (${planStatus})`;
+  $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus);
+
+  $("puPlanStatusPill").textContent = `${planStatus} · ${planPhase}`;
+  $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
+
+  const dockId = orb.docked_station_id || "";
+  $("puDockPill").textContent = dockId ? `DOCKED · ${dockId}` : "IN ORBIT";
+  $("puDockPill").className = `pill ${dockId ? "green" : "muted"}`;
+  $("puRefuelBtn").disabled = !dockId;
+  $("puRcsBtn").disabled = !dockId;
+  $("puRepairBtn").disabled = !dockId;
+
+  // Smart destination auto-flip on arrival at a depot
+  if (dockId && dockId !== lastAutoDockId) {
+    lastAutoDockId = dockId;
+    if (dockId === "ceres_low_depot") $("puDestSelect").value = "ceres_high_depot";
+    else if (dockId === "ceres_high_depot") $("puDestSelect").value = "ceres_low_depot";
+  } else if (!dockId) {
+    lastAutoDockId = "";
+  }
+
+  renderSeats(latestState.seat_owners || {});
 
   const kvs = [
     ["SHIP / MODE", `${latestState.ship_id} · ${orb.fidelity || "?"}`, "teal"],
     ["ORBITAL RADIUS", `${(rMag / 1000).toFixed(2)} km (ALT ${altKm.toFixed(1)} km)`, "teal"],
-    ["ORBITAL SPEED", `${vMag.toFixed(2)} m/s`, "amber"],
+    ["SPEED / PERIOD", `${vMag.toFixed(1)} m/s · T ${periodMin.toFixed(0)}m`, "amber"],
     ["MAIN FUEL", `${Number(eng.main_fuel_kg ?? latestState.main_fuel_kg ?? 0).toFixed(1)} / ${Number(eng.main_fuel_cap_kg ?? 1200).toFixed(0)} kg`, "green"],
     ["RCS FUEL (FINITE)", `${Number(eng.rcs_fuel_kg ?? latestState.rcs_fuel_kg ?? 0).toFixed(1)} kg`, "teal"],
     ["DRIVE TEMP", `${Number(eng.temp_k ?? latestState.drive_temp_k ?? 300).toFixed(1)} K`, Number(eng.temp_k || 300) > 780 ? "danger" : "teal"],
@@ -260,7 +501,7 @@ function renderCandidates() {
       mkEl("button", {
         className: "btn teal",
         type: "button",
-        textContent: "SELECT",
+        textContent: selectedCandidate?.plan_id === c.plan_id ? "SELECTED" : "SELECT",
         onClick: async () => {
           selectedCandidate = candidates[idx];
           const tr = await api(`/api/v2/plans/${selectedCandidate.plan_id}/trajectory?page=0`);
@@ -274,24 +515,209 @@ function renderCandidates() {
   $("puApproveBtn").disabled = !selectedCandidate;
 }
 
+function closeWs() {
+  if (wsPollTimer) {
+    clearInterval(wsPollTimer);
+    wsPollTimer = null;
+  }
+  if (wsConn) {
+    try { wsConn.close(); } catch (_e) {}
+    wsConn = null;
+  }
+  wsLive = false;
+  $("puStreamPill").textContent = "REST";
+  $("puStreamPill").className = "pill muted mono";
+}
+
+function connectWs(shipId) {
+  if (!token || !shipId || wsConn) return;
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  try {
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/v2/stream`);
+    wsConn = ws;
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ type: "auth", token }));
+    });
+    ws.addEventListener("message", (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "auth_ok") {
+          wsLive = true;
+          $("puStreamPill").textContent = "WS v4 LIVE";
+          $("puStreamPill").className = "pill green mono";
+          ws.send(JSON.stringify({ type: "subscribe", ship_id: shipId }));
+          wsPollTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "poll" }));
+          }, 1200);
+        } else if (msg.type === "keyframe" && msg.state) {
+          latestState = msg.state;
+          renderState();
+        } else if (msg.type === "delta" && msg.changes && latestState) {
+          latestState = { ...latestState, ...msg.changes };
+          renderState();
+        } else if (msg.type === "auth_error" || msg.type === "session_revoked") {
+          closeWs();
+        }
+      } catch (_e) {}
+    });
+    ws.addEventListener("close", () => {
+      wsConn = null;
+      if (wsPollTimer) {
+        clearInterval(wsPollTimer);
+        wsPollTimer = null;
+      }
+      wsLive = false;
+      $("puStreamPill").textContent = "REST";
+      $("puStreamPill").className = "pill muted mono";
+    });
+    ws.addEventListener("error", () => {
+      closeWs();
+    });
+  } catch (_e) {
+    closeWs();
+  }
+}
+
+async function ensureActiveTrajectory(planId) {
+  if (!planId || planId === activeTrajPlanId) return;
+  activeTrajPlanId = planId;
+  const tr = await api(`/api/v2/plans/${planId}/trajectory?page=0`);
+  if (tr.status === 200 && Array.isArray(tr.data.samples)) {
+    activeTrajSamples = tr.data.samples;
+    drawCeresMap();
+  }
+}
+
+async function syncStandingOrders() {
+  if (!activeShipId || standingOrdersDirty) return;
+  const res = await api(`/api/v2/ships/${activeShipId}/standing-orders`);
+  if (res.status === 200 && res.data) {
+    latestStandingOrders = res.data.standing_orders || res.data;
+    if (latestStandingOrders.min_fuel_reserve_kg != null) $("puMinFuelInput").value = String(latestStandingOrders.min_fuel_reserve_kg);
+    if (latestStandingOrders.max_temp_k != null) $("puMaxTempInput").value = String(latestStandingOrders.max_temp_k);
+    if (latestStandingOrders.auto_dock_authorized != null) $("puOfflineExecChk").checked = Boolean(latestStandingOrders.auto_dock_authorized);
+  }
+}
+
 async function refreshAll() {
   const ready = await api("/ready");
-  $("puReadyPill").textContent = ready.data.ready ? `READY · ${ready.data.lifecycle}` : `UNAVAILABLE · ${ready.data.lifecycle || ready.status}`;
-  $("puReadyPill").className = `pill ${ready.data.ready ? "green" : "amber"}`;
-  if (!token) return;
+  if (ready.status === 0) {
+    $("puReadyPill").textContent = "SERVER OFFLINE";
+    $("puReadyPill").className = "pill danger";
+    showAuthBanner(
+      "PERSISTENT SERVER UNREACHABLE",
+      "Cannot reach the Persistent Universe server. Start it with make universe or from Godot MainMenu → PERSISTENT UNIVERSE.",
+      { isError: true, visible: true }
+    );
+    return;
+  }
 
+  const lc = String(ready.data.lifecycle || "");
+  if (ready.data.ready) {
+    $("puReadyPill").textContent = `READY · ${lc}`;
+    $("puReadyPill").className = "pill green";
+  } else if (lc === "PAUSED") {
+    $("puReadyPill").textContent = "PAUSED · 0x";
+    $("puReadyPill").className = "pill amber";
+  } else {
+    $("puReadyPill").textContent = `RECOVERY · ${lc || ready.status}`;
+    $("puReadyPill").className = "pill danger";
+    showAuthBanner(
+      `SERVER ${lc || "UNAVAILABLE"} (HTTP 503)`,
+      "Outage recovery is required before flight resumes. Use PREVIEW FREEZE or PREVIEW ADVANCE (60s), then click COMMIT RECOVERY.",
+      { isError: true, visible: true }
+    );
+  }
+
+  if (!token) {
+    $("puPrincipalPill").hidden = true;
+    showAuthBanner(
+      "CONNECT TO PERSISTENT UNIVERSE",
+      "Click OPEN WEB UI in Godot, click LOAD ceres_tokens.json, or paste your Account Bearer Token in the header.",
+      { isError: false, visible: true }
+    );
+    drawCeresMap();
+    return;
+  }
+
+  if (authRejected) return;
+
+  // 1. Always verify principal & live universe metadata first (works for Captain, Crew AND Admin!)
+  const uni = await api("/api/v2/universe");
+  if (uni.status === 401) {
+    authRejected = true;
+    closeWs();
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    // Clear stale rejected token from localStorage so page reloads do not get stuck in a 401 loop!
+    saveStorage(STORAGE_TOKEN_KEY, "");
+    $("puPrincipalPill").textContent = "401 REJECTED";
+    $("puPrincipalPill").className = "pill danger mono";
+    $("puPrincipalPill").hidden = false;
+    showAuthBanner(
+      "AUTHENTICATION REJECTED (HTTP 401)",
+      "Your bearer token does not match the running Persistent Universe database (for example, a different ceres_pu.db is running on this port). Click LOAD ceres_tokens.json to select the matching token file, or click OPEN WEB UI from Godot.",
+      { isError: true, visible: true }
+    );
+    $("puAbsenceHeadline").textContent = "Authentication failed (401) — load matching ceres_tokens.json or reopen from Godot OPEN WEB UI.";
+    $("puAbsenceStats").textContent = "";
+    setStatusMsg("401 Unauthorized — stale or mismatched token cleared.", true);
+    return;
+  }
+
+  if (uni.status === 200) {
+    latestUniverse = uni.data;
+    updateClockUi(uni.data.clock);
+    const p = uni.data.principal || {};
+    $("puPrincipalPill").textContent = `${String(p.display_name || p.account_id || "USER").toUpperCase()} (${p.role || "MEMBER"})`;
+    $("puPrincipalPill").className = "pill green mono";
+    $("puPrincipalPill").hidden = false;
+    refreshAdminCapPill();
+  }
+
+  // 2. Discover visible ships for this account
   if (!activeShipId) {
     const sh = await api("/api/v2/ships");
     if (sh.status === 200 && sh.data.ships?.length) {
       activeShipId = sh.data.ships[0].ship_id;
+      saveStorage(STORAGE_SHIP_KEY, activeShipId);
     }
   }
-  if (!activeShipId) return;
 
+  if (!activeShipId) {
+    if (latestUniverse?.principal?.role === "ADMIN") {
+      showAuthBanner(
+        "HOST ADMIN SESSION (FOG-OF-WAR ACTIVE)",
+        "Admin accounts control shared clock speed and outage recovery, while Fog-of-War hides crew ships. Load ceres_tokens.json and click CAPTAIN or CREW to fly hesper_01.",
+        { isError: false, visible: true }
+      );
+      $("puAbsenceHeadline").textContent = "Signed in as HOST ADMIN · Shared clock & outage recovery controls are live below.";
+      $("puAbsenceStats").textContent = `UNIVERSE ${latestUniverse.universe_id}`;
+    } else {
+      showAuthBanner(
+        "NO VISIBLE SHIPS ON THIS ACCOUNT",
+        "Your account authenticated cleanly, but has no granted ships in this universe yet.",
+        { isError: false, visible: true }
+      );
+    }
+    drawCeresMap();
+    return;
+  }
+
+  // 3. Fetch live ship state & enrichments
   const st = await api(`/api/v2/ships/${activeShipId}/state`);
   if (st.status === 200) {
+    if (ready.data.ready || lc === "PAUSED") showAuthBanner("", "", { visible: false });
     latestState = st.data;
     renderState();
+    connectWs(activeShipId);
+
+    const apId = latestState.active_plan?.plan_id;
+    if (apId) await ensureActiveTrajectory(apId);
+    if (!latestStandingOrders) await syncStandingOrders();
+
     const dockSt = latestState.orbital_state?.docked_station_id;
     if (dockSt) {
       const sv = await api(`/api/v2/stations/${dockSt}/services`);
@@ -299,44 +725,176 @@ async function refreshAll() {
         const s = sv.data.stock;
         $("puStationStock").textContent = `${dockSt.toUpperCase()} STOCK: Main Fuel ${s.main_fuel_kg.toFixed(1)} kg · RCS ${s.rcs_fuel_kg.toFixed(1)} kg · Repair Parts ${s.repair_units.toFixed(1)}`;
       }
+    } else {
+      $("puStationStock").textContent = "In orbit — dock at Ceres Low Depot (700 km) or High Depot (1,000 km) for finite station services.";
+    }
+  } else if (st.status === 404) {
+    if (latestUniverse?.principal?.role === "ADMIN") {
+      showAuthBanner(
+        "HOST ADMIN SESSION (FOG-OF-WAR ACTIVE)",
+        `Ship '${activeShipId}' is hidden from Admin accounts by Fog-of-War. Clock & outage recovery work below; switch to CAPTAIN or CREW to fly.`,
+        { isError: false, visible: true }
+      );
+    } else {
+      showAuthBanner(
+        `SHIP '${activeShipId}' NOT VISIBLE (404)`,
+        "This account does not have a crew grant for that ship ID. Trying auto-discovery…",
+        { isError: true, visible: true }
+      );
+      activeShipId = "";
+      saveStorage(STORAGE_SHIP_KEY, "");
     }
   }
 }
 
-$("puConnectBtn").addEventListener("click", async () => {
-  token = $("puTokenInput").value.trim();
-  activeShipId = "";
-  try {
-    if (token) window.localStorage.setItem(STORAGE_TOKEN_KEY, token);
-  } catch (_e) {}
-  if ($("puSignOutBtn")) $("puSignOutBtn").style.display = token ? "inline-flex" : "none";
+async function startSession() {
+  closeWs();
+  authRejected = false;
+  latestState = null;
+  latestStandingOrders = null;
+  activeTrajPlanId = "";
+  activeTrajSamples = [];
   await refreshAll();
-  if (!pollTimer) pollTimer = setInterval(refreshAll, 1000);
-});
-
-if ($("puSignOutBtn")) {
-  $("puSignOutBtn").addEventListener("click", () => {
-    token = "";
-    activeShipId = "";
-    latestState = null;
-    candidates = [];
-    selectedCandidate = null;
-    try {
-      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
-      window.localStorage.removeItem(STORAGE_SHIP_KEY);
-    } catch (_e) {}
-    $("puTokenInput").value = "";
-    $("puSignOutBtn").style.display = "none";
-    $("puAbsenceHeadline").textContent = "Signed out. Paste an Account Bearer Token or click OPEN WEB UI from Godot MainMenu to reconnect.";
-    $("puAbsenceStats").textContent = "";
-    renderCandidates();
-    drawCeresMap();
-  });
+  if (!pollTimer && token && !authRejected) {
+    pollTimer = setInterval(refreshAll, 1000);
+  }
 }
 
+// Accessible form submit (Enter key or CONNECT click)
+$("puAuthForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  token = $("puTokenInput").value.trim();
+  if (!token) {
+    showAuthBanner("TOKEN REQUIRED", "Paste an Account Bearer Token or click LOAD TOKENS to select ceres_tokens.json.", { isError: true, visible: true });
+    $("puTokenInput").focus();
+    return;
+  }
+  activeShipId = "";
+  saveStorage(STORAGE_TOKEN_KEY, token);
+  $("puSignOutBtn").hidden = false;
+  renderRoleButtons();
+  await startSession();
+});
+
+// Accessible Show / Hide bearer token toggle
+$("puToggleTokBtn").addEventListener("click", () => {
+  const inp = $("puTokenInput");
+  const showing = inp.type === "text";
+  inp.type = showing ? "password" : "text";
+  $("puToggleTokBtn").setAttribute("aria-pressed", String(!showing));
+  $("puToggleTokBtn").textContent = showing ? "SHOW" : "HIDE";
+});
+
+// Client-side ceres_tokens.json file loader (zero server bypass, loads Captain/Crew/Admin cleanly!)
+function triggerTokenFilePicker() {
+  $("puTokenFile").value = "";
+  $("puTokenFile").click();
+}
+$("puLoadFileBtn").addEventListener("click", triggerTokenFilePicker);
+$("puBannerLoadFileBtn").addEventListener("click", triggerTokenFilePicker);
+
+$("puTokenFile").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const doc = JSON.parse(raw);
+    const accs = doc?.accounts;
+    if (!accs || typeof accs !== "object") {
+      showAuthBanner("INVALID TOKENS FILE", "Expected a ceres_tokens.json file with an 'accounts' object.", { isError: true, visible: true });
+      return;
+    }
+    savedRoles = accs;
+    saveStorage(STORAGE_ROLES_KEY, JSON.stringify(savedRoles));
+    const capTok = accs.captain?.token || accs.crew?.token || accs.admin?.token || "";
+    const admTok = accs.admin?.token || "";
+    if (!capTok) {
+      showAuthBanner("NO ACCOUNT TOKENS FOUND", "Selected JSON had no usable account tokens.", { isError: true, visible: true });
+      return;
+    }
+    token = capTok;
+    adminToken = admTok;
+    activeShipId = doc.ship_id || "";
+    saveStorage(STORAGE_TOKEN_KEY, token);
+    saveStorage(STORAGE_ADMIN_KEY, adminToken);
+    saveStorage(STORAGE_SHIP_KEY, activeShipId);
+    $("puTokenInput").value = token;
+    $("puSignOutBtn").hidden = false;
+    renderRoleButtons();
+    refreshAdminCapPill();
+    setStatusMsg(`Loaded ${Object.keys(accs).length} role tokens from ${file.name}`);
+    await startSession();
+  } catch (err) {
+    showAuthBanner("COULD NOT READ TOKENS FILE", String(err?.message || err), { isError: true, visible: true });
+  }
+});
+
+$("puSignOutBtn").addEventListener("click", () => {
+  closeWs();
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  token = "";
+  adminToken = "";
+  activeShipId = "";
+  latestState = null;
+  latestUniverse = null;
+  latestStandingOrders = null;
+  candidates = [];
+  selectedCandidate = null;
+  activeTrajPlanId = "";
+  activeTrajSamples = [];
+  savedRoles = {};
+  authRejected = false;
+  saveStorage(STORAGE_TOKEN_KEY, "");
+  saveStorage(STORAGE_ADMIN_KEY, "");
+  saveStorage(STORAGE_SHIP_KEY, "");
+  saveStorage(STORAGE_ROLES_KEY, "");
+  $("puTokenInput").value = "";
+  $("puSignOutBtn").hidden = true;
+  $("puPrincipalPill").hidden = true;
+  renderRoleButtons();
+  refreshAdminCapPill();
+  showAuthBanner(
+    "SIGNED OUT",
+    "Credentials cleared from browser storage. Click LOAD ceres_tokens.json or reopen via OPEN WEB UI from Godot.",
+    { isError: false, visible: true }
+  );
+  $("puAbsenceHeadline").textContent = "Signed out. Connect above to resume viewing your persistent ship.";
+  $("puAbsenceStats").textContent = "";
+  renderCandidates();
+  drawCeresMap();
+});
+
+// Interactive orbital hover mechanics inspector on canvas
+$("ceresCanvas").addEventListener("mousemove", (ev) => {
+  const canvas = $("ceresCanvas");
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+  const cx = rect.width * 0.5;
+  const cy = rect.height * 0.5;
+  const scale = (Math.min(rect.width, rect.height) * 0.42) / 1_150_000.0;
+  const rM = Math.hypot(mx - cx, my - cy) / scale;
+  if (rM < CERES_R_M) {
+    $("puHoverReadout").textContent = `1 Ceres interior (R = ${(rM / 1000).toFixed(0)} km < 469.7 km)`;
+  } else {
+    const altKm = (rM - CERES_R_M) / 1000;
+    const vCirc = Math.sqrt(CERES_GM / rM);
+    const tMin = (2 * Math.PI * Math.sqrt((rM ** 3) / CERES_GM)) / 60;
+    $("puHoverReadout").textContent = `Cursor: R ${(rM / 1000).toFixed(0)} km · ALT ${altKm.toFixed(0)} km · V_circ ${vCirc.toFixed(1)} m/s · T ${tMin.toFixed(0)}m`;
+  }
+});
+
+// Strategic Transfer Planner
 $("puPlanBtn").addEventListener("click", async () => {
-  if (!activeShipId) return;
+  if (!activeShipId) {
+    setStatusMsg("Sign in as Captain or Crew first to compute transfer plans.", true);
+    return;
+  }
   const dest = $("puDestSelect").value;
+  setStatusMsg(`Solving finite-burn Lambert routes to ${dest}…`);
   const res = await api(`/api/v2/ships/${activeShipId}/plans`, {
     method: "POST",
     body: { dest_station_id: dest, dest_berth_id: "berth_alpha" },
@@ -348,8 +906,11 @@ $("puPlanBtn").addEventListener("click", async () => {
       const tr = await api(`/api/v2/plans/${selectedCandidate.plan_id}/trajectory?page=0`);
       if (tr.status === 200) selectedCandidate.trajectory_samples = tr.data.samples || [];
     }
+    setStatusMsg(`Computed ${candidates.length} finite-burn Ceres transfer profiles — pick one & click APPROVE.`);
     renderCandidates();
     drawCeresMap();
+  } else {
+    setStatusMsg(`PLANNER ERROR: ${res.data.reason || res.data.error || res.status}`, true);
   }
 });
 
@@ -357,18 +918,31 @@ $("puApproveBtn").addEventListener("click", async () => {
   if (!selectedCandidate) return;
   const res = await api(`/api/v2/plans/${selectedCandidate.plan_id}/approve`, {
     method: "POST",
-    body: { candidate_hash: selectedCandidate.candidate_hash, allow_offline_execution: true },
+    body: {
+      candidate_hash: selectedCandidate.candidate_hash,
+      allow_offline_execution: true,
+      supersede_existing: true,
+    },
   });
-  $("puAdminMsg").textContent = res.status === 200 ? `APPROVED ${selectedCandidate.profile_name} · Offline autonomy active` : `APPROVE FAILED: ${res.data.reason || res.status}`;
+  if (res.status === 200) {
+    setStatusMsg(`APPROVED ${selectedCandidate.profile_name} — ship departing & executing offline!`);
+    activeTrajPlanId = selectedCandidate.plan_id;
+    activeTrajSamples = selectedCandidate.trajectory_samples || [];
+  } else {
+    setStatusMsg(`APPROVE FAILED: ${res.data.reason || res.data.error || res.status}`, true);
+  }
   await refreshAll();
 });
 
 for (const [id, action] of [["puHoldBtn", "hold"], ["puResumeBtn", "resume"], ["puCutBtn", "cut"], ["puAbortBtn", "abort"]]) {
   $(id).addEventListener("click", async () => {
     const pid = latestState?.active_plan?.plan_id || selectedCandidate?.plan_id;
-    if (!pid) return;
+    if (!pid) {
+      setStatusMsg(`No active plan to ${action.toUpperCase()}.`, true);
+      return;
+    }
     const res = await api(`/api/v2/plans/${pid}/actions`, { method: "POST", body: { action } });
-    $("puAdminMsg").textContent = `PLAN ${action.toUpperCase()}: ${res.data.status || res.data.reason || res.status}`;
+    setStatusMsg(`PLAN ${action.toUpperCase()}: ${res.data.status || res.data.reason || res.status}`, res.status !== 200);
     await refreshAll();
   });
 }
@@ -377,47 +951,134 @@ for (const [id, service, amount] of [["puRefuelBtn", "refuel_main", 150], ["puRc
   $(id).addEventListener("click", async () => {
     if (!activeShipId) return;
     const res = await api(`/api/v2/ships/${activeShipId}/services`, { method: "POST", body: { service, amount_kg: amount } });
-    $("puAdminMsg").textContent = res.status === 200 ? `SERVICE ${service.toUpperCase()} OK` : `SERVICE DENIED: ${res.data.reason || res.status}`;
+    setStatusMsg(
+      res.status === 200 ? `SERVICE ${service.toUpperCase()} COMPLETED` : `SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`,
+      res.status !== 200
+    );
     await refreshAll();
   });
 }
 
+// Durable Helm Seat Claim / Release
+$("puClaimHelmBtn").addEventListener("click", async () => {
+  if (!activeShipId) return;
+  const acct = latestUniverse?.principal?.account_id || "captain";
+  const res = await api(`/api/v2/ships/${activeShipId}/commands`, {
+    method: "POST",
+    body: { command_id: `web-claim-${Date.now()}`, session: `${acct}:web`, command: { type: "claim", seat: "helm" } },
+  });
+  setStatusMsg(`CLAIM HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
+  await refreshAll();
+});
+
+$("puReleaseHelmBtn").addEventListener("click", async () => {
+  if (!activeShipId) return;
+  const acct = latestUniverse?.principal?.account_id || "captain";
+  const res = await api(`/api/v2/ships/${activeShipId}/commands`, {
+    method: "POST",
+    body: { command_id: `web-release-${Date.now()}`, session: `${acct}:web`, command: { type: "release", seat: "helm" } },
+  });
+  setStatusMsg(`RELEASE HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
+  await refreshAll();
+});
+
+// Standing Orders form
+for (const fid of ["puMinFuelInput", "puMaxTempInput", "puOfflineExecChk"]) {
+  $(fid).addEventListener("input", () => { standingOrdersDirty = true; });
+  $(fid).addEventListener("change", () => { standingOrdersDirty = true; });
+}
+
+$("puStandingForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!activeShipId) return;
+  const payload = {
+    min_fuel_reserve_kg: Number($("puMinFuelInput").value),
+    max_temp_k: Number($("puMaxTempInput").value),
+    auto_dock_authorized: Boolean($("puOfflineExecChk").checked),
+  };
+  const res = await api(`/api/v2/ships/${activeShipId}/standing-orders`, { method: "PUT", body: payload });
+  if (res.status === 200) {
+    standingOrdersDirty = false;
+    latestStandingOrders = res.data.standing_orders || res.data;
+    setStatusMsg("Standing orders saved to persistent server.");
+  } else {
+    setStatusMsg(`STANDING ORDERS ERROR: ${res.data.reason || res.data.error || res.status}`, true);
+  }
+});
+
+// Host Clock & Outage Recovery (automatically uses adminToken when loaded!)
 document.querySelectorAll("[data-rate]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const r = Number(btn.dataset.rate);
     const body = r === 0 ? { action: "pause" } : { action: "resume", rate_num: r, rate_den: 1 };
-    const res = await api("/api/v2/admin/clock", { method: "POST", body });
-    $("puAdminMsg").textContent = `CLOCK ${r}x: ${res.status === 200 ? "OK" : (res.data.error || res.status)}`;
+    const res = await api("/api/v2/admin/clock", { method: "POST", body, useAdmin: true });
+    if (res.status === 200) {
+      setStatusMsg(`SHARED CLOCK SET TO ${r === 0 ? "PAUSED (0x)" : `${r}x`}`);
+    } else if (res.status === 403) {
+      setStatusMsg("Host Clock requires Admin token — load ceres_tokens.json or open via Godot OPEN WEB UI.", true);
+    } else {
+      setStatusMsg(`CLOCK ${r}x FAILED: ${res.data.error || res.status}`, true);
+    }
     await refreshAll();
   });
 });
 
 $("puPrevFreezeBtn").addEventListener("click", async () => {
-  const res = await api("/api/v2/admin/recovery/preview", { method: "POST", body: { mode: "FREEZE" } });
+  const res = await api("/api/v2/admin/recovery/preview", { method: "POST", body: { mode: "FREEZE" }, useAdmin: true });
   lastPreviewHash = res.data.preview_hash || null;
   $("puCommitRecBtn").disabled = !lastPreviewHash;
-  $("puAdminMsg").textContent = lastPreviewHash ? `PREVIEW FREEZE READY (${lastPreviewHash.slice(0, 12)})` : `PREVIEW ERR: ${res.data.reason || res.data.error}`;
+  setStatusMsg(lastPreviewHash ? `PREVIEW FREEZE READY (${lastPreviewHash.slice(0, 12)})` : `PREVIEW ERR: ${res.data.reason || res.data.error || res.status}`, !lastPreviewHash);
 });
 
 $("puPrevAdvBtn").addEventListener("click", async () => {
-  const res = await api("/api/v2/admin/recovery/preview", { method: "POST", body: { mode: "ADVANCE", duration_ns: 60 * 1e9 } });
+  const res = await api("/api/v2/admin/recovery/preview", { method: "POST", body: { mode: "ADVANCE", duration_ns: 60 * 1e9 }, useAdmin: true });
   lastPreviewHash = res.data.preview_hash || null;
   $("puCommitRecBtn").disabled = !lastPreviewHash;
-  $("puAdminMsg").textContent = lastPreviewHash ? `PREVIEW ADVANCE 60s READY (${lastPreviewHash.slice(0, 12)})` : `PREVIEW ERR: ${res.data.reason || res.data.error}`;
+  setStatusMsg(lastPreviewHash ? `PREVIEW ADVANCE 60s READY (${lastPreviewHash.slice(0, 12)})` : `PREVIEW ERR: ${res.data.reason || res.data.error || res.status}`, !lastPreviewHash);
 });
 
 $("puCommitRecBtn").addEventListener("click", async () => {
   if (!lastPreviewHash) return;
-  const res = await api("/api/v2/admin/recovery/commit", { method: "POST", body: { preview_hash: lastPreviewHash } });
-  $("puAdminMsg").textContent = res.status === 200 ? `RECOVERY COMMITTED (GEN ${res.data.generation})` : `COMMIT ERR: ${res.data.reason || res.status}`;
+  const res = await api("/api/v2/admin/recovery/commit", { method: "POST", body: { preview_hash: lastPreviewHash }, useAdmin: true });
+  setStatusMsg(res.status === 200 ? `RECOVERY COMMITTED (GEN ${res.data.generation})` : `COMMIT ERR: ${res.data.reason || res.data.error || res.status}`, res.status !== 200);
   lastPreviewHash = null;
   $("puCommitRecBtn").disabled = true;
   await refreshAll();
 });
 
+window.addEventListener("hashchange", async () => {
+  const hp = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
+  const hTok = hp.get("token") || "";
+  const hAdm = hp.get("admin_token") || "";
+  const hShip = hp.get("ship") || "";
+  if (!hTok && !hAdm && !hShip) return;
+  if (hTok) {
+    token = hTok;
+    saveStorage(STORAGE_TOKEN_KEY, token);
+    $("puTokenInput").value = token;
+    $("puSignOutBtn").hidden = false;
+  }
+  if (hAdm) {
+    adminToken = hAdm;
+    saveStorage(STORAGE_ADMIN_KEY, adminToken);
+  }
+  if (hShip) {
+    activeShipId = hShip;
+    saveStorage(STORAGE_SHIP_KEY, activeShipId);
+  }
+  try {
+    window.history.replaceState({}, "", window.location.pathname);
+  } catch (_e) {}
+  renderRoleButtons();
+  refreshAdminCapPill();
+  await startSession();
+});
+
+window.addEventListener("resize", () => drawCeresMap());
+
 renderCandidates();
 drawCeresMap();
+refreshAll();
 if (token) {
-  refreshAll();
   pollTimer = setInterval(refreshAll, 1000);
 }
