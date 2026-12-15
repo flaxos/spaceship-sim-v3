@@ -6,11 +6,12 @@ from pathlib import Path
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
 VALID_ROLES = frozenset({"courier", "tug", "escort", "recon", "patrol", "gunship"})
 VALID_SEATS = frozenset({"helm", "engineering", "ops", "command", "tactical"})
+VALID_BRIDGE_CLASSES = frozenset({"SMALL_CANOPY", "MEDIUM_DECK", "LARGE_CIC"})
 REQUIRED_FIELDS = (
     "hull_id", "role_class", "dry_mass_kg", "inertia_diag_kg_m2",
     "main_fuel_cap_kg", "rcs_fuel_cap_kg", "main_max_n", "main_ve",
     "rcs_max_n", "rcs_torque_nm", "max_safe_g", "reactor_max_mw",
-    "heatsink_max_k", "radiator_area_m2", "banks", "hardpoints", "enabled_seats",
+    "heatsink_max_k", "radiator_area_m2", "banks", "hardpoints", "geometry", "enabled_seats",
 )
 
 
@@ -23,6 +24,33 @@ VALID_HULLS = _list_hulls()
 
 def _pos_num(v, *, allow_zero=False):
     return type(v) in (int, float) and math.isfinite(v) and (v >= 0.0 if allow_zero else v > 0.0)
+
+
+def _vec3(v):
+    return isinstance(v, list) and len(v) == 3 and all(type(x) in (int, float) and math.isfinite(x) for x in v)
+
+
+def _validate_geometry(geom):
+    if not isinstance(geom, dict):
+        raise ValueError("hull geometry must be an object")
+    dims = geom.get("dimensions_m")
+    if not _vec3(dims) or not all(x > 0.0 for x in dims):
+        raise ValueError("invalid hull geometry.dimensions_m")
+    if not _pos_num(geom.get("bounding_radius_m")):
+        raise ValueError("invalid hull geometry.bounding_radius_m")
+    bcls = geom.get("bridge_class")
+    if bcls not in VALID_BRIDGE_CLASSES:
+        raise ValueError(f"invalid hull geometry.bridge_class {bcls!r}")
+    for vkey in ("bridge_eye_offset_m", "dock_collar_offset_m", "drive_bell_offset_m", "tether_hardpoint_m"):
+        if not _vec3(geom.get(vkey)):
+            raise ValueError(f"invalid hull geometry.{vkey}")
+    muzzles = geom.get("muzzle_offsets_m")
+    if not isinstance(muzzles, dict) or not {"railgun", "pdc"} <= set(muzzles):
+        raise ValueError("invalid hull geometry.muzzle_offsets_m")
+    for mkey in ("railgun", "pdc"):
+        arr = muzzles[mkey]
+        if not isinstance(arr, list) or not all(_vec3(pt) for pt in arr):
+            raise ValueError(f"invalid hull geometry.muzzle_offsets_m.{mkey}")
 
 
 def validate_hull(data):
@@ -61,6 +89,7 @@ def validate_hull(data):
         raise ValueError("invalid hull cargo_cap_kg")
     if "default_loadout" in data and not isinstance(data["default_loadout"], str):
         raise ValueError("invalid hull default_loadout")
+    _validate_geometry(data["geometry"])
     seats = data["enabled_seats"]
     if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
         raise ValueError(f"invalid hull enabled_seats {seats!r}")

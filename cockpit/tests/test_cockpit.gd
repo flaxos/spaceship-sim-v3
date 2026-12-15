@@ -1223,8 +1223,8 @@ func _test_ops_map_and_panels_and_view() -> void:
 	var lod1_37 := corv37.find_child("*_LOD1", true, false) as MeshInstance3D
 	var lod2_37 := corv37.find_child("*_LOD2", true, false) as MeshInstance3D
 	_check(lod0_37 != null and lod1_37 != null and lod2_37 != null, "Sprint 37 corvette exposes LOD0/LOD1/LOD2")
-	_check(absf(lod0_37.visibility_range_end - 150.0) < 0.1 and absf(lod1_37.visibility_range_end - 1200.0) < 0.1,
-		"Sprint 37 LOD visibility ranges configured (0..150..1200..36000)")
+	_check(absf(lod0_37.visibility_range_end - 450.0) < 0.1 and absf(lod1_37.visibility_range_end - 4500.0) < 0.1 and absf(lod2_37.visibility_range_end - 250_000.0) < 0.1,
+		"Sprint 81 1:1 LOD visibility ranges configured (0..450..4500..250000)")
 	corv37.free()
 	var corv_dd := AssetLoader37.load_glb_instance("res://assets/models/corvette_escort.glb", true)
 	var dd_lod1 := corv_dd.find_child("*_LOD1", true, false) as MeshInstance3D

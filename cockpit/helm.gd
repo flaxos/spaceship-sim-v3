@@ -771,6 +771,11 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			_freelook_dragging = mb.pressed
+		elif mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and mb.pressed:
+			if _view != null and _view.camera_mode in ["ORBIT_EXTERIOR", "REPLAY_TACTICAL", "REPLAY_TORPEDO"] and not _is_pointer_over_ui(mb.position):
+				_view.adjust_orbit_zoom(1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0)
+				get_viewport().set_input_as_handled()
+				return
 		elif mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE] and mb.pressed:
 			if _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
 				var mact := _combat_hotkeys.resolve_mouse_button(
@@ -928,6 +933,11 @@ func _input(event: InputEvent) -> void:
 			_view.freelook_yaw = 0.0
 			_view.freelook_pitch = 0.0
 			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
+			return
+		if raw_code == KEY_Z and kev.alt_pressed and _view != null and _view.synthetic_wall != null:
+			var mag: int = _view.synthetic_wall.cycle_optical_zoom()
+			_notify("OPTICAL TARGET ZOOM: %s [ALT+Z]" % ("OFF" if mag <= 1 else "%d×" % mag), 1_400_000)
+			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_Z and _ops != null:
 			_ops.cycle_map_zoom()

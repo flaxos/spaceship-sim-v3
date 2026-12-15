@@ -1,0 +1,126 @@
+"""Canonical 1:1 physical scale registry (1 Godot unit = 1.0 meter, ADR-075 & ADR-076).
+
+Single Python source of truth for playable hull physical dimensions, exterior structures,
+3-class bridge interior dimensions, collar-flush visual docking offsets, and hull-proportional
+exterior camera distances. Playable hull dimensions are loaded directly from declarative
+manifests under `flight_lab/hulls/manifests/*.json` to prevent drift.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any
+
+from .hulls.schema import VALID_HULLS, load_hull
+
+# Canonical 1:1 meter specs for exterior NPC hulls, salvage pods, beacons & stations (ADR-076)
+STRUCTURE_GEOMETRY: dict[str, dict[str, Any]] = {
+    "freighter_hull": {
+        "id": "freighter_hull",
+        "title": "Belt Ore Freighter",
+        "dimensions_m": [185.0, 36.0, 32.0],
+        "bounding_radius_m": 96.0,
+        "drive_bell_offset_m": [-92.5, 0.0, 0.0],
+    },
+    "wreck_hulk": {
+        "id": "wreck_hulk",
+        "title": "Derelict Wreck Hulk",
+        "dimensions_m": [42.0, 16.0, 14.0],
+        "bounding_radius_m": 24.0,
+    },
+    "salvage_pod": {
+        "id": "salvage_pod",
+        "title": "Belt Salvage Cargo Pod",
+        "dimensions_m": [14.0, 5.0, 5.0],
+        "bounding_radius_m": 7.5,
+        "tow_ring_offset_m": [7.0, 0.0, 0.0],
+    },
+    "nav_beacon": {
+        "id": "nav_beacon",
+        "title": "Orbital Nav Beacon",
+        "dimensions_m": [4.0, 4.0, 10.0],
+        "bounding_radius_m": 5.5,
+    },
+    "belt_station": {
+        "id": "belt_station",
+        "title": "Belt Ring Station",
+        "dimensions_m": [640.0, 260.0, 260.0],
+        "bounding_radius_m": 340.0,
+        "drum_diameter_m": 260.0,
+        "collar_diameter_m": 18.0,
+        "dock_collar_offset_m": [320.0, 0.0, 0.0],
+    },
+}
+
+# Canonical 1:1 interior bridge dimensions (width_m, length_m, height_m)
+BRIDGE_INTERIOR_DIMS_M: dict[str, list[float]] = {
+    "SMALL_CANOPY": [2.2, 2.6, 1.7],
+    "MEDIUM_DECK": [4.8, 5.6, 2.6],
+    "LARGE_CIC": [7.5, 9.0, 3.4],
+}
+
+# Dual-Layer depth clipping invariants (ADR-075)
+EXTERIOR_CAMERA_NEAR_M = 1.0
+EXTERIOR_CAMERA_FAR_M = 250_000.0
+EXTERIOR_SHADOW_MAX_DIST_M = 1_200.0
+INTERIOR_CAMERA_NEAR_M = 0.04
+INTERIOR_CAMERA_FAR_M = 20.0
+
+
+@lru_cache(maxsize=16)
+def hull_geometry(hull_id: str) -> dict[str, Any]:
+    """Return canonical 1:1 physical geometry dictionary for a playable hull."""
+    key = hull_id if hull_id in VALID_HULLS else "lab_courier"
+    manifest = load_hull(key)
+    geom = dict(manifest["geometry"])
+    geom["hull_id"] = manifest["hull_id"]
+    geom["title"] = manifest.get("title", manifest["hull_id"])
+    return geom
+
+
+def structure_geometry(structure_id: str) -> dict[str, Any]:
+    """Return canonical 1:1 physical geometry dictionary for an exterior structure or NPC hull."""
+    if structure_id not in STRUCTURE_GEOMETRY:
+        raise ValueError(f"unknown structure {structure_id!r}")
+    return dict(STRUCTURE_GEOMETRY[structure_id])
+
+
+def all_hull_geometries() -> dict[str, dict[str, Any]]:
+    return {hid: hull_geometry(hid) for hid in VALID_HULLS}
+
+
+def orbit_camera_distance_m(hull_id: str) -> float:
+    """Default hull-proportional exterior orbit camera distance (1.45x ship length)."""
+    dims = hull_geometry(hull_id)["dimensions_m"]
+    return round(max(12.0, float(dims[0]) * 1.45), 2)
+
+
+def visual_station_berth_offset_m(hull_id: str, station_id: str = "belt_station", *, station_collar_at_origin: bool = True) -> float:
+    """Visual distance along -berth_forward so the station's 18 m docking collar sits flush
+    against the ship's nose collar at authoritative berth_position_m (dist = 0 m) without
+    altering any center-of-mass docking physics or breaking existing fixtures.
+
+    `belt_station.glb` places `Sta_DockCollar` at local origin with its 640 m spine extending
+    aft, so offsetting by `ship_collar_x` aligns nose collar to station bay collar flush.
+    """
+    ship_collar_x = float(hull_geometry(hull_id)["dock_collar_offset_m"][0])
+    if station_collar_at_origin:
+        return round(ship_collar_x, 2)
+    station_collar_x = float(structure_geometry(station_id)["dock_collar_offset_m"][0])
+    return round(ship_collar_x + station_collar_x, 2)
+
+
+def export_scale_registry() -> dict[str, Any]:
+    """Export complete 1:1 scale registry payload for APIs, tests, and asset verification."""
+    return {
+        "unit": "1_godot_unit_eq_1_meter",
+        "depth_layers": {
+            "exterior_near_m": EXTERIOR_CAMERA_NEAR_M,
+            "exterior_far_m": EXTERIOR_CAMERA_FAR_M,
+            "exterior_shadow_max_m": EXTERIOR_SHADOW_MAX_DIST_M,
+            "interior_near_m": INTERIOR_CAMERA_NEAR_M,
+            "interior_far_m": INTERIOR_CAMERA_FAR_M,
+        },
+        "hulls": all_hull_geometries(),
+        "structures": {k: dict(v) for k, v in STRUCTURE_GEOMETRY.items()},
+        "bridges_m": {k: list(v) for k, v in BRIDGE_INTERIOR_DIMS_M.items()},
+    }

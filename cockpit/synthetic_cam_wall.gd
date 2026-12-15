@@ -7,9 +7,12 @@ extends Control
 const SyntheticWallShader = preload("res://shaders/synthetic_wall.gdshader")
 const BridgeRigFactory = preload("res://bridge_rig_factory.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const ScaleRegistry = preload("res://scale_registry.gd")
+const ReadoutLabels = preload("res://readout_labels.gd")
 
 const AFT_UPDATE_INTERVAL_USEC: int = 41_667 # ~24 Hz max SubViewport pacing
 const AFT_VP_SIZE := Vector2i(512, 288)
+const ZOOM_VP_SIZE := Vector2i(360, 220)
 
 const PANEL_BG := Color(0.035, 0.055, 0.09, 0.88)
 const TEAL := Color("7ce8ff")
@@ -29,12 +32,21 @@ var bridge_class: String = "MEDIUM_DECK"
 var shutter_closed: bool = false
 var aft_cam_updates: int = 0
 var last_pip_rect: Rect2 = Rect2()
+var optical_zoom_level: int = 1  # 1 = OFF, 4 = 4x, 12 = 12x (ADR-075)
+var optical_zoom_active: bool = false
+var optical_zoom_target_id: String = ""
+var optical_zoom_rect: Rect2 = Rect2()
+var optical_zoom_updates: int = 0
 
 var _shader_rect: ColorRect
 var _shader_mat: ShaderMaterial
 var _aft_vp: SubViewport
 var _aft_camera: Camera3D
 var _last_aft_update_usec: int = 0
+var _zoom_vp: SubViewport
+var _zoom_camera: Camera3D
+var _last_zoom_update_usec: int = 0
+var _selected_target_id: String = ""
 var _time_sec: float = 0.0
 var _main_camera: Camera3D
 var _pose: Dictionary = {}
@@ -80,28 +92,118 @@ func _ensure_aft_viewport() -> void:
 	_aft_camera = Camera3D.new()
 	_aft_camera.name = "AftRetroCamera"
 	_aft_camera.fov = 72.0
-	_aft_camera.near = 0.25
-	_aft_camera.far = 28_000.0
+	_aft_camera.near = ScaleRegistry.EXTERIOR_CAMERA_NEAR_M
+	_aft_camera.far = ScaleRegistry.EXTERIOR_CAMERA_FAR_M
 	_aft_vp.add_child(_aft_camera)
 	_aft_camera.current = true
 
 
+func _ensure_zoom_viewport() -> void:
+	if _zoom_vp != null:
+		return
+	_zoom_vp = SubViewport.new()
+	_zoom_vp.name = "OpticalZoomViewport"
+	_zoom_vp.size = ZOOM_VP_SIZE
+	_zoom_vp.own_world_3d = false
+	_zoom_vp.transparent_bg = false
+	_zoom_vp.msaa_3d = Viewport.MSAA_DISABLED
+	_zoom_vp.use_taa = false
+	_zoom_vp.positional_shadow_atlas_size = 0
+	_zoom_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_zoom_vp)
+
+	_zoom_camera = Camera3D.new()
+	_zoom_camera.name = "OpticalZoomCamera"
+	_zoom_camera.fov = 16.5
+	_zoom_camera.near = ScaleRegistry.EXTERIOR_CAMERA_NEAR_M
+	_zoom_camera.far = ScaleRegistry.EXTERIOR_CAMERA_FAR_M
+	_zoom_vp.add_child(_zoom_camera)
+	_zoom_camera.current = true
+
+
+func cycle_optical_zoom() -> int:
+	if optical_zoom_level <= 1:
+		optical_zoom_level = 4
+	elif optical_zoom_level == 4:
+		optical_zoom_level = 12
+	else:
+		optical_zoom_level = 1
+	queue_redraw()
+	return optical_zoom_level
+
+
+func set_optical_zoom(mag: int) -> void:
+	optical_zoom_level = mag if mag in [1, 4, 12] else 1
+	queue_redraw()
+
+
+func _pick_zoom_target(snapshot: Dictionary) -> Dictionary:
+	var tracks_v: Variant = snapshot.get("tracks")
+	if not (tracks_v is Dictionary):
+		return {}
+	var tracks: Dictionary = tracks_v
+	var cands: Array[String] = []
+	var fc_v: Variant = snapshot.get("fire_control")
+	if fc_v is Dictionary:
+		var fcd: Dictionary = fc_v
+		var fcs := str(fcd.get("state", "IDLE")).to_upper()
+		var fct := str(fcd.get("target_id", ""))
+		if fcs in ["ACQUIRING", "LOCKED"] and not fct.is_empty():
+			cands.push_back(fct)
+	if not _selected_target_id.is_empty():
+		cands.push_back(_selected_target_id)
+	if snapshot.get("boresight_target_id") != null:
+		cands.push_back(str(snapshot.get("boresight_target_id")))
+	for cid in cands:
+		if tracks.has(cid) and tracks[cid] is Dictionary:
+			var tr: Dictionary = tracks[cid]
+			if not bool(tr.get("lost", false)) and tr.get("position_m") is Array and (tr.position_m as Array).size() == 3:
+				return {"id": cid, "track": tr}
+	# Fallback to nearest non-lost hostile, else nearest non-lost track
+	var best_h_id := ""
+	var best_h_r := 1e12
+	var best_any_id := ""
+	var best_any_r := 1e12
+	for cid in tracks:
+		if not (tracks[cid] is Dictionary):
+			continue
+		var tr2: Dictionary = tracks[cid]
+		if bool(tr2.get("lost", false)) or not (tr2.get("position_m") is Array) or (tr2.position_m as Array).size() != 3:
+			continue
+		var rng := float(tr2.get("range_m", 1e9))
+		if bool(tr2.get("hostile", false)) and rng < best_h_r:
+			best_h_r = rng
+			best_h_id = str(cid)
+		if rng < best_any_r:
+			best_any_r = rng
+			best_any_id = str(cid)
+	var pick := best_h_id if not best_h_id.is_empty() else best_any_id
+	if not pick.is_empty():
+		return {"id": pick, "track": tracks[pick]}
+	return {}
+
+
 func update_wall(pose: Dictionary, snapshot: Dictionary, main_camera: Camera3D, camera_mode: String,
-		delta: float = 0.016, right_drawer_open: bool = false) -> void:
+		delta: float = 0.016, right_drawer_open: bool = false, selected_target_id: String = "") -> void:
 	_time_sec += maxf(0.0, delta)
 	_pose = pose
 	_snapshot = snapshot
 	_main_camera = main_camera
 	_right_drawer_open = right_drawer_open
+	_selected_target_id = selected_target_id
 
 	if snapshot.is_empty() or camera_mode not in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
 		wall_active = false
 		synthetic_active = false
 		aft_cam_visible = false
 		aft_cam_auto = false
+		optical_zoom_active = false
+		optical_zoom_target_id = ""
 		visible = false
 		if _aft_vp != null:
 			_aft_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if _zoom_vp != null:
+			_zoom_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
 
 	bridge_class = BridgeRigFactory.bridge_class_for_snapshot(snapshot)
@@ -130,13 +232,19 @@ func update_wall(pose: Dictionary, snapshot: Dictionary, main_camera: Camera3D, 
 	aft_cam_auto = auto_aft and not explicit_pip
 	aft_cam_visible = hud_online and (explicit_pip or auto_aft)
 
-	visible = wall_active
-	if not wall_active:
+	# Sprint 81 (ADR-075): 4x / 12x Optical Target Zoom works on ALL 3 bridge classes when HUD online
+	optical_zoom_active = hud_online and optical_zoom_level > 1 and not _right_drawer_open
+	if _shader_rect != null:
+		_shader_rect.visible = wall_active
+	visible = wall_active or optical_zoom_active
+	if not visible:
 		if _aft_vp != null:
 			_aft_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if _zoom_vp != null:
+			_zoom_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
 
-	if _shader_mat != null:
+	if wall_active and _shader_mat != null:
 		var deg_val: float = 0.0
 		if optics_status in ["OFFLINE", "DESTROYED"]:
 			deg_val = 1.0
@@ -148,27 +256,26 @@ func update_wall(pose: Dictionary, snapshot: Dictionary, main_camera: Camera3D, 
 		_shader_mat.set_shader_parameter("synthetic_mode", 1.0 if synthetic_active else 0.0)
 		_shader_mat.set_shader_parameter("alert_red", alert_r)
 
+	var main_vp := get_viewport()
+	var now_u: int = Time.get_ticks_usec()
+
 	# Drive lazy-allocated 24 Hz AFT RETRO-CAM / DOCK CAM SubViewport sharing live World3D
 	if aft_cam_visible and not synthetic_active and not pose.is_empty():
 		_ensure_aft_viewport()
-		var main_vp := get_viewport()
 		if main_vp != null and main_vp.world_3d != null and _aft_vp.world_3d != main_vp.world_3d:
 			_aft_vp.world_3d = main_vp.world_3d
 		var ori: Quaternion = pose.orientation
 		var up_vec: Vector3 = (ori * Vector3.UP).normalized()
 		if effective_mode == "DOCK_CAM":
-			# Forward collar boresight camera ahead of cockpit rig
-			var d_pos: Vector3 = ori * Vector3(0.0, 0.55, -1.85)
-			var d_look: Vector3 = d_pos + (ori * Vector3.FORWARD) * 20.0
+			var d_pos: Vector3 = ori * Vector3(0.0, 0.55, -2.5)
+			var d_look: Vector3 = d_pos + (ori * Vector3.FORWARD) * 200.0
 			_aft_camera.fov = 44.0
 			_aft_camera.look_at_from_position(d_pos, d_look, up_vec)
 		else:
-			# Rear stern camera placed aft of cockpit rig looking along -nose (+Z in Godot space)
-			var a_pos: Vector3 = ori * Vector3(0.0, 0.24, 2.25)
-			var a_look: Vector3 = a_pos + (ori * Vector3.BACK) * 20.0
+			var a_pos: Vector3 = ori * Vector3(0.0, 0.24, 3.0)
+			var a_look: Vector3 = a_pos + (ori * Vector3.BACK) * 200.0
 			_aft_camera.fov = 72.0
 			_aft_camera.look_at_from_position(a_pos, a_look, up_vec)
-		var now_u: int = Time.get_ticks_usec()
 		if _last_aft_update_usec == 0 or (now_u - _last_aft_update_usec) >= AFT_UPDATE_INTERVAL_USEC:
 			_last_aft_update_usec = now_u
 			_aft_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -176,31 +283,75 @@ func update_wall(pose: Dictionary, snapshot: Dictionary, main_camera: Camera3D, 
 	elif _aft_vp != null:
 		_aft_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
+	# Drive lazy-allocated 24 Hz 4x / 12x Optical Target Zoom telephoto camera slewed onto target
+	if optical_zoom_active and not pose.is_empty():
+		var zpick := _pick_zoom_target(snapshot)
+		optical_zoom_target_id = str(zpick.get("id", ""))
+		if optics_status not in ["OFFLINE", "DESTROYED"]:
+			_ensure_zoom_viewport()
+			if main_vp != null and main_vp.world_3d != null and _zoom_vp.world_3d != main_vp.world_3d:
+				_zoom_vp.world_3d = main_vp.world_3d
+			_zoom_camera.fov = 5.5 if optical_zoom_level >= 12 else 16.5
+			var ori_z: Quaternion = pose.orientation
+			var up_z: Vector3 = (ori_z * Vector3.UP).normalized()
+			var own_spec := ScaleRegistry.hull_spec(str(snapshot.get("hull_id", "lab_courier")))
+			# Place telephoto optical mast cleanly ahead of own 1:1 hull nose so own prow never occludes zoom feed
+			var z_origin := ori_z * Vector3(0.0, float(own_spec.height_m) * 0.22, -float(own_spec.length_m) * 0.65)
+			var look_rel := z_origin + (ori_z * Vector3.FORWARD) * 1000.0
+			if zpick.has("track"):
+				var tr_z: Dictionary = zpick["track"]
+				var t_g := _sim_to_godot(_to_vec3(tr_z.get("position_m")))
+				var rel_z := t_g - (pose.position as Vector3)
+				if (rel_z - z_origin).length_squared() > 4.0:
+					look_rel = rel_z
+			var look_dir := (look_rel - z_origin).normalized()
+			if absf(look_dir.dot(up_z)) > 0.98:
+				up_z = (ori_z * Vector3.RIGHT).normalized()
+			_zoom_camera.look_at_from_position(z_origin, look_rel, up_z)
+			if _last_zoom_update_usec == 0 or (now_u - _last_zoom_update_usec) >= AFT_UPDATE_INTERVAL_USEC:
+				_last_zoom_update_usec = now_u
+				_zoom_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+				optical_zoom_updates += 1
+		elif _zoom_vp != null:
+			_zoom_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		optical_zoom_target_id = ""
+		if _zoom_vp != null:
+			_zoom_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
 	queue_redraw()
 
 
 func _draw() -> void:
-	if not wall_active or _snapshot.is_empty():
+	if (not wall_active and not optical_zoom_active) or _snapshot.is_empty():
 		last_pip_rect = Rect2()
+		optical_zoom_rect = Rect2()
 		return
 	var vp := size
 	if vp.x < 100.0 or vp.y < 100.0:
 		return
 	var hud_online: bool = bool(_snapshot.get("hud_bus_online", true))
 
-	# 1. Synthetic 3D Wireframe Vision projection (rendered behind HUD when optics offline or SYNTHETIC_WIRE)
-	if synthetic_active and hud_online and _main_camera != null and not _pose.is_empty():
-		_draw_synthetic_wireframe_world(vp)
-
-	# 2. Compact panoramic wall class & feed status pill (clean gap y=88..112 between plaque & HelmNav)
-	if hud_online:
-		_draw_wall_badge(vp)
-
-	# 3. Starboard AFT RETRO-CAM / DOCK CAM 24 Hz PiP inset (clear of all wings & dashboard)
-	if aft_cam_visible and hud_online and not _right_drawer_open:
-		_draw_aft_cam_inset(vp)
+	if wall_active:
+		# 1. Synthetic 3D Wireframe Vision projection (rendered behind HUD when optics offline or SYNTHETIC_WIRE)
+		if synthetic_active and hud_online and _main_camera != null and not _pose.is_empty():
+			_draw_synthetic_wireframe_world(vp)
+		# 2. Compact panoramic wall class & feed status pill
+		if hud_online:
+			_draw_wall_badge(vp)
+		# 3. Starboard/Port AFT RETRO-CAM / DOCK CAM 24 Hz PiP inset
+		if aft_cam_visible and hud_online and not _right_drawer_open:
+			_draw_aft_cam_inset(vp)
+		else:
+			last_pip_rect = Rect2()
 	else:
 		last_pip_rect = Rect2()
+
+	# 4. Sprint 81 (ADR-075): 4x / 12x Optical Target Zoom telephoto PIP
+	if optical_zoom_active and hud_online and not _right_drawer_open:
+		_draw_optical_zoom_inset(vp)
+	else:
+		optical_zoom_rect = Rect2()
 
 
 func _draw_wall_badge(vp: Vector2) -> void:
@@ -420,6 +571,82 @@ func _draw_aft_cam_inset(vp: Vector2) -> void:
 	var ftr := "SPD %.1fm/s · STOP %.0fm · [ALT+C]" % [spd, stop_m]
 	draw_rect(Rect2(px + 2.0, py + ph - 18.0, pw - 4.0, 16.0), Color(0.04, 0.06, 0.10, 0.96), true)
 	draw_string(_font, Vector2(px + 8.0, py + ph - 5.0), ftr, HORIZONTAL_ALIGNMENT_LEFT, pw - 14.0, 9, INK)
+
+
+func _draw_optical_zoom_inset(vp: Vector2) -> void:
+	# Sprint 81 (ADR-075): 4x / 12x Optical Target Zoom telephoto PIP
+	# Positioned in the open starboard Target Intel column cleanly below TGT SUBS and
+	# strictly clear of Braking Ladder, OrientationGhostPiP, center reticle, CIC Holotable & Weapons Hotbar!
+	var compact: bool = vp.y < 840.0
+	var pw: float = 214.0 if compact else 284.0
+	var ph: float = 122.0 if compact else 164.0
+	var px: float = (vp.x - 324.0 - pw) if vp.x >= 1200.0 else (vp.x - 28.0 - pw)
+	var clear_bottom: float = 304.0 if compact else 436.0
+	var py: float = maxf(306.0 if compact else 320.0, vp.y - clear_bottom - ph)
+	var outer := Rect2(px, py, pw, ph)
+	optical_zoom_rect = outer
+
+	var is_offline := optics_status in ["OFFLINE", "DESTROYED"]
+	var accent := CORAL if is_offline else (AMBER if optical_zoom_level >= 12 else TEAL)
+	draw_rect(outer, Color(0.025, 0.042, 0.072, 0.94), true)
+	draw_rect(outer, accent, false, 1.6)
+
+	var feed_rect := Rect2(px + 4.0, py + 20.0, pw - 8.0, ph - 38.0)
+	if not is_offline and _zoom_vp != null:
+		var tex := _zoom_vp.get_texture()
+		if tex != null:
+			draw_texture_rect(tex, feed_rect, false)
+		else:
+			draw_rect(feed_rect, Color(0.02, 0.035, 0.06, 1.0), true)
+	else:
+		draw_rect(feed_rect, Color(0.04, 0.02, 0.025, 1.0), true)
+		draw_string(_font, feed_rect.get_center() + Vector2(-58.0, 4.0), "OPTICS %s" % optics_status, HORIZONTAL_ALIGNMENT_LEFT, 140.0, 10, CORAL)
+
+	# Precision telephoto mil-dot rangefinder reticle & corner brackets
+	var fc := feed_rect.get_center()
+	var rc := Color(accent.r, accent.g, accent.b, 0.72)
+	draw_line(fc + Vector2(-26.0, 0.0), fc + Vector2(-8.0, 0.0), rc, 1.1, true)
+	draw_line(fc + Vector2(8.0, 0.0), fc + Vector2(26.0, 0.0), rc, 1.1, true)
+	draw_line(fc + Vector2(0.0, -18.0), fc + Vector2(0.0, -6.0), rc, 1.1, true)
+	draw_line(fc + Vector2(0.0, 6.0), fc + Vector2(0.0, 18.0), rc, 1.1, true)
+	for tick_x in [-18.0, -12.0, 12.0, 18.0]:
+		draw_line(fc + Vector2(tick_x, -2.5), fc + Vector2(tick_x, 2.5), rc, 1.0, true)
+	draw_arc(fc, 15.0, 0.0, TAU, 28, Color(rc.r, rc.g, rc.b, 0.40), 1.0, true)
+
+	# Header & Fog-of-War safe target telemetry footer
+	var tgt_name := ReadoutLabels.contact_name(optical_zoom_target_id) if not optical_zoom_target_id.is_empty() else "FORWARD BORESIGHT"
+	var hdr := "OPTICAL %d× · %s" % [optical_zoom_level, tgt_name]
+	draw_rect(Rect2(px + 2.0, py + 2.0, pw - 4.0, 17.0), Color(0.045, 0.072, 0.12, 0.96), true)
+	draw_circle(Vector2(px + 9.0, py + 10.5), 2.8, accent)
+	draw_string(_font, Vector2(px + 16.0, py + 14.0), hdr, HORIZONTAL_ALIGNMENT_LEFT, pw - 22.0, 9, accent)
+
+	var ftr := "NO TRACK · [ALT+Z]"
+	var tracks_v: Variant = _snapshot.get("tracks")
+	if not optical_zoom_target_id.is_empty() and tracks_v is Dictionary and (tracks_v as Dictionary).get(optical_zoom_target_id) is Dictionary:
+		var tr: Dictionary = (tracks_v as Dictionary)[optical_zoom_target_id]
+		var rng_m := float(tr.get("range_m", 0.0))
+		var rng_s := "%.2fkm" % (rng_m / 1000.0) if rng_m >= 1000.0 else "%.0fm" % rng_m
+		var hid_v: Variant = tr.get("hull_id", null)
+		var hid_s := str(hid_v) if hid_v != null else ""
+		if not hid_s.is_empty() and hid_s != "<null>":
+			var hlen := float(ScaleRegistry.hull_spec(hid_s).length_m)
+			var short_h := _short_hull_tag(hid_s)
+			ftr = "%s · %s (%.0fm) · [ALT+Z]" % [rng_s, short_h, hlen]
+		else:
+			ftr = "%s · %s · [ALT+Z]" % [rng_s, str(tr.get("lock_quality", "COARSE")).to_upper()]
+	draw_rect(Rect2(px + 2.0, py + ph - 17.0, pw - 4.0, 15.0), Color(0.035, 0.055, 0.095, 0.96), true)
+	draw_string(_font, Vector2(px + 7.0, py + ph - 4.5), ftr, HORIZONTAL_ALIGNMENT_LEFT, pw - 12.0, 9, INK)
+
+
+static func _short_hull_tag(hid: String) -> String:
+	match hid.to_lower():
+		"corvette_escort": return "MERIDIAN"
+		"morrigan_patrol": return "VANGUARD"
+		"kestrel_recon": return "KESTREL"
+		"lab_courier": return "HESPER"
+		"heavy_tug": return "TUG"
+		"bastion_gunship": return "BASTION"
+		_: return hid.to_upper().left(10)
 
 
 static func _mode_short(mode: String) -> String:
