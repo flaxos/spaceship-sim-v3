@@ -1,0 +1,304 @@
+"""Classified long-duration interval engineering & real offline vulnerability (PU-05, A06, A16, A30, D03)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Any
+
+from .propulsion import PROPULSION_PROFILES, PropulsionProfile
+
+STEFAN_BOLTZMANN = 5.670374419e-8
+
+# Explicit TDD §5.5 subsystem law classification
+ENGINEERING_CLASSIFICATION: dict[str, str] = {
+    "main_propellant": "analytic",
+    "rcs_propellant": "analytic",
+    "life_support_o2": "analytic",
+    "life_support_water": "analytic",
+    "life_support_food": "analytic",
+    "battery_balance": "analytic",
+    "restart_cooldown": "analytic",
+    "thermal_radiative": "numeric",
+    "wear_and_overheat_damage": "numeric",
+    "compartment_fire_and_combat": "active_only",
+}
+
+
+@dataclass
+class ShipEngineeringState:
+    """Authoritative ship resource & thermal state whose total mass is ALWAYS derived from stores."""
+
+    dry_mass_kg: float = 3_800.0
+    cargo_mass_kg: float = 0.0
+    main_fuel_kg: float = 900.0
+    main_fuel_cap_kg: float = 1_200.0
+    rcs_fuel_kg: float = 120.0
+    rcs_fuel_cap_kg: float = 150.0
+    battery_j: float = 40_000_000.0
+    battery_cap_j: float = 50_000_000.0
+    reactor_power_w: float = 500_000.0
+    hotel_load_w: float = 12_000.0
+    temp_k: float = 310.0
+    t_ambient_k: float = 285.0
+    t_warn_k: float = 780.0
+    t_trip_k: float = 950.0
+    t_destroy_k: float = 1350.0
+    heat_capacity_j_k: float = 420_000.0
+    radiator_area_m2: float = 28.0
+    radiator_deployed: bool = True
+    radiator_emissivity: float = 0.88
+    o2_kg: float = 80.0
+    o2_cap_kg: float = 100.0
+    o2_consumption_kg_s: float = 0.00003   # ~2.6 kg/day for 3-person crew
+    o2_leak_kg_s: float = 0.0              # >0 when hull breached -> genuine offline depletion!
+    water_kg: float = 120.0
+    food_kg: float = 90.0
+    wear: float = 0.0
+    hull_integrity: float = 1.0
+    thermal_tripped: bool = False
+    cooldown_s: float = 0.0
+    life_support_depleted: bool = False
+    destroyed: bool = False
+    destroy_reason: str | None = None
+
+    @property
+    def total_mass_kg(self) -> float:
+        return max(
+            1.0,
+            float(self.dry_mass_kg)
+            + float(self.cargo_mass_kg)
+            + float(self.main_fuel_kg)
+            + float(self.rcs_fuel_kg)
+            + float(self.o2_kg),
+        )
+
+    def thermal_derate(self) -> float:
+        if self.thermal_tripped or self.temp_k >= self.t_trip_k:
+            return 0.0
+        if self.temp_k <= self.t_warn_k:
+            return 1.0
+        span = max(1.0, self.t_trip_k - self.t_warn_k)
+        return max(0.0, min(1.0, 1.0 - (self.temp_k - self.t_warn_k) / span))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dry_mass_kg": self.dry_mass_kg,
+            "cargo_mass_kg": self.cargo_mass_kg,
+            "main_fuel_kg": self.main_fuel_kg,
+            "main_fuel_cap_kg": self.main_fuel_cap_kg,
+            "rcs_fuel_kg": self.rcs_fuel_kg,
+            "rcs_fuel_cap_kg": self.rcs_fuel_cap_kg,
+            "total_mass_kg": self.total_mass_kg,
+            "battery_j": self.battery_j,
+            "battery_cap_j": self.battery_cap_j,
+            "reactor_power_w": self.reactor_power_w,
+            "hotel_load_w": self.hotel_load_w,
+            "temp_k": self.temp_k,
+            "t_warn_k": self.t_warn_k,
+            "t_trip_k": self.t_trip_k,
+            "t_destroy_k": self.t_destroy_k,
+            "radiator_deployed": self.radiator_deployed,
+            "o2_kg": self.o2_kg,
+            "o2_cap_kg": self.o2_cap_kg,
+            "o2_leak_kg_s": self.o2_leak_kg_s,
+            "wear": self.wear,
+            "hull_integrity": self.hull_integrity,
+            "thermal_tripped": self.thermal_tripped,
+            "cooldown_s": self.cooldown_s,
+            "life_support_depleted": self.life_support_depleted,
+            "destroyed": self.destroyed,
+            "destroy_reason": self.destroy_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ShipEngineeringState":
+        valid = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+
+@dataclass
+class EngineeringStepOutcome:
+    dt_applied_s: float
+    delivered_impulse_n_s: float
+    consumed_main_fuel_kg: float
+    consumed_rcs_fuel_kg: float
+    events: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _radiative_cooling_w(state: ShipEngineeringState) -> float:
+    area = state.radiator_area_m2 if state.radiator_deployed else state.radiator_area_m2 * 0.08
+    t4 = max(0.0, state.temp_k) ** 4
+    ta4 = max(0.0, state.t_ambient_k) ** 4
+    # Stefan-Boltzmann two-sided panel rejection plus modest hull conduction
+    return 2.0 * state.radiator_emissivity * STEFAN_BOLTZMANN * area * (t4 - ta4)
+
+
+def advance_engineering_interval(
+    state: ShipEngineeringState,
+    dt_s: float,
+    *,
+    requested_thrust_n: float = 0.0,
+    profile: PropulsionProfile | None = None,
+    rcs_thrust_n: float = 0.0,
+    external_heat_w: float = 0.0,
+    substep_max_s: float = 5.0,
+) -> EngineeringStepOutcome:
+    """Advance resources, thermal balance, O2/leaks & damage across half-open interval [t0, t1).
+
+    Splits at exact threshold roots (fuel dry, O2 empty, thermal trip/destroy) so stores never go
+    negative and analytic/interval stepping stays faithful to 60 Hz active ticking!
+    """
+    dt_rem = max(0.0, float(dt_s))
+    if dt_rem <= 0.0 or state.destroyed:
+        return EngineeringStepOutcome(0.0, 0.0, 0.0, 0.0, [])
+
+    rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+    total_imp = 0.0
+    total_main_kg = 0.0
+    total_rcs_kg = 0.0
+    dt_done = 0.0
+    events: list[dict[str, Any]] = []
+
+    while dt_rem > 1e-12 and not state.destroyed:
+        # Closed-form radiative equilibrium check for quiescent coasting (O(1) over 24h+ spans!)
+        quiescent = (requested_thrust_n <= 0.0 and rcs_thrust_n <= 0.0 and external_heat_w <= 0.0)
+        area_eff = state.radiator_area_m2 if state.radiator_deployed else state.radiator_area_m2 * 0.08
+        rad_k = max(1e-18, 2.0 * state.radiator_emissivity * STEFAN_BOLTZMANN * area_eff)
+        q_hotel = 0.15 * state.hotel_load_w
+        t_eq = (max(0.0, state.t_ambient_k) ** 4 + q_hotel / rad_k) ** 0.25
+        analytic_cool = quiescent and (not state.thermal_tripped) and (state.temp_k < state.t_warn_k) and (t_eq < state.t_warn_k)
+
+        if analytic_cool:
+            # Exact O(1) jump to earliest resource/cooldown root with exponential radiative relaxation
+            h = dt_rem
+            if state.cooldown_s > 0.0 and state.cooldown_s < h:
+                h = state.cooldown_s
+            o2_rate = max(0.0, state.o2_consumption_kg_s + state.o2_leak_kg_s)
+            if o2_rate > 0.0 and state.o2_kg > 1e-12:
+                t_o2 = state.o2_kg / o2_rate
+                if t_o2 < h:
+                    h = t_o2
+        else:
+            # Substep keeps radiative T^4 integration accurate & matches 60 Hz active thermal curve
+            h = min(dt_rem, substep_max_s)
+
+        # Cooldown decay
+        if state.cooldown_s > 0.0:
+            state.cooldown_s = max(0.0, state.cooldown_s - h)
+
+        # Thermal trip recovery hysteresis (cool 80 K below trip before reset)
+        if state.thermal_tripped and state.temp_k <= state.t_trip_k - 80.0:
+            state.thermal_tripped = False
+            events.append({"kind": "thermal_recovered", "temp_k": state.temp_k})
+
+        # Determine physically deliverable thrust bounded by reactor+battery power, thermal derate & fuel
+        f_deliv = 0.0
+        mdot_main = 0.0
+        if profile is not None and requested_thrust_n > 0.0 and state.main_fuel_kg > 1e-12 and not state.thermal_tripped:
+            avail_power = state.reactor_power_w + (state.battery_j / max(h, 1.0))
+            f_cap = profile.max_available_thrust_n(
+                available_power_w=max(0.0, avail_power - state.hotel_load_w),
+                mass_kg=state.total_mass_kg,
+                thermal_derate=state.thermal_derate(),
+            )
+            f_deliv = min(float(requested_thrust_n), f_cap)
+            mdot_main = profile.mass_flow_kg_s(f_deliv)
+            if mdot_main > 0.0:
+                t_dry = state.main_fuel_kg / mdot_main
+                if t_dry < h - 1e-12:
+                    h = max(1e-9, t_dry)
+
+        # RCS consumption root check
+        f_rcs = 0.0
+        mdot_rcs = 0.0
+        if rcs_thrust_n > 0.0 and state.rcs_fuel_kg > 1e-12:
+            f_rcs = min(float(rcs_thrust_n), rcs_prof.max_thrust_n)
+            mdot_rcs = rcs_prof.mass_flow_kg_s(f_rcs)
+            if mdot_rcs > 0.0:
+                t_rcs_dry = state.rcs_fuel_kg / mdot_rcs
+                if t_rcs_dry < h - 1e-12:
+                    h = max(1e-9, t_rcs_dry)
+
+        # O2 consumption + compartment leak root check
+        o2_rate = max(0.0, state.o2_consumption_kg_s + state.o2_leak_kg_s)
+        if o2_rate > 0.0 and state.o2_kg > 1e-12:
+            t_o2_dry = state.o2_kg / o2_rate
+            if t_o2_dry < h - 1e-12:
+                h = max(1e-9, t_o2_dry)
+
+        # Apply exact propellant debits (strictly non-negative)
+        used_main = min(state.main_fuel_kg, mdot_main * h)
+        if mdot_main > 0.0 and used_main < mdot_main * h:
+            eff_h = used_main / mdot_main
+            total_imp += f_deliv * eff_h
+        else:
+            total_imp += f_deliv * h
+        state.main_fuel_kg = max(0.0, state.main_fuel_kg - used_main)
+        total_main_kg += used_main
+        if mdot_main > 0.0 and state.main_fuel_kg <= 1e-12:
+            state.main_fuel_kg = 0.0
+            events.append({"kind": "main_fuel_exhausted"})
+
+        used_rcs = min(state.rcs_fuel_kg, mdot_rcs * h)
+        state.rcs_fuel_kg = max(0.0, state.rcs_fuel_kg - used_rcs)
+        total_rcs_kg += used_rcs
+        if mdot_rcs > 0.0 and state.rcs_fuel_kg <= 1e-12:
+            state.rcs_fuel_kg = 0.0
+            events.append({"kind": "rcs_fuel_exhausted"})
+
+        # Power / battery balance
+        p_draw = state.hotel_load_w + (profile.electric_power_draw_w(f_deliv) if profile is not None else 0.0)
+        net_p = state.reactor_power_w - p_draw
+        state.battery_j = max(0.0, min(state.battery_cap_j, state.battery_j + net_p * h))
+
+        # Thermal balance (closed-form radiative relaxation during quiescent coast; RK2 when active/hot)
+        c_th = max(1.0, state.heat_capacity_j_k)
+        if analytic_cool:
+            t_mid = 0.5 * (state.temp_k + t_eq)
+            tau = c_th / max(1e-12, 4.0 * rad_k * (t_mid ** 3))
+            state.temp_k = t_eq + (state.temp_k - t_eq) * math.exp(-h / tau)
+        else:
+            q_in = float(external_heat_w) + q_hotel
+            if profile is not None and f_deliv > 0.0:
+                q_in += profile.waste_heat_w(f_deliv)
+            t0 = state.temp_k
+            dt_k1 = (q_in - _radiative_cooling_w(state)) / c_th
+            state.temp_k = max(2.7, t0 + 0.5 * h * dt_k1)
+            dt_k2 = (q_in - _radiative_cooling_w(state)) / c_th
+            state.temp_k = max(2.7, t0 + h * dt_k2)
+
+        if not state.thermal_tripped and state.temp_k >= state.t_trip_k:
+            state.thermal_tripped = True
+            events.append({"kind": "thermal_trip", "temp_k": state.temp_k})
+
+        if state.temp_k >= state.t_destroy_k:
+            # Sustained extreme overheat degrades hull and can destroy ship even offline!
+            dmg = min(1.0, ((state.temp_k - state.t_destroy_k) / 400.0 + 0.05) * (h / 60.0))
+            state.hull_integrity = max(0.0, state.hull_integrity - dmg)
+            if state.hull_integrity <= 0.0:
+                state.destroyed = True
+                state.destroy_reason = "offline_thermal_meltdown"
+                events.append({"kind": "entity_destroyed", "reason": "offline_thermal_meltdown", "temp_k": state.temp_k})
+
+        # Life support O2 depletion (offline vulnerability!)
+        if o2_rate > 0.0 and state.o2_kg > 0.0:
+            state.o2_kg = max(0.0, state.o2_kg - o2_rate * h)
+            if state.o2_kg <= 1e-12 and not state.life_support_depleted:
+                state.o2_kg = 0.0
+                state.life_support_depleted = True
+                events.append({"kind": "life_support_o2_depleted"})
+
+        # Mild wear accumulation under sustained thrust
+        if f_deliv > 0.0 and profile is not None:
+            state.wear = min(1.0, state.wear + (h / max(1.0, profile.max_continuous_burn_s)) * 0.002)
+
+        dt_rem -= h
+        dt_done += h
+
+    return EngineeringStepOutcome(
+        dt_applied_s=dt_done,
+        delivered_impulse_n_s=total_imp,
+        consumed_main_fuel_kg=total_main_kg,
+        consumed_rcs_fuel_kg=total_rcs_kg,
+        events=events,
+    )

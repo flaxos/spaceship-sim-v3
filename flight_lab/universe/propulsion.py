@@ -1,0 +1,213 @@
+"""Declarative multi-drive propulsion profiles, rocket equation & physical ceilings (PU-05, A08, A30)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any
+
+G0_MPS2 = 9.80665
+C_MPS = 299_792_458.0
+NON_RELATIVISTIC_SPEED_LIMIT_MPS = 0.01 * C_MPS  # 2,997,924.58 m/s (~1% c ceiling, TDD §5)
+
+
+@dataclass(frozen=True)
+class PropulsionProfile:
+    """Declarative propulsion specification obeying m_dot = F / v_e and jet-power limits."""
+
+    profile_id: str
+    family: str  # CHEMICAL | ELECTRIC | NUCLEAR_THERMAL | FUSION_TORCH | RCS
+    name: str
+    max_thrust_n: float
+    isp_s: float
+    min_throttle: float = 0.0
+    max_power_w: float = 0.0          # >0 for power-bounded drives (electric / fusion)
+    jet_efficiency: float = 1.0       # eta in F <= 2*eta*P / v_e
+    heat_fraction: float = 0.05       # Waste heat fraction of jet power dumped into ship thermal sink
+    max_continuous_burn_s: float = 3600.0
+    restart_cooldown_s: float = 0.0
+    max_accel_g: float = 6.0
+    propellant_kind: str = "reaction_mass"
+    spec_version: str = "pu-drive-v1"
+
+    @property
+    def exhaust_velocity_mps(self) -> float:
+        return float(self.isp_s) * G0_MPS2
+
+    @property
+    def full_mass_flow_kg_s(self) -> float:
+        return float(self.max_thrust_n) / self.exhaust_velocity_mps
+
+    def max_available_thrust_n(
+        self,
+        *,
+        available_power_w: float | None = None,
+        mass_kg: float | None = None,
+        thermal_derate: float = 1.0,
+    ) -> float:
+        """Compute physically deliverable thrust bounded by power, G-limit and thermal derate."""
+        f = float(self.max_thrust_n) * max(0.0, min(1.0, float(thermal_derate)))
+        if self.family == "ELECTRIC" and self.max_power_w > 0.0:
+            p_avail = self.max_power_w if available_power_w is None else min(self.max_power_w, max(0.0, float(available_power_w)))
+            # Exact electric rocket jet power law: P_jet = 0.5 * F * v_e <= eta * P_avail
+            f_pow = (2.0 * self.jet_efficiency * p_avail) / self.exhaust_velocity_mps
+            f = min(f, f_pow)
+        elif self.max_power_w > 0.0 and available_power_w is not None:
+            ratio = max(0.0, min(1.0, float(available_power_w) / self.max_power_w))
+            f *= ratio
+        if mass_kg is not None and mass_kg > 0.0 and self.max_accel_g > 0.0:
+            f = min(f, float(mass_kg) * self.max_accel_g * G0_MPS2)
+        return max(0.0, f)
+
+    def mass_flow_kg_s(self, thrust_n: float) -> float:
+        f = max(0.0, float(thrust_n))
+        return f / self.exhaust_velocity_mps
+
+    def waste_heat_w(self, thrust_n: float) -> float:
+        f = max(0.0, float(thrust_n))
+        jet_power_w = 0.5 * f * self.exhaust_velocity_mps
+        return jet_power_w * float(self.heat_fraction)
+
+    def electric_power_draw_w(self, thrust_n: float) -> float:
+        f = max(0.0, float(thrust_n))
+        if f <= 0.0 or self.max_power_w <= 0.0:
+            return 0.0
+        if self.family == "ELECTRIC":
+            return (0.5 * f * self.exhaust_velocity_mps) / max(1e-6, self.jet_efficiency)
+        return self.max_power_w * min(1.0, f / max(1e-6, self.max_thrust_n))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "profile_id": self.profile_id,
+            "family": self.family,
+            "name": self.name,
+            "max_thrust_n": self.max_thrust_n,
+            "isp_s": self.isp_s,
+            "exhaust_velocity_mps": self.exhaust_velocity_mps,
+            "min_throttle": self.min_throttle,
+            "max_power_w": self.max_power_w,
+            "jet_efficiency": self.jet_efficiency,
+            "heat_fraction": self.heat_fraction,
+            "max_continuous_burn_s": self.max_continuous_burn_s,
+            "restart_cooldown_s": self.restart_cooldown_s,
+            "max_accel_g": self.max_accel_g,
+            "propellant_kind": self.propellant_kind,
+            "spec_version": self.spec_version,
+        }
+
+
+PROPULSION_PROFILES: dict[str, PropulsionProfile] = {
+    "chemical_high_thrust": PropulsionProfile(
+        profile_id="chemical_high_thrust",
+        family="CHEMICAL",
+        name="Methalox Bell Thruster",
+        max_thrust_n=60_000.0,
+        isp_s=380.0,
+        min_throttle=0.05,
+        max_power_w=0.0,
+        jet_efficiency=0.95,
+        heat_fraction=0.015,
+        max_continuous_burn_s=900.0,
+        restart_cooldown_s=5.0,
+        max_accel_g=4.0,
+        propellant_kind="methalox",
+    ),
+    "ceres_courier_ntr": PropulsionProfile(
+        profile_id="ceres_courier_ntr",
+        family="NUCLEAR_THERMAL",
+        name="Ceres Courier NTR-18",
+        max_thrust_n=1_800.0,
+        isp_s=900.0,
+        min_throttle=0.05,
+        max_power_w=120_000.0,
+        jet_efficiency=0.90,
+        heat_fraction=0.012,
+        max_continuous_burn_s=7200.0,
+        restart_cooldown_s=10.0,
+        max_accel_g=1.5,
+        propellant_kind="lh2_reaction_mass",
+    ),
+    "nuclear_thermal": PropulsionProfile(
+        profile_id="nuclear_thermal",
+        family="NUCLEAR_THERMAL",
+        name="Pebble-Bed NTR-24",
+        max_thrust_n=24_000.0,
+        isp_s=920.0,
+        min_throttle=0.10,
+        max_power_w=400_000.0,
+        jet_efficiency=0.90,
+        heat_fraction=0.018,
+        max_continuous_burn_s=3600.0,
+        restart_cooldown_s=30.0,
+        max_accel_g=2.5,
+        propellant_kind="lh2_reaction_mass",
+    ),
+    "electric_ion": PropulsionProfile(
+        profile_id="electric_ion",
+        family="ELECTRIC",
+        name="Hall-MPD Ion Array",
+        max_thrust_n=12.0,
+        isp_s=3_800.0,
+        min_throttle=0.02,
+        max_power_w=320_000.0,
+        jet_efficiency=0.70,
+        heat_fraction=0.12,
+        max_continuous_burn_s=86_400.0 * 30.0,
+        restart_cooldown_s=0.0,
+        max_accel_g=0.2,
+        propellant_kind="xenon_argon",
+    ),
+    "fusion_torch": PropulsionProfile(
+        profile_id="fusion_torch",
+        family="FUSION_TORCH",
+        name="Epstein-Class D-He3 Torch",
+        max_thrust_n=180_000.0,
+        isp_s=22_000.0,
+        min_throttle=0.02,
+        max_power_w=60_000_000.0,
+        jet_efficiency=0.88,
+        heat_fraction=0.004,
+        max_continuous_burn_s=86_400.0 * 7.0,
+        restart_cooldown_s=15.0,
+        max_accel_g=3.0,
+        propellant_kind="fusion_pellets_water",
+    ),
+    "rcs_hydrazine": PropulsionProfile(
+        profile_id="rcs_hydrazine",
+        family="RCS",
+        name="Monopropellant RCS Thrusters",
+        max_thrust_n=400.0,
+        isp_s=240.0,
+        min_throttle=0.0,
+        max_power_w=0.0,
+        jet_efficiency=0.95,
+        heat_fraction=0.01,
+        max_continuous_burn_s=600.0,
+        restart_cooldown_s=0.0,
+        max_accel_g=1.0,
+        propellant_kind="rcs_monoprop",
+    ),
+}
+
+
+def get_propulsion_profile(profile_id: str) -> PropulsionProfile:
+    p = PROPULSION_PROFILES.get(str(profile_id))
+    if p is None:
+        raise KeyError(f"unknown_propulsion_profile:{profile_id}")
+    return p
+
+
+def tsiolkovsky_dv(m0_kg: float, mf_kg: float, isp_s: float) -> float:
+    if m0_kg <= 0.0 or mf_kg <= 0.0 or mf_kg > m0_kg:
+        return 0.0
+    return float(isp_s) * G0_MPS2 * math.log(float(m0_kg) / float(mf_kg))
+
+
+def propellant_required_kg(m0_kg: float, dv_mps: float, isp_s: float) -> float:
+    if dv_mps <= 0.0 or m0_kg <= 0.0:
+        return 0.0
+    ve = float(isp_s) * G0_MPS2
+    return float(m0_kg) * (1.0 - math.exp(-float(dv_mps) / ve))
+
+
+def check_non_relativistic(speed_mps: float) -> bool:
+    return math.isfinite(speed_mps) and abs(speed_mps) <= NON_RELATIVISTIC_SPEED_LIMIT_MPS

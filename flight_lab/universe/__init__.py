@@ -47,10 +47,20 @@ from .frames import (
     rebase_for_float32_render,
 )
 from .auth import AuthService, Principal, hash_secret, verify_secret
+from .engineering import ENGINEERING_CLASSIFICATION, ShipEngineeringState, advance_engineering_interval
 from .gateway_v2 import PersistentApiGateway
 from .importer import import_legacy_checkpoint
 from .migrations import SCHEMA_VERSION_LATEST, apply_migrations
+from .propulsion import (
+    PROPULSION_PROFILES,
+    PropulsionProfile,
+    check_non_relativistic,
+    get_propulsion_profile,
+    propellant_required_kg,
+    tsiolkovsky_dv,
+)
 from .recovery import OutageRecoveryManager
+from .scheduler import VALID_FIDELITIES, HybridPropagationScheduler, HybridShipNode
 from .wire_v4 import (
     MAX_WIRE_V4_FRAME_BYTES,
     WIRE_V4,
