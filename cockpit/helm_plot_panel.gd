@@ -88,7 +88,8 @@ func _ready() -> void:
 	_ping_btn.add_theme_color_override("font_color", Color("7ce8ff"))
 	_ping_btn.pressed.connect(func() -> void: ping_requested.emit())
 	top.add_child(_ping_btn)
-	var full_btn := _btn("FULL")
+	var full_btn := _btn("CIC")
+	full_btn.tooltip_text = "Open full-screen 3D CIC command seat [\\]"
 	full_btn.add_theme_color_override("font_color", Color("ffb275"))
 	full_btn.pressed.connect(func() -> void: expand_holotable_requested.emit())
 	top.add_child(full_btn)

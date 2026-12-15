@@ -266,10 +266,10 @@ func update_map(snapshot: Dictionary, sel_target: String = "") -> void:
 			tip.material_override = tmat
 			_tracks_root.add_child(tip)
 			continue
-		if tr.get("lost", false):
+		if tr.get("lost", false) or not (tr.get("position_m") is Array):
 			continue
 		active_count += 1
-		var tp: Array = tr.get("position_m", ship_p)
+		var tp: Array = tr.position_m
 		var rp := Vector3(-float(tp[1]), float(tp[2]), -float(tp[0])) - sp
 		var mp := rp * scale_world
 		if mp.length() > 3.5:

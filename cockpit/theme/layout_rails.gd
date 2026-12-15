@@ -109,6 +109,7 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 		orientation_pip = Rect2(px, py, pw, ph)
 
 	var holotable_fullscreen := Rect2(margin, rail_top, w - margin * 2.0, maxf(240.0, rail_bottom - rail_top))
+	var cic_fullscreen := Rect2(0.0, 0.0, w, h)
 
 	return {
 		"viewport": Vector2(w, h),
@@ -123,6 +124,7 @@ static func compute_layout(vp: Vector2, opts: Dictionary = {}) -> Dictionary:
 		"dock_scope": dock_scope,
 		"orientation_pip": orientation_pip,
 		"holotable_fullscreen": holotable_fullscreen,
+		"cic_fullscreen": cic_fullscreen,
 		"replay_theatre": replay,
 		"lobby": lobby,
 		"calibration": calibration,

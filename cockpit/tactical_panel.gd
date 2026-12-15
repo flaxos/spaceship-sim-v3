@@ -9,6 +9,7 @@ const ThermalHistory = preload("res://thermal_history.gd")
 
 signal action_requested(action: String, serial: int)
 signal seat_requested(action: String, seat: String)
+signal open_cic_requested
 signal crew_requested
 signal closed
 
@@ -96,6 +97,10 @@ func _ready() -> void:
 	_focus_btn = _button("Focus", "Expand the task and activity log")
 	_focus_btn.pressed.connect(_toggle_focused_layout)
 	header.add_child(_focus_btn)
+	var cic_btn := _button("CIC [\\]", "Open the full-screen 3D CIC command view [\\]")
+	cic_btn.add_theme_color_override("font_color", Tokens.color("DEFAULT", "accent_teal"))
+	cic_btn.pressed.connect(func() -> void: open_cic_requested.emit())
+	header.add_child(cic_btn)
 	_heat_btn = _button("Heat", "Read Engineering’s shared heat history")
 	_heat_btn.hide()
 	_heat_btn.pressed.connect(show_heat_history)
@@ -114,7 +119,7 @@ func _ready() -> void:
 	var close_btn := _button("Close", "Close Tactical")
 	close_btn.pressed.connect(func() -> void: closed.emit())
 	header.add_child(close_btn)
-	for button in [_focus_btn, _help_btn, _crew_btn, close_btn]:
+	for button in [_focus_btn, cic_btn, _help_btn, _crew_btn, close_btn]:
 		button.visible = not monitor_only
 
 	_status = _label(12, "accent_teal")
