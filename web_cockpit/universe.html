@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spaceship Sim V3 · Persistent Universe · Ceres Orbital Operations</title>
+  <link rel="icon" href="/icons/helm_nav.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/expanse.css">
+  <style>
+    .pu-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; align-items: start; }
+    @media (max-width: 1080px) { .pu-grid { grid-template-columns: 1fr; } }
+    .pu-canvas-wrap { position: relative; background: radial-gradient(circle at 50% 50%, #091324 0%, #040812 85%); border: 1px solid rgba(114, 212, 232, 0.28); border-radius: 8px; overflow: hidden; }
+    #ceresCanvas { width: 100%; height: 420px; display: block; }
+    .pu-summary-banner { background: linear-gradient(90deg, rgba(16, 48, 66, 0.92), rgba(14, 26, 44, 0.92)); border: 1px solid rgba(98, 245, 168, 0.45); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+    .pu-cand-list { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 8px; }
+    .pu-cand-card { background: rgba(12, 22, 38, 0.85); border: 1px solid rgba(141, 228, 221, 0.25); border-radius: 6px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .pu-cand-card.selected { border-color: #62f5a8; background: rgba(18, 42, 52, 0.92); }
+    .pu-input-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pu-input { background: #07101f; color: #eef4ff; border: 1px solid rgba(141, 228, 221, 0.35); border-radius: 4px; padding: 6px 10px; font-family: monospace; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" style="display:flex;justify-content:space-between;align-items:center;padding:10px 16px;gap:12px;">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <strong style="letter-spacing:0.08em;color:#8de4dd;">PERSISTENT UNIVERSE · CERES SECTOR</strong>
+        <span id="puReadyPill" class="pill muted">DISCONNECTED</span>
+        <span id="puClockPill" class="pill teal mono">T+0.0 s · 1x</span>
+      </div>
+      <div class="pu-input-row">
+        <input id="puTokenInput" class="pu-input" style="width:260px;" type="password" placeholder="Account Bearer Token (acc_captain...)">
+        <button id="puConnectBtn" class="btn teal" type="button">AUTHENTICATE</button>
+        <a href="/" class="btn" style="text-decoration:none;">HUB</a>
+      </div>
+    </header>
+    <main class="workspace" style="padding:14px 16px;">
+      <section id="puAbsenceBanner" class="pu-summary-banner">
+        <div>
+          <div style="font-size:11px;letter-spacing:0.1em;color:#62f5a8;font-weight:700;">RETURN-AFTER-ABSENCE BRIDGE SUMMARY</div>
+          <div id="puAbsenceHeadline" style="font-size:14px;color:#eef4ff;margin-top:2px;">Authenticate with your account bearer token to view your persistent ship and committed voyage log.</div>
+        </div>
+        <div id="puAbsenceStats" class="mono" style="font-size:12px;color:#b8d7ee;"></div>
+      </section>
+
+      <div class="pu-grid">
+        <div>
+          <section class="panel accent-teal" style="margin-bottom:14px;">
+            <div class="panel-head">
+              <h2 class="panel-title">DAWN CERES ORBITAL MAP (700 km ↔ 1,000 km)</h2>
+              <span id="puFramePill" class="pill teal mono">BCI:ceres</span>
+            </div>
+            <div class="pu-canvas-wrap">
+              <canvas id="ceresCanvas" width="760" height="420"></canvas>
+            </div>
+            <div id="puTelemetryGrid" class="kv-grid" style="margin-top:10px;"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">COMMITTED VOYAGE & EVENT LOG</h3>
+              <span id="puEventCount" class="pill muted">0 EVENTS</span>
+            </div>
+            <div id="puEventLog" class="mono" style="font-size:12px;color:#c2d7eb;max-height:170px;overflow-y:auto;line-height:1.5;"></div>
+          </section>
+        </div>
+
+        <div>
+          <section class="panel accent-amber" style="margin-bottom:14px;">
+            <div class="panel-head">
+              <h2 class="panel-title">STRATEGIC TRANSFER PLANNER & AUTONOMY</h2>
+              <span id="puPlanStatusPill" class="pill muted">IDLE</span>
+            </div>
+            <div class="pu-input-row" style="margin-bottom:8px;">
+              <label for="puDestSelect" style="font-size:12px;color:#b8d7ee;">DESTINATION:</label>
+              <select id="puDestSelect" class="pu-input">
+                <option value="ceres_high_depot">Ceres High Depot (1,000 km)</option>
+                <option value="ceres_low_depot">Ceres Low Depot (700 km)</option>
+              </select>
+              <button id="puPlanBtn" class="btn teal" type="button">COMPUTE TRANSFER PLANS</button>
+            </div>
+            <div id="puCandList" class="pu-cand-list"></div>
+            <div class="btn-row" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;">
+              <button id="puApproveBtn" class="btn green" type="button" disabled>APPROVE AUTONOMOUS PLAN</button>
+              <button id="puHoldBtn" class="btn amber" type="button">HOLD</button>
+              <button id="puResumeBtn" class="btn teal" type="button">RESUME</button>
+              <button id="puCutBtn" class="btn danger" type="button">HARD CUT / TAKE HELM</button>
+              <button id="puAbortBtn" class="btn danger" type="button">ABORT</button>
+            </div>
+          </section>
+
+          <section class="panel accent-teal" style="margin-bottom:14px;">
+            <div class="panel-head">
+              <h3 class="panel-title">DOCKED STATION SERVICES (FINITE STOCK)</h3>
+              <span id="puDockPill" class="pill muted">UNDOCKED</span>
+            </div>
+            <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;">Dock at Ceres Low or High Depot to transfer propellant or repair hull.</div>
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
+              <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>
+              <button id="puRepairBtn" class="btn amber" type="button">REPAIR HULL</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">HOST CLOCK & OUTAGE RECOVERY (ADMIN)</h3>
+            </div>
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <button class="btn" type="button" data-rate="0">PAUSE (0x)</button>
+              <button class="btn teal" type="button" data-rate="1">1x</button>
+              <button class="btn teal" type="button" data-rate="4">4x</button>
+              <button class="btn amber" type="button" data-rate="8">8x</button>
+            </div>
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="puPrevFreezeBtn" class="btn" type="button">PREVIEW FREEZE</button>
+              <button id="puPrevAdvBtn" class="btn amber" type="button">PREVIEW ADVANCE (60s)</button>
+              <button id="puCommitRecBtn" class="btn green" type="button" disabled>COMMIT RECOVERY</button>
+            </div>
+            <div id="puAdminMsg" class="mono" style="font-size:12px;color:#9ab6d1;margin-top:6px;"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="/js/pages/universe.js"></script>
+</body>
+</html>

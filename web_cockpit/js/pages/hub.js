@@ -16,6 +16,7 @@ const cards = [
   { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Prograde/Retrograde navball with Emerald Lock Ring, braking-margin ladder, docking latch readiness, bridge shutters & guarded MASTER CUT." },
   { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Live combat status strip, Battle Stations GREEN/YELLOW/RED, shared CIC pins, interactive narrative hails ([1]..[3]), Watch-Officers & Squadron C2." },
   { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop MFD composer with 12 widgets (Fire Control & Threats, Braking Ladder, Cameras, Navball, Radar), Valkyrie Combat Wall preset & JSON export." },
+  { href: "/universe", title: "PERSISTENT UNIVERSE · CERES", tag: "/universe", icon: "helm_nav", accent: "accent-teal", desc: "Real-time persistent Dawn Ceres orbital operations (700 km ↔ 1,000 km), Lambert finite-burn planner, explicit offline autonomy approval, Return-After-Absence summary & finite depot services." },
 ];
 
 const telemetryBar = el("div", { className: "kv-grid" });
