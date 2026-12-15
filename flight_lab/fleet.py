@@ -21,6 +21,14 @@ from .policy import (
     forward_boresight,
     forward_boresight_solution,
 )
+from .probes import (
+    MAX_ACTIVE_PROBES_PER_SHIP,
+    PROBE_CAP_COST_MJ,
+    make_probe,
+    public_probes_for_ship,
+    remote_observers_for_ship,
+    trigger_probe_pulse,
+)
 from .scale_registry import hull_geometry
 from .sector import SectorController
 from .sensors import VALID_IFF_MODES, SensorSuite, ship_emission
@@ -126,6 +134,7 @@ class ShipActor:
         pd_cap = (48 if pd_t >= 4 else pd_t * 24) if hull else 24
         pd_cap_mj = 18.0 if (hull and pd_t >= 4) else 12.0
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
+        prb_cap = int(hull.get("probe_ammo_cap", 4)) if hull else int(ship_cfg.get("probe_ammo", 4))
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
         trp_cap = int(hull.get("torpedo_ammo_cap", 0)) if hull else int(ship_cfg.get("torpedo_ammo", 4))
         ord_cap = int(hull.get("ordnance_ammo_cap", 0)) if hull else int(ship_cfg.get("ordnance_ammo_cap", 0))
@@ -157,6 +166,8 @@ class ShipActor:
             pd_ammo_cap=pd_cap,
             cm_ammo=min(cm_cap, int(ship_cfg.get("cm_ammo", cm_cap))) if hull else int(ship_cfg.get("cm_ammo", 8)),
             cm_ammo_cap=cm_cap,
+            probe_ammo=min(prb_cap, int(ship_cfg.get("probe_ammo", prb_cap))) if hull else int(ship_cfg.get("probe_ammo", prb_cap)),
+            probe_ammo_cap=prb_cap,
             spare_parts=min(spare_cap, int(ship_cfg.get("spare_parts", spare_cap))),
             spare_parts_cap=spare_cap,
             weapon_mount=str(hull.get("weapon_mount", ship_cfg.get("weapon_mount", "FIXED_FORWARD"))) if hull else str(ship_cfg.get("weapon_mount", "FIXED_FORWARD")),
@@ -362,7 +373,7 @@ class ShipActor:
             "subsystems": self.subsystems,
         }
 
-    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=(), *, sensor_scale=1.0, events=None):
+    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=(), *, sensor_scale=1.0, events=None, probes=()):
         obs = list(contacts)
         for other in other_ships:
             if other.ship_id == self.ship_id:
@@ -370,10 +381,11 @@ class ShipActor:
             item = other.as_contact()
             item["hostile"] = (other.faction != self.faction) and not other.subsystems.mission_kill()
             obs.append(item)
+        rem_obs = remote_observers_for_ship(probes, self.ship_id, self.faction) if probes else ()
         self.tracks = self.sensors.update(
             tick, self.motion.position, self.motion.velocity, self.systems, obs,
             countermeasures=countermeasures, gravity_sources=gravity_sources,
-            sensor_scale=sensor_scale,
+            sensor_scale=sensor_scale, remote_observers=rem_obs,
         )
         for sev_ev in self.sensors.drain_events():
             kind = sev_ev.get("kind")
@@ -391,10 +403,15 @@ class ShipActor:
                 txt = str(sev_ev.get("text", "Thermal flare resolved to track"))
                 self.add_alert(tick, "INFO", "track_promoted", txt)
                 if events is not None:
-                    events.append(self.event(tick, "track_promoted", extra={
+                    prom_extra = {
                         "target_id": sev_ev.get("target_id"), "flare_id": sev_ev.get("flare_id"),
                         "quality": sev_ev.get("quality"),
-                    }))
+                    }
+                    if sev_ev.get("via"):
+                        prom_extra["via"] = sev_ev["via"]
+                    if sev_ev.get("probe_id"):
+                        prom_extra["probe_id"] = sev_ev["probe_id"]
+                    events.append(self.event(tick, "track_promoted", extra=prom_extra))
             elif kind == "track_lost" and tick > 1:
                 tid = str(sev_ev.get("target_id", "contact"))
                 pretty_tid = tid.replace("_", " ").title()
@@ -415,6 +432,7 @@ class ShipActor:
         self.refresh_tracks(
             tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources,
             sensor_scale=self._bal(world, "sensor_range_scale"),
+            probes=getattr(world, "probes", ()),
         )
 
     def resolve_target_id(self, mode, target_id, default_target_id):
@@ -1153,6 +1171,92 @@ class ShipActor:
                 refresh_cb()
                 self.add_alert(tick, "INFO", "sensor_ping", "LIDAR ping emitted (3.0s sweep)")
                 ev_out.append(self.event(tick, "sensor_ping", session=session, seat="ops"))
+            elif action == "launch_probe":
+                if self.systems.probe_ammo <= 0:
+                    return "out_of_probes"
+                if self.systems.pd_capacitor_mj < PROBE_CAP_COST_MJ:
+                    return "capacitor_low"
+                active_mine = sum(
+                    1 for p in getattr(world, "probes", ())
+                    if p.get("active", False) and p.get("owner_ship") == self.ship_id
+                )
+                if active_mine >= MAX_ACTIVE_PROBES_PER_SHIP:
+                    return "probe_limit_reached"
+                p_dir = None
+                p_label = str(params.get("label", "")).strip()
+                raw_dir = params.get("dir_world")
+                raw_pt = params.get("point_m")
+                flare_id = params.get("flare_id")
+                target_id = params.get("target_id")
+                if isinstance(raw_dir, (list, tuple)) and len(raw_dir) == 3:
+                    p_dir = normalize(tuple(float(c) for c in raw_dir), fallback=None)
+                elif isinstance(raw_pt, (list, tuple)) and len(raw_pt) == 3:
+                    rel_p = sub(tuple(float(c) for c in raw_pt), self.motion.position)
+                    if norm(rel_p) > 1.0:
+                        p_dir = normalize(rel_p)
+                elif flare_id:
+                    for fl in self.sensors.public_flares(tick):
+                        if str(fl.get("id", "")) == str(flare_id):
+                            bu = fl.get("bearing_unit")
+                            if isinstance(bu, (list, tuple)) and len(bu) == 3:
+                                p_dir = normalize(tuple(float(c) for c in bu))
+                                if not p_label:
+                                    p_label = "FLARE"
+                            break
+                    if p_dir is None:
+                        return "unknown_flare"
+                elif target_id:
+                    tr = self.tracks.get(str(target_id))
+                    if tr is not None:
+                        if not tr.get("lost") and isinstance(tr.get("position_m"), list) and len(tr["position_m"]) == 3:
+                            p_dir = normalize(sub(tuple(float(c) for c in tr["position_m"]), self.motion.position))
+                        elif tr.get("bearing_only") and isinstance(tr.get("bearing_unit"), list) and len(tr["bearing_unit"]) == 3:
+                            p_dir = normalize(tuple(float(c) for c in tr["bearing_unit"]))
+                        elif tr.get("has_last_known") and isinstance(tr.get("last_known_pos_m"), list) and len(tr["last_known_pos_m"]) == 3:
+                            p_dir = normalize(sub(tuple(float(c) for c in tr["last_known_pos_m"]), self.motion.position))
+                        if p_dir is not None and not p_label:
+                            p_label = str(target_id)[:12].upper()
+                if p_dir is None:
+                    p_dir = normalize(rotate(self.motion.q, (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+                self.systems.probe_ammo -= 1
+                self.systems.pd_capacitor_mj = max(0.0, self.systems.pd_capacitor_mj - PROBE_CAP_COST_MJ)
+                world.probe_seq = int(getattr(world, "probe_seq", 0)) + 1
+                pid = f"prb_{world.probe_seq}"
+                prb = make_probe(
+                    pid, self.ship_id, self.faction,
+                    self.motion.position, self.motion.velocity,
+                    p_dir, tick,
+                    label=p_label or f"PRB-{world.probe_seq}",
+                )
+                world.probes.append(prb)
+                refresh_cb()
+                self.add_alert(tick, "INFO", "probe_launched", f"Recon probe {prb['label']} launched ({self.systems.probe_ammo} left)")
+                ev_out.append(self.event(tick, "probe_launched", session=session, seat="ops", extra={
+                    "probe_id": pid,
+                    "label": prb["label"],
+                    "dir_world": list(prb["dir_world"]),
+                    "position_m": list(prb["position_m"]),
+                }))
+            elif action == "pulse_probe":
+                want_pid = params.get("probe_id")
+                candidates = [
+                    p for p in getattr(world, "probes", ())
+                    if p.get("active", False)
+                    and (p.get("owner_ship") == self.ship_id or p.get("faction") == self.faction)
+                    and (not want_pid or p.get("id") == str(want_pid))
+                ]
+                chosen = next((p for p in reversed(candidates) if not p.get("pulse_used", False)), None)
+                if chosen is None:
+                    return "no_pulse_ready_probe" if candidates else "no_active_probe"
+                err_p = trigger_probe_pulse(chosen)
+                if err_p:
+                    return err_p
+                refresh_cb()
+                self.add_alert(tick, "INFO", "probe_pulsed", f"Recon probe {chosen['label']} active sweep (5.5 km / 3.0s)")
+                ev_out.append(self.event(tick, "probe_pulsed", session=session, seat="ops", extra={
+                    "probe_id": chosen["id"],
+                    "position_m": list(chosen["position_m"]),
+                }))
             elif action == "target_subsystem":
                 raw_sub = params.get("subsystem")
                 if raw_sub is None or str(raw_sub).lower() in ("", "auto", "none"):
@@ -2183,6 +2287,9 @@ class ShipActor:
         flares = self.sensors.public_flares(world.tick)
         if flares:
             snap["thermal_flares"] = flares
+        pub_probes = public_probes_for_ship(getattr(world, "probes", ()), self.ship_id, self.faction)
+        if pub_probes:
+            snap["probes"] = pub_probes
         cov = self.sensors.sensor_coverage
         if cov and (
             flares
@@ -2320,6 +2427,7 @@ class ShipActor:
             "torpedo_ammo": self.systems.torpedo_ammo,
             "ordnance_ammo": int(self.systems.ordnance_ammo),
             "cm_ammo": self.systems.cm_ammo,
+            "probe_ammo": int(self.systems.probe_ammo),
             "spare_parts": int(self.systems.spare_parts),
             "sensors_health": self.sensors.health,
             "sensor_mode": self.sensors.mode,
@@ -2474,6 +2582,8 @@ class ShipActor:
         if "ordnance_ammo" in data:
             self.systems.ordnance_ammo = min(self.systems.ordnance_ammo_cap, max(0, int(data["ordnance_ammo"])))
         self.systems.cm_ammo = int(data["cm_ammo"])
+        if "probe_ammo" in data:
+            self.systems.probe_ammo = min(self.systems.probe_ammo_cap, max(0, int(data["probe_ammo"])))
         if "spare_parts" in data:
             self.systems.spare_parts = min(self.systems.spare_parts_cap, max(0, int(data["spare_parts"])))
         for k, st in data.get("banks", {}).items():

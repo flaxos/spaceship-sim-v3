@@ -19,6 +19,7 @@
   "weapon_gimbal_deg": 0.0,
   "railgun_ammo_cap": 24,
   "torpedo_ammo_cap": 8,
+  "probe_ammo_cap": 4,
   "bus_split": {
     "drive": 0.52,
     "rcs": 0.14,

@@ -15,6 +15,7 @@ from .narrative import NarrativeDirector
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
 from .operations import make_operation
+from .probes import export_probes, restore_probes, step_probes
 from .sandbox import LivingBeltSandbox
 from .scenarios import load_scenario
 from .sensors import ship_emission
@@ -118,6 +119,8 @@ class Simulation:
         self.proj_seq = 0
         self.countermeasures = []
         self.cm_seq = 0
+        self.probes = []
+        self.probe_seq = 0
         self.npc_hit_seq = 0
         self.hostile_cooldown = 90
         self.finished = False
@@ -254,6 +257,7 @@ class Simulation:
         self.projectiles.clear()
         self.outbound_salvos.clear()
         self.countermeasures.clear()
+        self.probes.clear()
         self.pending_comms.clear()
         self.sector_jumps += 1
 
@@ -428,7 +432,7 @@ class Simulation:
         for ship in all_ships:
             ship.refresh_tracks(
                 self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources,
-                sensor_scale=s_scale, events=events,
+                sensor_scale=s_scale, events=events, probes=self.probes,
             )
 
     @staticmethod
@@ -800,6 +804,7 @@ class Simulation:
             if cm["ttl"] <= 0:
                 cm["active"] = False
         self.countermeasures = [cm for cm in self.countermeasures if cm["active"]]
+        step_probes(self.probes, self.tick, DT, self.gravity_sources, self.contacts, self.ships, events)
 
         # Hostile NPC firing salvos at nearest unoccluded visible living ship
         living = [s for s in self.ships.values() if not s.subsystems.mission_kill()]
@@ -1075,7 +1080,7 @@ class Simulation:
     def _step_watch_officers(self, events):
         for ship in self.ships.values():
             def refresh_this(s=ship):
-                s.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures, self.gravity_sources)
+                s.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures, self.gravity_sources, probes=self.probes)
 
             planned = ship.watch_officers.step_plan(self.tick, ship, self)
             for act in planned:
@@ -1436,7 +1441,7 @@ class Simulation:
 
     def _apply_ship_actions(self, ship, actions, ack_lookup, events):
         def refresh_this():
-            ship.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures, self.gravity_sources)
+            ship.refresh_tracks(self.tick, self.contacts, self.ships.values(), self.countermeasures, self.gravity_sources, probes=self.probes)
 
         default_target = self.primary_target_id(ship)
         for act in actions:
@@ -2206,6 +2211,9 @@ class Simulation:
             ckpt["fleet_c2"] = self.fleet_c2.export_state()
         ckpt["narrative"] = self.narrative.export_state()
         ckpt["transfer_completed_count"] = self.transfer_completed_count
+        if self.probes or self.probe_seq:
+            ckpt["probes"] = export_probes(self.probes)
+            ckpt["probe_seq"] = int(self.probe_seq)
         ckpt["difficulty"] = self.difficulty
         if self.sandbox is not None:
             ckpt["sandbox"] = self.sandbox.export_state()
@@ -2300,6 +2308,9 @@ class Simulation:
             sim.outbound_salvos = [dict(s) for s in data["outbound_salvos"]]
         if "countermeasures" in data:
             sim.countermeasures = [dict(cm) for cm in data["countermeasures"]]
+        if "probes" in data:
+            sim.probes = restore_probes(data["probes"])
+            sim.probe_seq = int(data.get("probe_seq", len(sim.probes)))
         if "active_transfers" in data:
             sim.active_transfers = [dict(x) for x in data["active_transfers"]]
             sim.transfer_seq = int(data.get("transfer_seq", 0))

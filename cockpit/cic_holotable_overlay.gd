@@ -406,6 +406,7 @@ func _ready() -> void:
 	_quick_ping_hdr.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_cyan"))
 	qpv.add_child(_quick_ping_hdr)
 	for qp_def in [
+		["probe", "PROBE HERE", "accent_green"],
 		["threat", "PING THREAT", "accent_amber"],
 		["waypoint", "MARK WAYPOINT", "accent_cyan"],
 		["brake", "RALLY / BRAKE PT", "accent_teal"],
@@ -621,6 +622,8 @@ func _ready() -> void:
 	for act_def in [
 		["ping", "LIDAR Ping", "Pulse active LIDAR sweep to resolve cold/coarse tracks"],
 		["sensor_mode", "Sensors: Passive", "Toggle Passive IR vs Active Radar"],
+		["probe", "Launch Probe", "Launch ballistic Recon Probe (3.5 km remote sensor bubble) toward selected flare, contact, or point"],
+		["pulse_probe", "Pulse Probe", "Fire one-shot 5.5 km active pulse on your newest active Recon Probe"],
 		["lock", "Designate Lock", "Build fire-control lock on selected confirmed contact"],
 		["pdc_mode", "PDC: Hold", "Cycle 40mm PDC defense mode (Hold / Intercept / Both)"],
 		["pdc_burst", "PDC Burst", "Order manual 40mm defensive burst"],
@@ -822,6 +825,12 @@ func _open_quick_ping_menu(screen_pos: Vector2, pick_info: Dictionary) -> void:
 	else:
 		_quick_ping_hdr.text = "PING · 3D SPACE"
 	var is_observer := _last_snapshot.has("held_seats") and _held_seats().is_empty()
+	var prb_ammo_qp := int(_last_snapshot.get("probe_ammo", 0))
+	var b_qp_prb: Button = _quick_ping_btns.get("probe")
+	if b_qp_prb != null:
+		b_qp_prb.text = "PROBE HERE (%d)" % prb_ammo_qp
+		b_qp_prb.disabled = (not _can_tactical_ops()) or prb_ammo_qp <= 0
+		b_qp_prb.tooltip_text = "Launch a ballistic Recon Probe toward this bearing/point" if not b_qp_prb.disabled else "Requires Tactical/Ops seat and available Recon Probes"
 	for pk in ["threat", "waypoint", "brake"]:
 		var b: Button = _quick_ping_btns.get(pk)
 		if b != null:
@@ -829,7 +838,7 @@ func _open_quick_ping_menu(screen_pos: Vector2, pick_info: Dictionary) -> void:
 			b.tooltip_text = "Claim a bridge seat to post shared crew pings" if is_observer else "Place a shared 3D crew ping visible to all stations"
 	var host_sz := _center_host.size
 	var menu_w := 215.0
-	var menu_h := 196.0
+	var menu_h := 228.0
 	var px := clampf(screen_pos.x + 8.0, 10.0, maxf(10.0, host_sz.x - menu_w - 10.0))
 	var py := clampf(screen_pos.y + 8.0, 10.0, maxf(10.0, host_sz.y - menu_h - 56.0))
 	_quick_ping_menu.position = Vector2(px, py)
@@ -853,6 +862,19 @@ func _on_quick_ping_action(action_key: String) -> void:
 			holotable.focus_point(pick["position_m"] as Vector3, false)
 		else:
 			holotable.focus_selected(false)
+		return
+	if action_key == "probe":
+		if not _can_tactical_ops():
+			return
+		var p_params: Dictionary = {}
+		if kind == "flare" and not str(pick.get("flare_id", "")).is_empty():
+			p_params["flare_id"] = str(pick["flare_id"])
+		elif kind == "target" and not str(pick.get("target_id", "")).is_empty():
+			p_params["target_id"] = str(pick["target_id"])
+		elif kind == "point" and pick.get("position_m") is Vector3:
+			var pt3: Vector3 = pick["position_m"] as Vector3
+			p_params["point_m"] = [pt3.x, pt3.y, pt3.z]
+		ops_action_requested.emit("launch_probe", p_params)
 		return
 	if _last_snapshot.has("held_seats") and _held_seats().is_empty():
 		return
@@ -1457,7 +1479,8 @@ func _refresh_inspector() -> void:
 		(_kv_labels["brg"] as Label).text = "%03d° / %+02d°" % [brg, elv]
 		var conf := float(tr.get("confidence", 1.0 if lock_q == "LOCKED" else 0.55))
 		var unc_m := float(tr.get("uncertainty_m", 0.0))
-		(_kv_labels["conf"] as Label).text = ("%.0f%% (±%.0fm)" % [conf * 100.0, unc_m]) if unc_m >= 5.0 else "Live · %.0f%%" % (conf * 100.0)
+		var src_tag := " · PROBE" if str(tr.get("track_source", "")) == "RECON_PROBE" else ""
+		(_kv_labels["conf"] as Label).text = ("%.0f%% (±%.0fm)%s" % [conf * 100.0, unc_m, src_tag]) if unc_m >= 5.0 else "Live · %.0f%%%s" % [conf * 100.0, src_tag]
 		if lock_q == "COARSE" and change_note.is_empty():
 			change_note = "Uncertain fix (±%.0f m). Pulse Active LIDAR or close range for confirmed lock & hull ID." % unc_m
 	elif is_bearing_only and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
@@ -1591,6 +1614,13 @@ func _refresh_actions() -> void:
 	var pdc_m := str(pdc_d.get("mode", _last_snapshot.get("pdc_mode", "HOLD"))).to_upper()
 	var cm_ammo := int(_last_snapshot.get("cm_ammo", 0))
 	var pd_ammo := int(_last_snapshot.get("pd_ammo", 0))
+	var prb_ammo := int(_last_snapshot.get("probe_ammo", 0))
+	var probes_arr: Array = _last_snapshot.get("probes", []) if _last_snapshot.get("probes") is Array else []
+	var has_pulse_ready := false
+	for pv in probes_arr:
+		if pv is Dictionary and not bool((pv as Dictionary).get("pulse_used", false)):
+			has_pulse_ready = true
+			break
 	var ord_ammo := int(_last_snapshot.get("ordnance_ammo", _last_snapshot.get("torpedo_ammo", 0)))
 	var fc_v: Variant = _last_snapshot.get("fire_control")
 	var fc_locked := fc_v is Dictionary and str((fc_v as Dictionary).get("state", "")).to_upper() == "LOCKED"
@@ -1602,6 +1632,14 @@ func _refresh_actions() -> void:
 	var b_sm: Button = _act_btns["sensor_mode"]
 	b_sm.text = "Sensors: %s" % s_mode.capitalize()
 	b_sm.disabled = not tac_ok
+
+	var b_prb: Button = _act_btns["probe"]
+	b_prb.text = "Launch Probe (%d)" % prb_ammo
+	b_prb.disabled = (not tac_ok) or prb_ammo <= 0 or cap_mj < 0.4
+
+	var b_pprb: Button = _act_btns["pulse_probe"]
+	b_pprb.text = "Pulse Probe (%d)" % probes_arr.size() if not probes_arr.is_empty() else "Pulse Probe"
+	b_pprb.disabled = (not tac_ok) or (not has_pulse_ready)
 
 	var b_lock: Button = _act_btns["lock"]
 	b_lock.text = "Lock: %s" % ReadoutLabels.contact_name(_selected_target_id) if sel_lockable else "Designate Lock"
@@ -1640,6 +1678,19 @@ func _trigger_station_action(akey: String) -> void:
 			if _can_tactical_ops():
 				var cur_m := str(_last_snapshot.get("sensor_mode", "PASSIVE")).to_upper()
 				ops_action_requested.emit("sensor_mode", {"mode": "ACTIVE" if cur_m == "PASSIVE" else "PASSIVE"})
+		"probe":
+			if _can_tactical_ops():
+				var pp: Dictionary = {}
+				if not _selected_flare_id.is_empty():
+					pp["flare_id"] = _selected_flare_id
+				elif not _selected_target_id.is_empty():
+					pp["target_id"] = _selected_target_id
+				elif _selected_point_valid:
+					pp["point_m"] = [_selected_point_sim.x, _selected_point_sim.y, _selected_point_sim.z]
+				ops_action_requested.emit("launch_probe", pp)
+		"pulse_probe":
+			if _can_tactical_ops():
+				ops_action_requested.emit("pulse_probe", {})
 		"lock":
 			if _can_tactical_ops() and not _selected_target_id.is_empty():
 				ops_action_requested.emit("designate", {"target_id": _selected_target_id})

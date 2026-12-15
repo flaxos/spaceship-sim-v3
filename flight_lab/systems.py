@@ -134,6 +134,7 @@ class ShipSystems:
     pd_capacitor_max_mj: float = 12.0
     pd_ammo: int = 24
     cm_ammo: int = 8
+    probe_ammo: int = 4
     weapon_mount: str = "FIXED_FORWARD"
     weapon_gimbal_deg: float = 0.0
     railgun_ammo: int = 12
@@ -154,6 +155,7 @@ class ShipSystems:
     radiator_area_m2: float = 18.0
     pd_ammo_cap: int = 24
     cm_ammo_cap: int = 8
+    probe_ammo_cap: int = 4
     railgun_ammo_cap: int = 12
     torpedo_ammo_cap: int = 4
     spare_parts: int = 4
@@ -517,6 +519,8 @@ class ShipSystems:
             "torpedo_ammo_cap": self.torpedo_ammo_cap,
             "pd_ammo_cap": self.pd_ammo_cap,
             "cm_ammo_cap": self.cm_ammo_cap,
+            "probe_ammo": int(self.probe_ammo),
+            "probe_ammo_cap": int(self.probe_ammo_cap),
             "spare_parts": int(self.spare_parts),
             "spare_parts_cap": int(self.spare_parts_cap),
             "hull_id": self.hull_id,

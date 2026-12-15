@@ -19,6 +19,7 @@
   "weapon_gimbal_deg": 0.0,
   "railgun_ammo_cap": 0,
   "torpedo_ammo_cap": 0,
+  "probe_ammo_cap": 2,
   "banks": {
     "a": {"rated_fraction": 0.5, "heat_multiplier": 1.0},
     "b": {"rated_fraction": 0.5, "heat_multiplier": 1.0}

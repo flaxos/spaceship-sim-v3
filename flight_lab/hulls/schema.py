@@ -85,6 +85,8 @@ def validate_hull(data):
             raise ValueError(f"invalid hull hardpoints.{opt_hkey}")
     if "torpedo_ammo_cap" in data and (type(data["torpedo_ammo_cap"]) is not int or data["torpedo_ammo_cap"] < 0):
         raise ValueError("invalid hull torpedo_ammo_cap")
+    if "probe_ammo_cap" in data and (type(data["probe_ammo_cap"]) is not int or data["probe_ammo_cap"] < 0):
+        raise ValueError("invalid hull probe_ammo_cap")
     if "cargo_cap_kg" in data and not _pos_num(data["cargo_cap_kg"], allow_zero=True):
         raise ValueError("invalid hull cargo_cap_kg")
     if "default_loadout" in data and not isinstance(data["default_loadout"], str):
