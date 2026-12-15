@@ -46,9 +46,21 @@ from .frames import (
     StateVector,
     rebase_for_float32_render,
 )
+from .auth import AuthService, Principal, hash_secret, verify_secret
+from .gateway_v2 import PersistentApiGateway
 from .importer import import_legacy_checkpoint
 from .migrations import SCHEMA_VERSION_LATEST, apply_migrations
 from .recovery import OutageRecoveryManager
+from .wire_v4 import (
+    MAX_WIRE_V4_FRAME_BYTES,
+    WIRE_V4,
+    ScopedReplicationChannel,
+    WireV4LineDecoder,
+    build_minimal_hello,
+    encode_v4_frame,
+    paginate_catalogue,
+    paginate_trajectory_samples,
+)
 from .registry import (
     VALID_ENTITY_KINDS,
     VALID_ENTITY_LIFECYCLES,
