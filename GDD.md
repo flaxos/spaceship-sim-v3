@@ -24,6 +24,14 @@ Preserve 3D inertia, mass, orientation, acceleration/G, velocity frames, finite 
 - **Stations:** LCARS-inspired Godot panels first, with original visual design and labels. Reuse the same Control scene in a readable flat view or on an in-world cockpit console. A browser station is a future client if it removes friction for friends. Role-scoped snapshots, one request and one visible result. Labels answer what changed, why and what to do next. Do not build seven views up front.
 - **ShipOS:** optional, compact, in-world emergency/control terminal and test client; contextual help, status, alert acknowledgement, chat and typed intents appropriate to your seat. Keep help, confirmation and authority identical to visual clients. A simulated HUD failure must actually leave the backup path usable.
 
+### Persistent Universe and careers
+
+**Approved direction · 15 December 2026 · Planned mode.** A private crew can keep a ship and a career in a populated, real-scale Solar System. Fly from the existing Godot bridge, compare routes and authorize a bounded sequence of burns, coasts, corrections and arrival actions. A crewmate can watch the engineering margins, take over by agreement or check the voyage from ShipOS. On return, the bridge explains what happened, who has control, what comes next and which decisions still need a person.
+
+The host keeps one shared, administrator-configured clock. Closing the last client leaves ships exposed to detection, collision, depletion, damage and permanent loss. Server downtime is different. An administrator previews the consequences and chooses whether to freeze or advance the world. Multiple propulsion technologies, physical orbital transfers and finite NPC freight make time, fuel, supplies and destination choice matter.
+
+The first playable journey connects two stations orbiting real Ceres. The career continues through all eight planets, their principal moons, the Belt and outer settlements. The existing scenarios, tutorials, campaign, sandbox, local time controls and saves keep their own rules. See the [approved programme](docs/persistent/PERSISTENT_UNIVERSE_PROGRAMME.md) and [sprint sequence](ROADMAP.md#persistent-universe).
+
 ## What V2 taught us
 This is a representative historical audit of key sprints, issues, merged cuts, and proof records, not a claim to have read every commit or run a new live playtest.
 
