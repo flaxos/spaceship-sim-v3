@@ -1,17 +1,24 @@
 extends PanelContainer
-## PU-07: Ceres Persistent Orbital View, Transfer Planner & Return-After-Absence Summary Panel.
+## PU-07: Ceres Persistent Orbital View, Live Transfer Planner & Return-After-Absence Summary Panel.
 ## Embedded inside the existing CIC / Cockpit workspace (NO second cockpit).
 ## Renders Dawn Ceres (469.73 km), Ceres Low Depot (700 km), Ceres High Depot (1,000 km),
 ## live ship position/velocity, Lambert transfer arc, multi-profile Pareto comparison,
-## explicit APPROVE AUTONOMOUS PLAN / HOLD / ABORT / TAKE HELM controls, and Absence Summary.
+## explicit APPROVE AUTONOMOUS PLAN / HOLD / RESUME / ABORT / TAKE HELM controls,
+## shared clock controls, outage recovery bar, and committed event log.
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 
 signal plan_compute_requested(dest_station_id: String)
+signal candidate_selected(plan_id: String)
 signal plan_approve_requested(plan_id: String, candidate_hash: String)
 signal plan_action_requested(action: String)
 signal station_service_requested(service: String)
+signal clock_rate_requested(rate: int)
+signal recovery_preview_requested(mode: String)
+signal recovery_commit_requested
+signal open_web_requested
+signal return_to_menu_requested
 
 const CERES_R_M := 469730.0
 const LOW_R_M := 700000.0
@@ -22,20 +29,31 @@ var ui_font_scale := 1.0
 var _state: Dictionary = {}
 var _candidates: Array = []
 var _selected_idx := 0
+var _dest_station_id := "ceres_high_depot"
 
 var _absence_banner: PanelContainer
 var _absence_title: Label
 var _absence_body: Label
+var _recovery_bar: PanelContainer
+var _commit_rec_btn: Button
 var _map_canvas: Control
 var _status_lbl: Label
+var _events_lbl: Label
+var _feedback_lbl: Label
+var _dest_high_btn: Button
+var _dest_low_btn: Button
 var _cand_box: VBoxContainer
 var _cand_btns: Array[Button] = []
 var _approve_btn: Button
 var _hold_btn: Button
+var _resume_btn: Button
 var _abort_btn: Button
 var _take_helm_btn: Button
 var _refuel_btn: Button
+var _rcs_btn: Button
+var _repair_btn: Button
 var _dock_lbl: Label
+var _clock_lbl: Label
 
 
 class CeresOrbitCanvas extends Control:
@@ -92,7 +110,6 @@ class CeresOrbitCanvas extends Control:
 				var rv: Array = sp.get("r_m", [0.0, 0.0, 0.0])
 				pts.append(center + Vector2(float(rv[0]), -float(rv[1])) * px_per_m)
 			draw_polyline(pts, Color(0.38, 0.96, 0.66, 0.92), 2.2, true)
-			# Burn node diamonds at departure & arrival
 			for node_pt in [pts[0], pts[pts.size() - 1]]:
 				draw_circle(node_pt, 5.0, Color(1.0, 0.74, 0.30, 0.95))
 
@@ -123,7 +140,7 @@ func _ready() -> void:
 	root_v.add_theme_constant_override("separation", 8)
 	add_child(root_v)
 
-	# 1. Return-After-Absence Bridge Summary Banner
+	# 1. Return-After-Absence Bridge Summary Banner + Live Clock & Menu Controls
 	_absence_banner = PanelContainer.new()
 	var ab_sb := StyleBoxFlat.new()
 	ab_sb.bg_color = Color(0.04, 0.14, 0.20, 0.94)
@@ -133,9 +150,14 @@ func _ready() -> void:
 	_absence_banner.add_theme_stylebox_override("panel", ab_sb)
 	root_v.add_child(_absence_banner)
 
+	var ab_row := HBoxContainer.new()
+	ab_row.add_theme_constant_override("separation", 10)
+	_absence_banner.add_child(ab_row)
+
 	var ab_v := VBoxContainer.new()
+	ab_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ab_v.add_theme_constant_override("separation", 2)
-	_absence_banner.add_child(ab_v)
+	ab_row.add_child(ab_v)
 	_absence_title = Label.new()
 	_absence_title.text = "RETURN-AFTER-ABSENCE BRIDGE SUMMARY · CERES PERSISTENT SECTOR"
 	_absence_title.add_theme_font_override("font", ExpanseTheme.mono_bold())
@@ -147,7 +169,69 @@ func _ready() -> void:
 	_absence_body.add_theme_color_override("font_color", Color("eef4ff"))
 	ab_v.add_child(_absence_body)
 
-	# 2. Split: Left Orbital Map | Right Transfer Planner & Autonomy Deck
+	var top_actions := HBoxContainer.new()
+	top_actions.add_theme_constant_override("separation", 5)
+	ab_row.add_child(top_actions)
+	_clock_lbl = Label.new()
+	_clock_lbl.text = "T+0m · 1x"
+	_clock_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_clock_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	top_actions.add_child(_clock_lbl)
+	for r in [0, 1, 4, 8]:
+		var rv := int(r)
+		var rb := Button.new()
+		rb.text = "PAUSE" if rv == 0 else "%dx" % rv
+		rb.focus_mode = Control.FOCUS_NONE
+		rb.pressed.connect(func() -> void: clock_rate_requested.emit(rv))
+		top_actions.add_child(rb)
+	var web_btn := Button.new()
+	web_btn.text = "WEB UI"
+	web_btn.focus_mode = Control.FOCUS_NONE
+	web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
+	web_btn.pressed.connect(func() -> void: open_web_requested.emit())
+	top_actions.add_child(web_btn)
+	var menu_btn := Button.new()
+	menu_btn.text = "MAIN MENU"
+	menu_btn.focus_mode = Control.FOCUS_NONE
+	menu_btn.tooltip_text = "Return to Main Menu (leaves persistent server running unattended)"
+	menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
+	top_actions.add_child(menu_btn)
+
+	# 1B. Staged Outage Recovery Bar (only visible when server reports RECOVERY_REQUIRED!)
+	_recovery_bar = PanelContainer.new()
+	_recovery_bar.visible = false
+	var rec_sb := StyleBoxFlat.new()
+	rec_sb.bg_color = Color(0.22, 0.08, 0.04, 0.95)
+	rec_sb.border_color = Color(1.0, 0.52, 0.30, 0.90)
+	rec_sb.set_border_width_all(1)
+	rec_sb.set_content_margin_all(6)
+	_recovery_bar.add_theme_stylebox_override("panel", rec_sb)
+	root_v.add_child(_recovery_bar)
+	var rec_r := HBoxContainer.new()
+	rec_r.add_theme_constant_override("separation", 8)
+	_recovery_bar.add_child(rec_r)
+	var rec_lbl := Label.new()
+	rec_lbl.text = "SERVER OUTAGE RECOVERY REQUIRED — Preview Freeze or Advance, then Commit:"
+	rec_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rec_lbl.add_theme_color_override("font_color", Color("ffd2a6"))
+	rec_r.add_child(rec_lbl)
+	var pf_btn := Button.new()
+	pf_btn.text = "PREVIEW FREEZE"
+	pf_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("FREEZE"))
+	rec_r.add_child(pf_btn)
+	var pa_btn := Button.new()
+	pa_btn.text = "PREVIEW ADVANCE 60s"
+	pa_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("ADVANCE"))
+	rec_r.add_child(pa_btn)
+	_commit_rec_btn = Button.new()
+	_commit_rec_btn.text = "COMMIT RECOVERY"
+	_commit_rec_btn.disabled = true
+	_commit_rec_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_commit_rec_btn.pressed.connect(func() -> void: recovery_commit_requested.emit())
+	rec_r.add_child(_commit_rec_btn)
+
+	# 2. Split: Left Orbital Map + Telemetry + Events | Right Transfer Planner & Autonomy Deck
 	var split := HBoxContainer.new()
 	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -165,7 +249,7 @@ func _ready() -> void:
 	canvas.owner_panel = self
 	canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	canvas.custom_minimum_size = Vector2(360, 260)
+	canvas.custom_minimum_size = Vector2(360, 240)
 	_map_canvas = canvas
 	left_v.add_child(_map_canvas)
 
@@ -176,7 +260,14 @@ func _ready() -> void:
 	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	left_v.add_child(_status_lbl)
 
-	# Right: Profile picker + explicit approval + controls + station service
+	_events_lbl = Label.new()
+	_events_lbl.text = "VOYAGE LOG: Compute a transfer plan and click APPROVE AUTONOMOUS PLAN to depart."
+	_events_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_events_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_events_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	left_v.add_child(_events_lbl)
+
+	# Right: Destination + Profile picker + explicit approval + controls + station service
 	var right_scroll := ScrollContainer.new()
 	right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -194,9 +285,25 @@ func _ready() -> void:
 	hdr.add_theme_color_override("font_color", Color("ffb84d"))
 	right_v.add_child(hdr)
 
+	var dest_row := HBoxContainer.new()
+	dest_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(dest_row)
+	_dest_high_btn = Button.new()
+	_dest_high_btn.text = "TO HIGH DEPOT (1,000 km)"
+	_dest_high_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dest_high_btn.pressed.connect(func() -> void: _set_destination("ceres_high_depot"))
+	dest_row.add_child(_dest_high_btn)
+	_dest_low_btn = Button.new()
+	_dest_low_btn.text = "TO LOW DEPOT (700 km)"
+	_dest_low_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dest_low_btn.pressed.connect(func() -> void: _set_destination("ceres_low_depot"))
+	dest_row.add_child(_dest_low_btn)
+	_set_destination("ceres_high_depot")
+
 	var plot_btn := Button.new()
-	plot_btn.text = "COMPUTE CERES LOW → HIGH TRANSFER"
-	plot_btn.pressed.connect(func() -> void: plan_compute_requested.emit("ceres_high_depot"))
+	plot_btn.text = "COMPUTE TRANSFER PLANS"
+	plot_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	plot_btn.pressed.connect(func() -> void: plan_compute_requested.emit(_dest_station_id))
 	right_v.add_child(plot_btn)
 
 	_cand_box = VBoxContainer.new()
@@ -223,6 +330,12 @@ func _ready() -> void:
 	_hold_btn.pressed.connect(func() -> void: plan_action_requested.emit("hold"))
 	act_row.add_child(_hold_btn)
 
+	_resume_btn = Button.new()
+	_resume_btn.text = "RESUME"
+	_resume_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_resume_btn.pressed.connect(func() -> void: plan_action_requested.emit("resume"))
+	act_row.add_child(_resume_btn)
+
 	_take_helm_btn = Button.new()
 	_take_helm_btn.text = "TAKE HELM (CUT)"
 	_take_helm_btn.add_theme_color_override("font_color", Color("ff8066"))
@@ -240,12 +353,48 @@ func _ready() -> void:
 	_dock_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
 	right_v.add_child(_dock_lbl)
 
+	var svc_row := HFlowContainer.new()
+	svc_row.add_theme_constant_override("h_separation", 6)
+	svc_row.add_theme_constant_override("v_separation", 6)
+	right_v.add_child(svc_row)
+
 	_refuel_btn = Button.new()
 	_refuel_btn.text = "STATION REFUEL (+150 kg)"
 	_refuel_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_main"))
-	right_v.add_child(_refuel_btn)
+	svc_row.add_child(_refuel_btn)
+
+	_rcs_btn = Button.new()
+	_rcs_btn.text = "REFUEL RCS (+30 kg)"
+	_rcs_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_rcs"))
+	svc_row.add_child(_rcs_btn)
+
+	_repair_btn = Button.new()
+	_repair_btn.text = "REPAIR HULL"
+	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
+	svc_row.add_child(_repair_btn)
+
+	_feedback_lbl = Label.new()
+	_feedback_lbl.text = ""
+	_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_feedback_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_feedback_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	right_v.add_child(_feedback_lbl)
 
 	apply_scale(ui_font_scale)
+
+
+func _set_destination(dest_id: String) -> void:
+	_dest_station_id = dest_id
+	if _dest_high_btn != null:
+		_dest_high_btn.add_theme_color_override("font_color", Color("62f5a8") if dest_id == "ceres_high_depot" else Color("a8b8cc"))
+	if _dest_low_btn != null:
+		_dest_low_btn.add_theme_color_override("font_color", Color("62f5a8") if dest_id == "ceres_low_depot" else Color("a8b8cc"))
+
+
+func set_feedback(msg: String, is_error: bool = false) -> void:
+	if _feedback_lbl != null:
+		_feedback_lbl.text = msg
+		_feedback_lbl.add_theme_color_override("font_color", Color("ff8066") if is_error else Color("62f5a8"))
 
 
 func apply_scale(font_scale: float) -> void:
@@ -261,6 +410,8 @@ func apply_scale(font_scale: float) -> void:
 		_status_lbl.add_theme_font_size_override("font_size", base_sz)
 	if _dock_lbl != null:
 		_dock_lbl.add_theme_font_size_override("font_size", base_sz)
+	if _events_lbl != null:
+		_events_lbl.add_theme_font_size_override("font_size", int(round(11.0 * ui_font_scale)))
 
 
 func set_orbital_snapshot(snapshot: Dictionary) -> void:
@@ -269,31 +420,76 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	if _selected_idx >= _candidates.size():
 		_selected_idx = 0
 
+	var lc := str(_state.get("lifecycle", "RUNNING"))
+	if _recovery_bar != null:
+		_recovery_bar.visible = (lc == "RECOVERY_REQUIRED" or lc == "PREVIEW")
+	if _commit_rec_btn != null:
+		_commit_rec_btn.disabled = str(_state.get("last_preview_hash", "")).is_empty()
+
+	var sim_s := float(_state.get("sim_time_s", 0.0))
+	var mins := int(sim_s / 60.0)
+	var secs := int(fmod(sim_s, 60.0))
+	if _clock_lbl != null:
+		var rtxt := "PAUSED" if bool(_state.get("paused", false)) else "%dx" % int(_state.get("rate_num", 1))
+		_clock_lbl.text = "T+%dm %02ds · %s" % [mins, secs, rtxt]
+
 	var abs_sum: Dictionary = _state.get("absence_summary", {})
 	if not abs_sum.is_empty():
 		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [
 			str(abs_sum.get("plan_status", "IDLE")).to_upper(),
 			str(abs_sum.get("plan_phase", "IDLE")).to_upper(),
 		]
-		_absence_body.text = "Elapsed %.0fs · Impulse %.0f N·s · Fuel used %.1f kg · Remaining %.1f kg · Temp %.0f K · %s" % [
+		var eta_txt := ""
+		if abs_sum.get("eta_s") != null:
+			eta_txt = " · ETA %.0f min" % (float(abs_sum.get("eta_s", 0.0)) / 60.0)
+		_absence_body.text = "Elapsed %.0fs · Impulse %.0f N·s · Fuel used %.1f kg · Remaining %.1f kg · Temp %.0f K%s · %s" % [
 			float(abs_sum.get("elapsed_s", 0.0)),
 			float(abs_sum.get("delivered_impulse_n_s", 0.0)),
 			float(abs_sum.get("consumed_propellant_kg", 0.0)),
 			float(abs_sum.get("main_fuel_kg", 0.0)),
 			float(abs_sum.get("temp_k", 300.0)),
+			eta_txt,
 			("DOCKED @ " + str(abs_sum.get("docked_station_id", ""))) if abs_sum.get("docked_station_id") else ("MODE: " + str(abs_sum.get("fidelity", "ACTIVE"))),
 		]
+		var evs: Array = abs_sum.get("events_since", [])
+		if not evs.is_empty():
+			var lines: Array[String] = []
+			var start_i := maxi(0, evs.size() - 3)
+			for k in range(evs.size() - 1, start_i - 1, -1):
+				var ev: Dictionary = evs[k]
+				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, str(ev.get("kind", ""))])
+			_events_lbl.text = "VOYAGE LOG: " + "  |  ".join(lines)
 
-	_status_lbl.text = "FRAME: %s · MODE: %s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
+	var r_arr: Array = _state.get("position_m", [LOW_R_M, 0.0, 0.0])
+	var v_arr: Array = _state.get("velocity_mps", [0.0, 0.0, 0.0])
+	var r_km := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length() / 1000.0
+	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length()
+	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
 		str(_state.get("frame_id", "BCI:ceres")),
 		str(_state.get("fidelity", "ACTIVE")),
+		r_km,
+		v_mps,
 		float(_state.get("main_fuel_kg", 0.0)),
 		float(_state.get("rcs_fuel_kg", 0.0)),
 		float(_state.get("temp_k", 300.0)),
 	]
 	var dock_st := str(_state.get("docked_station_id", ""))
-	_dock_lbl.text = ("DOCKED AT %s · Finite depot stock ready" % dock_st.to_upper()) if not dock_st.is_empty() else "IN ORBIT · Dock at Ceres Low or High Depot for refuel/repair"
+	if dock_st.is_empty():
+		_dock_lbl.text = "IN ORBIT · Dock at Ceres Low or High Depot for refuel/repair"
+	else:
+		var stk: Dictionary = _state.get("station_stock", {})
+		if not stk.is_empty():
+			_dock_lbl.text = "DOCKED @ %s · Depot Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f" % [
+				dock_st.to_upper(),
+				float(stk.get("main_fuel_kg", 0.0)),
+				float(stk.get("rcs_fuel_kg", 0.0)),
+				float(stk.get("repair_units", 0.0)),
+			]
+		else:
+			_dock_lbl.text = "DOCKED AT %s · Finite depot stock ready" % dock_st.to_upper()
 	_refuel_btn.disabled = dock_st.is_empty()
+	_rcs_btn.disabled = dock_st.is_empty()
+	_repair_btn.disabled = dock_st.is_empty()
 
 	# Rebuild candidate selection buttons
 	for child in _cand_box.get_children():
@@ -313,6 +509,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		]
 		b.pressed.connect(func() -> void:
 			_selected_idx = idx
+			candidate_selected.emit(str(c.get("plan_id", "")))
 			set_orbital_snapshot(_state)
 		)
 		_cand_box.add_child(b)

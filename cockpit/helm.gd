@@ -23,6 +23,7 @@ const TrainingGuidance = preload("res://training_guidance.gd")
 const ReadoutLabels = preload("res://readout_labels.gd")
 const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
+const PuClient = preload("res://pu_client.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
@@ -53,6 +54,7 @@ var _cic_holotable: Control
 var _contextual_guide: Control
 var _instrument_inspector: Control
 var _main_menu: Control
+var _pu_client: Node
 var _pause_menu: Control
 var _replay_theatre: Control
 var _cic_dock: HBoxContainer
@@ -334,6 +336,43 @@ func _ready() -> void:
 	_cic_holotable.closed.connect(_on_cic_closed)
 	cic_layer.add_child(_cic_holotable)
 
+	# PU-07: Live Godot Persistent Universe HTTP client bound to CIC Orbital View (no second cockpit!)
+	_pu_client = PuClient.new()
+	add_child(_pu_client)
+	_pu_client.state_updated.connect(func(snap: Dictionary) -> void:
+		if _cic_holotable != null:
+			_cic_holotable.update_orbital_snapshot(snap)
+	)
+	_pu_client.status_message.connect(func(msg: String, is_err: bool) -> void:
+		if _cic_holotable != null and _cic_holotable.orbital_panel != null and _cic_holotable.orbital_panel.has_method("set_feedback"):
+			_cic_holotable.orbital_panel.set_feedback(msg, is_err)
+		if _main_menu != null and _main_menu.visible:
+			_main_menu.set_launch_status(msg, is_err)
+	)
+	_pu_client.connection_changed.connect(func(online: bool, lifecycle: String) -> void:
+		if _cic_holotable != null and _cic_holotable._role_pill != null and _pu_client.active:
+			_cic_holotable._role_pill.text = ("PERSISTENT UNIVERSE · " + lifecycle) if online else "PERSISTENT UNIVERSE · OFFLINE"
+	)
+	if _cic_holotable.orbital_panel != null:
+		var op: Control = _cic_holotable.orbital_panel
+		op.plan_compute_requested.connect(func(dest: String) -> void: _pu_client.compute_plans(dest))
+		op.candidate_selected.connect(func(pid: String) -> void: _pu_client.fetch_trajectory(pid))
+		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))
+		op.plan_action_requested.connect(func(act: String) -> void: _pu_client.plan_action(act))
+		op.station_service_requested.connect(func(svc: String) -> void: _pu_client.request_service(svc))
+		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
+		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
+		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())
+		op.open_web_requested.connect(func() -> void:
+			var url := "%s/universe?token=%s&ship=%s" % [
+				_pu_client.server_url,
+				_pu_client.account_token.uri_encode(),
+				_pu_client.ship_id.uri_encode(),
+			]
+			OS.shell_open(url)
+		)
+		op.return_to_menu_requested.connect(_exit_persistent_to_menu)
+
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
 	_replay_theatre.exited_to_menu.connect(func() -> void:
@@ -348,6 +387,7 @@ func _ready() -> void:
 	_main_menu = MainMenu.new()
 	_main_menu.visible = false
 	_main_menu.launch_local_requested.connect(_start_embedded_server)
+	_main_menu.join_persistent_requested.connect(_enter_persistent_universe)
 	_main_menu.join_remote_requested.connect(func(cfg: Dictionary) -> void:
 		_link.host = str(cfg.get("host", "127.0.0.1"))
 		_link.port = int(cfg.get("port", 46000))
@@ -2058,6 +2098,9 @@ func _toggle_holotable() -> void:
 
 
 func _on_cic_closed() -> void:
+	if _pu_client != null and _pu_client.active and not _link.online:
+		_exit_persistent_to_menu()
+		return
 	if _view != null and _view.has_method("set_cic_obscured"):
 		_view.set_cic_obscured(false)
 	if _station == "tactical" and _tactical != null:
@@ -2067,6 +2110,40 @@ func _on_cic_closed() -> void:
 			_tactical.update_state(_buffer.latest, _link.online and not _stale)
 	_layout_cic_panels()
 	_sync_cic_panels()
+
+
+func _enter_persistent_universe(cfg: Dictionary) -> void:
+	_stop_embedded_server()  # Stops only temporary scenario host; NEVER touches detached persistent server!
+	if _link.online:
+		_link.disconnect_link()
+	if _main_menu != null:
+		_main_menu.visible = false
+	if _pause_menu != null:
+		_pause_menu.visible = false
+	if _cic_holotable != null:
+		_cic_holotable.visible = true
+		_cic_holotable.set_orbital_view_enabled(true)
+		_cic_holotable._role_pill.text = "PERSISTENT UNIVERSE · CONNECTING"
+		_layout_cic_panels()
+	if _pu_client != null:
+		_pu_client.connect_to_server(
+			str(cfg.get("server_url", "http://127.0.0.1:8770")),
+			str(cfg.get("account_token", "")),
+			str(cfg.get("ship_id", "hesper_01")),
+			str(cfg.get("admin_token", ""))
+		)
+
+
+func _exit_persistent_to_menu() -> void:
+	if _pu_client != null:
+		_pu_client.disconnect_from_server()
+	if _cic_holotable != null:
+		_cic_holotable.set_orbital_view_enabled(false)
+		_cic_holotable.visible = false
+	if _main_menu != null:
+		_main_menu.visible = true
+		_main_menu.select_tab("persistent")
+		_main_menu.set_launch_status("Disconnected from view — persistent server continues running unattended.", false)
 
 
 func _propagate_palette(pmode: String) -> void:

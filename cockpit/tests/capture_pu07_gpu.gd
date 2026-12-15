@@ -4,6 +4,7 @@ extends SceneTree
 ## at 1920x1080 (1.00x) and 1280x760 (1.45x) and writes PNGs to the requested output dir.
 
 const CicOverlay = preload("res://cic_holotable_overlay.gd")
+const MainMenu = preload("res://menu/main_menu.gd")
 
 
 func _init() -> void:
@@ -81,5 +82,17 @@ func _run() -> void:
 	var img760 := root.get_viewport().get_texture().get_image()
 	img760.save_png(out_dir.path_join("pu07_godot_orbital_760p_145x.png"))
 
-	print("[PU-07 GPU CAPTURE] Saved 1080p & 760p@1.45x PNGs to ", out_dir)
+	# Capture 3: MainMenu PERSISTENT UNIVERSE tab (1920x1080)
+	cic.visible = false
+	DisplayServer.window_set_size(Vector2i(1920, 1080))
+	var menu := MainMenu.new()
+	root.add_child(menu)
+	menu.select_tab("persistent")
+	for _i in range(8):
+		await process_frame
+	var img_menu := root.get_viewport().get_texture().get_image()
+	img_menu.save_png(out_dir.path_join("pu07_main_menu_persistent_1080p.png"))
+	menu.queue_free()
+
+	print("[PU-07 GPU CAPTURE] Saved 1080p, 760p@1.45x & MainMenu Persistent PNGs to ", out_dir)
 	quit(0)
