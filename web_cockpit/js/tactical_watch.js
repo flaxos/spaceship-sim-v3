@@ -68,7 +68,7 @@ export function createTacticalWatch(client, pageSeat, shell) {
   const focusButton = button("Focus watch", "", toggleFocus);
   focusButton.setAttribute("aria-pressed", "false");
   const fallback = el("div", { className: "tactical-fallback" },
-    el("p", { textContent: "This scenario uses the Ops watch. Launch Mission 0B from Skirmish & Training Drills to qualify at Tactical." }),
+    el("p", { textContent: "This scenario uses the Ops watch. Open /ops, or launch the Tactical Lesson from Training & Combat for dedicated Tactical training." }),
     el("a", { className: "btn teal", href: "/ops", textContent: "Open Ops" }));
   const content = el("div", { className: "tactical-task" },
     el("div", { className: "tactical-stage-row" }, stage, stepLabel),
@@ -269,7 +269,7 @@ export function createTacticalWatch(client, pageSeat, shell) {
     if (nextLogKey !== logKey) {
       logKey = nextLogKey;
       log.replaceChildren(...[...events].reverse().map(([tick, text]) =>
-        el("li", {}, el("span", { className: "mono", textContent: `T${tick}` }), text)));
+        el("li", {}, el("span", { className: "mono", textContent: `${(Number(tick) / 60).toFixed(1)}s` }), text)));
     }
     eventList.hidden = !events.length;
   }

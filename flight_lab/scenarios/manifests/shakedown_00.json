@@ -9,7 +9,8 @@
     "position_m": [0.0, 0.0, 0.0],
     "velocity_mps": [0.0, 0.0, 0.0],
     "main_fuel_kg": 220.0,
-    "rcs_fuel_kg": 60.0
+    "rcs_fuel_kg": 60.0,
+    "unlimited_rcs": true
   },
   "berth": {
     "id": "drydock_collar_02",

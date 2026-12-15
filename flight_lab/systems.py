@@ -83,6 +83,7 @@ class ShipSystems:
     rcs_moment_arm_m: float = 2.4
     max_safe_g: float = 1.5
     sas_enabled: bool = True
+    unlimited_rcs: bool = False
     crew_stress: float = 0.0
     g_loc_active: bool = False
     last_accel_g: float = 0.0
@@ -238,7 +239,7 @@ class ShipSystems:
         power_rcs = clamp(self.bus_mw("rcs") / self.rcs_full_mw, 0.0, 1.0)
         thermal_cap = self.thermal_limit_fraction()
         fuel_drive = (self.main_fuel_kg * self.main_ve) / (self.main_max_n * dt)
-        fuel_rcs = (self.rcs_fuel_kg * self.rcs_ve) / (self.rcs_max_n * dt)
+        fuel_rcs = math.inf if self.unlimited_rcs else (self.rcs_fuel_kg * self.rcs_ve) / (self.rcs_max_n * dt)
 
         drive_avail = min(self.ceiling, bank_cap, power_drive, thermal_cap, fuel_drive)
         if self.g_loc_active:
@@ -259,7 +260,7 @@ class ShipSystems:
             reasons.append("cap")
         if fuel_drive <= 0.0:
             reasons.append("drive_exhausted")
-        if fuel_rcs <= 0.0:
+        if not self.unlimited_rcs and fuel_rcs <= 0.0:
             reasons.append("rcs_exhausted")
         return drive_avail, rcs_avail, reasons
 
@@ -273,7 +274,8 @@ class ShipSystems:
         rot_force_eq = (self.rcs_torque_nm / max(0.1, self.rcs_moment_arm_m)) * max(0.0, rcs_rot_norm)
         rcs_burn_kg = ((self.rcs_max_n * rcs_actual_norm + rot_force_eq) * dt) / self.rcs_ve
         self.main_fuel_kg = max(0.0, self.main_fuel_kg - drive_burn_kg)
-        self.rcs_fuel_kg = max(0.0, self.rcs_fuel_kg - rcs_burn_kg)
+        if not self.unlimited_rcs:
+            self.rcs_fuel_kg = max(0.0, self.rcs_fuel_kg - rcs_burn_kg)
 
         active_banks = [b for b in self.banks.values() if b.active()]
         heat_mult = (
@@ -527,6 +529,8 @@ class ShipSystems:
             "hardpoints": dict(self.hardpoints),
             "banks": {k: b.to_dict() for k, b in self.banks.items()},
         }
+        if self.unlimited_rcs:
+            out["unlimited_rcs"] = True
         if abs(self.last_temp_rate_ks) >= 0.01:
             out["drive_temp_rate_ks"] = round(float(self.last_temp_rate_ks), 2)
         if self.ordnance_family:

@@ -91,7 +91,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "propulsion": (
         "tick", "revision", "ship_id", "armed", "mode", "requested", "available",
         "delivered", "delivered_n", "main_max_n", "main_fuel_kg", "main_fuel_cap_kg",
-        "rcs_fuel_kg", "rcs_fuel_cap_kg", "rcs_requested", "rcs_delivered_n",
+        "rcs_fuel_kg", "rcs_fuel_cap_kg", "unlimited_rcs", "rcs_requested", "rcs_delivered_n",
         "remaining_dv_mps", "mass_kg", "dry_mass_kg", "accel_g", "max_safe_g",
         "effective_max_safe_g", "crew_stress", "g_loc_active", "drive_s", "rcs_s",
         "overdrive", "sas_enabled", "tether_state", "tether_target",

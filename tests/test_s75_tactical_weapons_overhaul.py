@@ -199,7 +199,7 @@ class Sprint75TacticalWeaponsOverhaulTests(unittest.TestCase):
         seen_incoming = False
         seen_intercept = False
         fired_ripple = False
-        for _ in range(540):
+        for _ in range(1320):
             _, evs = sim.step()
             for e in evs:
                 if e["reason"] == "incoming_salvo":

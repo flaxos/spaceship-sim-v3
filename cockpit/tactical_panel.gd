@@ -334,7 +334,7 @@ func _format_rows(rows: Variant, separator: String, chronological: bool = false)
 		for i in range(rows.size() - 1, maxi(-1, rows.size() - 7), -1):
 			var row: Variant = rows[i]
 			if row is Array and row.size() >= 2:
-				lines.append("Tick %d%s%s" % [int(row[0]), separator, row[1]])
+				lines.append("%.1fs%s%s" % [float(row[0]) / 60.0, separator, row[1]])
 	else:
 		for row in rows:
 			if row is Array and row.size() >= 2:

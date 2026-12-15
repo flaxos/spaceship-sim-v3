@@ -4,7 +4,7 @@ import { mountShell } from "../shell.js";
 import { createToggletip } from "../tooltips.js";
 import { createTacticalWatch, ownsWatch } from "../tactical_watch.js";
 
-const client = new ShipClient(["summary", "tracks", "navigation", "tactical"]);
+const client = new ShipClient(["summary", "tracks", "navigation", "weapons", "tactical"]);
 const shell = mountShell(client, "tactical");
 const root = document.getElementById("workspace");
 const watch = createTacticalWatch(client, "tactical", shell);

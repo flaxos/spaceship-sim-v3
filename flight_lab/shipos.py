@@ -865,11 +865,12 @@ def format_status(snapshot):
         f"{'*' if snapshot.get('juice_active') else ''} (STIM {snapshot.get('stim_load', 0.0)*100:.0f}%)"
     )
     sec_str = f" | SECTOR {snapshot.get('sector_id')}" if snapshot.get("theater_enabled") else ""
+    rcs_str = "UNLIM" if snapshot.get("unlimited_rcs") else f"{snapshot['rcs_fuel_kg']:.1f}kg"
     lines = [
         f"SHIP {snapshot['ship_id']} ({snapshot.get('hull_id', 'lab_ship')}/{snapshot.get('loadout_id', 'standard')}) | SCENARIO {snapshot['fixture']}{sec_str} T{snapshot['tick']} ({snapshot['sim_time_s']:.1f}s) | CR {snapshot.get('credits', 0)}",
         f"SEATS {seats} | ALERT {snapshot.get('alert_condition', 'GREEN')} | ARMED {snapshot['armed']} | SAS {snapshot.get('sas_enabled', True)} | DOCK {snapshot['dock_state']} | HUD {snapshot['hud_bus_online']}",
         f"RANGE {snapshot['range_m']:.1f}m | SPD {snapshot['speed_mps']:.2f}m/s | G {snapshot.get('accel_g', 0.0):.2f} | MASS {snapshot['mass_kg']:.1f}kg | dV {snapshot['remaining_dv_mps']:.1f}m/s",
-        f"FUEL {snapshot['main_fuel_kg']:.1f}/{snapshot['rcs_fuel_kg']:.1f}kg | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
+        f"FUEL {snapshot['main_fuel_kg']:.1f}/{rcs_str} | TEMP {snapshot['drive_temp_k']:.0f}K | RAD {rad} | BUS {snapshot['reactor_cap']*100:.0f}% | STANDBY {snapshot.get('eng_policy', 'MANUAL')}",
         f"ATMO {atmo_str} | {juice_str}",
         f"PDC {snapshot.get('pdc_mode', 'INTERCEPT')} ({snapshot.get('pdc_status', 'nominal')}) | JAM {'ON' if snapshot.get('jammer_active') else 'OFF'} | IFF {snapshot.get('iff_mode', 'COALITION')} ({snapshot.get('iff_code', '')}) | TX Q:{len(snapshot.get('pending_comms', ()))}",
         f"ASSIST {snapshot['assist_mode']} ({snapshot['assist_phase']}) | TARGET {snapshot['target_id']} | POLICY {snapshot['policy']} | TETHER {snapshot.get('tether_state', 'FREE')} | STATUS {reasons}",

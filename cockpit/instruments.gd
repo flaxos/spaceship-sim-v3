@@ -2201,7 +2201,8 @@ func _drive_panel(at: Vector2, width: float) -> void:
 		var f_sz := _fit_size(_mono, fuel_txt, 10, width - 34.0, 9)
 		_draw_exact(_mono, fuel_txt, at + Vector2(17, 174), f_sz, temp_col, width - 34.0)
 	else:
-		var v1_txt := "DRIVE %s s    RCS %s s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)), _value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0))]
+		var rcs_disp := "UNLIM" if bool(_snapshot.get("unlimited_rcs", false)) else ("%s s" % _value("rcs_s", "%.1f", _snapshot.get("rcs_s", 0)))
+		var v1_txt := "DRIVE %s s    RCS %s" % [_value("drive_s", "%.1f", _snapshot.get("drive_s", 0)), rcs_disp]
 		var v1_sz := _fit_size(_mono, v1_txt, 13, width - 34.0, 10)
 		_draw_exact(_mono, v1_txt, at + Vector2(17, 174), v1_sz, MUTED, width - 34.0)
 

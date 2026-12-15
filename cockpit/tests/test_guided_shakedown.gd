@@ -125,7 +125,7 @@ func run() -> void:
 	scene.set_process(false)
 	var menu = scene._main_menu
 	menu.select_tab("skirmish")
-	check("Shakedown" in menu._scenario_btns[0].text and "First Flight" in menu._scenario_btns[1].text, "The two introductions are together")
+	check("Shakedown" in menu._scenario_btns[0].text and "Tactical Lesson" in menu._scenario_btns[1].text and "Valkyrie Pass" in menu._scenario_btns[2].text, "Recommended path lists Flight Tutorial -> Tactical Lesson -> Knife Fight")
 	check("Ceres" in menu._detail_lbl.text and "shakedown_00" not in menu._detail_lbl.text, "Mission briefing")
 	check(menu.build_launch_config().scenario == "shakedown_00", "Keep launch ID")
 	menu.select_scenario("tutorial_01")
@@ -243,6 +243,42 @@ func run() -> void:
 		hud._snapshot = {}
 		hud._local = {}
 		print("Training presentation checked at ", root.get_visible_rect().size)
+	# Verify M0.8 G-key targeting prefers buoy_beta over drydock_collar_02 and auto-advances between gates
+	var base_snap := fixture()
+	base_snap["role"] = "pilot"
+	base_snap["mode"] = "manual"
+	base_snap["alert_condition"] = "GREEN"
+	base_snap["finished"] = false
+	base_snap["available"] = 1.0
+	base_snap["delivered"] = 0.0
+	base_snap["reasons"] = []
+	base_snap["revision"] = 100
+	base_snap["sim_time_s"] = 1.0
+	base_snap["position_m"] = [0.0, 0.0, 0.0]
+	base_snap["velocity_mps"] = [0.0, 0.0, 0.0]
+	base_snap["q"] = [1.0, 0.0, 0.0, 0.0]
+	base_snap["beacon_position_m"] = [4200.0, 320.0, 380.0]
+	base_snap["beacon_velocity_mps"] = [0.0, 6.0, 0.0]
+	base_snap["beacon_id"] = "buoy_beta"
+	base_snap["tracks"] = {
+		"drydock_collar_02": {"lost": false, "kind": "berth"},
+		"nav_buoy_alpha": {"lost": false, "kind": "beacon"},
+		"buoy_beta": {"lost": false, "kind": "beacon"},
+	}
+	base_snap["shakedown"] = {"gate_id": "M0.7", "target_id": "nav_buoy_alpha"}
+	scene._buffer.latest = base_snap
+	scene._selected_target_id = ""
+	scene._last_shakedown_target_id = ""
+	check(scene._active_target("buoy_beta") == "buoy_beta", "G target fallback prefers active objective buoy_beta over drydock_collar_02")
+	scene._buffer.clear()
+	scene._on_snapshot(base_snap)
+	check(scene._selected_target_id == "nav_buoy_alpha", "Gate M0.7 selects nav_buoy_alpha automatically")
+	var snap_m08: Dictionary = base_snap.duplicate(true)
+	snap_m08["revision"] = 101
+	snap_m08["sim_time_s"] = 1.1
+	snap_m08["shakedown"] = {"gate_id": "M0.8", "target_id": "buoy_beta"}
+	scene._on_snapshot(snap_m08)
+	check(scene._selected_target_id == "buoy_beta", "Advancing to M0.8 updates selected target to buoy_beta")
 	scene.queue_free()
 	await process_frame
 	for message in failures:
