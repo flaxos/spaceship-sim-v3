@@ -251,6 +251,7 @@ class ShipActor:
         self.fc_broken_ticks = 0
         self.fc_salvo_size = 2
         self.salvo_queue = []
+        self.rail_align_request = None
         self.alert_condition = str(ship_cfg.get("alert_condition", "GREEN")).upper()
         if self.alert_condition not in ("GREEN", "YELLOW", "RED"):
             self.alert_condition = "GREEN"
@@ -531,8 +532,9 @@ class ShipActor:
                     break
         vel = add(self.motion.velocity, scale(shot_dir, RAILGUN_SLUG_SPEED_MPS))
         slug_id = f"slug_{world.proj_seq}"
+        prefer_bore_tid = (self.rail_align_request or {}).get("target_id") or self.fc_target_id or self.policy.target_id
         bore_sol = forward_boresight_solution(
-            self.motion, self.tracks, self.fc_target_id or self.policy.target_id,
+            self.motion, self.tracks, prefer_bore_tid,
             gravity_sources=world.gravity_sources, gimbal_deg=g_max,
         )
         is_precision = bool(
@@ -566,6 +568,107 @@ class ShipActor:
             ev_extra["target_subsystem"] = self.target_subsystem
         events.append(self.event(tick, "railgun_fired", session=session, seat=seat, extra=ev_extra))
         return None
+
+    def request_rail_align(self, tick, session, seat, params, events, world):
+        """Coordinate authentic fixed spinal railgun boresight alignment between CIC and Helm."""
+        if self.docking.latched:
+            return "docked_latched"
+        if self.systems.hardpoints.get("railguns", 1) < 1 and self.systems.railgun_ammo_cap == 0:
+            return "no_railgun"
+        if self.subsystems.node("pd_turret").status == "DESTROYED":
+            return "weapon_destroyed"
+        if self.systems.railgun_ammo <= 0:
+            return "out_of_ammo"
+        tid = str(params.get("target_id") or self.fc_target_id or self.policy.target_id or "").strip()
+        if not tid:
+            for cid, tr in self.tracks.items():
+                if tr.get("hostile") and not tr.get("lost") and not tr.get("bearing_only"):
+                    tid = cid
+                    break
+        if not tid:
+            return "no_target"
+        tr = self.tracks.get(tid)
+        if tr is None or tr.get("lost") or tr.get("bearing_only") or tr.get("position_m") is None:
+            return "target_lost"
+        raw_sub = params.get("subsystem")
+        if raw_sub is not None:
+            if str(raw_sub).lower() in ("", "auto", "none"):
+                self.target_subsystem = None
+            elif str(raw_sub).lower() in SUBSYSTEM_KEYS:
+                self.target_subsystem = str(raw_sub).lower()
+        other_human_helm = (self.pilot.owner is not None and self.pilot.owner != session)
+        auto_fire = bool(params.get("auto_fire", not other_human_helm)) and (not other_human_helm)
+        mode = "HELM_CUE" if other_human_helm else "AUTO_SLEW"
+        self.rail_align_request = {
+            "target_id": tid,
+            "subsystem": self.target_subsystem,
+            "requester_session": session,
+            "requester_seat": seat,
+            "mode": mode,
+            "auto_fire": auto_fire,
+            "expires_tick": int(tick) + 720,
+            "aligned_since_tick": None,
+        }
+        sub_lbl = f" ({self.target_subsystem.replace('_', ' ').upper()})" if self.target_subsystem else ""
+        if mode == "AUTO_SLEW":
+            self.assist.engage("ALIGN_TARGET", tid, max_ticks=720)
+            self.add_alert(tick, "INFO", "rail_align_requested", f"Aligning spinal railgun on {tid}{sub_lbl}")
+        else:
+            self.add_alert(tick, "WARNING", "rail_align_requested", f"CIC rail align request: line nose on {tid}{sub_lbl}")
+        events.append(self.event(tick, "rail_align_requested", session=session, seat=seat, extra={
+            "target_id": tid,
+            "subsystem": self.target_subsystem,
+            "mode": mode,
+            "auto_fire": auto_fire,
+        }))
+        return None
+
+    def cancel_rail_align(self, tick, session, seat, events, *, reason="cancelled"):
+        rar = self.rail_align_request
+        if rar is None:
+            return
+        self.rail_align_request = None
+        if rar.get("mode") == "AUTO_SLEW" and self.assist.mode == "ALIGN_TARGET":
+            self.assist.abort(f"rail_align_{reason}")
+        events.append(self.event(tick, "rail_align_cleared", session=session, seat=seat, extra={
+            "target_id": rar.get("target_id"), "detail": reason,
+        }))
+
+    def _step_rail_align(self, tick, events, world):
+        rar = self.rail_align_request
+        if rar is None:
+            return
+        tid = rar.get("target_id")
+        tr = self.tracks.get(tid) if tid else None
+        if tick > int(rar.get("expires_tick", 0)):
+            self.cancel_rail_align(tick, rar.get("requester_session"), rar.get("requester_seat", "ops"), events, reason="expired")
+            return
+        if tr is None or tr.get("lost") or tr.get("bearing_only") or tr.get("position_m") is None:
+            self.cancel_rail_align(tick, rar.get("requester_session"), rar.get("requester_seat", "ops"), events, reason="target_lost")
+            return
+        if rar.get("mode") == "AUTO_SLEW":
+            if self.assist.mode != "ALIGN_TARGET" or self.assist.target_id != tid:
+                # Manual Helm takeover or assist abort cleanly cancels AUTO_SLEW
+                self.rail_align_request = None
+                return
+            if not rar.get("auto_fire", False):
+                return
+            bore_sol = forward_boresight_solution(
+                self.motion, self.tracks, tid,
+                gravity_sources=world.gravity_sources, gimbal_deg=self.systems.weapon_gimbal_deg,
+            )
+            if bore_sol and bore_sol.get("aligned"):
+                if rar.get("aligned_since_tick") is None:
+                    rar["aligned_since_tick"] = int(tick)
+                want_prec = bool(self.target_subsystem)
+                settled_prec = bool(bore_sol.get("precision", False))
+                dwell = int(tick) - int(rar["aligned_since_tick"])
+                if (not want_prec) or settled_prec or dwell >= 45:
+                    if self.systems.pd_capacitor_mj >= 2.5 and self.policy.engage_cooldown_ticks <= 0:
+                        err = self.fire_forward_railgun(tick, rar.get("requester_session"), rar.get("requester_seat", "ops"), events, world)
+                        self.rail_align_request = None
+                        if self.assist.mode == "ALIGN_TARGET":
+                            self.assist.abort("rail_fired" if not err else f"rail_{err}")
 
     def designate_target(self, tick, session, seat, target_id, events, world):
         """Designate or clear the active fire-control weapon lock target."""
@@ -1278,7 +1381,15 @@ class ShipActor:
                     self.sensors.set_mode("PASSIVE")
                     refresh_cb()
             elif action == "fire_forward":
-                return self.fire_forward_railgun(tick, session, "ops", ev_out, world)
+                err_rf = self.fire_forward_railgun(tick, session, "ops", ev_out, world)
+                if not err_rf and self.rail_align_request is not None:
+                    self.rail_align_request = None
+                return err_rf
+            elif action == "request_rail_align":
+                return self.request_rail_align(tick, session, "ops", params, ev_out, world)
+            elif action == "cancel_rail_align":
+                self.cancel_rail_align(tick, session, "ops", ev_out, reason="cancelled")
+                return None
             elif action == "designate":
                 err = self.designate_target(tick, session, "ops", params.get("target_id"), ev_out, world)
                 if err:
@@ -1836,7 +1947,14 @@ class ShipActor:
             and self.assist.mode != "MANUAL"
             and not self.subsystems.mission_kill()
         )
-        ai_piloted = ai_wingman or ai_helm_watch or ai_c2_piloted
+        ai_rail_slew = (
+            not self.docking.latched
+            and self.rail_align_request is not None
+            and self.rail_align_request.get("mode") == "AUTO_SLEW"
+            and self.assist.mode == "ALIGN_TARGET"
+            and not self.subsystems.mission_kill()
+        )
+        ai_piloted = ai_wingman or ai_helm_watch or ai_c2_piloted or ai_rail_slew
         if self.docking.latched:
             self.requested = 0.0
             self.delivered = 0.0
@@ -1945,6 +2063,7 @@ class ShipActor:
                 if r not in reasons:
                     reasons.append(r)
 
+        self._step_rail_align(tick, events, world)
         comp_summary = self.compartments.step(DT, self.subsystems, self.systems)
         if comp_summary["fire_count"] > 0 and "comp_fire" not in reasons:
             reasons.append("comp_fire")
@@ -2170,8 +2289,9 @@ class ShipActor:
         hdg_deg, pit_deg, rol_deg = attitude_euler_deg(self.motion.q)
         p = self.pilot
         self.subsystems.apply_player_sync(self.systems, self.sensors)
+        prefer_bore_tid = (self.rail_align_request or {}).get("target_id") or self.fc_target_id or self.policy.target_id
         bore_sol = forward_boresight_solution(
-            self.motion, self.tracks, self.fc_target_id or self.policy.target_id,
+            self.motion, self.tracks, prefer_bore_tid,
             gravity_sources=world.gravity_sources, gimbal_deg=self.systems.weapon_gimbal_deg,
         )
         bore_tid = bore_sol["target_id"] if bore_sol else None
@@ -2290,6 +2410,16 @@ class ShipActor:
         pub_probes = public_probes_for_ship(getattr(world, "probes", ()), self.ship_id, self.faction)
         if pub_probes:
             snap["probes"] = pub_probes
+        if self.rail_align_request is not None:
+            rar = self.rail_align_request
+            snap["rail_align_request"] = {
+                "target_id": rar["target_id"],
+                "subsystem": rar.get("subsystem"),
+                "mode": rar["mode"],
+                "auto_fire": bool(rar.get("auto_fire", False)),
+                "requester_seat": rar.get("requester_seat", "ops"),
+                "ttl_s": round(max(0.0, float(int(rar["expires_tick"]) - int(world.tick)) / 60.0), 1),
+            }
         cov = self.sensors.sensor_coverage
         if cov and (
             flares
@@ -2443,6 +2573,7 @@ class ShipActor:
             "fc_broken_ticks": int(self.fc_broken_ticks),
             "fc_salvo_size": int(self.fc_salvo_size),
             "salvo_queue": [dict(item) for item in self.salvo_queue],
+            "rail_align_request": dict(self.rail_align_request) if self.rail_align_request else None,
             "iff_mode": self.iff_mode,
             "iff_code": self.iff_code,
             "iff_compromised": self.iff_compromised,
@@ -2613,6 +2744,10 @@ class ShipActor:
             self.pdc.restore_state(data["pdc"])
         if "target_subsystem" in data:
             self.target_subsystem = data["target_subsystem"]
+        if isinstance(data.get("rail_align_request"), dict):
+            self.rail_align_request = dict(data["rail_align_request"])
+        else:
+            self.rail_align_request = None
         if "fc_target_id" in data:
             self.fc_target_id = data["fc_target_id"]
         if "fc_state" in data:
