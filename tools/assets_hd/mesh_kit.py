@@ -455,6 +455,109 @@ def add_sensor_mast(prefix: str, loc: tuple[float, float, float], scale: float,
     return objs
 
 
+def add_socket(name: str, loc: tuple[float, float, float],
+               parent: bpy.types.Object | None = None) -> bpy.types.Object:
+    """Create a named glTF Empty hardpoint socket in native 1:1 Blender meters (+Y fwd, +X stbd, +Z up)."""
+    emp = bpy.data.objects.new(name, None)
+    emp.location = Vector(loc)
+    emp.empty_display_type = "PLAIN_AXES"
+    emp.empty_display_size = 0.5
+    bpy.context.scene.collection.objects.link(emp)
+    if parent is not None:
+        emp.parent = parent
+    return emp
+
+
+def sim_to_blender(vec: tuple[float, float, float] | list[float]) -> tuple[float, float, float]:
+    """Convert canonical Python sim offset (+X fwd, +Y port, +Z up) to Blender (+Y fwd, +X stbd, +Z up)."""
+    return (-float(vec[1]), float(vec[0]), float(vec[2]))
+
+
+def _measure_world_bounds(objs: list[bpy.types.Object]) -> tuple[Vector, Vector]:
+    lo = Vector((1e18, 1e18, 1e18))
+    hi = Vector((-1e18, -1e18, -1e18))
+    for obj in objs:
+        if obj.type != "MESH" or obj.data is None:
+            continue
+        mw = obj.matrix_world
+        for v in obj.data.vertices:
+            wp = mw @ v.co
+            lo.x = min(lo.x, wp.x)
+            lo.y = min(lo.y, wp.y)
+            lo.z = min(lo.z, wp.z)
+            hi.x = max(hi.x, wp.x)
+            hi.y = max(hi.y, wp.y)
+            hi.z = max(hi.z, wp.z)
+    return lo, hi
+
+
+def _reproject_object_uvs(obj: bpy.types.Object, uv_tile_m: float) -> None:
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    apply_box_uvs(bm, uv_tile_m)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+
+
+def bake_objects_to_1to1_meters(
+    objs: list[bpy.types.Object],
+    target_extent: float,
+    axis: str = "Y",
+    uv_tile_m: float = 5.0,
+    center_axes: tuple[bool, bool, bool] = (True, True, True),
+    align_max_y: float | None = None,
+) -> tuple[Vector, Vector]:
+    """Uniformly rescale & bake vertices natively to 1:1 physical meters (scale=1.0) with meter-scaled UVs."""
+    mesh_objs = [o for o in objs if o.type == "MESH"]
+    if not mesh_objs:
+        return Vector((0, 0, 0)), Vector((0, 0, 0))
+    bpy.context.view_layer.update()
+    lo, hi = _measure_world_bounds(mesh_objs)
+    size = hi - lo
+    if axis == "longest":
+        raw_extent = max(size.x, size.y, size.z)
+    elif axis == "Z":
+        raw_extent = size.z
+    elif axis == "X":
+        raw_extent = size.x
+    else:
+        raw_extent = size.y
+    factor = target_extent / max(1e-4, raw_extent)
+
+    cx = (lo.x + hi.x) * 0.5 if center_axes[0] else 0.0
+    cy = (lo.y + hi.y) * 0.5 if center_axes[1] else 0.0
+    cz = (lo.z + hi.z) * 0.5 if center_axes[2] else 0.0
+
+    # Bake every object's transform into local mesh vertices, apply uniform 1:1 scale & centering cleanly
+    for obj in mesh_objs:
+        mw = obj.matrix_world.copy()
+        obj.matrix_world = Matrix.Identity(4)
+        me = obj.data
+        for v in me.vertices:
+            wp = mw @ v.co
+            nx = (wp.x - cx) * factor
+            ny = (wp.y - cy) * factor
+            nz = (wp.z - cz) * factor
+            v.co = Vector((nx, ny, nz))
+        me.update()
+
+    if align_max_y is not None:
+        _, hi2 = _measure_world_bounds(mesh_objs)
+        dy = align_max_y - hi2.y
+        for obj in mesh_objs:
+            me = obj.data
+            for v in me.vertices:
+                v.co.y += dy
+            me.update()
+
+    for obj in mesh_objs:
+        _reproject_object_uvs(obj, uv_tile_m)
+
+    bpy.context.view_layer.update()
+    return _measure_world_bounds(mesh_objs)
+
+
 def _join_mesh_objects(objs: list[bpy.types.Object], name: str,
                        parent: bpy.types.Object | None = None) -> bpy.types.Object:
     mesh_objs = [o for o in objs if o.type == "MESH"]
@@ -466,7 +569,9 @@ def _join_mesh_objects(objs: list[bpy.types.Object], name: str,
         bpy.ops.object.join()
     joined = bpy.context.view_layer.objects.active
     joined.name = name
-    if parent is not None:
+    if parent is None:
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    else:
         joined.parent = parent
     return joined
 
