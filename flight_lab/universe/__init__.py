@@ -48,6 +48,13 @@ from .frames import (
 )
 from .auth import AuthService, Principal, hash_secret, verify_secret
 from .autonomy import AutonomyController, ManagedFlightPlan, PlanProgress
+from .ceres_world import (
+    DEFAULT_UNIVERSE_ID,
+    CeresPersistentWorld,
+    StationServiceLedger,
+    create_ceres_universe,
+    open_ceres_universe,
+)
 from .engineering import ENGINEERING_CLASSIFICATION, ShipEngineeringState, advance_engineering_interval
 from .gateway_v2 import PersistentApiGateway
 from .importer import import_legacy_checkpoint

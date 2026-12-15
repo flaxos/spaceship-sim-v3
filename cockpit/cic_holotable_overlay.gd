@@ -8,6 +8,7 @@ extends PanelContainer
 
 const CicScene3D = preload("res://cic_tactical_scene_3d.gd")
 const CicLessonSpotlight = preload("res://cic_lesson_spotlight.gd")
+const OrbitalTransferPanel = preload("res://orbital_transfer_panel.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 const ReadoutLabels = preload("res://readout_labels.gd")
@@ -33,7 +34,11 @@ var _own_status_lbl: Label
 var _focus_pill: Label
 var _recenter_btn: Button
 var _contacts_toggle_btn: Button
+var _orbital_toggle_btn: Button
 var _help_btn: Button
+var _tactical_body: HBoxContainer
+var orbital_panel: PanelContainer
+var _orbital_view_active := false
 var _bar_btns: Array[Button] = []
 var _bar_lbls: Array[Label] = []
 
@@ -218,6 +223,13 @@ func _ready() -> void:
 	)
 	top.add_child(_contacts_toggle_btn)
 
+	_orbital_toggle_btn = _pill_btn("ORBITAL VIEW")
+	_orbital_toggle_btn.tooltip_text = "Switch between 3D Tactical CIC and Persistent Ceres Orbital Transfer View"
+	_orbital_toggle_btn.pressed.connect(func() -> void:
+		set_orbital_view_enabled(not _orbital_view_active)
+	)
+	top.add_child(_orbital_toggle_btn)
+
 	_help_btn = _pill_btn("? CONTROLS")
 	_help_btn.tooltip_text = "Show compact CIC camera and interaction controls [H]"
 	_help_btn.pressed.connect(func() -> void:
@@ -229,10 +241,18 @@ func _ready() -> void:
 
 	# 2. MAIN THREE-COLUMN WORKSPACE (Left Contacts/Lesson | Center 3D Space | Right Inspector/Actions/History)
 	var body := HBoxContainer.new()
+	_tactical_body = body
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 8)
 	root_v.add_child(body)
+
+	# PU-07: Embedded Ceres Orbital Transfer View (toggles cleanly in-place inside CIC)
+	orbital_panel = OrbitalTransferPanel.new()
+	orbital_panel.visible = false
+	orbital_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	orbital_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root_v.add_child(orbital_panel)
 
 	# 2A. LEFT RAIL: Contacts, Uncertain Flares, Last-Known + Embedded Tactical Lesson Card
 	_left_panel = PanelContainer.new()
@@ -2250,3 +2270,20 @@ func _pill_btn(txt: String) -> Button:
 	b.add_theme_font_size_override("font_size", 10)
 	_bar_btns.push_back(b)
 	return b
+
+
+func set_orbital_view_enabled(enabled: bool) -> void:
+	_orbital_view_active = enabled
+	if _tactical_body != null:
+		_tactical_body.visible = not enabled
+	if orbital_panel != null:
+		orbital_panel.visible = enabled
+		if orbital_panel.has_method("apply_scale"):
+			orbital_panel.apply_scale(ui_font_scale)
+	if _orbital_toggle_btn != null:
+		_orbital_toggle_btn.text = "TACTICAL 3D" if enabled else "ORBITAL VIEW"
+
+
+func update_orbital_snapshot(snapshot: Dictionary) -> void:
+	if orbital_panel != null and orbital_panel.has_method("set_orbital_snapshot"):
+		orbital_panel.set_orbital_snapshot(snapshot)

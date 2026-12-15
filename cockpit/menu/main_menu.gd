@@ -5,6 +5,7 @@ extends Control
 
 signal launch_local_requested(cfg: Dictionary)
 signal join_remote_requested(cfg: Dictionary)
+signal join_persistent_requested(cfg: Dictionary)
 signal replay_requested(trace_path: String)
 signal quit_requested
 
@@ -270,6 +271,28 @@ func _ready() -> void:
 			"port": int(_port_edit.text.strip_edges()),
 			"token": _token_edit.text.strip_edges(),
 			"station": _station_val,
+		})
+	))
+
+	# PU-07: Persistent Universe client join (never spawns or kills the persistent server!)
+	var pu_sep := HSeparator.new()
+	_multi_box.add_child(pu_sep)
+	var pu_hdr := Label.new()
+	pu_hdr.text = "PERSISTENT UNIVERSE · CERES SECTOR (PRIVATE SERVER)"
+	pu_hdr.add_theme_color_override("font_color", Color("62f5a8"))
+	_multi_box.add_child(pu_hdr)
+	var pu_url_edit := _mk_input(_multi_box, "SERVER URL:", "http://127.0.0.1:8770")
+	pu_url_edit.name = "PersistentUrlEdit"
+	var pu_tok_edit := _mk_input(_multi_box, "ACCOUNT TOKEN:", "")
+	pu_tok_edit.name = "PersistentTokenEdit"
+	pu_tok_edit.secret = true
+	var pu_ship_edit := _mk_input(_multi_box, "SHIP ID:", "hesper_01")
+	pu_ship_edit.name = "PersistentShipEdit"
+	_multi_box.add_child(_mk_btn("CONNECT PERSISTENT UNIVERSE", func() -> void:
+		join_persistent_requested.emit({
+			"server_url": pu_url_edit.text.strip_edges(),
+			"account_token": pu_tok_edit.text.strip_edges(),
+			"ship_id": pu_ship_edit.text.strip_edges(),
 		})
 	))
 
