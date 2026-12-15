@@ -88,7 +88,10 @@ const SCENARIO_DEFAULT_HULL := {
 	"campaign_m14": "corvette_escort",
 	"sector_sandbox_v2": "corvette_escort",
 	"shakedown_00": "corvette_escort",
+	"tactical_lesson_01": "corvette_escort",
+	"tactical_weapons_01": "corvette_escort",
 	"knife_fight_01": "corvette_escort",
+	"probe_ambush_01": "corvette_escort",
 	"tutorial_01": "lab_courier",
 	"flight_lab_02": "lab_courier",
 	"last_berth_01": "lab_courier",
@@ -104,6 +107,8 @@ const SCENARIO_DEFAULT_HULL := {
 
 const SCENARIO_DEFAULT_LOADOUT := {
 	"knife_fight_01": "Guided Interceptor Missile Rack (scenario fit)",
+	"tactical_weapons_01": "Guided Interceptor Missile Rack (weapons range fit)",
+	"probe_ambush_01": "Guided Interceptor Missile Rack + Recon Probes",
 }
 
 const WINCH_HULLS := ["lab_courier", "heavy_tug", "bastion_gunship"]
@@ -690,7 +695,8 @@ func select_tab(tab: String) -> void:
 		_scenario_list_box.add_child(rec_hdr)
 		var recommended := [
 			["shakedown_00", "1. Flight Tutorial · Ship Shakedown (12 lessons)"],
-			["tactical_lesson_01", "2. Tactical Lesson · Sensors, Defences & Threat Watch"],
+			["tactical_lesson_01", "2A. Tactical CIC · Sensors, Probes & Defences"],
+			["tactical_weapons_01", "2B. Tactical Weapons · Missiles, Torpedoes & Railgun"],
 			["knife_fight_01", "3. Knife Fight · Valkyrie Pass Missile & PDC Duel"],
 		]
 		_populate_list(recommended)
@@ -804,7 +810,11 @@ func _briefing() -> String:
 		"shakedown_00":
 			return "Learn the ship one system at a time, from your first turn to docking at Ceres. Press Enter to take the helm after launch. Training reserves keep RCS thrusters fed throughout this flight."
 		"tactical_lesson_01":
-			return "Dedicated Tactical station lesson on an automated range ship. Read the contact picture, pulse Active LIDAR to lock cold tracks, verify 40mm PDC ammunition and capacitor MJ, and counter a practice threat."
+			return "Spotlight-guided Lesson 2A on an automated range ship. Explore the 3D CIC view, launch a Recon Probe toward a distant heat flare, pulse Active LIDAR to lock cold tracks, spot frozen Last Known ghosts, and defend against a practice seeker."
+		"tactical_weapons_01":
+			return "Spotlight-guided Lesson 2B live-fire weapons range (zero Helm workload). Lock hostile targets, aim specific subsystems (DRV / RCT), fire 2× missile ripples, launch heavy guided torpedoes, and order Align & Fire Rail on the spinal railgun."
+		"probe_ambush_01":
+			return "Ceres Shadow Ambush: an asteroid blocks direct line-of-sight to a hidden raider. Launch flanking Recon Probes to uncover the blind shadow, track a distant torch flare, and engage with missiles, torpedoes, and spinal railgun."
 		"knife_fight_01":
 			return "Your first combat test at Valkyrie Relay: a missile duel and 40mm PDC fight against Corsair Raider and Jackal Skiff. Read closing tracks and lock warnings early, choose your response, and coordinate defences, salvos, and fixed railgun."
 		"tutorial_01":

@@ -2766,6 +2766,50 @@ static func _im_bearing_wedge(im: ImmediateMesh, origin: Vector3, center_dir: Ve
 		im.surface_add_vertex(p10)
 
 
+func get_3d_screen_pos(key: String) -> Dictionary:
+	## Project a 3D tactical object ("own", track_id, flare_id, or "flare") into local 2D coordinates.
+	if _cam == null or _viewport == null or size.x < 40.0 or size.y < 40.0:
+		return {"ok": false}
+	var vp_sz := Vector2(_viewport.size)
+	if vp_sz.x < 1.0 or vp_sz.y < 1.0:
+		return {"ok": false}
+	var k := key.strip_edges()
+	var p3 := Vector3.ZERO
+	var found := false
+	var lbl := k
+	if k == "own":
+		p3 = _own_ship_pivot.position if _own_ship_pivot != null else Vector3.ZERO
+		found = true
+		lbl = "OWN SHIP"
+	elif _pickable_targets.has(k):
+		p3 = _pickable_targets[k] as Vector3
+		found = true
+		lbl = ReadoutLabels.contact_name(k).to_upper()
+	elif _pickable_last_known.has(k):
+		p3 = _pickable_last_known[k] as Vector3
+		found = true
+		lbl = ReadoutLabels.contact_name(k).to_upper()
+	else:
+		for fl in _pickable_flares:
+			if fl is Dictionary:
+				var fid := str((fl as Dictionary).get("id", ""))
+				if fid == k or k == "flare" or k == "flare_first":
+					var pa: Vector3 = (fl as Dictionary).get("a", Vector3.ZERO) as Vector3
+					var pb: Vector3 = (fl as Dictionary).get("b", Vector3.ZERO) as Vector3
+					p3 = pa.lerp(pb, 0.55)
+					found = true
+					lbl = "HEAT FLARE"
+					break
+	if not found:
+		return {"ok": false}
+	if _cam.is_position_behind(p3):
+		return {"ok": false}
+	var p2 := _cam.unproject_position(p3)
+	var pt := Vector2(p2.x * (size.x / vp_sz.x), p2.y * (size.y / vp_sz.y))
+	var in_view := pt.x >= 16.0 and pt.x <= size.x - 16.0 and pt.y >= 16.0 and pt.y <= size.y - 16.0
+	return {"ok": in_view, "pos": pt, "label": lbl}
+
+
 static func _im_disc_ring(im: ImmediateMesh, c: Vector3, r_in: float, r_out: float, col: Color, segs: int = 48) -> void:
 	for i in range(segs):
 		var a0 := (float(i) / float(segs)) * TAU

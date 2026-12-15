@@ -12,6 +12,7 @@ class TacticalLesson(Operation):
         super().__init__(world)
         self.results = {
             "watched_picture": False,
+            "probed_flare": False,
             "identified_drone": False,
             "armed_defence": False,
             "threat_handled": False,
@@ -410,9 +411,166 @@ class TacticalLesson(Operation):
             self._cold_soak_shadow_probe(world, ship, events)
             self.advance(world, "LIDAR sweep complete: Drone Alpha locked. Shadow Probe 01 went cold — holding frozen last-known fix.")
 
+    def coach_card(self, world, ship):
+        """Low-text, large-type top-center Coach Strip + visual spotlight target for Lesson 2A."""
+        has_watch = ship.pilot.seats.get("tactical") is not None
+        if self.outcome == "QUALIFIED":
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": self.steps,
+                "total": self.steps,
+                "headline": "LESSON 2A COMPLETE · SENSORS & DEFENCES QUALIFIED",
+                "body": "You mastered CIC camera control, recon probes, LIDAR locking, frozen last-known tracks, and missile defence.",
+                "action_pill": "Ready for Lesson 2B · Tactical Weapons Range",
+                "spotlight": "",
+                "why": "Next up in Lesson 2B you will fire live missile ripples, heavy guided torpedoes, subsystem precision aim, and the fixed spinal railgun.",
+                "correction": "",
+            }
+        if not has_watch:
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": self.index,
+                "total": self.steps,
+                "headline": "1 · CLAIM TACTICAL WATCH",
+                "body": "Auto-Helm holds 8 m/s along the range corridor. Claim the Tactical seat to take sensor and defence control.",
+                "action_pill": "Click Claim Tactical Watch",
+                "spotlight": "btn:claim",
+                "why": "CIC inherits your current station permissions. Opening or orbiting CIC never steals Helm control or fires thrusters.",
+                "correction": self.last_correction,
+            }
+        if self.index == 1:
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 1,
+                "total": self.steps,
+                "headline": "1 · EXPLORE THE 3D CIC SPACE",
+                "body": "Drag Left-Mouse to orbit, Right-Mouse to pan, Scroll to zoom, and press R to recenter on Meridian.",
+                "action_pill": "Try orbiting the 3D view, then click Check In",
+                "spotlight": "3d:own",
+                "why": "The 3D CIC view keeps your own ship at the center of the reference plane with elevation stems and velocity arrows so you can read 3D space at a glance.",
+                "correction": self.last_correction,
+            }
+        if self.index == 2:
+            has_flare = bool(ship.sensors.flares)
+            probed = bool(self.results.get("probed_flare")) or any(
+                p.get("owner_ship") == ship.ship_id for p in getattr(world, "probes", ())
+            )
+            if has_flare and not probed and ship.systems.probe_ammo > 0:
+                return {
+                    "lesson_id": "tactical_lesson_01",
+                    "step": 2,
+                    "total": self.steps,
+                    "headline": "2 · INSPECT CONTACTS & LAUNCH A RECON PROBE",
+                    "body": "Notice the amber Heat Flare wedge — no range or ID yet. Launch a Recon Probe toward it, or inspect and report moving Freighter Vesper.",
+                    "action_pill": "Try Launch Probe (or right-click -> Probe Here), then report Freighter Vesper",
+                    "spotlight": "btn:probe",
+                    "why": "Distant drive flares only show a rough bearing wedge until you close range or launch a ballistic Recon Probe (3.5 km remote sensor bubble + 5.5 km one-shot pulse).",
+                    "correction": self.last_correction,
+                }
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 2,
+                "total": self.steps,
+                "headline": "2 · IDENTIFY THE MOVING CORRIDOR SHIP",
+                "body": "Range End is a stationary buoy (0 m/s). Freighter Vesper carries a live velocity arrow moving alongside Meridian.",
+                "action_pill": "Inspect Freighter Vesper in 3D, then click Report Freighter Vesper",
+                "spotlight": "3d:vesper_freighter",
+                "why": "Solid contact symbols show exact range and velocity arrows; stationary nav buoys show zero velocity while moving ships project directional vectors.",
+                "correction": self.last_correction,
+            }
+        if self.index == 3:
+            drone_tr = self._drone_track(ship)
+            if self.pending:
+                return {
+                    "lesson_id": "tactical_lesson_01",
+                    "step": 3,
+                    "total": self.steps,
+                    "headline": "3 · LIDAR SWEEP IN PROGRESS",
+                    "body": "Active LIDAR is painting Drone Alpha and building a solid fire-control lock.",
+                    "action_pill": "Hold steady (1–2 s) while lock completes",
+                    "spotlight": "3d:drone_target_alpha",
+                    "why": "Active LIDAR pulses consume 1.0 MJ from the defence capacitor for a 3-second high-resolution sweep that resolves cold targets cleanly.",
+                    "correction": "",
+                }
+            if drone_tr.get("lock_quality") == "LOCKED" and ship.fc_target_id == "drone_target_alpha" and ship.fc_state == "LOCKED":
+                return {
+                    "lesson_id": "tactical_lesson_01",
+                    "step": 3,
+                    "total": self.steps,
+                    "headline": "3 · SOLID LOCK CONFIRMED",
+                    "body": "Drone Alpha upgraded from coarse passive return to a solid track with exact range and hull class.",
+                    "action_pill": "Click Confirm Drone Alpha Lock",
+                    "spotlight": "3d:drone_target_alpha",
+                    "why": "A solid fire-control lock feeds live target velocity and subsystem telemetry to missiles, torpedoes, and your boresight solution.",
+                    "correction": self.last_correction,
+                }
+            lit = (ship.sensors.ping_active_ticks > 0 or ship.sensors.mode == "ACTIVE")
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 3,
+                "total": self.steps,
+                "headline": "3 · RESOLVE & LOCK COLD TARGET",
+                "body": "Drone Alpha runs cold thermally — passive sensors only see a fuzzy return. Pulse LIDAR and lock it.",
+                "action_pill": "Click Designate Lock (or Pulse LIDAR & Lock below)" if lit else "Click LIDAR Ping on the Tactical Deck (or Pulse LIDAR below)",
+                "spotlight": "btn:lock" if lit else "btn:ping",
+                "why": "Passive IR keeps Meridian quiet, but cold targets stay coarse and unlockable until you pulse Active LIDAR (1.0 MJ) or switch Sensors to Active.",
+                "correction": self.last_correction,
+            }
+        if self.index == 4:
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 4,
+                "total": self.steps,
+                "headline": "4 · SPOT LOST TRACK & ARM 40mm PDC",
+                "body": "Shadow Probe 01 went cold — its frozen Last Known ghost stays where last seen. Arm your 40mm PDCs from Hold to Intercept.",
+                "action_pill": "Click PDC: Hold -> Intercept on the Tactical Deck",
+                "spotlight": "btn:pdc_mode",
+                "why": "Last Known markers never secretly follow a ship once sensors lose it. Intercept mode lets 40mm turrets shoot inbound missiles inside 900 m without firing on neutral ships.",
+                "correction": self.last_correction,
+            }
+        if self.index == 5:
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 5,
+                "total": self.steps,
+                "headline": "5 · PREPARE FOR PRACTICE THREAT",
+                "body": "Drone Alpha is launching a harmless slow training seeker (~220 m/s from 2.2 km). Your 40mm PDCs are armed.",
+                "action_pill": "Click Acknowledge & Begin Threat Pass",
+                "spotlight": "3d:drone_target_alpha",
+                "why": "Watch the inbound threat's time-to-impact (T-minus) and the 900 m cyan PDC ring around Meridian.",
+                "correction": self.last_correction,
+            }
+        if self.threat_state == "MISSED":
+            return {
+                "lesson_id": "tactical_lesson_01",
+                "step": 6,
+                "total": self.steps,
+                "headline": "6 · RETRY PRACTICE INTERCEPT",
+                "body": "The harmless practice seeker slipped past unintercepted. Re-arm Intercept and try another pass.",
+                "action_pill": "Click Re-Arm Intercept & Retry Threat Pass",
+                "spotlight": "btn:pdc_mode",
+                "why": "No restart required — re-arming 40mm PDC to Intercept brings turrets back online for automatic missile defense inside 900 m.",
+                "correction": self.last_correction,
+            }
+        return {
+            "lesson_id": "tactical_lesson_01",
+            "step": 6,
+            "total": self.steps,
+            "headline": "6 · DEFEND AGAINST INBOUND SEEKER",
+            "body": "Practice seeker inbound! Pop a Decoy now to spoof its guidance, or watch armed 40mm PDCs shoot it down inside 900 m.",
+            "action_pill": "Click Launch Decoy OR monitor 40mm PDC Intercept",
+            "spotlight": "btn:decoy",
+            "why": "Countermeasure decoys spoof guided seekers early before they enter 40mm range, conserving capacitor and PDC rounds for heavy salvos.",
+            "correction": self.last_correction,
+        }
+
     def update(self, world, ship, events):
         if ship.assist.mode == "MANUAL" or ship.assist.phase in ("IDLE", "PASS"):
             self._engage_scripted_course(world, ship)
+
+        if any(e.get("reason") == "probe_launched" for e in events):
+            self.results["probed_flare"] = True
+            self.note(world, "Recon Probe deployed — remote 3.5 km sensor bubble tracking outbound.")
 
         if self.index == 3 and not self.pending and (ship.sensors.mode == "ACTIVE" or ship.sensors.ping_active_ticks > 0):
             tr = self._drone_track(ship)
@@ -422,6 +580,14 @@ class TacticalLesson(Operation):
                 self.advance(world, "Drone Alpha locked via direct sensor control. Shadow Probe 01 went cold — holding frozen last-known fix.")
                 self.serial += 1
                 self.last_change = world.tick
+
+        if self.index == 4 and not self.pending and ship.pdc.mode == "INTERCEPT":
+            if ship.policy.policy == "SILENT_COAST":
+                ship.policy.policy = "DEFEND_POINT"
+            self.results["armed_defence"] = True
+            self.advance(world, f"40mm PDC armed to Intercept via Tactical Deck ({ship.systems.pd_ammo} rounds ready).")
+            self.serial += 1
+            self.last_change = world.tick
 
         if self.index == 6 and self.threat_state == "INBOUND":
             ev_intercept = any(

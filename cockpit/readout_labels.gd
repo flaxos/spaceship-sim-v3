@@ -2,8 +2,12 @@ extends RefCounted
 ## Display text only. Commands and snapshots retain their original identifiers.
 const LABELS := {
 	"tutorial_01": "Flight training", "shakedown_00": "Ship shakedown",
-	"tactical_lesson_01": "Tactical lesson",
+	"tactical_lesson_01": "Tactical CIC lesson",
+	"tactical_weapons_01": "Tactical weapons range",
+	"probe_ambush_01": "Ceres Shadow Ambush",
 	"drone_target_alpha": "Drone Alpha", "vesper_freighter": "Freighter Vesper", "range_end": "Range End",
+	"drone_bravo": "Drone Bravo", "hulk_charlie": "Hulk Charlie", "raider_delta": "Raider Delta", "weapons_range_end": "Weapons Range End",
+	"ceres_ridge_rock": "Ceres Ridge Asteroid", "ambush_raider_01": "Ambush Raider", "ambush_skiff_02": "Ambush Skiff", "ceres_marker": "Ceres Nav Marker",
 	"shadow_probe_01": "Shadow Probe 01", "belt_torch_01": "Belt Torch 01",
 	"encounter_01": "Encounter 01", "tactical_escort_01": "Tactical Escort 01",
 	"salvage_job_01": "Salvage Job 01", "knife_fight_01": "Valkyrie Pass Duel",

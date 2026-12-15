@@ -7,6 +7,7 @@ extends PanelContainer
 ##   4. What can I do about it? (Role-gated authorised controls + embedded Tactical lesson card)
 
 const CicScene3D = preload("res://cic_tactical_scene_3d.gd")
+const CicLessonSpotlight = preload("res://cic_lesson_spotlight.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 const ReadoutLabels = preload("res://readout_labels.gd")
@@ -77,6 +78,8 @@ var _scale_bar_px := 90.0
 
 # Right rail: Stable Contact / Flare Inspector + Role-Gated Actions + Event History
 var _insp_panel: PanelContainer
+var _insp_scroll: ScrollContainer
+var _spotlight: Control
 var _tgt_hdr: Label
 var _state_lbl: Label
 var _change_lbl: Label
@@ -528,17 +531,17 @@ func _ready() -> void:
 	_insp_panel.add_theme_stylebox_override("panel", _make_solid_style(Color(0.020, 0.032, 0.058, 0.95), Color(0.20, 0.34, 0.50, 0.65), 1, 8))
 	body.add_child(_insp_panel)
 
-	var insp_scroll := ScrollContainer.new()
-	insp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	insp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	insp_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	insp_scroll.focus_mode = Control.FOCUS_NONE
-	_insp_panel.add_child(insp_scroll)
+	_insp_scroll = ScrollContainer.new()
+	_insp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_insp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_insp_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_insp_scroll.focus_mode = Control.FOCUS_NONE
+	_insp_panel.add_child(_insp_scroll)
 
 	var iv := VBoxContainer.new()
 	iv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	iv.add_theme_constant_override("separation", 6)
-	insp_scroll.add_child(iv)
+	_insp_scroll.add_child(iv)
 
 	_tgt_hdr = Label.new()
 	_tgt_hdr.text = "▶ NO CONTACT SELECTED"
@@ -726,6 +729,21 @@ func _ready() -> void:
 	_history_box.add_theme_constant_override("separation", 3)
 	av.add_child(_history_box)
 
+	# Sprint 89: Top-Center Spotlight-Guided Low-Text Coach Overlay (mounted over full CIC rect)
+	_spotlight = CicLessonSpotlight.new()
+	_spotlight.owner_overlay = self
+	_spotlight.tactical_action_requested.connect(func(act_id: String, ser: int) -> void:
+		if ser >= 0:
+			_pending_tactical_seq = 1
+			_pending_tactical_rev = int(_last_snapshot.get("revision", 0)) + 1
+			tactical_action_requested.emit(act_id, ser)
+			_lesson_last_sig = ""
+	)
+	_spotlight.seat_claim_requested.connect(func(seat_name: String) -> void:
+		seat_claim_requested.emit(seat_name)
+	)
+	add_child(_spotlight)
+
 	_apply_type_scale()
 	_sync_bar_highlights()
 
@@ -792,6 +810,8 @@ func set_palette_mode(mode: String) -> void:
 	_last_state_sig = ""
 	if holotable != null and holotable.has_method("set_palette_mode"):
 		holotable.set_palette_mode(palette_mode)
+	if _spotlight != null and _spotlight.has_method("set_palette_mode"):
+		_spotlight.set_palette_mode(palette_mode)
 	_sync_bar_highlights()
 	_refresh_inspector()
 
@@ -802,7 +822,67 @@ func set_ui_scale(scale_val: float) -> void:
 	_last_state_sig = ""
 	if holotable != null and holotable.has_method("set_ui_scale"):
 		holotable.set_ui_scale(ui_font_scale)
+	if _spotlight != null and _spotlight.has_method("set_ui_scale"):
+		_spotlight.set_ui_scale(ui_font_scale)
 	_apply_type_scale(true)
+
+
+func get_center_rect() -> Rect2:
+	if _center_host == null or _spotlight == null:
+		return Rect2()
+	var gr := _center_host.get_global_rect()
+	var sg := _spotlight.get_global_rect().position
+	return Rect2(gr.position - sg, gr.size)
+
+
+func _resolve_spotlight_button(key: String) -> Control:
+	var k := key.trim_prefix("btn:")
+	if k == "claim":
+		return _lesson_claim_btn
+	if k == "recenter":
+		return _recenter_btn
+	if k == "exit":
+		return _exit_btn
+	if k == "focus":
+		return _focus_sel_btn
+	if _act_btns.has(k):
+		return _act_btns[k] as Control
+	return null
+
+
+func ensure_spotlight_visible(key: String) -> void:
+	var ctrl := _resolve_spotlight_button(key)
+	if ctrl != null and _insp_scroll != null and _insp_scroll.is_ancestor_of(ctrl):
+		_insp_scroll.ensure_control_visible(ctrl)
+
+
+func get_spotlight_rect(key: String) -> Rect2:
+	if _spotlight == null:
+		return Rect2()
+	var ctrl := _resolve_spotlight_button(key)
+	if ctrl == null or not ctrl.is_visible_in_tree():
+		return Rect2()
+	var gr := ctrl.get_global_rect()
+	if _insp_panel != null and _insp_panel.is_ancestor_of(ctrl):
+		var pr := _insp_panel.get_global_rect()
+		if not pr.intersects(gr):
+			return Rect2()
+		gr = pr.intersection(gr)
+	var sg := _spotlight.get_global_rect().position
+	return Rect2(gr.position - sg, gr.size)
+
+
+func get_3d_spotlight_pos(key: String) -> Dictionary:
+	if holotable == null or _spotlight == null or not holotable.has_method("get_3d_screen_pos"):
+		return {"ok": false}
+	var k := key.trim_prefix("3d:")
+	var info: Dictionary = holotable.get_3d_screen_pos(k)
+	if not bool(info.get("ok", false)) or not (info.get("pos") is Vector2):
+		return {"ok": false}
+	var p_local: Vector2 = info["pos"] as Vector2
+	var p_global: Vector2 = holotable.get_global_rect().position + p_local
+	var p_spot: Vector2 = p_global - _spotlight.get_global_rect().position
+	return {"ok": true, "pos": p_spot, "label": str(info.get("label", k.to_upper()))}
 
 
 func _apply_type_scale(force: bool = false) -> void:
@@ -1060,6 +1140,8 @@ func mark_pending_tactical(seq: int) -> void:
 
 
 func has_available_action() -> bool:
+	if _spotlight != null and _spotlight.visible and _spotlight.has_method("has_any_option") and _spotlight.has_any_option():
+		return true
 	for b in _lesson_option_btns.values():
 		if b is Button and not (b as Button).disabled and (b as Button).visible:
 			return true
@@ -1067,6 +1149,8 @@ func has_available_action() -> bool:
 
 
 func action_available(action: String) -> bool:
+	if _spotlight != null and _spotlight.visible and _spotlight.has_method("has_option") and _spotlight.has_option(action):
+		return true
 	var b: Variant = _lesson_option_btns.get(action)
 	return b is Button and not (b as Button).disabled and (b as Button).visible
 
@@ -1232,8 +1316,12 @@ func _refresh_lesson_card() -> void:
 	var tac_v: Variant = _last_snapshot.get("tactical")
 	if not (tac_v is Dictionary):
 		_lesson_box.visible = false
+		if _spotlight != null and _spotlight.has_method("update_coach"):
+			_spotlight.update_coach({}, {}, false, false, false, -1, false, false)
 		return
 	var tac: Dictionary = tac_v
+	var coach_v: Variant = tac.get("coach")
+	var has_coach := coach_v is Dictionary and not (coach_v as Dictionary).is_empty()
 	_lesson_box.visible = true
 	var owner_seat := str(tac.get("owner", "tactical"))
 	var held := _held_seats()
@@ -1245,7 +1333,7 @@ func _refresh_lesson_card() -> void:
 	var can_act := has_watch and not _telemetry_stale and not _disconnected and _pending_tactical_seq == 0 and str(tac.get("state", "ACTIVE")) == "ACTIVE"
 
 	var step_i := int(tac.get("step", 1))
-	var steps_n := int(tac.get("steps", 6))
+	var steps_n := int(tac.get("total", tac.get("steps", 6)))
 	var stage := str(tac.get("stage", "Tactical watch"))
 	var st_name := str(tac.get("state", "ACTIVE")).to_upper()
 	var summary := str(tac.get("brief", tac.get("summary", "")))
@@ -1253,16 +1341,34 @@ func _refresh_lesson_card() -> void:
 	var opts_v: Variant = tac.get("options", [])
 	var opts: Array = opts_v if opts_v is Array else []
 
-	var sig := "%d/%d/%s/%s/%s/%s/%s/%s/%d/%d" % [step_i, steps_n, stage, st_name, summary, guidance, str(has_watch), str(can_act), serial, opts.size()]
+	if _spotlight != null and _spotlight.has_method("update_coach"):
+		if has_coach:
+			_spotlight.update_coach(tac, coach_v as Dictionary, has_watch, seat_taken_by == null, can_act, serial, _telemetry_stale, _disconnected)
+		else:
+			_spotlight.update_coach({}, {}, false, false, false, -1, false, false)
+
+	var sig := "%d/%d/%s/%s/%s/%s/%s/%s/%s/%d/%d" % [step_i, steps_n, stage, st_name, str(has_coach), summary, guidance, str(has_watch), str(can_act), serial, opts.size()]
 	if sig == _lesson_last_sig:
 		return
 	_lesson_last_sig = sig
 
 	_lesson_hdr.text = "STEP %d/%d · %s" % [step_i, steps_n, stage.to_upper()] if st_name == "ACTIVE" else "%s · %s" % [st_name, stage.to_upper()]
+	if has_coach:
+		# Sprint 89: When Top-Center Coach Strip is active, collapse left-rail wall of text to a single progress header pill
+		_lesson_body.visible = false
+		_lesson_guidance.visible = false
+		_lesson_claim_btn.visible = false
+		_lesson_btns_box.visible = false
+		for ch in _lesson_btns_box.get_children():
+			ch.queue_free()
+		_lesson_option_btns.clear()
+		return
+
 	_lesson_body.text = summary
 	_lesson_body.visible = not summary.is_empty()
 	_lesson_guidance.text = guidance
 	_lesson_guidance.visible = not guidance.is_empty()
+	_lesson_btns_box.visible = true
 
 	_lesson_claim_btn.visible = (not has_watch) and (seat_taken_by == null) and st_name == "ACTIVE"
 	_lesson_claim_btn.text = "Claim %s Watch" % owner_seat.capitalize()
@@ -1978,6 +2084,12 @@ func _humanize_alert_text(raw: String) -> String:
 		["Drone Target Alpha", "Drone Alpha"],
 		["vesper_freighter", "Freighter Vesper"],
 		["belt_torch_01", "Belt Torch 01"],
+		["drone_bravo", "Drone Bravo"],
+		["hulk_charlie", "Hulk Charlie"],
+		["raider_delta", "Raider Delta"],
+		["ambush_raider_01", "Ambush Raider"],
+		["ambush_skiff_02", "Ambush Skiff"],
+		["ceres_ridge_rock", "Ceres Ridge Asteroid"],
 		["DRIVE_A", "Drive A"],
 		["DRIVE_B", "Drive B"],
 		["(HUD TIER 5)", "(full instruments)"],

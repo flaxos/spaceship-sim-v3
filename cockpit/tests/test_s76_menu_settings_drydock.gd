@@ -119,11 +119,12 @@ func _run() -> void:
 
 	mm.select_tab("skirmish")
 	await process_frame
-	_check(mm._scenario_btn_map.has("knife_fight_01"),
-		"MainMenu SKIRMISH tab exposes flagship knife_fight_01")
-	_check(mm._scenario_btns.size() >= 5
-		and "Valkyrie Pass" in str(mm._scenario_btns[2].get_meta("raw_label", "")),
-		"MainMenu puts Valkyrie Pass knife_fight_01 immediately after the two introductions")
+	_check(mm._scenario_btn_map.has("knife_fight_01") and mm._scenario_btn_map.has("tactical_weapons_01"),
+		"MainMenu SKIRMISH tab exposes tactical_weapons_01 and flagship knife_fight_01")
+	_check(mm._scenario_btns.size() >= 6
+		and "Tactical Weapons" in str(mm._scenario_btns[2].get_meta("raw_label", ""))
+		and "Valkyrie Pass" in str(mm._scenario_btns[3].get_meta("raw_label", "")),
+		"MainMenu puts Lesson 2B Weapons Range then Valkyrie Pass knife_fight_01 in Recommended Path")
 
 	mm.select_scenario("knife_fight_01")
 	var kf_cfg: Dictionary = mm.build_launch_config()
