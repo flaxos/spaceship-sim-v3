@@ -43,7 +43,7 @@ class TacticalLesson(Operation):
             destination_m=list(dest),
             target_id=target_id,
             target_state=tr,
-            max_throttle=0.14,
+            max_throttle=0.015,
             arrival_mode="FLYBY",
             gravity_sources=world.gravity_sources,
             dt=1.0 / 60.0,
@@ -131,19 +131,20 @@ class TacticalLesson(Operation):
 
         if self.index == 1:
             return Card(
-                "Watch handover",
-                "Meridian is flying a steady 8 m/s automated range course toward Range End. You hold the Tactical console only — Helm is automated.",
-                "LOOK AT: Tactical station header and watch bar.\n"
-                "DO: Click Claim Tactical (if open), then select Check in for Tactical watch.\n"
-                "CONFIRM: Watch status reads Your watch and the Radar Contact Picture opens.",
+                "CIC watch handover",
+                "Meridian is cruising at 8 m/s on an automated range course. Drag Left-Mouse to orbit the 3D CIC space, Right-Mouse to pan, Wheel to zoom, and press R to recenter on Meridian.",
+                "LOOK AT: Own ship in the 3D CIC overview, top watch ribbon, and contact groups on the left.\n"
+                "DO: Click Claim Tactical (if open), try orbiting the CIC view, then select Check in for Tactical watch.\n"
+                "CONFIRM: Watch status reads Your watch and the Contact Picture drill opens.",
                 (("check_in", "Check in for Tactical watch"),),
             )
         if self.index == 2:
+            flare_note = " An unconfirmed distant heat flare also flashes beyond tracking range — broad bearing only, no ID or distance." if ship.sensors.flares else ""
             return Card(
                 "Contact picture",
-                "Read the tactical plot and contact list. Range End is a fixed buoy, Freighter Vesper is cruising nearby, and Drone Alpha sits ahead as a faint thermal track.",
-                "LOOK AT: Velocity vectors, ranges, and track quality labels beside each contact.\n"
-                "DO: Report the moving corridor vessel (Freighter Vesper).\n"
+                f"Inspect the confirmed tracks in CIC. Range End is a fixed buoy, Shadow Probe 01 sits below the reference plane, Freighter Vesper is cruising alongside, and Drone Alpha is a faint uncertain return.{flare_note}",
+                "LOOK AT: Contact shapes, elevation stems, velocity arrows, and the right-hand Contact Inspector.\n"
+                "DO: Click contacts in 3D or the list to inspect them, then report the moving corridor vessel (Freighter Vesper).\n"
                 "CONFIRM: Correct identification opens Target Sensor Lock; picking a buoy gives guidance to retry." + retry_note,
                 (
                     ("pick_vesper", "Report Freighter Vesper (moving corridor ship)"),
@@ -154,24 +155,24 @@ class TacticalLesson(Operation):
             ping_s = ship.sensors.ping_active_ticks / 60.0
             if self.pending:
                 return Card(
-                    "Target identification",
-                    "Active LIDAR sweep underway — updating Drone Alpha's range, speed vector, and fire-control lock.",
-                    "Wait 1–2 seconds as fire-control builds a solid lock on Drone Alpha.",
+                    "Uncertain returns & LIDAR",
+                    "Active LIDAR sweep underway — resolving Drone Alpha's exact range, velocity vector, and fire-control solution.",
+                    "Wait 1–2 seconds as radar converts the uncertain passive return into a solid track.",
                     (),
                 )
             if drone_tr.get("lock_quality") == "LOCKED" and ship.fc_target_id == "drone_target_alpha" and ship.fc_state == "LOCKED":
                 return Card(
-                    "Target identification",
+                    "Uncertain returns & LIDAR",
                     f"Drone Alpha is now locked cleanly on radar ({drone_tr.get('range_m', 0.0):.0f} m, hull Scout).",
-                    "LOOK AT: Drone Alpha readout now showing Solid track & range.\n"
-                    "DO: Confirm locked target to move on to Defensive Status.",
+                    "LOOK AT: Drone Alpha readout now showing Solid track, range, and why the picture updated.\n"
+                    "DO: Confirm locked target to inspect a lost track and check Defensive Status.",
                     (("confirm_lock", "Confirm Drone Alpha lock & continue"),),
                 )
             return Card(
-                "Target identification",
-                f"Drone Alpha runs cold thermally and currently shows '{drone_lbl}'. Passive sensors cannot lock its exact range yet.",
-                f"LOOK AT: Sensor mode ({ship.sensors.mode.title()}) and Drone Alpha track quality ({drone_lbl}).\n"
-                f"DO: Pulse Active LIDAR (uses 1.0 MJ capacitor for a 3.0 s sweep; {cap:.1f} MJ ready) and lock Drone Alpha.\n"
+                "Uncertain returns & LIDAR",
+                f"Drone Alpha runs cold thermally and currently shows '{drone_lbl}'. Passive sensors cannot lock its exact range or hull class yet — just like distant thermal flares beyond tracking range.",
+                f"LOOK AT: Sensor mode ({ship.sensors.mode.title()}), Drone Alpha uncertainty ({drone_lbl}), and the distant amber Heat Flare cone.\n"
+                f"DO: Pulse Active LIDAR (uses 1.0 MJ capacitor for a 3.0 s sweep; {cap:.1f} MJ ready) to resolve and lock Drone Alpha.\n"
                 "CONFIRM: Track upgrades to Solid track and fire-control reaches Solid Lock." + retry_note,
                 (
                     ("scan_and_lock", "Pulse LIDAR & lock Drone Alpha (1.0 MJ)"),
@@ -180,10 +181,12 @@ class TacticalLesson(Operation):
             )
         if self.index == 4:
             pdc_mode = ship.pdc.mode.title()
+            probe_tr = ship.tracks.get("shadow_probe_01") or {}
+            probe_note = " Notice Shadow Probe 01 just went cold — its fading LAST KNOWN ghost stays frozen where last observed while the real hull keeps drifting unseen." if probe_tr.get("lost") else ""
             return Card(
-                "Defensive status",
-                f"Before the range target launches a simulated threat, inspect Meridian's defences: 40mm PDCs are on {pdc_mode} (safe — won't auto-fire), capacitor holds {cap:.1f} / {cap_max:.1f} MJ, {ship.systems.pd_ammo} rounds and {ship.systems.cm_ammo} decoys loaded.",
-                "LOOK AT: 40mm PDC mode, rounds remaining, capacitor (MJ), and Decoys metrics.\n"
+                "Lost track & defensive status",
+                f"Before the range target launches a simulated threat, review both the sensor change and Meridian's defences:{probe_note} 40mm PDCs are on {pdc_mode} (safe — won't auto-fire), capacitor holds {cap:.1f} / {cap_max:.1f} MJ, {ship.systems.pd_ammo} rounds and {ship.systems.cm_ammo} decoys loaded.",
+                "LOOK AT: Shadow Probe 01's frozen LAST KNOWN marker in CIC, Recent Changes log, and 40mm PDC / capacitor status.\n"
                 "DO: Arm 40mm PDC to Intercept so turrets automatically track inbound ordnance inside 900 m.\n"
                 "CONFIRM: PDC Mode updates to Intercept and the Range Warning begins." + retry_note,
                 (
@@ -260,7 +263,8 @@ class TacticalLesson(Operation):
             drone_tr = self._drone_track(ship)
             if action == "confirm_lock" and drone_tr.get("lock_quality") == "LOCKED" and ship.fc_state == "LOCKED":
                 r["identified_drone"] = True
-                self.advance(world, "Drone Alpha locked on radar — range, speed vector, and hull verified.")
+                self._cold_soak_shadow_probe(world, ship, events)
+                self.advance(world, "Drone Alpha locked on radar — Shadow Probe 01 went cold and holds its frozen last-known fix.")
                 return None
             if action == "scan_and_lock":
                 if ship.systems.pd_capacitor_mj < 1.0:
@@ -388,14 +392,23 @@ class TacticalLesson(Operation):
                 return None
         return "invalid_choice"
 
+    def _cold_soak_shadow_probe(self, world, ship, events):
+        """Shut down Shadow Probe 01's radiators so the authoritative SensorSuite drops it into a real frozen LAST KNOWN marker."""
+        probe = world._find_contact("shadow_probe_01")
+        if probe is not None and float(probe.get("emission", 1.0)) > 0.08:
+            probe["emission"] = 0.04
+            probe["base_emission"] = 0.04
+            ship.refresh_tracks(world.tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources, events=events)
+
     def resolve(self, world, ship, action, events):
         if action == "scan_and_lock":
-            ship.refresh_tracks(world.tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources)
+            ship.refresh_tracks(world.tick, world.contacts, world.ships.values(), world.countermeasures, world.gravity_sources, events=events)
             if ship.fc_target_id == "drone_target_alpha" and ship.fc_progress < 1.0:
                 ship.fc_progress = 1.0
                 ship.fc_state = "LOCKED"
             self.results["identified_drone"] = True
-            self.advance(world, "LIDAR sweep complete: Drone Alpha solid track locked (Scout hull resolved).")
+            self._cold_soak_shadow_probe(world, ship, events)
+            self.advance(world, "LIDAR sweep complete: Drone Alpha locked. Shadow Probe 01 went cold — holding frozen last-known fix.")
 
     def update(self, world, ship, events):
         if ship.assist.mode == "MANUAL" or ship.assist.phase in ("IDLE", "PASS"):
@@ -405,7 +418,8 @@ class TacticalLesson(Operation):
             tr = self._drone_track(ship)
             if tr.get("lock_quality") == "LOCKED" and ship.fc_target_id == "drone_target_alpha" and ship.fc_state == "LOCKED":
                 self.results["identified_drone"] = True
-                self.advance(world, "Drone Alpha locked via direct sensor control. Next: check Defensive Status.")
+                self._cold_soak_shadow_probe(world, ship, events)
+                self.advance(world, "Drone Alpha locked via direct sensor control. Shadow Probe 01 went cold — holding frozen last-known fix.")
                 self.serial += 1
                 self.last_change = world.tick
 

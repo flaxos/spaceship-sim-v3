@@ -203,7 +203,7 @@ class ShipActor:
             up_world=tuple(float(x) for x in berth_cfg.get("up_world", (0.0, 0.0, 1.0))),
         ) if berth_cfg else None
         self.docking = DockingController(berth)
-        self.sensors = SensorSuite(seed=self.seed + index * 17)
+        self.sensors = SensorSuite(seed=self.seed + index * 17, config=manifest.get("sensor_config"))
         if ship_cfg.get("sensor_mode"):
             self.sensors.set_mode(ship_cfg["sensor_mode"])
         self.policy = CommandPolicy()
@@ -362,7 +362,7 @@ class ShipActor:
             "subsystems": self.subsystems,
         }
 
-    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=(), *, sensor_scale=1.0):
+    def refresh_tracks(self, tick, contacts, other_ships=(), countermeasures=(), gravity_sources=(), *, sensor_scale=1.0, events=None):
         obs = list(contacts)
         for other in other_ships:
             if other.ship_id == self.ship_id:
@@ -375,6 +375,36 @@ class ShipActor:
             countermeasures=countermeasures, gravity_sources=gravity_sources,
             sensor_scale=sensor_scale,
         )
+        for sev_ev in self.sensors.drain_events():
+            kind = sev_ev.get("kind")
+            if kind == "thermal_flare_detected":
+                bu = sev_ev.get("bearing_unit") or [1.0, 0.0, 0.0]
+                brg = int(round((math.degrees(math.atan2(-float(bu[1]), float(bu[0]))) % 360.0))) % 360
+                txt = f"Unidentified drive flare near {brg:03d}° — beyond tracking range (range & ID unknown)"
+                self.add_alert(tick, "INFO", "thermal_flare_detected", txt)
+                if events is not None:
+                    events.append(self.event(tick, "thermal_flare_detected", extra={
+                        "flare_id": sev_ev.get("flare_id"), "bearing_deg": brg,
+                        "band": sev_ev.get("band"), "cone_deg": sev_ev.get("cone_deg"),
+                    }))
+            elif kind == "track_promoted":
+                txt = str(sev_ev.get("text", "Thermal flare resolved to track"))
+                self.add_alert(tick, "INFO", "track_promoted", txt)
+                if events is not None:
+                    events.append(self.event(tick, "track_promoted", extra={
+                        "target_id": sev_ev.get("target_id"), "flare_id": sev_ev.get("flare_id"),
+                        "quality": sev_ev.get("quality"),
+                    }))
+            elif kind == "track_lost" and tick > 1:
+                tid = str(sev_ev.get("target_id", "contact"))
+                pretty_tid = tid.replace("_", " ").title()
+                why = str(sev_ev.get("reason", "out_of_range")).replace("_", " ")
+                txt = f"Track lost: {pretty_tid} ({why}) — holding last-known position"
+                self.add_alert(tick, "WARNING", "track_lost", txt)
+                if events is not None:
+                    events.append(self.event(tick, "track_lost", extra={
+                        "target_id": tid, "lost_reason": sev_ev.get("reason"),
+                    }))
         return self.tracks
 
     def _bal(self, world, key):
@@ -2024,7 +2054,7 @@ class ShipActor:
                 t_pos = tuple(tr["position_m"])
                 t_vel = tuple(tr["velocity_mps"])
             elif tr and tr.get("lost"):
-                t_pos = tuple(tr["position_m"])
+                t_pos = tuple(tr["position_m"]) if tr.get("position_m") is not None else self.motion.position
                 t_vel = ZERO
             else:
                 t_pos = tuple(c["position_m"])
@@ -2150,6 +2180,18 @@ class ShipActor:
         threats = self._incoming_threats()
         if threats:
             snap["threats"] = threats
+        flares = self.sensors.public_flares(world.tick)
+        if flares:
+            snap["thermal_flares"] = flares
+        cov = self.sensors.sensor_coverage
+        if cov and (
+            flares
+            or cov.get("eff", 1.0) < 0.99
+            or cov.get("ping_active")
+            or self.sensors.mode != "PASSIVE"
+            or world.manifest.get("sensor_config")
+        ):
+            snap["sensor_coverage"] = dict(cov)
         proj_dirs = self._visible_projectile_dirs(world.projectiles)
         if proj_dirs:
             snap["projectile_dirs"] = proj_dirs
@@ -2284,6 +2326,7 @@ class ShipActor:
             "sensor_ping_ticks": self.sensors.ping_active_ticks,
             "sensor_ping_cooldown_ticks": self.sensors.ping_cooldown_ticks,
             "unmasked_ids": sorted(self.sensors.unmasked_ids),
+            "sensors_state": self.sensors.export_state(),
             "target_subsystem": self.target_subsystem,
             "fc_target_id": self.fc_target_id,
             "fc_state": self.fc_state,
@@ -2446,6 +2489,8 @@ class ShipActor:
             self.sensors.ping_cooldown_ticks = int(data["sensor_ping_cooldown_ticks"])
         if "unmasked_ids" in data:
             self.sensors.unmasked_ids = {str(x) for x in data["unmasked_ids"]}
+        if isinstance(data.get("sensors_state"), dict):
+            self.sensors.restore_state(data["sensors_state"])
         if "iff_mode" in data:
             m = str(data["iff_mode"]).upper()
             if m in VALID_IFF_MODES:

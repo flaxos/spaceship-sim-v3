@@ -144,6 +144,13 @@ func _draw() -> void:
 		return
 	var view := get_viewport_rect().size
 	var holo_open := bool(_local.get("fullscreen_holo_open", false))
+	if holo_open:
+		if not _snapshot.is_empty():
+			var h_token := "%s/%s/%d" % [_snapshot.epoch, _snapshot.session, _snapshot.revision]
+			if h_token != _last_shown:
+				_last_shown = h_token
+				telemetry_drawn.emit(_snapshot)
+		return
 	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
 	var full_dash_h := LayoutRails.dashboard_height_for(view, declutter_mode)
 	var use_compact_comp_ribbon := comp_rect.has_area() and declutter_mode == "FULL" and comp_rect.end.y > (view.y - full_dash_h - 26.0 - 4.0)
@@ -986,6 +993,8 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 						lost_y += 15.0
 				else:
 					if kind == "berth" and str(tid) == beacon_id and str(tid) != selected_target_id:
+						continue
+					if not (tr.get("position_m") is Array):
 						continue
 					var p_raw: Array = tr.position_m
 					var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))

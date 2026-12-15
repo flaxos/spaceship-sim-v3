@@ -4,6 +4,7 @@ const LABELS := {
 	"tutorial_01": "Flight training", "shakedown_00": "Ship shakedown",
 	"tactical_lesson_01": "Tactical lesson",
 	"drone_target_alpha": "Drone Alpha", "vesper_freighter": "Freighter Vesper", "range_end": "Range End",
+	"shadow_probe_01": "Shadow Probe 01", "belt_torch_01": "Belt Torch 01",
 	"encounter_01": "Encounter 01", "tactical_escort_01": "Tactical Escort 01",
 	"salvage_job_01": "Salvage Job 01", "knife_fight_01": "Valkyrie Pass Duel",
 	"vanguard": "UCS Vanguard", "corsair_raider": "Corsair Raider",

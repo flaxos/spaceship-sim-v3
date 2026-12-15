@@ -213,6 +213,7 @@ func _ready() -> void:
 		_layout_cic_panels()
 		_sync_cic_panels()
 	)
+	_tactical.open_cic_requested.connect(_toggle_holotable)
 	_tactical.closed.connect(func() -> void: _toggle_station_panel("tactical"))
 	shipos_layer.add_child(_tactical)
 
@@ -293,11 +294,14 @@ func _ready() -> void:
 	_orientation_pip.visible = false
 	shipos_layer.add_child(_orientation_pip)
 
+	var cic_layer := CanvasLayer.new()
+	cic_layer.layer = 16
+	add_child(cic_layer)
 	_cic_holotable = CicHolotableOverlay.new()
 	_cic_holotable.visible = false
 	_cic_holotable.target_selected.connect(func(tid: String) -> void:
 		_set_selected_target(tid)
-		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
+		_notify("TARGET: %s" % ReadoutLabels.contact_name(tid), 1_400_000)
 	)
 	_cic_holotable.course_coord_picked.connect(func(sim_pos: Vector3, add_wp: bool) -> void:
 		if _helm_plot != null:
@@ -314,8 +318,21 @@ func _ready() -> void:
 		var p_act := str(payload.get("action", "add")).to_upper()
 		_notify("CIC PIN: %s" % ("CLEARED" if p_act == "CLEAR" else str(payload.get("label", "MARK"))), 1_400_000)
 	)
-	_cic_holotable.closed.connect(func() -> void: _sync_cic_panels())
-	shipos_layer.add_child(_cic_holotable)
+	_cic_holotable.ops_action_requested.connect(func(act: String, params: Dictionary) -> void:
+		if _link.online and not _stale:
+			_send("ops", {"action": act, "params": params}, _key_id)
+	)
+	_cic_holotable.tactical_action_requested.connect(_send_tactical)
+	_cic_holotable.seat_claim_requested.connect(func(seat: String) -> void:
+		if _link.online and not _stale:
+			_send("claim", {"seat": seat}, _key_id)
+	)
+	_cic_holotable.alert_ack_requested.connect(func() -> void:
+		if _link.online and not _stale:
+			_send("ack_alerts", {}, _key_id)
+	)
+	_cic_holotable.closed.connect(_on_cic_closed)
+	cic_layer.add_child(_cic_holotable)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
@@ -361,7 +378,7 @@ func _ready() -> void:
 	_cic_dock.theme = ExpanseTheme.build_theme()
 	for pair in [
 		["MENU", "menu", "settings_gear"],
-		["CIC", "cic", "helm_nav"], ["HOLO", "holo", "target_lock"], ["PIP", "pip", "boresight"],
+		["NAV", "cic", "helm_nav"], ["CIC [\\]", "holo", "target_lock"], ["PIP", "pip", "boresight"],
 		["ENG", "eng", "reactor"], ["OPS", "ops", "target_lock"],
 		["TAC", "tac", "watch_officer"],
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
@@ -372,7 +389,7 @@ func _ready() -> void:
 		var btn := Button.new()
 		btn.text = pair[0]
 		btn.tooltip_text = {
-			"cic": "Navigation panels [F11]", "holo": "3D map", "pip": "Nose and travel inset",
+			"cic": "Navigation panels [F11]", "holo": "Full-screen 3D CIC command seat [\\]", "pip": "Nose and travel inset",
 			"eng": "Engineering [F6]", "ops": "Operations [F7]", "cmd": "Command [F12]",
 			"comms": "Communications", "lobby": "Crew lobby", "shipos": "ShipOS terminal [F1]",
 			"hotas": "Stick settings [F8]", "shutter": "Bridge shutters", "wall": "Camera wall",
@@ -546,6 +563,8 @@ func _ready() -> void:
 		_key_script.tactical_requested.connect(func(action: String, serial: int) -> void:
 			if serial >= 0:
 				_send_tactical(action, serial)
+			elif _cic_holotable != null and _cic_holotable.visible and _cic_holotable.action_available(action):
+				_cic_holotable.submit_action(action)
 			elif _tactical.visible:
 				_tactical.submit_action(action)
 		)
@@ -730,12 +749,17 @@ func _process(_delta: float) -> void:
 		state["tactical_stage"] = exercise.get("stage", "")
 		state["tactical_state"] = exercise.get("state", "")
 		state["tactical_serial"] = exercise.get("serial", -1)
-		state["tactical_panel_visible"] = _tactical.visible
-		state["tactical_ready"] = _tactical.visible and _tactical.has_available_action()
+		var cic_tac_open: bool = _cic_holotable != null and _cic_holotable.visible and not exercise.is_empty()
+		state["cic_visible"] = _cic_holotable != null and _cic_holotable.visible
+		if _cic_holotable != null and _cic_holotable.holotable != null:
+			state["cic_focus_kind"] = str(_cic_holotable.holotable.focus_kind)
+			state["cic_focus_label"] = str(_cic_holotable.holotable.focus_label)
+		state["tactical_panel_visible"] = _tactical.visible or cic_tac_open
+		state["tactical_ready"] = (_tactical.visible and _tactical.has_available_action()) or (cic_tac_open and _cic_holotable.has_available_action())
 		for option in exercise.get("options", []):
 			if option is Array and option.size() >= 2:
 				var action := str(option[0])
-				state["tactical_action_" + action] = _tactical.visible and _tactical.action_available(action)
+				state["tactical_action_" + action] = (_tactical.visible and _tactical.action_available(action)) or (cic_tac_open and _cic_holotable.action_available(action))
 		if _ops != null and _ops._map != null:
 			state["map_zoom"] = _ops._map.zoom_idx
 		_key_script.advance(now, state)
@@ -763,10 +787,18 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if _cic_holotable != null and _cic_holotable.visible:
-		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
-			_cic_holotable.visible = false
-			_sync_cic_panels()
-			get_viewport().set_input_as_handled()
+		if event is InputEventKey:
+			var cic_kev := event as InputEventKey
+			var cic_code := Pilot.event_key(cic_kev)
+			if cic_kev.pressed and not cic_kev.echo and cic_code in [KEY_ESCAPE, KEY_BACKSLASH]:
+				_toggle_holotable()
+				get_viewport().set_input_as_handled()
+				return
+			if not cic_kev.echo and _cic_holotable.handle_cic_key(cic_code, cic_kev.pressed, cic_kev.shift_pressed):
+				get_viewport().set_input_as_handled()
+			# Never forward flight/weapon/seat hotkeys to the ship while navigating full-screen CIC
+			return
+		if event is InputEventMouseButton or event is InputEventMouseMotion:
 			return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -1140,6 +1172,8 @@ func _send_tactical(action: String, serial: int) -> void:
 	var seq := _send("tactical", {"action": action, "serial": serial}, _key_id)
 	if _tactical != null:
 		_tactical.mark_pending(seq)
+	if _cic_holotable != null:
+		_cic_holotable.mark_pending_tactical(seq)
 
 
 func _suspend(reason: String, key_id: int = 0) -> void:
@@ -1192,11 +1226,21 @@ func _on_hello(hello: Dictionary) -> void:
 	_seen_link = true
 	_tactical_epoch = ""
 	var en_v: Variant = hello.get("enabled_seats")
+	var sm_v: Variant = hello.get("static_meta")
+	var hello_fix := str((sm_v as Dictionary).get("fixture", "")) if sm_v is Dictionary else ""
 	if en_v is Array and ("tactical" in (en_v as Array)) and not ("helm" in (en_v as Array)):
 		_station = "tactical"
-		if _tactical != null:
+		if hello_fix == "tactical_lesson_01":
+			if _tactical != null:
+				_tactical.visible = false
+			if _cic_holotable != null:
+				_cic_holotable.visible = true
+				if _view != null and _view.has_method("set_cic_obscured"):
+					_view.set_cic_obscured(true)
+		elif _tactical != null:
 			_tactical.visible = true
 		_layout_companion_panels()
+		_layout_cic_panels()
 	_buffer.clear()
 	_displayed = {}
 	_wait_for_cut = false
@@ -1293,7 +1337,16 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 	if _tactical != null:
 		if snapshot.get("tactical") is Dictionary and _tactical_epoch != str(snapshot["epoch"]):
 			_tactical_epoch = str(snapshot["epoch"])
-			if not _tactical.visible:
+			if str(snapshot.get("fixture", "")) == "tactical_lesson_01" and _cic_holotable != null:
+				_tactical.visible = false
+				if not _cic_holotable.visible:
+					_cic_holotable.visible = true
+					if _view != null and _view.has_method("set_cic_obscured"):
+						_view.set_cic_obscured(true)
+					_layout_cic_panels()
+					_sync_cic_panels()
+				_cic_holotable.update_state(snapshot, _active_target(""), _stale, _link.online)
+			elif not _tactical.visible:
 				_toggle_station_panel("tactical")
 			else:
 				_tactical.update_state(snapshot)
@@ -1355,6 +1408,8 @@ func _on_ack(ack: Dictionary) -> void:
 	_trace("ack", ack)
 	if _tactical != null and ack.request_type == "tactical":
 		_tactical.handle_ack(ack)
+	if _cic_holotable != null and ack.request_type == "tactical":
+		_cic_holotable.handle_tactical_ack(ack)
 	if _shipos != null and ack.request_type == "shipos" and ack.status == "denied":
 		if ack.reason == "unknown_shipos_command" and not _last_shipos_line.is_empty():
 			var retry := _last_shipos_line
@@ -1515,7 +1570,7 @@ func _layout_cic_panels() -> void:
 		_orientation_pip.position = pip_r.position
 		_orientation_pip.size = pip_r.size
 	if _cic_holotable != null:
-		var holo_r: Rect2 = layout["holotable_fullscreen"]
+		var holo_r: Rect2 = layout["cic_fullscreen"]
 		_cic_holotable.position = holo_r.position
 		_cic_holotable.size = holo_r.size
 	if _shipos != null:
@@ -1667,7 +1722,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 			_orientation_pip.update_state(_buffer.latest)
 		var show_pip: bool = (_station == "helm") and tier >= 2 and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
 		_orientation_pip.visible = show_pip
-	_cic_dock.visible = (_station == "helm") and hud_online and not _buffer.latest.is_empty()
+	_cic_dock.visible = (_station == "helm") and hud_online and not holo_open and not _buffer.latest.is_empty()
 	var insp_open: bool = _instrument_inspector != null and bool(_instrument_inspector.active)
 	if _shakedown_bar != null:
 		var shk_v: Variant = _buffer.latest.get("shakedown")
@@ -1769,7 +1824,11 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 		if _helm_plot.visible:
 			_helm_plot.update_state(_buffer.latest, tgt)
 		if holo_open:
-			_cic_holotable.update_state(_buffer.latest, tgt, _stale)
+			var trks_d: Variant = _buffer.latest.get("tracks")
+			var cic_tgt := _selected_target_id if (not _selected_target_id.is_empty() and trks_d is Dictionary and (trks_d as Dictionary).has(_selected_target_id)) else tgt
+			_cic_holotable.update_state(_buffer.latest, cic_tgt, _stale, _link.online)
+	elif holo_open:
+		_cic_holotable.update_state({}, "", _stale, _link.online)
 
 
 func _handle_dock_action(tag: String) -> void:
@@ -1976,10 +2035,33 @@ func _toggle_holotable() -> void:
 		for other in [_ops, _engineering, _command, _comms, _shipos, _tactical]:
 			if other != null:
 				other.visible = false
-	_cic_holotable.visible = next_vis
+		# Clear held flight keys locally without issuing a ship command or changing seats
+		_pilot._down.clear()
+		_freelook_dragging = false
+		_cic_holotable.visible = true
+		if _view != null and _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(true)
+		_layout_cic_panels()
+		_sync_cic_panels()
+		_notify("CIC COMMAND VIEW OPEN [\\ or Esc TO RETURN]", 1_400_000)
+	else:
+		_cic_holotable.visible = false
+		if _cic_holotable.holotable != null and _cic_holotable.holotable.has_method("clear_held_keys"):
+			_cic_holotable.holotable.clear_held_keys()
+		_on_cic_closed()
+		_notify("RETURNED TO %s [\\ FOR CIC]" % ("WATCH CONSOLE" if _station == "tactical" else "COCKPIT"), 1_200_000)
+
+
+func _on_cic_closed() -> void:
+	if _view != null and _view.has_method("set_cic_obscured"):
+		_view.set_cic_obscured(false)
+	if _station == "tactical" and _tactical != null:
+		_tactical.visible = true
+		_layout_companion_panels()
+		if not _buffer.latest.is_empty():
+			_tactical.update_state(_buffer.latest, _link.online and not _stale)
 	_layout_cic_panels()
 	_sync_cic_panels()
-	_notify("CIC 3D HOLOTABLE: %s" % ("EXPANDED [\\]" if next_vis else "DOCKED"), 1_200_000)
 
 
 func _propagate_palette(pmode: String) -> void:
@@ -2094,9 +2176,11 @@ func _return_to_main_menu() -> void:
 	_stale = false
 	_return_lobby_to_tactical = false
 	_wait_for_cut = false
-	for pnl in [_engineering, _ops, _command, _tactical, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _contextual_guide, _replay_theatre]:
+	for pnl in [_engineering, _ops, _command, _tactical, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _cic_holotable, _shakedown_bar, _contextual_guide, _replay_theatre]:
 		if pnl != null:
 			(pnl as Control).visible = false
+	if _view != null and _view.has_method("set_cic_obscured"):
+		_view.set_cic_obscured(false)
 	if _instrument_inspector != null:
 		_instrument_inspector.set_active(false)
 	if _main_menu != null:

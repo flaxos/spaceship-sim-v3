@@ -126,6 +126,20 @@ def validate_manifest(data):
                 raise ValueError(f"invalid contact {fk} {c['id']}")
         if c.get("kind") == "gate" and c.get("dest_sector") not in VALID_THEATER_SECTORS:
             raise ValueError(f"invalid gate dest_sector {c['id']}")
+        if "anonymous_until_tracked" in c and not isinstance(c["anonymous_until_tracked"], bool):
+            raise ValueError(f"invalid contact anonymous_until_tracked {c['id']}")
+        if "thermal_burst" in c:
+            tb = c["thermal_burst"]
+            if not isinstance(tb, dict):
+                raise ValueError(f"invalid contact thermal_burst {c['id']}")
+            for bk in ("start_tick", "end_tick"):
+                if bk not in tb or type(tb[bk]) is not int or tb[bk] < 0:
+                    raise ValueError(f"invalid contact thermal_burst {bk} {c['id']}")
+            if tb["end_tick"] < tb["start_tick"]:
+                raise ValueError(f"invalid contact thermal_burst window {c['id']}")
+            em_b = tb.get("emission", 2.2)
+            if type(em_b) not in (int, float) or not math.isfinite(em_b) or em_b < 0.0:
+                raise ValueError(f"invalid contact thermal_burst emission {c['id']}")
         contact_ids.add(c["id"])
 
     berth = data.get("berth")
@@ -189,6 +203,19 @@ def validate_manifest(data):
         raise ValueError("continuous_save must be boolean")
     if "unlimited_rcs" in data and not isinstance(data["unlimited_rcs"], bool):
         raise ValueError("unlimited_rcs must be boolean")
+    if "sensor_config" in data:
+        sc = data["sensor_config"]
+        if not isinstance(sc, dict):
+            raise ValueError("sensor_config must be a mapping")
+        for sk in (
+            "passive_range_m", "active_range_mult", "ping_range_mult", "bearing_range_mult",
+            "flare_detect_range_m", "flare_emission_threshold", "flare_cone_deg",
+        ):
+            if sk in sc and (type(sc[sk]) not in (int, float) or not math.isfinite(sc[sk]) or sc[sk] <= 0.0):
+                raise ValueError(f"invalid sensor_config {sk}")
+        for ik in ("flare_persist_ticks", "last_known_ttl_ticks"):
+            if ik in sc and (type(sc[ik]) is not int or sc[ik] <= 0):
+                raise ValueError(f"invalid sensor_config {ik}")
     if "theater_sector" in data and data["theater_sector"] not in VALID_THEATER_SECTORS:
         raise ValueError(f"invalid theater_sector {data['theater_sector']!r}")
     grav_ids = set()

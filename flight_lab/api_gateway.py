@@ -128,6 +128,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "datalink_allies", "target_id", "boresight_target_id", "boresight_aligned",
         "boresight_err_deg", "boresight_precision", "boresight_lead_pos_m",
         "boresight_tof_s", "target_subsystem", "nav_guidance", "cic_pins",
+        "thermal_flares", "sensor_coverage",
     ),
     "subsystems": (
         "tick", "revision", "ship_id", "subsystems", "active_patch", "spare_parts",

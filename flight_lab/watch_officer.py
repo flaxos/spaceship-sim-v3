@@ -71,7 +71,7 @@ class WatchOfficerRoster:
         best_tr = None
         best_dist = float("inf")
         for tid, tr in ship.tracks.items():
-            if not tr.get("hostile") or tr.get("lost"):
+            if not tr.get("hostile") or tr.get("lost") or tr.get("position_m") is None:
                 continue
             d = float(tr.get("range_m") or norm(sub(tuple(tr["position_m"]), ship.motion.position)))
             if d < best_dist:

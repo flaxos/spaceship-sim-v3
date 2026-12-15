@@ -35,6 +35,7 @@ var _camera: Camera3D
 var _cockpit_layer: CanvasLayer
 var _cockpit_vp_container: SubViewportContainer
 var _cockpit_vp: SubViewport
+var _cic_obscured := false
 var _cockpit_camera: Camera3D
 var _cockpit_env: WorldEnvironment
 var _cockpit_sun_light: DirectionalLight3D
@@ -404,6 +405,13 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		if _last_vfx_tick >= 0 and snap_tick < _last_vfx_tick:
 			clear_transient_fx()
 		_last_vfx_tick = snap_tick
+	if _cic_obscured:
+		if _cockpit_layer != null:
+			_cockpit_layer.visible = false
+		if _cockpit_vp != null:
+			_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		instruments.update_flight(pose, snapshot, local)
+		return
 	if not pose.is_empty():
 		_last_pose_position = pose.position
 		var hid := str(snapshot.get("hull_id", "lab_courier"))
@@ -477,16 +485,17 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 					_ship_rig.position = jitter - (pose.orientation * eye_g)
 
 		# Sync Layer 2 foreground Cockpit SubViewport (near=0.04m, far=20.0m) cleanly with exterior camera
+		var show_cockpit_fg := in_cockpit_cam and not _cic_obscured
 		if _cockpit_layer != null:
-			_cockpit_layer.visible = in_cockpit_cam
+			_cockpit_layer.visible = show_cockpit_fg
 		if _cockpit_vp != null:
-			_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if in_cockpit_cam else SubViewport.UPDATE_DISABLED
+			_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if show_cockpit_fg else SubViewport.UPDATE_DISABLED
 		if _cockpit_rig != null:
-			_cockpit_rig.visible = in_cockpit_cam
-			if in_cockpit_cam:
+			_cockpit_rig.visible = show_cockpit_fg
+			if show_cockpit_fg:
 				_cockpit_rig.quaternion = pose.orientation
 				_cockpit_rig.position = jitter
-		if _cockpit_camera != null and in_cockpit_cam:
+		if _cockpit_camera != null and show_cockpit_fg:
 			_cockpit_camera.quaternion = _camera.quaternion
 			_cockpit_camera.position = _camera.position
 
@@ -560,8 +569,19 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 	instruments.update_flight(pose, snapshot, local)
 
 
+func set_cic_obscured(obscured: bool) -> void:
+	_cic_obscured = obscured
+	visible = not obscured
+	if _cockpit_layer != null and obscured:
+		_cockpit_layer.visible = false
+	if _cockpit_vp != null and obscured:
+		_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if synthetic_wall != null and obscured:
+		synthetic_wall.visible = false
+
+
 func update_monitors(snapshot: Dictionary) -> void:
-	if snapshot.is_empty():
+	if _cic_obscured or snapshot.is_empty():
 		return
 	var hud_online: bool = snapshot.get("hud_bus_online", true)
 	var now_usec := Time.get_ticks_usec()
@@ -1192,7 +1212,7 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 	var idx := 0
 	for tid in tracks:
 		var tr: Dictionary = tracks[tid]
-		if tr.get("kind") in ["ship", "hostile", "salvage", "gate"] and not tr.get("lost", false):
+		if tr.get("kind") in ["ship", "hostile", "salvage", "gate"] and not tr.get("lost", false) and not bool(tr.get("bearing_only", false)) and tr.get("position_m") is Array:
 			if idx < _track_rigs.size():
 				var rig := _track_rigs[idx]
 				var p_raw: Array = tr.position_m
