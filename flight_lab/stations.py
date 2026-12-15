@@ -94,6 +94,8 @@ class StationManager:
             return None
         if required_seat in self.seats:
             return required_seat
+        if required_seat == "ops" and "helm" not in self.seats and "tactical" in self.seats:
+            return "tactical"
         return "helm"
 
     def resolve(self, tick, commands, disconnected=(), *, wall_expired=False, backlog=False,

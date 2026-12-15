@@ -141,6 +141,9 @@ var _station_btns: Dictionary = {}
 var _replay_edit: LineEdit
 var _multi_box: VBoxContainer
 var _scenario_list_box: VBoxContainer
+var _optional_box: VBoxContainer
+var _optional_toggle_btn: Button
+var _optional_expanded := false
 var _sandbox_box: VBoxContainer
 var _seed_edit: LineEdit
 var _main_content: MarginContainer
@@ -188,7 +191,7 @@ func _ready() -> void:
 
 	for pair in [
 		["CAMPAIGN", "campaign", "command_c2"], ["LIVING SANDBOX", "sandbox", "sector_gate"],
-		["SKIRMISH & DRILLS", "skirmish", "target_lock"], ["MULTIPLAYER", "multiplayer", "watch_officer"],
+		["TRAINING & COMBAT", "skirmish", "target_lock"], ["MULTIPLAYER", "multiplayer", "watch_officer"],
 	]:
 		var tkey := str(pair[1])
 		var tb := _mk_btn(str(pair[0]), func() -> void: select_tab(tkey), str(pair[2]))
@@ -591,6 +594,8 @@ func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha
 
 
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
+	if scenario_id == "tactical_lesson_01":
+		return "Tactical Lesson uses its assigned range vessel and instruments."
 	for drill in TACTICAL_DRILLS:
 		if drill[0] == scenario_id:
 			return "Operations drill uses its assigned ship and equipment."
@@ -662,6 +667,11 @@ func select_tab(tab: String) -> void:
 		(_tab_btns[tk] as Button).add_theme_color_override("font_color", Color("62f5a8") if tk == _active_tab else Color("d2dce9"))
 	for b in _scenario_btns:
 		b.queue_free()
+	for child in _scenario_list_box.get_children():
+		child.queue_free()
+	_optional_box = null
+	_optional_toggle_btn = null
+	_optional_expanded = false
 	_scenario_btns.clear()
 	_scenario_btn_map.clear()
 	_scenario_list_box.visible = _active_tab in ["campaign", "skirmish"]
@@ -673,17 +683,49 @@ func select_tab(tab: String) -> void:
 		_populate_list(CAMPAIGN_LIST)
 	elif _active_tab == "skirmish":
 		_selected_scenario = "shakedown_00"
-		var drills := SKIRMISH_LIST.duplicate()
-		for i in TACTICAL_DRILLS.size():
-			drills.insert(5 + i, TACTICAL_DRILLS[i])
-		_populate_list(drills)
+		var rec_hdr := Label.new()
+		rec_hdr.text = "RECOMMENDED PATH"
+		rec_hdr.add_theme_font_size_override("font_size", 11)
+		rec_hdr.add_theme_color_override("font_color", Color("62f5a8"))
+		_scenario_list_box.add_child(rec_hdr)
+		var recommended := [
+			["shakedown_00", "1. Flight Tutorial · Ship Shakedown (12 lessons)"],
+			["tactical_lesson_01", "2. Tactical Lesson · Sensors, Defences & Threat Watch"],
+			["knife_fight_01", "3. Knife Fight · Valkyrie Pass Missile & PDC Duel"],
+		]
+		_populate_list(recommended)
+		var opt_items := []
+		for it in SKIRMISH_LIST:
+			var sid := str(it[0])
+			if sid in ["shakedown_00", "knife_fight_01"]:
+				continue
+			opt_items.append([sid, "Optional · " + str(it[1])])
+		for d in TACTICAL_DRILLS:
+			opt_items.append([str(d[0]), "Optional · " + str(d[1])])
+		_optional_toggle_btn = _mk_btn("OPTIONAL & EXPERIMENTAL (%d) ▸" % opt_items.size(), func() -> void:
+			_optional_expanded = not _optional_expanded
+			if _optional_box != null:
+				_optional_box.visible = _optional_expanded
+			if _optional_toggle_btn != null:
+				_optional_toggle_btn.text = ("OPTIONAL & EXPERIMENTAL (%d) ▾" if _optional_expanded else "OPTIONAL & EXPERIMENTAL (%d) ▸") % opt_items.size()
+		)
+		_optional_toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		_optional_toggle_btn.add_theme_color_override("font_color", Color("8de4dd"))
+		_scenario_list_box.add_child(_optional_toggle_btn)
+		_optional_box = VBoxContainer.new()
+		_optional_box.visible = false
+		_optional_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_optional_box.add_theme_constant_override("separation", 4)
+		_scenario_list_box.add_child(_optional_box)
+		_populate_list(opt_items, _optional_box)
 	elif _active_tab == "sandbox":
 		_selected_scenario = "sector_sandbox_v2"
 	_refresh_summary()
 	_refresh_backdrop_ship()
 
 
-func _populate_list(items: Array) -> void:
+func _populate_list(items: Array, container: Control = null) -> void:
+	var target_box: Control = container if container != null else _scenario_list_box
 	for item in items:
 		var sid := str(item[0])
 		var lbl := str(item[1])
@@ -692,13 +734,18 @@ func _populate_list(items: Array) -> void:
 		)
 		b.set_meta("raw_label", lbl)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		_scenario_list_box.add_child(b)
+		target_box.add_child(b)
 		_scenario_btns.push_back(b)
 		_scenario_btn_map[sid] = b
 
 
 func select_scenario(sid: String) -> void:
 	_selected_scenario = sid
+	if _optional_box != null and _scenario_btn_map.has(sid) and _optional_box.is_ancestor_of(_scenario_btn_map[sid]):
+		_optional_expanded = true
+		_optional_box.visible = true
+		if _optional_toggle_btn != null:
+			_optional_toggle_btn.text = _optional_toggle_btn.text.replace("▸", "▾")
 	set_launch_status("", false)
 	_refresh_summary()
 	_refresh_backdrop_ship()
@@ -755,9 +802,11 @@ func _load_manifest_briefing(sid: String) -> String:
 func _briefing() -> String:
 	match _selected_scenario:
 		"shakedown_00":
-			return "Learn the ship one system at a time, from your first turn to docking at Ceres. Press Enter to take the helm after launch."
+			return "Learn the ship one system at a time, from your first turn to docking at Ceres. Press Enter to take the helm after launch. Training reserves keep RCS thrusters fed throughout this flight."
+		"tactical_lesson_01":
+			return "Dedicated Tactical station lesson on an automated range ship. Read the contact picture, pulse Active LIDAR to lock cold tracks, verify 40mm PDC ammunition and capacitor MJ, and counter a practice threat."
 		"knife_fight_01":
-			return "High-tempo missile duel and 40mm PDC knife-fight against Corsair Raider and Jackal Skiff at Valkyrie Relay. Acquire fire-control lock, launch 2x ripple salvos, time CM bursts, and cut down incoming salvos with PDC."
+			return "Your first combat test at Valkyrie Relay: a missile duel and 40mm PDC fight against Corsair Raider and Jackal Skiff. Read closing tracks and lock warnings early, choose your response, and coordinate defences, salvos, and fixed railgun."
 		"tutorial_01":
 			return "Try a short flight to a stationary beacon. Take the helm with Enter, then fly by hand or use approach assist."
 		"last_berth_01":

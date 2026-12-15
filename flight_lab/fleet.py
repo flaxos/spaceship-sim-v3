@@ -145,6 +145,7 @@ class ShipActor:
             physics_model=str(ship_cfg.get("physics_model", "expanse_v1" if raw_hull else "kinematic")),
             rcs_torque_nm=float(_h("rcs_torque_nm", 240.0)),
             max_safe_g=float(_h("max_safe_g", 1.5)),
+            unlimited_rcs=bool(ship_cfg.get("unlimited_rcs", manifest.get("unlimited_rcs", False))),
             reactor_max_mw=float(_h("reactor_max_mw", 10.0)),
             heatsink_max_k=float(_h("heatsink_max_k", 480.0)),
             radiator_area_m2=float(hull.get("radiator_area_m2", 18.0)) if hull else 18.0,
@@ -152,9 +153,9 @@ class ShipActor:
             jammer_mw=float(hull.get("jammer_mw", 1.2)) if hull else 1.2,
             pd_capacitor_mj=pd_cap_mj,
             pd_capacitor_max_mj=pd_cap_mj,
-            pd_ammo=pd_cap if hull else 24,
+            pd_ammo=min(pd_cap, int(ship_cfg.get("pd_ammo", pd_cap))) if hull else int(ship_cfg.get("pd_ammo", 24)),
             pd_ammo_cap=pd_cap,
-            cm_ammo=cm_cap if hull else 8,
+            cm_ammo=min(cm_cap, int(ship_cfg.get("cm_ammo", cm_cap))) if hull else int(ship_cfg.get("cm_ammo", 8)),
             cm_ammo_cap=cm_cap,
             spare_parts=min(spare_cap, int(ship_cfg.get("spare_parts", spare_cap))),
             spare_parts_cap=spare_cap,
@@ -243,7 +244,11 @@ class ShipActor:
         if self.alert_condition not in ("GREEN", "YELLOW", "RED"):
             self.alert_condition = "GREEN"
         self.dc_priority_deck = None
-        self.watch_officers = WatchOfficerRoster(self.pilot.enabled_seats)
+        self.watch_officers = WatchOfficerRoster(
+            self.pilot.enabled_seats,
+            salvo_hold_until_tick=int(ship_cfg.get("ai_salvo_hold_until_tick", 0)),
+            designate_hold_until_tick=int(ship_cfg.get("ai_designate_hold_until_tick", 0)),
+        )
         init_wo = ship_cfg.get("initial_watch_officers")
         if isinstance(init_wo, dict):
             for wo_seat, wo_doc in init_wo.items():
@@ -625,6 +630,14 @@ class ShipActor:
                             pretty_tid = str(self.fc_target_id or "target").replace("_", " ").title()
                             self.add_alert(tick, "INFO", "lock_acquired", f"Solid fire-control lock on {pretty_tid} — ECCM seeker ready")
                             events.append(self.event(tick, "lock_acquired", extra={"target_id": self.fc_target_id}))
+                            tgt_ship = world.ships.get(self.fc_target_id)
+                            if tgt_ship is not None and tgt_ship.faction != self.faction:
+                                src_lbl = self.ship_id.replace("_", " ").title()
+                                tgt_ship.add_alert(
+                                    tick, "WARNING", "threat_lock_acquired",
+                                    f"{src_lbl} acquired weapons lock on {tgt_ship.ship_id.replace('_', ' ').title()} — prepare defences or evade",
+                                )
+                                events.append(tgt_ship.event(tick, "threat_lock_acquired", extra={"source_id": self.ship_id}))
 
         # Drain staggered ripple salvo queue
         if self.salvo_queue:
@@ -933,6 +946,8 @@ class ShipActor:
 
     def apply_incoming_hit(self, tick, damage, *, targeted=False, preferred_subsystem=None, label="Salvo impact", events=()):
         """Apply physical damage to this ship's symmetric subsystems cleanly."""
+        self.watch_officers.salvo_hold_until_tick = 0
+        self.watch_officers.designate_hold_until_tick = 0
         self.player_hit_seq += 1
         hit_key, hit_node = self.subsystems.apply_hit(
             self.player_hit_seq, damage=damage, targeted=targeted, preferred_subsystem=preferred_subsystem,
@@ -2237,6 +2252,7 @@ class ShipActor:
             "omega_body": list(self.motion.omega_body),
             "main_fuel_kg": self.systems.main_fuel_kg,
             "rcs_fuel_kg": self.systems.rcs_fuel_kg,
+            "unlimited_rcs": bool(self.systems.unlimited_rcs),
             "drive_temp_k": self.systems.drive_temp_k,
             "heatsink_temp_k": self.systems.heatsink_temp_k,
             "thermal_trip": self.systems.thermal_trip,
@@ -2364,6 +2380,8 @@ class ShipActor:
         self.motion.omega_body = tuple(float(x) for x in data.get("omega_body", ZERO))
         self.systems.main_fuel_kg = float(data["main_fuel_kg"])
         self.systems.rcs_fuel_kg = float(data["rcs_fuel_kg"])
+        if "unlimited_rcs" in data:
+            self.systems.unlimited_rcs = bool(data["unlimited_rcs"])
         self.systems.drive_temp_k = float(data["drive_temp_k"])
         self.systems.heatsink_temp_k = float(data["heatsink_temp_k"])
         self.systems.thermal_trip = bool(data["thermal_trip"])

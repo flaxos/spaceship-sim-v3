@@ -9,8 +9,10 @@ VALID_WATCH_DOCTRINES = ("CONSERVATIVE", "AGGRESSIVE", "STEALTH")
 class WatchOfficerRoster:
     """Autonomous per-seat officer doctrine state machine executing solely via wire-equivalent intents."""
 
-    def __init__(self, enabled_seats=("helm",)):
+    def __init__(self, enabled_seats=("helm",), *, salvo_hold_until_tick: int = 0, designate_hold_until_tick: int = 0):
         self.enabled_seats = tuple(s for s in enabled_seats if s in VALID_WATCH_SEATS)
+        self.salvo_hold_until_tick = int(salvo_hold_until_tick or 0)
+        self.designate_hold_until_tick = int(designate_hold_until_tick or 0)
         self.officers = {
             seat: {
                 "enabled": False,
@@ -204,13 +206,16 @@ class WatchOfficerRoster:
                 return {"kind": "ops", "seat": "ops", "action": "set_pdc_mode", "params": {"mode": "BOTH"}, "summary": "pdc_both"}
             if incoming_close and ship.systems.cm_ammo > 0 and len(ship.salvos) > 0 and tick % 45 == 0:
                 return {"kind": "ops", "seat": "ops", "action": "launch_countermeasure", "params": {}, "summary": "deploy_cm"}
-            if hostile_id and (ship.policy.policy != "ENGAGE_AUTHORIZED" or ship.policy.target_id != hostile_id):
+            if tick >= self.designate_hold_until_tick and hostile_id and (ship.policy.policy != "ENGAGE_AUTHORIZED" or ship.policy.target_id != hostile_id):
                 return {"kind": "ops", "seat": "ops", "action": "set_policy", "params": {"policy": "ENGAGE_AUTHORIZED", "target_id": hostile_id}, "summary": f"engage_{hostile_id}"}
             if hostile_id:
                 tr_h = ship.tracks.get(hostile_id) or {}
-                if ship.fc_target_id != hostile_id or ship.fc_state in ("IDLE", "BROKEN"):
-                    if not tr_h.get("bearing_only"):
-                        return {"kind": "ops", "seat": "ops", "action": "designate", "params": {"target_id": hostile_id}, "summary": f"lock_{hostile_id}"}
+                if (
+                    tick >= self.designate_hold_until_tick
+                    and (ship.fc_target_id != hostile_id or ship.fc_state in ("IDLE", "BROKEN"))
+                    and not tr_h.get("bearing_only")
+                ):
+                    return {"kind": "ops", "seat": "ops", "action": "designate", "params": {"target_id": hostile_id}, "summary": f"lock_{hostile_id}"}
                 if (tr_h.get("jammed") or tr_h.get("lock_quality") != "LOCKED") and ship.sensors.ping_cooldown_ticks == 0 and ship.sensors.ping_active_ticks == 0 and ship.systems.pd_capacitor_mj >= 2.0:
                     return {"kind": "ops", "seat": "ops", "action": "sensor_ping", "params": {}, "summary": "lidar_ping"}
                 has_salvo_ammo = (
@@ -222,12 +227,13 @@ class WatchOfficerRoster:
                     or (ship.systems.torpedo_ammo > 0 and ship.policy.torpedo_cooldown_ticks == 0)
                 )
                 if (
-                    has_salvo_ammo
+                    tick >= self.salvo_hold_until_tick
+                    and has_salvo_ammo
                     and salvo_cd_ok
                     and not ship.salvo_queue
                     and hostile_dist <= 6500.0
                     and ship.systems.pd_capacitor_mj >= 2.5
-                    and tick % 240 == 0
+                    and tick % 360 == 0
                 ):
                     if ship.systems.ordnance_family == "rocket" and hostile_dist <= 2600.0:
                         return {"kind": "ops", "seat": "ops", "action": "launch_salvo", "params": {"target_id": hostile_id, "count": 2, "ordnance": "rocket", "require_lock": False}, "summary": f"rkt_salvo_{hostile_id}"}
@@ -290,11 +296,20 @@ class WatchOfficerRoster:
         return out
 
     def export_state(self) -> dict:
-        return {seat: dict(entry) for seat, entry in self.officers.items()}
+        out = {seat: dict(entry) for seat, entry in self.officers.items()}
+        out["_meta"] = {
+            "salvo_hold_until_tick": int(self.salvo_hold_until_tick),
+            "designate_hold_until_tick": int(self.designate_hold_until_tick),
+        }
+        return out
 
     def restore_state(self, data: dict) -> None:
         if not isinstance(data, dict):
             return
+        meta = data.get("_meta")
+        if isinstance(meta, dict):
+            self.salvo_hold_until_tick = int(meta.get("salvo_hold_until_tick", 0))
+            self.designate_hold_until_tick = int(meta.get("designate_hold_until_tick", 0))
         for seat, saved in data.items():
             if seat in self.officers and isinstance(saved, dict):
                 self.officers[seat]["enabled"] = bool(saved.get("enabled", False))

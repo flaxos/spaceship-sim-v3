@@ -850,6 +850,10 @@ class Simulation:
                 hit_rad = 40.0 if s.get("guided", False) else 35.0
                 if norm(sub(tuple(s["position_m"]), ship.motion.position)) <= hit_rad:
                     s["active"] = False
+                    if s.get("variant") == "training":
+                        ship.add_alert(self.tick, "INFO", "training_threat_missed", f"Training seeker {s['id']} passed without intercept (no damage)")
+                        events.append(ship.event(self.tick, "training_threat_missed", extra={"salvo_id": s["id"]}))
+                        continue
                     inc_dmg = float(s.get("damage", 0.45))
                     if ship.faction == "alpha":
                         inc_dmg *= float(self.balance.get("incoming_damage_scale", 1.0))

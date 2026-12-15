@@ -55,6 +55,8 @@ def _validate_ship_cfg(ship, label="ship"):
             raise ValueError(f"invalid {label} enabled_seats: {s_seats!r}")
     if "initial_hud_blackout" in ship and not isinstance(ship["initial_hud_blackout"], bool):
         raise ValueError(f"invalid {label} initial_hud_blackout")
+    if "unlimited_rcs" in ship and not isinstance(ship["unlimited_rcs"], bool):
+        raise ValueError(f"invalid {label} unlimited_rcs")
     if "initial_bank_b_status" in ship and str(ship["initial_bank_b_status"]).upper() not in ("NOMINAL", "DEGRADED", "OFFLINE", "DESTROYED"):
         raise ValueError(f"invalid {label} initial_bank_b_status")
     if "initial_main_fuel_kg" in ship:
@@ -75,7 +77,13 @@ def validate_manifest(data):
         raise ValueError("missing scenario key ship")
 
     seats = data["enabled_seats"]
-    if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
+    tactical_only = (
+        isinstance(data.get("objective"), dict)
+        and data["objective"].get("type") == "tactical_watch"
+        and data["objective"].get("watch") == "dedicated"
+        and "tactical" in seats
+    )
+    if not isinstance(seats, list) or ("helm" not in seats and not tactical_only) or not set(seats) <= VALID_SEATS:
         raise ValueError(f"invalid enabled_seats: {seats!r}")
 
     ships = data.get("ships")
@@ -179,6 +187,8 @@ def validate_manifest(data):
                     raise ValueError(f"campaign_mission condition references missing contact {cid!r}")
     if "continuous_save" in data and not isinstance(data["continuous_save"], bool):
         raise ValueError("continuous_save must be boolean")
+    if "unlimited_rcs" in data and not isinstance(data["unlimited_rcs"], bool):
+        raise ValueError("unlimited_rcs must be boolean")
     if "theater_sector" in data and data["theater_sector"] not in VALID_THEATER_SECTORS:
         raise ValueError(f"invalid theater_sector {data['theater_sector']!r}")
     grav_ids = set()

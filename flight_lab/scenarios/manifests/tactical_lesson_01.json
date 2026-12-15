@@ -1,0 +1,54 @@
+{
+  "scenario_id": "tactical_lesson_01",
+  "title": "Tactical Lesson · Sensors, Defences & Threat Watch",
+  "seed": 84,
+  "enabled_seats": [
+    "tactical"
+  ],
+  "continuous_save": true,
+  "ship": {
+    "id": "meridian",
+    "hull_id": "corvette_escort",
+    "physics_model": "expanse_v1",
+    "position_m": [0.0, 0.0, 0.0],
+    "velocity_mps": [8.0, 0.0, 0.0],
+    "q": [1.0, 0.0, 0.0, 0.0],
+    "sensor_mode": "PASSIVE",
+    "initial_policy": "DEFEND_POINT",
+    "initial_pdc_mode": "HOLD",
+    "alert_condition": "YELLOW"
+  },
+  "contacts": [
+    {
+      "id": "range_end",
+      "kind": "beacon",
+      "position_m": [6000.0, 0.0, 0.0],
+      "velocity_mps": [0.0, 0.0, 0.0],
+      "emission": 1.5
+    },
+    {
+      "id": "vesper_freighter",
+      "kind": "ship",
+      "position_m": [1450.0, 420.0, 40.0],
+      "velocity_mps": [8.0, 1.5, 0.0],
+      "emission": 1.8,
+      "iff_mode": "MERCHANT",
+      "iff_code": "VESPER-04"
+    },
+    {
+      "id": "drone_target_alpha",
+      "kind": "ship",
+      "position_m": [2180.0, -360.0, 90.0],
+      "velocity_mps": [8.0, 0.0, 0.0],
+      "emission": 0.42,
+      "iff_mode": "CUSTOM",
+      "iff_code": "RNG-TGT-A"
+    }
+  ],
+  "objective": {
+    "type": "tactical_watch",
+    "sprint": 84,
+    "watch": "dedicated",
+    "target_id": "drone_target_alpha"
+  }
+}

@@ -417,13 +417,17 @@ class ShakedownDirector:
         elif gid == "M0.8":
             beta = next((c for c in contacts if c["id"] == "buoy_beta"), None)
             if beta is not None:
-                dist_m, rel_spd, _ = ship.motion.relative(tuple(beta["position_m"]), tuple(beta.get("velocity_mps", ZERO)))
+                dist_m, rel_spd, rel_cls = ship.motion.relative(tuple(beta["position_m"]), tuple(beta.get("velocity_mps", ZERO)))
             else:
-                dist_m, rel_spd = 0.0, speed
+                dist_m, rel_spd, rel_cls = 0.0, speed, 0.0
             if dist_m <= 180.0 and rel_spd <= 2.0:
                 self._damp_ticks += 1
             else:
                 self._damp_ticks = 0
+                if ship.assist.mode == "GOTO_TARGET" and ship.assist.target_id and ship.assist.target_id != "buoy_beta":
+                    self.coaching = {"code": "WRONG_RENDEZVOUS_TARGET", "severity": "CAUTION", "text": "Approach assist is locked on the wrong contact. Press X to cancel, Tab to Buoy Beta, then G."}
+                elif dist_m > 180.0 and rel_cls < -2.0 and ship.assist.mode == "MANUAL":
+                    self.coaching = {"code": "BETA_OVERSHOOT", "severity": "INFO", "text": "Moving past Buoy Beta. Press G for approach assist or turn to the relative braking cue (cyan X)."}
             p_rng = 1.0 if dist_m <= 180.0 else max(0.0, 1.0 - (dist_m - 180.0) / 3000.0)
             p_vel = 1.0 if rel_spd <= 2.0 else max(0.0, 1.0 - (rel_spd - 2.0) / 40.0)
             self.progress = 0.6 * p_rng + 0.4 * p_vel

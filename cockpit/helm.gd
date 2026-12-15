@@ -93,6 +93,7 @@ var _station := "helm"
 var _token := ""
 var _target_ship := ""
 var _selected_target_id := ""
+var _last_shakedown_target_id := ""
 var _last_shipos_line := ""
 var _freelook_dragging := false
 
@@ -638,7 +639,13 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_usec()
 	if _link.online and not _buffer.latest.is_empty() and _buffer.stale(now) and not _stale:
 		_stale = true
-		_suspend("Telemetry stale")
+		if str(_buffer.latest.get("assist_mode", "MANUAL")) == "MANUAL":
+			_suspend("Telemetry stale")
+		else:
+			# Dead-man stale watchdog only cuts live manual thrust; leave active shipboard assist running.
+			_pilot.clear_demand()
+			_last_demand = {}
+			_trace("safety", {"reason": "Telemetry stale"})
 	_link.poll(now)
 	_apply_sortie_presentation()
 	_refresh(now)
@@ -1184,6 +1191,12 @@ func _on_device(id: int, connected: bool) -> void:
 func _on_hello(hello: Dictionary) -> void:
 	_seen_link = true
 	_tactical_epoch = ""
+	var en_v: Variant = hello.get("enabled_seats")
+	if en_v is Array and ("tactical" in (en_v as Array)) and not ("helm" in (en_v as Array)):
+		_station = "tactical"
+		if _tactical != null:
+			_tactical.visible = true
+		_layout_companion_panels()
 	_buffer.clear()
 	_displayed = {}
 	_wait_for_cut = false
@@ -1287,6 +1300,14 @@ func _on_snapshot(snapshot: Dictionary) -> void:
 				_tactical.focus_open.call_deferred()
 		elif not snapshot.has("tactical") and _station != "tactical" and _tactical.visible:
 			_tactical.visible = false
+	if snapshot.get("shakedown") is Dictionary:
+		var shk_tgt := str((snapshot["shakedown"] as Dictionary).get("target_id", ""))
+		if not shk_tgt.is_empty() and shk_tgt != _last_shakedown_target_id:
+			if _selected_target_id.is_empty() or _selected_target_id == _last_shakedown_target_id:
+				_set_selected_target(shk_tgt)
+			_last_shakedown_target_id = shk_tgt
+	else:
+		_last_shakedown_target_id = ""
 	if not snapshot.armed or snapshot.role != "pilot":
 		_wait_for_cut = false
 	if previous.get("role") != snapshot.role or (previous.get("armed", false) and not snapshot.armed):
@@ -2158,7 +2179,7 @@ func _poll_embedded_server() -> void:
 		_embedded_ready_path = ""
 		if dec is Dictionary and (dec as Dictionary).has("port"):
 			var d: Dictionary = dec
-			_station = "helm"
+			_station = "tactical" if str(_last_launch_cfg.get("scenario", "")) == "tactical_lesson_01" else "helm"
 			_seen_link = false
 			_stale = false
 			_buffer.clear()
@@ -2234,6 +2255,8 @@ func _active_target(fallback: String = "") -> String:
 		return _selected_target_id
 	if _ops != null and not _ops._selected_target.is_empty():
 		return _ops._selected_target
+	if not fallback.is_empty() and (fallback in avail or avail.is_empty()):
+		return fallback
 	if not avail.is_empty():
 		return str(avail[0])
 	return fallback

@@ -275,7 +275,7 @@ func _format_live_physics(gid: String, snap: Dictionary) -> String:
 		"M0.9":
 			return "T_drv = %.0f K · RAD = %s · COOL = %s" % [float(snap.get("drive_temp_k", 300.0)), "DEPLOYED" if bool(snap.get("radiator_deployed", true)) else "RETRACTED", str(snap.get("radiator_mode", "BALANCED"))]
 		"M0.10":
-			return "MODE = %s · IR = %.1f kW · PING = %dt" % [str(snap.get("sensor_mode", "PASSIVE")), float(snap.get("ir_signature_kw", 0.0)), int(snap.get("sensor_ping_ticks", 0))]
+			return "MODE = %s · IR = %.1f kW · PING = %.1fs" % [str(snap.get("sensor_mode", "PASSIVE")), float(snap.get("ir_signature_kw", 0.0)), float(snap.get("sensor_ping_ticks", 0)) / 60.0]
 		"M0.11":
 			var dm: Dictionary = snap.get("dock_metrics", {}) if snap.get("dock_metrics") is Dictionary else {}
 			return "LAT = %.2fm · ANG = %.1f° · STATE = %s" % [float(dm.get("lateral_m", 0.0)), float(dm.get("angle_deg", 0.0)), str(snap.get("dock_state", "FREE"))]

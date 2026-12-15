@@ -127,12 +127,14 @@ func _draw() -> void:
 	var y4 := y3 + row_h
 	var rf := float(_snap.get("rcs_fuel_kg", 0.0))
 	var rcap := maxf(1.0, float(_snap.get("rcs_fuel_cap_kg", 30.0)))
-	var r_frac := clampf(rf / rcap, 0.0, 1.0)
+	var unlim_rcs := bool(_snap.get("unlimited_rcs", false))
+	var r_frac := 1.0 if unlim_rcs else clampf(rf / rcap, 0.0, 1.0)
 	var stress := clampf(float(_snap.get("crew_stress", 0.0)), 0.0, 1.0)
 	var gloc := bool(_snap.get("g_loc_active", false))
 	var st_col := CORAL if (gloc or stress >= 0.75) else (AMBER if stress >= 0.45 else CYAN)
+	var rcs_hdr := "RCS UNLIM (TRAIN)" if unlim_rcs else ("RCS %.1f/%.0fkg" % [rf, rcap])
 	draw_string(_mono, Vector2(pad, y4 + 10.0), "RCS & CREW G", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, TEAL)
-	draw_string(_mono, Vector2(pad, y4 + 10.0), "RCS %.1f/%.0fkg · %s %.0f%%" % [rf, rcap, "G-LOC!" if gloc else "STRESS", stress * 100.0], HORIZONTAL_ALIGNMENT_RIGHT, bw, 9, st_col)
+	draw_string(_mono, Vector2(pad, y4 + 10.0), "%s · %s %.0f%%" % [rcs_hdr, "G-LOC!" if gloc else "STRESS", stress * 100.0], HORIZONTAL_ALIGNMENT_RIGHT, bw, 9, st_col)
 	var half_w := (bw - 8.0) * 0.5
 	draw_rect(Rect2(pad, y4 + 14.0, half_w, 10.0), BAR_BG, true)
 	draw_rect(Rect2(pad, y4 + 14.0, half_w * r_frac, 10.0), CYAN, true)

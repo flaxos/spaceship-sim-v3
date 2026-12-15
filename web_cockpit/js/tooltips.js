@@ -106,7 +106,7 @@ export const TELEMETRY_TIPS = {
     what: "Physical status of all 8 ship subsystems including Drive A/B, Reactor, Radiators, Sensors, PDC, RCS, and Hull Optics.",
     measures: "Component integrity (%) and operational state (NOMINAL / DEGRADED / OFFLINE / DESTROYED).",
     why: "Every combat hit degrades concrete ship capability—never abstract hull hit points.",
-    action: "Click any non-destroyed degraded subsystem to start a 90-tick underway field patch (up to 75%).",
+    action: "Click any non-destroyed degraded subsystem to start a 1.5-second underway field patch (up to 75%).",
     physics: "Mission-kill occurs when Reactor is destroyed or both Drives + PDC are offline/destroyed.",
   },
   master_cut: {
