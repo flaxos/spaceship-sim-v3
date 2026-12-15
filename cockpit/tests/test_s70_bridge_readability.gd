@@ -191,8 +191,9 @@ func run() -> void:
 	await process_frame
 	await process_frame
 	var cic_r: Rect2 = scene._cic_holotable.get_global_rect()
-	var dash_y_1280: float = 760.0 - float(load("res://theme/layout_rails.gd").dashboard_height_for(Vector2(1280.0, 760.0), str(hud.declutter_mode))) - 26.0
-	check(cic_r.end.y <= dash_y_1280 + 1.0, "Fullscreen CIC Holotable stays above bottom dashboard at 1280x760 (end_y=%.1f <= dash_y=%.1f)" % [cic_r.end.y, dash_y_1280])
+	check(cic_r.position.length() <= 1.0 and absf(cic_r.size.x - 1280.0) <= 1.0 and absf(cic_r.size.y - 760.0) <= 1.0,
+		"Full-screen CIC command seat spans full 1280x760 viewport cleanly (rect=%s)" % str(cic_r))
+	check(not scene._cic_dock.visible, "Full-screen CIC hides cockpit top dock cleanly")
 	check(not hud.hud_rects.has("assist_banner") and not hud.hud_rects.has("contact_detail"),
 		"Fullscreen CIC Holotable suppresses ghost HUD banners and CPA behind overlay")
 	check("Corsair 01" in scene._cic_holotable._tgt_hdr.text and "▶" in scene._cic_holotable._tgt_hdr.text,
