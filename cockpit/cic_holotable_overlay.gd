@@ -57,6 +57,10 @@ var _focus_banner: PanelContainer
 var _focus_banner_lbl: Label
 var _help_card: PanelContainer
 var _help_lbl: Label
+var _quick_ping_menu: PanelContainer
+var _quick_ping_hdr: Label
+var _quick_ping_btns: Dictionary = {}
+var _quick_ping_pick: Dictionary = {}
 var _bottom_strip: PanelContainer
 var _bottom_vbox: VBoxContainer
 var _bottom_row1: HBoxContainer
@@ -153,6 +157,7 @@ func _ready() -> void:
 	_exit_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_amber"))
 	_exit_btn.tooltip_text = "Return to cockpit view without changing seats or ship controls [\\ or Esc]"
 	_exit_btn.pressed.connect(func() -> void:
+		_close_quick_ping_menu()
 		visible = false
 		if holotable != null and holotable.has_method("clear_held_keys"):
 			holotable.clear_held_keys()
@@ -301,6 +306,7 @@ func _ready() -> void:
 	holotable = CicScene3D.new()
 	holotable.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	holotable.target_picked.connect(func(tid: String) -> void:
+		_close_quick_ping_menu()
 		_selected_target_id = tid
 		_selected_flare_id = ""
 		_selected_point_valid = false
@@ -309,20 +315,26 @@ func _ready() -> void:
 		_refresh_actions()
 	)
 	holotable.flare_picked.connect(func(fid: String) -> void:
+		_close_quick_ping_menu()
 		_selected_flare_id = fid
 		_selected_point_valid = false
 		_refresh_inspector()
 		_refresh_actions()
 	)
 	holotable.point_picked.connect(func(sim_p: Vector3) -> void:
+		_close_quick_ping_menu()
 		_selected_point_valid = true
 		_selected_point_sim = sim_p
 		_selected_flare_id = ""
 		_refresh_inspector()
 		_refresh_actions()
 	)
+	holotable.quick_ping_requested.connect(_open_quick_ping_menu)
 	holotable.focus_changed.connect(_on_focus_changed)
-	holotable.view_changed.connect(func(_v: String) -> void: _sync_bar_highlights())
+	holotable.view_changed.connect(func(_v: String) -> void:
+		_close_quick_ping_menu()
+		_sync_bar_highlights()
+	)
 	holotable.frame_changed.connect(func(_f: String) -> void: _sync_bar_highlights())
 	holotable.scale_bar_changed.connect(func(meters: float, px_w: float) -> void:
 		_scale_bar_px = px_w
@@ -370,6 +382,7 @@ func _ready() -> void:
 		+ "• Shift + Right-drag: Raise / lower altitude\n"
 		+ "• Wheel / + -: Smooth zoom\n"
 		+ "• Click: Inspect contact, flare, or point\n"
+		+ "• Right-click tap / P: Quick-ping menu (Threat / Waypoint / Focus)\n"
 		+ "• Double-click / F: Focus camera on selection\n"
 		+ "• R / Home: Recenter on own ship\n"
 		+ "• 1 / 2 / 3: Iso / Top / Side view snaps\n"
@@ -378,6 +391,37 @@ func _ready() -> void:
 	)
 	_help_card.add_child(_help_lbl)
 	_center_host.add_child(_help_card)
+
+	# Sprint 86: Floating 3D Quick-Ping Menu (Right-click tap or [P])
+	_quick_ping_menu = PanelContainer.new()
+	_quick_ping_menu.visible = false
+	_quick_ping_menu.custom_minimum_size = Vector2(210.0, 0.0)
+	_quick_ping_menu.add_theme_stylebox_override("panel", _make_solid_style(Color(0.018, 0.032, 0.062, 0.97), Color(0.36, 0.78, 0.94, 0.88), 1, 8))
+	var qpv := VBoxContainer.new()
+	qpv.add_theme_constant_override("separation", 4)
+	_quick_ping_menu.add_child(qpv)
+	_quick_ping_hdr = Label.new()
+	_quick_ping_hdr.text = "QUICK PING"
+	_quick_ping_hdr.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_quick_ping_hdr.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_cyan"))
+	qpv.add_child(_quick_ping_hdr)
+	for qp_def in [
+		["threat", "PING THREAT", "accent_amber"],
+		["waypoint", "MARK WAYPOINT", "accent_cyan"],
+		["brake", "RALLY / BRAKE PT", "accent_teal"],
+		["focus", "FOCUS CAMERA", "ink"],
+		["cancel", "CANCEL", "muted"],
+	]:
+		var qb := Button.new()
+		qb.text = str(qp_def[1])
+		qb.focus_mode = Control.FOCUS_NONE
+		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		qb.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, str(qp_def[2])))
+		var qk := str(qp_def[0])
+		qb.pressed.connect(func() -> void: _on_quick_ping_action(qk))
+		qpv.add_child(qb)
+		_quick_ping_btns[qk] = qb
+	_center_host.add_child(_quick_ping_menu)
 
 	# Bottom Floating Control Strip (Responsive: 1 sleek row on >=1520px, 2 zero-clip rows on 1280x760)
 	_bottom_strip = PanelContainer.new()
@@ -749,6 +793,133 @@ func _apply_type_scale(force: bool = false) -> void:
 		_lesson_guidance.add_theme_font_size_override("font_size", clampi(roundi(float(10 + (1 if wide else 0)) * sc), 10, 14))
 	if _help_lbl != null:
 		_help_lbl.add_theme_font_size_override("font_size", clampi(roundi(float(11 + (1 if wide else 0)) * sc), 10, 15))
+	if _quick_ping_hdr != null:
+		_quick_ping_hdr.add_theme_font_size_override("font_size", clampi(roundi(float(11 + (1 if wide else 0)) * sc), 10, 15))
+	for qk in _quick_ping_btns:
+		(_quick_ping_btns[qk] as Button).add_theme_font_size_override("font_size", clampi(roundi(float(11 + (1 if wide else 0)) * sc), 10, 15))
+
+
+func trigger_cic_event(ev: Dictionary) -> void:
+	if holotable != null and holotable.has_method("trigger_cic_event"):
+		holotable.trigger_cic_event(ev)
+
+
+func _close_quick_ping_menu() -> void:
+	if _quick_ping_menu != null:
+		_quick_ping_menu.visible = false
+	_quick_ping_pick = {}
+
+
+func _open_quick_ping_menu(screen_pos: Vector2, pick_info: Dictionary) -> void:
+	if _quick_ping_menu == null or _center_host == null:
+		return
+	_quick_ping_pick = pick_info.duplicate()
+	var kind := str(pick_info.get("kind", ""))
+	if kind == "target":
+		_quick_ping_hdr.text = "PING · %s" % ReadoutLabels.contact_name(pick_info.get("target_id", "")).to_upper()
+	elif kind == "flare":
+		_quick_ping_hdr.text = "PING · HEAT FLARE"
+	else:
+		_quick_ping_hdr.text = "PING · 3D SPACE"
+	var is_observer := _last_snapshot.has("held_seats") and _held_seats().is_empty()
+	for pk in ["threat", "waypoint", "brake"]:
+		var b: Button = _quick_ping_btns.get(pk)
+		if b != null:
+			b.disabled = is_observer
+			b.tooltip_text = "Claim a bridge seat to post shared crew pings" if is_observer else "Place a shared 3D crew ping visible to all stations"
+	var host_sz := _center_host.size
+	var menu_w := 215.0
+	var menu_h := 196.0
+	var px := clampf(screen_pos.x + 8.0, 10.0, maxf(10.0, host_sz.x - menu_w - 10.0))
+	var py := clampf(screen_pos.y + 8.0, 10.0, maxf(10.0, host_sz.y - menu_h - 56.0))
+	_quick_ping_menu.position = Vector2(px, py)
+	_quick_ping_menu.visible = true
+
+
+func _on_quick_ping_action(action_key: String) -> void:
+	var pick := _quick_ping_pick.duplicate()
+	_close_quick_ping_menu()
+	if action_key == "cancel":
+		return
+	var kind := str(pick.get("kind", ""))
+	if action_key == "focus":
+		if holotable == null:
+			return
+		if kind == "target" and not str(pick.get("target_id", "")).is_empty():
+			holotable.focus_contact(str(pick["target_id"]), false)
+		elif kind == "flare" and not str(pick.get("flare_id", "")).is_empty():
+			holotable.focus_flare(str(pick["flare_id"]), false)
+		elif kind == "point" and pick.get("position_m") is Vector3:
+			holotable.focus_point(pick["position_m"] as Vector3, false)
+		else:
+			holotable.focus_selected(false)
+		return
+	if _last_snapshot.has("held_seats") and _held_seats().is_empty():
+		return
+
+	var pin_kind := "THREAT" if action_key == "threat" else ("BRAKE" if action_key == "brake" else "WAYPOINT")
+	var pin_col := ExpanseTokens.color(palette_mode, "danger") if pin_kind == "THREAT" else (ExpanseTokens.color(palette_mode, "accent_amber") if pin_kind == "BRAKE" else ExpanseTokens.color(palette_mode, "accent_cyan"))
+	var payload: Dictionary = {"action": "add", "kind": pin_kind}
+	var fx_sim := Vector3.ZERO
+	var fx_valid := false
+	var fx_lbl := pin_kind
+
+	if kind == "target" and not str(pick.get("target_id", "")).is_empty():
+		var tid := str(pick["target_id"])
+		var tracks: Dictionary = _last_snapshot.get("tracks", {})
+		var tr: Dictionary = tracks.get(tid, {}) if tracks.has(tid) else {}
+		if not tr.is_empty() and not bool(tr.get("lost", false)) and not bool(tr.get("bearing_only", false)) and tr.get("position_m") is Array and (tr.position_m as Array).size() == 3:
+			var pa: Array = tr.position_m
+			fx_sim = Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+			fx_valid = true
+			payload["target_id"] = tid
+			payload["label"] = ReadoutLabels.contact_name(tid).to_upper()
+			fx_lbl = "PING · %s" % payload["label"]
+		elif bool(tr.get("has_last_known", false)) and tr.get("last_known_pos_m") is Array and (tr.last_known_pos_m as Array).size() == 3:
+			var lka: Array = tr.last_known_pos_m
+			fx_sim = Vector3(float(lka[0]), float(lka[1]), float(lka[2]))
+			fx_valid = true
+			payload["position_m"] = [fx_sim.x, fx_sim.y, fx_sim.z]
+			payload["label"] = "%s LK" % ReadoutLabels.contact_name(tid).to_upper()
+			fx_lbl = "PING · %s" % payload["label"]
+		elif bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
+			var bu: Array = tr.bearing_unit
+			var own_arr: Array = _last_snapshot.get("position_m", [0.0, 0.0, 0.0])
+			var own_v := Vector3(float(own_arr[0]), float(own_arr[1]), float(own_arr[2])) if own_arr.size() == 3 else Vector3.ZERO
+			var bdir := Vector3(float(bu[0]), float(bu[1]), float(bu[2])).normalized()
+			fx_sim = own_v + bdir * 4500.0
+			fx_valid = true
+			payload["position_m"] = [fx_sim.x, fx_sim.y, fx_sim.z]
+			payload["label"] = "BRG MARK"
+			fx_lbl = "PING · BEARING"
+	elif kind == "flare" and not str(pick.get("flare_id", "")).is_empty():
+		var fl := _find_flare(str(pick["flare_id"]))
+		var fbu: Variant = fl.get("bearing_unit")
+		if fbu is Array and (fbu as Array).size() == 3:
+			var own_arr: Array = _last_snapshot.get("position_m", [0.0, 0.0, 0.0])
+			var own_v := Vector3(float(own_arr[0]), float(own_arr[1]), float(own_arr[2])) if own_arr.size() == 3 else Vector3.ZERO
+			var bdir := Vector3(float(fbu[0]), float(fbu[1]), float(fbu[2])).normalized()
+			fx_sim = own_v + bdir * 5200.0
+			fx_valid = true
+			payload["position_m"] = [fx_sim.x, fx_sim.y, fx_sim.z]
+			payload["label"] = "FLARE BRG"
+			fx_lbl = "PING · FLARE"
+	elif kind == "point" and pick.get("position_m") is Vector3:
+		fx_sim = pick["position_m"] as Vector3
+		fx_valid = true
+		payload["position_m"] = [fx_sim.x, fx_sim.y, fx_sim.z]
+		payload["label"] = "BRAKE PT" if pin_kind == "BRAKE" else ("THREAT ZONE" if pin_kind == "THREAT" else "MARK")
+		fx_lbl = "PING · %s" % payload["label"]
+
+	if not fx_valid:
+		var own_arr2: Array = _last_snapshot.get("position_m", [0.0, 0.0, 0.0])
+		fx_sim = Vector3(float(own_arr2[0]), float(own_arr2[1]), float(own_arr2[2])) if own_arr2.size() == 3 else Vector3.ZERO
+		payload["position_m"] = [fx_sim.x, fx_sim.y, fx_sim.z]
+		payload["label"] = pin_kind
+
+	cic_pin_requested.emit(payload)
+	if holotable != null and holotable.has_method("spawn_ping_fx"):
+		holotable.spawn_ping_fx(fx_sim, pin_col, fx_lbl)
 
 
 func handle_cic_key(key_code: int, pressed: bool, shift: bool = false) -> bool:
@@ -759,6 +930,9 @@ func handle_cic_key(key_code: int, pressed: bool, shift: bool = false) -> bool:
 	var fo := get_viewport().gui_get_focus_owner() if get_viewport() != null else null
 	if fo is LineEdit or fo is TextEdit:
 		return false
+	if pressed and key_code == KEY_ESCAPE and _quick_ping_menu != null and _quick_ping_menu.visible:
+		_close_quick_ping_menu()
+		return true
 	if pressed and (key_code == KEY_H or (key_code == KEY_SLASH and shift) or key_code == KEY_QUESTION):
 		if _help_card != null:
 			_help_card.visible = not _help_card.visible
@@ -934,7 +1108,8 @@ func _refresh_top_ribbon() -> void:
 		var s_on := bool(_last_snapshot.get("sensors_online", true))
 		var ping_t := int(_last_snapshot.get("sensor_ping_ticks", 0))
 		var s_txt := "OFFLINE" if not s_on else ("LIDAR %.1fs" % (float(ping_t) / 60.0) if ping_t > 0 else smode)
-		var pdc_m := str(_last_snapshot.get("pdc_mode", "HOLD")).to_upper()
+		var pdc_d: Dictionary = _last_snapshot.get("pdc", {}) if _last_snapshot.get("pdc") is Dictionary else {}
+		var pdc_m := str(pdc_d.get("mode", _last_snapshot.get("pdc_mode", "HOLD"))).to_upper()
 		if get_viewport_rect().size.x < 1520.0:
 			var s_short := "OFF" if not s_on else ("LDR" if ping_t > 0 else ("ACT" if smode == "ACTIVE" else "PAS"))
 			var p_short := "INT" if pdc_m == "INTERCEPT" else ("HLD" if pdc_m == "HOLD" else pdc_m)
@@ -1412,7 +1587,8 @@ func _refresh_actions() -> void:
 	var ping_act := int(_last_snapshot.get("sensor_ping_ticks", 0))
 	var cap_mj := float(_last_snapshot.get("pd_capacitor_mj", 0.0))
 	var s_mode := str(_last_snapshot.get("sensor_mode", "PASSIVE")).to_upper()
-	var pdc_m := str(_last_snapshot.get("pdc_mode", "HOLD")).to_upper()
+	var pdc_d: Dictionary = _last_snapshot.get("pdc", {}) if _last_snapshot.get("pdc") is Dictionary else {}
+	var pdc_m := str(pdc_d.get("mode", _last_snapshot.get("pdc_mode", "HOLD"))).to_upper()
 	var cm_ammo := int(_last_snapshot.get("cm_ammo", 0))
 	var pd_ammo := int(_last_snapshot.get("pd_ammo", 0))
 	var ord_ammo := int(_last_snapshot.get("ordnance_ammo", _last_snapshot.get("torpedo_ammo", 0)))
@@ -1469,9 +1645,10 @@ func _trigger_station_action(akey: String) -> void:
 				ops_action_requested.emit("designate", {"target_id": _selected_target_id})
 		"pdc_mode":
 			if _can_tactical_ops():
-				var cur_p := str(_last_snapshot.get("pdc_mode", "HOLD")).to_upper()
+				var pdc_d2: Dictionary = _last_snapshot.get("pdc", {}) if _last_snapshot.get("pdc") is Dictionary else {}
+				var cur_p := str(pdc_d2.get("mode", _last_snapshot.get("pdc_mode", "HOLD"))).to_upper()
 				var nxt := "INTERCEPT" if cur_p == "HOLD" else ("BOTH" if cur_p == "INTERCEPT" else "HOLD")
-				ops_action_requested.emit("pdc_mode", {"mode": nxt})
+				ops_action_requested.emit("set_pdc_mode", {"mode": nxt})
 		"pdc_burst":
 			if _can_tactical_ops():
 				ops_action_requested.emit("pdc_burst", {})

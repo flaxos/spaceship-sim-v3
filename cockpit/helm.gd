@@ -791,6 +791,9 @@ func _input(event: InputEvent) -> void:
 			var cic_kev := event as InputEventKey
 			var cic_code := Pilot.event_key(cic_kev)
 			if cic_kev.pressed and not cic_kev.echo and cic_code in [KEY_ESCAPE, KEY_BACKSLASH]:
+				if cic_code == KEY_ESCAPE and _cic_holotable.handle_cic_key(KEY_ESCAPE, true, cic_kev.shift_pressed):
+					get_viewport().set_input_as_handled()
+					return
 				_toggle_holotable()
 				get_viewport().set_input_as_handled()
 				return
@@ -1258,6 +1261,8 @@ func _on_server_event(event: Dictionary) -> void:
 	var reason := str(event.get("reason", ""))
 	if _view != null and reason in ["railgun_fired", "rocket_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "pdc_strafe", "incoming_salvo", "salvo_impact", "sector_jumped"]:
 		_view.trigger_fx(reason)
+	if _cic_holotable != null and _cic_holotable.has_method("trigger_cic_event") and reason in ["railgun_fired", "missile_launched", "torpedo_launched", "pd_intercept", "escort_pd_intercept", "npc_pd_intercept", "cm_spoof", "target_subsystem_hit", "target_neutralized", "sensor_ping"]:
+		_cic_holotable.trigger_cic_event(event)
 	if reason == "sector_jumped":
 		_notify("TRANSIT -> %s" % str(event.get("to_sector", "")).to_upper(), 2_500_000)
 	elif reason == "loadout_installed":
