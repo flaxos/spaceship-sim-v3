@@ -1,4 +1,5 @@
 """Authoritative fixed-step simulation for Sprints 2-9 (single-ship and Horizon fleet Fog-of-War)."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import shlex
@@ -1327,6 +1328,8 @@ class Simulation:
         self.tick += 1
         env_events = []
         self._step_environment(env_events)
+        if self.operation is not None and not self.finished:
+            self.operation.check_deadline(self, self.ships[self.operation.active_ship])
         self._refresh_all_tracks()
 
         if isinstance(wall_expired, (set, list, tuple)):
@@ -2144,8 +2147,10 @@ class Simulation:
             epoch=epoch,
             solo_mode=solo_mode,
             join_token=join_token,
-            hull_id=data.get("hull_id") if not data.get("ships") else None,
-            loadout_id=data.get("loadout_id") if not data.get("ships") else None,
+            # Continuous saves also contain a ships table. The top-level
+            # primary hull override must be applied before restoring stores.
+            hull_id=data.get("hull_id"),
+            loadout_id=data.get("loadout_id"),
             comms_delay=bool(data.get("comms_delay", False)),
             comms_scale_mps=float(data.get("comms_scale_mps", 15000.0)),
             difficulty=data.get("difficulty", "spacer"),
@@ -2230,6 +2235,8 @@ class Simulation:
             if hasattr(sim.operation, "restore_world"):
                 sim.operation.restore_world(sim)
             sim.debrief = data.get("debrief")
+        # Keep the input so replay can perform restore-time transitions itself.
+        sim._trace_checkpoint_origin = (deepcopy(data), bool(resume_armed))
         return sim
 
     def snapshot_for(self, ship_id):

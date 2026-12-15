@@ -135,6 +135,88 @@ class IndustrialTests(WatchCase):
         self.assertEqual(self.sim.primary_ship.sector.credits, 46)
         self.assertEqual(self.sim.narrative.reputation["ceres_combine"], 1)
 
+    def test_valid_receipt_survives_expiry_but_late_delivery_never_pays(self):
+        for offset in (-1, 0, 1):
+            with self.subTest(expiry_minus_delivery=offset):
+                self.start("finders_keepers_01")
+                self.do("survey", "rescue", "permit", "approach", "pod")
+                self.sim.operation.expiry = self.sim.tick + 2 + offset
+                self.sim.step()
+                if offset > 0:
+                    self.act("south")
+                    self.sim.step()
+                    self.act("settle")
+                    self.assertEqual(self.sim.outcome, "PARTIAL")
+                    self.assertEqual(self.sim.primary_ship.sector.credits, 66)
+                    self.assertEqual(self.sim.primary_ship.systems.cargo_kg, 0)
+                else:
+                    events = self.act("south", denied="watch_complete")
+                    self.assertFalse(any(e["reason"] == "cargo_received" for e in events))
+                    self.assertEqual(self.sim.outcome, "EXPIRED")
+                    self.assertIsNone(self.sim.operation.last_receipt)
+                    self.assertEqual(self.sim.primary_ship.systems.cargo_kg, 80)
+                    self.assertEqual(self.sim.operation.item["location"], "hold")
+                    self.restore()
+                    self.send("claim", seat="tactical")
+                    self.act("settle", denied="watch_complete")
+                    self.assertEqual(self.sim.primary_ship.sector.credits, 0)
+
+    def test_expiry_during_collar_transfer_releases_moving_module(self):
+        self.start("finders_keepers_01")
+        self.do("survey", "rescue", "permit")
+        self.haul()
+        self.wait_until(lambda: self.sim.operation.berthing, 1200)
+        op = self.sim.operation
+        cargo = self.sim._find_contact(MODULE)
+        last_velocity = list(cargo["velocity_mps"])
+        self.assertLess(last_velocity[0], 0)
+        op.expiry = self.sim.tick + 1
+        self.sim.step()
+        self.assertEqual(self.sim.outcome, "EXPIRED")
+        self.assertFalse(op.berthing or op.captured or op.reeling)
+        self.assertEqual(op.results["custody"], "adrift")
+        self.assertIsNone(op.last_receipt)
+        self.assertEqual(cargo["velocity_mps"], last_velocity)
+        self.restore()
+        before = self.sim._find_contact(MODULE)["position_m"][0]
+        self.sim.step()
+        self.assertLess(self.sim._find_contact(MODULE)["position_m"][0], before)
+        self.assertEqual(self.sim.debrief["tactical"]["custody"], "adrift")
+
+    def test_all_five_roles_change_ships_then_settle_once(self):
+        self.start("after_silence_01")
+        roles = {"c": "command", "o": "ops", "h": "helm", "e": "engineering", "t": "tactical"}
+        for player, seat in roles.items():
+            if player != "t":
+                self.send("claim", player, seat=seat)
+        self.assertEqual(set(self.sim.primary_ship.pilot.seats.values()), set(roles))
+        for player, choice in (("c", "campaign"), ("o", "confirm"), ("e", "rotate"), ("o", "survey"),
+                               ("t", "rescue"), ("c", "permit"), ("c", "transfer")):
+            self.assertEqual(self.view["owner"], roles[player])
+            self.act(choice, player)
+        self.assertEqual(self.sim.operation.active_ship, TUG)
+        for player, seat in roles.items():
+            self.send("release", player, seat=seat)
+            self.send("select_ship", player, ship_id=TUG)
+            self.send("claim", player, seat=seat)
+        self.assertFalse(any(self.sim.primary_ship.pilot.seats.values()))
+        tug = self.sim.ships[TUG]
+        self.assertEqual(tug.pilot.seats, {role: player for player, role in roles.items()})
+        self.act("approach", "h")
+        self.act("tow", "e")
+        self.act("grapple", "e")
+        self.act("reel", "e")
+        self.wait_until(lambda: self.sim.operation.captured, 1200)
+        self.act("south", "h")
+        self.act("settle", "e", denied="wrong_seat")
+        paid = self.act("settle", "c")
+        self.assertEqual(sum(e["reason"] == "recovery_paid" for e in paid), 1)
+        self.act("settle", "c", denied="watch_complete")
+        self.assertEqual(self.sim.outcome, "RECOVERED")
+        self.assertEqual(self.sim.debrief["tactical"]["rescued"], 3)
+        self.assertEqual(tug.sector.credits, 255)
+        self.assertEqual(self.sim.primary_ship.sector.credits, 0)
+
     def test_escort_to_tug_across_checkpoint_and_mixed_roles(self):
         self.start("after_silence_01")
         self.send("claim", "c", seat="command")

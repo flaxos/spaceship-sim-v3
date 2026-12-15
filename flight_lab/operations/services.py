@@ -211,7 +211,9 @@ class QuietPassage(ServiceWatch):
             self.results["filed"] = action == "file"
             self.advance(world, "Exception filed." if action == "file" else "History submitted as recorded.")
         else:
-            self.verdict(world, action == "approve")
+            # This is a request against the submitted history. The simulation
+            # may still accept another ship event in this same tick.
+            self.results["requested_verdict"] = action
 
     def verdict(self, world, approved=False, expired=False):
         outcome = ("EXPIRED" if expired else "COMPLIANT" if not self.results["events"] else
@@ -221,6 +223,7 @@ class QuietPassage(ServiceWatch):
         self.finish(world, outcome, f"Inspector · {outcome.lower()}. Fee {fee} credits.")
 
     def update(self, world, ship, events):
+        decision = self.results.pop("requested_verdict", None)
         # The existing Ops service already owns any physical debit.
         if any(ev.get("reason") == "sensor_ping" and ev.get("ship_id") == ship.ship_id for ev in events):
             self.record(world.tick, "ship")
@@ -228,7 +231,12 @@ class QuietPassage(ServiceWatch):
             if self.index == 4:
                 self.index = 3
                 self.results["filed"] = False
+                self.note(world, "History changed. Engineering must review the new record.")
             self.serial += 1
+        elif decision:
+            self.verdict(world, decision == "approve")
+
+    def check_deadline(self, world, ship):
         if self.expiry and world.tick >= self.expiry:
             self.verdict(world, expired=True)
 
@@ -308,9 +316,8 @@ class BadReception(ServiceWatch):
             self.results["stores"] -= 1
         self.advance(world, f"DL-37 confirmed via {action}. Service returned.")
 
-    def update(self, world, ship, events):
+    def check_deadline(self, world, ship):
         if self.expiry and world.tick >= self.expiry:
-            self.pending = None
             self.results.update(support="ready", decision="expired")
             self.finish(world, "EXPIRED", "Review window closed. Return the outstanding duty to port.")
 

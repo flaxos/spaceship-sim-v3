@@ -710,6 +710,7 @@ func _process(_delta: float) -> void:
 		state["orbit_frame"] = _view.instruments.orbit_frame
 		var exercise: Dictionary = _buffer.latest.get("tactical", {})
 		state["tactical_step"] = exercise.get("step", 0)
+		state["tactical_stage"] = exercise.get("stage", "")
 		state["tactical_state"] = exercise.get("state", "")
 		state["tactical_serial"] = exercise.get("serial", -1)
 		state["tactical_panel_visible"] = _tactical.visible
@@ -1296,6 +1297,12 @@ func _next_action(now: int) -> String:
 		var held: Array = _buffer.latest.get("held_seats", [])
 		if _station in held:
 			return "%s SEAT ACTIVE · BACKSPACE RELEASE" % _station.to_upper()
+		if _station == "tactical":
+			if "tactical" not in _buffer.latest.get("enabled_seats", []):
+				return "TACTICAL SEAT UNAVAILABLE ON THIS SHIP"
+			if _tactical.manages_focus():
+				var claim_caption: String = _tactical.focused_claim_caption()
+				return ("ENTER · " + claim_caption.to_upper()) if not claim_caption.is_empty() else "USE THE TACTICAL PANEL TO CLAIM A WATCH"
 		var seat_owner: Variant = _buffer.latest.get("seat_owners", {}).get(_station)
 		return "ENTER TO CLAIM %s SEAT" % _station.to_upper() if seat_owner == null else "%s SEAT OCCUPIED" % _station.to_upper()
 	if not _is_pilot():

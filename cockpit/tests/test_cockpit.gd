@@ -424,6 +424,28 @@ func _test_tactical_panel() -> void:
 	_eng_node.update_state({})
 	_check(not _eng_node._thermal_tab_btn.visible and _eng_node._sys_body.visible,
 		"Engineering switches back to Systems on a fixture without a heat ledger")
+
+	var escort := snapshot.duplicate(true)
+	escort["tactical"] = {"sprint": 66, "state": "WAITING", "title": "After the Silence",
+		"stage": "Relief watch", "step": 7, "total": 12, "role": "tactical", "owner": "tactical", "serial": 1}
+	escort["enabled_seats"] = ["helm", "tactical"]
+	escort["held_seats"] = []
+	escort["seat_owners"] = {"tactical": null}
+	panel.update_state(escort)
+	panel._help_btn.grab_focus()
+	var tug := escort.duplicate(true)
+	tug["ship_id"] = "resolute"
+	tug["tactical"]["state"] = "ACTIVE"
+	tug["tactical"]["stage"] = "Berth survey"
+	tug["tactical"]["options"] = [["approach", "Confirm approach"]]
+	panel.update_state(tug)
+	await process_frame
+	_check(panel.focused_claim_caption() == "Claim Tactical", "Boarding Resolute replaces automatic Help focus with the new claim")
+	panel._help_btn.button_pressed = true
+	panel._help_btn.grab_focus()
+	panel.update_state(escort)
+	await process_frame
+	_check(panel._help_btn.has_focus(), "Boarding preserves focus when Help was opened intentionally")
 	panel.queue_free()
 
 

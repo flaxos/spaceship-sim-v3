@@ -1,6 +1,6 @@
 # Native cockpit usability pass
 
-This local pass starts from `b852b3e107afaf9f936bcbb2214d4ccfe2a97c0c` and is isolated from unrelated edits in the original checkout. It changes cockpit presentation in `project.godot`, `helm.gd` and `instruments.gd`, adds `tests/test_native_usability.gd`, and settles the headless window size before the existing cockpit suite creates controls. Prior work remains in the original checkout and is not included in this branch.
+This local pass starts from `b852b3e107afaf9f936bcbb2214d4ccfe2a97c0c` with existing intentional edits. It changes cockpit presentation in `project.godot`, `helm.gd` and `instruments.gd`, adds `tests/test_native_usability.gd`, and settles the headless window size before the existing cockpit suite creates controls. Prior Tactical focus and regression edits remain in place. No commit was created.
 
 ## Observed and changed
 
@@ -19,9 +19,9 @@ godot --headless --path cockpit --script res://tests/test_native_usability.gd
 godot --headless --path cockpit --script res://tests/test_cockpit.gd
 ```
 
-The focused test passed using the actual root viewport at both sizes. It checked tutorial defaults, one-action expansion, retained player choices, terminal overlap and restoration, and ordinary sortie defaults. The original pass's logs and viewport probe are under `build/native-usability/` in the original checkout.
+The focused test passed using the actual root viewport at both sizes. It checked tutorial defaults, one-action expansion, retained player choices, terminal overlap and restoration, and ordinary sortie defaults. Logs and viewport probe are under `build/native-usability/`.
 
-The cockpit suite passed after its headless startup was updated to settle at 1280×760 before creating controls. Native headless windows initially report 100×100. Creating the full cockpit at that size produced polygon errors, recorded in `cockpit.log`. The prior canvas configuration and a settled native viewport both ran without those errors. The original pass's final run is in `cockpit-final.log`.
+The cockpit suite passed after its headless startup was updated to settle at 1280×760 before creating controls. Native headless windows initially report 100×100. Creating the full cockpit at that size produced polygon errors, recorded in `cockpit.log`. The prior canvas configuration and a settled native viewport both ran without those errors. The final run is in `cockpit-final.log`.
 
 No display connection was available in this shell, so matched graphical captures, visual text readability, high-DPI/4K behavior and physical controls were not tested.
 

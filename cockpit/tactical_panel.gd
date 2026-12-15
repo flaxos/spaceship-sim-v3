@@ -241,6 +241,8 @@ func _build_map() -> void:
 
 
 func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
+	var boarded: bool = fresh and _snapshot.get("epoch") == snapshot.get("epoch") and \
+		_snapshot.get("session") == snapshot.get("session") and _snapshot.get("ship_id") != snapshot.get("ship_id")
 	_snapshot = snapshot
 	var tact: Variant = snapshot.get("tactical", {})
 	_view = tact if tact is Dictionary else {}
@@ -311,6 +313,8 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 	_feedback.text = _pending_text
 	_feedback.visible = not _pending_text.is_empty()
 	_sync_options(_view.get("options", []))
+	if boarded and available:
+		_focus_after_boarding.call_deferred()
 	if _restore_action_focus and _pending_seq == 0 and has_available_action():
 		_restore_action_focus = false
 		var focus := get_viewport().gui_get_focus_owner()
@@ -437,6 +441,20 @@ func focus_open() -> void:
 			(button as Button).grab_focus()
 			return
 	_help_btn.grab_focus()
+
+
+func _focus_after_boarding() -> void:
+	if monitor_only or not is_visible_in_tree() or _claim_btn.disabled:
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus == null or (focus == _help_btn and not _help_btn.button_pressed):
+		focus_open()
+
+
+func focused_claim_caption() -> String:
+	if _claim_btn != null and _claim_btn.has_focus() and not _claim_btn.disabled:
+		return _claim_btn.text
+	return ""
 
 
 func manages_focus() -> bool:

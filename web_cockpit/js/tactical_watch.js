@@ -103,6 +103,10 @@ export function createTacticalWatch(client, pageSeat, shell) {
   function activeSeat() {
     const owner = snapshot?.tactical?.owner;
     if (pageSeat === owner) return owner;
+    // Vacant support duties are temporarily covered by the lead. Let a
+    // specialist take that duty from the card and release it between turns.
+    if (!dedicated && snapshot?.enabled_seats?.includes(pageSeat) &&
+        (pageSeat === snapshot.tactical.role || ownsWatch(snapshot, pageSeat))) return pageSeat;
     if (dedicated && owner === "ops" && snapshot.tactical.role === "tactical") return "ops";
     if (dedicated && snapshot?.enabled_seats?.includes("tactical")) return "tactical";
     return null;
@@ -218,8 +222,10 @@ export function createTacticalWatch(client, pageSeat, shell) {
     const ownTurn = canAct();
     const busy = pending || task.serial === committedSerial;
     const claimScope = seat && scopedTo(client, seat);
+    const delegation = responsible !== requestedRole && requestedRole ?
+      ` · Covering ${requestedRole} until that watch is claimed` : "";
     setText(ownerInfo, !fresh ? "Actions resume when fresh telemetry arrives." :
-      `${responsible || "Crew"} ${ownTurn ? "· Your watch" : holder ? "· Held by another crew member" : "· Watch open"}${responsible !== requestedRole && requestedRole ? ` · ${requestedRole} duty` : ""}`);
+      `${responsible || "Crew"} ${ownTurn ? "· Your watch" : holder ? "· Held by another crew member" : "· Watch open"}${delegation}`);
     claimButton.hidden = !claimScope || Boolean(snapshot.seat_owners?.[seat]);
     claimButton.disabled = pending || !fresh;
     setText(claimButton, `Claim ${ROLE_NAMES[seat] || "watch"}`);

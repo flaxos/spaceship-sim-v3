@@ -317,17 +317,23 @@ class Recovery(Operation):
         self.move(world, "rig", "Line separated. Both bodies are drifting. Recheck range and speed.")
         events.append(ship.event(world.tick, "recovery_separated", extra={"state": ship.tether.state}))
 
-    def update(self, world, ship, events):
-        module = world._find_contact(MODULE)
-        line = ship.tether
+    def check_deadline(self, world, ship):
         if self.expiry and world.tick >= self.expiry:
             self.results.update(claim="expired", follow_up="Renew claim")
-            if line.target_id == MODULE:
-                line.detach()
+            if ship.tether.target_id == MODULE:
+                ship.tether.detach()
+                self.results["custody"] = "adrift"
+            if self.berthing:
+                # A collar in the process of receiving the module has not
+                # latched yet. Release its damping force with the permit.
+                self.berthing = False
                 self.results["custody"] = "adrift"
             self.reeling = False
             self.finish(world, "EXPIRED", "Recovery rights expired. No settlement made.")
-            return
+
+    def update(self, world, ship, events):
+        module = world._find_contact(MODULE)
+        line = ship.tether
         if self.stage == "rig" and line.target_id == MODULE:
             self._attached(world, ship, events)
             self.serial += 1

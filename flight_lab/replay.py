@@ -61,9 +61,24 @@ def replay(path, *, join_token=None, return_summary=False):
     version = first_snap.get("v", 1)
     token = join_token if join_token is not None else (_find_join_token(rows) if version >= 2 else None)
 
-    if version >= 2:
-        hid = first_snap.get("hull_id")
-        multi = len(first_snap.get("fleet_ids", ())) > 1
+    origin = rows[0].get("checkpoint_origin")
+    if origin is not None:
+        if version < 2 or not isinstance(origin, dict) or not isinstance(origin.get("checkpoint"), dict):
+            raise ValueError("invalid trace checkpoint origin")
+        checkpoint = origin["checkpoint"]
+        check(rows[0]["tick"], "checkpoint scenario", checkpoint.get("scenario_id"), first_snap["fixture"])
+        check(rows[0]["tick"], "checkpoint tick", int(checkpoint.get("tick", 0)), rows[0]["tick"] - 1)
+        if join_token is None:
+            if not origin.get("auth_required"):
+                token = None
+            elif token is None:
+                # Auth was required, but no credential was accepted in this segment.
+                token = object()
+        flight = Simulation.from_checkpoint(
+            checkpoint, epoch=first_snap["epoch"], solo_mode=first_snap.get("solo_mode", True),
+            join_token=token, resume_armed=bool(origin.get("resume_armed", False)),
+        )
+    elif version >= 2:
         flight = Simulation(
             scenario_id=first_snap["fixture"],
             epoch=first_snap["epoch"],
@@ -71,16 +86,16 @@ def replay(path, *, join_token=None, return_summary=False):
             seed=first_snap["seed"],
             solo_mode=first_snap.get("solo_mode", True),
             join_token=token,
-            hull_id=hid if (hid not in (None, "lab_ship") and not multi) else None,
+            hull_id=first_snap.get("hull_id"),
             loadout_id=rows[0].get("loadout_id"),
             comms_delay=bool(rows[0].get("comms_delay", False)),
             comms_scale_mps=float(rows[0].get("comms_scale_mps", 15000.0)),
             difficulty=first_snap.get("difficulty", "spacer"),
         )
-        if rows[0].get("defer_async_nl"):
-            flight.defer_async_nl = True
     else:
         flight = Flight(epoch=first_snap["epoch"], ceiling=first_snap["available"])
+    if version >= 2 and rows[0].get("defer_async_nl"):
+        flight.defer_async_nl = True
 
     peak_temp = first_snap.get("drive_temp_k", 0.0)
     min_fuel = first_snap.get("main_fuel_kg", first_snap.get("drive_s", 0.0))
