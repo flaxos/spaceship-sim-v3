@@ -19,6 +19,7 @@ signal seat_toggle_requested(seat: String, claim: bool)
 signal ops_requested(action: String, params: Dictionary)
 signal target_selected(target_id: String)
 signal sector_action_requested(req_type: String, params: Dictionary)
+signal salvo_count_changed(count: int)
 
 
 class _BoreGauge extends Control:
@@ -336,6 +337,7 @@ func _ready() -> void:
 		cbtn.pressed.connect(func() -> void:
 			_salvo_count = cv
 			_refresh_salvo_btns()
+			salvo_count_changed.emit(_salvo_count)
 		)
 		fc_row.add_child(cbtn)
 		_salvo_btns[cv] = cbtn
@@ -514,6 +516,11 @@ func cycle_target() -> String:
 func cycle_map_zoom() -> void:
 	if _map != null:
 		_map.cycle_zoom()
+
+
+func set_salvo_count(cnt: int) -> void:
+	_salvo_count = clampi(cnt, 1, 4)
+	_refresh_salvo_btns()
 
 
 func _refresh_salvo_btns() -> void:

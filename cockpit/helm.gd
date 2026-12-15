@@ -3,6 +3,7 @@ extends Node
 const Link = preload("res://local_link.gd")
 const SnapshotBuffer = preload("res://snapshot_buffer.gd")
 const Pilot = preload("res://pilot_input.gd")
+const CombatHotkeys = preload("res://combat_hotkeys.gd")
 const FlightView = preload("res://flight_view.gd")
 const ShipOSPanel = preload("res://shipos_panel.gd")
 const EngineeringPanel = preload("res://engineering_panel.gd")
@@ -32,6 +33,7 @@ const REFRESH_US := 50_000
 var _link := Link.new()
 var _buffer := SnapshotBuffer.new()
 var _pilot := Pilot.new()
+var _combat_hotkeys := CombatHotkeys.new()
 var _view: Node3D
 var _shipos: Control
 var _engineering: Control
@@ -174,6 +176,9 @@ func _ready() -> void:
 	)
 	_ops.sector_action_requested.connect(func(req_type: String, p: Dictionary) -> void:
 		_send(req_type, p, _key_id)
+	)
+	_ops.salvo_count_changed.connect(func(cnt: int) -> void:
+		_combat_hotkeys.set_salvo_count(cnt)
 	)
 	shipos_layer.add_child(_ops)
 
@@ -638,6 +643,9 @@ func _process(_delta: float) -> void:
 	_apply_sortie_presentation()
 	_refresh(now)
 	var active_tgt := _active_target("")
+	if _pilot.device_active and _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
+		for hbtn in _pilot.poll_button_presses():
+			_dispatch_combat_action(_combat_hotkeys.resolve_hotas_button(hbtn, _buffer.latest, active_tgt, _is_pilot(), now))
 	_view.selected_target_id = active_tgt
 	_view.instruments.selected_target_id = active_tgt
 	var pose_time := now
@@ -677,6 +685,8 @@ func _process(_delta: float) -> void:
 		"demand": _pilot.demand(),
 		"mapping": _pilot.mapping_label(),
 		"activity": _device_activity(),
+		"salvo_count": _combat_hotkeys.salvo_count,
+		"hotkey_flash_slot": _combat_hotkeys.active_flash_slot(now),
 	})
 	if _engineering != null and _engineering.visible and not _buffer.latest.is_empty():
 		_engineering.update_state(_buffer.latest, _link.online and not _stale)
@@ -753,7 +763,7 @@ func _input(event: InputEvent) -> void:
 			return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if mb.double_click and mb.pressed:
 				_view.freelook_yaw = 0.0
 				_view.freelook_pitch = 0.0
@@ -761,6 +771,15 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			_freelook_dragging = mb.pressed
+		elif mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE] and mb.pressed:
+			if _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
+				var mact := _combat_hotkeys.resolve_mouse_button(
+					mb.button_index, mb.pressed, mb.double_click, _is_pointer_over_ui(mb.position),
+					_buffer.latest, _active_target(""), _is_pilot(), Time.get_ticks_usec()
+				)
+				if _dispatch_combat_action(mact):
+					get_viewport().set_input_as_handled()
+					return
 	elif event is InputEventMouseMotion and _freelook_dragging and _view.camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
 		var mm := event as InputEventMouseMotion
 		_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * _view.freelook_sensitivity, -0.72, 0.72)
@@ -873,7 +892,7 @@ func _input(event: InputEvent) -> void:
 		if _shipos != null and _shipos.has_text_focus():
 			return
 		if raw_code == KEY_TAB and _link.version >= 2 and not _buffer.latest.is_empty():
-			var new_tgt := _cycle_target()
+			var new_tgt := _cycle_target(-1 if kev.shift_pressed else 1)
 			if not new_tgt.is_empty():
 				_notify("Selected · %s" % ReadoutLabels.text(new_tgt), 1_400_000)
 			get_viewport().set_input_as_handled()
@@ -936,6 +955,13 @@ func _input(event: InputEvent) -> void:
 			_sync_cic_panels()
 			_notify("ORIENTATION GHOST PiP: %s" % pmode_pip, 1_200_000)
 			return
+		if _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
+			var cact := _combat_hotkeys.resolve_key(
+				raw_code, kev.shift_pressed, _buffer.latest, _active_target(""), _is_pilot(), Time.get_ticks_usec()
+			)
+			if _dispatch_combat_action(cact):
+				get_viewport().set_input_as_handled()
+				return
 		if _link.version >= 2 and _focused and "ops" in _buffer.latest.get("held_seats", []):
 			if raw_code == KEY_M:
 				_send("ops", {"action": "launch_countermeasure", "params": {}}, _key_id)
@@ -2166,11 +2192,53 @@ func _active_target(fallback: String = "") -> String:
 	return fallback
 
 
-func _cycle_target() -> String:
+func _is_pointer_over_ui(pos: Vector2) -> bool:
+	if get_viewport() != null and get_viewport().gui_get_hovered_control() != null:
+		return true
+	for ctrl in [
+		_cic_dock, _cut_guard, _helm_nav, _helm_plot, _dock_scope, _orientation_pip,
+		_shakedown_bar, _ops, _engineering, _command, _tactical, _comms, _lobby,
+		_shipos, _calibration, _cic_holotable, _contextual_guide, _instrument_inspector,
+		_pause_menu, _main_menu, _replay_theatre,
+	]:
+		if ctrl != null and (ctrl as Control).visible and (ctrl as Control).get_global_rect().has_point(pos):
+			return true
+	return false
+
+
+func _dispatch_combat_action(act: Dictionary) -> bool:
+	if not bool(act.get("handled", false)):
+		return false
+	var toast := str(act.get("toast", ""))
+	if bool(act.get("denied", false)):
+		if not toast.is_empty():
+			_notify(toast, 1_400_000)
+		return true
+	var kind := str(act.get("kind", ""))
+	if kind == "wire":
+		if bool(act.get("auto_claim_ops", false)):
+			_key_id += 1
+			_send("claim", {"seat": "ops"}, _key_id)
+		_key_id += 1
+		_send(str(act.get("request", "")), act.get("demand", {}), _key_id)
+	elif kind == "salvo_size":
+		var cnt := int(act.get("salvo_count", _combat_hotkeys.salvo_count))
+		if _ops != null:
+			_ops.set_salvo_count(cnt)
+	elif kind == "cut":
+		_key_id += 1
+		_suspend("HOTAS Hard Cut", _key_id)
+	if not toast.is_empty():
+		_notify(toast, 1_200_000)
+	return true
+
+
+func _cycle_target(step: int = 1) -> String:
 	var avail := _available_targets()
 	if avail.is_empty():
 		return _selected_target_id
-	var idx := (avail.find(_selected_target_id) + 1) % avail.size()
+	var cur_idx := avail.find(_selected_target_id)
+	var idx := posmod((cur_idx if cur_idx >= 0 else 0) + step, avail.size())
 	_set_selected_target(str(avail[idx]))
 	return _selected_target_id
 
