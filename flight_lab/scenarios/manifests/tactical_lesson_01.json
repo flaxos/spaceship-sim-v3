@@ -1,11 +1,22 @@
 {
   "scenario_id": "tactical_lesson_01",
-  "title": "Tactical Lesson · Sensors, Defences & Threat Watch",
+  "title": "Tactical Lesson · CIC Picture, Sensors & Threat Watch",
   "seed": 84,
   "enabled_seats": [
     "tactical"
   ],
   "continuous_save": true,
+  "sensor_config": {
+    "passive_range_m": 4500.0,
+    "active_range_mult": 1.5,
+    "ping_range_mult": 2.8,
+    "bearing_range_mult": 2.5,
+    "flare_detect_range_m": 45000.0,
+    "flare_emission_threshold": 1.85,
+    "flare_persist_ticks": 1500,
+    "flare_cone_deg": 9.5,
+    "last_known_ttl_ticks": 3600
+  },
   "ship": {
     "id": "meridian",
     "hull_id": "corvette_escort",
@@ -29,6 +40,7 @@
     {
       "id": "vesper_freighter",
       "kind": "ship",
+      "hull_id": "heavy_tug",
       "position_m": [1450.0, 420.0, 40.0],
       "velocity_mps": [8.0, 1.5, 0.0],
       "emission": 1.8,
@@ -38,11 +50,38 @@
     {
       "id": "drone_target_alpha",
       "kind": "ship",
+      "hull_id": "kestrel_recon",
       "position_m": [2180.0, -360.0, 90.0],
       "velocity_mps": [8.0, 0.0, 0.0],
       "emission": 0.42,
       "iff_mode": "CUSTOM",
       "iff_code": "RNG-TGT-A"
+    },
+    {
+      "id": "shadow_probe_01",
+      "kind": "ship",
+      "hull_id": "kestrel_recon",
+      "position_m": [4950.0, -1420.0, -440.0],
+      "velocity_mps": [8.0, -6.0, 0.0],
+      "emission": 1.85,
+      "iff_mode": "FRIENDLY",
+      "iff_code": "PRB-SHDW-1"
+    },
+    {
+      "id": "belt_torch_01",
+      "kind": "ship",
+      "hull_id": "heavy_tug",
+      "position_m": [16500.0, 8800.0, 520.0],
+      "velocity_mps": [-12.0, -4.0, 0.0],
+      "emission": 0.35,
+      "anonymous_until_tracked": true,
+      "thermal_burst": {
+        "start_tick": 10,
+        "end_tick": 900,
+        "emission": 2.35
+      },
+      "iff_mode": "MERCHANT",
+      "iff_code": "TORCH-91"
     }
   ],
   "objective": {

@@ -136,6 +136,7 @@ class Simulation:
             "velocity_mps": [float(x) for x in c.get("velocity_mps", ZERO)],
             "mass_kg": float(c.get("mass_kg", 900.0)),
             "emission": float(c.get("emission", 1.0)),
+            "base_emission": float(c.get("base_emission", c.get("emission", 1.0))),
             "hostile": bool(c.get("hostile", False)),
             "forward_world": c.get("forward_world"),
             "up_world": c.get("up_world"),
@@ -149,9 +150,13 @@ class Simulation:
             "ai_cm_cooldown": 0,
             "ai_pd_cooldown": 0,
         }
-        for ek in ("dest_sector", "jump_radius_m", "orbit_parent", "orbit_radius_m", "orbit_phase_rad", "orbit_omega_rad_s", "orbit_inclination_rad"):
+        for ek in (
+            "dest_sector", "jump_radius_m", "orbit_parent", "orbit_radius_m",
+            "orbit_phase_rad", "orbit_omega_rad_s", "orbit_inclination_rad",
+            "iff_mode", "iff_code", "hull_id", "anonymous_until_tracked", "thermal_burst",
+        ):
             if ek in c:
-                item[ek] = c[ek]
+                item[ek] = dict(c[ek]) if isinstance(c[ek], dict) else c[ek]
         if c.get("hostile") or "subsystems" in c:
             item["subsystems"] = SubsystemSet(seed=self.seed + idx, initial=c.get("subsystems"))
         return item
@@ -417,11 +422,14 @@ class Simulation:
     def _refresh_tracks(self):
         self._refresh_all_tracks()
 
-    def _refresh_all_tracks(self):
+    def _refresh_all_tracks(self, events=None):
         all_ships = tuple(self.ships.values())
         s_scale = float(self.balance.get("sensor_range_scale", 1.0))
         for ship in all_ships:
-            ship.refresh_tracks(self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources, sensor_scale=s_scale)
+            ship.refresh_tracks(
+                self.tick, self.contacts, all_ships, self.countermeasures, self.gravity_sources,
+                sensor_scale=s_scale, events=events,
+            )
 
     @staticmethod
     def _kill_kind_for(hit_key):
@@ -731,6 +739,12 @@ class Simulation:
                 c["ai_cm_cooldown"] -= 1
             if c.get("ai_pd_cooldown", 0) > 0:
                 c["ai_pd_cooldown"] -= 1
+            tb = c.get("thermal_burst")
+            if isinstance(tb, dict):
+                if int(tb["start_tick"]) <= self.tick <= int(tb["end_tick"]):
+                    c["emission"] = float(tb.get("emission", 2.2))
+                else:
+                    c["emission"] = float(c.get("base_emission", 0.35))
 
             if c.get("orbit_parent"):
                 pass
@@ -1388,7 +1402,7 @@ class Simulation:
         self._step_environment(env_events)
         if self.operation is not None and not self.finished:
             self.operation.check_deadline(self, self.ships[self.operation.active_ship])
-        self._refresh_all_tracks()
+        self._refresh_all_tracks(env_events)
 
         if isinstance(wall_expired, (set, list, tuple)):
             wall_expired_ships = set(wall_expired)
@@ -2163,8 +2177,14 @@ class Simulation:
                     "velocity_mps": list(c["velocity_mps"]),
                     "mass_kg": float(c.get("mass_kg", 900.0)),
                     "emission": float(c.get("emission", 1.0)),
+                    "base_emission": float(c.get("base_emission", c.get("emission", 1.0))),
                     "gravity_bound": bool(c.get("gravity_bound", False)),
                     "hostile": bool(c.get("hostile", False)),
+                    **({"iff_mode": c["iff_mode"]} if "iff_mode" in c else {}),
+                    **({"iff_code": c["iff_code"]} if "iff_code" in c else {}),
+                    **({"hull_id": c["hull_id"]} if "hull_id" in c else {}),
+                    **({"anonymous_until_tracked": bool(c["anonymous_until_tracked"])} if c.get("anonymous_until_tracked") else {}),
+                    **({"thermal_burst": dict(c["thermal_burst"])} if isinstance(c.get("thermal_burst"), dict) else {}),
                     **({"forward_world": list(c["forward_world"])} if c.get("forward_world") is not None else {}),
                     **({"up_world": list(c["up_world"])} if c.get("up_world") is not None else {}),
                     **({"ai_profile": c.get("ai_profile")} if "ai_profile" in c else {}),
@@ -2253,6 +2273,17 @@ class Simulation:
                 live_c["hostile"] = bool(saved_c.get("hostile", False))
                 if "mass_kg" in saved_c:
                     live_c["mass_kg"] = float(saved_c["mass_kg"])
+                if "emission" in saved_c:
+                    live_c["emission"] = float(saved_c["emission"])
+                if "base_emission" in saved_c:
+                    live_c["base_emission"] = float(saved_c["base_emission"])
+                for ek in ("iff_mode", "iff_code", "hull_id"):
+                    if ek in saved_c:
+                        live_c[ek] = saved_c[ek]
+                if "anonymous_until_tracked" in saved_c:
+                    live_c["anonymous_until_tracked"] = bool(saved_c["anonymous_until_tracked"])
+                if isinstance(saved_c.get("thermal_burst"), dict):
+                    live_c["thermal_burst"] = dict(saved_c["thermal_burst"])
                 for ck in ("forward_world", "up_world"):
                     if ck in saved_c:
                         live_c[ck] = list(saved_c[ck])
