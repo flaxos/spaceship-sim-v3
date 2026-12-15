@@ -331,7 +331,7 @@ func _ready() -> void:
 	)
 	_cic_holotable.alert_ack_requested.connect(func() -> void:
 		if _link.online and not _stale:
-			_send("ack_alerts", {}, _key_id)
+			_send("alert_ack", {"target": "all"}, _key_id)
 	)
 	_cic_holotable.closed.connect(_on_cic_closed)
 	cic_layer.add_child(_cic_holotable)
@@ -407,8 +407,19 @@ func _ready() -> void:
 	_main_menu.launch_local_requested.connect(_start_embedded_server)
 	_main_menu.join_persistent_requested.connect(_enter_persistent_universe)
 	_main_menu.join_remote_requested.connect(func(cfg: Dictionary) -> void:
-		_link.host = str(cfg.get("host", "127.0.0.1"))
-		_link.port = int(cfg.get("port", 46000))
+		var r_host := str(cfg.get("host", "127.0.0.1")).strip_edges()
+		var r_port := int(cfg.get("port", 0))
+		if r_host.is_empty() or r_port not in range(1, 65536):
+			_main_menu.set_launch_status("Enter a valid server host and port (1-65535).", true)
+			return
+		_stop_embedded_server()
+		_buffer.clear()
+		_displayed = {}
+		_seen_link = false
+		_stale = false
+		_wait_for_cut = false
+		_link.host = r_host
+		_link.port = r_port
 		_token = str(cfg.get("token", ""))
 		_station = str(cfg.get("station", "helm"))
 		_tactical.visible = _station == "tactical"
@@ -845,12 +856,20 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if _cic_holotable != null and _cic_holotable.visible:
+		var in_pu: bool = bool(_pu_client != null and _pu_client.active) and not _link.online
 		if event is InputEventKey:
 			var cic_kev := event as InputEventKey
 			var cic_code := Pilot.event_key(cic_kev)
 			if cic_kev.pressed and not cic_kev.echo and cic_code in [KEY_ESCAPE, KEY_BACKSLASH]:
 				if cic_code == KEY_ESCAPE and _cic_holotable.handle_cic_key(KEY_ESCAPE, true, cic_kev.shift_pressed):
 					get_viewport().set_input_as_handled()
+					return
+				if in_pu:
+					if cic_code == KEY_ESCAPE and _pause_menu != null:
+						_pause_menu.visible = not _pause_menu.visible
+						get_viewport().set_input_as_handled()
+					elif cic_code == KEY_BACKSLASH:
+						get_viewport().set_input_as_handled()
 					return
 				_toggle_holotable()
 				get_viewport().set_input_as_handled()
@@ -901,6 +920,19 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		var ui_focus := get_viewport().gui_get_focus_owner()
+		var text_input_focus: bool = ui_focus is LineEdit or ui_focus is TextEdit
+		if text_input_focus:
+			if raw_code == KEY_ESCAPE:
+				if _shipos != null and _shipos.visible and _shipos.has_text_focus():
+					_shipos.toggle_open()
+				else:
+					ui_focus.release_focus()
+				get_viewport().set_input_as_handled()
+			elif raw_code == KEY_F1:
+				if _shipos != null:
+					_shipos.toggle_open()
+				get_viewport().set_input_as_handled()
+			return
 		var tac_focus: bool = _tactical != null and (_tactical.manages_focus() or ui_focus == _dock_btns.get("tac"))
 		var lobby_focus := _lobby != null and _lobby.visible and ui_focus != null and _lobby.is_ancestor_of(ui_focus)
 		var engineering_focus: bool = _engineering != null and _engineering.visible and ui_focus == _engineering._thermal_tab_btn
@@ -926,6 +958,10 @@ func _input(event: InputEvent) -> void:
 			return
 		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
 			_shipos.toggle_open()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F2 and kev.shift_pressed:
+			_switch_input()
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F2 and _link.version >= 2 and _comms != null:
@@ -2134,6 +2170,22 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 	_stop_embedded_server()  # Stops only temporary scenario host; NEVER touches detached persistent server!
 	if _link.online:
 		_link.disconnect_link()
+	_pilot.clear_demand()
+	_pilot._down.clear()
+	_last_demand = {}
+	_buffer.clear()
+	_displayed = {}
+	_seen_link = false
+	_stale = false
+	_wait_for_cut = false
+	if _view != null:
+		if _view.has_method("stop_all_audio"):
+			_view.stop_all_audio()
+		if _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(true)
+	for pnl in [_engineering, _ops, _command, _tactical, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _shakedown_bar, _contextual_guide, _replay_theatre]:
+		if pnl != null:
+			(pnl as Control).visible = false
 	if _main_menu != null:
 		_main_menu.visible = false
 	if _pause_menu != null:
@@ -2153,12 +2205,21 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 
 
 func _exit_persistent_to_menu() -> void:
+	if _pause_menu != null:
+		_pause_menu.visible = false
 	if _pu_client != null:
 		_pu_client.disconnect_from_server()
 	if _cic_holotable != null:
+		if _cic_holotable.holotable != null and _cic_holotable.holotable.has_method("clear_held_keys"):
+			_cic_holotable.holotable.clear_held_keys()
 		_cic_holotable.set_persistent_mode(false)
 		_cic_holotable.set_orbital_view_enabled(false)
 		_cic_holotable.visible = false
+	if _view != null:
+		if _view.has_method("stop_all_audio"):
+			_view.stop_all_audio()
+		if _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(false)
 	if _main_menu != null:
 		_main_menu.visible = true
 		_main_menu.select_tab("persistent")
@@ -2259,6 +2320,9 @@ func _restart_current_sortie() -> void:
 
 
 func _return_to_main_menu() -> void:
+	if _pu_client != null and _pu_client.active and not _link.online:
+		_exit_persistent_to_menu()
+		return
 	if _pause_menu != null:
 		_pause_menu.visible = false
 	_pilot.clear_demand()
@@ -2280,8 +2344,11 @@ func _return_to_main_menu() -> void:
 	for pnl in [_engineering, _ops, _command, _tactical, _comms, _lobby, _shipos, _calibration, _helm_nav, _helm_plot, _dock_scope, _cic_dock, _cic_holotable, _shakedown_bar, _contextual_guide, _replay_theatre]:
 		if pnl != null:
 			(pnl as Control).visible = false
-	if _view != null and _view.has_method("set_cic_obscured"):
-		_view.set_cic_obscured(false)
+	if _view != null:
+		if _view.has_method("stop_all_audio"):
+			_view.stop_all_audio()
+		if _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(false)
 	if _instrument_inspector != null:
 		_instrument_inspector.set_active(false)
 	if _main_menu != null:
@@ -2325,6 +2392,7 @@ func _start_embedded_server(cfg: Dictionary) -> void:
 		"--difficulty", str(cfg.get("difficulty", "spacer")),
 		"--seed", str(int(cfg.get("seed", 330))),
 		"--ready-file", rf,
+		"--parent-pid", str(OS.get_process_id()),
 	])
 	var hull_s := str(cfg.get("hull", "")).strip_edges()
 	if not hull_s.is_empty():

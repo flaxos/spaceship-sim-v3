@@ -408,6 +408,19 @@ func apply_tuning(deadzone: float, curve: float) -> void:
 	resolve_devices()
 
 
+func get_tuning() -> Dictionary:
+	for name in _profile:
+		if name == "buttons":
+			continue
+		var d: Variant = _profile[name]
+		if d is Dictionary and (d as Dictionary).has("deadzone"):
+			return {
+				"deadzone": float((d as Dictionary).get("deadzone", 0.05)),
+				"curve": float((d as Dictionary).get("curve", 1.0)),
+			}
+	return {"deadzone": 0.05, "curve": 1.0}
+
+
 func save_profile(path: String) -> bool:
 	if _profile.is_empty():
 		return false

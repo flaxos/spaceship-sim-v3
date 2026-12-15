@@ -266,6 +266,21 @@ func _sync_loop_player(p: AudioStreamPlayer, vol_db: float, active: bool, pitch:
 		p.stop()
 
 
+func stop_all_audio() -> void:
+	hull_hum_db = -60.0
+	suit_gain_db = -60.0
+	heartbeat_gain_db = -60.0
+	rwr_active = false
+	_prev_alert = "GREEN"
+	_prev_fc_state = "IDLE"
+	for p in [_hum_player, _suit_player, _heart_player, _radio_player, _combat_cue_player, _rwr_player]:
+		if p != null and (p as AudioStreamPlayer).playing:
+			(p as AudioStreamPlayer).stop()
+	for fp in _fx_players.values():
+		if fp is AudioStreamPlayer and (fp as AudioStreamPlayer).playing:
+			(fp as AudioStreamPlayer).stop()
+
+
 func trigger_fx(reason: String) -> void:
 	last_cue = reason
 	if reason in ["lock_acquired", "lock_broken", "cm_spoof", "lock_acquiring", "hit_confirm", "precision_hit", "ship_detonation"]:

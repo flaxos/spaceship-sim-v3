@@ -1137,3 +1137,30 @@ progress.fc-progress::-moz-progress-bar {
   .help-tip-btn { transition: none; }
   progress.fc-progress::-webkit-progress-value { transition: none; }
 }
+
+/* Native <dialog> modal scroll containment & accessible backdrops */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(2, 6, 14, 0.78);
+}
+
+/* Small-screen (<640px) responsive shell refinements */
+@media (max-width: 640px) {
+  .topbar {
+    position: static;
+    padding: 8px 10px;
+  }
+  .btn,
+  .station-nav a,
+  input,
+  select {
+    min-block-size: 36px;
+  }
+  .workspace {
+    padding: 10px;
+  }
+}

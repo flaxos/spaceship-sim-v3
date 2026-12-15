@@ -35,7 +35,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _canonical_json(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 class UniverseStore:
@@ -55,6 +55,8 @@ class UniverseStore:
         self._lock_fd: int | None = None
         self._conn: sqlite3.Connection | None = None
         self._outbox_seq = 0
+        self._before_save_hook: Callable[[UniverseRuntime], None] | None = None
+        self._persisted_event_ids: set[str] = set()
         self.generation = 1
         self._open()
 
@@ -79,7 +81,10 @@ class UniverseStore:
         self._lock_fd = fd
 
     def _open(self) -> None:
-        if not self.read_only:
+        if self.read_only:
+            if not self.db_path.exists():
+                raise FileNotFoundError(f"missing_universe_db:{self.db_path}")
+        else:
             self._check_disk_budget()
             self._acquire_writer_lock()
         try:
@@ -160,6 +165,8 @@ class UniverseStore:
         c_shut = int(runtime.clean_shutdown if clean_shutdown is None else bool(clean_shutdown))
         runtime.clean_shutdown = bool(c_shut)
 
+        if self._before_save_hook is not None:
+            self._before_save_hook(runtime)
         bundle = runtime.export_snapshot_bundle()
         bundle["generation"] = gen
         state_hash = runtime.canonical_state_hash()
@@ -318,7 +325,8 @@ class UniverseStore:
                     )
 
             # Persist applied/consumed event IDs & recent events
-            for eid in sorted(runtime.consumed_event_ids):
+            new_applied = sorted(set(runtime.consumed_event_ids) - self._persisted_event_ids)
+            for eid in new_applied:
                 self.conn.execute(
                     "INSERT OR IGNORE INTO applied_events(universe_id, event_id, applied_ns) VALUES(?,?,?)",
                     (uid, eid, int(runtime.clock.sim_time_ns)),
@@ -396,7 +404,24 @@ class UniverseStore:
                         now_utc,
                     ),
                 )
+                cnt_row = self.conn.execute(
+                    "SELECT COUNT(*) FROM checkpoints WHERE universe_id = ?", (uid,)
+                ).fetchone()
+                if cnt_row is not None and int(cnt_row[0]) > 64:
+                    self.conn.execute(
+                        """
+                        DELETE FROM checkpoints
+                        WHERE universe_id = ?
+                          AND checkpoint_id NOT IN (
+                            SELECT checkpoint_id FROM checkpoints
+                            WHERE universe_id = ?
+                            ORDER BY rowid DESC LIMIT 48
+                          )
+                        """,
+                        (uid, uid),
+                    )
             self.conn.execute("COMMIT")
+            self._persisted_event_ids.update(new_applied)
             return {
                 "universe_id": uid,
                 "generation": gen,
@@ -431,6 +456,7 @@ class UniverseStore:
             )
 
         # Verify every ship_state row's payload SHA-256 against silent DB corruption
+        verified_ships: dict[str, dict[str, Any]] = {}
         for srow in self.conn.execute(
             "SELECT ship_id, payload_json, payload_hash FROM ship_state WHERE universe_id = ?",
             (str(universe_id),),
@@ -440,6 +466,12 @@ class UniverseStore:
                 raise DatabaseQuarantineError(
                     f"ship_state_hash_mismatch:{srow['ship_id']}:actual={actual}!=stored={srow['payload_hash']}"
                 )
+            try:
+                srec = json.loads(str(srow["payload_json"]))
+                if isinstance(srec, dict):
+                    verified_ships[str(srow["ship_id"])] = srec
+            except Exception:
+                pass
 
         ckpt = self.conn.execute(
             """
@@ -462,6 +494,41 @@ class UniverseStore:
         if expected_catalogue_hash is not None and bundle.get("catalogue_hash") != expected_catalogue_hash:
             raise DatabaseQuarantineError("checkpoint_catalogue_hash_mismatch")
 
+        # Reconcile uncheckpointed atomic state committed via save_runtime(..., create_checkpoint=False)
+        if int(u_row["generation"]) == int(ckpt["generation"]) and (
+            int(u_row["sim_time_ns"]) > int(ckpt["sim_time_ns"])
+            or int(u_row["revision"]) > int(bundle.get("revision", 0))
+            or int(u_row["event_seq"]) > int(bundle.get("event_seq", 0))
+        ):
+            try:
+                u_cfg = json.loads(str(u_row["config_json"] or "{}"))
+                if isinstance(u_cfg, dict) and u_cfg:
+                    bundle["config"] = u_cfg
+                u_clk = json.loads(str(u_row["clock_phase_json"] or "{}"))
+                if isinstance(u_clk, dict) and u_clk:
+                    bundle["clock"] = u_clk
+                bundle["revision"] = int(u_row["revision"])
+                bundle["event_seq"] = int(u_row["event_seq"])
+                reg = bundle.get("registry")
+                if isinstance(reg, dict) and isinstance(reg.get("entities"), list) and verified_ships:
+                    merged_entities = []
+                    seen_eids: set[str] = set()
+                    for ent in reg["entities"]:
+                        eid = str(ent.get("entity_id", "")) if isinstance(ent, dict) else ""
+                        if eid in verified_ships:
+                            merged_entities.append(verified_ships[eid])
+                            seen_eids.add(eid)
+                        else:
+                            merged_entities.append(ent)
+                            if eid:
+                                seen_eids.add(eid)
+                    for sid, srec in sorted(verified_ships.items()):
+                        if sid not in seen_eids:
+                            merged_entities.append(srec)
+                    reg["entities"] = merged_entities
+            except Exception:
+                pass
+
         kwargs: dict[str, Any] = {}
         if monotonic_ns_fn is not None:
             kwargs["monotonic_ns_fn"] = monotonic_ns_fn
@@ -480,17 +547,27 @@ class UniverseStore:
                     rec.actor.pilot.seats[sname] = None
                 rec.actor.pilot.latch(rt.clock.tick_index, "server_restarted")
 
-        # Restore consumed event uniqueness set from durable table
+        # Restore consumed event uniqueness set & durable outbox cursor
+        self._persisted_event_ids.clear()
         for arow in self.conn.execute(
             "SELECT event_id FROM applied_events WHERE universe_id = ?", (str(universe_id),)
         ):
-            rt.consumed_event_ids.add(str(arow["event_id"]))
+            eid = str(arow["event_id"])
+            rt.consumed_event_ids.add(eid)
+            self._persisted_event_ids.add(eid)
+        ob_row = self.conn.execute(
+            "SELECT COALESCE(MAX(outbox_seq), 0) FROM outbox WHERE universe_id = ?",
+            (str(universe_id),),
+        ).fetchone()
+        self._outbox_seq = int(ob_row[0]) if ob_row else 0
 
         self.generation = int(u_row["generation"])
         if require_recovery_if_unclean and int(u_row["clean_shutdown"]) == 0:
             rt.lifecycle = "RECOVERY_REQUIRED"
-        elif str(u_row["lifecycle"]) in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED"):
+        elif str(u_row["lifecycle"]) in ("PAUSED", "RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED"):
             rt.lifecycle = str(u_row["lifecycle"])
+        elif rt.clock.paused:
+            rt.lifecycle = "PAUSED"
         else:
             rt.lifecycle = "READY"
         return rt
@@ -560,7 +637,11 @@ class UniverseStore:
                 ),
             )
             if outcome.get("event_seq"):
-                self._outbox_seq += 1
+                ob_row = self.conn.execute(
+                    "SELECT COALESCE(MAX(outbox_seq), 0) FROM outbox WHERE universe_id = ?",
+                    (uid,),
+                ).fetchone()
+                self._outbox_seq = max(self._outbox_seq, int(ob_row[0]) if ob_row else 0) + 1
                 self.conn.execute(
                     "INSERT INTO outbox(universe_id, outbox_seq, event_seq, topic, payload_json) VALUES(?,?,?,?,?)",
                     (uid, self._outbox_seq, int(outcome["event_seq"]), f"ship:{agg_id}", _canonical_json(outcome)),
@@ -579,17 +660,32 @@ class UniverseStore:
 
     def backup_to(self, dest_path: str | Path) -> dict[str, Any]:
         """Create a consistent SQLite online backup using SQLite's native Backup API."""
-        self._check_disk_budget()
         dst = Path(dest_path)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.exists():
-            dst.unlink()
-        dst_conn = sqlite3.connect(str(dst))
+        usage = shutil.disk_usage(dst.parent)
+        if usage.free < self.min_free_bytes:
+            raise StorageBudgetError(
+                f"insufficient_disk_headroom:free={usage.free}<min={self.min_free_bytes}"
+            )
+        tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        dst_conn = sqlite3.connect(str(tmp_dst))
         try:
             self.conn.backup(dst_conn)
             dst_conn.commit()
-        finally:
             dst_conn.close()
+            dst_conn = None
+            os.replace(tmp_dst, dst)
+        finally:
+            if dst_conn is not None:
+                try:
+                    dst_conn.close()
+                except Exception:
+                    pass
+            if tmp_dst.exists():
+                try:
+                    tmp_dst.unlink()
+                except Exception:
+                    pass
         return {
             "backup_path": str(dst),
             "size_bytes": dst.stat().st_size,

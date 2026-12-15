@@ -22,6 +22,7 @@ import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ import struct
 import sys
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .qr_svg import render_qr_svg
 from .shipos import parse_line as parse_shipos_line
@@ -60,6 +61,16 @@ MAX_WS_FRAME_BYTES = 64 * 1024
 MAX_WS_QUEUE = 24
 WS_WRITE_TIMEOUT_S = 1.5
 WS_AUTH_TIMEOUT_S = 5.0
+_STATUS_REASONS = {
+    200: "OK",
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    413: "Payload Too Large",
+    500: "Internal Server Error",
+    503: "Service Unavailable",
+}
 
 VALID_SCOPES = frozenset({
     "observer",
@@ -615,9 +626,9 @@ class WsClientSession:
         self.stalled = False
         self.needs_keyframe = False
 
-    def enqueue(self, payload: dict[str, Any], *, replaceable: bool = False) -> None:
+    def enqueue(self, payload: dict[str, Any], *, replaceable: bool = False) -> bool:
         if self.closed:
-            return
+            return False
         raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
         frame = encode_ws_frame(raw, opcode=0x1)
         if len(self.outbound) >= MAX_WS_QUEUE:
@@ -631,7 +642,7 @@ class WsClientSession:
                         break
                 else:
                     self.dropped_frames += 1
-                    return
+                    return False
             else:
                 # Shed one replaceable frame to make room for critical ack/event
                 for idx, (_data, is_rep) in enumerate(self.outbound):
@@ -644,9 +655,10 @@ class WsClientSession:
                     self.stalled = True
                     self.closed = True
                     self.wake_ev.set()
-                    return
+                    return False
         self.outbound.append((frame, replaceable))
         self.wake_ev.set()
+        return True
 
 
 def encode_ws_frame(payload: bytes, *, opcode: int = 0x1) -> bytes:
@@ -755,23 +767,29 @@ class ShipApiGateway:
         self.ship_events.setdefault(first_sid, deque(maxlen=64))
 
         fleet_ids = list(root_link.latest.get("fleet_ids") or [first_sid])
-        for sid in fleet_ids:
-            if sid not in self.telemetry_links:
-                link = SimWireLink(
-                    self.sim_host,
-                    self.sim_port,
-                    sim_token=self.sim_token,
-                    ship_id=sid,
-                    on_snapshot=self._on_ship_snapshot,
-                    on_event=self._on_ship_event,
-                    on_disconnect=self._on_telemetry_disconnect,
-                )
-                await link.connect()
-                self.telemetry_links[sid] = link
-                self.sim_online[sid] = True
-                if link.latest is not None:
-                    self.ship_snapshots[sid] = copy.deepcopy(link.latest)
-                self.ship_events.setdefault(sid, deque(maxlen=64))
+        try:
+            for sid in fleet_ids:
+                if sid not in self.telemetry_links:
+                    link = SimWireLink(
+                        self.sim_host,
+                        self.sim_port,
+                        sim_token=self.sim_token,
+                        ship_id=sid,
+                        on_snapshot=self._on_ship_snapshot,
+                        on_event=self._on_ship_event,
+                        on_disconnect=self._on_telemetry_disconnect,
+                    )
+                    await link.connect()
+                    self.telemetry_links[sid] = link
+                    self.sim_online[sid] = True
+                    if link.latest is not None:
+                        self.ship_snapshots[sid] = copy.deepcopy(link.latest)
+                    self.ship_events.setdefault(sid, deque(maxlen=64))
+        except Exception:
+            for l in list(self.telemetry_links.values()):
+                await l.close()
+            self.telemetry_links.clear()
+            raise
 
         self._server = await asyncio.start_server(self._handle_connection, self.web_bind, self.web_port)
         sock = self._server.sockets[0]
@@ -846,9 +864,10 @@ class ShipApiGateway:
             view["sim_online"] = self.sim_online.get(ship_id, True)
         return view
 
-    def _watch_scope(self, ship_id):
-        card = self.ship_snapshots[ship_id].get("tactical") or {}
-        return "seat:" + card.get("owner", "tactical")
+    def _watch_scope(self, ship_id: str) -> str:
+        card = (self.ship_snapshots.get(ship_id) or {}).get("tactical") or {}
+        owner = str(card.get("owner") or "tactical").strip().lower() or "tactical"
+        return "seat:" + owner
 
     def _on_ship_snapshot(self, snap: dict[str, Any]) -> None:
         sid = str(snap.get("ship_id", "lab_ship"))
@@ -1220,6 +1239,11 @@ class ShipApiGateway:
                     if not ws.token_rec.is_active():
                         ws.closed = True
                         ws.wake_ev.set()
+                        try:
+                            ws.writer.write(encode_ws_frame(struct.pack("!H", 4401) + b"expired", opcode=0x8))
+                            ws.writer.close()
+                        except Exception:
+                            pass
                         continue
                     # Reconcile slow-consumer delta drops with a lossless full keyframe once queue drains
                     if ws.needs_keyframe and len(ws.outbound) < max(4, MAX_WS_QUEUE // 2):
@@ -1246,8 +1270,7 @@ class ShipApiGateway:
                                 continue
                             prev_sec = sub.last_state.get(topic)
                             if prev_sec is None:
-                                sub.last_state[topic] = cur_sec
-                                ws.enqueue(
+                                if ws.enqueue(
                                     {
                                         "type": "telemetry",
                                         "mode": "full",
@@ -1259,12 +1282,12 @@ class ShipApiGateway:
                                         "data": cur_sec,
                                     },
                                     replaceable=False,
-                                )
+                                ):
+                                    sub.last_state[topic] = cur_sec
                             else:
                                 delta = diff_dict(prev_sec, cur_sec)
                                 if delta:
-                                    sub.last_state[topic] = cur_sec
-                                    ws.enqueue(
+                                    if ws.enqueue(
                                         {
                                             "type": "telemetry",
                                             "mode": "delta",
@@ -1276,7 +1299,10 @@ class ShipApiGateway:
                                             "changed": delta,
                                         },
                                         replaceable=True,
-                                    )
+                                    ):
+                                        sub.last_state[topic] = cur_sec
+                                    else:
+                                        ws.needs_keyframe = True
                 await asyncio.sleep(0.02)
         except asyncio.CancelledError:
             raise
@@ -1364,7 +1390,7 @@ class ShipApiGateway:
                     headers[k.strip().lower()] = v.strip()
 
             parsed_url = urlparse(target)
-            path = parsed_url.path
+            path = unquote(parsed_url.path)
             query = parse_qs(parsed_url.query)
 
             # WebSocket upgrade check
@@ -1672,7 +1698,7 @@ class ShipApiGateway:
                     await self._send_json(writer, 400, {"error": "empty_shipos_line"}, "Bad Request")
                     return
                 status, res = await self._execute_shipos(token_rec, ship_id, line)
-                await self._send_json(writer, status, res, "OK" if status == 200 else "Forbidden")
+                await self._send_json(writer, status, res, _STATUS_REASONS.get(status, "Error"))
                 return
 
             if method == "POST" and tail == ["phrase_draft"]:
@@ -1683,7 +1709,7 @@ class ShipApiGateway:
                     return
                 line = str(data.get("line", "")).strip()
                 status, res = await self._execute_ship_command(token_rec, ship_id, "phrase_draft", {"line": line})
-                await self._send_json(writer, status, res, "OK" if status == 200 else "Forbidden")
+                await self._send_json(writer, status, res, _STATUS_REASONS.get(status, "Error"))
                 return
 
             if method == "POST" and tail == ["phrase_confirm"]:
@@ -1692,9 +1718,18 @@ class ShipApiGateway:
                 except ValueError:
                     await self._send_json(writer, 400, {"error": "invalid_json"}, "Bad Request")
                     return
-                payload = {"draft_id": int(data.get("draft_id", 0)), "accept": bool(data.get("accept", False))}
+                raw_did = data.get("draft_id", 0)
+                if isinstance(raw_did, bool):
+                    await self._send_json(writer, 400, {"error": "invalid_draft_id"}, "Bad Request")
+                    return
+                try:
+                    did = int(raw_did)
+                except (TypeError, ValueError):
+                    await self._send_json(writer, 400, {"error": "invalid_draft_id"}, "Bad Request")
+                    return
+                payload = {"draft_id": did, "accept": bool(data.get("accept", False))}
                 status, res = await self._execute_ship_command(token_rec, ship_id, "phrase_confirm", payload)
-                await self._send_json(writer, status, res, "OK" if status == 200 else "Forbidden")
+                await self._send_json(writer, status, res, _STATUS_REASONS.get(status, "Error"))
                 return
 
             if method == "POST" and tail == ["actions"]:
@@ -1708,7 +1743,7 @@ class ShipApiGateway:
                     await self._send_json(writer, 400, {"error": "missing_action_type"}, "Bad Request")
                     return
                 status, res = await self._execute_ship_command(token_rec, ship_id, kind, data)
-                await self._send_json(writer, status, res, "OK" if status == 200 else "Forbidden")
+                await self._send_json(writer, status, res, _STATUS_REASONS.get(status, "Error"))
                 return
 
         await self._send_json(writer, 404, {"error": "not_found"}, "Not Found")
@@ -1816,14 +1851,14 @@ class ShipApiGateway:
             return
         if path in PAGE_ROUTES:
             fpath = WEB_ROOT / PAGE_ROUTES[path]
-        elif path.startswith("/icons/"):
-            rel = path[len("/icons/"):]
+        elif path.startswith(("/icons/", "/assets/icons/")):
+            rel = path[len("/assets/icons/"):] if path.startswith("/assets/icons/") else path[len("/icons/"):]
             fpath = (ICONS_DIR / rel).resolve()
             if not str(fpath).startswith(str(ICONS_DIR.resolve())):
                 await self._send_json(writer, 403, {"error": "forbidden_path"}, "Forbidden")
                 return
-        elif path.startswith("/fonts/"):
-            rel = path[len("/fonts/"):]
+        elif path.startswith(("/fonts/", "/assets/fonts/")):
+            rel = path[len("/assets/fonts/"):] if path.startswith("/assets/fonts/") else path[len("/fonts/"):]
             fpath = (FONTS_DIR / rel).resolve()
             if not str(fpath).startswith(str(FONTS_DIR.resolve())):
                 await self._send_json(writer, 403, {"error": "forbidden_path"}, "Forbidden")
@@ -2039,7 +2074,18 @@ class ShipApiGateway:
                 if not valid_topics:
                     session.enqueue({"type": "error", "code": "invalid_topics"}, replaceable=False)
                     continue
-                req_hz = float(msg.get("hz", 15.0))
+                raw_hz = msg.get("hz", 15.0)
+                if isinstance(raw_hz, bool):
+                    session.enqueue({"type": "error", "code": "invalid_hz"}, replaceable=False)
+                    continue
+                try:
+                    req_hz = float(raw_hz)
+                except (TypeError, ValueError):
+                    session.enqueue({"type": "error", "code": "invalid_hz"}, replaceable=False)
+                    continue
+                if not math.isfinite(req_hz):
+                    session.enqueue({"type": "error", "code": "invalid_hz"}, replaceable=False)
+                    continue
                 hz = max(1.0, min(session.token_rec.rate_limit_hz, min(30.0, req_hz)))
                 session.subs[ship_id] = WsSubscription(ship_id=ship_id, topics=valid_topics, hz=hz)
                 session.enqueue(

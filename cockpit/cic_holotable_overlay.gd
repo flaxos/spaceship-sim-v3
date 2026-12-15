@@ -832,6 +832,8 @@ func set_palette_mode(mode: String) -> void:
 		holotable.set_palette_mode(palette_mode)
 	if _spotlight != null and _spotlight.has_method("set_palette_mode"):
 		_spotlight.set_palette_mode(palette_mode)
+	if orbital_panel != null and orbital_panel.has_method("set_palette_mode"):
+		orbital_panel.set_palette_mode(palette_mode)
 	_sync_bar_highlights()
 	_refresh_inspector()
 
@@ -844,6 +846,8 @@ func set_ui_scale(scale_val: float) -> void:
 		holotable.set_ui_scale(ui_font_scale)
 	if _spotlight != null and _spotlight.has_method("set_ui_scale"):
 		_spotlight.set_ui_scale(ui_font_scale)
+	if orbital_panel != null and orbital_panel.has_method("apply_scale"):
+		orbital_panel.apply_scale(ui_font_scale)
 	_apply_type_scale(true)
 
 
@@ -1137,6 +1141,8 @@ func handle_cic_key(key_code: int, pressed: bool, shift: bool = false) -> bool:
 		return false
 	var fo := get_viewport().gui_get_focus_owner() if get_viewport() != null else null
 	if fo is LineEdit or fo is TextEdit:
+		return false
+	if _orbital_view_active or (orbital_panel != null and orbital_panel.visible):
 		return false
 	if pressed and key_code == KEY_ESCAPE and _quick_ping_menu != null and _quick_ping_menu.visible:
 		_close_quick_ping_menu()

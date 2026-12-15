@@ -87,10 +87,22 @@ func _ready() -> void:
 		closed.emit()
 	))
 
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 480)
+	scroll.focus_mode = Control.FOCUS_NONE
+	vbox.add_child(scroll)
+
+	var body_v := VBoxContainer.new()
+	body_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_v.add_theme_constant_override("separation", 7)
+	scroll.add_child(body_v)
+
 	# Display mode
 	var dm_r := HBoxContainer.new()
 	dm_r.add_theme_constant_override("separation", 6)
-	vbox.add_child(dm_r)
+	body_v.add_child(dm_r)
 	var dmlbl := Label.new()
 	dmlbl.text = "DISPLAY MODE:"
 	dmlbl.custom_minimum_size = Vector2(180, 0)
@@ -104,7 +116,7 @@ func _ready() -> void:
 	# Window resolution
 	var res_r := HBoxContainer.new()
 	res_r.add_theme_constant_override("separation", 6)
-	vbox.add_child(res_r)
+	body_v.add_child(res_r)
 	var rlbl := Label.new()
 	rlbl.text = "WINDOW RESOLUTION:"
 	rlbl.custom_minimum_size = Vector2(180, 0)
@@ -118,11 +130,11 @@ func _ready() -> void:
 	_disp_status_lbl = Label.new()
 	_disp_status_lbl.add_theme_font_size_override("font_size", 10)
 	_disp_status_lbl.add_theme_color_override("font_color", Color("a8b6cf"))
-	vbox.add_child(_disp_status_lbl)
+	body_v.add_child(_disp_status_lbl)
 
 	# Graphics tier
 	var gfx_r := HBoxContainer.new()
-	vbox.add_child(gfx_r)
+	body_v.add_child(gfx_r)
 	var glbl := Label.new()
 	glbl.text = "RENDERING TIER:"
 	glbl.custom_minimum_size = Vector2(180, 0)
@@ -139,7 +151,7 @@ func _ready() -> void:
 	# Colorblind palette
 	var pal_r := HBoxContainer.new()
 	pal_r.add_theme_constant_override("separation", 6)
-	vbox.add_child(pal_r)
+	body_v.add_child(pal_r)
 	var plbl := Label.new()
 	plbl.text = "HUD COLOR PALETTE:"
 	plbl.custom_minimum_size = Vector2(180, 0)
@@ -153,7 +165,7 @@ func _ready() -> void:
 	# UI Scale
 	var sc_r := HBoxContainer.new()
 	sc_r.add_theme_constant_override("separation", 6)
-	vbox.add_child(sc_r)
+	body_v.add_child(sc_r)
 	var slbl := Label.new()
 	slbl.text = "HUD FONT SCALE:"
 	slbl.custom_minimum_size = Vector2(180, 0)
@@ -168,7 +180,7 @@ func _ready() -> void:
 	# Mouse freelook & onboarding tips
 	var fl_r := HBoxContainer.new()
 	fl_r.add_theme_constant_override("separation", 8)
-	vbox.add_child(fl_r)
+	body_v.add_child(fl_r)
 	_sens_lbl = Label.new()
 	_sens_lbl.custom_minimum_size = Vector2(210, 0)
 	fl_r.add_child(_sens_lbl)
@@ -194,17 +206,17 @@ func _ready() -> void:
 	)
 	fl_r.add_child(_radio_btn)
 
-	vbox.add_child(HSeparator.new())
+	body_v.add_child(HSeparator.new())
 	var a_hdr := Label.new()
 	a_hdr.text = "5-BUS SPATIAL AUDIO MIXER (0% – 150%)"
 	a_hdr.add_theme_color_override("font_color", Color("ffb275"))
-	vbox.add_child(a_hdr)
+	body_v.add_child(a_hdr)
 
 	for bname in AUDIO_BUSES:
 		var bn := str(bname)
 		var ar := HBoxContainer.new()
 		ar.add_theme_constant_override("separation", 8)
-		vbox.add_child(ar)
+		body_v.add_child(ar)
 		var al := Label.new()
 		al.custom_minimum_size = Vector2(240, 0)
 		ar.add_child(al)
@@ -370,6 +382,11 @@ func _refresh_ui() -> void:
 	config["display_mode"] = _normalize_display_mode(str(config.get("display_mode", "WINDOWED")))
 	config["window_resolution"] = _normalize_resolution(str(config.get("window_resolution", "1920x1080")))
 	config["graphics_tier"] = _normalize_tier(str(config.get("graphics_tier", "high")))
+	var pmode := str(config.get("palette_mode", "DEFAULT"))
+	var uscale := clampf(float(config.get("ui_font_scale", 1.0)), 0.85, 1.45)
+	theme = ExpanseTheme.build_theme(pmode, uscale)
+	if _card != null:
+		ExpanseTheme.apply_glass_panel(_card, "border_focus", pmode, 14, 2)
 
 	for dm in _disp_mode_btns:
 		(_disp_mode_btns[dm] as Button).add_theme_color_override("font_color", Color("62f5a8") if dm == config["display_mode"] else Color("c8d3e6"))

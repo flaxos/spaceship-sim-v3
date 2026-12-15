@@ -17,6 +17,25 @@ let curJammer = false;
 let salvoCount = 2;
 let curFcState = "IDLE";
 let curFcTarget = "";
+let lastTurretSig = "";
+let lastThreatSig = "";
+let lastPinSig = "";
+let lastRosterSig = "";
+let lastDetailSig = "";
+
+async function opsDirectAction(kind, payload, desc) {
+  const res = await client.sendAction(kind, payload);
+  if (res?.ok && (!res.ack || res.ack.status === "accepted")) {
+    opsFeedbackEl.className = "term-line ok";
+    opsFeedbackEl.textContent = `Confirmed: ${desc}`;
+  } else {
+    const why = reasonLabel(res?.ack?.reason || res?.error || "denied");
+    opsFeedbackEl.className = "term-line err";
+    opsFeedbackEl.textContent = `Rejected (${desc}): ${why}`;
+    shell.showToast(`${desc}: ${why}`, "err");
+  }
+  return res;
+}
 
 function wireToolbarRoving(toolbar) {
   if ("focusGroup" in HTMLElement.prototype) return;
@@ -51,13 +70,13 @@ radar.addEventListener("target-select", (ev) => {
 });
 radar.addEventListener("pin-drop", (ev) => {
   const d = ev.detail || {};
-  client.sendAction("cic_pin", {
+  opsDirectAction("cic_pin", {
     action: "add",
     kind: d.kind || "WAYPOINT",
     target_id: d.target_id || undefined,
     position_m: d.position_m || undefined,
-    label: d.label || undefined,
-  });
+    label: d.label ? String(d.label).slice(0, 24) : undefined,
+  }, "Drop CIC Pin");
 });
 
 const seatBadge = el("span", { className: "pill muted", textContent: "OPS: OPEN" });
@@ -276,7 +295,7 @@ const leftPanel = el("section", { className: "panel accent-teal" },
       className: "btn danger",
       textContent: "PIN THREAT",
       onClick: () => {
-        if (selectedTarget) client.sendAction("cic_pin", { action: "add", kind: "THREAT", target_id: selectedTarget, label: selectedTarget.toUpperCase() });
+        if (selectedTarget) opsDirectAction("cic_pin", { action: "add", kind: "THREAT", target_id: selectedTarget, label: selectedTarget.toUpperCase().slice(0, 24) }, "Pin Threat");
       },
     }),
     el("button", {
@@ -284,15 +303,15 @@ const leftPanel = el("section", { className: "panel accent-teal" },
       className: "btn teal",
       textContent: "PIN WAYPOINT",
       onClick: () => {
-        if (selectedTarget) client.sendAction("cic_pin", { action: "add", kind: "WAYPOINT", target_id: selectedTarget, label: selectedTarget.toUpperCase() });
-        else client.sendAction("cic_pin", { action: "add", kind: "WAYPOINT", position_m: client.state?.position_m || [0, 0, 0], label: "OPS MARK" });
+        if (selectedTarget) opsDirectAction("cic_pin", { action: "add", kind: "WAYPOINT", target_id: selectedTarget, label: selectedTarget.toUpperCase().slice(0, 24) }, "Pin Waypoint");
+        else opsDirectAction("cic_pin", { action: "add", kind: "WAYPOINT", position_m: client.state?.position_m || [0, 0, 0], label: "OPS MARK" }, "Pin Waypoint");
       },
     }),
     el("button", {
       type: "button",
       className: "btn",
       textContent: "CLR PINS",
-      onClick: () => client.sendAction("cic_pin", { action: "clear" }),
+      onClick: () => opsDirectAction("cic_pin", { action: "clear" }, "Clear CIC Pins"),
     })
   ),
   pinBar
@@ -562,49 +581,59 @@ function renderState(s) {
   fcLockBtn.className = lockedOnSelected ? "btn green" : (curFcState === "BROKEN" ? "btn danger" : "btn teal");
 
   const turrets = Array.isArray(s.pdc_turrets) ? s.pdc_turrets : [];
-  const turretChips = turrets.map((t) => {
-    const st = String(t.status || "READY").toUpperCase();
-    const cls = st === "FIRING" ? "pill ok" : (["BLIND_ARC", "OFFLINE", "DRY", "LOW_CAP"].includes(st) ? "pill danger" : (st === "SLEWING" ? "pill warn" : "pill muted"));
-    return el("span", { className: cls, textContent: `${String(t.mount_id || "PDC").toUpperCase()}: ${st}` });
-  });
-  if (s.pdc_intercept_prob != null) {
-    const solnPct = Math.round(Number(s.pdc_intercept_prob) * 100);
-    turretChips.push(el("span", { className: solnPct >= 65 ? "pill ok" : "pill warn", textContent: `HIT SOLN ${solnPct}%` }));
+  const turretSig = JSON.stringify([turrets.map((t) => [t.mount_id, t.status]), s.pdc_intercept_prob ?? null]);
+  if (turretSig !== lastTurretSig) {
+    lastTurretSig = turretSig;
+    const turretChips = turrets.map((t) => {
+      const st = String(t.status || "READY").toUpperCase();
+      const cls = st === "FIRING" ? "pill ok" : (["BLIND_ARC", "OFFLINE", "DRY", "LOW_CAP"].includes(st) ? "pill danger" : (st === "SLEWING" ? "pill warn" : "pill muted"));
+      return el("span", { className: cls, textContent: `${String(t.mount_id || "PDC").toUpperCase()}: ${st}` });
+    });
+    if (s.pdc_intercept_prob != null) {
+      const solnPct = Math.round(Number(s.pdc_intercept_prob) * 100);
+      turretChips.push(el("span", { className: solnPct >= 65 ? "pill ok" : "pill warn", textContent: `HIT SOLN ${solnPct}%` }));
+    }
+    pdcTurretRow.replaceChildren(...turretChips);
   }
-  pdcTurretRow.replaceChildren(...turretChips);
 
-  // Live incoming threat rows with clickable PDC priority & intercept probability
-  if (threats.length) {
-    threatListEl.replaceChildren(...threats.map((th) => {
-      const isPrio = Boolean(th.priority);
-      const probPct = th.pdc_prob != null ? ` · ${Math.round(Number(th.pdc_prob) * 100)}%` : "";
-      const hpTag = Number(th.pdc_hp || 1) > 1 ? ` · HP ${th.pdc_hp}` : "";
-      return el("div", { className: `threat-row${isPrio ? " priority" : ""}` },
-        el("span", {
-          style: "font-weight:700;color:var(--danger);",
-          textContent: `${isPrio ? "★ " : "⚠ "}${String(th.kind || "salvo").toUpperCase()} ${th.id} · ${Math.round(th.range_m)} m · TTI ${th.tti_s != null ? `${th.tti_s}s` : "—"} · BRG ${Math.round(th.bearing_deg)}°${hpTag}`,
-        }),
-        el("div", { className: "btn-row" },
+  // Live incoming threat rows with clickable PDC priority & intercept probability (diffed!)
+  const pdcReady = (curPol === "DEFEND_POINT" || curPol === "ENGAGE_AUTHORIZED") && curPdc !== "HOLD";
+  const threatSig = threats.length
+    ? JSON.stringify(threats.map((th) => [th.id, th.priority, Math.round(Number(th.range_m || 0)), th.tti_s, Math.round(Number(th.bearing_deg || 0)), th.pdc_state, th.pdc_prob, th.pdc_hp]))
+    : `NONE:${pdcReady}:${curPdc}:${pdCap.toFixed(1)}`;
+  if (threatSig !== lastThreatSig) {
+    lastThreatSig = threatSig;
+    if (threats.length) {
+      threatListEl.replaceChildren(...threats.map((th) => {
+        const isPrio = Boolean(th.priority);
+        const probPct = th.pdc_prob != null ? ` · ${Math.round(Number(th.pdc_prob) * 100)}%` : "";
+        const hpTag = Number(th.pdc_hp || 1) > 1 ? ` · HP ${th.pdc_hp}` : "";
+        return el("div", { className: `threat-row${isPrio ? " priority" : ""}` },
           el("span", {
-            style: `color:${th.pdc_state === "ENGAGING" ? "var(--accent-green)" : "var(--accent-amber)"};font-weight:700;`,
-            textContent: `${pdcStateLabel(th.pdc_state)}${probPct}`,
+            style: "font-weight:700;color:var(--danger);",
+            textContent: `${isPrio ? "★ " : "⚠ "}${String(th.kind || "salvo").toUpperCase()} ${th.id} · ${Math.round(th.range_m)} m · TTI ${th.tti_s != null ? `${th.tti_s}s` : "—"} · BRG ${Math.round(th.bearing_deg)}°${hpTag}`,
           }),
-          el("button", {
-            type: "button",
-            className: isPrio ? "btn danger" : "btn",
-            "data-threat-priority": String(th.id),
-            textContent: isPrio ? "★ PRIORITY" : "SET PRIORITY",
-            onClick: () => opsAction("pdc_priority", { target_id: isPrio ? "clear" : th.id }, isPrio ? "Clear PDC Priority" : `PDC Priority -> ${th.id}`),
-          })
-        )
-      );
-    }));
-  } else {
-    const pdcReady = (curPol === "DEFEND_POINT" || curPol === "ENGAGE_AUTHORIZED") && curPdc !== "HOLD";
-    threatListEl.replaceChildren(el("div", { className: "threat-row nominal" },
-      el("span", { textContent: "INCOMING THREATS: NONE" }),
-      el("span", { textContent: pdcReady ? `PDC ARMED (${curPdc} · ${pdCap.toFixed(1)} MJ)` : "PDC STANDBY (SELECT DEFEND PD OR COMMIT)" })
-    ));
+          el("div", { className: "btn-row" },
+            el("span", {
+              style: `color:${th.pdc_state === "ENGAGING" ? "var(--accent-green)" : "var(--accent-amber)"};font-weight:700;`,
+              textContent: `${pdcStateLabel(th.pdc_state)}${probPct}`,
+            }),
+            el("button", {
+              type: "button",
+              className: isPrio ? "btn danger" : "btn",
+              "data-threat-priority": String(th.id),
+              textContent: isPrio ? "★ PRIORITY" : "SET PRIORITY",
+              onClick: () => opsAction("pdc_priority", { target_id: isPrio ? "clear" : th.id }, isPrio ? "Clear PDC Priority" : `PDC Priority -> ${th.id}`),
+            })
+          )
+        );
+      }));
+    } else {
+      threatListEl.replaceChildren(el("div", { className: "threat-row nominal" },
+        el("span", { textContent: "INCOMING THREATS: NONE" }),
+        el("span", { textContent: pdcReady ? `PDC ARMED (${curPdc} · ${pdCap.toFixed(1)} MJ)` : "PDC STANDBY (SELECT DEFEND PD OR COMMIT)" })
+      ));
+    }
   }
 
   radar.updateSnapshot(s, selectedTarget);
@@ -620,19 +649,23 @@ function renderState(s) {
   }
 
   const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
-  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
-    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
-    return el("span", { className: `pin-chip ${kindCls}` },
-      el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
-      el("button", {
-        type: "button",
-        className: "pin-chip-del",
-        "aria-label": `Remove pin ${p.id}`,
-        textContent: "×",
-        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
-      })
-    );
-  }) : [el("span", { className: "term-line muted", textContent: "NO SHARED CIC PINS — SHIFT+CLICK RADAR OR PIN SELECTED TARGET" })]));
+  const pinSig = JSON.stringify(pins);
+  if (pinSig !== lastPinSig) {
+    lastPinSig = pinSig;
+    pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+      const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+      return el("span", { className: `pin-chip ${kindCls}` },
+        el("span", { textContent: `${String(p.kind || "WPT")} · ${String(p.label || p.id).slice(0, 24).toUpperCase()} (${String(p.seat || "CIC").toUpperCase()})` }),
+        el("button", {
+          type: "button",
+          className: "pin-chip-del",
+          "aria-label": `Remove pin ${p.id}`,
+          textContent: "×",
+          onClick: () => opsDirectAction("cic_pin", { action: "remove", pin_id: p.id }, "Remove Pin"),
+        })
+      );
+    }) : [el("span", { className: "term-line muted", textContent: "NO SHARED CIC PINS — SHIFT+CLICK RADAR OR PIN SELECTED TARGET" })]));
+  }
 
   const curSub = String(s.target_subsystem || "auto").toLowerCase();
   for (const [k, btn] of Object.entries(subBtns)) {
@@ -723,42 +756,54 @@ function renderState(s) {
     selectedTarget = firstHostile ? firstHostile[0] : entries[0][0];
   }
   const spz = Number(s.position_m?.[2] || 0);
-  rosterEl.replaceChildren(...(entries.length ? entries.map(([tid, tr]) => {
+  const rosterRows = entries.map(([tid, tr]) => {
     const qual = tr.bearing_only ? "BEARING ONLY" : tr.occluded ? "OUT OF SIGHT" : (tr.lock_quality || "TRACK");
     const dz = Array.isArray(tr.position_m) ? Math.round(Number(tr.position_m[2] || 0) - spz) : 0;
     const zTag = Math.abs(dz) >= 15 ? (dz > 0 ? ` △+${dz}m` : ` ▽${dz}m`) : "";
     const rng = tr.bearing_only ? "Bearing ray" : `${Math.round(Number(tr.range_m || 0))} m${zTag}`;
-    const isSel = tid === selectedTarget;
-    return el("button", {
-      type: "button",
-      className: `roster-row ${isSel ? "selected" : ""}`,
-      "aria-pressed": String(isSel),
-      onClick: () => { selectedTarget = tid; renderState(client.state || {}); },
-    },
-      el("span", { style: `color:${tr.hostile ? "var(--danger)" : "var(--accent-green)"};font-weight:700;`, textContent: `${isSel ? "▶ " : ""}${contactLabel(tid)} [${qual}]` }),
-      el("span", { textContent: rng })
-    );
-  }) : [el("div", { className: "term-line muted", style: "padding:8px;", textContent: "NO CONTACTS IN SENSOR VOLUME — TRIGGER LIDAR PING" })]));
+    return { tid, tr, qual, rng, isSel: tid === selectedTarget };
+  });
+  const rosterSig = JSON.stringify(rosterRows.map((r) => [r.tid, r.qual, r.rng, r.isSel]));
+  if (rosterSig !== lastRosterSig) {
+    lastRosterSig = rosterSig;
+    rosterEl.replaceChildren(...(rosterRows.length ? rosterRows.map((r) =>
+      el("button", {
+        type: "button",
+        className: `roster-row ${r.isSel ? "selected" : ""}`,
+        "aria-pressed": String(r.isSel),
+        onClick: () => { selectedTarget = r.tid; renderState(client.state || {}); },
+      },
+        el("span", { style: `color:${r.tr.hostile ? "var(--danger)" : "var(--accent-green)"};font-weight:700;`, textContent: `${r.isSel ? "▶ " : ""}${contactLabel(r.tid)} [${r.qual}]` }),
+        el("span", { textContent: r.rng })
+      )
+    ) : [el("div", { className: "term-line muted", style: "padding:8px;", textContent: "NO CONTACTS IN SENSOR VOLUME — TRIGGER LIDAR PING" })]));
+  }
 
-  // Selected contact detail + hostile subsystem telemetry when LOCKED
+  // Selected contact detail + hostile subsystem telemetry when LOCKED (diffed!)
   const selTr = selectedTarget ? tracks[selectedTarget] : null;
-  if (selTr) {
-    const qual = selTr.lost ? "LOST" : selTr.bearing_only ? "BEARING ONLY" : (selTr.lock_quality || "TRACK");
-    const rngStr = selTr.bearing_only || selTr.range_m == null ? "Unknown" : `${Math.round(Number(selTr.range_m))} m`;
-    const subChips = selTr.subsystems && typeof selTr.subsystems === "object"
-      ? Object.entries(selTr.subsystems).map(([sk, sv]) => {
-        const hp = Math.round(Number(sv?.health ?? 1) * 100);
-        const st = String(sv?.status || "NOMINAL").toUpperCase();
-        const cls = st === "NOMINAL" ? "pill ok" : (st === "DEGRADED" ? "pill warn" : "pill danger");
-        return el("span", { className: cls, textContent: `${subsystemLabel(sk)} ${hp}%` });
-      })
-      : [el("span", { className: "term-line muted", textContent: selTr.hostile ? "Acquire LOCKED track to resolve enemy subsystems." : "Friendly / navigation contact." })];
-    contactDetailEl.replaceChildren(
-      el("div", { className: "mono", style: "font-weight:700;color:var(--accent-amber);", textContent: `▶ ${contactLabel(selectedTarget)} · ${qual} · Range ${rngStr}` }),
-      el("div", { className: "btn-row" }, ...subChips)
-    );
-  } else {
-    contactDetailEl.replaceChildren(el("div", { className: "term-line muted", textContent: "Select a contact to inspect range, lock state, and subsystems." }));
+  const detailSig = selTr
+    ? JSON.stringify([selectedTarget, selTr.lost, selTr.bearing_only, selTr.lock_quality, Math.round(Number(selTr.range_m || 0)), selTr.subsystems || null])
+    : "none";
+  if (detailSig !== lastDetailSig) {
+    lastDetailSig = detailSig;
+    if (selTr) {
+      const qual = selTr.lost ? "LOST" : selTr.bearing_only ? "BEARING ONLY" : (selTr.lock_quality || "TRACK");
+      const rngStr = selTr.bearing_only || selTr.range_m == null ? "Unknown" : `${Math.round(Number(selTr.range_m))} m`;
+      const subChips = selTr.subsystems && typeof selTr.subsystems === "object"
+        ? Object.entries(selTr.subsystems).map(([sk, sv]) => {
+          const hp = Math.round(Number(sv?.health ?? 1) * 100);
+          const st = String(sv?.status || "NOMINAL").toUpperCase();
+          const cls = st === "NOMINAL" ? "pill ok" : (st === "DEGRADED" ? "pill warn" : "pill danger");
+          return el("span", { className: cls, textContent: `${subsystemLabel(sk)} ${hp}%` });
+        })
+        : [el("span", { className: "term-line muted", textContent: selTr.hostile ? "Acquire LOCKED track to resolve enemy subsystems." : "Friendly / navigation contact." })];
+      contactDetailEl.replaceChildren(
+        el("div", { className: "mono", style: "font-weight:700;color:var(--accent-amber);", textContent: `▶ ${contactLabel(selectedTarget)} · ${qual} · Range ${rngStr}` }),
+        el("div", { className: "btn-row" }, ...subChips)
+      );
+    } else {
+      contactDetailEl.replaceChildren(el("div", { className: "term-line muted", textContent: "Select a contact to inspect range, lock state, and subsystems." }));
+    }
   }
 }
 

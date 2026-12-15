@@ -190,7 +190,7 @@ func _ready() -> void:
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
 	_viewport.transparent_bg = false
-	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	_viewport.size = Vector2i(1280, 720)
 	if DisplayServer.get_name() != "headless":
 		_viewport.msaa_3d = Viewport.MSAA_2X
@@ -2354,21 +2354,21 @@ func _sync_gravity_bodies(snapshot: Dictionary, ship_local: Vector3, shadow_len_
 
 func _update_contact_model(cid: String, hull_id: String, pos_g: Vector3, tr: Dictionary) -> void:
 	var rec: Dictionary = _contact_models.get(cid, {})
-	var node: Node3D = rec.get("node")
-	if node == null or str(rec.get("hull_id", "")) != hull_id:
-		if node != null:
-			node.queue_free()
+	var pivot: Node3D = rec.get("node")
+	if pivot == null or str(rec.get("hull_id", "")) != hull_id:
+		if pivot != null:
+			pivot.queue_free()
 		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hull_id, true)
 		if inst == null:
 			return
 		var spec := ScaleRegistry.hull_spec(hull_id)
 		AssetLoader.fit_node_to_length_m(inst, float(spec.get("length_m", 36.0)))
-		_contacts_3d_root.add_child(inst)
-		node = inst
-		_contact_models[cid] = {"node": node, "hull_id": hull_id}
-	node.position = pos_g
-	var boost := clampf(1.0 + maxf(0.0, (_cam_dist - 1200.0) / 3800.0), 1.0, 3.2)
-	node.scale = Vector3.ONE * boost
+		pivot = Node3D.new()
+		pivot.name = "ContactPivot_%s" % cid
+		pivot.add_child(inst)
+		_contacts_3d_root.add_child(pivot)
+		_contact_models[cid] = {"node": pivot, "hull_id": hull_id}
+	pivot.position = pos_g
 	var fw: Variant = tr.get("forward_world")
 	var uw: Variant = tr.get("up_world")
 	if fw is Array and (fw as Array).size() == 3:
@@ -2377,7 +2377,9 @@ func _update_contact_model(cid: String, hull_id: String, pos_g: Vector3, tr: Dic
 		if uw is Array and (uw as Array).size() == 3:
 			up_g = Frame.to_godot(Vector3(float(uw[0]), float(uw[1]), float(uw[2]))).normalized()
 		if absf(fwd_g.dot(up_g)) < 0.98 and fwd_g.length_squared() > 0.5:
-			node.look_at_from_position(pos_g, pos_g + fwd_g * 50.0, up_g)
+			pivot.look_at_from_position(pos_g, pos_g + fwd_g * 50.0, up_g)
+	var boost := clampf(1.0 + maxf(0.0, (_cam_dist - 1200.0) / 3800.0), 1.0, 3.2)
+	pivot.scale = Vector3.ONE * boost
 
 
 func _update_scale_bar() -> void:

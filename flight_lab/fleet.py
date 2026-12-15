@@ -1657,7 +1657,12 @@ class ShipActor:
                     return str(err)
                 events.append(self.event(tick, "service_started", session=session, seat=seat, extra={"service": svc["kind"]}))
             elif kind == "cruise_skip":
-                has_input = (self.pilot.throttle > 0.0 or any(self.pilot.translation) or any(self.pilot.rate))
+                has_input = (
+                    self.pilot.throttle > 0.0
+                    or any(self.pilot.translation)
+                    or any(self.pilot.rate)
+                    or getattr(self.pilot, "tick_had_manual_input", False)
+                )
                 res = self.sector.set_cruise_rate(
                     params["rate"], self.systems, self.assist, self.docking,
                     self.salvos, self.tracks, has_input,
@@ -2130,7 +2135,12 @@ class ShipActor:
                 for e in events
             )
         )
-        has_input = (self.pilot.throttle > 0.0 or any(self.pilot.translation) or any(self.pilot.rate))
+        has_input = (
+            self.pilot.throttle > 0.0
+            or any(self.pilot.translation)
+            or any(self.pilot.rate)
+            or getattr(self.pilot, "tick_had_manual_input", False)
+        )
         drop_reason = self.sector.maybe_drop_cruise(
             self.systems, self.assist, self.docking, self.salvos, self.tracks, has_input, new_alerts=new_alerts,
         )

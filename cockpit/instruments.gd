@@ -171,8 +171,8 @@ func _draw() -> void:
 				_drive_panel(Vector2(28, dashboard_y), panel_width)
 				_motion_panel(Vector2(41 + panel_width, dashboard_y), panel_width)
 			else:
-				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "Introduced during main-drive practice")
-				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "Introduced during main-drive practice")
+				_locked_panel(Vector2(28, dashboard_y), panel_width, "MAIN DRIVE", "Introduced during main-drive practice", eff_declutter)
+				_locked_panel(Vector2(41 + panel_width, dashboard_y), panel_width, "BEACON APPROACH", "Introduced during main-drive practice", eff_declutter)
 			_control_panel(Vector2(54 + panel_width * 2.0, dashboard_y), panel_width)
 		elif eff_declutter == "TACTICAL":
 			_draw_tactical_ribbon(view, dashboard_y)
@@ -187,14 +187,15 @@ func _draw() -> void:
 	_footer(view)
 	if _snapshot.is_empty():
 		return
-	var token := "%s/%s/%d" % [_snapshot.epoch, _snapshot.session, _snapshot.revision]
+	var token := "%s/%s/%d" % [_snapshot.get("epoch", ""), _snapshot.get("session", ""), int(_snapshot.get("revision", 0))]
 	if token != _last_shown:
 		_last_shown = token
 		telemetry_drawn.emit(_snapshot)
 
 
-func _locked_panel(at: Vector2, width: float, title: String, note: String) -> void:
-	var h := LayoutRails.dashboard_height_for(get_viewport_rect().size, declutter_mode)
+func _locked_panel(at: Vector2, width: float, title: String, note: String, eff_mode: String = "") -> void:
+	var mode_use := declutter_mode if eff_mode.is_empty() else eff_mode
+	var h := LayoutRails.dashboard_height_for(get_viewport_rect().size, mode_use)
 	var rect := Rect2(at, Vector2(width, h))
 	_round_panel(rect, Color(0.025, 0.040, 0.070, 0.36), 10)
 	draw_rect(rect, Color(0.24, 0.31, 0.44, 0.28), false, 1.0)
@@ -2195,7 +2196,7 @@ func _drive_panel(at: Vector2, width: float) -> void:
 	var reason := "AWAITING TELEMETRY"
 	if not _snapshot.is_empty():
 		var mapped_reasons := PackedStringArray()
-		for raw_r in _snapshot.reasons:
+		for raw_r in _snapshot.get("reasons", []):
 			var r_key := str(raw_r).to_lower()
 			match r_key:
 				"thermal_trip":
@@ -2212,7 +2213,7 @@ func _drive_panel(at: Vector2, width: float) -> void:
 					mapped_reasons.push_back(ReadoutLabels.reason_label(r_key).to_upper())
 		reason = " · ".join(mapped_reasons)
 		if reason.is_empty():
-			reason = "OUTPUT AVAILABLE" if _snapshot.armed else "DRIVE CUT"
+			reason = "OUTPUT AVAILABLE" if bool(_snapshot.get("armed", false)) else "DRIVE CUT"
 	var r_sz := _fit_size(_mono, reason, 13, width - 34.0, 10)
 	var r_m := _measure(_mono, reason, r_sz)
 	_draw_exact(_mono, reason, Vector2(at.x + 17.0, at.y + 128.0 + float(r_m.ascent)), r_sz, WARNING if delivered + 0.001 < requested or _snapshot.get("thermal_trip", false) else AMBER, width - 34.0)
@@ -2561,9 +2562,14 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 	var action: String = sm.action
 	var feedback: String = sm.feedback
 	var sub_txt: String = sm.sub
-	if _local.get("lesson_panel_open", false) and declutter_mode == "TACTICAL":
+	var view_sz := get_viewport_rect().size
+	var comp_rect: Rect2 = _local.get("companion_panel_rect", Rect2())
+	var full_dash_h := LayoutRails.dashboard_height_for(view_sz, declutter_mode)
+	var use_compact := comp_rect.has_area() and declutter_mode == "FULL" and comp_rect.end.y > (view_sz.y - full_dash_h - 26.0 - 4.0)
+	var eff_declutter := "TACTICAL" if use_compact else declutter_mode
+	if _local.get("lesson_panel_open", false) and eff_declutter == "TACTICAL":
 		# The open station covers the upper strip. Use the same two lines on the clear dashboard.
-		var dash_y := get_viewport_rect().size.y - LayoutRails.dashboard_height_for(get_viewport_rect().size, declutter_mode) - 26.0
+		var dash_y := view_sz.y - LayoutRails.dashboard_height_for(view_sz, eff_declutter) - 26.0
 		var r := Rect2(28.0, dash_y + 4.0, width - 56.0, 56.0)
 		_draw_two_fitted_lines_in_rect(r, action, 15, AMBER, sub_txt, 12, TEAL, 16.0, r.size.x - 32.0)
 		return
@@ -2606,18 +2612,19 @@ func _draw_shakedown_strip(width: float, shk: Dictionary) -> void:
 func _control_panel(at: Vector2, width: float) -> void:
 	var mode := str(_snapshot.get("mode", "manual")).to_upper()
 	_panel(at, width, "%s INPUT" % mode, LAVENDER)
-	var trim: Dictionary = _local.demand
+	var trim: Dictionary = _local.get("demand", {})
+	var src_name := str(_local.get("source", "KEY"))
 	var rcs: Array = _snapshot.get("rcs_delivered_n", [0.0, 0.0, 0.0])
 	var rate: Array = _snapshot.get("rate_rad_s", [0.0, 0.0, 0.0])
 	var max_w := width - 34.0
-	var l0 := "%s  /  LEVER %.0f%%" % [_local.source, trim.throttle * 100]
+	var l0 := "%s  /  LEVER %.0f%%" % [src_name, float(trim.get("throttle", 0.0)) * 100.0]
 	var l1 := "RCS XYZ   %+5.1f %+5.1f %+5.1f N" % rcs
 	var l2 := "RATE XYZ  %+5.1f %+5.1f %+5.1f °/s" % [rad_to_deg(rate[0]), rad_to_deg(rate[1]), rad_to_deg(rate[2])]
 	_draw_exact(_mono, l0, at + Vector2(17, 60), mini(_fit_size(_mono, l0, 15, max_w, 11), 17), INK, max_w)
 	_draw_exact(_mono, l1, at + Vector2(17, 83), mini(_fit_size(_mono, l1, 13, max_w, 10), 15), TEAL, max_w)
 	_draw_exact(_mono, l2, at + Vector2(17, 104), mini(_fit_size(_mono, l2, 13, max_w, 10), 15), TEAL, max_w)
-	if _local.source == "HOTAS":
-		var h_txt := str(_local.activity)
+	if src_name == "HOTAS":
+		var h_txt := str(_local.get("activity", ""))
 		_draw_exact(_mono, h_txt, at + Vector2(17, 128), mini(_fit_size(_mono, h_txt, 11, max_w, 9), 13), MUTED, max_w)
 	else:
 		if declutter_mode == "FULL":

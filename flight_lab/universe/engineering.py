@@ -195,7 +195,9 @@ def advance_engineering_interval(
         f_deliv = 0.0
         mdot_main = 0.0
         if profile is not None and requested_thrust_n > 0.0 and state.main_fuel_kg > 1e-12 and not state.thermal_tripped:
-            avail_power = state.reactor_power_w + (state.battery_j / max(h, 1.0))
+            max_bat_rate_w = max(0.0, state.battery_cap_j) / 60.0
+            bat_power_w = min(state.battery_j / max(h, 1.0), max_bat_rate_w)
+            avail_power = state.reactor_power_w + bat_power_w
             f_cap = profile.max_available_thrust_n(
                 available_power_w=max(0.0, avail_power - state.hotel_load_w),
                 mass_kg=state.total_mass_kg,

@@ -93,6 +93,15 @@ root.append(createTacticalWatch(client, "helm", shell));
 // Sprint 73 — Salvage Job & Industrial Winch Console (auto-hidden when scenario has no salvage job)
 let activeSalvageContractId = "";
 let activeSalvageTargetId = "";
+let lastHelmPinSig = "";
+
+async function helmCmd(kind, payload, label) {
+  const res = await client.sendAction(kind, payload);
+  if (!res?.ok || (res.ack && res.ack.status !== "accepted")) {
+    shell.showToast(`${label || kind}: ${reasonLabel(res?.ack?.reason || res?.error || "denied")}`, "err");
+  }
+  return res;
+}
 const salvageCreditsPill = el("span", { className: "pill ok", textContent: "CREDITS: 0 cr" });
 const salvageCustodyPill = el("span", { className: "pill muted", textContent: "CUSTODY: ADRIFT" });
 const salvageManifestEl = el("div", { className: "mono", style: "font-size:12px;color:var(--ink);" }, "Waiting for salvage manifest...");
@@ -319,13 +328,13 @@ function submitPlot(execute) {
   } else if (client.state?.beacon_id) {
     target_id = client.state.beacon_id;
   }
-  client.sendAction("plot_course", {
+  helmCmd("plot_course", {
     destination,
     target_id,
     max_throttle: Number(thrSel.value) || 1.0,
     arrival_mode: modeSel.value,
     execute: Boolean(execute),
-  });
+  }, execute ? "Execute Burn" : "Compute Plot");
 }
 
 const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
@@ -342,7 +351,7 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
         onClick: () => {
           const stp = client.state?.nav_guidance?.stop_point_m;
           const pos = Array.isArray(stp) && stp.length === 3 ? stp : (client.state?.position_m || [0, 0, 0]);
-          client.sendAction("cic_pin", { action: "add", kind: "BRAKE", position_m: pos, label: "BRAKE PT" });
+          helmCmd("cic_pin", { action: "add", kind: "BRAKE", position_m: pos, label: "BRAKE PT" }, "Pin Stop Pt");
         },
       })
     ),
@@ -350,7 +359,7 @@ const astrogationPanel = el("div", { style: "display:grid;gap:12px;" },
     el("div", { className: "btn-row", style: "margin-top:8px;" },
       el("button", { type: "button", className: "btn teal", textContent: "COMPUTE PLOT", onClick: () => submitPlot(false) }),
       el("button", { type: "button", className: "btn green", textContent: "EXECUTE BURN", onClick: () => submitPlot(true) }),
-      el("button", { type: "button", className: "btn", textContent: "ORBIT HOLD", onClick: () => client.sendAction("assist", { mode: "ORBIT_HOLD", target_id: null }) })
+      el("button", { type: "button", className: "btn", textContent: "ORBIT HOLD", onClick: () => helmCmd("assist", { mode: "ORBIT_HOLD", target_id: null }, "Orbit Hold") })
     ),
     plotInfo,
     timingBox,
@@ -576,28 +585,32 @@ function renderState(s) {
     btn.classList.toggle("active", mode === wmode);
   }
 
-  // Shared Multi-Crew CIC Pins
+  // Shared Multi-Crew CIC Pins (diffed cleanly)
   const pins = Array.isArray(s.cic_pins) ? s.cic_pins : [];
-  pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
-    const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
-    return el("span", { className: `pin-chip ${kindCls}` },
-      el("button", {
-        type: "button",
-        className: "pin-chip-btn",
-        textContent: `${String(p.label || p.id).toUpperCase()} [${String(p.seat || "CIC").toUpperCase()}]`,
-        onClick: () => {
-          destIn.value = p.target_id ? p.target_id : (Array.isArray(p.position_m) ? p.position_m.map((n) => Math.round(n)).join(",") : "");
-        },
-      }),
-      el("button", {
-        type: "button",
-        className: "pin-chip-del",
-        "aria-label": `Remove pin ${p.id}`,
-        textContent: "×",
-        onClick: () => client.sendAction("cic_pin", { action: "remove", pin_id: p.id }),
-      })
-    );
-  }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE CIC PINS — DROP FROM OPS, COMMAND, HELM OR 3D HOLOTABLE" })]));
+  const pinSig = JSON.stringify(pins);
+  if (pinSig !== lastHelmPinSig) {
+    lastHelmPinSig = pinSig;
+    pinBar.replaceChildren(...(pins.length ? pins.map((p) => {
+      const kindCls = String(p.kind || "WAYPOINT").toLowerCase();
+      return el("span", { className: `pin-chip ${kindCls}` },
+        el("button", {
+          type: "button",
+          className: "pin-chip-btn",
+          textContent: `${String(p.label || p.id).slice(0, 24).toUpperCase()} [${String(p.seat || "CIC").toUpperCase()}]`,
+          onClick: () => {
+            destIn.value = p.target_id ? p.target_id : (Array.isArray(p.position_m) ? p.position_m.map((n) => Math.round(n)).join(",") : "");
+          },
+        }),
+        el("button", {
+          type: "button",
+          className: "pin-chip-del",
+          "aria-label": `Remove pin ${p.id}`,
+          textContent: "×",
+          onClick: () => helmCmd("cic_pin", { action: "remove", pin_id: p.id }, "Remove Pin"),
+        })
+      );
+    }) : [el("span", { className: "term-line muted", textContent: "NO ACTIVE CIC PINS — DROP FROM OPS, COMMAND, HELM OR 3D HOLOTABLE" })]));
+  }
 
   drawDockScope(s);
 }
@@ -605,12 +618,13 @@ function renderState(s) {
 client.addEventListener("state", (ev) => renderState(ev.detail || {}));
 window.addEventListener("keydown", (ev) => {
   if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  if (document.querySelector("dialog[open]")) return;
   const tag = String(document.activeElement?.tagName || "").toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (ev.key === "l" || ev.key === "L") {
-    client.sendAction("dock_latch", {});
+    helmCmd("dock_latch", {}, "Dock Latch");
   } else if (ev.key === "u" || ev.key === "U") {
-    client.sendAction("undock", {});
+    helmCmd("undock", {}, "Undock");
   } else if ((ev.key === "t" || ev.key === "T") && !salvagePanel.hidden) {
     grappleBtn.click();
   } else if (ev.key === "F9") {

@@ -21,6 +21,7 @@ class StationManager:
         self.sequences = shared_sequences if shared_sequences is not None else {}
         self.last_applied_seq = None
         self.handoff_offers = {}
+        self.tick_had_manual_input = False
         self.latch(0, "unowned")
 
     @property
@@ -761,6 +762,7 @@ class StationManager:
             return
 
         candidate = None
+        saw_non_neutral_input = False
         arm_conflict = any(msg["type"] == "input" and not neutral(msg) for msg, _ in batch)
         for msg, ack in batch:
             kind = msg["type"]
@@ -853,6 +855,8 @@ class StationManager:
                 if docked_latched and not neutral(msg):
                     ack["reason"] = "docked_latched"
                     continue
+                if self.armed and not neutral(msg):
+                    saw_non_neutral_input = True
                 if candidate:
                     candidate[1].update(status="superseded", reason="newer_input")
                 candidate = (msg, ack)
@@ -869,7 +873,8 @@ class StationManager:
                 self.translation = bounded(msg["translation"])
                 self.rate = bounded(msg["rate"])
                 self.last_refresh_tick = tick
-                if not neutral(msg):
+                if saw_non_neutral_input or not neutral(msg):
+                    self.tick_had_manual_input = True
                     actions.append({"kind": "manual_input_takeover"})
             else:
                 self.neutral_tick = tick

@@ -1403,6 +1403,9 @@ class Simulation:
 
     def step(self, commands=(), disconnected=(), *, wall_expired=False, backlog=False):
         self.tick += 1
+        for ship in self.ships.values():
+            if hasattr(ship.pilot, "tick_had_manual_input"):
+                ship.pilot.tick_had_manual_input = False
         env_events = []
         self._step_environment(env_events)
         if self.operation is not None and not self.finished:

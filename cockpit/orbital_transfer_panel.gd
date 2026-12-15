@@ -36,14 +36,18 @@ var _candidates: Array = []
 var _selected_idx := 0
 var _dest_station_id := "ceres_high_depot"
 var _last_auto_dock_id := ""
-var _reserve_choices := [20.0, 40.0, 80.0, 120.0]
+var _reserve_choices := [20.0, 30.0, 40.0, 80.0, 120.0]
 
 var _absence_banner: PanelContainer
 var _absence_title: Label
 var _absence_body: Label
 var _auth_bar: PanelContainer
 var _auth_bar_lbl: Label
+var _resync_btn: Button
 var _recovery_bar: PanelContainer
+var _rec_lbl: Label
+var _pf_btn: Button
+var _pa_btn: Button
 var _commit_rec_btn: Button
 var _map_canvas: Control
 var _phase_lbl: Label
@@ -51,10 +55,13 @@ var _phase_bar: ProgressBar
 var _status_lbl: Label
 var _events_lbl: Label
 var _feedback_lbl: Label
+var _hdr_lbl: Label
 var _dest_high_btn: Button
 var _dest_low_btn: Button
+var _plot_btn: Button
 var _cand_box: VBoxContainer
 var _cand_btns: Array[Button] = []
+var _cand_plan_ids: Array[String] = []
 var _approve_btn: Button
 var _hold_btn: Button
 var _resume_btn: Button
@@ -66,6 +73,8 @@ var _repair_btn: Button
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
+var _web_btn: Button
+var _menu_btn: Button
 var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
@@ -199,8 +208,12 @@ func _ready() -> void:
 	_absence_body.add_theme_color_override("font_color", Color("eef4ff"))
 	ab_v.add_child(_absence_body)
 
-	var top_actions := HBoxContainer.new()
-	top_actions.add_theme_constant_override("separation", 5)
+	var top_actions := HFlowContainer.new()
+	top_actions.add_theme_constant_override("h_separation", 5)
+	top_actions.add_theme_constant_override("v_separation", 5)
+	top_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_actions.size_flags_stretch_ratio = 0.9
+	top_actions.alignment = FlowContainer.ALIGNMENT_END
 	ab_row.add_child(top_actions)
 	_clock_lbl = Label.new()
 	_clock_lbl.text = "T+0m · 1x"
@@ -215,19 +228,19 @@ func _ready() -> void:
 		rb.pressed.connect(func() -> void: clock_rate_requested.emit(rv))
 		top_actions.add_child(rb)
 		_rate_btns[rv] = rb
-	var web_btn := Button.new()
-	web_btn.text = "WEB UI"
-	web_btn.focus_mode = Control.FOCUS_NONE
-	web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
-	web_btn.pressed.connect(func() -> void: open_web_requested.emit())
-	top_actions.add_child(web_btn)
-	var menu_btn := Button.new()
-	menu_btn.text = "MAIN MENU"
-	menu_btn.focus_mode = Control.FOCUS_NONE
-	menu_btn.tooltip_text = "Return to Main Menu (leaves persistent server running unattended)"
-	menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
-	menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
-	top_actions.add_child(menu_btn)
+	_web_btn = Button.new()
+	_web_btn.text = "WEB UI"
+	_web_btn.focus_mode = Control.FOCUS_NONE
+	_web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
+	_web_btn.pressed.connect(func() -> void: open_web_requested.emit())
+	top_actions.add_child(_web_btn)
+	_menu_btn = Button.new()
+	_menu_btn.text = "MAIN MENU"
+	_menu_btn.focus_mode = Control.FOCUS_NONE
+	_menu_btn.tooltip_text = "Return to Main Menu (leaves persistent server running unattended)"
+	_menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
+	top_actions.add_child(_menu_btn)
 
 	# 1A. Visible 401 Auth Recovery Bar (hidden unless authentication failed!)
 	_auth_bar = PanelContainer.new()
@@ -239,8 +252,9 @@ func _ready() -> void:
 	auth_sb.set_content_margin_all(7)
 	_auth_bar.add_theme_stylebox_override("panel", auth_sb)
 	root_v.add_child(_auth_bar)
-	var auth_r := HBoxContainer.new()
-	auth_r.add_theme_constant_override("separation", 8)
+	var auth_r := HFlowContainer.new()
+	auth_r.add_theme_constant_override("h_separation", 8)
+	auth_r.add_theme_constant_override("v_separation", 6)
 	_auth_bar.add_child(auth_r)
 	_auth_bar_lbl = Label.new()
 	_auth_bar_lbl.text = "Authentication failed (401)"
@@ -248,13 +262,13 @@ func _ready() -> void:
 	_auth_bar_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_auth_bar_lbl.add_theme_color_override("font_color", Color("ffd0cc"))
 	auth_r.add_child(_auth_bar_lbl)
-	var resync_btn := Button.new()
-	resync_btn.text = "RE-SYNC LOCAL TOKENS"
-	resync_btn.add_theme_color_override("font_color", Color("62f5a8"))
-	resync_btn.pressed.connect(func() -> void: resync_tokens_requested.emit())
-	auth_r.add_child(resync_btn)
+	_resync_btn = Button.new()
+	_resync_btn.text = "RE-SYNC LOCAL TOKENS"
+	_resync_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_resync_btn.pressed.connect(func() -> void: resync_tokens_requested.emit())
+	auth_r.add_child(_resync_btn)
 
-	# 1B. Staged Outage Recovery Bar (only visible when server reports RECOVERY_REQUIRED!)
+	# 1B. Staged Outage Recovery Bar (only visible for Host Admin when server reports RECOVERY_REQUIRED!)
 	_recovery_bar = PanelContainer.new()
 	_recovery_bar.visible = false
 	var rec_sb := StyleBoxFlat.new()
@@ -264,22 +278,27 @@ func _ready() -> void:
 	rec_sb.set_content_margin_all(6)
 	_recovery_bar.add_theme_stylebox_override("panel", rec_sb)
 	root_v.add_child(_recovery_bar)
-	var rec_r := HBoxContainer.new()
-	rec_r.add_theme_constant_override("separation", 8)
-	_recovery_bar.add_child(rec_r)
-	var rec_lbl := Label.new()
-	rec_lbl.text = "SERVER OUTAGE RECOVERY REQUIRED — Preview Freeze or Advance, then Commit:"
-	rec_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rec_lbl.add_theme_color_override("font_color", Color("ffd2a6"))
-	rec_r.add_child(rec_lbl)
-	var pf_btn := Button.new()
-	pf_btn.text = "PREVIEW FREEZE"
-	pf_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("FREEZE"))
-	rec_r.add_child(pf_btn)
-	var pa_btn := Button.new()
-	pa_btn.text = "PREVIEW ADVANCE 60s"
-	pa_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("ADVANCE"))
-	rec_r.add_child(pa_btn)
+	var rec_v := VBoxContainer.new()
+	rec_v.add_theme_constant_override("separation", 6)
+	_recovery_bar.add_child(rec_v)
+	_rec_lbl = Label.new()
+	_rec_lbl.text = "SERVER OUTAGE RECOVERY REQUIRED — Preview Freeze or Advance, then Commit:"
+	_rec_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_rec_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rec_lbl.add_theme_color_override("font_color", Color("ffd2a6"))
+	rec_v.add_child(_rec_lbl)
+	var rec_r := HFlowContainer.new()
+	rec_r.add_theme_constant_override("h_separation", 8)
+	rec_r.add_theme_constant_override("v_separation", 6)
+	rec_v.add_child(rec_r)
+	_pf_btn = Button.new()
+	_pf_btn.text = "PREVIEW FREEZE"
+	_pf_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("FREEZE"))
+	rec_r.add_child(_pf_btn)
+	_pa_btn = Button.new()
+	_pa_btn.text = "PREVIEW ADVANCE 60s"
+	_pa_btn.pressed.connect(func() -> void: recovery_preview_requested.emit("ADVANCE"))
+	rec_r.add_child(_pa_btn)
 	_commit_rec_btn = Button.new()
 	_commit_rec_btn.text = "COMMIT RECOVERY"
 	_commit_rec_btn.disabled = true
@@ -352,11 +371,11 @@ func _ready() -> void:
 	right_v.add_theme_constant_override("separation", 7)
 	right_scroll.add_child(right_v)
 
-	var hdr := Label.new()
-	hdr.text = "STRATEGIC TRANSFER PROFILES"
-	hdr.add_theme_font_override("font", ExpanseTheme.display_bold())
-	hdr.add_theme_color_override("font_color", Color("ffb84d"))
-	right_v.add_child(hdr)
+	_hdr_lbl = Label.new()
+	_hdr_lbl.text = "STRATEGIC TRANSFER PROFILES"
+	_hdr_lbl.add_theme_font_override("font", ExpanseTheme.display_bold())
+	_hdr_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+	right_v.add_child(_hdr_lbl)
 
 	var dest_row := HBoxContainer.new()
 	dest_row.add_theme_constant_override("separation", 6)
@@ -373,11 +392,11 @@ func _ready() -> void:
 	dest_row.add_child(_dest_low_btn)
 	_set_destination("ceres_high_depot")
 
-	var plot_btn := Button.new()
-	plot_btn.text = "COMPUTE TRANSFER PLANS"
-	plot_btn.add_theme_color_override("font_color", Color("8de4dd"))
-	plot_btn.pressed.connect(func() -> void: plan_compute_requested.emit(_dest_station_id))
-	right_v.add_child(plot_btn)
+	_plot_btn = Button.new()
+	_plot_btn.text = "COMPUTE TRANSFER PLANS"
+	_plot_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_plot_btn.pressed.connect(func() -> void: plan_compute_requested.emit(_dest_station_id))
+	right_v.add_child(_plot_btn)
 
 	_cand_box = VBoxContainer.new()
 	_cand_box.add_theme_constant_override("separation", 5)
@@ -482,7 +501,7 @@ func _ready() -> void:
 	_helm_seat_btn.pressed.connect(func() -> void:
 		var seats: Dictionary = _state.get("seat_owners", {})
 		var helm_owner := str(seats.get("helm", "") if seats.get("helm") != null else "")
-		helm_seat_toggled.emit(helm_owner.is_empty())
+		helm_seat_toggled.emit(not _owns_helm_seat(helm_owner))
 	)
 	so_row.add_child(_helm_seat_btn)
 
@@ -510,23 +529,51 @@ func set_feedback(msg: String, is_error: bool = false) -> void:
 		_feedback_lbl.add_theme_color_override("font_color", Color("ff8066") if is_error else Color("62f5a8"))
 
 
+func _owns_helm_seat(helm_owner: String) -> bool:
+	if helm_owner.is_empty():
+		return false
+	var my_acct := str(_state.get("account_id", ""))
+	if my_acct.is_empty():
+		return false
+	return helm_owner == my_acct or helm_owner.begins_with(my_acct + ":")
+
+
+func set_palette_mode(mode: String) -> void:
+	palette_mode = ExpanseTokens.normalize_mode(mode)
+	apply_scale(ui_font_scale)
+
+
 func apply_scale(font_scale: float) -> void:
 	ui_font_scale = clampf(font_scale, 0.85, 1.45)
 	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
 	var base_sz := int(round(13.0 * ui_font_scale))
 	var hdr_sz := int(round(15.0 * ui_font_scale))
-	if _absence_title != null:
-		_absence_title.add_theme_font_size_override("font_size", hdr_sz)
-	if _absence_body != null:
-		_absence_body.add_theme_font_size_override("font_size", base_sz)
-	if _status_lbl != null:
-		_status_lbl.add_theme_font_size_override("font_size", base_sz)
-	if _dock_lbl != null:
-		_dock_lbl.add_theme_font_size_override("font_size", base_sz)
-	if _phase_lbl != null:
-		_phase_lbl.add_theme_font_size_override("font_size", int(round(11.0 * ui_font_scale)))
-	if _events_lbl != null:
-		_events_lbl.add_theme_font_size_override("font_size", int(round(11.0 * ui_font_scale)))
+	var sm_sz := int(round(11.0 * ui_font_scale))
+	var btn_sz := int(round(12.0 * ui_font_scale))
+	for lbl in [_absence_title, _hdr_lbl]:
+		if lbl != null:
+			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl]:
+		if lbl != null:
+			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
+	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
+		if lbl != null:
+			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
+	var all_btns: Array[Button] = [
+		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
+		_dest_high_btn, _dest_low_btn, _plot_btn, _approve_btn, _hold_btn,
+		_resume_btn, _take_helm_btn, _abort_btn, _refuel_btn, _rcs_btn,
+		_repair_btn, _offline_auto_btn, _reserve_btn, _helm_seat_btn,
+	]
+	for rb in _rate_btns.values():
+		if rb is Button:
+			all_btns.push_back(rb as Button)
+	for cb in _cand_btns:
+		if cb != null:
+			all_btns.push_back(cb)
+	for b in all_btns:
+		if b != null:
+			b.add_theme_font_size_override("font_size", btn_sz)
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
@@ -559,8 +606,10 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_auth_bar_lbl.text = auth_err
 
 	var lc := str(_state.get("lifecycle", "RUNNING"))
+	var is_admin := bool(_state.get("principal_is_admin", false))
+	var rec_needed := (lc == "RECOVERY_REQUIRED" or lc == "PREVIEW")
 	if _recovery_bar != null:
-		_recovery_bar.visible = (lc == "RECOVERY_REQUIRED" or lc == "PREVIEW")
+		_recovery_bar.visible = rec_needed and is_admin
 	if _commit_rec_btn != null:
 		_commit_rec_btn.disabled = str(_state.get("last_preview_hash", "")).is_empty()
 
@@ -577,14 +626,17 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		rb.add_theme_color_override("font_color", Color("62f5a8") if int(rv) == cur_rate else Color("b8d7ee"))
 
 	var abs_sum: Dictionary = _state.get("absence_summary", {})
-	var plan_status := str(abs_sum.get("plan_status", "IDLE")).to_upper()
-	var plan_phase := str(abs_sum.get("plan_phase", "IDLE")).to_upper()
+	var ap_dict: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
+	var ap_prog: Dictionary = ap_dict.get("progress", {}) if ap_dict.get("progress") is Dictionary else {}
+	var plan_status := str(abs_sum.get("plan_status", ap_dict.get("status", "IDLE"))).to_upper()
+	var plan_phase := str(abs_sum.get("plan_phase", ap_prog.get("phase", "IDLE"))).to_upper()
 	if not abs_sum.is_empty():
 		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [plan_status, plan_phase]
 		var eta_txt := ""
 		if abs_sum.get("eta_s") != null:
 			eta_txt = " · ETA %.0f min" % (float(abs_sum.get("eta_s", 0.0)) / 60.0)
-		_absence_body.text = "Elapsed %.0fs · Impulse %.0f N·s · Fuel used %.1f kg · Remaining %.1f kg · Temp %.0f K%s · %s" % [
+		var rec_note := " · Outage recovery awaiting Host Admin commit" if (rec_needed and not is_admin) else ""
+		_absence_body.text = "Elapsed %.0fs · Impulse %.0f N·s · Fuel used %.1f kg · Remaining %.1f kg · Temp %.0f K%s · %s%s" % [
 			float(abs_sum.get("elapsed_s", 0.0)),
 			float(abs_sum.get("delivered_impulse_n_s", 0.0)),
 			float(abs_sum.get("consumed_propellant_kg", 0.0)),
@@ -592,6 +644,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			float(abs_sum.get("temp_k", 300.0)),
 			eta_txt,
 			("DOCKED @ " + str(abs_sum.get("docked_station_id", ""))) if abs_sum.get("docked_station_id") else ("MODE: " + str(abs_sum.get("fidelity", "ACTIVE"))),
+			rec_note,
 		]
 		var evs: Array = abs_sum.get("events_since", [])
 		if not evs.is_empty():
@@ -664,32 +717,68 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	if _helm_seat_btn != null:
 		var seats: Dictionary = _state.get("seat_owners", {})
 		var helm_o := str(seats.get("helm", "") if seats.get("helm") != null else "")
-		_helm_seat_btn.text = ("RELEASE HELM (%s)" % helm_o.split(":")[0]) if not helm_o.is_empty() else "CLAIM HELM"
-		_helm_seat_btn.add_theme_color_override("font_color", Color("ffb84d") if not helm_o.is_empty() else Color("8de4dd"))
+		var mine := _owns_helm_seat(helm_o)
+		if mine:
+			_helm_seat_btn.text = "RELEASE HELM (%s)" % helm_o.split(":")[0]
+			_helm_seat_btn.add_theme_color_override("font_color", Color("ffb84d"))
+		elif not helm_o.is_empty():
+			_helm_seat_btn.text = "TAKEOVER HELM (%s)" % helm_o.split(":")[0]
+			_helm_seat_btn.add_theme_color_override("font_color", Color("ff8066"))
+		else:
+			_helm_seat_btn.text = "CLAIM HELM"
+			_helm_seat_btn.add_theme_color_override("font_color", Color("8de4dd"))
 
-	# Rebuild candidate selection buttons
-	for child in _cand_box.get_children():
-		child.queue_free()
-	_cand_btns.clear()
-	for i in range(_candidates.size()):
-		var c: Dictionary = _candidates[i]
-		var idx := i
-		var b := Button.new()
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
-			("▸ " if idx == _selected_idx else "  "),
-			str(c.get("profile_name", "PROFILE")),
-			float(c.get("tof_s", 0.0)) / 60.0,
-			float(c.get("total_dv_mps", 0.0)),
-			float(c.get("estimated_propellant_kg", 0.0)),
-		]
-		b.pressed.connect(func() -> void:
-			_selected_idx = idx
-			candidate_selected.emit(str(c.get("plan_id", "")))
-			_refresh_candidate_highlights()
-		)
-		_cand_box.add_child(b)
-		_cand_btns.push_back(b)
+	var has_active := not ap_dict.is_empty() and not (plan_status in ["IDLE", "COMPLETED", "ABORTED"])
+	var is_holding := plan_status == "HOLDING" or plan_status == "PAUSED"
+	if _hold_btn != null:
+		_hold_btn.disabled = not has_active or is_holding
+	if _resume_btn != null:
+		_resume_btn.disabled = not has_active or not is_holding
+	if _take_helm_btn != null:
+		_take_helm_btn.disabled = not has_active
+	if _abort_btn != null:
+		_abort_btn.disabled = not has_active
+
+	# Diff candidate selection buttons by plan_id instead of freeing/recreating every poll
+	var next_ids: Array[String] = []
+	for c in _candidates:
+		next_ids.push_back(str((c as Dictionary).get("plan_id", "")))
+	var btn_sz := int(round(12.0 * ui_font_scale))
+	if next_ids != _cand_plan_ids:
+		for child in _cand_box.get_children():
+			child.queue_free()
+		_cand_btns.clear()
+		_cand_plan_ids = next_ids
+		for i in range(_candidates.size()):
+			var c: Dictionary = _candidates[i]
+			var idx := i
+			var b := Button.new()
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.add_theme_font_size_override("font_size", btn_sz)
+			b.text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
+				("▸ " if idx == _selected_idx else "  "),
+				str(c.get("profile_name", "PROFILE")),
+				float(c.get("tof_s", 0.0)) / 60.0,
+				float(c.get("total_dv_mps", 0.0)),
+				float(c.get("estimated_propellant_kg", 0.0)),
+			]
+			b.pressed.connect(func() -> void:
+				_selected_idx = idx
+				candidate_selected.emit(str(c.get("plan_id", "")))
+				_refresh_candidate_highlights()
+			)
+			_cand_box.add_child(b)
+			_cand_btns.push_back(b)
+	else:
+		for i in range(mini(_candidates.size(), _cand_btns.size())):
+			var c: Dictionary = _candidates[i]
+			_cand_btns[i].text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
+				("▸ " if i == _selected_idx else "  "),
+				str(c.get("profile_name", "PROFILE")),
+				float(c.get("tof_s", 0.0)) / 60.0,
+				float(c.get("total_dv_mps", 0.0)),
+				float(c.get("estimated_propellant_kg", 0.0)),
+			]
 	_approve_btn.disabled = _candidates.is_empty()
 	_refresh_candidate_highlights()
 	if _map_canvas != null:

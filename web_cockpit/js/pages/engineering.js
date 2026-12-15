@@ -122,6 +122,8 @@ const winchStatusEl = el("div", {
   textContent: "WINCH DRUM: FREE",
 });
 let lastWinchStatus = "";
+let lastDeckSig = "";
+let lastSubsysSig = "";
 const winchBtns = {};
 const winchRow = el("div", { className: "btn-row", style: "margin-bottom:10px;" },
   ...[["REEL IN", "reel"], ["HOLD DRUM", "hold"], ["PAYOUT", "payout"]].map(([lbl, mode]) => {
@@ -196,7 +198,7 @@ const servicePanel = el("section", { className: "panel" },
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "BERTH DOCK SERVICES (HARD LATCH REQUIRED)" }),
   el("div", { className: "btn-row" },
     ...[["REFUEL", "refuel"], ["COOLANT", "coolant"], ["REPAIR", "repair"], ["REARM", "rearm"]].map(([lbl, act]) =>
-      el("button", { type: "button", className: "btn green", textContent: lbl, onClick: () => client.sendAction("service", { action: act, params: {} }) })
+      el("button", { type: "button", className: "btn green", textContent: lbl, onClick: () => runEng(`Dock service: ${lbl}`, "service", { action: act, params: {} }) })
     )
   )
 );
@@ -313,36 +315,44 @@ function renderState(s) {
     ))
   );
 
-  // Per-deck controls
+  // Per-deck controls (diffed so VENT/SEAL/DC clicks never lose target mid-tick)
   const decks = Array.isArray(comp.decks) ? comp.decks : [];
-  deckCards.replaceChildren(...decks.map((d) => {
-    const fire = Number(d.fire_level || 0) > 0.02;
-    const breach = Number(d.breach_rate || 0) > 0.02;
-    const vac = Boolean(d.vacuum) || Number(d.pressure_kpa ?? 101) < 5;
-    const cls = breach ? "breach" : fire ? "fire" : vac ? "vac" : "";
-    return el("div", { className: `deck-card ${cls}` },
-      el("div", { className: "mono", style: "font-weight:700;color:var(--accent-teal);", textContent: `${String(d.label || d.id).toUpperCase()} · ${d.state || "NOMINAL"}${d.dc_team ? " [DC]" : ""}` }),
-      el("div", { className: "mono", style: "color:var(--ink);", textContent: `${Math.round(d.pressure_kpa ?? 101)} kPa · ${Math.round(d.o2_pct ?? 21)}% O2 · ${Math.round(d.temp_k ?? 295)} K` }),
-      el("div", { className: "btn-row" },
-        el("button", { type: "button", className: "btn teal", textContent: vac ? "PRESS" : "VENT", onClick: () => runEng(`${vac ? "Pressurize" : "Vent"} ${d.label || d.id}`, "vent_comp", { target: d.id, vent: !vac }) }),
-        el("button", { type: "button", className: "btn", textContent: d.hatch_sealed ? "OPEN" : "SEAL", onClick: () => runEng(`${d.hatch_sealed ? "Open" : "Seal"} ${d.label || d.id} hatch`, "hatch_seal", { target: d.id, sealed: !d.hatch_sealed }) }),
-        el("button", { type: "button", className: "btn green", textContent: d.dc_team ? "RECALL" : "DC", onClick: () => runEng(d.dc_team ? "Recall DC" : `DC -> ${d.label || d.id}`, "dc_send", { target: d.dc_team ? "none" : d.id }) })
-      )
-    );
-  }));
+  const deckSig = JSON.stringify(decks.map((d) => [d.id, d.state, d.dc_team, Math.round(d.pressure_kpa ?? 101), Math.round(d.o2_pct ?? 21), Math.round(d.temp_k ?? 295), d.hatch_sealed, Number(d.fire_level || 0) > 0.02, Number(d.breach_rate || 0) > 0.02]));
+  if (deckSig !== lastDeckSig) {
+    lastDeckSig = deckSig;
+    deckCards.replaceChildren(...decks.map((d) => {
+      const fire = Number(d.fire_level || 0) > 0.02;
+      const breach = Number(d.breach_rate || 0) > 0.02;
+      const vac = Boolean(d.vacuum) || Number(d.pressure_kpa ?? 101) < 5;
+      const cls = breach ? "breach" : fire ? "fire" : vac ? "vac" : "";
+      return el("div", { className: `deck-card ${cls}` },
+        el("div", { className: "mono", style: "font-weight:700;color:var(--accent-teal);", textContent: `${String(d.label || d.id).toUpperCase()} · ${d.state || "NOMINAL"}${d.dc_team ? " [DC]" : ""}` }),
+        el("div", { className: "mono", style: "color:var(--ink);", textContent: `${Math.round(d.pressure_kpa ?? 101)} kPa · ${Math.round(d.o2_pct ?? 21)}% O2 · ${Math.round(d.temp_k ?? 295)} K` }),
+        el("div", { className: "btn-row" },
+          el("button", { type: "button", className: "btn teal", textContent: vac ? "PRESS" : "VENT", onClick: () => runEng(`${vac ? "Pressurize" : "Vent"} ${d.label || d.id}`, "vent_comp", { target: d.id, vent: !vac }) }),
+          el("button", { type: "button", className: "btn", textContent: d.hatch_sealed ? "OPEN" : "SEAL", onClick: () => runEng(`${d.hatch_sealed ? "Open" : "Seal"} ${d.label || d.id} hatch`, "hatch_seal", { target: d.id, sealed: !d.hatch_sealed }) }),
+          el("button", { type: "button", className: "btn green", textContent: d.dc_team ? "RECALL" : "DC", onClick: () => runEng(d.dc_team ? "Recall DC" : `DC -> ${d.label || d.id}`, "dc_send", { target: d.dc_team ? "none" : d.id }) })
+        )
+      );
+    }));
+  }
 
-  // Subsystems click-to-patch
+  // Subsystems click-to-patch (diffed)
   const subs = s.subsystems || {};
-  subsysGrid.replaceChildren(...Object.entries(subs).map(([sid, st]) => {
-    const hp = Math.round(Number(st.health ?? 1) * 100);
-    const cls = hp >= 85 ? "btn green" : hp >= 35 ? "btn amber" : "btn danger";
-    return el("button", {
-      type: "button",
-      className: cls,
-      textContent: `${subsystemLabel(sid)} ${hp}%`,
-      onClick: () => runEng(`Field patch ${subsystemLabel(sid)}`, "field_patch", { target: sid }),
-    });
-  }));
+  const subsysSig = JSON.stringify(Object.entries(subs).map(([sid, st]) => [sid, Math.round(Number(st.health ?? 1) * 100)]));
+  if (subsysSig !== lastSubsysSig) {
+    lastSubsysSig = subsysSig;
+    subsysGrid.replaceChildren(...Object.entries(subs).map(([sid, st]) => {
+      const hp = Math.round(Number(st.health ?? 1) * 100);
+      const cls = hp >= 85 ? "btn green" : hp >= 35 ? "btn amber" : "btn danger";
+      return el("button", {
+        type: "button",
+        className: cls,
+        textContent: `${subsystemLabel(sid)} ${hp}%`,
+        onClick: () => runEng(`Field patch ${subsystemLabel(sid)}`, "field_patch", { target: sid }),
+      });
+    }));
+  }
 
   const tState = String(s.tether_state || "FREE").toUpperCase();
   const tSpool = String(s.tether_spool || "HOLD").toUpperCase();

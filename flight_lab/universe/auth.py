@@ -72,10 +72,12 @@ class AuthService:
         runtime: UniverseRuntime,
         *,
         on_revocation: Callable[[str, str], None] | None = None,
+        on_plan_revoke: Callable[[str, str], None] | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
         self.on_revocation = on_revocation
+        self.on_plan_revoke = on_plan_revoke
         # Ephemeral in-memory seat handoff offers: (ship_id, seat) -> {"from_session", "to_account_id", "from_account_id"}
         self.handoff_offers: dict[tuple[str, str], dict[str, str]] = {}
         # Active bearer token lookup cache: token_id_prefix -> account_id (secret STILL verified via PBKDF2!)
@@ -337,6 +339,8 @@ class AuthService:
             raise
 
         self.sync_grants_to_runtime()
+        if self.on_plan_revoke is not None:
+            self.on_plan_revoke(str(ship_id), target_acc)
 
         # Immediately vacate any live seats held by sessions belonging to `target_acc` on `ship_id`
         rec = self.runtime.registry.get(str(ship_id))
@@ -392,6 +396,64 @@ class AuthService:
 
     def can_view_ship(self, account_id: str | None, ship_id: str) -> bool:
         return bool(self.roles_for_ship(account_id, ship_id))
+
+    def can_command_ship(self, account_id: str | None, ship_id: str) -> bool:
+        """True if account holds an operational role on the ship (excludes OBSERVER-only view grants)."""
+        roles = self.roles_for_ship(account_id, ship_id)
+        return bool(roles - {"OBSERVER"})
+
+    def list_ship_grants(self, account_id: str, ship_id: str) -> dict[str, Any]:
+        """List active crew grants and universe accounts (non-secret) forship captains/owners or members."""
+        if not self.can_view_ship(account_id, str(ship_id)):
+            return {"ok": False, "reason": "not_visible"}
+        rows = self.store.conn.execute(
+            """
+            SELECT g.grant_id, g.ship_id, g.account_id, g.role, g.capability_revision, g.granted_ns,
+                   a.display_name
+            FROM crew_grants g
+            LEFT JOIN accounts a ON a.account_id = g.account_id
+            WHERE g.universe_id=? AND g.ship_id=? AND g.revoked_ns IS NULL
+            ORDER BY g.granted_ns ASC, g.grant_id ASC
+            """,
+            (self.runtime.universe_id, str(ship_id)),
+        ).fetchall()
+        grants = [
+            {
+                "grant_id": str(r["grant_id"]),
+                "ship_id": str(r["ship_id"]),
+                "account_id": str(r["account_id"]),
+                "display_name": str(r["display_name"] or r["account_id"]),
+                "role": str(r["role"]),
+                "capability_revision": int(r["capability_revision"]),
+                "granted_ns": str(r["granted_ns"]),
+            }
+            for r in rows
+        ]
+        members_rows = self.store.conn.execute(
+            """
+            SELECT a.account_id, a.display_name, m.role AS membership_role
+            FROM membership m
+            JOIN accounts a ON a.account_id = m.account_id
+            WHERE m.universe_id=? AND m.revoked_utc IS NULL AND a.revoked_utc IS NULL
+            ORDER BY a.account_id ASC
+            """,
+            (self.runtime.universe_id,),
+        ).fetchall()
+        members = [
+            {
+                "account_id": str(m["account_id"]),
+                "display_name": str(m["display_name"]),
+                "membership_role": str(m["membership_role"]),
+            }
+            for m in members_rows
+        ]
+        return {
+            "ok": True,
+            "ship_id": str(ship_id),
+            "can_manage": self._can_manage_grants(account_id, str(ship_id)),
+            "grants": grants,
+            "members": members,
+        }
 
     def can_claim_seat(self, account_id: str | None, ship_id: str, seat: str) -> bool:
         s = str(seat).lower()

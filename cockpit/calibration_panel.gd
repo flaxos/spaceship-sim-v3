@@ -21,6 +21,11 @@ func bind(pilot: RefCounted, save_path: String) -> void:
 	_pilot_ref = pilot
 	if not save_path.is_empty():
 		_save_path = save_path
+	if _pilot_ref != null and _pilot_ref.has_method("get_tuning"):
+		var t: Dictionary = _pilot_ref.get_tuning()
+		_deadzone = float(t.get("deadzone", _deadzone))
+		_curve = float(t.get("curve", _curve))
+	refresh()
 
 
 func _ready() -> void:
@@ -114,6 +119,7 @@ func _ready() -> void:
 			_deadzone = clampf(_deadzone + d, 0.0, 0.35)
 			if _pilot_ref != null:
 				_pilot_ref.apply_tuning(_deadzone, _curve)
+			refresh()
 		)
 		dz_row.add_child(btn)
 
@@ -131,6 +137,7 @@ func _ready() -> void:
 			_curve = clampf(_curve + d, 0.5, 3.0)
 			if _pilot_ref != null:
 				_pilot_ref.apply_tuning(_deadzone, _curve)
+			refresh()
 		)
 		cv_row.add_child(btn)
 
@@ -144,7 +151,7 @@ func _ready() -> void:
 
 
 func refresh() -> void:
-	if not visible or _pilot_ref == null:
+	if not visible or _pilot_ref == null or _status_lbl == null:
 		return
 	var devs: Array[Dictionary] = _pilot_ref.connected_devices()
 	var names := PackedStringArray()

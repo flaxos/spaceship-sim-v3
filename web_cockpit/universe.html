@@ -61,9 +61,10 @@
     }
     #ceresCanvas {
       width: 100%;
-      height: 430px;
+      height: clamp(260px, 44dvh, 430px);
       display: block;
       cursor: crosshair;
+      touch-action: pan-y;
     }
     .pu-map-foot {
       display: flex;
@@ -172,6 +173,32 @@
       grid-template-columns: 1fr 1fr;
       gap: 8px;
       margin-bottom: 8px;
+    }
+    @media (max-width: 640px) {
+      .pu-so-grid { grid-template-columns: 1fr; }
+      .pu-cand-card { flex-direction: column; align-items: stretch; }
+    }
+    dialog.pu-confirm-dialog {
+      max-inline-size: min(440px, 94dvw);
+      margin: auto;
+      padding: 16px 18px;
+      color: var(--ink);
+    }
+    dialog.pu-confirm-dialog h1 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      color: var(--danger);
+      letter-spacing: 0.05em;
+    }
+    dialog.pu-confirm-dialog p {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: #d6ecff;
+    }
+    dialog.pu-confirm-dialog form {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
     }
     .pu-field {
       display: flex;
@@ -328,6 +355,26 @@
               <button id="puClaimHelmBtn" class="btn teal" type="button">CLAIM HELM SEAT</button>
               <button id="puReleaseHelmBtn" class="btn" type="button">RELEASE HELM</button>
             </div>
+            <div id="puGrantsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;" hidden>
+              <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:6px;font-weight:700;">CREW ACCESS GRANTS</div>
+              <div id="puGrantsList" class="pu-seats-grid" style="margin-bottom:6px;"></div>
+              <div class="pu-input-row">
+                <label for="puGrantAcctInput" class="visually-hidden">Member account ID</label>
+                <select id="puGrantAcctInput" class="pu-input"></select>
+                <label for="puGrantRoleSelect" class="visually-hidden">Ship grant role</label>
+                <select id="puGrantRoleSelect" class="pu-input">
+                  <option value="HELM">HELM</option>
+                  <option value="ENGINEERING">ENGINEERING</option>
+                  <option value="OPS">OPS</option>
+                  <option value="TACTICAL">TACTICAL</option>
+                  <option value="NAVIGATION">NAVIGATION</option>
+                  <option value="LOGISTICS">LOGISTICS</option>
+                  <option value="OBSERVER">OBSERVER</option>
+                  <option value="CAPTAIN">CAPTAIN</option>
+                </select>
+                <button id="puGrantAddBtn" class="btn teal" type="button">GRANT</button>
+              </div>
+            </div>
             <form id="puStandingForm" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
@@ -371,6 +418,14 @@
       </div>
     </main>
   </div>
+  <dialog id="puConfirmDialog" class="panel accent-amber pu-confirm-dialog" aria-labelledby="puConfirmTitle">
+    <h1 id="puConfirmTitle">Confirm Action</h1>
+    <p id="puConfirmMsg">Proceed with this destructive ship action?</p>
+    <form method="dialog">
+      <button type="submit" value="cancel" class="btn" autofocus>CANCEL</button>
+      <button id="puConfirmOkBtn" type="submit" value="confirm" class="btn danger">CONFIRM</button>
+    </form>
+  </dialog>
   <script type="module" src="/js/pages/universe.js"></script>
 </body>
 </html>

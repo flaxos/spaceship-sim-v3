@@ -164,6 +164,38 @@ def compute_sparse_delta(prev: dict[str, Any], cur: dict[str, Any]) -> dict[str,
     return delta
 
 
+def compute_sparse_diff(prev: dict[str, Any], cur: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    delta = compute_sparse_delta(prev, cur)
+    removals = [str(k) for k in prev.keys() if k not in cur]
+    return delta, removals
+
+
+def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_FRAME_BYTES - 128) -> dict[str, Any]:
+    """Ensure a Wire v=4 telemetry/event frame stays strictly under the 16 KiB limit."""
+    raw = json.dumps(frame, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    if len(raw) <= max_bytes:
+        return frame
+    trimmed = deepcopy(frame)
+    for container_key in ("state", "changes"):
+        box = trimmed.get(container_key)
+        if not isinstance(box, dict):
+            continue
+        ap = box.get("active_plan")
+        if isinstance(ap, dict) and isinstance(ap.get("history"), list) and len(ap["history"]) > 4:
+            ap["history"] = ap["history"][-4:]
+        abs_sum = box.get("absence_summary")
+        if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list) and len(abs_sum["events_since"]) > 4:
+            abs_sum["events_since"] = abs_sum["events_since"][-4:]
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
+            return trimmed
+        # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields
+        if isinstance(ap, dict) and isinstance(ap.get("history"), list):
+            ap["history"] = ap["history"][-1:]
+        if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list):
+            abs_sum["events_since"] = abs_sum["events_since"][-1:]
+    return trimmed
+
+
 class ScopedReplicationChannel:
     """Per-subscriber Wire v=4 replication queue with non-droppable ACKs/safety events & frame-rebase resync."""
 
@@ -219,7 +251,7 @@ class ScopedReplicationChannel:
                 "state": deepcopy(snapshot),
             }
         else:
-            changes = compute_sparse_delta(self._last_sent or {}, snapshot)
+            changes, removals = compute_sparse_diff(self._last_sent or {}, snapshot)
             frame = {
                 "v": WIRE_V4,
                 "type": "delta",
@@ -231,6 +263,7 @@ class ScopedReplicationChannel:
                 "frame_id": fid,
                 "frame_revision": frev,
                 "changes": changes,
+                "removals": removals,
             }
 
         # Coalesce replaceable ordinary telemetry if subscriber hasn't drained prior telemetry yet!
@@ -250,7 +283,7 @@ class ScopedReplicationChannel:
                     "resync_reason": "coalesced_resync",
                     "state": deepcopy(snapshot),
                 }
-        self._pending_telemetry = frame
+        self._pending_telemetry = fit_v4_frame_budget(frame)
         self._last_sent = deepcopy(snapshot)
         self._last_revision = rev
         self._last_frame_id = fid

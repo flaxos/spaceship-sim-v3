@@ -1,6 +1,6 @@
 // /term — ShipOS Web Terminal, Tab Completion, Interactive Draft Confirmation, Crew Chat & Alert Wall
 import "../components.js";
-import { ShipClient, el } from "../ship_client.js";
+import { ShipClient, el, reasonLabel } from "../ship_client.js";
 import { formatMissionClock } from "../labels.js";
 import { mountShell } from "../shell.js";
 import { createToggletip } from "../tooltips.js";
@@ -23,7 +23,17 @@ const root = document.getElementById("workspace");
 
 const history = [];
 let histIdx = -1;
-let lastChatLen = 0;
+let lastChatSig = "";
+let lastAlertSig = "";
+let lastDraftSig = "";
+
+async function sendTermAction(action, payload, label) {
+  const res = await client.sendAction(action, payload);
+  if (!res?.ok || (res.ack && res.ack.status !== "accepted")) {
+    shell.showToast(`${label || action}: ${reasonLabel(res?.ack?.reason || res?.error || "denied")}`, "err");
+  }
+  return res;
+}
 
 const logEl = el("div", { className: "term-log", role: "log", "aria-live": "polite" });
 const draftZone = el("div", { style: "display:none;margin-bottom:8px;" });
@@ -127,8 +137,10 @@ const exportBtn = el("button", {
   textContent: "EXPORT ALERTS JSON",
   onClick: () => {
     const blob = new Blob([JSON.stringify(client.state?.alerts || [], null, 2)], { type: "application/json" });
-    const a = el("a", { href: URL.createObjectURL(blob), download: `ship_alerts_${client.activeShipId || "ship"}.json` });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: `ship_alerts_${client.activeShipId || "ship"}.json` });
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     shell.showToast("Exported alert log JSON", "ok");
   },
 });
@@ -140,8 +152,8 @@ const chatForm = el("form", {
     ev.preventDefault();
     const txt = chatInput.value.trim();
     if (!txt) return;
-    chatInput.value = "";
-    await client.sendAction("chat", { text: txt });
+    const res = await sendTermAction("chat", { text: txt }, "Bridge Chat");
+    if (res?.ok && (!res.ack || res.ack.status === "accepted")) chatInput.value = "";
   },
 }, chatInput, el("button", { type: "submit", className: "btn amber", textContent: "SEND" }));
 
@@ -157,7 +169,7 @@ const sideCol = el("div", { style: "display:grid;gap:12px;" },
     el("div", { className: "panel-head" },
       el("h3", { className: "panel-title danger", textContent: "SHIP ALERT TICKER" }),
       el("div", { className: "btn-row" },
-        el("button", { type: "button", className: "btn", textContent: "ACK ALL", onClick: () => client.sendAction("alert_ack", { target: "all" }) }),
+        el("button", { type: "button", className: "btn", textContent: "ACK ALL", onClick: () => sendTermAction("alert_ack", { target: "all" }, "Ack All") }),
         exportBtn
       )
     ),
@@ -170,52 +182,62 @@ root.append(el("div", { className: "grid-term" }, termPanel, sideCol));
 function renderState(s) {
   // Interactive [ANTIGRAVITY_SDK] / ShipOS Phrase Draft Confirmation Card
   const dp = s.draft_plan;
-  if (dp && dp.draft_id) {
-    draftZone.style.display = "block";
-    const adv = dp.advisor ? `[${String(dp.advisor).toUpperCase()}] ` : "";
-    const steps = (dp.steps || dp.actions || []).map((st) => typeof st === "string" ? st : JSON.stringify(st)).join(" ; ");
-    draftZone.replaceChildren(
-      el("div", { className: "panel accent-amber", style: "padding:10px;" },
-        el("div", { className: "kv-label", textContent: `${adv}DRAFT #${dp.draft_id} — EXPLICIT CREW CONFIRMATION REQUIRED` }),
-        el("div", { className: "mono", style: "margin:6px 0;font-size:12px;color:var(--ink);", textContent: dp.summary || steps || dp.line || "Proposed action plan" }),
-        el("div", { className: "btn-row" },
-          el("button", {
-            type: "button",
-            className: "btn green",
-            textContent: "CONFIRM DRAFT",
-            onClick: () => client.sendAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: true }),
-          }),
-          el("button", {
-            type: "button",
-            className: "btn danger",
-            textContent: "CANCEL DRAFT",
-            onClick: () => client.sendAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: false }),
-          })
+  const draftSig = dp && dp.draft_id ? `${dp.draft_id}:${dp.summary || dp.line || ""}` : "none";
+  if (draftSig !== lastDraftSig) {
+    lastDraftSig = draftSig;
+    if (dp && dp.draft_id) {
+      draftZone.style.display = "block";
+      const adv = dp.advisor ? `[${String(dp.advisor).toUpperCase()}] ` : "";
+      const steps = (dp.steps || dp.actions || []).map((st) => typeof st === "string" ? st : JSON.stringify(st)).join(" ; ");
+      draftZone.replaceChildren(
+        el("div", { className: "panel accent-amber", style: "padding:10px;" },
+          el("div", { className: "kv-label", textContent: `${adv}DRAFT #${dp.draft_id} — EXPLICIT CREW CONFIRMATION REQUIRED` }),
+          el("div", { className: "mono", style: "margin:6px 0;font-size:12px;color:var(--ink);", textContent: dp.summary || steps || dp.line || "Proposed action plan" }),
+          el("div", { className: "btn-row" },
+            el("button", {
+              type: "button",
+              className: "btn green",
+              textContent: "CONFIRM DRAFT",
+              onClick: () => sendTermAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: true }, "Confirm Draft"),
+            }),
+            el("button", {
+              type: "button",
+              className: "btn danger",
+              textContent: "CANCEL DRAFT",
+              onClick: () => sendTermAction("phrase_confirm", { draft_id: Number(dp.draft_id), accept: false }, "Cancel Draft"),
+            })
+          )
         )
-      )
-    );
-  } else {
-    draftZone.style.display = "none";
+      );
+    } else {
+      draftZone.style.display = "none";
+    }
   }
 
-  // Crew chat sync
+  // Crew chat sync (seq/tail signature handles full ring buffers cleanly!)
   const chats = Array.isArray(s.chat_log) ? s.chat_log : [];
-  if (chats.length !== lastChatLen) {
-    lastChatLen = chats.length;
+  const lastChat = chats.length ? chats[chats.length - 1] : null;
+  const chatSig = chats.length ? `${chats.length}:${lastChat.seq ?? lastChat.tick ?? ""}:${lastChat.text || ""}` : "empty";
+  if (chatSig !== lastChatSig) {
+    lastChatSig = chatSig;
     chatBox.replaceChildren(...chats.slice(-40).map((c) =>
       el("div", { className: "term-line sys", textContent: `${formatMissionClock(c.tick)} [${String(c.seat || "crew").toUpperCase()}]: ${c.text || ""}` })
     ));
     chatBox.scrollTop = chatBox.scrollHeight;
   }
 
-  // Alert wall sync
+  // Alert wall sync (diffed by signature)
   const alerts = Array.isArray(s.alerts) ? s.alerts : [];
-  alertBox.replaceChildren(...(alerts.length ? alerts.slice(-30).reverse().map((a) =>
-    el("div", {
-      className: `term-line ${a.acked ? "muted" : (a.severity === "CRITICAL" ? "err" : "cmd")}`,
-      textContent: `${a.acked ? "[ACK]" : "[!]"} ${formatMissionClock(a.tick)} ${a.message || a.text || a.code || a.kind || ""}`,
-    })
-  ) : [el("div", { className: "term-line muted", textContent: "NO ACTIVE ALERTS — ALL BUSES NOMINAL" })]));
+  const alertSig = JSON.stringify(alerts.slice(-30).map((a) => [a.tick, a.acked, a.code, a.message || a.text || ""]));
+  if (alertSig !== lastAlertSig) {
+    lastAlertSig = alertSig;
+    alertBox.replaceChildren(...(alerts.length ? alerts.slice(-30).reverse().map((a) =>
+      el("div", {
+        className: `term-line ${a.acked ? "muted" : (a.severity === "CRITICAL" ? "err" : "cmd")}`,
+        textContent: `${a.acked ? "[ACK]" : "[!]"} ${formatMissionClock(a.tick)} ${a.message || a.text || a.code || a.kind || ""}`,
+      })
+    ) : [el("div", { className: "term-line muted", textContent: "NO ACTIVE ALERTS — ALL BUSES NOMINAL" })]));
+  }
 }
 
 client.addEventListener("state", (ev) => renderState(ev.detail || {}));

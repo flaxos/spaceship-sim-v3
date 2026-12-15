@@ -63,6 +63,13 @@ let wsLive = false;
 let authRejected = false;
 let lastAutoDockId = "";
 let standingOrdersDirty = false;
+let sessionSeq = 0;
+let refreshController = null;
+let latestRev = -1;
+let latestLifecycle = "";
+let pollTickCount = 0;
+let lastEventSig = "";
+let lastCandSig = "";
 
 const $ = (id) => document.getElementById(id);
 
@@ -125,7 +132,7 @@ function renderRoleButtons() {
       textContent: roleKey.toUpperCase(),
       onClick: async () => {
         token = acc.token;
-        if (savedRoles.admin?.token) adminToken = savedRoles.admin.token;
+        adminToken = roleKey === "admin" ? acc.token : "";
         activeShipId = "";
         authRejected = false;
         saveStorage(STORAGE_TOKEN_KEY, token);
@@ -133,6 +140,7 @@ function renderRoleButtons() {
         $("puTokenInput").value = token;
         $("puSignOutBtn").hidden = false;
         renderRoleButtons();
+        refreshAdminCapPill();
         setStatusMsg(`Switched to ${roleKey.toUpperCase()} (${acc.account_id || roleKey})`);
         await startSession();
       },
@@ -147,16 +155,19 @@ if (token) {
 renderRoleButtons();
 refreshAdminCapPill();
 
-async function api(path, { method = "GET", body = null, useAdmin = false } = {}) {
+async function api(path, { method = "GET", body = null, useAdmin = false, signal = undefined } = {}) {
   const headers = {};
   const tok = useAdmin && adminToken ? adminToken : token;
   if (tok) headers["Authorization"] = `Bearer ${tok}`;
   if (body !== null) headers["Content-Type"] = "application/json";
   try {
-    const resp = await fetch(path, { method, headers, body: body !== null ? JSON.stringify(body) : undefined });
+    const resp = await fetch(path, { method, headers, signal, body: body !== null ? JSON.stringify(body) : undefined });
     const data = await resp.json().catch(() => ({}));
     return { status: resp.status, data };
   } catch (err) {
+    if (err?.name === "AbortError") {
+      return { status: 0, aborted: true, data: {} };
+    }
     return { status: 0, data: { error: "network_error", message: String(err?.message || err) } };
   }
 }
@@ -169,13 +180,18 @@ function fmtTime(s) {
   return h > 0 ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`;
 }
 
-function phaseProgressPct(phase, status) {
-  if (String(status || "").toUpperCase() === "COMPLETED") return 100;
+function phaseProgressPct(phase, status, explicitPct = null) {
+  if (explicitPct != null && Number.isFinite(Number(explicitPct))) {
+    return Math.max(0, Math.min(100, Number(explicitPct)));
+  }
+  const st = String(status || "").toUpperCase();
+  if (st === "COMPLETED") return 100;
   switch (String(phase || "").toUpperCase()) {
     case "UNDOCK":
     case "ALIGN":
     case "BURN_1":
     case "DEPART":
+    case "DEPART_BURN":
       return 22;
     case "COAST":
     case "TRANSIT":
@@ -183,6 +199,7 @@ function phaseProgressPct(phase, status) {
     case "INSERT":
     case "BURN_2":
     case "ARRIVE":
+    case "INSERT_BURN":
       return 80;
     case "RENDEZVOUS":
     case "DOCK":
@@ -195,6 +212,55 @@ function phaseProgressPct(phase, status) {
     default:
       return 0;
   }
+}
+
+let activeConfirmCleanup = null;
+
+function confirmDestructiveAction(title, message) {
+  const dlg = $("puConfirmDialog");
+  if (!dlg || typeof dlg.showModal !== "function") {
+    return Promise.resolve(true);
+  }
+  if (typeof activeConfirmCleanup === "function") {
+    activeConfirmCleanup();
+  }
+  $("puConfirmTitle").textContent = title;
+  $("puConfirmMsg").textContent = message;
+  const form = dlg.querySelector("form[method='dialog']");
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      form?.removeEventListener("submit", onSubmit);
+      dlg.removeEventListener("cancel", onCancel);
+      dlg.removeEventListener("close", onClose);
+      if (activeConfirmCleanup === cleanup) activeConfirmCleanup = null;
+      resolve(Boolean(ok));
+    };
+    const cleanup = () => finish(false);
+    const onSubmit = (ev) => {
+      const val = ev?.submitter?.value ?? dlg.returnValue;
+      finish(val === "confirm");
+    };
+    const onCancel = () => {
+      finish(false);
+    };
+    const onClose = () => {
+      // Ignore stale queued close events if a newer showModal() already reopened the dialog
+      if (dlg.open) return;
+      const ok = dlg.returnValue === "confirm";
+      dlg.returnValue = "";
+      finish(ok);
+    };
+    activeConfirmCleanup = cleanup;
+    form?.addEventListener("submit", onSubmit);
+    dlg.addEventListener("cancel", onCancel);
+    dlg.addEventListener("close", onClose);
+    if (dlg.open) dlg.close("");
+    dlg.returnValue = "";
+    dlg.showModal();
+  });
 }
 
 function setupCanvasHiDpi(canvas) {
@@ -390,6 +456,51 @@ function renderSeats(seatOwners) {
       textContent: `${seat.toUpperCase()}: ${owner ? String(owner).split(":")[0] : "OPEN"}`,
     });
   }));
+  const myAcct = String(latestUniverse?.principal?.account_id || "");
+  const helmOwner = String(seatOwners?.helm || "");
+  const mine = Boolean(myAcct && helmOwner && (helmOwner === myAcct || helmOwner.startsWith(`${myAcct}:`)));
+  $("puClaimHelmBtn").disabled = mine;
+  $("puClaimHelmBtn").textContent = helmOwner && !mine ? "TAKEOVER HELM SEAT" : "CLAIM HELM SEAT";
+  $("puReleaseHelmBtn").disabled = !mine;
+}
+
+function renderGrants(data) {
+  const box = $("puGrantsBox");
+  const listEl = $("puGrantsList");
+  const acctSel = $("puGrantAcctInput");
+  if (!box || !listEl || !acctSel) return;
+  if (!data?.can_manage) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const grants = Array.isArray(data.grants) ? data.grants : [];
+  listEl.replaceChildren(...(grants.length
+    ? grants.map((g) => mkEl("span", { className: "pill mono" },
+        `${g.account_id} (${g.role}) `,
+        g.role === "OWNER" ? "" : mkEl("button", {
+          type: "button",
+          className: "btn danger",
+          style: "padding:1px 6px;font-size:10px;min-block-size:24px;",
+          "aria-label": `Revoke grant for ${g.account_id}`,
+          textContent: "×",
+          onClick: async () => {
+            const res = await api(`/api/v2/ships/${activeShipId}/grants/${encodeURIComponent(g.grant_id)}`, { method: "DELETE" });
+            setStatusMsg(res.status === 200 ? `Revoked ${g.account_id}` : `Revoke failed (${res.status})`, res.status !== 200);
+            await refreshAll({ forceState: true });
+          },
+        })
+      ))
+    : [mkEl("span", { className: "pill muted", textContent: "OWNER ONLY" })]
+  ));
+  const members = Array.isArray(data.members) ? data.members : [];
+  const prevVal = acctSel.value;
+  acctSel.replaceChildren(...members.map((m) =>
+    mkEl("option", { value: m.account_id, textContent: `${m.display_name || m.account_id} (${m.account_id})` })
+  ));
+  if (prevVal && [...acctSel.options].some((o) => o.value === prevVal)) {
+    acctSel.value = prevVal;
+  }
 }
 
 function renderState() {
@@ -408,8 +519,8 @@ function renderState() {
   const altKm = Math.max(0, (rMag - CERES_R_M) / 1000);
   const periodMin = rMag > CERES_R_M ? ((2 * Math.PI * Math.sqrt((rMag ** 3) / CERES_GM)) / 60) : 0;
 
-  const planStatus = ap?.status || abs.plan_status || "IDLE";
-  const planPhase = ap?.progress?.phase || abs.plan_phase || (orb.docked_station_id ? "DOCKED" : "IN_ORBIT");
+  const planStatus = String(ap?.status || abs.plan_status || "IDLE").toUpperCase();
+  const planPhase = String(ap?.progress?.phase || abs.plan_phase || (orb.docked_station_id ? "DOCKED" : "IN_ORBIT")).toUpperCase();
 
   $("puAbsenceHeadline").textContent =
     `SHIP ${String(latestState.ship_id || "").toUpperCase()} · MODE ${orb.fidelity || "ACTIVE"} · PLAN ${planStatus} (${planPhase})` +
@@ -419,10 +530,23 @@ function renderState() {
     (abs.eta_s != null ? ` · ETA ${fmtTime(abs.eta_s)}` : "");
 
   $("puPhaseLabel").textContent = `PHASE: ${planPhase} (${planStatus})`;
-  $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus);
+  $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
 
   $("puPlanStatusPill").textContent = `${planStatus} · ${planPhase}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
+
+  const hasActive = Boolean(ap && !["IDLE", "COMPLETED", "ABORTED"].includes(planStatus));
+  const isHolding = planStatus === "HOLDING" || planStatus === "PAUSED";
+  $("puHoldBtn").disabled = !hasActive || isHolding;
+  $("puResumeBtn").disabled = !hasActive || !isHolding;
+  $("puCutBtn").disabled = !hasActive;
+  $("puAbortBtn").disabled = !hasActive;
+
+  // Clear stale trajectory preview once plan finishes or aborts and user has no candidate selected
+  if (!hasActive && !selectedCandidate && activeTrajSamples.length) {
+    activeTrajPlanId = "";
+    activeTrajSamples = [];
+  }
 
   const dockId = orb.docked_station_id || "";
   $("puDockPill").textContent = dockId ? `DOCKED · ${dockId}` : "IN ORBIT";
@@ -461,22 +585,32 @@ function renderState() {
 
   const evs = abs.events_since || [];
   $("puEventCount").textContent = `${evs.length} EVENTS`;
-  $("puEventLog").replaceChildren(...(evs.length
-    ? evs.slice().reverse().map((e) =>
-        mkEl("div", {},
-          `[T+${fmtTime(Number(e.epoch_ns || 0) / 1e9)}] `,
-          mkEl("strong", { textContent: String(e.kind || "") }),
-          ` ${JSON.stringify(e.payload || {})}`
+  const evSig = evs.length ? `${evs.length}:${evs[evs.length - 1].event_seq ?? evs[evs.length - 1].epoch_ns ?? ""}:${evs[evs.length - 1].kind ?? ""}` : "empty";
+  if (evSig !== lastEventSig) {
+    lastEventSig = evSig;
+    $("puEventLog").replaceChildren(...(evs.length
+      ? evs.slice().reverse().map((e) =>
+          mkEl("div", {},
+            `[T+${fmtTime(Number(e.epoch_ns || 0) / 1e9)}] `,
+            mkEl("strong", { textContent: String(e.kind || "") }),
+            ` ${JSON.stringify(e.payload || {})}`
+          )
         )
-      )
-    : [mkEl("div", { textContent: "No voyage events recorded yet. Compute and approve a Ceres orbital transfer plan to depart." })]
-  ));
+      : [mkEl("div", { textContent: "No voyage events recorded yet. Compute and approve a Ceres orbital transfer plan to depart." })]
+    ));
+  }
 
   drawCeresMap();
 }
 
 function renderCandidates() {
   const box = $("puCandList");
+  const sig = candidates.map((c) => c.plan_id).join(",") + "|" + (selectedCandidate?.plan_id || "");
+  if (sig === lastCandSig && box.childElementCount > 0) {
+    $("puApproveBtn").disabled = !selectedCandidate;
+    return;
+  }
+  lastCandSig = sig;
   if (!candidates.length) {
     box.replaceChildren(
       mkEl("div", {
@@ -531,14 +665,20 @@ function closeWs() {
 
 function connectWs(shipId) {
   if (!token || !shipId || wsConn) return;
+  const seq = sessionSeq;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   try {
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/v2/stream`);
     wsConn = ws;
     ws.addEventListener("open", () => {
+      if (seq !== sessionSeq) {
+        ws.close();
+        return;
+      }
       ws.send(JSON.stringify({ type: "auth", token }));
     });
     ws.addEventListener("message", (ev) => {
+      if (seq !== sessionSeq || ws !== wsConn) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "auth_ok") {
@@ -550,18 +690,32 @@ function connectWs(shipId) {
             if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "poll" }));
           }, 1200);
         } else if (msg.type === "keyframe" && msg.state) {
+          const msgRev = Number(msg.revision ?? msg.state.entity_revision ?? msg.state.revision ?? -1);
+          if (msgRev >= 0 && msgRev < latestRev) return;
+          if (msgRev >= 0) latestRev = msgRev;
           latestState = msg.state;
           renderState();
         } else if (msg.type === "delta" && msg.changes && latestState) {
-          latestState = { ...latestState, ...msg.changes };
+          const msgRev = Number(msg.revision ?? -1);
+          if (msgRev >= 0 && msgRev < latestRev) return;
+          if (msgRev >= 0) latestRev = msgRev;
+          const next = { ...latestState, ...msg.changes };
+          if (Array.isArray(msg.removals)) {
+            for (const rk of msg.removals) {
+              delete next[rk];
+            }
+          }
+          latestState = next;
           renderState();
-        } else if (msg.type === "auth_error" || msg.type === "session_revoked") {
+        } else if (msg.type === "auth_error" || msg.type === "session_revoked" || msg.type === "subscription_revoked") {
+          setStatusMsg(`Stream disconnected (${msg.reason || msg.error || msg.type})`, true);
           closeWs();
+          refreshAll({ forceState: true });
         }
       } catch (_e) {}
     });
     ws.addEventListener("close", () => {
-      wsConn = null;
+      if (wsConn === ws) wsConn = null;
       if (wsPollTimer) {
         clearInterval(wsPollTimer);
         wsPollTimer = null;
@@ -599,8 +753,34 @@ async function syncStandingOrders() {
   }
 }
 
-async function refreshAll() {
-  const ready = await api("/ready");
+async function refreshAll({ forceState = true } = {}) {
+  pollTickCount += 1;
+  if (!forceState && refreshController && !refreshController.signal.aborted) {
+    return;
+  }
+  if (!forceState && wsLive && latestLifecycle === "RUNNING" && (pollTickCount % 4) !== 0) {
+    return;
+  }
+  const seq = sessionSeq;
+  if (refreshController) {
+    refreshController.abort();
+  }
+  const myCtrl = new AbortController();
+  refreshController = myCtrl;
+  const signal = myCtrl.signal;
+  try {
+    await _runRefreshAll(forceState, seq, signal);
+  } finally {
+    if (refreshController === myCtrl) {
+      refreshController = null;
+    }
+  }
+}
+
+async function _runRefreshAll(forceState, seq, signal) {
+
+  const ready = await api("/ready", { signal });
+  if (ready.aborted || seq !== sessionSeq) return;
   if (ready.status === 0) {
     $("puReadyPill").textContent = "SERVER OFFLINE";
     $("puReadyPill").className = "pill danger";
@@ -613,6 +793,7 @@ async function refreshAll() {
   }
 
   const lc = String(ready.data.lifecycle || "");
+  latestLifecycle = lc;
   if (ready.data.ready) {
     $("puReadyPill").textContent = `READY · ${lc}`;
     $("puReadyPill").className = "pill green";
@@ -642,8 +823,14 @@ async function refreshAll() {
 
   if (authRejected) return;
 
+  // When WS live or paused in RECOVERY_REQUIRED with existing state, avoid spamming heavy metadata unless periodic or forced
+  if (!forceState && lc === "RECOVERY_REQUIRED" && latestUniverse && latestState && (pollTickCount % 4) !== 0) {
+    return;
+  }
+
   // 1. Always verify principal & live universe metadata first (works for Captain, Crew AND Admin!)
-  const uni = await api("/api/v2/universe");
+  const uni = await api("/api/v2/universe", { signal });
+  if (uni.aborted || seq !== sessionSeq) return;
   if (uni.status === 401) {
     authRejected = true;
     closeWs();
@@ -679,7 +866,8 @@ async function refreshAll() {
 
   // 2. Discover visible ships for this account
   if (!activeShipId) {
-    const sh = await api("/api/v2/ships");
+    const sh = await api("/api/v2/ships", { signal });
+    if (sh.aborted || seq !== sessionSeq) return;
     if (sh.status === 200 && sh.data.ships?.length) {
       activeShipId = sh.data.ships[0].ship_id;
       saveStorage(STORAGE_SHIP_KEY, activeShipId);
@@ -687,6 +875,7 @@ async function refreshAll() {
   }
 
   if (!activeShipId) {
+    if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
     if (latestUniverse?.principal?.role === "ADMIN") {
       showAuthBanner(
         "HOST ADMIN SESSION (FOG-OF-WAR ACTIVE)",
@@ -706,22 +895,39 @@ async function refreshAll() {
     return;
   }
 
-  // 3. Fetch live ship state & enrichments
-  const st = await api(`/api/v2/ships/${activeShipId}/state`);
-  if (st.status === 200) {
+  // 3. Fetch live ship state & enrichments (skip full /state when WS is healthy unless periodic or forced)
+  const shouldFetchState = forceState || !wsLive || !latestState || (pollTickCount % 4) === 0;
+  let st = { status: latestState ? 200 : 0, data: latestState };
+  if (shouldFetchState) {
+    st = await api(`/api/v2/ships/${activeShipId}/state`, { signal });
+    if (st.aborted || seq !== sessionSeq) return;
+  }
+  if (st.status === 200 && st.data) {
     if (ready.data.ready || lc === "PAUSED") showAuthBanner("", "", { visible: false });
-    latestState = st.data;
+    const stRev = Number(st.data.entity_revision ?? st.data.universe_revision ?? st.data.revision ?? -1);
+    if (forceState || stRev < 0 || stRev >= latestRev) {
+      if (stRev >= 0) latestRev = stRev;
+      latestState = st.data;
+    }
     renderState();
     connectWs(activeShipId);
 
     const apId = latestState.active_plan?.plan_id;
     if (apId) await ensureActiveTrajectory(apId);
-    if (!latestStandingOrders) await syncStandingOrders();
+    if (!latestStandingOrders || (pollTickCount % 4) === 0 || forceState) await syncStandingOrders();
+
+    if (forceState || (pollTickCount % 4) === 0) {
+      const gr = await api(`/api/v2/ships/${activeShipId}/grants`, { signal });
+      if (!gr.aborted && seq === sessionSeq) {
+        if (gr.status === 200) renderGrants(gr.data);
+        else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
+      }
+    }
 
     const dockSt = latestState.orbital_state?.docked_station_id;
     if (dockSt) {
-      const sv = await api(`/api/v2/stations/${dockSt}/services`);
-      if (sv.status === 200 && sv.data.stock) {
+      const sv = await api(`/api/v2/stations/${dockSt}/services`, { signal });
+      if (!sv.aborted && seq === sessionSeq && sv.status === 200 && sv.data.stock) {
         const s = sv.data.stock;
         $("puStationStock").textContent = `${dockSt.toUpperCase()} STOCK: Main Fuel ${s.main_fuel_kg.toFixed(1)} kg · RCS ${s.rcs_fuel_kg.toFixed(1)} kg · Repair Parts ${s.repair_units.toFixed(1)}`;
       }
@@ -729,6 +935,7 @@ async function refreshAll() {
       $("puStationStock").textContent = "In orbit — dock at Ceres Low Depot (700 km) or High Depot (1,000 km) for finite station services.";
     }
   } else if (st.status === 404) {
+    if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
     if (latestUniverse?.principal?.role === "ADMIN") {
       showAuthBanner(
         "HOST ADMIN SESSION (FOG-OF-WAR ACTIVE)",
@@ -748,15 +955,27 @@ async function refreshAll() {
 }
 
 async function startSession() {
+  sessionSeq += 1;
+  if (refreshController) {
+    refreshController.abort();
+    refreshController = null;
+  }
   closeWs();
   authRejected = false;
   latestState = null;
   latestStandingOrders = null;
+  latestRev = -1;
+  lastEventSig = "";
+  lastCandSig = "";
+  candidates = [];
+  selectedCandidate = null;
   activeTrajPlanId = "";
   activeTrajSamples = [];
-  await refreshAll();
+  if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
+  renderCandidates();
+  await refreshAll({ forceState: true });
   if (!pollTimer && token && !authRejected) {
-    pollTimer = setInterval(refreshAll, 1000);
+    pollTimer = setInterval(() => refreshAll({ forceState: false }), 1000);
   }
 }
 
@@ -928,22 +1147,58 @@ $("puApproveBtn").addEventListener("click", async () => {
     setStatusMsg(`APPROVED ${selectedCandidate.profile_name} — ship departing & executing offline!`);
     activeTrajPlanId = selectedCandidate.plan_id;
     activeTrajSamples = selectedCandidate.trajectory_samples || [];
+    candidates = [];
+    selectedCandidate = null;
+    renderCandidates();
   } else {
     setStatusMsg(`APPROVE FAILED: ${res.data.reason || res.data.error || res.status}`, true);
   }
-  await refreshAll();
+  await refreshAll({ forceState: true });
 });
 
-for (const [id, action] of [["puHoldBtn", "hold"], ["puResumeBtn", "resume"], ["puCutBtn", "cut"], ["puAbortBtn", "abort"]]) {
+for (const [id, action, needConfirm] of [
+  ["puHoldBtn", "hold", false],
+  ["puResumeBtn", "resume", false],
+  ["puCutBtn", "cut", true],
+  ["puAbortBtn", "abort", true],
+]) {
   $(id).addEventListener("click", async () => {
     const pid = latestState?.active_plan?.plan_id || selectedCandidate?.plan_id;
     if (!pid) {
       setStatusMsg(`No active plan to ${action.toUpperCase()}.`, true);
       return;
     }
+    if (needConfirm) {
+      const ok = await confirmDestructiveAction(
+        action === "cut" ? "Confirm Hard Cut / Take Helm" : "Confirm Plan Abort",
+        action === "cut"
+          ? "HARD CUT immediately kills the main drive and halts the autonomous transfer plan. You will need to re-plan or fly manually."
+          : "ABORT terminates the active orbital transfer plan permanently. Your ship will remain coasting on its current orbit."
+      );
+      if (!ok) return;
+    }
     const res = await api(`/api/v2/plans/${pid}/actions`, { method: "POST", body: { action } });
+    if (res.status === 200 && (action === "abort" || action === "cut")) {
+      activeTrajPlanId = "";
+      activeTrajSamples = [];
+    }
     setStatusMsg(`PLAN ${action.toUpperCase()}: ${res.data.status || res.data.reason || res.status}`, res.status !== 200);
-    await refreshAll();
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puGrantAddBtn")) {
+  $("puGrantAddBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const account_id = $("puGrantAcctInput").value;
+    const role = $("puGrantRoleSelect").value;
+    if (!account_id) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/grants`, {
+      method: "POST",
+      body: { account_id, role },
+    });
+    setStatusMsg(res.status === 200 ? `Granted ${role} access to ${account_id}` : `Grant denied: ${res.data.reason || res.status}`, res.status !== 200);
+    await refreshAll({ forceState: true });
   });
 }
 
@@ -955,7 +1210,7 @@ for (const [id, service, amount] of [["puRefuelBtn", "refuel_main", 150], ["puRc
       res.status === 200 ? `SERVICE ${service.toUpperCase()} COMPLETED` : `SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`,
       res.status !== 200
     );
-    await refreshAll();
+    await refreshAll({ forceState: true });
   });
 }
 
@@ -968,7 +1223,7 @@ $("puClaimHelmBtn").addEventListener("click", async () => {
     body: { command_id: `web-claim-${Date.now()}`, session: `${acct}:web`, command: { type: "claim", seat: "helm" } },
   });
   setStatusMsg(`CLAIM HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
-  await refreshAll();
+  await refreshAll({ forceState: true });
 });
 
 $("puReleaseHelmBtn").addEventListener("click", async () => {
@@ -979,7 +1234,7 @@ $("puReleaseHelmBtn").addEventListener("click", async () => {
     body: { command_id: `web-release-${Date.now()}`, session: `${acct}:web`, command: { type: "release", seat: "helm" } },
   });
   setStatusMsg(`RELEASE HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
-  await refreshAll();
+  await refreshAll({ forceState: true });
 });
 
 // Standing Orders form
@@ -1019,7 +1274,7 @@ document.querySelectorAll("[data-rate]").forEach((btn) => {
     } else {
       setStatusMsg(`CLOCK ${r}x FAILED: ${res.data.error || res.status}`, true);
     }
-    await refreshAll();
+    await refreshAll({ forceState: true });
   });
 });
 
@@ -1043,7 +1298,7 @@ $("puCommitRecBtn").addEventListener("click", async () => {
   setStatusMsg(res.status === 200 ? `RECOVERY COMMITTED (GEN ${res.data.generation})` : `COMMIT ERR: ${res.data.reason || res.data.error || res.status}`, res.status !== 200);
   lastPreviewHash = null;
   $("puCommitRecBtn").disabled = true;
-  await refreshAll();
+  await refreshAll({ forceState: true });
 });
 
 window.addEventListener("hashchange", async () => {
@@ -1078,7 +1333,7 @@ window.addEventListener("resize", () => drawCeresMap());
 
 renderCandidates();
 drawCeresMap();
-refreshAll();
+refreshAll({ forceState: true });
 if (token) {
-  pollTimer = setInterval(refreshAll, 1000);
+  pollTimer = setInterval(() => refreshAll({ forceState: false }), 1000);
 }

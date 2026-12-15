@@ -153,8 +153,9 @@ class Timing:
 
 class FlightServer:
     def __init__(self, flight, port=0, *, bind_host=HOST, trace=None, stats=None,
-                 wire_version=None, async_nl_translator=None):
+                 wire_version=None, async_nl_translator=None, parent_pid: int = 0):
         self.flight = flight
+        self.parent_pid = int(parent_pid or 0)
         self.version = int(wire_version) if wire_version is not None else getattr(flight, "protocol_version", VERSION)
         if self.version >= VERSION_V3 and getattr(flight, "protocol_version", VERSION) < VERSION_V2:
             raise ValueError("Wire v=3 requires Simulation protocol_version >= 2")
@@ -308,6 +309,19 @@ class FlightServer:
             ))
         self._nl_futures = remaining
 
+    def _parent_alive(self) -> bool:
+        if self.parent_pid <= 0:
+            return True
+        if os.getppid() == 1:
+            return False
+        try:
+            os.kill(self.parent_pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
     def stop(self):
         self.stopping = True
 
@@ -326,6 +340,10 @@ class FlightServer:
                     if now >= deadline or self.stopping:
                         break
                 if not self.stopping:
+                    if self.parent_pid > 0 and wall_step % 30 == 0:
+                        if not self._parent_alive():
+                            self.stop()
+                            break
                     self._advance(now, now - deadline)
                     if max_ticks is not None and (self.flight.tick - starting_tick) >= max_ticks:
                         self._poll(0)
@@ -696,6 +714,7 @@ def main():
     parser.add_argument("--trace", help="write a replayable JSON Lines record per tick")
     parser.add_argument("--stats", help="write a timing summary at shutdown")
     parser.add_argument("--ready-file", help="atomically write JSON readiness payload once bound")
+    parser.add_argument("--parent-pid", type=int, default=0, help="exit cleanly if embedding parent PID disappears")
     parser.add_argument("--ticks", type=int, help="stop after this many simulation ticks")
     args = parser.parse_args()
     if args.ticks is not None and args.ticks < 1:
@@ -739,7 +758,8 @@ def main():
         server = resources.enter_context(
             FlightServer(flight, args.port, bind_host=args.bind, trace=trace, stats=stats,
                          wire_version=VERSION_V3 if args.wire_v3 else None,
-                         async_nl_translator=nl_translator)
+                         async_nl_translator=nl_translator,
+                         parent_pid=args.parent_pid)
         )
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())

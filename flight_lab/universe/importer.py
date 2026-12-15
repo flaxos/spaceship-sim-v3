@@ -22,6 +22,7 @@ def import_legacy_checkpoint(
     placement_velocity_mps: tuple[float, float, float] = (0.0, 299.11548, 0.0),
     ship_id_prefix: str = "imp",
     dry_run: bool = False,
+    scheduler: Any | None = None,
 ) -> dict[str, Any]:
     """Read-only import of a legacy v1/v2 scenario checkpoint into an explicit persistent frame.
 
@@ -145,6 +146,31 @@ def import_legacy_checkpoint(
             a.systems.unlimited_rcs = False
             a.assist.abort("legacy_import_hold")
             a.pilot.latch(runtime.clock.tick_index, "imported")
+        if scheduler is not None:
+            from .engineering import ShipEngineeringState
+            from .propulsion import get_propulsion_profile
+            from .scheduler import HybridShipNode
+
+            eng = ShipEngineeringState(
+                dry_mass_kg=3_800.0,
+                main_fuel_kg=float(item["main_fuel_kg"]) if item["main_fuel_kg"] is not None else 620.0,
+                main_fuel_cap_kg=1_200.0,
+                rcs_fuel_kg=float(item["rcs_fuel_kg"]) if item["rcs_fuel_kg"] is not None else 120.0,
+                rcs_fuel_cap_kg=150.0,
+                reactor_power_w=500_000.0,
+                radiator_area_m2=40.0,
+            )
+            scheduler.add_node(HybridShipNode(
+                ship_id=item["imported_ship_id"],
+                primary_body_id="ceres",
+                epoch_ns=int(runtime.clock.sim_time_ns),
+                position_m=tuple(float(x) for x in item["position_m"]),
+                velocity_mps=tuple(float(v) for v in item["velocity_mps"]),
+                frame_id=placement_frame_id,
+                fidelity="ACTIVE",
+                profile=get_propulsion_profile("ceres_courier_ntr"),
+                engineering=eng,
+            ))
 
     runtime._record_event(
         kind="legacy_checkpoint_imported",

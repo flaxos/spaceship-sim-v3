@@ -281,22 +281,76 @@ def plan_station_transfer(
     if t_dep_ns < node.epoch_ns:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "departure_in_past"}
 
-    # Propagate departure pose to t_dep_ns
+    # Propagate baseline departure pose to base_dep_ns
+    base_dep_ns = t_dep_ns
     if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
-        ps = catalogue.port_state_bci(node.docked_station_id, node.docked_berth_id, t_dep_ns)
-        r_dep, v_dep = ps.position_m, ps.velocity_mps
-    elif t_dep_ns > node.epoch_ns:
-        pr = propagate_universal(node.position_m, node.velocity_mps, (t_dep_ns - node.epoch_ns) / float(NS_PER_SECOND), mu)
+        ps = catalogue.port_state_bci(node.docked_station_id, node.docked_berth_id, base_dep_ns)
+        r_dep0, v_dep0 = ps.position_m, ps.velocity_mps
+    elif base_dep_ns > node.epoch_ns:
+        pr = propagate_universal(node.position_m, node.velocity_mps, (base_dep_ns - node.epoch_ns) / float(NS_PER_SECOND), mu)
         if not pr.ok:
             return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": pr.reason}
-        r_dep, v_dep = pr.r, pr.v
+        r_dep0, v_dep0 = pr.r, pr.v
     else:
-        r_dep, v_dep = node.position_m, node.velocity_mps
+        r_dep0, v_dep0 = node.position_m, node.velocity_mps
 
-    r1_m = norm(r_dep)
+    r1_m = norm(r_dep0)
     r2_m = st_dest.elements.a_m
     hoh = ceres_hohmann_reference(r1_m, r2_m, mu)
     t_hoh = hoh["t_transfer_s"]
+    t_p1 = 2.0 * math.pi * math.sqrt((r1_m ** 3) / mu)
+    t_p2 = 2.0 * math.pi * math.sqrt((r2_m ** 3) / mu)
+    if abs(t_p1 - t_p2) > 1.0:
+        t_syn = min(28_800.0, (t_p1 * t_p2) / abs(t_p1 - t_p2))
+    else:
+        t_syn = min(28_800.0, t_p1)
+
+    align_s = 10.0
+
+    def _pose_at_ns(epoch_ns_q: int) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+        if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
+            ps_q = catalogue.port_state_bci(node.docked_station_id, node.docked_berth_id, epoch_ns_q)
+            return ps_q.position_m, ps_q.velocity_mps
+        dt_q = (epoch_ns_q - node.epoch_ns) / float(NS_PER_SECOND)
+        if abs(dt_q) <= 1e-9:
+            return node.position_m, node.velocity_mps
+        pr_q = propagate_universal(node.position_m, node.velocity_mps, dt_q, mu)
+        if not pr_q.ok:
+            return None
+        return pr_q.r, pr_q.v
+
+    def _search_profile(tof_mul: float, f_burn_est: float, wait_offsets: tuple[float, ...]) -> tuple[float, float, float, int, tuple[float, float, float], tuple[float, float, float], LambertSolution, tuple[float, float, float], tuple[float, float, float]] | None:
+        best_sol = None
+        m0_est = max(1.0, node.engineering.total_mass_kg)
+        for wait_s in wait_offsets:
+            if time.perf_counter() - t_wall_start > max_wall_s:
+                break
+            t_dep_w = base_dep_ns + int(round(wait_s * NS_PER_SECOND))
+            t_ign_w = t_dep_w + int(round(align_s * NS_PER_SECOND))
+            pose_ign = _pose_at_ns(t_ign_w)
+            if pose_ign is None:
+                continue
+            r_ign, v_ign = pose_ign
+            for delta_f in (0.0, -0.06, 0.06, -0.12, 0.12, -0.18, 0.18):
+                tof_s = max(600.0, t_hoh * max(0.45, tof_mul + delta_f))
+                t_arr_ns = t_ign_w + int(round(tof_s * NS_PER_SECOND))
+                dest_port = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_ns)
+                sol = solve_lambert_universal(r_ign, dest_port.position_m, tof_s, mu, prograde=True)
+                if not sol.ok:
+                    continue
+                el_t = orbital_elements(r_ign, sol.v1_mps, mu)
+                if el_t.periapsis_m <= body.radius_m * 1.04:
+                    continue
+                dv1_vec = sub(sol.v1_mps, v_ign)
+                dv2_vec = sub(dest_port.velocity_mps, sol.v2_mps)
+                dv_tot = norm(dv1_vec) + norm(dv2_vec)
+                if not math.isfinite(dv_tot):
+                    continue
+                # Penalize huge hyperbolic outliers gently while preferring minimal Δv across phasing windows
+                cand_tuple = (dv_tot, wait_s, tof_s, t_dep_w, r_ign, v_ign, sol, dv1_vec, dv2_vec)
+                if best_sol is None or dv_tot < best_sol[0]:
+                    best_sol = cand_tuple
+        return best_sol
 
     # Profile multipliers for TOF & thrust throttle
     profile_specs: dict[str, tuple[float, float]] = {
@@ -307,6 +361,9 @@ def plan_station_transfer(
         "LOW_SIG": (1.15, 0.25),
     }
 
+    wait_sweep = tuple(round((t_syn * k) / 24.0, 2) for k in range(1, 25))
+    max_sane_immediate_dv = max(hoh["dv_total_mps"] * 1.85 + 60.0, 260.0)
+
     candidates: list[PlanCandidate] = []
     failure_reasons: list[str] = []
 
@@ -316,34 +373,41 @@ def plan_station_transfer(
                 return {"ok": False, "reason": "TIME_BUDGET_EXCEEDED", "detail": f"exceeded {max_wall_s}s"}
             break
         tof_mul, thr_frac = profile_specs.get(pname, (1.0, 0.8))
-        # Search a small TOF fan around target multiplier to guarantee clean non-singular Lambert arc
-        best_sol: tuple[float, float, LambertSolution, tuple[float, float, float], tuple[float, float, float]] | None = None
-        for delta_f in (0.0, -0.06, 0.06, -0.12, 0.12):
-            tof_s = max(600.0, t_hoh * max(0.45, tof_mul + delta_f))
-            t_arr_ns = t_dep_ns + int(round(tof_s * NS_PER_SECOND))
-            dest_port = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_ns)
-            sol = solve_lambert_universal(r_dep, dest_port.position_m, tof_s, mu, prograde=True)
-            if not sol.ok:
-                continue
-            # Reject trajectories whose periapsis crashes into primary body!
-            el_t = orbital_elements(r_dep, sol.v1_mps, mu)
-            if el_t.periapsis_m <= body.radius_m * 1.04:
-                continue
-            dv1_vec = sub(sol.v1_mps, v_dep)
-            dv2_vec = sub(dest_port.velocity_mps, sol.v2_mps)
-            dv_tot = norm(dv1_vec) + norm(dv2_vec)
-            if best_sol is None or dv_tot < best_sol[0]:
-                best_sol = (dv_tot, tof_s, sol, dv1_vec, dv2_vec)
+        f_max_tmp = node.profile.max_available_thrust_n(
+            available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+            mass_kg=node.engineering.total_mass_kg,
+            thermal_derate=1.0,
+        )
+        f_burn_tmp = max(1.0, f_max_tmp * thr_frac)
+        best_sol = _search_profile(tof_mul, f_burn_tmp, (0.0,))
+        if best_sol is None or (depart_epoch_ns is None and best_sol[0] > max_sane_immediate_dv):
+            phased = _search_profile(tof_mul, f_burn_tmp, wait_sweep)
+            if phased is not None and (best_sol is None or phased[0] < best_sol[0] * 0.85):
+                best_sol = phased
 
         if best_sol is None:
             failure_reasons.append(f"{pname}:NO_FEASIBLE_ROUTE")
             continue
 
-        dv_tot, tof_s, sol, dv1_vec, dv2_vec = best_sol
-        dv1 = norm(dv1_vec)
-        dv2 = norm(dv2_vec)
-        # Include 15% finite-burn & terminal rendezvous reserve budget
-        dv_budget = dv_tot * 1.15 + 6.0
+        dv_tot, wait_s_chosen, tof_s, t_dep_ns_w, r_ign, v_ign, sol, dv1_vec, dv2_vec = best_sol
+
+        # Include exact auto-undock radial push_off (0.1 m/s) during the 10s ALIGN drift when currently DOCKED
+        t_ign_w = t_dep_ns_w + int(round(align_s * NS_PER_SECOND))
+        if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
+            st_sv = catalogue.station_state_bci(node.docked_station_id, t_dep_ns_w)
+            ps_dep = catalogue.port_state_bci(node.docked_station_id, node.docked_berth_id, t_dep_ns_w)
+            out_dir = normalize(sub(ps_dep.position_m, st_sv.position_m), fallback=(1.0, 0.0, 0.0))
+            v_undock = add(ps_dep.velocity_mps, scale(out_dir, 0.1))
+            pr_ign = propagate_universal(ps_dep.position_m, v_undock, align_s, mu)
+            if pr_ign.ok:
+                r_ign, v_ign = pr_ign.r, pr_ign.v
+                t_arr_w = t_ign_w + int(round(tof_s * NS_PER_SECOND))
+                dp_w = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_w)
+                sol_u = solve_lambert_universal(r_ign, dp_w.position_m, tof_s, mu, prograde=True)
+                if sol_u.ok:
+                    sol = sol_u
+                    dv1_vec = sub(sol.v1_mps, v_ign)
+                    dv2_vec = sub(dp_w.velocity_mps, sol.v2_mps)
 
         f_max = node.profile.max_available_thrust_n(
             available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
@@ -352,20 +416,60 @@ def plan_station_transfer(
         )
         f_burn = max(1.0, f_max * thr_frac)
         m0 = node.engineering.total_mass_kg
+
+        # 2-iteration finite-burn differential shooting under full multi-body gravity
+        t_arr_target = t_ign_w + int(round(tof_s * NS_PER_SECOND))
+        dest_arr = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_target)
+        r_coast0, v_coast0, rem_s = r_ign, sol.v1_mps, tof_s
+        dv1 = norm(dv1_vec)
         dur1_s, fuel1_kg = _finite_burn_duration_s(m0, dv1, f_burn, node.profile.isp_s)
+        for _ in range(2):
+            dv1_try = norm(dv1_vec)
+            dur1_try, fuel1_try = _finite_burn_duration_s(m0, dv1_try, f_burn, node.profile.isp_s)
+            if dur1_try <= 0.1 or dur1_try >= tof_s - 60.0:
+                break
+            u_try = normalize(dv1_vec, fallback=(1.0, 0.0, 0.0))
+            mdot_try = fuel1_try / max(1e-9, dur1_try)
+
+            def _burn_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                ag = multi_body_accel_bci(r, node.primary_body_id, t_ign_w + int(round(t * NS_PER_SECOND)), catalogue)
+                return add(ag, scale(u_try, f_burn / max(1.0, m0 - mdot_try * t)))
+
+            rk1 = propagate_numeric_adaptive(r_ign, v_ign, 0.0, dur1_try, _burn_acc, rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7)
+            if not rk1.ok:
+                break
+            t_s2_try = t_ign_w + int(round(dur1_try * NS_PER_SECOND))
+            rem_try = (t_arr_target - t_s2_try) / float(NS_PER_SECOND)
+            if rem_try <= 60.0:
+                break
+            sol_rem = solve_lambert_universal(rk1.r, dest_arr.position_m, rem_try, mu, prograde=True)
+            if not sol_rem.ok:
+                break
+            el_rem = orbital_elements(rk1.r, sol_rem.v1_mps, mu)
+            if el_rem.periapsis_m <= body.radius_m * 1.04:
+                break
+            dv1_vec = add(dv1_vec, sub(sol_rem.v1_mps, rk1.v))
+            dv1, dur1_s, fuel1_kg = norm(dv1_vec), dur1_try, fuel1_try
+            r_coast0, v_coast0, rem_s = rk1.r, rk1.v, rem_try
+            dv2_vec = sub(dest_arr.velocity_mps, sol_rem.v2_mps)
+
+        dv2 = norm(dv2_vec)
         dur2_s, fuel2_kg = _finite_burn_duration_s(max(1.0, m0 - fuel1_kg), dv2, f_burn, node.profile.isp_s)
-        rendez_fuel_kg = propellant_required_kg(max(1.0, m0 - fuel1_kg - fuel2_kg), dv_tot * 0.15 + 6.0, node.profile.isp_s)
+        dv_tot = dv1 + dv2
+
+        # Include 20% finite-burn & terminal rendezvous reserve budget
+        dv_budget = dv_tot * 1.20 + 8.0
+        rendez_fuel_kg = propellant_required_kg(max(1.0, m0 - fuel1_kg - fuel2_kg), dv_tot * 0.20 + 8.0, node.profile.isp_s)
         est_fuel_kg = fuel1_kg + fuel2_kg + rendez_fuel_kg
 
         if est_fuel_kg > node.engineering.main_fuel_kg - min_fuel_reserve_kg:
             failure_reasons.append(f"{pname}:INSUFFICIENT_RESOURCES")
             continue
 
-        # Build finite-burn multi-stage plan: BURN (departure) -> COAST -> INSERT (arrival match) -> RENDEZVOUS -> DOCK!
-        align_s = 10.0
-        coast_s = max(30.0, tof_s - 0.5 * dur1_s - 0.5 * dur2_s)
-        rendez_s = 480.0  # Up to 8 min closed-loop terminal rendezvous onto moving port
-        t_s0 = t_dep_ns
+        # Build finite-burn multi-stage plan: ALIGN -> BURN (departure) -> COAST -> INSERT (arrival match) -> RENDEZVOUS -> DOCK!
+        coast_s = max(30.0, rem_s - 0.5 * dur2_s)
+        rendez_s = 1200.0  # Up to 20 min closed-loop terminal rendezvous onto moving port
+        t_s0 = t_dep_ns_w
         t_s1 = t_s0 + int(round(align_s * NS_PER_SECOND))
         t_s2 = t_s1 + int(round(dur1_s * NS_PER_SECOND))
         t_s3 = t_s2 + int(round(coast_s * NS_PER_SECOND))
@@ -378,7 +482,7 @@ def plan_station_transfer(
                 sequence=0, manoeuvre_id=f"{plan_id}_s0_align", kind="ALIGN",
                 earliest_ns=t_s0, latest_ns=t_s1, duration_s=align_s,
                 direction_bci=normalize(dv1_vec, fallback=(0.0, 1.0, 0.0)),
-                notes="Slew to departure burn vector",
+                notes="Slew to departure burn vector" + (f" (after {wait_s_chosen / 60.0:.0f}m window wait)" if wait_s_chosen > 1.0 else ""),
             ),
             ManoeuvreStage(
                 sequence=1, manoeuvre_id=f"{plan_id}_s1_depart", kind="BURN",
@@ -421,7 +525,10 @@ def plan_station_transfer(
             ),
         ]
 
-        samples = _sample_coast_trajectory(r_dep, sol.v1_mps, t_s1, tof_s, mu, n_points=32)
+        samples = _sample_coast_trajectory(r_coast0, v_coast0, t_s2, rem_s, mu, n_points=32)
+        warnings_list: list[str] = []
+        if wait_s_chosen > 1.0:
+            warnings_list.append(f"departure_window_wait_{int(round(wait_s_chosen))}s")
         cand = PlanCandidate(
             plan_id=plan_id,
             profile_name=pname,
@@ -429,15 +536,16 @@ def plan_station_transfer(
             primary_body_id=node.primary_body_id,
             dest_station_id=dest_station_id,
             dest_berth_id=dest_berth_id,
-            depart_epoch_ns=t_dep_ns,
+            depart_epoch_ns=t_dep_ns_w,
             arrival_epoch_ns=t_s5,
-            valid_until_ns=t_dep_ns + 1800 * NS_PER_SECOND,
+            valid_until_ns=t_dep_ns_w + 1800 * NS_PER_SECOND,
             total_dv_mps=dv_budget,
             estimated_propellant_kg=est_fuel_kg,
             fuel_reserve_after_kg=max(0.0, node.engineering.main_fuel_kg - est_fuel_kg),
             peak_temp_k=min(node.engineering.t_warn_k - 30.0, node.engineering.temp_k + dur1_s * 0.4),
             stages=stages,
             trajectory_samples=samples,
+            warnings=warnings_list,
         )
         candidates.append(cand)
 
