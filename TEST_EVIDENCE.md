@@ -1043,6 +1043,34 @@ Completed a full cross-stack audit and fix pass before beginning PU-08 (Solar Sy
 | All multi-process & browser smoke suites (`10/10`) | `make flight-smoke`, `make crew-smoke`, `make scenario-smoke`, `make expanse-smoke`, `make bridge-smoke`, `make sector-smoke`, `make fleet-smoke`, `make tactical-smoke`, `make tactical-browser-smoke`, `make web-smoke` | **PASS (`10/10`)** — `flight-smoke` (`430`t parity, `p95 22.141 ms`), `crew-smoke` (`310`t + `251`t command watch), `scenario-smoke` (`rescue` `249`t, `encounter` `371`t `VICTORY`), `expanse-smoke` (`488`t/`371`t/`609`t `VICTORY`), `bridge-smoke` (`248`t/`1212`t `VICTORY`), `sector-smoke` (`377`t + tug), `fleet-smoke` (`fleet_skirmish` `732`t `87.01%` saved, `fleet_coop` `1694`t `88.68%` saved, `fleet_2v2` `916`t `86.08%` saved), `tactical-smoke` (`QUALIFIED`/`QUALIFIED`/`SUCCESS`), `tactical-browser-smoke`, and `web-smoke` (`733`t `13` clients, `0` FoW/observer leaks, `12/12` critical ACKs, `step_p99 7.1684 ms`, `active_sim_p99 1.6145 ms`, `0` backlog, `87.57%` Wire saved). |
 | Human desktop & browser playtest + Physical Dual-VKB HOTAS | `make play` + `http://127.0.0.1:8770/universe` & physical VKB hardware | **NOT RUN / OPEN** — Automated tests, Godot headless suites, GPU captures, and all 10 smoke suites are verified; interactive human playtest & Dual-VKB hardware sign-off remain open for Flax. |
 
+### Ceres review before PU-08
+
+**17 December 2026 · Reviewed simulation commit `f058e4b02299731d600eccb7a53ecf66e0d086e1`** · See the [proposed priorities and regression checks](ROADMAP.md#before-pu-08).
+
+Python 3.12.3 ran in the normal V3 checkout. The four locally modified Python modules (`assist`, `fleet`, `nav_guidance` and `universe.autonomy` under `flight_lab`) were loaded in memory from that Git revision. The probes used disposable SQLite databases in `/dev/shm`, default seed 2026, catalogue `pu-sol-ceres-v1` and starter courier `hesper_01` unless specified. The measurements below came from the Python simulation. No player saves were used.
+
+| Evidence | Scope | Result |
+|---|---|---|
+| Automated Python | All 24 tests in `tests/test_pu01_*.py` through `tests/test_pu06_*.py` plus `PU07CeresTransferE2ETests.test_full_persistent_ceres_transfer_outage_recovery_crew_and_station_refuel` | **25 passed** in 8.890 s |
+| Additional simulation probes | Cases below, run separately from the suite | **Failures reproduced** in six areas |
+| Independent source review | Timing, authority and physics at `f058e4b` | Supported all six findings. The Helm disconnect path explicitly cuts thrust. The Ceres outage path advances individual ships without dispatching pending events. Neither path was isolated by the corresponding probe. |
+| Native integration | Godot cockpit and server | Not run in this review |
+| Browser | Web cockpit | Source inspection only |
+| Physical devices | Dual-VKB and other hardware | Not run |
+| Human play | Solo and two-person Ceres transfers | Not run |
+
+#### Reproduction notes
+
+| Case | Setup and comparison | Observed result |
+|---|---|---|
+| Offline authority | For each combination of the `auto_dock_authorized` standing order and the `allow_offline_execution` approval, start a fresh Low Depot world, approve BALANCED to High Depot and advance 20,000 s with no clients. | All four reached `COMPLETED` and `DOCKED` at High Depot. Main fuel fell from 620 to 588.824 kg in each run. |
+| Rejected replacement | Approve the first candidate. Submit the second with its valid hash, `supersede_existing=true` and `max_propellant_kg=-1`. | Approval returned `invalid_authority_limits`. The first plan became `SUPERSEDED` and no active plan remained. |
+| Collision | Add the two 30 m radius ships from the [PU-05 crossing case](tests/test_pu05_hybrid_propagation_and_drives.py#L151) to both the registry and scheduler. Advance the world 600 s with the courier idle, then repeat with its BALANCED transfer approved. | Idle courier, one collision at 35.738356072 s and both ships destroyed. Approved transfer, no collision and both ships still coasting. |
+| Pending event | At time zero schedule `thermal_spike` (+150 K) for 0.5 s. Compare 1 s live with an unclean checkpoint at time zero, reopen, preview and commit 1 s of `ADVANCE`. | Live reached 459.81 K. The reloaded queue was already empty before preview. Preview reported zero damage events and the recovered ship reached 310 K. This run alone cannot isolate the recovery step from loading. |
+| Shared time | Advance a fresh docked world 100 times by 0.251 s. The sum is 25.1 s or 1,506 ticks. | The world clock reached 25.0 s, six ticks short. Separately, source inspection found a 0.5 s wall-time cap per poll in [the serving loop](flight_lab/universe_cli.py#L436). |
+| Manual translation | Undock with 0.1 m/s push-off, claim Helm, arm and submit `translation=[0,1,0]`. Compare 0.2 s against an otherwise identical neutral run. | Both inputs were accepted. Positions and velocities matched exactly and both retained 120 kg of RCS fuel. |
+| Capture and frames | In an isolated scheduler, place two ships at the same Low Depot port position and velocity with quaternion `(0,1,0,0)` against port `(1,0,0,0)`. Request both latches at epoch zero. Separately inspect the starter ship at its berth. | Both requests succeeded for `berth_alpha`. The starter node reported a `PORT` frame alongside body-centred position and velocity magnitudes of 700,080 m and 302.315 m/s. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
