@@ -19,6 +19,7 @@ from .motion import (
     scale,
     sub,
 )
+from .nav_guidance import compute_flip_time_s
 from .policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
 
 ASSIST_MODES = frozenset({
@@ -37,13 +38,25 @@ ASSIST_MODES = frozenset({
 MAX_RATE_RAD_S = math.pi / 6.0
 
 
-def _gravity_hover_cmd(motion, systems, dt, desired_v, v_rel, g_rel, align_dir):
+def _gravity_hover_cmd(motion, systems, dt, desired_v, v_rel, g_rel, align_dir, *, thrust_open=None):
     """Vector main drive against static planetoid gravity when RCS hover authority is exceeded."""
     a_max_h = max(0.01, systems.max_acceleration(dt))
     a_des = sub(scale(sub(desired_v, v_rel), 1.5), g_rel)
     h_dir = normalize(a_des, fallback=align_dir)
     h_rate, h_err = _rot_cmd(motion, systems, h_dir)
-    h_thr = clamp(norm(a_des) / a_max_h, 0.08, 1.0) if h_err < 0.2 else 0.0
+    if thrust_open is None:
+        allow = h_err < 0.2
+    else:
+        allow = thrust_open(h_err) if callable(thrust_open) else bool(thrust_open)
+    # Prevent thermal trip under sustained gravity braking/hover.
+    heat_cap = 1.0
+    if systems.drive_temp_k >= systems.t_trip_k - 55.0:
+        heat_cap = 0.22
+    elif systems.drive_temp_k >= systems.t_trip_k - 105.0:
+        heat_cap = 0.42
+    elif systems.drive_temp_k >= systems.t_warn_k - 25.0:
+        heat_cap = 0.55
+    h_thr = clamp(norm(a_des) / a_max_h, 0.08, heat_cap) if (allow and norm(a_des) > 0.02) else 0.0
     return h_thr, ZERO, h_rate
 
 
@@ -58,6 +71,15 @@ def _rot_cmd(motion, systems, fwd_world, up_world=None, target_omega_world=None)
         motion.q, fwd_world, MAX_RATE_RAD_S,
         target_up_world=up_world, target_omega_world=target_omega_world,
     )
+
+
+def _settled_rot_cmd(motion, systems, fwd_world, up_world=None, *, err_db=0.018, omega_db=0.015):
+    """Command attitude rate with micro-thruster deadband once nose and roll are settled."""
+    rate, err = _rot_cmd(motion, systems, fwd_world, up_world)
+    if err < err_db and norm(motion.omega_body) < omega_db:
+        if up_world is None or norm(sub(rotate(motion.q, (0.0, 0.0, 1.0)), up_world)) < err_db * 2.0:
+            return ZERO, err
+    return rate, err
 
 
 class FlightAssist:
@@ -81,6 +103,16 @@ class FlightAssist:
         self.course_arrival_mode = "RENDEZVOUS"
         self.course_via_waypoints = []
         self.course_leg_index = 0
+        self._transit_stage = ""
+        self._thrust_gate_open = False
+
+    def _schmitt_gate(self, err, *, engage_rad=0.08, cut_rad=0.22):
+        """Hysteresis gate on attitude error to prevent single-tick ALIGN/BURN chatter."""
+        if err > cut_rad:
+            self._thrust_gate_open = False
+        elif err <= engage_rad:
+            self._thrust_gate_open = True
+        return self._thrust_gate_open
 
     def engage(self, mode, target_id=None, max_ticks=24_000):
         upper = str(mode).upper()
@@ -98,6 +130,8 @@ class FlightAssist:
         self.fault_reason = ""
         self.max_ticks = max_ticks
         self.active_ticks = 0
+        self._transit_stage = ""
+        self._thrust_gate_open = False
         if upper != "SET_HEADING":
             self.commanded_heading = None
         if upper != "PLOT_COURSE":
@@ -143,7 +177,7 @@ class FlightAssist:
         via_list = [tuple(float(c) for c in wp) for wp in (via_waypoints or ())[:4]]
         a_max = max(0.01, systems.max_acceleration(dt))
         a_plan = max(0.01, a_max * thr)
-        flip_overhead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
+        flip_overhead = compute_flip_time_s(180.0, motion, systems)
 
         vertices = [motion.position, *via_list, dest]
         total_range = 0.0
@@ -182,19 +216,27 @@ class FlightAssist:
                     final_flip_time = round(total_eta, 1)
             else:
                 v_close = max(0.0, v_along)
+                v_lat_mag = norm(v_lat)
                 d_stop_now = (v_close * v_close) / (2.0 * a_plan)
-                flip_dist = clamp(0.5 * (seg_len - d_stop_now), 0.0, seg_len)
+                leg_flip_oh = flip_overhead if seg_len > 35.0 else 0.0
+                v_quad = (-leg_flip_oh + math.sqrt(leg_flip_oh * leg_flip_oh + 4.0 * max(0.0, seg_len + d_stop_now) / a_plan)) * (0.5 * a_plan)
+                if v_quad > v_close:
+                    v_turn = v_quad
+                    flip_dist = clamp((v_turn * v_turn - v_close * v_close) / (2.0 * a_plan), 0.0, seg_len)
+                    seg_flip_t = max(0.0, (v_turn - v_along) / a_plan)
+                else:
+                    v_turn = max(v_close, v_lat_mag)
+                    flip_dist = 0.0
+                    seg_flip_t = 0.0
                 flip_rem = max(0.0, seg_len - flip_dist)
-                v_turn = math.sqrt(max(0.0, v_close * v_close + 2.0 * a_plan * flip_dist))
-                seg_dv = max(0.0, v_turn - v_along) + v_turn + norm(v_lat)
-                seg_flip_t = max(0.0, (v_turn - v_along) / a_plan)
-                seg_eta = seg_flip_t + (flip_overhead if seg_len > 35.0 else 0.0) + (v_turn / a_plan)
+                seg_dv = max(0.0, v_turn - v_along) + math.hypot(v_turn, v_lat_mag)
+                seg_eta = seg_flip_t + (leg_flip_oh if v_turn > 0.5 else 0.0) + (math.hypot(v_turn, v_lat_mag) / a_plan)
                 total_dv += seg_dv
                 total_eta += seg_eta
                 if is_last:
                     final_flip_point = add(p0, scale(r_hat, flip_dist))
                     final_flip_range = flip_rem
-                    final_flip_time = seg_flip_t if not via_list else (total_eta - (v_turn / a_plan))
+                    final_flip_time = seg_flip_t if not via_list else max(0.0, total_eta - (math.hypot(v_turn, v_lat_mag) / a_plan))
 
         if not via_list:
             waypoints_m = []
@@ -320,6 +362,8 @@ class FlightAssist:
             self.eta_s = None
             self.fault_reason = reason
             self.commanded_heading = None
+            self._transit_stage = ""
+            self._thrust_gate_open = False
             if self.plotted_course is not None:
                 self.plotted_course = dict(self.plotted_course, active=False)
             return True
@@ -331,6 +375,8 @@ class FlightAssist:
         self.eta_s = None
         self.fault_reason = reason
         self.commanded_heading = None
+        self._transit_stage = ""
+        self._thrust_gate_open = False
         if self.plotted_course is not None:
             self.plotted_course = dict(self.plotted_course, active=False)
 
@@ -522,11 +568,13 @@ class FlightAssist:
         if self.mode == "KILL_VELOCITY":
             if speed <= 0.04 and norm(g_vec) < 0.02:
                 self.phase = "HOLD"
+                self._thrust_gate_open = False
                 self.eta_s = 0.0
                 self.est_fuel_kg = 0.0
                 return 0.0, ZERO, ZERO, None
             if speed <= 1.25 and rcs_avail > 0.0 and norm(g_vec) < 0.15:
                 self.phase = "BRAKE"
+                self._thrust_gate_open = False
                 v_body = rotate_inv(motion.q, v_rel)
                 rcs_cmd = bounded(scale(v_body, -2.5))
                 a_rcs = max(0.01, (systems.rcs_max_n * rcs_avail) / systems.mass_kg)
@@ -543,9 +591,10 @@ class FlightAssist:
             a_des = sub(scale(v_rel, -1.0), g_vec) if g_vec != ZERO else scale(v_rel, -1.0)
             brake_dir = normalize(a_des, fallback=scale(normalize(v_rel), -1.0))
             rate, err = _rot_cmd(motion, systems, brake_dir)
-            self.phase = "ALIGN" if err > 0.1 else "BRAKE"
+            burn_ok = self._schmitt_gate(err, engage_rad=0.08, cut_rad=0.22)
+            self.phase = "BRAKE" if burn_ok else "ALIGN"
             a_req_mag = norm(a_des) if g_vec != ZERO else speed / 2.0
-            throttle = clamp(a_req_mag / max(0.1, systems.max_acceleration(dt)), 0.15, 1.0) if (err < 0.09 and (speed > 0.04 or norm(g_vec) > 0.05)) else 0.0
+            throttle = clamp(a_req_mag / max(0.1, systems.max_acceleration(dt)), 0.15, 1.0) if (burn_ok and (speed > 0.04 or norm(g_vec) > 0.05)) else 0.0
             self.eta_s = speed / max(0.05, systems.max_acceleration(dt))
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
             return throttle, ZERO, rate, None
@@ -571,48 +620,80 @@ class FlightAssist:
         eff_arrival_r = 3.2 if is_dock_berth else arrival_radius
         eff_arrival_spd = 0.28 if is_dock_berth else arrival_speed
 
-        hold_target_ok = (d <= eff_arrival_r and speed < eff_arrival_spd)
+        in_hold = (self._transit_stage == "HOLD")
+        hold_r = (eff_arrival_r + 1.0) if in_hold else eff_arrival_r
+        hold_spd = (eff_arrival_spd + 0.14) if in_hold else eff_arrival_spd
+        hold_target_ok = (d <= hold_r and speed < hold_spd)
+        lat_chk = 0.0
         if is_dock_berth:
             b_fwd_chk = target_state["forward_world"]
             ship_next = add(motion.position, scale(motion.velocity, dt))
             ax_vec = sub(ship_next, t_pos)
             ax = dot(ax_vec, b_fwd_chk)
             lat_chk = norm(sub(ax_vec, scale(b_fwd_chk, ax)))
-            hold_target_ok = (2.2 <= d <= 4.0 and lat_chk <= 0.45 and speed < eff_arrival_spd)
+            if in_hold:
+                hold_target_ok = (2.15 <= d <= 4.10 and lat_chk <= 0.55 and speed < eff_arrival_spd + 0.14)
+            else:
+                hold_target_ok = (2.2 <= d <= 4.0 and lat_chk <= 0.45 and speed < eff_arrival_spd)
 
         g_rel_mag = norm(g_rel)
         rcs_a_max = (systems.rcs_max_n * rcs_avail) / max(1.0, systems.mass_kg)
         if hold_target_ok:
             self.phase = "HOLD"
+            self._transit_stage = "HOLD"
+            self._thrust_gate_open = False
             self.eta_s = 0.0
             self.est_fuel_kg = 0.0
             rate = ZERO
             if is_dock_berth:
-                rate, _ = _rot_cmd(motion, systems, scale(target_state["forward_world"], -1.0), target_state.get("up_world"))
+                rate, _ = _settled_rot_cmd(
+                    motion, systems, scale(target_state["forward_world"], -1.0),
+                    target_state.get("up_world"), err_db=0.025, omega_db=0.02,
+                )
             if g_rel_mag > max(0.25, rcs_a_max * 0.8) and drive_avail > 0.0:
-                h_thr, h_rcs, h_rate = _gravity_hover_cmd(motion, systems, dt, ZERO, v_rel, g_rel, r_hat)
+                h_thr, h_rcs, h_rate = _gravity_hover_cmd(
+                    motion, systems, dt, ZERO, v_rel, g_rel, r_hat,
+                    thrust_open=lambda e: self._schmitt_gate(e, engage_rad=0.10, cut_rad=0.25),
+                )
                 return h_thr, h_rcs, h_rate if not is_dock_berth else rate, None
-            if (speed > 0.02 or g_rel_mag > 0.01) and rcs_avail > 0.0:
-                a_hover = sub(scale(v_rel, -2.0), scale(g_rel, 0.25))
+            spd_db = 0.08 if is_dock_berth else 0.06
+            if (speed > spd_db or g_rel_mag > 0.015) and rcs_avail > 0.0:
+                a_hover = sub(scale(v_rel, -1.6), scale(g_rel, 0.25))
                 return 0.0, bounded(rotate_inv(motion.q, a_hover)), rate, None
             return 0.0, ZERO, rate, None
 
-        # Close-range precision RCS approach (also used by DOCK_ALIGN and PLOT_COURSE capture).
-        close_threshold = 80.0 if is_dock_berth else (75.0 if self.mode == "PLOT_COURSE" else (50.0 if self.mode == "DOCK_ALIGN" else 35.0))
-        if (d <= close_threshold and speed <= 1.6) or (self.mode == "DOCK_ALIGN" and d <= 20.0 and speed <= 2.0) or (is_dock_berth and d <= 220.0 and speed <= 3.5 and rcs_avail > 0.0):
+        # Close-range precision RCS capture with safe stopping-speed cap and coast deadband.
+        close_threshold = 70.0 if is_dock_berth else (75.0 if self.mode == "PLOT_COURSE" else (50.0 if self.mode == "DOCK_ALIGN" else 35.0))
+        rcs_entry_spd = 1.75 if is_dock_berth else (1.55 if drive_avail > 0.0 else 2.2)
+        in_rcs_capture = (
+            (self._transit_stage == "RCS_CAPTURE" and d <= close_threshold * 1.45 and speed <= 2.4)
+            or (d <= close_threshold and speed <= rcs_entry_spd)
+            or (self.mode == "DOCK_ALIGN" and d <= 20.0 and speed <= 1.8)
+            or (drive_avail <= 0.0 and d <= 160.0 and speed <= 2.4 and rcs_avail > 0.0)
+        )
+        if in_rcs_capture:
+            self._transit_stage = "RCS_CAPTURE"
+            self._thrust_gate_open = False
+            rcs_a_safe = max(0.03, rcs_a_max * 0.65)
+            rcs_dv_rem = (
+                systems.rcs_ve * math.log(systems.mass_kg / max(1.0, systems.mass_kg - systems.rcs_fuel_kg))
+                if (not getattr(systems, "unlimited_rcs", False) and systems.rcs_fuel_kg > 0.0)
+                else 10.0
+            )
             if is_dock_berth:
                 b_fwd = target_state["forward_world"]
                 align_dir = scale(b_fwd, -1.0) if d <= close_threshold else r_hat
                 up_dir = target_state.get("up_world") if d <= close_threshold else None
-                rate, _ = _rot_cmd(motion, systems, align_dir, up_dir)
+                rate, _ = _settled_rot_cmd(motion, systems, align_dir, up_dir, err_db=0.022, omega_db=0.018)
                 funnel_dist = clamp(d * 0.45, 2.8, 14.0) if d > 7.0 else 2.8
                 aim_pt = add(t_pos, scale(b_fwd, funnel_dist)) if d <= 160.0 else t_pos
                 ship_next = add(motion.position, scale(motion.velocity, dt))
                 r_aim = sub(aim_pt, ship_next)
                 d_aim = norm(r_aim)
                 aim_hat = scale(r_aim, 1.0 / d_aim) if d_aim > 1e-6 else r_hat
-                max_close = 3.5 if d > 35.0 else 1.1
-                desired_along = clamp(0.14 * max(0.0, d_aim), 0.0, max_close)
+                max_close = clamp(min(1.10 if d > 20.0 else 0.75, 0.32 * max(0.9, rcs_dv_rem)), 0.35, 1.15)
+                v_rcs_stop = math.sqrt(2.0 * rcs_a_safe * max(0.0, d_aim - 0.35))
+                desired_along = clamp(min(v_rcs_stop, 0.14 * max(0.0, d_aim)), 0.0, max_close)
                 desired_v = scale(aim_hat, desired_along)
             else:
                 if self.mode == "DOCK_ALIGN" and target_state and "forward_world" in target_state:
@@ -621,26 +702,48 @@ class FlightAssist:
                 else:
                     align_dir = r_hat
                     up_dir = None
-                desired_along = clamp(0.10 * max(0.0, d - 2.0), 0.0, 1.4 if self.mode == "DOCK_ALIGN" else 1.5)
+                close_floor = 0.55 if (d > 5.0 and rcs_dv_rem >= 0.45) else 0.35
+                max_close = clamp(min(1.50 if self.mode != "DOCK_ALIGN" else 1.10, 0.55 * max(0.9, rcs_dv_rem)), close_floor, 1.50)
+                v_rcs_stop = math.sqrt(2.0 * max(0.03, rcs_a_max * 0.90) * max(0.0, d - 1.2))
+                desired_along = clamp(min(v_rcs_stop, 0.13 * max(0.0, d - 1.1)), 0.0, max_close)
                 desired_v = scale(r_hat, desired_along)
                 if g_rel_mag > max(0.25, rcs_a_max * 0.8) and drive_avail > 0.0:
-                    h_thr, h_rcs, h_rate = _gravity_hover_cmd(motion, systems, dt, desired_v, v_rel, g_rel, align_dir)
+                    h_thr, h_rcs, h_rate = _gravity_hover_cmd(
+                        motion, systems, dt, desired_v, v_rel, g_rel, align_dir,
+                        thrust_open=lambda e: self._schmitt_gate(e, engage_rad=0.10, cut_rad=0.25),
+                    )
                     self.phase = "BRAKE" if v_along > desired_along + 0.1 else "ALIGN"
                     self.eta_s = d / max(0.25, abs(v_along))
                     self.est_fuel_kg = (norm(sub(desired_v, v_rel)) * systems.mass_kg) / systems.main_ve
                     return h_thr, h_rcs, h_rate, None
-                rate, _ = _rot_cmd(motion, systems, align_dir, up_dir)
+                rate, _ = _settled_rot_cmd(motion, systems, align_dir, up_dir, err_db=0.022, omega_db=0.018)
             dv_world = sub(desired_v, v_rel)
             if g_rel != ZERO:
                 dv_world = sub(dv_world, scale(g_rel, 0.45))
-            if norm(dv_world) > 0.02 and rcs_avail <= 0.0 and drive_avail <= 0.0:
+            dv_mag = norm(dv_world)
+            if dv_mag > 0.02 and rcs_avail <= 0.0 and drive_avail <= 0.0:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
-            dv_body = rotate_inv(motion.q, dv_world)
-            rcs_cmd = bounded(scale(dv_body, 2.0)) if norm(dv_world) > 0.02 else ZERO
+            v_tgt_hat = normalize(desired_v, fallback=r_hat)
+            excess_close = dot(v_rel, v_tgt_hat) - desired_along
+            lat_err_spd = norm(sub(v_rel, scale(v_tgt_hat, dot(v_rel, v_tgt_hat))))
+            tight_zone = (d <= 9.0) or (is_dock_berth and d <= 12.0)
+            coast_ok = (
+                g_rel == ZERO
+                and (
+                    (tight_zone and dv_mag <= 0.04 and excess_close <= 0.03)
+                    or (not tight_zone and dv_mag <= 0.12 and excess_close <= 0.06 and lat_err_spd <= 0.06)
+                )
+            )
+            if coast_ok or rcs_avail <= 0.0:
+                rcs_cmd = ZERO
+            else:
+                gain = 1.2 if is_dock_berth else (2.0 if (tight_zone or excess_close > 0.05) else 1.6)
+                dv_body = rotate_inv(motion.q, dv_world)
+                rcs_cmd = bounded(scale(dv_body, gain))
             self.phase = "BRAKE" if v_along > desired_along + 0.1 else "ALIGN"
             self.eta_s = d / max(0.25, abs(v_along))
-            self.est_fuel_kg = (norm(dv_world) * systems.mass_kg) / systems.rcs_ve
+            self.est_fuel_kg = (dv_mag * systems.mass_kg) / systems.rcs_ve
             return 0.0, rcs_cmd, rate, None
 
         if self.mode == "PLOT_COURSE" and self.course_arrival_mode == "FLYBY":
@@ -658,24 +761,110 @@ class FlightAssist:
             rate, err = _rot_cmd(motion, systems, aim_world)
             self.eta_s = d / max(1.0, max(v_along, 2.0))
             self.est_fuel_kg = (max(0.0, 15.0 - v_along) * systems.mass_kg) / max(1.0, systems.main_ve)
-            if err > 0.09:
+            if not self._schmitt_gate(err, engage_rad=0.08, cut_rad=0.22):
                 self.phase = "ALIGN"
                 return 0.0, ZERO, rate, None
             self.phase = "BURN"
             heat_margin = 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55
             return min(thr_cap, heat_margin), ZERO, rate, None
 
-        # Far transit: align -> burn -> coast/flip -> brake
+        # Single-pass far transit: ACCEL (with lateral intercept) -> COAST/PRE-FLIP -> BRAKE -> RCS_CAPTURE
         thr_cap = clamp(self.course_max_throttle, 0.1, 1.0) if self.mode == "PLOT_COURSE" else 1.0
         a_max = max(0.01, systems.max_acceleration(dt))
+        # Thermal governor ceiling keeps sustained burns safely below t_trip_k
+        if systems.drive_temp_k >= systems.t_trip_k - 55.0:
+            heat_cap = 0.22
+        elif systems.drive_temp_k >= systems.t_trip_k - 105.0:
+            heat_cap = 0.42
+        elif systems.drive_temp_k >= systems.t_warn_k - 25.0:
+            heat_cap = 0.55
+        else:
+            heat_cap = 1.0
+        # Account for sustainable thermal braking on long burns while letting short hops run crisp.
+        cool_reserve_k = 60.0 if d >= 2000.0 else (25.0 if self.mode == "DOCK_ALIGN" else 0.0)
+        a_safe_brake = a_max * min(0.85 * thr_cap, 0.52 if systems.drive_temp_k >= systems.t_warn_k - cool_reserve_k else 0.85)
         a_safe = a_max * 0.85 * thr_cap
-        flip_lead = 9.0 if getattr(systems, "physics_model", "kinematic") == "expanse_v1" else 7.2
+        is_gravity_well = g_rel_mag > max(0.25, rcs_a_max * 0.8) and drive_avail > 0.0
         v_lat_mag = norm(v_lat)
-        v_brake = speed if (self.mode == "PLOT_COURSE" and v_lat_mag > 0.6) else max(0.0, v_along)
-        d_stop = (v_brake ** 2) / (2.0 * a_safe) + v_brake * flip_lead + 20.0
+        standoff = 26.0 if is_dock_berth else 20.5
+        d_rem = max(3.5, d - standoff)
+        v_cap_arrive = 1.1 if is_dock_berth else 1.0
 
-        if (v_along > 0.5 and d <= d_stop) or (self.mode == "PLOT_COURSE" and speed > 1.2 and v_lat_mag > 0.8 and d <= 120.0):
-            # Must brake now!
+        # 3D intercept braking vector kills both radial closure and lateral drift in one continuous burn.
+        t_rem_stop = clamp((2.0 * d_rem) / max(speed, v_along, 2.0), 2.5, max(6.0, speed / max(0.1, a_safe_brake) * 2.2))
+        a_along_req = max(0.0, (v_along * v_along - v_cap_arrive * v_cap_arrive) / (1.85 * d_rem)) if v_along > v_cap_arrive else 0.0
+        # Hold brake direction rock-steady along -r_hat below 65 m so terminal flips/chatter cannot occur.
+        lat_gain_den = clamp(t_rem_stop * 0.65, 2.8 if d < 60.0 else 1.8, 16.0)
+        a_lat_req = scale(v_lat, -1.0 / lat_gain_den) if (d >= 65.0 and v_lat_mag > 0.25) or (v_lat_mag > 1.5) else ZERO
+        a_brake_kin = add(scale(r_hat, -a_along_req), a_lat_req)
+        a_brake_vec = sub(a_brake_kin, g_rel) if g_rel != ZERO else a_brake_kin
+        if norm(a_brake_vec) > 0.04:
+            brake_dir = normalize(a_brake_vec, fallback=scale(r_hat, -1.0))
+        elif d < 65.0:
+            brake_dir = normalize(sub(scale(r_hat, -1.0), scale(g_rel, 0.1)), fallback=scale(r_hat, -1.0))
+        else:
+            brake_dir = normalize(sub(scale(normalize(v_rel, fallback=r_hat), -1.0), g_rel), fallback=scale(r_hat, -1.0))
+
+        fwd_world = rotate(motion.q, (1.0, 0.0, 0.0))
+        retro_err_deg = math.degrees(math.acos(clamp(dot(fwd_world, brake_dir), -1.0, 1.0))) if speed > 0.5 else 0.0
+        t_flip_rem = compute_flip_time_s(retro_err_deg, motion, systems) if speed > 0.5 else 0.0
+        t_flip_180 = compute_flip_time_s(180.0, motion, systems)
+
+        v_brake = speed if (v_lat_mag > 0.8 or self.mode == "PLOT_COURSE") else max(0.0, v_along)
+        d_burn = (v_brake * v_brake) / (2.0 * max(0.05, a_safe_brake))
+        d_brake_burn_only = d_burn + standoff
+        d_brake_with_slew = d_burn + max(0.0, v_along) * t_flip_rem + standoff
+        d_flip_180_gate = d_burn + max(0.0, v_along) * t_flip_180 + standoff
+
+        v_pos = max(0.0, v_along)
+        d_stop_cur = (v_pos * v_pos) / (2.0 * max(0.05, a_safe_brake))
+        v_quad = (-t_flip_180 + math.sqrt(t_flip_180 * t_flip_180 + 4.0 * max(0.0, d_rem + d_stop_cur) / max(0.05, a_safe_brake))) * (0.5 * a_safe_brake)
+        if d > 5000.0:
+            dv_cruise_cap = max(8.0, systems.remaining_dv_mps * 0.35) if math.isfinite(systems.remaining_dv_mps) else 1e9
+            cruise_target = min(v_quad * 0.80, math.sqrt(d * a_safe_brake * 0.85), dv_cruise_cap)
+        else:
+            dv_cruise_cap = max(8.0, 0.5 * (systems.remaining_dv_mps * 0.72 + v_pos)) if math.isfinite(systems.remaining_dv_mps) else 1e9
+            cruise_target = min(v_quad * 0.94 if v_lat_mag <= 1.5 else v_quad * 0.82, clamp(math.sqrt(d * a_safe_brake * 0.72), 6.0, 38.0), dv_cruise_cap)
+        cruise_target = max(cruise_target, min(6.0, d_rem * 0.25))
+
+        # Strictly monotonic pipeline ACCEL -> COAST -> BRAKE (only release if target truly flees or stalls short).
+        if self._transit_stage == "BRAKE":
+            if (v_along < -1.5 and d > max(350.0, d_burn * 1.4)) or (not is_gravity_well and speed < 0.8 and d > close_threshold + 50.0):
+                self._transit_stage = ""
+                self._thrust_gate_open = False
+        elif self._transit_stage == "COAST":
+            if not is_gravity_well and v_along < -1.0 and d > max(350.0, d_flip_180_gate * 1.2):
+                self._transit_stage = "ACCEL"
+                self._thrust_gate_open = False
+
+        if not self._transit_stage:
+            if (v_along > 0.5 and d <= d_brake_with_slew) or (self.mode == "PLOT_COURSE" and speed > 1.2 and v_lat_mag > 0.8 and d <= max(120.0, d_burn * 1.15 + standoff)):
+                self._transit_stage = "BRAKE"
+            elif d <= d_flip_180_gate + 60.0 and v_along >= 0.75 * cruise_target and v_lat_mag <= 1.2:
+                self._transit_stage = "COAST"
+            else:
+                self._transit_stage = "ACCEL"
+            self._thrust_gate_open = False
+
+        # Forward transitions ACCEL -> COAST -> BRAKE
+        v_accel_target = max(cruise_target, min(v_quad * 0.90, max(0.0, v_along)))
+        if self._transit_stage == "ACCEL":
+            dv_accel = sub(scale(r_hat, v_accel_target), v_rel)
+            burn_buf = 12.0 if is_gravity_well else 80.0
+            on_fast_intercept = (v_along >= cruise_target - 0.5) and (v_lat_mag <= max(2.5, 0.12 * max(v_along, 1.0)))
+            if (v_along > 0.5 and d <= d_brake_with_slew) or (self.mode == "PLOT_COURSE" and speed > 1.2 and v_lat_mag > 0.8 and d <= max(120.0, d_burn * 1.15 + standoff)):
+                self._transit_stage = "BRAKE"
+                self._thrust_gate_open = False
+            elif d <= d_flip_180_gate + burn_buf or ((on_fast_intercept or norm(dv_accel) <= 1.2) and not is_gravity_well):
+                self._transit_stage = "COAST"
+                self._thrust_gate_open = False
+
+        if self._transit_stage == "COAST":
+            if (v_along > 0.5 and d <= d_brake_with_slew * 1.04) or (speed > 1.2 and v_lat_mag > 0.8 and d <= max(120.0, d_brake_with_slew)):
+                self._transit_stage = "BRAKE"
+                self._thrust_gate_open = False
+
+        if self._transit_stage == "BRAKE":
             if drive_avail <= 0.0:
                 reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
                 self.fault(reason)
@@ -683,75 +872,102 @@ class FlightAssist:
             if systems.remaining_dv_mps < speed - 0.5:
                 self.fault("insufficient_fuel")
                 return 0.0, ZERO, ZERO, "insufficient_fuel"
-            brake_dir = scale(normalize(v_rel), -1.0)
-            a_req = (v_brake ** 2) / (2.0 * max(5.0, d - 12.0))
-            if self.mode == "PLOT_COURSE" and v_lat_mag > 0.8:
-                a_req = max(a_req, speed * 0.5)
-            if g_rel != ZERO:
-                brake_vec = sub(scale(brake_dir, a_req), g_rel)
-                brake_dir = normalize(brake_vec, fallback=brake_dir)
-                a_req = norm(brake_vec)
             rate, err = _rot_cmd(motion, systems, brake_dir)
-            if err > 0.12:
-                self.phase = "FLIP"
+            if is_gravity_well and d <= 1200.0 and speed <= 40.0:
+                desired_along = clamp(0.14 * max(0.0, d - 2.0), v_cap_arrive, max(4.0, math.sqrt(2.0 * a_safe_brake * d_rem)))
+                h_thr, h_rcs, h_rate = _gravity_hover_cmd(
+                    motion, systems, dt, scale(r_hat, desired_along), v_rel, g_rel, brake_dir,
+                    thrust_open=lambda e: self._schmitt_gate(e, engage_rad=0.08, cut_rad=0.22),
+                )
+                self.phase = "FLIP" if err > 0.22 else ("BRAKE" if h_thr > 0.0 else "COAST")
+                self.eta_s = d / max(0.5, max(v_along, 0.5))
+                self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
+                return h_thr, h_rcs, h_rate, None
+            v_cap_prof = math.sqrt(v_cap_arrive * v_cap_arrive + 2.0 * max(0.05, a_safe_brake) * 0.92 * d_rem)
+            coast_wait = (
+                not is_gravity_well
+                and v_along > 1.5
+                and v_lat_mag <= 0.65
+                and v_along < 0.72 * v_cap_prof
+                and d > max(close_threshold + 25.0, d_brake_burn_only * 1.08)
+            )
+            if coast_wait:
+                self._thrust_gate_open = False
+                self.phase = "FLIP" if err > 0.12 else "COAST"
                 self.eta_s = d / max(0.5, v_along)
+                self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
+                return 0.0, ZERO, rate, None
+            if not self._schmitt_gate(err, engage_rad=0.08, cut_rad=0.22):
+                self.phase = "FLIP"
+                self.eta_s = d / max(0.5, max(v_along, 0.5))
+                self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
                 return 0.0, ZERO, rate, None
             self.phase = "BRAKE"
-            throttle = clamp(a_req / a_max, 0.08, 1.0)
+            a_req = norm(a_brake_vec) if norm(a_brake_vec) > 0.04 else (v_brake * v_brake) / (2.0 * max(5.0, d_rem))
+            max_thr_now = heat_cap if (d > d_burn * 0.92 + standoff and systems.drive_temp_k >= systems.t_warn_k - 10.0) else 1.0
+            throttle = clamp(a_req / a_max, 0.12, max_thr_now)
             self.eta_s = speed / max(0.05, a_max * throttle)
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
             return throttle, ZERO, rate, None
 
-        # Check if we should still burn toward target or coast/flip
-        if d > 5000.0:
-            cruise_target = math.sqrt(d * a_safe * 0.90)
-        else:
-            cruise_target = clamp(math.sqrt(d * a_safe * 0.65), 6.0, 30.0)
-        burn_buf = 12.0 if g_rel_mag > max(0.25, rcs_a_max * 0.8) else 120.0
-        if v_along < cruise_target - 1.0 and d > d_stop + burn_buf:
+        if self._transit_stage == "ACCEL":
             if drive_avail <= 0.0:
                 reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
                 self.fault(reason)
                 return 0.0, ZERO, ZERO, reason
-            # Aim slightly ahead to compensate lateral drift and uncompensated radial gravity
-            aim_world = normalize(sub(r, scale(v_lat, 6.0)), fallback=r_hat)
-            heat_margin = min(thr_cap, 1.0 if systems.drive_temp_k < systems.t_warn_k - 25.0 else 0.55)
-            throttle = clamp((cruise_target - v_along) / max(0.5, a_max * 2.0), min(0.25, heat_margin), heat_margin)
-            if g_rel != ZERO:
-                burn_vec = sub(scale(aim_world, throttle * a_max), g_rel)
-                aim_world = normalize(burn_vec, fallback=aim_world)
-                throttle = clamp(norm(burn_vec) / a_max, min(0.25, heat_margin), heat_margin)
-            rate, err = _rot_cmd(motion, systems, aim_world)
-            dv_needed = max(0.0, cruise_target - v_along) + cruise_target
-            if systems.remaining_dv_mps < dv_needed * 0.5:
-                self.fault("insufficient_fuel")
-                return 0.0, ZERO, ZERO, "insufficient_fuel"
-            if err > 0.09:
-                self.phase = "ALIGN"
-                self.eta_s = d / max(1.0, cruise_target)
-                return 0.0, ZERO, rate, None
-            self.phase = "BURN"
-            self.eta_s = d / max(1.0, max(v_along, cruise_target * 0.6))
-            self.est_fuel_kg = (dv_needed * systems.mass_kg) / systems.main_ve
-            return throttle, ZERO, rate, None
+            dv_accel = sub(scale(r_hat, v_accel_target), v_rel)
+            dv_mag = norm(dv_accel)
+            dv_rem_needed = dv_mag + v_accel_target
+            if systems.remaining_dv_mps < dv_rem_needed * 0.55 and v_along > 2.0:
+                self._transit_stage = "COAST"
+                self._thrust_gate_open = False
+            else:
+                if systems.remaining_dv_mps < dv_rem_needed * 0.5 and v_along < 1.0:
+                    self.fault("insufficient_fuel")
+                    return 0.0, ZERO, ZERO, "insufficient_fuel"
+                aim_dir = normalize(dv_accel, fallback=r_hat)
+                heat_margin = min(thr_cap, heat_cap)
+                throttle = clamp(dv_mag / max(0.5, a_max * 2.0), min(0.25, heat_margin), heat_margin)
+                if g_rel != ZERO:
+                    burn_vec = sub(scale(aim_dir, throttle * a_max), g_rel)
+                    aim_dir = normalize(burn_vec, fallback=aim_dir)
+                    throttle = clamp(norm(burn_vec) / a_max, min(0.25, heat_margin), heat_margin)
+                rate, err = _rot_cmd(motion, systems, aim_dir)
+                if not self._schmitt_gate(err, engage_rad=0.08, cut_rad=0.22):
+                    self.phase = "ALIGN"
+                    self.eta_s = d / max(1.0, cruise_target)
+                    self.est_fuel_kg = (dv_rem_needed * systems.mass_kg) / systems.main_ve
+                    return 0.0, ZERO, rate, None
+                self.phase = "BURN"
+                self.eta_s = d / max(1.0, max(v_along, cruise_target * 0.6))
+                self.est_fuel_kg = (dv_rem_needed * systems.mass_kg) / systems.main_ve
+                return throttle, ZERO, rate, None
 
-        # Coast and pre-rotate retrograde; if inside static gravity well, maintain main-drive hover closure
-        if g_rel_mag > max(0.25, rcs_a_max * 0.8) and drive_avail > 0.0:
+        # COAST stage: pre-flip smoothly toward brake_dir at zero main-drive cost (close gravity hover only at low range/speed)
+        if is_gravity_well and d <= 900.0 and speed <= 30.0:
             desired_along = clamp(0.14 * max(0.0, d - 2.0), 0.2, 4.0)
-            h_thr, h_rcs, h_rate = _gravity_hover_cmd(motion, systems, dt, scale(r_hat, desired_along), v_rel, g_rel, r_hat)
-            self.phase = "BRAKE" if v_along > desired_along + 0.2 else "BURN"
+            h_thr, h_rcs, h_rate = _gravity_hover_cmd(
+                motion, systems, dt, scale(r_hat, desired_along), v_rel, g_rel, r_hat,
+                thrust_open=lambda e: self._schmitt_gate(e, engage_rad=0.10, cut_rad=0.25),
+            )
+            if h_thr <= 0.0:
+                self.phase = "ALIGN"
+            elif v_along > desired_along + 0.45:
+                self.phase = "BRAKE"
+            elif v_along < desired_along - 0.45 or self.phase not in ("BRAKE", "BURN"):
+                self.phase = "BURN"
             self.eta_s = d / max(0.5, abs(v_along))
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
             return h_thr, h_rcs, h_rate, None
-        flip_dir = scale(normalize(v_rel), -1.0) if speed > 0.5 else r_hat
-        rate, flip_err = _rot_cmd(motion, systems, flip_dir)
+        flip_dir = brake_dir if speed > 0.5 else r_hat
+        rate, flip_err = _settled_rot_cmd(motion, systems, flip_dir, err_db=0.02, omega_db=0.018)
         self.phase = "FLIP" if (speed > 0.5 and flip_err > 0.12) else "COAST"
         rcs_cmd = ZERO
         if v_along < clamp(0.08 * d, 0.5, 1.6) and speed <= 2.2 and rcs_avail > 0.0:
             desired_v = scale(r_hat, clamp(0.10 * d, 0.8, 2.2))
-            rcs_cmd = bounded(scale(rotate_inv(motion.q, sub(desired_v, v_rel)), 2.0))
-        elif norm(v_lat) > 0.04 and rcs_avail > 0.0:
-            rcs_cmd = bounded(scale(rotate_inv(motion.q, v_lat), -2.0))
+            rcs_cmd = bounded(scale(rotate_inv(motion.q, sub(desired_v, v_rel)), 1.6))
+        elif 0.12 < v_lat_mag <= 3.5 and rcs_avail > 0.0:
+            rcs_cmd = bounded(scale(rotate_inv(motion.q, v_lat), -1.8))
         self.eta_s = d / max(0.5, v_along) if v_along > 0.5 else None
         self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
         return 0.0, rcs_cmd, rate, None

@@ -143,10 +143,12 @@ func _draw() -> void:
 	if _font == null or _local.is_empty():
 		return
 	var view := get_viewport_rect().size
+	if view.x < 200.0 or view.y < 140.0:
+		return
 	var holo_open := bool(_local.get("fullscreen_holo_open", false))
 	if holo_open:
 		if not _snapshot.is_empty():
-			var h_token := "%s/%s/%d" % [_snapshot.epoch, _snapshot.session, _snapshot.revision]
+			var h_token := "%s/%s/%d" % [_snapshot.get("epoch", ""), _snapshot.get("session", ""), int(_snapshot.get("revision", 0))]
 			if h_token != _last_shown:
 				_last_shown = h_token
 				telemetry_drawn.emit(_snapshot)
@@ -694,13 +696,19 @@ func _draw_compass_tape(width: float) -> void:
 
 func _cockpit_frame(view: Vector2, dashboard_y: float) -> void:
 	# MCRN CIC tactical sensor-wall framing (open center & flanking console sightlines)
+	if view.x < 200.0 or view.y < 140.0:
+		return
 	var edge := Color("0d1321")
-	_fill_poly([Vector2.ZERO, Vector2(view.x, 0), Vector2(view.x, 86), Vector2(view.x - 90, 50),
-		Vector2(90, 50), Vector2(0, 86)], edge)
-	_fill_poly([Vector2(0, dashboard_y + 12), Vector2(40, dashboard_y - 14), Vector2(view.x - 40, dashboard_y - 14),
-		Vector2(view.x, dashboard_y + 12), Vector2(view.x, view.y), Vector2(0, view.y)], edge)
-	_line([Vector2(18, 86), Vector2(90, 50), Vector2(view.x - 90, 50), Vector2(view.x - 18, 86)], APERTURE, 1.5)
-	_line([Vector2(18, dashboard_y - 10), Vector2(view.x - 18, dashboard_y - 10)], APERTURE, 1.5)
+	var top_in := minf(90.0, view.x * 0.25)
+	_fill_poly([Vector2.ZERO, Vector2(view.x, 0), Vector2(view.x, 86), Vector2(view.x - top_in, 50),
+		Vector2(top_in, 50), Vector2(0, 86)], edge)
+	var frame_bot_y := clampf(dashboard_y + 12.0, 92.0, view.y - 2.0)
+	var frame_top_y := clampf(dashboard_y - 14.0, 68.0, frame_bot_y - 4.0)
+	var bot_in := minf(40.0, view.x * 0.25)
+	_fill_poly([Vector2(0, frame_bot_y), Vector2(bot_in, frame_top_y), Vector2(view.x - bot_in, frame_top_y),
+		Vector2(view.x, frame_bot_y), Vector2(view.x, view.y), Vector2(0, view.y)], edge)
+	_line([Vector2(18, 86), Vector2(top_in, 50), Vector2(view.x - top_in, 50), Vector2(view.x - 18, 86)], APERTURE, 1.5)
+	_line([Vector2(18, frame_top_y + 4.0), Vector2(view.x - 18, frame_top_y + 4.0)], APERTURE, 1.5)
 	draw_line(Vector2(235, 16), Vector2(view.x - 316, 16), Color("272f45"), 1.0)
 	draw_line(Vector2(235, 16), Vector2(290, 16), LAVENDER, 2.0)
 
@@ -951,12 +959,13 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var marker_top := 128.0 if shk.is_empty() else 204.0
 	var marker_bounds := Rect2(pad_l, marker_top, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - marker_top - 22.0))
-	var beacon: Vector3 = _pose.beacon - _pose.position
+	var pose_pos: Vector3 = _pose.get("position", Vector3.ZERO)
+	var beacon: Vector3 = _pose.get("beacon", pose_pos) - pose_pos
 	if tier >= 3 and not beacon.is_zero_approx():
 		var target := _project(beacon, marker_bounds, nose)
 		var destination := ReadoutLabels.text(_snapshot.get("beacon_id")) if not shk.is_empty() else "BEACON"
 		_marker(target, AMBER, destination, false)
-	var vel_vec: Vector3 = _pose.relative_velocity
+	var vel_vec: Vector3 = _pose.get("relative_velocity", _pose.get("velocity", Vector3.ZERO))
 	var vel_label := "Travel" if training else "REL VEL"
 	var retro_label := "Brake" if training else "RETRO FLIP"
 	if orbit_frame == "SECTOR_INERTIAL":
@@ -1285,8 +1294,10 @@ func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
 	var rec_thr := float(ng.get("recommended_brake_throttle", 0.0)) * 100.0
 	var t_stop_live: Variant = ng.get("t_stop_live_s")
 	var t_flip := float(ng.get("t_flip_s", 0.0))
+	var t_to_flip: Variant = ng.get("t_to_flip_s")
 	var d_stop: Variant = ng.get("d_stop_m")
 	var margin: Variant = ng.get("brake_margin_m")
+	var rcs_finish := bool(ng.get("rcs_finish", false))
 
 	var text := ""
 	var compact_text := ""
@@ -1294,20 +1305,21 @@ func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
 	var text_col := INK
 	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.007)
 
-	if state == "CUT_READY":
-		text = "FLYING AFT · %.1f m/s  |  CUT DRIVE [SPACE]" % spd
-		compact_text = "CUT DRIVE [SPACE] · %.1f m/s" % spd
+	if state == "CUT_READY" or (rcs_finish and state != "BRAKING"):
+		text = "RCS FINISH  |  %.1f m/s  |  CUT DRIVE [SPACE] & FINE TRANSLATE" % spd
+		compact_text = "RCS FINISH · %.1f m/s [SPACE]" % spd
 		border_col = EMERALD
 		text_col = EMERALD
 	elif state == "BRAKING":
 		var stop_s := "%.1fs" % float(t_stop_live) if t_stop_live != null else "--"
-		text = "FLYING AFT · TAIL-FIRST BRAKING  |  %.1f m/s -> 0.0  |  STOP IN %s" % [spd, stop_s]
+		text = "ONE-PASS BRAKE  |  %.1f m/s -> 0.0  |  DRIVE %.0f%%  |  STOP IN %s" % [spd, maxf(15.0, rec_thr), stop_s]
 		compact_text = "BRAKING · %.1f m/s · %s" % [spd, stop_s]
 		border_col = EMERALD if retro_locked else WARNING
 		text_col = INK
 	elif flying_aft:
-		var act := ("BURN %.0f%% TO STOP" % maxf(15.0, rec_thr)) if retro_locked else ("ALIGN CORAL X (%.1f°)" % ret_err)
-		text = "FLYING AFT · TAIL-FIRST COAST  |  %.1f m/s  |  %s" % [spd, act]
+		var hold_coast := retro_locked and margin != null and d_stop != null and float(margin) > maxf(45.0, float(d_stop) * 0.15)
+		var act := ("COAST · BURN %.0f%% AT EDGE" % maxf(15.0, rec_thr)) if hold_coast else (("BURN %.0f%% TO STOP" % maxf(15.0, rec_thr)) if retro_locked else ("ALIGN CORAL X (%.1f°)" % ret_err))
+		text = "TAIL-FIRST COAST  |  %.1f m/s  |  %s" % [spd, act]
 		compact_text = "TAIL-FIRST COAST"
 		border_col = WARNING if not retro_locked else EMERALD
 		text_col = INK
@@ -1319,13 +1331,18 @@ func _draw_flip_burn_banner(view: Vector2, nose: Vector2) -> void:
 		text_col = WARNING if pulse > 0.35 else INK
 	elif state == "BURN_NOW":
 		var ds_s := _fmt_dist_compact(float(d_stop)) if d_stop != null else "--"
-		text = "RETROGRADE LOCKED  |  FIRE DRIVE (%.0f%%) TO STOP IN %s" % [maxf(20.0, rec_thr), ds_s]
+		text = "RETROGRADE LOCKED  |  FIRE DRIVE %.0f%% -> STOP IN %s" % [maxf(20.0, rec_thr), ds_s]
 		compact_text = "BRAKE NOW · STOP IN %s" % ds_s
 		border_col = EMERALD
 		text_col = EMERALD
 	elif state == "FLIP_NOW":
-		text = "FLIP WINDOW OPEN  |  ROTATE 180° TO CORAL X  |  FLIP ~%.1fs" % t_flip
+		text = "FLIP WINDOW OPEN  |  ROTATE 180° TO CORAL X (~%.1fs)  |  ONE-PASS BRAKE" % t_flip
 		compact_text = "FLIP WINDOW · ROTATE 180°"
+		border_col = AMBER
+		text_col = AMBER
+	elif state == "COAST" and t_to_flip != null and float(t_to_flip) <= 12.0:
+		text = "COAST · FLIP WINDOW IN %.1fs  |  PREPARE 180° RETROGRADE" % maxf(0.0, float(t_to_flip))
+		compact_text = "PRE-FLIP IN %.1fs" % maxf(0.0, float(t_to_flip))
 		border_col = AMBER
 		text_col = AMBER
 	else:
@@ -1418,7 +1435,9 @@ func _draw_braking_ladder(view: Vector2, nose: Vector2) -> void:
 	_draw_pill_label("STOP %s" % _fmt_dist_compact(d_stop), Vector2(lx, clampf(stop_y - 2.0, bar_y + 24.0, bar_y + bar_h - 16.0)), lad_sz, fill_col, false)
 	var mrg_sign := "+" if margin >= 0.0 else ""
 	var mrg_r := _draw_pill_label("%s%s MRG" % [mrg_sign, _fmt_dist_compact(margin)], Vector2(lx, bar_y + bar_h + 12.0), lad_sz, fill_col, false)
-	if flying_aft and rec_thr > 1.0:
+	if bool(ng.get("rcs_finish", false)):
+		_draw_pill_label("RCS FIN", Vector2(lx, mrg_r.end.y + 10.0), lad_sz, EMERALD, false)
+	elif flying_aft and rec_thr > 1.0:
 		_draw_pill_label("BRN %.0f%%" % rec_thr, Vector2(lx, mrg_r.end.y + 10.0), lad_sz, AMBER, false)
 	elif t_to_flip != null and float(t_to_flip) > 0.5 and float(t_to_flip) < 600.0:
 		_draw_pill_label("FLIP %.0fs" % float(t_to_flip), Vector2(lx, mrg_r.end.y + 10.0), lad_sz, AMBER, false)
@@ -2085,6 +2104,8 @@ func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
 
 
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
+	if camera == null:
+		return {"at": center, "edge": false, "behind": false, "direction": Vector2.RIGHT}
 	var norm := direction.normalized()
 	var local_direction := camera.quaternion.inverse() * norm
 	var projected: Vector2
@@ -2106,12 +2127,14 @@ func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 
 
 func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, style: String = "", locked: bool = false) -> void:
-	var at: Vector2 = marker.at
+	if not marker.has("at"):
+		return
+	var at: Vector2 = marker.get("at", Vector2.ZERO)
 	var size := 12.0 if velocity else 20.0
 	var rcol := _remap_color(color)
 	var effective_style := style if not style.is_empty() else ("prograde" if velocity else "target")
-	if marker.edge:
-		var tip: Vector2 = marker.direction * 8.0
+	if bool(marker.get("edge", false)):
+		var tip: Vector2 = marker.get("direction", Vector2.RIGHT) * 8.0
 		var flank := tip.orthogonal()
 		_line([at - tip + flank, at + tip, at - tip - flank], color, 2.0)
 	elif effective_style == "retrograde":
@@ -2806,7 +2829,17 @@ func _label(content: String, at: Vector2, font_size: int, color: Color, mono: bo
 
 
 func _fill_poly(points: Array, color: Color) -> void:
-	draw_colored_polygon(PackedVector2Array(points), _remap_color(color))
+	if points.size() < 3:
+		return
+	var packed := PackedVector2Array(points)
+	var area2 := 0.0
+	for i in range(packed.size()):
+		var a := packed[i]
+		var b := packed[(i + 1) % packed.size()]
+		area2 += a.x * b.y - b.x * a.y
+	if absf(area2) < 1e-3:
+		return
+	draw_colored_polygon(packed, _remap_color(color))
 
 
 func _line(points: Array, color: Color, width: float) -> void:

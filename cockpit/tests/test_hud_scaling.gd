@@ -273,6 +273,32 @@ func run() -> void:
 				check(_clear(tr, spd_lbl), "%s timing line %d clears RELATIVE SPEED (%s vs %s)" % [tag, ti, str(tr), str(spd_lbl)])
 				if ti + 1 < tlines.size():
 					check(_clear(tr, tlines[ti + 1] as Rect2), "%s timing lines %d and %d do not overlap" % [tag, ti, ti + 1])
+			# Verify new pre-flip COAST cue and RCS FINISH banner fit without overflow at both resolutions & scales
+			enc["nav_guidance"] = {
+				"brake_capable": true, "brake_state": "COAST", "flying_aft": false,
+				"retro_locked": false, "retro_err_deg": 176.0, "prograde_err_deg": 4.0,
+				"d_stop_m": 420.0, "brake_margin_m": 110.0, "t_flip_s": 6.4, "t_to_flip_s": 6.5,
+			}
+			hud.update_flight(_pose_stub(), enc, _local_for(scene))
+			await process_frame
+			var r_pre: Dictionary = hud.hud_rects
+			var pfb: Rect2 = r_pre.get("flip_burn_banner", Rect2())
+			var pfbt: Rect2 = r_pre.get("flip_burn_banner_text", Rect2())
+			check(_within_viewport(pfb, vp) and _contains(pfb, pfbt), "%s pre-flip banner fits its text: %s vs %s" % [tag, str(pfb), str(pfbt)])
+
+			enc["nav_guidance"] = {
+				"brake_capable": true, "brake_state": "COAST", "flying_aft": false,
+				"retro_locked": false, "retro_err_deg": 12.0, "prograde_err_deg": 168.0,
+				"d_stop_m": 12.0, "brake_margin_m": 38.0, "rcs_finish": true,
+			}
+			enc["range_m"] = 50.0
+			enc["speed_mps"] = 1.4
+			hud.update_flight(_pose_stub(), enc, _local_for(scene))
+			await process_frame
+			var r_rcs: Dictionary = hud.hud_rects
+			var rfb: Rect2 = r_rcs.get("flip_burn_banner", Rect2())
+			var rfbt: Rect2 = r_rcs.get("flip_burn_banner_text", Rect2())
+			check(_within_viewport(rfb, vp) and _contains(rfb, rfbt), "%s rcs_finish banner fits its text: %s vs %s" % [tag, str(rfb), str(rfbt)])
 			print("HUD scaling checked at ", tag, " status_badge=", esb, " sz=", r_enc.get("status_badge_font_size"))
 
 	scene._main_menu.settings_panel.set_ui_scale(1.0)

@@ -175,8 +175,9 @@ def compute_nav_guidance(
         brake_margin_m = range_m - d_stop_m
         t_to_flip_s = max(0.0, brake_margin_m / closing_mps) if (closing_mps > 1.0 and not docked) else None
         if closing_mps > 1.0 and not docked:
-            avail_dist = max(1.0, range_m - 25.0)
-            recommended_brake_throttle = clamp((v_brake * v_brake) / (2.0 * a_max * avail_dist), 0.0, 1.0)
+            avail_dist = max(1.0, range_m - 25.0 - d_flip_lead_m)
+            v_eff = v_ref_speed if (v_ref_speed > v_brake + 1.5) else v_brake
+            recommended_brake_throttle = clamp((v_eff * v_eff) / (2.0 * a_max * avail_dist), 0.0, 1.0)
         else:
             recommended_brake_throttle = 0.0
         stop_pt = add(ship_pos, scale(v_hat, d_stop_m)) if v_ref_speed >= 0.5 else ship_pos
@@ -252,6 +253,8 @@ def compute_nav_guidance(
         out["recommended_brake_throttle"] = round(recommended_brake_throttle, 2)
     if stop_point_m is not None and v_ref_speed >= 0.5:
         out["stop_point_m"] = stop_point_m
+    if t_pos is not None and not docked and range_m <= 70.0 and v_ref_speed <= 2.2:
+        out["rcs_finish"] = True
     if cpa_threats:
         out["cpa_threats"] = cpa_threats
     return out

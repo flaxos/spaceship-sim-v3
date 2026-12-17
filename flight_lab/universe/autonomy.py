@@ -6,17 +6,63 @@ import json
 import math
 from typing import Any
 
-from ..motion import ZERO, add, dot, norm, normalize, scale, sub
+from ..motion import ZERO, add, clamp, cross, dot, norm, normalize, scale, sub
 from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .clock import NS_PER_SECOND
 from .engineering import advance_engineering_interval
 from .ephemeris import CelestialCatalogue
+from .frames import q_from_basis, q_norm
 from .planner import ManoeuvreStage, PlanCandidate, plan_station_transfer
 from .propulsion import check_non_relativistic
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import UniverseStore
 
 ACTIVE_PLAN_STATUSES = frozenset({"APPROVED", "QUEUED", "EXECUTING", "HOLDING"})
+
+
+def _direction_to_quat(
+    fwd_bci: tuple[float, float, float],
+    up_hint: tuple[float, float, float] = (0.0, 0.0, 1.0),
+) -> tuple[float, float, float, float]:
+    """Build unit body->BCI quaternion with +X aligned along fwd_bci."""
+    fwd = normalize(fwd_bci, fallback=(1.0, 0.0, 0.0))
+    hint_n = normalize(up_hint, fallback=(0.0, 0.0, 1.0))
+    ref = hint_n if abs(dot(fwd, hint_n)) < 0.95 else (0.0, 1.0, 0.0)
+    side = normalize(cross(ref, fwd), fallback=(0.0, 1.0, 0.0))
+    up = normalize(cross(fwd, side), fallback=(0.0, 0.0, 1.0))
+    return q_from_basis(fwd, side, up)
+
+
+def _slerp_quat(
+    q0: tuple[float, float, float, float],
+    q1: tuple[float, float, float, float],
+    frac: float,
+) -> tuple[float, float, float, float]:
+    """Shortest-arc spherical interpolation between unit quaternions q0 -> q1."""
+    t = clamp(float(frac), 0.0, 1.0)
+    a = q_norm(q0)
+    b = q_norm(q1)
+    d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    if d < 0.0:
+        b = (-b[0], -b[1], -b[2], -b[3])
+        d = -d
+    if d > 0.9995:
+        return q_norm((
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+            a[3] + t * (b[3] - a[3]),
+        ))
+    theta0 = math.acos(clamp(d, -1.0, 1.0))
+    sin0 = math.sin(theta0)
+    w0 = math.sin((1.0 - t) * theta0) / sin0
+    w1 = math.sin(t * theta0) / sin0
+    return q_norm((
+        w0 * a[0] + w1 * b[0],
+        w0 * a[1] + w1 * b[1],
+        w0 * a[2] + w1 * b[2],
+        w0 * a[3] + w1 * b[3],
+    ))
 
 
 @dataclass
@@ -462,7 +508,23 @@ class AutonomyController:
             if stage.kind in ("ALIGN", "COAST", "HOLD"):
                 node.thrust_controller = None
                 self.scheduler._advance_single_node(node, step_end_ns)
-                mp.progress.stage_elapsed_s += step_dt_s
+                prev_el = mp.progress.stage_elapsed_s
+                new_el = prev_el + step_dt_s
+                if stage.kind == "ALIGN":
+                    q_tgt = _direction_to_quat(stage.direction_bci)
+                    rem_frac = clamp(step_dt_s / max(1e-3, stage.duration_s - prev_el), 0.0, 1.0)
+                    node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                elif stage.kind == "COAST" and (mp.progress.sequence + 1) < len(mp.candidate.stages):
+                    nxt_st = mp.candidate.stages[mp.progress.sequence + 1]
+                    if nxt_st.kind in ("INSERT", "BURN", "CORRECT"):
+                        slew_win = min(30.0, max(5.0, stage.duration_s * 0.35))
+                        pre_start = max(0.0, stage.duration_s - slew_win)
+                        if new_el > pre_start:
+                            q_tgt = _direction_to_quat(nxt_st.direction_bci)
+                            win_prev = max(prev_el, pre_start)
+                            rem_frac = clamp((new_el - win_prev) / max(1e-3, stage.duration_s - win_prev), 0.0, 1.0)
+                            node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                mp.progress.stage_elapsed_s = new_el
                 mp.progress.last_epoch_ns = node.epoch_ns
             elif stage.kind in ("BURN", "INSERT", "CORRECT"):
                 res_b = self._execute_finite_burn_chunk(node, mp, stage, step_end_ns)
@@ -572,6 +634,7 @@ class AutonomyController:
 
             node.position_m = rk.r
             node.velocity_mps = rk.v
+            node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED"
 
@@ -632,18 +695,33 @@ class AutonomyController:
             dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
             if dt_s <= 0.0:
                 break
-            # Compute desired relative approach velocity toward moving collar with overshoot-safe braking envelope
+            # Thrifty rendezvous: coast ballistically inside intercept cone unless braking or course fix is needed.
             a_max = max(0.05, stage.thrust_n / max(1.0, node.engineering.total_mass_kg))
+            r_hat_rv = normalize(dr, fallback=(1.0, 0.0, 0.0))
+            v_ship_rel = sub(node.velocity_mps, ps.velocity_mps)
+            v_close_now = dot(v_ship_rel, r_hat_rv)
+            v_tan_mag = norm(sub(v_ship_rel, scale(r_hat_rv, v_close_now)))
             v_cap_mps = 18.0 if dist > 1500.0 else (10.0 if dist > 200.0 else 3.5)
-            v_des_mag = min(math.sqrt(max(0.0, 0.8 * a_max * dist)), v_cap_mps)
-            v_des_rel = scale(normalize(dr, fallback=ZERO), v_des_mag) if dist > 1.0 else ZERO
+            v_des_mag = min(math.sqrt(max(0.0, 0.55 * a_max * max(0.0, dist - 2.0))), v_cap_mps)
+            if v_tan_mag > max(0.35, 0.6 * max(v_des_mag, 0.4)):
+                v_des_mag *= clamp(0.35 / max(v_tan_mag, 0.35), 0.15, 0.6)
+            v_des_rel = scale(r_hat_rv, v_des_mag) if dist > 1.0 else ZERO
             # Velocity error in BCI frame: want (v_ship - v_port) == v_des_rel -> dv_err = (v_port + v_des_rel) - v_ship
             dv_cmd = sub(add(ps.velocity_mps, v_des_rel), node.velocity_mps)
-            a_port = multi_body_accel_bci(ps.position_m, node.primary_body_id, t_cur, self.catalogue)
-            a_ship = multi_body_accel_bci(node.position_m, node.primary_body_id, t_cur, self.catalogue)
-            a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.25)), sub(a_port, a_ship))
-            req_f = min(stage.thrust_n, norm(a_cmd) * node.engineering.total_mass_kg)
-            u_dir = normalize(a_cmd, fallback=(1.0, 0.0, 0.0))
+            dv_err_mag = norm(dv_cmd)
+            dv_db = max(0.45, 0.08 * v_des_mag) if dist > 300.0 else (max(0.18, 0.06 * v_des_mag) if dist > 60.0 else 0.06)
+            stopping_margin = dist - (max(0.0, v_close_now) * max(0.0, v_close_now)) / max(0.1, 2.0 * a_max * 0.60)
+            need_braking = (v_close_now > max(0.3, v_des_mag * 1.12)) or (stopping_margin <= max(12.0, 0.12 * dist) and v_close_now > 0.25)
+            coast_ok = (dist > port_spec.capture_radius_m * 1.2) and (dv_err_mag <= dv_db) and not need_braking
+            if coast_ok:
+                req_f = 0.0
+                u_dir = scale(r_hat_rv, -1.0)
+            else:
+                a_port = multi_body_accel_bci(ps.position_m, node.primary_body_id, t_cur, self.catalogue)
+                a_ship = multi_body_accel_bci(node.position_m, node.primary_body_id, t_cur, self.catalogue)
+                a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.25)), sub(a_port, a_ship))
+                req_f = min(stage.thrust_n, norm(a_cmd) * node.engineering.total_mass_kg)
+                u_dir = normalize(a_cmd, fallback=scale(r_hat_rv, -1.0))
 
             m0 = node.engineering.total_mass_kg
             eng_out = advance_engineering_interval(
@@ -670,6 +748,7 @@ class AutonomyController:
 
             node.position_m = rk.r
             node.velocity_mps = rk.v
+            node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
             mp.progress.stage_elapsed_s += dt_s

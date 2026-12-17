@@ -2,21 +2,31 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
 import time
 import tracemalloc
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from flight_lab.motion import norm, sub
 from flight_lab.replay import replay
 from flight_lab.server import FlightServer
 from flight_lab.simulation import Simulation
-from flight_lab.wire import VERSION_V3, make_v3_delta, make_v3_keyframe, strip_static_snapshot
-
-ROOT = Path(__file__).resolve().parents[1]
+from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
+from flight_lab.universe.clock import NS_PER_SECOND
+from flight_lab.universe.gateway_v2 import PersistentApiGateway
+from flight_lab.universe.storage import UniverseStore
+from flight_lab.wire import VERSION_V2, VERSION_V3, make_v3_delta, make_v3_keyframe, strip_static_snapshot
+from flight_lab.ws_client import AsyncWsClient, http_json
 
 _GPU_BENCH_GD = """extends SceneTree
 
@@ -183,6 +193,310 @@ def run_soak(ticks: int = 36000) -> dict:
     }
 
 
+_HUD_LEAK_SOAK_GD = """extends SceneTree
+
+const FlightView = preload("res://flight_view.gd")
+
+func _initialize() -> void:
+\tcall_deferred("_run_soak")
+
+
+func _run_soak() -> void:
+\tvar vp := get_root()
+\tvp.size = Vector2i(1280, 760)
+\tvar mem0 := OS.get_static_memory_usage()
+\tvar nodes0 := int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+\tvar fv := FlightView.new()
+\tvp.add_child(fv)
+\tvar states := ["COAST", "FLIP_NOW", "BURN_NOW", "BRAKING", "CUT_READY"]
+\tvar frames := __FRAMES__
+\tfor f in range(frames):
+\t\tvar st := String(states[int(f / 60) % states.size()])
+\t\tvar closing := maxf(0.4, 80.0 - float(f % 300) * 0.28)
+\t\tvar rng_m := maxf(35.0, 2800.0 - float(f % 300) * 9.0)
+\t\tvar sim_snap: Dictionary = {
+\t\t\t"v": 3, "epoch": "hud_soak", "session": "g1", "revision": f + 1, "tick": 100 + f,
+\t\t\t"fixture": "flight_lab_02", "ship_id": "lab_ship", "hull_id": "corvette_escort",
+\t\t\t"loadout_id": "heavy_rail", "armed": true, "mode": "assist",
+\t\t\t"assist_mode": "GOTO_TARGET", "assist_phase": "FLIP" if st == "FLIP_NOW" else "BRAKE",
+\t\t\t"delivered": 0.7 if st == "BRAKING" else 0.0, "requested": 0.7 if st == "BRAKING" else 0.0,
+\t\t\t"available": 1.0, "main_fuel_kg": 180.0, "rcs_fuel_kg": 24.0, "remaining_dv_mps": 4100.0,
+\t\t\t"drive_temp_k": 510.0, "t_warn_k": 650.0, "reactor_cap": 1.0, "radiator_deployed": true,
+\t\t\t"range_m": rng_m, "speed_mps": closing, "closing_mps": closing,
+\t\t\t"dwell_ticks": 0, "hud_bus_online": true, "alert_condition": "YELLOW",
+\t\t\t"beacon_position_m": [rng_m, 0.0, 0.0], "beacon_id": "approach_beacon",
+\t\t\t"target_id": "approach_beacon",
+\t\t\t"nav_guidance": {
+\t\t\t\t"brake_capable": true, "brake_state": st, "flying_aft": st in ["BRAKING", "CUT_READY"],
+\t\t\t\t"retro_locked": st != "FLIP_NOW", "retro_err_deg": 45.0 if st == "FLIP_NOW" else 2.0,
+\t\t\t\t"d_stop_m": 420.0, "brake_margin_m": rng_m - 420.0, "t_flip_s": 6.4,
+\t\t\t\t"t_stop_live_s": 8.0, "recommended_brake_throttle": 0.75, "rcs_finish": st == "CUT_READY",
+\t\t\t},
+\t\t\t"tracks": {
+\t\t\t\t"approach_beacon": {"id": "approach_beacon", "kind": "beacon", "position_m": [rng_m, 0.0, 0.0], "velocity_mps": [0.0, 0.0, 0.0], "hostile": false, "lost": false, "range_m": rng_m},
+\t\t\t\t"raider_01": {"id": "raider_01", "kind": "hostile", "hull_id": "morrigan_patrol", "position_m": [1400.0, 200.0, 0.0], "velocity_mps": [-12.0, 0.0, 0.0], "hostile": true, "lost": false, "range_m": 1414.0},
+\t\t\t},
+\t\t\t"salvos": [[800.0, 100.0, 0.0]] if (f % 4 == 0) else [],
+\t\t\t"projectiles": [[600.0, 40.0, 0.0]] if (f % 3 == 0) else [],
+\t\t\t"countermeasures": [],
+\t\t\t"compartments": {"breach_count": 0, "fire_count": 0, "mean_pressure_kpa": 101.3, "decks": [{"id": "bridge", "pressure_kpa": 101.3}]},
+\t\t\t"subsystems": {"drive_a": {"health": 1.0, "status": "NOMINAL"}},
+\t\t\t"banks": {"a": {"status": "NOMINAL"}, "b": {"status": "NOMINAL"}},
+\t\t}
+\t\tvar pose := {"position": Vector3.ZERO, "orientation": Quaternion.IDENTITY, "beacon": Vector3(rng_m, 0.0, 0.0), "relative_velocity": Vector3(closing, 0.0, 0.0)}
+\t\tvar local := {"online": true, "stale": false, "action": "HUD SOAK", "source": "KEYBOARD", "demand": {"throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]}, "mapping": "KB", "activity": "SOAK"}
+\t\tfv.show_flight(pose, sim_snap, local)
+\t\tif f == 200 or f == 600:
+\t\t\tif fv.has_method("set_cic_obscured"):
+\t\t\t\tfv.call("set_cic_obscured", f == 200)
+\t\tawait process_frame
+\tvp.remove_child(fv)
+\tfv.free()
+\tawait process_frame
+\tvar mem1 := OS.get_static_memory_usage()
+\tvar nodes1 := int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+\tvar orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+\tprint("GODOT_SOAK:" + JSON.stringify({
+\t\t"frames": frames,
+\t\t"mem_delta_kib": snappedf(float(mem1 - mem0) / 1024.0, 0.1),
+\t\t"node_delta": nodes1 - nodes0,
+\t\t"orphan_nodes": orphans,
+\t}))
+\tquit(0)
+"""
+
+
+def run_autopilot_soak() -> dict:
+    cases = [
+        ("fl02_head_on", "flight_lab_02", "GOTO_TARGET", "approach_beacon", None, None),
+        ("fl02_oblique", "flight_lab_02", "GOTO_TARGET", "approach_beacon", None, (30.0, 42.0, -14.0)),
+        ("last_berth_dock", "last_berth_01", "DOCK_ALIGN", "berth_alpha", None, None),
+        ("sector01_ceres", "sector_01", "GOTO_TARGET", "ceres_relay", "expanse_v1", None),
+    ]
+    results = {}
+    t0 = time.perf_counter()
+    for name, scen, mode, tgt, phys, init_vel in cases:
+        sim = Simulation(scen, solo_mode=True, seed=0)
+        sh = sim.primary_ship
+        if phys:
+            sh.systems.physics_model = phys
+        if init_vel is not None:
+            sh.motion.velocity = init_vel
+        sim.step([("p1", {"v": VERSION_V2, "type": "claim", "epoch": sim.epoch, "session": "p1", "seq": 1, "seen_tick": sim.tick, "seat": "helm"})])
+        sim.step([("p1", {"v": VERSION_V2, "type": "input", "epoch": sim.epoch, "session": "p1", "seq": 2, "seen_tick": sim.tick, "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]})])
+        sim.step([("p1", {"v": VERSION_V2, "type": "arm", "epoch": sim.epoch, "session": "p1", "seq": 3, "seen_tick": sim.tick, "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]})])
+        f0, r0 = sh.systems.main_fuel_kg, sh.systems.rcs_fuel_kg
+        sim.step([("p1", {"v": VERSION_V2, "type": "assist", "epoch": sim.epoch, "session": "p1", "seq": 4, "seen_tick": sim.tick, "mode": mode, "target_id": tgt})])
+        flips = burns = brakes = 0
+        prev_ph = None
+        hold_tick = None
+        for _ in range(22000):
+            sim.step()
+            ph = sh.assist.phase
+            if ph != prev_ph:
+                if ph == "FLIP":
+                    flips += 1
+                elif ph == "BURN":
+                    burns += 1
+                elif ph == "BRAKE":
+                    brakes += 1
+                prev_ph = ph
+            if ph == "HOLD" and hold_tick is None:
+                hold_tick = sim.tick
+                for _ in range(200):
+                    sim.step()
+                break
+            if ph == "FAULTED":
+                break
+        tr = sh.tracks.get(tgt)
+        rng_m = round(norm(sub(tr["position_m"], sh.motion.position)), 2)
+        spd_mps = round(norm(sub(sh.motion.velocity, tr["velocity_mps"])), 3)
+        results[name] = {
+            "phase": sh.assist.phase,
+            "fault": sh.assist.fault_reason,
+            "hold_tick": hold_tick,
+            "flips": flips,
+            "burns": burns,
+            "brakes": brakes,
+            "rng_m": rng_m,
+            "spd_mps": spd_mps,
+            "main_used_kg": round(f0 - sh.systems.main_fuel_kg, 2),
+            "rcs_used_kg": round(r0 - sh.systems.rcs_fuel_kg, 2),
+        }
+    return {"wall_s": round(time.perf_counter() - t0, 3), "cases": results}
+
+
+def run_pu_soak(hours: float = 72.0) -> dict:
+    async def _run() -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "pu_soak.db"
+            bak = Path(tmp) / "pu_soak_bak.db"
+            fd_start = len(os.listdir("/proc/self/fd")) if Path("/proc/self/fd").exists() else 0
+            tracemalloc.start()
+            base_bytes, _ = tracemalloc.get_traced_memory()
+            t0 = time.perf_counter()
+
+            world, tokens = create_ceres_universe(db)
+            cap_tok = tokens["accounts"]["captain"]["token"]
+            adm_tok = tokens["accounts"]["admin"]["token"]
+            gw = PersistentApiGateway(
+                world.runtime, world.store, world.auth, world.catalogue, port=0,
+                recovery_mgr=world.recovery,
+                planner_handler=world.autonomy.request_transfer_plans,
+                autonomy_handler=world.autonomy,
+                service_handler=world.services,
+            )
+            host, port = await gw.start()
+            base = f"http://{host}:{port}"
+
+            ws = AsyncWsClient(host, port, path="/ws/v2/stream")
+            ws_updates = 0
+            completed_legs = 0
+            recovered_clean = False
+            try:
+                rc = await ws.connect(origin=f"http://127.0.0.1:{port}")
+                if rc != 101:
+                    raise RuntimeError(f"ws_connect_failed:{rc}")
+                await ws.recv_json(timeout=3.0)  # hello
+                await ws.send_json({"type": "auth", "token": cap_tok})
+                auth_ok = await ws.recv_json(timeout=3.0)
+                if not auth_ok or auth_ok.get("type") != "auth_ok":
+                    raise RuntimeError(f"ws_auth_failed:{auth_ok}")
+                await ws.send_json({"type": "subscribe", "ship_id": "hesper_01"})
+                kf = await ws.recv_json(timeout=3.0)
+                if kf:
+                    ws_updates += 1
+
+                target_end_ns = world.runtime.clock.sim_time_ns + int(round(hours * 3600.0 * NS_PER_SECOND))
+                dest_pair = ("ceres_high_depot", "berth_alpha")
+                other_pair = ("ceres_low_depot", "berth_alpha")
+                outage_tested = False
+
+                while world.runtime.clock.sim_time_ns < target_end_ns:
+                    sh = world.scheduler.nodes["hesper_01"]
+                    # Run up to 6 full Ceres Low<->High round-trips with refueling, then soak long-horizon docked/orbital ticks
+                    if sh.docked_station_id and completed_legs < 6:
+                        await asyncio.to_thread(
+                            http_json, f"{base}/api/v2/ships/hesper_01/services",
+                            method="POST", token=cap_tok, body={"service": "refuel_main", "amount_kg": 150.0},
+                        )
+                        dst_st, dst_b = dest_pair if sh.docked_station_id != dest_pair[0] else other_pair
+                        _, _, plans = await asyncio.to_thread(
+                            http_json, f"{base}/api/v2/ships/hesper_01/plans",
+                            method="POST", token=cap_tok, body={"dest_station_id": dst_st, "dest_berth_id": dst_b},
+                        )
+                        cand = next(
+                            (c for c in plans["candidates"] if c["profile_name"] == ("BALANCED" if completed_legs % 2 == 0 else "FUEL_SAVER")),
+                            plans["candidates"][0],
+                        )
+                        await asyncio.to_thread(
+                            http_json, f"{base}/api/v2/plans/{cand['plan_id']}/approve",
+                            method="POST", token=cap_tok, body={"candidate_hash": cand["candidate_hash"], "allow_offline_execution": True},
+                        )
+                        if world.runtime.lifecycle != "RUNNING":
+                            world.runtime.start()
+                        dur_s = (int(cand["arrival_epoch_ns"]) - world.runtime.clock.sim_time_ns) / float(NS_PER_SECOND) + 120.0
+                        if not outage_tested and dur_s > 1800.0:
+                            world.advance_by_seconds(900.0)
+                            world.persist(clean_shutdown=False, create_checkpoint=True)
+                            await ws.close()
+                            await gw.close()
+                            world.store.close()
+                            world = open_ceres_universe(db, require_recovery_if_unclean=True)
+                            gw = PersistentApiGateway(
+                                world.runtime, world.store, world.auth, world.catalogue, port=0,
+                                recovery_mgr=world.recovery,
+                                planner_handler=world.autonomy.request_transfer_plans,
+                                autonomy_handler=world.autonomy,
+                                service_handler=world.services,
+                            )
+                            host, port = await gw.start()
+                            base = f"http://{host}:{port}"
+                            _, _, pa = await asyncio.to_thread(
+                                http_json, f"{base}/api/v2/admin/recovery/preview",
+                                method="POST", token=adm_tok, body={"mode": "ADVANCE", "duration_ns": 10 * NS_PER_SECOND},
+                            )
+                            _, _, cm = await asyncio.to_thread(
+                                http_json, f"{base}/api/v2/admin/recovery/commit",
+                                method="POST", token=adm_tok, body={"preview_hash": pa["preview_hash"]},
+                            )
+                            world.runtime = gw.runtime
+                            recovered_clean = (cm.get("lifecycle") == "READY")
+                            ws = AsyncWsClient(host, port, path="/ws/v2/stream")
+                            await ws.connect(origin=f"http://127.0.0.1:{port}")
+                            await ws.recv_json(timeout=3.0)
+                            await ws.send_json({"type": "auth", "token": cap_tok})
+                            await ws.recv_json(timeout=3.0)
+                            await ws.send_json({"type": "subscribe", "ship_id": "hesper_01"})
+                            kf2 = await ws.recv_json(timeout=3.0)
+                            if kf2:
+                                ws_updates += 1
+                            if world.runtime.lifecycle != "RUNNING":
+                                world.runtime.start()
+                            rem_s = (int(cand["arrival_epoch_ns"]) - world.runtime.clock.sim_time_ns) / float(NS_PER_SECOND) + 120.0
+                            world.advance_by_seconds(max(60.0, rem_s))
+                            outage_tested = True
+                        else:
+                            world.advance_by_seconds(max(60.0, dur_s))
+                        if world.scheduler.nodes["hesper_01"].docked_station_id == dst_st:
+                            completed_legs += 1
+                    else:
+                        step_s = min(14400.0, max(60.0, (target_end_ns - world.runtime.clock.sim_time_ns) / float(NS_PER_SECOND)))
+                        world.advance_by_seconds(step_s)
+
+                    st_code, _, _ = await asyncio.to_thread(http_json, f"{base}/api/v2/ships/hesper_01/state", token=cap_tok)
+                    if st_code != 200:
+                        raise RuntimeError(f"state_poll_failed:{st_code}")
+
+                world.store.backup_to(bak)
+                bak_res = UniverseStore.verify_backup(bak, world.runtime.universe_id, expected_catalogue_hash=world.catalogue.catalogue_hash)
+                bak_ok = bool(bak.exists() and bak.stat().st_size > 0 and bak_res.get("ok"))
+                wal_path = Path(str(db) + "-wal")
+                db_mib = db.stat().st_size / (1024.0 * 1024.0)
+                wal_mib = (wal_path.stat().st_size / (1024.0 * 1024.0)) if wal_path.exists() else 0.0
+            finally:
+                await ws.close()
+                await gw.close()
+                world.close(clean_shutdown=True)
+
+            end_bytes, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            wall_s = time.perf_counter() - t0
+            fd_end = len(os.listdir("/proc/self/fd")) if Path("/proc/self/fd").exists() else 0
+            return {
+                "sim_hours": round(hours, 1),
+                "wall_s": round(wall_s, 3),
+                "completed_roundtrip_legs": int(completed_legs),
+                "outage_recovery_ok": bool(recovered_clean),
+                "ws_frames_rx": int(ws_updates),
+                "backup_exists": bak_ok,
+                "db_mib": round(db_mib, 3),
+                "wal_mib": round(wal_mib, 3),
+                "mem_growth_mib": round((end_bytes - base_bytes) / (1024.0 * 1024.0), 3),
+                "peak_mem_mib": round(peak_bytes / (1024.0 * 1024.0), 3),
+                "fd_delta": int(fd_end - fd_start),
+            }
+
+    return asyncio.run(_run())
+
+
+def run_godot_hud_soak(godot_bin: str = "godot", frames: int = 900) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        gd_path = Path(tmp) / "hud_soak.gd"
+        gd_path.write_text(_HUD_LEAK_SOAK_GD.replace("__FRAMES__", str(int(frames))), encoding="utf-8")
+        proc = subprocess.run(
+            [godot_bin, "--headless", "--path", str(ROOT / "cockpit"), "--script", str(gd_path)],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        out = proc.stdout + "\n" + proc.stderr
+        if proc.returncode != 0 or "SCRIPT ERROR" in out or "Invalid polygon data" in out or "SHADER ERROR" in out:
+            raise RuntimeError(f"Godot HUD soak failed (rc={proc.returncode}): {out}")
+        for line in proc.stdout.splitlines():
+            if line.startswith("GODOT_SOAK:"):
+                return json.loads(line.split("GODOT_SOAK:", 1)[1])
+        raise RuntimeError(f"Missing GODOT_SOAK output: {out}")
+
+
 def run_gpu_bench(godot_bin: str = "godot", quality: str = "high") -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         gd_path = Path(tmp) / "gpu_bench.gd"
@@ -209,6 +523,10 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=36000, help="simulation ticks to soak (36000 = 10 min @ 60Hz)")
     parser.add_argument("--sim-hours", type=float, default=None, help="override ticks by simulated hours (e.g. 24)")
     parser.add_argument("--gpu-bench", action="store_true", help="also run 1080p Vulkan Forward+ RTX 3060 frame benchmark")
+    parser.add_argument("--autopilot-soak", action="store_true", help="run multi-scenario single-pass flip-burn & docking soak")
+    parser.add_argument("--pu-hours", type=float, default=None, help="run N simulated hours of Ceres PU + REST/WS + outage recovery soak")
+    parser.add_argument("--godot-soak", action="store_true", help="run multi-frame Godot FlightView + CIC HUD leak/polygon soak")
+    parser.add_argument("--all-soaks", action="store_true", help="run sim + autopilot + 72h PU + Godot HUD soak checks")
     parser.add_argument("--quality", choices=("high", "ultra", "compat"), default="high", help="rendering tier for GPU benchmark (ADR-042)")
     parser.add_argument("--godot", default="godot")
     args = parser.parse_args()
@@ -217,12 +535,36 @@ def main() -> None:
     report = {"soak": run_soak(ticks)}
     if args.gpu_bench:
         report["gpu"] = run_gpu_bench(args.godot, quality=args.quality)
+    if args.autopilot_soak or args.all_soaks:
+        report["autopilot_soak"] = run_autopilot_soak()
+    pu_hours = args.pu_hours if args.pu_hours is not None else (72.0 if args.all_soaks else None)
+    if pu_hours is not None:
+        report["pu_soak"] = run_pu_soak(pu_hours)
+    if args.godot_soak or args.all_soaks:
+        report["godot_soak"] = run_godot_hud_soak(args.godot)
     print(json.dumps(report, indent=2))
     assert report["soak"]["tick_p99_ms"] <= 8.0, f"tick p99 exceeded 8.0 ms: {report['soak']['tick_p99_ms']}"
     assert report["soak"]["mem_growth_mib"] <= 8.0, f"memory growth too high: {report['soak']['mem_growth_mib']}"
     if "gpu" in report:
         min_fps = 90.0 if args.quality == "ultra" else (60.0 if args.quality == "compat" else 120.0)
         assert report["gpu"]["fps"] >= min_fps, f"RTX 3060 FPS < {min_fps} ({args.quality}): {report['gpu']}"
+    if "autopilot_soak" in report:
+        cases = report["autopilot_soak"]["cases"]
+        for cname, cdata in cases.items():
+            assert cdata["phase"] == "HOLD" and not cdata["fault"], f"autopilot soak failed {cname}: {cdata}"
+            assert cdata["flips"] <= 4 and cdata["brakes"] <= 4, f"autopilot soak chatter {cname}: {cdata}"
+        assert cases["last_berth_dock"]["rcs_used_kg"] < 12.0, f"docking RCS too high: {cases['last_berth_dock']}"
+    if "pu_soak" in report:
+        pu = report["pu_soak"]
+        assert pu["completed_roundtrip_legs"] >= 2, f"PU soak legs too few: {pu}"
+        assert pu["outage_recovery_ok"], f"PU outage recovery failed: {pu}"
+        assert pu["backup_exists"], f"PU online backup missing: {pu}"
+        assert pu["mem_growth_mib"] <= 16.0, f"PU soak memory growth too high: {pu}"
+        assert pu["fd_delta"] <= 4, f"PU soak leaked FDs: {pu}"
+    if "godot_soak" in report:
+        gs = report["godot_soak"]
+        assert gs["orphan_nodes"] == 0, f"Godot HUD soak orphan nodes: {gs}"
+        assert gs["node_delta"] == 0, f"Godot HUD soak node leak: {gs}"
 
 
 if __name__ == "__main__":
