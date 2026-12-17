@@ -56,6 +56,7 @@ class UniverseClock:
     utc_now_fn: Callable[[], str] = field(default=default_utc_iso, repr=False)
     last_wall_utc: str = ""
     rate_history: list[dict] = field(default_factory=list)
+    subtick_rem_ns: int = 0
 
     # Ephemeral in-process monotonic anchor (NEVER persisted across restart!)
     _sim_anchor_ns: int = field(default=0, init=False, repr=False)
@@ -66,12 +67,15 @@ class UniverseClock:
 
     def __post_init__(self) -> None:
         self._validate_time(self.sim_time_ns)
+        self.subtick_rem_ns = int(self.subtick_rem_ns)
+        if self.subtick_rem_ns < 0 or self.subtick_rem_ns > NS_PER_SECOND:
+            raise ValueError(f"invalid_subtick_rem_ns:{self.subtick_rem_ns!r}")
         self._validate_rate(self.rate_num, self.rate_den)
         self._validate_rate(self.requested_rate_num, self.requested_rate_den)
         if self.tick_index == 0 and self.sim_time_ns > 0:
             self.tick_index = tick_for_sim_ns(self.sim_time_ns)
         now_m = int(self.monotonic_ns_fn())
-        self._sim_anchor_ns = int(self.sim_time_ns)
+        self._sim_anchor_ns = int(self.sim_time_ns) + int(self.subtick_rem_ns)
         self._mono_anchor_ns = now_m
         self._last_mono_ns = now_m
         self._wall_rem_num = 0
@@ -120,7 +124,7 @@ class UniverseClock:
     def reanchor_now(self) -> None:
         """Anchor current committed logical time to the live monotonic clock without moving sim_time_ns."""
         now_m = int(self.monotonic_ns_fn())
-        self._sim_anchor_ns = int(self.sim_time_ns)
+        self._sim_anchor_ns = int(self.sim_time_ns) + int(self.subtick_rem_ns)
         self._mono_anchor_ns = now_m
         self._last_mono_ns = now_m
         self._wall_rem_num = 0
@@ -152,23 +156,26 @@ class UniverseClock:
             now_m = self._last_mono_ns
         self._last_mono_ns = now_m
         prev_num, prev_den = self.rate_num, self.rate_den
-        # Preserve exact rational remainder from previous wall interval before switching anchor
+        # Preserve accumulated wall progress & rational remainder across rate transitions
         if prev_num > 0:
             elapsed_wall_ns = max(0, now_m - self._mono_anchor_ns)
             total_num = elapsed_wall_ns * prev_num + self._wall_rem_num
+            delta_sim_ns = total_num // prev_den
             new_rem_prev = total_num % prev_den
+            unpaid_target_ns = min(MAX_SIM_TIME_NS, self._sim_anchor_ns + delta_sim_ns)
             # Rescale remainder into new denominator cleanly: floor(rem / prev_den * rd)
             self._wall_rem_num = (new_rem_prev * rd) // prev_den
         else:
+            unpaid_target_ns = int(self.sim_time_ns) + int(self.subtick_rem_ns)
             self._wall_rem_num = 0
-        self._sim_anchor_ns = int(self.sim_time_ns)
+        self._sim_anchor_ns = max(int(self.sim_time_ns) + int(self.subtick_rem_ns), unpaid_target_ns)
         self._mono_anchor_ns = now_m
         self.rate_num = rn
         self.rate_den = rd
         if update_requested:
             self.requested_rate_num = rn
             self.requested_rate_den = rd
-        self._debt_ns = 0
+        self._debt_ns = max(0, self._sim_anchor_ns - int(self.sim_time_ns)) if rn > 0 else 0
         self.last_wall_utc = str(self.utc_now_fn())
         entry = {
             "sim_time_ns": str(self.sim_time_ns),
@@ -201,6 +208,7 @@ class UniverseClock:
             raise ValueError(f"clock_cannot_rewind:{target_ns}<{self.sim_time_ns}")
         self.sim_time_ns = int(target_ns)
         self.tick_index = tick_for_sim_ns(target_ns)
+        self.subtick_rem_ns = 0
         self.last_wall_utc = str(self.utc_now_fn())
         return self.sim_time_ns
 
@@ -212,6 +220,7 @@ class UniverseClock:
             "sim_time_ns": str(self.sim_time_ns),
             "sim_time_s": round(self.sim_time_s, 6),
             "tick_index": int(self.tick_index),
+            "subtick_rem_ns": int(self.subtick_rem_ns),
             "rate": {"num": int(self.rate_num), "den": int(self.rate_den)},
             "requested_rate": {"num": int(self.requested_rate_num), "den": int(self.requested_rate_den)},
             "effective_rate": self.effective_rate,
@@ -226,6 +235,7 @@ class UniverseClock:
         return {
             "sim_time_ns": int(self.sim_time_ns),
             "tick_index": int(self.tick_index),
+            "subtick_rem_ns": int(self.subtick_rem_ns),
             "rate_num": int(self.rate_num),
             "rate_den": int(self.rate_den),
             "requested_rate_num": int(self.requested_rate_num),
@@ -259,5 +269,6 @@ class UniverseClock:
             utc_now_fn=utc_now_fn,
             last_wall_utc=str(data.get("last_wall_utc", "")),
             rate_history=[dict(x) for x in data.get("rate_history", ())],
+            subtick_rem_ns=int(data.get("subtick_rem_ns", 0)),
         )
         return clk

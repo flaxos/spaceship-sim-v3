@@ -8,7 +8,7 @@ import uuid
 from typing import Any, Callable
 
 from ..fleet import ShipActor
-from .clock import NS_PER_SECOND, default_utc_iso
+from .clock import NS_PER_SECOND, boundary_ns_for_tick, default_utc_iso
 from .runtime import UniverseRuntime
 from .storage import UniverseStore
 
@@ -130,10 +130,10 @@ class OutageRecoveryManager:
         events: list[dict[str, Any]] = []
         if mode_u == "ADVANCE" and adv_ns > 0:
             clone.lifecycle = "RUNNING"
-            target_ns = start_sim_ns + adv_ns
+            target_ns = start_sim_ns + int(clone.clock.subtick_rem_ns) + adv_ns
             saved_auto = clone.config.get("_pu_autonomy_state")
             if isinstance(saved_auto, dict):
-                from .autonomy import AutonomyController
+                from .autonomy import AutonomyController, advance_autonomy_with_scheduled_events
                 from .ephemeris import build_sol_ceres_catalogue
                 from .scheduler import HybridPropagationScheduler
 
@@ -142,7 +142,12 @@ class OutageRecoveryManager:
                     high_depot_phase_deg=float(cat_params.get("high_depot_phase_deg", 38.9426))
                 )
                 sched = HybridPropagationScheduler(cat)
-                auto = AutonomyController(cat, sched, universe_id=self.universe_id)
+                auto = AutonomyController(
+                    cat,
+                    sched,
+                    universe_id=self.universe_id,
+                    is_ship_online_fn=clone.is_ship_online,
+                )
                 auto.restore_state(saved_auto)
 
                 start_tick = clone.clock.tick_index
@@ -150,13 +155,21 @@ class OutageRecoveryManager:
                 if max_steps is not None and (target_tick - start_tick) > int(max_steps):
                     target_tick = start_tick + int(max_steps)
                     capacity_reached = True
-                clone.clock.advance_to_tick(max(start_tick, target_tick))
+                commit_tick = max(start_tick, target_tick)
+                commit_ns = boundary_ns_for_tick(commit_tick)
+                if commit_ns > start_sim_ns or any(
+                    ev.get("status") == "PENDING" and int(ev.get("due_ns", 0)) <= target_ns
+                    for ev in clone.scheduled_events
+                ):
+                    events = advance_autonomy_with_scheduled_events(clone, auto, commit_ns)
+                clone.clock.advance_to_tick(commit_tick)
                 steps = clone.clock.tick_index - start_tick
-                now_ns = int(clone.clock.sim_time_ns)
-                for sid in sorted(sched.nodes.keys()):
-                    res_a = auto.advance_ship_to(sid, now_ns)
-                    events.extend(res_a.get("events", []))
-                    node = sched.nodes[sid]
+                clone.clock.subtick_rem_ns = (
+                    (target_ns - commit_ns)
+                    if (not capacity_reached and target_ns > commit_ns and target_ns < clone.clock.next_tick_boundary_ns())
+                    else 0
+                )
+                for sid, node in sched.nodes.items():
                     rec = clone.registry.get(sid)
                     if rec is not None:
                         rec.frame_id = node.frame_id
@@ -174,6 +187,8 @@ class OutageRecoveryManager:
                             rec.actor.systems.rcs_fuel_kg = float(node.engineering.rcs_fuel_kg)
                             rec.actor.systems.drive_temp_k = float(node.engineering.temp_k)
                             rec.actor.systems.unlimited_rcs = False
+                            if hasattr(rec.actor, "docking"):
+                                rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
                 clone.config["_pu_autonomy_state"] = auto.export_state()
             else:
                 res = clone.advance_until(target_ns, max_steps=max_steps)
@@ -197,7 +212,20 @@ class OutageRecoveryManager:
             for r in clone.registry.all_records()
             if r.entity_id in active_before and r.lifecycle == "DESTROYED"
         )
-        damage_events = [e for e in events if e.get("kind") in ("thermal_spike", "collision", "gravity_impact")]
+        damage_events = [
+            e for e in events
+            if e.get("kind") in (
+                "thermal_spike",
+                "collision",
+                "swept_collision",
+                "gravity_impact",
+                "surface_impact",
+                "hostile_encounter_engaged",
+                "entity_destroyed",
+                "offline_thermal_meltdown",
+                "life_support_o2_depleted",
+            )
+        ]
         final_hash = clone.canonical_state_hash()
         src_gen = int(info["generation"])
         tgt_gen = src_gen + 1

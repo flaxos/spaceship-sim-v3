@@ -24,6 +24,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from .universe.ceres_world import (
+    CeresPersistentWorld,
     DEFAULT_UNIVERSE_ID,
     create_ceres_universe,
     open_ceres_universe,
@@ -369,6 +370,29 @@ def _stop_local(args: argparse.Namespace) -> int:
     return 0
 
 
+def step_serve_world_once(
+    world: CeresPersistentWorld,
+    gw: PersistentApiGateway | None = None,
+    *,
+    max_60hz_steps: int = 120,
+) -> dict[str, object]:
+    """Advance `world` using its shared UniverseClock monotonic target and debt (never clamp elapsed wall time)."""
+    if gw is not None and gw.runtime is not world.runtime:
+        world.rebind_runtime(gw.runtime)
+        if world.runtime.lifecycle == "READY":
+            world.runtime.start()
+    rt = world.runtime
+    clk = rt.clock
+    if rt.lifecycle != "RUNNING" or clk.paused:
+        return {"advanced": False, "sim_time_ns": int(clk.sim_time_ns), "debt_ns": int(clk.debt_ns)}
+    target_ns = clk.target_sim_time_ns()
+    if target_ns < clk.next_tick_boundary_ns():
+        return {"advanced": False, "sim_time_ns": int(clk.sim_time_ns), "debt_ns": int(clk.debt_ns)}
+    res = world.advance_to(target_ns, max_60hz_steps=max_60hz_steps)
+    clk._debt_ns = max(0, target_ns - int(clk.sim_time_ns))
+    return {"advanced": True, "target_ns": int(target_ns), "debt_ns": int(clk.debt_ns), **res}
+
+
 async def _serve_loop(args: argparse.Namespace) -> int:
     world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
     if world.runtime.lifecycle == "RECOVERY_REQUIRED" and args.auto_recover:
@@ -399,6 +423,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         if world.runtime.lifecycle == "READY":
             world.runtime.start()
 
+    gw: PersistentApiGateway | None = None
     gw = PersistentApiGateway(
         world.runtime,
         world.store,
@@ -411,6 +436,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         autonomy_handler=world.autonomy,
         service_handler=world.services,
         on_recovery_committed=_on_gw_recovery,
+        before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
     host, port = await gw.start()
     print(
@@ -427,24 +453,17 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         except NotImplementedError:
             pass
 
-    last_ckpt = time.monotonic()
-    last_mono = last_ckpt
+    last_ckpt_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
     try:
         while not stop_ev.is_set():
-            await asyncio.sleep(0.1 if world.runtime._manual_watchdogs else 0.25)
-            now = time.monotonic()
-            dt_wall = max(0.0, min(0.5, now - last_mono))
-            last_mono = now
-            if gw.runtime is not world.runtime:
-                world.rebind_runtime(gw.runtime)
-                if world.runtime.lifecycle == "READY":
-                    world.runtime.start()
-            if world.runtime.lifecycle == "RUNNING" and not world.runtime.clock.paused:
-                rate = world.runtime.clock.rate_num / max(1, world.runtime.clock.rate_den)
-                world.advance_by_seconds(dt_wall * rate)
-            if now - last_ckpt >= 10.0:
+            clk = world.runtime.clock
+            poll_s = 0.02 if clk.debt_ns > 0 else (0.1 if world.runtime._manual_watchdogs else 0.25)
+            await asyncio.sleep(poll_s)
+            step_serve_world_once(world, gw, max_60hz_steps=120)
+            now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
+            if now_s - last_ckpt_s >= 10.0:
                 world.persist(clean_shutdown=False, create_checkpoint=True)
-                last_ckpt = now
+                last_ckpt_s = now_s
     finally:
         await gw.close()
         clean = world.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED")

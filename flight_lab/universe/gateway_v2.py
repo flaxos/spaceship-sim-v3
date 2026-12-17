@@ -99,6 +99,7 @@ class PersistentApiGateway:
         service_handler: Any | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
+        before_clock_change: Callable[[], Any] | None = None,
     ) -> None:
         self.runtime = runtime
         self.store = store
@@ -115,6 +116,7 @@ class PersistentApiGateway:
         self.service_handler = service_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
+        self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
         self._ws_sessions: dict[str, dict[str, Any]] = {}
@@ -127,6 +129,8 @@ class PersistentApiGateway:
                 continue
             channels: dict[str, ScopedReplicationChannel] = sess.get("channels", {})
             if ship_id == "*":
+                for c_sid in list(channels.keys()):
+                    self.runtime.set_ship_session_online(c_sid, wsid, False)
                 channels.clear()
                 sess["revoked"] = True
                 writer: asyncio.StreamWriter = sess["writer"]
@@ -139,6 +143,7 @@ class PersistentApiGateway:
                 self._ws_sessions.pop(wsid, None)
             elif ship_id in channels:
                 channels.pop(ship_id, None)
+                self.runtime.set_ship_session_online(ship_id, wsid, False)
                 writer = sess["writer"]
                 try:
                     writer.write(_ws_encode_text({"v": 4, "type": "subscription_revoked", "ship_id": ship_id, "reason": "grant_revoked"}))
@@ -453,8 +458,8 @@ class PersistentApiGateway:
                 cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
-                if kind in ("claim", "release", "arm", "input", "cut"):
-                    seat = "helm" if kind in ("arm", "input", "cut") else str(cmd.get("seat", "helm")).lower()
+                if kind in ("claim", "release", "arm", "input", "cut", "undock"):
+                    seat = "helm" if kind in ("arm", "input", "cut", "undock") else str(cmd.get("seat", "helm")).lower()
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
                         return
@@ -592,6 +597,8 @@ class PersistentApiGateway:
                         {"ok": False, "error": "lifecycle_blocks_clock", "lifecycle": self.runtime.lifecycle},
                     )
                     return
+                if self.before_clock_change is not None:
+                    self.before_clock_change()
                 if action == "pause":
                     if self.runtime.lifecycle == "PAUSED":
                         await self._send_json(writer, 200, {"ok": True, "lifecycle": self.runtime.lifecycle, "clock": self.runtime.clock.snapshot_dict()})
@@ -818,6 +825,7 @@ class PersistentApiGateway:
                         await writer.drain()
                         continue
                     ch = channels.setdefault(sid, ScopedReplicationChannel(principal.account_id, sid))
+                    self.runtime.set_ship_session_online(sid, ws_id, True)
                     sn = self.auth.scoped_snapshot(principal.account_id, sid)
                     if sn is not None:
                         if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
@@ -831,6 +839,7 @@ class PersistentApiGateway:
                     for sid, ch in list(channels.items()):
                         if not self.auth.can_view_ship(principal.account_id, sid):
                             channels.pop(sid, None)
+                            self.runtime.set_ship_session_online(sid, ws_id, False)
                             writer.write(_ws_encode_text({"v": 4, "type": "subscription_revoked", "ship_id": sid, "reason": "not_visible"}))
                             wrote = True
                             continue
@@ -849,6 +858,8 @@ class PersistentApiGateway:
         except (ConnectionError, OSError):
             pass
         finally:
+            for c_sid in list(channels.keys()):
+                self.runtime.set_ship_session_online(c_sid, ws_id, False)
             self._ws_sessions.pop(ws_id, None)
             try:
                 writer.close()
