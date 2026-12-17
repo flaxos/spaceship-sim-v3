@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Callable
 
-from ..motion import ZERO, add, dot, norm, normalize, scale, sub
+from ..motion import ZERO, add, angle_between_vectors, dot, norm, normalize, quat_angle, rotate, scale, sub
 from .astrodynamics import (
     multi_body_accel_bci,
     propagate_numeric_adaptive,
@@ -53,16 +53,23 @@ class HybridShipNode:
     events: list[dict[str, Any]] = field(default_factory=list)
 
     @property
-    def frame_id(self) -> str:
+    def docked_frame_id(self) -> str | None:
         if self.fidelity == "DOCKED" and self.docked_station_id and self.docked_berth_id:
             return f"PORT:{self.docked_station_id}:{self.docked_berth_id}"
+        return None
+
+    @property
+    def frame_id(self) -> str:
+        # position_m, velocity_mps, q_wxyz & omega_rad_s are always stored in BCI:<primary_body_id>.
         return f"BCI:{self.primary_body_id}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        docked_fid = self.docked_frame_id
+        out = {
             "ship_id": self.ship_id,
             "primary_body_id": self.primary_body_id,
             "frame_id": self.frame_id,
+            "docked_frame_id": docked_fid,
             "epoch_ns": str(self.epoch_ns),
             "position_m": list(self.position_m),
             "velocity_mps": list(self.velocity_mps),
@@ -70,10 +77,22 @@ class HybridShipNode:
             "omega_rad_s": list(self.omega_rad_s),
             "fidelity": self.fidelity,
             "profile_id": self.profile.profile_id,
+            "faction": str(self.faction),
+            "hostile_to": sorted(self.hostile_to),
+            "collision_radius_m": float(self.collision_radius_m),
+            "encounter_radius_m": float(self.encounter_radius_m),
             "docked_station_id": self.docked_station_id,
             "docked_berth_id": self.docked_berth_id,
             "engineering": self.engineering.to_dict(),
         }
+        if docked_fid is not None:
+            out["port_relative"] = {
+                "frame_id": docked_fid,
+                "position_m": [0.0, 0.0, 0.0],
+                "velocity_mps": [0.0, 0.0, 0.0],
+                "q_wxyz": [1.0, 0.0, 0.0, 0.0],
+            }
+        return out
 
 
 class HybridPropagationScheduler:
@@ -90,6 +109,8 @@ class HybridPropagationScheduler:
         self.analytic_pos_budget_m = float(analytic_pos_budget_m)
         self.active_tick_s = float(active_tick_s)
         self.nodes: dict[str, HybridShipNode] = {}
+        self._active_collisions: set[tuple[str, str]] = set()
+        self._active_encounters: set[tuple[str, str]] = set()
 
     def add_node(self, node: HybridShipNode) -> None:
         if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
@@ -106,20 +127,79 @@ class HybridPropagationScheduler:
         node.epoch_ns = int(epoch_ns)
 
     def dock_ship(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> dict[str, Any]:
-        node = self.nodes[ship_id]
+        node = self.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
         if node.fidelity == "DESTROYED":
             return {"ok": False, "reason": "ship_destroyed"}
-        ps = self.catalogue.port_state_bci(station_id, berth_id, epoch_ns)
-        st = self.catalogue.stations[station_id]
+        st = self.catalogue.stations.get(station_id)
+        if st is None:
+            return {"ok": False, "reason": "unknown_station"}
         port = next((p for p in st.ports if p.berth_id == berth_id), None)
         if port is None:
             return {"ok": False, "reason": "unknown_berth"}
-        dist = norm(sub(node.position_m, ps.position_m))
+
+        # Enforce exclusive berth occupancy before modifying ship pose or latch state
+        occupant = next(
+            (
+                other.ship_id
+                for other in sorted(self.nodes.values(), key=lambda n: n.ship_id)
+                if other.ship_id != ship_id
+                and other.fidelity == "DOCKED"
+                and other.docked_station_id == station_id
+                and other.docked_berth_id == berth_id
+            ),
+            None,
+        )
+        if occupant is not None:
+            return {"ok": False, "reason": "berth_occupied", "occupant_ship_id": occupant}
+        if node.fidelity == "DOCKED":
+            return {
+                "ok": False,
+                "reason": "ship_already_docked",
+                "station_id": node.docked_station_id,
+                "berth_id": node.docked_berth_id,
+            }
+
+        ps = self.catalogue.port_state_bci(station_id, berth_id, epoch_ns)
+        rel_pos = sub(node.position_m, ps.position_m)
+        dist = norm(rel_pos)
         vrel = norm(sub(node.velocity_mps, ps.velocity_mps))
         if dist > port.capture_radius_m:
             return {"ok": False, "reason": "outside_capture_radius", "distance_m": dist}
         if vrel > port.max_rel_speed_mps:
             return {"ok": False, "reason": "approach_speed_too_high", "rel_speed_mps": vrel}
+
+        # Enforce forward approach corridorcone (PORT +X points outward from station bulkhead)
+        port_fwd = rotate(ps.q_wxyz, (1.0, 0.0, 0.0))
+        axial_m = dot(rel_pos, port_fwd)
+        lateral_m = norm(sub(rel_pos, scale(port_fwd, axial_m)))
+        max_lat_m = max(3.0, 0.35 * max(0.0, axial_m) + 2.0)
+        if axial_m < -2.0 or lateral_m > max_lat_m:
+            return {
+                "ok": False,
+                "reason": "outside_dock_corridor",
+                "axial_m": axial_m,
+                "lateral_m": lateral_m,
+                "max_lateral_m": max_lat_m,
+            }
+
+        # Enforce attitude & roll alignment against rotating port collar before capture
+        ship_fwd = rotate(node.q_wxyz, (1.0, 0.0, 0.0))
+        port_up = rotate(ps.q_wxyz, (0.0, 0.0, 1.0))
+        ship_up = rotate(node.q_wxyz, (0.0, 0.0, 1.0))
+        fwd_angle_deg = math.degrees(angle_between_vectors(ship_fwd, port_fwd))
+        roll_angle_deg = math.degrees(angle_between_vectors(ship_up, port_up))
+        att_angle_deg = math.degrees(quat_angle(node.q_wxyz, ps.q_wxyz))
+        if fwd_angle_deg > 12.0 or roll_angle_deg > 18.0 or att_angle_deg > 20.0:
+            return {
+                "ok": False,
+                "reason": "attitude_misaligned",
+                "angle_deg": fwd_angle_deg,
+                "roll_deg": roll_angle_deg,
+                "attitude_err_deg": att_angle_deg,
+            }
+
         node.fidelity = "DOCKED"
         node.docked_station_id = station_id
         node.docked_berth_id = berth_id
@@ -200,14 +280,101 @@ class HybridPropagationScheduler:
             prev_t, prev_alt = tk, alt
         return None
 
+    def _pair_rel_dist(
+        self,
+        a: HybridShipNode,
+        b: HybridShipNode,
+        off_a: float,
+        off_b: float,
+        t_s: float,
+        mu: float,
+    ) -> float | None:
+        pa = propagate_universal(a.position_m, a.velocity_mps, off_a + t_s, mu)
+        pb = propagate_universal(b.position_m, b.velocity_mps, off_b + t_s, mu)
+        if not (pa.ok and pb.ok):
+            return None
+        return norm(sub(pa.r, pb.r))
+
+    def _refine_first_entry(
+        self,
+        a: HybridShipNode,
+        b: HybridShipNode,
+        off_a: float,
+        off_b: float,
+        mu: float,
+        t_lo: float,
+        t_hi: float,
+        thresh: float,
+    ) -> float | None:
+        """Refine exact first-entry root `d(t) == thresh` on `[t_lo, t_hi]` to sub-microsecond accuracy."""
+        d_lo = self._pair_rel_dist(a, b, off_a, off_b, t_lo, mu)
+        if d_lo is not None and d_lo <= thresh:
+            return t_lo
+        # Find minimum via golden-section search in case d(t_hi) > thresh as well
+        t_inner = t_hi
+        d_hi = self._pair_rel_dist(a, b, off_a, off_b, t_hi, mu)
+        if d_hi is None or d_hi > thresh:
+            phi = 0.6180339887498949
+            g_lo, g_hi = t_lo, t_hi
+            x1 = g_hi - phi * (g_hi - g_lo)
+            x2 = g_lo + phi * (g_hi - g_lo)
+            f1 = self._pair_rel_dist(a, b, off_a, off_b, x1, mu)
+            f2 = self._pair_rel_dist(a, b, off_a, off_b, x2, mu)
+            for _ in range(28):
+                if f1 is None or f2 is None:
+                    break
+                if f1 <= thresh or f2 <= thresh:
+                    if f1 <= thresh:
+                        t_inner = x1
+                    else:
+                        t_inner = x2
+                    if f1 <= f2:
+                        g_hi, x2, f2 = x2, x1, f1
+                        x1 = g_hi - phi * (g_hi - g_lo)
+                        f1 = self._pair_rel_dist(a, b, off_a, off_b, x1, mu)
+                    else:
+                        g_lo, x1, f1 = x1, x2, f2
+                        x2 = g_lo + phi * (g_hi - g_lo)
+                        f2 = self._pair_rel_dist(a, b, off_a, off_b, x2, mu)
+                elif f1 < f2:
+                    g_hi, x2, f2 = x2, x1, f1
+                    x1 = g_hi - phi * (g_hi - g_lo)
+                    f1 = self._pair_rel_dist(a, b, off_a, off_b, x1, mu)
+                else:
+                    g_lo, x1, f1 = x1, x2, f2
+                    x2 = g_lo + phi * (g_hi - g_lo)
+                    f2 = self._pair_rel_dist(a, b, off_a, off_b, x2, mu)
+            d_inner = self._pair_rel_dist(a, b, off_a, off_b, t_inner, mu)
+            if d_inner is None or d_inner > thresh:
+                cand_t = 0.5 * (g_lo + g_hi)
+                d_cand = self._pair_rel_dist(a, b, off_a, off_b, cand_t, mu)
+                if d_cand is None or d_cand > thresh:
+                    return None
+                t_inner = cand_t
+
+        lo, hi = t_lo, t_inner
+        for _ in range(40):
+            if (hi - lo) <= 1e-7:
+                break
+            mid = 0.5 * (lo + hi)
+            dm = self._pair_rel_dist(a, b, off_a, off_b, mid, mu)
+            if dm is None or dm <= thresh:
+                hi = mid
+            else:
+                lo = mid
+        return hi
+
     def _detect_swept_pair_encounters(
         self,
         target_epoch_ns: int,
         *,
         ignore_pairs: set[tuple[str, str]] | None = None,
     ) -> list[tuple[float, str, str, str]]:
-        """Broad-phase + curved-orbit swept encounter/collision check across active non-destroyed ships."""
-        ships = [n for n in self.nodes.values() if n.fidelity not in ("DESTROYED", "DOCKED")]
+        """Broad-phase + curved-orbit swept encounter/collision root bracketing across active non-destroyed ships."""
+        ships = sorted(
+            (n for n in self.nodes.values() if n.fidelity not in ("DESTROYED", "DOCKED")),
+            key=lambda n: n.ship_id,
+        )
         if len(ships) < 2:
             return []
         hits: list[tuple[float, str, str, str]] = []
@@ -229,16 +396,27 @@ class HybridPropagationScheduler:
                 hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
                 thresh_col = a.collision_radius_m + b.collision_radius_m
                 thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
-                # Quick coarse orbital distance bound using states synchronized to t0_ns
-                pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, self.catalogue.bodies[a.primary_body_id].gm_m3_s2) if abs(off_a) > 1e-9 else None
-                pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, self.catalogue.bodies[b.primary_body_id].gm_m3_s2) if abs(off_b) > 1e-9 else None
+                mu = self.catalogue.bodies[a.primary_body_id].gm_m3_s2
+                pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, mu) if abs(off_a) > 1e-9 else None
+                pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, mu) if abs(off_b) > 1e-9 else None
                 ra0, va0 = (pa0.r, pa0.v) if (pa0 and pa0.ok) else (a.position_m, a.velocity_mps)
                 rb0, vb0 = (pb0.r, pb0.v) if (pb0 and pb0.ok) else (b.position_m, b.velocity_mps)
                 d0 = norm(sub(ra0, rb0))
+                if d0 > thresh_col * 1.15:
+                    self._active_collisions.discard(pair_key)
+                if d0 > thresh_enc * 1.15:
+                    self._active_encounters.discard(pair_key)
                 vrel0 = norm(sub(va0, vb0))
                 if d0 > thresh_enc + (vrel0 + 10.0) * dt_s + 50_000.0 and dt_s < 3600.0:
                     continue
-                mu = self.catalogue.bodies[a.primary_body_id].gm_m3_s2
+
+                if d0 <= thresh_col and pair_key not in self._active_collisions:
+                    hits.append((0.0, "collision", a.ship_id, b.ship_id))
+                    continue
+                if hostile and d0 <= thresh_enc and pair_key not in self._active_encounters:
+                    hits.append((0.0, "hostile_encounter", a.ship_id, b.ship_id))
+                    continue
+
                 n_samp = max(12, min(96, int(dt_s / 20.0) + 8))
                 prev_t = 0.0
                 r_rel0 = sub(ra0, rb0)
@@ -250,18 +428,122 @@ class HybridPropagationScheduler:
                         continue
                     r_rel1 = sub(pa.r, pb.r)
                     dk = norm(r_rel1)
-                    # Check both direct sample hit AND linear chord minimum between samples (catches grazing!)
+                    if dk > thresh_col * 1.15:
+                        self._active_collisions.discard(pair_key)
+                    if dk > thresh_enc * 1.15:
+                        self._active_encounters.discard(pair_key)
                     seg = sub(r_rel1, r_rel0)
                     seg_sq = dot(seg, seg)
                     u = max(0.0, min(1.0, -dot(r_rel0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
                     d_chord = norm(add(r_rel0, scale(seg, u)))
-                    if min(dk, d_chord) <= thresh_enc:
-                        t_hit = prev_t + u * (tk - prev_t)
-                        kind = "collision" if min(dk, d_chord) <= thresh_col else "hostile_encounter"
-                        hits.append((t_hit, kind, a.ship_id, b.ship_id))
-                        break
+                    sag_pad = max(10.0, 0.05 * math.sqrt(seg_sq))
+                    if min(dk, d_chord) <= thresh_enc + sag_pad:
+                        # Check exact collision root first if collision isn't suppressed
+                        t_col = (
+                            self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_col)
+                            if pair_key not in self._active_collisions
+                            else None
+                        )
+                        t_enc = (
+                            self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_enc)
+                            if (hostile and pair_key not in self._active_encounters)
+                            else None
+                        )
+                        if t_col is not None and (t_enc is None or t_col <= t_enc + 1e-6):
+                            hits.append((t_col, "collision", a.ship_id, b.ship_id))
+                            break
+                        if t_enc is not None:
+                            hits.append((t_enc, "hostile_encounter", a.ship_id, b.ship_id))
+                            break
                     prev_t, r_rel0 = tk, r_rel1
-        hits.sort(key=lambda h: h[0])
+        hits.sort(key=lambda h: (h[0], h[2], h[3]))
+        return hits
+
+    def apply_pair_event(
+        self,
+        sid_a: str,
+        sid_b: str,
+        kind: str,
+        hit_ns: int,
+    ) -> list[dict[str, Any]]:
+        """Apply resolved swept collision or hostile encounter at exact `hit_ns`."""
+        a = self.nodes[sid_a]
+        b = self.nodes[sid_b]
+        pair_key = (min(sid_a, sid_b), max(sid_a, sid_b))
+        out_events: list[dict[str, Any]] = []
+        if kind == "collision":
+            self._active_collisions.add(pair_key)
+            v_imp = norm(sub(a.velocity_mps, b.velocity_mps))
+            ev = {"kind": "swept_collision", "epoch_ns": int(hit_ns), "ships": [sid_a, sid_b], "impact_speed_mps": v_imp}
+            out_events.append(ev)
+            for n in (a, b):
+                n.events.append(ev)
+                dmg = min(1.0, 0.35 + v_imp / 40.0)
+                n.engineering.hull_integrity = max(0.0, n.engineering.hull_integrity - dmg)
+                if n.engineering.hull_integrity <= 0.0:
+                    n.engineering.destroyed = True
+                    n.engineering.destroy_reason = "swept_collision"
+                    n.fidelity = "DESTROYED"
+                    n.thrust_controller = None
+        else:
+            self._active_encounters.add(pair_key)
+            ev = {"kind": "hostile_encounter_engaged", "epoch_ns": int(hit_ns), "ships": [sid_a, sid_b]}
+            out_events.append(ev)
+            for n in (a, b):
+                n.events.append(ev)
+                n.engineering.hull_integrity = max(0.0, n.engineering.hull_integrity - 0.25)
+                if n.engineering.hull_integrity <= 0.0:
+                    n.engineering.destroyed = True
+                    n.engineering.destroy_reason = "offline_hostile_destruction"
+                    n.fidelity = "DESTROYED"
+                    n.thrust_controller = None
+        return out_events
+
+    def sweep_powered_pairs(
+        self,
+        start_positions: dict[str, tuple[float, float, float]],
+        start_velocities: dict[str, tuple[float, float, float]],
+        t0_ns: int,
+        t1_ns: int,
+        powered_ids: set[str],
+    ) -> list[tuple[int, str, str, str]]:
+        """Linear/Hermite chord sweep for intervals where at least one ship burned with thrust."""
+        dt_s = (int(t1_ns) - int(t0_ns)) / float(NS_PER_SECOND)
+        if dt_s <= 1e-9 or not powered_ids:
+            return []
+        sids = sorted(
+            n.ship_id
+            for n in self.nodes.values()
+            if n.fidelity not in ("DESTROYED", "DOCKED") and n.ship_id in start_positions
+        )
+        hits: list[tuple[int, str, str, str]] = []
+        for i in range(len(sids)):
+            sid_a = sids[i]
+            a = self.nodes[sid_a]
+            for j in range(i + 1, len(sids)):
+                sid_b = sids[j]
+                b = self.nodes[sid_b]
+                if sid_a not in powered_ids and sid_b not in powered_ids:
+                    continue
+                if a.primary_body_id != b.primary_body_id:
+                    continue
+                pair_key = (min(sid_a, sid_b), max(sid_a, sid_b))
+                r0 = sub(start_positions[sid_a], start_positions[sid_b])
+                r1 = sub(a.position_m, b.position_m)
+                seg = sub(r1, r0)
+                seg_sq = dot(seg, seg)
+                u = max(0.0, min(1.0, -dot(r0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
+                d_min = norm(add(r0, scale(seg, u)))
+                hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
+                thresh_col = a.collision_radius_m + b.collision_radius_m
+                thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
+                if d_min <= thresh_col and pair_key not in self._active_collisions:
+                    hit_ns = int(t0_ns) + int(round(u * dt_s * NS_PER_SECOND))
+                    hits.append((hit_ns, "collision", sid_a, sid_b))
+                elif hostile and d_min <= thresh_enc and pair_key not in self._active_encounters:
+                    hit_ns = int(t0_ns) + int(round(u * dt_s * NS_PER_SECOND))
+                    hits.append((hit_ns, "hostile_encounter", sid_a, sid_b))
+        hits.sort(key=lambda h: (h[0], h[2], h[3]))
         return hits
 
     def _advance_single_node(
@@ -445,31 +727,11 @@ class HybridPropagationScheduler:
             # Materialize coupled pair to exact encounter epoch!
             self._advance_single_node(a, hit_ns, force_numeric=force_numeric)
             self._advance_single_node(b, hit_ns, force_numeric=force_numeric)
-            a.fidelity = "ACTIVE"
-            b.fidelity = "ACTIVE"
-            if kind == "collision":
-                v_imp = norm(sub(a.velocity_mps, b.velocity_mps))
-                ev = {"kind": "swept_collision", "epoch_ns": hit_ns, "ships": [sid_a, sid_b], "impact_speed_mps": v_imp}
-                all_events.append(ev)
-                for n in (a, b):
-                    n.events.append(ev)
-                    dmg = min(1.0, 0.35 + v_imp / 40.0)
-                    n.engineering.hull_integrity = max(0.0, n.engineering.hull_integrity - dmg)
-                    if n.engineering.hull_integrity <= 0.0:
-                        n.engineering.destroyed = True
-                        n.engineering.destroy_reason = "swept_collision"
-                        n.fidelity = "DESTROYED"
-            else:
-                ev = {"kind": "hostile_encounter_engaged", "epoch_ns": hit_ns, "ships": [sid_a, sid_b]}
-                all_events.append(ev)
-                for n in (a, b):
-                    n.events.append(ev)
-                    # Unattended victim takes real hull damage in hostile encounter (D03!)
-                    n.engineering.hull_integrity = max(0.0, n.engineering.hull_integrity - 0.25)
-                    if n.engineering.hull_integrity <= 0.0:
-                        n.engineering.destroyed = True
-                        n.engineering.destroy_reason = "offline_hostile_destruction"
-                        n.fidelity = "DESTROYED"
+            if a.fidelity != "DESTROYED":
+                a.fidelity = "ACTIVE"
+            if b.fidelity != "DESTROYED":
+                b.fidelity = "ACTIVE"
+            all_events.extend(self.apply_pair_event(sid_a, sid_b, kind, hit_ns))
             if hit_ns >= target_epoch_ns:
                 break
 

@@ -4,19 +4,65 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import math
-from typing import Any
+from typing import Any, Callable
 
-from ..motion import ZERO, add, dot, norm, normalize, scale, sub
+from ..motion import ZERO, add, angle_between_vectors, clamp, cross, dot, norm, normalize, quat_angle, rotate, scale, sub
 from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .clock import NS_PER_SECOND
 from .engineering import advance_engineering_interval
 from .ephemeris import CelestialCatalogue
+from .frames import q_from_basis, q_norm
 from .planner import ManoeuvreStage, PlanCandidate, plan_station_transfer
 from .propulsion import check_non_relativistic
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import UniverseStore
 
 ACTIVE_PLAN_STATUSES = frozenset({"APPROVED", "QUEUED", "EXECUTING", "HOLDING"})
+
+
+def _direction_to_quat(
+    fwd_bci: tuple[float, float, float],
+    up_hint: tuple[float, float, float] = (0.0, 0.0, 1.0),
+) -> tuple[float, float, float, float]:
+    """Build unit body->BCI quaternion with +X aligned along fwd_bci."""
+    fwd = normalize(fwd_bci, fallback=(1.0, 0.0, 0.0))
+    hint_n = normalize(up_hint, fallback=(0.0, 0.0, 1.0))
+    ref = hint_n if abs(dot(fwd, hint_n)) < 0.95 else (0.0, 1.0, 0.0)
+    side = normalize(cross(ref, fwd), fallback=(0.0, 1.0, 0.0))
+    up = normalize(cross(fwd, side), fallback=(0.0, 0.0, 1.0))
+    return q_from_basis(fwd, side, up)
+
+
+def _slerp_quat(
+    q0: tuple[float, float, float, float],
+    q1: tuple[float, float, float, float],
+    frac: float,
+) -> tuple[float, float, float, float]:
+    """Shortest-arc spherical interpolation between unit quaternions q0 -> q1."""
+    t = clamp(float(frac), 0.0, 1.0)
+    a = q_norm(q0)
+    b = q_norm(q1)
+    d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    if d < 0.0:
+        b = (-b[0], -b[1], -b[2], -b[3])
+        d = -d
+    if d > 0.9995:
+        return q_norm((
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+            a[3] + t * (b[3] - a[3]),
+        ))
+    theta0 = math.acos(clamp(d, -1.0, 1.0))
+    sin0 = math.sin(theta0)
+    w0 = math.sin((1.0 - t) * theta0) / sin0
+    w1 = math.sin(t * theta0) / sin0
+    return q_norm((
+        w0 * a[0] + w1 * b[0],
+        w0 * a[1] + w1 * b[1],
+        w0 * a[2] + w1 * b[2],
+        w0 * a[3] + w1 * b[3],
+    ))
 
 
 @dataclass
@@ -92,16 +138,82 @@ class AutonomyController:
         *,
         store: UniverseStore | None = None,
         universe_id: str = "u-default",
+        is_ship_online_fn: Callable[[str], bool] | None = None,
     ) -> None:
         self.catalogue = catalogue
         self.scheduler = scheduler
         self.store = store
         self.universe_id = str(universe_id)
+        self.is_ship_online_fn = is_ship_online_fn
+        self._online_ships: set[str] = set()
         self.plans: dict[str, ManagedFlightPlan] = {}
         self.standing_orders: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self._event_seq = 0
         self.on_state_mutated: Any | None = None
+
+    def set_ship_online(self, ship_id: str, online: bool) -> None:
+        sid = str(ship_id)
+        if online:
+            self._online_ships.add(sid)
+        else:
+            self._online_ships.discard(sid)
+
+    def is_ship_online(self, ship_id: str) -> bool:
+        sid = str(ship_id)
+        if sid in self._online_ships:
+            return True
+        if self.is_ship_online_fn is not None:
+            return bool(self.is_ship_online_fn(sid))
+        return False
+
+    def _hold_for_authority(
+        self,
+        mp: ManagedFlightPlan,
+        node: HybridShipNode | None,
+        ship_id: str,
+        *,
+        reason: str,
+        event_kind: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if node is not None:
+            node.thrust_controller = None
+            if node.fidelity == "POWERED":
+                node.fidelity = "ACTIVE"
+            now_ns = int(node.epoch_ns)
+        else:
+            now_ns = int(mp.progress.last_epoch_ns)
+        mp.status = "HOLDING"
+        mp.progress.phase = "HOLDING"
+        mp.progress.suspended_reason = str(reason)
+        mp.progress.last_epoch_ns = now_ns
+        ev = self._emit(ship_id, now_ns, event_kind, {"plan_id": mp.candidate.plan_id, **(payload or {})})
+        mp.progress.event_cursor = ev["event_seq"]
+        mp.history.append({"epoch_ns": str(now_ns), "event": event_kind, "reason": str(reason)})
+        self._persist_plan(mp)
+        self._notify_mutated(ship_id, persist=False)
+        return ev
+
+    def enforce_offline_permissions(self, ship_id: str | None = None) -> list[dict[str, Any]]:
+        """Immediately hold active plans that forbid offline execution whenever their ship is offline."""
+        held: list[dict[str, Any]] = []
+        for mp in self.plans.values():
+            sid = mp.candidate.ship_id
+            if ship_id is not None and sid != str(ship_id):
+                continue
+            if mp.status not in ("APPROVED", "QUEUED", "EXECUTING"):
+                continue
+            if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(sid):
+                node = self.scheduler.nodes.get(sid)
+                held.append(self._hold_for_authority(
+                    mp,
+                    node,
+                    sid,
+                    reason="offline_execution_not_allowed",
+                    event_kind="plan_held_offline_not_allowed",
+                ))
+        return held
 
     def _notify_mutated(self, ship_id: str | None = None, *, persist: bool = True) -> None:
         if self.on_state_mutated is not None:
@@ -263,7 +375,32 @@ class AutonomyController:
             self._persist_plan(mp)
             return {"ok": False, "reason": "candidate_expired"}
 
-        # Enforce one_active_plan per ship!
+        # Validate ALL authority limits BEFORE checking/superseding any existing active plan!
+        orders = self.get_standing_orders(mp.candidate.ship_id)
+        raw_offline = approval.get("allow_offline_execution", True)
+        if not isinstance(raw_offline, bool):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        raw_max_prop = approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * 1.35 + 10.0)
+        raw_min_res = approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))
+        raw_max_t = approval.get("max_temp_k", orders.get("max_temp_k", 900.0))
+        if any(isinstance(v, bool) for v in (raw_max_prop, raw_min_res, raw_max_t)):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        try:
+            max_prop = float(raw_max_prop)
+            min_res = float(raw_min_res)
+            max_t = float(raw_max_t)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        if not (math.isfinite(max_prop) and max_prop > 0.0 and math.isfinite(min_res) and min_res >= 0.0 and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        limits = {
+            "allow_offline_execution": raw_offline,
+            "max_propellant_kg": max_prop,
+            "min_fuel_reserve_kg": min_res,
+            "max_temp_k": max_t,
+        }
+
+        # Enforce one_active_plan per ship only after replacement limits are verified valid!
         existing = self.active_plan_for_ship(mp.candidate.ship_id)
         if existing is not None and existing.candidate.plan_id != plan_id:
             if approval.get("supersede_existing"):
@@ -274,22 +411,6 @@ class AutonomyController:
                 self._persist_plan(existing)
             else:
                 return {"ok": False, "reason": "one_active_plan_conflict", "active_plan_id": existing.candidate.plan_id}
-
-        orders = self.get_standing_orders(mp.candidate.ship_id)
-        try:
-            max_prop = float(approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * 1.35 + 10.0))
-            min_res = float(approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0)))
-            max_t = float(approval.get("max_temp_k", orders.get("max_temp_k", 900.0)))
-        except (TypeError, ValueError):
-            return {"ok": False, "reason": "invalid_authority_limits"}
-        if not (math.isfinite(max_prop) and max_prop > 0.0 and math.isfinite(min_res) and min_res >= 0.0 and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0):
-            return {"ok": False, "reason": "invalid_authority_limits"}
-        limits = {
-            "allow_offline_execution": bool(approval.get("allow_offline_execution", True)),
-            "max_propellant_kg": max_prop,
-            "min_fuel_reserve_kg": min_res,
-            "max_temp_k": max_t,
-        }
 
         mp.status = "APPROVED"
         mp.approved_by = str(principal_id)
@@ -371,9 +492,25 @@ class AutonomyController:
                 return {"ok": False, "reason": f"cannot_resume_from:{mp.status}"}
             if node is None or node.fidelity == "DESTROYED":
                 return {"ok": False, "reason": "ship_destroyed"}
+            if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(mp.candidate.ship_id):
+                return {"ok": False, "reason": "offline_execution_not_allowed"}
+            if mp.progress.sequence < len(mp.candidate.stages):
+                next_stage = mp.candidate.stages[mp.progress.sequence]
+                if next_stage.kind == "DOCK" and not bool(self.get_standing_orders(mp.candidate.ship_id).get("auto_dock_authorized", True)):
+                    return {"ok": False, "reason": "auto_dock_not_authorized"}
             min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 30.0))
             if node.engineering.main_fuel_kg <= min_res:
                 return {"ok": False, "reason": "insufficient_fuel_reserve_to_resume"}
+            if node.fidelity == "DOCKED" and mp.progress.sequence == 0 and now_ns < mp.candidate.depart_epoch_ns:
+                mp.status = "QUEUED"
+                mp.progress.phase = "QUEUED"
+                mp.progress.suspended_reason = None
+                mp.progress.last_epoch_ns = now_ns
+                self._emit(mp.candidate.ship_id, now_ns, "plan_resumed", {"plan_id": plan_id, "principal_id": principal_id})
+                mp.history.append({"epoch_ns": str(now_ns), "event": "plan_resumed", "by": principal_id})
+                self._persist_plan(mp)
+                self._notify_mutated(mp.candidate.ship_id, persist=False)
+                return {"ok": True, "status": "QUEUED", "plan_id": plan_id}
             if node.fidelity == "DOCKED":
                 u_res = self.scheduler.undock_ship(mp.candidate.ship_id, now_ns, push_off_mps=0.1)
                 self._emit(mp.candidate.ship_id, now_ns, "plan_auto_undock", u_res)
@@ -404,6 +541,16 @@ class AutonomyController:
                 self.scheduler._advance_single_node(node, target_epoch_ns)
                 break
 
+            if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(ship_id):
+                emitted.append(self._hold_for_authority(
+                    mp,
+                    node,
+                    ship_id,
+                    reason="offline_execution_not_allowed",
+                    event_kind="plan_held_offline_not_allowed",
+                ))
+                continue
+
             if mp.status in ("APPROVED", "QUEUED"):
                 if node.epoch_ns < mp.candidate.depart_epoch_ns:
                     next_stop = min(target_epoch_ns, mp.candidate.depart_epoch_ns)
@@ -411,6 +558,16 @@ class AutonomyController:
                     mp.progress.last_epoch_ns = node.epoch_ns
                     if node.epoch_ns < mp.candidate.depart_epoch_ns:
                         break
+                # Re-check offline permission at departure before auto-undocking or burning!
+                if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(ship_id):
+                    emitted.append(self._hold_for_authority(
+                        mp,
+                        node,
+                        ship_id,
+                        reason="offline_execution_not_allowed",
+                        event_kind="plan_held_offline_not_allowed",
+                    ))
+                    continue
                 # Begin execution! Auto-undock inheriting rotating port velocity if currently docked
                 if node.fidelity == "DOCKED":
                     u_res = self.scheduler.undock_ship(ship_id, node.epoch_ns, push_off_mps=0.1)
@@ -462,7 +619,23 @@ class AutonomyController:
             if stage.kind in ("ALIGN", "COAST", "HOLD"):
                 node.thrust_controller = None
                 self.scheduler._advance_single_node(node, step_end_ns)
-                mp.progress.stage_elapsed_s += step_dt_s
+                prev_el = mp.progress.stage_elapsed_s
+                new_el = prev_el + step_dt_s
+                if stage.kind == "ALIGN":
+                    q_tgt = _direction_to_quat(stage.direction_bci)
+                    rem_frac = clamp(step_dt_s / max(1e-3, stage.duration_s - prev_el), 0.0, 1.0)
+                    node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                elif stage.kind == "COAST" and (mp.progress.sequence + 1) < len(mp.candidate.stages):
+                    nxt_st = mp.candidate.stages[mp.progress.sequence + 1]
+                    if nxt_st.kind in ("INSERT", "BURN", "CORRECT"):
+                        slew_win = min(30.0, max(5.0, stage.duration_s * 0.35))
+                        pre_start = max(0.0, stage.duration_s - slew_win)
+                        if new_el > pre_start:
+                            q_tgt = _direction_to_quat(nxt_st.direction_bci)
+                            win_prev = max(prev_el, pre_start)
+                            rem_frac = clamp((new_el - win_prev) / max(1e-3, stage.duration_s - win_prev), 0.0, 1.0)
+                            node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                mp.progress.stage_elapsed_s = new_el
                 mp.progress.last_epoch_ns = node.epoch_ns
             elif stage.kind in ("BURN", "INSERT", "CORRECT"):
                 res_b = self._execute_finite_burn_chunk(node, mp, stage, step_end_ns)
@@ -482,6 +655,20 @@ class AutonomyController:
                     self._persist_plan(mp)
                     continue
             elif stage.kind == "DOCK":
+                orders_now = self.get_standing_orders(ship_id)
+                if not bool(orders_now.get("auto_dock_authorized", True)):
+                    emitted.append(self._hold_for_authority(
+                        mp,
+                        node,
+                        ship_id,
+                        reason="auto_dock_not_authorized",
+                        event_kind="plan_held_auto_dock_unauthorized",
+                        payload={
+                            "station_id": stage.target_station_id,
+                            "berth_id": stage.target_berth_id,
+                        },
+                    ))
+                    continue
                 d_res = self.scheduler.dock_ship(
                     ship_id,
                     str(stage.target_station_id),
@@ -492,11 +679,14 @@ class AutonomyController:
                     emitted.append(self._emit(ship_id, node.epoch_ns, "plan_docked", d_res))
                     mp.progress.stage_elapsed_s = stage.duration_s
                 else:
-                    mp.status = "HOLDING"
-                    mp.progress.phase = "HOLDING"
-                    mp.progress.suspended_reason = f"dock_rejected:{d_res.get('reason')}"
-                    emitted.append(self._emit(ship_id, node.epoch_ns, "plan_dock_rejected", d_res))
-                    self._persist_plan(mp)
+                    emitted.append(self._hold_for_authority(
+                        mp,
+                        node,
+                        ship_id,
+                        reason=f"dock_rejected:{d_res.get('reason')}",
+                        event_kind="plan_dock_rejected",
+                        payload=d_res,
+                    ))
                     continue
 
             # Advance to next stage if completed!
@@ -520,6 +710,203 @@ class AutonomyController:
                 self._persist_plan(mp)
 
         return {"ok": True, "epoch_ns": node.epoch_ns, "events": emitted}
+
+    def _post_pair_event_cleanup(self, ev: dict[str, Any]) -> list[dict[str, Any]]:
+        extra: list[dict[str, Any]] = []
+        kind = str(ev.get("kind", ""))
+        for sid in ev.get("ships", ()):
+            n = self.scheduler.nodes.get(sid)
+            mp = self.active_plan_for_ship(sid)
+            if mp is None:
+                continue
+            if n is None or n.fidelity == "DESTROYED" or n.engineering.destroyed:
+                mp.status = "FAILED"
+                mp.progress.phase = "FAILED"
+                mp.progress.suspended_reason = str(n.engineering.destroy_reason if n else "destroyed")
+                self._persist_plan(mp)
+            elif kind == "hostile_encounter_engaged":
+                orders = self.get_standing_orders(sid)
+                if bool(orders.get("abort_on_hostile", True)) and mp.status in ("APPROVED", "QUEUED", "EXECUTING"):
+                    extra.append(self._hold_for_authority(
+                        mp,
+                        n,
+                        sid,
+                        reason="hostile_encounter_abort",
+                        event_kind="plan_held_hostile_encounter",
+                        payload={"other_ships": [s for s in ev.get("ships", ()) if s != sid]},
+                    ))
+        return extra
+
+    def advance_universe_step(
+        self,
+        target_epoch_ns: int,
+        *,
+        ignore_ship_plans: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lockstep multi-ship advance combining autonomous plans with swept collision/encounter checks."""
+        target_epoch_ns = int(target_epoch_ns)
+        all_events: list[dict[str, Any]] = []
+        ignored = set(ignore_ship_plans or ())
+        self.enforce_offline_permissions()
+
+        for _guard in range(50_000):
+            active_epochs = [
+                int(n.epoch_ns)
+                for n in self.scheduler.nodes.values()
+                if n.fidelity != "DESTROYED" and int(n.epoch_ns) < target_epoch_ns
+            ]
+            if not active_epochs:
+                break
+            cur_ns = min(active_epochs)
+            next_stop_ns = target_epoch_ns
+            for ep in active_epochs:
+                if ep > cur_ns and ep < next_stop_ns:
+                    next_stop_ns = ep
+
+            powered_ids: set[str] = set()
+            state_changed_at_cur = False
+            for sid in sorted(self.scheduler.nodes.keys()):
+                node = self.scheduler.nodes[sid]
+                if node.fidelity == "DESTROYED" or int(node.epoch_ns) != cur_ns or sid in ignored:
+                    continue
+                mp = self.active_plan_for_ship(sid)
+                if mp is None or mp.status == "HOLDING":
+                    continue
+                if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(sid):
+                    all_events.append(self._hold_for_authority(
+                        mp, node, sid,
+                        reason="offline_execution_not_allowed",
+                        event_kind="plan_held_offline_not_allowed",
+                    ))
+                    continue
+                if mp.status in ("APPROVED", "QUEUED"):
+                    if cur_ns < mp.candidate.depart_epoch_ns:
+                        next_stop_ns = min(next_stop_ns, mp.candidate.depart_epoch_ns)
+                        continue
+                    if node.fidelity == "DOCKED":
+                        u_res = self.scheduler.undock_ship(sid, cur_ns, push_off_mps=0.1)
+                        all_events.append(self._emit(sid, cur_ns, "plan_auto_undock", u_res))
+                    mp.status = "EXECUTING"
+                    mp.progress.started_ns = cur_ns
+                    mp.progress.last_epoch_ns = cur_ns
+                    mp.history.append({"epoch_ns": str(cur_ns), "event": "plan_started"})
+                    self._persist_plan(mp)
+                if mp.status == "EXECUTING":
+                    if mp.progress.sequence >= len(mp.candidate.stages):
+                        mp.status = "COMPLETED"
+                        mp.progress.phase = "COMPLETED"
+                        node.thrust_controller = None
+                        all_events.append(self._emit(sid, cur_ns, "plan_completed", {"plan_id": mp.candidate.plan_id}))
+                        self._persist_plan(mp)
+                        continue
+                    st = mp.candidate.stages[mp.progress.sequence]
+                    if st.kind == "DOCK":
+                        orders_now = self.get_standing_orders(sid)
+                        if not bool(orders_now.get("auto_dock_authorized", True)):
+                            all_events.append(self._hold_for_authority(
+                                mp, node, sid,
+                                reason="auto_dock_not_authorized",
+                                event_kind="plan_held_auto_dock_unauthorized",
+                                payload={"station_id": st.target_station_id, "berth_id": st.target_berth_id},
+                            ))
+                            continue
+                        d_res = self.scheduler.dock_ship(sid, str(st.target_station_id), str(st.target_berth_id), cur_ns)
+                        if d_res.get("ok"):
+                            all_events.append(self._emit(sid, cur_ns, "plan_docked", d_res))
+                            mp.progress.sequence += 1
+                            mp.progress.stage_elapsed_s = 0.0
+                            if mp.progress.sequence >= len(mp.candidate.stages):
+                                mp.status = "COMPLETED"
+                                mp.progress.phase = "COMPLETED"
+                                node.thrust_controller = None
+                                all_events.append(self._emit(sid, cur_ns, "plan_completed", {"plan_id": mp.candidate.plan_id}))
+                            self._persist_plan(mp)
+                            state_changed_at_cur = True
+                        else:
+                            all_events.append(self._hold_for_authority(
+                                mp, node, sid,
+                                reason=f"dock_rejected:{d_res.get('reason')}",
+                                event_kind="plan_dock_rejected",
+                                payload=d_res,
+                            ))
+                        continue
+                    rem_ns = max(1, int(round(max(0.0, st.duration_s - mp.progress.stage_elapsed_s) * NS_PER_SECOND)))
+                    if st.kind in ("BURN", "INSERT", "CORRECT"):
+                        powered_ids.add(sid)
+                        next_stop_ns = min(next_stop_ns, cur_ns + min(5 * NS_PER_SECOND, rem_ns))
+                    elif st.kind == "RENDEZVOUS":
+                        powered_ids.add(sid)
+                        next_stop_ns = min(next_stop_ns, cur_ns + min(2 * NS_PER_SECOND, rem_ns))
+                    elif st.kind in ("ALIGN", "COAST", "HOLD"):
+                        next_stop_ns = min(next_stop_ns, cur_ns + rem_ns)
+
+            if state_changed_at_cur and next_stop_ns <= cur_ns:
+                continue
+            if next_stop_ns <= cur_ns:
+                next_stop_ns = target_epoch_ns
+
+            ballistic_hits = [
+                h for h in self.scheduler._detect_swept_pair_encounters(next_stop_ns)
+                if h[2] not in powered_ids and h[3] not in powered_ids
+            ]
+            pending_hit: tuple[int, str, str, str] | None = None
+            if ballistic_hits:
+                t_hit_s, kind, sid_a, sid_b = ballistic_hits[0]
+                t0_pair = max(int(self.scheduler.nodes[sid_a].epoch_ns), int(self.scheduler.nodes[sid_b].epoch_ns))
+                hit_ns = t0_pair + int(round(t_hit_s * NS_PER_SECOND))
+                if hit_ns <= cur_ns:
+                    evs = self.scheduler.apply_pair_event(sid_a, sid_b, kind, cur_ns)
+                    all_events.extend(evs)
+                    for e in evs:
+                        all_events.extend(self._post_pair_event_cleanup(e))
+                    continue
+                if hit_ns <= next_stop_ns:
+                    next_stop_ns = hit_ns
+                    pending_hit = (hit_ns, kind, sid_a, sid_b)
+
+            start_pos: dict[str, tuple[float, float, float]] = {}
+            start_vel: dict[str, tuple[float, float, float]] = {}
+            step_powered: set[str] = set()
+            for sid, node in self.scheduler.nodes.items():
+                if node.fidelity not in ("DESTROYED", "DOCKED") and int(node.epoch_ns) == cur_ns:
+                    start_pos[sid] = tuple(node.position_m)
+                    start_vel[sid] = tuple(node.velocity_mps)
+                    if sid in powered_ids or node.thrust_controller is not None:
+                        step_powered.add(sid)
+
+            for sid in sorted(self.scheduler.nodes.keys()):
+                node = self.scheduler.nodes[sid]
+                if node.fidelity == "DESTROYED" or int(node.epoch_ns) >= next_stop_ns:
+                    continue
+                if sid in ignored:
+                    res = self.scheduler._advance_single_node(node, next_stop_ns)
+                    all_events.extend(res.get("events", []))
+                else:
+                    res = self.advance_ship_to(sid, next_stop_ns)
+                    all_events.extend(res.get("events", []))
+
+            if step_powered:
+                p_hits = self.scheduler.sweep_powered_pairs(start_pos, start_vel, cur_ns, next_stop_ns, step_powered)
+                for h_ns, h_kind, ha, hb in p_hits:
+                    na = self.scheduler.nodes.get(ha)
+                    nb = self.scheduler.nodes.get(hb)
+                    if na and nb and na.fidelity != "DESTROYED" and nb.fidelity != "DESTROYED":
+                        evs = self.scheduler.apply_pair_event(ha, hb, h_kind, h_ns)
+                        all_events.extend(evs)
+                        for e in evs:
+                            all_events.extend(self._post_pair_event_cleanup(e))
+
+            if pending_hit is not None:
+                hit_ns, kind, sid_a, sid_b = pending_hit
+                na = self.scheduler.nodes.get(sid_a)
+                nb = self.scheduler.nodes.get(sid_b)
+                if na and nb and na.fidelity != "DESTROYED" and nb.fidelity != "DESTROYED":
+                    evs = self.scheduler.apply_pair_event(sid_a, sid_b, kind, hit_ns)
+                    all_events.extend(evs)
+                    for e in evs:
+                        all_events.extend(self._post_pair_event_cleanup(e))
+
+        return all_events
 
     def _execute_finite_burn_chunk(
         self,
@@ -572,6 +959,7 @@ class AutonomyController:
 
             node.position_m = rk.r
             node.velocity_mps = rk.v
+            node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED"
 
@@ -604,6 +992,26 @@ class AutonomyController:
 
         return {"events": events}
 
+    def _rendezvous_ready(self, node: HybridShipNode, ps: Any, port_spec: Any) -> bool:
+        rel_pos = sub(node.position_m, ps.position_m)
+        dist = norm(rel_pos)
+        vrel = norm(sub(ps.velocity_mps, node.velocity_mps))
+        if dist > port_spec.capture_radius_m * 0.6 or vrel > port_spec.max_rel_speed_mps * 0.5:
+            return False
+        port_fwd = rotate(ps.q_wxyz, (1.0, 0.0, 0.0))
+        axial_m = dot(rel_pos, port_fwd)
+        lateral_m = norm(sub(rel_pos, scale(port_fwd, axial_m)))
+        max_lat_m = max(2.2, 0.25 * max(0.0, axial_m) + 1.2)
+        if axial_m < -0.5 or lateral_m > max_lat_m:
+            return False
+        ship_fwd = rotate(node.q_wxyz, (1.0, 0.0, 0.0))
+        port_up = rotate(ps.q_wxyz, (0.0, 0.0, 1.0))
+        ship_up = rotate(node.q_wxyz, (0.0, 0.0, 1.0))
+        fwd_err_deg = math.degrees(angle_between_vectors(ship_fwd, port_fwd))
+        roll_err_deg = math.degrees(angle_between_vectors(ship_up, port_up))
+        att_err_deg = math.degrees(quat_angle(node.q_wxyz, ps.q_wxyz))
+        return fwd_err_deg <= 8.0 and roll_err_deg <= 12.0 and att_err_deg <= 14.0
+
     def _execute_rendezvous_chunk(
         self,
         node: HybridShipNode,
@@ -611,7 +1019,7 @@ class AutonomyController:
         stage: ManoeuvreStage,
         step_end_ns: int,
     ) -> tuple[bool, list[dict[str, Any]]]:
-        """Closed-loop finite-thrust terminal rendezvous matching moving rotating port position & velocity."""
+        """Closed-loop finite-thrust terminal rendezvous entering corridor & matching rotating port pose."""
         events: list[dict[str, Any]] = []
         st_id = str(stage.target_station_id)
         b_id = str(stage.target_berth_id)
@@ -620,30 +1028,65 @@ class AutonomyController:
         while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
             t_cur = node.epoch_ns
             ps = self.catalogue.port_state_bci(st_id, b_id, t_cur)
-            dr = sub(ps.position_m, node.position_m)
-            dv = sub(ps.velocity_mps, node.velocity_mps)
-            dist = norm(dr)
-            vrel = norm(dv)
-            if dist <= port_spec.capture_radius_m * 0.6 and vrel <= port_spec.max_rel_speed_mps * 0.5:
+            if self._rendezvous_ready(node, ps, port_spec):
                 return True, events
 
+            st_sv = self.catalogue.station_state_bci(st_id, t_cur)
+            port_arm = sub(ps.position_m, st_sv.position_m)
+            a_centrip = cross(ps.omega_rad_s, cross(ps.omega_rad_s, port_arm))
+
+            rel_pos = sub(node.position_m, ps.position_m)
+            port_fwd = rotate(ps.q_wxyz, (1.0, 0.0, 0.0))
+            axial_m = dot(rel_pos, port_fwd)
+            lateral_m = norm(sub(rel_pos, scale(port_fwd, axial_m)))
+            dist = norm(rel_pos)
+
+            # Guide toward ps in general orbital approach; bias onto outward collar axis once inside 28 m.
+            in_corridor = axial_m >= -0.25 and lateral_m <= max(2.2, 0.25 * max(0.0, axial_m) + 1.0)
+            if dist <= 28.0 and not in_corridor:
+                target_off = scale(port_fwd, 4.0 if axial_m < 0.0 else clamp(0.25 * dist, 1.0, 4.0))
+                target_pos = add(ps.position_m, target_off)
+                target_vel = add(ps.velocity_mps, cross(ps.omega_rad_s, target_off))
+            else:
+                target_pos = ps.position_m
+                target_vel = ps.velocity_mps
+
+            dr = sub(target_pos, node.position_m)
+            dist_tgt = norm(dr)
             dt_step_ns = NS_PER_SECOND if dist < 400.0 else 2 * NS_PER_SECOND
             t_nxt = min(step_end_ns, t_cur + dt_step_ns)
             dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
             if dt_s <= 0.0:
                 break
-            # Compute desired relative approach velocity toward moving collar with overshoot-safe braking envelope
-            a_max = max(0.05, stage.thrust_n / max(1.0, node.engineering.total_mass_kg))
-            v_cap_mps = 18.0 if dist > 1500.0 else (10.0 if dist > 200.0 else 3.5)
-            v_des_mag = min(math.sqrt(max(0.0, 0.8 * a_max * dist)), v_cap_mps)
-            v_des_rel = scale(normalize(dr, fallback=ZERO), v_des_mag) if dist > 1.0 else ZERO
-            # Velocity error in BCI frame: want (v_ship - v_port) == v_des_rel -> dv_err = (v_port + v_des_rel) - v_ship
-            dv_cmd = sub(add(ps.velocity_mps, v_des_rel), node.velocity_mps)
-            a_port = multi_body_accel_bci(ps.position_m, node.primary_body_id, t_cur, self.catalogue)
-            a_ship = multi_body_accel_bci(node.position_m, node.primary_body_id, t_cur, self.catalogue)
-            a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.25)), sub(a_port, a_ship))
-            req_f = min(stage.thrust_n, norm(a_cmd) * node.engineering.total_mass_kg)
-            u_dir = normalize(a_cmd, fallback=(1.0, 0.0, 0.0))
+
+            rv_thrust_cap = max(float(stage.thrust_n), min(float(node.profile.max_thrust_n), 1000.0)) if dist <= 220.0 else float(stage.thrust_n)
+            a_max = max(0.05, rv_thrust_cap / max(1.0, node.engineering.total_mass_kg))
+            r_hat_rv = normalize(dr, fallback=scale(port_fwd, -1.0))
+            v_ship_rel = sub(node.velocity_mps, target_vel)
+            v_close_now = dot(v_ship_rel, r_hat_rv)
+            v_tan_mag = norm(sub(v_ship_rel, scale(r_hat_rv, v_close_now)))
+            v_cap_mps = 18.0 if dist_tgt > 1500.0 else (10.0 if dist_tgt > 200.0 else 4.0)
+            v_des_mag = min(math.sqrt(max(0.0, 0.55 * a_max * max(0.0, dist_tgt - 0.5))), v_cap_mps)
+            if v_tan_mag > max(0.35, 0.6 * max(v_des_mag, 0.4)):
+                v_des_mag *= clamp(0.35 / max(v_tan_mag, 0.35), 0.15, 0.6)
+            v_des_rel = scale(r_hat_rv, v_des_mag) if dist_tgt > 0.4 else ZERO
+            dv_cmd = sub(add(target_vel, v_des_rel), node.velocity_mps)
+            dv_err_mag = norm(dv_cmd)
+            dv_db = max(0.45, 0.08 * v_des_mag) if dist > 300.0 else (max(0.18, 0.06 * v_des_mag) if dist > 60.0 else 0.05)
+            stopping_margin = dist_tgt - (max(0.0, v_close_now) * max(0.0, v_close_now)) / max(0.1, 2.0 * a_max * 0.60)
+            need_braking = (v_close_now > max(0.3, v_des_mag * 1.12)) or (stopping_margin <= max(12.0, 0.12 * dist_tgt) and v_close_now > 0.25)
+            coast_ok = (dist > port_spec.capture_radius_m * 1.2) and (dv_err_mag <= dv_db) and not need_braking
+            if coast_ok:
+                req_f = 0.0
+                u_dir = scale(r_hat_rv, -1.0)
+            else:
+                a_port = multi_body_accel_bci(ps.position_m, node.primary_body_id, t_cur, self.catalogue)
+                if dist <= 180.0:
+                    a_port = add(a_port, scale(a_centrip, clamp(1.0 - dist / 180.0, 0.0, 1.0)))
+                a_ship = multi_body_accel_bci(node.position_m, node.primary_body_id, t_cur, self.catalogue)
+                a_cmd = add(scale(dv_cmd, 1.0 / max(dt_s, 1.25)), sub(a_port, a_ship))
+                req_f = min(rv_thrust_cap, norm(a_cmd) * node.engineering.total_mass_kg)
+                u_dir = normalize(a_cmd, fallback=scale(r_hat_rv, -1.0))
 
             m0 = node.engineering.total_mass_kg
             eng_out = advance_engineering_interval(
@@ -670,6 +1113,12 @@ class AutonomyController:
 
             node.position_m = rk.r
             node.velocity_mps = rk.v
+            ps_nxt = self.catalogue.port_state_bci(st_id, b_id, t_nxt)
+            if dist <= 180.0 or (stage.duration_s - mp.progress.stage_elapsed_s) <= 45.0:
+                slew_rate = 2.0 if dist <= 35.0 else 0.75
+                node.q_wxyz = _slerp_quat(node.q_wxyz, ps_nxt.q_wxyz, clamp(dt_s * slew_rate, 0.0, 1.0))
+            else:
+                node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
             mp.progress.stage_elapsed_s += dt_s
@@ -700,13 +1149,8 @@ class AutonomyController:
                 events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
                 break
 
-        # Final arrival check at end of step
         ps_end = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
-        arrived = (
-            not node.engineering.destroyed
-            and norm(sub(ps_end.position_m, node.position_m)) <= port_spec.capture_radius_m
-            and norm(sub(ps_end.velocity_mps, node.velocity_mps)) <= port_spec.max_rel_speed_mps
-        )
+        arrived = (not node.engineering.destroyed) and self._rendezvous_ready(node, ps_end, port_spec)
         return arrived, events
 
     def return_after_absence_summary(self, ship_id: str, since_epoch_ns: int = 0) -> dict[str, Any]:
@@ -738,6 +1182,7 @@ class AutonomyController:
             "docked_berth_id": node.docked_berth_id,
             "plan_status": latest_plan.status if latest_plan else "NONE",
             "plan_phase": latest_plan.progress.phase if latest_plan else "IDLE",
+            "suspended_reason": latest_plan.progress.suspended_reason if latest_plan else None,
             "delivered_impulse_n_s": round(latest_plan.progress.delivered_impulse_n_s, 2) if latest_plan else 0.0,
             "consumed_propellant_kg": round(latest_plan.progress.consumed_propellant_kg, 3) if latest_plan else 0.0,
             "eta_s": round(eta_s, 1) if eta_s is not None else None,
@@ -765,6 +1210,8 @@ class AutonomyController:
             "event_seq": self._event_seq,
             "events": list(self.events[-256:]),
             "standing_orders": dict(self.standing_orders),
+            "active_collisions": [list(p) for p in sorted(self.scheduler._active_collisions)],
+            "active_encounters": [list(p) for p in sorted(self.scheduler._active_encounters)],
             "nodes": {sid: n.to_dict() for sid, n in sorted(self.scheduler.nodes.items())},
             "plans": {
                 pid: {
@@ -805,6 +1252,12 @@ class AutonomyController:
         self._event_seq = int(saved.get("event_seq", 0))
         self.events = [dict(e) for e in saved.get("events", ())]
         self.standing_orders = dict(saved.get("standing_orders", {}))
+        self.scheduler._active_collisions = {
+            (str(p[0]), str(p[1])) for p in saved.get("active_collisions", ()) if len(p) == 2
+        }
+        self.scheduler._active_encounters = {
+            (str(p[0]), str(p[1])) for p in saved.get("active_encounters", ()) if len(p) == 2
+        }
         self.scheduler.nodes.clear()
         for sid, nd in saved.get("nodes", {}).items():
             eng = ShipEngineeringState.from_dict(nd["engineering"])
@@ -819,6 +1272,10 @@ class AutonomyController:
                 fidelity=str(nd["fidelity"]),
                 profile=get_propulsion_profile(str(nd["profile_id"])),
                 engineering=eng,
+                faction=str(nd.get("faction", "alpha")),
+                hostile_to=set(nd.get("hostile_to", ())),
+                collision_radius_m=float(nd.get("collision_radius_m", 25.0)),
+                encounter_radius_m=float(nd.get("encounter_radius_m", 2_500.0)),
                 docked_station_id=nd.get("docked_station_id"),
                 docked_berth_id=nd.get("docked_berth_id"),
             )
@@ -1002,3 +1459,124 @@ class AutonomyController:
         except Exception:
             self.store.conn.execute("ROLLBACK")
             raise
+
+
+_WORLD_EVENT_KINDS = frozenset({
+    "swept_collision",
+    "hostile_encounter_engaged",
+    "surface_impact",
+    "entity_destroyed",
+})
+
+
+def apply_due_scheduled_events(
+    runtime: Any,
+    scheduler: HybridPropagationScheduler,
+    up_to_ns: int,
+) -> list[dict[str, Any]]:
+    """Apply all pending scheduled events due `<= up_to_ns` once in deterministic order."""
+    emitted: list[dict[str, Any]] = []
+    due = [
+        ev for ev in runtime.scheduled_events
+        if ev.get("status") == "PENDING" and int(ev.get("due_ns", 0)) <= int(up_to_ns)
+    ]
+    due.sort(key=lambda e: (int(e["due_ns"]), int(e.get("priority", 0)), str(e.get("entity_id") or ""), str(e["event_id"])))
+    for sev in due:
+        if sev["event_id"] in runtime.consumed_event_ids:
+            sev["status"] = "APPLIED"
+            continue
+        sev["status"] = "APPLIED"
+        emitted.append(runtime._apply_scheduled_event(sev))
+        if sev.get("kind") == "thermal_spike" and sev.get("entity_id"):
+            node = scheduler.nodes.get(str(sev["entity_id"]))
+            if node is not None:
+                node.engineering.temp_k += float((sev.get("payload") or {}).get("delta_k", 120.0))
+    return emitted
+
+
+def record_scheduler_events_on_runtime(
+    runtime: Any,
+    scheduler: HybridPropagationScheduler,
+    evs: list[dict[str, Any]],
+) -> None:
+    """Mirror significant scheduler/encounter events into UniverseRuntime event log & entity tombstones."""
+    for ev in evs:
+        kind = str(ev.get("kind", ""))
+        if kind not in _WORLD_EVENT_KINDS:
+            continue
+        sids = list(ev.get("ships") or ())
+        eid = str(ev.get("entity_id") or (sids[0] if sids else "")) or None
+        runtime._record_event(
+            kind=kind,
+            priority=0 if kind in ("swept_collision", "surface_impact", "entity_destroyed") else 10,
+            entity_id=eid,
+            payload=dict(ev),
+        )
+    for sid, node in scheduler.nodes.items():
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            rec = runtime.registry.get(sid)
+            if rec is not None and rec.lifecycle != "DESTROYED":
+                rec.lifecycle = "DESTROYED"
+                rec.destroyed_ns = int(node.epoch_ns)
+                rec.destroy_reason = str(node.engineering.destroy_reason or "destroyed")
+                runtime._manual_watchdogs.pop(sid, None)
+                runtime._record_event(
+                    kind="entity_destroyed",
+                    priority=10,
+                    entity_id=sid,
+                    payload={"reason": rec.destroy_reason},
+                )
+
+
+def advance_autonomy_with_scheduled_events(
+    runtime: Any,
+    autonomy: AutonomyController,
+    target_ns: int,
+    *,
+    ignore_ship_plans: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Advance all ships & autonomous plans chronologically through scheduled events up to `target_ns`."""
+    target_ns = int(target_ns)
+    emitted: list[dict[str, Any]] = []
+    sched = autonomy.scheduler
+
+    # First apply any scheduled events already due at current epoch
+    active_epochs = [int(n.epoch_ns) for n in sched.nodes.values() if n.fidelity != "DESTROYED"]
+    cur_start_ns = min(active_epochs) if active_epochs else int(runtime.clock.sim_time_ns)
+    emitted.extend(apply_due_scheduled_events(runtime, sched, cur_start_ns))
+
+    for _guard in range(10_000):
+        pending_due = sorted(
+            int(ev["due_ns"])
+            for ev in runtime.scheduled_events
+            if ev.get("status") == "PENDING" and int(ev.get("due_ns", 0)) <= target_ns
+        )
+        next_ev_ns = pending_due[0] if pending_due else None
+        stop_ns = min(target_ns, next_ev_ns) if next_ev_ns is not None else target_ns
+
+        active_epochs = [
+            int(n.epoch_ns) for n in sched.nodes.values()
+            if n.fidelity != "DESTROYED" and int(n.epoch_ns) < stop_ns
+        ]
+        if active_epochs:
+            evs = autonomy.advance_universe_step(stop_ns, ignore_ship_plans=ignore_ship_plans)
+            record_scheduler_events_on_runtime(runtime, sched, evs)
+            emitted.extend(evs)
+
+        if next_ev_ns is not None and next_ev_ns <= target_ns:
+            emitted.extend(apply_due_scheduled_events(runtime, sched, next_ev_ns))
+        else:
+            break
+
+        rem_pending = any(
+            ev.get("status") == "PENDING" and int(ev.get("due_ns", 0)) <= target_ns
+            for ev in runtime.scheduled_events
+        )
+        rem_epochs = any(
+            n.fidelity != "DESTROYED" and int(n.epoch_ns) < target_ns
+            for n in sched.nodes.values()
+        )
+        if not rem_pending and not rem_epochs:
+            break
+
+    return emitted

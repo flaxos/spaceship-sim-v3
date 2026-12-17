@@ -7,11 +7,17 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
-from ..motion import add, norm, scale
+from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale
+from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .auth import AuthService
-from .autonomy import AutonomyController
-from .clock import NS_PER_SECOND, default_utc_iso
-from .engineering import ShipEngineeringState
+from .autonomy import (
+    AutonomyController,
+    advance_autonomy_with_scheduled_events,
+    apply_due_scheduled_events,
+    record_scheduler_events_on_runtime,
+)
+from .clock import NS_PER_SECOND, boundary_ns_for_tick, default_utc_iso
+from .engineering import ShipEngineeringState, advance_engineering_interval
 from .ephemeris import (
     CERES_GM_M3_S2,
     CERES_HIGH_DEPOT_RADIUS_M,
@@ -19,7 +25,7 @@ from .ephemeris import (
     CelestialCatalogue,
     build_sol_ceres_catalogue,
 )
-from .propulsion import get_propulsion_profile
+from .propulsion import PROPULSION_PROFILES, check_non_relativistic, get_propulsion_profile
 from .recovery import OutageRecoveryManager
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
@@ -210,10 +216,16 @@ class CeresPersistentWorld:
         self.auth.runtime = self.runtime
         self.auth.on_plan_revoke = self._on_plan_revoke
         self.runtime.on_urgent_cut = self._on_urgent_cut
+        self.runtime.on_seat_released = self._on_seat_released
+        self.runtime.on_undock = self._on_manual_undock
+        self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.services.on_service_applied = self._on_service_applied
 
     def _sync_config_into(self, rt: UniverseRuntime) -> None:
+        # Never overwrite an isolated recovery clone's state with the stale live runtime!
+        if rt is not self.runtime:
+            return
         self.sync_ship_actors_from_nodes()
         rt.config[AUTONOMY_CONFIG_KEY] = self.autonomy.export_state()
         rt.config[SERVICES_CONFIG_KEY] = self.services.export_state()
@@ -223,6 +235,15 @@ class CeresPersistentWorld:
 
     def _on_urgent_cut(self, ship_id: str, principal_id: str, reason: str) -> None:
         self.autonomy.hard_cut(ship_id, principal_id, reason=reason)
+
+    def _on_seat_released(self, ship_id: str, _seat: str, _principal_id: str) -> None:
+        self.autonomy.enforce_offline_permissions(ship_id)
+
+    def _on_manual_undock(self, ship_id: str, _principal_id: str, _session: str) -> dict[str, Any]:
+        res = self.scheduler.undock_ship(ship_id, int(self.runtime.clock.sim_time_ns), push_off_mps=0.1)
+        if res.get("ok"):
+            self.sync_ship_actors_from_nodes()
+        return res
 
     def _on_autonomy_mutated(self, ship_id: str | None = None, *, persist: bool = True) -> None:
         if ship_id:
@@ -284,6 +305,8 @@ class CeresPersistentWorld:
                 rec.actor.systems.rcs_fuel_kg = float(node.engineering.rcs_fuel_kg)
                 rec.actor.systems.drive_temp_k = float(node.engineering.temp_k)
                 rec.actor.systems.unlimited_rcs = False
+                if not rec.actor.pilot.armed and node.fidelity != "POWERED":
+                    rec.actor.delivered = 0.0
                 if hasattr(rec.actor, "docking"):
                     rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
 
@@ -295,22 +318,19 @@ class CeresPersistentWorld:
             clean_shutdown=clean_shutdown,
         )
 
-    def _has_live_60hz_work(self, target_ns: int) -> bool:
+    def _has_live_60hz_work(self, _target_ns: int) -> bool:
         if self.runtime._disconnected_sessions or self.runtime._manual_watchdogs:
             return True
         for rec in self.runtime.registry.active_ships():
             if isinstance(rec.actor, ShipActor) and rec.actor.pilot.armed:
                 return True
-        for sev in self.runtime.scheduled_events:
-            if sev.get("status") == "PENDING" and int(sev.get("due_ns", 0)) <= target_ns:
-                return True
         return False
 
     def _step_60hz_boundary_overlay(self) -> list[dict[str, Any]]:
-        """Step UniverseRuntime watchdogs, disconnects, scheduled events & manual thrusters for one 60 Hz boundary."""
-        from ..motion import product, rotate, ZERO
+        """Step UniverseRuntime watchdogs, disconnects, scheduled events, manual controls & encounters across 1/60s."""
         from .runtime import MANUAL_WATCHDOG_ACTIVE_TICKS, MANUAL_WATCHDOG_WALL_NS
 
+        prev_ns = int(self.runtime.clock.sim_time_ns)
         next_tick = self.runtime.clock.tick_index + 1
         self.runtime.clock.advance_to_tick(next_tick)
         now_ns = int(self.runtime.clock.sim_time_ns)
@@ -320,19 +340,26 @@ class CeresPersistentWorld:
         if self.runtime._disconnected_sessions:
             disc = set(self.runtime._disconnected_sessions)
             self.runtime._disconnected_sessions.clear()
+            for s_id in list(self.runtime._online_ship_sessions.keys()):
+                for ds in disc:
+                    self.runtime.set_ship_session_online(s_id, ds, False)
             for rec in self.runtime.registry.active_ships():
                 actor: ShipActor = rec.actor
                 changed = False
+                was_armed = bool(actor.pilot.armed)
                 for sname, owner in list(actor.pilot.seats.items()):
                     if owner in disc:
                         actor.pilot.seats[sname] = None
                         changed = True
                         if sname == "helm":
                             actor.pilot.latch(next_tick, "disconnected")
+                            actor.delivered = 0.0
                             actor.assist.abort("disconnected")
                             self.runtime._manual_watchdogs.pop(rec.entity_id, None)
-                            self.autonomy.hard_cut(rec.entity_id, str(owner), reason="disconnected")
+                            if was_armed:
+                                self.autonomy.hard_cut(rec.entity_id, str(owner), reason="disconnected")
                 if changed:
+                    self.autonomy.enforce_offline_permissions(rec.entity_id)
                     rec.revision += 1
                     self.runtime.revision += 1
                     emitted.append(self.runtime._record_event(
@@ -348,6 +375,7 @@ class CeresPersistentWorld:
                 if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS or tick_elapsed >= MANUAL_WATCHDOG_ACTIVE_TICKS:
                     why = "manual_wall_timeout" if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS else "manual_tick_timeout"
                     actor.pilot.latch(next_tick, why)
+                    actor.delivered = 0.0
                     self.runtime._manual_watchdogs.pop(rec.entity_id, None)
                     rec.revision += 1
                     self.runtime.revision += 1
@@ -358,31 +386,30 @@ class CeresPersistentWorld:
                         payload={"reason": why, "wall_elapsed_ns": wall_elapsed, "tick_elapsed": tick_elapsed},
                     ))
 
-        due = [
-            ev for ev in self.runtime.scheduled_events
-            if ev["status"] == "PENDING" and int(ev["due_ns"]) <= now_ns
-        ]
-        due.sort(key=lambda e: (int(e["due_ns"]), int(e["priority"]), str(e["entity_id"] or ""), str(e["event_id"])))
-        for sev in due:
-            if sev["event_id"] in self.runtime.consumed_event_ids:
-                sev["status"] = "APPLIED"
-                continue
-            sev["status"] = "APPLIED"
-            emitted.append(self.runtime._apply_scheduled_event(sev))
-            if sev.get("kind") == "thermal_spike" and sev.get("entity_id"):
-                node = self.scheduler.nodes.get(str(sev["entity_id"]))
-                if node is not None:
-                    node.engineering.temp_k += float((sev.get("payload") or {}).get("delta_k", 120.0))
+        emitted.extend(apply_due_scheduled_events(self.runtime, self.scheduler, now_ns))
 
-        # Apply active manual pilot thrust/RCS or advance autonomy for each ship across this 1/60s boundary
+        # Capture pre-step states for manual powered swept collision checking
+        start_pos: dict[str, tuple[float, float, float]] = {}
+        start_vel: dict[str, tuple[float, float, float]] = {}
+        for sid, node in self.scheduler.nodes.items():
+            if node.fidelity not in ("DESTROYED", "DOCKED"):
+                start_pos[sid] = tuple(node.position_m)
+                start_vel[sid] = tuple(node.velocity_mps)
+
+        # Apply manual pilot main + RCS translation controls on any armed ships across [prev_ns, now_ns]
+        manual_powered_ids: set[str] = set()
+        rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
         for sid in sorted(self.scheduler.nodes.keys()):
             node = self.scheduler.nodes[sid]
             rec = self.runtime.registry.get(sid)
             actor = rec.actor if (rec is not None and isinstance(rec.actor, ShipActor)) else None
-            if actor is not None and actor.pilot.armed:
-                # Integrate body angular rates onto attitude quaternion cleanly over DT
+            if actor is not None and actor.pilot.armed and node.fidelity != "DESTROYED":
                 wx, wy, wz = actor.pilot.rate
-                if abs(actor.pilot.throttle) > 1e-6 or any(abs(c) > 1e-6 for c in actor.pilot.translation) or any(abs(c) > 1e-6 for c in actor.pilot.rate):
+                tr_vec = (float(actor.pilot.translation[0]), float(actor.pilot.translation[1]), float(actor.pilot.translation[2]))
+                has_main = float(actor.pilot.throttle) > 1e-6
+                has_rcs = any(abs(c) > 1e-6 for c in tr_vec)
+                has_rate = any(abs(c) > 1e-6 for c in (wx, wy, wz))
+                if has_main or has_rcs or has_rate:
                     self.autonomy.hard_cut(sid, actor.pilot.owner or "helm", reason="manual_control")
                 body_rate = (wx * 0.5, wy * 0.5, wz * 0.5)
                 actor.motion.omega_body = body_rate
@@ -393,31 +420,91 @@ class CeresPersistentWorld:
                     q_next = product(actor.motion.q, dq)
                     actor.motion.q = scale(q_next, 1.0 / max(1e-12, math.hypot(*q_next)))
                 node.q_wxyz = tuple(actor.motion.q)
-                if actor.pilot.throttle > 1e-6 and node.fidelity != "DESTROYED":
+                if has_main or has_rcs:
                     if node.fidelity == "DOCKED":
                         self.scheduler.undock_ship(sid, node.epoch_ns, push_off_mps=0.1)
-                    f_max = node.profile.max_available_thrust_n(
-                        available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
-                        mass_kg=node.engineering.total_mass_kg,
-                        thermal_derate=node.engineering.thermal_derate(),
-                    )
-                    req_f = max(0.0, min(1.0, float(actor.pilot.throttle))) * f_max
-                    thrust_dir = rotate(actor.motion.q, (1.0, 0.0, 0.0))
-                    node.thrust_controller = lambda _t, _r, _v, _eng, _f=req_f, _d=thrust_dir: (_f, _d)
-                    res_s = self.scheduler._advance_single_node(node, now_ns)
-                    node.thrust_controller = None
-                    node.fidelity = "ACTIVE" if res_s.get("mode") != "DESTROYED" else "DESTROYED"
-                    emitted.extend(res_s.get("events", []))
+                        start_pos[sid] = tuple(node.position_m)
+                        start_vel[sid] = tuple(node.velocity_mps)
+                    dt_s = (now_ns - int(node.epoch_ns)) / float(NS_PER_SECOND)
+                    if dt_s > 0.0:
+                        f_max = node.profile.max_available_thrust_n(
+                            available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+                            mass_kg=node.engineering.total_mass_kg,
+                            thermal_derate=node.engineering.thermal_derate(),
+                        )
+                        thr_frac = clamp(float(actor.pilot.throttle), 0.0, 1.0) if has_main else 0.0
+                        req_main_f = thr_frac * f_max
+                        main_dir_bci = rotate(actor.motion.q, (1.0, 0.0, 0.0))
+
+                        rcs_mag = clamp(math.hypot(*tr_vec), 0.0, 1.0) if has_rcs else 0.0
+                        req_rcs_f = rcs_mag * rcs_prof.max_thrust_n
+                        rcs_dir_bci = rotate(actor.motion.q, normalize(tr_vec, fallback=(1.0, 0.0, 0.0)))
+
+                        m0 = node.engineering.total_mass_kg
+                        eng_out = advance_engineering_interval(
+                            node.engineering,
+                            dt_s,
+                            requested_thrust_n=req_main_f,
+                            profile=node.profile,
+                            rcs_thrust_n=req_rcs_f,
+                            external_heat_w=node.external_heat_w,
+                        )
+                        f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+                        f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)
+                        f_vec_bci = add(scale(main_dir_bci, f_main_eff), scale(rcs_dir_bci, f_rcs_eff))
+                        f_tot_eff = norm(f_vec_bci)
+                        u_tot_dir = normalize(f_vec_bci, fallback=main_dir_bci)
+                        mdot_tot = (eng_out.consumed_main_fuel_kg + eng_out.consumed_rcs_fuel_kg) / max(1e-12, dt_s)
+
+                        def _man_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                            ag = multi_body_accel_bci(r, node.primary_body_id, int(node.epoch_ns) + int(round(t * NS_PER_SECOND)), self.catalogue)
+                            if f_tot_eff <= 0.0:
+                                return ag
+                            return add(ag, scale(u_tot_dir, f_tot_eff / max(1.0, m0 - mdot_tot * t)))
+
+                        rk = propagate_numeric_adaptive(
+                            node.position_m, node.velocity_mps, 0.0, dt_s, _man_acc,
+                            rtol=1e-10, atol_pos=1e-5, atol_vel=1e-8,
+                        )
+                        if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                            raise RuntimeError(f"manual_prop_failed:{sid}:{rk.reason}")
+                        node.position_m = rk.r
+                        node.velocity_mps = rk.v
+                        node.epoch_ns = now_ns
+                        node.fidelity = "POWERED" if f_tot_eff > 0.0 else "ACTIVE"
+                        node.cumulative_analytic_err_m = 0.0
+                        self.scheduler._apply_eng_events(node, now_ns, eng_out.events)
+                        emitted.extend(eng_out.events)
+                        actor.delivered = float(
+                            actor.pilot.throttle
+                            if (has_main and not node.engineering.thermal_tripped and f_main_eff > 0.0)
+                            else (rcs_mag if f_rcs_eff > 0.0 else 0.0)
+                        )
+                    manual_powered_ids.add(sid)
                 else:
-                    res_a = self.autonomy.advance_ship_to(sid, now_ns)
-                    emitted.extend(res_a.get("events", []))
-                actor.delivered = float(actor.pilot.throttle if actor.pilot.armed and not node.engineering.thermal_tripped else 0.0)
-            else:
-                res_a = self.autonomy.advance_ship_to(sid, now_ns)
-                emitted.extend(res_a.get("events", []))
+                    actor.delivered = 0.0
+            elif actor is not None:
+                actor.delivered = 0.0
+
+        # Advance all remaining ships & plans in lockstep with full swept collision/encounter bracketing
+        step_evs = self.autonomy.advance_universe_step(now_ns, ignore_ship_plans=manual_powered_ids)
+        if manual_powered_ids:
+            p_hits = self.scheduler.sweep_powered_pairs(start_pos, start_vel, prev_ns, now_ns, manual_powered_ids)
+            for h_ns, h_kind, ha, hb in p_hits:
+                na = self.scheduler.nodes.get(ha)
+                nb = self.scheduler.nodes.get(hb)
+                if na and nb and na.fidelity != "DESTROYED" and nb.fidelity != "DESTROYED":
+                    evs = self.scheduler.apply_pair_event(ha, hb, h_kind, h_ns)
+                    step_evs.extend(evs)
+                    for e in evs:
+                        step_evs.extend(self.autonomy._post_pair_event_cleanup(e))
+        record_scheduler_events_on_runtime(self.runtime, self.scheduler, step_evs)
+        emitted.extend(step_evs)
+
+        for sid in self.scheduler.nodes:
+            rec = self.runtime.registry.get(sid)
             if rec is not None:
                 rec.revision += 1
-
         self.sync_ship_actors_from_nodes()
         self.runtime.revision += 1
         return emitted
@@ -429,32 +516,31 @@ class CeresPersistentWorld:
         if self.runtime.lifecycle == "READY":
             self.runtime.lifecycle = "RUNNING"
         target_ns = int(target_ns)
-        if target_ns <= int(self.runtime.clock.sim_time_ns):
-            return {"ok": True, "sim_time_ns": int(self.runtime.clock.sim_time_ns), "events": []}
+        clk = self.runtime.clock
+        if target_ns <= int(clk.sim_time_ns):
+            return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
         all_events: list[dict[str, Any]] = []
         if self._has_live_60hz_work(target_ns):
             steps = 0
-            while self.runtime.clock.next_tick_boundary_ns() <= target_ns and steps < max_60hz_steps:
+            while clk.next_tick_boundary_ns() <= target_ns and steps < max_60hz_steps:
                 all_events.extend(self._step_60hz_boundary_overlay())
                 steps += 1
-            now_ns = int(self.runtime.clock.sim_time_ns)
+            now_ns = int(clk.sim_time_ns)
+            clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
             return {"ok": True, "sim_time_ns": now_ns, "steps": steps, "events": all_events}
 
         target_tick = (target_ns * 60) // NS_PER_SECOND
-        self.runtime.clock.advance_to_tick(max(self.runtime.clock.tick_index, target_tick))
-        now_ns = int(self.runtime.clock.sim_time_ns)
+        commit_tick = max(clk.tick_index, target_tick)
+        commit_ns = boundary_ns_for_tick(commit_tick)
+        if commit_ns <= int(clk.sim_time_ns):
+            clk.subtick_rem_ns = max(0, target_ns - int(clk.sim_time_ns))
+            return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
-        # Check multi-ship swept encounters if multiple un-docked active ships exist
-        free_ships = [n for n in self.scheduler.nodes.values() if n.fidelity not in ("DESTROYED", "DOCKED")]
-        has_active_plan = any(self.autonomy.active_plan_for_ship(sid) is not None for sid in self.scheduler.nodes)
-        if len(free_ships) >= 2 and not has_active_plan:
-            res_all = self.scheduler.advance_all(now_ns)
-            all_events.extend(res_all.get("events", []))
-        else:
-            for sid in sorted(self.scheduler.nodes.keys()):
-                res = self.autonomy.advance_ship_to(sid, now_ns)
-                all_events.extend(res.get("events", []))
+        all_events.extend(advance_autonomy_with_scheduled_events(self.runtime, self.autonomy, commit_ns))
+        clk.advance_to_tick(commit_tick)
+        now_ns = int(clk.sim_time_ns)
+        clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
 
         self.sync_ship_actors_from_nodes()
         for sid in self.scheduler.nodes:
@@ -465,9 +551,15 @@ class CeresPersistentWorld:
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
 
     def advance_by_seconds(self, dt_s: float) -> dict[str, Any]:
-        """Advance shared logical universe clock & all orbital/autonomous ships in lockstep."""
-        target_ns = int(self.runtime.clock.sim_time_ns) + int(round(float(dt_s) * NS_PER_SECOND))
-        return self.advance_to(target_ns, max_60hz_steps=max(60, int(round(float(dt_s) * 60.0)) + 2))
+        """Advance shared logical universe clock & all orbital/autonomous ships retaining sub-tick remainder."""
+        dt_ns = int(round(float(dt_s) * NS_PER_SECOND))
+        if dt_ns <= 0:
+            return {"ok": True, "sim_time_ns": int(self.runtime.clock.sim_time_ns), "events": []}
+        clk = self.runtime.clock
+        total_ns = dt_ns + int(clk.subtick_rem_ns)
+        target_ns = int(clk.sim_time_ns) + total_ns
+        steps_budget = max(60, (total_ns * 60) // NS_PER_SECOND + 4)
+        return self.advance_to(target_ns, max_60hz_steps=steps_budget)
 
     def close(self, *, clean_shutdown: bool = True) -> None:
         try:
@@ -510,7 +602,7 @@ def create_ceres_universe(
         owner_account_id="acc_captain",
         position_m=list(port0.position_m),
         velocity_mps=list(port0.velocity_mps),
-        frame_id="PORT:ceres_low_depot:berth_alpha",
+        frame_id="BCI:ceres",
         drive_profile="ceres_courier_ntr",
     )
     auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "HELM")

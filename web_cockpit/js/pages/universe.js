@@ -912,19 +912,20 @@ async function _runRefreshAll(forceState, seq, signal) {
     renderState();
     connectWs(activeShipId);
 
-    const apId = latestState.active_plan?.plan_id;
+    const apId = latestState?.active_plan?.plan_id;
     if (apId) await ensureActiveTrajectory(apId);
+    if (signal.aborted || seq !== sessionSeq || !latestState) return;
     if (!latestStandingOrders || (pollTickCount % 4) === 0 || forceState) await syncStandingOrders();
+    if (signal.aborted || seq !== sessionSeq || !latestState) return;
 
     if (forceState || (pollTickCount % 4) === 0) {
       const gr = await api(`/api/v2/ships/${activeShipId}/grants`, { signal });
-      if (!gr.aborted && seq === sessionSeq) {
-        if (gr.status === 200) renderGrants(gr.data);
-        else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
-      }
+      if (gr.aborted || seq !== sessionSeq || !latestState) return;
+      if (gr.status === 200) renderGrants(gr.data);
+      else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
     }
 
-    const dockSt = latestState.orbital_state?.docked_station_id;
+    const dockSt = latestState?.orbital_state?.docked_station_id;
     if (dockSt) {
       const sv = await api(`/api/v2/stations/${dockSt}/services`, { signal });
       if (!sv.aborted && seq === sessionSeq && sv.status === 200 && sv.data.stock) {

@@ -2631,6 +2631,8 @@ class ShipActor:
                     "course_arrival_mode": self.assist.course_arrival_mode,
                     "course_via_waypoints": [list(w) for w in self.assist.course_via_waypoints],
                     "course_leg_index": self.assist.course_leg_index,
+                    "transit_stage": self.assist._transit_stage,
+                    "thrust_gate_open": self.assist._thrust_gate_open,
                 },
                 "policy": {
                     "policy": self.policy.policy, "target_id": self.policy.target_id,
@@ -2816,6 +2818,8 @@ class ShipActor:
             self.assist.course_arrival_mode = str(a.get("course_arrival_mode", "RENDEZVOUS"))
             self.assist.course_via_waypoints = [tuple(float(x) for x in w) for w in a.get("course_via_waypoints", ())]
             self.assist.course_leg_index = int(a.get("course_leg_index", 0))
+            self.assist._transit_stage = str(a.get("transit_stage", ""))
+            self.assist._thrust_gate_open = bool(a.get("thrust_gate_open", False))
         if "policy" in data:
             p = data["policy"]
             self.policy.policy = p["policy"]

@@ -28,6 +28,8 @@ FORBIDDEN_PERSISTENT_COMMANDS = {
     "restart_scenario": "FORBIDDEN_IN_PERSISTENT_MODE",
     "reset": "FORBIDDEN_IN_PERSISTENT_MODE",
     "set_unlimited_rcs": "TRAINING_EXEMPTION_FORBIDDEN",
+    "assist": "AUTONOMOUS_PLAN_OR_MANUAL_REQUIRED",
+    "autopilot_legacy": "AUTONOMOUS_PLAN_OR_MANUAL_REQUIRED",
 }
 
 
@@ -72,7 +74,11 @@ class UniverseRuntime:
         self._manual_watchdogs: dict[str, dict[str, Any]] = {}
         self._pending_commands: list[dict[str, Any]] = []
         self._disconnected_sessions: set[str] = set()
+        # Ephemeral live client WS / UI subscriptions per ship_id (NEVER persisted across restart)
+        self._online_ship_sessions: dict[str, set[str]] = {}
         self.on_urgent_cut: Callable[[str, str, str], None] | None = None
+        self.on_undock: Callable[[str, str, str], dict[str, Any]] | None = None
+        self.on_seat_released: Callable[[str, str, str], None] | None = None
 
         self.clock = UniverseClock(
             sim_time_ns=0,
@@ -286,8 +292,31 @@ class UniverseRuntime:
         )
         return {"status": "accepted", "reason": "rate_updated", "rate": entry, "event_seq": ev["event_seq"]}
 
+    def set_ship_session_online(self, ship_id: str, session_id: str, online: bool) -> None:
+        sid = str(ship_id)
+        sess = str(session_id)
+        if online:
+            self._online_ship_sessions.setdefault(sid, set()).add(sess)
+        else:
+            s = self._online_ship_sessions.get(sid)
+            if s is not None:
+                s.discard(sess)
+                if not s:
+                    self._online_ship_sessions.pop(sid, None)
+
+    def is_ship_online(self, ship_id: str) -> bool:
+        sid = str(ship_id)
+        rec = self.registry.get(sid)
+        if rec is not None and isinstance(rec.actor, ShipActor):
+            if any(owner is not None for owner in rec.actor.pilot.seats.values()):
+                return True
+        return bool(self._online_ship_sessions.get(sid))
+
     def notify_disconnect(self, session: str) -> None:
-        self._disconnected_sessions.add(str(session))
+        sess = str(session)
+        self._disconnected_sessions.add(sess)
+        for sid in list(self._online_ship_sessions.keys()):
+            self.set_ship_session_online(sid, sess, False)
 
     def dispatch(self, command: dict[str, Any]) -> dict[str, Any]:
         """Authoritative command intake; urgent cuts execute immediately even when paused."""
@@ -342,6 +371,7 @@ class UniverseRuntime:
     def _apply_urgent_cut(self, rec: EntityRecord, *, session: str, principal_id: str, reason: str) -> dict[str, Any]:
         actor: ShipActor = rec.actor
         actor.pilot.latch(self.clock.tick_index, reason)
+        actor.delivered = 0.0
         actor.assist.abort(reason)
         self._manual_watchdogs.pop(rec.entity_id, None)
         if self.on_urgent_cut is not None:
@@ -389,17 +419,33 @@ class UniverseRuntime:
             if seat == "helm":
                 actor.pilot.latch(tick, "unowned")
                 self._manual_watchdogs.pop(rec.entity_id, None)
+            if self.on_seat_released is not None:
+                self.on_seat_released(rec.entity_id, seat, str(principal_id))
             rec.revision += 1
             self.revision += 1
             ev = self._record_event(kind="seat_released", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload={"seat": seat, "session": session})
             return {"status": "accepted", "reason": "released", "seat": seat, "revision": rec.revision, "event_seq": ev["event_seq"]}
 
+        if kind == "undock":
+            if actor.pilot.seats.get("helm") is not None and actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "occupied"}
+            if self.on_undock is None:
+                return {"status": "denied", "reason": "undock_unavailable"}
+            res = self.on_undock(rec.entity_id, str(principal_id), session)
+            if not res.get("ok"):
+                return {"status": "denied", "reason": str(res.get("reason", "undock_rejected"))}
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(kind="ship_undocked", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload=res)
+            return {"status": "accepted", "reason": "undocked", "revision": rec.revision, "event_seq": ev["event_seq"], **res}
+
         if kind == "arm":
             if actor.pilot.seats.get("helm") != session:
                 return {"status": "denied", "reason": "wrong_seat"}
+            raw_tr_val = command.get("translation", command.get("rcs", [0.0, 0.0, 0.0]))
             try:
                 thr = float(command.get("throttle", 0.0))
-                tr = tuple(float(x) for x in command.get("translation", [0.0, 0.0, 0.0]))
+                tr = tuple(float(x) for x in raw_tr_val)
                 rt = tuple(float(x) for x in command.get("rate", [0.0, 0.0, 0.0]))
             except (TypeError, ValueError):
                 return {"status": "denied", "reason": "invalid_control_vector"}
@@ -426,9 +472,10 @@ class UniverseRuntime:
                 return {"status": "denied", "reason": "wrong_seat"}
             if not actor.pilot.armed:
                 return {"status": "denied", "reason": "not_armed"}
+            raw_tr_val = command.get("translation", command.get("rcs", [0.0, 0.0, 0.0]))
             try:
                 raw_thr = float(command.get("throttle", 0.0))
-                raw_tr = [float(x) for x in command.get("translation", [0.0, 0.0, 0.0])]
+                raw_tr = [float(x) for x in raw_tr_val]
                 raw_rt = [float(x) for x in command.get("rate", [0.0, 0.0, 0.0])]
             except (TypeError, ValueError):
                 return {"status": "denied", "reason": "invalid_control_vector"}

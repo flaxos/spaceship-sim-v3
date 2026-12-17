@@ -476,7 +476,7 @@ class UniverseStore:
         ckpt = self.conn.execute(
             """
             SELECT * FROM checkpoints WHERE universe_id = ?
-            ORDER BY generation DESC, sim_time_ns DESC, event_highwater DESC LIMIT 1
+            ORDER BY generation DESC, sim_time_ns DESC, event_highwater DESC, rowid DESC LIMIT 1
             """,
             (str(universe_id),),
         ).fetchone()
@@ -526,6 +526,48 @@ class UniverseStore:
                         if sid not in seen_eids:
                             merged_entities.append(srec)
                     reg["entities"] = merged_entities
+            except Exception:
+                pass
+
+        # Reconcile scheduled_events from durable table whenever generation matches checkpoint
+        # (schedule_event + create_checkpoint=False updates the table without advancing revision/sim_time_ns).
+        if int(u_row["generation"]) == int(ckpt["generation"]):
+            try:
+                sev_map: dict[str, dict[str, Any]] = {}
+                for item in bundle.get("scheduled_events") or ():
+                    if isinstance(item, dict) and item.get("event_id"):
+                        sev_map[str(item["event_id"])] = dict(item)
+                for srow in self.conn.execute(
+                    """
+                    SELECT event_id, due_ns, priority, entity_id, kind, status, payload_json
+                    FROM scheduled_events
+                    WHERE universe_id = ?
+                    ORDER BY due_ns ASC, priority ASC, event_id ASC
+                    """,
+                    (str(universe_id),),
+                ):
+                    eid = str(srow["event_id"])
+                    payload_obj: dict[str, Any] = {}
+                    try:
+                        parsed = json.loads(str(srow["payload_json"] or "{}"))
+                        if isinstance(parsed, dict):
+                            payload_obj = parsed
+                    except Exception:
+                        payload_obj = {}
+                    sev_map[eid] = {
+                        "event_id": eid,
+                        "due_ns": int(srow["due_ns"]),
+                        "priority": int(srow["priority"]),
+                        "entity_id": srow["entity_id"],
+                        "kind": str(srow["kind"]),
+                        "status": str(srow["status"]),
+                        "payload": payload_obj,
+                    }
+                if sev_map:
+                    bundle["scheduled_events"] = sorted(
+                        sev_map.values(),
+                        key=lambda e: (int(e["due_ns"]), int(e["priority"]), str(e.get("entity_id") or ""), str(e["event_id"])),
+                    )
             except Exception:
                 pass
 
