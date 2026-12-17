@@ -44,6 +44,32 @@ func _run() -> void:
 		"rcs_fuel_kg": 119.2,
 		"temp_k": 388.0,
 		"docked_station_id": "",
+		"catalogue": {
+			"loaded": true,
+			"version": "pu-sol-ceres-v1",
+			"hash": "pu07_gpu_capture",
+			"bodies": {
+				"ceres": {"body_id": "ceres", "name": "1 Ceres", "gm_m3_s2": 62.62905e9, "radius_m": 469730.0},
+			},
+			"stations": {
+				"ceres_low_depot": {
+					"station_id": "ceres_low_depot",
+					"name": "Ceres Low Depot",
+					"parent_body_id": "ceres",
+					"public_visible": true,
+					"elements": {"a_m": 700000.0, "e": 0.0, "m0_rad": 0.0},
+					"ports": [{"berth_id": "berth_alpha"}, {"berth_id": "berth_beta"}],
+				},
+				"ceres_high_depot": {
+					"station_id": "ceres_high_depot",
+					"name": "Ceres High Depot",
+					"parent_body_id": "ceres",
+					"public_visible": true,
+					"elements": {"a_m": 1000000.0, "e": 0.0, "m0_rad": deg_to_rad(38.9426)},
+					"ports": [{"berth_id": "berth_alpha"}, {"berth_id": "berth_beta"}],
+				},
+			},
+		},
 		"trajectory_samples": samples,
 		"candidates": [
 			{"plan_id": "p_fast", "candidate_hash": "h1", "profile_name": "FAST", "tof_s": 7120.0, "total_dv_mps": 66.8, "estimated_propellant_kg": 38.5},

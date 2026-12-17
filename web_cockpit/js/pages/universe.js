@@ -1,9 +1,4 @@
-// Persistent Universe Web Station (/universe) — REST /api/v2 + RFC-6455 /ws/v2/stream (PU-07)
-
-const CERES_R_M = 469_730.0;
-const LOW_R_M = 700_000.0;
-const HIGH_R_M = 1_000_000.0;
-const CERES_GM = 62.62905e9;
+// Persistent Universe Web Station (/universe) — REST /api/v2 + RFC-6455 /ws/v2/stream (PU-07/PU-08)
 
 const STORAGE_TOKEN_KEY = "pu_ceres_bearer_token";
 const STORAGE_ADMIN_KEY = "pu_ceres_admin_token";
@@ -70,6 +65,103 @@ let latestLifecycle = "";
 let pollTickCount = 0;
 let lastEventSig = "";
 let lastCandSig = "";
+let catalogueHash = "";
+let catalogueVersion = "";
+let catalogueLoaded = false;
+let catalogueBodies = {};
+let catalogueStations = {};
+let stationServicesById = {};
+let lastDestListSig = "";
+let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001 };
+
+function framePrimaryBodyId(frameStr) {
+  const parts = String(frameStr || "BCI:ceres").split(":");
+  return parts.length >= 2 && parts[1] ? parts[1] : "ceres";
+}
+
+function solveKeplerElliptic(meanAnom, ecc) {
+  let m = meanAnom % (2 * Math.PI);
+  if (m > Math.PI) m -= 2 * Math.PI;
+  if (m < -Math.PI) m += 2 * Math.PI;
+  if (ecc < 1e-12 || Math.abs(m) < 1e-12) return m;
+  let E = m + ecc * Math.sin(m) + 0.5 * ecc * ecc * Math.sin(2 * m);
+  for (let i = 0; i < 16; i += 1) {
+    const f = E - ecc * Math.sin(E) - m;
+    const fp = 1 - ecc * Math.cos(E);
+    const step = f / Math.max(1e-9, fp);
+    E -= step;
+    if (Math.abs(step) < 1e-10) break;
+  }
+  return E;
+}
+
+function stationOrbitPos2d(st, mu, simS) {
+  const el = st?.elements || {};
+  const aM = Number(el.a_m || 0);
+  if (aM <= 0 || mu <= 0) return [0, 0];
+  const ecc = Math.max(0, Math.min(0.99, Number(el.e || 0)));
+  const inc = Number(el.i_rad || 0);
+  const raan = Number(el.raan_rad || 0);
+  const argp = Number(el.argp_rad || 0);
+  const m0 = Number(el.m0_rad || 0);
+  const epS = Number(el.epoch_ns || 0) / 1e9;
+  const n = Math.sqrt(mu / (aM ** 3));
+  const m = m0 + n * (simS - epS);
+  const E = solveKeplerElliptic(m, ecc);
+  const xp = aM * (Math.cos(E) - ecc);
+  const yp = aM * Math.sqrt(Math.max(0, 1 - ecc * ecc)) * Math.sin(E);
+  const cO = Math.cos(raan);
+  const sO = Math.sin(raan);
+  const co = Math.cos(argp);
+  const so = Math.sin(argp);
+  const ci = Math.cos(inc);
+  const p1 = cO * co - sO * so * ci;
+  const p2 = sO * co + cO * so * ci;
+  const q1 = -cO * so - sO * co * ci;
+  const q2 = -sO * so + cO * co * ci;
+  return [p1 * xp + q1 * yp, p2 * xp + q2 * yp];
+}
+
+function resolveStationPose2d(st, mu, simS) {
+  const srvPose = latestState?.station_poses?.[st.station_id]?.position_m;
+  if (Array.isArray(srvPose) && srvPose.length >= 2) {
+    return [Number(srvPose[0]), Number(srvPose[1]), true];
+  }
+  const [kx, ky] = stationOrbitPos2d(st, mu, simS);
+  return [kx, ky, false];
+}
+
+async function ensureCatalogueLoaded(expectedHash, signal) {
+  if (!expectedHash) return;
+  if (catalogueLoaded && catalogueHash === expectedHash) return;
+  const bodies = {};
+  const stations = {};
+  let page = 0;
+  let ver = "";
+  let resHash = expectedHash;
+  while (page < 128) {
+    const res = await api(`/api/v2/catalogue/bodies?page=${page}`, { signal });
+    if (res.aborted || res.status !== 200 || !res.data) return;
+    ver = String(res.data.version || ver);
+    resHash = String(res.data.catalogue_hash || resHash);
+    for (const item of (res.data.items || [])) {
+      if (item.item_kind === "BODY" && item.body_id) {
+        bodies[item.body_id] = item;
+      } else if (item.item_kind === "STATION" && item.station_id) {
+        stations[item.station_id] = item;
+      }
+    }
+    if (!res.data.has_more) break;
+    page += 1;
+  }
+  catalogueBodies = bodies;
+  catalogueStations = stations;
+  catalogueVersion = ver;
+  catalogueHash = resHash;
+  catalogueLoaded = true;
+  lastDestListSig = "";
+  syncDestinationSelectors();
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -279,6 +371,158 @@ function setupCanvasHiDpi(canvas) {
   return { ctx, W: cssW, H: cssH };
 }
 
+function syncBerthOptions(preferredBerth = "") {
+  const destSel = $("puDestSelect");
+  const berthSel = $("puBerthSelect");
+  if (!destSel || !berthSel) return;
+  const st = catalogueStations[destSel.value];
+  const ports = Array.isArray(st?.ports) ? st.ports : [];
+  const prev = preferredBerth || berthSel.value;
+  berthSel.replaceChildren(
+    ...ports.map((p) => mkEl("option", { value: p.berth_id, textContent: p.berth_id }))
+  );
+  if (prev && ports.some((p) => p.berth_id === prev)) {
+    berthSel.value = prev;
+  } else if (ports.length) {
+    berthSel.value = ports[0].berth_id;
+  }
+  berthSel.disabled = ports.length === 0;
+}
+
+function updateCrossBodyNoticeAndReadout() {
+  const destSel = $("puDestSelect");
+  const berthSel = $("puBerthSelect");
+  const notice = $("puCrossBodyNotice");
+  const planBtn = $("puPlanBtn");
+  const readout = $("puDestPoseReadout");
+  if (!destSel) return;
+  const st = catalogueStations[destSel.value];
+  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
+  const crossBody = Boolean(st && st.parent_body_id !== shipBody);
+  if (notice) {
+    if (crossBody) {
+      notice.hidden = false;
+      notice.textContent = `Cross-body flights unavailable until PU-09 (ship orbits ${shipBody.toUpperCase()}; ${st.name} orbits ${String(st.parent_body_id || "").toUpperCase()}).`;
+    } else {
+      notice.hidden = true;
+      notice.textContent = "";
+    }
+  }
+  if (planBtn) {
+    planBtn.disabled = !st || crossBody;
+  }
+  if (readout) {
+    if (!st) {
+      readout.textContent = catalogueLoaded ? "" : "Loading paged celestial catalogue…";
+    } else {
+      const pBody = catalogueBodies[st.parent_body_id] || {};
+      const mu = Number(pBody.gm_m3_s2 || 0);
+      const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
+      const [px, py, isSrv] = resolveStationPose2d(st, mu, simS);
+      const berth = berthSel?.value || (st.ports?.[0]?.berth_id || "");
+      const aKm = Number(st.elements?.a_m || 0) / 1000;
+      const rKm = Math.hypot(px, py) / 1000;
+      const srvPort = latestState?.station_poses?.[st.station_id]?.ports?.[berth];
+      const portTxt = Array.isArray(srvPort) ? ` · Port [${(srvPort[0] / 1000).toFixed(2)}, ${(srvPort[1] / 1000).toFixed(2)}] km` : "";
+      readout.textContent =
+        `TARGET ${st.station_id}:${berth} · ${st.parent_body_id.toUpperCase()} · a=${aKm.toFixed(1)} km · Pos ${rKm.toFixed(2)} km ` +
+        `(${(px / 1000).toFixed(2)}, ${(py / 1000).toFixed(2)} km${isSrv ? " [SERVER POSE]" : ""})${portTxt}`;
+    }
+  }
+  renderStationServicesSummary();
+}
+
+function renderStationServicesSummary() {
+  const box = $("puStationStock");
+  if (!box) return;
+  const dockSt = latestState?.orbital_state?.docked_station_id || "";
+  const destId = $("puDestSelect")?.value || "";
+  const berthId = $("puBerthSelect")?.value || "";
+  const dockSvc = dockSt ? stationServicesById[dockSt] : null;
+  const destSvc = destId ? stationServicesById[destId] : null;
+  const parts = [];
+  if (dockSt) {
+    if (dockSvc?.stock) {
+      const s = dockSvc.stock;
+      parts.push(`DOCKED ${dockSt.toUpperCase()}: Fuel ${Number(s.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(s.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(s.repair_units || 0).toFixed(1)}`);
+    } else {
+      parts.push(`DOCKED ${dockSt.toUpperCase()}: loading services…`);
+    }
+  }
+  if (destId && destId !== dockSt) {
+    if (destSvc?.stock) {
+      const ds = destSvc.stock;
+      parts.push(`SELECTED ${destId.toUpperCase()} (${berthId}): Fuel ${Number(ds.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(ds.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(ds.repair_units || 0).toFixed(1)}`);
+    } else if (catalogueLoaded) {
+      parts.push(`SELECTED ${destId.toUpperCase()} (${berthId}): fetching station services…`);
+    }
+  }
+  if (!parts.length) {
+    box.textContent = "In orbit — select a station from the catalogue to inspect finite service stocks; dock to refuel or repair.";
+  } else {
+    box.textContent = parts.join("  |  ");
+  }
+}
+
+async function fetchServicesForStation(stationId, signal) {
+  if (!stationId || !token) return;
+  const res = await api(`/api/v2/stations/${encodeURIComponent(stationId)}/services`, { signal });
+  if (res.aborted) return;
+  if (res.status === 200 && res.data?.stock) {
+    stationServicesById[stationId] = res.data;
+    renderStationServicesSummary();
+  }
+}
+
+function syncDestinationSelectors() {
+  const destSel = $("puDestSelect");
+  const berthSel = $("puBerthSelect");
+  if (!destSel || !berthSel) return;
+  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
+  const dockId = latestState?.orbital_state?.docked_station_id || "";
+  const allPublic = Object.values(catalogueStations).filter((s) => s.public_visible !== false);
+  const localSts = allPublic.filter((s) => s.parent_body_id === shipBody).sort((a, b) => a.station_id.localeCompare(b.station_id));
+  const remoteSts = allPublic.filter((s) => s.parent_body_id !== shipBody).sort((a, b) => a.station_id.localeCompare(b.station_id));
+  const sig = `${catalogueHash}|${shipBody}|${localSts.map((s) => s.station_id).join(",")}|${remoteSts.map((s) => s.station_id).join(",")}`;
+  if (sig !== lastDestListSig) {
+    lastDestListSig = sig;
+    const prevDest = destSel.value;
+    const prevBerth = berthSel.value;
+    const nodes = [];
+    if (localSts.length) {
+      nodes.push(mkEl("optgroup", { label: `Local Orbit — ${shipBody.toUpperCase()}` },
+        ...localSts.map((s) => mkEl("option", {
+          value: s.station_id,
+          textContent: `${s.name} (${(Number(s.elements?.a_m || 0) / 1000).toFixed(0)} km)`,
+        }))
+      ));
+    }
+    if (remoteSts.length) {
+      nodes.push(mkEl("optgroup", { label: "Remote Sol Bodies (PU-09 Cross-Body Unavailable)" },
+        ...remoteSts.map((s) => mkEl("option", {
+          value: s.station_id,
+          textContent: `[PU-09] ${s.name} (${String(s.parent_body_id || "").toUpperCase()})`,
+        }))
+      ));
+    }
+    destSel.replaceChildren(...nodes);
+    if (prevDest && catalogueStations[prevDest]) {
+      destSel.value = prevDest;
+      syncBerthOptions(prevBerth);
+    } else if (localSts.length) {
+      const alt = localSts.find((s) => s.station_id !== dockId) || localSts[0];
+      destSel.value = alt.station_id;
+      syncBerthOptions("");
+    } else if (remoteSts.length) {
+      destSel.value = remoteSts[0].station_id;
+      syncBerthOptions("");
+    }
+  } else {
+    syncBerthOptions();
+  }
+  updateCrossBodyNoticeAndReadout();
+}
+
 function drawCeresMap() {
   const canvas = $("ceresCanvas");
   const { ctx, W, H } = setupCanvasHiDpi(canvas);
@@ -286,12 +530,33 @@ function drawCeresMap() {
 
   const cx = W * 0.5;
   const cy = H * 0.5;
-  const scale = (Math.min(W, H) * 0.42) / 1_150_000.0;
+  const primaryBodyId = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
+  const body = catalogueBodies[primaryBodyId] || null;
+  const bodyRadiusM = body ? Number(body.radius_m || 0) : 0;
+  const bodyGm = body ? Number(body.gm_m3_s2 || 0) : 0;
+  const bodyName = (body?.name || primaryBodyId || "SOL").toUpperCase();
+
+  const localStations = Object.values(catalogueStations)
+    .filter((s) => s.public_visible !== false && s.parent_body_id === primaryBodyId)
+    .sort((a, b) => a.station_id.localeCompare(b.station_id));
+
+  let extentM = Math.max(bodyRadiusM * 1.8, 1);
+  for (const s of localStations) {
+    const el = s.elements || {};
+    extentM = Math.max(extentM, Number(el.a_m || 0) * (1 + Number(el.e || 0)));
+  }
+  const orb = latestState?.orbital_state;
+  const rShip = orb && Array.isArray(orb.position_m) ? Math.hypot(orb.position_m[0], orb.position_m[1]) : 0;
+  if (rShip > 0) extentM = Math.max(extentM, rShip);
+  if (extentM <= 10) extentM = 1_150_000.0;
+
+  const scale = (Math.min(W, H) * 0.41) / (extentM * 1.12);
+  currentMapGeometry = { primaryBodyId, bodyRadiusM, bodyGm, bodyName, scale };
 
   // Polar reference axes
   ctx.strokeStyle = "rgba(114, 212, 232, 0.12)";
   ctx.lineWidth = 1;
-  const maxR = HIGH_R_M * scale * 1.08;
+  const maxR = extentM * scale * 1.06;
   ctx.beginPath();
   ctx.moveTo(cx - maxR, cy);
   ctx.lineTo(cx + maxR, cy);
@@ -299,70 +564,101 @@ function drawCeresMap() {
   ctx.lineTo(cx, cy + maxR);
   ctx.stroke();
 
-  // Concentric depot orbital tracks
-  ctx.strokeStyle = "rgba(98, 245, 168, 0.30)";
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(cx, cy, LOW_R_M * scale, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = "rgba(255, 184, 77, 0.30)";
-  ctx.beginPath();
-  ctx.arc(cx, cy, HIGH_R_M * scale, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Dawn Ceres body (469.73 km)
-  const rCeres = CERES_R_M * scale;
-  const grad = ctx.createRadialGradient(cx - rCeres * 0.3, cy - rCeres * 0.3, rCeres * 0.1, cx, cy, rCeres);
-  grad.addColorStop(0, "#7f8c9b");
-  grad.addColorStop(0.7, "#3a4554");
-  grad.addColorStop(1, "#18202c");
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, rCeres, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "rgba(180, 210, 235, 0.55)";
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  ctx.fillStyle = "#eef4ff";
-  ctx.font = "bold 12px monospace";
-  ctx.textAlign = "center";
-  ctx.fillText("1 CERES", cx, cy - 3);
-  ctx.fillStyle = "#9ab6d1";
-  ctx.font = "11px monospace";
-  ctx.fillText("R = 469.7 km", cx, cy + 12);
-
-  // Orbit labels placed cleanly at 6 o'clock so they never collide with B1 or depots at 0 deg
-  ctx.textAlign = "center";
-  ctx.fillStyle = "rgba(98, 245, 168, 0.88)";
-  ctx.fillText("LOW · 700 km", cx, cy + LOW_R_M * scale - 6);
-  ctx.fillStyle = "rgba(255, 184, 77, 0.90)";
-  ctx.fillText("HIGH · 1,000 km", cx, cy + HIGH_R_M * scale + 14);
-  ctx.textAlign = "left";
-
-  // Moving orbital depots
+  const palette = ["#62f5a8", "#ffb84d", "#4fe3ff", "#d49eff"];
+  const selectedDestId = $("puDestSelect")?.value || "";
   const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
-  const depots = [
-    { id: "ceres_low_depot", name: "LOW DEPOT", r: LOW_R_M, m0: 0, color: "#62f5a8" },
-    { id: "ceres_high_depot", name: "HIGH DEPOT", r: HIGH_R_M, m0: (38.9426 * Math.PI) / 180, color: "#ffb84d" },
-  ];
-  for (const d of depots) {
-    const n = Math.sqrt(CERES_GM / (d.r ** 3));
-    const ang = d.m0 + n * simS;
-    const px = cx + Math.cos(ang) * d.r * scale;
-    const py = cy - Math.sin(ang) * d.r * scale;
-    ctx.fillStyle = d.color;
-    ctx.fillRect(px - 5, py - 5, 10, 10);
-    ctx.strokeStyle = d.color;
-    ctx.globalAlpha = 0.45;
+
+  // Dynamic orbital ellipses/tracks from paged catalogue elements
+  localStations.forEach((st, idx) => {
+    const el = st.elements || {};
+    const aM = Number(el.a_m || 0);
+    if (aM <= 0) return;
+    const ecc = Math.max(0, Math.min(0.99, Number(el.e || 0)));
+    const inc = Number(el.i_rad || 0);
+    const raan = Number(el.raan_rad || 0);
+    const argp = Number(el.argp_rad || 0);
+    const cO = Math.cos(raan);
+    const sO = Math.sin(raan);
+    const co = Math.cos(argp);
+    const so = Math.sin(argp);
+    const ci = Math.cos(inc);
+    const p1 = cO * co - sO * so * ci;
+    const p2 = sO * co + cO * so * ci;
+    const q1 = -cO * so - sO * co * ci;
+    const q2 = -sO * so + cO * co * ci;
+    const sq = Math.sqrt(Math.max(0, 1 - ecc * ecc));
+    const col = palette[idx % palette.length];
+    const isSel = st.station_id === selectedDestId;
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = isSel ? 0.72 : 0.30;
+    ctx.lineWidth = isSel ? 2.1 : 1.3;
     ctx.beginPath();
-    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    const steps = 72;
+    for (let k = 0; k <= steps; k += 1) {
+      const E = (k / steps) * 2 * Math.PI;
+      const xp = aM * (Math.cos(E) - ecc);
+      const yp = aM * sq * Math.sin(E);
+      const px = cx + (p1 * xp + q1 * yp) * scale;
+      const py = cy - (p2 * xp + q2 * yp) * scale;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1.0;
+  });
+
+  // Central primary body from catalogue
+  if (bodyRadiusM > 0) {
+    const rPx = Math.max(8, bodyRadiusM * scale);
+    const grad = ctx.createRadialGradient(cx - rPx * 0.3, cy - rPx * 0.3, rPx * 0.1, cx, cy, rPx);
+    grad.addColorStop(0, "#7f8c9b");
+    grad.addColorStop(0.7, "#3a4554");
+    grad.addColorStop(1, "#18202c");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(180, 210, 235, 0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = "#eef4ff";
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(bodyName, cx, cy - 3);
+    ctx.fillStyle = "#9ab6d1";
+    ctx.font = "11px monospace";
+    ctx.fillText(`R = ${(bodyRadiusM / 1000).toFixed(1)} km`, cx, cy + 12);
+    ctx.textAlign = "left";
+  } else if (!localStations.length) {
+    ctx.fillStyle = "#8de4dd";
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("LOADING CATALOGUE…", cx, cy);
+    ctx.textAlign = "left";
+  }
+
+
+
+  // Moving stations positioned by authoritative server pose or catalogue Kepler orbit
+  localStations.forEach((st, idx) => {
+    const col = palette[idx % palette.length];
+    const isSel = st.station_id === selectedDestId;
+    const [sxM, syM] = resolveStationPose2d(st, bodyGm, simS);
+    const px = cx + sxM * scale;
+    const py = cy - syM * scale;
+    const half = isSel ? 6 : 5;
+    ctx.fillStyle = col;
+    ctx.fillRect(px - half, py - half, half * 2, half * 2);
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = isSel ? 0.92 : 0.45;
+    ctx.lineWidth = isSel ? 1.8 : 1.2;
+    ctx.beginPath();
+    ctx.arc(px, py, isSel ? 11 : 9, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1.0;
     ctx.font = "bold 11px monospace";
-    ctx.fillText(d.name, px + 11, py + 4);
-  }
+    ctx.fillText(String(st.name || st.station_id).toUpperCase(), px + 11, py + 4);
+  });
 
   // Active or selected trajectory arc with B1/B2 burn nodes
   const samples = (selectedCandidate?.trajectory_samples?.length ? selectedCandidate.trajectory_samples : activeTrajSamples) || [];
@@ -395,10 +691,8 @@ function drawCeresMap() {
   }
 
   // Player ship position, current altitude circle & velocity vector
-  const orb = latestState?.orbital_state;
   if (orb && Array.isArray(orb.position_m)) {
-    const rShip = Math.hypot(orb.position_m[0], orb.position_m[1]);
-    if (rShip > CERES_R_M) {
+    if (rShip > bodyRadiusM) {
       ctx.strokeStyle = "rgba(79, 227, 255, 0.18)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -471,35 +765,45 @@ function renderGrants(data) {
   if (!box || !listEl || !acctSel) return;
   if (!data?.can_manage) {
     box.hidden = true;
+    listEl.dataset.sig = "";
+    acctSel.dataset.sig = "";
     return;
   }
   box.hidden = false;
   const grants = Array.isArray(data.grants) ? data.grants : [];
-  listEl.replaceChildren(...(grants.length
-    ? grants.map((g) => mkEl("span", { className: "pill mono" },
-        `${g.account_id} (${g.role}) `,
-        g.role === "OWNER" ? "" : mkEl("button", {
-          type: "button",
-          className: "btn danger",
-          style: "padding:1px 6px;font-size:10px;min-block-size:24px;",
-          "aria-label": `Revoke grant for ${g.account_id}`,
-          textContent: "×",
-          onClick: async () => {
-            const res = await api(`/api/v2/ships/${activeShipId}/grants/${encodeURIComponent(g.grant_id)}`, { method: "DELETE" });
-            setStatusMsg(res.status === 200 ? `Revoked ${g.account_id}` : `Revoke failed (${res.status})`, res.status !== 200);
-            await refreshAll({ forceState: true });
-          },
-        })
-      ))
-    : [mkEl("span", { className: "pill muted", textContent: "OWNER ONLY" })]
-  ));
+  const gSig = `${activeShipId}|${grants.map((g) => `${g.grant_id || ""}:${g.account_id}:${g.role}`).join(",")}`;
+  if (listEl.dataset.sig !== gSig) {
+    listEl.dataset.sig = gSig;
+    listEl.replaceChildren(...(grants.length
+      ? grants.map((g) => mkEl("span", { className: "pill mono" },
+          `${g.account_id} (${g.role}) `,
+          g.role === "OWNER" ? "" : mkEl("button", {
+            type: "button",
+            className: "btn danger",
+            style: "padding:1px 6px;font-size:10px;min-block-size:24px;",
+            "aria-label": `Revoke grant for ${g.account_id}`,
+            textContent: "×",
+            onClick: async () => {
+              const res = await api(`/api/v2/ships/${activeShipId}/grants/${encodeURIComponent(g.grant_id)}`, { method: "DELETE" });
+              setStatusMsg(res.status === 200 ? `Revoked ${g.account_id}` : `Revoke failed (${res.status})`, res.status !== 200);
+              await refreshAll({ forceState: true });
+            },
+          })
+        ))
+      : [mkEl("span", { className: "pill muted", textContent: "OWNER ONLY" })]
+    ));
+  }
   const members = Array.isArray(data.members) ? data.members : [];
-  const prevVal = acctSel.value;
-  acctSel.replaceChildren(...members.map((m) =>
-    mkEl("option", { value: m.account_id, textContent: `${m.display_name || m.account_id} (${m.account_id})` })
-  ));
-  if (prevVal && [...acctSel.options].some((o) => o.value === prevVal)) {
-    acctSel.value = prevVal;
+  const memSig = `${activeShipId}|${members.map((m) => `${m.account_id}:${m.display_name || ""}`).join(",")}`;
+  if (acctSel.dataset.sig !== memSig) {
+    acctSel.dataset.sig = memSig;
+    const prevVal = acctSel.value;
+    acctSel.replaceChildren(...members.map((m) =>
+      mkEl("option", { value: m.account_id, textContent: `${m.display_name || m.account_id} (${m.account_id})` })
+    ));
+    if (prevVal && [...acctSel.options].some((o) => o.value === prevVal)) {
+      acctSel.value = prevVal;
+    }
   }
 }
 
@@ -514,17 +818,26 @@ function renderState() {
   const abs = latestState.absence_summary || {};
   const ap = latestState.active_plan;
 
+  const primaryBodyId = framePrimaryBodyId(orb.frame_id || latestState.frame?.id || "BCI:ceres");
+  const bodySpec = catalogueBodies[primaryBodyId] || null;
+  const bodyRadiusM = bodySpec ? Number(bodySpec.radius_m || 0) : 0;
+  const bodyGm = bodySpec ? Number(bodySpec.gm_m3_s2 || 0) : 0;
+  const mapTitle = $("puMapTitle");
+  if (mapTitle && bodySpec) {
+    mapTitle.textContent = `${String(bodySpec.name || primaryBodyId).toUpperCase()} ORBITAL MAP (${catalogueVersion || "CATALOGUE"})`;
+  }
+
   const rMag = orb.position_m ? Math.hypot(...orb.position_m) : 0;
   const vMag = orb.velocity_mps ? Math.hypot(...orb.velocity_mps) : 0;
-  const altKm = Math.max(0, (rMag - CERES_R_M) / 1000);
-  const periodMin = rMag > CERES_R_M ? ((2 * Math.PI * Math.sqrt((rMag ** 3) / CERES_GM)) / 60) : 0;
+  const altKm = bodyRadiusM > 0 ? Math.max(0, (rMag - bodyRadiusM) / 1000) : null;
+  const periodMin = (bodyGm > 0 && rMag > bodyRadiusM) ? ((2 * Math.PI * Math.sqrt((rMag ** 3) / bodyGm)) / 60) : null;
 
   const planStatus = String(ap?.status || abs.plan_status || "IDLE").toUpperCase();
   const planPhase = String(ap?.progress?.phase || abs.plan_phase || (orb.docked_station_id ? "DOCKED" : "IN_ORBIT")).toUpperCase();
 
   $("puAbsenceHeadline").textContent =
     `SHIP ${String(latestState.ship_id || "").toUpperCase()} · MODE ${orb.fidelity || "ACTIVE"} · PLAN ${planStatus} (${planPhase})` +
-    (orb.docked_station_id ? ` · DOCKED AT ${orb.docked_station_id.toUpperCase()}` : ` · ALT ${altKm.toFixed(1)} km`);
+    (orb.docked_station_id ? ` · DOCKED AT ${orb.docked_station_id.toUpperCase()}` : (altKm != null ? ` · ALT ${altKm.toFixed(1)} km` : ""));
   $("puAbsenceStats").textContent =
     `IMPULSE ${(abs.delivered_impulse_n_s || 0).toFixed(0)} N·s · FUEL USED ${(abs.consumed_propellant_kg || 0).toFixed(1)} kg` +
     (abs.eta_s != null ? ` · ETA ${fmtTime(abs.eta_s)}` : "");
@@ -555,21 +868,25 @@ function renderState() {
   $("puRcsBtn").disabled = !dockId;
   $("puRepairBtn").disabled = !dockId;
 
-  // Smart destination auto-flip on arrival at a depot
+  // Smart destination auto-flip only on dock arrival transition among same-body catalogue stations
   if (dockId && dockId !== lastAutoDockId) {
     lastAutoDockId = dockId;
-    if (dockId === "ceres_low_depot") $("puDestSelect").value = "ceres_high_depot";
-    else if (dockId === "ceres_high_depot") $("puDestSelect").value = "ceres_low_depot";
+    const alt = Object.values(catalogueStations).find((s) => s.public_visible !== false && s.parent_body_id === primaryBodyId && s.station_id !== dockId);
+    if (alt) {
+      $("puDestSelect").value = alt.station_id;
+      syncBerthOptions("");
+    }
   } else if (!dockId) {
     lastAutoDockId = "";
   }
+  syncDestinationSelectors();
 
   renderSeats(latestState.seat_owners || {});
 
   const kvs = [
     ["SHIP / MODE", `${latestState.ship_id} · ${orb.fidelity || "?"}`, "teal"],
-    ["ORBITAL RADIUS", `${(rMag / 1000).toFixed(2)} km (ALT ${altKm.toFixed(1)} km)`, "teal"],
-    ["SPEED / PERIOD", `${vMag.toFixed(1)} m/s · T ${periodMin.toFixed(0)}m`, "amber"],
+    ["ORBITAL RADIUS", `${(rMag / 1000).toFixed(2)} km (${altKm != null ? `ALT ${altKm.toFixed(1)} km` : "ALT --"})`, "teal"],
+    ["SPEED / PERIOD", `${vMag.toFixed(1)} m/s · ${periodMin != null ? `T ${periodMin.toFixed(0)}m` : "T --"}`, "amber"],
     ["MAIN FUEL", `${Number(eng.main_fuel_kg ?? latestState.main_fuel_kg ?? 0).toFixed(1)} / ${Number(eng.main_fuel_cap_kg ?? 1200).toFixed(0)} kg`, "green"],
     ["RCS FUEL (FINITE)", `${Number(eng.rcs_fuel_kg ?? latestState.rcs_fuel_kg ?? 0).toFixed(1)} kg`, "teal"],
     ["DRIVE TEMP", `${Number(eng.temp_k ?? latestState.drive_temp_k ?? 300).toFixed(1)} K`, Number(eng.temp_k || 300) > 780 ? "danger" : "teal"],
@@ -862,6 +1179,8 @@ async function _runRefreshAll(forceState, seq, signal) {
     $("puPrincipalPill").className = "pill green mono";
     $("puPrincipalPill").hidden = false;
     refreshAdminCapPill();
+    await ensureCatalogueLoaded(uni.data.catalogue_hash, signal);
+    if (signal.aborted || seq !== sessionSeq) return;
   }
 
   // 2. Discover visible ships for this account
@@ -912,6 +1231,18 @@ async function _runRefreshAll(forceState, seq, signal) {
     renderState();
     connectWs(activeShipId);
 
+    const dockSt = latestState?.orbital_state?.docked_station_id;
+    const selDest = $("puDestSelect")?.value || "";
+    if (dockSt) {
+      await fetchServicesForStation(dockSt, signal);
+      if (signal.aborted || seq !== sessionSeq) return;
+    }
+    if (selDest && selDest !== dockSt) {
+      await fetchServicesForStation(selDest, signal);
+      if (signal.aborted || seq !== sessionSeq) return;
+    }
+    renderStationServicesSummary();
+
     const apId = latestState?.active_plan?.plan_id;
     if (apId) await ensureActiveTrajectory(apId);
     if (signal.aborted || seq !== sessionSeq || !latestState) return;
@@ -923,17 +1254,6 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (gr.aborted || seq !== sessionSeq || !latestState) return;
       if (gr.status === 200) renderGrants(gr.data);
       else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
-    }
-
-    const dockSt = latestState?.orbital_state?.docked_station_id;
-    if (dockSt) {
-      const sv = await api(`/api/v2/stations/${dockSt}/services`, { signal });
-      if (!sv.aborted && seq === sessionSeq && sv.status === 200 && sv.data.stock) {
-        const s = sv.data.stock;
-        $("puStationStock").textContent = `${dockSt.toUpperCase()} STOCK: Main Fuel ${s.main_fuel_kg.toFixed(1)} kg · RCS ${s.rcs_fuel_kg.toFixed(1)} kg · Repair Parts ${s.repair_units.toFixed(1)}`;
-      }
-    } else {
-      $("puStationStock").textContent = "In orbit — dock at Ceres Low Depot (700 km) or High Depot (1,000 km) for finite station services.";
     }
   } else if (st.status === 404) {
     if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
@@ -968,6 +1288,13 @@ async function startSession() {
   latestRev = -1;
   lastEventSig = "";
   lastCandSig = "";
+  catalogueHash = "";
+  catalogueVersion = "";
+  catalogueLoaded = false;
+  catalogueBodies = {};
+  catalogueStations = {};
+  stationServicesById = {};
+  lastDestListSig = "";
   candidates = [];
   selectedCandidate = null;
   activeTrajPlanId = "";
@@ -1095,17 +1422,38 @@ $("ceresCanvas").addEventListener("mousemove", (ev) => {
   const my = ev.clientY - rect.top;
   const cx = rect.width * 0.5;
   const cy = rect.height * 0.5;
-  const scale = (Math.min(rect.width, rect.height) * 0.42) / 1_150_000.0;
+  const { bodyRadiusM, bodyGm, bodyName, scale } = currentMapGeometry;
+  if (!scale || !bodyGm || !bodyRadiusM) {
+    $("puHoverReadout").textContent = "Waiting for body catalogue parameters…";
+    return;
+  }
   const rM = Math.hypot(mx - cx, my - cy) / scale;
-  if (rM < CERES_R_M) {
-    $("puHoverReadout").textContent = `1 Ceres interior (R = ${(rM / 1000).toFixed(0)} km < 469.7 km)`;
+  if (rM < bodyRadiusM) {
+    $("puHoverReadout").textContent = `${bodyName} interior (R = ${(rM / 1000).toFixed(1)} km < ${(bodyRadiusM / 1000).toFixed(1)} km)`;
   } else {
-    const altKm = (rM - CERES_R_M) / 1000;
-    const vCirc = Math.sqrt(CERES_GM / rM);
-    const tMin = (2 * Math.PI * Math.sqrt((rM ** 3) / CERES_GM)) / 60;
-    $("puHoverReadout").textContent = `Cursor: R ${(rM / 1000).toFixed(0)} km · ALT ${altKm.toFixed(0)} km · V_circ ${vCirc.toFixed(1)} m/s · T ${tMin.toFixed(0)}m`;
+    const altKm = (rM - bodyRadiusM) / 1000;
+    const vCirc = Math.sqrt(bodyGm / rM);
+    const tMin = (2 * Math.PI * Math.sqrt((rM ** 3) / bodyGm)) / 60;
+    $("puHoverReadout").textContent = `Cursor: R ${(rM / 1000).toFixed(1)} km · ALT ${altKm.toFixed(1)} km · V_circ ${vCirc.toFixed(1)} m/s · T ${tMin.toFixed(0)}m`;
   }
 });
+
+if ($("puDestSelect")) {
+  $("puDestSelect").addEventListener("change", async () => {
+    syncBerthOptions("");
+    updateCrossBodyNoticeAndReadout();
+    drawCeresMap();
+    const sid = $("puDestSelect").value;
+    if (sid) await fetchServicesForStation(sid);
+  });
+}
+
+if ($("puBerthSelect")) {
+  $("puBerthSelect").addEventListener("change", () => {
+    updateCrossBodyNoticeAndReadout();
+    drawCeresMap();
+  });
+}
 
 // Strategic Transfer Planner
 $("puPlanBtn").addEventListener("click", async () => {
@@ -1114,10 +1462,21 @@ $("puPlanBtn").addEventListener("click", async () => {
     return;
   }
   const dest = $("puDestSelect").value;
-  setStatusMsg(`Solving finite-burn Lambert routes to ${dest}…`);
+  const stSpec = catalogueStations[dest];
+  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
+  if (stSpec && stSpec.parent_body_id !== shipBody) {
+    setStatusMsg(`Cross-body transfers unavailable until PU-09 (${stSpec.name} orbits ${stSpec.parent_body_id}).`, true);
+    return;
+  }
+  const berth = $("puBerthSelect")?.value || stSpec?.ports?.[0]?.berth_id || "";
+  if (!dest || !berth) {
+    setStatusMsg("Select a catalogue destination station and docking berth first.", true);
+    return;
+  }
+  setStatusMsg(`Solving finite-burn Lambert routes to ${dest} (${berth})…`);
   const res = await api(`/api/v2/ships/${activeShipId}/plans`, {
     method: "POST",
-    body: { dest_station_id: dest, dest_berth_id: "berth_alpha" },
+    body: { dest_station_id: dest, dest_berth_id: berth },
   });
   if (res.status === 200 && res.data.candidates) {
     candidates = res.data.candidates;
@@ -1126,7 +1485,7 @@ $("puPlanBtn").addEventListener("click", async () => {
       const tr = await api(`/api/v2/plans/${selectedCandidate.plan_id}/trajectory?page=0`);
       if (tr.status === 200) selectedCandidate.trajectory_samples = tr.data.samples || [];
     }
-    setStatusMsg(`Computed ${candidates.length} finite-burn Ceres transfer profiles — pick one & click APPROVE.`);
+    setStatusMsg(`Computed ${candidates.length} finite-burn transfer profiles to ${dest}:${berth} — pick one & click APPROVE.`);
     renderCandidates();
     drawCeresMap();
   } else {

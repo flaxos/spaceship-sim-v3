@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .auth import AuthService, Principal
 from .ephemeris import CelestialCatalogue
 from .recovery import OutageRecoveryManager
+from .supply_network import build_sol_supply_network
 from .runtime import UniverseRuntime
 from .storage import UniverseStore
 from .wire_v4 import (
@@ -100,6 +101,7 @@ class PersistentApiGateway:
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
+        catalogue_page_bytes: int = 14_000,
     ) -> None:
         self.runtime = runtime
         self.store = store
@@ -108,6 +110,7 @@ class PersistentApiGateway:
         self.bind_host = str(bind_host)
         self.port = int(port)
         self.bound_port = int(port)
+        self.catalogue_page_bytes = max(1024, min(14_000, int(catalogue_page_bytes)))
         self.recovery_mgr = recovery_mgr or OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -384,6 +387,7 @@ class PersistentApiGateway:
                 "name": self.runtime.name,
                 "epoch": self.runtime.epoch,
                 "lifecycle": self.runtime.lifecycle,
+                "catalogue_version": self.catalogue.version,
                 "catalogue_hash": self.catalogue.catalogue_hash,
                 "clock": self.runtime.clock.snapshot_dict(),
                 "principal": {
@@ -395,11 +399,20 @@ class PersistentApiGateway:
             return
 
         if method == "GET" and path == "/api/v2/catalogue/bodies":
-            page, err = self._parse_int((query.get("page") or ["0"])[0], field="page")
+            raw_page = (query.get("page") or query.get("cursor") or ["0"])[0]
+            page, err = self._parse_int(raw_page, field="page")
             if err or page is None or page < 0:
                 await self._send_json(writer, 400, {"error": err or "invalid_page"})
                 return
-            await self._send_json(writer, 200, paginate_catalogue(self.catalogue, page=page))
+            await self._send_json(
+                writer, 200,
+                paginate_catalogue(self.catalogue, page=page, max_frame_bytes=self.catalogue_page_bytes),
+            )
+            return
+
+        if method == "GET" and path == "/api/v2/catalogue/network":
+            net = build_sol_supply_network(self.catalogue)
+            await self._send_json(writer, 200, net.public_summary())
             return
 
         if method == "GET" and path == "/api/v2/ships":

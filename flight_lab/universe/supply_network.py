@@ -1,0 +1,515 @@
+"""Regional Sol supply network, station stocks/recipes & feasibility graph validator (PU-08, A02, A17, A24)."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import math
+from typing import Any
+
+from .engineering import ShipEngineeringState
+from .ephemeris import SOL_REQUIRED_REGIONS, CelestialCatalogue, StationSpec
+from .planner import plan_station_transfer
+from .propulsion import get_propulsion_profile
+from .scheduler import HybridShipNode
+
+
+@dataclass(frozen=True)
+class ProductionRecipe:
+    recipe_id: str
+    inputs: dict[str, float]
+    outputs: dict[str, float]
+    cycle_hours: float = 6.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "recipe_id": self.recipe_id,
+            "inputs": {k: float(v) for k, v in sorted(self.inputs.items())},
+            "outputs": {k: float(v) for k, v in sorted(self.outputs.items())},
+            "cycle_hours": float(self.cycle_hours),
+        }
+
+
+@dataclass(frozen=True)
+class StationSupplyProfile:
+    station_id: str
+    region_id: str
+    parent_body_id: str
+    archetype: str
+    faction: str
+    public_visible: bool
+    produces: tuple[str, ...]
+    consumes: tuple[str, ...]
+    recipes: tuple[ProductionRecipe, ...]
+    initial_stocks: dict[str, float]
+    service_rates: dict[str, float]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "station_id": self.station_id,
+            "region_id": self.region_id,
+            "parent_body_id": self.parent_body_id,
+            "archetype": self.archetype,
+            "faction": self.faction,
+            "public_visible": bool(self.public_visible),
+            "produces": list(self.produces),
+            "consumes": list(self.consumes),
+            "recipes": [r.to_dict() for r in self.recipes],
+            "initial_stocks": {k: float(v) for k, v in sorted(self.initial_stocks.items())},
+            "service_rates": {k: float(v) for k, v in sorted(self.service_rates.items())},
+        }
+
+
+@dataclass(frozen=True)
+class SupplyLink:
+    link_id: str
+    source_station_id: str
+    target_station_id: str
+    commodity: str
+    link_kind: str  # INTRA_SOI | INTRA_REGION | INTER_REGION
+    recommended_drive: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "link_id": self.link_id,
+            "source_station_id": self.source_station_id,
+            "target_station_id": self.target_station_id,
+            "commodity": self.commodity,
+            "link_kind": self.link_kind,
+            "recommended_drive": self.recommended_drive,
+        }
+
+
+@dataclass
+class RegionalSupplyNetwork:
+    catalogue_version: str
+    catalogue_hash: str
+    stations: dict[str, StationSupplyProfile] = field(default_factory=dict)
+    links: list[SupplyLink] = field(default_factory=list)
+
+    def public_summary(self) -> dict[str, Any]:
+        by_region: dict[str, list[str]] = {}
+        for sid, sp in sorted(self.stations.items()):
+            if sp.public_visible:
+                by_region.setdefault(sp.region_id, []).append(sid)
+        return {
+            "catalogue_version": self.catalogue_version,
+            "catalogue_hash": self.catalogue_hash,
+            "regions": {k: sorted(v) for k, v in sorted(by_region.items())},
+            "stations": {sid: sp.to_dict() for sid, sp in sorted(self.stations.items()) if sp.public_visible},
+            "links": [lk.to_dict() for lk in self.links],
+        }
+
+
+LEGACY_CERES_STATION_STOCKS: dict[str, dict[str, float]] = {
+    "ceres_low_depot": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 2_500.0, "repair_units": 50.0, "o2_kg": 1_000.0},
+    "ceres_high_depot": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 800.0},
+}
+
+_ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
+    "SOLAR_INDUSTRIAL": {
+        "produces": ("he3_kg", "machine_parts_kg", "reactor_pellets_kg"),
+        "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg"),
+        "recipes": (
+            ProductionRecipe("solar_forge", {"water_ice_kg": 20.0, "volatiles_kg": 15.0}, {"machine_parts_kg": 25.0, "repair_units": 2.0}, 8.0),
+        ),
+        "stock": {"main_fuel_kg": 9_000.0, "rcs_fuel_kg": 1_600.0, "repair_units": 45.0, "o2_kg": 750.0, "machine_parts_kg": 800.0},
+    },
+    "LOGISTICS_RELAY": {
+        "produces": ("rcs_fuel_kg",),
+        "consumes": ("main_fuel_kg", "rations_kg", "repair_units"),
+        "recipes": (
+            ProductionRecipe("relay_blending", {"main_fuel_kg": 40.0}, {"rcs_fuel_kg": 25.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 7_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 30.0, "o2_kg": 650.0},
+    },
+    "ORBITAL_LOGISTICS": {
+        "produces": ("volatiles_kg", "rcs_fuel_kg"),
+        "consumes": ("machine_parts_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe("atmos_cracking", {"machine_parts_kg": 5.0}, {"volatiles_kg": 60.0, "rcs_fuel_kg": 30.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_400.0, "repair_units": 40.0, "o2_kg": 900.0, "volatiles_kg": 1_200.0},
+    },
+    "PASSENGER_HUB": {
+        "produces": ("rations_kg", "medical_kg", "o2_kg"),
+        "consumes": ("refined_ore_kg", "volatiles_kg", "water_ice_kg"),
+        "recipes": (
+            ProductionRecipe("bio_life_support", {"volatiles_kg": 20.0, "water_ice_kg": 40.0}, {"rations_kg": 50.0, "o2_kg": 45.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 65.0, "o2_kg": 2_000.0, "rations_kg": 2_500.0, "medical_kg": 900.0},
+    },
+    "DRYDOCK_MFG": {
+        "produces": ("repair_units", "machine_parts_kg", "reactor_pellets_kg"),
+        "consumes": ("refined_ore_kg", "he3_kg"),
+        "recipes": (
+            ProductionRecipe("hull_fabricator", {"refined_ore_kg": 80.0}, {"repair_units": 8.0, "machine_parts_kg": 50.0}, 8.0),
+        ),
+        "stock": {"main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_600.0, "repair_units": 120.0, "o2_kg": 1_400.0, "machine_parts_kg": 2_000.0},
+    },
+    "MEDICAL_EXPORT_HUB": {
+        "produces": ("medical_kg", "rations_kg"),
+        "consumes": ("water_ice_kg", "machine_parts_kg"),
+        "recipes": (
+            ProductionRecipe("luna_biolab", {"water_ice_kg": 30.0, "machine_parts_kg": 4.0}, {"medical_kg": 40.0, "rations_kg": 25.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 9_500.0, "rcs_fuel_kg": 2_200.0, "repair_units": 55.0, "o2_kg": 1_600.0, "medical_kg": 1_500.0},
+    },
+    "CIVIL_MILITARY_HUB": {
+        "produces": ("repair_units", "rations_kg"),
+        "consumes": ("refined_ore_kg", "main_fuel_kg", "medical_kg"),
+        "recipes": (
+            ProductionRecipe("ares_quarters", {"main_fuel_kg": 15.0}, {"repair_units": 3.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 13_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 85.0, "o2_kg": 1_500.0},
+    },
+    "COMMERCIAL_HUB": {
+        "produces": ("main_fuel_kg", "o2_kg"),
+        "consumes": ("refined_ore_kg", "machine_parts_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe("ceres_electrolysis", {"water_ice_kg": 100.0}, {"main_fuel_kg": 75.0, "o2_kg": 25.0}, 4.0),
+        ),
+        "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_low_depot"]),
+    },
+    "LOGISTICS_DEPOT": {
+        "produces": ("main_fuel_kg", "rcs_fuel_kg"),
+        "consumes": ("volatiles_kg", "repair_units"),
+        "recipes": (
+            ProductionRecipe("propellant_reprocess", {"volatiles_kg": 80.0}, {"main_fuel_kg": 60.0, "rcs_fuel_kg": 20.0}, 4.0),
+        ),
+        "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_high_depot"]),
+    },
+    "REFINERY": {
+        "produces": ("refined_ore_kg", "machine_parts_kg"),
+        "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg"),
+        "recipes": (
+            ProductionRecipe("pallas_smelter", {"volatiles_kg": 25.0}, {"refined_ore_kg": 90.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 950.0, "refined_ore_kg": 3_000.0},
+    },
+    "SALVAGE_YARD": {
+        "produces": ("repair_units", "refined_ore_kg"),
+        "consumes": ("main_fuel_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe("vesta_strip", {"main_fuel_kg": 20.0}, {"repair_units": 12.0, "refined_ore_kg": 60.0}, 8.0),
+        ),
+        "stock": {"main_fuel_kg": 8_500.0, "rcs_fuel_kg": 2_100.0, "repair_units": 140.0, "o2_kg": 850.0},
+    },
+    "SHIPYARD": {
+        "produces": ("machine_parts_kg", "repair_units", "reactor_pellets_kg"),
+        "consumes": ("refined_ore_kg", "he3_kg", "main_fuel_kg"),
+        "recipes": (
+            ProductionRecipe("tycho_assembly", {"refined_ore_kg": 100.0, "he3_kg": 10.0}, {"machine_parts_kg": 75.0, "repair_units": 10.0}, 10.0),
+        ),
+        "stock": {"main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_800.0, "repair_units": 160.0, "o2_kg": 1_300.0},
+    },
+    "FUEL_HARVESTER": {
+        "produces": ("he3_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "repair_units", "rations_kg"),
+        "recipes": (
+            ProductionRecipe("jovian_skimming", {"machine_parts_kg": 10.0}, {"he3_kg": 55.0, "main_fuel_kg": 120.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 18_000.0, "rcs_fuel_kg": 3_400.0, "repair_units": 45.0, "o2_kg": 1_100.0, "he3_kg": 1_500.0},
+    },
+    "VOLATILE_PRODUCER": {
+        "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "medical_kg"),
+        "recipes": (
+            ProductionRecipe("cryo_crack", {"machine_parts_kg": 6.0}, {"water_ice_kg": 140.0, "o2_kg": 40.0, "main_fuel_kg": 80.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 40.0, "o2_kg": 1_800.0, "water_ice_kg": 4_000.0},
+    },
+    "WATER_HARVESTER": {
+        "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg"),
+        "consumes": ("machine_parts_kg", "medical_kg"),
+        "recipes": (
+            ProductionRecipe("enceladus_plume", {"machine_parts_kg": 5.0}, {"water_ice_kg": 160.0, "o2_kg": 50.0, "main_fuel_kg": 90.0}, 5.0),
+        ),
+        "stock": {"main_fuel_kg": 15_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 35.0, "o2_kg": 2_200.0, "water_ice_kg": 4_500.0},
+    },
+    "INDUSTRIAL_HUB": {
+        "produces": ("volatiles_kg", "main_fuel_kg", "machine_parts_kg"),
+        "consumes": ("refined_ore_kg", "water_ice_kg", "rations_kg"),
+        "recipes": (
+            ProductionRecipe("titan_synth", {"water_ice_kg": 50.0, "refined_ore_kg": 40.0}, {"volatiles_kg": 110.0, "main_fuel_kg": 90.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 16_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 90.0, "o2_kg": 1_400.0, "volatiles_kg": 3_200.0},
+    },
+    "PETROCHEM_REFINERY": {
+        "produces": ("rcs_fuel_kg", "volatiles_kg"),
+        "consumes": ("machine_parts_kg", "water_ice_kg"),
+        "recipes": (
+            ProductionRecipe("hydrocarbon_crack", {"water_ice_kg": 30.0}, {"volatiles_kg": 90.0, "rcs_fuel_kg": 45.0}, 6.0),
+        ),
+        "stock": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 3_500.0, "repair_units": 55.0, "o2_kg": 1_000.0},
+    },
+}
+
+_DEFAULT_ECONOMY: dict[str, Any] = {
+    "produces": ("main_fuel_kg", "water_ice_kg"),
+    "consumes": ("rations_kg", "machine_parts_kg"),
+    "recipes": (
+        ProductionRecipe("frontier_isru", {"machine_parts_kg": 4.0}, {"main_fuel_kg": 55.0, "o2_kg": 15.0}, 8.0),
+    ),
+    "stock": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 900.0, "water_ice_kg": 1_200.0},
+}
+
+
+def default_station_stocks_for_catalogue(catalogue: CelestialCatalogue) -> dict[str, dict[str, float]]:
+    """Build deterministic initial finite stocks for every station in a CelestialCatalogue."""
+    out: dict[str, dict[str, float]] = {}
+    for sid, st in sorted(catalogue.stations.items()):
+        if st.initial_stocks is not None:
+            out[sid] = {str(k): float(v) for k, v in st.initial_stocks.items()}
+        elif sid in LEGACY_CERES_STATION_STOCKS:
+            out[sid] = dict(LEGACY_CERES_STATION_STOCKS[sid])
+        else:
+            econ = _ARCHETYPE_ECONOMY.get(st.archetype, _DEFAULT_ECONOMY)
+            out[sid] = dict(econ["stock"])
+    return out
+
+
+def _link_kind_and_drive(cat: CelestialCatalogue, src: StationSpec, dst: StationSpec) -> tuple[str, str]:
+    if src.parent_body_id == dst.parent_body_id:
+        return "INTRA_SOI", "NUCLEAR_THERMAL"
+    if cat.body_region(src.parent_body_id) == cat.body_region(dst.parent_body_id):
+        return "INTRA_REGION", "NUCLEAR_THERMAL"
+    return "INTER_REGION", "FUSION_TORCH"
+
+
+def build_sol_supply_network(catalogue: CelestialCatalogue) -> RegionalSupplyNetwork:
+    """Derive regional producer/consumer profiles and directed supply links from catalogue stations."""
+    profiles: dict[str, StationSupplyProfile] = {}
+    for sid, st in sorted(catalogue.stations.items()):
+        econ = _ARCHETYPE_ECONOMY.get(st.archetype, _DEFAULT_ECONOMY)
+        reg = st.region_id or catalogue.body_region(st.parent_body_id)
+        arch = st.archetype or ("COMMERCIAL_HUB" if sid == "ceres_low_depot" else "LOGISTICS_DEPOT")
+        rates = dict(st.service_rates or {"refuel_main": 20.0, "refuel_rcs": 7.0, "repair_hull": 0.5})
+        stocks = dict(st.initial_stocks) if st.initial_stocks is not None else default_station_stocks_for_catalogue(catalogue)[sid]
+        profiles[sid] = StationSupplyProfile(
+            station_id=sid,
+            region_id=reg,
+            parent_body_id=st.parent_body_id,
+            archetype=arch,
+            faction=st.faction or "INDEPENDENT",
+            public_visible=bool(st.public_visible),
+            produces=tuple(econ["produces"]),
+            consumes=tuple(econ["consumes"]),
+            recipes=tuple(econ["recipes"]),
+            initial_stocks=stocks,
+            service_rates=rates,
+        )
+
+    # Index producers by commodity
+    producers_by_comm: dict[str, list[StationSupplyProfile]] = {}
+    for prof in profiles.values():
+        for comm in prof.produces:
+            producers_by_comm.setdefault(comm, []).append(prof)
+
+    links: list[SupplyLink] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def _add_link(src_id: str, dst_id: str, comm: str) -> None:
+        if src_id == dst_id or (src_id, dst_id, comm) in seen_edges:
+            return
+        seen_edges.add((src_id, dst_id, comm))
+        src_st = catalogue.stations[src_id]
+        dst_st = catalogue.stations[dst_id]
+        kind, drive = _link_kind_and_drive(catalogue, src_st, dst_st)
+        links.append(SupplyLink(
+            link_id=f"lk_{src_id}_to_{dst_id}_{comm}",
+            source_station_id=src_id,
+            target_station_id=dst_id,
+            commodity=comm,
+            link_kind=kind,
+            recommended_drive=drive,
+        ))
+
+    # 1. Connect every consumer to nearest matching producer (prefer same body -> same region -> nearest neighbor)
+    for dst_id, dst_prof in sorted(profiles.items()):
+        for comm in dst_prof.consumes:
+            cands = producers_by_comm.get(comm, [])
+            if not cands:
+                continue
+            cands_sorted = sorted(
+                cands,
+                key=lambda s: (
+                    0 if s.parent_body_id == dst_prof.parent_body_id else (1 if s.region_id == dst_prof.region_id else 2),
+                    s.station_id,
+                ),
+            )
+            chosen = cands_sorted[0]
+            if chosen.station_id == dst_id and len(cands_sorted) > 1:
+                chosen = cands_sorted[1]
+            _add_link(chosen.station_id, dst_id, comm)
+
+    # 2. Ensure every intra-SOI station pair in each region also has a bidirectional logistics link
+    by_body: dict[str, list[StationSupplyProfile]] = {}
+    for prof in profiles.values():
+        by_body.setdefault(prof.parent_body_id, []).append(prof)
+    for body_id, group in sorted(by_body.items()):
+        if len(group) >= 2:
+            a_st, b_st = group[0], group[1]
+            _add_link(a_st.station_id, b_st.station_id, a_st.produces[0] if a_st.produces else "main_fuel_kg")
+            _add_link(b_st.station_id, a_st.station_id, b_st.produces[0] if b_st.produces else "main_fuel_kg")
+
+    return RegionalSupplyNetwork(
+        catalogue_version=catalogue.version,
+        catalogue_hash=catalogue.catalogue_hash,
+        stations=profiles,
+        links=links,
+    )
+
+
+def validate_regional_supply_network(
+    catalogue: CelestialCatalogue,
+    network: RegionalSupplyNetwork,
+    *,
+    required_regions: tuple[str, ...] = SOL_REQUIRED_REGIONS,
+    check_intra_soi_routes: bool = True,
+) -> dict[str, Any]:
+    """Validate Sol regional station coverage, producer-consumer recipes, graph reachability & orbital routes (A02/A17/A24)."""
+    errors: list[str] = []
+
+    if network.catalogue_hash != catalogue.catalogue_hash:
+        errors.append(f"network_hash_mismatch:{network.catalogue_hash}!={catalogue.catalogue_hash}")
+
+    # 1. Verify stations align with catalogue, have non-empty ports and finite non-negative stock
+    region_stations: dict[str, list[StationSpec]] = {}
+    for sid, prof in network.stations.items():
+        if sid not in catalogue.stations:
+            errors.append(f"network_unknown_station:{sid}")
+            continue
+        st = catalogue.stations[sid]
+        if st.parent_body_id != prof.parent_body_id:
+            errors.append(f"network_parent_mismatch:{sid}")
+        if not st.ports:
+            errors.append(f"station_missing_ports:{sid}")
+        for k, v in prof.initial_stocks.items():
+            if not math.isfinite(v) or v < 0.0:
+                errors.append(f"negative_or_nonfinite_stock:{sid}:{k}")
+        if prof.initial_stocks.get("main_fuel_kg", 0.0) <= 0.0:
+            errors.append(f"station_lacks_refuel_stock:{sid}")
+        for rec in prof.recipes:
+            if rec.cycle_hours <= 0.0 or not math.isfinite(rec.cycle_hours):
+                errors.append(f"invalid_recipe_cycle:{sid}:{rec.recipe_id}")
+            if not rec.outputs or any(v <= 0.0 for v in rec.outputs.values()):
+                errors.append(f"empty_recipe_outputs:{sid}:{rec.recipe_id}")
+            if any(v <= 0.0 for v in rec.inputs.values()):
+                errors.append(f"non_positive_recipe_inputs:{sid}:{rec.recipe_id}")
+        region_stations.setdefault(prof.region_id, []).append(st)
+
+    # 2. Check all required Sol regions exist in bodies & stations
+    body_regions = {catalogue.body_region(bid) for bid in catalogue.bodies}
+    for reg in required_regions:
+        if reg not in body_regions:
+            errors.append(f"missing_region_bodies:{reg}")
+        if not region_stations.get(reg):
+            errors.append(f"missing_region_stations:{reg}")
+
+    # 3. Validate all supply links & check every consumed commodity has a producer
+    adj: dict[str, set[str]] = {sid: set() for sid in network.stations}
+    for lk in network.links:
+        if lk.source_station_id not in network.stations:
+            errors.append(f"link_unknown_source:{lk.link_id}:{lk.source_station_id}")
+            continue
+        if lk.target_station_id not in network.stations:
+            errors.append(f"link_unknown_target:{lk.link_id}:{lk.target_station_id}")
+            continue
+        src_p = network.stations[lk.source_station_id]
+        if lk.commodity not in src_p.produces and lk.commodity not in src_p.initial_stocks:
+            errors.append(f"link_unbacked_commodity:{lk.link_id}:{lk.commodity}")
+        adj[lk.source_station_id].add(lk.target_station_id)
+        adj[lk.target_station_id].add(lk.source_station_id)
+
+    all_produced: set[str] = set()
+    for prof in network.stations.values():
+        all_produced.update(prof.produces)
+    for sid, prof in network.stations.items():
+        for comm in prof.consumes:
+            if comm not in all_produced:
+                errors.append(f"unproduced_consumer_demand:{sid}:{comm}")
+
+    # Graph connectivity from Asteroid Belt Ceres hub across all stations
+    if network.stations:
+        start_id = "ceres_low_depot" if "ceres_low_depot" in network.stations else sorted(network.stations.keys())[0]
+        visited = {start_id}
+        q: deque[str] = deque([start_id])
+        while q:
+            cur = q.popleft()
+            for nxt in sorted(adj.get(cur, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        unreachable = sorted(set(network.stations.keys()) - visited)
+        if unreachable:
+            errors.append(f"disconnected_supply_stations:{unreachable}")
+
+    # 4. Verify live intra-SOI transfer feasibility per region (multi-drive readiness)
+    verified_routes: dict[str, dict[str, Any]] = {}
+    if check_intra_soi_routes:
+        for reg in required_regions:
+            sts = region_stations.get(reg, [])
+            by_b: dict[str, list[StationSpec]] = {}
+            for s in sts:
+                by_b.setdefault(s.parent_body_id, []).append(s)
+            pair: tuple[StationSpec, StationSpec] | None = None
+            for bsts in by_b.values():
+                if len(bsts) >= 2:
+                    pair = (bsts[0], bsts[1])
+                    break
+            if pair is None:
+                errors.append(f"region_missing_intra_soi_pair:{reg}")
+                continue
+            src_st, dst_st = pair
+            src_berth = src_st.ports[0].berth_id
+            dst_berth = dst_st.ports[0].berth_id
+            p0 = catalogue.port_state_bci(src_st.station_id, src_berth, 0)
+            node = HybridShipNode(
+                ship_id=f"probe_{reg}",
+                primary_body_id=src_st.parent_body_id,
+                epoch_ns=0,
+                position_m=p0.position_m,
+                velocity_mps=p0.velocity_mps,
+                fidelity="DOCKED",
+                docked_station_id=src_st.station_id,
+                docked_berth_id=src_berth,
+                profile=get_propulsion_profile("nuclear_thermal"),
+                engineering=ShipEngineeringState(
+                    dry_mass_kg=3_800.0,
+                    main_fuel_kg=1_800.0,
+                    main_fuel_cap_kg=2_400.0,
+                    rcs_fuel_kg=150.0,
+                    rcs_fuel_cap_kg=150.0,
+                    reactor_power_w=1_200_000.0,
+                    radiator_area_m2=60.0,
+                ),
+            )
+            plan = plan_station_transfer(
+                catalogue,
+                node,
+                dst_st.station_id,
+                dst_berth,
+                profiles=("BALANCED",),
+                max_wall_s=3.0,
+            )
+            if not plan.get("ok") or not plan.get("candidates"):
+                errors.append(f"region_intra_soi_route_failed:{reg}:{src_st.station_id}->{dst_st.station_id}:{plan.get('reason')}")
+            else:
+                c0 = plan["candidates"][0]
+                verified_routes[reg] = {
+                    "src_station_id": src_st.station_id,
+                    "dst_station_id": dst_st.station_id,
+                    "dst_berth_id": dst_berth,
+                    "dv_mps": c0.total_dv_mps,
+                    "tof_s": c0.arrival_epoch_ns / 1e9 - c0.depart_epoch_ns / 1e9,
+                }
+
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "body_count": len(catalogue.bodies),
+        "station_count": len(catalogue.stations),
+        "region_count": len(region_stations),
+        "link_count": len(network.links),
+        "verified_routes": verified_routes,
+    }

@@ -285,11 +285,11 @@
         <div>
           <section class="panel accent-teal" style="margin-bottom:14px;">
             <div class="panel-head">
-              <h2 class="panel-title">DAWN CERES ORBITAL MAP (700 km ↔ 1,000 km)</h2>
+              <h2 id="puMapTitle" class="panel-title">DAWN CERES ORBITAL MAP</h2>
               <span id="puFramePill" class="pill teal mono">BCI:ceres</span>
             </div>
             <div class="pu-canvas-wrap">
-              <canvas id="ceresCanvas" width="760" height="430" aria-label="Dawn Ceres orbital map showing 1 Ceres, Low Depot at 700 km, High Depot at 1000 km, transfer arc, and player ship"></canvas>
+              <canvas id="ceresCanvas" width="760" height="430" aria-label="Orbital transfer map driven by the live Sol celestial catalogue"></canvas>
             </div>
             <div class="pu-progress-wrap">
               <span id="puPhaseLabel" class="mono" style="font-size:12px;color:#62f5a8;font-weight:700;">PHASE: IDLE</span>
@@ -314,14 +314,15 @@
               <h2 class="panel-title">STRATEGIC TRANSFER PLANNER &amp; AUTONOMY</h2>
               <span id="puPlanStatusPill" class="pill muted">IDLE</span>
             </div>
-            <div class="pu-input-row" style="margin-bottom:8px;">
+            <div class="pu-input-row" style="margin-bottom:8px;flex-wrap:wrap;">
               <label for="puDestSelect" style="font-size:12px;color:#b8d7ee;">DESTINATION:</label>
-              <select id="puDestSelect" class="pu-input">
-                <option value="ceres_high_depot">Ceres High Depot (1,000 km)</option>
-                <option value="ceres_low_depot">Ceres Low Depot (700 km)</option>
-              </select>
+              <select id="puDestSelect" class="pu-input" aria-label="Destination station"></select>
+              <label for="puBerthSelect" style="font-size:12px;color:#b8d7ee;">BERTH:</label>
+              <select id="puBerthSelect" class="pu-input" aria-label="Destination berth"></select>
               <button id="puPlanBtn" class="btn teal" type="button">COMPUTE TRANSFER PLANS</button>
             </div>
+            <div id="puCrossBodyNotice" class="mono" style="font-size:11px;color:#ffb84d;margin-bottom:6px;" hidden></div>
+            <div id="puDestPoseReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-bottom:6px;min-height:2.4em;"></div>
             <div id="puCandList" class="pu-cand-list"></div>
             <div class="btn-row" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;">
               <button id="puApproveBtn" class="btn green" type="button" disabled>APPROVE AUTONOMOUS PLAN</button>
@@ -334,10 +335,10 @@
 
           <section class="panel accent-teal" style="margin-bottom:14px;">
             <div class="panel-head">
-              <h2 class="panel-title">DOCKED STATION SERVICES (FINITE STOCK)</h2>
+              <h2 class="panel-title">STATION SERVICES (FINITE STOCK)</h2>
               <span id="puDockPill" class="pill muted">UNDOCKED</span>
             </div>
-            <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;">Dock at Ceres Low or High Depot to transfer propellant or repair hull.</div>
+            <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;min-height:3.6em;">Select a station from the catalogue to inspect finite service stocks; dock to transfer propellant or repair hull.</div>
             <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
               <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>

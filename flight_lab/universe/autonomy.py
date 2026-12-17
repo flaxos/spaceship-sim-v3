@@ -309,7 +309,13 @@ class AutonomyController:
         if node is None:
             return {"ok": False, "reason": "unknown_ship"}
         dest_station = str(request.get("dest_station_id", "ceres_high_depot"))
-        dest_berth = str(request.get("dest_berth_id", "berth_alpha"))
+        raw_berth = str(request.get("dest_berth_id") or "").strip()
+        if raw_berth:
+            dest_berth = raw_berth
+        elif dest_station in self.catalogue.stations and self.catalogue.stations[dest_station].ports:
+            dest_berth = self.catalogue.stations[dest_station].ports[0].berth_id
+        else:
+            dest_berth = "berth_alpha"
         orders = self.get_standing_orders(ship_id)
         raw_res = request.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))
         if isinstance(raw_res, bool):
@@ -1195,7 +1201,7 @@ class AutonomyController:
         }
 
     def enrich_snapshot(self, ship_id: str, snap: dict[str, Any]) -> None:
-        """Attach live hybrid kinematics, plan status & absence summary into API v2 / UI snapshots."""
+        """Attach live hybrid kinematics, local station poses, plan status & absence summary into API v2 / UI snapshots."""
         node = self.scheduler.nodes.get(str(ship_id))
         if node is None:
             return
@@ -1203,6 +1209,23 @@ class AutonomyController:
         ap = self.active_plan_for_ship(ship_id)
         snap["active_plan"] = ap.to_dict() if ap else None
         snap["absence_summary"] = self.return_after_absence_summary(ship_id, since_epoch_ns=0)
+        station_poses: dict[str, Any] = {}
+        now_ns = int(node.epoch_ns)
+        for sid, st in sorted(self.catalogue.stations.items()):
+            if not st.public_visible or st.parent_body_id != node.primary_body_id:
+                continue
+            sv = self.catalogue.station_state_bci(sid, now_ns)
+            ports_pos: dict[str, list[float]] = {}
+            for p in st.ports:
+                ps = self.catalogue.port_state_bci(sid, p.berth_id, now_ns)
+                ports_pos[p.berth_id] = [round(ps.position_m[0], 2), round(ps.position_m[1], 2), round(ps.position_m[2], 2)]
+            station_poses[sid] = {
+                "position_m": [round(sv.position_m[0], 2), round(sv.position_m[1], 2), round(sv.position_m[2], 2)],
+                "velocity_mps": [round(sv.velocity_mps[0], 3), round(sv.velocity_mps[1], 3), round(sv.velocity_mps[2], 3)],
+                "epoch_ns": str(now_ns),
+                "ports": ports_pos,
+            }
+        snap["station_poses"] = station_poses
 
     def export_state(self) -> dict[str, Any]:
         return {

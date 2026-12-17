@@ -18,12 +18,20 @@ var latest_raw_state: Dictionary = {}
 var latest_candidates: Array = []
 var latest_trajectory: Array = []
 var latest_station_stock: Dictionary = {}
+var station_services_by_id: Dictionary = {}
 var latest_standing_orders: Dictionary = {}
 var latest_ready: Dictionary = {}
 var last_preview_hash := ""
 var auth_error_message := ""
 var principal_role := ""
 var principal_name := ""
+
+var catalogue_version := ""
+var catalogue_hash := ""
+var catalogue_loaded := false
+var catalogue_bodies: Dictionary = {}
+var catalogue_stations: Dictionary = {}
+var inspected_station_id := ""
 
 var _poll_timer := 0.0
 var _poll_in_flight := false
@@ -33,11 +41,19 @@ var _poll_stage := 0  # 0=/ready, 1=/universe, 2=/ships/{id}/state, 3=/stations/
 var _poll_http: HTTPRequest
 var _action_http: HTTPRequest
 var _traj_http: HTTPRequest
+var _cat_http: HTTPRequest
+var _svc_http: HTTPRequest
 var _pending_action_kind := ""
 var _action_in_flight := false
 var _action_queue: Array[Dictionary] = []
 var _selected_plan_id := ""
 var _traj_plan_id := ""
+var _cat_loading := false
+var _cat_loading_hash := ""
+var _cat_pending_page := 0
+var _cat_tmp_bodies: Dictionary = {}
+var _cat_tmp_stations: Dictionary = {}
+var _svc_in_flight_sid := ""
 var _resync_thread: Thread
 var _resync_running := false
 
@@ -57,6 +73,16 @@ func _ready() -> void:
 	_traj_http.timeout = 6.0
 	_traj_http.request_completed.connect(_on_traj_completed)
 	add_child(_traj_http)
+
+	_cat_http = HTTPRequest.new()
+	_cat_http.timeout = 6.0
+	_cat_http.request_completed.connect(_on_catalogue_completed)
+	add_child(_cat_http)
+
+	_svc_http = HTTPRequest.new()
+	_svc_http.timeout = 5.0
+	_svc_http.request_completed.connect(_on_station_svc_completed)
+	add_child(_svc_http)
 
 
 func _exit_tree() -> void:
@@ -83,14 +109,27 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_candidates = []
 	latest_trajectory = []
 	latest_station_stock = {}
+	station_services_by_id = {}
 	latest_standing_orders = {}
 	latest_ready = {}
 	last_preview_hash = ""
+	catalogue_version = ""
+	catalogue_hash = ""
+	catalogue_loaded = false
+	catalogue_bodies = {}
+	catalogue_stations = {}
+	inspected_station_id = ""
 	_selected_plan_id = ""
 	_traj_plan_id = ""
 	_pending_action_kind = ""
 	_action_in_flight = false
 	_action_queue.clear()
+	_cat_loading = false
+	_cat_loading_hash = ""
+	_cat_pending_page = 0
+	_cat_tmp_bodies = {}
+	_cat_tmp_stations = {}
+	_svc_in_flight_sid = ""
 	_poll_in_flight = false
 	_poll_cycle_count = 0
 	_poll_timer = 0.0
@@ -98,6 +137,10 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 		_action_http.cancel_request()
 	if _traj_http != null:
 		_traj_http.cancel_request()
+	if _cat_http != null:
+		_cat_http.cancel_request()
+	if _svc_http != null:
+		_svc_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_start_poll_cycle()
 
@@ -115,6 +158,12 @@ func disconnect_from_server() -> void:
 		_action_http.cancel_request()
 	if _traj_http != null:
 		_traj_http.cancel_request()
+	if _cat_http != null:
+		_cat_http.cancel_request()
+	if _svc_http != null:
+		_svc_http.cancel_request()
+	_cat_loading = false
+	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
 
 
@@ -278,6 +327,9 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			principal_role = str(prin.get("role", ""))
 			principal_name = str(prin.get("display_name", prin.get("account_id", "")))
 			auth_error_message = ""
+			var srv_cat_hash := str(data.get("catalogue_hash", ""))
+			if not srv_cat_hash.is_empty() and srv_cat_hash != catalogue_hash and not (_cat_loading and srv_cat_hash == _cat_loading_hash):
+				_begin_catalogue_paging(srv_cat_hash)
 		elif response_code >= 400:
 			status_message.emit("Universe metadata error (%d)" % response_code, true)
 		# Stage 2: fetch scoped ship state
@@ -323,6 +375,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				)
 				if err == OK:
 					return
+			if not inspected_station_id.is_empty() and inspected_station_id != dock_st and (not station_services_by_id.has(inspected_station_id) or (_poll_cycle_count % 3) == 0):
+				fetch_station_services(inspected_station_id)
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -354,6 +408,11 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 	if _poll_stage == 3:
 		if response_code == 200 and data.has("stock"):
 			latest_station_stock = data.get("stock", {})
+			var svc_sid := str(data.get("station_id", ""))
+			if not svc_sid.is_empty():
+				station_services_by_id[svc_sid] = data
+		if not inspected_station_id.is_empty() and inspected_station_id != str(data.get("station_id", "")) and (not station_services_by_id.has(inspected_station_id) or (_poll_cycle_count % 3) == 0):
+			fetch_station_services(inspected_station_id)
 		if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 			_poll_stage = 4
 			var err_so := _poll_http.request(
@@ -385,6 +444,9 @@ func _emit_combined_snapshot() -> void:
 	var sim_ns_str := str(clk.get("sim_time_ns", latest_ready.get("sim_time_ns", "0")))
 	var sim_s := float(sim_ns_str) / 1e9
 	var prin: Dictionary = latest_universe.get("principal", {})
+	var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
+	var insp_st := inspected_station_id if not inspected_station_id.is_empty() else dock_st
+	var insp_svc: Dictionary = station_services_by_id.get(insp_st, {}) if not insp_st.is_empty() else {}
 
 	var snap := {
 		"connected": active and not _auth_blocked,
@@ -413,8 +475,20 @@ func _emit_combined_snapshot() -> void:
 		"temp_k": float(eng.get("temp_k", latest_raw_state.get("drive_temp_k", 300.0))),
 		"o2_kg": float(eng.get("o2_kg", 80.0)),
 		"hull_integrity": float(eng.get("hull_integrity", 1.0)),
-		"docked_station_id": str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else ""),
+		"docked_station_id": dock_st,
+		"docked_berth_id": str(orb.get("docked_berth_id", "") if orb.get("docked_berth_id") != null else ""),
 		"station_stock": latest_station_stock,
+		"inspected_station_id": insp_st,
+		"inspected_station_services": insp_svc,
+		"station_services_by_id": station_services_by_id,
+		"station_poses": latest_raw_state.get("station_poses", {}),
+		"catalogue": {
+			"loaded": catalogue_loaded,
+			"version": catalogue_version,
+			"hash": catalogue_hash,
+			"bodies": catalogue_bodies,
+			"stations": catalogue_stations,
+		},
 		"standing_orders": latest_standing_orders,
 		"seat_owners": latest_raw_state.get("seat_owners", {}),
 		"active_plan": ap if ap is Dictionary else {},
@@ -478,16 +552,146 @@ func _drain_action_queue() -> void:
 	_dispatch_action_req(nxt)
 
 
-func compute_plans(dest_station_id: String = "ceres_high_depot") -> void:
-	var body := JSON.stringify({"dest_station_id": dest_station_id, "dest_berth_id": "berth_alpha"})
+func default_berth_for_station(station_id: String) -> String:
+	var st_val: Variant = catalogue_stations.get(station_id)
+	if st_val is Dictionary:
+		var ports: Array = Array((st_val as Dictionary).get("ports", []))
+		if not ports.is_empty() and ports[0] is Dictionary:
+			var bid := str((ports[0] as Dictionary).get("berth_id", ""))
+			if not bid.is_empty():
+				return bid
+	return "berth_alpha"
+
+
+func compute_plans(dest_station_id: String = "", dest_berth_id: String = "") -> void:
+	var target_station := dest_station_id.strip_edges()
+	if target_station.is_empty():
+		var orb: Dictionary = latest_raw_state.get("orbital_state", {})
+		var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
+		var frame_parts := str(orb.get("frame_id", "BCI:ceres")).split(":")
+		var pbody := frame_parts[1] if frame_parts.size() > 1 else "ceres"
+		for sid in catalogue_stations.keys():
+			var st: Dictionary = catalogue_stations[sid]
+			if str(st.get("parent_body_id", "")) == pbody and str(sid) != dock_st:
+				target_station = str(sid)
+				break
+		if target_station.is_empty():
+			target_station = "ceres_high_depot"
+	var target_berth := dest_berth_id.strip_edges()
+	if target_berth.is_empty():
+		target_berth = default_berth_for_station(target_station)
+	var body := JSON.stringify({"dest_station_id": target_station, "dest_berth_id": target_berth})
 	_enqueue_action(
 		"plans",
 		"%s/api/v2/ships/%s/plans" % [server_url, ship_id],
 		false,
 		HTTPClient.METHOD_POST,
 		body,
-		"Solving finite-burn Lambert routes to %s..." % dest_station_id
+		"Solving finite-burn Lambert routes to %s (%s)..." % [target_station, target_berth]
 	)
+
+
+func fetch_station_services(station_id: String) -> void:
+	var sid := station_id.strip_edges()
+	inspected_station_id = sid
+	if not active or _svc_http == null or sid.is_empty() or _auth_blocked:
+		return
+	if _svc_in_flight_sid == sid:
+		return
+	if _svc_http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_svc_http.cancel_request()
+	_svc_in_flight_sid = sid
+	var err := _svc_http.request(
+		"%s/api/v2/stations/%s/services" % [server_url, sid.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_svc_in_flight_sid = ""
+
+
+func _begin_catalogue_paging(target_hash: String) -> void:
+	if not active or _cat_http == null or _auth_blocked:
+		return
+	if _cat_http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_cat_http.cancel_request()
+	_cat_loading = true
+	_cat_loading_hash = target_hash
+	_cat_pending_page = 0
+	_cat_tmp_bodies = {}
+	_cat_tmp_stations = {}
+	_request_catalogue_page(0)
+
+
+func _request_catalogue_page(page_idx: int) -> void:
+	if not active or _cat_http == null or _auth_blocked:
+		_cat_loading = false
+		return
+	_cat_pending_page = page_idx
+	var err := _cat_http.request(
+		"%s/api/v2/catalogue/bodies?page=%d" % [server_url, page_idx],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_cat_loading = false
+
+
+func _on_catalogue_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if not active:
+		_cat_loading = false
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		_cat_loading = false
+		if response_code == 401:
+			_handle_auth_failed("Authentication failed (401) while paging catalogue.")
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if not (parsed is Dictionary):
+		_cat_loading = false
+		return
+	var data: Dictionary = parsed
+	var items: Array = Array(data.get("items", []))
+	for it in items:
+		if not (it is Dictionary):
+			continue
+		var d: Dictionary = it
+		var kind := str(d.get("item_kind", "")).to_upper()
+		if kind == "BODY":
+			var bid := str(d.get("body_id", ""))
+			if not bid.is_empty():
+				_cat_tmp_bodies[bid] = d
+		elif kind == "STATION":
+			var sid := str(d.get("station_id", ""))
+			if not sid.is_empty():
+				_cat_tmp_stations[sid] = d
+	if bool(data.get("has_more", false)) and _cat_pending_page < 128:
+		_request_catalogue_page(_cat_pending_page + 1)
+		return
+	catalogue_bodies = _cat_tmp_bodies
+	catalogue_stations = _cat_tmp_stations
+	catalogue_version = str(data.get("version", ""))
+	catalogue_hash = str(data.get("catalogue_hash", _cat_loading_hash))
+	catalogue_loaded = true
+	_cat_loading = false
+	if not inspected_station_id.is_empty() and catalogue_stations.has(inspected_station_id):
+		fetch_station_services(inspected_station_id)
+	_emit_combined_snapshot()
+
+
+func _on_station_svc_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_svc_in_flight_sid = ""
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		var sid := str(d.get("station_id", ""))
+		if not sid.is_empty():
+			station_services_by_id[sid] = d
+			_emit_combined_snapshot()
 
 
 func fetch_trajectory(plan_id: String) -> void:
@@ -657,7 +861,7 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				pick_id = str((latest_candidates[0] as Dictionary).get("plan_id", ""))
 			if not pick_id.is_empty():
 				fetch_trajectory(pick_id)
-			status_message.emit("Computed %d Ceres transfer profiles — pick one & click APPROVE" % latest_candidates.size(), false)
+			status_message.emit("Computed %d orbital transfer profiles — pick one & click APPROVE" % latest_candidates.size(), false)
 			_emit_combined_snapshot()
 		else:
 			status_message.emit("Planner error: %s" % str(data.get("reason", data.get("error", response_code))), true)
