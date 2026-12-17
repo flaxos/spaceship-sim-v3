@@ -141,6 +141,8 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 **Review baseline** · All 25 selected Python checks passed on `f058e4b`. [Separate Ceres probes](TEST_EVIDENCE.md#ceres-review-before-pu-08) reproduced failures in six areas. Independent source review supported those findings. Native, browser, human and hardware checks remain open for this pass.
 
+**P0/P1 remediation (`antigravity/autopilot-hud-soak-polish`, `ed2ac3f` → `296384d`, 17 Dec 2026)** · All six P0/P1 failures (Autonomy, Encounters, Recovery, Clock, Helm, Docking) plus the preceding autopilot flip-burn / HUD scaling / soak harness polish are implemented and covered by [`tests/test_ceres_p0_p1_fixes.py`](tests/test_ceres_p0_p1_fixes.py) (`7/7`), [`tests/test_autopilot_flip_burn_and_hud.py`](tests/test_autopilot_flip_burn_and_hud.py) (`5/5`), the full Python suite (`373/373`), all `26/26` headless Godot suites, `36,000`-tick / `72h` PU / GPU soaks, and `6/6` smoke targets recorded in [the evidence ledger](TEST_EVIDENCE.md#pre-pu-08-ceres-p0p1-fixes-and-autopilot-hud-soak-polish). Physical Dual-VKB hardware, human solo/two-person playtesting, and merge to `main` remain open.
+
 | Priority and area | Reproduced on Ceres | Proposed regression check |
 |---|---|---|
 | P0 · Autonomy | With no clients connected, the courier flew and latched at High Depot even when the plan denied offline execution or standing orders denied docking. Rejecting an invalid replacement also cancelled the current plan. | Test both permissions independently. Block unauthorized thrust or latch and show the hold reason. Check Helm disconnect and restart separately. Reject an invalid replacement without changing the original plan. Verify arrival with both permissions granted. |
