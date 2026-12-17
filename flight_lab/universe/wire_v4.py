@@ -193,6 +193,8 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             ap["history"] = ap["history"][-1:]
         if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list):
             abs_sum["events_since"] = abs_sum["events_since"][-1:]
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+            box.pop("station_poses", None)
     return trimmed
 
 

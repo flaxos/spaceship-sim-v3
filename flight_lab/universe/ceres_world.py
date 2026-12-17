@@ -19,17 +19,22 @@ from .autonomy import (
 from .clock import NS_PER_SECOND, boundary_ns_for_tick, default_utc_iso
 from .engineering import ShipEngineeringState, advance_engineering_interval
 from .ephemeris import (
+    CATALOGUE_VERSION_CERES,
+    CATALOGUE_VERSION_SOL,
     CERES_GM_M3_S2,
     CERES_HIGH_DEPOT_RADIUS_M,
     CERES_LOW_DEPOT_RADIUS_M,
     CelestialCatalogue,
+    build_catalogue_params,
     build_sol_ceres_catalogue,
+    resolve_catalogue_from_config,
 )
 from .propulsion import PROPULSION_PROFILES, check_non_relativistic, get_propulsion_profile
 from .recovery import OutageRecoveryManager
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
-from .storage import UniverseStore
+from .storage import DatabaseQuarantineError, UniverseStore
+from .supply_network import default_station_stocks_for_catalogue
 
 DEFAULT_UNIVERSE_ID = "ceres_persistent_01"
 AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
@@ -45,13 +50,19 @@ class StationServiceLedger:
         scheduler: HybridPropagationScheduler,
         initial_stocks: dict[str, dict[str, float]] | None = None,
         on_service_applied: Callable[[str], None] | None = None,
+        catalogue: CelestialCatalogue | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.on_service_applied = on_service_applied
-        self.stocks: dict[str, dict[str, float]] = {
-            "ceres_low_depot": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 2_500.0, "repair_units": 50.0, "o2_kg": 1_000.0},
-            "ceres_high_depot": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 800.0},
-        }
+        self.catalogue = catalogue
+        self.stocks: dict[str, dict[str, float]] = (
+            default_station_stocks_for_catalogue(catalogue)
+            if catalogue is not None
+            else {
+                "ceres_low_depot": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 2_500.0, "repair_units": 50.0, "o2_kg": 1_000.0},
+                "ceres_high_depot": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 800.0},
+            }
+        )
         if initial_stocks:
             for sid, vals in initial_stocks.items():
                 self.stocks[str(sid)] = {k: float(v) for k, v in vals.items()}
@@ -81,7 +92,19 @@ class StationServiceLedger:
         sid = str(station_id)
         if sid not in self.stocks:
             return {"ok": False, "reason": "unknown_station"}
-        return {"ok": True, "station_id": sid, "stock": dict(self.stocks[sid])}
+        out: dict[str, Any] = {"ok": True, "station_id": sid, "stock": dict(self.stocks[sid])}
+        if self.catalogue is not None and sid in self.catalogue.stations:
+            st = self.catalogue.stations[sid]
+            out["parent_body_id"] = st.parent_body_id
+            out["name"] = st.name
+            out["berth_ids"] = [p.berth_id for p in st.ports]
+            if st.region_id:
+                out["region_id"] = st.region_id
+            if st.archetype:
+                out["archetype"] = st.archetype
+            if st.service_rates is not None:
+                out["service_rates"] = dict(st.service_rates)
+        return out
 
     def request_service(
         self,
@@ -574,15 +597,26 @@ def create_ceres_universe(
     universe_id: str = DEFAULT_UNIVERSE_ID,
     seed: int = 2026,
     high_depot_phase_deg: float = 38.9426,
+    catalogue_version: str = CATALOGUE_VERSION_CERES,
+    extra_bodies: list[Any] | None = None,
+    extra_stations: list[Any] | None = None,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
-    """Bootstrap a persisted Dawn Ceres universe with two moving depots, starter ship & crew tokens."""
-    cat = build_sol_ceres_catalogue(high_depot_phase_deg=high_depot_phase_deg)
+    """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
+    cat_params = build_catalogue_params(
+        version=catalogue_version,
+        high_depot_phase_deg=high_depot_phase_deg,
+        extra_bodies=extra_bodies,
+        extra_stations=extra_stations,
+    )
+    cfg = {CATALOGUE_PARAMS_KEY: cat_params}
+    cat = resolve_catalogue_from_config(cfg)
+    cat_params["pinned_hash"] = cat.catalogue_hash
     rt = UniverseRuntime.create(
         universe_id,
-        name="Ceres Orbital Persistent Sector",
+        name="Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector",
         seed=seed,
         catalogue_hash=cat.catalogue_hash,
-        config={CATALOGUE_PARAMS_KEY: {"high_depot_phase_deg": float(high_depot_phase_deg)}},
+        config={CATALOGUE_PARAMS_KEY: cat_params},
     )
     store = UniverseStore(db_path)
     store.save_runtime(rt, create_checkpoint=True, clean_shutdown=True)
@@ -631,13 +665,14 @@ def create_ceres_universe(
     )
     sched.add_node(node)
     autonomy = AutonomyController(cat, sched, store=store, universe_id=universe_id)
-    services = StationServiceLedger(sched)
+    services = StationServiceLedger(sched, catalogue=cat)
 
     world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services)
     world.persist(clean_shutdown=True, create_checkpoint=True)
     tokens = {
         "universe_id": universe_id,
         "db_path": str(db_path),
+        "catalogue_version": cat.version,
         "catalogue_hash": cat.catalogue_hash,
         "ship_id": "hesper_01",
         "accounts": {
@@ -649,22 +684,62 @@ def create_ceres_universe(
     return world, tokens
 
 
+def create_sol_universe(
+    db_path: str | Path,
+    *,
+    universe_id: str = DEFAULT_UNIVERSE_ID,
+    seed: int = 2026,
+    high_depot_phase_deg: float = 38.9426,
+    extra_bodies: list[Any] | None = None,
+    extra_stations: list[Any] | None = None,
+) -> tuple[CeresPersistentWorld, dict[str, Any]]:
+    """Bootstrap a persisted full Solar System universe (pu-sol-system-v1) cleanly."""
+    return create_ceres_universe(
+        db_path,
+        universe_id=universe_id,
+        seed=seed,
+        high_depot_phase_deg=high_depot_phase_deg,
+        catalogue_version=CATALOGUE_VERSION_SOL,
+        extra_bodies=extra_bodies,
+        extra_stations=extra_stations,
+    )
+
+
 def open_ceres_universe(
     db_path: str | Path,
     *,
     universe_id: str = DEFAULT_UNIVERSE_ID,
     require_recovery_if_unclean: bool = True,
     read_only: bool = False,
+    expected_catalogue_hash: str | None = None,
 ) -> CeresPersistentWorld:
-    """Reopen an existing persisted Dawn Ceres universe DB cleanly."""
+    """Reopen an existing persisted Persistent Universe DB cleanly with pinned catalogue hash checks."""
     store = UniverseStore(db_path, read_only=read_only)
     try:
         meta = store.get_universe_metadata(universe_id)
         cfg = json.loads(str(meta.get("config_json") or "{}"))
+        if not isinstance(cfg, dict):
+            raise DatabaseQuarantineError("invalid_universe_config_json")
+        try:
+            cat = resolve_catalogue_from_config(cfg)
+        except Exception as exc:
+            raise DatabaseQuarantineError(f"invalid_or_unknown_catalogue:{exc}") from exc
+
         cat_params = cfg.get(CATALOGUE_PARAMS_KEY) or {}
-        cat = build_sol_ceres_catalogue(
-            high_depot_phase_deg=float(cat_params.get("high_depot_phase_deg", 38.9426))
-        )
+        if isinstance(cat_params, dict) and cat_params.get("pinned_hash"):
+            if str(cat_params["pinned_hash"]) != str(cat.catalogue_hash):
+                raise DatabaseQuarantineError(
+                    f"pinned_catalogue_hash_mismatch:config={cat_params['pinned_hash']}!=rebuilt={cat.catalogue_hash}"
+                )
+        if expected_catalogue_hash is not None and str(expected_catalogue_hash) != str(cat.catalogue_hash):
+            raise DatabaseQuarantineError(
+                f"expected_catalogue_hash_mismatch:expected={expected_catalogue_hash}!=rebuilt={cat.catalogue_hash}"
+            )
+        if str(meta.get("catalogue_hash", "")) != str(cat.catalogue_hash):
+            raise DatabaseQuarantineError(
+                f"catalogue_hash_mismatch:db={meta.get('catalogue_hash')}!=rebuilt={cat.catalogue_hash}"
+            )
+
         rt = store.load_runtime(
             universe_id,
             expected_catalogue_hash=cat.catalogue_hash,
@@ -676,8 +751,120 @@ def open_ceres_universe(
         saved_auto = rt.config.get(AUTONOMY_CONFIG_KEY)
         if isinstance(saved_auto, dict):
             autonomy.restore_state(saved_auto)
-        services = StationServiceLedger(sched, initial_stocks=rt.config.get(SERVICES_CONFIG_KEY))
+        services = StationServiceLedger(
+            sched,
+            initial_stocks=rt.config.get(SERVICES_CONFIG_KEY),
+            catalogue=cat,
+        )
         return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services)
     except Exception:
         store.close()
         raise
+
+
+def migrate_universe_catalogue(
+    db_path: str | Path,
+    *,
+    universe_id: str = DEFAULT_UNIVERSE_ID,
+    target_version: str = CATALOGUE_VERSION_SOL,
+    extra_bodies: list[Any] | None = None,
+    extra_stations: list[Any] | None = None,
+    backup_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Safely migrate a verified persisted universe (e.g. pu-sol-ceres-v1 -> pu-sol-system-v1) preserving ships, plans & stocks."""
+    world = open_ceres_universe(db_path, universe_id=universe_id, require_recovery_if_unclean=True)
+    try:
+        if world.runtime.lifecycle == "QUARANTINED":
+            raise DatabaseQuarantineError("cannot_migrate_quarantined_universe")
+        if world.runtime.lifecycle == "RECOVERY_REQUIRED":
+            raise RuntimeError("recover_unclean_universe_before_migration")
+
+        if backup_path is not None:
+            world.store.backup_to(backup_path)
+            v_bak = UniverseStore.verify_backup(
+                backup_path, universe_id, expected_catalogue_hash=world.catalogue.catalogue_hash
+            )
+            if not v_bak.get("ok"):
+                raise RuntimeError("pre_migration_backup_verification_failed")
+
+        old_version = world.catalogue.version
+        old_hash = world.catalogue.catalogue_hash
+        old_params = dict(world.runtime.config.get(CATALOGUE_PARAMS_KEY) or {})
+        phase_deg = float(old_params.get("high_depot_phase_deg", 38.9426))
+        years = int(old_params.get("validity_years", 100))
+
+        new_params = build_catalogue_params(
+            version=target_version,
+            high_depot_phase_deg=phase_deg,
+            validity_years=years,
+            extra_bodies=extra_bodies if extra_bodies is not None else old_params.get("extra_bodies"),
+            extra_stations=extra_stations if extra_stations is not None else old_params.get("extra_stations"),
+        )
+        target_cat = resolve_catalogue_from_config({CATALOGUE_PARAMS_KEY: new_params})
+        new_params["pinned_hash"] = target_cat.catalogue_hash
+
+        # Fail closed before mutating anything if any active ship or non-terminal flight plan references missing entities
+        for sid, node in world.scheduler.nodes.items():
+            if node.primary_body_id not in target_cat.bodies:
+                raise ValueError(f"migration_missing_body_for_ship:{sid}:{node.primary_body_id}")
+            if node.docked_station_id:
+                st = target_cat.stations.get(node.docked_station_id)
+                if st is None:
+                    raise ValueError(f"migration_missing_docked_station:{sid}:{node.docked_station_id}")
+                if node.docked_berth_id and node.docked_berth_id not in {p.berth_id for p in st.ports}:
+                    raise ValueError(
+                        f"migration_missing_docked_berth:{sid}:{node.docked_station_id}:{node.docked_berth_id}"
+                    )
+        for pid, mp in world.autonomy.plans.items():
+            if mp.status in ("COMPLETED", "ABORTED"):
+                continue
+            dst_sid = mp.candidate.dest_station_id
+            if dst_sid:
+                st = target_cat.stations.get(dst_sid)
+                if st is None:
+                    raise ValueError(f"migration_missing_plan_dest_station:{pid}:{dst_sid}")
+                dst_bid = mp.candidate.dest_berth_id
+                if dst_bid and dst_bid not in {p.berth_id for p in st.ports}:
+                    raise ValueError(f"migration_missing_plan_dest_berth:{pid}:{dst_sid}:{dst_bid}")
+
+        # Seed any newly introduced stations while preserving all existing depot stocks verbatim!
+        merged_defaults = default_station_stocks_for_catalogue(target_cat)
+        for sid, vals in merged_defaults.items():
+            if sid not in world.services.stocks:
+                world.services.stocks[sid] = dict(vals)
+
+        world.catalogue = target_cat
+        world.scheduler.catalogue = target_cat
+        world.autonomy.catalogue = target_cat
+        world.services.catalogue = target_cat
+        world.recovery.expected_catalogue_hash = target_cat.catalogue_hash
+        world.runtime.catalogue_hash = target_cat.catalogue_hash
+        world.runtime.config[CATALOGUE_PARAMS_KEY] = new_params
+        world.runtime.revision += 1
+        world.runtime._record_event(
+            kind="catalogue_migrated",
+            priority=0,
+            entity_id=None,
+            principal_id="system",
+            payload={
+                "from_version": old_version,
+                "from_hash": old_hash,
+                "to_version": target_cat.version,
+                "to_hash": target_cat.catalogue_hash,
+            },
+        )
+        world.persist(clean_shutdown=True, create_checkpoint=True)
+        return {
+            "ok": True,
+            "universe_id": universe_id,
+            "from_version": old_version,
+            "from_hash": old_hash,
+            "to_version": target_cat.version,
+            "to_hash": target_cat.catalogue_hash,
+            "preserved_ships": len(world.scheduler.nodes),
+            "preserved_plans": len(world.autonomy.plans),
+            "station_count": len(target_cat.stations),
+            "body_count": len(target_cat.bodies),
+        }
+    finally:
+        world.store.close()

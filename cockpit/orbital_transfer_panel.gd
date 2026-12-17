@@ -1,16 +1,14 @@
 extends PanelContainer
-## PU-07: Ceres Persistent Orbital View, Live Transfer Planner & Return-After-Absence Summary Panel.
+## PU-07/PU-08: Catalogue-Driven Orbital Transfer Planner, Persistent View & Return-After-Absence Summary Panel.
 ## Embedded inside the existing CIC / Cockpit workspace (NO second cockpit).
-## Renders Dawn Ceres (469.73 km), Ceres Low Depot (700 km), Ceres High Depot (1,000 km),
-## live ship position/velocity, Lambert transfer arc, multi-profile Pareto comparison,
-## explicit APPROVE AUTONOMOUS PLAN / HOLD / RESUME / ABORT / TAKE HELM controls,
-## shared clock controls, standing orders, helm seat claim, outage recovery bar,
-## 401 token re-sync recovery banner, and committed voyage event log.
+## Driven completely by paged /api/v2/catalogue/bodies data, authoritative server poses,
+## per-station docking berths (ports), and live /api/v2/stations/{id}/services finite stock records.
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 
 signal plan_compute_requested(dest_station_id: String)
+signal destination_selected(dest_station_id: String, dest_berth_id: String)
 signal candidate_selected(plan_id: String)
 signal plan_approve_requested(plan_id: String, candidate_hash: String)
 signal plan_action_requested(action: String)
@@ -24,17 +22,16 @@ signal resync_tokens_requested
 signal standing_orders_changed(orders: Dictionary)
 signal helm_seat_toggled(claim: bool)
 
-const CERES_R_M := 469730.0
-const LOW_R_M := 700000.0
-const HIGH_R_M := 1000000.0
-const CERES_GM := 62.62905e9
-
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
 var _state: Dictionary = {}
 var _candidates: Array = []
 var _selected_idx := 0
-var _dest_station_id := "ceres_high_depot"
+var _dest_station_id := ""
+var _dest_berth_id := ""
+var _dest_ids: Array[String] = []
+var _berth_ids: Array[String] = []
+var _dest_list_sig := ""
 var _last_auto_dock_id := ""
 var _reserve_choices := [20.0, 30.0, 40.0, 80.0, 120.0]
 
@@ -56,8 +53,11 @@ var _status_lbl: Label
 var _events_lbl: Label
 var _feedback_lbl: Label
 var _hdr_lbl: Label
-var _dest_high_btn: Button
-var _dest_low_btn: Button
+var _dest_lbl: Label
+var _dest_select: OptionButton
+var _berth_lbl: Label
+var _berth_select: OptionButton
+var _cross_body_lbl: Label
 var _plot_btn: Button
 var _cand_box: VBoxContainer
 var _cand_btns: Array[Button] = []
@@ -80,6 +80,89 @@ var _reserve_btn: Button
 var _helm_seat_btn: Button
 
 
+static func _frame_primary_body(frame_id: String) -> String:
+	var parts := frame_id.split(":")
+	if parts.size() >= 2 and not parts[1].is_empty():
+		return parts[1]
+	return "ceres"
+
+
+static func _kepler_solve(mean_anom: float, ecc: float) -> float:
+	var m := fposmod(mean_anom, TAU)
+	if m > PI:
+		m -= TAU
+	if ecc < 1e-12 or absf(m) < 1e-12:
+		return m
+	var E := m + ecc * sin(m) + 0.5 * ecc * ecc * sin(2.0 * m)
+	for _i in range(16):
+		var f := E - ecc * sin(E) - m
+		var fp := 1.0 - ecc * cos(E)
+		var step := f / maxf(1e-9, fp)
+		E -= step
+		if absf(step) < 1e-10:
+			break
+	return E
+
+
+static func _station_orbit_pos_2d(st: Dictionary, mu: float, sim_s: float) -> Vector2:
+	var el: Dictionary = st.get("elements", {})
+	var a_m := float(el.get("a_m", 0.0))
+	if a_m <= 0.0 or mu <= 0.0:
+		return Vector2.ZERO
+	var ecc := clampf(float(el.get("e", 0.0)), 0.0, 0.99)
+	var inc := float(el.get("i_rad", 0.0))
+	var raan := float(el.get("raan_rad", 0.0))
+	var argp := float(el.get("argp_rad", 0.0))
+	var m0 := float(el.get("m0_rad", 0.0))
+	var ep_s := float(str(el.get("epoch_ns", "0"))) / 1e9
+	var n := sqrt(mu / pow(a_m, 3.0))
+	var m := m0 + n * (sim_s - ep_s)
+	var E := _kepler_solve(m, ecc)
+	var x_p := a_m * (cos(E) - ecc)
+	var y_p := a_m * sqrt(maxf(0.0, 1.0 - ecc * ecc)) * sin(E)
+	var cO := cos(raan)
+	var sO := sin(raan)
+	var co := cos(argp)
+	var so := sin(argp)
+	var ci := cos(inc)
+	var p1 := cO * co - sO * so * ci
+	var p2 := sO * co + cO * so * ci
+	var q1 := -cO * so - sO * co * ci
+	var q2 := -sO * so + cO * co * ci
+	return Vector2(p1 * x_p + q1 * y_p, p2 * x_p + q2 * y_p)
+
+
+static func _station_track_pts_2d(st: Dictionary, center: Vector2, px_per_m: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var el: Dictionary = st.get("elements", {})
+	var a_m := float(el.get("a_m", 0.0))
+	if a_m <= 0.0:
+		return pts
+	var ecc := clampf(float(el.get("e", 0.0)), 0.0, 0.99)
+	var inc := float(el.get("i_rad", 0.0))
+	var raan := float(el.get("raan_rad", 0.0))
+	var argp := float(el.get("argp_rad", 0.0))
+	var cO := cos(raan)
+	var sO := sin(raan)
+	var co := cos(argp)
+	var so := sin(argp)
+	var ci := cos(inc)
+	var p1 := cO * co - sO * so * ci
+	var p2 := sO * co + cO * so * ci
+	var q1 := -cO * so - sO * co * ci
+	var q2 := -sO * so + cO * co * ci
+	var sq := sqrt(maxf(0.0, 1.0 - ecc * ecc))
+	var steps := 72
+	for k in range(steps + 1):
+		var E := (float(k) / float(steps)) * TAU
+		var x_p := a_m * (cos(E) - ecc)
+		var y_p := a_m * sq * sin(E)
+		var rx := p1 * x_p + q1 * y_p
+		var ry := p2 * x_p + q2 * y_p
+		pts.append(center + Vector2(rx, -ry) * px_per_m)
+	return pts
+
+
 class CeresOrbitCanvas extends Control:
 	var owner_panel: Control
 
@@ -93,45 +176,101 @@ class CeresOrbitCanvas extends Control:
 		var cx := sz.x * 0.5
 		var cy := sz.y * 0.5
 		var center := Vector2(cx, cy)
-		var px_per_m: float = (minf(sz.x, sz.y) * 0.42) / 1120000.0
 		var font := ExpanseTheme.mono_bold()
 
-		# Subtle polar crosshair & range reference ticks
-		var grid_col := Color(0.28, 0.56, 0.72, 0.14)
-		var max_r := HIGH_R_M * px_per_m * 1.08
-		draw_line(center - Vector2(max_r, 0), center + Vector2(max_r, 0), grid_col, 1.0)
-		draw_line(center - Vector2(0, max_r), center + Vector2(0, max_r), grid_col, 1.0)
-
-		# Concentric orbital tracks (700 km & 1,000 km)
-		draw_arc(center, LOW_R_M * px_per_m, 0.0, TAU, 96, Color(0.38, 0.96, 0.66, 0.36), 1.6, true)
-		draw_arc(center, HIGH_R_M * px_per_m, 0.0, TAU, 96, Color(1.0, 0.74, 0.30, 0.36), 1.6, true)
-
-		# Dawn Ceres body (469.73 km)
-		var r_ceres := CERES_R_M * px_per_m
-		draw_circle(center, r_ceres, Color(0.22, 0.27, 0.35, 1.0))
-		draw_circle(center + Vector2(-r_ceres * 0.22, -r_ceres * 0.20), r_ceres * 0.55, Color(0.30, 0.36, 0.45, 0.35))
-		draw_arc(center, r_ceres, 0.0, TAU, 72, Color(0.68, 0.80, 0.92, 0.68), 1.8, true)
-		draw_string(font, center + Vector2(-34, -2), "1 CERES", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.92, 0.96, 1.0))
-		draw_string(font, center + Vector2(-42, 14), "469.7 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.66, 0.78, 0.90))
-
-		# Orbital ring labels placed cleanly at 6 o'clock so they never overlap B1 or depots at 0 deg
-		draw_string(font, center + Vector2(-38.0, LOW_R_M * px_per_m - 6.0), "LOW 700 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.38, 0.96, 0.66, 0.9))
-		draw_string(font, center + Vector2(-46.0, HIGH_R_M * px_per_m + 14.0), "HIGH 1,000 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.74, 0.30, 0.9))
-
-		# Depots & transfer arc from panel state
 		var st: Dictionary = owner_panel.get("_state")
-		var sim_s := float(st.get("sim_time_s", 0.0))
-		var depots := [
-			{"name": "LOW DEPOT", "r": LOW_R_M, "m0": 0.0, "col": Color(0.38, 0.96, 0.66)},
-			{"name": "HIGH DEPOT", "r": HIGH_R_M, "m0": deg_to_rad(38.9426), "col": Color(1.0, 0.74, 0.30)},
+		var cat: Dictionary = st.get("catalogue", {}) if st.get("catalogue") is Dictionary else {}
+		var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+		var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+		var poses: Dictionary = st.get("station_poses", {}) if st.get("station_poses") is Dictionary else {}
+		var pbody_id: String = owner_panel._frame_primary_body(str(st.get("frame_id", "BCI:ceres")))
+		var pbody: Dictionary = bodies.get(pbody_id, {}) if bodies.get(pbody_id) is Dictionary else {}
+		var body_r_m := float(pbody.get("radius_m", 0.0))
+		var body_gm := float(pbody.get("gm_m3_s2", 0.0))
+		var body_name := str(pbody.get("name", pbody_id)).to_upper()
+
+		# Collect all server-known stations orbiting the ship's active primary body
+		var local_stations: Array[Dictionary] = []
+		var extent_m := maxf(body_r_m * 1.8, 1.0)
+		for sid in stations.keys():
+			var s_dict: Dictionary = stations[sid]
+			if str(s_dict.get("parent_body_id", "")) == pbody_id:
+				local_stations.push_back(s_dict)
+				var el: Dictionary = s_dict.get("elements", {})
+				var a_m := float(el.get("a_m", 0.0))
+				var e_val := float(el.get("e", 0.0))
+				extent_m = maxf(extent_m, a_m * (1.0 + e_val))
+
+		var ship_r: Array = st.get("position_m", [])
+		var ship_r_mag := Vector2(float(ship_r[0]), float(ship_r[1])).length() if ship_r.size() >= 2 else 0.0
+		if ship_r_mag > 0.0:
+			extent_m = maxf(extent_m, ship_r_mag)
+		if extent_m <= 10.0:
+			extent_m = 1_120_000.0
+		var px_per_m: float = (minf(sz.x, sz.y) * 0.41) / (extent_m * 1.10)
+
+		# Subtle polar crosshair
+		var grid_col := Color(0.28, 0.56, 0.72, 0.14)
+		var max_r_px := extent_m * px_per_m * 1.06
+		draw_line(center - Vector2(max_r_px, 0), center + Vector2(max_r_px, 0), grid_col, 1.0)
+		draw_line(center - Vector2(0, max_r_px), center + Vector2(0, max_r_px), grid_col, 1.0)
+
+		var selected_sid := str(owner_panel.get("_dest_station_id"))
+		var track_palette := [
+			Color(0.38, 0.96, 0.66),
+			Color(1.0, 0.74, 0.30),
+			Color(0.45, 0.85, 1.0),
+			Color(0.86, 0.62, 1.0),
 		]
-		for d in depots:
-			var n := sqrt(CERES_GM / pow(float(d["r"]), 3.0))
-			var ang := float(d["m0"]) + n * sim_s
-			var p := center + Vector2(cos(ang), -sin(ang)) * float(d["r"]) * px_per_m
-			draw_rect(Rect2(p - Vector2(5, 5), Vector2(10, 10)), d["col"], true)
-			draw_arc(p, 9.0, 0.0, TAU, 20, Color(d["col"].r, d["col"].g, d["col"].b, 0.45), 1.2, true)
-			draw_string(font, p + Vector2(10, 4), str(d["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, d["col"])
+
+		# Dynamic orbital tracks for every local station in paged server catalogue
+		for idx in range(local_stations.size()):
+			var s_dict := local_stations[idx]
+			var sid := str(s_dict.get("station_id", ""))
+			var col: Color = track_palette[idx % track_palette.size()]
+			var is_sel := sid == selected_sid
+			var tpts: PackedVector2Array = owner_panel._station_track_pts_2d(s_dict, center, px_per_m)
+			if tpts.size() > 2:
+				draw_polyline(
+					tpts,
+					Color(col.r, col.g, col.b, 0.72 if is_sel else 0.30),
+					2.2 if is_sel else 1.3,
+					true
+				)
+
+		# Central primary body rendered from catalogue physical constants
+		if body_r_m > 0.0:
+			var r_body_px := maxf(8.0, body_r_m * px_per_m)
+			draw_circle(center, r_body_px, Color(0.22, 0.27, 0.35, 1.0))
+			draw_circle(center + Vector2(-r_body_px * 0.22, -r_body_px * 0.20), r_body_px * 0.55, Color(0.30, 0.36, 0.45, 0.35))
+			draw_arc(center, r_body_px, 0.0, TAU, 72, Color(0.68, 0.80, 0.92, 0.68), 1.8, true)
+			draw_string(font, center + Vector2(-34, -2), body_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.92, 0.96, 1.0))
+			draw_string(font, center + Vector2(-38, 13), "%.1f km" % (body_r_m / 1000.0), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.66, 0.78, 0.90))
+		elif local_stations.is_empty():
+			draw_string(font, center + Vector2(-78, 4), "LOADING CATALOGUE...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.55, 0.82, 0.90))
+
+		# Draw stations using server authoritative poses when available, else Kepler from paged catalogue
+		var sim_s := float(st.get("sim_time_s", 0.0))
+		for idx in range(local_stations.size()):
+			var s_dict := local_stations[idx]
+			var sid := str(s_dict.get("station_id", ""))
+			var col: Color = track_palette[idx % track_palette.size()]
+			var is_sel := sid == selected_sid
+			var pos_2d := Vector2.ZERO
+			var has_pose := false
+			if poses.has(sid) and poses[sid] is Dictionary:
+				var p_arr: Array = (poses[sid] as Dictionary).get("position_m", [])
+				if p_arr.size() >= 2:
+					pos_2d = Vector2(float(p_arr[0]), float(p_arr[1]))
+					has_pose = true
+			if not has_pose:
+				pos_2d = owner_panel._station_orbit_pos_2d(s_dict, body_gm, sim_s)
+			var p := center + Vector2(pos_2d.x, -pos_2d.y) * px_per_m
+			var half_b := 6.5 if is_sel else 5.0
+			draw_rect(Rect2(p - Vector2(half_b, half_b), Vector2(half_b * 2.0, half_b * 2.0)), col, true)
+			draw_arc(p, 11.5 if is_sel else 8.5, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.92 if is_sel else 0.45), 1.8 if is_sel else 1.2, true)
+			var sname := str(s_dict.get("name", sid)).to_upper()
+			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
 
 		# Draw transfer trajectory samples & burn nodes if present
 		var samples: Array = st.get("trajectory_samples", [])
@@ -149,16 +288,15 @@ class CeresOrbitCanvas extends Control:
 			draw_string(font, b2 + Vector2(8, -6), "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.74, 0.30))
 
 		# Draw player ship position, current altitude ring & velocity arrow (only when ship is visible)
-		if bool(st.get("ship_visible", true)):
-			var ship_r: Array = st.get("position_m", [LOW_R_M, 0.0, 0.0])
-			var ship_v: Array = st.get("velocity_mps", [0.0, 299.1, 0.0])
-			var cur_r := Vector2(float(ship_r[0]), float(ship_r[1])).length()
-			if cur_r > CERES_R_M:
-				draw_arc(center, cur_r * px_per_m, 0.0, TAU, 80, Color(0.30, 0.88, 1.0, 0.16), 1.0, true)
+		if bool(st.get("ship_visible", true)) and ship_r.size() >= 2:
+			var ship_v: Array = st.get("velocity_mps", [0.0, 0.0, 0.0])
+			if ship_r_mag > body_r_m:
+				draw_arc(center, ship_r_mag * px_per_m, 0.0, TAU, 80, Color(0.30, 0.88, 1.0, 0.16), 1.0, true)
 			var sp_pos := center + Vector2(float(ship_r[0]), -float(ship_r[1])) * px_per_m
-			var v_vec := Vector2(float(ship_v[0]), -float(ship_v[1]))
-			if v_vec.length() > 1e-3:
-				draw_line(sp_pos, sp_pos + v_vec.normalized() * 30.0, Color(0.30, 0.88, 1.0), 2.2, true)
+			if ship_v.size() >= 2:
+				var v_vec := Vector2(float(ship_v[0]), -float(ship_v[1]))
+				if v_vec.length() > 1e-3:
+					draw_line(sp_pos, sp_pos + v_vec.normalized() * 30.0, Color(0.30, 0.88, 1.0), 2.2, true)
 			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
 			draw_string(font, sp_pos + Vector2(12, -8), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
@@ -198,12 +336,12 @@ func _ready() -> void:
 	ab_v.add_theme_constant_override("separation", 2)
 	ab_row.add_child(ab_v)
 	_absence_title = Label.new()
-	_absence_title.text = "RETURN-AFTER-ABSENCE BRIDGE SUMMARY · CERES PERSISTENT SECTOR"
+	_absence_title.text = "RETURN-AFTER-ABSENCE BRIDGE SUMMARY · PERSISTENT SECTOR"
 	_absence_title.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_absence_title.add_theme_color_override("font_color", Color("62f5a8"))
 	ab_v.add_child(_absence_title)
 	_absence_body = Label.new()
-	_absence_body.text = "HESPER_01 docked at Ceres Low Depot (700 km) · Ready to plot autonomous orbital transfer to Ceres High Depot (1,000 km)."
+	_absence_body.text = "Connecting to server catalogue & ship state..."
 	_absence_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_absence_body.add_theme_color_override("font_color", Color("eef4ff"))
 	ab_v.add_child(_absence_body)
@@ -332,7 +470,7 @@ func _ready() -> void:
 	phase_row.add_theme_constant_override("separation", 8)
 	left_v.add_child(phase_row)
 	_phase_lbl = Label.new()
-	_phase_lbl.text = "VOYAGE PHASE: IDLE · DOCKED AT LOW DEPOT"
+	_phase_lbl.text = "VOYAGE PHASE: IDLE"
 	_phase_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_phase_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	phase_row.add_child(_phase_lbl)
@@ -346,7 +484,7 @@ func _ready() -> void:
 	phase_row.add_child(_phase_bar)
 
 	_status_lbl = Label.new()
-	_status_lbl.text = "FRAME: BCI:ceres · MODE: DOCKED · FUEL: 620.0 kg · RCS: 120.0 kg · TEMP: 310 K"
+	_status_lbl.text = "FRAME: SOL_ICRF · MODE: IDLE · AWAITING SERVER TELEMETRY"
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
@@ -380,17 +518,46 @@ func _ready() -> void:
 	var dest_row := HBoxContainer.new()
 	dest_row.add_theme_constant_override("separation", 6)
 	right_v.add_child(dest_row)
-	_dest_high_btn = Button.new()
-	_dest_high_btn.text = "TO HIGH DEPOT (1,000 km)"
-	_dest_high_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_dest_high_btn.pressed.connect(func() -> void: _set_destination("ceres_high_depot"))
-	dest_row.add_child(_dest_high_btn)
-	_dest_low_btn = Button.new()
-	_dest_low_btn.text = "TO LOW DEPOT (700 km)"
-	_dest_low_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_dest_low_btn.pressed.connect(func() -> void: _set_destination("ceres_low_depot"))
-	dest_row.add_child(_dest_low_btn)
-	_set_destination("ceres_high_depot")
+	_dest_lbl = Label.new()
+	_dest_lbl.text = "DEST:"
+	_dest_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
+	dest_row.add_child(_dest_lbl)
+	_dest_select = OptionButton.new()
+	_dest_select.name = "DestStationSelect"
+	_dest_select.clip_text = true
+	_dest_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dest_select.size_flags_stretch_ratio = 1.4
+	_dest_select.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _dest_ids.size():
+			_select_station_and_berth(_dest_ids[idx], "")
+	)
+	dest_row.add_child(_dest_select)
+
+	var berth_row := HBoxContainer.new()
+	berth_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(berth_row)
+	_berth_lbl = Label.new()
+	_berth_lbl.text = "BERTH:"
+	_berth_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
+	berth_row.add_child(_berth_lbl)
+	_berth_select = OptionButton.new()
+	_berth_select.name = "DestBerthSelect"
+	_berth_select.clip_text = true
+	_berth_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_berth_select.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _berth_ids.size():
+			_dest_berth_id = _berth_ids[idx]
+			destination_selected.emit(_dest_station_id, _dest_berth_id)
+			if _map_canvas != null:
+				_map_canvas.queue_redraw()
+	)
+	berth_row.add_child(_berth_select)
+
+	_cross_body_lbl = Label.new()
+	_cross_body_lbl.visible = false
+	_cross_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cross_body_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+	right_v.add_child(_cross_body_lbl)
 
 	_plot_btn = Button.new()
 	_plot_btn.text = "COMPUTE TRANSFER PLANS"
@@ -440,7 +607,7 @@ func _ready() -> void:
 	act_row.add_child(_abort_btn)
 
 	_dock_lbl = Label.new()
-	_dock_lbl.text = "STATION SERVICES: Docked at Ceres Low Depot · Finite fuel available"
+	_dock_lbl.text = "STATION SERVICES: Awaiting station selection & catalogue data"
 	_dock_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dock_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
 	right_v.add_child(_dock_lbl)
@@ -515,12 +682,208 @@ func _ready() -> void:
 	apply_scale(ui_font_scale)
 
 
-func _set_destination(dest_id: String) -> void:
-	_dest_station_id = dest_id
-	if _dest_high_btn != null:
-		_dest_high_btn.add_theme_color_override("font_color", Color("62f5a8") if dest_id == "ceres_high_depot" else Color("a8b8cc"))
-	if _dest_low_btn != null:
-		_dest_low_btn.add_theme_color_override("font_color", Color("62f5a8") if dest_id == "ceres_low_depot" else Color("a8b8cc"))
+func select_destination(station_id: String, berth_id: String = "") -> void:
+	_select_station_and_berth(station_id, berth_id)
+
+
+func selected_station_id() -> String:
+	return _dest_station_id
+
+
+func selected_berth_id() -> String:
+	return _dest_berth_id
+
+
+func destination_option_ids() -> Array[String]:
+	return _dest_ids.duplicate()
+
+
+func berth_option_ids() -> Array[String]:
+	return _berth_ids.duplicate()
+
+
+func selected_station_pose_m() -> Vector2:
+	var poses: Dictionary = _state.get("station_poses", {}) if _state.get("station_poses") is Dictionary else {}
+	if not _dest_station_id.is_empty() and poses.has(_dest_station_id) and poses[_dest_station_id] is Dictionary:
+		var parr: Array = (poses[_dest_station_id] as Dictionary).get("position_m", [])
+		if parr.size() >= 2:
+			return Vector2(float(parr[0]), float(parr[1]))
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+	var st_d: Dictionary = stations.get(_dest_station_id, {}) if stations.get(_dest_station_id) is Dictionary else {}
+	if st_d.is_empty():
+		return Vector2.ZERO
+	var pbody_id := str(st_d.get("parent_body_id", "ceres"))
+	var mu := float((bodies.get(pbody_id, {}) as Dictionary).get("gm_m3_s2", 0.0))
+	return _station_orbit_pos_2d(st_d, mu, float(_state.get("sim_time_s", 0.0)))
+
+
+func _select_station_and_berth(station_id: String, berth_id: String = "") -> void:
+	var prev_sid := _dest_station_id
+	var prev_bid := _dest_berth_id
+	_dest_station_id = station_id
+	if _dest_select != null:
+		var found_i := _dest_ids.find(station_id)
+		if found_i >= 0 and _dest_select.selected != found_i:
+			_dest_select.select(found_i)
+	_rebuild_berth_options(berth_id)
+	_refresh_cross_body_gate()
+	_refresh_service_label()
+	if _dest_station_id != prev_sid or _dest_berth_id != prev_bid:
+		destination_selected.emit(_dest_station_id, _dest_berth_id)
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+
+
+func _rebuild_berth_options(preferred_berth: String = "") -> void:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	var st_dict: Dictionary = stations.get(_dest_station_id, {}) if stations.get(_dest_station_id) is Dictionary else {}
+	var ports: Array = Array(st_dict.get("ports", []))
+	_berth_ids.clear()
+	if _berth_select != null:
+		_berth_select.clear()
+	for p in ports:
+		if p is Dictionary:
+			var bid := str((p as Dictionary).get("berth_id", ""))
+			if not bid.is_empty():
+				_berth_ids.push_back(bid)
+				if _berth_select != null:
+					_berth_select.add_item(bid)
+	var chosen := preferred_berth.strip_edges()
+	if chosen.is_empty() and _dest_berth_id in _berth_ids:
+		chosen = _dest_berth_id
+	if (chosen.is_empty() or not (chosen in _berth_ids)) and not _berth_ids.is_empty():
+		chosen = _berth_ids[0]
+	_dest_berth_id = chosen
+	if _berth_select != null:
+		var idx := _berth_ids.find(chosen)
+		if idx >= 0:
+			_berth_select.select(idx)
+		_berth_select.disabled = _berth_ids.is_empty()
+
+
+func _refresh_catalogue_selectors(dock_st: String) -> void:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	var pbody_id := _frame_primary_body(str(_state.get("frame_id", "BCI:ceres")))
+
+	var local_ids: Array[String] = []
+	var remote_ids: Array[String] = []
+	for sid in stations.keys():
+		var sd: Dictionary = stations[sid]
+		if not bool(sd.get("public_visible", true)):
+			continue
+		if str(sd.get("parent_body_id", "")) == pbody_id:
+			local_ids.push_back(str(sid))
+		else:
+			remote_ids.push_back(str(sid))
+	local_ids.sort()
+	remote_ids.sort()
+	var ordered: Array[String] = []
+	ordered.append_array(local_ids)
+	ordered.append_array(remote_ids)
+	var sig := pbody_id + "|" + ",".join(ordered) + "|" + str(cat.get("hash", ""))
+	if sig != _dest_list_sig:
+		_dest_list_sig = sig
+		_dest_ids = ordered
+		if _dest_select != null:
+			_dest_select.clear()
+			for sid in ordered:
+				var sd: Dictionary = stations[sid]
+				var sb := str(sd.get("parent_body_id", ""))
+				var sname := str(sd.get("name", sid))
+				var el: Dictionary = sd.get("elements", {})
+				var a_km := float(el.get("a_m", 0.0)) / 1000.0
+				var lbl := "%s (%.0f km)" % [sname, a_km]
+				if sb != pbody_id:
+					lbl = "[PU-09 CROSS-BODY · %s] %s" % [sb.to_upper(), sname]
+				_dest_select.add_item(lbl)
+
+	if ordered.is_empty():
+		return
+	var reselected := false
+	# Preserve explicit selection when still present; auto-pick alternate same-body station on initial load or arrival at the selected station
+	if _dest_station_id.is_empty() or not (_dest_station_id in _dest_ids):
+		var pick := ""
+		for sid in local_ids:
+			if sid != dock_st:
+				pick = sid
+				break
+		if pick.is_empty():
+			pick = ordered[0]
+		_select_station_and_berth(pick, "")
+		reselected = true
+	elif not dock_st.is_empty() and dock_st != _last_auto_dock_id and _dest_station_id == dock_st:
+		for sid in local_ids:
+			if sid != dock_st:
+				_select_station_and_berth(sid, "")
+				reselected = true
+				break
+	else:
+		_rebuild_berth_options(_dest_berth_id)
+		_refresh_cross_body_gate()
+	if not reselected and not _dest_station_id.is_empty() and str(_state.get("inspected_station_id", "")) != _dest_station_id:
+		destination_selected.emit(_dest_station_id, _dest_berth_id)
+
+
+func _refresh_cross_body_gate() -> void:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	var pbody_id := _frame_primary_body(str(_state.get("frame_id", "BCI:ceres")))
+	var st_dict: Dictionary = stations.get(_dest_station_id, {}) if stations.get(_dest_station_id) is Dictionary else {}
+	var dest_body := str(st_dict.get("parent_body_id", ""))
+	var cross_body := (not dest_body.is_empty()) and dest_body != pbody_id
+	if _cross_body_lbl != null:
+		_cross_body_lbl.visible = cross_body
+		if cross_body:
+			_cross_body_lbl.text = "Cross-body flight unavailable until PU-09 (ship orbits %s; %s orbits %s)." % [
+				pbody_id.to_upper(),
+				str(st_dict.get("name", _dest_station_id)),
+				dest_body.to_upper(),
+			]
+	if _plot_btn != null:
+		_plot_btn.disabled = cross_body or _dest_station_id.is_empty()
+
+
+func _refresh_service_label() -> void:
+	if _dock_lbl == null:
+		return
+	var dock_st := str(_state.get("docked_station_id", ""))
+	var stk: Dictionary = _state.get("station_stock", {})
+	var insp_svc: Dictionary = _state.get("inspected_station_services", {}) if _state.get("inspected_station_services") is Dictionary else {}
+	var insp_sid := str(_state.get("inspected_station_id", _dest_station_id))
+	var insp_stk: Dictionary = insp_svc.get("stock", {}) if insp_svc.get("stock") is Dictionary else {}
+	if not dock_st.is_empty():
+		var msg := ""
+		if not stk.is_empty():
+			msg = "DOCKED @ %s · Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f" % [
+				dock_st.to_upper(),
+				float(stk.get("main_fuel_kg", 0.0)),
+				float(stk.get("rcs_fuel_kg", 0.0)),
+				float(stk.get("repair_units", 0.0)),
+			]
+		else:
+			msg = "DOCKED AT %s · Finite depot stock ready" % dock_st.to_upper()
+		if not insp_sid.is_empty() and insp_sid != dock_st and not insp_stk.is_empty():
+			msg += "  |  DEST %s (%s): Fuel %.0f kg · RCS %.0f kg" % [
+				insp_sid.to_upper(),
+				_dest_berth_id,
+				float(insp_stk.get("main_fuel_kg", 0.0)),
+				float(insp_stk.get("rcs_fuel_kg", 0.0)),
+			]
+		_dock_lbl.text = msg
+	elif not insp_sid.is_empty() and not insp_stk.is_empty():
+		_dock_lbl.text = "IN ORBIT · Selected %s (%s): Fuel %.0f kg · RCS %.0f kg · Parts %.0f (dock to transfer)" % [
+			insp_sid.to_upper(),
+			_dest_berth_id,
+			float(insp_stk.get("main_fuel_kg", 0.0)),
+			float(insp_stk.get("rcs_fuel_kg", 0.0)),
+			float(insp_stk.get("repair_units", 0.0)),
+		]
+	else:
+		_dock_lbl.text = "IN ORBIT · Select a destination station/berth from the catalogue; dock to transfer propellant"
 
 
 func set_feedback(msg: String, is_error: bool = false) -> void:
@@ -553,15 +916,18 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _cross_body_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
+	for opt in [_dest_select, _berth_select]:
+		if opt != null:
+			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
-		_dest_high_btn, _dest_low_btn, _plot_btn, _approve_btn, _hold_btn,
+		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _refuel_btn, _rcs_btn,
 		_repair_btn, _offline_auto_btn, _reserve_btn, _helm_seat_btn,
 	]
@@ -655,54 +1021,46 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, str(ev.get("kind", ""))])
 			_events_lbl.text = "VOYAGE LOG: " + "  |  ".join(lines)
 	elif str(_state.get("principal_role", "")) == "ADMIN" and not bool(_state.get("ship_visible", true)):
-		_absence_title.text = "HOST ADMIN CONSOLE · CERES PERSISTENT SECTOR"
-		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly hesper_01."
+		_absence_title.text = "HOST ADMIN CONSOLE · PERSISTENT SECTOR"
+		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly."
 
 	if _phase_lbl != null and _phase_bar != null:
 		_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [plan_phase, plan_status]
 		_phase_bar.value = _phase_progress_pct(plan_phase, plan_status)
 
-	var r_arr: Array = _state.get("position_m", [LOW_R_M, 0.0, 0.0])
+	var frame_str := str(_state.get("frame_id", "BCI:ceres"))
+	var pbody_id := _frame_primary_body(frame_str)
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+	var pbody: Dictionary = bodies.get(pbody_id, {}) if bodies.get(pbody_id) is Dictionary else {}
+	var body_r_m := float(pbody.get("radius_m", 0.0))
+	var body_gm := float(pbody.get("gm_m3_s2", 0.0))
+
+	var r_arr: Array = _state.get("position_m", [0.0, 0.0, 0.0])
 	var v_arr: Array = _state.get("velocity_mps", [0.0, 0.0, 0.0])
-	var r_m := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length()
+	var r_m := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length() if r_arr.size() >= 3 else 0.0
 	var r_km := r_m / 1000.0
-	var alt_km := maxf(0.0, (r_m - CERES_R_M) / 1000.0)
-	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length()
-	var period_min := (TAU * sqrt(pow(maxf(r_m, CERES_R_M), 3.0) / CERES_GM)) / 60.0
-	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (ALT %.1f km · T %.0fm) · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
-		str(_state.get("frame_id", "BCI:ceres")),
+	var alt_txt := ("ALT %.1f km" % maxf(0.0, (r_m - body_r_m) / 1000.0)) if body_r_m > 0.0 else "ALT --"
+	var period_txt := ("T %.0fm" % ((TAU * sqrt(pow(maxf(r_m, body_r_m), 3.0) / body_gm)) / 60.0)) if (body_gm > 0.0 and r_m > 0.0) else "T --"
+	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length() if v_arr.size() >= 3 else 0.0
+	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (%s · %s) · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
+		frame_str,
 		str(_state.get("fidelity", "ACTIVE")),
 		r_km,
-		alt_km,
-		period_min,
+		alt_txt,
+		period_txt,
 		v_mps,
 		float(_state.get("main_fuel_kg", 0.0)),
 		float(_state.get("rcs_fuel_kg", 0.0)),
 		float(_state.get("temp_k", 300.0)),
 	]
 	var dock_st := str(_state.get("docked_station_id", ""))
-	if not dock_st.is_empty() and dock_st != _last_auto_dock_id:
+	_refresh_catalogue_selectors(dock_st)
+	if not dock_st.is_empty():
 		_last_auto_dock_id = dock_st
-		if dock_st == "ceres_low_depot":
-			_set_destination("ceres_high_depot")
-		elif dock_st == "ceres_high_depot":
-			_set_destination("ceres_low_depot")
-	elif dock_st.is_empty():
-		_last_auto_dock_id = ""
-
-	if dock_st.is_empty():
-		_dock_lbl.text = "IN ORBIT · Dock at Ceres Low or High Depot for refuel/repair"
 	else:
-		var stk: Dictionary = _state.get("station_stock", {})
-		if not stk.is_empty():
-			_dock_lbl.text = "DOCKED @ %s · Depot Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f" % [
-				dock_st.to_upper(),
-				float(stk.get("main_fuel_kg", 0.0)),
-				float(stk.get("rcs_fuel_kg", 0.0)),
-				float(stk.get("repair_units", 0.0)),
-			]
-		else:
-			_dock_lbl.text = "DOCKED AT %s · Finite depot stock ready" % dock_st.to_upper()
+		_last_auto_dock_id = ""
+	_refresh_service_label()
 	_refuel_btn.disabled = dock_st.is_empty()
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()

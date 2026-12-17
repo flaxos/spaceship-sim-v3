@@ -27,9 +27,11 @@ from .universe.ceres_world import (
     CeresPersistentWorld,
     DEFAULT_UNIVERSE_ID,
     create_ceres_universe,
+    migrate_universe_catalogue,
     open_ceres_universe,
 )
 from .universe.clock import NS_PER_SECOND
+from .universe.ephemeris import CATALOGUE_VERSION_CERES, CATALOGUE_VERSION_SOL
 from .universe.gateway_v2 import PersistentApiGateway
 from .universe.importer import import_legacy_checkpoint
 from .universe.storage import UniverseStore
@@ -229,7 +231,10 @@ def _quickstart_local(args: argparse.Namespace) -> int:
     else:
         pu_dir.mkdir(parents=True, exist_ok=True)
         if not db_path.exists():
-            world, tokens = create_ceres_universe(db_path, universe_id=args.universe_id, seed=args.seed)
+            cat_ver = CATALOGUE_VERSION_SOL if str(getattr(args, "catalogue", "ceres")).lower() == "sol" else CATALOGUE_VERSION_CERES
+            world, tokens = create_ceres_universe(
+                db_path, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver
+            )
             world.close(clean_shutdown=True)
             tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
             tok_path.chmod(0o600)
@@ -476,10 +481,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="flight_lab.universe_cli", description="Spaceship Sim V3 Persistent Universe CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_create = sub.add_parser("create", help="Initialize a new Dawn Ceres persistent SQLite universe")
+    p_create = sub.add_parser("create", help="Initialize a new Persistent Universe SQLite database")
     p_create.add_argument("--db", required=True, help="Target SQLite database path")
     p_create.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_create.add_argument("--seed", type=int, default=2026)
+    p_create.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
     p_create.add_argument("--out-tokens", default="", help="Optional JSON file path to save initial credentials (0600)")
 
     p_serve = sub.add_parser("serve", help="Run loopback-default Persistent Universe server + /api/v2 + /universe Web UI")
@@ -515,12 +521,19 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--owner", default="acc_captain")
     p_imp.add_argument("--dry-run", action="store_true")
 
-    p_qs = sub.add_parser("quickstart", help="One-step create (if needed) + detached local Dawn Ceres PU server")
+    p_mig = sub.add_parser("migrate", help="Migrate an existing verified universe DB to another catalogue version")
+    p_mig.add_argument("--db", required=True)
+    p_mig.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_mig.add_argument("--to", choices=("ceres", "sol"), default="sol")
+    p_mig.add_argument("--backup", default="", help="Optional pre-migration backup DB path")
+
+    p_qs = sub.add_parser("quickstart", help="One-step create (if needed) + detached local PU server")
     p_qs.add_argument("--dir", default="", help="State directory (default ~/.local/share/spaceship-sim-v3/pu)")
     p_qs.add_argument("--db", default="")
     p_qs.add_argument("--tokens", default="")
     p_qs.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_qs.add_argument("--seed", type=int, default=2026)
+    p_qs.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
     p_qs.add_argument("--bind", default="127.0.0.1")
     p_qs.add_argument("--port", type=int, default=8770)
     p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8))
@@ -545,7 +558,10 @@ def main(argv: list[str] | None = None) -> int:
         return _stop_local(args)
 
     if args.cmd == "create":
-        world, tokens = create_ceres_universe(args.db, universe_id=args.universe_id, seed=args.seed)
+        cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
+        world, tokens = create_ceres_universe(
+            args.db, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver
+        )
         world.close(clean_shutdown=True)
         if args.out_tokens:
             p = Path(args.out_tokens)
@@ -563,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             out = {
                 "outage": world.recovery.inspect_outage(),
+                "catalogue_version": world.catalogue.version,
+                "catalogue_hash": world.catalogue.catalogue_hash,
                 "lifecycle": world.runtime.lifecycle,
                 "sim_time_ns": str(world.runtime.clock.sim_time_ns),
                 "ships": {sid: n.to_dict() for sid, n in world.scheduler.nodes.items()},
@@ -572,6 +590,17 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             world.store.close()
         return 0
+
+    if args.cmd == "migrate":
+        t_ver = CATALOGUE_VERSION_SOL if args.to == "sol" else CATALOGUE_VERSION_CERES
+        res = migrate_universe_catalogue(
+            args.db,
+            universe_id=args.universe_id,
+            target_version=t_ver,
+            backup_path=args.backup or None,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
 
     if args.cmd == "recovery":
         world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)

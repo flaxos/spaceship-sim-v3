@@ -351,7 +351,12 @@ func _ready() -> void:
 				var r_km := Vector3(float(r_arr[0]), float(r_arr[1]), float(r_arr[2])).length() / 1000.0
 				var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length()
 				var role_txt := ("%s · %s · %s" % [pname, sid, lc]) if str(snap.get("auth_error", "")).is_empty() else "AUTH ERROR (401)"
-				var stat_txt := "CERES SECTOR · R %.1f km · V %.1f m/s · MODE %s" % [r_km, v_mps, str(snap.get("fidelity", "DOCKED"))]
+				var frame_s := str(snap.get("frame_id", "BCI:ceres"))
+				var b_parts := frame_s.split(":")
+				var b_id := b_parts[1] if b_parts.size() >= 2 else "ceres"
+				var bodies_d: Dictionary = ((snap.get("catalogue", {}) as Dictionary).get("bodies", {}) as Dictionary)
+				var b_name := str((bodies_d.get(b_id, {}) as Dictionary).get("name", b_id)).to_upper()
+				var stat_txt := "%s SECTOR · R %.1f km · V %.1f m/s · MODE %s" % [b_name, r_km, v_mps, str(snap.get("fidelity", "DOCKED"))]
 				_cic_holotable.update_persistent_header(role_txt, stat_txt)
 	)
 	_pu_client.status_message.connect(func(msg: String, is_err: bool) -> void:
@@ -369,7 +374,15 @@ func _ready() -> void:
 	)
 	if _cic_holotable.orbital_panel != null:
 		var op: Control = _cic_holotable.orbital_panel
-		op.plan_compute_requested.connect(func(dest: String) -> void: _pu_client.compute_plans(dest))
+		op.plan_compute_requested.connect(func(dest: String) -> void:
+			var bid := ""
+			if op.has_method("selected_station_id") and op.has_method("selected_berth_id") and dest == op.selected_station_id():
+				bid = op.selected_berth_id()
+			_pu_client.compute_plans(dest, bid)
+		)
+		op.destination_selected.connect(func(sid: String, _bid: String) -> void:
+			_pu_client.fetch_station_services(sid)
+		)
 		op.candidate_selected.connect(func(pid: String) -> void: _pu_client.fetch_trajectory(pid))
 		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))
 		op.plan_action_requested.connect(func(act: String) -> void: _pu_client.plan_action(act))

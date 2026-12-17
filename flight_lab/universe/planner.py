@@ -272,6 +272,11 @@ def plan_station_transfer(
         return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_station:{dest_station_id}"}
 
     st_dest = catalogue.stations[dest_station_id]
+    if not st_dest.ports:
+        return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": f"station_has_no_ports:{dest_station_id}"}
+    berth_ids = {p.berth_id for p in st_dest.ports}
+    if dest_berth_id not in berth_ids:
+        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_berth:{dest_station_id}:{dest_berth_id}"}
     if st_dest.parent_body_id != node.primary_body_id:
         return {"ok": False, "reason": "OUTSIDE_MODEL", "detail": "cross_body_planner_queued_for_pu09"}
 

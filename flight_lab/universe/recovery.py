@@ -134,13 +134,14 @@ class OutageRecoveryManager:
             saved_auto = clone.config.get("_pu_autonomy_state")
             if isinstance(saved_auto, dict):
                 from .autonomy import AutonomyController, advance_autonomy_with_scheduled_events
-                from .ephemeris import build_sol_ceres_catalogue
+                from .ephemeris import resolve_catalogue_from_config
                 from .scheduler import HybridPropagationScheduler
 
-                cat_params = clone.config.get("_pu_catalogue_params") or {}
-                cat = build_sol_ceres_catalogue(
-                    high_depot_phase_deg=float(cat_params.get("high_depot_phase_deg", 38.9426))
-                )
+                cat = resolve_catalogue_from_config(clone.config)
+                if self.expected_catalogue_hash is not None and cat.catalogue_hash != self.expected_catalogue_hash:
+                    raise ValueError(
+                        f"recovery_catalogue_hash_mismatch:{cat.catalogue_hash}!={self.expected_catalogue_hash}"
+                    )
                 sched = HybridPropagationScheduler(cat)
                 auto = AutonomyController(
                     cat,

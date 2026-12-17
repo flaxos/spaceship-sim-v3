@@ -26,16 +26,22 @@ from .clock import (
     tick_for_sim_ns,
 )
 from .ephemeris import (
+    CATALOGUE_VERSION_CERES,
+    CATALOGUE_VERSION_SOL,
     CERES_GM_M3_S2,
     CERES_HIGH_DEPOT_RADIUS_M,
     CERES_LOW_DEPOT_RADIUS_M,
     CERES_RADIUS_M,
+    SOL_REQUIRED_REGIONS,
     BodySpec,
     CelestialCatalogue,
     OrbitalElements,
     PortSpec,
     StationSpec,
+    build_catalogue_params,
     build_sol_ceres_catalogue,
+    build_sol_system_catalogue,
+    resolve_catalogue_from_config,
     solve_kepler_elliptic,
 )
 from .frames import (
@@ -53,7 +59,18 @@ from .ceres_world import (
     CeresPersistentWorld,
     StationServiceLedger,
     create_ceres_universe,
+    create_sol_universe,
+    migrate_universe_catalogue,
     open_ceres_universe,
+)
+from .supply_network import (
+    ProductionRecipe,
+    RegionalSupplyNetwork,
+    StationSupplyProfile,
+    SupplyLink,
+    build_sol_supply_network,
+    default_station_stocks_for_catalogue,
+    validate_regional_supply_network,
 )
 from .engineering import ENGINEERING_CLASSIFICATION, ShipEngineeringState, advance_engineering_interval
 from .gateway_v2 import PersistentApiGateway
