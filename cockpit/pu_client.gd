@@ -478,10 +478,12 @@ func _poll_ws(delta: float) -> void:
 			var ctype := str(msg.get("command_type", ""))
 			var res_v: Variant = msg.get("result")
 			var res_d: Dictionary = res_v if res_v is Dictionary else {}
+			var ok_ack := str(res_d.get("status", "")) == "accepted"
+			if ok_ack:
+				_apply_optimistic_command_ack(ctype, res_d)
 			command_acknowledged.emit(ctype, res_d)
 			if ctype != "input":
-				var ok_c := str(res_d.get("status", "")) == "accepted"
-				if ok_c:
+				if ok_ack:
 					status_message.emit("%s: %s" % [ctype.to_upper(), str(res_d.get("reason", "OK"))], false)
 				else:
 					status_message.emit("%s denied: %s" % [ctype.to_upper(), str(res_d.get("reason", "rejected"))], true)
@@ -1451,6 +1453,35 @@ func _dispatch_ctrl_req(req: Dictionary) -> void:
 		_ctrl_kind = ""
 
 
+func _apply_optimistic_command_ack(cmd_type: String, res: Dictionary) -> void:
+	if latest_raw_state.is_empty():
+		return
+	var rev_v: Variant = res.get("revision")
+	if rev_v != null and int(rev_v) > int(latest_raw_state.get("entity_revision", 0)):
+		latest_raw_state["entity_revision"] = int(rev_v)
+	match cmd_type:
+		"claim":
+			var seat_c := str(res.get("seat", "helm"))
+			var owners_v: Variant = latest_raw_state.get("seat_owners", {})
+			var owners_d: Dictionary = owners_v.duplicate() if owners_v is Dictionary else {}
+			owners_d[seat_c] = session_id()
+			latest_raw_state["seat_owners"] = owners_d
+		"release":
+			var seat_r := str(res.get("seat", "helm"))
+			var owners_rv: Variant = latest_raw_state.get("seat_owners", {})
+			var owners_rd: Dictionary = owners_rv.duplicate() if owners_rv is Dictionary else {}
+			owners_rd[seat_r] = null
+			latest_raw_state["seat_owners"] = owners_rd
+			if seat_r == "helm":
+				latest_raw_state["armed"] = false
+		"arm":
+			latest_raw_state["armed"] = true
+			_last_telemetry_us = Time.get_ticks_usec()
+		"cut":
+			latest_raw_state["armed"] = false
+			latest_raw_state["assist_mode"] = "MANUAL"
+
+
 func _on_ctrl_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var kind := _ctrl_kind
 	_ctrl_in_flight = false
@@ -1464,9 +1495,11 @@ func _on_ctrl_completed(result: int, response_code: int, _headers: PackedStringA
 	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	var data: Dictionary = parsed if parsed is Dictionary else {}
 	if result == HTTPRequest.RESULT_SUCCESS:
+		var ok_c := response_code >= 200 and response_code < 300 and str(data.get("status", "")) == "accepted"
+		if ok_c:
+			_apply_optimistic_command_ack(kind, data)
 		command_acknowledged.emit(kind, data)
 		if kind != "input":
-			var ok_c := response_code >= 200 and response_code < 300 and str(data.get("status", "")) == "accepted"
 			if ok_c:
 				status_message.emit("%s: %s" % [kind.to_upper(), str(data.get("reason", "OK"))], false)
 				_start_poll_cycle()

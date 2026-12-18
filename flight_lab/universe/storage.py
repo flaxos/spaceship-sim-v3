@@ -175,8 +175,8 @@ class UniverseStore:
             self._before_save_hook(runtime)
         t0_save = time.perf_counter()
         bundle = runtime.export_snapshot_bundle()
+        state_hash = runtime.canonical_state_hash(bundle=bundle)
         bundle["generation"] = gen
-        state_hash = runtime.canonical_state_hash()
 
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -389,7 +389,7 @@ class UniverseStore:
             if create_checkpoint:
                 ckpt_id = f"ckpt_{gen}_{runtime.clock.sim_time_ns}_{uuid.uuid4().hex[:8]}"
                 raw_bytes = _canonical_json(bundle).encode("utf-8")
-                blob = zlib.compress(raw_bytes, level=6)
+                blob = zlib.compress(raw_bytes, level=1)
                 blob_sha = _sha256_bytes(blob)
                 self.conn.execute(
                     """
@@ -626,11 +626,85 @@ class UniverseStore:
             rt.lifecycle = "READY"
         return rt
 
+    def list_universe_ids(self) -> list[str]:
+        rows = self.conn.execute("SELECT universe_id FROM universes ORDER BY universe_id").fetchall()
+        return [str(r["universe_id"]) for r in rows]
+
     def get_universe_metadata(self, universe_id: str) -> dict[str, Any]:
         row = self.conn.execute("SELECT * FROM universes WHERE universe_id = ?", (str(universe_id),)).fetchone()
         if row is None:
-            raise KeyError(f"unknown_universe:{universe_id}")
+            avail = self.list_universe_ids()
+            suffix = f" (available: {', '.join(avail)})" if avail else " (database has no initialized universes)"
+            raise KeyError(f"unknown_universe:{universe_id}{suffix}")
         return dict(row)
+
+    def reset_universe_data(self, universe_id: str, *, preserve_memberships: bool = True) -> list[dict[str, Any]]:
+        """Atomically wipe all persisted state for `universe_id`, optionally returning preserved memberships."""
+        if self.read_only:
+            raise PermissionError("store_is_read_only")
+        uid = str(universe_id)
+        preserved_memberships: list[dict[str, Any]] = []
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if preserve_memberships:
+                rows = self.conn.execute(
+                    "SELECT account_id, role, revoked_utc FROM membership WHERE universe_id = ?",
+                    (uid,),
+                ).fetchall()
+                preserved_memberships = [dict(r) for r in rows]
+            # Delete in strict child-before-parent foreign-key order
+            tables_in_order = (
+                "plan_progress",
+                "manoeuvres",
+                "flight_plans",
+                "standing_orders",
+                "crew_grants",
+                "sensor_tracks",
+                "berths",
+                "stations",
+                "reservations",
+                "inventory",
+                "commodities",
+                "commodity_ledger",
+                "wallets",
+                "money_ledger",
+                "contracts",
+                "cargo_lots",
+                "berth_reservations",
+                "transfer_jobs",
+                "escrow_holds",
+                "npc_ships",
+                "station_recipes",
+                "logistics_metrics",
+                "ship_state",
+                "kinematics",
+                "ships",
+                "entities",
+                "celestial_bodies",
+                "invitations",
+                "membership",
+                "commands",
+                "events",
+                "applied_events",
+                "scheduled_events",
+                "outbox",
+                "checkpoints",
+                "recovery_runs",
+                "imports",
+                "universes",
+            )
+            for tbl in tables_in_order:
+                self.conn.execute(f"DELETE FROM {tbl} WHERE universe_id = ?", (uid,))
+            if not preserve_memberships:
+                self.conn.execute("DELETE FROM accounts")
+            self.conn.execute("COMMIT")
+            self.generation = 1
+            self._persisted_event_ids.clear()
+            self._outbox_seq = 0
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+        return preserved_memberships
 
     def execute_durable_command(
         self,
@@ -713,6 +787,14 @@ class UniverseStore:
             "claim", "release", "arm", "input", "assist", "abort_assist", "select_target"
         ):
             self.save_runtime(runtime, create_checkpoint=True)
+        # Re-anchor newly armed manual watchdog AFTER SQLite commit/fsync completes so the
+        # 250 ms ADR-078 dead-man window measures client heartbeat latency, not host disk fsync.
+        if outcome.get("status") == "accepted" and cmd_kind == "arm":
+            sid_arm = str(command.get("ship_id") or "")
+            wd_arm = runtime._manual_watchdogs.get(sid_arm)
+            if wd_arm is not None:
+                wd_arm["last_mono_ns"] = int(runtime.monotonic_ns_fn())
+                wd_arm["last_tick"] = int(runtime.clock.tick_index)
         outcome_copy = dict(outcome)
         outcome_copy["replayed"] = False
         return outcome_copy

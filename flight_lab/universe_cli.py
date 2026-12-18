@@ -400,8 +400,64 @@ def step_serve_world_once(
     return {"advanced": True, "target_ns": int(target_ns), "debt_ns": int(clk.debt_ns), **res}
 
 
+def _open_world_or_exit(
+    db_path: str | Path,
+    *,
+    universe_id: str = DEFAULT_UNIVERSE_ID,
+    require_recovery_if_unclean: bool = True,
+    read_only: bool = False,
+) -> CeresPersistentWorld | None:
+    try:
+        return open_ceres_universe(
+            db_path,
+            universe_id=universe_id,
+            require_recovery_if_unclean=require_recovery_if_unclean,
+            read_only=read_only,
+        )
+    except FileNotFoundError:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "universe_db_not_found",
+                    "db_path": str(db_path),
+                    "hint": (
+                        f"Database '{db_path}' does not exist yet. "
+                        f"Initialize it first with: python3 -m flight_lab.universe_cli create --db {db_path} --catalogue sol "
+                        "(or run 'make universe' for the default local persistent universe)."
+                    ),
+                },
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return None
+    except KeyError as exc:
+        msg = exc.args[0] if exc.args else str(exc)
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": str(msg),
+                    "db_path": str(db_path),
+                    "universe_id": str(universe_id),
+                    "hint": (
+                        f"Universe '{universe_id}' was not found in '{db_path}'. "
+                        f"Check --universe-id or initialize a fresh DB with: "
+                        f"python3 -m flight_lab.universe_cli create --db {db_path} --catalogue sol"
+                    ),
+                },
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return None
+
+
 async def _serve_loop(args: argparse.Namespace) -> int:
-    world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
+    world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
+    if world is None:
+        return 2
     if world.runtime.lifecycle == "RECOVERY_REQUIRED" and args.auto_recover:
         mode = str(args.auto_recover).upper()
         prev = world.recovery.preview(
@@ -431,6 +487,23 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             world.runtime.start()
 
     gw: PersistentApiGateway | None = None
+
+    def _on_gw_admin_wipe(**kwargs):
+        res = world.wipe_and_reinitialize(**kwargs)
+        if gw is not None and res.get("ok"):
+            gw.runtime = world.runtime
+            gw.catalogue = world.catalogue
+            gw.auth = world.auth
+            gw.auth.on_revocation = gw._on_auth_revocation
+            gw.recovery_mgr = world.recovery
+            gw.planner_handler = world.autonomy.request_transfer_plans
+            gw.autonomy_handler = world.autonomy
+            gw.service_handler = world.services
+            gw.comms_handler = world.comms
+            gw.logistics_handler = world.logistics
+            gw.metrics_handler = world.collect_operational_metrics
+        return res
+
     gw = PersistentApiGateway(
         world.runtime,
         world.store,
@@ -446,6 +519,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         logistics_handler=world.logistics,
         metrics_handler=world.collect_operational_metrics,
         on_recovery_committed=_on_gw_recovery,
+        on_admin_wipe=_on_gw_admin_wipe,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
     host, port = await gw.start()
@@ -468,16 +542,34 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         while not stop_ev.is_set():
             clk = world.runtime.clock
             has_ws = bool(getattr(gw, "_ws_sessions", None))
+            has_manual = bool(world.runtime._manual_watchdogs)
             has_assist = any(
                 getattr(getattr(r.actor, "assist", None), "mode", "MANUAL") != "MANUAL"
                 for r in world.runtime.registry.active_ships()
             )
-            poll_s = 0.02 if (clk.debt_ns > 0 or world.runtime._manual_watchdogs or has_assist) else (0.05 if has_ws else 0.25)
+            if has_manual:
+                poll_s = 0.008
+            elif clk.debt_ns > 0 or has_assist:
+                poll_s = 0.016
+            elif has_ws:
+                poll_s = 0.05
+            else:
+                poll_s = 0.25
             await asyncio.sleep(poll_s)
-            step_serve_world_once(world, gw, max_60hz_steps=30)
+            # While a pilot holds armed manual control, cap per-yield step chunks to 2 ticks (~1-4 ms)
+            # so asyncio ALWAYS drains incoming WS input heartbeats well within the 250 ms watchdog!
+            step_budget = 2 if has_manual else 30
+            step_serve_world_once(world, gw, max_60hz_steps=step_budget)
+            if has_manual and world.runtime.clock.debt_ns > 0:
+                await asyncio.sleep(0)
             now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
-            if now_s - last_ckpt_s >= 10.0:
+            ckpt_elapsed = now_s - last_ckpt_s
+            if not has_manual and ckpt_elapsed >= 10.0:
                 world.persist(clean_shutdown=False, create_checkpoint=True)
+                last_ckpt_s = now_s
+            elif has_manual and ckpt_elapsed >= 60.0:
+                # Durable commands already commit immediately; avoid 500ms checkpoint stall mid-manual burn.
+                world.persist(clean_shutdown=False, create_checkpoint=False)
                 last_ckpt_s = now_s
     finally:
         await gw.close()
@@ -566,6 +658,17 @@ def main(argv: list[str] | None = None) -> int:
     p_rot.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
     p_rot.add_argument("--tokens", default="", help="Optional tokens JSON file to update atomically (0600)")
 
+    p_wipe = sub.add_parser("wipe", help="Admin-only UAT server wipe (backs up DB, wipes state, respawns docked ship)")
+    p_wipe.add_argument("--db", default="", help="Offline SQLite database path (when server is stopped)")
+    p_wipe.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_wipe.add_argument("--url", default="", help="Live PU server base URL (e.g. http://127.0.0.1:8770)")
+    p_wipe.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
+    p_wipe.add_argument("--catalogue", choices=("ceres", "sol"), default=None, help="Optional target catalogue (default: keep current)")
+    p_wipe.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto)")
+    p_wipe.add_argument("--seed", type=int, default=None)
+    p_wipe.add_argument("--confirm", required=True, help="Must be literally WIPE_UNIVERSE")
+    p_wipe.add_argument("--rotate-credentials", action="store_true", help="Issue brand-new credentials instead of preserving existing tokens")
+
     args = ap.parse_args(argv)
 
     if args.cmd == "quickstart":
@@ -576,6 +679,63 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "stop":
         return _stop_local(args)
+
+    if args.cmd == "wipe":
+        if str(args.confirm).strip() != "WIPE_UNIVERSE":
+            print(json.dumps({"ok": False, "error": "wipe_confirm_required", "expected_confirm": "WIPE_UNIVERSE"}), file=sys.stderr)
+            return 2
+        preserve_creds = not bool(args.rotate_credentials)
+        if args.url:
+            if not args.admin_token:
+                print(json.dumps({"ok": False, "error": "admin_token_required_for_live_wipe"}), file=sys.stderr)
+                return 2
+            payload: dict[str, object] = {
+                "confirm": "WIPE_UNIVERSE",
+                "preserve_credentials": preserve_creds,
+            }
+            if args.catalogue:
+                payload["catalogue"] = args.catalogue
+            if int(args.npcs) >= 0:
+                payload["npc_count"] = int(args.npcs)
+            if args.seed is not None:
+                payload["seed"] = int(args.seed)
+            req = Request(
+                args.url.rstrip("/") + "/api/v2/admin/wipe",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {args.admin_token.strip()}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(req, timeout=15.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+            except HTTPError as err:
+                body = err.read().decode("utf-8", errors="ignore")
+                print(body or json.dumps({"ok": False, "http_status": err.code}), file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.db:
+            world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            if world is None:
+                return 2
+            try:
+                res = world.wipe_and_reinitialize(
+                    catalogue_version=args.catalogue,
+                    npc_count=None if int(args.npcs) < 0 else int(args.npcs),
+                    seed=args.seed,
+                    preserve_credentials=preserve_creds,
+                    admin_principal_id="cli_admin",
+                )
+                world.persist(clean_shutdown=True, create_checkpoint=True)
+            finally:
+                world.store.close()
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        print(json.dumps({"ok": False, "error": "either_db_or_url_required"}), file=sys.stderr)
+        return 2
 
     if args.cmd == "rotate-token":
         if args.url:
@@ -599,7 +759,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(body or json.dumps({"ok": False, "http_status": err.code}), file=sys.stderr)
                 return 1
         elif args.db:
-            world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            if world is None:
+                return 2
             try:
                 rot = world.auth.rotate_credential(args.account)
                 world.runtime._record_event(
@@ -645,7 +807,9 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_serve_loop(args))
 
     if args.cmd == "status":
-        world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True, read_only=True)
+        world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True, read_only=True)
+        if world is None:
+            return 2
         try:
             out = {
                 "outage": world.recovery.inspect_outage(),
@@ -676,7 +840,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.get("ok") else 1
 
     if args.cmd == "recovery":
-        world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
+        world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=True)
+        if world is None:
+            return 2
         try:
             prev = world.recovery.preview(
                 mode=args.mode.upper(),
@@ -704,7 +870,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "import":
-        world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+        world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+        if world is None:
+            return 2
         try:
             rep = import_legacy_checkpoint(
                 world.store, world.runtime, args.source, owner_account_id=args.owner,

@@ -43,6 +43,13 @@ var _arrival_mode := "DOCK"
 var _arrival_modes: Array[String] = ["DOCK", "RENDEZVOUS", "ORBIT", "FLYBY"]
 var _map_view_mode := "AUTO"
 var _map_views: Array[String] = ["AUTO", "LOCAL", "SOL"]
+var _map_zoom := 1.0
+var _map_pan_px := Vector2.ZERO
+var _map_hit_targets: Array[Dictionary] = []
+var _map_hover_id := ""
+var _map_hover_label := ""
+const MAP_MIN_ZOOM := 0.5
+const MAP_MAX_ZOOM := 12.0
 
 var _absence_banner: PanelContainer
 var _absence_title: Label
@@ -89,6 +96,9 @@ var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
 var _map_view_btn: Button
+var _map_zoom_out_btn: Button
+var _map_zoom_in_btn: Button
+var _map_recenter_btn: Button
 var _arrival_mode_lbl: Label
 var _arrival_mode_opt: OptionButton
 var _cand_meta_lbl: Label
@@ -223,6 +233,64 @@ static func _station_track_pts_2d(st: Dictionary, center: Vector2, px_per_m: flo
 
 class CeresOrbitCanvas extends Control:
 	var owner_panel: Control
+	var _dragging := false
+	var _drag_button := 0
+	var _drag_moved := false
+	var _drag_start := Vector2.ZERO
+
+	func _ready() -> void:
+		clip_contents = true
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _gui_input(event: InputEvent) -> void:
+		if owner_panel == null:
+			return
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+				owner_panel.zoom_map(1.22, mb.position, size)
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+				owner_panel.zoom_map(1.0 / 1.22, mb.position, size)
+				accept_event()
+				return
+			if mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
+				if mb.pressed:
+					if mb.double_click and mb.button_index == MOUSE_BUTTON_LEFT:
+						var hit_dc: Dictionary = owner_panel._hit_test_map(mb.position)
+						if hit_dc.is_empty():
+							owner_panel.recenter_map()
+						else:
+							owner_panel.select_map_target(hit_dc)
+						_dragging = false
+						_drag_moved = false
+						accept_event()
+						return
+					_dragging = true
+					_drag_button = mb.button_index
+					_drag_moved = false
+					_drag_start = mb.position
+					accept_event()
+				else:
+					var was_left := (_drag_button == MOUSE_BUTTON_LEFT)
+					var moved := _drag_moved
+					_dragging = false
+					_drag_moved = false
+					if was_left and not moved:
+						owner_panel.click_map_at(mb.position)
+					accept_event()
+		elif event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			if _dragging:
+				if not _drag_moved and mm.position.distance_to(_drag_start) > 5.0:
+					_drag_moved = true
+				if _drag_moved:
+					owner_panel.pan_map(mm.relative)
+				accept_event()
+			else:
+				owner_panel._update_map_hover(mm.position)
 
 	func _draw() -> void:
 		if owner_panel == null:
@@ -231,10 +299,14 @@ class CeresOrbitCanvas extends Control:
 		if sz.x < 40.0 or sz.y < 40.0:
 			return
 		draw_rect(Rect2(Vector2.ZERO, sz), Color(0.015, 0.028, 0.052, 0.98), true)
-		var cx := sz.x * 0.5
-		var cy := sz.y * 0.5
+		var zoom: float = clampf(float(owner_panel.get("_map_zoom")), 0.5, 12.0)
+		var pan_px: Vector2 = owner_panel.get("_map_pan_px")
+		var cx := sz.x * 0.5 + pan_px.x
+		var cy := sz.y * 0.5 + pan_px.y
 		var center := Vector2(cx, cy)
 		var font := ExpanseTheme.mono_bold()
+		var hit_list: Array[Dictionary] = []
+		var hover_id := str(owner_panel.get("_map_hover_id"))
 
 		var st: Dictionary = owner_panel.get("_state")
 		var cat: Dictionary = st.get("catalogue", {}) if st.get("catalogue") is Dictionary else {}
@@ -257,12 +329,12 @@ class CeresOrbitCanvas extends Control:
 		var draw_sol := (view_mode == "SOL") or (view_mode == "AUTO" and (pbody_id == "sol" or cross_sol or traj_frame == "SOL_ICRF"))
 
 		if draw_sol and not bodies.is_empty():
-			var radius_px := minf(sz.x, sz.y) * 0.43
+			var radius_px := minf(sz.x, sz.y) * 0.43 * zoom
 			var au_m := 149_597_870_700.0
 			for ring_au in [1.0, 5.2, 10.0, 30.0]:
 				var rr := pow(clampf(float(ring_au) / 42.0, 0.0, 1.0), 0.42) * radius_px
 				draw_arc(center, rr, 0.0, TAU, 72, Color(0.26, 0.50, 0.68, 0.22), 1.0, true)
-				draw_string(font, center + Vector2(rr + 3, -3), "%.0fAU" % ring_au if ring_au >= 2.0 else "1AU", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.65))
+				draw_string(font, center + Vector2(4, -rr + 10), "%.0fAU" % ring_au if ring_au >= 2.0 else "1AU", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.55))
 			draw_circle(center, 6.0, Color(1.0, 0.84, 0.28))
 			draw_string(font, center + Vector2(8, 4), "SOL", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.88, 0.45))
 
@@ -270,17 +342,36 @@ class CeresOrbitCanvas extends Control:
 				var bd: Dictionary = bodies[bid]
 				if str(bd.get("parent_id", "")) != "sol":
 					continue
-				var bpos: Vector2 = owner_panel._body_sol_pos_2d(str(bid), bodies, sim_s)
+				var bid_s := str(bid)
+				var bpos: Vector2 = owner_panel._body_sol_pos_2d(bid_s, bodies, sim_s)
 				var bp: Vector2 = owner_panel._sol_map_px(bpos, center, radius_px)
 				var orb_r: float = (bpos.length() / au_m)
 				var ring_px: float = pow(clampf(orb_r / 42.0, 0.0, 1.0), 0.42) * radius_px
 				draw_arc(center, ring_px, 0.0, TAU, 64, Color(0.40, 0.75, 0.90, 0.16), 1.0, true)
-				var is_dest_b: bool = str(bid) == dest_body_id or owner_panel._body_ancestors_has(bodies, dest_body_id, str(bid))
-				var is_src_b: bool = str(bid) == pbody_id or owner_panel._body_ancestors_has(bodies, pbody_id, str(bid))
+				var is_dest_b: bool = bid_s == dest_body_id or owner_panel._body_ancestors_has(bodies, dest_body_id, bid_s)
+				var is_src_b: bool = bid_s == pbody_id or owner_panel._body_ancestors_has(bodies, pbody_id, bid_s)
+				var is_hov_b: bool = hover_id == ("body:" + bid_s)
 				var pcol := Color(0.38, 0.96, 0.66) if is_src_b else (Color(1.0, 0.74, 0.30) if is_dest_b else Color(0.65, 0.82, 0.96))
-				draw_circle(bp, 4.5 if (is_dest_b or is_src_b) else 3.0, pcol)
-				if is_dest_b or is_src_b or str(bid) in ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"]:
-					draw_string(font, bp + Vector2(6, 3), str(bid).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
+				var dot_r := 5.5 if (is_dest_b or is_src_b or is_hov_b) else 3.4
+				draw_circle(bp, dot_r, pcol)
+				if is_dest_b or is_hov_b:
+					draw_arc(bp, dot_r + 5.0, 0.0, TAU, 24, Color(1.0, 0.84, 0.40, 0.95) if is_dest_b else Color(0.49, 0.91, 1.0, 0.85), 1.6, true)
+				var b_st_ids: Array[String] = owner_panel._stations_under_body(bid_s)
+				if not b_st_ids.is_empty():
+					hit_list.push_back({
+						"kind": "body",
+						"id": "body:" + bid_s,
+						"body_id": bid_s,
+						"station_ids": b_st_ids,
+						"pos": bp,
+						"radius": 14.0,
+						"label": "%s (%d STATIONS)" % [str(bd.get("name", bid_s)).to_upper(), b_st_ids.size()],
+					})
+				if is_dest_b or is_src_b or is_hov_b or zoom >= 1.6 or bid_s in ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"]:
+					var blbl := str(bd.get("name", bid_s)).to_upper()
+					if zoom >= 2.2 and not b_st_ids.is_empty():
+						blbl = "%s [%d]" % [blbl, b_st_ids.size()]
+					draw_string(font, bp + Vector2(7, 3), blbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
 
 			if samples.size() > 1:
 				var spts := PackedVector2Array()
@@ -298,6 +389,12 @@ class CeresOrbitCanvas extends Control:
 				draw_circle(spx, 5.0, Color(1.0, 1.0, 1.0))
 				draw_arc(spx, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
 				draw_string(font, spx + Vector2(10, -6), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.98, 1.0))
+			owner_panel._set_map_hit_targets(hit_list)
+			var sol_hint := "2D SOL · %.1fx · CLICK PLANET SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
+			var hov_lbl_s := str(owner_panel.get("_map_hover_label"))
+			if not hov_lbl_s.is_empty():
+				sol_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl_s, zoom]
+			draw_string(font, Vector2(10, sz.y - 8), sol_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.85))
 			return
 
 		# Collect all server-known stations orbiting the ship's active primary body
@@ -318,7 +415,7 @@ class CeresOrbitCanvas extends Control:
 			extent_m = maxf(extent_m, ship_r_mag)
 		if extent_m <= 10.0:
 			extent_m = 1_120_000.0
-		var px_per_m: float = (minf(sz.x, sz.y) * 0.41) / (extent_m * 1.10)
+		var px_per_m: float = ((minf(sz.x, sz.y) * 0.41) / (extent_m * 1.10)) * zoom
 
 		# Subtle polar crosshair
 		var grid_col := Color(0.28, 0.56, 0.72, 0.14)
@@ -365,6 +462,7 @@ class CeresOrbitCanvas extends Control:
 			var sid := str(s_dict.get("station_id", ""))
 			var col: Color = track_palette[idx % track_palette.size()]
 			var is_sel := sid == selected_sid
+			var is_hov := hover_id == ("station:" + sid)
 			var pos_2d := Vector2.ZERO
 			var has_pose := false
 			if poses.has(sid) and poses[sid] is Dictionary:
@@ -375,11 +473,19 @@ class CeresOrbitCanvas extends Control:
 			if not has_pose:
 				pos_2d = owner_panel._station_orbit_pos_2d(s_dict, body_gm, sim_s)
 			var p := center + Vector2(pos_2d.x, -pos_2d.y) * px_per_m
-			var half_b := 6.5 if is_sel else 5.0
+			var half_b := 6.5 if (is_sel or is_hov) else 5.0
 			draw_rect(Rect2(p - Vector2(half_b, half_b), Vector2(half_b * 2.0, half_b * 2.0)), col, true)
-			draw_arc(p, 11.5 if is_sel else 8.5, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.92 if is_sel else 0.45), 1.8 if is_sel else 1.2, true)
+			draw_arc(p, 12.0 if (is_sel or is_hov) else 8.5, 0.0, TAU, 20, Color(col.r, col.g, col.b, 0.95 if (is_sel or is_hov) else 0.45), 1.9 if (is_sel or is_hov) else 1.2, true)
 			var sname := str(s_dict.get("name", sid)).to_upper()
 			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
+			hit_list.push_back({
+				"kind": "station",
+				"id": "station:" + sid,
+				"station_id": sid,
+				"pos": p,
+				"radius": 15.0,
+				"label": sname,
+			})
 
 		# Draw transfer trajectory samples & burn nodes if present in active local frame
 		if samples.size() > 1 and (traj_frame.is_empty() or traj_frame == ("BCI:" + pbody_id)):
@@ -408,6 +514,13 @@ class CeresOrbitCanvas extends Control:
 			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
 			draw_string(font, sp_pos + Vector2(12, -8), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
+
+		owner_panel._set_map_hit_targets(hit_list)
+		var loc_hint := "2D LOCAL · %.1fx · CLICK STATION SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
+		var hov_lbl := str(owner_panel.get("_map_hover_label"))
+		if not hov_lbl.is_empty():
+			loc_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl, zoom]
+		draw_string(font, Vector2(10, sz.y - 8), loc_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.85))
 
 
 func _ready() -> void:
@@ -600,6 +713,25 @@ func _ready() -> void:
 		set_map_view_mode(_map_views[idx])
 	)
 	phase_row.add_child(_map_view_btn)
+	_map_zoom_out_btn = Button.new()
+	_map_zoom_out_btn.text = "-"
+	_map_zoom_out_btn.focus_mode = Control.FOCUS_NONE
+	_map_zoom_out_btn.tooltip_text = "Zoom out 2D orbital map"
+	_map_zoom_out_btn.pressed.connect(func() -> void: zoom_map(1.0 / 1.35))
+	phase_row.add_child(_map_zoom_out_btn)
+	_map_zoom_in_btn = Button.new()
+	_map_zoom_in_btn.text = "+"
+	_map_zoom_in_btn.focus_mode = Control.FOCUS_NONE
+	_map_zoom_in_btn.tooltip_text = "Zoom in 2D orbital map"
+	_map_zoom_in_btn.pressed.connect(func() -> void: zoom_map(1.35))
+	phase_row.add_child(_map_zoom_in_btn)
+	_map_recenter_btn = Button.new()
+	_map_recenter_btn.text = "RECENTER"
+	_map_recenter_btn.focus_mode = Control.FOCUS_NONE
+	_map_recenter_btn.tooltip_text = "Reset 2D orbital map pan and zoom to 1.0x"
+	_map_recenter_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_map_recenter_btn.pressed.connect(func() -> void: recenter_map())
+	phase_row.add_child(_map_recenter_btn)
 
 	_status_lbl = Label.new()
 	_status_lbl.text = "FRAME: SOL_ICRF · MODE: IDLE · AWAITING SERVER TELEMETRY"
@@ -981,6 +1113,8 @@ func set_map_view_mode(mode: String) -> void:
 	var up := mode.strip_edges().to_upper()
 	if up in _map_views:
 		_map_view_mode = up
+		_map_zoom = 1.0
+		_map_pan_px = Vector2.ZERO
 		if _map_view_btn != null:
 			_map_view_btn.text = "MAP: " + _map_view_mode
 		if _map_canvas != null:
@@ -989,6 +1123,131 @@ func set_map_view_mode(mode: String) -> void:
 
 func get_map_view_mode() -> String:
 	return _map_view_mode
+
+
+func get_map_zoom() -> float:
+	return _map_zoom
+
+
+func get_map_pan() -> Vector2:
+	return _map_pan_px
+
+
+func map_hit_targets() -> Array[Dictionary]:
+	return _map_hit_targets.duplicate(true)
+
+
+func _set_map_hit_targets(targets: Array[Dictionary]) -> void:
+	_map_hit_targets = targets
+
+
+func _stations_under_body(root_body_id: String) -> Array[String]:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	var direct: Array[String] = []
+	var moons: Array[String] = []
+	for sid_v in stations.keys():
+		var sid := str(sid_v)
+		var st_d: Dictionary = stations[sid]
+		if not bool(st_d.get("public_visible", true)):
+			continue
+		var pb := str(st_d.get("parent_body_id", ""))
+		if pb == root_body_id:
+			direct.push_back(sid)
+		elif _body_ancestors_has(bodies, pb, root_body_id):
+			moons.push_back(sid)
+	direct.sort()
+	moons.sort()
+	direct.append_array(moons)
+	return direct
+
+
+func zoom_map(factor: float, anchor_pos: Vector2 = Vector2(-1.0, -1.0), canvas_sz: Vector2 = Vector2.ZERO) -> void:
+	var old_z := _map_zoom
+	var new_z := clampf(old_z * factor, MAP_MIN_ZOOM, MAP_MAX_ZOOM)
+	if absf(new_z - old_z) < 1e-4:
+		return
+	var sz := canvas_sz if canvas_sz.x > 1.0 else (_map_canvas.size if _map_canvas != null else Vector2.ZERO)
+	if anchor_pos.x >= 0.0 and sz.x > 1.0:
+		var c := sz * 0.5
+		var rel_from_origin := anchor_pos - (c + _map_pan_px)
+		var ratio := new_z / maxf(1e-4, old_z)
+		_map_pan_px = anchor_pos - c - rel_from_origin * ratio
+	else:
+		_map_pan_px *= (new_z / maxf(1e-4, old_z))
+	_map_zoom = new_z
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+
+
+func pan_map(delta_px: Vector2) -> void:
+	_map_pan_px += delta_px
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+
+
+func recenter_map() -> void:
+	_map_zoom = 1.0
+	_map_pan_px = Vector2.ZERO
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+	set_feedback("2D orbital map recentered (1.0x).", false)
+
+
+func _hit_test_map(pos: Vector2) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d := INF
+	for t in _map_hit_targets:
+		var tp: Vector2 = t.get("pos", Vector2.ZERO)
+		var rad := maxf(18.0, float(t.get("radius", 14.0)))
+		var d := pos.distance_to(tp)
+		if d <= rad and d < best_d:
+			best_d = d
+			best = t
+	return best
+
+
+func _update_map_hover(pos: Vector2) -> void:
+	var hit := _hit_test_map(pos)
+	var nid := str(hit.get("id", ""))
+	var nlbl := str(hit.get("label", ""))
+	if nid != _map_hover_id or nlbl != _map_hover_label:
+		_map_hover_id = nid
+		_map_hover_label = nlbl
+		if _map_canvas != null:
+			_map_canvas.queue_redraw()
+
+
+func click_map_at(pos: Vector2) -> String:
+	var hit := _hit_test_map(pos)
+	if hit.is_empty():
+		return ""
+	return select_map_target(hit)
+
+
+func select_map_target(hit: Dictionary) -> String:
+	var kind := str(hit.get("kind", ""))
+	if kind == "station":
+		var sid := str(hit.get("station_id", ""))
+		if not sid.is_empty():
+			_select_station_and_berth(sid, "")
+			set_feedback("Map selected destination: %s" % str(hit.get("label", sid)), false)
+			return sid
+	elif kind == "body":
+		var st_ids: Array = Array(hit.get("station_ids", []))
+		if not st_ids.is_empty():
+			var cur_i := st_ids.find(_dest_station_id)
+			var pick_i := (cur_i + 1) % st_ids.size() if cur_i >= 0 else 0
+			var picked := str(st_ids[pick_i])
+			_select_station_and_berth(picked, "")
+			var body_lbl := str(hit.get("body_id", "")).to_upper()
+			if st_ids.size() > 1:
+				set_feedback("Map selected %s -> %s (%d/%d — click again to cycle)" % [body_lbl, picked.to_upper(), pick_i + 1, st_ids.size()], false)
+			else:
+				set_feedback("Map selected %s -> %s" % [body_lbl, picked.to_upper()], false)
+			return picked
+	return ""
 
 
 func select_destination(station_id: String, berth_id: String = "") -> void:

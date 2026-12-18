@@ -192,6 +192,20 @@
       padding: 16px 18px;
       color: var(--ink);
     }
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+    #ceresCanvas {
+      cursor: grab;
+      touch-action: none;
+    }
+    #ceresCanvas.is-panning {
+      cursor: grabbing;
+    }
     dialog.pu-confirm-dialog h1 {
       margin: 0 0 8px;
       font-size: 15px;
@@ -300,6 +314,9 @@
                   <option value="LOCAL">VIEW: LOCAL ORBIT</option>
                   <option value="SOL">VIEW: SOL SYSTEM</option>
                 </select>
+                <button id="puMapZoomOutBtn" class="btn" type="button" aria-label="Zoom out orbital map" title="Zoom out 2D map">−</button>
+                <button id="puMapZoomInBtn" class="btn" type="button" aria-label="Zoom in orbital map" title="Zoom in 2D map">+</button>
+                <button id="puMapRecenterBtn" class="btn teal" type="button" title="Recenter 2D map to 1.0x">RECENTER</button>
                 <span id="puFramePill" class="pill teal mono">BCI:ceres</span>
               </div>
             </div>
@@ -494,6 +511,17 @@
             </div>
             <div id="puAdminMsg" class="mono" role="status" aria-live="polite" style="font-size:12px;color:#8de4dd;margin-top:8px;"></div>
             <div id="puAdminMetricsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;" hidden></div>
+            <div id="puAdminWipeBox" style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,110,90,0.28);" hidden>
+              <div style="font-size:11px;color:#ff9e64;letter-spacing:0.06em;margin-bottom:6px;font-weight:700;">BOSS MODE · UAT SERVER WIPE (ADMIN ONLY)</div>
+              <div class="pu-input-row">
+                <label for="puWipeCatSelect" class="visually-hidden">Target universe catalogue for server wipe</label>
+                <select id="puWipeCatSelect" class="pu-input" aria-label="Target catalogue after server wipe">
+                  <option value="sol">SOL SYSTEM (105 NPCs)</option>
+                  <option value="ceres">CERES LOCAL (0 NPCs)</option>
+                </select>
+                <button id="puWipeServerBtn" class="btn danger" type="button">WIPE SERVER (RESET DOCKED)</button>
+              </div>
+            </div>
           </section>
         </div>
       </div>

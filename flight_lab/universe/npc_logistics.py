@@ -1659,7 +1659,14 @@ class NpcLogisticsDirector:
                     self.ships_constructed += 1
 
     # --- Chronological Tick Execution ---
-    def advance_to(self, target_ns: int, *, runtime: Any = None, drive_scheduler: bool = False) -> None:
+    def advance_to(
+        self,
+        target_ns: int,
+        *,
+        runtime: Any = None,
+        drive_scheduler: bool = False,
+        sync_all_nodes: bool = True,
+    ) -> None:
         """Advance finite station recipes, upkeep, demand contracts & persistent NPC dispatches to `target_ns`."""
         target_ns = int(target_ns)
         if target_ns <= self.last_step_ns:
@@ -1717,11 +1724,12 @@ class NpcLogisticsDirector:
                 while self.next_policy_ns <= nxt:
                     self.next_policy_ns += FLEET_POLICY_INTERVAL_NS
             cur = nxt
-        # Keep every active NPC node synchronized cleanly to target_ns after mid-step state transitions
-        for sid in sorted(self.npc_ships.keys()):
-            node = self.scheduler.nodes.get(sid)
-            if node is not None and node.fidelity not in ("DESTROYED", "RETIRED") and int(node.epoch_ns) < target_ns:
-                self.scheduler._advance_single_node(node, target_ns)
+        # Keep active NPC nodes synchronized cleanly to target_ns after mid-step state transitions
+        if sync_all_nodes:
+            for sid in sorted(self.npc_ships.keys()):
+                node = self.scheduler.nodes.get(sid)
+                if node is not None and node.fidelity not in ("DESTROYED", "RETIRED") and int(node.epoch_ns) < target_ns:
+                    self.scheduler._advance_single_node(node, target_ns)
         self.last_step_ns = target_ns
 
     # --- FoW-Safe Aggregate Telemetry & Persistence ---
