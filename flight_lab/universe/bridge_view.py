@@ -41,6 +41,9 @@ def _choose_reference_station(
     catalogue: CelestialCatalogue,
     now_ns: int,
     active_plan: Any | None,
+    *,
+    selected_target_id: str | None = None,
+    selected_berth_id: str | None = None,
 ) -> tuple[StationSpec | None, str | None, list[tuple[float, StationSpec, Any]]]:
     """Select the primary local reference station + nearest public stations on primary_body_id."""
     candidates: list[tuple[float, StationSpec, Any]] = []
@@ -55,6 +58,21 @@ def _choose_reference_station(
 
     if not candidates:
         return None, None, []
+
+    if selected_target_id and selected_target_id in catalogue.stations:
+        st_sel = catalogue.stations[selected_target_id]
+        if st_sel.public_visible and st_sel.parent_body_id == node.primary_body_id:
+            if selected_berth_id and any(p.berth_id == selected_berth_id for p in st_sel.ports):
+                return st_sel, selected_berth_id, candidates
+            best_b = st_sel.ports[0].berth_id if st_sel.ports else "berth_alpha"
+            best_d = math.inf
+            for p in st_sel.ports:
+                ps = catalogue.port_state_bci(st_sel.station_id, p.berth_id, now_ns)
+                d = norm(sub(ps.position_m, node.position_m))
+                if d < best_d:
+                    best_d = d
+                    best_b = p.berth_id
+            return st_sel, best_b, candidates
 
     if node.docked_station_id and node.docked_station_id in catalogue.stations:
         st_dock = catalogue.stations[node.docked_station_id]
@@ -196,7 +214,25 @@ def build_bridge_view(
             "distance_m": round(r_norm, 2),
         }
 
-    ref_st, ref_berth_id, local_candidates = _choose_reference_station(node, catalogue, now_ns, active_plan)
+    raw_sel_tid = getattr(actor, "pu_selected_target_id", None) if actor is not None else None
+    raw_sel_bid = getattr(actor, "pu_selected_berth_id", None) if actor is not None else None
+    valid_sel_tid: str | None = None
+    sel_ship_node: HybridShipNode | None = None
+    if raw_sel_tid:
+        if raw_sel_tid in catalogue.stations:
+            st_chk = catalogue.stations[raw_sel_tid]
+            if st_chk.public_visible and st_chk.parent_body_id == node.primary_body_id:
+                valid_sel_tid = str(raw_sel_tid)
+        elif raw_sel_tid in scheduler.nodes and raw_sel_tid != ship_id and auth.can_view_ship(account_id, raw_sel_tid):
+            o_chk = scheduler.nodes[raw_sel_tid]
+            if o_chk.fidelity != "DESTROYED" and o_chk.primary_body_id == node.primary_body_id:
+                valid_sel_tid = str(raw_sel_tid)
+                sel_ship_node = o_chk
+
+    ref_st, ref_berth_id, local_candidates = _choose_reference_station(
+        node, catalogue, now_ns, active_plan,
+        selected_target_id=valid_sel_tid, selected_berth_id=raw_sel_bid,
+    )
     ref_station_dict: dict[str, Any] | None = None
     ref_vel_for_hud = ZERO
     ref_rel_pos = ZERO
@@ -251,10 +287,16 @@ def build_bridge_view(
     # Strict A21 Fog-of-War: ONLY include other ships explicitly visible to `account_id`!
     nearby_ships: list[dict[str, Any]] = []
     visible_candidates: list[tuple[float, str, HybridShipNode]] = []
-    for other_sid, other_node in sorted(scheduler.nodes.items()):
-        if other_sid == ship_id or other_node.fidelity == "DESTROYED":
+    grants_map = runtime.grants
+    entities_map = runtime.registry._records
+    own_body = node.primary_body_id
+    for other_sid, other_node in scheduler.nodes.items():
+        if other_sid == ship_id or other_node.fidelity == "DESTROYED" or other_node.primary_body_id != own_body:
             continue
-        if other_node.primary_body_id != node.primary_body_id:
+        o_rec = entities_map.get(other_sid)
+        if o_rec is None or o_rec.kind != "SHIP":
+            continue
+        if o_rec.owner_account_id != account_id and not grants_map.get(other_sid, {}).get(account_id):
             continue
         if not auth.can_view_ship(account_id, other_sid):
             continue
@@ -282,11 +324,17 @@ def build_bridge_view(
         })
 
     hdg_deg, pit_deg, rol_deg = attitude_euler_deg(ship_q)
+    if sel_ship_node is not None:
+        ref_rel_pos = sub(sel_ship_node.position_m, ship_pos)
+        ref_target_id = str(sel_ship_node.ship_id)
+        if norm(ref_rel_pos) <= LOCAL_REF_SPEED_THRESHOLD_M:
+            ref_vel_for_hud = sel_ship_node.velocity_mps
     rel_vel_hud = sub(ship_vel, ref_vel_for_hud)
     speed_mps = norm(rel_vel_hud)
     orbital_speed_mps = norm(ship_vel)
-    range_m = norm(ref_rel_pos) if ref_station_dict is not None else (norm(ship_pos) if body is not None else 0.0)
-    closing_mps = (dot(ref_rel_pos, rel_vel_hud) / range_m) if (ref_station_dict is not None and range_m > 1e-6) else 0.0
+    has_local_ref = sel_ship_node is not None or ref_station_dict is not None
+    range_m = norm(ref_rel_pos) if has_local_ref else (norm(ship_pos) if body is not None else 0.0)
+    closing_mps = (dot(ref_rel_pos, rel_vel_hud) / range_m) if (has_local_ref and range_m > 1e-6) else 0.0
 
     f_max = node.profile.max_available_thrust_n(
         available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
@@ -295,9 +343,10 @@ def build_bridge_view(
     )
     a_max = max(0.01, f_max / max(1.0, node.engineering.total_mass_kg))
     delivered = float(getattr(actor, "delivered", 0.0)) if actor is not None else 0.0
-    if node.fidelity == "POWERED" and delivered <= 0.0:
+    if node.fidelity == "POWERED" and delivered <= 0.0 and active_plan is not None:
         delivered = 0.75
-    accel_g = (delivered * f_max) / max(1.0, node.engineering.total_mass_kg) / 9.80665
+    delivered_n = delivered * f_max
+    accel_g = delivered_n / max(1.0, node.engineering.total_mass_kg) / 9.80665
     rcs_n = list(getattr(actor, "rcs_force", (0.0, 0.0, 0.0))) if actor is not None else [0.0, 0.0, 0.0]
 
     ship_fwd = rotate(ship_q, (1.0, 0.0, 0.0))
@@ -308,6 +357,13 @@ def build_bridge_view(
     brake_time_s = speed_mps / a_max if speed_mps > 0.05 else 0.0
     stop_dist_m = 0.5 * speed_mps * brake_time_s
 
+    assist_obj = getattr(actor, "assist", None) if actor is not None else None
+    assist_mode_str = str(getattr(assist_obj, "mode", "MANUAL")) if assist_obj is not None else "MANUAL"
+    assist_phase_str = str(getattr(assist_obj, "phase", "IDLE")) if assist_obj is not None else "IDLE"
+    assist_tid = getattr(assist_obj, "target_id", None) if assist_obj is not None else None
+    if assist_tid and assist_tid in scheduler.nodes and not auth.can_view_ship(account_id, str(assist_tid)):
+        assist_tid = None
+
     return {
         "origin_frame_id": node.frame_id,
         "frame_revision": int(rec.frame_revision),
@@ -315,6 +371,14 @@ def build_bridge_view(
         "reference_station": ref_station_dict,
         "local_stations": local_stations,
         "nearby_ships": nearby_ships,
+        "selected_target_id": valid_sel_tid,
+        "local_assist": {
+            "mode": assist_mode_str,
+            "phase": assist_phase_str,
+            "target_id": assist_tid,
+            "berth_id": getattr(actor, "pu_assist_berth_id", None) if actor is not None else None,
+            "active": assist_mode_str != "MANUAL",
+        },
         "telemetry": {
             "heading_deg": round(hdg_deg, 2),
             "pitch_deg": round(pit_deg, 2),
@@ -325,6 +389,7 @@ def build_bridge_view(
             "closing_mps": round(closing_mps, 3),
             "altitude_m": round(altitude_m, 2),
             "accel_g": round(accel_g, 4),
+            "delivered_n": round(delivered_n, 1),
             "max_accel_mps2": round(a_max, 4),
             "rcs_delivered_n": [round(float(c), 2) for c in rcs_n[:3]],
             "main_fuel_cap_kg": round(float(node.engineering.main_fuel_cap_kg), 2),

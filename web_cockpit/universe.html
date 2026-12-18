@@ -406,9 +406,25 @@
               <span id="puShipPill" class="pill teal mono">HESPER_01</span>
             </div>
             <div id="puSeatsRow" class="pu-seats-grid"></div>
-            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <button id="puClaimHelmBtn" class="btn teal" type="button">CLAIM HELM SEAT</button>
               <button id="puReleaseHelmBtn" class="btn" type="button">RELEASE HELM</button>
+            </div>
+            <div id="puBridgeBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">BRIDGE HELM &amp; PROXIMITY ASSISTS</span>
+                <span id="puAssistPill" class="pill muted mono">MANUAL</span>
+              </div>
+              <div id="puBridgeReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Claim Helm to fly proximity assists or undock/latch live via WS v4.</div>
+              <div class="btn-row" style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button id="puUndockBtn" class="btn teal" type="button">UNDOCK</button>
+                <button id="puArmHelmBtn" class="btn teal" type="button">ARM</button>
+                <button id="puAssistKillBtn" class="btn teal" type="button">KILL VEL [K]</button>
+                <button id="puAssistDockBtn" class="btn green" type="button">DOCK ALIGN [I]</button>
+                <button id="puDockLatchBtn" class="btn amber" type="button">DOCK LATCH [L]</button>
+                <button id="puAssistAbortBtn" class="btn" type="button">ABORT ASSIST</button>
+                <button id="puBridgeCutBtn" class="btn danger" type="button">HARD CUT</button>
+              </div>
             </div>
             <div id="puCommsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;font-weight:700;">IN-WORLD COMMS RELAY (PHYSICAL c LIGHT DELAY)</div>

@@ -688,10 +688,14 @@ class PersistentApiGateway:
                 cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock"):
-                    seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock") else str(cmd.get("seat", "helm")).lower()
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                    seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist") else str(cmd.get("seat", "helm")).lower()
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
+                        return
+                elif kind == "select_target":
+                    if not self.auth.can_command_ship(principal.account_id, ship_id):
+                        await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
                         return
                 raw_sess = str(data.get("session") or "http").strip() or "http"
                 if raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:"):
@@ -705,7 +709,7 @@ class PersistentApiGateway:
                     command=cmd,
                     session=sess_id,
                 )
-                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else (404 if out.get("reason") == "not_visible" else 400))
                 await self._send_json(writer, code, out)
                 return
 
@@ -1273,13 +1277,22 @@ class PersistentApiGateway:
                     cmd = dict(cmd_raw)
                     cmd["ship_id"] = sid
                     kind = str(cmd.get("type", "")).lower()
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock"):
-                        seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock") else str(cmd.get("seat", "helm")).lower()
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                        seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist") else str(cmd.get("seat", "helm")).lower()
                         if not self.auth.can_claim_seat(principal.account_id, sid, seat):
                             writer.write(_ws_encode_text({
                                 "v": 4, "type": "command_ack", "ship_id": sid,
                                 "command_id": str(msg.get("command_id", "")),
                                 "result": {"status": "denied", "reason": "forbidden_role", "seat": seat},
+                            }))
+                            await writer.drain()
+                            continue
+                    elif kind == "select_target":
+                        if not self.auth.can_command_ship(principal.account_id, sid):
+                            writer.write(_ws_encode_text({
+                                "v": 4, "type": "command_ack", "ship_id": sid,
+                                "command_id": str(msg.get("command_id", "")),
+                                "result": {"status": "denied", "reason": "forbidden_role", "reason_detail": "observer_read_only"},
                             }))
                             await writer.drain()
                             continue
@@ -1304,7 +1317,7 @@ class PersistentApiGateway:
                             session=sess_id,
                         )
                     if out.get("status") == "accepted":
-                        if kind in ("claim", "arm", "input"):
+                        if kind in ("claim", "arm", "input", "assist"):
                             ws_claimed_sessions.add(sess_id)
                         elif kind == "release" and str(cmd.get("seat", "helm")).lower() == "helm":
                             ws_claimed_sessions.discard(sess_id)

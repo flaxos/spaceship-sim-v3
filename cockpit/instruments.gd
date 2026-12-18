@@ -2671,7 +2671,11 @@ func _control_panel(at: Vector2, width: float) -> void:
 			var ori: Quaternion = _pose.get("orientation")
 			var eul: Vector3 = ori.get_euler()
 			att_s = "H%03d P%+02d  " % [int(posmod(rad_to_deg(eul.y), 360.0)), int(rad_to_deg(eul.x))]
-		var sc_txt := "%sI DCK · N ALN · J ORB · ; ACK · TAB TGT · %s" % [att_s, sas_tag]
+		var sc_txt := (
+			"%sI DCK · K KIL · B RET · N ALN · H HLD · X ABT · TAB TGT" % att_s
+			if bool(_snapshot.get("persistent_mode", false))
+			else "%sI DCK · N ALN · J ORB · ; ACK · TAB TGT · %s" % [att_s, sas_tag]
+		)
 		_draw_exact(_mono, sc_txt, at + Vector2(17, 174), mini(_fit_size(_mono, sc_txt, 10, max_w, 9), 12), LAVENDER, max_w)
 	else:
 		var device_label: String = "F2  %s" % str(_local.mapping)

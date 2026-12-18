@@ -30,6 +30,7 @@ from .ephemeris import (
     build_sol_ceres_catalogue,
     resolve_catalogue_from_config,
 )
+from .local_assist import MAX_DOCK_ALIGN_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
 from .propulsion import PROPULSION_PROFILES, check_non_relativistic, get_propulsion_profile
 from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
 from .recovery import OutageRecoveryManager
@@ -258,6 +259,8 @@ class CeresPersistentWorld:
         self.runtime.on_seat_released = self._on_seat_released
         self.runtime.on_undock = self._on_manual_undock
         self.runtime.on_dock = self._on_manual_dock
+        self.runtime.on_assist_engaged = self._on_assist_engaged
+        self.runtime.on_select_target = self._on_select_target
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -362,6 +365,126 @@ class CeresPersistentWorld:
             self.autonomy.hard_cut(ship_id, principal_id, reason="manual_dock")
             self.sync_ship_actors_from_nodes()
         return res
+
+    def _nearest_public_station_berth(
+        self,
+        node: HybridShipNode,
+        now_ns: int,
+        station_id: str | None = None,
+        berth_id: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        st_id = station_id
+        if not st_id:
+            best_d = math.inf
+            for cand_sid in sorted(self.catalogue.stations.keys()):
+                st = self.catalogue.stations[cand_sid]
+                if not st.public_visible or st.parent_body_id != node.primary_body_id:
+                    continue
+                sv = self.catalogue.station_state_bci(cand_sid, now_ns)
+                d = norm(sub(sv.position_m, node.position_m))
+                if d < best_d:
+                    best_d = d
+                    st_id = cand_sid
+        if not st_id or st_id not in self.catalogue.stations:
+            return None, None
+        st = self.catalogue.stations[st_id]
+        if not st.public_visible or st.parent_body_id != node.primary_body_id:
+            return None, None
+        if berth_id and any(p.berth_id == berth_id for p in st.ports):
+            return st_id, berth_id
+        best_bid = st.ports[0].berth_id if st.ports else None
+        best_bd = math.inf
+        for p in st.ports:
+            ps = self.catalogue.port_state_bci(st_id, p.berth_id, now_ns)
+            d = norm(sub(ps.position_m, node.position_m))
+            if d < best_bd:
+                best_bd = d
+                best_bid = p.berth_id
+        return st_id, best_bid
+
+    def _on_select_target(
+        self,
+        ship_id: str,
+        target_id: str | None,
+        berth_id: str | None,
+        principal_id: str,
+    ) -> dict[str, Any]:
+        node = self.scheduler.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        if not target_id:
+            return {"ok": True, "target_id": None, "berth_id": None}
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        if target_id in self.catalogue.stations:
+            st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=target_id, berth_id=berth_id)
+            if not st_id:
+                return {"ok": False, "reason": "not_visible"}
+            return {"ok": True, "target_id": st_id, "berth_id": b_id}
+        if target_id in self.scheduler.nodes:
+            if target_id == ship_id or not self.auth.can_view_ship(principal_id, target_id):
+                return {"ok": False, "reason": "not_visible"}
+            other = self.scheduler.nodes[target_id]
+            if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
+                return {"ok": False, "reason": "not_visible"}
+            return {"ok": True, "target_id": target_id, "berth_id": None}
+        return {"ok": False, "reason": "not_visible"}
+
+    def _on_assist_engaged(
+        self,
+        ship_id: str,
+        mode: str,
+        target_id: str | None,
+        berth_id: str | None,
+        principal_id: str,
+        _session: str,
+    ) -> dict[str, Any]:
+        mode_u = str(mode).upper()
+        if mode_u not in PU_ASSIST_MODES:
+            return {"ok": False, "reason": f"unsupported_assist_mode:{mode_u}"}
+        node = self.scheduler.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        if node.fidelity == "DOCKED" and mode_u != "HOLD_ATTITUDE":
+            return {"ok": False, "reason": "ship_is_docked"}
+
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        resolved_tid: str | None = None
+        resolved_bid: str | None = None
+
+        if target_id:
+            if target_id in self.catalogue.stations:
+                st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=target_id, berth_id=berth_id)
+                if not st_id:
+                    return {"ok": False, "reason": "not_visible"}
+                resolved_tid, resolved_bid = st_id, b_id
+            elif target_id in self.scheduler.nodes:
+                if target_id == ship_id or not self.auth.can_view_ship(principal_id, target_id):
+                    return {"ok": False, "reason": "not_visible"}
+                other = self.scheduler.nodes[target_id]
+                if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
+                    return {"ok": False, "reason": "not_visible"}
+                if mode_u == "DOCK_ALIGN":
+                    return {"ok": False, "reason": "dock_align_requires_station"}
+                resolved_tid, resolved_bid = target_id, None
+            else:
+                return {"ok": False, "reason": "not_visible"}
+        elif mode_u in ("DOCK_ALIGN", "ALIGN_TARGET"):
+            st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=None, berth_id=berth_id)
+            if not st_id:
+                return {"ok": False, "reason": "no_nearby_station" if mode_u == "DOCK_ALIGN" else "no_target"}
+            resolved_tid, resolved_bid = st_id, b_id
+
+        if mode_u == "DOCK_ALIGN":
+            if not resolved_tid or not resolved_bid:
+                return {"ok": False, "reason": "no_dock_station"}
+            ps = self.catalogue.port_state_bci(resolved_tid, resolved_bid, now_ns)
+            if norm(sub(node.position_m, ps.position_m)) > MAX_DOCK_ALIGN_RANGE_M:
+                return {"ok": False, "reason": "target_too_far_for_dock_align"}
+
+        self.autonomy.hard_cut(ship_id, principal_id, reason=f"local_assist:{mode_u.lower()}")
+        return {"ok": True, "target_id": resolved_tid, "berth_id": resolved_bid}
 
     def _on_autonomy_mutated(self, ship_id: str | None = None, *, persist: bool = True) -> None:
         if ship_id:
@@ -485,7 +608,7 @@ class CeresPersistentWorld:
                 rec.actor.systems.cargo_kg = float(node.engineering.cargo_mass_kg)
                 rec.actor.systems.drive_temp_k = float(node.engineering.temp_k)
                 rec.actor.systems.unlimited_rcs = False
-                if not rec.actor.pilot.armed and node.fidelity != "POWERED":
+                if not rec.actor.pilot.armed and rec.actor.assist.mode == "MANUAL" and node.fidelity != "POWERED":
                     rec.actor.delivered = 0.0
                 if hasattr(rec.actor, "docking"):
                     rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
@@ -501,9 +624,11 @@ class CeresPersistentWorld:
     def _has_live_60hz_work(self, _target_ns: int) -> bool:
         if self.runtime._disconnected_sessions:
             return True
-        for rec in self.runtime.registry.active_ships():
-            if isinstance(rec.actor, ShipActor) and (rec.actor.pilot.armed or rec.actor.salvos):
-                return True
+        for rec in self.runtime.registry._records.values():
+            if rec.kind == "SHIP" and rec.lifecycle == "ACTIVE":
+                a = rec.actor
+                if isinstance(a, ShipActor) and (a.pilot.armed or a.assist.mode != "MANUAL" or a.salvos):
+                    return True
         return False
 
     def _step_60hz_boundary_overlay(
@@ -539,7 +664,10 @@ class CeresPersistentWorld:
                         if sname == "helm":
                             actor.pilot.latch(next_tick, "disconnected")
                             actor.delivered = 0.0
+                            actor.rcs_force = (0.0, 0.0, 0.0)
                             actor.assist.abort("disconnected")
+                            actor.pu_assist_berth_id = None
+                            actor.pu_assist_hold_q = None
                             self.runtime._manual_watchdogs.pop(rec.entity_id, None)
                             if was_armed:
                                 self.autonomy.hard_cut(rec.entity_id, str(owner), reason="disconnected")
@@ -551,10 +679,14 @@ class CeresPersistentWorld:
                         kind="session_disconnected", priority=0, entity_id=rec.entity_id, payload={"sessions": sorted(disc)}
                     ))
 
-        for rec in self.runtime.registry.active_ships():
-            wd = self.runtime._manual_watchdogs.get(rec.entity_id)
+        entities_map = self.runtime.registry._records
+        for wd_sid, wd in list(self.runtime._manual_watchdogs.items()):
+            rec = entities_map.get(wd_sid)
+            if rec is None or rec.lifecycle != "ACTIVE":
+                self.runtime._manual_watchdogs.pop(wd_sid, None)
+                continue
             actor = rec.actor
-            if wd is not None and isinstance(actor, ShipActor) and actor.pilot.armed:
+            if isinstance(actor, ShipActor) and actor.pilot.armed and actor.assist.mode == "MANUAL":
                 wall_elapsed = now_m - int(wd["last_mono_ns"])
                 tick_elapsed = next_tick - int(wd["last_tick"])
                 if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS or tick_elapsed >= MANUAL_WATCHDOG_ACTIVE_TICKS:
@@ -573,114 +705,173 @@ class CeresPersistentWorld:
 
         emitted.extend(apply_due_scheduled_events(self.runtime, self.scheduler, now_ns))
 
-        # Capture pre-step states for manual powered swept collision checking
+        # Collect only ships with active manual/assist control or residual telemetry in deterministic ID order
+        ctrl_sids: list[str] = []
+        for sid, node in self.scheduler.nodes.items():
+            rec = entities_map.get(sid)
+            actor = rec.actor if (rec is not None and isinstance(rec.actor, ShipActor)) else None
+            if actor is None:
+                continue
+            if actor.pilot.owner is None and actor.assist.mode != "MANUAL":
+                actor.assist.abort("ownerless_unapproved")
+                actor.pu_assist_berth_id = None
+                actor.pu_assist_hold_q = None
+            if node.fidelity == "DESTROYED":
+                if actor.delivered != 0.0 or actor.requested != 0.0:
+                    actor.requested = 0.0
+                    actor.delivered = 0.0
+                    actor.rcs_force = (0.0, 0.0, 0.0)
+                continue
+            if (actor.pilot.owner is not None and actor.assist.mode != "MANUAL") or (actor.pilot.armed and actor.assist.mode == "MANUAL"):
+                ctrl_sids.append(sid)
+            elif actor.delivered != 0.0 or actor.requested != 0.0 or actor.rcs_force != (0.0, 0.0, 0.0):
+                actor.requested = 0.0
+                actor.delivered = 0.0
+                actor.rcs_force = (0.0, 0.0, 0.0)
+        ctrl_sids.sort()
+
+        # Capture pre-step states for manual/assist powered swept collision checking ONLY when controlled ships exist
         start_pos: dict[str, tuple[float, float, float]] = {}
         start_vel: dict[str, tuple[float, float, float]] = {}
         start_bodies: dict[str, str] = {}
-        for sid, node in self.scheduler.nodes.items():
-            if node.fidelity not in ("DESTROYED", "DOCKED"):
-                start_pos[sid] = tuple(node.position_m)
-                start_vel[sid] = tuple(node.velocity_mps)
-                start_bodies[sid] = str(node.primary_body_id)
+        if ctrl_sids:
+            for sid, node in self.scheduler.nodes.items():
+                if node.fidelity not in ("DESTROYED", "DOCKED"):
+                    start_pos[sid] = tuple(node.position_m)
+                    start_vel[sid] = tuple(node.velocity_mps)
+                    start_bodies[sid] = str(node.primary_body_id)
 
-        # Apply manual pilot main + RCS translation controls on any armed ships across [prev_ns, now_ns]
+        # Apply manual pilot or local bridge assist main + RCS controls across [prev_ns, now_ns]
         manual_powered_ids: set[str] = set()
         rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
-        for sid in sorted(self.scheduler.nodes.keys()):
+        for sid in ctrl_sids:
             node = self.scheduler.nodes[sid]
-            rec = self.runtime.registry.get(sid)
-            actor = rec.actor if (rec is not None and isinstance(rec.actor, ShipActor)) else None
-            if actor is not None and actor.pilot.armed and node.fidelity != "DESTROYED":
+            rec = entities_map.get(sid)
+            actor = rec.actor  # guaranteed ShipActor from ctrl_sids filter above
+            is_assist = actor.pilot.owner is not None and actor.assist.mode != "MANUAL"
+
+            if is_assist:
+                ast_cmd = compute_pu_local_assist(
+                    mode=actor.assist.mode,
+                    node=node,
+                    catalogue=self.catalogue,
+                    now_ns=int(node.epoch_ns),
+                    target_id=actor.assist.target_id,
+                    berth_id=getattr(actor, "pu_assist_berth_id", None),
+                    hold_q_wxyz=getattr(actor, "pu_assist_hold_q", None),
+                    scheduler_nodes=self.scheduler.nodes,
+                )
+                if ast_cmd.abort_reason:
+                    prev_m = actor.assist.mode
+                    actor.assist.abort(ast_cmd.abort_reason)
+                    actor.pu_assist_berth_id = None
+                    actor.pu_assist_hold_q = None
+                    actor.requested = 0.0
+                    actor.delivered = 0.0
+                    actor.rcs_force = (0.0, 0.0, 0.0)
+                    emitted.append(self.runtime._record_event(
+                        kind="assist_fault",
+                        priority=10,
+                        entity_id=sid,
+                        payload={"mode": prev_m, "reason": ast_cmd.abort_reason},
+                    ))
+                    continue
+                actor.assist.phase = ast_cmd.phase
+                actor.assist.active_ticks += 1
+                thr_in = clamp(float(ast_cmd.throttle), 0.0, 1.0)
+                tr_vec = (float(ast_cmd.rcs_body[0]), float(ast_cmd.rcs_body[1]), float(ast_cmd.rcs_body[2]))
+                body_rate = (float(ast_cmd.omega_body[0]), float(ast_cmd.omega_body[1]), float(ast_cmd.omega_body[2]))
+                has_main = thr_in > 1e-6
+                has_rcs = any(abs(c) > 1e-6 for c in tr_vec)
+            else:
                 wx, wy, wz = actor.pilot.rate
                 tr_vec = (float(actor.pilot.translation[0]), float(actor.pilot.translation[1]), float(actor.pilot.translation[2]))
-                has_main = float(actor.pilot.throttle) > 1e-6
+                thr_in = clamp(float(actor.pilot.throttle), 0.0, 1.0)
+                has_main = thr_in > 1e-6
                 has_rcs = any(abs(c) > 1e-6 for c in tr_vec)
                 has_rate = any(abs(c) > 1e-6 for c in (wx, wy, wz))
                 if has_main or has_rcs or has_rate:
                     self.autonomy.hard_cut(sid, actor.pilot.owner or "helm", reason="manual_control")
                 body_rate = (wx * 0.5, wy * 0.5, wz * 0.5)
-                actor.motion.omega_body = body_rate
-                rot_speed = math.hypot(*body_rate)
-                if rot_speed > 0.0:
-                    half_angle = rot_speed * DT * 0.5
-                    dq = (math.cos(half_angle), *scale(body_rate, math.sin(half_angle) / rot_speed))
-                    q_next = product(actor.motion.q, dq)
-                    actor.motion.q = scale(q_next, 1.0 / max(1e-12, math.hypot(*q_next)))
-                node.q_wxyz = tuple(actor.motion.q)
-                if has_main or has_rcs:
-                    if node.fidelity == "DOCKED":
-                        self.scheduler.undock_ship(sid, node.epoch_ns, push_off_mps=0.1)
-                        start_pos[sid] = tuple(node.position_m)
-                        start_vel[sid] = tuple(node.velocity_mps)
-                        start_bodies[sid] = str(node.primary_body_id)
-                    dt_s = (now_ns - int(node.epoch_ns)) / float(NS_PER_SECOND)
-                    if dt_s > 0.0:
-                        f_max = node.profile.max_available_thrust_n(
-                            available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
-                            mass_kg=node.engineering.total_mass_kg,
-                            thermal_derate=node.engineering.thermal_derate(),
-                        )
-                        thr_frac = clamp(float(actor.pilot.throttle), 0.0, 1.0) if has_main else 0.0
-                        req_main_f = thr_frac * f_max
-                        main_dir_bci = rotate(actor.motion.q, (1.0, 0.0, 0.0))
 
-                        rcs_mag = clamp(math.hypot(*tr_vec), 0.0, 1.0) if has_rcs else 0.0
-                        req_rcs_f = rcs_mag * rcs_prof.max_thrust_n
-                        rcs_dir_bci = rotate(actor.motion.q, normalize(tr_vec, fallback=(1.0, 0.0, 0.0)))
+            actor.motion.omega_body = body_rate
+            rot_speed = math.hypot(*body_rate)
+            if rot_speed > 0.0:
+                half_angle = rot_speed * DT * 0.5
+                dq = (math.cos(half_angle), *scale(body_rate, math.sin(half_angle) / rot_speed))
+                q_next = product(actor.motion.q, dq)
+                actor.motion.q = scale(q_next, 1.0 / max(1e-12, math.hypot(*q_next)))
+            node.q_wxyz = tuple(actor.motion.q)
+            if has_main or has_rcs:
+                if node.fidelity == "DOCKED":
+                    self.scheduler.undock_ship(sid, node.epoch_ns, push_off_mps=0.1)
+                    start_pos[sid] = tuple(node.position_m)
+                    start_vel[sid] = tuple(node.velocity_mps)
+                    start_bodies[sid] = str(node.primary_body_id)
+                dt_s = (now_ns - int(node.epoch_ns)) / float(NS_PER_SECOND)
+                if dt_s > 0.0:
+                    f_max = node.profile.max_available_thrust_n(
+                        available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+                        mass_kg=node.engineering.total_mass_kg,
+                        thermal_derate=node.engineering.thermal_derate(),
+                    )
+                    thr_frac = thr_in if has_main else 0.0
+                    req_main_f = thr_frac * f_max
+                    main_dir_bci = rotate(actor.motion.q, (1.0, 0.0, 0.0))
 
-                        m0 = node.engineering.total_mass_kg
-                        eng_out = advance_engineering_interval(
-                            node.engineering,
-                            dt_s,
-                            requested_thrust_n=req_main_f,
-                            profile=node.profile,
-                            rcs_thrust_n=req_rcs_f,
-                            external_heat_w=node.external_heat_w,
-                        )
-                        f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
-                        f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)
-                        f_vec_bci = add(scale(main_dir_bci, f_main_eff), scale(rcs_dir_bci, f_rcs_eff))
-                        f_tot_eff = norm(f_vec_bci)
-                        u_tot_dir = normalize(f_vec_bci, fallback=main_dir_bci)
-                        mdot_tot = (eng_out.consumed_main_fuel_kg + eng_out.consumed_rcs_fuel_kg) / max(1e-12, dt_s)
+                    rcs_mag = clamp(math.hypot(*tr_vec), 0.0, 1.0) if has_rcs else 0.0
+                    req_rcs_f = rcs_mag * rcs_prof.max_thrust_n
+                    rcs_dir_bci = rotate(actor.motion.q, normalize(tr_vec, fallback=(1.0, 0.0, 0.0)))
 
-                        def _man_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
-                            ag = multi_body_accel_bci(r, node.primary_body_id, int(node.epoch_ns) + int(round(t * NS_PER_SECOND)), self.catalogue)
-                            if f_tot_eff <= 0.0:
-                                return ag
-                            return add(ag, scale(u_tot_dir, f_tot_eff / max(1.0, m0 - mdot_tot * t)))
+                    m0 = node.engineering.total_mass_kg
+                    eng_out = advance_engineering_interval(
+                        node.engineering,
+                        dt_s,
+                        requested_thrust_n=req_main_f,
+                        profile=node.profile,
+                        rcs_thrust_n=req_rcs_f,
+                        external_heat_w=node.external_heat_w,
+                    )
+                    f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+                    f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)
+                    f_vec_bci = add(scale(main_dir_bci, f_main_eff), scale(rcs_dir_bci, f_rcs_eff))
+                    f_tot_eff = norm(f_vec_bci)
+                    u_tot_dir = normalize(f_vec_bci, fallback=main_dir_bci)
+                    mdot_tot = (eng_out.consumed_main_fuel_kg + eng_out.consumed_rcs_fuel_kg) / max(1e-12, dt_s)
 
-                        rk = propagate_numeric_adaptive(
-                            node.position_m, node.velocity_mps, 0.0, dt_s, _man_acc,
-                            rtol=1e-10, atol_pos=1e-5, atol_vel=1e-8,
-                        )
-                        if not rk.ok or not check_non_relativistic(norm(rk.v)):
-                            raise RuntimeError(f"manual_prop_failed:{sid}:{rk.reason}")
-                        node.position_m = rk.r
-                        node.velocity_mps = rk.v
-                        node.epoch_ns = now_ns
-                        node.fidelity = "POWERED" if f_tot_eff > 0.0 else "ACTIVE"
-                        node.cumulative_analytic_err_m = 0.0
-                        self.scheduler._apply_eng_events(node, now_ns, eng_out.events)
-                        emitted.extend(eng_out.events)
-                        actor.requested = float(thr_frac)
-                        actor.available = 1.0 if (not node.engineering.thermal_tripped and node.engineering.main_fuel_kg > 1e-6) else 0.0
-                        actor.delivered = float(
-                            actor.pilot.throttle
-                            if (has_main and not node.engineering.thermal_tripped and f_main_eff > 0.0)
-                            else (rcs_mag if f_rcs_eff > 0.0 else 0.0)
-                        )
-                        if has_rcs and f_rcs_eff > 0.0:
-                            u_body = normalize(tr_vec, fallback=(1.0, 0.0, 0.0))
-                            actor.rcs_force = scale(u_body, f_rcs_eff)
-                        else:
-                            actor.rcs_force = (0.0, 0.0, 0.0)
-                    manual_powered_ids.add(sid)
-                else:
-                    actor.requested = 0.0
-                    actor.delivered = 0.0
-                    actor.rcs_force = (0.0, 0.0, 0.0)
-            elif actor is not None:
+                    def _man_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                        ag = multi_body_accel_bci(r, node.primary_body_id, int(node.epoch_ns) + int(round(t * NS_PER_SECOND)), self.catalogue)
+                        if f_tot_eff <= 0.0:
+                            return ag
+                        return add(ag, scale(u_tot_dir, f_tot_eff / max(1.0, m0 - mdot_tot * t)))
+
+                    rk = propagate_numeric_adaptive(
+                        node.position_m, node.velocity_mps, 0.0, dt_s, _man_acc,
+                        rtol=1e-10, atol_pos=1e-5, atol_vel=1e-8,
+                    )
+                    if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                        raise RuntimeError(f"manual_prop_failed:{sid}:{rk.reason}")
+                    node.position_m = rk.r
+                    node.velocity_mps = rk.v
+                    node.epoch_ns = now_ns
+                    node.fidelity = "POWERED" if f_tot_eff > 0.0 else "ACTIVE"
+                    node.cumulative_analytic_err_m = 0.0
+                    self.scheduler._apply_eng_events(node, now_ns, eng_out.events)
+                    emitted.extend(eng_out.events)
+                    actor.requested = float(thr_frac)
+                    actor.available = 1.0 if (not node.engineering.thermal_tripped and node.engineering.main_fuel_kg > 1e-6) else 0.0
+                    actor.delivered = float(
+                        thr_frac
+                        if (has_main and not node.engineering.thermal_tripped and f_main_eff > 0.0)
+                        else 0.0
+                    )
+                    if has_rcs and f_rcs_eff > 0.0:
+                        u_body = normalize(tr_vec, fallback=(1.0, 0.0, 0.0))
+                        actor.rcs_force = scale(u_body, f_rcs_eff)
+                    else:
+                        actor.rcs_force = (0.0, 0.0, 0.0)
+                manual_powered_ids.add(sid)
+            else:
                 actor.requested = 0.0
                 actor.delivered = 0.0
                 actor.rcs_force = (0.0, 0.0, 0.0)
