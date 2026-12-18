@@ -100,6 +100,7 @@ from .propulsion import (
     tsiolkovsky_dv,
 )
 from .recovery import OutageRecoveryManager
+from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
 from .trade import COMMODITY_SPECS, PhysicalTradeEngine
 from .scheduler import VALID_FIDELITIES, HybridPropagationScheduler, HybridShipNode
 from .wire_v4 import (
@@ -148,4 +149,6 @@ __all__ = [
     "UniverseRuntime",
     "COMMODITY_SPECS",
     "PhysicalTradeEngine",
+    "DEFAULT_SOL_NPC_COUNT",
+    "NpcLogisticsDirector",
 ]

@@ -100,6 +100,7 @@ class PersistentApiGateway:
         autonomy_handler: Any | None = None,
         service_handler: Any | None = None,
         comms_handler: Any | None = None,
+        logistics_handler: Any | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
@@ -120,6 +121,7 @@ class PersistentApiGateway:
         self.autonomy_handler = autonomy_handler
         self.service_handler = service_handler
         self.comms_handler = comms_handler if comms_handler is not None else getattr(autonomy_handler, "comms_handler", None)
+        self.logistics_handler = logistics_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
         self.before_clock_change = before_clock_change
@@ -491,6 +493,41 @@ class PersistentApiGateway:
         if method == "GET" and path == "/api/v2/catalogue/network":
             net = build_sol_supply_network(self.catalogue)
             await self._send_json(writer, 200, net.public_summary())
+            return
+
+        if method == "GET" and path == "/api/v2/logistics/summary":
+            if self.logistics_handler is not None and hasattr(self.logistics_handler, "public_summary"):
+                await self._send_json(writer, 200, self.logistics_handler.public_summary())
+                return
+            net = build_sol_supply_network(self.catalogue)
+            reg_rows = []
+            by_reg: dict[str, int] = {}
+            for p in net.stations.values():
+                by_reg[p.region_id] = by_reg.get(p.region_id, 0) + 1
+            for rid in sorted(by_reg.keys()):
+                reg_rows.append({
+                    "region_id": rid,
+                    "station_count": by_reg[rid],
+                    "active_vessels": 0,
+                    "en_route_vessels": 0,
+                    "npc_dispatches": 0,
+                    "contracts_completed": 0,
+                    "refuel_chain_ok": True,
+                })
+            await self._send_json(writer, 200, {
+                "ok": True,
+                "enabled": False,
+                "sim_time_ns": int(self.runtime.clock.sim_time_ns),
+                "total_npc_vessels": 0,
+                "active_npc_vessels": 0,
+                "trips_completed": 0,
+                "contracts_generated": 0,
+                "contracts_completed": 0,
+                "recipes_completed": 0,
+                "phantom_replenishments": 0,
+                "refuelling_chains_ok": True,
+                "regions": reg_rows,
+            })
             return
 
         if method == "GET" and path == "/api/v2/ships":

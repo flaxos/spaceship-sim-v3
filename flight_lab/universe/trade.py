@@ -230,6 +230,8 @@ class FreightContract:
     delivered_minor: int = 0
     status: str = "OFFERED"  # OFFERED | RESERVED | ACCEPTED | IN_PROGRESS | COMPLETED | FAILED | EXPIRED | CANCELLED
     revision: int = 1
+    mission_kind: str = "CARGO"  # CARGO | RESUPPLY | SALVAGE | RESCUE | ESCORT | PATROL | SURVEY | MAINTENANCE
+    source: str = "SEED"  # SEED | DEMAND | FAILURE | RELIEF
 
     def to_dict(self) -> dict[str, Any]:
         spec = COMMODITY_SPECS[self.commodity_id]
@@ -255,6 +257,8 @@ class FreightContract:
             "lot_id": self.lot_id,
             "status": self.status,
             "revision": int(self.revision),
+            "mission_kind": self.mission_kind,
+            "source": self.source,
         }
 
 
@@ -290,6 +294,13 @@ class PhysicalTradeEngine:
         self.money_ledger: list[dict[str, Any]] = []
         self.settled_refs: set[str] = set()
         self.commodity_ledger: list[dict[str, Any]] = []
+        self.baseline_inventory_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.recipe_produced_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.recipe_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.upkeep_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.service_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.lost_cargo_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.phantom_replenishments: int = 0
         self.command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._event_seq: int = 0
         self._dirty_sql: bool = True
@@ -349,6 +360,7 @@ class PhysicalTradeEngine:
                 qty_minor = max(0, int(round(qty_units * MINOR_PER_UNIT)))
                 cap_minor = max(spec.default_station_cap_minor, qty_minor * 2)
                 self.inventory[(sid, cid)] = InventorySlot(sid, cid, qty_minor, cap_minor)
+                self.baseline_inventory_minor[cid] = self.baseline_inventory_minor.get(cid, 0) + qty_minor
 
         self.ensure_default_contracts(epoch_ns=0)
 
@@ -448,24 +460,71 @@ class PhysicalTradeEngine:
                 return val * MINOR_PER_UNIT
         return float(default_units_s) * MINOR_PER_UNIT
 
+    def _ensure_live_indexes(self) -> None:
+        if getattr(self, "_live_ready", False):
+            return
+        self._live_berths = {k: v for k, v in self.berth_reservations.items() if v.status == "ACTIVE"}
+        self._live_reservations = {k: v for k, v in self.reservations.items() if v.status == "ACTIVE"}
+        self._live_contracts = {
+            k: v for k, v in self.contracts.items() if v.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS")
+        }
+        self._live_jobs = {k: v for k, v in self.transfer_jobs.items() if v.status == "ACTIVE"}
+        self._live_lots = {k: v for k, v in self.cargo_lots.items() if v.status in ("HOLD", "RESERVED", "TRANSIT")}
+        self._next_expire_due_ns = 0
+        self._live_ready = True
+
+    def _track_berth(self, br: BerthReservation) -> None:
+        self._ensure_live_indexes()
+        self._live_berths[br.berth_res_id] = br
+        if self._next_expire_due_ns == 0 or br.expires_ns < self._next_expire_due_ns:
+            self._next_expire_due_ns = int(br.expires_ns)
+
+    def _track_reservation(self, res: ReservationRecord) -> None:
+        self._ensure_live_indexes()
+        self._live_reservations[res.reservation_id] = res
+        if self._next_expire_due_ns == 0 or res.expires_ns < self._next_expire_due_ns:
+            self._next_expire_due_ns = int(res.expires_ns)
+
+    def _track_contract(self, ctr: FreightContract) -> None:
+        self._ensure_live_indexes()
+        self._live_contracts[ctr.contract_id] = ctr
+        if self._next_expire_due_ns == 0 or ctr.deadline_ns < self._next_expire_due_ns:
+            self._next_expire_due_ns = int(ctr.deadline_ns)
+
+    def _track_job(self, job: TransferJob) -> None:
+        self._ensure_live_indexes()
+        self._live_jobs[job.transfer_id] = job
+
+    def _track_lot(self, lot: CargoLot) -> None:
+        self._ensure_live_indexes()
+        self._live_lots[lot.lot_id] = lot
+
     def available_stock_minor(self, station_id: str, commodity_id: str) -> int:
         slot = self.inventory.get((station_id, commodity_id))
         if slot is None:
             return 0
-        res_out = sum(
-            r.quantity_minor for r in self.reservations.values()
-            if r.status == "ACTIVE" and r.direction == "OUT" and r.entity_id == station_id and r.commodity_id == commodity_id
-        )
+        self._ensure_live_indexes()
+        res_out = 0
+        for rid, r in list(self._live_reservations.items()):
+            if r.status != "ACTIVE":
+                self._live_reservations.pop(rid, None)
+                continue
+            if r.direction == "OUT" and r.entity_id == station_id and r.commodity_id == commodity_id:
+                res_out += r.quantity_minor
         return max(0, slot.quantity_minor - res_out)
 
     def available_capacity_minor(self, station_id: str, commodity_id: str) -> int:
         slot = self.inventory.get((station_id, commodity_id))
         if slot is None:
             return 0
-        res_in = sum(
-            r.quantity_minor for r in self.reservations.values()
-            if r.status == "ACTIVE" and r.direction == "IN" and r.entity_id == station_id and r.commodity_id == commodity_id
-        )
+        self._ensure_live_indexes()
+        res_in = 0
+        for rid, r in list(self._live_reservations.items()):
+            if r.status != "ACTIVE":
+                self._live_reservations.pop(rid, None)
+                continue
+            if r.direction == "IN" and r.entity_id == station_id and r.commodity_id == commodity_id:
+                res_in += r.quantity_minor
         return max(0, slot.capacity_minor - slot.quantity_minor - res_in)
 
     def unit_price_minor(self, station_id: str, commodity_id: str) -> int:
@@ -482,9 +541,13 @@ class PhysicalTradeEngine:
         node = self.scheduler.nodes.get(ship_id)
         if node is None:
             return 0.0
+        self._ensure_live_indexes()
         total_kg = 0.0
-        for lot in self.cargo_lots.values():
-            if lot.custodian_entity_id == ship_id and lot.status in ("HOLD", "RESERVED", "TRANSIT"):
+        for lid, lot in list(self._live_lots.items()):
+            if lot.status not in ("HOLD", "RESERVED", "TRANSIT"):
+                self._live_lots.pop(lid, None)
+                continue
+            if lot.custodian_entity_id == ship_id:
                 spec = COMMODITY_SPECS.get(lot.commodity_id)
                 if spec is not None:
                     total_kg += float(lot.quantity_minor) * spec.kg_per_minor_unit
@@ -497,9 +560,13 @@ class PhysicalTradeEngine:
         return node.engineering.cargo_mass_kg
 
     def ship_reserved_inbound_kg(self, ship_id: str) -> float:
+        self._ensure_live_indexes()
         in_kg = 0.0
-        for job in self.transfer_jobs.values():
-            if job.ship_id == ship_id and job.status == "ACTIVE" and job.direction == "LOAD" and job.commodity_id:
+        for jid, job in list(self._live_jobs.items()):
+            if job.status != "ACTIVE":
+                self._live_jobs.pop(jid, None)
+                continue
+            if job.ship_id == ship_id and job.direction == "LOAD" and job.commodity_id:
                 rem = max(0, job.target_minor - job.moved_minor)
                 in_kg += rem * COMMODITY_SPECS[job.commodity_id].kg_per_minor_unit
         return in_kg
@@ -514,8 +581,12 @@ class PhysicalTradeEngine:
     # --- Berth Reservations ---
     def berth_reserved_by(self, station_id: str, berth_id: str, epoch_ns: int) -> str | None:
         self._expire_records(epoch_ns)
-        for br in self.berth_reservations.values():
-            if br.status == "ACTIVE" and br.station_id == station_id and br.berth_id == berth_id and br.expires_ns > epoch_ns:
+        self._ensure_live_indexes()
+        for bid_k, br in list(self._live_berths.items()):
+            if br.status != "ACTIVE":
+                self._live_berths.pop(bid_k, None)
+                continue
+            if br.station_id == station_id and br.berth_id == berth_id and br.expires_ns > epoch_ns:
                 return br.ship_id
         return None
 
@@ -666,8 +737,12 @@ class PhysicalTradeEngine:
         if occ is not None:
             return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "berth_occupied", "occupant_ship_id": occ})
 
-        for br in self.berth_reservations.values():
-            if br.status == "ACTIVE" and br.station_id == station_id and br.berth_id == bid:
+        self._ensure_live_indexes()
+        for bid_k, br in list(self._live_berths.items()):
+            if br.status != "ACTIVE":
+                self._live_berths.pop(bid_k, None)
+                continue
+            if br.station_id == station_id and br.berth_id == bid:
                 if br.ship_id != ship_id:
                     return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "berth_reserved", "reserved_ship_id": br.ship_id})
                 # Extend own active reservation
@@ -687,6 +762,7 @@ class PhysicalTradeEngine:
             created_ns=now_ns,
         )
         self.berth_reservations[br.berth_res_id] = br
+        self._track_berth(br)
         self._dirty_sql = True
         if self.on_trade_mutated:
             self.on_trade_mutated(ship_id, True)
@@ -824,6 +900,9 @@ class PhysicalTradeEngine:
         self.reservations[src_res.reservation_id] = src_res
         self.reservations[dst_res.reservation_id] = dst_res
         self.cargo_lots[lot.lot_id] = lot
+        self._track_reservation(src_res)
+        self._track_reservation(dst_res)
+        self._track_lot(lot)
         self.escrows[ctr.contract_id] = EscrowHold(
             contract_id=ctr.contract_id,
             holder_wallet_id="wallet_escrow",
@@ -831,6 +910,7 @@ class PhysicalTradeEngine:
             amount_minor=ctr.reward_minor,
         )
         ctr.status = "ACCEPTED"
+        self._track_contract(ctr)
         ctr.assigned_ship_id = str(ship_id)
         ctr.assigned_account_id = str(principal_id)
         ctr.source_res_id = src_res.reservation_id
@@ -893,6 +973,64 @@ class PhysicalTradeEngine:
             esc.status = "REFUNDED"
         ctr.status = new_status
         ctr.revision += 1
+        self._dirty_sql = True
+
+    def return_contract_cargo_to_station(
+        self,
+        contract_id: str,
+        ship_id: str,
+        *,
+        station_id: str,
+        epoch_ns: int = 0,
+    ) -> dict[str, Any]:
+        """Safely offload loaded contract cargo back into station storage on departure abort (exact conservation)."""
+        ctr = self.contracts.get(str(contract_id))
+        if ctr is None or ctr.lot_id is None or ctr.lot_id not in self.cargo_lots:
+            return {"ok": False, "reason": "unknown_contract_lot"}
+        lot = self.cargo_lots[ctr.lot_id]
+        qty_m = int(lot.quantity_minor)
+        if qty_m <= 0:
+            return {"ok": True, "returned_minor": 0}
+        slot = self.inventory.get((str(station_id), lot.commodity_id))
+        if slot is None:
+            return {"ok": False, "reason": "unknown_station_inventory"}
+        slot.quantity_minor += qty_m
+        slot.capacity_minor = max(slot.capacity_minor, slot.quantity_minor)
+        lot.quantity_minor = 0
+        lot.status = "RELEASED"
+        lot.updated_ns = int(epoch_ns)
+        ctr.loaded_minor = 0
+        ctr.revision += 1
+        self.recompute_ship_cargo_mass(str(ship_id))
+        self._record_commodity_move(
+            movement_id=f"ret_{ctr.contract_id}_{self._next_seq()}",
+            commodity_id=lot.commodity_id,
+            source_entity_id=str(ship_id),
+            dest_entity_id=str(station_id),
+            quantity_minor=qty_m,
+            reason=f"abort_return:{ctr.contract_id}",
+            epoch_ns=int(epoch_ns),
+        )
+        self._dirty_sql = True
+        return {"ok": True, "returned_minor": qty_m}
+
+    def set_station_stock_minor(self, station_id: str, commodity_id: str, quantity_minor: int) -> None:
+        """Adjust baseline fixture inventory cleanly during test/scenario setup while keeping conservation intact."""
+        if commodity_id not in COMMODITY_SPECS:
+            return
+        spec = COMMODITY_SPECS[commodity_id]
+        qty_m = max(0, int(quantity_minor))
+        slot = self.inventory.get((str(station_id), str(commodity_id)))
+        if slot is None:
+            self.inventory[(str(station_id), str(commodity_id))] = InventorySlot(
+                str(station_id), str(commodity_id), qty_m, max(spec.default_station_cap_minor, qty_m * 2)
+            )
+            self.baseline_inventory_minor[commodity_id] = self.baseline_inventory_minor.get(commodity_id, 0) + qty_m
+        else:
+            delta = qty_m - slot.quantity_minor
+            slot.quantity_minor = qty_m
+            slot.capacity_minor = max(slot.capacity_minor, qty_m)
+            self.baseline_inventory_minor[commodity_id] = self.baseline_inventory_minor.get(commodity_id, 0) + delta
         self._dirty_sql = True
 
     def _settle_contract_payout(self, ctr: FreightContract, *, payout_minor: int, settlement_kind: str, epoch_ns: int) -> None:
@@ -1037,6 +1175,7 @@ class PhysicalTradeEngine:
                     last_epoch_ns=now_ns,
                 )
                 self.transfer_jobs[job.transfer_id] = job
+                self._track_job(job)
                 ctr.status = "IN_PROGRESS"
                 if immediate:
                     self._apply_job_delta(job, job.target_minor, now_ns)
@@ -1084,6 +1223,7 @@ class PhysicalTradeEngine:
                     last_epoch_ns=now_ns,
                 )
                 self.transfer_jobs[job.transfer_id] = job
+                self._track_job(job)
                 if immediate:
                     self._apply_job_delta(job, job.target_minor, now_ns)
                     self._complete_job(job, now_ns)
@@ -1143,6 +1283,8 @@ class PhysicalTradeEngine:
             )
             self.reservations[res.reservation_id] = res
             self.cargo_lots[lot.lot_id] = lot
+            self._track_reservation(res)
+            self._track_lot(lot)
             job = TransferJob(
                 transfer_id=f"xfer_{uuid.uuid4().hex[:10]}",
                 ship_id=str(ship_id),
@@ -1161,6 +1303,7 @@ class PhysicalTradeEngine:
                 last_epoch_ns=now_ns,
             )
             self.transfer_jobs[job.transfer_id] = job
+            self._track_job(job)
             if immediate:
                 self._apply_job_delta(job, job.target_minor, now_ns)
                 self._complete_job(job, now_ns)
@@ -1401,40 +1544,76 @@ class PhysicalTradeEngine:
         return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "cancelled_transfers": cancelled})
 
     def _expire_records(self, epoch_ns: int) -> list[dict[str, Any]]:
+        self._ensure_live_indexes()
+        ep = int(epoch_ns)
+        if self._next_expire_due_ns > 0 and ep < self._next_expire_due_ns:
+            return []
         evs: list[dict[str, Any]] = []
-        for br in self.berth_reservations.values():
-            if br.status == "ACTIVE" and int(epoch_ns) >= br.expires_ns:
+        next_due: int | None = None
+        for bid_k, br in list(self._live_berths.items()):
+            if br.status != "ACTIVE":
+                self._live_berths.pop(bid_k, None)
+                continue
+            if ep >= br.expires_ns:
                 br.status = "EXPIRED"
+                self._live_berths.pop(bid_k, None)
                 self._dirty_sql = True
-                evs.append({"kind": "berth_reservation_expired", "berth_res_id": br.berth_res_id, "ship_id": br.ship_id, "epoch_ns": int(epoch_ns)})
-        for ctr in self.contracts.values():
-            if ctr.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS") and int(epoch_ns) > ctr.deadline_ns:
-                for job in self.transfer_jobs.values():
+                evs.append({"kind": "berth_reservation_expired", "berth_res_id": br.berth_res_id, "ship_id": br.ship_id, "epoch_ns": ep})
+            else:
+                next_due = br.expires_ns if next_due is None else min(next_due, br.expires_ns)
+        for cid_k, ctr in list(self._live_contracts.items()):
+            if ctr.status not in ("RESERVED", "ACCEPTED", "IN_PROGRESS"):
+                self._live_contracts.pop(cid_k, None)
+                continue
+            if ep > ctr.deadline_ns:
+                for jid, job in list(self._live_jobs.items()):
                     if job.contract_id == ctr.contract_id and job.status == "ACTIVE":
                         job.status = "FAILED"
+                        self._live_jobs.pop(jid, None)
                 if ctr.partial_policy == "PRO_RATA" and ctr.delivered_minor > 0:
                     payout = (ctr.reward_minor * ctr.delivered_minor) // max(1, ctr.quantity_minor)
-                    self._settle_contract_payout(ctr, payout_minor=payout, settlement_kind="PRO_RATA", epoch_ns=int(epoch_ns))
-                    self._release_contract_resources(ctr, new_status="EXPIRED", epoch_ns=int(epoch_ns))
+                    self._settle_contract_payout(ctr, payout_minor=payout, settlement_kind="PRO_RATA", epoch_ns=ep)
+                    self._release_contract_resources(ctr, new_status="EXPIRED", epoch_ns=ep)
                 else:
-                    self._release_contract_resources(ctr, new_status="EXPIRED", epoch_ns=int(epoch_ns))
-                evs.append({"kind": "contract_expired", "contract_id": ctr.contract_id, "ship_id": ctr.assigned_ship_id, "epoch_ns": int(epoch_ns)})
-        for r in self.reservations.values():
-            if r.status == "ACTIVE" and int(epoch_ns) >= r.expires_ns:
+                    self._release_contract_resources(ctr, new_status="EXPIRED", epoch_ns=ep)
+                self._live_contracts.pop(cid_k, None)
+                evs.append({"kind": "contract_expired", "contract_id": ctr.contract_id, "ship_id": ctr.assigned_ship_id, "epoch_ns": ep})
+            else:
+                d_due = ctr.deadline_ns + 1
+                next_due = d_due if next_due is None else min(next_due, d_due)
+        for rid_k, r in list(self._live_reservations.items()):
+            if r.status != "ACTIVE":
+                self._live_reservations.pop(rid_k, None)
+                continue
+            if ep >= r.expires_ns:
                 r.status = "EXPIRED"
+                self._live_reservations.pop(rid_k, None)
                 self._dirty_sql = True
+            else:
+                next_due = r.expires_ns if next_due is None else min(next_due, r.expires_ns)
+        self._next_expire_due_ns = next_due if next_due is not None else (ep + 3_600 * NS_PER_SECOND)
         return evs
 
     def on_docked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
-        for br in self.berth_reservations.values():
-            if br.status == "ACTIVE" and br.ship_id == ship_id and br.station_id == station_id and br.berth_id == berth_id:
+        self._ensure_live_indexes()
+        for bid_k, br in list(self._live_berths.items()):
+            if br.status != "ACTIVE":
+                self._live_berths.pop(bid_k, None)
+                continue
+            if br.ship_id == ship_id and br.station_id == station_id and br.berth_id == berth_id:
                 br.status = "DOCKED"
+                self._live_berths.pop(bid_k, None)
                 self._dirty_sql = True
 
     def on_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
-        for job in self.transfer_jobs.values():
-            if job.ship_id == ship_id and job.status == "ACTIVE":
+        self._ensure_live_indexes()
+        for jid, job in list(self._live_jobs.items()):
+            if job.status != "ACTIVE":
+                self._live_jobs.pop(jid, None)
+                continue
+            if job.ship_id == ship_id:
                 job.status = "CANCELLED"
+                self._live_jobs.pop(jid, None)
                 job.last_epoch_ns = int(epoch_ns)
                 if job.reservation_id and job.reservation_id in self.reservations and job.contract_id is None:
                     r = self.reservations[job.reservation_id]
@@ -1443,49 +1622,61 @@ class PhysicalTradeEngine:
                 self._dirty_sql = True
 
     def on_ship_destroyed(self, ship_id: str, epoch_ns: int, reason: str = "destroyed", wreck_id: str | None = None) -> list[dict[str, Any]]:
+        self._ensure_live_indexes()
         evs: list[dict[str, Any]] = []
         w_id = wreck_id or f"wreck_{ship_id}_{int(epoch_ns)}"
-        for job in self.transfer_jobs.values():
+        for jid, job in list(self._live_jobs.items()):
             if job.ship_id == ship_id and job.status == "ACTIVE":
                 job.status = "FAILED"
                 job.last_epoch_ns = int(epoch_ns)
-        for lot in self.cargo_lots.values():
-            if lot.custodian_entity_id == ship_id and lot.status in ("HOLD", "RESERVED", "TRANSIT") and lot.quantity_minor > 0:
+                self._live_jobs.pop(jid, None)
+        for lid, lot in list(self._live_lots.items()):
+            if lot.status not in ("HOLD", "RESERVED", "TRANSIT"):
+                self._live_lots.pop(lid, None)
+                continue
+            if lot.custodian_entity_id == ship_id and lot.quantity_minor > 0:
                 lot.status = "LOST"
                 lot.wreck_id = w_id
                 lot.updated_ns = int(epoch_ns)
+                self.lost_cargo_minor[lot.commodity_id] = self.lost_cargo_minor.get(lot.commodity_id, 0) + int(lot.quantity_minor)
+                self._live_lots.pop(lid, None)
                 evs.append({"kind": "cargo_lot_lost", "ship_id": ship_id, "lot_id": lot.lot_id, "wreck_id": w_id, "quantity_minor": lot.quantity_minor, "epoch_ns": int(epoch_ns)})
-        for ctr in self.contracts.values():
+        for cid_k, ctr in list(self._live_contracts.items()):
             if ctr.assigned_ship_id == ship_id and ctr.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS"):
                 self._release_contract_resources(ctr, new_status="FAILED", epoch_ns=int(epoch_ns))
+                self._live_contracts.pop(cid_k, None)
                 evs.append({"kind": "contract_failed_ship_destroyed", "contract_id": ctr.contract_id, "ship_id": ship_id, "reason": reason, "epoch_ns": int(epoch_ns)})
-        for br in self.berth_reservations.values():
+        for bid_k, br in list(self._live_berths.items()):
             if br.ship_id == ship_id and br.status == "ACTIVE":
                 br.status = "RELEASED"
+                self._live_berths.pop(bid_k, None)
         self.recompute_ship_cargo_mass(ship_id)
         self._dirty_sql = True
         return evs
 
     def advance_to(self, target_epoch_ns: int, runtime: Any | None = None) -> list[dict[str, Any]]:
         """Advance all active docked physical transfers & expirations cleanly to `target_epoch_ns`."""
+        self._ensure_live_indexes()
         t_ns = int(target_epoch_ns)
         evs: list[dict[str, Any]] = []
         # Detect any ships that became DESTROYED on runtime/scheduler
-        for sid, node in self.scheduler.nodes.items():
-            if node.fidelity == "DESTROYED" or node.engineering.destroyed:
-                has_unsettled = any(
-                    l.custodian_entity_id == sid and l.status in ("HOLD", "RESERVED", "TRANSIT") and l.quantity_minor > 0
-                    for l in self.cargo_lots.values()
-                ) or any(
-                    c.assigned_ship_id == sid and c.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS")
-                    for c in self.contracts.values()
-                )
-                if has_unsettled:
-                    evs.extend(self.on_ship_destroyed(sid, t_ns, str(node.engineering.destroy_reason or "destroyed")))
+        if self._live_lots or self._live_contracts:
+            for sid, node in self.scheduler.nodes.items():
+                if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+                    has_unsettled = any(
+                        l.custodian_entity_id == sid and l.status in ("HOLD", "RESERVED", "TRANSIT") and l.quantity_minor > 0
+                        for l in self._live_lots.values()
+                    ) or any(
+                        c.assigned_ship_id == sid and c.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS")
+                        for c in self._live_contracts.values()
+                    )
+                    if has_unsettled:
+                        evs.extend(self.on_ship_destroyed(sid, t_ns, str(node.engineering.destroy_reason or "destroyed")))
 
-        # Advance active transfer jobs while ships remain docked
-        for job in sorted(self.transfer_jobs.values(), key=lambda j: j.transfer_id):
+        # Advance ONLY active transfer jobs while ships remain docked
+        for job in sorted(list(self._live_jobs.values()), key=lambda j: j.transfer_id):
             if job.status != "ACTIVE":
+                self._live_jobs.pop(job.transfer_id, None)
                 continue
             node = self.scheduler.nodes.get(job.ship_id)
             if node is None or node.fidelity != "DOCKED" or node.docked_station_id != job.station_id:
@@ -1604,12 +1795,23 @@ class PhysicalTradeEngine:
             br.to_dict() for br in self.berth_reservations.values()
             if br.ship_id == str(ship_id) and br.status == "ACTIVE"
         ]
+        ship_s = str(ship_id)
+        money_tail = [
+            m for m in self.money_ledger
+            if m.get("debit_wallet") == wid
+            or m.get("credit_wallet") == wid
+            or f":{ship_s}:" in str(m.get("settlement_ref", ""))
+        ][-12:]
+        comm_tail = [
+            cm for cm in self.commodity_ledger
+            if cm.get("source_entity_id") == ship_s or cm.get("dest_entity_id") == ship_s
+        ][-12:]
         return {
             "ok": True,
-            "ship_id": str(ship_id),
+            "ship_id": ship_s,
             "cargo_mass_kg": round(node.engineering.cargo_mass_kg, 4),
             "cargo_cap_kg": round(node.engineering.cargo_cap_kg, 4),
-            "free_hold_kg": round(self.ship_free_cargo_kg(str(ship_id)), 4),
+            "free_hold_kg": round(self.ship_free_cargo_kg(ship_s), 4),
             "wallet_id": wid,
             "wallet_balance_minor": int(self.wallets[wid]["balance_minor"]),
             "wallet_cr": round(self.wallets[wid]["balance_minor"] / float(CURRENCY_MINOR_PER_CR), 2),
@@ -1617,8 +1819,8 @@ class PhysicalTradeEngine:
             "transfers": jobs,
             "contracts": ctrs,
             "berth_reservations": berth_res,
-            "money_ledger_tail": list(self.money_ledger[-12:]),
-            "commodity_ledger_tail": list(self.commodity_ledger[-12:]),
+            "money_ledger_tail": money_tail,
+            "commodity_ledger_tail": comm_tail,
         }
 
     def request_service(
@@ -1692,6 +1894,8 @@ class PhysicalTradeEngine:
 
             slot = self.inventory[(sid, comm)]
             slot.quantity_minor = max(0, slot.quantity_minor - qty_m)
+            if qty_m > 0:
+                self.service_consumed_minor[comm] = self.service_consumed_minor.get(comm, 0) + qty_m
             new_st_kg = round(slot.quantity_minor / float(MINOR_PER_UNIT), 6)
             if service == "refuel_main":
                 node.engineering.main_fuel_kg = round(cur_kg + transfer_kg, 6)
@@ -1753,6 +1957,8 @@ class PhysicalTradeEngine:
 
             slot = self.inventory[(sid, "repair_units")]
             slot.quantity_minor = max(0, slot.quantity_minor - qty_m)
+            if qty_m > 0:
+                self.service_consumed_minor["repair_units"] = self.service_consumed_minor.get("repair_units", 0) + qty_m
             node.engineering.hull_integrity = min(1.0, node.engineering.hull_integrity + used_u / 20.0)
             if used_u > 0.0:
                 node.engineering.wear = max(0.0, node.engineering.wear - 0.1)
@@ -1793,6 +1999,127 @@ class PhysicalTradeEngine:
             out.setdefault(eid, {})[cid] = round(slot.quantity_minor / float(MINOR_PER_UNIT), 6)
         return out
 
+    def apply_recipe_exchange(
+        self,
+        *,
+        station_id: str,
+        recipe_id: str,
+        inputs_minor: dict[str, int],
+        outputs_minor: dict[str, int],
+        epoch_ns: int,
+    ) -> tuple[bool, str]:
+        """Atomically execute a station production recipe using finite unreserved stock and bounded storage."""
+        sid = str(station_id)
+        for cid, req in inputs_minor.items():
+            if cid not in COMMODITY_SPECS or req <= 0:
+                continue
+            if self.available_stock_minor(sid, cid) < req:
+                return False, "BLOCKED_INPUT"
+        for cid, out_m in outputs_minor.items():
+            if cid not in COMMODITY_SPECS or out_m <= 0:
+                continue
+            if self.available_capacity_minor(sid, cid) < out_m:
+                return False, "BLOCKED_CAP"
+        for cid, req in inputs_minor.items():
+            if cid not in COMMODITY_SPECS or req <= 0:
+                continue
+            self.inventory[(sid, cid)].quantity_minor -= req
+            self.recipe_consumed_minor[cid] = self.recipe_consumed_minor.get(cid, 0) + req
+            self._record_commodity_move(
+                movement_id=f"rcp_in_{sid}_{recipe_id}_{self._next_seq()}_{uuid.uuid4().hex[:6]}",
+                commodity_id=cid,
+                source_entity_id=sid,
+                dest_entity_id=None,
+                quantity_minor=req,
+                reason=f"recipe_consume:{recipe_id}",
+                epoch_ns=epoch_ns,
+            )
+        for cid, out_m in outputs_minor.items():
+            if cid not in COMMODITY_SPECS or out_m <= 0:
+                continue
+            slot = self.inventory[(sid, cid)]
+            slot.quantity_minor += out_m
+            self.recipe_produced_minor[cid] = self.recipe_produced_minor.get(cid, 0) + out_m
+            self._record_commodity_move(
+                movement_id=f"rcp_out_{sid}_{recipe_id}_{self._next_seq()}_{uuid.uuid4().hex[:6]}",
+                commodity_id=cid,
+                source_entity_id=None,
+                dest_entity_id=sid,
+                quantity_minor=out_m,
+                reason=f"recipe_produce:{recipe_id}",
+                epoch_ns=epoch_ns,
+            )
+        self._dirty_sql = True
+        return True, "COMPLETED"
+
+    def consume_station_upkeep(
+        self,
+        *,
+        station_id: str,
+        commodity_id: str,
+        quantity_minor: int,
+        epoch_ns: int,
+        reason: str = "station_upkeep",
+    ) -> int:
+        """Consume finite unreserved station upkeep inventory strictly capped by availability (never < 0)."""
+        avail = self.available_stock_minor(str(station_id), str(commodity_id))
+        taken = min(max(0, int(quantity_minor)), avail)
+        if taken <= 0:
+            return 0
+        self.inventory[(str(station_id), str(commodity_id))].quantity_minor -= taken
+        self.upkeep_consumed_minor[str(commodity_id)] = self.upkeep_consumed_minor.get(str(commodity_id), 0) + taken
+        self._record_commodity_move(
+            movement_id=f"upk_{station_id}_{commodity_id}_{self._next_seq()}_{uuid.uuid4().hex[:6]}",
+            commodity_id=str(commodity_id),
+            source_entity_id=str(station_id),
+            dest_entity_id=None,
+            quantity_minor=taken,
+            reason=reason,
+            epoch_ns=epoch_ns,
+        )
+        self._dirty_sql = True
+        return taken
+
+    def create_dynamic_contract(
+        self,
+        *,
+        title: str,
+        source_station_id: str,
+        dest_station_id: str,
+        commodity_id: str,
+        quantity_minor: int,
+        reward_minor: int,
+        deadline_ns: int,
+        mission_kind: str = "CARGO",
+        source: str = "DEMAND",
+        epoch_ns: int = 0,
+    ) -> FreightContract | None:
+        if commodity_id not in COMMODITY_SPECS or quantity_minor <= 0 or reward_minor <= 0:
+            return None
+        if source_station_id not in self.catalogue.stations or dest_station_id not in self.catalogue.stations:
+            return None
+        issuer_wid = f"wallet_station_{dest_station_id}"
+        self.ensure_wallet(issuer_wid)
+        if int(self.wallets[issuer_wid]["balance_minor"]) < int(reward_minor):
+            return None
+        cid = f"ctr_{source.lower()}_{source_station_id[:6]}_{dest_station_id[:6]}_{self._next_seq()}_{uuid.uuid4().hex[:4]}"
+        ctr = FreightContract(
+            contract_id=cid,
+            title=str(title),
+            source_station_id=str(source_station_id),
+            dest_station_id=str(dest_station_id),
+            commodity_id=str(commodity_id),
+            quantity_minor=int(quantity_minor),
+            reward_minor=int(reward_minor),
+            deadline_ns=int(deadline_ns),
+            issuer_wallet_id=issuer_wid,
+            mission_kind=str(mission_kind).upper(),
+            source=str(source).upper(),
+        )
+        self.contracts[cid] = ctr
+        self._dirty_sql = True
+        return ctr
+
     # --- Conservation & Reconciliation Audit ---
     def reconcile_ledger(self) -> dict[str, Any]:
         """Verify strict wallet / escrow / commodity ledger conservation invariants."""
@@ -1802,8 +2129,27 @@ class PhysicalTradeEngine:
         locked_escrow = sum(max(0, e.amount_minor - e.released_minor - e.refunded_minor) for e in self.escrows.values() if e.status == "LOCKED")
         escrow_bal = int(self.wallets.get("wallet_escrow", {}).get("balance_minor", 0))
         seed_bal_ok = (self.seed_capital_minor <= 0) or (total_wallet_minor == int(self.seed_capital_minor))
+        comm_deltas: dict[str, int] = {}
+        for cid in COMMODITY_SPECS:
+            expected_m = (
+                self.baseline_inventory_minor.get(cid, 0)
+                + self.recipe_produced_minor.get(cid, 0)
+                - self.recipe_consumed_minor.get(cid, 0)
+                - self.upkeep_consumed_minor.get(cid, 0)
+                - self.service_consumed_minor.get(cid, 0)
+                - self.lost_cargo_minor.get(cid, 0)
+            )
+            inv_now = sum(s.quantity_minor for (_, c), s in self.inventory.items() if c == cid)
+            ship_now = sum(
+                l.quantity_minor for l in self.cargo_lots.values()
+                if l.commodity_id == cid and l.status in ("HOLD", "RESERVED", "TRANSIT")
+            )
+            diff = (inv_now + ship_now) - expected_m
+            if diff != 0:
+                comm_deltas[cid] = diff
+        comm_ok = (len(comm_deltas) == 0) and (self.phantom_replenishments == 0)
         return {
-            "ok": (not neg_inv and not neg_wallets and locked_escrow == escrow_bal and seed_bal_ok),
+            "ok": (not neg_inv and not neg_wallets and locked_escrow == escrow_bal and seed_bal_ok and comm_ok),
             "total_wallet_minor": total_wallet_minor,
             "seed_capital_minor": int(self.seed_capital_minor),
             "escrow_balance_minor": escrow_bal,
@@ -1812,6 +2158,9 @@ class PhysicalTradeEngine:
             "movement_count": len(self.commodity_ledger),
             "negative_inventory": neg_inv,
             "negative_wallets": neg_wallets,
+            "commodity_conservation_ok": comm_ok,
+            "commodity_discrepancies_minor": comm_deltas,
+            "phantom_replenishments": int(self.phantom_replenishments),
         }
 
     # --- Serialization & SQLite Table Synchronization ---
@@ -2010,6 +2359,7 @@ class PhysicalTradeEngine:
                     "dest_res_id": c.dest_res_id, "lot_id": c.lot_id,
                     "loaded_minor": int(c.loaded_minor), "delivered_minor": int(c.delivered_minor),
                     "status": c.status, "revision": int(c.revision),
+                    "mission_kind": c.mission_kind, "source": c.source,
                 }
                 for _, c in sorted(self.contracts.items())
             ],
@@ -2023,6 +2373,13 @@ class PhysicalTradeEngine:
             ],
             "wallets": {k: dict(v) for k, v in sorted(self.wallets.items())},
             "seed_capital_minor": int(self.seed_capital_minor),
+            "baseline_inventory_minor": dict(self.baseline_inventory_minor),
+            "recipe_produced_minor": dict(self.recipe_produced_minor),
+            "recipe_consumed_minor": dict(self.recipe_consumed_minor),
+            "upkeep_consumed_minor": dict(self.upkeep_consumed_minor),
+            "service_consumed_minor": dict(self.service_consumed_minor),
+            "lost_cargo_minor": dict(self.lost_cargo_minor),
+            "phantom_replenishments": int(self.phantom_replenishments),
             "money_ledger": list(self.money_ledger[-256:]),
             "settled_refs": sorted(self.settled_refs),
             "commodity_ledger": list(self.commodity_ledger[-256:]),
@@ -2095,6 +2452,8 @@ class PhysicalTradeEngine:
                 lot_id=c.get("lot_id"), loaded_minor=int(c.get("loaded_minor", 0)),
                 delivered_minor=int(c.get("delivered_minor", 0)), status=str(c.get("status", "OFFERED")),
                 revision=int(c.get("revision", 1)),
+                mission_kind=str(c.get("mission_kind", "CARGO")),
+                source=str(c.get("source", "SEED")),
             )
             for c in saved.get("contracts", ())
         }
@@ -2109,6 +2468,25 @@ class PhysicalTradeEngine:
         }
         self.wallets = {str(k): dict(v) for k, v in (saved.get("wallets") or {}).items()}
         self.seed_capital_minor = int(saved.get("seed_capital_minor", sum(int(w["balance_minor"]) for w in self.wallets.values())))
+        if isinstance(saved.get("baseline_inventory_minor"), dict):
+            self.baseline_inventory_minor = {k: int(v) for k, v in saved["baseline_inventory_minor"].items()}
+            self.recipe_produced_minor = {k: int(v) for k, v in (saved.get("recipe_produced_minor") or {}).items()}
+            self.recipe_consumed_minor = {k: int(v) for k, v in (saved.get("recipe_consumed_minor") or {}).items()}
+            self.upkeep_consumed_minor = {k: int(v) for k, v in (saved.get("upkeep_consumed_minor") or {}).items()}
+            self.service_consumed_minor = {k: int(v) for k, v in (saved.get("service_consumed_minor") or {}).items()}
+            self.lost_cargo_minor = {k: int(v) for k, v in (saved.get("lost_cargo_minor") or {}).items()}
+            self.phantom_replenishments = int(saved.get("phantom_replenishments", 0))
+        else:
+            self.baseline_inventory_minor = {
+                cid: sum(s.quantity_minor for (_, c), s in self.inventory.items() if c == cid)
+                for cid in COMMODITY_SPECS
+            }
+            self.recipe_produced_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.recipe_consumed_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.upkeep_consumed_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.service_consumed_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.lost_cargo_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.phantom_replenishments = 0
         self.money_ledger = [dict(m) for m in saved.get("money_ledger", ())]
         self.settled_refs = {str(x) for x in saved.get("settled_refs", ())}
         self.commodity_ledger = [dict(cm) for cm in saved.get("commodity_ledger", ())]
@@ -2117,6 +2495,9 @@ class PhysicalTradeEngine:
             if "::" in k and isinstance(pair, list) and len(pair) == 2:
                 pid, cid = k.split("::", 1)
                 self.command_cache[(pid, cid)] = (str(pair[0]), dict(pair[1]))
+        self._live_ready = False
+        self._next_expire_due_ns = 0
+        self._ensure_live_indexes()
         self._dirty_sql = True
         for sid in list(self.scheduler.nodes.keys()):
             self.recompute_ship_cargo_mass(sid)
@@ -2135,7 +2516,9 @@ class PhysicalTradeEngine:
                 slot = self.inventory.get((str(sid), cid))
                 if slot is None:
                     self.inventory[(str(sid), cid)] = InventorySlot(str(sid), cid, qty_m, cap_m)
+                    self.baseline_inventory_minor[cid] = self.baseline_inventory_minor.get(cid, 0) + qty_m
                 else:
+                    self.baseline_inventory_minor[cid] = self.baseline_inventory_minor.get(cid, 0) + (qty_m - slot.quantity_minor)
                     slot.quantity_minor = qty_m
                     slot.capacity_minor = max(slot.capacity_minor, qty_m)
         self._dirty_sql = True
@@ -2159,5 +2542,6 @@ class PhysicalTradeEngine:
                         qty_u = 600.0
                     qty_m = max(0, int(round(qty_u * MINOR_PER_UNIT)))
                     self.inventory[(sid, cid)] = InventorySlot(sid, cid, qty_m, max(spec.default_station_cap_minor, qty_m * 2))
+                    self.baseline_inventory_minor[cid] = self.baseline_inventory_minor.get(cid, 0) + qty_m
         self.ensure_default_contracts(epoch_ns=epoch_ns)
         self._dirty_sql = True

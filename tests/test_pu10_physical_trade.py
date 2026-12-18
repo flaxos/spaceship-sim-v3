@@ -260,7 +260,7 @@ class PU10PhysicalTradeTests(unittest.TestCase):
                     self.assertEqual(d_fail["reason"], "berth_reserved")
 
                     # 4. Contending finite spot commodity stock allows 1 winner & never goes negative!
-                    world.trade.inventory[("ceres_low_depot", "volatiles_kg")].quantity_minor = 120_000
+                    world.trade.set_station_stock_minor("ceres_low_depot", "volatiles_kg", 120_000)
                     st_b1, b1 = await asyncio.to_thread(
                         _http_json, f"{base}/api/v2/ships/hesper_01/trade",
                         token=cap_tok, method="POST",

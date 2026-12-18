@@ -31,6 +31,7 @@ from .ephemeris import (
     resolve_catalogue_from_config,
 )
 from .propulsion import PROPULSION_PROFILES, check_non_relativistic, get_propulsion_profile
+from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
 from .recovery import OutageRecoveryManager
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
@@ -42,6 +43,7 @@ DEFAULT_UNIVERSE_ID = "ceres_persistent_01"
 AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
 SERVICES_CONFIG_KEY = "_pu_station_services"
 COMMS_CONFIG_KEY = "_pu_comms_state"
+LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
 
@@ -224,6 +226,7 @@ class CeresPersistentWorld:
         autonomy: AutonomyController,
         services: PhysicalTradeEngine | StationServiceLedger,
         comms: CommsRelayService | None = None,
+        logistics: NpcLogisticsDirector | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -233,8 +236,12 @@ class CeresPersistentWorld:
         self.autonomy = autonomy
         self.services = services
         self.trade: PhysicalTradeEngine = services  # type: ignore[assignment]
+        self._batch_logistics_step: bool = False
         self.comms = comms or CommsRelayService(
             catalogue, scheduler, auth=auth, universe_id=runtime.universe_id
+        )
+        self.logistics = logistics or NpcLogisticsDirector(
+            catalogue, scheduler, self.trade, registry=runtime.registry, universe_id=runtime.universe_id, seed=runtime.seed
         )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -271,11 +278,19 @@ class CeresPersistentWorld:
         if rt is self.runtime:
             if hasattr(self.trade, "sync_to_sqlite"):
                 self.trade.sync_to_sqlite(conn, uid)
+            if hasattr(self, "logistics") and hasattr(self.logistics, "sync_to_sqlite"):
+                self.logistics.sync_to_sqlite(conn, uid)
             return
         saved = rt.config.get(SERVICES_CONFIG_KEY)
         if isinstance(saved, dict):
             eng = PhysicalTradeEngine.from_saved(self.catalogue, self.scheduler, universe_id=uid, saved=saved)
             eng.sync_to_sqlite(conn, uid)
+            saved_log = rt.config.get(LOGISTICS_CONFIG_KEY)
+            if isinstance(saved_log, dict):
+                log_dir = NpcLogisticsDirector.from_saved(
+                    self.catalogue, self.scheduler, eng, registry=rt.registry, universe_id=uid, saved=saved_log
+                )
+                log_dir.sync_to_sqlite(conn, uid)
 
     def _sync_config_into(self, rt: UniverseRuntime) -> None:
         # Never overwrite an isolated recovery clone's state with the stale live runtime!
@@ -285,6 +300,7 @@ class CeresPersistentWorld:
         rt.config[AUTONOMY_CONFIG_KEY] = self.autonomy.export_state()
         rt.config[SERVICES_CONFIG_KEY] = self.services.export_state()
         rt.config[COMMS_CONFIG_KEY] = self.comms.export_state()
+        rt.config[LOGISTICS_CONFIG_KEY] = self.logistics.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -314,6 +330,8 @@ class CeresPersistentWorld:
         self._on_trade_mutated(ship_id, persist=True)
 
     def _on_trade_mutated(self, ship_id: str | None = None, persist: bool = True) -> None:
+        if self._batch_logistics_step:
+            return
         self.sync_ship_actors_from_nodes()
         if ship_id:
             rec = self.runtime.registry.get(ship_id)
@@ -334,6 +352,8 @@ class CeresPersistentWorld:
                     entity_id=ship_id,
                     payload=te,
                 )
+        if hasattr(self, "logistics") and hasattr(self.logistics, "on_ship_destroyed"):
+            self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
         self.sync_ship_actors_from_nodes()
 
     def _on_comms_mutated(self, ship_id: str) -> None:
@@ -359,6 +379,11 @@ class CeresPersistentWorld:
         saved_comms = new_rt.config.get(COMMS_CONFIG_KEY)
         if isinstance(saved_comms, dict):
             self.comms.restore_state(saved_comms)
+        if hasattr(self, "logistics"):
+            self.logistics.registry = new_rt.registry
+            saved_log = new_rt.config.get(LOGISTICS_CONFIG_KEY)
+            if isinstance(saved_log, dict):
+                self.logistics.restore_state(saved_log)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -599,6 +624,11 @@ class CeresPersistentWorld:
                 entity_id=te.get("ship_id") or te.get("contract_id"),
                 payload=te,
             ))
+        self._batch_logistics_step = True
+        try:
+            self.logistics.advance_to(now_ns, runtime=self.runtime)
+        finally:
+            self._batch_logistics_step = False
         comms_evs = self.comms.advance_to(now_ns)
         for ce in comms_evs:
             emitted.append(self.runtime._record_event(
@@ -650,6 +680,11 @@ class CeresPersistentWorld:
                 entity_id=te.get("ship_id") or te.get("contract_id"),
                 payload=te,
             ))
+        self._batch_logistics_step = True
+        try:
+            self.logistics.advance_to(commit_ns, runtime=self.runtime)
+        finally:
+            self._batch_logistics_step = False
         comms_evs = self.comms.advance_to(commit_ns)
         for ce in comms_evs:
             all_events.append(self.runtime._record_event(
@@ -694,6 +729,7 @@ def create_ceres_universe(
     catalogue_version: str = CATALOGUE_VERSION_CERES,
     extra_bodies: list[Any] | None = None,
     extra_stations: list[Any] | None = None,
+    npc_count: int = 0,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
     cat_params = build_catalogue_params(
@@ -764,8 +800,11 @@ def create_ceres_universe(
     services.ensure_wallet("wallet_acct_acc_captain", owner_account_id="acc_captain", initial_minor=2_500_000)
     services.ensure_wallet("wallet_acct_acc_crew", owner_account_id="acc_crew", initial_minor=2_500_000)
     comms = CommsRelayService(cat, sched, auth=auth, universe_id=universe_id)
+    logistics = NpcLogisticsDirector(cat, sched, services, registry=rt.registry, universe_id=universe_id, seed=seed)
+    if int(npc_count) > 0:
+        logistics.seed_fleet(int(npc_count), epoch_ns=0)
 
-    world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms)
+    world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics)
     world.persist(clean_shutdown=True, create_checkpoint=True)
     tokens = {
         "universe_id": universe_id,
@@ -773,6 +812,7 @@ def create_ceres_universe(
         "catalogue_version": cat.version,
         "catalogue_hash": cat.catalogue_hash,
         "ship_id": "hesper_01",
+        "npc_count": len(logistics.npc_ships),
         "accounts": {
             "admin": {"account_id": admin["account_id"], "token": admin["token"]},
             "captain": {"account_id": cap["account_id"], "token": cap["token"]},
@@ -790,6 +830,7 @@ def create_sol_universe(
     high_depot_phase_deg: float = 38.9426,
     extra_bodies: list[Any] | None = None,
     extra_stations: list[Any] | None = None,
+    npc_count: int = 0,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted full Solar System universe (pu-sol-system-v1) cleanly."""
     return create_ceres_universe(
@@ -800,6 +841,7 @@ def create_sol_universe(
         catalogue_version=CATALOGUE_VERSION_SOL,
         extra_bodies=extra_bodies,
         extra_stations=extra_stations,
+        npc_count=npc_count,
     )
 
 
@@ -859,7 +901,10 @@ def open_ceres_universe(
         saved_comms = rt.config.get(COMMS_CONFIG_KEY)
         if isinstance(saved_comms, dict):
             comms.restore_state(saved_comms)
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms)
+        logistics = NpcLogisticsDirector.from_saved(
+            cat, sched, services, registry=rt.registry, universe_id=universe_id, saved=rt.config.get(LOGISTICS_CONFIG_KEY)
+        )
+        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics)
     except Exception:
         store.close()
         raise
@@ -938,6 +983,11 @@ def migrate_universe_catalogue(
         world.autonomy.catalogue = target_cat
         world.services.catalogue = target_cat
         world.comms.catalogue = target_cat
+        if hasattr(world, "logistics"):
+            from .supply_network import build_sol_supply_network
+            world.logistics.catalogue = target_cat
+            world.logistics.network = build_sol_supply_network(target_cat)
+            world.logistics._init_recipes_from_network()
         world.recovery.expected_catalogue_hash = target_cat.catalogue_hash
         world.runtime.catalogue_hash = target_cat.catalogue_hash
         world.runtime.config[CATALOGUE_PARAMS_KEY] = new_params

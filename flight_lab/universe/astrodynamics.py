@@ -442,7 +442,7 @@ def multi_body_accel_bci(
         inv_r3 = -primary.gm_m3_s2 / (r2 * math.sqrt(r2))
         ax, ay, az = rx * inv_r3, ry * inv_r3, rz * inv_r3
 
-    pos_map = catalogue.body_positions_sol(epoch_ns)
+    pos_map = catalogue.body_positions_for_primary(primary_body_id, epoch_ns)
     px, py, pz = pos_map[primary_body_id]
     perturbers = catalogue._perturbers_by_primary.get(primary_body_id)
     if perturbers is None:

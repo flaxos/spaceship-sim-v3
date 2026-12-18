@@ -50,6 +50,8 @@ class HybridShipNode:
     encounter_radius_m: float = 2_500.0
     docked_station_id: str | None = None
     docked_berth_id: str | None = None
+    station_keeping_station_id: str | None = None
+    station_keeping_offset_rad: float = 0.0
     cumulative_analytic_err_m: float = 0.0
     # Optional thrust callback: (t_s_rel, r_bci, v_bci, eng) -> (thrust_n, unit_dir_bci)
     thrust_controller: Callable[[float, tuple[float, float, float], tuple[float, float, float], ShipEngineeringState], tuple[float, tuple[float, float, float]]] | None = None
@@ -281,6 +283,7 @@ class HybridPropagationScheduler:
         node.fidelity = "DOCKED"
         node.docked_station_id = station_id
         node.docked_berth_id = berth_id
+        node.station_keeping_station_id = None
         node.thrust_controller = None
         self._sync_docked_pose(node, epoch_ns)
         ev = {"kind": "docked_latched", "epoch_ns": int(epoch_ns), "station_id": station_id, "berth_id": berth_id}
@@ -476,6 +479,8 @@ class HybridPropagationScheduler:
             a = ships[i]
             for j in range(i + 1, len(ships)):
                 b = ships[j]
+                if a.station_keeping_station_id and b.station_keeping_station_id:
+                    continue
                 if a.primary_body_id != b.primary_body_id:
                     # Check SOI-border proximity in SOL_ICRF so adjacent ships across a Hill boundary never tunnel!
                     sa_sol = self.node_state_sol(a)
@@ -710,6 +715,26 @@ class HybridPropagationScheduler:
             eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
             self._apply_eng_events(node, target_epoch_ns, eng_out.events)
             return {"mode": "DOCKED", "dt_s": dt_s, "events": eng_out.events}
+
+        if node.station_keeping_station_id and node.thrust_controller is None:
+            st = self.catalogue.stations.get(node.station_keeping_station_id)
+            if st is not None and st.parent_body_id == node.primary_body_id:
+                sv = self.catalogue.station_state_bci(st.station_id, target_epoch_ns)
+                ang = float(node.station_keeping_offset_rad)
+                if abs(ang) > 1e-9:
+                    ca, sa = math.cos(ang), math.sin(ang)
+                    px, py, pz = sv.position_m
+                    vx, vy, vz = sv.velocity_mps
+                    node.position_m = (px * ca - py * sa, px * sa + py * ca, pz)
+                    node.velocity_mps = (vx * ca - vy * sa, vx * sa + vy * ca, vz)
+                else:
+                    node.position_m = sv.position_m
+                    node.velocity_mps = sv.velocity_mps
+                node.epoch_ns = int(target_epoch_ns)
+                node.fidelity = "COAST_ANALYTIC"
+                eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
+                self._apply_eng_events(node, target_epoch_ns, eng_out.events)
+                return {"mode": "COAST_ANALYTIC", "dt_s": dt_s, "events": eng_out.events}
 
         # Check primary body & Hill-sphere reparenting across sub-intervals on long coasts
         rep_pre_events: list[dict[str, Any]] = []

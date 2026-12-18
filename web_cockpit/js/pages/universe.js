@@ -75,6 +75,7 @@ let catalogueStations = {};
 let stationServicesById = {};
 let latestCargo = null;
 let latestContracts = [];
+let latestLogistics = null;
 let stationMarketById = {};
 let lastContractsSig = "";
 let lastDestListSig = "";
@@ -556,7 +557,7 @@ function renderTradeSummary() {
     ctrSel.replaceChildren(...(latestContracts.length
       ? latestContracts.map((c) => mkEl("option", {
           value: c.contract_id,
-          textContent: `[${c.status}] ${c.source_station_id} -> ${c.dest_station_id} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)}kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
+          textContent: `[${c.mission_kind || "CARGO"}·${c.status}] ${c.source_station_id} -> ${c.dest_station_id} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)}kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
         }))
       : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
     ));
@@ -592,6 +593,18 @@ function renderTradeSummary() {
       mktEl.textContent = `${mkt.station_id.toUpperCase()} MARKET · ${row.name}: Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} Cr/kg · Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/kg`;
     } else {
       mktEl.textContent = "";
+    }
+  }
+  const logEl = $("puLogisticsReadout");
+  if (logEl) {
+    if (latestLogistics?.ok) {
+      const regCnt = Array.isArray(latestLogistics.regions) ? latestLogistics.regions.length : 0;
+      const rfOk = latestLogistics.refuelling_chains_ok !== false ? "REFUEL OK" : "REFUEL GAP";
+      logEl.textContent =
+        `SOL LOGISTICS (${regCnt} regions · ${rfOk}): Active NPC ${Number(latestLogistics.active_npc_vessels || 0)}/${Number(latestLogistics.total_npc_vessels || 0)} · ` +
+        `Trips ${Number(latestLogistics.trips_completed || 0)} · Recipes ${Number(latestLogistics.recipes_completed || 0)} · Phantom ${Number(latestLogistics.phantom_replenishments || 0)}`;
+    } else {
+      logEl.textContent = "SOL LOGISTICS: aggregate traffic idle";
     }
   }
 }
@@ -1485,14 +1498,16 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (signal.aborted || seq !== sessionSeq) return;
     }
     renderStationServicesSummary();
-    if (!latestCargo || !latestContracts.length || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ctrRes] = await Promise.all([
+    if (!latestCargo || !latestContracts.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
+      const [crgRes, ctrRes, logRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
         api("/api/v2/contracts", { signal }),
+        api("/api/v2/logistics/summary", { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
       if (ctrRes.status === 200 && Array.isArray(ctrRes.data?.contracts)) latestContracts = ctrRes.data.contracts;
+      if (logRes.status === 200 && logRes.data?.ok) latestLogistics = logRes.data;
     }
     renderTradeSummary();
 
@@ -1548,6 +1563,7 @@ async function startSession() {
   latestState = null;
   latestStandingOrders = null;
   latestComms = null;
+  latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
   lastCandSig = "";
