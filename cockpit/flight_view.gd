@@ -271,15 +271,15 @@ func apply_graphics_tier(tier: String) -> void:
 		env.ssil_enabled = not is_headless
 		env.ssil_intensity = 0.65
 		env.ssr_enabled = not is_headless
-		env.ssr_max_steps = 48
+		env.ssr_max_steps = 24
 		env.glow_enabled = true
 		if vp != null and not is_headless:
 			vp.msaa_3d = Viewport.MSAA_4X
 			vp.use_taa = true
 	elif t == "high":
-		env.ssao_enabled = not is_headless
-		env.ssao_radius = 1.0
-		env.ssao_intensity = 1.2
+		# ADR-042: SSAO/SSIL/SSR belong to ULTRA; exterior space is >95% empty sky so skipping
+		# exterior SSAO on HIGH saves a full-screen depth/normal pass while preserving PBR+Bloom+2xMSAA.
+		env.ssao_enabled = false
 		env.ssil_enabled = false
 		env.ssr_enabled = false
 		env.glow_enabled = true
@@ -296,11 +296,31 @@ func apply_graphics_tier(tier: String) -> void:
 			vp.use_taa = false
 
 
+	if vp != null and not is_headless:
+		vp.positional_shadow_atlas_size = 0
+	if _sun_light != null:
+		_sun_light.directional_shadow_mode = (
+			DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if t == "ultra" else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		)
 	if _cockpit_vp != null and not is_headless:
-		_cockpit_vp.msaa_3d = vp.msaa_3d if vp != null else Viewport.MSAA_2X
-		_cockpit_vp.use_taa = (t == "ultra")
+		if t == "ultra":
+			# Exterior viewport runs full 4x MSAA + TAA + SSAO/SSIL/SSR + Glow (ADR-042);
+			# interior bridge uses TAA + FXAA without redundant second-viewport MSAA/bloom passes.
+			_cockpit_vp.msaa_3d = Viewport.MSAA_DISABLED
+			_cockpit_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			_cockpit_vp.use_taa = true
+		elif t == "high":
+			# Interior bridge uses FXAA on HIGH to avoid a second 1080p HDR 2x MSAA resolve pass while keeping crisp edges.
+			_cockpit_vp.msaa_3d = Viewport.MSAA_DISABLED
+			_cockpit_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			_cockpit_vp.use_taa = false
+		else:
+			_cockpit_vp.msaa_3d = Viewport.MSAA_DISABLED
+			_cockpit_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+			_cockpit_vp.use_taa = false
 	if _cockpit_env != null and _cockpit_env.environment != null:
-		_cockpit_env.environment.glow_enabled = env.glow_enabled
+		# Exterior viewport owns HDR bloom/glow; disabling redundant transparent-layer bloom saves a 6-mip full-screen pass.
+		_cockpit_env.environment.glow_enabled = false
 
 
 func adjust_orbit_zoom(delta_steps: float) -> float:
@@ -1663,7 +1683,7 @@ func _make_cockpit_rig() -> void:
 	c_env.ambient_light_energy = 0.72
 	c_env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	c_env.tonemap_exposure = 1.05
-	c_env.glow_enabled = true
+	c_env.glow_enabled = false
 	c_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	c_env.glow_hdr_threshold = 1.24
 	c_env.glow_intensity = 0.36

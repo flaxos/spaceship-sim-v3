@@ -705,8 +705,11 @@ class UniverseStore:
             self.conn.execute("ROLLBACK")
             raise
 
-        # Persist updated world state if command was accepted
-        if outcome.get("status") == "accepted":
+        # Persist full world checkpoint for durable state-mutating commands (undock/cut/set_rate/etc.).
+        # Ephemeral lease & real-time manual flight commands (claim/release/arm/input) are already durably
+        # journaled in `commands` + `outbox` above in O(1), avoiding O(N_ships) checkpoint stalls (TDD P06).
+        cmd_kind = str(command.get("type", "")).lower()
+        if outcome.get("status") == "accepted" and cmd_kind not in ("claim", "release", "arm", "input"):
             self.save_runtime(runtime, create_checkpoint=True)
         outcome_copy = dict(outcome)
         outcome_copy["replayed"] = False

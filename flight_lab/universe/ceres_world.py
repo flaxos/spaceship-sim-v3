@@ -296,6 +296,7 @@ class CeresPersistentWorld:
         # Never overwrite an isolated recovery clone's state with the stale live runtime!
         if rt is not self.runtime:
             return
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
         self.sync_ship_actors_from_nodes()
         rt.config[AUTONOMY_CONFIG_KEY] = self.autonomy.export_state()
         rt.config[SERVICES_CONFIG_KEY] = self.services.export_state()
@@ -387,9 +388,27 @@ class CeresPersistentWorld:
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
-    def sync_ship_actors_from_nodes(self) -> None:
+    def materialize_all_nodes(self, target_ns: int | None = None) -> list[dict[str, Any]]:
+        """Ensure every non-destroyed hybrid ship node is caught up cleanly to `target_ns`."""
+        t_ns = int(self.runtime.clock.sim_time_ns if target_ns is None else target_ns)
+        behind = any(
+            n.fidelity != "DESTROYED" and int(n.epoch_ns) < t_ns
+            for n in self.scheduler.nodes.values()
+        )
+        if not behind:
+            return []
+        evs = advance_autonomy_with_scheduled_events(self.runtime, self.autonomy, t_ns, lazy_live_step=False)
+        self.sync_ship_actors_from_nodes()
+        return evs
+
+    def sync_ship_actors_from_nodes(self, ship_ids: Any | None = None) -> None:
         """Mirror hybrid orbital state into UniverseRuntime ShipActors so snapshots stay authoritative."""
-        for sid, node in self.scheduler.nodes.items():
+        items = (
+            ((sid, self.scheduler.nodes[sid]) for sid in ship_ids if sid in self.scheduler.nodes)
+            if ship_ids is not None
+            else self.scheduler.nodes.items()
+        )
+        for sid, node in items:
             rec = self.runtime.registry.get(sid)
             if rec is None:
                 continue
@@ -512,10 +531,12 @@ class CeresPersistentWorld:
         # Capture pre-step states for manual powered swept collision checking
         start_pos: dict[str, tuple[float, float, float]] = {}
         start_vel: dict[str, tuple[float, float, float]] = {}
+        start_bodies: dict[str, str] = {}
         for sid, node in self.scheduler.nodes.items():
             if node.fidelity not in ("DESTROYED", "DOCKED"):
                 start_pos[sid] = tuple(node.position_m)
                 start_vel[sid] = tuple(node.velocity_mps)
+                start_bodies[sid] = str(node.primary_body_id)
 
         # Apply manual pilot main + RCS translation controls on any armed ships across [prev_ns, now_ns]
         manual_powered_ids: set[str] = set()
@@ -546,6 +567,7 @@ class CeresPersistentWorld:
                         self.scheduler.undock_ship(sid, node.epoch_ns, push_off_mps=0.1)
                         start_pos[sid] = tuple(node.position_m)
                         start_vel[sid] = tuple(node.velocity_mps)
+                        start_bodies[sid] = str(node.primary_body_id)
                     dt_s = (now_ns - int(node.epoch_ns)) / float(NS_PER_SECOND)
                     if dt_s > 0.0:
                         f_max = node.profile.max_available_thrust_n(
@@ -610,7 +632,9 @@ class CeresPersistentWorld:
         # Advance all remaining ships & plans in lockstep with full swept collision/encounter bracketing
         step_evs = self.autonomy.advance_universe_step(now_ns, ignore_ship_plans=manual_powered_ids)
         if manual_powered_ids:
-            p_hits = self.scheduler.sweep_powered_pairs(start_pos, start_vel, prev_ns, now_ns, manual_powered_ids)
+            p_hits = self.scheduler.sweep_powered_pairs(
+                start_pos, start_vel, prev_ns, now_ns, manual_powered_ids, start_bodies=start_bodies
+            )
             for h_ns, h_kind, ha, hb in p_hits:
                 na = self.scheduler.nodes.get(ha)
                 nb = self.scheduler.nodes.get(hb)
@@ -689,7 +713,25 @@ class CeresPersistentWorld:
             clk.subtick_rem_ns = max(0, target_ns - int(clk.sim_time_ns))
             return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
-        all_events.extend(advance_autonomy_with_scheduled_events(self.runtime, self.autonomy, commit_ns))
+        prev_ns = int(clk.sim_time_ns)
+        use_lazy = (commit_ns - prev_ns) <= 100_000_000 and len(self.scheduler.nodes) > 32
+        always_active: set[str] | None = None
+        touched: set[str] | None = None
+        if use_lazy:
+            always_active = {
+                sid for sid, sess_set in self.runtime._online_ship_sessions.items() if sess_set
+            }
+            touched = set()
+        all_events.extend(
+            advance_autonomy_with_scheduled_events(
+                self.runtime,
+                self.autonomy,
+                commit_ns,
+                lazy_live_step=use_lazy,
+                always_active_sids=always_active,
+                touched_out=touched,
+            )
+        )
         trade_evs = self.trade.advance_to(commit_ns, runtime=self.runtime)
         for te in trade_evs:
             all_events.append(self.runtime._record_event(
@@ -698,11 +740,12 @@ class CeresPersistentWorld:
                 entity_id=te.get("ship_id") or te.get("contract_id"),
                 payload=te,
             ))
-        self._batch_logistics_step = True
-        try:
-            self.logistics.advance_to(commit_ns, runtime=self.runtime)
-        finally:
-            self._batch_logistics_step = False
+        if not use_lazy or ((commit_tick % 60) == 0):
+            self._batch_logistics_step = True
+            try:
+                self.logistics.advance_to(commit_ns, runtime=self.runtime)
+            finally:
+                self._batch_logistics_step = False
         comms_evs = self.comms.advance_to(commit_ns)
         for ce in comms_evs:
             all_events.append(self.runtime._record_event(
@@ -712,11 +755,18 @@ class CeresPersistentWorld:
         now_ns = int(clk.sim_time_ns)
         clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
 
-        self.sync_ship_actors_from_nodes()
-        for sid in self.scheduler.nodes:
-            rec = self.runtime.registry.get(sid)
-            if rec is not None:
-                rec.revision += 1
+        if touched is not None:
+            self.sync_ship_actors_from_nodes(ship_ids=touched)
+            for sid in touched:
+                rec = self.runtime.registry.get(sid)
+                if rec is not None:
+                    rec.revision += 1
+        else:
+            self.sync_ship_actors_from_nodes()
+            for sid in self.scheduler.nodes:
+                rec = self.runtime.registry.get(sid)
+                if rec is not None:
+                    rec.revision += 1
         self.runtime.revision += 1
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
 

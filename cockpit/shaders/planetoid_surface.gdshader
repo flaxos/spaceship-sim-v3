@@ -40,7 +40,7 @@ float _noise(vec3 x) {
 float _fbm(vec3 p) {
 	float v = 0.0;
 	float a = 0.52;
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < 4; i++) {
 		v += a * _noise(p);
 		p = p * 2.09 + vec3(4.7, -3.1, 8.3);
 		a *= 0.48;
@@ -48,24 +48,34 @@ float _fbm(vec3 p) {
 	return v;
 }
 
-// Cellular Voronoi crater depth + uplifted rim profile
+float _fbm3(vec3 p) {
+	float v = 0.0;
+	float a = 0.52;
+	for (int i = 0; i < 3; i++) {
+		v += a * _noise(p);
+		p = p * 2.09 + vec3(4.7, -3.1, 8.3);
+		a *= 0.48;
+	}
+	return v;
+}
+
+// Cellular Voronoi crater depth + uplifted rim profile (uses squared distance in inner 3x3x3 loop)
 float _craters(vec3 p, float scale) {
 	vec3 sp = p * scale;
 	vec3 id = floor(sp);
 	vec3 fp = fract(sp);
-	float min_d = 10.0;
+	float min_d2 = 100.0;
 	for (int z = -1; z <= 1; z++) {
 		for (int y = -1; y <= 1; y++) {
 			for (int x = -1; x <= 1; x++) {
 				vec3 nb = vec3(float(x), float(y), float(z));
 				vec3 rnd = _hash33(id + nb);
-				vec3 pt = nb + rnd * 0.78 + 0.11;
-				float d = length(pt - fp);
-				min_d = min(min_d, d);
+				vec3 diff = nb + rnd * 0.78 + 0.11 - fp;
+				min_d2 = min(min_d2, dot(diff, diff));
 			}
 		}
 	}
-	float r = clamp(min_d * 1.45, 0.0, 1.5);
+	float r = clamp(sqrt(min_d2) * 1.45, 0.0, 1.5);
 	float bowl = -0.34 * max(0.0, 1.0 - r * r);
 	float rim = exp(-pow((r - 0.96) / 0.16, 2.0)) * 0.16;
 	return bowl + rim;
@@ -86,22 +96,23 @@ void vertex() {
 
 void fragment() {
 	vec3 p = normalize(v_obj_pos);
-	float eps = 0.0065;
-	vec3 up = abs(p.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-	vec3 t1 = normalize(cross(up, p));
-	vec3 t2 = normalize(cross(p, t1));
-
+	vec3 wn = normalize(v_world_norm);
 	float h0 = _surface_height(p);
-	float hx = _surface_height(normalize(p + t1 * eps));
-	float hy = _surface_height(normalize(p + t2 * eps));
-	float dx = (hx - h0) / eps;
-	float dy = (hy - h0) / eps;
 
-	// Analytical world->view normal perturbation for crisp terminator relief shadows
-	vec3 w_pert = normalize(v_world_norm - (t1 * dx + t2 * dy) * (0.042 * bump_strength));
+	// Hardware screen-space derivative bump mapping (1 height evaluation instead of 3 finite-difference passes)
+	vec3 dpdx = dFdx(p);
+	vec3 dpdy = dFdy(p);
+	vec3 r1 = cross(dpdy, wn);
+	vec3 r2 = cross(wn, dpdx);
+	float det = dot(dpdx, r1);
+	vec3 w_pert = wn;
+	if (abs(det) > 1e-10) {
+		vec3 surf_grad = sign(det) * (dFdx(h0) * r1 + dFdy(h0) * r2);
+		w_pert = normalize(abs(det) * wn - surf_grad * (0.042 * bump_strength));
+	}
 	NORMAL = normalize((VIEW_MATRIX * vec4(w_pert, 0.0)).xyz);
 
-	float mineral = _fbm(p * 11.5 + vec3(2.2, 6.1, -1.7));
+	float mineral = _fbm3(p * 11.5 + vec3(2.2, 6.1, -1.7));
 	vec3 col = mix(basin_tint, base_tint, smoothstep(0.24, 0.58, h0));
 	col = mix(col, ridge_tint, smoothstep(0.56, 0.86, h0));
 	col *= mix(0.84, 1.14, mineral);

@@ -7,6 +7,7 @@ import json
 import math
 import time
 from typing import Any, Callable
+import zlib
 
 from ..motion import ZERO, add, angle_between_vectors, clamp, cross, dot, norm, normalize, quat_angle, rotate, scale, sub
 from .astrodynamics import (
@@ -168,6 +169,9 @@ class AutonomyController:
         self._dirty_plan_ids: set[str] = set()
         self._last_plan_flush_wall_s: float = time.monotonic()
         self._planner_latencies_ms: deque[float] = deque(maxlen=256)
+        self._sol_broadphase_valid_until_ns: int = -1
+        self._sol_broadphase_node_count: int = -1
+        self._lazy_slots: dict[str, int] = {}
 
     def planner_latency_stats(self) -> dict[str, Any]:
         lats = sorted(self._planner_latencies_ms)
@@ -918,6 +922,9 @@ class AutonomyController:
         target_epoch_ns: int,
         *,
         ignore_ship_plans: set[str] | None = None,
+        lazy_live_step: bool = False,
+        always_active_sids: set[str] | None = None,
+        touched_out: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Lockstep multi-ship advance combining autonomous plans with swept collision/encounter checks."""
         target_epoch_ns = int(target_epoch_ns)
@@ -925,11 +932,76 @@ class AutonomyController:
         ignored = set(ignore_ship_plans or ())
         self.enforce_offline_permissions()
 
+        # Hybrid lazy-horizon scheduling for live 60 Hz ticks when fleet > 32 ships (TDD P02 / ADR-082):
+        # ACTIVE, non-Sol planetary, planned, and client-subscribed ships advance every 16.67 ms tick;
+        # isolated deep-space Sol POWERED/COAST_ANALYTIC ships integrate deterministically on staggered 1s/10s horizons
+        # with periodic 1.0 s Sol broad-phase lookahead promoting any approaching pair to ACTIVE before impact.
+        due_sids: set[str] | None = None
+        skip_bodies: set[str] | None = None
+        if lazy_live_step and len(self.scheduler.nodes) > 32:
+            always_active = set(always_active_sids or ())
+            plan_sids = {
+                mp.candidate.ship_id
+                for mp in self.plans.values()
+                if mp.status in ("APPROVED", "QUEUED", "EXECUTING", "HOLDING")
+            }
+            tick_slot = (target_epoch_ns * 60) // NS_PER_SECOND
+            # Periodic 10.0 s lookahead sweep on Sol deep-space ships to promote approaching pairs cleanly
+            need_sol_sweep = (
+                target_epoch_ns > self._sol_broadphase_valid_until_ns
+                or len(self.scheduler.nodes) != self._sol_broadphase_node_count
+            )
+            if need_sol_sweep:
+                lookahead_ns = target_epoch_ns + 10 * NS_PER_SECOND
+                sol_hits = self.scheduler._detect_swept_pair_encounters(lookahead_ns)
+                for _t_s, _k, sa, sb in sol_hits:
+                    for s_hit in (sa, sb):
+                        nd_h = self.scheduler.nodes.get(s_hit)
+                        if nd_h is not None and nd_h.fidelity != "DESTROYED":
+                            always_active.add(s_hit)
+                self._sol_broadphase_valid_until_ns = lookahead_ns
+                self._sol_broadphase_node_count = len(self.scheduler.nodes)
+
+            due_sids = set()
+            sol_active_present = False
+            for sid, nd in self.scheduler.nodes.items():
+                if nd.fidelity == "DESTROYED" or int(nd.epoch_ns) >= target_epoch_ns:
+                    continue
+                is_hot = (
+                    sid in always_active
+                    or sid in plan_sids
+                    or nd.primary_body_id != "sol"
+                    or nd.fidelity in ("ACTIVE", "COAST_NUMERIC", "DOCKED")
+                )
+                if is_hot:
+                    due_sids.add(sid)
+                    if nd.primary_body_id == "sol":
+                        sol_active_present = True
+                elif nd.fidelity == "POWERED" or nd.thrust_controller is not None:
+                    slot = self._lazy_slots.get(sid)
+                    if slot is None:
+                        slot = zlib.crc32(sid.encode("utf-8"))
+                        self._lazy_slots[sid] = slot
+                    if (tick_slot % 60) == (slot % 60) or (target_epoch_ns - int(nd.epoch_ns)) >= NS_PER_SECOND:
+                        due_sids.add(sid)
+                else:
+                    slot = self._lazy_slots.get(sid)
+                    if slot is None:
+                        slot = zlib.crc32(sid.encode("utf-8"))
+                        self._lazy_slots[sid] = slot
+                    if (tick_slot % 600) == (slot % 600) or (target_epoch_ns - int(nd.epoch_ns)) >= 10 * NS_PER_SECOND:
+                        due_sids.add(sid)
+            if not sol_active_present:
+                skip_bodies = {"sol"}
+
+        iter_sids_all = sorted(due_sids) if due_sids is not None else sorted(self.scheduler.nodes.keys())
+
         for _guard in range(50_000):
             active_epochs = [
-                int(n.epoch_ns)
-                for n in self.scheduler.nodes.values()
-                if n.fidelity != "DESTROYED" and int(n.epoch_ns) < target_epoch_ns
+                int(self.scheduler.nodes[sid].epoch_ns)
+                for sid in iter_sids_all
+                if self.scheduler.nodes[sid].fidelity != "DESTROYED"
+                and int(self.scheduler.nodes[sid].epoch_ns) < target_epoch_ns
             ]
             if not active_epochs:
                 break
@@ -941,7 +1013,7 @@ class AutonomyController:
 
             powered_ids: set[str] = set()
             state_changed_at_cur = False
-            for sid in sorted(self.scheduler.nodes.keys()):
+            for sid in iter_sids_all:
                 node = self.scheduler.nodes[sid]
                 if node.fidelity == "DESTROYED" or int(node.epoch_ns) != cur_ns or sid in ignored:
                     continue
@@ -1074,10 +1146,12 @@ class AutonomyController:
             if next_stop_ns <= cur_ns:
                 next_stop_ns = target_epoch_ns
 
-            ballistic_hits = [
-                h for h in self.scheduler._detect_swept_pair_encounters(next_stop_ns)
-                if h[2] not in powered_ids and h[3] not in powered_ids
-            ]
+            ballistic_hits = self.scheduler._detect_swept_pair_encounters(
+                next_stop_ns,
+                exclude_sids=powered_ids,
+                only_sids=due_sids,
+                skip_bodies=skip_bodies,
+            )
             pending_hit: tuple[int, str, str, str] | None = None
             if ballistic_hits:
                 t_hit_s, kind, sid_a, sid_b = ballistic_hits[0]
@@ -1095,18 +1169,25 @@ class AutonomyController:
 
             start_pos: dict[str, tuple[float, float, float]] = {}
             start_vel: dict[str, tuple[float, float, float]] = {}
+            start_bodies: dict[str, str] = {}
             step_powered: set[str] = set()
-            for sid, node in self.scheduler.nodes.items():
+            for sid in iter_sids_all:
+                node = self.scheduler.nodes[sid]
                 if node.fidelity not in ("DESTROYED", "DOCKED") and int(node.epoch_ns) == cur_ns:
                     start_pos[sid] = tuple(node.position_m)
                     start_vel[sid] = tuple(node.velocity_mps)
+                    start_bodies[sid] = str(node.primary_body_id)
                     if sid in powered_ids or node.thrust_controller is not None:
                         step_powered.add(sid)
 
-            for sid in sorted(self.scheduler.nodes.keys()):
+            for sid in iter_sids_all:
                 node = self.scheduler.nodes[sid]
                 if node.fidelity == "DESTROYED" or int(node.epoch_ns) >= next_stop_ns:
                     continue
+                if due_sids is not None and int(node.epoch_ns) != cur_ns:
+                    continue
+                if touched_out is not None:
+                    touched_out.add(sid)
                 if sid in ignored:
                     res = self.scheduler._advance_single_node(node, next_stop_ns)
                     all_events.extend(res.get("events", []))
@@ -1116,7 +1197,9 @@ class AutonomyController:
                     self._fail_if_destroyed(sid, node)
 
             if step_powered:
-                p_hits = self.scheduler.sweep_powered_pairs(start_pos, start_vel, cur_ns, next_stop_ns, step_powered)
+                p_hits = self.scheduler.sweep_powered_pairs(
+                    start_pos, start_vel, cur_ns, next_stop_ns, step_powered, start_bodies=start_bodies
+                )
                 for h_ns, h_kind, ha, hb in p_hits:
                     na = self.scheduler.nodes.get(ha)
                     nb = self.scheduler.nodes.get(hb)
@@ -2786,6 +2869,9 @@ def advance_autonomy_with_scheduled_events(
     target_ns: int,
     *,
     ignore_ship_plans: set[str] | None = None,
+    lazy_live_step: bool = False,
+    always_active_sids: set[str] | None = None,
+    touched_out: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Advance all ships & autonomous plans chronologically through scheduled events up to `target_ns`."""
     target_ns = int(target_ns)
@@ -2793,6 +2879,18 @@ def advance_autonomy_with_scheduled_events(
     sched = autonomy.scheduler
 
     # First apply any scheduled events already due at current epoch
+    if lazy_live_step and not any(ev.get("status") == "PENDING" and int(ev.get("due_ns", 0)) <= target_ns for ev in runtime.scheduled_events):
+        evs = autonomy.advance_universe_step(
+            target_ns,
+            ignore_ship_plans=ignore_ship_plans,
+            lazy_live_step=True,
+            always_active_sids=always_active_sids,
+            touched_out=touched_out,
+        )
+        record_scheduler_events_on_runtime(runtime, sched, evs)
+        emitted.extend(evs)
+        return emitted
+
     active_epochs = [int(n.epoch_ns) for n in sched.nodes.values() if n.fidelity != "DESTROYED"]
     cur_start_ns = min(active_epochs) if active_epochs else int(runtime.clock.sim_time_ns)
     emitted.extend(apply_due_scheduled_events(runtime, sched, cur_start_ns))
@@ -2811,7 +2909,13 @@ def advance_autonomy_with_scheduled_events(
             if n.fidelity != "DESTROYED" and int(n.epoch_ns) < stop_ns
         ]
         if active_epochs:
-            evs = autonomy.advance_universe_step(stop_ns, ignore_ship_plans=ignore_ship_plans)
+            evs = autonomy.advance_universe_step(
+                stop_ns,
+                ignore_ship_plans=ignore_ship_plans,
+                lazy_live_step=False,
+                always_active_sids=always_active_sids,
+                touched_out=touched_out,
+            )
             record_scheduler_events_on_runtime(runtime, sched, evs)
             emitted.extend(evs)
 
