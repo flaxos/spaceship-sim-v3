@@ -73,6 +73,10 @@ let catalogueLoaded = false;
 let catalogueBodies = {};
 let catalogueStations = {};
 let stationServicesById = {};
+let latestCargo = null;
+let latestContracts = [];
+let stationMarketById = {};
+let lastContractsSig = "";
 let lastDestListSig = "";
 let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001 };
 
@@ -516,6 +520,79 @@ async function fetchServicesForStation(stationId, signal) {
   if (res.status === 200 && res.data?.stock) {
     stationServicesById[stationId] = res.data;
     renderStationServicesSummary();
+  }
+}
+
+async function fetchMarketForStation(stationId, signal) {
+  if (!stationId || !token) return;
+  const res = await api(`/api/v2/stations/${encodeURIComponent(stationId)}/market`, { signal });
+  if (res.aborted) return;
+  if (res.status === 200 && res.data?.ok) {
+    stationMarketById[stationId] = res.data;
+    renderTradeSummary();
+  }
+}
+
+function renderTradeSummary() {
+  const pill = $("puCargoPill");
+  const statusEl = $("puCargoStatus");
+  const ctrSel = $("puContractSelect");
+  const mktEl = $("puMarketReadout");
+  if (!pill || !statusEl || !ctrSel) return;
+
+  const dockSt = latestState?.orbital_state?.docked_station_id || "";
+  const selDest = $("puDestSelect")?.value || "";
+  const inspSt = dockSt || selDest;
+  const csum = latestState?.cargo_summary || {};
+  const cargoKg = Number(latestCargo?.cargo_mass_kg ?? csum.cargo_mass_kg ?? 0);
+  const capKg = Number(latestCargo?.cargo_cap_kg ?? csum.cargo_cap_kg ?? 2000);
+  const walletCr = Number(latestCargo?.wallet_cr ?? csum.wallet_cr ?? 0);
+  pill.textContent = `${cargoKg.toFixed(1)} / ${capKg.toFixed(0)} kg · ${walletCr.toFixed(2)} Cr`;
+
+  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}`).join("|");
+  if (sig !== lastContractsSig) {
+    lastContractsSig = sig;
+    const prev = ctrSel.value;
+    ctrSel.replaceChildren(...(latestContracts.length
+      ? latestContracts.map((c) => mkEl("option", {
+          value: c.contract_id,
+          textContent: `[${c.status}] ${c.source_station_id} -> ${c.dest_station_id} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)}kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
+        }))
+      : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
+    ));
+    if (prev && latestContracts.some((c) => c.contract_id === prev)) ctrSel.value = prev;
+  }
+
+  const selCid = ctrSel.value;
+  const selCtr = latestContracts.find((c) => c.contract_id === selCid) || null;
+  const myShip = latestState?.ship_id || activeShipId || "";
+  const isMine = Boolean(selCtr && selCtr.assigned_ship_id === myShip && ["RESERVED", "ACCEPTED", "IN_PROGRESS"].includes(selCtr.status));
+  const targetKg = Number(selCtr?.mass_kg ?? selCtr?.quantity_kg ?? 0);
+  const loadedKg = Number(selCtr?.loaded_kg || 0);
+  const xfers = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (csum.active_transfers || []);
+  const activeXfers = xfers.filter((t) => (t.status || "ACTIVE") === "ACTIVE");
+  const xferMsg = activeXfers.length
+    ? `Active transfer: ${activeXfers[0].direction} ${activeXfers[0].commodity_id} ${(Number(activeXfers[0].moved_minor || 0) / 1000).toFixed(1)}/${(Number(activeXfers[0].target_minor || 0) / 1000).toFixed(1)} kg`
+    : (selCtr ? `Contract ${selCtr.contract_id} (${selCtr.status}): Loaded ${loadedKg.toFixed(1)}/${targetKg.toFixed(1)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(1)} kg` : "Hold ready for freight or spot trades.");
+  statusEl.textContent = xferMsg;
+
+  if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
+  if ($("puCtrLoadBtn")) $("puCtrLoadBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.source_station_id || loadedKg >= targetKg - 1e-6;
+  if ($("puCtrDeliverBtn")) $("puCtrDeliverBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.dest_station_id || Number(selCtr?.loaded_kg || 0) <= 0;
+  if ($("puCtrCancelBtn")) $("puCtrCancelBtn").disabled = !isMine;
+  if ($("puSpotBuyBtn")) $("puSpotBuyBtn").disabled = !dockSt;
+  if ($("puSpotSellBtn")) $("puSpotSellBtn").disabled = !dockSt || cargoKg <= 0;
+  if ($("puXferStopBtn")) $("puXferStopBtn").disabled = activeXfers.length === 0;
+
+  if (mktEl) {
+    const mkt = inspSt ? stationMarketById[inspSt] : null;
+    if (mkt?.commodities?.length) {
+      const selComm = $("puCommSelect")?.value || "water_ice_kg";
+      const row = mkt.commodities.find((r) => r.commodity_id === selComm) || mkt.commodities[0];
+      mktEl.textContent = `${mkt.station_id.toUpperCase()} MARKET · ${row.name}: Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} Cr/kg · Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/kg`;
+    } else {
+      mktEl.textContent = "";
+    }
   }
 }
 
@@ -1061,6 +1138,7 @@ function renderState() {
     }
   }
 
+  renderTradeSummary();
   drawCeresMap();
 }
 
@@ -1218,6 +1296,7 @@ async function ensureActiveTrajectory(planId) {
   if (!planId || planId === activeTrajPlanId) return;
   activeTrajPlanId = planId;
   activeTrajSamples = await fetchAllTrajectoryPages(planId);
+  renderTradeSummary();
   drawCeresMap();
 }
 
@@ -1397,13 +1476,25 @@ async function _runRefreshAll(forceState, seq, signal) {
     const selDest = $("puDestSelect")?.value || "";
     if (dockSt) {
       await fetchServicesForStation(dockSt, signal);
+      await fetchMarketForStation(dockSt, signal);
       if (signal.aborted || seq !== sessionSeq) return;
     }
     if (selDest && selDest !== dockSt) {
       await fetchServicesForStation(selDest, signal);
+      await fetchMarketForStation(selDest, signal);
       if (signal.aborted || seq !== sessionSeq) return;
     }
     renderStationServicesSummary();
+    if (!latestCargo || !latestContracts.length || (pollTickCount % 2) === 0 || forceState) {
+      const [crgRes, ctrRes] = await Promise.all([
+        api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
+        api("/api/v2/contracts", { signal }),
+      ]);
+      if (signal.aborted || seq !== sessionSeq || !latestState) return;
+      if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
+      if (ctrRes.status === 200 && Array.isArray(ctrRes.data?.contracts)) latestContracts = ctrRes.data.contracts;
+    }
+    renderTradeSummary();
 
     const apId = latestState?.active_plan?.plan_id;
     if (apId) await ensureActiveTrajectory(apId);
@@ -1584,6 +1675,7 @@ $("puSignOutBtn").addEventListener("click", () => {
   $("puAbsenceHeadline").textContent = "Signed out. Connect above to resume viewing your persistent ship.";
   $("puAbsenceStats").textContent = "";
   renderCandidates();
+  renderTradeSummary();
   drawCeresMap();
 });
 
@@ -1617,7 +1709,10 @@ if ($("puDestSelect")) {
     updateCrossBodyNoticeAndReadout();
     drawCeresMap();
     const sid = $("puDestSelect").value;
-    if (sid) await fetchServicesForStation(sid);
+    if (sid) {
+      await fetchServicesForStation(sid);
+      await fetchMarketForStation(sid);
+    }
   });
 }
 
@@ -1777,6 +1872,86 @@ for (const [id, service, amount] of [["puRefuelBtn", "refuel_main", 150], ["puRc
     );
     await refreshAll({ forceState: true });
   });
+}
+
+async function submitTradeAction(action, extra = {}) {
+  if (!activeShipId) return;
+  const cmdId = `web-trade-${action}-${Date.now()}`;
+  const res = await api(`/api/v2/ships/${activeShipId}/trade`, {
+    method: "POST",
+    body: { action, command_id: cmdId, ...extra },
+  });
+  setStatusMsg(
+    res.status === 200 ? `TRADE ${action.toUpperCase()} ACCEPTED` : `TRADE DENIED: ${res.data.reason || res.data.error || res.status}`,
+    res.status !== 200
+  );
+  await refreshAll({ forceState: true });
+}
+
+if ($("puContractSelect")) {
+  $("puContractSelect").addEventListener("change", () => renderTradeSummary());
+}
+if ($("puCommSelect")) {
+  $("puCommSelect").addEventListener("change", () => renderTradeSummary());
+}
+if ($("puCtrAcceptBtn")) {
+  $("puCtrAcceptBtn").addEventListener("click", async () => {
+    const cid = $("puContractSelect")?.value;
+    if (!activeShipId || !cid) return;
+    const res = await api(`/api/v2/contracts/${encodeURIComponent(cid)}/accept`, {
+      method: "POST",
+      body: { ship_id: activeShipId, command_id: `web-ctr-acc-${cid}-${Date.now()}` },
+    });
+    setStatusMsg(
+      res.status === 200 ? `CONTRACT ${cid} ACCEPTED` : `CONTRACT DENIED: ${res.data.reason || res.data.error || res.status}`,
+      res.status !== 200
+    );
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puCtrCancelBtn")) {
+  $("puCtrCancelBtn").addEventListener("click", async () => {
+    const cid = $("puContractSelect")?.value;
+    if (!activeShipId || !cid) return;
+    const res = await api(`/api/v2/contracts/${encodeURIComponent(cid)}/cancel`, {
+      method: "POST",
+      body: { ship_id: activeShipId, command_id: `web-ctr-can-${cid}-${Date.now()}` },
+    });
+    setStatusMsg(
+      res.status === 200 ? `CONTRACT ${cid} CANCELLED` : `CANCEL DENIED: ${res.data.reason || res.data.error || res.status}`,
+      res.status !== 200
+    );
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puCtrLoadBtn")) {
+  $("puCtrLoadBtn").addEventListener("click", async () => {
+    const cid = $("puContractSelect")?.value;
+    if (cid) await submitTradeAction("load_contract", { contract_id: cid });
+  });
+}
+if ($("puCtrDeliverBtn")) {
+  $("puCtrDeliverBtn").addEventListener("click", async () => {
+    const cid = $("puContractSelect")?.value;
+    if (cid) await submitTradeAction("deliver_contract", { contract_id: cid });
+  });
+}
+if ($("puSpotBuyBtn")) {
+  $("puSpotBuyBtn").addEventListener("click", async () => {
+    const cid = $("puCommSelect")?.value || "water_ice_kg";
+    const amt = Number($("puSpotAmtInput")?.value || 50);
+    await submitTradeAction("buy", { commodity_id: cid, amount_kg: amt });
+  });
+}
+if ($("puSpotSellBtn")) {
+  $("puSpotSellBtn").addEventListener("click", async () => {
+    const cid = $("puCommSelect")?.value || "water_ice_kg";
+    const amt = Number($("puSpotAmtInput")?.value || 50);
+    await submitTradeAction("sell", { commodity_id: cid, amount_kg: amt });
+  });
+}
+if ($("puXferStopBtn")) {
+  $("puXferStopBtn").addEventListener("click", async () => submitTradeAction("cancel_transfer"));
 }
 
 // Durable Helm Seat Claim / Release

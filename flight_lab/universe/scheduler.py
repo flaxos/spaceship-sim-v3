@@ -115,6 +115,10 @@ class HybridPropagationScheduler:
         self.nodes: dict[str, HybridShipNode] = {}
         self._active_collisions: set[tuple[str, str]] = set()
         self._active_encounters: set[tuple[str, str]] = set()
+        self.berth_reserved_by_fn: Callable[[str, str, str, int], str | None] | None = None
+        self.on_ship_docked: Callable[[str, str, str, int], None] | None = None
+        self.on_ship_undocked: Callable[[str, str, str, int], None] | None = None
+        self.on_ship_destroyed: Callable[[str, int, str], None] | None = None
 
     def add_node(self, node: HybridShipNode) -> None:
         if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
@@ -223,6 +227,10 @@ class HybridPropagationScheduler:
         )
         if occupant is not None:
             return {"ok": False, "reason": "berth_occupied", "occupant_ship_id": occupant}
+        if self.berth_reserved_by_fn is not None:
+            res_holder = self.berth_reserved_by_fn(station_id, berth_id, ship_id, int(epoch_ns))
+            if res_holder is not None and res_holder != ship_id:
+                return {"ok": False, "reason": "berth_reserved", "reserved_ship_id": res_holder}
         if node.fidelity == "DOCKED":
             return {
                 "ok": False,
@@ -277,6 +285,8 @@ class HybridPropagationScheduler:
         self._sync_docked_pose(node, epoch_ns)
         ev = {"kind": "docked_latched", "epoch_ns": int(epoch_ns), "station_id": station_id, "berth_id": berth_id}
         node.events.append(ev)
+        if self.on_ship_docked is not None:
+            self.on_ship_docked(ship_id, station_id, berth_id, int(epoch_ns))
         return {"ok": True, **ev}
 
     def undock_ship(self, ship_id: str, epoch_ns: int, *, push_off_mps: float = 0.0) -> dict[str, Any]:
@@ -293,6 +303,8 @@ class HybridPropagationScheduler:
         node.docked_station_id = None
         node.docked_berth_id = None
         node.fidelity = "ACTIVE"
+        if self.on_ship_undocked is not None:
+            self.on_ship_undocked(ship_id, st_id, b_id, int(epoch_ns))
         ev = {"kind": "undocked", "epoch_ns": int(epoch_ns), "station_id": st_id, "berth_id": b_id}
         node.events.append(ev)
         return {"ok": True, **ev}
@@ -596,6 +608,8 @@ class HybridPropagationScheduler:
                     n.engineering.destroy_reason = "swept_collision"
                     n.fidelity = "DESTROYED"
                     n.thrust_controller = None
+                    if self.on_ship_destroyed is not None:
+                        self.on_ship_destroyed(n.ship_id, int(hit_ns), n.engineering.destroy_reason)
         else:
             self._active_encounters.add(pair_key)
             ev = {"kind": "hostile_encounter_engaged", "epoch_ns": int(hit_ns), "ships": [sid_a, sid_b]}
@@ -608,6 +622,8 @@ class HybridPropagationScheduler:
                     n.engineering.destroy_reason = "offline_hostile_destruction"
                     n.fidelity = "DESTROYED"
                     n.thrust_controller = None
+                    if self.on_ship_destroyed is not None:
+                        self.on_ship_destroyed(n.ship_id, int(hit_ns), n.engineering.destroy_reason)
         return out_events
 
     def sweep_powered_pairs(
@@ -726,6 +742,8 @@ class HybridPropagationScheduler:
             node.engineering.destroy_reason = f"surface_impact:{node.primary_body_id}"
             ev = {"kind": "surface_impact", "epoch_ns": impact_ns, "body_id": node.primary_body_id}
             node.events.append(ev)
+            if self.on_ship_destroyed is not None:
+                self.on_ship_destroyed(node.ship_id, impact_ns, node.engineering.destroy_reason)
             return {"mode": "DESTROYED", "dt_s": impact_t, "events": [ev]}
 
         # POWERED or ACTIVE with thrust controller -> coupled finite-burn RK5(4) + engineering!
@@ -866,7 +884,10 @@ class HybridPropagationScheduler:
             rec = {"epoch_ns": int(epoch_ns), **e}
             node.events.append(rec)
         if node.engineering.destroyed:
+            was_dead = (node.fidelity == "DESTROYED")
             node.fidelity = "DESTROYED"
+            if not was_dead and self.on_ship_destroyed is not None:
+                self.on_ship_destroyed(node.ship_id, int(epoch_ns), str(node.engineering.destroy_reason or "engineering_destroyed"))
 
     def advance_all(self, target_epoch_ns: int, *, force_numeric: bool = False) -> dict[str, Any]:
         """Advance all registered ships to `target_epoch_ns` with swept encounter/collision splitting!"""

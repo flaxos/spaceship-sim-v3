@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import mimetypes
 from pathlib import Path
 import struct
@@ -187,6 +188,69 @@ class PersistentApiGateway:
             return None
         return self.auth.authenticate_token(auth_h[7:].strip())
 
+    def _build_ship_snapshot(self, account_id: str, ship_id: str) -> dict[str, Any] | None:
+        sn = self.auth.scoped_snapshot(account_id, ship_id)
+        if sn is None:
+            return None
+        if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
+            self.autonomy_handler.enrich_snapshot(ship_id, sn)
+        if self.service_handler is not None and hasattr(self.service_handler, "ship_cargo_snapshot"):
+            csnap = self.service_handler.ship_cargo_snapshot(ship_id, account_id=account_id)
+            if csnap.get("ok"):
+                sn["cargo_summary"] = {
+                    "cargo_mass_kg": csnap["cargo_mass_kg"],
+                    "cargo_cap_kg": csnap["cargo_cap_kg"],
+                    "free_hold_kg": csnap["free_hold_kg"],
+                    "wallet_balance_minor": csnap["wallet_balance_minor"],
+                    "wallet_cr": csnap["wallet_cr"],
+                    "active_transfers": [
+                        {
+                            "transfer_id": t["transfer_id"],
+                            "direction": t["direction"],
+                            "commodity_id": t["commodity_id"],
+                            "moved_minor": t["moved_minor"],
+                            "target_minor": t["target_minor"],
+                            "contract_id": t["contract_id"],
+                        }
+                        for t in csnap["transfers"]
+                        if t.get("status") == "ACTIVE"
+                    ][:4],
+                    "active_contracts": [
+                        {
+                            "contract_id": c["contract_id"],
+                            "status": c["status"],
+                            "source_station_id": c["source_station_id"],
+                            "dest_station_id": c["dest_station_id"],
+                            "commodity_id": c["commodity_id"],
+                            "loaded_minor": c["loaded_minor"],
+                            "delivered_minor": c["delivered_minor"],
+                            "quantity_minor": c["quantity_minor"],
+                            "reward_minor": c["reward_minor"],
+                        }
+                        for c in csnap["contracts"]
+                        if c.get("status") in ("ACCEPTED", "IN_PROGRESS", "RESERVED")
+                    ][:4],
+                }
+        return sn
+
+    @staticmethod
+    def _command_id(data: dict[str, Any], headers: dict[str, str]) -> str | None:
+        raw = data.get("command_id") or headers.get("idempotency-key")
+        return str(raw) if raw else None
+
+    @staticmethod
+    def _trade_http_status(res: dict[str, Any]) -> int:
+        if res.get("ok"):
+            return 200
+        if "http_status" in res:
+            return int(res["http_status"])
+        rsn = str(res.get("reason", ""))
+        if rsn in ("unknown_contract", "unknown_station", "not_visible"):
+            return 404
+        if rsn.startswith(("command_id_conflict", "contract_unavailable:", "berth_occupied", "berth_reserved")):
+            return 409
+        return 400
+
     async def _send_http(
         self,
         writer: asyncio.StreamWriter,
@@ -242,6 +306,18 @@ class PersistentApiGateway:
             return int(val), None
         except (TypeError, ValueError):
             return None, f"invalid_{field}"
+
+    @staticmethod
+    def _parse_float(val: Any, *, field: str = "value") -> tuple[float | None, str | None]:
+        if isinstance(val, bool):
+            return None, f"invalid_{field}"
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None, f"invalid_{field}"
+        if not math.isfinite(f):
+            return None, f"non_finite_{field}"
+        return f, None
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -443,12 +519,10 @@ class PersistentApiGateway:
 
             sub = parts[4:]
             if method == "GET" and sub == ["state"]:
-                sn = self.auth.scoped_snapshot(principal.account_id, ship_id)
+                sn = self._build_ship_snapshot(principal.account_id, ship_id)
                 if sn is None:
                     await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
                     return
-                if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
-                    self.autonomy_handler.enrich_snapshot(ship_id, sn)
                 await self._send_json(writer, 200, sn)
                 return
 
@@ -535,8 +609,58 @@ class PersistentApiGateway:
                 if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
                     await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
                     return
-                res = self.service_handler.request_service(ship_id=ship_id, principal_id=principal.account_id, request=data)
-                await self._send_json(writer, 200 if res.get("ok") else 400, res)
+                svc_req = dict(data)
+                if "command_id" not in svc_req and headers.get("idempotency-key"):
+                    svc_req["command_id"] = headers["idempotency-key"]
+                res = self.service_handler.request_service(ship_id=ship_id, principal_id=principal.account_id, request=svc_req)
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
+            if method == "GET" and sub == ["cargo"] and self.service_handler is not None:
+                if not hasattr(self.service_handler, "ship_cargo_snapshot"):
+                    await self._send_json(writer, 404, {"error": "trade_unavailable"})
+                    return
+                res = self.service_handler.ship_cargo_snapshot(ship_id, account_id=principal.account_id)
+                await self._send_json(writer, 200 if res.get("ok") else 404, res)
+                return
+
+            if method == "POST" and sub == ["trade"] and self.service_handler is not None:
+                if not hasattr(self.service_handler, "execute_trade"):
+                    await self._send_json(writer, 404, {"error": "trade_unavailable"})
+                    return
+                if not self.auth.can_trade_ship(principal.account_id, ship_id):
+                    rsn = "observer_read_only" if not self.auth.can_command_ship(principal.account_id, ship_id) else "trade_role_required"
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": rsn})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                amt_kg: float | None = None
+                amt_units: float | None = None
+                if data.get("amount_kg") is not None:
+                    amt_kg, err_k = self._parse_float(data.get("amount_kg"), field="amount_kg")
+                    if err_k:
+                        await self._send_json(writer, 400, {"ok": False, "reason": err_k})
+                        return
+                if data.get("amount_units") is not None:
+                    amt_units, err_u = self._parse_float(data.get("amount_units"), field="amount_units")
+                    if err_u:
+                        await self._send_json(writer, 400, {"ok": False, "reason": err_u})
+                        return
+                res = self.service_handler.execute_trade(
+                    ship_id=ship_id,
+                    principal_id=principal.account_id,
+                    action=str(data.get("action", "")),
+                    commodity_id=data.get("commodity_id"),
+                    amount_kg=amt_kg,
+                    amount_units=amt_units,
+                    contract_id=data.get("contract_id"),
+                    station_id=data.get("station_id"),
+                    berth_id=data.get("berth_id"),
+                    immediate=bool(data.get("immediate", False)),
+                    command_id=self._command_id(data, headers),
+                )
+                await self._send_json(writer, self._trade_http_status(res), res)
                 return
 
             if sub == ["standing-orders"] and self.autonomy_handler is not None:
@@ -636,6 +760,80 @@ class PersistentApiGateway:
                 return
             st_res = self.service_handler.station_services(parts[3])
             await self._send_json(writer, 200 if st_res.get("ok") else 404, st_res)
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "market" and self.service_handler is not None:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            mkt = self.service_handler.station_market(parts[3]) if hasattr(self.service_handler, "station_market") else {"ok": False, "reason": "trade_unavailable"}
+            await self._send_json(writer, 200 if mkt.get("ok") else 404, mkt)
+            return
+
+        if parts == ["api", "v2", "contracts"] and self.service_handler is not None:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            vis_ships = set(self.auth.visible_ship_ids(principal.account_id))
+            st_filter = (query.get("station_id") or [""])[0].strip() or None
+            ctrs = self.service_handler.list_contracts(visible_ship_ids=vis_ships, station_id=st_filter) if hasattr(self.service_handler, "list_contracts") else []
+            wid = self.service_handler.account_wallet_id(principal.account_id) if hasattr(self.service_handler, "account_wallet_id") else None
+            wbal = int(self.service_handler.wallets.get(wid, {}).get("balance_minor", 0)) if wid and hasattr(self.service_handler, "wallets") else 0
+            await self._send_json(writer, 200, {
+                "ok": True,
+                "contracts": ctrs,
+                "wallet_id": wid,
+                "wallet_balance_minor": wbal,
+                "wallet_cr": round(wbal / 100.0, 2),
+            })
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "contracts"] and parts[4] in ("accept", "cancel") and self.service_handler is not None:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            cid = parts[3]
+            act_name = parts[4]
+            if act_name == "accept":
+                ship_id = str(data.get("ship_id", ""))
+                if not ship_id or not self.auth.can_view_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                    return
+                if not self.auth.can_trade_ship(principal.account_id, ship_id):
+                    rsn = "observer_read_only" if not self.auth.can_command_ship(principal.account_id, ship_id) else "trade_role_required"
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": rsn})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                res = self.service_handler.accept_contract(
+                    contract_id=cid,
+                    ship_id=ship_id,
+                    principal_id=principal.account_id,
+                    partial_policy=str(data.get("partial_policy", "ALL_OR_NOTHING")),
+                    command_id=self._command_id(data, headers),
+                )
+                await self._send_json(writer, self._trade_http_status(res), res)
+                return
+            ctr = self.service_handler.contracts.get(cid) if hasattr(self.service_handler, "contracts") else None
+            c_ship = str(data.get("ship_id") or (ctr.assigned_ship_id if ctr else "") or "")
+            if ctr is None or not c_ship or not self.auth.can_view_ship(principal.account_id, c_ship):
+                await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                return
+            if not self.auth.can_trade_ship(principal.account_id, c_ship):
+                rsn = "observer_read_only" if not self.auth.can_command_ship(principal.account_id, c_ship) else "trade_role_required"
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": rsn})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            res = self.service_handler.cancel_contract(
+                contract_id=cid,
+                ship_id=c_ship,
+                principal_id=principal.account_id,
+                command_id=self._command_id(data, headers),
+            )
+            await self._send_json(writer, self._trade_http_status(res), res)
             return
 
         # 4. Admin-only clock & outage recovery endpoints
@@ -880,10 +1078,8 @@ class PersistentApiGateway:
                         continue
                     ch = channels.setdefault(sid, ScopedReplicationChannel(principal.account_id, sid))
                     self.runtime.set_ship_session_online(sid, ws_id, True)
-                    sn = self.auth.scoped_snapshot(principal.account_id, sid)
+                    sn = self._build_ship_snapshot(principal.account_id, sid)
                     if sn is not None:
-                        if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
-                            self.autonomy_handler.enrich_snapshot(sid, sn)
                         ch.push_snapshot(sn, force_keyframe=True)
                         for out in ch.drain_outbound():
                             writer.write(_ws_encode_text(out))
@@ -897,10 +1093,8 @@ class PersistentApiGateway:
                             writer.write(_ws_encode_text({"v": 4, "type": "subscription_revoked", "ship_id": sid, "reason": "not_visible"}))
                             wrote = True
                             continue
-                        sn = self.auth.scoped_snapshot(principal.account_id, sid)
+                        sn = self._build_ship_snapshot(principal.account_id, sid)
                         if sn is not None:
-                            if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
-                                self.autonomy_handler.enrich_snapshot(sid, sn)
                             ch.push_snapshot(sn)
                             for out in ch.drain_outbound():
                                 if out.get("type") == "delta" and not out.get("changes") and not out.get("removals"):

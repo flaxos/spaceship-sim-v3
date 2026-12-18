@@ -385,8 +385,21 @@ func _ready() -> void:
 			op.comms_send_requested.connect(func(tgt: String, msg: String) -> void:
 				_pu_client.send_comms(tgt, msg)
 			)
+		if op.has_signal("contract_accept_requested"):
+			op.contract_accept_requested.connect(func(cid: String) -> void:
+				_pu_client.accept_contract(cid)
+			)
+		if op.has_signal("contract_cancel_requested"):
+			op.contract_cancel_requested.connect(func(cid: String) -> void:
+				_pu_client.cancel_contract(cid)
+			)
+		if op.has_signal("trade_action_requested"):
+			op.trade_action_requested.connect(func(act: String, extra: Dictionary) -> void:
+				_pu_client.trade_action(act, extra)
+			)
 		op.destination_selected.connect(func(sid: String, _bid: String) -> void:
 			_pu_client.fetch_station_services(sid)
+			_pu_client.fetch_trade_data(sid)
 		)
 		op.candidate_selected.connect(func(pid: String) -> void: _pu_client.fetch_trajectory(pid))
 		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))

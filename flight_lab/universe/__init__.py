@@ -100,6 +100,7 @@ from .propulsion import (
     tsiolkovsky_dv,
 )
 from .recovery import OutageRecoveryManager
+from .trade import COMMODITY_SPECS, PhysicalTradeEngine
 from .scheduler import VALID_FIDELITIES, HybridPropagationScheduler, HybridShipNode
 from .wire_v4 import (
     MAX_WIRE_V4_FRAME_BYTES,
@@ -145,4 +146,6 @@ __all__ = [
     "EntityRecord",
     "UniverseRegistry",
     "UniverseRuntime",
+    "COMMODITY_SPECS",
+    "PhysicalTradeEngine",
 ]

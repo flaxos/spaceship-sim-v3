@@ -350,14 +350,44 @@
 
           <section class="panel accent-teal" style="margin-bottom:14px;">
             <div class="panel-head">
-              <h2 class="panel-title">STATION SERVICES (FINITE STOCK)</h2>
+              <h2 class="panel-title">STATION SERVICES &amp; PHYSICAL TRADE</h2>
               <span id="puDockPill" class="pill muted">UNDOCKED</span>
             </div>
             <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;min-height:3.6em;">Select a station from the catalogue to inspect finite service stocks; dock to transfer propellant or repair hull.</div>
-            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
               <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
               <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>
               <button id="puRepairBtn" class="btn amber" type="button">REPAIR HULL</button>
+            </div>
+            <div id="puTradeBox" style="border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">FREIGHT CONTRACTS &amp; CARGO HOLD</span>
+                <span id="puCargoPill" class="pill teal mono">0.0 / 2000 kg · 0.00 Cr</span>
+              </div>
+              <div id="puCargoStatus" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Hold empty · select a paid freight contract or docked commodity trade.</div>
+              <div class="pu-input-row" style="margin-bottom:6px;">
+                <label for="puContractSelect" class="visually-hidden">Freight Contract</label>
+                <select id="puContractSelect" class="pu-input" style="flex:1;min-width:170px;"></select>
+                <button id="puCtrAcceptBtn" class="btn green" type="button">ACCEPT</button>
+                <button id="puCtrLoadBtn" class="btn teal" type="button">LOAD</button>
+                <button id="puCtrDeliverBtn" class="btn amber" type="button">DELIVER</button>
+                <button id="puCtrCancelBtn" class="btn danger" type="button">CANCEL</button>
+              </div>
+              <div class="pu-input-row">
+                <label for="puCommSelect" class="visually-hidden">Commodity</label>
+                <select id="puCommSelect" class="pu-input" style="min-width:130px;">
+                  <option value="water_ice_kg">Water Ice (kg)</option>
+                  <option value="machine_parts_kg">Machine Parts (kg)</option>
+                  <option value="rations_kg">Rations (kg)</option>
+                  <option value="volatiles_kg">Volatiles (kg)</option>
+                </select>
+                <label for="puSpotAmtInput" class="visually-hidden">Spot trade amount in kg</label>
+                <input id="puSpotAmtInput" class="pu-input" style="width:78px;" type="number" min="1" max="2000" step="10" value="50">
+                <button id="puSpotBuyBtn" class="btn teal" type="button">BUY SPOT</button>
+                <button id="puSpotSellBtn" class="btn amber" type="button">SELL SPOT</button>
+                <button id="puXferStopBtn" class="btn danger" type="button">STOP XFER</button>
+              </div>
+              <div id="puMarketReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-top:6px;"></div>
             </div>
           </section>
 

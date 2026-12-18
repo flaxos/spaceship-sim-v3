@@ -189,6 +189,12 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
         cs = box.get("comms_summary")
         if isinstance(cs, dict) and isinstance(cs.get("recent_messages"), list) and len(cs["recent_messages"]) > 2:
             cs["recent_messages"] = cs["recent_messages"][-2:]
+        cgs = box.get("cargo_summary")
+        if isinstance(cgs, dict):
+            if isinstance(cgs.get("active_transfers"), list) and len(cgs["active_transfers"]) > 2:
+                cgs["active_transfers"] = cgs["active_transfers"][-2:]
+            if isinstance(cgs.get("active_contracts"), list) and len(cgs["active_contracts"]) > 2:
+                cgs["active_contracts"] = cgs["active_contracts"][-2:]
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields
@@ -198,10 +204,15 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             abs_sum["events_since"] = abs_sum["events_since"][-1:]
         if isinstance(cs, dict) and isinstance(cs.get("recent_messages"), list):
             cs["recent_messages"] = []
+        if isinstance(cgs, dict):
+            cgs["active_transfers"] = []
+            cgs["active_contracts"] = []
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("comms_summary", None)
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+            box.pop("cargo_summary", None)
     return trimmed
 
 
