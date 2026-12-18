@@ -742,15 +742,27 @@ def compute_laplace_soi_m(catalogue: CelestialCatalogue, body_id: str) -> float:
 
 def effective_navigation_radius_m(catalogue: CelestialCatalogue, body_id: str) -> float:
     """Navigation label sphere enclosing Hill radius and any stations orbiting `body_id`."""
+    sig = (len(catalogue.bodies), len(catalogue.stations))
+    cache = getattr(catalogue, "_nav_radius_cache", None)
+    if cache is None or getattr(catalogue, "_nav_radius_sig", None) != sig:
+        cache = {}
+        catalogue._nav_radius_cache = cache  # type: ignore[attr-defined]
+        catalogue._nav_radius_sig = sig      # type: ignore[attr-defined]
+    cached = cache.get(body_id)
+    if cached is not None:
+        return cached
     b = catalogue.bodies.get(body_id)
     if b is None or b.parent_id is None:
+        cache[body_id] = math.inf
         return math.inf
     r_hill = compute_hill_radius_m(catalogue, body_id)
     max_st_apo = b.radius_m * 1.25
     for st in catalogue.stations.values():
         if st.parent_body_id == body_id:
             max_st_apo = max(max_st_apo, st.elements.a_m * (1.0 + st.elements.e))
-    return max(r_hill, max_st_apo * 1.65)
+    val = max(r_hill, max_st_apo * 1.65)
+    cache[body_id] = val
+    return val
 
 
 def body_ancestors(catalogue: CelestialCatalogue, body_id: str) -> list[str]:
@@ -784,30 +796,36 @@ def navigation_primary_body(
     current_body_id: str | None = None,
 ) -> str:
     """Select deepest dominant navigation body at `r_sol` using [0.92, 1.08] R_eff hysteresis."""
-    roots = [b.body_id for b in catalogue.bodies.values() if b.parent_id is None]
-    root_id = roots[0] if roots else "sol"
+    sig = (len(catalogue.bodies), len(catalogue.stations))
+    meta = getattr(catalogue, "_nav_body_meta", None)
+    if meta is None or getattr(catalogue, "_nav_body_meta_sig", None) != sig:
+        roots = [b.body_id for b in catalogue.bodies.values() if b.parent_id is None]
+        root_id = roots[0] if roots else "sol"
+        root_depth = len(body_ancestors(catalogue, root_id))
+        entries: list[tuple[str, int, float]] = []
+        for bid in sorted(catalogue.bodies.keys()):
+            if bid == root_id:
+                continue
+            entries.append((bid, len(body_ancestors(catalogue, bid)), effective_navigation_radius_m(catalogue, bid)))
+        meta = (root_id, root_depth, tuple(entries))
+        catalogue._nav_body_meta = meta          # type: ignore[attr-defined]
+        catalogue._nav_body_meta_sig = sig       # type: ignore[attr-defined]
 
-    depth_cache: dict[str, int] = {}
-
-    def _depth(bid: str) -> int:
-        if bid not in depth_cache:
-            depth_cache[bid] = len(body_ancestors(catalogue, bid))
-        return depth_cache[bid]
-
+    root_id, best_depth, entries = meta
     best_id = root_id
-    best_depth = _depth(root_id)
-    for bid in sorted(catalogue.bodies.keys()):
-        if bid == root_id:
+    pos_map = catalogue.body_positions_sol(int(epoch_ns))
+    rx, ry, rz = r_sol
+    for bid, d, r_eff in entries:
+        if d <= best_depth:
             continue
-        r_eff = effective_navigation_radius_m(catalogue, bid)
         thresh = r_eff * (1.08 if bid == current_body_id else 0.92)
-        b_sol = catalogue.body_state_sol(bid, epoch_ns).position_m
-        dist = norm(sub(r_sol, b_sol))
-        if dist <= thresh:
-            d = _depth(bid)
-            if d > best_depth:
-                best_depth = d
-                best_id = bid
+        bx, by, bz = pos_map[bid]
+        dx = rx - bx
+        dy = ry - by
+        dz = rz - bz
+        if dx * dx + dy * dy + dz * dz <= thresh * thresh:
+            best_depth = d
+            best_id = bid
     return best_id
 
 

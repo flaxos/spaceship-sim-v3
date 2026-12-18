@@ -846,6 +846,54 @@ function drawCeresMap() {
   });
 
   // Central primary body from catalogue
+  const placedLabels = [];
+  const placedObstacles = [];
+  window.__puCanvasLabelBoxes = placedLabels;
+  function placeCanvasLabel(text, anchorX, anchorY, font, color, preferAlign = "left", dx = 11, dy = 4) {
+    ctx.font = font;
+    const tw = Math.ceil(ctx.measureText(text).width);
+    const th = font.includes("10px") ? 12 : 14;
+    const pad = 4;
+    const candidates = [
+      [preferAlign === "right" ? anchorX - dx - tw : anchorX + dx, anchorY + dy - th + 2],
+      [preferAlign === "right" ? anchorX + dx : anchorX - dx - tw, anchorY + dy - th + 2],
+      [anchorX - tw * 0.5, anchorY - 22 - th * 0.5],
+      [anchorX - tw * 0.5, anchorY + 20],
+      [anchorX - tw * 0.5, anchorY - 38 - th * 0.5],
+      [anchorX - tw * 0.5, anchorY + 36],
+      [anchorX + dx, anchorY - 24],
+      [anchorX - dx - tw, anchorY + 24],
+      [anchorX - tw * 0.5, anchorY - 54],
+      [anchorX - tw * 0.5, anchorY + 52],
+    ];
+    let best = null;
+    for (const [rxRaw, ryRaw] of candidates) {
+      const rx = Math.max(6, Math.min(Math.max(6, W - tw - 6), rxRaw));
+      const ry = Math.max(8, Math.min(Math.max(8, H - th - 6), ryRaw));
+      const box = { text, x: rx, y: ry, w: tw, h: th };
+      const hitsLabel = placedLabels.some(
+        (b) => !(box.x + box.w + pad <= b.x || b.x + b.w + pad <= box.x || box.y + box.h + pad <= b.y || b.y + b.h + pad <= box.y)
+      );
+      const hitsObs = placedObstacles.some(
+        (b) => !(box.x + box.w + 2 <= b.x || b.x + b.w + 2 <= box.x || box.y + box.h + 2 <= b.y || b.y + b.h + 2 <= box.y)
+      );
+      if (!hitsLabel && !hitsObs) {
+        best = box;
+        break;
+      }
+      if (!hitsLabel && !best) best = box;
+    }
+    if (!best) {
+      const rx = Math.max(6, Math.min(Math.max(6, W - tw - 6), candidates[0][0]));
+      const ry = Math.max(8, Math.min(Math.max(8, H - th - 6), candidates[0][1]));
+      best = { text, x: rx, y: ry, w: tw, h: th };
+    }
+    placedLabels.push(best);
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.fillText(text, best.x, best.y + th - 2);
+  }
+
   if (bodyRadiusM > 0) {
     const rPx = Math.max(8, bodyRadiusM * scale);
     const grad = ctx.createRadialGradient(cx - rPx * 0.3, cy - rPx * 0.3, rPx * 0.1, cx, cy, rPx);
@@ -861,12 +909,17 @@ function drawCeresMap() {
     ctx.stroke();
     ctx.fillStyle = "#eef4ff";
     ctx.font = "bold 12px monospace";
+    const bodyW = Math.ceil(ctx.measureText(bodyName).width);
     ctx.textAlign = "center";
     ctx.fillText(bodyName, cx, cy - 3);
     ctx.fillStyle = "#9ab6d1";
     ctx.font = "11px monospace";
-    ctx.fillText(`R = ${(bodyRadiusM / 1000).toFixed(1)} km`, cx, cy + 12);
+    const radText = `R = ${(bodyRadiusM / 1000).toFixed(1)} km`;
+    const radW = Math.ceil(ctx.measureText(radText).width);
+    ctx.fillText(radText, cx, cy + 12);
     ctx.textAlign = "left";
+    const capW = Math.max(bodyW, radW);
+    placedLabels.push({ text: bodyName, x: cx - capW * 0.5, y: cy - 16, w: capW, h: 32 });
   } else if (!localStations.length) {
     ctx.fillStyle = "#8de4dd";
     ctx.font = "bold 12px monospace";
@@ -894,13 +947,10 @@ function drawCeresMap() {
     ctx.arc(px, py, isSel ? 11 : 9, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1.0;
-    ctx.font = "bold 11px monospace";
+    placedObstacles.push({ x: px - 12, y: py - 12, w: 24, h: 24 });
     const stLbl = String(st.name || st.station_id).toUpperCase();
     const flipLbl = px > W * 0.62;
-    ctx.textAlign = flipLbl ? "right" : "left";
-    const stLy = (flipLbl && Math.abs(py - cy) < 36) ? (py + (py >= cy ? 28 : -16)) : (py + 4);
-    ctx.fillText(stLbl, flipLbl ? px - 10 : px + 11, stLy);
-    ctx.textAlign = "left";
+    placeCanvasLabel(stLbl, px, py, "bold 11px monospace", col, flipLbl ? "right" : "left", 11, 4);
   });
 
   // Active or selected trajectory arc in active local frame
@@ -927,8 +977,7 @@ function drawCeresMap() {
       ctx.beginPath();
       ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = "bold 10px monospace";
-      ctx.fillText(lbl, bx + 7, by - 5);
+      placeCanvasLabel(lbl, bx, by, "bold 10px monospace", col, bx > W * 0.72 ? "right" : "left", 7, -5);
     }
   }
 
@@ -962,14 +1011,10 @@ function drawCeresMap() {
     ctx.beginPath();
     ctx.arc(sx, sy, 9, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "#eef4ff";
-    ctx.font = "bold 12px monospace";
+    placedObstacles.push({ x: sx - 12, y: sy - 12, w: 24, h: 24 });
     const shLbl = String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase();
     const flipSh = sx > W * 0.65;
-    ctx.textAlign = flipSh ? "right" : "left";
-    const shLy = (flipSh && Math.abs(sy - cy) < 42) ? (sy - 16) : (sy - 8);
-    ctx.fillText(shLbl, flipSh ? sx - 8 : sx + 12, shLy);
-    ctx.textAlign = "left";
+    placeCanvasLabel(shLbl, sx, sy, "bold 12px monospace", "#eef4ff", flipSh ? "right" : "left", 12, -8);
   }
 }
 

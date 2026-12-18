@@ -80,8 +80,11 @@ class AuthService:
         self.on_plan_revoke = on_plan_revoke
         # Ephemeral in-memory seat handoff offers: (ship_id, seat) -> {"from_session", "to_account_id", "from_account_id"}
         self.handoff_offers: dict[tuple[str, str], dict[str, str]] = {}
-        # Active bearer token lookup cache: token_id_prefix -> account_id (secret STILL verified via PBKDF2!)
+        # Active bearer token lookup cache: token_id_prefix -> account_id
         self._token_index: dict[str, str] = {}
+        # Bounded verified-digest cache keyed by (account_id, stored_credential_hash) -> sha256(raw_secret)
+        # Never stores plaintext secrets; live SQLite row revocation & hash mismatch invalidate immediately (TDD P06).
+        self._verified_secret_digests: dict[tuple[str, str], bytes] = {}
         self.sync_grants_to_runtime()
 
     def _ensure_universe_row(self) -> None:
@@ -158,6 +161,8 @@ class AuthService:
         except Exception:
             self.store.conn.execute("ROLLBACK")
             raise
+        for k in [k for k in self._verified_secret_digests if k[0] == aid]:
+            self._verified_secret_digests.pop(k, None)
         if self.on_revocation:
             self.on_revocation("*", aid)
         return {"account_id": aid, "token": f"{aid}.{raw_secret}"}
@@ -231,8 +236,16 @@ class AuthService:
         ).fetchone()
         if row is None or row["acc_rev"] is not None or row["mem_rev"] is not None:
             return None
-        if not verify_secret(raw_secret, str(row["credential_hash"] or "")):
-            return None
+        stored_hash = str(row["credential_hash"] or "")
+        cache_key = (aid, stored_hash)
+        sec_digest = hashlib.sha256(raw_secret.encode("utf-8")).digest()
+        cached_digest = self._verified_secret_digests.get(cache_key)
+        if cached_digest is None or not hmac.compare_digest(cached_digest, sec_digest):
+            if not verify_secret(raw_secret, stored_hash):
+                return None
+            if len(self._verified_secret_digests) >= 256:
+                self._verified_secret_digests.clear()
+            self._verified_secret_digests[cache_key] = sec_digest
         return Principal(
             account_id=str(row["account_id"]),
             display_name=str(row["display_name"]),

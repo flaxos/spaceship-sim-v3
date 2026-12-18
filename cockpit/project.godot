@@ -17,3 +17,4 @@ window/stretch/mode="disabled"
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.016, 0.025, 0.047, 1)
+lights_and_shadows/directional_shadow/size=2048

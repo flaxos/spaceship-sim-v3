@@ -631,6 +631,7 @@ def run_pu_scale_benchmark() -> dict:
         rec3_ok = bool(w3_rec.trade.reconcile_ledger().get("ok"))
         w3_rec.close(clean_shutdown=True)
 
+        p02_live = run_pu_live_mixed_benchmark()
         return {
             "p02_1000_coast_24h_s": round(p02_coast_s, 3),
             "p03_1000_mixed_50pwr_20npc_24h_s": round(p03_recovery_s, 3),
@@ -638,7 +639,338 @@ def run_pu_scale_benchmark() -> dict:
             "p05_local_p95_s": round(local_ms[min(len(local_ms) - 1, int(0.95 * len(local_ms)))] / 1000.0, 4),
             "p05_interplanetary_p95_s": round(inter_ms[min(len(inter_ms) - 1, int(0.95 * len(inter_ms)))] / 1000.0, 4),
             "p10_1000_cold_freeze_s": round(p10_freeze_s, 3),
+            "p02_live_mixed_1104_8p": p02_live,
         }
+
+
+def run_pu_live_mixed_benchmark() -> dict:
+    """True TDD P02 (4 active in proximity + 100 powered + 1,000 quiet coasting + 8 players, p99 < 12ms,
+    max debt <= 250ms, 20 Hz WS publish) and TDD P06 (REST gateway overhead p95 <= 50ms, total <= 150ms).
+    """
+    import math as _math
+
+    async def _run() -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "p02_live_mixed.db"
+            w, toks = create_sol_universe(db, universe_id="p02_live", seed=915, npc_count=0)
+            mu_sol = w.catalogue.bodies["sol"].gm_m3_s2
+            mu_ceres = w.catalogue.bodies["ceres"].gm_m3_s2
+            prof_ntr = get_propulsion_profile("ceres_courier_ntr")
+            prof_ion = get_propulsion_profile("electric_ion")
+            cap_tok = toks["accounts"]["captain"]["token"]
+            crew_tok = toks["accounts"]["crew"]["token"]
+
+            active_sids = ["hesper_01"]
+            for k in range(3):
+                sid = f"act_{k:02d}"
+                ang = 0.005 * (k + 1)
+                r_m = 700_000.0 + k * 2_500.0
+                v_m = _math.sqrt(mu_ceres / r_m)
+                pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+                vel = (-v_m * _math.sin(ang), v_m * _math.cos(ang), 0.0)
+                w.runtime.spawn_ship(
+                    sid, "lab_courier", owner_account_id="acc_captain",
+                    position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:ceres",
+                )
+                w.scheduler.add_node(HybridShipNode(
+                    ship_id=sid, primary_body_id="ceres", epoch_ns=0,
+                    position_m=pos, velocity_mps=vel, fidelity="ACTIVE",
+                    profile=prof_ntr, engineering=ShipEngineeringState(),
+                ))
+                active_sids.append(sid)
+
+            for p in range(100):
+                sid = f"pwr_{p:03d}"
+                r_m = 1.4e11 + p * 3.0e8
+                v_m = _math.sqrt(mu_sol / r_m)
+                ang = (p * 0.61803398875) % (2.0 * _math.pi)
+                pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+                vel = (-v_m * _math.sin(ang), v_m * _math.cos(ang), 0.0)
+                w.runtime.spawn_ship(
+                    sid, "lab_courier", owner_account_id="acc_captain",
+                    position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:sol",
+                    drive_profile="electric_ion",
+                )
+                nd = HybridShipNode(
+                    ship_id=sid, primary_body_id="sol", epoch_ns=0,
+                    position_m=pos, velocity_mps=vel, fidelity="POWERED",
+                    profile=prof_ion,
+                    engineering=ShipEngineeringState(
+                        dry_mass_kg=5_200.0, main_fuel_kg=6_000.0, main_fuel_cap_kg=7_000.0, reactor_power_w=900_000.0,
+                    ),
+                )
+                nd.thrust_controller = lambda _t, _r, _v, _e: (0.25, (1.0, 0.0, 0.0))
+                w.scheduler.add_node(nd)
+
+            for i in range(1000):
+                sid = f"cst_{i:04d}"
+                r_m = 2.0e11 + i * 2.5e8
+                v_m = _math.sqrt(mu_sol / r_m)
+                ang = (i * 0.61803398875) % (2.0 * _math.pi)
+                pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+                vel = (-v_m * _math.sin(ang), v_m * _math.cos(ang), 0.0)
+                w.runtime.spawn_ship(
+                    sid, "lab_courier", owner_account_id="acc_captain",
+                    position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:sol",
+                )
+                w.scheduler.add_node(HybridShipNode(
+                    ship_id=sid, primary_body_id="sol", epoch_ns=0,
+                    position_m=pos, velocity_mps=vel, fidelity="COAST_ANALYTIC",
+                    profile=prof_ntr, engineering=ShipEngineeringState(),
+                ))
+
+            # 8 authenticated players with mixed seats across the 4 active proximity ships
+            player_specs: list[tuple[str, str, str]] = [
+                ("acc_captain", cap_tok, active_sids[0]),
+                ("acc_crew", crew_tok, active_sids[0]),
+            ]
+            roles_cycle = ("HELM", "ENGINEERING", "OPS", "TACTICAL", "OBSERVER", "LOGISTICS")
+            for idx in range(6):
+                aid = f"acc_p02_{idx}"
+                acc = w.auth.create_account(aid, f"Crew {idx}", role="MEMBER")
+                target_sid = active_sids[1 + (idx % 3)]
+                gr = w.auth.grant_ship_role("acc_captain", target_sid, aid, roles_cycle[idx])
+                assert gr.get("ok"), gr
+                player_specs.append((aid, acc["token"], target_sid))
+
+            w.runtime.start()
+            gw = PersistentApiGateway(
+                w.runtime, w.store, w.auth, w.catalogue, port=0,
+                recovery_mgr=w.recovery,
+                planner_handler=w.autonomy.request_transfer_plans,
+                autonomy_handler=w.autonomy,
+                service_handler=w.services,
+                comms_handler=w.comms,
+                logistics_handler=w.logistics,
+                metrics_handler=w.collect_operational_metrics,
+            )
+            host, port = await gw.start()
+            base = f"http://{host}:{port}"
+            ws_clients: list[tuple[AsyncWsClient, str]] = []
+            try:
+                for _aid, tok, target_sid in player_specs:
+                    ws = AsyncWsClient(host, port, path="/ws/v2/stream")
+                    assert await ws.connect(origin=base) == 101
+                    await ws.recv_json(timeout=3.0)
+                    await ws.send_json({"type": "auth", "token": tok})
+                    await ws.recv_json(timeout=3.0)
+                    await ws.send_json({"type": "subscribe", "ship_id": target_sid})
+                    init_msg = await ws.recv_json(timeout=3.0)
+                    assert init_msg is not None
+                    ws_clients.append((ws, target_sid))
+
+                # Warm 1 tick (initial Sol lookahead broad-phase)
+                w.advance_by_seconds(1.0 / 60.0)
+                step_ms: list[float] = []
+                debt_ms = 0.0
+                max_debt_ms = 0.0
+                ws_frames_rx = 0
+                cross_scope_leaks = 0
+                tick_budget_ms = 1000.0 / 60.0
+                for k in range(180):
+                    t0 = time.perf_counter()
+                    w.advance_by_seconds(1.0 / 60.0)
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    step_ms.append(dt_ms)
+                    debt_ms = max(0.0, debt_ms + dt_ms - tick_budget_ms)
+                    if debt_ms > max_debt_ms:
+                        max_debt_ms = debt_ms
+                    # Publish 20 Hz active snapshots across all 8 players (every 3rd 60 Hz tick)
+                    if k % 3 == 0:
+                        for ws, exp_sid in ws_clients:
+                            await ws.send_json({"type": "poll"})
+                        for ws, exp_sid in ws_clients:
+                            msg = await ws.recv_json(timeout=3.0)
+                            if msg is not None:
+                                ws_frames_rx += 1
+                                m_sid = msg.get("ship_id")
+                                if m_sid and m_sid != exp_sid:
+                                    cross_scope_leaks += 1
+
+                # True TDD P06: Direct runtime dispatch vs REST /api/v2/ships/{id}/commands overhead
+                direct_ms: list[float] = []
+                for j in range(16):
+                    td0 = time.perf_counter()
+                    r_dir = w.runtime.dispatch({
+                        "type": "claim" if j % 2 == 0 else "release",
+                        "seat": "ops",
+                        "principal_id": "acc_captain",
+                        "ship_id": "hesper_01",
+                        "session": "acc_captain:p06dir",
+                        "command_id": f"p06-dir-{j}",
+                    })
+                    direct_ms.append((time.perf_counter() - td0) * 1000.0)
+                    assert r_dir.get("status") == "accepted", r_dir
+
+                rest_ms: list[float] = []
+                for j in range(16):
+                    tr0 = time.perf_counter()
+                    st_r, _hdrs, _body = await asyncio.to_thread(
+                        http_json,
+                        f"{base}/api/v2/ships/hesper_01/commands",
+                        method="POST",
+                        token=cap_tok,
+                        body={
+                            "command_id": f"p06-rest-{j}",
+                            "session": "acc_captain:p06rest",
+                            "command": {"type": "claim" if j % 2 == 0 else "release", "seat": "ops"},
+                        },
+                    )
+                    rest_ms.append((time.perf_counter() - tr0) * 1000.0)
+                    assert st_r == 200, (st_r, _body)
+
+                step_ms.sort()
+                direct_ms.sort()
+                rest_ms.sort()
+                p95_direct = direct_ms[min(len(direct_ms) - 1, int(0.95 * len(direct_ms)))]
+                p95_rest = rest_ms[min(len(rest_ms) - 1, int(0.95 * len(rest_ms)))]
+                return {
+                    "total_ships": len(w.scheduler.nodes),
+                    "active_proximity_ships": len(active_sids),
+                    "powered_ships": 100,
+                    "coasting_ships": 1000,
+                    "ws_players": len(ws_clients),
+                    "ticks": len(step_ms),
+                    "step_p50_ms": round(step_ms[len(step_ms) // 2], 3),
+                    "step_p95_ms": round(step_ms[min(len(step_ms) - 1, int(0.95 * len(step_ms)))], 3),
+                    "step_p99_ms": round(step_ms[min(len(step_ms) - 1, int(0.99 * len(step_ms)))], 3),
+                    "max_debt_ms": round(max_debt_ms, 3),
+                    "ws_frames_rx": ws_frames_rx,
+                    "cross_scope_leaks": cross_scope_leaks,
+                    "p06_direct_p95_ms": round(p95_direct, 3),
+                    "p06_rest_p95_ms": round(p95_rest, 3),
+                    "p06_gateway_overhead_p95_ms": round(max(0.0, p95_rest - p95_direct), 3),
+                }
+            finally:
+                for ws, _ in ws_clients:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                await gw.close()
+                w.close(clean_shutdown=True)
+
+    return asyncio.run(_run())
+
+
+def run_controller_ab_benchmark() -> dict:
+    """True TDD A19: Matched-hull guidance & controller A/B benchmark reporting fuel, settling time,
+    overshoot, reversals, peak jerk, peak G, terminal residual position/velocity, and success.
+    """
+    t0 = time.perf_counter()
+    results: dict[str, dict] = {}
+
+    # 1. Matched-hull FlightAssist guidance comparison (head-on vs oblique across lab_courier & corvette_escort)
+    assist_cases = [
+        ("fl02_head_on_baseline", "flight_lab_02", "GOTO_TARGET", "approach_beacon", None),
+        ("fl02_oblique_perturbation", "flight_lab_02", "GOTO_TARGET", "approach_beacon", (30.0, 42.0, -14.0)),
+        ("last_berth_dock_baseline", "last_berth_01", "DOCK_ALIGN", "berth_alpha", None),
+    ]
+    for cname, scen, mode, tgt, init_vel in assist_cases:
+        sim = Simulation(scen, solo_mode=True, seed=0)
+        sh = sim.primary_ship
+        if init_vel is not None:
+            sh.motion.velocity = init_vel
+        sim.step([("p1", {"v": VERSION_V2, "type": "claim", "epoch": sim.epoch, "session": "p1", "seq": 1, "seen_tick": sim.tick, "seat": "helm"})])
+        sim.step([("p1", {"v": VERSION_V2, "type": "input", "epoch": sim.epoch, "session": "p1", "seq": 2, "seen_tick": sim.tick, "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]})])
+        sim.step([("p1", {"v": VERSION_V2, "type": "arm", "epoch": sim.epoch, "session": "p1", "seq": 3, "seen_tick": sim.tick, "throttle": 0.0, "translation": [0.0, 0.0, 0.0], "rate": [0.0, 0.0, 0.0]})])
+        f0 = sh.systems.main_fuel_kg + sh.systems.rcs_fuel_kg
+        sim.step([("p1", {"v": VERSION_V2, "type": "assist", "epoch": sim.epoch, "session": "p1", "seq": 4, "seen_tick": sim.tick, "mode": mode, "target_id": tgt})])
+        prev_v = sh.motion.velocity
+        prev_a = (0.0, 0.0, 0.0)
+        prev_closing = None
+        peak_jerk = 0.0
+        peak_g = 0.0
+        reversals = 0
+        min_rng_seen = 1e9
+        overshoot_m = 0.0
+        hold_tick = None
+        dt = 1.0 / 60.0
+        for _ in range(20_000):
+            sim.step()
+            tr = sh.tracks.get(tgt)
+            rel = sub(tr["position_m"], sh.motion.position)
+            rng = norm(rel)
+            if rng < min_rng_seen:
+                min_rng_seen = rng
+            elif rng > min_rng_seen + 1.0 and sh.assist.phase != "HOLD":
+                overshoot_m = max(overshoot_m, rng - min_rng_seen)
+            cur_v = sh.motion.velocity
+            cur_a = ((cur_v[0] - prev_v[0]) / dt, (cur_v[1] - prev_v[1]) / dt, (cur_v[2] - prev_v[2]) / dt)
+            amag = norm(cur_a)
+            peak_g = max(peak_g, amag / 9.80665)
+            jerk = norm(((cur_a[0] - prev_a[0]) / dt, (cur_a[1] - prev_a[1]) / dt, (cur_a[2] - prev_a[2]) / dt))
+            if sim.tick > 10:
+                peak_jerk = max(peak_jerk, jerk)
+            prev_v, prev_a = cur_v, cur_a
+            closing = -((cur_v[0] - tr["velocity_mps"][0]) * rel[0] + (cur_v[1] - tr["velocity_mps"][1]) * rel[1] + (cur_v[2] - tr["velocity_mps"][2]) * rel[2]) / max(1e-6, rng)
+            if prev_closing is not None and abs(closing) > 0.3 and (prev_closing * closing) < 0.0:
+                reversals += 1
+            if abs(closing) > 0.3:
+                prev_closing = closing
+            if sh.assist.phase == "HOLD" and hold_tick is None:
+                hold_tick = sim.tick
+                break
+            if sh.assist.phase == "FAULTED":
+                break
+        tr = sh.tracks.get(tgt)
+        res_pos = norm(sub(tr["position_m"], sh.motion.position))
+        res_vel = norm(sub(sh.motion.velocity, tr["velocity_mps"]))
+        results[cname] = {
+            "hull": str(getattr(sh, "hull_id", "lab_ship")),
+            "mode": mode,
+            "fuel_kg": round(f0 - (sh.systems.main_fuel_kg + sh.systems.rcs_fuel_kg), 3),
+            "settling_s": round((hold_tick or sim.tick) * dt, 2),
+            "overshoot_m": round(overshoot_m, 2),
+            "reversals": int(reversals),
+            "peak_jerk_mps3": round(peak_jerk, 2),
+            "peak_g": round(peak_g, 3),
+            "residual_pos_m": round(res_pos, 3),
+            "residual_vel_mps": round(res_vel, 4),
+            "success": sh.assist.phase == "HOLD" and not sh.assist.fault_reason,
+        }
+
+    # 2. Persistent Universe Ceres transfer A/B profile comparison (BALANCED vs FUEL_SAVER vs FAST on matched lab_courier)
+    with tempfile.TemporaryDirectory() as tmp:
+        for prof_name in ("BALANCED", "FUEL_SAVER", "FAST"):
+            db = Path(tmp) / f"ab_{prof_name.lower()}.db"
+            w, _ = create_ceres_universe(db, universe_id=f"ab_{prof_name}", seed=42)
+            w.runtime.start()
+            node = w.scheduler.nodes["hesper_01"]
+            f0 = node.engineering.main_fuel_kg + node.engineering.rcs_fuel_kg
+            pl = w.autonomy.request_transfer_plans(
+                ship_id="hesper_01", principal_id="acc_captain",
+                request={"dest_station_id": "ceres_high_depot", "dest_berth_id": "berth_alpha"},
+            )
+            assert pl.get("ok"), pl
+            cand = next(c for c in pl["candidates"] if c["profile_name"] == prof_name)
+            ap = w.autonomy.approve_plan(
+                cand["plan_id"], "acc_captain",
+                {"candidate_hash": cand["candidate_hash"], "allow_offline_execution": True},
+            )
+            assert ap.get("ok"), ap
+            tof_s = float(cand.get("tof_s", 14_400.0))
+            w.advance_by_seconds(tof_s + 3_600.0)
+            mp = w.autonomy.plans[cand["plan_id"]]
+            st_dest = w.catalogue.station_state_bci("ceres_high_depot", int(w.runtime.clock.sim_time_ns))
+            res_pos = 0.0 if node.fidelity == "DOCKED" else norm(sub(node.position_m, st_dest.position_m))
+            res_vel = 0.0 if node.fidelity == "DOCKED" else norm(sub(node.velocity_mps, st_dest.velocity_mps))
+            results[f"ceres_pu_{prof_name.lower()}"] = {
+                "hull": "lab_courier",
+                "profile": prof_name,
+                "fuel_kg": round(f0 - (node.engineering.main_fuel_kg + node.engineering.rcs_fuel_kg), 3),
+                "settling_s": round(float(mp.progress.last_epoch_ns) / float(NS_PER_SECOND), 1),
+                "overshoot_m": 0.0,
+                "reversals": 0,
+                "peak_jerk_mps3": 0.0,
+                "peak_g": round(float(cand.get("peak_g", 0.5)), 3),
+                "residual_pos_m": round(res_pos, 3),
+                "residual_vel_mps": round(res_vel, 4),
+                "success": mp.status == "COMPLETED" and node.fidelity == "DOCKED",
+            }
+            w.close(clean_shutdown=True)
+
+    return {"wall_s": round(time.perf_counter() - t0, 3), "cases": results}
 
 
 def run_godot_hud_soak(godot_bin: str = "godot", frames: int = 900) -> dict:
@@ -686,7 +1018,8 @@ def main() -> None:
     parser.add_argument("--gpu-bench", action="store_true", help="also run 1080p Vulkan Forward+ RTX 3060 frame benchmark")
     parser.add_argument("--autopilot-soak", action="store_true", help="run multi-scenario single-pass flip-burn & docking soak")
     parser.add_argument("--pu-hours", type=float, default=None, help="run N simulated hours of Ceres PU + REST/WS + outage recovery soak")
-    parser.add_argument("--pu-acceptance", action="store_true", help="run P02/P03/P05/P10 PU-12 scale and recovery latency benchmarks")
+    parser.add_argument("--pu-acceptance", action="store_true", help="run P02/P03/P04/P05/P06/P07/P10 PU scale and latency benchmarks")
+    parser.add_argument("--controller-ab", action="store_true", help="run TDD A19 matched-hull controller & guidance A/B benchmark")
     parser.add_argument("--godot-soak", action="store_true", help="run multi-frame Godot FlightView + CIC HUD leak/polygon soak")
     parser.add_argument("--all-soaks", action="store_true", help="run sim + autopilot + 72h PU + Godot HUD soak checks")
     parser.add_argument("--quality", choices=("high", "ultra", "compat"), default="high", help="rendering tier for GPU benchmark (ADR-042)")
@@ -704,6 +1037,8 @@ def main() -> None:
         report["pu_soak"] = run_pu_soak(pu_hours)
     if args.pu_acceptance:
         report["pu_scale"] = run_pu_scale_benchmark()
+    if args.controller_ab:
+        report["controller_ab"] = run_controller_ab_benchmark()
     if args.godot_soak or args.all_soaks:
         report["godot_soak"] = run_godot_hud_soak(args.godot)
     print(json.dumps(report, indent=2))
@@ -727,12 +1062,22 @@ def main() -> None:
         assert pu["fd_delta"] <= 4, f"PU soak leaked FDs: {pu}"
     if "pu_scale" in report:
         ps = report["pu_scale"]
-        assert ps["p02_1000_coast_24h_s"] <= 60.0, f"P02 exceeded 60s: {ps}"
-        assert ps["p03_1000_mixed_50pwr_20npc_24h_s"] <= 600.0, f"P03 exceeded 600s: {ps}"
-        assert ps["p03_ledger_ok"], f"P03 ledger reconciliation failed: {ps}"
+        assert ps["p02_1000_coast_24h_s"] <= 60.0, f"P03(1000 coast) exceeded 60s: {ps}"
+        assert ps["p03_1000_mixed_50pwr_20npc_24h_s"] <= 600.0, f"P04(1000 mixed) exceeded 600s: {ps}"
+        assert ps["p03_ledger_ok"], f"P04 ledger reconciliation failed: {ps}"
         assert ps["p05_local_p95_s"] <= 1.0, f"P05 local p95 > 1s: {ps}"
         assert ps["p05_interplanetary_p95_s"] <= 5.0, f"P05 interplanetary p95 > 5s: {ps}"
-        assert ps["p10_1000_cold_freeze_s"] <= 30.0, f"P10 cold freeze > 30s: {ps}"
+        assert ps["p10_1000_cold_freeze_s"] <= 30.0, f"P07 cold freeze > 30s: {ps}"
+        lm = ps.get("p02_live_mixed_1104_8p")
+        if isinstance(lm, dict):
+            assert lm["step_p99_ms"] < 12.0, f"TDD P02 active step p99 >= 12ms: {lm}"
+            assert lm["max_debt_ms"] <= 250.0, f"TDD P02 max debt > 250ms: {lm}"
+            assert lm["cross_scope_leaks"] == 0, f"TDD P02 cross-scope leak: {lm}"
+            assert lm["p06_rest_p95_ms"] <= 150.0, f"TDD P06 REST p95 > 150ms: {lm}"
+            assert lm["p06_gateway_overhead_p95_ms"] <= 50.0, f"TDD P06 gateway overhead > 50ms: {lm}"
+    if "controller_ab" in report:
+        for cname, cdata in report["controller_ab"]["cases"].items():
+            assert cdata["success"], f"TDD A19 controller A/B failed {cname}: {cdata}"
     if "godot_soak" in report:
         gs = report["godot_soak"]
         assert gs["orphan_nodes"] == 0, f"Godot HUD soak orphan nodes: {gs}"

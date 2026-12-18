@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from urllib.request import Request, urlopen
 import zipfile
 
 from flight_lab.shipos_cli import ShipOSClient
@@ -24,8 +26,10 @@ EXCLUDE_EXTS = {".pyc", ".pyo", ".jsonl"}
 
 
 def _iter_dist_files():
-    for top_dir in ("flight_lab", "cockpit"):
+    for top_dir in ("flight_lab", "cockpit", "web_cockpit"):
         base = ROOT / top_dir
+        if not base.exists():
+            continue
         for path in sorted(base.rglob("*")):
             if path.is_dir():
                 continue
@@ -33,7 +37,16 @@ def _iter_dist_files():
             if any(part in EXCLUDE_DIRS for part in rel.parts) or path.suffix in EXCLUDE_EXTS:
                 continue
             yield path, rel.as_posix()
-    for doc in ("VERSION", "README.md", "UAT_PLAYBOOK.md"):
+    for doc in (
+        "VERSION",
+        "README.md",
+        "UAT_PLAYBOOK.md",
+        "docs/openapi_v1.json",
+        "docs/asyncapi_v1.json",
+        "docs/openapi_v2.json",
+        "docs/asyncapi_v2.json",
+        "docs/persistent/PU_OPERATIONS_RUNBOOK.md",
+    ):
         p = ROOT / doc
         if p.exists():
             yield p, doc
@@ -49,12 +62,20 @@ def _launch_scripts(version_str: str) -> dict[str, tuple[str, int]]:
             f"#!/usr/bin/env bash\nset -euo pipefail\ncd \"$(dirname \"$0\")\"\nexec python3 -m flight_lab.dedicated \"$@\"\n",
             0o755,
         ),
+        "run_universe_server.sh": (
+            f"#!/usr/bin/env bash\nset -euo pipefail\ncd \"$(dirname \"$0\")\"\nexec python3 -m flight_lab.universe_cli serve \"$@\"\n",
+            0o755,
+        ),
         "run_client.bat": (
             "@echo off\r\ncd /d \"%~dp0\"\r\nset GODOT_BIN=%GODOT%\r\nif \"%GODOT_BIN%\"==\"\" set GODOT_BIN=godot\r\n%GODOT_BIN% --path cockpit --single-window --rendering-driver vulkan %*\r\n",
             0o644,
         ),
         "run_dedicated_server.bat": (
             "@echo off\r\ncd /d \"%~dp0\"\r\npython -m flight_lab.dedicated %*\r\n",
+            0o644,
+        ),
+        "run_universe_server.bat": (
+            "@echo off\r\ncd /d \"%~dp0\"\r\npython -m flight_lab.universe_cli serve %*\r\n",
             0o644,
         ),
     }
@@ -156,7 +177,76 @@ def verify_clean_room(linux_tar_path: str) -> dict:
             if proc.stderr:
                 proc.stderr.close()
             assert rc in (0, -15), f"Unexpected server exit code {rc}"
-    return {"clean_room_verified": True, "version": version, "wire_version": VERSION_V3}
+
+        # Also clean-room verify Persistent Universe Sol server + bundled Web Cockpit + operational metrics!
+        pu_db = Path(tmp) / "clean_sol.db"
+        pu_tokens = Path(tmp) / "clean_tokens.json"
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        subprocess.run(
+            [
+                sys.executable, "-m", "flight_lab.universe_cli", "create",
+                "--db", str(pu_db), "--universe-id", "clean_sol",
+                "--catalogue", "sol", "--out-tokens", str(pu_tokens),
+            ],
+            cwd=bundle_dir, env=clean_env, capture_output=True, text=True, check=True, timeout=30,
+        )
+        tok_doc = json.loads(pu_tokens.read_text(encoding="utf-8"))
+        adm_tok = tok_doc["accounts"]["admin"]["token"]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            pu_port = int(s.getsockname()[1])
+        pu_proc = subprocess.Popen(
+            [
+                "bash", str(bundle_dir / "run_universe_server.sh"),
+                "--db", str(pu_db), "--universe-id", "clean_sol", "--port", str(pu_port), "--rate", "1",
+            ],
+            cwd=bundle_dir, env=clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        pu_npc_ships = 0
+        try:
+            pu_base = f"http://127.0.0.1:{pu_port}"
+            deadline = time.monotonic() + 15.0
+            ready_ok = False
+            while time.monotonic() < deadline:
+                try:
+                    with urlopen(f"{pu_base}/ready", timeout=1.5) as resp:
+                        if resp.status == 200 and json.loads(resp.read().decode("utf-8")).get("ready"):
+                            ready_ok = True
+                            break
+                except Exception:
+                    time.sleep(0.05)
+            assert ready_ok, "Clean-room Persistent Universe server did not become READY"
+            with urlopen(f"{pu_base}/universe", timeout=3.0) as resp:
+                html_txt = resp.read().decode("utf-8")
+                assert resp.status == 200 and "PERSISTENT UNIVERSE" in html_txt.upper()
+            req_m = Request(f"{pu_base}/api/v2/admin/metrics", headers={"Authorization": f"Bearer {adm_tok}"})
+            with urlopen(req_m, timeout=3.0) as resp:
+                metrics = json.loads(resp.read().decode("utf-8"))
+                assert resp.status == 200 and metrics["ledger"]["ok"], metrics
+                assert metrics["alerts"] == [], metrics
+                pu_npc_ships = int(metrics["logistics"]["total_npc_vessels"])
+                assert pu_npc_ships >= 100, metrics
+        finally:
+            pu_proc.terminate()
+            pu_rc = pu_proc.wait(timeout=8.0)
+            if pu_proc.stdout:
+                pu_proc.stdout.close()
+            if pu_proc.stderr:
+                pu_proc.stderr.close()
+            assert pu_rc in (0, -15), f"Unexpected PU server exit code {pu_rc}"
+        st_post = subprocess.run(
+            [sys.executable, "-m", "flight_lab.universe_cli", "status", "--db", str(pu_db), "--universe-id", "clean_sol"],
+            cwd=bundle_dir, env=clean_env, capture_output=True, text=True, check=True, timeout=15,
+        )
+        assert json.loads(st_post.stdout)["lifecycle"] == "READY"
+    return {
+        "clean_room_verified": True,
+        "version": version,
+        "wire_version": VERSION_V3,
+        "pu_clean_room_verified": True,
+        "pu_web_universe_ok": True,
+        "pu_npc_ships": pu_npc_ships,
+    }
 
 
 def main() -> None:
