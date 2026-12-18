@@ -239,6 +239,7 @@ class ScopedReplicationChannel:
         self._last_revision: int | None = None
         self._last_frame_id: str | None = None
         self._last_frame_revision: int | None = None
+        self._delta_seq: int = 0
         self.dropped_telemetry_count = 0
 
     def enqueue_reliable(self, frame: dict[str, Any]) -> None:
@@ -269,6 +270,7 @@ class ScopedReplicationChannel:
                 resync_reason = "revision_rewind"
 
         if need_keyframe:
+            self._delta_seq = 0
             frame = {
                 "v": WIRE_V4,
                 "type": "keyframe",
@@ -282,7 +284,35 @@ class ScopedReplicationChannel:
                 "state": deepcopy(snapshot),
             }
         else:
-            changes, removals = compute_sparse_diff(self._last_sent or {}, snapshot)
+            self._delta_seq += 1
+            prev_snap = self._last_sent or {}
+            changes, removals = compute_sparse_diff(prev_snap, snapshot)
+            # Throttle strategic orbital/summary blocks to 4 Hz on 20 Hz streams unless events/plans/dock/comms changed.
+            if (self._delta_seq % 5) != 0 and prev_snap:
+                prev_orb = prev_snap.get("orbital_state") if isinstance(prev_snap.get("orbital_state"), dict) else {}
+                cur_orb = snapshot.get("orbital_state") if isinstance(snapshot.get("orbital_state"), dict) else {}
+                major_change = (
+                    prev_snap.get("event_seq") != snapshot.get("event_seq")
+                    or prev_snap.get("active_plan") != snapshot.get("active_plan")
+                    or prev_orb.get("docked_station_id") != cur_orb.get("docked_station_id")
+                    or prev_orb.get("fidelity") != cur_orb.get("fidelity")
+                )
+                if not major_change:
+                    for low_freq_k in ("absence_summary", "station_poses", "comms_summary"):
+                        if low_freq_k in changes and low_freq_k in prev_snap:
+                            if low_freq_k == "comms_summary":
+                                pc = prev_snap.get("comms_summary") or {}
+                                cc = snapshot.get("comms_summary") or {}
+                                if (
+                                    isinstance(pc, dict)
+                                    and isinstance(cc, dict)
+                                    and (
+                                        pc.get("in_transit_count") != cc.get("in_transit_count")
+                                        or pc.get("delivered_count") != cc.get("delivered_count")
+                                    )
+                                ):
+                                    continue
+                            changes.pop(low_freq_k, None)
             frame = {
                 "v": WIRE_V4,
                 "type": "delta",
@@ -302,6 +332,7 @@ class ScopedReplicationChannel:
             self.dropped_telemetry_count += 1
             # When coalescing over an unsent delta, promote to keyframe so client never sees a base_revision gap!
             if frame["type"] == "delta":
+                self._delta_seq = 0
                 frame = {
                     "v": WIRE_V4,
                     "type": "keyframe",
@@ -315,7 +346,15 @@ class ScopedReplicationChannel:
                     "state": deepcopy(snapshot),
                 }
         self._pending_telemetry = fit_v4_frame_budget(frame)
-        self._last_sent = deepcopy(snapshot)
+        if frame["type"] == "keyframe":
+            self._last_sent = deepcopy(snapshot)
+        else:
+            next_sent = deepcopy(self._last_sent or {})
+            for rk in frame.get("removals", ()):
+                next_sent.pop(rk, None)
+            for ck, cv in (frame.get("changes") or {}).items():
+                next_sent[ck] = deepcopy(cv)
+            self._last_sent = next_sent
         self._last_revision = rev
         self._last_frame_id = fid
         self._last_frame_revision = frev

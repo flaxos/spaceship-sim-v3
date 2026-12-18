@@ -728,6 +728,7 @@ func _emit_combined_snapshot() -> void:
 		"lifecycle": str(latest_ready.get("lifecycle", latest_raw_state.get("lifecycle", "UNKNOWN"))),
 		"ready": bool(latest_ready.get("ready", false)),
 		"rate_num": rate_num,
+		"rate_den": int((rate_obj as Dictionary).get("den", clk.get("rate_den", 1))) if rate_obj is Dictionary else int(clk.get("rate_den", 1)),
 		"paused": bool(clk.get("paused", false)) or rate_num == 0,
 		"ship_id": str(latest_raw_state.get("ship_id", ship_id)),
 		"ship_visible": not latest_raw_state.is_empty(),
@@ -844,7 +845,7 @@ func build_flight_snapshot() -> Dictionary:
 	if not ref_st.is_empty() and not ref_berth_id.is_empty() and berth_pos is Array:
 		tracks[ref_berth_id] = {
 			"id": ref_berth_id,
-			"name": "%s · %s" % [str(ref_st.get("name", ref_st_id)), ref_berth_id],
+			"name": "%s · %s" % [str(ref_st.get("name", _humanize_id(ref_st_id))), _humanize_id(ref_berth_id)],
 			"kind": "berth",
 			"model_key": "belt_station",
 			"position_m": berth_pos,
@@ -888,7 +889,7 @@ func build_flight_snapshot() -> Dictionary:
 				continue
 			tracks[nsid] = {
 				"id": nsid,
-				"name": nsid.to_upper(),
+				"name": _humanize_id(nsid),
 				"kind": "ship",
 				"hull_id": str(nsd.get("hull_id", "lab_courier")),
 				"model_key": str(nsd.get("hull_id", "lab_courier")),
@@ -922,6 +923,14 @@ func build_flight_snapshot() -> Dictionary:
 	var rcs_fuel := float(eng.get("rcs_fuel_kg", latest_raw_state.get("rcs_fuel_kg", 0.0)))
 	var fid := str(orb.get("fidelity", latest_raw_state.get("fidelity", "DOCKED")))
 
+	var eff_tgt_id := la_target if not la_target.is_empty() else (sel_tgt if not sel_tgt.is_empty() else ref_st_id)
+	var eff_tgt_disp := _station_or_entity_display_name(eff_tgt_id, ref_st)
+	var ap_phase_disp := la_phase
+	if not la_active and ap_active and not armed_flag and ap is Dictionary:
+		var ap_st := str((ap as Dictionary).get("status", "")).to_upper()
+		var ap_prog_v: Variant = (ap as Dictionary).get("progress")
+		var ap_ph := str((ap_prog_v as Dictionary).get("phase", "")) if ap_prog_v is Dictionary else ""
+		ap_phase_disp = "HOLDING" if ap_st == "HOLDING" else (ap_ph if not ap_ph.is_empty() else ap_st)
 	return {
 		"v": 4,
 		"type": "snapshot",
@@ -958,10 +967,11 @@ func build_flight_snapshot() -> Dictionary:
 		"tracks": tracks,
 		"mode": "assist" if (la_active or (ap_active and not armed_flag)) else "manual",
 		"assist_mode": la_mode if la_active else ("ORBIT_PLAN" if (ap_active and not armed_flag) else "MANUAL"),
-		"assist_phase": la_phase,
+		"assist_phase": ap_phase_disp,
 		"assist_target": la_target,
 		"assist_target_id": la_target,
-		"target_id": la_target if not la_target.is_empty() else (sel_tgt if not sel_tgt.is_empty() else ref_st_id),
+		"target_id": eff_tgt_id,
+		"target_display_name": eff_tgt_disp,
 		"selected_target_id": sel_tgt,
 		"owner": owners.get("helm"),
 		"seat_owners": owners,
@@ -1105,7 +1115,7 @@ func compute_plans(dest_station_id: String = "", dest_berth_id: String = "", arr
 		false,
 		HTTPClient.METHOD_POST,
 		body,
-		"Solving %s N-body/Lambert routes to %s..." % [mode_up, target_station]
+		"Solving %s N-body/Lambert routes to %s..." % [mode_up, _station_or_entity_display_name(target_station, {})]
 	)
 
 
@@ -1135,7 +1145,7 @@ func send_comms(target_id: String, body_txt: String, kind: String = "HAIL") -> v
 		false,
 		HTTPClient.METHOD_POST,
 		payload,
-		"Transmitting light-delayed dispatch to %s..." % tgt
+		"Transmitting light-delayed dispatch to %s..." % _station_or_entity_display_name(tgt, {})
 	)
 
 
@@ -1773,16 +1783,68 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_start_poll_cycle()
 		else:
 			status_message.emit("Recovery commit failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+	elif kind == "clock":
+		if ok:
+			var clk_d: Variant = data.get("clock")
+			if clk_d is Dictionary:
+				latest_raw_state["clock"] = (clk_d as Dictionary).duplicate(true)
+				latest_universe["clock"] = (clk_d as Dictionary).duplicate(true)
+			if data.has("lifecycle"):
+				latest_ready["lifecycle"] = str(data.get("lifecycle"))
+				latest_raw_state["lifecycle"] = str(data.get("lifecycle"))
+			var r_lbl := "PAUSED (0x)"
+			if clk_d is Dictionary and not bool((clk_d as Dictionary).get("paused", false)):
+				var ro: Variant = (clk_d as Dictionary).get("rate", {})
+				var rn := int((ro as Dictionary).get("num", (clk_d as Dictionary).get("rate_num", 1))) if ro is Dictionary else int((clk_d as Dictionary).get("rate_num", 1))
+				r_lbl = "%dx" % rn
+			status_message.emit("Shared clock set to %s" % r_lbl, false)
+			_emit_combined_snapshot()
+			_start_poll_cycle()
+		else:
+			status_message.emit("Clock update failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
 	else:
 		if ok:
 			if kind == "action_abort" or kind == "action_cut":
 				latest_candidates = []
 				latest_trajectory = []
 				_traj_plan_id = ""
-			status_message.emit("%s: OK" % kind.to_upper(), false)
+			status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind == "contract_accept" or kind == "contract_cancel" or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:
-			status_message.emit("%s failed: %s" % [kind.to_upper(), str(data.get("reason", data.get("error", response_code)))], true)
+			status_message.emit("%s failed: %s" % [_humanize_id(kind), str(data.get("reason", data.get("error", response_code)))], true)
 	_drain_action_queue()
+
+
+static func _humanize_id(raw_id: String) -> String:
+	var s := raw_id.strip_edges()
+	if s.is_empty():
+		return ""
+	if s.to_lower().ends_with("_kg"):
+		s = s.substr(0, s.length() - 3)
+	var parts := s.replace("-", "_").split("_", false)
+	var out: Array[String] = []
+	for p in parts:
+		var ps := str(p)
+		var pl := ps.to_lower()
+		if pl in ["rcs", "pdc", "o2", "npc", "au", "l4", "l5", "sol", "hq"]:
+			out.push_back(ps.to_upper())
+		elif ps.is_valid_int():
+			out.push_back(ps)
+		else:
+			out.push_back(ps.substr(0, 1).to_upper() + ps.substr(1).to_lower())
+	return " ".join(out) if not out.is_empty() else s
+
+
+func _station_or_entity_display_name(entity_id: String, ref_st: Dictionary) -> String:
+	var eid := entity_id.strip_edges()
+	if eid.is_empty():
+		return ""
+	if eid == str(ref_st.get("station_id", "")) and not str(ref_st.get("name", "")).is_empty():
+		return str(ref_st.get("name"))
+	if catalogue_stations.has(eid) and catalogue_stations[eid] is Dictionary:
+		var nm := str((catalogue_stations[eid] as Dictionary).get("name", ""))
+		if not nm.is_empty():
+			return nm
+	return _humanize_id(eid)

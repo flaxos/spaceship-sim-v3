@@ -122,8 +122,8 @@ func _run() -> void:
 
 	# Double right-click locks camera behind ship looking straight through ship toward selected target
 	var lock_lbl: String = view.reset_orbit_camera_to_target(pose, snap)
-	if not view.orbit_target_locked or lock_lbl.find("CERES_HIGH_DEPOT") == -1:
-		_fail("Expected orbit_target_locked on CERES_HIGH_DEPOT, got locked=%s lbl=%s" % [view.orbit_target_locked, lock_lbl])
+	if not view.orbit_target_locked or lock_lbl.find("CERES HIGH DEPOT") == -1:
+		_fail("Expected orbit_target_locked on CERES HIGH DEPOT, got locked=%s lbl=%s" % [view.orbit_target_locked, lock_lbl])
 	view.show_flight(pose, snap, local_ui)
 	var tgt_dir := Vector3(350.0, 80.0, -200.0).normalized()
 	var cam_fwd := (-cam.global_transform.basis.z).normalized()

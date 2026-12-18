@@ -173,9 +173,9 @@ func _run_standalone_checks() -> void:
 	_check(hail_box["tgt"] == "mars_ares_hub" and hail_box["body"] == "GREETINGS MARS",
 		"HAIL TARGET emits comms_send_requested with active target and input message")
 
-	# Candidate metadata shows SOL_ICRF, n_revs, light delay & alternate stations
-	_check(op._cand_meta_lbl.visible and "INTERPLANETARY" in op._cand_meta_lbl.text and "mars_sync_yard" in op._cand_meta_lbl.text and "Revs 1" in op._cand_meta_lbl.text,
-		"Candidate route metadata displays INTERPLANETARY frame, multi-rev count & alternate stations")
+	# Candidate metadata shows frame, n_revs, light delay & human-readable alternate stations
+	_check(op._cand_meta_lbl.visible and "Interplanetary" in op._cand_meta_lbl.text and "Mars Sync Yard" in op._cand_meta_lbl.text and "Revs 1" in op._cand_meta_lbl.text,
+		"Candidate route metadata displays Interplanetary frame, multi-rev count & alternate stations")
 
 	await process_frame
 	var min_sz := op.get_combined_minimum_size()

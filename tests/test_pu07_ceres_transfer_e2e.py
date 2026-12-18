@@ -402,7 +402,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                         browser.errors.clear()
                         await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}")
                         await browser.text("#puPrincipalPill", "CAPTAIN")
-                        await browser.text("#puAbsenceHeadline", "HESPER_01")
+                        await browser.text("#puAbsenceHeadline", "HESPER 01")
                         await browser.text("#puStreamPill", "WS v4 LIVE")
                         alert_hidden = await browser.evaluate("Boolean(document.querySelector('#puAuthAlert').hidden)")
                         self.assertTrue(alert_hidden)
@@ -429,7 +429,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                         self.assertEqual(world.runtime.clock.rate_num, 4)
 
                         await browser.button("CLAIM HELM SEAT")
-                        await browser.text("#puSeatsRow", "HELM: acc_captain")
+                        await browser.text("#puSeatsRow", "HELM: Captain")
 
                         await browser.button("SAVE ORDERS")
                         await browser.text("#puAdminMsg", "Standing orders saved")

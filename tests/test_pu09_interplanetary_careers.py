@@ -518,8 +518,8 @@ class PU09InterplanetaryCareersTests(unittest.TestCase):
                             })()""")
                             await browser.text("#puCrossBodyNotice", "INTERPLANETARY")
                             await browser.button("COMPUTE TRANSFER PLANS")
-                            await browser.text("#puCandMeta", "SOL_ICRF")
-                            await browser.text("#puCandMeta", "mars_sync_yard")
+                            await browser.text("#puCandMeta", "Sol Inertial")
+                            await browser.text("#puCandMeta", "Syrtis Orbit Yard")
                             await browser.evaluate("""(() => {
                                 document.querySelector('#puCommsInput').value = 'CHROMIUM SOL HAIL';
                             })()""")

@@ -128,6 +128,112 @@ static func _frame_primary_body(frame_id: String) -> String:
 	return "ceres"
 
 
+static func _humanize_token(raw: String) -> String:
+	var s := raw.strip_edges()
+	if s.is_empty():
+		return ""
+	var low := s.to_lower()
+	if low.ends_with("_kg"):
+		s = s.substr(0, s.length() - 3)
+		low = s.to_lower()
+	for pref in ["wallet_player_", "wallet_", "acct_", "acc_"]:
+		if low.begins_with(pref) and s.length() > pref.length():
+			s = s.substr(pref.length())
+			low = s.to_lower()
+			break
+	match low:
+		"coast_numeric", "coast_analytic":
+			return "Coasting"
+		"powered":
+			return "Powered Burn"
+		"intra_soi":
+			return "Local Orbit"
+		"interplanetary":
+			return "Interplanetary"
+		"burn_1":
+			return "Departure Burn"
+		"burn_2":
+			return "Insertion Burn"
+		"final_approach":
+			return "Final Approach"
+		"in_progress":
+			return "In Progress"
+		"loss_replacement":
+			return "Loss Replacement"
+		"sol_icrf":
+			return "Sol Inertial"
+	var parts := s.replace("-", "_").split("_", false)
+	var out: Array[String] = []
+	for p in parts:
+		var ps := str(p)
+		var pl := ps.to_lower()
+		if pl in ["rcs", "pdc", "o2", "npc", "au", "l4", "l5", "sol", "hq", "soi"]:
+			out.push_back(ps.to_upper())
+		elif ps.is_valid_int():
+			out.push_back(ps)
+		else:
+			out.push_back(ps.substr(0, 1).to_upper() + ps.substr(1).to_lower())
+	return " ".join(out) if not out.is_empty() else s
+
+
+func _pretty_station(station_id: String) -> String:
+	var sid := station_id.strip_edges()
+	if sid.is_empty():
+		return ""
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var stations: Dictionary = cat.get("stations", {}) if cat.get("stations") is Dictionary else {}
+	if stations.has(sid) and stations[sid] is Dictionary:
+		var nm := str((stations[sid] as Dictionary).get("name", ""))
+		if not nm.is_empty():
+			return nm
+	return _humanize_token(sid)
+
+
+func _pretty_frame(frame_id: String) -> String:
+	var f := frame_id.strip_edges()
+	if f.is_empty():
+		return "Local Orbit"
+	if f.to_upper() == "SOL_ICRF":
+		return "Sol Inertial"
+	if f.begins_with("BCI:"):
+		var bid := f.substr(4)
+		var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+		var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+		var bname := str((bodies.get(bid, {}) as Dictionary).get("name", _humanize_token(bid))) if bodies.get(bid) is Dictionary else _humanize_token(bid)
+		return "%s Orbit (BCI:%s)" % [bname, bid]
+	return _humanize_token(f)
+
+
+static func _fmt_duration(sec_raw: float) -> String:
+	var s := maxf(0.0, sec_raw)
+	if s >= 172800.0:
+		return "%.1fd" % (s / 86400.0)
+	if s >= 3600.0:
+		var h := int(s / 3600.0)
+		var m := int(fmod(s, 3600.0) / 60.0)
+		return "%dh %02dm" % [h, m]
+	if s >= 60.0:
+		var m2 := int(s / 60.0)
+		var sc := int(round(fmod(s, 60.0)))
+		if sc >= 60:
+			m2 += 1
+			sc = 0
+		return "%dm %02ds" % [m2, sc]
+	return "%ds" % int(round(s))
+
+
+static func _fmt_eta_with_rate(eta_sim_s: float, eff_rate: float, is_paused: bool, plan_status: String) -> String:
+	var sim_txt := _fmt_duration(eta_sim_s)
+	if plan_status == "HOLDING":
+		return " · ETA Held (%s sim)" % sim_txt
+	if is_paused or eff_rate <= 0.0:
+		return " · ETA Paused (%s sim)" % sim_txt
+	if absf(eff_rate - 1.0) < 0.01:
+		return " · ETA %s" % sim_txt
+	var wall_txt := _fmt_duration(eta_sim_s / eff_rate)
+	return " · ETA %s real (%s sim @ %dx)" % [wall_txt, sim_txt, int(round(eff_rate))]
+
+
 static func _kepler_solve(mean_anom: float, ecc: float) -> float:
 	var m := fposmod(mean_anom, TAU)
 	if m > PI:
@@ -388,7 +494,7 @@ class CeresOrbitCanvas extends Control:
 				var spx: Vector2 = owner_panel._sol_map_px(ship_sol, center, radius_px)
 				draw_circle(spx, 5.0, Color(1.0, 1.0, 1.0))
 				draw_arc(spx, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
-				draw_string(font, spx + Vector2(10, -6), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.98, 1.0))
+				draw_string(font, spx + Vector2(10, -6), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.98, 1.0))
 			owner_panel._set_map_hit_targets(hit_list)
 			var sol_hint := "2D SOL · %.1fx · CLICK PLANET SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
 			var hov_lbl_s := str(owner_panel.get("_map_hover_label"))
@@ -513,7 +619,7 @@ class CeresOrbitCanvas extends Control:
 					draw_line(sp_pos, sp_pos + v_vec.normalized() * 30.0, Color(0.30, 0.88, 1.0), 2.2, true)
 			draw_circle(sp_pos, 5.5, Color(1.0, 1.0, 1.0))
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
-			draw_string(font, sp_pos + Vector2(12, -8), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
+			draw_string(font, sp_pos + Vector2(12, -8), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
 
 		owner_panel._set_map_hit_targets(hit_list)
 		var loc_hint := "2D LOCAL · %.1fx · CLICK STATION SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
@@ -579,7 +685,7 @@ func _ready() -> void:
 	_clock_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_clock_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	top_actions.add_child(_clock_lbl)
-	for r in [0, 1, 4, 8]:
+	for r in [0, 1, 4, 8, 16]:
 		var rv := int(r)
 		var rb := Button.new()
 		rb.text = "PAUSE" if rv == 0 else "%dx" % rv
@@ -734,7 +840,7 @@ func _ready() -> void:
 	phase_row.add_child(_map_recenter_btn)
 
 	_status_lbl = Label.new()
-	_status_lbl.text = "FRAME: SOL_ICRF · MODE: IDLE · AWAITING SERVER TELEMETRY"
+	_status_lbl.text = "FRAME: Sol Inertial · MODE: Idle · Awaiting server telemetry"
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
@@ -984,7 +1090,7 @@ func _ready() -> void:
 	_comm_opt.clip_text = true
 	_comm_opt.custom_minimum_size = Vector2(130, 0)
 	for cm_id in _comm_ids:
-		_comm_opt.add_item(cm_id.replace("_kg", "").replace("_", " ").to_upper())
+		_comm_opt.add_item(_humanize_token(cm_id))
 	mkt_row.add_child(_comm_opt)
 
 	_buy_spot_btn = Button.new()
@@ -1241,11 +1347,12 @@ func select_map_target(hit: Dictionary) -> String:
 			var pick_i := (cur_i + 1) % st_ids.size() if cur_i >= 0 else 0
 			var picked := str(st_ids[pick_i])
 			_select_station_and_berth(picked, "")
-			var body_lbl := str(hit.get("body_id", "")).to_upper()
+			var body_lbl := _humanize_token(str(hit.get("body_id", "")))
+			var st_disp := _pretty_station(picked)
 			if st_ids.size() > 1:
-				set_feedback("Map selected %s -> %s (%d/%d — click again to cycle)" % [body_lbl, picked.to_upper(), pick_i + 1, st_ids.size()], false)
+				set_feedback("Map selected %s -> %s (%d/%d — click again to cycle)" % [body_lbl, st_disp, pick_i + 1, st_ids.size()], false)
 			else:
-				set_feedback("Map selected %s -> %s" % [body_lbl, picked.to_upper()], false)
+				set_feedback("Map selected %s -> %s" % [body_lbl, st_disp], false)
 			return picked
 	return ""
 
@@ -1341,7 +1448,7 @@ func _rebuild_berth_options(preferred_berth: String = "") -> void:
 			if not bid.is_empty():
 				_berth_ids.push_back(bid)
 				if _berth_select != null:
-					_berth_select.add_item(bid)
+					_berth_select.add_item(_humanize_token(bid))
 	var chosen := preferred_berth.strip_edges()
 	if chosen.is_empty() and _dest_berth_id in _berth_ids:
 		chosen = _dest_berth_id
@@ -1458,25 +1565,25 @@ func _refresh_service_label() -> void:
 		var msg := ""
 		if not stk.is_empty():
 			msg = "DOCKED @ %s · Stock: Fuel %.0f kg · RCS %.0f kg · Parts %.0f" % [
-				dock_st.to_upper(),
+				_pretty_station(dock_st),
 				float(stk.get("main_fuel_kg", 0.0)),
 				float(stk.get("rcs_fuel_kg", 0.0)),
 				float(stk.get("repair_units", 0.0)),
 			]
 		else:
-			msg = "DOCKED AT %s · Finite depot stock ready" % dock_st.to_upper()
+			msg = "DOCKED @ %s · Finite depot stock ready" % _pretty_station(dock_st)
 		if not insp_sid.is_empty() and insp_sid != dock_st and not insp_stk.is_empty():
-			msg += "  |  DEST %s (%s): Fuel %.0f kg · RCS %.0f kg" % [
-				insp_sid.to_upper(),
-				_dest_berth_id,
+			msg += "  |  Dest: %s (%s) — Fuel %.0f kg · RCS %.0f kg" % [
+				_pretty_station(insp_sid),
+				_humanize_token(_dest_berth_id),
 				float(insp_stk.get("main_fuel_kg", 0.0)),
 				float(insp_stk.get("rcs_fuel_kg", 0.0)),
 			]
 		_dock_lbl.text = msg
 	elif not insp_sid.is_empty() and not insp_stk.is_empty():
 		_dock_lbl.text = "IN ORBIT · Selected %s (%s): Fuel %.0f kg · RCS %.0f kg · Parts %.0f (dock to transfer)" % [
-			insp_sid.to_upper(),
-			_dest_berth_id,
+			_pretty_station(insp_sid),
+			_humanize_token(_dest_berth_id),
 			float(insp_stk.get("main_fuel_kg", 0.0)),
 			float(insp_stk.get("rcs_fuel_kg", 0.0)),
 			float(insp_stk.get("repair_units", 0.0)),
@@ -1516,8 +1623,13 @@ func _refresh_trade_controls() -> void:
 				var st_s := str(cd.get("status", "OFFERED"))
 				var qty_k := float(cd.get("mass_kg", cd.get("quantity_kg", 0.0)))
 				var rew_c := float(cd.get("reward_cr", 0.0))
-				_contract_opt.add_item("[%s·%s] %s -> %s (%.0fkg / %.0f Cr)" % [
-					mkind, st_s, str(cd.get("source_station_id", "")), str(cd.get("dest_station_id", "")), qty_k, rew_c
+				_contract_opt.add_item("[%s · %s] %s -> %s (%.0f kg · %.0f Cr)" % [
+					_humanize_token(mkind).to_upper(),
+					_humanize_token(st_s).to_upper(),
+					_pretty_station(str(cd.get("source_station_id", ""))),
+					_pretty_station(str(cd.get("dest_station_id", ""))),
+					qty_k,
+					rew_c,
 				])
 		var keep_i := _contract_ids.find(prev_cid)
 		if keep_i >= 0:
@@ -1532,8 +1644,8 @@ func _refresh_trade_controls() -> void:
 		if x_var is Dictionary and str((x_var as Dictionary).get("status", "ACTIVE")) == "ACTIVE":
 			active_xfers += 1
 			var xd: Dictionary = x_var
-			xfer_txt = " · XFER %s %.1f/%.1fkg" % [
-				str(xd.get("commodity_id", "")).replace("_kg", ""),
+			xfer_txt = " · XFER %s %.1f/%.1f kg" % [
+				_humanize_token(str(xd.get("commodity_id", ""))),
 				float(xd.get("moved_minor", 0)) / 1000.0,
 				float(xd.get("target_minor", 0)) / 1000.0,
 			]
@@ -1687,6 +1799,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var secs := int(fmod(sim_s, 60.0))
 	var is_paused := bool(_state.get("paused", false))
 	var cur_rate := 0 if is_paused else int(_state.get("rate_num", 1))
+	var cur_den := maxi(1, int(_state.get("rate_den", 1)))
+	var eff_rate := 0.0 if is_paused else (float(cur_rate) / float(cur_den))
 	if _clock_lbl != null:
 		var rtxt := "PAUSED" if is_paused else "%dx" % cur_rate
 		_clock_lbl.text = "T+%dm %02ds · %s" % [mins, secs, rtxt]
@@ -1700,10 +1814,10 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var plan_status := str(abs_sum.get("plan_status", ap_dict.get("status", "IDLE"))).to_upper()
 	var plan_phase := str(abs_sum.get("plan_phase", ap_prog.get("phase", "IDLE"))).to_upper()
 	if not abs_sum.is_empty():
-		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [plan_status, plan_phase]
+		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [_humanize_token(plan_status).to_upper(), _humanize_token(plan_phase).to_upper()]
 		var eta_txt := ""
 		if abs_sum.get("eta_s") != null:
-			eta_txt = " · ETA %.0f min" % (float(abs_sum.get("eta_s", 0.0)) / 60.0)
+			eta_txt = _fmt_eta_with_rate(float(abs_sum.get("eta_s", 0.0)), eff_rate, is_paused, plan_status)
 		var rec_note := " · Outage recovery awaiting Host Admin commit" if (rec_needed and not is_admin) else ""
 		_absence_body.text = "Elapsed %.0fs · Impulse %.0f N·s · Fuel used %.1f kg · Remaining %.1f kg · Temp %.0f K%s · %s%s" % [
 			float(abs_sum.get("elapsed_s", 0.0)),
@@ -1712,7 +1826,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			float(abs_sum.get("main_fuel_kg", 0.0)),
 			float(abs_sum.get("temp_k", 300.0)),
 			eta_txt,
-			("DOCKED @ " + str(abs_sum.get("docked_station_id", ""))) if abs_sum.get("docked_station_id") else ("MODE: " + str(abs_sum.get("fidelity", "ACTIVE"))),
+			("Docked @ " + _pretty_station(str(abs_sum.get("docked_station_id", "")))) if abs_sum.get("docked_station_id") else ("Mode: " + _humanize_token(str(abs_sum.get("fidelity", "ACTIVE")))),
 			rec_note,
 		]
 		var evs: Array = abs_sum.get("events_since", [])
@@ -1721,14 +1835,14 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			var start_i := maxi(0, evs.size() - 3)
 			for k in range(evs.size() - 1, start_i - 1, -1):
 				var ev: Dictionary = evs[k]
-				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, str(ev.get("kind", ""))])
+				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, _humanize_token(str(ev.get("kind", "")))])
 			_events_lbl.text = "VOYAGE LOG: " + "  |  ".join(lines)
 	elif str(_state.get("principal_role", "")) == "ADMIN" and not bool(_state.get("ship_visible", true)):
 		_absence_title.text = "HOST ADMIN CONSOLE · PERSISTENT SECTOR"
 		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly."
 
 	if _phase_lbl != null and _phase_bar != null:
-		_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [plan_phase, plan_status]
+		_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [_humanize_token(plan_phase), _humanize_token(plan_status)]
 		_phase_bar.value = _phase_progress_pct(plan_phase, plan_status)
 
 	var frame_str := str(_state.get("frame_id", "BCI:ceres"))
@@ -1747,8 +1861,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var period_txt := ("T %.0fm" % ((TAU * sqrt(pow(maxf(r_m, body_r_m), 3.0) / body_gm)) / 60.0)) if (body_gm > 0.0 and r_m > 0.0) else "T --"
 	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length() if v_arr.size() >= 3 else 0.0
 	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (%s · %s) · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
-		frame_str,
-		str(_state.get("fidelity", "ACTIVE")),
+		_pretty_frame(frame_str),
+		_humanize_token(str(_state.get("fidelity", "ACTIVE"))),
 		r_km,
 		alt_txt,
 		period_txt,
@@ -1765,7 +1879,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		var delay_s := float(cm_d.get("one_way_delay_s", cs_d.get("one_way_delay_s", 0.0)))
 		var it_cnt := int(cm_d.get("in_transit_count", cs_d.get("in_transit_count", 0)))
 		var dl_cnt := int(cm_d.get("delivered_count", cs_d.get("delivered_count", 0)))
-		var tgt_name := str(cm_d.get("target_id", cs_d.get("target_id", _dest_station_id))).to_upper()
+		var tgt_name := _pretty_station(str(cm_d.get("target_id", cs_d.get("target_id", _dest_station_id))))
 		_comms_lbl.text = "COMMS RELAY (%s): 1-way LT %.2f s · In Transit %d · Delivered %d" % [tgt_name, delay_s, it_cnt, dl_cnt]
 	if not dock_st.is_empty():
 		_last_auto_dock_id = dock_st
@@ -1788,11 +1902,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		var seats: Dictionary = _state.get("seat_owners", {})
 		var helm_o := str(seats.get("helm", "") if seats.get("helm") != null else "")
 		var mine := _owns_helm_seat(helm_o)
+		var helm_disp := _humanize_token(helm_o.split(":")[0]) if not helm_o.is_empty() else ""
 		if mine:
-			_helm_seat_btn.text = "RELEASE HELM (%s)" % helm_o.split(":")[0]
+			_helm_seat_btn.text = "RELEASE HELM (%s)" % helm_disp
 			_helm_seat_btn.add_theme_color_override("font_color", Color("ffb84d"))
 		elif not helm_o.is_empty():
-			_helm_seat_btn.text = "TAKEOVER HELM (%s)" % helm_o.split(":")[0]
+			_helm_seat_btn.text = "TAKEOVER HELM (%s)" % helm_disp
 			_helm_seat_btn.add_theme_color_override("font_color", Color("ff8066"))
 		else:
 			_helm_seat_btn.text = "CLAIM HELM"
@@ -1826,10 +1941,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			b.add_theme_font_size_override("font_size", btn_sz)
 			var tof_v := float(c.get("tof_s", 0.0))
-			var tof_txt := ("%.1fd" % (tof_v / 86400.0)) if tof_v >= 172800.0 else (("%.1fh" % (tof_v / 3600.0)) if tof_v >= 7200.0 else ("%.0fm" % (tof_v / 60.0)))
+			var tof_txt := _fmt_duration(tof_v)
+			if not is_paused and eff_rate > 1.01:
+				tof_txt = "%s (~%s @ %dx)" % [tof_txt, _fmt_duration(tof_v / eff_rate), cur_rate]
 			b.text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
 				("▸ " if idx == _selected_idx else "  "),
-				str(c.get("profile_name", "PROFILE")),
+				_humanize_token(str(c.get("profile_name", "PROFILE"))),
 				tof_txt,
 				float(c.get("total_dv_mps", 0.0)),
 				float(c.get("estimated_propellant_kg", 0.0)),
@@ -1845,10 +1962,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		for i in range(mini(_candidates.size(), _cand_btns.size())):
 			var c: Dictionary = _candidates[i]
 			var tof_v := float(c.get("tof_s", 0.0))
-			var tof_txt := ("%.1fd" % (tof_v / 86400.0)) if tof_v >= 172800.0 else (("%.1fh" % (tof_v / 3600.0)) if tof_v >= 7200.0 else ("%.0fm" % (tof_v / 60.0)))
+			var tof_txt := _fmt_duration(tof_v)
+			if not is_paused and eff_rate > 1.01:
+				tof_txt = "%s (~%s @ %dx)" % [tof_txt, _fmt_duration(tof_v / eff_rate), cur_rate]
 			_cand_btns[i].text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
 				("▸ " if i == _selected_idx else "  "),
-				str(c.get("profile_name", "PROFILE")),
+				_humanize_token(str(c.get("profile_name", "PROFILE"))),
 				tof_txt,
 				float(c.get("total_dv_mps", 0.0)),
 				float(c.get("estimated_propellant_kg", 0.0)),
@@ -1872,12 +1991,12 @@ func _refresh_candidate_highlights() -> void:
 			var alt_names: Array[String] = []
 			for a in alts:
 				if a is Dictionary:
-					alt_names.push_back(str((a as Dictionary).get("station_id", "")))
+					alt_names.push_back(_pretty_station(str((a as Dictionary).get("station_id", ""))))
 			_cand_meta_lbl.visible = true
 			_cand_meta_lbl.text = "ROUTE: %s · %s · Frame %s · Revs %d · LT %.1f s%s" % [
-				str(sc.get("transfer_kind", "INTRA_SOI")),
-				str(sc.get("arrival_mode", "DOCK")),
-				str(sc.get("trajectory_frame", "")),
+				_humanize_token(str(sc.get("transfer_kind", "INTRA_SOI"))),
+				_humanize_token(str(sc.get("arrival_mode", "DOCK"))),
+				_pretty_frame(str(sc.get("trajectory_frame", ""))),
 				int(sc.get("n_revs", 0)),
 				float(sc.get("light_delay_s", 0.0)),
 				(" · Alternates: " + ", ".join(alt_names)) if not alt_names.is_empty() else "",
