@@ -132,8 +132,8 @@ func _run_standalone_panel_checks() -> void:
 
 	op.select_destination("ceres_high_depot", "relay_berth")
 	await process_frame
-	_check(op._cross_body_lbl.visible and "PU-09" in op._cross_body_lbl.text and op._plot_btn.disabled,
-		"Cross-body destination stays visibly unavailable until PU-09 with planner disabled")
+	_check(op._cross_body_lbl.visible and "INTERPLANETARY" in op._cross_body_lbl.text and not op._plot_btn.disabled,
+		"Cross-body destination unlocks interplanetary planner in PU-09 with route notice visible")
 
 	op.queue_free()
 	await process_frame
@@ -197,8 +197,8 @@ func _run_live_reconnect_checks(url: String, tok: String) -> void:
 	if not cross_st.is_empty():
 		op.select_destination(cross_st)
 		await process_frame
-		_check(op._cross_body_lbl.visible and op._plot_btn.disabled,
-			"Live Godot UI keeps cross-body station " + cross_st + " visibly unavailable until PU-09")
+		_check(op._cross_body_lbl.visible and "INTERPLANETARY" in op._cross_body_lbl.text and not op._plot_btn.disabled,
+			"Live Godot UI unlocks cross-body station " + cross_st + " with interplanetary notice in PU-09")
 		op.select_destination(custom_st, custom_berth)
 		await process_frame
 

@@ -378,8 +378,13 @@ func _ready() -> void:
 			var bid := ""
 			if op.has_method("selected_station_id") and op.has_method("selected_berth_id") and dest == op.selected_station_id():
 				bid = op.selected_berth_id()
-			_pu_client.compute_plans(dest, bid)
+			var arr_m: String = op.selected_arrival_mode() if op.has_method("selected_arrival_mode") else "DOCK"
+			_pu_client.compute_plans(dest, bid, arr_m)
 		)
+		if op.has_signal("comms_send_requested"):
+			op.comms_send_requested.connect(func(tgt: String, msg: String) -> void:
+				_pu_client.send_comms(tgt, msg)
+			)
 		op.destination_selected.connect(func(sid: String, _bid: String) -> void:
 			_pu_client.fetch_station_services(sid)
 		)

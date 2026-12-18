@@ -13,6 +13,7 @@ from .ephemeris import (
     CERES_LOW_DEPOT_RADIUS_M,
     CelestialCatalogue,
 )
+from .propulsion import C_MPS
 
 
 def stumpff_c_s(z: float) -> tuple[float, float]:
@@ -401,18 +402,20 @@ def multi_body_accel_sol(
     exclude_body_id: str | None = None,
 ) -> tuple[float, float, float]:
     """Smooth N-body point-mass gravitational acceleration in `SOL_ICRF` with zero SOI cutoffs or double counting."""
+    pos_map = catalogue.body_positions_sol(epoch_ns)
+    rx0, ry0, rz0 = r_sol
     ax = ay = az = 0.0
-    for bid, body in catalogue.bodies.items():
+    for bid, _pid, mu_k, _mu_p, _el in catalogue._topo_pos_specs:
         if bid == exclude_body_id:
             continue
-        b_state = catalogue.body_state_sol(bid, epoch_ns)
-        dx = b_state.position_m[0] - r_sol[0]
-        dy = b_state.position_m[1] - r_sol[1]
-        dz = b_state.position_m[2] - r_sol[2]
+        bx, by, bz = pos_map[bid]
+        dx = bx - rx0
+        dy = by - ry0
+        dz = bz - rz0
         d2 = dx * dx + dy * dy + dz * dz
         if d2 <= 1e-6:
             continue
-        inv_d3 = body.gm_m3_s2 / (d2 * math.sqrt(d2))
+        inv_d3 = mu_k / (d2 * math.sqrt(d2))
         ax += dx * inv_d3
         ay += dy * inv_d3
         az += dz * inv_d3
@@ -431,33 +434,33 @@ def multi_body_accel_bci(
     Avoids subtracting two nearly-equal large solar accelerations while maintaining zero SOI cutoffs!
     """
     primary = catalogue.bodies[primary_body_id]
-    r2 = dot(r_bci, r_bci)
+    rx, ry, rz = r_bci
+    r2 = rx * rx + ry * ry + rz * rz
     if r2 <= 1e-6:
         ax = ay = az = 0.0
     else:
         inv_r3 = -primary.gm_m3_s2 / (r2 * math.sqrt(r2))
-        ax, ay, az = r_bci[0] * inv_r3, r_bci[1] * inv_r3, r_bci[2] * inv_r3
+        ax, ay, az = rx * inv_r3, ry * inv_r3, rz * inv_r3
 
-    p_sol = catalogue.body_state_sol(primary_body_id, epoch_ns).position_m
-    for bid, body in catalogue.bodies.items():
-        if bid == primary_body_id:
-            continue
-        b_sol = catalogue.body_state_sol(bid, epoch_ns).position_m
-        # Position of body k relative to primary p
-        rkx = b_sol[0] - p_sol[0]
-        rky = b_sol[1] - p_sol[1]
-        rkz = b_sol[2] - p_sol[2]
+    pos_map = catalogue.body_positions_sol(epoch_ns)
+    px, py, pz = pos_map[primary_body_id]
+    perturbers = catalogue._perturbers_by_primary.get(primary_body_id)
+    if perturbers is None:
+        perturbers = tuple((b.body_id, float(b.gm_m3_s2)) for b in catalogue.bodies.values() if b.body_id != primary_body_id)
+    for bid, mu_k in perturbers:
+        bx, by, bz = pos_map[bid]
+        rkx = bx - px
+        rky = by - py
+        rkz = bz - pz
         rk2 = rkx * rkx + rky * rky + rkz * rkz
         if rk2 <= 1e-6:
             continue
-        # Position of body k relative to spacecraft
-        dx = rkx - r_bci[0]
-        dy = rky - r_bci[1]
-        dz = rkz - r_bci[2]
+        dx = rkx - rx
+        dy = rky - ry
+        dz = rkz - rz
         d2 = dx * dx + dy * dy + dz * dz
         if d2 <= 1e-6:
             continue
-        mu_k = body.gm_m3_s2
         inv_d3 = mu_k / (d2 * math.sqrt(d2))
         inv_rk3 = mu_k / (rk2 * math.sqrt(rk2))
         ax += dx * inv_d3 - rkx * inv_rk3
@@ -702,3 +705,328 @@ def ceres_hohmann_reference(
         "phase_lead_rad": phase_lead_rad,
         "phase_lead_deg": math.degrees(phase_lead_rad),
     }
+
+
+def light_delay_seconds(distance_m: float) -> float:
+    """One-way light propagation time in seconds across physical SI distance."""
+    return max(0.0, float(distance_m)) / C_MPS
+
+
+def light_delay_ns(distance_m: float) -> int:
+    """One-way light propagation time rounded to integer nanoseconds."""
+    return int(round(light_delay_seconds(distance_m) * NS_PER_SECOND))
+
+
+def compute_hill_radius_m(catalogue: CelestialCatalogue, body_id: str) -> float:
+    """Conservative Hill sphere radius R_H = a*(1-e)*(mu_b/(3*mu_p))^(1/3) around parent body."""
+    b = catalogue.bodies.get(body_id)
+    if b is None or b.parent_id is None or b.elements is None:
+        return math.inf
+    p = catalogue.bodies.get(b.parent_id)
+    if p is None or p.gm_m3_s2 <= 0.0:
+        return math.inf
+    peri = b.elements.a_m * max(1e-6, 1.0 - b.elements.e)
+    return peri * ((b.gm_m3_s2 / (3.0 * p.gm_m3_s2)) ** (1.0 / 3.0))
+
+
+def compute_laplace_soi_m(catalogue: CelestialCatalogue, body_id: str) -> float:
+    """Laplace sphere-of-influence radius R_SOI = a*(mu_b/mu_p)^(2/5)."""
+    b = catalogue.bodies.get(body_id)
+    if b is None or b.parent_id is None or b.elements is None:
+        return math.inf
+    p = catalogue.bodies.get(b.parent_id)
+    if p is None or p.gm_m3_s2 <= 0.0:
+        return math.inf
+    return b.elements.a_m * ((b.gm_m3_s2 / p.gm_m3_s2) ** 0.4)
+
+
+def effective_navigation_radius_m(catalogue: CelestialCatalogue, body_id: str) -> float:
+    """Navigation label sphere enclosing Hill radius and any stations orbiting `body_id`."""
+    b = catalogue.bodies.get(body_id)
+    if b is None or b.parent_id is None:
+        return math.inf
+    r_hill = compute_hill_radius_m(catalogue, body_id)
+    max_st_apo = b.radius_m * 1.25
+    for st in catalogue.stations.values():
+        if st.parent_body_id == body_id:
+            max_st_apo = max(max_st_apo, st.elements.a_m * (1.0 + st.elements.e))
+    return max(r_hill, max_st_apo * 1.65)
+
+
+def body_ancestors(catalogue: CelestialCatalogue, body_id: str) -> list[str]:
+    """Return chain `[body_id, parent, ..., root]` in `catalogue.bodies`."""
+    chain: list[str] = []
+    cur: str | None = body_id
+    seen: set[str] = set()
+    while cur is not None and cur not in seen and cur in catalogue.bodies:
+        seen.add(cur)
+        chain.append(cur)
+        cur = catalogue.bodies[cur].parent_id
+    return chain
+
+
+def lowest_common_body_ancestor(catalogue: CelestialCatalogue, body_a: str, body_b: str) -> str:
+    """Lowest common parent body ID shared by `body_a` and `body_b` (always terminates at root e.g. `sol`)."""
+    ca = body_ancestors(catalogue, body_a)
+    cb = set(body_ancestors(catalogue, body_b))
+    for bid in ca:
+        if bid in cb:
+            return bid
+    roots = [b.body_id for b in catalogue.bodies.values() if b.parent_id is None]
+    return roots[0] if roots else "sol"
+
+
+def navigation_primary_body(
+    catalogue: CelestialCatalogue,
+    r_sol: tuple[float, float, float],
+    epoch_ns: int,
+    *,
+    current_body_id: str | None = None,
+) -> str:
+    """Select deepest dominant navigation body at `r_sol` using [0.92, 1.08] R_eff hysteresis."""
+    roots = [b.body_id for b in catalogue.bodies.values() if b.parent_id is None]
+    root_id = roots[0] if roots else "sol"
+
+    depth_cache: dict[str, int] = {}
+
+    def _depth(bid: str) -> int:
+        if bid not in depth_cache:
+            depth_cache[bid] = len(body_ancestors(catalogue, bid))
+        return depth_cache[bid]
+
+    best_id = root_id
+    best_depth = _depth(root_id)
+    for bid in sorted(catalogue.bodies.keys()):
+        if bid == root_id:
+            continue
+        r_eff = effective_navigation_radius_m(catalogue, bid)
+        thresh = r_eff * (1.08 if bid == current_body_id else 0.92)
+        b_sol = catalogue.body_state_sol(bid, epoch_ns).position_m
+        dist = norm(sub(r_sol, b_sol))
+        if dist <= thresh:
+            d = _depth(bid)
+            if d > best_depth:
+                best_depth = d
+                best_id = bid
+    return best_id
+
+
+@dataclass(frozen=True)
+class MultiRevLambertBranch:
+    ok: bool
+    n_rev: int
+    branch: str  # SINGLE | SHORT | LONG
+    v1_mps: tuple[float, float, float]
+    v2_mps: tuple[float, float, float]
+    iterations: int = 0
+    reason: str = "ok"
+
+
+def _izzo_tof(x: float, lam: float, n_rev: int) -> float:
+    """Dimensionless Izzo-Lancaster transfer time T(x; lam, n_rev)."""
+    psi = 1.0 - x * x
+    lam2 = lam * lam
+    lam3 = lam2 * lam
+    if abs(psi) < 1e-4:
+        g_p = (
+            2.0 / 3.0
+            + psi / 5.0
+            + (3.0 / 28.0) * psi * psi
+            + (5.0 / 72.0) * (psi ** 3)
+            + (35.0 / 704.0) * (psi ** 4)
+        )
+        psi_b = lam2 * psi
+        g_b = (
+            2.0 / 3.0
+            + psi_b / 5.0
+            + (3.0 / 28.0) * psi_b * psi_b
+            + (5.0 / 72.0) * (psi_b ** 3)
+            + (35.0 / 704.0) * (psi_b ** 4)
+        )
+        base = g_p - lam3 * g_b
+        return base if n_rev == 0 or psi <= 0.0 else (base + n_rev * math.pi / max(1e-18, psi * math.sqrt(psi)))
+    if psi > 0.0:
+        u = math.sqrt(psi)
+        y = math.sqrt(max(0.0, 1.0 - lam2 * psi))
+        alpha = 2.0 * math.atan2(u, x)
+        beta = 2.0 * math.atan2(lam * u, y)
+        return ((alpha - math.sin(alpha)) - (beta - math.sin(beta)) + 2.0 * n_rev * math.pi) / (2.0 * psi * u)
+    # Hyperbolic (psi < 0, x > 1)
+    u_h = math.sqrt(-psi)
+    y_h = math.sqrt(max(0.0, 1.0 - lam2 * psi))
+    alpha_h = 2.0 * math.asinh(u_h)
+    beta_h = 2.0 * math.asinh(lam * u_h)
+    return ((math.sinh(beta_h) - beta_h) - (math.sinh(alpha_h) - alpha_h)) / (2.0 * psi * u_h)
+
+
+def _izzo_reconstruct_v(
+    x: float,
+    lam: float,
+    ir1: tuple[float, float, float],
+    ir2: tuple[float, float, float],
+    it1: tuple[float, float, float],
+    it2: tuple[float, float, float],
+    r1_m: float,
+    r2_m: float,
+    gamma: float,
+    rho: float,
+    sigma: float,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    y = math.sqrt(max(0.0, 1.0 - lam * lam * (1.0 - x * x)))
+    vr1 = gamma * ((lam * y - x) - rho * (lam * y + x)) / r1_m
+    vr2 = -gamma * ((lam * y - x) + rho * (lam * y + x)) / r2_m
+    vt_fac = gamma * sigma * (y + lam * x)
+    vt1 = vt_fac / r1_m
+    vt2 = vt_fac / r2_m
+    v1 = add(scale(ir1, vr1), scale(it1, vt1))
+    v2 = add(scale(ir2, vr2), scale(it2, vt2))
+    return v1, v2
+
+
+def solve_lambert_multi_rev(
+    r1_vec: tuple[float, float, float],
+    r2_vec: tuple[float, float, float],
+    tof_s: float,
+    mu: float,
+    *,
+    prograde: bool = True,
+    max_revs: int = 2,
+    tol: float = 1e-13,
+) -> list[MultiRevLambertBranch]:
+    """Enumerate 0-rev and multi-rev (short & long period) Lambert solutions via Izzo's x-formulation."""
+    tof = float(tof_s)
+    mu = float(mu)
+    if tof <= 0.0 or mu <= 0.0 or not (math.isfinite(tof) and math.isfinite(mu)):
+        return []
+    r1_m = norm(r1_vec)
+    r2_m = norm(r2_vec)
+    if r1_m <= 1e-6 or r2_m <= 1e-6:
+        return []
+
+    c_vec = sub(r2_vec, r1_vec)
+    c_m = norm(c_vec)
+    if c_m <= 1e-6:
+        # Full integer revolutions from r1 back to r1 -> skip degenerate chord
+        return []
+    s = 0.5 * (r1_m + r2_m + c_m)
+    ir1 = scale(r1_vec, 1.0 / r1_m)
+    ir2 = scale(r2_vec, 1.0 / r2_m)
+    h_vec = cross(ir1, ir2)
+    h_mag = norm(h_vec)
+    if h_mag <= 1e-11:
+        # Collinear (~0 or pi): construct deterministic orthogonal transfer plane normal
+        ref = (0.0, 0.0, 1.0) if abs(ir1[2]) < 0.9 else (0.0, 1.0, 0.0)
+        ih_base = scale(cross(ir1, ref), 1.0 / norm(cross(ir1, ref)))
+        cos_a = max(-1.0, min(1.0, dot(ir1, ir2)))
+        if cos_a > 0.0:
+            return []
+        ih = ih_base if prograde else scale(ih_base, -1.0)
+        lam = 0.0
+    else:
+        ih_raw = scale(h_vec, 1.0 / h_mag)
+        if prograde:
+            ih = ih_raw if ih_raw[2] >= 0.0 else scale(ih_raw, -1.0)
+            short_way = ih_raw[2] >= 0.0
+        else:
+            ih = scale(ih_raw, -1.0) if ih_raw[2] >= 0.0 else ih_raw
+            short_way = ih_raw[2] < 0.0
+        lam_mag = math.sqrt(max(0.0, 1.0 - c_m / s))
+        lam = lam_mag if short_way else -lam_mag
+
+    it1 = cross(ih, ir1)
+    it2 = cross(ih, ir2)
+    gamma = math.sqrt(0.5 * mu * s)
+    rho = (r1_m - r2_m) / c_m
+    sigma = math.sqrt(max(0.0, 1.0 - rho * rho))
+    T_tgt = math.sqrt((2.0 * mu) / (s ** 3)) * tof
+
+    solutions: list[MultiRevLambertBranch] = []
+
+    def _bisect_monotone(lo: float, hi: float, decreasing: bool, n_rev: int) -> tuple[float, int] | None:
+        a_x, b_x = lo, hi
+        it_used = 0
+        for it in range(1, 90):
+            it_used = it
+            mid = 0.5 * (a_x + b_x)
+            tm = _izzo_tof(mid, lam, n_rev)
+            err = tm - T_tgt
+            if abs(err) <= tol * max(1.0, T_tgt) or (b_x - a_x) <= 1e-14:
+                return mid, it_used
+            if (err > 0.0 and decreasing) or (err < 0.0 and not decreasing):
+                a_x = mid
+            else:
+                b_x = mid
+        return 0.5 * (a_x + b_x), it_used
+
+    # 1. Zero-rev unique branch: T(x) is strictly decreasing over (-1, +inf)
+    t_par = (2.0 / 3.0) * (1.0 - (lam ** 3))
+    if T_tgt >= t_par:
+        lo0 = -1.0 + 1e-12
+        while _izzo_tof(lo0, lam, 0) < T_tgt and lo0 > -1.0 + 1e-15:
+            lo0 = -1.0 + 0.1 * (lo0 + 1.0)
+        res0 = _bisect_monotone(lo0, 1.0, True, 0)
+        if res0 is not None:
+            x0, it0 = res0
+            v1, v2 = _izzo_reconstruct_v(x0, lam, ir1, ir2, it1, it2, r1_m, r2_m, gamma, rho, sigma)
+            if all(math.isfinite(val) for val in v1 + v2):
+                solutions.append(MultiRevLambertBranch(True, 0, "SINGLE", v1, v2, it0, "ok"))
+    else:
+        lo0 = 1.0
+        hi0 = 2.0
+        while _izzo_tof(hi0, lam, 0) > T_tgt and hi0 < 1e6:
+            hi0 *= 2.0
+        res0 = _bisect_monotone(lo0, hi0, True, 0)
+        if res0 is not None:
+            x0, it0 = res0
+            v1, v2 = _izzo_reconstruct_v(x0, lam, ir1, ir2, it1, it2, r1_m, r2_m, gamma, rho, sigma)
+            if all(math.isfinite(val) for val in v1 + v2):
+                solutions.append(MultiRevLambertBranch(True, 0, "SINGLE", v1, v2, it0, "ok"))
+
+    # 2. Multi-rev elliptic branches (n_rev >= 1): T(x) convex on (-1, 1) -> LONG (left) & SHORT (right)
+    max_possible_revs = int(T_tgt / math.pi)
+    for m_rev in range(1, min(int(max_revs), max_possible_revs) + 1):
+        # Golden-section search for unique interior minimum T_min(x_min) on (-1, 1)
+        phi = 0.6180339887498949
+        ga, gb = -0.999999, 0.999999
+        gx1 = gb - phi * (gb - ga)
+        gx2 = ga + phi * (gb - ga)
+        fx1 = _izzo_tof(gx1, lam, m_rev)
+        fx2 = _izzo_tof(gx2, lam, m_rev)
+        for _ in range(52):
+            if fx1 < fx2:
+                gb, gx2, fx2 = gx2, gx1, fx1
+                gx1 = gb - phi * (gb - ga)
+                fx1 = _izzo_tof(gx1, lam, m_rev)
+            else:
+                ga, gx1, fx1 = gx1, gx2, fx2
+                gx2 = ga + phi * (gb - ga)
+                fx2 = _izzo_tof(gx2, lam, m_rev)
+        x_min = 0.5 * (ga + gb)
+        t_min = _izzo_tof(x_min, lam, m_rev)
+        if T_tgt < t_min * (1.0 - 1e-12):
+            continue
+        if T_tgt <= t_min * (1.0 + 1e-10):
+            v1, v2 = _izzo_reconstruct_v(x_min, lam, ir1, ir2, it1, it2, r1_m, r2_m, gamma, rho, sigma)
+            if all(math.isfinite(val) for val in v1 + v2):
+                solutions.append(MultiRevLambertBranch(True, m_rev, "SHORT", v1, v2, 52, "ok"))
+            continue
+
+        # Left branch (LONG period, x in (-1, x_min), T decreasing toward x_min)
+        lo_l = -1.0 + 1e-11
+        res_l = _bisect_monotone(lo_l, x_min, True, m_rev)
+        if res_l is not None:
+            xl, itl = res_l
+            v1_l, v2_l = _izzo_reconstruct_v(xl, lam, ir1, ir2, it1, it2, r1_m, r2_m, gamma, rho, sigma)
+            if all(math.isfinite(val) for val in v1_l + v2_l):
+                solutions.append(MultiRevLambertBranch(True, m_rev, "LONG", v1_l, v2_l, itl, "ok"))
+
+        # Right branch (SHORT period, x in (x_min, 1), T increasing toward +1)
+        hi_r = 1.0 - 1e-11
+        res_r = _bisect_monotone(x_min, hi_r, False, m_rev)
+        if res_r is not None:
+            xr, itr = res_r
+            v1_r, v2_r = _izzo_reconstruct_v(xr, lam, ir1, ir2, it1, it2, r1_m, r2_m, gamma, rho, sigma)
+            if all(math.isfinite(val) for val in v1_r + v2_r):
+                solutions.append(MultiRevLambertBranch(True, m_rev, "SHORT", v1_r, v2_r, itr, "ok"))
+
+    return solutions

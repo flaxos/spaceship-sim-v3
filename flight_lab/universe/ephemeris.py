@@ -34,49 +34,64 @@ def solve_kepler_elliptic(mean_anomaly_rad: float, e: float, *, tol: float = 1e-
     """Safeguarded Halley/Newton + bracketed bisection solver for Kepler's equation E - e*sin(E) = M."""
     if not (0.0 <= e < 1.0):
         raise ValueError(f"elliptic_eccentricity_out_of_range:{e}")
-    M = math.fmod(float(mean_anomaly_rad), TWO_PI)
+    M = math.fmod(mean_anomaly_rad if type(mean_anomaly_rad) is float else float(mean_anomaly_rad), TWO_PI)
     if M > math.pi:
         M -= TWO_PI
     elif M < -math.pi:
         M += TWO_PI
-    if e < 1e-15 or abs(M) < 1e-15:
+    abs_m = M if M >= 0.0 else -M
+    if e < 1e-15 or abs_m < 1e-15:
         return M
 
-    lo = -math.pi
-    hi = math.pi
+    sin_fn = math.sin
+    cos_fn = math.cos
     if M >= 0.0:
         lo = 0.0
-        E = M + e * math.sin(M) + 0.5 * e * e * math.sin(2.0 * M)
+        hi = math.pi
         if e > 0.8:
-            E = math.pi if M > 0.5 * math.pi else max(M, 0.5 * math.pi)
+            E = math.pi if M > 0.5 * math.pi else (M if M > 0.5 * math.pi else 0.5 * math.pi)
+        else:
+            E = M + e * sin_fn(M) + 0.5 * e * e * sin_fn(2.0 * M)
     else:
+        lo = -math.pi
         hi = 0.0
-        E = M + e * math.sin(M) + 0.5 * e * e * math.sin(2.0 * M)
         if e > 0.8:
-            E = -math.pi if M < -0.5 * math.pi else min(M, -0.5 * math.pi)
+            E = -math.pi if M < -0.5 * math.pi else (M if M < -0.5 * math.pi else -0.5 * math.pi)
+        else:
+            E = M + e * sin_fn(M) + 0.5 * e * e * sin_fn(2.0 * M)
 
-    E = min(max(E, lo), hi)
+    if E < lo:
+        E = lo
+    elif E > hi:
+        E = hi
     for _ in range(max_iter):
-        sE = math.sin(E)
-        cE = math.cos(E)
+        sE = sin_fn(E)
+        cE = cos_fn(E)
         f = E - e * sE - M
         if f < 0.0:
-            lo = max(lo, E)
+            if E > lo:
+                lo = E
+            abs_f = -f
         else:
-            hi = min(hi, E)
-        if abs(f) <= tol:
+            if E < hi:
+                hi = E
+            abs_f = f
+        if abs_f <= tol:
             return E
         fp = 1.0 - e * cE
         fpp = e * sE
-        # Halley step with safeguarded fallback to bisection
-        denom = fp - 0.5 * f * fpp / max(fp, 1e-15)
-        if abs(denom) > 1e-15:
+        denom = fp - 0.5 * f * fpp / (fp if fp > 1e-15 else 1e-15)
+        if denom > 1e-15 or denom < -1e-15:
             cand = E - f / denom
         else:
             cand = 0.5 * (lo + hi)
         if not (lo < cand < hi):
             cand = 0.5 * (lo + hi)
-        if abs(cand - E) <= tol * (1.0 + abs(E)):
+        diff = cand - E
+        if diff < 0.0:
+            diff = -diff
+        abs_e = E if E >= 0.0 else -E
+        if diff <= tol * (1.0 + abs_e):
             return cand
         E = cand
     return 0.5 * (lo + hi)
@@ -93,12 +108,24 @@ class OrbitalElements:
     argp_rad: float = 0.0
     m0_rad: float = 0.0
     epoch_ns: int = 0
+    _pqw: tuple[float, float, float, float, float, float, float] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.a_m <= 0.0 or not math.isfinite(self.a_m):
             raise ValueError(f"invalid_semi_major_axis:{self.a_m}")
         if not (0.0 <= self.e < 1.0):
             raise ValueError(f"invalid_eccentricity:{self.e}")
+        sqrt_1me2 = math.sqrt(max(0.0, 1.0 - self.e * self.e))
+        cO, sO = math.cos(self.raan_rad), math.sin(self.raan_rad)
+        co, so = math.cos(self.argp_rad), math.sin(self.argp_rad)
+        ci, si = math.cos(self.i_rad), math.sin(self.i_rad)
+        p1 = cO * co - sO * so * ci
+        p2 = sO * co + cO * so * ci
+        p3 = so * si
+        q1 = -cO * so - sO * co * ci
+        q2 = -sO * so + cO * co * ci
+        q3 = co * si
+        object.__setattr__(self, "_pqw", (p1, p2, p3, q1, q2, q3, sqrt_1me2))
 
     def period_s(self, mu: float) -> float:
         return TWO_PI * math.sqrt((self.a_m ** 3) / float(mu))
@@ -106,36 +133,34 @@ class OrbitalElements:
     def mean_motion_rad_s(self, mu: float) -> float:
         return math.sqrt(float(mu) / (self.a_m ** 3))
 
+    def r_at(self, epoch_ns: int, mu: float) -> tuple[float, float, float]:
+        """Evaluate exact inertial position r_m in parent BCI frame at `epoch_ns`."""
+        dt_s = (int(epoch_ns) - int(self.epoch_ns)) / float(NS_PER_SECOND)
+        M = self.m0_rad + math.sqrt(float(mu) / (self.a_m ** 3)) * dt_s
+        E = solve_kepler_elliptic(M, self.e)
+        cE = math.cos(E)
+        sE = math.sin(E)
+        p1, p2, p3, q1, q2, q3, sqrt_1me2 = self._pqw
+        x_p = self.a_m * (cE - self.e)
+        y_p = self.a_m * sqrt_1me2 * sE
+        return (p1 * x_p + q1 * y_p, p2 * x_p + q2 * y_p, p3 * x_p + q3 * y_p)
+
     def rv_at(self, epoch_ns: int, mu: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         """Evaluate exact inertial (r_m, v_mps) in parent BCI frame at `epoch_ns`."""
         dt_s = (int(epoch_ns) - int(self.epoch_ns)) / float(NS_PER_SECOND)
-        n = self.mean_motion_rad_s(mu)
+        n = math.sqrt(float(mu) / (self.a_m ** 3))
         M = self.m0_rad + n * dt_s
         E = solve_kepler_elliptic(M, self.e)
         cE = math.cos(E)
         sE = math.sin(E)
+        p1, p2, p3, q1, q2, q3, sqrt_1me2 = self._pqw
         one_m_ecE = 1.0 - self.e * cE
-        sqrt_1me2 = math.sqrt(max(0.0, 1.0 - self.e * self.e))
 
-        # Perifocal position & velocity
         x_p = self.a_m * (cE - self.e)
         y_p = self.a_m * sqrt_1me2 * sE
         fac = math.sqrt(mu * self.a_m) / (self.a_m * one_m_ecE)
         vx_p = -fac * sE
         vy_p = fac * sqrt_1me2 * cE
-
-        # Rotate PQW -> parent BCI via Rz(raan) * Rx(i) * Rz(argp)
-        cO, sO = math.cos(self.raan_rad), math.sin(self.raan_rad)
-        co, so = math.cos(self.argp_rad), math.sin(self.argp_rad)
-        ci, si = math.cos(self.i_rad), math.sin(self.i_rad)
-
-        p1 = cO * co - sO * so * ci
-        p2 = sO * co + cO * so * ci
-        p3 = so * si
-
-        q1 = -cO * so - sO * co * ci
-        q2 = -sO * so + cO * co * ci
-        q3 = co * si
 
         r = (p1 * x_p + q1 * y_p, p2 * x_p + q2 * y_p, p3 * x_p + q3 * y_p)
         v = (p1 * vx_p + q1 * vy_p, p2 * vx_p + q2 * vy_p, p3 * vx_p + q3 * vy_p)
@@ -310,7 +335,80 @@ class CelestialCatalogue:
             self.stations[st.station_id] = st
         self._validate_hierarchy()
         self.catalogue_hash = self._compute_hash()
+        self._sol_state_cache: dict[int, dict[str, StateVector]] = {}
+        self._sol_pos_cache: dict[int, dict[str, tuple[float, float, float]]] = {}
+        self._parent_rv_cache: dict[int, dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]]] = {}
+        self._topo_pos_specs = self._build_topo_pos_specs()
+        self._perturbers_by_primary = self._build_perturber_map()
         self.frames = self._build_frame_resolver()
+
+    def _root_planet(self, bid: str) -> str:
+        cur = str(bid)
+        while cur in self.bodies:
+            pid = self.bodies[cur].parent_id
+            if pid is None:
+                return cur
+            if pid == "sol":
+                return cur
+            cur = pid
+        return cur
+
+    def _build_perturber_map(self) -> dict[str, tuple[tuple[str, float], ...]]:
+        """Precompute relevant N-body perturbers per primary (includes Sun, all direct Sol bodies, & same-system moons)."""
+        out: dict[str, tuple[tuple[str, float], ...]] = {}
+        sol_specs = tuple(
+            (b.body_id, float(b.gm_m3_s2))
+            for b in self.bodies.values()
+            if b.parent_id in (None, "sol") or b.body_id in ("luna", "charon")
+        )
+        out["sol"] = sol_specs
+        for prim_id in self.bodies.keys():
+            if prim_id == "sol":
+                continue
+            prim_root = self._root_planet(prim_id)
+            plist: list[tuple[str, float]] = []
+            for bid, b in self.bodies.items():
+                if bid == prim_id:
+                    continue
+                if b.parent_id is None or b.parent_id == "sol" or self._root_planet(bid) == prim_root:
+                    plist.append((bid, float(b.gm_m3_s2)))
+            out[prim_id] = tuple(plist)
+        return out
+
+    def _build_topo_pos_specs(self) -> tuple[tuple[str, str | None, float, float, OrbitalElements | None], ...]:
+        ordered: list[tuple[str, str | None, float, float, OrbitalElements | None]] = []
+        done: set[str] = set()
+        pending = list(self.bodies.values())
+        while pending:
+            nxt = []
+            for b in pending:
+                if b.parent_id is None or b.parent_id in done:
+                    p_gm = self.bodies[b.parent_id].gm_m3_s2 if b.parent_id is not None else 0.0
+                    ordered.append((b.body_id, b.parent_id, float(b.gm_m3_s2), float(p_gm), b.elements))
+                    done.add(b.body_id)
+                else:
+                    nxt.append(b)
+            pending = nxt
+        return tuple(ordered)
+
+    def body_positions_sol(self, epoch_ns: int) -> dict[str, tuple[float, float, float]]:
+        ep = int(epoch_ns)
+        cached = self._sol_pos_cache.get(ep)
+        if cached is not None:
+            return cached
+        self.check_validity_epoch(ep)
+        pos_map: dict[str, tuple[float, float, float]] = {}
+        for bid, pid, _mu_b, mu_p, el in self._topo_pos_specs:
+            if pid is None or el is None:
+                pos_map[bid] = ZERO
+            else:
+                rx, ry, rz = el.r_at(ep, mu_p)
+                px, py, pz = pos_map[pid]
+                pos_map[bid] = (px + rx, py + ry, pz + rz)
+        if len(self._sol_pos_cache) >= 2048:
+            self._sol_pos_cache.clear()
+        self._sol_pos_cache[ep] = pos_map
+        return pos_map
 
     def _validate_hierarchy(self) -> None:
         roots = [b.body_id for b in self.bodies.values() if b.parent_id is None]
@@ -407,26 +505,54 @@ class CelestialCatalogue:
             )
 
     def body_state_parent_bci(self, body_id: str, epoch_ns: int) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-        self.check_validity_epoch(epoch_ns)
+        ep = int(epoch_ns)
+        ep_cache = self._parent_rv_cache.get(ep)
+        if ep_cache is not None:
+            hit = ep_cache.get(body_id)
+            if hit is not None:
+                return hit
+        self.check_validity_epoch(ep)
         b = self.bodies[body_id]
         if b.parent_id is None or b.elements is None:
-            return ZERO, ZERO
-        parent = self.bodies[b.parent_id]
-        return b.elements.rv_at(epoch_ns, parent.gm_m3_s2)
+            res = (ZERO, ZERO)
+        else:
+            parent = self.bodies[b.parent_id]
+            res = b.elements.rv_at(ep, parent.gm_m3_s2)
+        if ep_cache is None:
+            if len(self._parent_rv_cache) >= 256:
+                self._parent_rv_cache.clear()
+            ep_cache = {}
+            self._parent_rv_cache[ep] = ep_cache
+        ep_cache[body_id] = res
+        return res
 
     def body_state_sol(self, body_id: str, epoch_ns: int) -> StateVector:
-        self.check_validity_epoch(epoch_ns)
+        ep = int(epoch_ns)
+        ep_cache = self._sol_state_cache.get(ep)
+        if ep_cache is not None:
+            hit = ep_cache.get(body_id)
+            if hit is not None:
+                return hit
+        self.check_validity_epoch(ep)
         b = self.bodies[body_id]
         if b.parent_id is None:
-            return StateVector(SOL_ICRF, epoch_ns, ZERO, ZERO)
-        r_rel, v_rel = self.body_state_parent_bci(body_id, epoch_ns)
-        p_state = self.body_state_sol(b.parent_id, epoch_ns)
-        return StateVector(
-            SOL_ICRF,
-            epoch_ns,
-            add(p_state.position_m, r_rel),
-            add(p_state.velocity_mps, v_rel),
-        )
+            res = StateVector(SOL_ICRF, ep, ZERO, ZERO)
+        else:
+            r_rel, v_rel = self.body_state_parent_bci(body_id, ep)
+            p_state = self.body_state_sol(b.parent_id, ep)
+            res = StateVector(
+                SOL_ICRF,
+                ep,
+                add(p_state.position_m, r_rel),
+                add(p_state.velocity_mps, v_rel),
+            )
+        if ep_cache is None:
+            if len(self._sol_state_cache) >= 256:
+                self._sol_state_cache.clear()
+            ep_cache = {}
+            self._sol_state_cache[ep] = ep_cache
+        ep_cache[body_id] = res
+        return res
 
     def station_state_bci(self, station_id: str, epoch_ns: int) -> StateVector:
         self.check_validity_epoch(epoch_ns)

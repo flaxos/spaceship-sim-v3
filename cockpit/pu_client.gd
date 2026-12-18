@@ -17,6 +17,7 @@ var latest_universe: Dictionary = {}
 var latest_raw_state: Dictionary = {}
 var latest_candidates: Array = []
 var latest_trajectory: Array = []
+var latest_comms: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
 var latest_standing_orders: Dictionary = {}
@@ -43,11 +44,15 @@ var _action_http: HTTPRequest
 var _traj_http: HTTPRequest
 var _cat_http: HTTPRequest
 var _svc_http: HTTPRequest
+var _comms_http: HTTPRequest
 var _pending_action_kind := ""
 var _action_in_flight := false
 var _action_queue: Array[Dictionary] = []
 var _selected_plan_id := ""
 var _traj_plan_id := ""
+var _traj_pending_page := 0
+var _traj_tmp_samples: Array = []
+var _comms_in_flight := false
 var _cat_loading := false
 var _cat_loading_hash := ""
 var _cat_pending_page := 0
@@ -83,6 +88,11 @@ func _ready() -> void:
 	_svc_http.timeout = 5.0
 	_svc_http.request_completed.connect(_on_station_svc_completed)
 	add_child(_svc_http)
+
+	_comms_http = HTTPRequest.new()
+	_comms_http.timeout = 5.0
+	_comms_http.request_completed.connect(_on_comms_completed)
+	add_child(_comms_http)
 
 
 func _exit_tree() -> void:
@@ -377,6 +387,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 					return
 			if not inspected_station_id.is_empty() and inspected_station_id != dock_st and (not station_services_by_id.has(inspected_station_id) or (_poll_cycle_count % 3) == 0):
 				fetch_station_services(inspected_station_id)
+			if latest_comms.is_empty() or (_poll_cycle_count % 3) == 0:
+				fetch_comms(inspected_station_id)
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -494,6 +506,8 @@ func _emit_combined_snapshot() -> void:
 		"active_plan": ap if ap is Dictionary else {},
 		"candidates": latest_candidates,
 		"trajectory_samples": latest_trajectory,
+		"comms_summary": latest_raw_state.get("comms_summary", {}),
+		"comms": latest_comms,
 		"absence_summary": abs_sum,
 		"last_preview_hash": last_preview_hash,
 	}
@@ -563,8 +577,11 @@ func default_berth_for_station(station_id: String) -> String:
 	return "berth_alpha"
 
 
-func compute_plans(dest_station_id: String = "", dest_berth_id: String = "") -> void:
+func compute_plans(dest_station_id: String = "", dest_berth_id: String = "", arrival_mode: String = "DOCK") -> void:
 	var target_station := dest_station_id.strip_edges()
+	var mode_up := arrival_mode.strip_edges().to_upper()
+	if mode_up.is_empty():
+		mode_up = "DOCK"
 	if target_station.is_empty():
 		var orb: Dictionary = latest_raw_state.get("orbital_state", {})
 		var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
@@ -577,17 +594,53 @@ func compute_plans(dest_station_id: String = "", dest_berth_id: String = "") -> 
 				break
 		if target_station.is_empty():
 			target_station = "ceres_high_depot"
-	var target_berth := dest_berth_id.strip_edges()
-	if target_berth.is_empty():
-		target_berth = default_berth_for_station(target_station)
-	var body := JSON.stringify({"dest_station_id": target_station, "dest_berth_id": target_berth})
+	var req_dict := {"arrival_mode": mode_up}
+	if target_station.begins_with("BODY:"):
+		req_dict["dest_body_id"] = target_station.substr(5)
+	else:
+		var target_berth := dest_berth_id.strip_edges()
+		if target_berth.is_empty():
+			target_berth = default_berth_for_station(target_station)
+		req_dict["dest_station_id"] = target_station
+		req_dict["dest_berth_id"] = target_berth
+	var body := JSON.stringify(req_dict)
 	_enqueue_action(
 		"plans",
 		"%s/api/v2/ships/%s/plans" % [server_url, ship_id],
 		false,
 		HTTPClient.METHOD_POST,
 		body,
-		"Solving finite-burn Lambert routes to %s (%s)..." % [target_station, target_berth]
+		"Solving %s N-body/Lambert routes to %s..." % [mode_up, target_station]
+	)
+
+
+func fetch_comms(target_id: String = "") -> void:
+	if not active or _comms_http == null or _auth_blocked or _comms_in_flight:
+		return
+	var tgt := target_id.strip_edges()
+	var url := "%s/api/v2/ships/%s/comms" % [server_url, ship_id]
+	if not tgt.is_empty():
+		url += "?target_id=" + tgt.uri_encode()
+	_comms_in_flight = true
+	var err := _comms_http.request(url, _auth_headers(false, false), HTTPClient.METHOD_GET)
+	if err != OK:
+		_comms_in_flight = false
+
+
+func send_comms(target_id: String, body_txt: String, kind: String = "HAIL") -> void:
+	var tgt := target_id.strip_edges()
+	var txt := body_txt.strip_edges()
+	if tgt.is_empty() or txt.is_empty():
+		status_message.emit("Enter a message and target to transmit.", true)
+		return
+	var payload := JSON.stringify({"target_id": tgt, "body": txt, "kind": kind.to_upper()})
+	_enqueue_action(
+		"comms",
+		"%s/api/v2/ships/%s/comms" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		payload,
+		"Transmitting light-delayed dispatch to %s..." % tgt
 	)
 
 
@@ -694,14 +747,17 @@ func _on_station_svc_completed(result: int, response_code: int, _headers: Packed
 			_emit_combined_snapshot()
 
 
-func fetch_trajectory(plan_id: String) -> void:
+func fetch_trajectory(plan_id: String, page: int = 0) -> void:
 	if not active or _traj_http == null or plan_id.is_empty():
 		return
 	_selected_plan_id = plan_id
 	_traj_plan_id = plan_id
+	_traj_pending_page = maxi(0, page)
+	if _traj_pending_page == 0:
+		_traj_tmp_samples = []
 	_traj_http.cancel_request()
 	_traj_http.request(
-		"%s/api/v2/plans/%s/trajectory?page=0" % [server_url, plan_id],
+		"%s/api/v2/plans/%s/trajectory?page=%d" % [server_url, plan_id, _traj_pending_page],
 		_auth_headers(false, false),
 		HTTPClient.METHOD_GET
 	)
@@ -820,13 +876,33 @@ func commit_recovery() -> void:
 	)
 
 
+func _on_comms_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_comms_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_comms = parsed
+		_emit_combined_snapshot()
+
+
 func _on_traj_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
 		return
 	var raw_txt := body.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	if parsed is Dictionary:
-		latest_trajectory = Array((parsed as Dictionary).get("samples", []))
+		var d: Dictionary = parsed
+		if str(d.get("plan_id", "")) != _traj_plan_id:
+			return
+		for sp in Array(d.get("samples", [])):
+			_traj_tmp_samples.push_back(sp)
+		if bool(d.get("has_more", false)):
+			var nxt_pg := int(d.get("page", _traj_pending_page)) + 1
+			fetch_trajectory(_traj_plan_id, nxt_pg)
+			return
+		latest_trajectory = _traj_tmp_samples.duplicate()
 		_emit_combined_snapshot()
 
 
@@ -881,6 +957,14 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_emit_combined_snapshot()
 		else:
 			status_message.emit("Standing orders failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+	elif kind == "comms":
+		if ok:
+			var msg_d: Dictionary = data.get("message", {}) if data.get("message") is Dictionary else {}
+			status_message.emit("Transmission queued (1-way light delay %.2f s)" % float(msg_d.get("one_way_delay_s", 0.0)), false)
+			fetch_comms(inspected_station_id)
+		else:
+			status_message.emit("Comms failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+			_emit_combined_snapshot()
 	elif kind == "rec_preview":
 		if ok and data.has("preview_hash"):
 			last_preview_hash = str(data.get("preview_hash", ""))

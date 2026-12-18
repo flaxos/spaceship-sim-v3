@@ -186,6 +186,9 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
         abs_sum = box.get("absence_summary")
         if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list) and len(abs_sum["events_since"]) > 4:
             abs_sum["events_since"] = abs_sum["events_since"][-4:]
+        cs = box.get("comms_summary")
+        if isinstance(cs, dict) and isinstance(cs.get("recent_messages"), list) and len(cs["recent_messages"]) > 2:
+            cs["recent_messages"] = cs["recent_messages"][-2:]
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields
@@ -193,8 +196,12 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             ap["history"] = ap["history"][-1:]
         if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list):
             abs_sum["events_since"] = abs_sum["events_since"][-1:]
+        if isinstance(cs, dict) and isinstance(cs.get("recent_messages"), list):
+            cs["recent_messages"] = []
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+            box.pop("comms_summary", None)
     return trimmed
 
 

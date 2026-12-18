@@ -46,17 +46,19 @@ if (incomingToken || incomingAdmin || incomingShip) {
 let latestUniverse = null;
 let latestState = null;
 let latestStandingOrders = null;
+let latestComms = null;
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
 let activeTrajSamples = [];
+let currentMapView = "AUTO";
 let lastPreviewHash = null;
 let pollTimer = null;
 let wsConn = null;
 let wsPollTimer = null;
 let wsLive = false;
 let authRejected = false;
-let lastAutoDockId = "";
+let lastAutoDockId = null;
 let standingOrdersDirty = false;
 let sessionSeq = 0;
 let refreshController = null;
@@ -73,6 +75,44 @@ let catalogueStations = {};
 let stationServicesById = {};
 let lastDestListSig = "";
 let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001 };
+
+function bodyAncestorsHas(bid, candAnc) {
+  let cur = bid;
+  for (let i = 0; i < 8 && cur && catalogueBodies[cur]; i += 1) {
+    if (cur === candAnc) return true;
+    cur = catalogueBodies[cur].parent_id || "";
+  }
+  return false;
+}
+
+function bodySolPos2d(bodyId, simS) {
+  let x = 0;
+  let y = 0;
+  let cur = bodyId;
+  for (let i = 0; i < 8 && cur && cur !== "sol" && catalogueBodies[cur]; i += 1) {
+    const bd = catalogueBodies[cur];
+    const pid = bd.parent_id;
+    if (!pid) break;
+    const pmu = Number(catalogueBodies[pid]?.gm_m3_s2 || 0);
+    if (pmu > 0) {
+      const [dx, dy] = stationOrbitPos2d(bd, pmu, simS);
+      x += dx;
+      y += dy;
+    }
+    cur = pid;
+  }
+  return [x, y];
+}
+
+function solProjPx(rx, ry, cx, cy, radPx, maxAu = 42.0) {
+  const auM = 149597870700.0;
+  const mag = Math.hypot(rx, ry);
+  if (mag <= 1e-3) return [cx, cy];
+  const frac = Math.pow(Math.min(maxAu, mag / auM) / maxAu, 0.42);
+  const px = cx + (rx / mag) * frac * radPx;
+  const py = cy - (ry / mag) * frac * radPx;
+  return [px, py];
+}
 
 function framePrimaryBodyId(frameStr) {
   const parts = String(frameStr || "BCI:ceres").split(":");
@@ -401,15 +441,20 @@ function updateCrossBodyNoticeAndReadout() {
   const crossBody = Boolean(st && st.parent_body_id !== shipBody);
   if (notice) {
     if (crossBody) {
+      const mode = $("puArrivalModeSelect")?.value || "DOCK";
+      const cs = latestState?.comms_summary;
+      const ltTxt = cs?.one_way_delay_s != null && cs?.target_id === st.station_id
+        ? ` · 1-way LT ${Number(cs.one_way_delay_s).toFixed(1)}s`
+        : "";
       notice.hidden = false;
-      notice.textContent = `Cross-body flights unavailable until PU-09 (ship orbits ${shipBody.toUpperCase()}; ${st.name} orbits ${String(st.parent_body_id || "").toUpperCase()}).`;
+      notice.textContent = `INTERPLANETARY (${mode}): ${shipBody.toUpperCase()} → ${st.name} (${String(st.parent_body_id || "").toUpperCase()})${ltTxt}`;
     } else {
       notice.hidden = true;
       notice.textContent = "";
     }
   }
   if (planBtn) {
-    planBtn.disabled = !st || crossBody;
+    planBtn.disabled = !st;
   }
   if (readout) {
     if (!st) {
@@ -498,10 +543,10 @@ function syncDestinationSelectors() {
       ));
     }
     if (remoteSts.length) {
-      nodes.push(mkEl("optgroup", { label: "Remote Sol Bodies (PU-09 Cross-Body Unavailable)" },
+      nodes.push(mkEl("optgroup", { label: "Interplanetary & Remote Sol Stations" },
         ...remoteSts.map((s) => mkEl("option", {
           value: s.station_id,
-          textContent: `[PU-09] ${s.name} (${String(s.parent_body_id || "").toUpperCase()})`,
+          textContent: `[${String(s.parent_body_id || "").toUpperCase()}] ${s.name}`,
         }))
       ));
     }
@@ -535,6 +580,92 @@ function drawCeresMap() {
   const bodyRadiusM = body ? Number(body.radius_m || 0) : 0;
   const bodyGm = body ? Number(body.gm_m3_s2 || 0) : 0;
   const bodyName = (body?.name || primaryBodyId || "SOL").toUpperCase();
+  const samples = (selectedCandidate?.trajectory_samples?.length ? selectedCandidate.trajectory_samples : activeTrajSamples) || [];
+  const trajFrame = String(samples?.[0]?.frame_id || "");
+  const selectedDestId = $("puDestSelect")?.value || "";
+  const destSt = catalogueStations[selectedDestId] || null;
+  const destBodyId = String(destSt?.parent_body_id || primaryBodyId);
+  const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
+  const orb = latestState?.orbital_state;
+  const viewMode = $("puMapScaleSelect")?.value || currentMapView || "AUTO";
+  const drawSol = (viewMode === "SOL") || (viewMode === "AUTO" && (primaryBodyId === "sol" || trajFrame === "SOL_ICRF" || (destBodyId !== primaryBodyId && trajFrame.startsWith("SOL"))));
+
+  if (drawSol && Object.keys(catalogueBodies).length > 0) {
+    const radPx = Math.min(W, H) * 0.43;
+    const auM = 149597870700.0;
+    currentMapGeometry = { primaryBodyId: "sol", bodyRadiusM: 696340000, bodyGm: 1.3271244e20, bodyName: "SOL SYSTEM", scale: radPx / (42.0 * auM) };
+    ctx.strokeStyle = "rgba(114, 212, 232, 0.18)";
+    ctx.lineWidth = 1;
+    for (const auRing of [1, 5.2, 10, 30]) {
+      const rr = Math.pow(auRing / 42.0, 0.42) * radPx;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(141, 228, 221, 0.65)";
+      ctx.font = "10px monospace";
+      ctx.fillText(`${auRing}AU`, cx + rr + 3, cy - 3);
+    }
+    ctx.fillStyle = "#ffd95a";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText("SOL", cx + 8, cy + 4);
+
+    for (const bd of Object.values(catalogueBodies)) {
+      if (bd.parent_id !== "sol") continue;
+      const [bx, by] = bodySolPos2d(bd.body_id, simS);
+      const rAu = Math.hypot(bx, by) / auM;
+      const ringPx = Math.pow(Math.min(42.0, rAu) / 42.0, 0.42) * radPx;
+      ctx.strokeStyle = "rgba(114, 212, 232, 0.15)";
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringPx, 0, Math.PI * 2);
+      ctx.stroke();
+      const [px, py] = solProjPx(bx, by, cx, cy, radPx);
+      const isSrc = bd.body_id === primaryBodyId || bodyAncestorsHas(primaryBodyId, bd.body_id);
+      const isDst = bd.body_id === destBodyId || bodyAncestorsHas(destBodyId, bd.body_id);
+      const col = isSrc ? "#62f5a8" : (isDst ? "#ffb84d" : "#8fbce0");
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, isSrc || isDst ? 4.8 : 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      if (isSrc || isDst || ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"].includes(bd.body_id)) {
+        ctx.font = "bold 10px monospace";
+        ctx.fillText(String(bd.body_id).toUpperCase(), px + 6, py + 3);
+      }
+    }
+
+    if (samples.length > 1) {
+      ctx.strokeStyle = "#62f5a8";
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      samples.forEach((pt, idx) => {
+        const [px, py] = solProjPx(pt.r_m[0], pt.r_m[1], cx, cy, radPx);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (orb && Array.isArray(orb.position_m)) {
+      const [bx, by] = bodySolPos2d(primaryBodyId, simS);
+      const [spx, spy] = solProjPx(bx + Number(orb.position_m[0] || 0), by + Number(orb.position_m[1] || 0), cx, cy, radPx);
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(spx, spy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#4fe3ff";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(spx, spy, 8.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "#eef4ff";
+      ctx.font = "bold 11px monospace";
+      ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), spx + 11, spy - 6);
+    }
+    return;
+  }
 
   const localStations = Object.values(catalogueStations)
     .filter((s) => s.public_visible !== false && s.parent_body_id === primaryBodyId)
@@ -545,7 +676,6 @@ function drawCeresMap() {
     const el = s.elements || {};
     extentM = Math.max(extentM, Number(el.a_m || 0) * (1 + Number(el.e || 0)));
   }
-  const orb = latestState?.orbital_state;
   const rShip = orb && Array.isArray(orb.position_m) ? Math.hypot(orb.position_m[0], orb.position_m[1]) : 0;
   if (rShip > 0) extentM = Math.max(extentM, rShip);
   if (extentM <= 10) extentM = 1_150_000.0;
@@ -565,8 +695,6 @@ function drawCeresMap() {
   ctx.stroke();
 
   const palette = ["#62f5a8", "#ffb84d", "#4fe3ff", "#d49eff"];
-  const selectedDestId = $("puDestSelect")?.value || "";
-  const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
 
   // Dynamic orbital ellipses/tracks from paged catalogue elements
   localStations.forEach((st, idx) => {
@@ -660,9 +788,8 @@ function drawCeresMap() {
     ctx.fillText(String(st.name || st.station_id).toUpperCase(), px + 11, py + 4);
   });
 
-  // Active or selected trajectory arc with B1/B2 burn nodes
-  const samples = (selectedCandidate?.trajectory_samples?.length ? selectedCandidate.trajectory_samples : activeTrajSamples) || [];
-  if (samples.length > 1) {
+  // Active or selected trajectory arc in active local frame
+  if (samples.length > 1 && (!trajFrame || trajFrame === `BCI:${primaryBodyId}`)) {
     ctx.strokeStyle = "#62f5a8";
     ctx.setLineDash([6, 4]);
     ctx.lineWidth = 2.2;
@@ -868,13 +995,17 @@ function renderState() {
   $("puRcsBtn").disabled = !dockId;
   $("puRepairBtn").disabled = !dockId;
 
-  // Smart destination auto-flip only on dock arrival transition among same-body catalogue stations
-  if (dockId && dockId !== lastAutoDockId) {
+  // Smart destination auto-flip only on genuine dock arrival when the currently selected target is this dock
+  if (lastAutoDockId === null) {
     lastAutoDockId = dockId;
-    const alt = Object.values(catalogueStations).find((s) => s.public_visible !== false && s.parent_body_id === primaryBodyId && s.station_id !== dockId);
-    if (alt) {
-      $("puDestSelect").value = alt.station_id;
-      syncBerthOptions("");
+  } else if (dockId && dockId !== lastAutoDockId) {
+    lastAutoDockId = dockId;
+    if ($("puDestSelect").value === dockId) {
+      const alt = Object.values(catalogueStations).find((s) => s.public_visible !== false && s.parent_body_id === primaryBodyId && s.station_id !== dockId);
+      if (alt) {
+        $("puDestSelect").value = alt.station_id;
+        syncBerthOptions("");
+      }
     }
   } else if (!dockId) {
     lastAutoDockId = "";
@@ -913,8 +1044,21 @@ function renderState() {
             ` ${JSON.stringify(e.payload || {})}`
           )
         )
-      : [mkEl("div", { textContent: "No voyage events recorded yet. Compute and approve a Ceres orbital transfer plan to depart." })]
+      : [mkEl("div", { textContent: "No voyage events recorded yet. Compute and approve an orbital or interplanetary transfer plan to depart." })]
     ));
+  }
+
+  const cs = latestComms || latestState.comms_summary || {};
+  const commsEl = $("puCommsReadout");
+  if (commsEl) {
+    if (cs.target_id) {
+      const msgs = Array.isArray(latestComms?.messages) ? latestComms.messages : (cs.recent_messages || []);
+      const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+      const lastTxt = lastMsg ? ` · Last: ${lastMsg.status} (${lastMsg.kind})` : "";
+      commsEl.textContent = `Target ${String(cs.target_id).toUpperCase()} · 1-way LT ${Number(cs.one_way_delay_s || 0).toFixed(2)}s · Transit ${Number(cs.in_transit_count || 0)} · Delivered ${Number(cs.delivered_count || 0)}${lastTxt}`;
+    } else {
+      commsEl.textContent = "Select a destination station or body to inspect physical light delay.";
+    }
   }
 
   drawCeresMap();
@@ -928,12 +1072,17 @@ function renderCandidates() {
     return;
   }
   lastCandSig = sig;
+  const metaEl = $("puCandMeta");
   if (!candidates.length) {
+    if (metaEl) {
+      metaEl.hidden = true;
+      metaEl.textContent = "";
+    }
     box.replaceChildren(
       mkEl("div", {
         className: "mono",
         style: "font-size:12px;color:#8ca8c4;",
-        textContent: "Click COMPUTE TRANSFER PLANS to solve finite-burn Lambert routes to the moving destination depot.",
+        textContent: "Click COMPUTE TRANSFER PLANS to solve orbital or interplanetary Lambert routes.",
       })
     );
     $("puApproveBtn").disabled = true;
@@ -942,11 +1091,11 @@ function renderCandidates() {
   box.replaceChildren(...candidates.map((c, idx) =>
     mkEl("div", { className: `pu-cand-card ${selectedCandidate?.plan_id === c.plan_id ? "selected" : ""}` },
       mkEl("div", {},
-        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${c.profile_name} · TOF ${fmtTime(c.tof_s)}` }),
+        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${c.profile_name} · ${c.transfer_kind || "TRANSFER"} (${c.arrival_mode || "DOCK"}) · TOF ${fmtTime(c.tof_s)}` }),
         mkEl("div", {
           className: "mono",
           style: "font-size:12px;color:#9ab6d1;",
-          textContent: `Δv ${c.total_dv_mps.toFixed(1)} m/s · Fuel ${c.estimated_propellant_kg.toFixed(1)} kg · Reserve ${c.fuel_reserve_after_kg.toFixed(1)} kg`,
+          textContent: `Δv ${Number(c.total_dv_mps || 0).toFixed(1)} m/s · Fuel ${Number(c.estimated_propellant_kg || 0).toFixed(1)} kg · Revs ${Number(c.n_revs || 0)} · LT ${Number(c.light_delay_s || 0).toFixed(1)}s`,
         })
       ),
       mkEl("button", {
@@ -955,14 +1104,19 @@ function renderCandidates() {
         textContent: selectedCandidate?.plan_id === c.plan_id ? "SELECTED" : "SELECT",
         onClick: async () => {
           selectedCandidate = candidates[idx];
-          const tr = await api(`/api/v2/plans/${selectedCandidate.plan_id}/trajectory?page=0`);
-          if (tr.status === 200) selectedCandidate.trajectory_samples = tr.data.samples || [];
+          selectedCandidate.trajectory_samples = await fetchAllTrajectoryPages(selectedCandidate.plan_id);
           renderCandidates();
           drawCeresMap();
         },
       })
     )
   ));
+  if (metaEl) {
+    const sel = selectedCandidate || candidates[0];
+    const alts = Array.isArray(sel?.alternate_stations) ? sel.alternate_stations.map((a) => a.station_id) : [];
+    metaEl.hidden = false;
+    metaEl.textContent = `Frame: ${sel?.trajectory_frame || "?"} · Drive: ${sel?.drive_profile_id || "?"}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
+  }
   $("puApproveBtn").disabled = !selectedCandidate;
 }
 
@@ -1049,14 +1203,22 @@ function connectWs(shipId) {
   }
 }
 
+async function fetchAllTrajectoryPages(planId) {
+  const all = [];
+  for (let pg = 0; pg < 32; pg += 1) {
+    const tr = await api(`/api/v2/plans/${planId}/trajectory?page=${pg}`);
+    if (tr.status !== 200 || !Array.isArray(tr.data?.samples)) break;
+    all.push(...tr.data.samples);
+    if (!tr.data.has_more) break;
+  }
+  return all;
+}
+
 async function ensureActiveTrajectory(planId) {
   if (!planId || planId === activeTrajPlanId) return;
   activeTrajPlanId = planId;
-  const tr = await api(`/api/v2/plans/${planId}/trajectory?page=0`);
-  if (tr.status === 200 && Array.isArray(tr.data.samples)) {
-    activeTrajSamples = tr.data.samples;
-    drawCeresMap();
-  }
+  activeTrajSamples = await fetchAllTrajectoryPages(planId);
+  drawCeresMap();
 }
 
 async function syncStandingOrders() {
@@ -1248,6 +1410,15 @@ async function _runRefreshAll(forceState, seq, signal) {
     if (signal.aborted || seq !== sessionSeq || !latestState) return;
     if (!latestStandingOrders || (pollTickCount % 4) === 0 || forceState) await syncStandingOrders();
     if (signal.aborted || seq !== sessionSeq || !latestState) return;
+    if (!latestComms || (pollTickCount % 3) === 0 || forceState) {
+      const qTgt = selDest ? `?target_id=${encodeURIComponent(selDest)}` : "";
+      const cm = await api(`/api/v2/ships/${activeShipId}/comms${qTgt}`, { signal });
+      if (cm.aborted || seq !== sessionSeq || !latestState) return;
+      if (cm.status === 200 && cm.data?.ok) {
+        latestComms = cm.data;
+        renderState();
+      }
+    }
 
     if (forceState || (pollTickCount % 4) === 0) {
       const gr = await api(`/api/v2/ships/${activeShipId}/grants`, { signal });
@@ -1285,6 +1456,7 @@ async function startSession() {
   authRejected = false;
   latestState = null;
   latestStandingOrders = null;
+  latestComms = null;
   latestRev = -1;
   lastEventSig = "";
   lastCandSig = "";
@@ -1294,6 +1466,7 @@ async function startSession() {
   catalogueBodies = {};
   catalogueStations = {};
   stationServicesById = {};
+  lastAutoDockId = null;
   lastDestListSig = "";
   candidates = [];
   selectedCandidate = null;
@@ -1455,7 +1628,44 @@ if ($("puBerthSelect")) {
   });
 }
 
-// Strategic Transfer Planner
+// Strategic Transfer Planner & Map View Controls
+if ($("puMapScaleSelect")) {
+  $("puMapScaleSelect").addEventListener("change", () => {
+    currentMapView = $("puMapScaleSelect").value;
+    drawCeresMap();
+  });
+}
+if ($("puArrivalModeSelect")) {
+  $("puArrivalModeSelect").addEventListener("change", () => {
+    updateCrossBodyNoticeAndReadout();
+  });
+}
+if ($("puCommsBtn")) {
+  $("puCommsBtn").addEventListener("click", async () => {
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to transmit comms.", true);
+      return;
+    }
+    const tgt = $("puDestSelect")?.value || "";
+    const msg = ($("puCommsInput")?.value || "STATUS HAIL").trim();
+    if (!tgt || !msg) {
+      setStatusMsg("Select target station and enter a message.", true);
+      return;
+    }
+    const res = await api(`/api/v2/ships/${activeShipId}/comms`, {
+      method: "POST",
+      body: { target_id: tgt, body: msg, kind: "HAIL" },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      const m = res.data.message || {};
+      setStatusMsg(`COMMS QUEUED -> ${tgt} (1-way c delay ${Number(m.one_way_delay_s || 0).toFixed(2)}s)`);
+    } else {
+      setStatusMsg(`COMMS ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
 $("puPlanBtn").addEventListener("click", async () => {
   if (!activeShipId) {
     setStatusMsg("Sign in as Captain or Crew first to compute transfer plans.", true);
@@ -1463,29 +1673,24 @@ $("puPlanBtn").addEventListener("click", async () => {
   }
   const dest = $("puDestSelect").value;
   const stSpec = catalogueStations[dest];
-  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
-  if (stSpec && stSpec.parent_body_id !== shipBody) {
-    setStatusMsg(`Cross-body transfers unavailable until PU-09 (${stSpec.name} orbits ${stSpec.parent_body_id}).`, true);
-    return;
-  }
+  const arrMode = ($("puArrivalModeSelect")?.value || "DOCK").toUpperCase();
   const berth = $("puBerthSelect")?.value || stSpec?.ports?.[0]?.berth_id || "";
-  if (!dest || !berth) {
+  if (!dest || (!berth && arrMode === "DOCK")) {
     setStatusMsg("Select a catalogue destination station and docking berth first.", true);
     return;
   }
-  setStatusMsg(`Solving finite-burn Lambert routes to ${dest} (${berth})…`);
+  setStatusMsg(`Solving ${arrMode} N-body/Lambert routes to ${dest} (${berth || "-"})…`);
   const res = await api(`/api/v2/ships/${activeShipId}/plans`, {
     method: "POST",
-    body: { dest_station_id: dest, dest_berth_id: berth },
+    body: { dest_station_id: dest, dest_berth_id: berth, arrival_mode: arrMode },
   });
   if (res.status === 200 && res.data.candidates) {
     candidates = res.data.candidates;
     selectedCandidate = candidates.find((c) => c.profile_name === "BALANCED") || candidates[0];
     if (selectedCandidate) {
-      const tr = await api(`/api/v2/plans/${selectedCandidate.plan_id}/trajectory?page=0`);
-      if (tr.status === 200) selectedCandidate.trajectory_samples = tr.data.samples || [];
+      selectedCandidate.trajectory_samples = await fetchAllTrajectoryPages(selectedCandidate.plan_id);
     }
-    setStatusMsg(`Computed ${candidates.length} finite-burn transfer profiles to ${dest}:${berth} — pick one & click APPROVE.`);
+    setStatusMsg(`Computed ${candidates.length} ${arrMode} transfer profiles to ${dest} — pick one & click APPROVE.`);
     renderCandidates();
     drawCeresMap();
   } else {

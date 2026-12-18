@@ -63,7 +63,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                     # Verify Web UI /universe is served cleanly (200 HTML)
                     req_html = Request(f"{base}/universe")
                     html = await asyncio.to_thread(lambda: urlopen(req_html, timeout=3.0).read().decode("utf-8"))
-                    self.assertIn("DAWN CERES ORBITAL MAP", html)
+                    self.assertIn("ORBITAL TRANSFER MAP", html)
 
                     # Captain & Crew both inspect hesper_01; non-granted Admin gets 404 not_visible (FoW!)
                     st_cap, sn0 = await asyncio.to_thread(_http_json, f"{base}/api/v2/ships/hesper_01/state", token=cap_tok)

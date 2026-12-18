@@ -9,14 +9,21 @@ from .astrodynamics import (
     OrbitalSummary,
     PropagationResult,
     ceres_hohmann_reference,
+    compute_hill_radius_m,
+    effective_navigation_radius_m,
+    light_delay_seconds,
     multi_body_accel_bci,
     multi_body_accel_sol,
+    navigation_primary_body,
     orbital_elements,
     propagate_numeric_adaptive,
     propagate_universal,
+    solve_lambert_multi_rev,
     stumpff_c_s,
     third_body_perturbation_bci,
 )
+from .comms import CommsMessage, CommsRelayService
+from .interplanetary import plan_interplanetary_transfer
 from .clock import (
     MAX_SIM_TIME_NS,
     NS_PER_SECOND,

@@ -17,6 +17,7 @@ from .autonomy import (
     record_scheduler_events_on_runtime,
 )
 from .clock import NS_PER_SECOND, boundary_ns_for_tick, default_utc_iso
+from .comms import CommsRelayService
 from .engineering import ShipEngineeringState, advance_engineering_interval
 from .ephemeris import (
     CATALOGUE_VERSION_CERES,
@@ -39,6 +40,7 @@ from .supply_network import default_station_stocks_for_catalogue
 DEFAULT_UNIVERSE_ID = "ceres_persistent_01"
 AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
 SERVICES_CONFIG_KEY = "_pu_station_services"
+COMMS_CONFIG_KEY = "_pu_comms_state"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
 
@@ -220,6 +222,7 @@ class CeresPersistentWorld:
         scheduler: HybridPropagationScheduler,
         autonomy: AutonomyController,
         services: StationServiceLedger,
+        comms: CommsRelayService | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -228,6 +231,9 @@ class CeresPersistentWorld:
         self.scheduler = scheduler
         self.autonomy = autonomy
         self.services = services
+        self.comms = comms or CommsRelayService(
+            catalogue, scheduler, auth=auth, universe_id=runtime.universe_id
+        )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -243,7 +249,12 @@ class CeresPersistentWorld:
         self.runtime.on_undock = self._on_manual_undock
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
+        self.autonomy.comms_handler = self.comms
         self.services.on_service_applied = self._on_service_applied
+        self.comms.catalogue = self.catalogue
+        self.comms.scheduler = self.scheduler
+        self.comms.auth = self.auth
+        self.comms.on_comms_mutated = self._on_comms_mutated
 
     def _sync_config_into(self, rt: UniverseRuntime) -> None:
         # Never overwrite an isolated recovery clone's state with the stale live runtime!
@@ -252,6 +263,7 @@ class CeresPersistentWorld:
         self.sync_ship_actors_from_nodes()
         rt.config[AUTONOMY_CONFIG_KEY] = self.autonomy.export_state()
         rt.config[SERVICES_CONFIG_KEY] = self.services.export_state()
+        rt.config[COMMS_CONFIG_KEY] = self.comms.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -286,6 +298,14 @@ class CeresPersistentWorld:
         if not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
+    def _on_comms_mutated(self, ship_id: str) -> None:
+        rec = self.runtime.registry.get(ship_id)
+        if rec is not None:
+            rec.revision += 1
+        self.runtime.revision += 1
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
     def rebind_runtime(self, new_rt: UniverseRuntime) -> None:
         """Atomically rebind world subsystems after admin outage recovery commit."""
         self.runtime = new_rt
@@ -296,6 +316,9 @@ class CeresPersistentWorld:
         if isinstance(saved_srv, dict):
             for sid, vals in saved_srv.items():
                 self.services.stocks[str(sid)] = {k: float(v) for k, v in vals.items()}
+        saved_comms = new_rt.config.get(COMMS_CONFIG_KEY)
+        if isinstance(saved_comms, dict):
+            self.comms.restore_state(saved_comms)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -523,6 +546,11 @@ class CeresPersistentWorld:
                         step_evs.extend(self.autonomy._post_pair_event_cleanup(e))
         record_scheduler_events_on_runtime(self.runtime, self.scheduler, step_evs)
         emitted.extend(step_evs)
+        comms_evs = self.comms.advance_to(now_ns)
+        for ce in comms_evs:
+            emitted.append(self.runtime._record_event(
+                kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
+            ))
 
         for sid in self.scheduler.nodes:
             rec = self.runtime.registry.get(sid)
@@ -561,6 +589,11 @@ class CeresPersistentWorld:
             return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
         all_events.extend(advance_autonomy_with_scheduled_events(self.runtime, self.autonomy, commit_ns))
+        comms_evs = self.comms.advance_to(commit_ns)
+        for ce in comms_evs:
+            all_events.append(self.runtime._record_event(
+                kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
+            ))
         clk.advance_to_tick(commit_tick)
         now_ns = int(clk.sim_time_ns)
         clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
@@ -666,8 +699,9 @@ def create_ceres_universe(
     sched.add_node(node)
     autonomy = AutonomyController(cat, sched, store=store, universe_id=universe_id)
     services = StationServiceLedger(sched, catalogue=cat)
+    comms = CommsRelayService(cat, sched, auth=auth, universe_id=universe_id)
 
-    world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services)
+    world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms)
     world.persist(clean_shutdown=True, create_checkpoint=True)
     tokens = {
         "universe_id": universe_id,
@@ -756,7 +790,11 @@ def open_ceres_universe(
             initial_stocks=rt.config.get(SERVICES_CONFIG_KEY),
             catalogue=cat,
         )
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services)
+        comms = CommsRelayService(cat, sched, auth=auth, universe_id=universe_id)
+        saved_comms = rt.config.get(COMMS_CONFIG_KEY)
+        if isinstance(saved_comms, dict):
+            comms.restore_state(saved_comms)
+        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms)
     except Exception:
         store.close()
         raise
@@ -837,6 +875,7 @@ def migrate_universe_catalogue(
         world.scheduler.catalogue = target_cat
         world.autonomy.catalogue = target_cat
         world.services.catalogue = target_cat
+        world.comms.catalogue = target_cat
         world.recovery.expected_catalogue_hash = target_cat.catalogue_hash
         world.runtime.catalogue_hash = target_cat.catalogue_hash
         world.runtime.config[CATALOGUE_PARAMS_KEY] = new_params

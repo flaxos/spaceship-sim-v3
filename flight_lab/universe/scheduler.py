@@ -7,7 +7,10 @@ from typing import Any, Callable
 
 from ..motion import ZERO, add, angle_between_vectors, dot, norm, normalize, quat_angle, rotate, scale, sub
 from .astrodynamics import (
+    effective_navigation_radius_m,
     multi_body_accel_bci,
+    navigation_primary_body,
+    orbital_elements,
     propagate_numeric_adaptive,
     propagate_universal,
     third_body_perturbation_bci,
@@ -15,6 +18,7 @@ from .astrodynamics import (
 from .clock import NS_PER_SECOND
 from .engineering import ShipEngineeringState, advance_engineering_interval
 from .ephemeris import CelestialCatalogue
+from .frames import SOL_ICRF, StateVector
 from .propulsion import (
     PropulsionProfile,
     check_non_relativistic,
@@ -125,6 +129,72 @@ class HybridPropagationScheduler:
         node.q_wxyz = ps.q_wxyz
         node.omega_rad_s = ps.omega_rad_s
         node.epoch_ns = int(epoch_ns)
+
+    def node_state_sol(self, node: HybridShipNode) -> StateVector:
+        """Transform `node` kinematics cleanly to `SOL_ICRF` at `node.epoch_ns`."""
+        sv = StateVector(
+            node.frame_id,
+            int(node.epoch_ns),
+            node.position_m,
+            node.velocity_mps,
+            node.q_wxyz,
+            node.omega_rad_s,
+        )
+        return self.catalogue.frames.transform(sv, SOL_ICRF)
+
+    def reparent_node(
+        self,
+        node: HybridShipNode,
+        new_primary_body_id: str,
+        *,
+        reason: str = "soi_transition",
+    ) -> dict[str, Any] | None:
+        """Atomically reparent `node` to `BCI:<new_primary_body_id>` preserving SOL_ICRF state & attitude."""
+        if node.fidelity in ("DOCKED", "DESTROYED") or node.primary_body_id == new_primary_body_id:
+            return None
+        if new_primary_body_id not in self.catalogue.bodies:
+            raise KeyError(f"unknown_primary_body:{new_primary_body_id}")
+        old_body = node.primary_body_id
+        sv = StateVector(
+            node.frame_id,
+            int(node.epoch_ns),
+            node.position_m,
+            node.velocity_mps,
+            node.q_wxyz,
+            node.omega_rad_s,
+        )
+        converted = self.catalogue.frames.transform(sv, f"BCI:{new_primary_body_id}")
+        node.primary_body_id = str(new_primary_body_id)
+        node.position_m = converted.position_m
+        node.velocity_mps = converted.velocity_mps
+        node.q_wxyz = converted.q_wxyz
+        node.omega_rad_s = converted.omega_rad_s
+        node.cumulative_analytic_err_m = 0.0
+        ev = {
+            "kind": "primary_body_changed",
+            "epoch_ns": int(node.epoch_ns),
+            "ship_id": node.ship_id,
+            "from_body_id": old_body,
+            "to_body_id": node.primary_body_id,
+            "reason": reason,
+        }
+        node.events.append(ev)
+        return ev
+
+    def maybe_reparent_node(self, node: HybridShipNode) -> dict[str, Any] | None:
+        """Check Hill-sphere hysteresis navigation label and reparent if crossing domain boundary."""
+        if node.fidelity in ("DOCKED", "DESTROYED"):
+            return None
+        r_sol = self.node_state_sol(node).position_m
+        target = navigation_primary_body(
+            self.catalogue,
+            r_sol,
+            int(node.epoch_ns),
+            current_body_id=node.primary_body_id,
+        )
+        if target != node.primary_body_id:
+            return self.reparent_node(node, target, reason="navigation_hill_transition")
+        return None
 
     def dock_ship(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> dict[str, Any]:
         node = self.nodes.get(ship_id)
@@ -245,6 +315,18 @@ class HybridPropagationScheduler:
         r0_m = norm(r0)
         if r0_m <= body.radius_m:
             return 0.0
+        # Also verify non-primary child/nearby bodies cannot suffer direct surface grazing during long coasts
+        if node.primary_body_id == "sol" or dt_s > 600.0:
+            sv_sol = self.node_state_sol(node)
+            v_est = norm(sv_sol.velocity_mps) + 45_000.0
+            for bid, bspec in self.catalogue.bodies.items():
+                if bid == node.primary_body_id:
+                    continue
+                b_sol = self.catalogue.body_state_sol(bid, node.epoch_ns).position_m
+                dist0 = norm(sub(sv_sol.position_m, b_sol))
+                if dist0 <= bspec.radius_m:
+                    self.reparent_node(node, bid, reason="surface_impact_body")
+                    return 0.0
         h_mag = norm((
             r0[1] * v0[2] - r0[2] * v0[1],
             r0[2] * v0[0] - r0[0] * v0[2],
@@ -383,6 +465,35 @@ class HybridPropagationScheduler:
             for j in range(i + 1, len(ships)):
                 b = ships[j]
                 if a.primary_body_id != b.primary_body_id:
+                    # Check SOI-border proximity in SOL_ICRF so adjacent ships across a Hill boundary never tunnel!
+                    sa_sol = self.node_state_sol(a)
+                    sb_sol = self.node_state_sol(b)
+                    t0_ns = max(a.epoch_ns, b.epoch_ns)
+                    dt_s = (target_epoch_ns - t0_ns) / float(NS_PER_SECOND)
+                    if dt_s <= 1e-9:
+                        continue
+                    vrel_sol = norm(sub(sa_sol.velocity_mps, sb_sol.velocity_mps))
+                    d_sol0 = norm(sub(sa_sol.position_m, sb_sol.position_m))
+                    hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
+                    thresh_col = a.collision_radius_m + b.collision_radius_m
+                    thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
+                    if d_sol0 <= thresh_enc + (vrel_sol + 50.0) * dt_s + 20_000.0:
+                        pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
+                        if not (ignore_pairs and pair_key in ignore_pairs):
+                            # Check relative chord in SOL_ICRF across dt_s using universal / ballistic approx
+                            mu_sol = self.catalogue.bodies["sol"].gm_m3_s2
+                            p_a = propagate_universal(sa_sol.position_m, sa_sol.velocity_mps, (target_epoch_ns - sa_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
+                            p_b = propagate_universal(sb_sol.position_m, sb_sol.velocity_mps, (target_epoch_ns - sb_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
+                            r0_c = sub(sa_sol.position_m, sb_sol.position_m)
+                            r1_c = sub(p_a.r if p_a.ok else sa_sol.position_m, p_b.r if p_b.ok else sb_sol.position_m)
+                            seg_c = sub(r1_c, r0_c)
+                            seg_sq = dot(seg_c, seg_c)
+                            u = max(0.0, min(1.0, -dot(r0_c, seg_c) / seg_sq)) if seg_sq > 1e-12 else 0.0
+                            d_c = norm(add(r0_c, scale(seg_c, u)))
+                            if d_c <= thresh_col and pair_key not in self._active_collisions:
+                                hits.append((u * dt_s, "collision", a.ship_id, b.ship_id))
+                            elif hostile and d_c <= thresh_enc and pair_key not in self._active_encounters:
+                                hits.append((u * dt_s, "hostile_encounter", a.ship_id, b.ship_id))
                     continue
                 pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
                 if ignore_pairs and pair_key in ignore_pairs:
@@ -546,6 +657,25 @@ class HybridPropagationScheduler:
         hits.sort(key=lambda h: (h[0], h[2], h[3]))
         return hits
 
+    def _max_coast_step_s(self, node: HybridShipNode) -> float:
+        v_cur = max(1.0, norm(node.velocity_mps))
+        if node.primary_body_id == "sol":
+            pos_map = self.catalogue.body_positions_sol(node.epoch_ns)
+            rx, ry, rz = node.position_m
+            min_clear_s = 5.0 * 86_400.0
+            for bid, b in self.catalogue.bodies.items():
+                if b.parent_id != "sol":
+                    continue
+                bx, by, bz = pos_map[bid]
+                d = math.hypot(rx - bx, ry - by, rz - bz)
+                r_nav_b = effective_navigation_radius_m(self.catalogue, bid)
+                t_b = 0.30 * max(0.0, d - r_nav_b) / v_cur
+                if t_b < min_clear_s:
+                    min_clear_s = t_b
+            return max(21_600.0, min(5.0 * 86_400.0, min_clear_s))
+        r_nav = effective_navigation_radius_m(self.catalogue, node.primary_body_id)
+        return min(21_600.0, max(120.0, 0.20 * r_nav / v_cur))
+
     def _advance_single_node(
         self,
         node: HybridShipNode,
@@ -564,6 +694,23 @@ class HybridPropagationScheduler:
             eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
             self._apply_eng_events(node, target_epoch_ns, eng_out.events)
             return {"mode": "DOCKED", "dt_s": dt_s, "events": eng_out.events}
+
+        # Check primary body & Hill-sphere reparenting across sub-intervals on long coasts
+        rep_pre_events: list[dict[str, Any]] = []
+        if node.fidelity in ("COAST_ANALYTIC", "COAST_NUMERIC", "ACTIVE") and node.thrust_controller is None:
+            rep_pre = self.maybe_reparent_node(node)
+            if rep_pre is not None:
+                rep_pre_events.append(rep_pre)
+            max_coast_dt = self._max_coast_step_s(node)
+            if dt_s > max_coast_dt + 1.0:
+                events_accum: list[dict[str, Any]] = list(rep_pre_events)
+                rem_ns = int(target_epoch_ns)
+                while node.epoch_ns < rem_ns and node.fidelity not in ("DESTROYED", "DOCKED"):
+                    step_s = self._max_coast_step_s(node)
+                    step_ns = min(rem_ns, node.epoch_ns + max(1, int(round(step_s * NS_PER_SECOND))))
+                    sub_res = self._advance_single_node(node, step_ns, force_numeric=force_numeric)
+                    events_accum.extend(sub_res.get("events", []))
+                return {"mode": node.fidelity, "dt_s": dt_s, "events": events_accum}
 
         # Check primary body surface grazing/impact before long coast
         impact_t = self._check_surface_grazing(node, dt_s) if node.thrust_controller is None else None
@@ -604,7 +751,11 @@ class HybridPropagationScheduler:
         node.epoch_ns = int(target_epoch_ns)
         eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
         self._apply_eng_events(node, target_epoch_ns, eng_out.events)
-        return {"mode": node.fidelity, "dt_s": dt_s, "events": eng_out.events}
+        rep_post = self.maybe_reparent_node(node)
+        evs_out = list(rep_pre_events) + list(eng_out.events)
+        if rep_post is not None:
+            evs_out.append(rep_post)
+        return {"mode": node.fidelity, "dt_s": dt_s, "events": evs_out}
 
     def _advance_coast_kinematics(self, node: HybridShipNode, dt_s: float, *, force_numeric: bool) -> None:
         body = self.catalogue.bodies[node.primary_body_id]
@@ -640,10 +791,19 @@ class HybridPropagationScheduler:
         total_fuel = 0.0
         all_events: list[dict[str, Any]] = []
 
-        # Sub-intervals of <= 10 s keep continuous mass depletion m(t) accurate to < 1e-4 while fast!
-        max_chunk_ns = 10 * NS_PER_SECOND
+        # Adaptive chunk sizing: keep 10 s near low/close body orbits, scale smoothly in deep space / electric spirals
         while t_cur_ns < target_epoch_ns and not node.engineering.destroyed:
-            t_next_ns = min(target_epoch_ns, t_cur_ns + max_chunk_ns)
+            self.maybe_reparent_node(node)
+            body_cur = self.catalogue.bodies[node.primary_body_id]
+            r_cur_m = max(body_cur.radius_m, norm(node.position_m))
+            t_orb_s = 2.0 * math.pi * math.sqrt((r_cur_m ** 3) / max(1.0, body_cur.gm_m3_s2))
+            if node.primary_body_id == "sol" or r_cur_m >= 8.0 * body_cur.radius_m:
+                chunk_s = max(15.0, min(7200.0, 0.03 * t_orb_s))
+            elif node.profile.family == "ELECTRIC":
+                chunk_s = max(20.0, min(600.0, t_orb_s / 18.0))
+            else:
+                chunk_s = max(15.0, min(180.0, max(20.0, t_orb_s / 24.0)))
+            t_next_ns = min(target_epoch_ns, t_cur_ns + int(round(chunk_s * NS_PER_SECOND)))
             dt_s = (t_next_ns - t_cur_ns) / float(NS_PER_SECOND)
             if dt_s <= 0.0:
                 break
