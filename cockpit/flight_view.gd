@@ -1651,6 +1651,7 @@ func _make_cockpit_rig() -> void:
 	_cockpit_vp.size = Vector2i(1280, 760)
 	_cockpit_vp.own_world_3d = true
 	_cockpit_vp.transparent_bg = true
+	_cockpit_vp.positional_shadow_atlas_size = 0
 	_cockpit_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_cockpit_vp_container.add_child(_cockpit_vp)
 

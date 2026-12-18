@@ -1,6 +1,7 @@
 """Durable FlightPlan FSM, bounded offline autonomy executor, crash-safe accounting & absence summary (PU-06)."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import json
 import math
@@ -166,6 +167,20 @@ class AutonomyController:
         self._persisted_manoeuvre_keys: set[tuple[str, int]] = set()
         self._dirty_plan_ids: set[str] = set()
         self._last_plan_flush_wall_s: float = time.monotonic()
+        self._planner_latencies_ms: deque[float] = deque(maxlen=256)
+
+    def planner_latency_stats(self) -> dict[str, Any]:
+        lats = sorted(self._planner_latencies_ms)
+        if not lats:
+            return {"count": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0}
+        n = len(lats)
+        return {
+            "count": n,
+            "p50": lats[n // 2],
+            "p95": lats[min(n - 1, int(0.95 * n))],
+            "p99": lats[min(n - 1, int(0.99 * n))],
+            "max": lats[-1],
+        }
 
     def set_ship_online(self, ship_id: str, online: bool) -> None:
         sid = str(ship_id)
@@ -367,6 +382,7 @@ class AutonomyController:
         dep_win_s = float(dep_win_raw) if dep_win_raw is not None and not isinstance(dep_win_raw, bool) else None
         max_tof_raw = request.get("max_tof_s")
         max_tof_s = float(max_tof_raw) if max_tof_raw is not None and not isinstance(max_tof_raw, bool) else None
+        t0_plan = time.perf_counter()
         res = plan_station_transfer(
             self.catalogue, node, dest_station, dest_berth,
             depart_epoch_ns=dep_ns,
@@ -377,6 +393,7 @@ class AutonomyController:
             depart_window_s=dep_win_s,
             max_tof_s=max_tof_s,
         )
+        self._planner_latencies_ms.append(round((time.perf_counter() - t0_plan) * 1000.0, 3))
         if not res.get("ok"):
             return res
         proposed = []
@@ -996,16 +1013,13 @@ class AutonomyController:
                         if node.engineering.temp_k < node.engineering.t_warn_k - 80.0:
                             near_other = False
                             for osid, onode in self.scheduler.nodes.items():
-                                if osid == sid or onode.fidelity in ("DESTROYED", "DOCKED"):
+                                if osid == sid or onode.fidelity in ("DESTROYED", "DOCKED") or onode.primary_body_id != node.primary_body_id:
                                     continue
-                                if node.primary_body_id != "sol" and onode.primary_body_id == node.primary_body_id:
+                                d_other = norm(sub(node.position_m, onode.position_m))
+                                prox_limit = 50_000_000.0 if node.primary_body_id == "sol" else max(150_000.0, float(onode.encounter_radius_m) * 3.0)
+                                if d_other < prox_limit:
                                     near_other = True
                                     break
-                                if node.primary_body_id == "sol" and onode.primary_body_id == "sol":
-                                    d_other = norm(sub(node.position_m, onode.position_m))
-                                    if d_other < 50_000_000.0:
-                                        near_other = True
-                                        break
                             if not near_other:
                                 mode_s = str(st.params.get("mode", "")) if st.params else ""
                                 if mode_s == "low_thrust_steer" and node.primary_body_id == "sol":
@@ -1024,8 +1038,9 @@ class AutonomyController:
                         near_rv_ship = False
                         for osid, onode in self.scheduler.nodes.items():
                             if osid != sid and onode.fidelity not in ("DESTROYED", "DOCKED") and onode.primary_body_id == node.primary_body_id:
-                                near_rv_ship = True
-                                break
+                                if norm(sub(node.position_m, onode.position_m)) < max(150_000.0, float(onode.encounter_radius_m) * 3.0):
+                                    near_rv_ship = True
+                                    break
                         if not near_rv_ship and st.target_station_id in self.catalogue.stations:
                             st_rv = self.catalogue.stations[st.target_station_id]
                             if st_rv.parent_body_id == node.primary_body_id:

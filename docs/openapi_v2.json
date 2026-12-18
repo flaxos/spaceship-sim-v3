@@ -30,6 +30,8 @@
     "/api/v2/admin/recovery/preview": { "post": { "summary": "Run isolated FREEZE or ADVANCE outage recovery preview" } },
     "/api/v2/admin/recovery/commit": { "post": { "summary": "Atomically commit verified preview_hash with fresh epoch" } },
     "/api/v2/admin/recovery/cancel": { "post": { "summary": "Cancel preview while keeping universe non-ready" } },
+    "/api/v2/admin/metrics": { "get": { "summary": "Admin-only structured operational telemetry, latencies, ledger & alert flags" } },
+    "/api/v2/admin/tokens/rotate": { "post": { "summary": "Admin-only credential rotation invalidating prior HTTP/WS sessions immediately" } },
     "/api/v2/stations/{id}/market": { "get": { "summary": "Inspect finite station commodity stock, capacities & bounded spot buy/sell prices" } },
     "/api/v2/contracts": { "get": { "summary": "List public freight contracts and principal wallet balance" } },
     "/api/v2/contracts/{id}/accept": { "post": { "summary": "Claim freight contract with escrow lock, source/dest reservations & idempotency" } },

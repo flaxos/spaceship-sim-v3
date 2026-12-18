@@ -248,6 +248,26 @@ function refreshAdminCapPill() {
   const hasAdm = Boolean(adminToken || latestUniverse?.principal?.role === "ADMIN");
   pill.textContent = hasAdm ? "ADMIN READY" : "CAPTAIN ONLY";
   pill.className = `pill mono ${hasAdm ? "green" : "muted"}`;
+  const mEl = $("puAdminMetricsReadout");
+  if (mEl && !hasAdm) mEl.hidden = true;
+}
+
+function renderAdminMetrics(m) {
+  const el = $("puAdminMetricsReadout");
+  if (!el) return;
+  if (!m) {
+    el.hidden = true;
+    return;
+  }
+  const st = m.storage || {};
+  const dbMb = (Number(st.db_bytes || 0) / 1048576).toFixed(2);
+  const walMb = (Number(st.wal_bytes || 0) / 1048576).toFixed(2);
+  const ws = Number(m.sessions?.ws_connected || 0);
+  const ledOk = m.ledger?.ok ? "LEDGER OK" : "LEDGER ALERT";
+  const al = Array.isArray(m.alerts) ? m.alerts : [];
+  el.textContent = `OPS: DB ${dbMb} MiB · WAL ${walMb} MiB · WS ${ws} · ${ledOk} · ALERTS ${al.length}${al.length ? ` (${al.join(",")})` : ""}`;
+  el.style.color = (al.length || !m.ledger?.ok) ? "#ff9e64" : "#9ab6d1";
+  el.hidden = false;
 }
 
 function renderRoleButtons() {
@@ -770,7 +790,7 @@ function drawCeresMap() {
   if (rShip > 0) extentM = Math.max(extentM, rShip);
   if (extentM <= 10) extentM = 1_150_000.0;
 
-  const scale = (Math.min(W, H) * 0.41) / (extentM * 1.12);
+  const scale = (Math.min(W, H) * (W < 480 ? 0.34 : 0.41)) / (extentM * 1.12);
   currentMapGeometry = { primaryBodyId, bodyRadiusM, bodyGm, bodyName, scale };
 
   // Polar reference axes
@@ -875,7 +895,12 @@ function drawCeresMap() {
     ctx.stroke();
     ctx.globalAlpha = 1.0;
     ctx.font = "bold 11px monospace";
-    ctx.fillText(String(st.name || st.station_id).toUpperCase(), px + 11, py + 4);
+    const stLbl = String(st.name || st.station_id).toUpperCase();
+    const flipLbl = px > W * 0.62;
+    ctx.textAlign = flipLbl ? "right" : "left";
+    const stLy = (flipLbl && Math.abs(py - cy) < 36) ? (py + (py >= cy ? 28 : -16)) : (py + 4);
+    ctx.fillText(stLbl, flipLbl ? px - 10 : px + 11, stLy);
+    ctx.textAlign = "left";
   });
 
   // Active or selected trajectory arc in active local frame
@@ -939,7 +964,12 @@ function drawCeresMap() {
     ctx.stroke();
     ctx.fillStyle = "#eef4ff";
     ctx.font = "bold 12px monospace";
-    ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), sx + 12, sy - 8);
+    const shLbl = String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase();
+    const flipSh = sx > W * 0.65;
+    ctx.textAlign = flipSh ? "right" : "left";
+    const shLy = (flipSh && Math.abs(sy - cy) < 42) ? (sy - 16) : (sy - 8);
+    ctx.fillText(shLbl, flipSh ? sx - 8 : sx + 12, shLy);
+    ctx.textAlign = "left";
   }
 }
 
@@ -1435,6 +1465,15 @@ async function _runRefreshAll(forceState, seq, signal) {
     refreshAdminCapPill();
     await ensureCatalogueLoaded(uni.data.catalogue_hash, signal);
     if (signal.aborted || seq !== sessionSeq) return;
+    if (forceState || (pollTickCount % 3) === 0) {
+      if (adminToken || latestUniverse?.principal?.role === "ADMIN") {
+        const mRes = await api("/api/v2/admin/metrics", { useAdmin: true, signal });
+        if (mRes.aborted || seq !== sessionSeq) return;
+        if (mRes.status === 200) renderAdminMetrics(mRes.data);
+      } else {
+        renderAdminMetrics(null);
+      }
+    }
   }
 
   // 2. Discover visible ships for this account
@@ -1560,6 +1599,7 @@ async function startSession() {
   }
   closeWs();
   authRejected = false;
+  latestUniverse = null;
   latestState = null;
   latestStandingOrders = null;
   latestComms = null;
@@ -1683,6 +1723,7 @@ $("puSignOutBtn").addEventListener("click", () => {
   $("puPrincipalPill").hidden = true;
   renderRoleButtons();
   refreshAdminCapPill();
+  renderAdminMetrics(null);
   showAuthBanner(
     "SIGNED OUT",
     "Credentials cleared from browser storage. Click LOAD ceres_tokens.json or reopen via OPEN WEB UI from Godot.",
@@ -2082,6 +2123,7 @@ window.addEventListener("hashchange", async () => {
   } catch (_e) {}
   renderRoleButtons();
   refreshAdminCapPill();
+  renderAdminMetrics(null);
   await startSession();
 });
 

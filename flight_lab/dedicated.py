@@ -30,7 +30,23 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--web-bind", default="127.0.0.1", help="HTTP/WS bind address for Ship API Gateway")
     parser.add_argument("--web-port", type=int, default=8765, help="HTTP/WS port for Ship API Gateway")
     parser.add_argument("--web-admin-token", default=None, help="explicit admin bearer token for Ship API Gateway")
+    parser.add_argument("--universe-db", default=None, help="opt-in Persistent Universe SQLite DB (delegates to flight_lab.universe_cli serve)")
+    parser.add_argument("--universe-id", default="ceres_persistent_01", help="universe_id when --universe-db is set")
+    parser.add_argument("--auto-recover", choices=["freeze", "advance"], default=None, help="optional outage auto-recovery for --universe-db")
     args = parser.parse_args(argv)
+
+    if args.universe_db:
+        from . import universe_cli
+        pu_argv = [
+            "serve",
+            "--db", args.universe_db,
+            "--universe-id", args.universe_id,
+            "--bind", args.bind,
+            "--port", str(args.port),
+        ]
+        if args.auto_recover:
+            pu_argv.extend(["--auto-recover", args.auto_recover])
+        raise SystemExit(universe_cli.main(pu_argv))
 
     token = args.join_token
     if args.bind != "127.0.0.1" and not token:

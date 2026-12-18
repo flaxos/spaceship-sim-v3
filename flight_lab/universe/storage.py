@@ -1,6 +1,7 @@
 """Durable single-writer SQLite WAL store, transactional commands, checkpoints & online backups (PU-03)."""
 from __future__ import annotations
 
+from collections import deque
 import fcntl
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import time
 import uuid
 import zlib
 from typing import Any, Callable
@@ -59,6 +61,9 @@ class UniverseStore:
         self._in_tx_save_hook: Callable[[sqlite3.Connection, str, UniverseRuntime], None] | None = None
         self._persisted_event_ids: set[str] = set()
         self.generation = 1
+        self.last_save_monotonic_s: float = time.monotonic()
+        self._save_latencies_ms: deque[float] = deque(maxlen=128)
+        self.last_backup_info: dict[str, Any] | None = None
         self._open()
 
     def _check_disk_budget(self) -> None:
@@ -168,6 +173,7 @@ class UniverseStore:
 
         if self._before_save_hook is not None:
             self._before_save_hook(runtime)
+        t0_save = time.perf_counter()
         bundle = runtime.export_snapshot_bundle()
         bundle["generation"] = gen
         state_hash = runtime.canonical_state_hash()
@@ -426,6 +432,8 @@ class UniverseStore:
                     )
             self.conn.execute("COMMIT")
             self._persisted_event_ids.update(new_applied)
+            self._save_latencies_ms.append(round((time.perf_counter() - t0_save) * 1000.0, 3))
+            self.last_save_monotonic_s = time.monotonic()
             return {
                 "universe_id": uid,
                 "generation": gen,
@@ -732,10 +740,45 @@ class UniverseStore:
                     tmp_dst.unlink()
                 except Exception:
                     pass
-        return {
+        info = {
             "backup_path": str(dst),
             "size_bytes": dst.stat().st_size,
             "sha256": _sha256_bytes(dst.read_bytes()),
+            "utc": default_utc_iso(),
+        }
+        self.last_backup_info = dict(info)
+        return info
+
+    def storage_telemetry(self) -> dict[str, Any]:
+        """Collect bounded SQLite DB/WAL size, free headroom, schema version, and save latencies."""
+        db_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_path = Path(f"{self.db_path}-wal")
+        wal_bytes = wal_path.stat().st_size if wal_path.exists() else 0
+        parent = self.db_path.parent if self.db_path.parent.exists() else Path(".")
+        free_bytes = int(shutil.disk_usage(parent).free)
+        schema_ver = int(self.conn.execute("PRAGMA user_version").fetchone()[0]) if self._conn is not None else 0
+        lats = sorted(self._save_latencies_ms)
+        if lats:
+            n = len(lats)
+            lat_stats = {
+                "count": n,
+                "p50": lats[n // 2],
+                "p95": lats[min(n - 1, int(0.95 * n))],
+                "p99": lats[min(n - 1, int(0.99 * n))],
+                "max": lats[-1],
+            }
+        else:
+            lat_stats = {"count": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0}
+        return {
+            "db_bytes": int(db_bytes),
+            "wal_bytes": int(wal_bytes),
+            "free_bytes": free_bytes,
+            "min_free_bytes": int(self.min_free_bytes),
+            "low_headroom": free_bytes < int(self.min_free_bytes),
+            "schema_version": schema_ver,
+            "checkpoint_age_s": round(max(0.0, time.monotonic() - self.last_save_monotonic_s), 3),
+            "save_latency_ms": lat_stats,
+            "last_backup": dict(self.last_backup_info) if self.last_backup_info else None,
         }
 
     @staticmethod
