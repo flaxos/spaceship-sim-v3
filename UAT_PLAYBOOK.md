@@ -83,3 +83,29 @@ Use this playbook to sign off the non-automated human flight-feel, cold-start Mi
 | Uninterrupted graphical `make flight-smoke ARGS="--approach --graphical"` | — | **PENDING** | — |
 | Multi-Crew Co-op / `2v2` LAN Squadron UAT | — | **PENDING** | — |
 | Live Antigravity SDK / Ollama `--nl-endpoint` UAT | — | **PENDING** | — |
+
+---
+
+## 8. Persistent Universe Desktop, Mobile & Outage Recovery Co-op UAT (`PU-12 · Gate G6–G7`)
+
+Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md).
+
+1. **Initialize & Launch Sol Universe Server (`A32`):**
+   ```bash
+   make universe ARGS="--catalogue sol --port 8770"
+   ```
+   Verify `GET /health` returns `200`, `GET /ready` returns `200`, and `~/.local/share/spaceship-sim-v3/pu/ceres_tokens.json` has `0600` permissions.
+2. **Godot Desktop + Compact (`A27`, `A28`, `A32`):**
+   - Launch Godot (`./play.sh` -> **MULTIPLAYER / PERSISTENT UNIVERSE** -> enter `http://127.0.0.1:8770` + `acc_captain` token from `ceres_tokens.json`).
+   - Confirm **Return-After-Absence** headline summarizes elapsed downtime, active plan state, control ownership, and alerts at both `1920x1080` (`1.0x`) and `1280x760` (`1.45x`) without UI overlap.
+   - Accept a Sol freight contract (`CARGO`/`RESUPPLY`/`SALVAGE`), load cargo (`SHIP` mass increases visibly in deltas & Δv), compute transfer candidates (`DOCK`), approve `BALANCED`, verify live telemetry updates, test **`HARD CUT`** emergency cutoff, re-plan/complete delivery, and buy propellant at destination.
+3. **Second Co-op Browser Desktop & Mobile Viewport (`390x844` touch · `G6`):**
+   - Open `http://127.0.0.1:8770/universe#token=<crew_token>&ship=hesper_01` on a desktop browser (`1440x960`) and mobile viewport (`390x844`): confirm zero horizontal scrolling, touch buttons responsive, real-time WS stream indicator (`WS LIVE`), light-delayed `/comms` hail showing 1-way `c` delay, and Captain granting/revoking Crew `HELM` role (`DELETE /grants/{id}` immediately blocks Crew helm writes while preserving Captain's control).
+4. **Crash (`SIGKILL`) -> Outage Preview/Commit -> Token Rotation -> Resume (`A13`, `A31`, `G7`):**
+   - Kill server mid-flight (`kill -9 <pid>`), verify `/ready` on restart stays `503 RECOVERY_REQUIRED`, preview & commit `ADVANCE` (`60s` or elapsed outage), rotate Crew token via `universe_cli rotate-token --url http://127.0.0.1:8770 --admin-token <adm> --account acc_crew`, confirm old Crew session terminates cleanly (`4401` / `401`) and reconnects with rotated token onto the uninterrupted Sol career.
+
+| PU-12 Gate / UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-PU12-01`: Godot Desktop `1920x1080` + Compact `1280x760@1.45x` Persistent Sol Career | — | **PENDING** | — |
+| `UAT-PU12-02`: Mobile Web `/universe` (`390x844` touch) Co-op + Grant/Revoke + `/comms` | — | **PENDING** | — |
+| `UAT-PU12-03`: Outage Crash Recovery (`FREEZE`/`ADVANCE`), Backup Verify & Token Rotation | — | **PENDING** | — |

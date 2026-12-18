@@ -435,14 +435,19 @@ class CeresPersistentWorld:
         )
 
     def _has_live_60hz_work(self, _target_ns: int) -> bool:
-        if self.runtime._disconnected_sessions or self.runtime._manual_watchdogs:
+        if self.runtime._disconnected_sessions:
             return True
         for rec in self.runtime.registry.active_ships():
-            if isinstance(rec.actor, ShipActor) and rec.actor.pilot.armed:
+            if isinstance(rec.actor, ShipActor) and (rec.actor.pilot.armed or rec.actor.salvos):
                 return True
         return False
 
-    def _step_60hz_boundary_overlay(self) -> list[dict[str, Any]]:
+    def _step_60hz_boundary_overlay(
+        self,
+        *,
+        sync_actors: bool = True,
+        step_logistics: bool = True,
+    ) -> list[dict[str, Any]]:
         """Step UniverseRuntime watchdogs, disconnects, scheduled events, manual controls & encounters across 1/60s."""
         from .runtime import MANUAL_WATCHDOG_ACTIVE_TICKS, MANUAL_WATCHDOG_WALL_NS
 
@@ -624,22 +629,24 @@ class CeresPersistentWorld:
                 entity_id=te.get("ship_id") or te.get("contract_id"),
                 payload=te,
             ))
-        self._batch_logistics_step = True
-        try:
-            self.logistics.advance_to(now_ns, runtime=self.runtime)
-        finally:
-            self._batch_logistics_step = False
+        if step_logistics:
+            self._batch_logistics_step = True
+            try:
+                self.logistics.advance_to(now_ns, runtime=self.runtime)
+            finally:
+                self._batch_logistics_step = False
         comms_evs = self.comms.advance_to(now_ns)
         for ce in comms_evs:
             emitted.append(self.runtime._record_event(
                 kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
             ))
 
-        for sid in self.scheduler.nodes:
-            rec = self.runtime.registry.get(sid)
-            if rec is not None:
-                rec.revision += 1
-        self.sync_ship_actors_from_nodes()
+        if sync_actors:
+            for sid in self.scheduler.nodes:
+                rec = self.runtime.registry.get(sid)
+                if rec is not None:
+                    rec.revision += 1
+            self.sync_ship_actors_from_nodes()
         self.runtime.revision += 1
         return emitted
 
@@ -658,9 +665,20 @@ class CeresPersistentWorld:
         if self._has_live_60hz_work(target_ns):
             steps = 0
             while clk.next_tick_boundary_ns() <= target_ns and steps < max_60hz_steps:
-                all_events.extend(self._step_60hz_boundary_overlay())
+                all_events.extend(self._step_60hz_boundary_overlay(sync_actors=False, step_logistics=False))
                 steps += 1
             now_ns = int(clk.sim_time_ns)
+            if steps > 0:
+                self._batch_logistics_step = True
+                try:
+                    self.logistics.advance_to(now_ns, runtime=self.runtime)
+                finally:
+                    self._batch_logistics_step = False
+                for sid in self.scheduler.nodes:
+                    rec = self.runtime.registry.get(sid)
+                    if rec is not None:
+                        rec.revision += 1
+                self.sync_ship_actors_from_nodes()
             clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
             return {"ok": True, "sim_time_ns": now_ns, "steps": steps, "events": all_events}
 
@@ -718,6 +736,59 @@ class CeresPersistentWorld:
             self.persist(clean_shutdown=clean_shutdown, create_checkpoint=True)
         finally:
             self.store.close()
+
+    def collect_operational_metrics(self) -> dict[str, Any]:
+        """Collect structured operational health, latency, ledger, storage & alert telemetry (PU-12/W11)."""
+        by_fid: dict[str, int] = {}
+        active_powered = 0
+        for node in self.scheduler.nodes.values():
+            by_fid[node.fidelity] = by_fid.get(node.fidelity, 0) + 1
+            if node.fidelity == "POWERED":
+                active_powered += 1
+        clk = self.runtime.clock
+        stor = self.store.storage_telemetry()
+        ledger = self.trade.reconcile_ledger()
+        logistics = self.logistics.public_summary() if hasattr(self, "logistics") else {"ok": True, "enabled": False}
+        alerts: list[str] = []
+        if self.runtime.lifecycle in ("RECOVERY_REQUIRED", "QUARANTINED", "PREVIEW", "RECOVERING"):
+            alerts.append(f"LIFECYCLE_{self.runtime.lifecycle}")
+        if stor.get("low_headroom"):
+            alerts.append("STORAGE_HEADROOM_LOW")
+        if int(clk.debt_ns) > 5 * NS_PER_SECOND:
+            alerts.append("CLOCK_DEBT_HIGH")
+        if not ledger.get("ok"):
+            alerts.append("LEDGER_MISMATCH")
+        if logistics.get("enabled") and not logistics.get("refuelling_chains_ok", True):
+            alerts.append("REFUEL_CHAIN_BROKEN")
+        return {
+            "universe_id": self.runtime.universe_id,
+            "generation": int(self.store.generation),
+            "epoch": self.runtime.epoch,
+            "lifecycle": self.runtime.lifecycle,
+            "ready": self.runtime.lifecycle in ("READY", "RUNNING"),
+            "catalogue_version": self.catalogue.version,
+            "catalogue_hash": self.catalogue.catalogue_hash,
+            "clock": {
+                "sim_time_ns": str(clk.sim_time_ns),
+                "rate_num": int(clk.rate_num),
+                "rate_den": int(clk.rate_den),
+                "paused": bool(clk.paused),
+                "debt_ns": int(clk.debt_ns),
+                "debt_s": round(int(clk.debt_ns) / float(NS_PER_SECOND), 3),
+            },
+            "storage": stor,
+            "ships": {
+                "total": len(self.scheduler.nodes),
+                "by_fidelity": by_fid,
+                "active_powered": active_powered,
+                "manual_watchdogs": len(self.runtime._manual_watchdogs),
+            },
+            "promotions": {"reasons": dict(self.scheduler.promotion_reasons)},
+            "planner_latency_ms": self.autonomy.planner_latency_stats(),
+            "ledger": ledger,
+            "logistics": logistics,
+            "alerts": alerts,
+        }
 
 
 def create_ceres_universe(

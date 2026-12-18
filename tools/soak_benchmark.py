@@ -21,9 +21,13 @@ from flight_lab.motion import norm, sub
 from flight_lab.replay import replay
 from flight_lab.server import FlightServer
 from flight_lab.simulation import Simulation
-from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe
+from flight_lab.universe.ceres_world import create_ceres_universe, create_sol_universe, open_ceres_universe
 from flight_lab.universe.clock import NS_PER_SECOND
+from flight_lab.universe.engineering import ShipEngineeringState
 from flight_lab.universe.gateway_v2 import PersistentApiGateway
+from flight_lab.universe.planner import plan_station_transfer
+from flight_lab.universe.propulsion import get_propulsion_profile
+from flight_lab.universe.scheduler import HybridShipNode
 from flight_lab.universe.storage import UniverseStore
 from flight_lab.wire import VERSION_V2, VERSION_V3, make_v3_delta, make_v3_keyframe, strip_static_snapshot
 from flight_lab.ws_client import AsyncWsClient, http_json
@@ -480,6 +484,163 @@ def run_pu_soak(hours: float = 72.0) -> dict:
     return asyncio.run(_run())
 
 
+def run_pu_scale_benchmark() -> dict:
+    """Measure P02 (1,000 coasts 24h <= 60s), P03 (1,000 mixed + 50 powered + 20 NPC 24h <= 600s),
+    P05 (local < 1s, interplanetary < 5s), and P10 (1,000-entity cold FREEZE <= 30s).
+    """
+    import math as _math
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+
+        # 1. P02 & P10: 1,000 active Sol vessels coasting 24h + cold crash FREEZE recovery
+        db_p02 = tmp_dir / "p02_scale.db"
+        w2, _ = create_sol_universe(db_p02, universe_id="p02_scale", seed=912, npc_count=0)
+        mu_sol = w2.catalogue.bodies["sol"].gm_m3_s2
+        prof_ntr = get_propulsion_profile("ceres_courier_ntr")
+        for i in range(999):
+            sid = f"cst_{i:04d}"
+            r_m = 1.6e11 + i * 2.5e8
+            v_mps = _math.sqrt(mu_sol / r_m)
+            ang = (i * 0.61803398875) % (2.0 * _math.pi)
+            pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+            vel = (-v_mps * _math.sin(ang), v_mps * _math.cos(ang), 0.0)
+            w2.runtime.spawn_ship(
+                sid, "lab_courier", owner_account_id="acc_captain",
+                position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:sol",
+            )
+            w2.scheduler.add_node(HybridShipNode(
+                ship_id=sid, primary_body_id="sol", epoch_ns=0,
+                position_m=pos, velocity_mps=vel, fidelity="COAST_ANALYTIC",
+                profile=prof_ntr, engineering=ShipEngineeringState(),
+            ))
+        t_p02_0 = time.perf_counter()
+        w2.advance_by_seconds(86_400.0)
+        p02_coast_s = time.perf_counter() - t_p02_0
+        w2.close(clean_shutdown=False)
+
+        t_p10_0 = time.perf_counter()
+        w2_rec = open_ceres_universe(db_p02, universe_id="p02_scale", require_recovery_if_unclean=True)
+        pv_freeze = w2_rec.recovery.preview(mode="FREEZE")
+        cm_freeze = w2_rec.recovery.commit(pv_freeze["preview_hash"])
+        w2_rec.rebind_runtime(cm_freeze["runtime"])
+        p10_freeze_s = time.perf_counter() - t_p10_0
+        w2_rec.close(clean_shutdown=True)
+
+        # 2. P05: Transfer planner latency percentiles (local Ceres & interplanetary Earth->Mars multi-rev)
+        db_p05 = tmp_dir / "p05_plan.db"
+        w5, _ = create_sol_universe(db_p05, universe_id="p05_plan", seed=913, npc_count=0)
+        prof_torch = get_propulsion_profile("fusion_torch")
+        leo_r = w5.catalogue.bodies["earth"].radius_m + 600_000.0
+        leo_v = _math.sqrt(w5.catalogue.bodies["earth"].gm_m3_s2 / leo_r)
+        w5.runtime.spawn_ship(
+            "torch_p05", "corvette_escort", owner_account_id="acc_captain",
+            position_m=[leo_r, 0.0, 0.0], velocity_mps=[0.0, leo_v, 0.0],
+            frame_id="BCI:earth", drive_profile="fusion_torch",
+        )
+        node_torch = HybridShipNode(
+            ship_id="torch_p05", primary_body_id="earth", epoch_ns=0,
+            position_m=(leo_r, 0.0, 0.0), velocity_mps=(0.0, leo_v, 0.0),
+            fidelity="ACTIVE", profile=prof_torch,
+            engineering=ShipEngineeringState(dry_mass_kg=10_000.0, main_fuel_kg=18_000.0, main_fuel_cap_kg=20_000.0),
+        )
+        w5.scheduler.add_node(node_torch)
+        local_ms: list[float] = []
+        inter_ms: list[float] = []
+        for _ in range(5):
+            tl0 = time.perf_counter()
+            rl = w5.autonomy.request_transfer_plans(
+                ship_id="hesper_01", principal_id="acc_captain",
+                request={"dest_station_id": "ceres_high_depot", "dest_berth_id": "berth_alpha"},
+            )
+            local_ms.append((time.perf_counter() - tl0) * 1000.0)
+            assert rl.get("ok"), rl
+            ti0 = time.perf_counter()
+            ri = plan_station_transfer(
+                w5.catalogue, node_torch, dest_station_id="mars_ares_hub",
+                dest_berth_id="berth_alpha", arrival_mode="ORBIT", max_revs=1,
+            )
+            inter_ms.append((time.perf_counter() - ti0) * 1000.0)
+            assert ri.get("ok"), ri
+        local_ms.sort()
+        inter_ms.sort()
+        w5.close(clean_shutdown=True)
+
+        # 3. P03: 1,000 mixed objects (930 coast + 50 powered transits + 20 NPC logistics) across 24h recovery
+        db_p03 = tmp_dir / "p03_mixed.db"
+        w3, _ = create_sol_universe(db_p03, universe_id="p03_mixed", seed=914, npc_count=20)
+        for i in range(929):
+            sid = f"mix_cst_{i:04d}"
+            r_m = 2.0e11 + i * 2.5e8
+            v_mps = _math.sqrt(mu_sol / r_m)
+            ang = (i * 0.61803398875) % (2.0 * _math.pi)
+            pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+            vel = (-v_mps * _math.sin(ang), v_mps * _math.cos(ang), 0.0)
+            w3.runtime.spawn_ship(
+                sid, "lab_courier", owner_account_id="acc_captain",
+                position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:sol",
+            )
+            w3.scheduler.add_node(HybridShipNode(
+                ship_id=sid, primary_body_id="sol", epoch_ns=0,
+                position_m=pos, velocity_mps=vel, fidelity="COAST_ANALYTIC",
+                profile=prof_ntr, engineering=ShipEngineeringState(),
+            ))
+        prof_ion = get_propulsion_profile("electric_ion")
+        for p_idx in range(50):
+            sid = f"mix_pwr_{p_idx:02d}"
+            r_m = 1.48e11 + p_idx * 3.5e8
+            v_mps = _math.sqrt(mu_sol / r_m)
+            ang = (p_idx * 0.125) % (2.0 * _math.pi)
+            pos = (r_m * _math.cos(ang), r_m * _math.sin(ang), 0.0)
+            vel = (-v_mps * _math.sin(ang), v_mps * _math.cos(ang), 0.0)
+            w3.runtime.spawn_ship(
+                sid, "lab_courier", owner_account_id="acc_captain",
+                position_m=list(pos), velocity_mps=list(vel), frame_id="BCI:sol",
+                drive_profile="electric_ion",
+            )
+            pnode = HybridShipNode(
+                ship_id=sid, primary_body_id="sol", epoch_ns=0,
+                position_m=pos, velocity_mps=vel, fidelity="ACTIVE",
+                profile=prof_ion,
+                engineering=ShipEngineeringState(dry_mass_kg=5_200.0, main_fuel_kg=6_000.0, main_fuel_cap_kg=7_000.0, reactor_power_w=900_000.0),
+            )
+            w3.scheduler.add_node(pnode)
+            pl = plan_station_transfer(
+                w3.catalogue, pnode, dest_station_id="mars_ares_hub",
+                dest_berth_id="berth_alpha", arrival_mode="ORBIT", max_revs=1,
+                depart_epoch_ns=0, depart_window_s=0.0,
+            )
+            assert pl.get("ok"), f"powered_plan_failed:{sid}:{pl}"
+            mp = w3.autonomy.propose_candidate(pl["candidates"][0])
+            ap = w3.autonomy.approve_plan(mp.candidate.plan_id, "acc_captain", {
+                "candidate_hash": mp.candidate.candidate_hash, "allow_offline_execution": True,
+            })
+            assert ap.get("ok"), ap
+
+        assert len(w3.scheduler.nodes) == 1000, f"expected 1000 total ships, got {len(w3.scheduler.nodes)}"
+        w3.close(clean_shutdown=False)
+
+        w3_rec = open_ceres_universe(db_p03, universe_id="p03_mixed", require_recovery_if_unclean=True)
+        t_p03_0 = time.perf_counter()
+        pv3 = w3_rec.recovery.preview(mode="ADVANCE", duration_ns=86_400 * NS_PER_SECOND, max_steps=100_000)
+        assert pv3.get("ok"), pv3
+        cm3 = w3_rec.recovery.commit(pv3["preview_hash"])
+        assert cm3.get("ok"), cm3
+        w3_rec.rebind_runtime(cm3["runtime"])
+        p03_recovery_s = time.perf_counter() - t_p03_0
+        rec3_ok = bool(w3_rec.trade.reconcile_ledger().get("ok"))
+        w3_rec.close(clean_shutdown=True)
+
+        return {
+            "p02_1000_coast_24h_s": round(p02_coast_s, 3),
+            "p03_1000_mixed_50pwr_20npc_24h_s": round(p03_recovery_s, 3),
+            "p03_ledger_ok": rec3_ok,
+            "p05_local_p95_s": round(local_ms[min(len(local_ms) - 1, int(0.95 * len(local_ms)))] / 1000.0, 4),
+            "p05_interplanetary_p95_s": round(inter_ms[min(len(inter_ms) - 1, int(0.95 * len(inter_ms)))] / 1000.0, 4),
+            "p10_1000_cold_freeze_s": round(p10_freeze_s, 3),
+        }
+
+
 def run_godot_hud_soak(godot_bin: str = "godot", frames: int = 900) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         gd_path = Path(tmp) / "hud_soak.gd"
@@ -525,6 +686,7 @@ def main() -> None:
     parser.add_argument("--gpu-bench", action="store_true", help="also run 1080p Vulkan Forward+ RTX 3060 frame benchmark")
     parser.add_argument("--autopilot-soak", action="store_true", help="run multi-scenario single-pass flip-burn & docking soak")
     parser.add_argument("--pu-hours", type=float, default=None, help="run N simulated hours of Ceres PU + REST/WS + outage recovery soak")
+    parser.add_argument("--pu-acceptance", action="store_true", help="run P02/P03/P05/P10 PU-12 scale and recovery latency benchmarks")
     parser.add_argument("--godot-soak", action="store_true", help="run multi-frame Godot FlightView + CIC HUD leak/polygon soak")
     parser.add_argument("--all-soaks", action="store_true", help="run sim + autopilot + 72h PU + Godot HUD soak checks")
     parser.add_argument("--quality", choices=("high", "ultra", "compat"), default="high", help="rendering tier for GPU benchmark (ADR-042)")
@@ -540,6 +702,8 @@ def main() -> None:
     pu_hours = args.pu_hours if args.pu_hours is not None else (72.0 if args.all_soaks else None)
     if pu_hours is not None:
         report["pu_soak"] = run_pu_soak(pu_hours)
+    if args.pu_acceptance:
+        report["pu_scale"] = run_pu_scale_benchmark()
     if args.godot_soak or args.all_soaks:
         report["godot_soak"] = run_godot_hud_soak(args.godot)
     print(json.dumps(report, indent=2))
@@ -561,6 +725,14 @@ def main() -> None:
         assert pu["backup_exists"], f"PU online backup missing: {pu}"
         assert pu["mem_growth_mib"] <= 16.0, f"PU soak memory growth too high: {pu}"
         assert pu["fd_delta"] <= 4, f"PU soak leaked FDs: {pu}"
+    if "pu_scale" in report:
+        ps = report["pu_scale"]
+        assert ps["p02_1000_coast_24h_s"] <= 60.0, f"P02 exceeded 60s: {ps}"
+        assert ps["p03_1000_mixed_50pwr_20npc_24h_s"] <= 600.0, f"P03 exceeded 600s: {ps}"
+        assert ps["p03_ledger_ok"], f"P03 ledger reconciliation failed: {ps}"
+        assert ps["p05_local_p95_s"] <= 1.0, f"P05 local p95 > 1s: {ps}"
+        assert ps["p05_interplanetary_p95_s"] <= 5.0, f"P05 interplanetary p95 > 5s: {ps}"
+        assert ps["p10_1000_cold_freeze_s"] <= 30.0, f"P10 cold freeze > 30s: {ps}"
     if "godot_soak" in report:
         gs = report["godot_soak"]
         assert gs["orphan_nodes"] == 0, f"Godot HUD soak orphan nodes: {gs}"

@@ -444,6 +444,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         service_handler=world.services,
         comms_handler=world.comms,
         logistics_handler=world.logistics,
+        metrics_handler=world.collect_operational_metrics,
         on_recovery_committed=_on_gw_recovery,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
@@ -468,7 +469,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             clk = world.runtime.clock
             poll_s = 0.02 if clk.debt_ns > 0 else (0.1 if world.runtime._manual_watchdogs else 0.25)
             await asyncio.sleep(poll_s)
-            step_serve_world_once(world, gw, max_60hz_steps=120)
+            step_serve_world_once(world, gw, max_60hz_steps=30)
             now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
             if now_s - last_ckpt_s >= 10.0:
                 world.persist(clean_shutdown=False, create_checkpoint=True)
@@ -552,6 +553,14 @@ def main(argv: list[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Cleanly stop the detached local PU server (SIGTERM + WAL checkpoint)")
     p_stop.add_argument("--dir", default="")
 
+    p_rot = sub.add_parser("rotate-token", help="Rotate bearer credential for an account (offline --db or live --url)")
+    p_rot.add_argument("--db", default="", help="Offline SQLite database path (when server is stopped)")
+    p_rot.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_rot.add_argument("--account", required=True, help="Account ID to rotate (e.g. acc_captain, acc_crew, acc_admin)")
+    p_rot.add_argument("--url", default="", help="Live PU server base URL (e.g. http://127.0.0.1:8770)")
+    p_rot.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
+    p_rot.add_argument("--tokens", default="", help="Optional tokens JSON file to update atomically (0600)")
+
     args = ap.parse_args(argv)
 
     if args.cmd == "quickstart":
@@ -562,6 +571,54 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "stop":
         return _stop_local(args)
+
+    if args.cmd == "rotate-token":
+        if args.url:
+            if not args.admin_token:
+                print(json.dumps({"ok": False, "error": "admin_token_required_for_live_rotate"}), file=sys.stderr)
+                return 2
+            req = Request(
+                args.url.rstrip("/") + "/api/v2/admin/tokens/rotate",
+                data=json.dumps({"account_id": args.account}).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {args.admin_token.strip()}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(req, timeout=3.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+            except HTTPError as err:
+                body = err.read().decode("utf-8", errors="ignore")
+                print(body or json.dumps({"ok": False, "http_status": err.code}), file=sys.stderr)
+                return 1
+        elif args.db:
+            world = open_ceres_universe(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            try:
+                rot = world.auth.rotate_credential(args.account)
+                world.runtime._record_event(
+                    kind="credential_rotated", priority=0, entity_id=None, principal_id="cli", payload={"account_id": args.account}
+                )
+                world.persist(clean_shutdown=world.runtime.clean_shutdown, create_checkpoint=False)
+                res = {"ok": True, **rot}
+            finally:
+                world.store.close()
+        else:
+            print(json.dumps({"ok": False, "error": "either_db_or_url_required"}), file=sys.stderr)
+            return 2
+
+        if res.get("ok") and args.tokens:
+            tp = Path(args.tokens)
+            if tp.exists():
+                tdoc = json.loads(tp.read_text(encoding="utf-8"))
+                for acc_info in (tdoc.get("accounts") or {}).values():
+                    if isinstance(acc_info, dict) and acc_info.get("account_id") == args.account:
+                        acc_info["token"] = res["token"]
+                tp.write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+                tp.chmod(0o600)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
 
     if args.cmd == "create":
         cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
@@ -591,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                 "catalogue_hash": world.catalogue.catalogue_hash,
                 "lifecycle": world.runtime.lifecycle,
                 "sim_time_ns": str(world.runtime.clock.sim_time_ns),
+                "storage": world.store.storage_telemetry(),
                 "ships": {sid: n.to_dict() for sid, n in world.scheduler.nodes.items()},
                 "services": world.services.stocks,
                 "trade": world.trade.reconcile_ledger(),
@@ -625,6 +683,7 @@ def main(argv: list[str] | None = None) -> int:
             com = world.recovery.commit(prev["preview_hash"])
             if com.get("ok"):
                 world.rebind_runtime(com["runtime"])
+                world.persist(clean_shutdown=True, create_checkpoint=False)
             out = {k: v for k, v in com.items() if k != "runtime"}
             print(json.dumps(out, indent=2))
             return 0 if com.get("ok") else 1

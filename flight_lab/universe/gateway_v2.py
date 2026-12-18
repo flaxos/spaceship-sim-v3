@@ -1,6 +1,7 @@
 """Persistent Universe REST /api/v2 & RFC-6455 /ws/v2/stream gateway (zero external deps, PU-04)."""
 from __future__ import annotations
 
+from collections import deque
 import asyncio
 import base64
 import hashlib
@@ -9,6 +10,7 @@ import math
 import mimetypes
 from pathlib import Path
 import struct
+import time
 import uuid
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -101,6 +103,7 @@ class PersistentApiGateway:
         service_handler: Any | None = None,
         comms_handler: Any | None = None,
         logistics_handler: Any | None = None,
+        metrics_handler: Callable[[], dict[str, Any]] | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
@@ -122,12 +125,15 @@ class PersistentApiGateway:
         self.service_handler = service_handler
         self.comms_handler = comms_handler if comms_handler is not None else getattr(autonomy_handler, "comms_handler", None)
         self.logistics_handler = logistics_handler
+        self.metrics_handler = metrics_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
         self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
         self._ws_sessions: dict[str, dict[str, Any]] = {}
+        self._denial_counts: dict[str, int] = {}
+        self._gw_planner_latencies_ms: deque[float] = deque(maxlen=256)
         self.auth.on_revocation = self._on_auth_revocation
 
     def _on_auth_revocation(self, ship_id: str, account_id: str) -> None:
@@ -173,7 +179,12 @@ class PersistentApiGateway:
         self._ws_sessions.clear()
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
+            if hasattr(self._server, "close_clients"):
+                self._server.close_clients()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=1.5)
+            except asyncio.TimeoutError:
+                pass
             self._server = None
 
     def _origin_allowed(self, origin: str | None) -> bool:
@@ -297,6 +308,9 @@ class PersistentApiGateway:
         }.get(int(status), default)
 
     async def _send_json(self, writer: asyncio.StreamWriter, status: int, payload: Any, reason: str | None = None) -> None:
+        if int(status) >= 400:
+            key = str(int(status))
+            self._denial_counts[key] = self._denial_counts.get(key, 0) + 1
         raw = json.dumps(payload, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
         await self._send_http(writer, status, reason or self._status_reason(status), raw)
 
@@ -320,6 +334,77 @@ class PersistentApiGateway:
         if not math.isfinite(f):
             return None, f"non_finite_{field}"
         return f, None
+
+    def _build_admin_metrics(self) -> dict[str, Any]:
+        """Assemble structured admin-only operational metrics & alerts without leaking plaintext secrets."""
+        if self.metrics_handler is not None:
+            metrics = dict(self.metrics_handler())
+        else:
+            stor = self.store.storage_telemetry() if hasattr(self.store, "storage_telemetry") else {}
+            ledger = (
+                self.service_handler.reconcile_ledger()
+                if (self.service_handler is not None and hasattr(self.service_handler, "reconcile_ledger"))
+                else {"ok": True}
+            )
+            logistics = (
+                self.logistics_handler.public_summary()
+                if (self.logistics_handler is not None and hasattr(self.logistics_handler, "public_summary"))
+                else {"ok": True, "enabled": False}
+            )
+            clk = self.runtime.clock
+            alerts: list[str] = []
+            if self.runtime.lifecycle in ("RECOVERY_REQUIRED", "QUARANTINED", "PREVIEW", "RECOVERING"):
+                alerts.append(f"LIFECYCLE_{self.runtime.lifecycle}")
+            if stor.get("low_headroom"):
+                alerts.append("STORAGE_HEADROOM_LOW")
+            if int(clk.debt_ns) > 5_000_000_000:
+                alerts.append("CLOCK_DEBT_HIGH")
+            if not ledger.get("ok"):
+                alerts.append("LEDGER_MISMATCH")
+            metrics = {
+                "universe_id": self.runtime.universe_id,
+                "generation": int(getattr(self.store, "generation", 1)),
+                "epoch": self.runtime.epoch,
+                "lifecycle": self.runtime.lifecycle,
+                "ready": self.runtime.lifecycle in ("READY", "RUNNING"),
+                "catalogue_version": self.catalogue.version,
+                "catalogue_hash": self.catalogue.catalogue_hash,
+                "clock": {
+                    "sim_time_ns": str(clk.sim_time_ns),
+                    "rate_num": int(clk.rate_num),
+                    "rate_den": int(clk.rate_den),
+                    "paused": bool(clk.paused),
+                    "debt_ns": int(clk.debt_ns),
+                    "debt_s": round(int(clk.debt_ns) / 1e9, 3),
+                },
+                "storage": stor,
+                "ships": {
+                    "total": len(self.runtime.registry.active_ships()),
+                    "manual_watchdogs": len(self.runtime._manual_watchdogs),
+                },
+                "promotions": {"reasons": {}},
+                "planner_latency_ms": {"count": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0},
+                "ledger": ledger,
+                "logistics": logistics,
+                "alerts": alerts,
+            }
+        if not metrics.get("planner_latency_ms", {}).get("count") and self._gw_planner_latencies_ms:
+            lats = sorted(self._gw_planner_latencies_ms)
+            n = len(lats)
+            metrics["planner_latency_ms"] = {
+                "count": n,
+                "p50": lats[n // 2],
+                "p95": lats[min(n - 1, int(0.95 * n))],
+                "p99": lats[min(n - 1, int(0.99 * n))],
+                "max": lats[-1],
+            }
+        metrics["sessions"] = {
+            "ws_connected": len(self._ws_sessions),
+            "ws_subscriptions": sum(len(s.get("channels", {})) for s in self._ws_sessions.values()),
+            "outbox_seq": int(getattr(self.store, "_outbox_seq", 0)),
+        }
+        metrics["denial_counts"] = dict(self._denial_counts)
+        return metrics
 
     async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -635,7 +720,9 @@ class PersistentApiGateway:
                 if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
                     await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
                     return
+                t0_p = time.perf_counter()
                 res = self.planner_handler(ship_id=ship_id, principal_id=principal.account_id, request=data)
+                self._gw_planner_latencies_ms.append(round((time.perf_counter() - t0_p) * 1000.0, 3))
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
 
@@ -981,6 +1068,36 @@ class PersistentApiGateway:
                 res = self.recovery_mgr.cancel(data.get("preview_hash"))
                 await self._send_json(writer, 200, res)
                 return
+            if method == "GET" and path == "/api/v2/admin/metrics":
+                metrics = self._build_admin_metrics()
+                await self._send_json(writer, 200, metrics)
+                return
+            if method == "POST" and path == "/api/v2/admin/tokens/rotate":
+                aid = str(data.get("account_id") or "").strip()
+                if not aid:
+                    await self._send_json(writer, 400, {"ok": False, "error": "account_id_required"})
+                    return
+                try:
+                    rotated = self.auth.rotate_credential(aid)
+                except KeyError:
+                    await self._send_json(writer, 404, {"ok": False, "error": "active_account_not_found", "account_id": aid})
+                    return
+                self.runtime._record_event(
+                    kind="credential_rotated",
+                    priority=0,
+                    entity_id=None,
+                    principal_id=principal.account_id,
+                    payload={"account_id": aid},
+                )
+                if hasattr(self.store, "save_runtime") and not self.store.read_only:
+                    self.store.save_runtime(self.runtime, create_checkpoint=False)
+                await self._send_json(writer, 200, {
+                    "ok": True,
+                    "account_id": rotated["account_id"],
+                    "token": rotated["token"],
+                    "ws_disconnected": True,
+                })
+                return
 
         await self._send_json(writer, 404, {"error": "not_found"})
 
@@ -1084,6 +1201,7 @@ class PersistentApiGateway:
                 if mtype == "auth":
                     principal = self.auth.authenticate_token(msg.get("token"))
                     if principal is None:
+                        self._denial_counts["ws_401"] = self._denial_counts.get("ws_401", 0) + 1
                         writer.write(_ws_encode_text({"v": 4, "type": "auth_error", "reason": "unauthorized"}))
                         writer.write(_ws_close_frame(4401, "unauthorized"))
                         await writer.drain()

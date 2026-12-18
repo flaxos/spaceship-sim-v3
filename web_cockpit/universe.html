@@ -152,7 +152,9 @@
       padding: 6px 10px;
       font-family: monospace;
       font-size: 13px;
-      min-height: 32px;
+      min-height: 36px;
+      max-width: 100%;
+      min-width: 0;
       box-sizing: border-box;
     }
     .pu-input[aria-invalid="true"] {
@@ -160,8 +162,10 @@
     }
     .pu-role-bar {
       display: inline-flex;
+      flex-wrap: wrap;
       gap: 4px;
       align-items: center;
+      max-width: 100%;
     }
     .btn.active-rate {
       border-color: #62f5a8;
@@ -175,6 +179,10 @@
       margin-bottom: 8px;
     }
     @media (max-width: 640px) {
+      .pu-topbar { padding: 8px 10px; gap: 8px; }
+      .pu-brand-title { font-size: 13px; }
+      #puTokenInput { width: 100% !important; flex: 1 1 180px; }
+      .pu-input-row > select, .pu-input-row > input, .pu-input-row > button { max-width: 100%; }
       .pu-so-grid { grid-template-columns: 1fr; }
       .pu-cand-card { flex-direction: column; align-items: stretch; }
     }
@@ -469,6 +477,7 @@
               <button id="puCommitRecBtn" class="btn green" type="button" disabled>COMMIT RECOVERY</button>
             </div>
             <div id="puAdminMsg" class="mono" role="status" aria-live="polite" style="font-size:12px;color:#8de4dd;margin-top:8px;"></div>
+            <div id="puAdminMetricsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;" hidden></div>
           </section>
         </div>
       </div>

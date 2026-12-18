@@ -121,6 +121,11 @@ class HybridPropagationScheduler:
         self.on_ship_docked: Callable[[str, str, str, int], None] | None = None
         self.on_ship_undocked: Callable[[str, str, str, int], None] | None = None
         self.on_ship_destroyed: Callable[[str, int, str], None] | None = None
+        self.promotion_reasons: dict[str, int] = {}
+
+    def record_promotion_reason(self, reason: str) -> None:
+        key = str(reason)
+        self.promotion_reasons[key] = self.promotion_reasons.get(key, 0) + 1
 
     def add_node(self, node: HybridShipNode) -> None:
         if node.fidelity == "DOCKED" and node.docked_station_id and node.docked_berth_id:
@@ -185,6 +190,7 @@ class HybridPropagationScheduler:
             "reason": reason,
         }
         node.events.append(ev)
+        self.record_promotion_reason("reparent")
         return ev
 
     def maybe_reparent_node(self, node: HybridShipNode) -> dict[str, Any] | None:
@@ -288,6 +294,7 @@ class HybridPropagationScheduler:
         self._sync_docked_pose(node, epoch_ns)
         ev = {"kind": "docked_latched", "epoch_ns": int(epoch_ns), "station_id": station_id, "berth_id": berth_id}
         node.events.append(ev)
+        self.record_promotion_reason("dock")
         if self.on_ship_docked is not None:
             self.on_ship_docked(ship_id, station_id, berth_id, int(epoch_ns))
         return {"ok": True, **ev}
@@ -310,6 +317,7 @@ class HybridPropagationScheduler:
             self.on_ship_undocked(ship_id, st_id, b_id, int(epoch_ns))
         ev = {"kind": "undocked", "epoch_ns": int(epoch_ns), "station_id": st_id, "berth_id": b_id}
         node.events.append(ev)
+        self.record_promotion_reason("undock")
         return {"ok": True, **ev}
 
     def qualify_analytic_coast(self, node: HybridShipNode, dt_s: float) -> tuple[bool, float]:
@@ -461,13 +469,45 @@ class HybridPropagationScheduler:
                 lo = mid
         return hi
 
+    def _ship_radial_annulus(self, node: HybridShipNode) -> tuple[float, float, float]:
+        """Conservative (r_min_m, r_max_m, v_max_mps) around `primary_body_id` for bound unpowered coasts."""
+        v_cur = norm(node.velocity_mps)
+        if node.thrust_controller is not None:
+            return (0.0, math.inf, math.inf)
+        body = self.catalogue.bodies.get(node.primary_body_id)
+        if body is None or body.gm_m3_s2 <= 0.0:
+            return (0.0, math.inf, math.inf)
+        mu = body.gm_m3_s2
+        r0 = node.position_m
+        v0 = node.velocity_mps
+        r_mag = norm(r0)
+        if r_mag <= 1.0:
+            return (0.0, math.inf, math.inf)
+        v_sq = dot(v0, v0)
+        energy = 0.5 * v_sq - mu / r_mag
+        if energy >= -1e-9:
+            return (0.0, math.inf, math.inf)
+        a_m = -mu / (2.0 * energy)
+        hx = r0[1] * v0[2] - r0[2] * v0[1]
+        hy = r0[2] * v0[0] - r0[0] * v0[2]
+        hz = r0[0] * v0[1] - r0[1] * v0[0]
+        h_sq = hx * hx + hy * hy + hz * hz
+        ecc = math.sqrt(max(0.0, 1.0 + (2.0 * energy * h_sq) / (mu * mu)))
+        if ecc >= 0.98:
+            return (0.0, math.inf, math.inf)
+        r_p = max(1.0, a_m * (1.0 - ecc))
+        r_a = a_m * (1.0 + ecc)
+        v_max = math.sqrt(max(v_sq, mu * max(0.0, 2.0 / r_p - 1.0 / a_m))) + 50.0
+        pad = max(50_000.0, 1e-4 * r_a + 100_000.0) if node.primary_body_id == "sol" else max(50_000.0, 0.01 * r_a)
+        return (max(0.0, r_p - pad), r_a + pad, v_max)
+
     def _detect_swept_pair_encounters(
         self,
         target_epoch_ns: int,
         *,
         ignore_pairs: set[tuple[str, str]] | None = None,
     ) -> list[tuple[float, str, str, str]]:
-        """Broad-phase + curved-orbit swept encounter/collision root bracketing across active non-destroyed ships."""
+        """Broad-phase (body bounding-sphere + radial annulus sweep-line) + curved-orbit root bracketing."""
         ships = sorted(
             (n for n in self.nodes.values() if n.fidelity not in ("DESTROYED", "DOCKED")),
             key=lambda n: n.ship_id,
@@ -475,115 +515,198 @@ class HybridPropagationScheduler:
         if len(ships) < 2:
             return []
         hits: list[tuple[float, str, str, str]] = []
-        for i in range(len(ships)):
-            a = ships[i]
-            for j in range(i + 1, len(ships)):
-                b = ships[j]
-                if a.station_keeping_station_id and b.station_keeping_station_id:
-                    continue
-                if a.primary_body_id != b.primary_body_id:
-                    # Check SOI-border proximity in SOL_ICRF so adjacent ships across a Hill boundary never tunnel!
-                    sa_sol = self.node_state_sol(a)
-                    sb_sol = self.node_state_sol(b)
+        sol_cache: dict[str, StateVector] = {}
+
+        def _sol_sv(node: HybridShipNode) -> StateVector:
+            sv = sol_cache.get(node.ship_id)
+            if sv is None:
+                sv = self.node_state_sol(node)
+                sol_cache[node.ship_id] = sv
+            return sv
+
+        # Group ships by primary body so N=1,000 coasts scale as O(N log N) instead of O(N^2)
+        by_body: dict[str, list[tuple[float, float, float, HybridShipNode]]] = {}
+        body_bounds: dict[str, tuple[tuple[float, float, float], float, float, float]] = {}
+        for s in ships:
+            ann_mn, ann_mx, vmax = self._ship_radial_annulus(s)
+            by_body.setdefault(s.primary_body_id, []).append((ann_mn, ann_mx, vmax, s))
+
+        # Same-body radial annulus sweep-line (exact O(N log N + intersecting_pairs))
+        for bid, items in by_body.items():
+            if len(items) < 2:
+                continue
+            mu = self.catalogue.bodies[bid].gm_m3_s2
+            items.sort(key=lambda item: (item[0], item[3].ship_id))
+            max_body_thresh = max((max(x[3].collision_radius_m, x[3].encounter_radius_m) for x in items), default=0.0) * 2.0 + 10_000.0
+            for i in range(len(items)):
+                r_min_a, r_max_a, v_max_a, a = items[i]
+                limit_r = r_max_a + max_body_thresh
+                for j in range(i + 1, len(items)):
+                    r_min_b, _r_max_b, v_max_b, b = items[j]
+                    if r_min_b > limit_r:
+                        break
+                    if a.station_keeping_station_id and b.station_keeping_station_id:
+                        continue
+                    pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
+                    if ignore_pairs and pair_key in ignore_pairs:
+                        continue
                     t0_ns = max(a.epoch_ns, b.epoch_ns)
                     dt_s = (target_epoch_ns - t0_ns) / float(NS_PER_SECOND)
                     if dt_s <= 1e-9:
                         continue
-                    vrel_sol = norm(sub(sa_sol.velocity_mps, sb_sol.velocity_mps))
-                    d_sol0 = norm(sub(sa_sol.position_m, sb_sol.position_m))
+                    off_a = (t0_ns - a.epoch_ns) / float(NS_PER_SECOND)
+                    off_b = (t0_ns - b.epoch_ns) / float(NS_PER_SECOND)
                     hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
                     thresh_col = a.collision_radius_m + b.collision_radius_m
                     thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
-                    if d_sol0 <= thresh_enc + (vrel_sol + 50.0) * dt_s + 20_000.0:
-                        pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
-                        if not (ignore_pairs and pair_key in ignore_pairs):
-                            # Check relative chord in SOL_ICRF across dt_s using universal / ballistic approx
-                            mu_sol = self.catalogue.bodies["sol"].gm_m3_s2
-                            p_a = propagate_universal(sa_sol.position_m, sa_sol.velocity_mps, (target_epoch_ns - sa_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
-                            p_b = propagate_universal(sb_sol.position_m, sb_sol.velocity_mps, (target_epoch_ns - sb_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
-                            r0_c = sub(sa_sol.position_m, sb_sol.position_m)
-                            r1_c = sub(p_a.r if p_a.ok else sa_sol.position_m, p_b.r if p_b.ok else sb_sol.position_m)
-                            seg_c = sub(r1_c, r0_c)
-                            seg_sq = dot(seg_c, seg_c)
-                            u = max(0.0, min(1.0, -dot(r0_c, seg_c) / seg_sq)) if seg_sq > 1e-12 else 0.0
-                            d_c = norm(add(r0_c, scale(seg_c, u)))
-                            if d_c <= thresh_col and pair_key not in self._active_collisions:
-                                hits.append((u * dt_s, "collision", a.ship_id, b.ship_id))
-                            elif hostile and d_c <= thresh_enc and pair_key not in self._active_encounters:
-                                hits.append((u * dt_s, "hostile_encounter", a.ship_id, b.ship_id))
-                    continue
-                pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
-                if ignore_pairs and pair_key in ignore_pairs:
-                    continue
-                t0_ns = max(a.epoch_ns, b.epoch_ns)
-                dt_s = (target_epoch_ns - t0_ns) / float(NS_PER_SECOND)
-                if dt_s <= 1e-9:
-                    continue
-                off_a = (t0_ns - a.epoch_ns) / float(NS_PER_SECOND)
-                off_b = (t0_ns - b.epoch_ns) / float(NS_PER_SECOND)
-                hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
-                thresh_col = a.collision_radius_m + b.collision_radius_m
-                thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
-                mu = self.catalogue.bodies[a.primary_body_id].gm_m3_s2
-                pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, mu) if abs(off_a) > 1e-9 else None
-                pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, mu) if abs(off_b) > 1e-9 else None
-                ra0, va0 = (pa0.r, pa0.v) if (pa0 and pa0.ok) else (a.position_m, a.velocity_mps)
-                rb0, vb0 = (pb0.r, pb0.v) if (pb0 and pb0.ok) else (b.position_m, b.velocity_mps)
-                d0 = norm(sub(ra0, rb0))
-                if d0 > thresh_col * 1.15:
-                    self._active_collisions.discard(pair_key)
-                if d0 > thresh_enc * 1.15:
-                    self._active_encounters.discard(pair_key)
-                vrel0 = norm(sub(va0, vb0))
-                if d0 > thresh_enc + (vrel0 + 10.0) * dt_s + 50_000.0 and dt_s < 3600.0:
-                    continue
-
-                if d0 <= thresh_col and pair_key not in self._active_collisions:
-                    hits.append((0.0, "collision", a.ship_id, b.ship_id))
-                    continue
-                if hostile and d0 <= thresh_enc and pair_key not in self._active_encounters:
-                    hits.append((0.0, "hostile_encounter", a.ship_id, b.ship_id))
-                    continue
-
-                n_samp = max(12, min(96, int(dt_s / 20.0) + 8))
-                prev_t = 0.0
-                r_rel0 = sub(ra0, rb0)
-                for k in range(1, n_samp + 1):
-                    tk = dt_s * (k / n_samp)
-                    pa = propagate_universal(a.position_m, a.velocity_mps, off_a + tk, mu)
-                    pb = propagate_universal(b.position_m, b.velocity_mps, off_b + tk, mu)
-                    if not (pa.ok and pb.ok):
-                        continue
-                    r_rel1 = sub(pa.r, pb.r)
-                    dk = norm(r_rel1)
-                    if dk > thresh_col * 1.15:
+                    pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, mu) if abs(off_a) > 1e-9 else None
+                    pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, mu) if abs(off_b) > 1e-9 else None
+                    ra0, va0 = (pa0.r, pa0.v) if (pa0 and pa0.ok) else (a.position_m, a.velocity_mps)
+                    rb0, vb0 = (pb0.r, pb0.v) if (pb0 and pb0.ok) else (b.position_m, b.velocity_mps)
+                    d0 = norm(sub(ra0, rb0))
+                    if d0 > thresh_col * 1.15:
                         self._active_collisions.discard(pair_key)
-                    if dk > thresh_enc * 1.15:
+                    if d0 > thresh_enc * 1.15:
                         self._active_encounters.discard(pair_key)
-                    seg = sub(r_rel1, r_rel0)
-                    seg_sq = dot(seg, seg)
-                    u = max(0.0, min(1.0, -dot(r_rel0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
-                    d_chord = norm(add(r_rel0, scale(seg, u)))
-                    sag_pad = max(10.0, 0.05 * math.sqrt(seg_sq))
-                    if min(dk, d_chord) <= thresh_enc + sag_pad:
-                        # Check exact collision root first if collision isn't suppressed
-                        t_col = (
-                            self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_col)
-                            if pair_key not in self._active_collisions
-                            else None
-                        )
-                        t_enc = (
-                            self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_enc)
-                            if (hostile and pair_key not in self._active_encounters)
-                            else None
-                        )
-                        if t_col is not None and (t_enc is None or t_col <= t_enc + 1e-6):
-                            hits.append((t_col, "collision", a.ship_id, b.ship_id))
-                            break
-                        if t_enc is not None:
-                            hits.append((t_enc, "hostile_encounter", a.ship_id, b.ship_id))
-                            break
-                    prev_t, r_rel0 = tk, r_rel1
+                    vrel0 = norm(sub(va0, vb0))
+                    if math.isfinite(v_max_a) and math.isfinite(v_max_b):
+                        if d0 > thresh_enc + (v_max_a + v_max_b) * dt_s + 50_000.0:
+                            continue
+                    elif d0 > thresh_enc + (vrel0 + 10.0) * dt_s + 50_000.0 and dt_s < 3600.0:
+                        continue
+
+                    if d0 <= thresh_col and pair_key not in self._active_collisions:
+                        hits.append((0.0, "collision", a.ship_id, b.ship_id))
+                        continue
+                    if hostile and d0 <= thresh_enc and pair_key not in self._active_encounters:
+                        hits.append((0.0, "hostile_encounter", a.ship_id, b.ship_id))
+                        continue
+
+                    n_samp = max(12, min(96, int(dt_s / 20.0) + 8))
+                    prev_t = 0.0
+                    r_rel0 = sub(ra0, rb0)
+                    for k in range(1, n_samp + 1):
+                        tk = dt_s * (k / n_samp)
+                        pa = propagate_universal(a.position_m, a.velocity_mps, off_a + tk, mu)
+                        pb = propagate_universal(b.position_m, b.velocity_mps, off_b + tk, mu)
+                        if not (pa.ok and pb.ok):
+                            continue
+                        r_rel1 = sub(pa.r, pb.r)
+                        dk = norm(r_rel1)
+                        if dk > thresh_col * 1.15:
+                            self._active_collisions.discard(pair_key)
+                        if dk > thresh_enc * 1.15:
+                            self._active_encounters.discard(pair_key)
+                        seg = sub(r_rel1, r_rel0)
+                        seg_sq = dot(seg, seg)
+                        u = max(0.0, min(1.0, -dot(r_rel0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
+                        d_chord = norm(add(r_rel0, scale(seg, u)))
+                        sag_pad = max(10.0, 0.05 * math.sqrt(seg_sq))
+                        if min(dk, d_chord) <= thresh_enc + sag_pad:
+                            t_col = (
+                                self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_col)
+                                if pair_key not in self._active_collisions
+                                else None
+                            )
+                            t_enc = (
+                                self._refine_first_entry(a, b, off_a, off_b, mu, prev_t, tk, thresh_enc)
+                                if (hostile and pair_key not in self._active_encounters)
+                                else None
+                            )
+                            if t_col is not None and (t_enc is None or t_col <= t_enc + 1e-6):
+                                hits.append((t_col, "collision", a.ship_id, b.ship_id))
+                                break
+                            if t_enc is not None:
+                                hits.append((t_enc, "hostile_encounter", a.ship_id, b.ship_id))
+                                break
+                        prev_t, r_rel0 = tk, r_rel1
+
+        # Cross-body SOI-border proximity check using body-level SOL bounding spheres first
+        body_ids = sorted(by_body.keys())
+        if len(body_ids) > 1:
+            mu_sol = self.catalogue.bodies["sol"].gm_m3_s2
+            body_min_ns: dict[str, int] = {}
+            for bid in body_ids:
+                items = by_body[bid]
+                b_ref_ns = max(x[3].epoch_ns for x in items)
+                body_min_ns[bid] = min(x[3].epoch_ns for x in items)
+                b_sv = self.catalogue.body_state_sol(bid, b_ref_ns)
+                max_r_b = 0.0
+                max_v_b = 0.0
+                max_thresh_b = 0.0
+                unbounded_b = False
+                for _mn, mx, _vmx, s in items:
+                    max_r_b = max(max_r_b, norm(s.position_m))
+                    if math.isfinite(mx):
+                        max_r_b = max(max_r_b, mx)
+                    else:
+                        unbounded_b = True
+                    max_v_b = max(max_v_b, norm(s.velocity_mps))
+                    max_thresh_b = max(max_thresh_b, s.collision_radius_m, s.encounter_radius_m)
+                if unbounded_b or bid == "sol":
+                    max_r_b = math.inf
+                body_bounds[bid] = (b_sv.position_m, max_r_b, max_v_b, max_thresh_b)
+
+            for bi in range(len(body_ids)):
+                bid_a = body_ids[bi]
+                pos_a, r_a, v_a, th_a = body_bounds[bid_a]
+                items_a = by_body[bid_a]
+                for bj in range(bi + 1, len(body_ids)):
+                    bid_b = body_ids[bj]
+                    pos_b, r_b, v_b, th_b = body_bounds[bid_b]
+                    items_b = by_body[bid_b]
+                    max_dt_pair = max(
+                        max(0.0, (target_epoch_ns - min(body_min_ns[bid_a], body_min_ns[bid_b])) / float(NS_PER_SECOND)),
+                        1.0,
+                    )
+                    if math.isfinite(r_a) and math.isfinite(r_b):
+                        d_bodies = norm(sub(pos_a, pos_b))
+                        # Upper bound on relative displacement over max_dt_pair
+                        sep_pad = (v_a + v_b + 120_000.0) * max_dt_pair + th_a + th_b + 50_000.0
+                        if d_bodies - r_a - r_b > sep_pad:
+                            continue
+                    # Fast heliocentric band filter when one side orbits "sol" directly and the other is a localized body
+                    sol_band_b = (norm(pos_b), r_b + (v_b + 60_000.0) * max_dt_pair + th_b + 50_000.0) if (bid_a == "sol" and math.isfinite(r_b)) else None
+                    sol_band_a = (norm(pos_a), r_a + (v_a + 60_000.0) * max_dt_pair + th_a + 50_000.0) if (bid_b == "sol" and math.isfinite(r_a)) else None
+                    for _a0, _a1, _av, a in items_a:
+                        if sol_band_b is not None and math.isfinite(_a1):
+                            rb_c, rb_pad = sol_band_b
+                            if _a1 + _av * max_dt_pair < rb_c - rb_pad or _a0 - _av * max_dt_pair > rb_c + rb_pad:
+                                continue
+                        for _b0, _b1, _bv, b in items_b:
+                            if sol_band_a is not None and math.isfinite(_b1):
+                                ra_c, ra_pad = sol_band_a
+                                if _b1 + _bv * max_dt_pair < ra_c - ra_pad or _b0 - _bv * max_dt_pair > ra_c + ra_pad:
+                                    continue
+                            if a.station_keeping_station_id and b.station_keeping_station_id:
+                                continue
+                            pair_key = (min(a.ship_id, b.ship_id), max(a.ship_id, b.ship_id))
+                            if ignore_pairs and pair_key in ignore_pairs:
+                                continue
+                            sa_sol = _sol_sv(a)
+                            sb_sol = _sol_sv(b)
+                            t0_ns = max(a.epoch_ns, b.epoch_ns)
+                            dt_s = (target_epoch_ns - t0_ns) / float(NS_PER_SECOND)
+                            if dt_s <= 1e-9:
+                                continue
+                            vrel_sol = norm(sub(sa_sol.velocity_mps, sb_sol.velocity_mps))
+                            d_sol0 = norm(sub(sa_sol.position_m, sb_sol.position_m))
+                            hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
+                            thresh_col = a.collision_radius_m + b.collision_radius_m
+                            thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
+                            if d_sol0 <= thresh_enc + (vrel_sol + 50.0) * dt_s + 20_000.0:
+                                p_a = propagate_universal(sa_sol.position_m, sa_sol.velocity_mps, (target_epoch_ns - sa_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
+                                p_b = propagate_universal(sb_sol.position_m, sb_sol.velocity_mps, (target_epoch_ns - sb_sol.epoch_ns) / float(NS_PER_SECOND), mu_sol)
+                                r0_c = sub(sa_sol.position_m, sb_sol.position_m)
+                                r1_c = sub(p_a.r if p_a.ok else sa_sol.position_m, p_b.r if p_b.ok else sb_sol.position_m)
+                                seg_c = sub(r1_c, r0_c)
+                                seg_sq = dot(seg_c, seg_c)
+                                u = max(0.0, min(1.0, -dot(r0_c, seg_c) / seg_sq)) if seg_sq > 1e-12 else 0.0
+                                d_c = norm(add(r0_c, scale(seg_c, u)))
+                                if d_c <= thresh_col and pair_key not in self._active_collisions:
+                                    hits.append((u * dt_s, "collision", a.ship_id, b.ship_id))
+                                elif hostile and d_c <= thresh_enc and pair_key not in self._active_encounters:
+                                    hits.append((u * dt_s, "hostile_encounter", a.ship_id, b.ship_id))
         hits.sort(key=lambda h: (h[0], h[2], h[3]))
         return hits
 
@@ -643,38 +766,43 @@ class HybridPropagationScheduler:
         dt_s = (int(t1_ns) - int(t0_ns)) / float(NS_PER_SECOND)
         if dt_s <= 1e-9 or not powered_ids:
             return []
-        sids = sorted(
-            n.ship_id
-            for n in self.nodes.values()
-            if n.fidelity not in ("DESTROYED", "DOCKED") and n.ship_id in start_positions
-        )
+        sids_by_body: dict[str, list[str]] = {}
+        for n in self.nodes.values():
+            if n.fidelity not in ("DESTROYED", "DOCKED") and n.ship_id in start_positions:
+                sids_by_body.setdefault(n.primary_body_id, []).append(n.ship_id)
+        for bid in sids_by_body:
+            sids_by_body[bid].sort()
         hits: list[tuple[int, str, str, str]] = []
-        for i in range(len(sids)):
-            sid_a = sids[i]
-            a = self.nodes[sid_a]
-            for j in range(i + 1, len(sids)):
-                sid_b = sids[j]
-                b = self.nodes[sid_b]
-                if sid_a not in powered_ids and sid_b not in powered_ids:
-                    continue
-                if a.primary_body_id != b.primary_body_id:
+        seen_pairs: set[tuple[str, str]] = set()
+        for sid_a in sorted(p for p in powered_ids if p in start_positions):
+            a = self.nodes.get(sid_a)
+            if a is None or a.fidelity in ("DESTROYED", "DOCKED"):
+                continue
+            for sid_b in sids_by_body.get(a.primary_body_id, ()):
+                if sid_b == sid_a:
                     continue
                 pair_key = (min(sid_a, sid_b), max(sid_a, sid_b))
-                r0 = sub(start_positions[sid_a], start_positions[sid_b])
-                r1 = sub(a.position_m, b.position_m)
+                if pair_key in seen_pairs:
+                    continue
+                seen_pairs.add(pair_key)
+                b = self.nodes[sid_b]
+                sa, sb = (pair_key[0], pair_key[1])
+                na, nb = self.nodes[sa], self.nodes[sb]
+                r0 = sub(start_positions[sa], start_positions[sb])
+                r1 = sub(na.position_m, nb.position_m)
                 seg = sub(r1, r0)
                 seg_sq = dot(seg, seg)
                 u = max(0.0, min(1.0, -dot(r0, seg) / seg_sq)) if seg_sq > 1e-12 else 0.0
                 d_min = norm(add(r0, scale(seg, u)))
-                hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
-                thresh_col = a.collision_radius_m + b.collision_radius_m
-                thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
+                hostile = (nb.faction in na.hostile_to) or (na.faction in nb.hostile_to)
+                thresh_col = na.collision_radius_m + nb.collision_radius_m
+                thresh_enc = max(na.encounter_radius_m, nb.encounter_radius_m) if hostile else thresh_col
                 if d_min <= thresh_col and pair_key not in self._active_collisions:
                     hit_ns = int(t0_ns) + int(round(u * dt_s * NS_PER_SECOND))
-                    hits.append((hit_ns, "collision", sid_a, sid_b))
+                    hits.append((hit_ns, "collision", sa, sb))
                 elif hostile and d_min <= thresh_enc and pair_key not in self._active_encounters:
                     hit_ns = int(t0_ns) + int(round(u * dt_s * NS_PER_SECOND))
-                    hits.append((hit_ns, "hostile_encounter", sid_a, sid_b))
+                    hits.append((hit_ns, "hostile_encounter", sa, sb))
         hits.sort(key=lambda h: (h[0], h[2], h[3]))
         return hits
 
@@ -767,6 +895,7 @@ class HybridPropagationScheduler:
             node.engineering.destroy_reason = f"surface_impact:{node.primary_body_id}"
             ev = {"kind": "surface_impact", "epoch_ns": impact_ns, "body_id": node.primary_body_id}
             node.events.append(ev)
+            self.record_promotion_reason("surface_impact")
             if self.on_ship_destroyed is not None:
                 self.on_ship_destroyed(node.ship_id, impact_ns, node.engineering.destroy_reason)
             return {"mode": "DESTROYED", "dt_s": impact_t, "events": [ev]}
@@ -783,10 +912,14 @@ class HybridPropagationScheduler:
                 node.cumulative_analytic_err_m += err_est
                 self._advance_coast_kinematics(node, dt_s, force_numeric=False)
             else:
+                if node.fidelity != "COAST_NUMERIC":
+                    self.record_promotion_reason("coast_error_or_numeric")
                 node.fidelity = "COAST_NUMERIC"
                 node.cumulative_analytic_err_m = 0.0
                 self._advance_coast_kinematics(node, dt_s, force_numeric=True)
         else:
+            if node.fidelity != "COAST_NUMERIC":
+                self.record_promotion_reason("coast_error_or_numeric")
             node.fidelity = "COAST_NUMERIC"
             node.cumulative_analytic_err_m = 0.0
             self._advance_coast_kinematics(node, dt_s, force_numeric=True)
@@ -827,6 +960,8 @@ class HybridPropagationScheduler:
 
     def _advance_powered(self, node: HybridShipNode, target_epoch_ns: int) -> dict[str, Any]:
         """Advance coupled finite-thrust burn over [t0, target] using sub-interval RK5(4) + exact mass & thermal debit."""
+        if node.fidelity != "POWERED":
+            self.record_promotion_reason("burn_start")
         node.fidelity = "POWERED"
         node.cumulative_analytic_err_m = 0.0
         t_cur_ns = node.epoch_ns
