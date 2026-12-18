@@ -694,7 +694,13 @@ func reset_orbit_camera_to_target(pose: Dictionary, snapshot: Dictionary) -> Str
 		var tid := selected_target_id
 		if tid.is_empty():
 			tid = str(snapshot.get("selected_target_id", ""))
-		return ("LOCKED ON %s" % tid.to_upper()) if not tid.is_empty() else "LOCKED ON TARGET"
+		var disp_name := tid.replace("_", " ").to_upper()
+		var tracks_v: Variant = snapshot.get("tracks")
+		if tracks_v is Dictionary and (tracks_v as Dictionary).has(tid) and (tracks_v as Dictionary)[tid] is Dictionary:
+			var t_nm := str(((tracks_v as Dictionary)[tid] as Dictionary).get("name", ""))
+			if not t_nm.is_empty():
+				disp_name = t_nm.to_upper()
+		return ("LOCKED ON %s" % disp_name) if not disp_name.is_empty() else "LOCKED ON TARGET"
 	orbit_target_locked = false
 	orbit_yaw = 0.0
 	orbit_pitch = 0.24

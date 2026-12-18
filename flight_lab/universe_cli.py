@@ -477,7 +477,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
 
     if world.runtime.lifecycle == "READY":
         world.runtime.start()
-        if args.rate is not None and args.rate in (1, 4, 8):
+        if args.rate is not None and args.rate in (1, 4, 8, 16):
             admin_id = sorted(world.runtime.admins)[0] if world.runtime.admins else "acc_admin"
             world.runtime.set_shared_rate(int(args.rate), 1, principal_id=admin_id, reason="cli_startup_rate")
 
@@ -596,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_serve.add_argument("--bind", default="127.0.0.1", help="Bind address (default 127.0.0.1 loopback only)")
     p_serve.add_argument("--port", type=int, default=8770)
-    p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8))
+    p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8, 16))
     p_serve.add_argument("--auto-recover", choices=("freeze", "advance"), default="")
     p_serve.add_argument("--recover-duration-s", type=float, default=None)
 

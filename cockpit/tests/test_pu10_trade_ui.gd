@@ -129,7 +129,7 @@ func _run_standalone_checks() -> void:
 	await process_frame
 
 	_check(
-		op._cargo_lbl != null and "12345.50 Cr" in op._cargo_lbl.text and "150.0 / 2000 kg" in op._cargo_lbl.text and "XFER water_ice 150.0/450.0kg" in op._cargo_lbl.text,
+		op._cargo_lbl != null and "12345.50 Cr" in op._cargo_lbl.text and "150.0 / 2000 kg" in op._cargo_lbl.text and "XFER Water Ice 150.0/450.0 kg" in op._cargo_lbl.text,
 		"Cargo & wallet readout displays balance, hold kg/cap and active transfer progress"
 	)
 

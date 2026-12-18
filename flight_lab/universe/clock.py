@@ -10,7 +10,7 @@ from typing import Callable
 NS_PER_SECOND = 1_000_000_000
 TICK_HZ = 60
 MAX_SIM_TIME_NS = (1 << 63) - 1  # Signed 64-bit SQLite INTEGER ceiling (~292.47 years)
-DEFAULT_ALLOWED_RATES = ((0, 1), (1, 1), (4, 1), (8, 1))
+DEFAULT_ALLOWED_RATES = ((0, 1), (1, 1), (4, 1), (8, 1), (16, 1))
 
 
 def boundary_ns_for_tick(tick_index: int) -> int:

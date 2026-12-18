@@ -593,7 +593,9 @@ func _header(width: float) -> void:
 		if avail_w >= 170.0:
 			var mode_s := ReadoutLabels.text(_snapshot.get("assist_mode", ""))
 			var phase_s := ReadoutLabels.text(_snapshot.get("assist_phase", ""))
-			var tgt_s := ReadoutLabels.contact_name(_snapshot.get("target_id", ""))
+			var raw_tgt: Variant = _snapshot.get("target_id", "")
+			var disp_tgt := str(_snapshot.get("target_display_name", ""))
+			var tgt_s := disp_tgt if not disp_tgt.is_empty() else (ReadoutLabels.pretty_id(raw_tgt) if bool(_snapshot.get("persistent_mode", false)) else ReadoutLabels.contact_name(raw_tgt))
 			var eta: Variant = _snapshot.get("eta_s")
 			var eta_s := " · ETA %.0fs" % float(eta) if eta != null else ""
 			var assist_label := "ASSIST · %s (%s) -> %s%s" % [mode_s, phase_s, tgt_s, eta_s]
@@ -962,7 +964,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var pose_pos: Vector3 = _pose.get("position", Vector3.ZERO)
 	var beacon: Vector3 = _pose.get("beacon", pose_pos) - pose_pos
 	if tier >= 3 and not beacon.is_zero_approx():
-		var target := _project(beacon, marker_bounds, nose)
+		var target := _project_point(beacon, marker_bounds, nose)
 		var destination := ReadoutLabels.text(_snapshot.get("beacon_id")) if not shk.is_empty() else "BEACON"
 		_marker(target, AMBER, destination, false)
 	var vel_vec: Vector3 = _pose.get("relative_velocity", _pose.get("velocity", Vector3.ZERO))
@@ -1014,7 +1016,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			var kind := str(tr.get("kind", ""))
 			if not shk.is_empty() and str(tid) == beacon_id:
 				continue # The lesson destination already has a labelled marker.
-			var contact := ReadoutLabels.text(tid) if training else ReadoutLabels.contact_name(tid)
+			var contact := ReadoutLabels.text(tid) if training else (str(tr.get("name", "")) if (bool(_snapshot.get("persistent_mode", false)) and not str(tr.get("name", "")).is_empty()) else ReadoutLabels.contact_name(tid))
 			if kind in ["ship", "hostile", "salvage", "berth"]:
 				if bool(tr.get("bearing_only", false)) and tr.get("bearing_unit") is Array and (tr.bearing_unit as Array).size() == 3:
 					if (kind in ["ship", "hostile", "salvage"]) and lost_y <= 290.0:
@@ -1039,7 +1041,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					var p_g := Vector3(-float(p_raw[1]), float(p_raw[2]), -float(p_raw[0]))
 					var dir: Vector3 = p_g - _pose.position
 					if not dir.is_zero_approx():
-						var tproj := _project(dir, marker_bounds, nose)
+						var tproj := _project_point(dir, marker_bounds, nose)
 						var qual := str(tr.get("lock_quality", "LOCKED"))
 						var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
 						var prefix := "* " if str(tid) == selected_target_id else ""
@@ -1098,7 +1100,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 							var lead_g := _sim_to_godot_vec(lead_sim)
 							var lead_dir: Vector3 = lead_g - _pose.position
 							if not lead_dir.is_zero_approx():
-								var lproj := _project(lead_dir, marker_bounds, nose)
+								var lproj := _project_point(lead_dir, marker_bounds, nose)
 								var l_aligned := bool(_snapshot.get("boresight_aligned", false))
 								var l_prec := bool(_snapshot.get("boresight_precision", false))
 								var l_err := float(_snapshot.get("boresight_err_deg", 99.0))
@@ -1147,7 +1149,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 			if cm_pos is Array and cm_pos.size() == 3:
 				var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
 				if not cm_dir.is_zero_approx():
-					var cproj := _project(cm_dir, marker_bounds, nose)
+					var cproj := _project_point(cm_dir, marker_bounds, nose)
 					if not cproj.behind and not cproj.edge:
 						draw_circle(cproj.at, 4.0, AMBER)
 	if declutter_mode != "MINIMAL":
@@ -1458,7 +1460,7 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 			var disp := Vector3(float(wp[0]), float(wp[1]), float(wp[2])) - ship_pos
 			var disp_g := _sim_to_godot_vec(disp)
 			if disp_g.length_squared() > 1.0:
-				var pr := _project(disp_g, bounds, nose)
+				var pr := _project_point(disp_g, bounds, nose)
 				if not pr.behind:
 					pts.push_back(pr.at)
 	if pts.size() >= 2:
@@ -1471,7 +1473,7 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 			if vw is Array and vw.size() == 3:
 				var vdir := _sim_to_godot_vec(Vector3(float(vw[0]), float(vw[1]), float(vw[2])) - ship_pos)
 				if vdir.length_squared() > 1.0:
-					var vpr := _project(vdir, bounds, nose)
+					var vpr := _project_point(vdir, bounds, nose)
 					if not vpr.behind:
 						var vc := Color("7ce8ff")
 						_line([vpr.at + Vector2(0, -6), vpr.at + Vector2(6, 0), vpr.at + Vector2(0, 6), vpr.at + Vector2(-6, 0), vpr.at + Vector2(0, -6)], vc, 1.4)
@@ -1480,7 +1482,7 @@ func _draw_plotted_course_overlay(nose: Vector2, bounds: Rect2, ship_pos: Vector
 	if fp is Array and fp.size() == 3 and str(pc.get("arrival_mode", "RENDEZVOUS")) != "FLYBY":
 		var fdir := _sim_to_godot_vec(Vector3(float(fp[0]), float(fp[1]), float(fp[2])) - ship_pos)
 		if fdir.length_squared() > 1.0:
-			var fpr := _project(fdir, bounds, nose)
+			var fpr := _project_point(fdir, bounds, nose)
 			if not fpr.behind:
 				_line([fpr.at + Vector2(0, -7), fpr.at + Vector2(7, 0), fpr.at + Vector2(0, 7), fpr.at + Vector2(-7, 0), fpr.at + Vector2(0, -7)], AMBER, 1.5)
 				_label("FLIP", fpr.at + Vector2(9, 4), 9, AMBER, true)
@@ -1988,7 +1990,8 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 		line3 = "Nearest pass %.0f m in %.0f s" % [d_cpa, t_cpa]
 		c3 = WARNING if risk == "CRITICAL" else LAVENDER
 	else:
-		line1 = "TGT %s · %s" % [ReadoutLabels.contact_name(tid), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m]
+		var tgt_disp := str(tr.get("name", "")) if (bool(_snapshot.get("persistent_mode", false)) and not str(tr.get("name", "")).is_empty()) else ReadoutLabels.contact_name(tid)
+		line1 = "TGT %s · %s" % [tgt_disp, "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m]
 		line2 = "VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls]
 		if docked_here:
 			line3 = "DOCKED · HARD LATCH"
@@ -2086,7 +2089,7 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 		var disp_sim := (cur_p - ref_vel * (float(step_i + 1) * dt_pred)) - pos
 		var disp_g := _sim_to_godot_vec(disp_sim)
 		if disp_g.length_squared() > 1.0:
-			var pr := _project(disp_g, bounds, nose)
+			var pr := _project_point(disp_g, bounds, nose)
 			if not pr.behind:
 				pts.push_back(pr.at)
 				draw_circle(pr.at, 2.5, LAVENDER)
@@ -2110,11 +2113,23 @@ func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
 	return acc
 
 
+func _project_point(rel_pos_g: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
+	if camera == null:
+		return {"at": center, "edge": false, "behind": false, "direction": Vector2.RIGHT}
+	var cam_pos := camera.global_position if camera.is_inside_tree() else camera.position
+	var from_cam := rel_pos_g - cam_pos
+	if from_cam.length_squared() < 1e-6:
+		return {"at": center, "edge": false, "behind": false, "direction": Vector2.RIGHT}
+	return _project(from_cam, bounds, center)
+
+
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 	if camera == null:
 		return {"at": center, "edge": false, "behind": false, "direction": Vector2.RIGHT}
 	var norm := direction.normalized()
-	var local_direction := camera.quaternion.inverse() * norm
+	var cam_pos := camera.global_position if camera.is_inside_tree() else camera.position
+	var cam_basis := camera.global_transform.basis if camera.is_inside_tree() else Basis(camera.quaternion)
+	var local_direction := cam_basis.inverse() * norm
 	var projected: Vector2
 	var behind := local_direction.z >= -0.001
 	if behind:
@@ -2123,7 +2138,7 @@ func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 			tangent = Vector2.DOWN
 		projected = center + tangent.normalized() * bounds.size.length()
 	else:
-		projected = camera.unproject_position(norm * 10.0)
+		projected = camera.unproject_position(cam_pos + norm * 1000.0)
 	var offset := projected - center
 	var edge := not bounds.has_point(projected)
 	if edge:

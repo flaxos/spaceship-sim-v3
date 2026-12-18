@@ -453,6 +453,92 @@ function setupCanvasHiDpi(canvas) {
   return { ctx, W: cssW, H: cssH };
 }
 
+function prettyToken(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  let low = s.toLowerCase();
+  if (low.endsWith("_kg")) {
+    s = s.slice(0, -3);
+    low = s.toLowerCase();
+  }
+  for (const pref of ["wallet_player_", "wallet_", "acct_", "acc_"]) {
+    if (low.startsWith(pref) && s.length > pref.length) {
+      s = s.slice(pref.length);
+      low = s.toLowerCase();
+      break;
+    }
+  }
+  const overrides = {
+    coast_numeric: "Coasting",
+    coast_analytic: "Coasting",
+    powered: "Powered Burn",
+    intra_soi: "Local Orbit",
+    burn_1: "Departure Burn",
+    burn_2: "Insertion Burn",
+    final_approach: "Final Approach",
+    in_progress: "In Progress",
+    loss_replacement: "Loss Replacement",
+    sol_icrf: "Sol Inertial",
+  };
+  if (overrides[low]) return overrides[low];
+  const acronyms = new Set(["rcs", "pdc", "o2", "npc", "au", "l4", "l5", "sol", "hq", "soi"]);
+  return s
+    .replace(/-/g, "_")
+    .split("_")
+    .filter(Boolean)
+    .map((p) => {
+      const pl = p.toLowerCase();
+      if (acronyms.has(pl)) return p.toUpperCase();
+      if (/^\d+$/.test(p)) return p;
+      return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+    })
+    .join(" ");
+}
+
+function stationLabel(stationId) {
+  const sid = String(stationId || "").trim();
+  if (!sid) return "";
+  const st = catalogueStations[sid];
+  if (st?.name) return String(st.name);
+  return prettyToken(sid);
+}
+
+function frameLabel(frameId) {
+  const f = String(frameId || "").trim();
+  if (!f) return "Local Orbit";
+  if (f.toUpperCase() === "SOL_ICRF") return "Sol Inertial";
+  if (f.startsWith("BCI:")) {
+    const bid = f.slice(4);
+    const bname = catalogueBodies[bid]?.name || prettyToken(bid);
+    return `${bname} Orbit (BCI:${bid})`;
+  }
+  return prettyToken(f);
+}
+
+function effectiveClockRate(clk) {
+  const c = clk || latestState?.clock || latestUniverse?.clock || {};
+  const num = Number(c.rate?.num ?? c.rate_num ?? 1);
+  const den = Math.max(1, Number(c.rate?.den ?? c.rate_den ?? 1));
+  const paused = Boolean(c.paused) || num === 0;
+  return { paused, rateNum: paused ? 0 : num, effRate: paused ? 0 : num / den };
+}
+
+function fmtEtaWithRate(etaSimS, clk, planStatus) {
+  if (etaSimS == null) return "";
+  const simTxt = fmtTime(etaSimS);
+  if (String(planStatus || "").toUpperCase() === "HOLDING") {
+    return ` · ETA Held (${simTxt} sim)`;
+  }
+  const { paused, rateNum, effRate } = effectiveClockRate(clk);
+  if (paused || effRate <= 0) {
+    return ` · ETA Paused (${simTxt} sim)`;
+  }
+  if (Math.abs(effRate - 1) < 0.01) {
+    return ` · ETA ${simTxt}`;
+  }
+  return ` · ETA ${fmtTime(etaSimS / effRate)} real (${simTxt} sim @ ${rateNum}x)`;
+}
+
 function syncBerthOptions(preferredBerth = "") {
   const destSel = $("puDestSelect");
   const berthSel = $("puBerthSelect");
@@ -461,7 +547,7 @@ function syncBerthOptions(preferredBerth = "") {
   const ports = Array.isArray(st?.ports) ? st.ports : [];
   const prev = preferredBerth || berthSel.value;
   berthSel.replaceChildren(
-    ...ports.map((p) => mkEl("option", { value: p.berth_id, textContent: p.berth_id }))
+    ...ports.map((p) => mkEl("option", { value: p.berth_id, textContent: prettyToken(p.berth_id) }))
   );
   if (prev && ports.some((p) => p.berth_id === prev)) {
     berthSel.value = prev;
@@ -512,7 +598,7 @@ function updateCrossBodyNoticeAndReadout() {
       const srvPort = latestState?.station_poses?.[st.station_id]?.ports?.[berth];
       const portTxt = Array.isArray(srvPort) ? ` · Port [${(srvPort[0] / 1000).toFixed(2)}, ${(srvPort[1] / 1000).toFixed(2)}] km` : "";
       readout.textContent =
-        `TARGET ${st.station_id}:${berth} · ${st.parent_body_id.toUpperCase()} · a=${aKm.toFixed(1)} km · Pos ${rKm.toFixed(2)} km ` +
+        `TARGET ${stationLabel(st.station_id)} (${prettyToken(berth)}) · ${prettyToken(st.parent_body_id)} · a=${aKm.toFixed(1)} km · Pos ${rKm.toFixed(2)} km ` +
         `(${(px / 1000).toFixed(2)}, ${(py / 1000).toFixed(2)} km${isSrv ? " [SERVER POSE]" : ""})${portTxt}`;
     }
   }
@@ -531,17 +617,17 @@ function renderStationServicesSummary() {
   if (dockSt) {
     if (dockSvc?.stock) {
       const s = dockSvc.stock;
-      parts.push(`DOCKED ${dockSt.toUpperCase()}: Fuel ${Number(s.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(s.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(s.repair_units || 0).toFixed(1)}`);
+      parts.push(`DOCKED ${stationLabel(dockSt)}: Fuel ${Number(s.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(s.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(s.repair_units || 0).toFixed(1)}`);
     } else {
-      parts.push(`DOCKED ${dockSt.toUpperCase()}: loading services…`);
+      parts.push(`DOCKED ${stationLabel(dockSt)}: loading services…`);
     }
   }
   if (destId && destId !== dockSt) {
     if (destSvc?.stock) {
       const ds = destSvc.stock;
-      parts.push(`SELECTED ${destId.toUpperCase()} (${berthId}): Fuel ${Number(ds.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(ds.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(ds.repair_units || 0).toFixed(1)}`);
+      parts.push(`SELECTED ${stationLabel(destId)} (${prettyToken(berthId)}): Fuel ${Number(ds.main_fuel_kg || 0).toFixed(1)} kg · RCS ${Number(ds.rcs_fuel_kg || 0).toFixed(1)} kg · Parts ${Number(ds.repair_units || 0).toFixed(1)}`);
     } else if (catalogueLoaded) {
-      parts.push(`SELECTED ${destId.toUpperCase()} (${berthId}): fetching station services…`);
+      parts.push(`SELECTED ${stationLabel(destId)} (${prettyToken(berthId)}): fetching station services…`);
     }
   }
   if (!parts.length) {
@@ -594,7 +680,7 @@ function renderTradeSummary() {
     ctrSel.replaceChildren(...(latestContracts.length
       ? latestContracts.map((c) => mkEl("option", {
           value: c.contract_id,
-          textContent: `[${c.mission_kind || "CARGO"}·${c.status}] ${c.source_station_id} -> ${c.dest_station_id} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)}kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
+          textContent: `[${prettyToken(c.mission_kind || "CARGO").toUpperCase()} · ${prettyToken(c.status).toUpperCase()}] ${stationLabel(c.source_station_id)} -> ${stationLabel(c.dest_station_id)} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
         }))
       : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
     ));
@@ -610,8 +696,8 @@ function renderTradeSummary() {
   const xfers = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (csum.active_transfers || []);
   const activeXfers = xfers.filter((t) => (t.status || "ACTIVE") === "ACTIVE");
   const xferMsg = activeXfers.length
-    ? `Active transfer: ${activeXfers[0].direction} ${activeXfers[0].commodity_id} ${(Number(activeXfers[0].moved_minor || 0) / 1000).toFixed(1)}/${(Number(activeXfers[0].target_minor || 0) / 1000).toFixed(1)} kg`
-    : (selCtr ? `Contract ${selCtr.contract_id} (${selCtr.status}): Loaded ${loadedKg.toFixed(1)}/${targetKg.toFixed(1)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(1)} kg` : "Hold ready for freight or spot trades.");
+    ? `Active transfer: ${prettyToken(activeXfers[0].direction)} ${prettyToken(activeXfers[0].commodity_id)} ${(Number(activeXfers[0].moved_minor || 0) / 1000).toFixed(1)}/${(Number(activeXfers[0].target_minor || 0) / 1000).toFixed(1)} kg`
+    : (selCtr ? `Contract ${stationLabel(selCtr.source_station_id)} -> ${stationLabel(selCtr.dest_station_id)} (${prettyToken(selCtr.status).toUpperCase()}): Loaded ${loadedKg.toFixed(1)}/${targetKg.toFixed(1)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(1)} kg` : "Hold ready for freight or spot trades.");
   statusEl.textContent = xferMsg;
 
   if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
@@ -627,7 +713,7 @@ function renderTradeSummary() {
     if (mkt?.commodities?.length) {
       const selComm = $("puCommSelect")?.value || "water_ice_kg";
       const row = mkt.commodities.find((r) => r.commodity_id === selComm) || mkt.commodities[0];
-      mktEl.textContent = `${mkt.station_id.toUpperCase()} MARKET · ${row.name}: Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} Cr/kg · Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/kg`;
+      mktEl.textContent = `${stationLabel(mkt.station_id)} Market · ${row.name}: Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} Cr/kg · Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/kg`;
     } else {
       mktEl.textContent = "";
     }
@@ -1156,7 +1242,7 @@ function drawCeresMap() {
     ctx.arc(sx, sy, 9, 0, Math.PI * 2);
     ctx.stroke();
     placedObstacles.push({ x: sx - 12, y: sy - 12, w: 24, h: 24 });
-    const shLbl = String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase();
+    const shLbl = prettyToken(orb.ship_id || activeShipId || "hesper_01").toUpperCase();
     const flipSh = sx > W * 0.65;
     placeCanvasLabel(shLbl, sx, sy, "bold 12px monospace", "#eef4ff", flipSh ? "right" : "left", 12, -8);
   }
@@ -1190,7 +1276,7 @@ function renderSeats(seatOwners) {
     const owner = seatOwners?.[seat];
     return mkEl("span", {
       className: `pill mono ${owner ? "green" : "muted"}`,
-      textContent: `${seat.toUpperCase()}: ${owner ? String(owner).split(":")[0] : "OPEN"}`,
+      textContent: `${seat.toUpperCase()}: ${owner ? prettyToken(String(owner).split(":")[0]) : "OPEN"}`,
     });
   }));
   const myAcct = String(latestUniverse?.principal?.account_id || "");
@@ -1253,8 +1339,8 @@ function renderGrants(data) {
 function renderState() {
   if (!latestState) return;
   updateClockUi(latestState.clock);
-  $("puFramePill").textContent = latestState.orbital_state?.frame_id || latestState.frame?.id || "BCI:ceres";
-  $("puShipPill").textContent = String(latestState.ship_id || activeShipId || "HESPER_01").toUpperCase();
+  $("puFramePill").textContent = frameLabel(latestState.orbital_state?.frame_id || latestState.frame?.id || "BCI:ceres");
+  $("puShipPill").textContent = prettyToken(latestState.ship_id || activeShipId || "hesper_01").toUpperCase();
 
   const orb = latestState.orbital_state || {};
   const eng = orb.engineering || {};
@@ -1279,16 +1365,16 @@ function renderState() {
   const planPhase = String(ap?.progress?.phase || abs.plan_phase || (orb.docked_station_id ? "DOCKED" : "IN_ORBIT")).toUpperCase();
 
   $("puAbsenceHeadline").textContent =
-    `SHIP ${String(latestState.ship_id || "").toUpperCase()} · MODE ${orb.fidelity || "ACTIVE"} · PLAN ${planStatus} (${planPhase})` +
-    (orb.docked_station_id ? ` · DOCKED AT ${orb.docked_station_id.toUpperCase()}` : (altKm != null ? ` · ALT ${altKm.toFixed(1)} km` : ""));
+    `SHIP ${prettyToken(latestState.ship_id || "").toUpperCase()} · MODE ${prettyToken(orb.fidelity || "ACTIVE")} · PLAN ${prettyToken(planStatus)} (${prettyToken(planPhase)})` +
+    (orb.docked_station_id ? ` · DOCKED AT ${stationLabel(orb.docked_station_id)}` : (altKm != null ? ` · ALT ${altKm.toFixed(1)} km` : ""));
   $("puAbsenceStats").textContent =
     `IMPULSE ${(abs.delivered_impulse_n_s || 0).toFixed(0)} N·s · FUEL USED ${(abs.consumed_propellant_kg || 0).toFixed(1)} kg` +
-    (abs.eta_s != null ? ` · ETA ${fmtTime(abs.eta_s)}` : "");
+    fmtEtaWithRate(abs.eta_s, latestState.clock || latestUniverse?.clock, planStatus);
 
-  $("puPhaseLabel").textContent = `PHASE: ${planPhase} (${planStatus})`;
+  $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
 
-  $("puPlanStatusPill").textContent = `${planStatus} · ${planPhase}`;
+  $("puPlanStatusPill").textContent = `${prettyToken(planStatus)} · ${prettyToken(planPhase)}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
 
   const hasActive = Boolean(ap && !["IDLE", "COMPLETED", "ABORTED"].includes(planStatus));
@@ -1305,7 +1391,7 @@ function renderState() {
   }
 
   const dockId = orb.docked_station_id || "";
-  $("puDockPill").textContent = dockId ? `DOCKED · ${dockId}` : "IN ORBIT";
+  $("puDockPill").textContent = dockId ? `DOCKED · ${stationLabel(dockId)}` : "IN ORBIT";
   $("puDockPill").className = `pill ${dockId ? "green" : "muted"}`;
   $("puRefuelBtn").disabled = !dockId;
   $("puRcsBtn").disabled = !dockId;
@@ -1332,7 +1418,7 @@ function renderState() {
   renderBridgeControls();
 
   const kvs = [
-    ["SHIP / MODE", `${latestState.ship_id} · ${orb.fidelity || "?"}`, "teal"],
+    ["SHIP / MODE", `${prettyToken(latestState.ship_id)} · ${prettyToken(orb.fidelity || "?")}`, "teal"],
     ["ORBITAL RADIUS", `${(rMag / 1000).toFixed(2)} km (${altKm != null ? `ALT ${altKm.toFixed(1)} km` : "ALT --"})`, "teal"],
     ["SPEED / PERIOD", `${vMag.toFixed(1)} m/s · ${periodMin != null ? `T ${periodMin.toFixed(0)}m` : "T --"}`, "amber"],
     ["MAIN FUEL", `${Number(eng.main_fuel_kg ?? latestState.main_fuel_kg ?? 0).toFixed(1)} / ${Number(eng.main_fuel_cap_kg ?? 1200).toFixed(0)} kg`, "green"],
@@ -1357,7 +1443,7 @@ function renderState() {
       ? evs.slice().reverse().map((e) =>
           mkEl("div", {},
             `[T+${fmtTime(Number(e.epoch_ns || 0) / 1e9)}] `,
-            mkEl("strong", { textContent: String(e.kind || "") }),
+            mkEl("strong", { textContent: prettyToken(e.kind || "") }),
             ` ${JSON.stringify(e.payload || {})}`
           )
         )
@@ -1372,19 +1458,21 @@ function renderState() {
       const msgs = Array.isArray(latestComms?.messages) ? latestComms.messages : (cs.recent_messages || []);
       const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
       const lastTxt = lastMsg ? ` · Last: ${lastMsg.status} (${lastMsg.kind})` : "";
-      commsEl.textContent = `Target ${String(cs.target_id).toUpperCase()} · 1-way LT ${Number(cs.one_way_delay_s || 0).toFixed(2)}s · Transit ${Number(cs.in_transit_count || 0)} · Delivered ${Number(cs.delivered_count || 0)}${lastTxt}`;
+      commsEl.textContent = `Target ${stationLabel(cs.target_id)} · 1-way LT ${Number(cs.one_way_delay_s || 0).toFixed(2)}s · Transit ${Number(cs.in_transit_count || 0)} · Delivered ${Number(cs.delivered_count || 0)}${lastTxt}`;
     } else {
       commsEl.textContent = "Select a destination station or body to inspect physical light delay.";
     }
   }
 
   renderTradeSummary();
+  renderCandidates();
   drawCeresMap();
 }
 
 function renderCandidates() {
   const box = $("puCandList");
-  const sig = candidates.map((c) => c.plan_id).join(",") + "|" + (selectedCandidate?.plan_id || "");
+  const { paused: clkPaused, rateNum: clkRateNum, effRate: clkEffRate } = effectiveClockRate(latestState?.clock || latestUniverse?.clock);
+  const sig = `${candidates.map((c) => c.plan_id).join(",")}|${selectedCandidate?.plan_id || ""}|${clkPaused ? "P" : clkRateNum}`;
   if (sig === lastCandSig && box.childElementCount > 0) {
     $("puApproveBtn").disabled = !selectedCandidate;
     return;
@@ -1406,10 +1494,13 @@ function renderCandidates() {
     $("puApproveBtn").disabled = true;
     return;
   }
-  box.replaceChildren(...candidates.map((c, idx) =>
-    mkEl("div", { className: `pu-cand-card ${selectedCandidate?.plan_id === c.plan_id ? "selected" : ""}` },
+  box.replaceChildren(...candidates.map((c, idx) => {
+    const tofTxt = (!clkPaused && clkEffRate > 1.01)
+      ? `${fmtTime(c.tof_s)} (~${fmtTime(Number(c.tof_s || 0) / clkEffRate)} @ ${clkRateNum}x)`
+      : fmtTime(c.tof_s);
+    return mkEl("div", { className: `pu-cand-card ${selectedCandidate?.plan_id === c.plan_id ? "selected" : ""}` },
       mkEl("div", {},
-        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${c.profile_name} · ${c.transfer_kind || "TRANSFER"} (${c.arrival_mode || "DOCK"}) · TOF ${fmtTime(c.tof_s)}` }),
+        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${prettyToken(c.profile_name).toUpperCase()} · ${prettyToken(c.transfer_kind || "TRANSFER")} (${prettyToken(c.arrival_mode || "DOCK")}) · TOF ${tofTxt}` }),
         mkEl("div", {
           className: "mono",
           style: "font-size:12px;color:#9ab6d1;",
@@ -1427,13 +1518,13 @@ function renderCandidates() {
           drawCeresMap();
         },
       })
-    )
-  ));
+    );
+  }));
   if (metaEl) {
     const sel = selectedCandidate || candidates[0];
-    const alts = Array.isArray(sel?.alternate_stations) ? sel.alternate_stations.map((a) => a.station_id) : [];
+    const alts = Array.isArray(sel?.alternate_stations) ? sel.alternate_stations.map((a) => stationLabel(a.station_id)) : [];
     metaEl.hidden = false;
-    metaEl.textContent = `Frame: ${sel?.trajectory_frame || "?"} · Drive: ${sel?.drive_profile_id || "?"}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
+    metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
   }
   $("puApproveBtn").disabled = !selectedCandidate;
 }
@@ -2452,6 +2543,12 @@ document.querySelectorAll("[data-rate]").forEach((btn) => {
     const body = r === 0 ? { action: "pause" } : { action: "resume", rate_num: r, rate_den: 1 };
     const res = await api("/api/v2/admin/clock", { method: "POST", body, useAdmin: true });
     if (res.status === 200) {
+      if (res.data?.clock) {
+        if (latestState) latestState.clock = res.data.clock;
+        if (latestUniverse) latestUniverse.clock = res.data.clock;
+        updateClockUi(res.data.clock);
+        renderState();
+      }
       setStatusMsg(`SHARED CLOCK SET TO ${r === 0 ? "PAUSED (0x)" : `${r}x`}`);
     } else if (res.status === 403) {
       setStatusMsg("Host Clock requires Admin token — load ceres_tokens.json or open via Godot OPEN WEB UI.", true);

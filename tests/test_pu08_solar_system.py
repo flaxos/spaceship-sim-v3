@@ -469,7 +469,7 @@ class PU08SolarSystemTests(unittest.TestCase):
                             )
                             await browser.text("#puStationStock", "5432.0")
                             readout1 = await browser.evaluate("document.querySelector('#puDestPoseReadout').textContent")
-                            self.assertIn("zarya_ceres_relay:relay_slip_east", readout1)
+                            self.assertIn("Zarya Ceres Relay (Relay Slip East)", readout1)
 
                             # Reconnect fresh Web navigation & select same port -> must report same pose & finite stock
                             await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01")
@@ -497,7 +497,7 @@ class PU08SolarSystemTests(unittest.TestCase):
                             )
                             await browser.text("#puStationStock", "5432.0")
                             readout2 = await browser.evaluate("document.querySelector('#puDestPoseReadout').textContent")
-                            self.assertIn("zarya_ceres_relay:relay_slip_east", readout2)
+                            self.assertIn("Zarya Ceres Relay (Relay Slip East)", readout2)
                             self.assertIn("[SERVER POSE]", readout2)
                             self.assertIn("777.0", await browser.evaluate("document.querySelector('#puStationStock').textContent"))
                             # Extract Web reported (x_km, y_km) to compare directly with Godot reconnect pose!

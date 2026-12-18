@@ -43,6 +43,9 @@ const LABELS := {
 	"MANUAL": "Manual flight", "ALIGN_PROGRADE": "Face travel", "FLIP_RETROGRADE": "Face against travel",
 	"ALIGN_TARGET": "Face target", "HOLD_ATTITUDE": "Hold orientation", "KILL_VELOCITY": "Cancel drift",
 	"GOTO_TARGET": "Approach target", "DOCK_ALIGN": "Align for docking", "PLOT_COURSE": "Follow course", "ORBIT_HOLD": "Hold orbit",
+	"ORBIT_PLAN": "Orbit plan", "HOLDING": "Holding", "EXECUTING": "Executing", "QUEUED": "Queued", "APPROVED": "Approved",
+	"COAST_NUMERIC": "Coasting", "COAST_ANALYTIC": "Coasting", "POWERED": "Powered burn", "DOCKED": "Docked",
+	"hesper_01": "Hesper 01", "ceres_low_depot": "Ceres Low Depot", "ceres_high_depot": "Ceres High Depot",
 	"ALIGN": "Turning", "BURN": "Accelerating", "COAST": "Coasting", "FLIP": "Turning to brake",
 	"BRAKE": "Braking", "PASS": "Passing target", "IDLE": "Standing by",
 	"BORE_LOCK": "Facing selection", "HOLD": "Holding steady",
@@ -190,3 +193,33 @@ static func contact_name(value: Variant) -> String:
 	if LABELS.has(low):
 		return str(LABELS[low])
 	return raw.to_upper()
+
+
+static func pretty_id(value: Variant) -> String:
+	if value == null or str(value).strip_edges().is_empty():
+		return "None"
+	var raw := str(value).strip_edges()
+	if LABELS.has(raw):
+		return str(LABELS[raw])
+	var low := raw.to_lower()
+	if LABELS.has(low):
+		return str(LABELS[low])
+	if low.ends_with("_kg"):
+		raw = raw.substr(0, raw.length() - 3)
+		low = raw.to_lower()
+	for pref in ["wallet_player_", "wallet_", "acct_", "acc_"]:
+		if low.begins_with(pref) and raw.length() > pref.length():
+			raw = raw.substr(pref.length())
+			break
+	var parts := raw.replace("-", "_").split("_", false)
+	var out: Array[String] = []
+	for p in parts:
+		var ps := str(p)
+		var pl := ps.to_lower()
+		if pl in ["rcs", "pdc", "o2", "co2", "ew", "iff", "cic", "npc", "au", "leo", "l4", "l5", "sol", "icrf", "bci", "hq"]:
+			out.push_back(ps.to_upper())
+		elif ps.is_valid_int():
+			out.push_back(ps)
+		else:
+			out.push_back(ps.substr(0, 1).to_upper() + ps.substr(1).to_lower())
+	return " ".join(out) if not out.is_empty() else raw

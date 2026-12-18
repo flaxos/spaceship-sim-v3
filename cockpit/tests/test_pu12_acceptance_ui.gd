@@ -153,7 +153,7 @@ func _run_standalone_desktop_and_compact() -> void:
 			"Return-after-absence body explains downtime outage state to non-admin crew (%dx%d)" % [int(cfg["w"]), int(cfg["h"])]
 		)
 		_check(
-			op._events_lbl != null and "burn_completed" in op._events_lbl.text and "coast_started" in op._events_lbl.text,
+			op._events_lbl != null and "Burn Completed" in op._events_lbl.text and "Coast Started" in op._events_lbl.text,
 			"Committed voyage log displays post-absence milestone events (%dx%d)" % [int(cfg["w"]), int(cfg["h"])]
 		)
 
