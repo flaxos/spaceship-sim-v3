@@ -500,12 +500,23 @@ class AutonomyController:
     def hard_cut(self, ship_id: str, principal_id: str, *, reason: str = "manual_hard_cut") -> dict[str, Any]:
         """Immediate hard cut / manual takeover: zeroes thrust, suspends active plan to HOLDING, never auto-resumes!"""
         node = self.scheduler.nodes.get(str(ship_id))
+        had_ctrl = bool(node is not None and node.thrust_controller is not None)
         if node is not None:
             node.thrust_controller = None
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
         mp = self.active_plan_for_ship(ship_id)
         if mp is not None:
+            # Idempotent guard: if plan is ALREADY HOLDING with no active thrust controller,
+            # do NOT append duplicate history or fsync SQLite on every 60 Hz manual flight tick!
+            if mp.status == "HOLDING" and not had_ctrl:
+                return {
+                    "ok": True,
+                    "status": "HOLDING",
+                    "plan_id": mp.candidate.plan_id,
+                    "reason": mp.progress.suspended_reason or reason,
+                    "already_holding": True,
+                }
             mp.status = "HOLDING"
             mp.progress.phase = "HOLDING"
             mp.progress.suspended_reason = str(reason)
@@ -932,13 +943,13 @@ class AutonomyController:
         ignored = set(ignore_ship_plans or ())
         self.enforce_offline_permissions()
 
-        # Hybrid lazy-horizon scheduling for live 60 Hz ticks when fleet > 32 ships (TDD P02 / ADR-082):
-        # ACTIVE, non-Sol planetary, planned, and client-subscribed ships advance every 16.67 ms tick;
-        # isolated deep-space Sol POWERED/COAST_ANALYTIC ships integrate deterministically on staggered 1s/10s horizons
-        # with periodic 1.0 s Sol broad-phase lookahead promoting any approaching pair to ACTIVE before impact.
+        # Hybrid lazy-horizon scheduling for live 60 Hz ticks when fleet > 16 ships (TDD P02 / ADR-082 / ADR-091):
+        # Player/non-NPC, online-subscribed, ACTIVE encounter, and same-body-as-player ships advance every 16.67 ms tick;
+        # distant autonomous NPC ships on other bodies integrate deterministically on staggered 1.0 s horizons
+        # with periodic 10.0 s broad-phase lookahead promoting any approaching pair to ACTIVE before impact.
         due_sids: set[str] | None = None
         skip_bodies: set[str] | None = None
-        if lazy_live_step and len(self.scheduler.nodes) > 32:
+        if lazy_live_step and len(self.scheduler.nodes) > 16:
             always_active = set(always_active_sids or ())
             plan_sids = {
                 mp.candidate.ship_id
@@ -946,7 +957,7 @@ class AutonomyController:
                 if mp.status in ("APPROVED", "QUEUED", "EXECUTING", "HOLDING")
             }
             tick_slot = (target_epoch_ns * 60) // NS_PER_SECOND
-            # Periodic 10.0 s lookahead sweep on Sol deep-space ships to promote approaching pairs cleanly
+            # Periodic 10.0 s lookahead sweep across fleet to promote approaching pairs cleanly
             need_sol_sweep = (
                 target_epoch_ns > self._sol_broadphase_valid_until_ns
                 or len(self.scheduler.nodes) != self._sol_broadphase_node_count
@@ -962,37 +973,62 @@ class AutonomyController:
                 self._sol_broadphase_valid_until_ns = lookahead_ns
                 self._sol_broadphase_node_count = len(self.scheduler.nodes)
 
+            # Bodies with an active online/manual ship stay full 60 Hz (O(|always_active|), avoiding full-fleet pass)
+            hot_bodies: set[str] = set()
+            for a_sid in always_active:
+                a_nd = self.scheduler.nodes.get(a_sid)
+                if a_nd is not None and a_nd.fidelity != "DESTROYED" and a_nd.primary_body_id != "sol":
+                    hot_bodies.add(a_nd.primary_body_id)
+
             due_sids = set()
             sol_active_present = False
+            due_bodies: set[str] = set()
+            skipped_non_sol_bodies: set[str] = set()
+            lazy_slots = self._lazy_slots
             for sid, nd in self.scheduler.nodes.items():
-                if nd.fidelity == "DESTROYED" or int(nd.epoch_ns) >= target_epoch_ns:
+                fid = nd.fidelity
+                if fid == "DESTROYED" or int(nd.epoch_ns) >= target_epoch_ns:
                     continue
-                is_hot = (
+                pbid = nd.primary_body_id
+                is_npc = sid.startswith("npc_")
+                if (
                     sid in always_active
-                    or sid in plan_sids
-                    or nd.primary_body_id != "sol"
-                    or nd.fidelity in ("ACTIVE", "COAST_NUMERIC", "DOCKED")
-                )
-                if is_hot:
+                    or fid == "ACTIVE"
+                    or (pbid in hot_bodies)
+                    or (not is_npc and pbid != "sol" and (sid in plan_sids or fid in ("COAST_NUMERIC", "DOCKED")))
+                ):
                     due_sids.add(sid)
-                    if nd.primary_body_id == "sol":
+                    if pbid == "sol":
                         sol_active_present = True
-                elif nd.fidelity == "POWERED" or nd.thrust_controller is not None:
-                    slot = self._lazy_slots.get(sid)
+                    else:
+                        due_bodies.add(pbid)
+                elif fid in ("POWERED", "COAST_NUMERIC", "DOCKED") or nd.thrust_controller is not None or sid in plan_sids:
+                    slot = lazy_slots.get(sid)
                     if slot is None:
                         slot = zlib.crc32(sid.encode("utf-8"))
-                        self._lazy_slots[sid] = slot
+                        lazy_slots[sid] = slot
                     if (tick_slot % 60) == (slot % 60) or (target_epoch_ns - int(nd.epoch_ns)) >= NS_PER_SECOND:
                         due_sids.add(sid)
+                        if pbid != "sol":
+                            due_bodies.add(pbid)
+                    elif pbid != "sol":
+                        skipped_non_sol_bodies.add(pbid)
                 else:
-                    slot = self._lazy_slots.get(sid)
+                    slot = lazy_slots.get(sid)
                     if slot is None:
                         slot = zlib.crc32(sid.encode("utf-8"))
-                        self._lazy_slots[sid] = slot
+                        lazy_slots[sid] = slot
                     if (tick_slot % 600) == (slot % 600) or (target_epoch_ns - int(nd.epoch_ns)) >= 10 * NS_PER_SECOND:
                         due_sids.add(sid)
+                        if pbid != "sol":
+                            due_bodies.add(pbid)
+                    elif pbid != "sol":
+                        skipped_non_sol_bodies.add(pbid)
+            cold_bodies = skipped_non_sol_bodies - due_bodies
             if not sol_active_present:
-                skip_bodies = {"sol"}
+                cold_bodies.add("sol")
+            if cold_bodies:
+                skip_bodies = cold_bodies
 
         iter_sids_all = sorted(due_sids) if due_sids is not None else sorted(self.scheduler.nodes.keys())
 

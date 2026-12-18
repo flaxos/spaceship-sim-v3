@@ -80,7 +80,15 @@ let latestLogistics = null;
 let stationMarketById = {};
 let lastContractsSig = "";
 let lastDestListSig = "";
-let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001 };
+let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001, cx: 380, cy: 215, drawSol: false };
+let mapPanX = 0;
+let mapPanY = 0;
+let mapZoom = 1.0;
+const MAP_MIN_ZOOM = 0.5;
+const MAP_MAX_ZOOM = 12.0;
+let mapHitTargets = [];
+let mapHoverId = "";
+let mapHoverLabel = "";
 
 function bodyAncestorsHas(bid, candAnc) {
   let cur = bid;
@@ -251,6 +259,14 @@ function refreshAdminCapPill() {
   pill.className = `pill mono ${hasAdm ? "green" : "muted"}`;
   const mEl = $("puAdminMetricsReadout");
   if (mEl && !hasAdm) mEl.hidden = true;
+  const wipeBox = $("puAdminWipeBox");
+  if (wipeBox) {
+    const isAdminSession = latestUniverse?.principal?.role === "ADMIN";
+    wipeBox.hidden = !isAdminSession;
+    if (isAdminSession && $("puWipeCatSelect") && catalogueVersion) {
+      $("puWipeCatSelect").value = catalogueVersion.includes("sol") ? "sol" : "ceres";
+    }
+  }
 }
 
 function renderAdminMetrics(m) {
@@ -679,13 +695,101 @@ function syncDestinationSelectors() {
   updateCrossBodyNoticeAndReadout();
 }
 
+function stationsUnderBody(rootBodyId) {
+  const direct = [];
+  const moons = [];
+  for (const s of Object.values(catalogueStations)) {
+    if (s.public_visible === false) continue;
+    if (s.parent_body_id === rootBodyId) direct.push(s.station_id);
+    else if (bodyAncestorsHas(s.parent_body_id, rootBodyId)) moons.push(s.station_id);
+  }
+  direct.sort((a, b) => a.localeCompare(b));
+  moons.sort((a, b) => a.localeCompare(b));
+  return direct.concat(moons);
+}
+
+function zoomMap2d(factor, anchorX = null, anchorY = null) {
+  const canvas = $("ceresCanvas");
+  const rect = canvas ? canvas.getBoundingClientRect() : null;
+  const oldZ = mapZoom;
+  const newZ = Math.max(MAP_MIN_ZOOM, Math.min(MAP_MAX_ZOOM, oldZ * factor));
+  if (Math.abs(newZ - oldZ) < 1e-4) return;
+  if (anchorX != null && anchorY != null && rect && rect.width > 1) {
+    const baseCx = rect.width * 0.5;
+    const baseCy = rect.height * 0.5;
+    const relX = anchorX - (baseCx + mapPanX);
+    const relY = anchorY - (baseCy + mapPanY);
+    const ratio = newZ / oldZ;
+    mapPanX = anchorX - baseCx - relX * ratio;
+    mapPanY = anchorY - baseCy - relY * ratio;
+  } else {
+    const ratio = newZ / oldZ;
+    mapPanX *= ratio;
+    mapPanY *= ratio;
+  }
+  mapZoom = newZ;
+  drawCeresMap();
+}
+
+function recenterMap2d() {
+  mapPanX = 0;
+  mapPanY = 0;
+  mapZoom = 1.0;
+  drawCeresMap();
+}
+
+function hitTestMap2d(mx, my) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const t of mapHitTargets) {
+    const d = Math.hypot(mx - t.x, my - t.y);
+    const r = Math.max(18, Number(t.radius || 14));
+    if (d <= r && d < bestDist) {
+      bestDist = d;
+      best = t;
+    }
+  }
+  return best;
+}
+
+async function selectMapTarget2d(hit) {
+  if (!hit) return;
+  const destSel = $("puDestSelect");
+  if (!destSel) return;
+  let chosenSid = "";
+  let msg = "";
+  if (hit.kind === "station" && hit.stationId) {
+    chosenSid = hit.stationId;
+    msg = `MAP SELECTED: ${hit.label}`;
+  } else if (hit.kind === "body" && Array.isArray(hit.stationIds) && hit.stationIds.length) {
+    const curSid = destSel.value;
+    const curIdx = hit.stationIds.indexOf(curSid);
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % hit.stationIds.length : 0;
+    chosenSid = hit.stationIds[nextIdx];
+    const stName = catalogueStations[chosenSid]?.name || chosenSid;
+    msg = hit.stationIds.length > 1
+      ? `MAP SELECTED ${String(hit.bodyId || "").toUpperCase()} -> ${stName.toUpperCase()} (${nextIdx + 1}/${hit.stationIds.length} · click again to cycle)`
+      : `MAP SELECTED ${String(hit.bodyId || "").toUpperCase()} -> ${stName.toUpperCase()}`;
+  }
+  if (!chosenSid || !catalogueStations[chosenSid]) return;
+  destSel.value = chosenSid;
+  syncBerthOptions("");
+  updateCrossBodyNoticeAndReadout();
+  drawCeresMap();
+  setStatusMsg(msg);
+  await fetchServicesForStation(chosenSid);
+  await fetchMarketForStation(chosenSid);
+}
+
 function drawCeresMap() {
   const canvas = $("ceresCanvas");
   const { ctx, W, H } = setupCanvasHiDpi(canvas);
   ctx.clearRect(0, 0, W, H);
 
-  const cx = W * 0.5;
-  const cy = H * 0.5;
+  const cx = W * 0.5 + mapPanX;
+  const cy = H * 0.5 + mapPanY;
+  const hitList = [];
+  window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList };
   const primaryBodyId = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres");
   const body = catalogueBodies[primaryBodyId] || null;
   const bodyRadiusM = body ? Number(body.radius_m || 0) : 0;
@@ -702,9 +806,9 @@ function drawCeresMap() {
   const drawSol = (viewMode === "SOL") || (viewMode === "AUTO" && (primaryBodyId === "sol" || trajFrame === "SOL_ICRF" || (destBodyId !== primaryBodyId && trajFrame.startsWith("SOL"))));
 
   if (drawSol && Object.keys(catalogueBodies).length > 0) {
-    const radPx = Math.min(W, H) * 0.43;
+    const radPx = Math.min(W, H) * 0.43 * mapZoom;
     const auM = 149597870700.0;
-    currentMapGeometry = { primaryBodyId: "sol", bodyRadiusM: 696340000, bodyGm: 1.3271244e20, bodyName: "SOL SYSTEM", scale: radPx / (42.0 * auM) };
+    currentMapGeometry = { primaryBodyId: "sol", bodyRadiusM: 696340000, bodyGm: 1.3271244e20, bodyName: "SOL SYSTEM", scale: radPx / (42.0 * auM), cx, cy, drawSol: true };
     ctx.strokeStyle = "rgba(114, 212, 232, 0.18)";
     ctx.lineWidth = 1;
     for (const auRing of [1, 5.2, 10, 30]) {
@@ -712,9 +816,9 @@ function drawCeresMap() {
       ctx.beginPath();
       ctx.arc(cx, cy, rr, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = "rgba(141, 228, 221, 0.65)";
-      ctx.font = "10px monospace";
-      ctx.fillText(`${auRing}AU`, cx + rr + 3, cy - 3);
+      ctx.fillStyle = "rgba(141, 228, 221, 0.55)";
+      ctx.font = "9px monospace";
+      ctx.fillText(`${auRing}AU`, cx + 4, cy - rr + 10);
     }
     ctx.fillStyle = "#ffd95a";
     ctx.beginPath();
@@ -734,14 +838,38 @@ function drawCeresMap() {
       const [px, py] = solProjPx(bx, by, cx, cy, radPx);
       const isSrc = bd.body_id === primaryBodyId || bodyAncestorsHas(primaryBodyId, bd.body_id);
       const isDst = bd.body_id === destBodyId || bodyAncestorsHas(destBodyId, bd.body_id);
+      const isHov = mapHoverId === `body:${bd.body_id}`;
       const col = isSrc ? "#62f5a8" : (isDst ? "#ffb84d" : "#8fbce0");
+      const dotR = isSrc || isDst || isHov ? 5.2 : 3.4;
       ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.arc(px, py, isSrc || isDst ? 4.8 : 3.0, 0, Math.PI * 2);
+      ctx.arc(px, py, dotR, 0, Math.PI * 2);
       ctx.fill();
-      if (isSrc || isDst || ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"].includes(bd.body_id)) {
+      if (isDst || isHov) {
+        ctx.strokeStyle = isDst ? "rgba(255, 198, 92, 0.92)" : "rgba(125, 232, 255, 0.88)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const bSts = stationsUnderBody(bd.body_id);
+      if (bSts.length) {
+        hitList.push({
+          kind: "body",
+          id: `body:${bd.body_id}`,
+          bodyId: bd.body_id,
+          stationIds: bSts,
+          x: px,
+          y: py,
+          radius: 15,
+          label: `${String(bd.name || bd.body_id).toUpperCase()} (${bSts.length} STATIONS)`,
+        });
+      }
+      if (isSrc || isDst || isHov || mapZoom >= 1.6 || ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"].includes(bd.body_id)) {
         ctx.font = "bold 10px monospace";
-        ctx.fillText(String(bd.body_id).toUpperCase(), px + 6, py + 3);
+        ctx.fillStyle = col;
+        const lbl = mapZoom >= 2.2 && bSts.length ? `${String(bd.name || bd.body_id).toUpperCase()} [${bSts.length}]` : String(bd.body_id).toUpperCase();
+        ctx.fillText(lbl, px + 7, py + 3);
       }
     }
 
@@ -775,6 +903,11 @@ function drawCeresMap() {
       ctx.font = "bold 11px monospace";
       ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), spx + 11, spy - 6);
     }
+    mapHitTargets = hitList;
+    window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList };
+    ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
+    ctx.font = "10px monospace";
+    ctx.fillText(`2D SOL · ${mapZoom.toFixed(1)}x · CLICK SELECT · DRAG PAN · WHEEL ZOOM`, 10, H - 8);
     return;
   }
 
@@ -791,8 +924,8 @@ function drawCeresMap() {
   if (rShip > 0) extentM = Math.max(extentM, rShip);
   if (extentM <= 10) extentM = 1_150_000.0;
 
-  const scale = (Math.min(W, H) * (W < 480 ? 0.34 : 0.41)) / (extentM * 1.12);
-  currentMapGeometry = { primaryBodyId, bodyRadiusM, bodyGm, bodyName, scale };
+  const scale = ((Math.min(W, H) * (W < 480 ? 0.34 : 0.41)) / (extentM * 1.12)) * mapZoom;
+  currentMapGeometry = { primaryBodyId, bodyRadiusM, bodyGm, bodyName, scale, cx, cy, drawSol: false };
 
   // Polar reference axes
   ctx.strokeStyle = "rgba(114, 212, 232, 0.12)";
@@ -935,21 +1068,31 @@ function drawCeresMap() {
   localStations.forEach((st, idx) => {
     const col = palette[idx % palette.length];
     const isSel = st.station_id === selectedDestId;
+    const isHov = mapHoverId === `station:${st.station_id}`;
     const [sxM, syM] = resolveStationPose2d(st, bodyGm, simS);
     const px = cx + sxM * scale;
     const py = cy - syM * scale;
-    const half = isSel ? 6 : 5;
+    const half = isSel || isHov ? 6 : 5;
     ctx.fillStyle = col;
     ctx.fillRect(px - half, py - half, half * 2, half * 2);
     ctx.strokeStyle = col;
-    ctx.globalAlpha = isSel ? 0.92 : 0.45;
-    ctx.lineWidth = isSel ? 1.8 : 1.2;
+    ctx.globalAlpha = isSel || isHov ? 0.95 : 0.45;
+    ctx.lineWidth = isSel || isHov ? 1.9 : 1.2;
     ctx.beginPath();
-    ctx.arc(px, py, isSel ? 11 : 9, 0, Math.PI * 2);
+    ctx.arc(px, py, isSel || isHov ? 11.5 : 9, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1.0;
     placedObstacles.push({ x: px - 12, y: py - 12, w: 24, h: 24 });
     const stLbl = String(st.name || st.station_id).toUpperCase();
+    hitList.push({
+      kind: "station",
+      id: `station:${st.station_id}`,
+      stationId: st.station_id,
+      x: px,
+      y: py,
+      radius: 16,
+      label: stLbl,
+    });
     const flipLbl = px > W * 0.62;
     placeCanvasLabel(stLbl, px, py, "bold 11px monospace", col, flipLbl ? "right" : "left", 11, 4);
   });
@@ -1016,6 +1159,13 @@ function drawCeresMap() {
     const shLbl = String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase();
     const flipSh = sx > W * 0.65;
     placeCanvasLabel(shLbl, sx, sy, "bold 12px monospace", "#eef4ff", flipSh ? "right" : "left", 12, -8);
+  }
+  mapHitTargets = hitList;
+  window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList };
+  if (Math.abs(mapZoom - 1.0) > 0.02 || Math.hypot(mapPanX, mapPanY) > 2) {
+    ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
+    ctx.font = "10px monospace";
+    ctx.fillText(`2D LOCAL · ${mapZoom.toFixed(1)}x`, 10, H - 8);
   }
 }
 
@@ -1860,29 +2010,128 @@ $("puSignOutBtn").addEventListener("click", () => {
   drawCeresMap();
 });
 
-// Interactive orbital hover mechanics inspector on canvas
-$("ceresCanvas").addEventListener("mousemove", (ev) => {
+// Interactive pure-2D orbital map: click select, pointer drag pan, wheel zoom & double-click recenter
+(() => {
   const canvas = $("ceresCanvas");
-  const rect = canvas.getBoundingClientRect();
-  const mx = ev.clientX - rect.left;
-  const my = ev.clientY - rect.top;
-  const cx = rect.width * 0.5;
-  const cy = rect.height * 0.5;
-  const { bodyRadiusM, bodyGm, bodyName, scale } = currentMapGeometry;
-  if (!scale || !bodyGm || !bodyRadiusM) {
-    $("puHoverReadout").textContent = "Waiting for body catalogue parameters…";
-    return;
-  }
-  const rM = Math.hypot(mx - cx, my - cy) / scale;
-  if (rM < bodyRadiusM) {
-    $("puHoverReadout").textContent = `${bodyName} interior (R = ${(rM / 1000).toFixed(1)} km < ${(bodyRadiusM / 1000).toFixed(1)} km)`;
-  } else {
-    const altKm = (rM - bodyRadiusM) / 1000;
-    const vCirc = Math.sqrt(bodyGm / rM);
-    const tMin = (2 * Math.PI * Math.sqrt((rM ** 3) / bodyGm)) / 60;
-    $("puHoverReadout").textContent = `Cursor: R ${(rM / 1000).toFixed(1)} km · ALT ${altKm.toFixed(1)} km · V_circ ${vCirc.toFixed(1)} m/s · T ${tMin.toFixed(0)}m`;
-  }
-});
+  if (!canvas) return;
+  let dragging = false;
+  let dragMoved = false;
+  let dragPtrId = null;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
+    dragging = true;
+    dragMoved = false;
+    dragPtrId = ev.pointerId;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    try { canvas.setPointerCapture(ev.pointerId); } catch (_e) {}
+    canvas.classList.add("is-panning");
+  });
+
+  canvas.addEventListener("pointermove", (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    if (dragging && ev.pointerId === dragPtrId) {
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!dragMoved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 5) {
+        dragMoved = true;
+      }
+      if (dragMoved) {
+        mapPanX += dx;
+        mapPanY += dy;
+        drawCeresMap();
+        return;
+      }
+    }
+    const hit = hitTestMap2d(mx, my);
+    const nid = hit ? hit.id : "";
+    const nlbl = hit ? hit.label : "";
+    if (nid !== mapHoverId || nlbl !== mapHoverLabel) {
+      mapHoverId = nid;
+      mapHoverLabel = nlbl;
+      drawCeresMap();
+    }
+    if (hit) {
+      $("puHoverReadout").textContent = `Click to select: ${hit.label} (${mapZoom.toFixed(1)}x)`;
+      return;
+    }
+    const { bodyRadiusM, bodyGm, bodyName, scale, cx, cy, drawSol } = currentMapGeometry;
+    if (drawSol) {
+      $("puHoverReadout").textContent = `2D Sol Map (${mapZoom.toFixed(1)}x) · Click planet to select destination · Drag pan · Wheel zoom`;
+      return;
+    }
+    if (!scale || !bodyGm || !bodyRadiusM) {
+      $("puHoverReadout").textContent = "Waiting for body catalogue parameters…";
+      return;
+    }
+    const rM = Math.hypot(mx - cx, my - cy) / scale;
+    if (rM < bodyRadiusM) {
+      $("puHoverReadout").textContent = `${bodyName} interior (R = ${(rM / 1000).toFixed(1)} km < ${(bodyRadiusM / 1000).toFixed(1)} km)`;
+    } else {
+      const altKm = (rM - bodyRadiusM) / 1000;
+      const vCirc = Math.sqrt(bodyGm / rM);
+      const tMin = (2 * Math.PI * Math.sqrt((rM ** 3) / bodyGm)) / 60;
+      $("puHoverReadout").textContent = `Cursor: R ${(rM / 1000).toFixed(1)} km · ALT ${altKm.toFixed(1)} km · V_circ ${vCirc.toFixed(1)} m/s · T ${tMin.toFixed(0)}m`;
+    }
+  });
+
+  const finishDrag = async (ev, allowClick) => {
+    if (!dragging || ev.pointerId !== dragPtrId) return;
+    const wasClick = allowClick && !dragMoved && ev.button === 0;
+    dragging = false;
+    dragMoved = false;
+    dragPtrId = null;
+    canvas.classList.remove("is-panning");
+    try { canvas.releasePointerCapture(ev.pointerId); } catch (_e) {}
+    if (wasClick) {
+      const rect = canvas.getBoundingClientRect();
+      const hit = hitTestMap2d(ev.clientX - rect.left, ev.clientY - rect.top);
+      if (hit) await selectMapTarget2d(hit);
+    }
+  };
+  canvas.addEventListener("pointerup", (ev) => { finishDrag(ev, true); });
+  canvas.addEventListener("pointercancel", (ev) => { finishDrag(ev, false); });
+
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const factor = ev.deltaY < 0 ? 1.22 : (1.0 / 1.22);
+    zoomMap2d(factor, ev.clientX - rect.left, ev.clientY - rect.top);
+  }, { passive: false });
+
+  canvas.addEventListener("dblclick", (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitTestMap2d(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (!hit) {
+      recenterMap2d();
+      setStatusMsg("2D orbital map recentered (1.0x).");
+    }
+  });
+})();
+
+if ($("puMapZoomOutBtn")) {
+  $("puMapZoomOutBtn").addEventListener("click", () => zoomMap2d(1.0 / 1.35));
+}
+if ($("puMapZoomInBtn")) {
+  $("puMapZoomInBtn").addEventListener("click", () => zoomMap2d(1.35));
+}
+if ($("puMapRecenterBtn")) {
+  $("puMapRecenterBtn").addEventListener("click", () => {
+    recenterMap2d();
+    setStatusMsg("2D orbital map recentered (1.0x).");
+  });
+}
 
 if ($("puDestSelect")) {
   $("puDestSelect").addEventListener("change", async () => {
@@ -1908,7 +2157,7 @@ if ($("puBerthSelect")) {
 if ($("puMapScaleSelect")) {
   $("puMapScaleSelect").addEventListener("change", () => {
     currentMapView = $("puMapScaleSelect").value;
-    drawCeresMap();
+    recenterMap2d();
   });
 }
 if ($("puArrivalModeSelect")) {
@@ -2236,6 +2485,42 @@ $("puCommitRecBtn").addEventListener("click", async () => {
   await refreshAll({ forceState: true });
 });
 
+if ($("puWipeServerBtn")) {
+  $("puWipeServerBtn").addEventListener("click", async () => {
+    const targetCat = $("puWipeCatSelect")?.value || "sol";
+    const ok = await confirmDestructiveAction(
+      "Confirm Boss Mode Server Wipe (UAT Reset)",
+      `This backs up the current SQLite DB, wipes all flights, cargo, and voyage history, and respawns hesper_01 DOCKED at Ceres Low Depot (berth_alpha) at T+0s in ${targetCat.toUpperCase()} mode while preserving existing login tokens.`
+    );
+    if (!ok) return;
+    setStatusMsg(`Wiping persistent universe and resetting to docked ${targetCat.toUpperCase()} state…`);
+    const res = await api("/api/v2/admin/wipe", {
+      method: "POST",
+      body: { confirm: "WIPE_UNIVERSE", catalogue: targetCat, preserve_credentials: true },
+      useAdmin: true,
+    });
+    if (res.status === 200 && res.data?.ok) {
+      closeWs();
+      latestRev = -1;
+      latestState = null;
+      candidates = [];
+      selectedCandidate = null;
+      activeTrajPlanId = "";
+      activeTrajSamples = [];
+      catalogueLoaded = false;
+      catalogueHash = "";
+      lastDestListSig = "";
+      recenterMap2d();
+      setStatusMsg(`SERVER WIPED -> DOCKED AT ${String(res.data.docked_station_id || "ceres_low_depot").toUpperCase()} (${res.data.catalogue_version}, ${res.data.npc_count} NPCs). Backup saved.`);
+      await startSession();
+    } else if (res.status === 403) {
+      setStatusMsg("Server wipe denied: ADMIN privileges required.", true);
+    } else {
+      setStatusMsg(`SERVER WIPE FAILED: ${res.data?.error || res.data?.reason || res.status}`, true);
+    }
+  });
+}
+
 window.addEventListener("hashchange", async () => {
   const hp = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
   const hTok = hp.get("token") || "";
@@ -2247,6 +2532,10 @@ window.addEventListener("hashchange", async () => {
     saveStorage(STORAGE_TOKEN_KEY, token);
     $("puTokenInput").value = token;
     $("puSignOutBtn").hidden = false;
+    if (!hShip) {
+      activeShipId = "";
+      saveStorage(STORAGE_SHIP_KEY, "");
+    }
   }
   if (hAdm) {
     adminToken = hAdm;

@@ -973,12 +973,17 @@ func _input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if mb.double_click and mb.pressed:
-				_view.freelook_yaw = 0.0
-				_view.freelook_pitch = 0.0
+				if _view != null and _view.camera_mode == "ORBIT_EXTERIOR":
+					var lock_lbl: String = _view.reset_orbit_camera_to_target(_buffer.display_pose(Time.get_ticks_usec()), _buffer.latest)
+					_notify("EXTERIOR CAM · %s" % lock_lbl, 1_400_000)
+				else:
+					_view.freelook_yaw = 0.0
+					_view.freelook_pitch = 0.0
 				_freelook_dragging = false
 				get_viewport().set_input_as_handled()
 				return
-			_freelook_dragging = mb.pressed
+			if not mb.pressed or not _is_pointer_over_ui(mb.position):
+				_freelook_dragging = mb.pressed
 		elif mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and mb.pressed:
 			if _view != null and _view.camera_mode in ["ORBIT_EXTERIOR", "REPLAY_TACTICAL", "REPLAY_TORPEDO"] and not _is_pointer_over_ui(mb.position):
 				_view.adjust_orbit_zoom(1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0)
@@ -993,12 +998,17 @@ func _input(event: InputEvent) -> void:
 				if _dispatch_combat_action(mact):
 					get_viewport().set_input_as_handled()
 					return
-	elif event is InputEventMouseMotion and _freelook_dragging and _view.camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
+	elif event is InputEventMouseMotion and _freelook_dragging:
 		var mm := event as InputEventMouseMotion
-		_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * _view.freelook_sensitivity, -0.72, 0.72)
-		_view.freelook_pitch = clampf(_view.freelook_pitch - mm.relative.y * _view.freelook_sensitivity, -0.48, 0.48)
-		get_viewport().set_input_as_handled()
-		return
+		if _view.camera_mode == "ORBIT_EXTERIOR":
+			_view.orbit_drag(mm.relative)
+			get_viewport().set_input_as_handled()
+			return
+		elif _view.camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]:
+			_view.freelook_yaw = clampf(_view.freelook_yaw - mm.relative.x * _view.freelook_sensitivity, -0.72, 0.72)
+			_view.freelook_pitch = clampf(_view.freelook_pitch - mm.relative.y * _view.freelook_sensitivity, -0.48, 0.48)
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventJoypadMotion and _trace_file != null:
 		_trace("joy_motion", {"device": event.device, "axis": event.axis, "raw": event.axis_value})
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -1212,9 +1222,15 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			if _focused and _pu_context == "BRIDGE":
+				var pu_ref_sid: String = str(_buffer.latest.get("pu_reference_station_id", ""))
+				var pu_ref_bid: String = str(_buffer.latest.get("berth_id", "")) if _buffer.latest.get("berth_id") != null else ""
 				var pu_sel: String = str(_buffer.latest.get("selected_target_id", ""))
 				if pu_sel.is_empty():
 					pu_sel = _selected_target_id
+				var pu_berth := ""
+				if not pu_ref_bid.is_empty() and pu_sel == pu_ref_bid:
+					pu_berth = pu_ref_bid
+					pu_sel = pu_ref_sid
 				match raw_code:
 					KEY_H:
 						_pilot.clear_demand()
@@ -1225,26 +1241,26 @@ func _input(event: InputEvent) -> void:
 					KEY_K:
 						_pilot.clear_demand()
 						_last_demand = {}
-						_pu_client.engage_assist("KILL_VELOCITY", pu_sel)
+						_pu_client.engage_assist("KILL_VELOCITY", pu_sel, pu_berth)
 						get_viewport().set_input_as_handled()
 						return
 					KEY_B:
 						_pilot.clear_demand()
 						_last_demand = {}
-						_pu_client.engage_assist("FLIP_RETROGRADE", pu_sel)
+						_pu_client.engage_assist("FLIP_RETROGRADE", pu_sel, pu_berth)
 						get_viewport().set_input_as_handled()
 						return
 					KEY_N:
 						_pilot.clear_demand()
 						_last_demand = {}
-						_pu_client.engage_assist("ALIGN_TARGET", pu_sel)
+						_pu_client.engage_assist("ALIGN_TARGET", pu_sel, pu_berth)
 						get_viewport().set_input_as_handled()
 						return
 					KEY_I:
 						_pilot.clear_demand()
 						_last_demand = {}
-						var dock_sid: String = str(_buffer.latest.get("pu_reference_station_id", ""))
-						_pu_client.engage_assist("DOCK_ALIGN", dock_sid)
+						var dock_sid: String = pu_ref_sid if not pu_ref_sid.is_empty() else pu_sel
+						_pu_client.engage_assist("DOCK_ALIGN", dock_sid, pu_berth if not pu_berth.is_empty() else pu_ref_bid)
 						get_viewport().set_input_as_handled()
 						return
 					KEY_X:
@@ -2485,6 +2501,9 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 			"claim":
 				_notify("PU HELM CLAIMED · ENTER TO ARM", 1_800_000)
 			"arm":
+				_pu_last_input_us = 0
+				_last_demand = {}
+				_refresh(Time.get_ticks_usec())
 				_notify("PU HELM ARMED · 1× LIVE CONTROL", 1_800_000)
 			"cut":
 				_wait_for_cut = false

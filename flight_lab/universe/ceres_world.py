@@ -791,7 +791,11 @@ class CeresPersistentWorld:
                 has_rcs = any(abs(c) > 1e-6 for c in tr_vec)
                 has_rate = any(abs(c) > 1e-6 for c in (wx, wy, wz))
                 if has_main or has_rcs or has_rate:
-                    self.autonomy.hard_cut(sid, actor.pilot.owner or "helm", reason="manual_control")
+                    ap_cur = self.autonomy.active_plan_for_ship(sid)
+                    if ap_cur is not None and ap_cur.status in ("APPROVED", "QUEUED", "EXECUTING"):
+                        self.autonomy.hard_cut(sid, actor.pilot.owner or "helm", reason="manual_control")
+                    elif node.thrust_controller is not None:
+                        node.thrust_controller = None
                 body_rate = (wx * 0.5, wy * 0.5, wz * 0.5)
 
             actor.motion.omega_body = body_rate
@@ -876,8 +880,22 @@ class CeresPersistentWorld:
                 actor.delivered = 0.0
                 actor.rcs_force = (0.0, 0.0, 0.0)
 
-        # Advance all remaining ships & plans in lockstep with full swept collision/encounter bracketing
-        step_evs = self.autonomy.advance_universe_step(now_ns, ignore_ship_plans=manual_powered_ids)
+        # Advance all remaining ships & plans in lockstep with full swept collision/encounter bracketing.
+        # Use lazy_live_step when fleet > 16 so distant Sol NPCs do not starve the 60 Hz manual bridge loop (ADR-091).
+        use_lazy_60hz = len(self.scheduler.nodes) > 16
+        live_sids: set[str] | None = None
+        if use_lazy_60hz:
+            live_sids = set(manual_powered_ids)
+            live_sids.update(self.runtime._manual_watchdogs.keys())
+            for o_sid, sess_set in self.runtime._online_ship_sessions.items():
+                if sess_set:
+                    live_sids.add(o_sid)
+        step_evs = self.autonomy.advance_universe_step(
+            now_ns,
+            ignore_ship_plans=manual_powered_ids,
+            lazy_live_step=use_lazy_60hz,
+            always_active_sids=live_sids,
+        )
         if manual_powered_ids:
             p_hits = self.scheduler.sweep_powered_pairs(
                 start_pos, start_vel, prev_ns, now_ns, manual_powered_ids, start_bodies=start_bodies
@@ -940,11 +958,19 @@ class CeresPersistentWorld:
                 steps += 1
             now_ns = int(clk.sim_time_ns)
             if steps > 0:
-                self._batch_logistics_step = True
-                try:
-                    self.logistics.advance_to(now_ns, runtime=self.runtime)
-                finally:
-                    self._batch_logistics_step = False
+                # Avoid running O(N_npc) logistics sweeps on every 8–16 ms live manual 60 Hz frame;
+                # run staggered at >= 5 s while a human helm is actively armed (or 1 s otherwise).
+                log_min_gap_ns = (5 * NS_PER_SECOND) if self.runtime._manual_watchdogs else NS_PER_SECOND
+                if (now_ns - int(self.logistics.last_step_ns)) >= log_min_gap_ns or len(self.scheduler.nodes) <= 16:
+                    self._batch_logistics_step = True
+                    try:
+                        self.logistics.advance_to(
+                            now_ns,
+                            runtime=self.runtime,
+                            sync_all_nodes=(len(self.scheduler.nodes) <= 16),
+                        )
+                    finally:
+                        self._batch_logistics_step = False
                 for sid in self.scheduler.nodes:
                     rec = self.runtime.registry.get(sid)
                     if rec is not None:
@@ -961,7 +987,7 @@ class CeresPersistentWorld:
             return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
         prev_ns = int(clk.sim_time_ns)
-        use_lazy = (commit_ns - prev_ns) <= 100_000_000 and len(self.scheduler.nodes) > 32
+        use_lazy = (commit_ns - prev_ns) <= 100_000_000 and len(self.scheduler.nodes) > 16
         always_active: set[str] | None = None
         touched: set[str] | None = None
         if use_lazy:
@@ -990,7 +1016,7 @@ class CeresPersistentWorld:
         if not use_lazy or ((commit_tick % 60) == 0):
             self._batch_logistics_step = True
             try:
-                self.logistics.advance_to(commit_ns, runtime=self.runtime)
+                self.logistics.advance_to(commit_ns, runtime=self.runtime, sync_all_nodes=(not use_lazy))
             finally:
                 self._batch_logistics_step = False
         comms_evs = self.comms.advance_to(commit_ns)
@@ -1033,6 +1059,202 @@ class CeresPersistentWorld:
             self.persist(clean_shutdown=clean_shutdown, create_checkpoint=True)
         finally:
             self.store.close()
+
+    def wipe_and_reinitialize(
+        self,
+        *,
+        catalogue_version: str | None = None,
+        npc_count: int | None = None,
+        seed: int | None = None,
+        preserve_credentials: bool = True,
+        create_backup: bool = True,
+        admin_principal_id: str = "acc_admin",
+    ) -> dict[str, Any]:
+        """Admin-only UAT server wipe: online backup, wipe persisted tables, respawn fresh docked universe (ADR-091)."""
+        if self.store.read_only:
+            raise PermissionError("store_is_read_only")
+        uid = self.runtime.universe_id
+        target_seed = int(self.runtime.seed if seed is None else seed)
+        if catalogue_version is None or not str(catalogue_version).strip():
+            cat_ver = self.catalogue.version
+        else:
+            raw_cat = str(catalogue_version).strip().lower()
+            if raw_cat == "sol":
+                cat_ver = CATALOGUE_VERSION_SOL
+            elif raw_cat == "ceres":
+                cat_ver = CATALOGUE_VERSION_CERES
+            else:
+                cat_ver = str(catalogue_version).strip()
+        if npc_count is None or int(npc_count) < 0:
+            target_npcs = 105 if cat_ver == CATALOGUE_VERSION_SOL else 0
+        else:
+            target_npcs = max(0, int(npc_count))
+
+        backup_path_str: str | None = None
+        if create_backup:
+            ts_tag = default_utc_iso().replace(":", "").replace("-", "").replace("Z", "Z")
+            bak_path = self.store.db_path.parent / f"{self.store.db_path.stem}.pre_wipe_{ts_tag}.db"
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+            self.store.backup_to(bak_path)
+            backup_path_str = str(bak_path)
+
+        # Wipe persisted rows atomically while keeping existing account tokens when preserve_credentials=True
+        preserved_memberships = self.store.reset_universe_data(uid, preserve_memberships=preserve_credentials)
+
+        cat_params = build_catalogue_params(version=cat_ver)
+        cfg = {CATALOGUE_PARAMS_KEY: cat_params}
+        cat = resolve_catalogue_from_config(cfg)
+        cat_params["pinned_hash"] = cat.catalogue_hash
+
+        rt = UniverseRuntime.create(
+            uid,
+            name="Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector",
+            seed=target_seed,
+            catalogue_hash=cat.catalogue_hash,
+            config={CATALOGUE_PARAMS_KEY: cat_params},
+        )
+        # Clear hooks briefly while saving clean skeleton runtime before restoring memberships/grants
+        self.store._before_save_hook = None
+        self.store._in_tx_save_hook = None
+        self.store.save_runtime(rt, create_checkpoint=False, generation=1, clean_shutdown=False)
+
+        auth = AuthService(self.store, rt)
+        issued_tokens: dict[str, Any] = {}
+        if preserve_credentials and preserved_memberships:
+            self.store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                for m in preserved_memberships:
+                    self.store.conn.execute(
+                        "INSERT INTO membership(universe_id, account_id, role, revoked_utc) VALUES(?,?,?,?)",
+                        (uid, str(m["account_id"]), str(m["role"]), m.get("revoked_utc")),
+                    )
+                    if str(m["role"]).upper() == "ADMIN" and m.get("revoked_utc") is None:
+                        rt.grant_admin(str(m["account_id"]))
+                self.store.conn.execute("COMMIT")
+            except Exception:
+                self.store.conn.execute("ROLLBACK")
+                raise
+            # Ensure standard accounts exist even if DB had custom memberships
+            active_ids = {str(m["account_id"]) for m in preserved_memberships if m.get("revoked_utc") is None}
+            if "acc_admin" not in active_ids:
+                adm = auth.create_account("acc_admin", "Sector Host Admin", role="ADMIN")
+                issued_tokens["admin"] = {"account_id": adm["account_id"], "token": adm["token"]}
+            if "acc_captain" not in active_ids:
+                inv = auth.create_invitation(admin_principal_id if admin_principal_id in rt.admins else "acc_admin", target_role="MEMBER")
+                cap = auth.redeem_invitation(inv["invite_code"], account_id="acc_captain", display_name="Captain (Helm/Nav)")
+                issued_tokens["captain"] = {"account_id": cap["account_id"], "token": cap["token"]}
+            if "acc_crew" not in active_ids:
+                inv = auth.create_invitation(admin_principal_id if admin_principal_id in rt.admins else "acc_admin", target_role="MEMBER")
+                crw = auth.redeem_invitation(inv["invite_code"], account_id="acc_crew", display_name="Flight Engineer / Crew")
+                issued_tokens["crew"] = {"account_id": crw["account_id"], "token": crw["token"]}
+        else:
+            adm = auth.create_account("acc_admin", "Sector Host Admin", role="ADMIN")
+            inv_cap = auth.create_invitation("acc_admin", target_role="MEMBER")
+            cap = auth.redeem_invitation(inv_cap["invite_code"], account_id="acc_captain", display_name="Captain (Helm/Nav)")
+            inv_crew = auth.create_invitation("acc_admin", target_role="MEMBER")
+            crew = auth.redeem_invitation(inv_crew["invite_code"], account_id="acc_crew", display_name="Flight Engineer / Crew")
+            issued_tokens = {
+                "admin": {"account_id": adm["account_id"], "token": adm["token"]},
+                "captain": {"account_id": cap["account_id"], "token": cap["token"]},
+                "crew": {"account_id": crew["account_id"], "token": crew["token"]},
+            }
+
+        # Spawn fresh starter courier hesper_01 docked cleanly at Ceres Low Depot (berth_alpha)
+        port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
+        rt.spawn_ship(
+            "hesper_01",
+            "lab_courier",
+            owner_account_id="acc_captain",
+            position_m=list(port0.position_m),
+            velocity_mps=list(port0.velocity_mps),
+            frame_id="BCI:ceres",
+            drive_profile="ceres_courier_ntr",
+        )
+        # Ensure ship row exists in SQLite before creating crew grants
+        self.store.save_runtime(rt, create_checkpoint=False, generation=1, clean_shutdown=False)
+        auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "HELM")
+        auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "ENGINEERING")
+
+        sched = HybridPropagationScheduler(cat)
+        node = HybridShipNode(
+            ship_id="hesper_01",
+            primary_body_id="ceres",
+            epoch_ns=0,
+            position_m=port0.position_m,
+            velocity_mps=port0.velocity_mps,
+            fidelity="DOCKED",
+            docked_station_id="ceres_low_depot",
+            docked_berth_id="berth_alpha",
+            profile=get_propulsion_profile("ceres_courier_ntr"),
+            engineering=ShipEngineeringState(
+                dry_mass_kg=3_800.0,
+                main_fuel_kg=620.0,
+                main_fuel_cap_kg=1_200.0,
+                rcs_fuel_kg=120.0,
+                rcs_fuel_cap_kg=150.0,
+                reactor_power_w=500_000.0,
+                radiator_area_m2=40.0,
+            ),
+        )
+        sched.add_node(node)
+        autonomy = AutonomyController(cat, sched, store=self.store, universe_id=uid)
+        services = PhysicalTradeEngine(cat, sched, universe_id=uid)
+        services.ensure_wallet("wallet_acct_acc_admin", owner_account_id="acc_admin", initial_minor=2_500_000)
+        services.ensure_wallet("wallet_acct_acc_captain", owner_account_id="acc_captain", initial_minor=2_500_000)
+        services.ensure_wallet("wallet_acct_acc_crew", owner_account_id="acc_crew", initial_minor=2_500_000)
+        comms = CommsRelayService(cat, sched, auth=auth, universe_id=uid)
+        logistics = NpcLogisticsDirector(cat, sched, services, registry=rt.registry, universe_id=uid, seed=target_seed)
+        if target_npcs > 0:
+            logistics.seed_fleet(target_npcs, epoch_ns=0)
+
+        rt._record_event(
+            kind="universe_wiped",
+            priority=0,
+            entity_id=None,
+            principal_id=admin_principal_id,
+            payload={
+                "catalogue_version": cat.version,
+                "npc_count": len(logistics.npc_ships),
+                "preserve_credentials": bool(preserve_credentials),
+                "backup_path": backup_path_str,
+            },
+        )
+        rt.start()
+
+        # Atomically rebind this CeresPersistentWorld instance
+        self.runtime = rt
+        self.catalogue = cat
+        self.auth = auth
+        self.scheduler = sched
+        self.autonomy = autonomy
+        self.services = services
+        self.trade = services
+        self.comms = comms
+        self.logistics = logistics
+        self.recovery = OutageRecoveryManager(
+            self.store, uid, expected_catalogue_hash=cat.catalogue_hash
+        )
+        self._bind_callbacks()
+        self.persist(clean_shutdown=False, create_checkpoint=True)
+        out: dict[str, Any] = {
+            "ok": True,
+            "wiped": True,
+            "universe_id": uid,
+            "epoch": rt.epoch,
+            "lifecycle": rt.lifecycle,
+            "sim_time_ns": str(rt.clock.sim_time_ns),
+            "catalogue_version": cat.version,
+            "catalogue_hash": cat.catalogue_hash,
+            "npc_count": len(logistics.npc_ships),
+            "ship_id": "hesper_01",
+            "docked_station_id": "ceres_low_depot",
+            "docked_berth_id": "berth_alpha",
+            "preserve_credentials": bool(preserve_credentials),
+            "backup_path": backup_path_str,
+        }
+        if issued_tokens:
+            out["issued_tokens"] = issued_tokens
+        return out
 
     def collect_operational_metrics(self) -> dict[str, Any]:
         """Collect structured operational health, latency, ledger, storage & alert telemetry (PU-12/W11)."""
@@ -1222,7 +1444,10 @@ def open_ceres_universe(
     expected_catalogue_hash: str | None = None,
 ) -> CeresPersistentWorld:
     """Reopen an existing persisted Persistent Universe DB cleanly with pinned catalogue hash checks."""
-    store = UniverseStore(db_path, read_only=read_only)
+    p = Path(db_path)
+    if not p.exists():
+        raise FileNotFoundError(f"universe_db_not_found:{p}")
+    store = UniverseStore(p, read_only=read_only)
     try:
         meta = store.get_universe_metadata(universe_id)
         cfg = json.loads(str(meta.get("config_json") or "{}"))

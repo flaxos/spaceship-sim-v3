@@ -30,6 +30,14 @@ var freelook_yaw := 0.0
 var freelook_pitch := 0.0
 var freelook_sensitivity := 0.0045
 var orbit_zoom_scale := 1.0
+const DEFAULT_ORBIT_YAW := 0.743165
+const DEFAULT_ORBIT_PITCH := 0.271725
+const DEFAULT_ORBIT_RADIUS_MULT := 1.043264
+var orbit_yaw := DEFAULT_ORBIT_YAW
+var orbit_pitch := DEFAULT_ORBIT_PITCH
+var orbit_sensitivity := 0.0065
+var orbit_target_locked := false
+var _last_orbit_cam_dir_local := Vector3(0.68, 0.28, 0.74).normalized()
 var show_own_prow_in_cockpit := true
 var _camera: Camera3D
 var _cockpit_layer: CanvasLayer
@@ -453,9 +461,35 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		var in_cockpit_cam := camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]
 		# Camera modes only alter client presentation; Python remains authoritative.
 		if camera_mode == "ORBIT_EXTERIOR":
-			var cam_off: Vector3 = pose.orientation * Vector3(orbit_d * 0.68, orbit_d * 0.28, orbit_d * 0.74) + jitter + recoil_off
+			var orbit_r := orbit_d * DEFAULT_ORBIT_RADIUS_MULT
 			var target_pt: Vector3 = pose.orientation * Vector3(0.0, -float(hspec.height_m) * 0.04, -float(hspec.length_m) * 0.04) + jitter
 			var up_dir: Vector3 = (pose.orientation * Vector3.UP).normalized()
+			var cam_off: Vector3
+			if orbit_target_locked:
+				var rel_tgt := _resolve_selected_target_rel_g(pose, snapshot)
+				if rel_tgt.length_squared() > 0.25:
+					var to_tgt := rel_tgt.normalized()
+					var ref_up := up_dir if absf(to_tgt.dot(up_dir)) < 0.94 else (Vector3.UP if absf(to_tgt.dot(Vector3.UP)) < 0.94 else Vector3.RIGHT)
+					var cam_up := (ref_up - to_tgt * ref_up.dot(to_tgt)).normalized()
+					var cam_dir_w := ((-to_tgt) * cos(0.22) + cam_up * sin(0.22)).normalized()
+					_last_orbit_cam_dir_local = (pose.orientation.inverse() * cam_dir_w).normalized()
+					cam_off = cam_dir_w * orbit_r + jitter + recoil_off
+					up_dir = cam_up
+				else:
+					var cp_f := cos(0.24)
+					var local_f := Vector3(0.0, sin(0.24), cp_f).normalized()
+					_last_orbit_cam_dir_local = local_f
+					cam_off = pose.orientation * (local_f * orbit_r) + jitter + recoil_off
+			else:
+				var cp_o := cos(orbit_pitch)
+				var local_dir := Vector3(cp_o * sin(orbit_yaw), sin(orbit_pitch), cp_o * cos(orbit_yaw)).normalized()
+				_last_orbit_cam_dir_local = local_dir
+				cam_off = pose.orientation * (local_dir * orbit_r) + jitter + recoil_off
+			var look_vec := (target_pt - cam_off).normalized()
+			if absf(look_vec.dot(up_dir)) > 0.985:
+				up_dir = (pose.orientation * Vector3.FORWARD).normalized()
+				if absf(look_vec.dot(up_dir)) > 0.985:
+					up_dir = Vector3.RIGHT
 			_camera.look_at_from_position(cam_off, target_pt, up_dir)
 			if _ship_rig != null:
 				_ship_rig.quaternion = pose.orientation
@@ -593,6 +627,78 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 	if synthetic_wall != null:
 		synthetic_wall.update_wall(pose, snapshot, _camera, camera_mode, _last_frame_delta, right_drawer_open, selected_target_id)
 	instruments.update_flight(pose, snapshot, local)
+
+
+func orbit_drag(rel: Vector2) -> void:
+	if orbit_target_locked:
+		var ld := _last_orbit_cam_dir_local.normalized()
+		orbit_yaw = atan2(ld.x, ld.z)
+		orbit_pitch = clampf(asin(clampf(ld.y, -0.99, 0.99)), -1.35, 1.35)
+		orbit_target_locked = false
+	orbit_yaw = wrapf(orbit_yaw - rel.x * orbit_sensitivity, -PI, PI)
+	orbit_pitch = clampf(orbit_pitch + rel.y * orbit_sensitivity, -1.35, 1.35)
+
+
+func _resolve_selected_target_rel_g(pose: Dictionary, snapshot: Dictionary) -> Vector3:
+	if pose.is_empty():
+		return Vector3.ZERO
+	var ship_pos: Vector3 = pose.get("position", Vector3.ZERO)
+	var tid := selected_target_id
+	if tid.is_empty():
+		tid = str(snapshot.get("selected_target_id", ""))
+	var tracks_v: Variant = snapshot.get("tracks", {})
+	if not tid.is_empty() and tracks_v is Dictionary:
+		var tracks_d: Dictionary = tracks_v
+		if tracks_d.has(tid) and tracks_d[tid] is Dictionary:
+			var tr_p: Variant = (tracks_d[tid] as Dictionary).get("position_m")
+			if tr_p is Array and tr_p.size() == 3:
+				return Vector3(-float(tr_p[1]), float(tr_p[2]), -float(tr_p[0])) - ship_pos
+	var contacts_v: Variant = snapshot.get("contacts", [])
+	if not tid.is_empty() and contacts_v is Array:
+		for c in contacts_v:
+			if c is Dictionary and str((c as Dictionary).get("id", "")) == tid:
+				var cp: Variant = (c as Dictionary).get("position_m")
+				if cp is Array and cp.size() == 3:
+					return Vector3(-float(cp[1]), float(cp[2]), -float(cp[0])) - ship_pos
+	var berth_raw: Variant = snapshot.get("berth_position_m")
+	if berth_raw is Array and berth_raw.size() == 3:
+		var bp := Vector3(-float(berth_raw[1]), float(berth_raw[2]), -float(berth_raw[0])) - ship_pos
+		if bp.length_squared() > 0.25:
+			return bp
+	var is_pu_snap := bool(snapshot.get("persistent_mode", false))
+	if not is_pu_snap and pose.has("beacon"):
+		var b_rel: Vector3 = (pose.beacon as Vector3) - ship_pos
+		if b_rel.length_squared() > 1.5:
+			return b_rel
+	if tracks_v is Dictionary:
+		var best_rel := Vector3.ZERO
+		var best_d2 := INF
+		for k in (tracks_v as Dictionary).keys():
+			var tv: Variant = (tracks_v as Dictionary)[k]
+			if tv is Dictionary:
+				var tp: Variant = (tv as Dictionary).get("position_m")
+				if tp is Array and tp.size() == 3:
+					var rel := Vector3(-float(tp[1]), float(tp[2]), -float(tp[0])) - ship_pos
+					var d2 := rel.length_squared()
+					if d2 > 0.25 and d2 < best_d2:
+						best_d2 = d2
+						best_rel = rel
+		return best_rel
+	return Vector3.ZERO
+
+
+func reset_orbit_camera_to_target(pose: Dictionary, snapshot: Dictionary) -> String:
+	var rel := _resolve_selected_target_rel_g(pose, snapshot)
+	if rel.length_squared() > 0.25:
+		orbit_target_locked = true
+		var tid := selected_target_id
+		if tid.is_empty():
+			tid = str(snapshot.get("selected_target_id", ""))
+		return ("LOCKED ON %s" % tid.to_upper()) if not tid.is_empty() else "LOCKED ON TARGET"
+	orbit_target_locked = false
+	orbit_yaw = 0.0
+	orbit_pitch = 0.24
+	return "RESET FORWARD"
 
 
 func set_cic_obscured(obscured: bool) -> void:

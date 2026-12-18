@@ -107,6 +107,7 @@ class PersistentApiGateway:
         metrics_handler: Callable[[], dict[str, Any]] | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
+        on_admin_wipe: Callable[..., dict[str, Any]] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
     ) -> None:
@@ -129,6 +130,7 @@ class PersistentApiGateway:
         self.metrics_handler = metrics_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
+        self.on_admin_wipe = on_admin_wipe
         self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
@@ -1094,6 +1096,52 @@ class PersistentApiGateway:
             if method == "GET" and path == "/api/v2/admin/metrics":
                 metrics = self._build_admin_metrics()
                 await self._send_json(writer, 200, metrics)
+                return
+            if method == "POST" and path == "/api/v2/admin/wipe":
+                if self.on_admin_wipe is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "admin_wipe_not_configured"})
+                    return
+                if str(data.get("confirm", "")).strip() != "WIPE_UNIVERSE":
+                    await self._send_json(
+                        writer, 400,
+                        {"ok": False, "error": "wipe_confirm_required", "expected_confirm": "WIPE_UNIVERSE"},
+                    )
+                    return
+                raw_cat = data.get("catalogue", data.get("catalogue_version"))
+                raw_npcs = data.get("npc_count")
+                npcs_val: int | None = None
+                if raw_npcs is not None and raw_npcs != "":
+                    npcs_val, err_n = self._parse_int(raw_npcs, field="npc_count")
+                    if err_n:
+                        await self._send_json(writer, 400, {"ok": False, "error": err_n})
+                        return
+                raw_seed = data.get("seed")
+                seed_val: int | None = None
+                if raw_seed is not None and raw_seed != "":
+                    seed_val, err_s = self._parse_int(raw_seed, field="seed")
+                    if err_s:
+                        await self._send_json(writer, 400, {"ok": False, "error": err_s})
+                        return
+                preserve_creds = bool(data.get("preserve_credentials", True))
+                # Disconnect all active WS sessions cleanly so clients resync on fresh epoch
+                for wsid, sess in list(self._ws_sessions.items()):
+                    sess["revoked"] = True
+                    ws_w: asyncio.StreamWriter = sess["writer"]
+                    try:
+                        ws_w.write(_ws_encode_text({"v": 4, "type": "session_revoked", "reason": "universe_wiped"}))
+                        ws_w.write(_ws_close_frame(4401, "universe_wiped"))
+                        ws_w.close()
+                    except Exception:
+                        pass
+                    self._ws_sessions.pop(wsid, None)
+                res = self.on_admin_wipe(
+                    catalogue_version=str(raw_cat) if raw_cat else None,
+                    npc_count=npcs_val,
+                    seed=seed_val,
+                    preserve_credentials=preserve_creds,
+                    admin_principal_id=principal.account_id,
+                )
+                await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
             if method == "POST" and path == "/api/v2/admin/tokens/rotate":
                 aid = str(data.get("account_id") or "").strip()

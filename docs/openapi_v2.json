@@ -31,6 +31,7 @@
     "/api/v2/admin/recovery/commit": { "post": { "summary": "Atomically commit verified preview_hash with fresh epoch" } },
     "/api/v2/admin/recovery/cancel": { "post": { "summary": "Cancel preview while keeping universe non-ready" } },
     "/api/v2/admin/metrics": { "get": { "summary": "Admin-only structured operational telemetry, latencies, ledger & alert flags" } },
+    "/api/v2/admin/wipe": { "post": { "summary": "Admin-only UAT server wipe (online pre-wipe backup, clean docked reset, optional catalogue/NPC selection, confirm=WIPE_UNIVERSE)" } },
     "/api/v2/admin/tokens/rotate": { "post": { "summary": "Admin-only credential rotation invalidating prior HTTP/WS sessions immediately" } },
     "/api/v2/stations/{id}/market": { "get": { "summary": "Inspect finite station commodity stock, capacities & bounded spot buy/sell prices" } },
     "/api/v2/contracts": { "get": { "summary": "List public freight contracts and principal wallet balance" } },

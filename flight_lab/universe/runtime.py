@@ -913,14 +913,19 @@ class UniverseRuntime:
             "admins": sorted(self.admins),
         }
 
-    def canonical_state_hash(self) -> str:
+    def canonical_state_hash(self, *, bundle: dict[str, Any] | None = None) -> str:
         """Deterministic SHA-256 over canonical logical state (excluding volatile UTC/host-shutdown fields)."""
-        bundle = self.export_snapshot_bundle()
-        bundle["clean_shutdown"] = False
-        bundle["clock"]["last_wall_utc"] = ""
-        for entry in bundle["clock"].get("rate_history", ()):
-            entry["wall_utc"] = ""
-        raw = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        src = bundle if bundle is not None else self.export_snapshot_bundle()
+        h_bundle = dict(src)
+        h_bundle.pop("generation", None)
+        h_bundle["clean_shutdown"] = False
+        clk = dict(src["clock"])
+        clk["last_wall_utc"] = ""
+        clk["rate_history"] = [
+            {**entry, "wall_utc": ""} for entry in clk.get("rate_history", ())
+        ]
+        h_bundle["clock"] = clk
+        raw = json.dumps(h_bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
 
     @classmethod
