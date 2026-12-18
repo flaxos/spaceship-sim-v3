@@ -525,8 +525,9 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		_update_ship_visuals(snapshot, local)
 
 		# A camera-relative origin keeps distant flight geometry precise. Only snapshots move it.
+		var is_pu_snap := bool(snapshot.get("persistent_mode", false))
 		_beacon.position = pose.beacon - pose.position
-		_beacon.visible = true
+		_beacon.visible = (not is_pu_snap) and _beacon.position.length() > 1.5
 		if _berth != null:
 			var berth_raw: Variant = snapshot.get("berth_position_m")
 			if berth_raw is Array and berth_raw.size() == 3:
@@ -541,13 +542,15 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 					var fg_n := fg.normalized()
 					# Offset station along -berth_fwd by ship's nose collar distance so at dist=0 m
 					# the ship's 1:1 nose collar sits flush against the 18 m station collar (zero physics change!).
-					var collar_off := ScaleRegistry.visual_station_berth_offset_m(hid)
+					# In Persistent Universe, the ship launches outward from the 640 m belt_station collar
+					# whose capture petals protrude 20.1 m forward in -Z, so add 24 m clearance behind the hull.
+					var collar_off := ScaleRegistry.visual_station_berth_offset_m(hid) + (24.0 if is_pu_snap else 0.0)
 					berth_pos -= fg_n * collar_off
 					var b_uw: Variant = b_tr.get("up_world")
 					var ug := Vector3(-float(b_uw[1]), float(b_uw[2]), -float(b_uw[0])) if (b_uw is Array and b_uw.size() == 3) else Vector3.UP
 					if absf(fg_n.dot(ug.normalized())) > 0.98:
 						ug = Vector3.RIGHT
-					_berth.look_at_from_position(berth_pos, berth_pos + fg_n, ug)
+					_berth.look_at_from_position(berth_pos, berth_pos + fg_n * maxf(1.0, berth_pos.length() * 0.01), ug)
 				else:
 					_berth.position = berth_pos
 				_berth.visible = true
@@ -1246,6 +1249,8 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 					var min_c := own_half_len + 8.5
 					if com_v.length() > 0.1 and com_v.length() < min_c:
 						pos_rel = ship_origin + com_v.normalized() * min_c
+				if pos_rel.length() > 240_000.0:
+					continue
 				rig.position = pos_rel
 				rig.scale = Vector3.ONE
 				var fw: Variant = tr.get("forward_world")
@@ -1256,7 +1261,7 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 						var ug := Vector3(-float(uw[1]), float(uw[2]), -float(uw[0])) if (uw is Array and uw.size() == 3) else Vector3.UP
 						if absf(fg.normalized().dot(ug.normalized())) > 0.98:
 							ug = Vector3.RIGHT
-						rig.look_at_from_position(rig.position, rig.position + fg, ug)
+						rig.look_at_from_position(rig.position, rig.position + fg.normalized() * maxf(1.0, rig.position.length() * 0.01), ug)
 				var is_dead := _destroyed_track_ids.has(str(tid)) or bool(tr.get("destroyed", false))
 				var tkind := str(tr.get("kind", "ship"))
 				if is_dead:

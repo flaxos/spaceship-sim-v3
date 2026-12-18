@@ -75,8 +75,12 @@ func _run() -> void:
 		push_error("FAIL: join_persistent_requested did not open CIC ORBITAL VIEW")
 		quit(1)
 		return
-	if helm._cic_holotable._exit_btn.text != "← MAIN MENU" or helm._cic_holotable._orbital_toggle_btn.visible:
-		push_error("FAIL: Persistent mode did not clean up tactical CIC top bar")
+	if helm._cic_holotable._exit_btn.text != "← MAIN MENU" \
+		or helm._cic_holotable._recenter_btn.visible \
+		or helm._cic_holotable._contacts_toggle_btn.visible \
+		or not helm._cic_holotable._bridge_btn.visible \
+		or not helm._cic_holotable._orbital_toggle_btn.visible:
+		push_error("FAIL: Persistent mode did not configure 3-context top bar cleanly")
 		quit(1)
 		return
 

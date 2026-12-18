@@ -195,6 +195,12 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 cgs["active_transfers"] = cgs["active_transfers"][-2:]
             if isinstance(cgs.get("active_contracts"), list) and len(cgs["active_contracts"]) > 2:
                 cgs["active_contracts"] = cgs["active_contracts"][-2:]
+        bv = box.get("bridge_view")
+        if isinstance(bv, dict):
+            if isinstance(bv.get("local_stations"), list) and len(bv["local_stations"]) > 3:
+                bv["local_stations"] = bv["local_stations"][:3]
+            if isinstance(bv.get("nearby_ships"), list) and len(bv["nearby_ships"]) > 3:
+                bv["nearby_ships"] = bv["nearby_ships"][:3]
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields
@@ -207,12 +213,17 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
         if isinstance(cgs, dict):
             cgs["active_transfers"] = []
             cgs["active_contracts"] = []
+        if isinstance(bv, dict):
+            bv["local_stations"] = bv.get("local_stations", [])[:1] if isinstance(bv.get("local_stations"), list) else []
+            bv["nearby_ships"] = []
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("comms_summary", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("cargo_summary", None)
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+            box.pop("bridge_view", None)
     return trimmed
 
 

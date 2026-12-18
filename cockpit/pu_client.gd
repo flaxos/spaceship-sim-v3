@@ -1,8 +1,11 @@
 extends Node
-## PU-07 Live Godot Persistent Universe Client (REST /api/v2/* over built-in HTTPRequest).
+## PU-07/PU-14 Live Godot Persistent Universe Client:
+## Hybrid RFC-6455 WebSocket (/ws/v2/stream) + REST (/api/v2/*) bridge & orbital client.
 ## Connects to an already-running persistent server without owning or killing its lifecycle.
 
 signal state_updated(orbital_snapshot: Dictionary)
+signal flight_snapshot_updated(flight_snapshot: Dictionary)
+signal command_acknowledged(cmd_type: String, result: Dictionary)
 signal status_message(msg: String, is_error: bool)
 signal connection_changed(online: bool, lifecycle: String)
 signal auth_failed(code: int, message: String)
@@ -74,6 +77,19 @@ var _svc_in_flight_sid := ""
 var _resync_thread: Thread
 var _resync_running := false
 
+# PU-14: Real-time WebSocket stream + dedicated low-latency manual control HTTP fallback
+var _ws: WebSocketPeer = null
+var _ws_stage := 0  # 0=OFF, 1=CONNECTING, 2=WAIT_HELLO, 3=WAIT_AUTH, 4=SUBSCRIBED
+var _ws_poll_timer := 0.0
+var _ws_reconnect_timer := 0.0
+var _bridge_active := false
+var _last_telemetry_us := 0
+var _last_flight_rev := 0
+var _ctrl_http: HTTPRequest
+var _ctrl_in_flight := false
+var _ctrl_kind := ""
+var _ctrl_queue: Array[Dictionary] = []
+
 
 func _ready() -> void:
 	_poll_http = HTTPRequest.new()
@@ -125,6 +141,11 @@ func _ready() -> void:
 	_logistics_http.timeout = 5.0
 	_logistics_http.request_completed.connect(_on_logistics_completed)
 	add_child(_logistics_http)
+
+	_ctrl_http = HTTPRequest.new()
+	_ctrl_http.timeout = 3.0
+	_ctrl_http.request_completed.connect(_on_ctrl_completed)
+	add_child(_ctrl_http)
 
 
 func _exit_tree() -> void:
@@ -184,8 +205,16 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	_poll_in_flight = false
 	_poll_cycle_count = 0
 	_poll_timer = 0.0
+	_last_telemetry_us = 0
+	_last_flight_rev = 0
+	_ctrl_in_flight = false
+	_ctrl_kind = ""
+	_ctrl_queue.clear()
+	_close_ws()
 	if _action_http != null:
 		_action_http.cancel_request()
+	if _ctrl_http != null:
+		_ctrl_http.cancel_request()
 	if _traj_http != null:
 		_traj_http.cancel_request()
 	if _cat_http != null:
@@ -193,20 +222,28 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _svc_http != null:
 		_svc_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
+	_open_ws()
 	_start_poll_cycle()
 
 
 func disconnect_from_server() -> void:
 	active = false
+	_bridge_active = false
 	_poll_in_flight = false
 	_action_in_flight = false
 	_pending_action_kind = ""
 	_action_queue.clear()
+	_ctrl_in_flight = false
+	_ctrl_kind = ""
+	_ctrl_queue.clear()
 	_auth_blocked = false
+	_close_ws()
 	if _poll_http != null:
 		_poll_http.cancel_request()
 	if _action_http != null:
 		_action_http.cancel_request()
+	if _ctrl_http != null:
+		_ctrl_http.cancel_request()
 	if _traj_http != null:
 		_traj_http.cancel_request()
 	if _cat_http != null:
@@ -288,10 +325,174 @@ func _finish_resync_local_tokens(rc: int, parsed: Variant, target_url: String, p
 func _process(delta: float) -> void:
 	if not active or _auth_blocked:
 		return
+	_poll_ws(delta)
 	_poll_timer += delta
-	if _poll_timer >= 0.85 and not _poll_in_flight:
+	var rest_interval := 1.25 if is_ws_subscribed() else (0.20 if _bridge_active else 0.85)
+	if _poll_timer >= rest_interval and not _poll_in_flight:
 		_poll_timer = 0.0
 		_start_poll_cycle()
+
+
+func _ws_url() -> String:
+	var base := server_url
+	if base.begins_with("https://"):
+		return "wss://" + base.substr(8) + "/ws/v2/stream"
+	if base.begins_with("http://"):
+		return "ws://" + base.substr(7) + "/ws/v2/stream"
+	return "ws://" + base + "/ws/v2/stream"
+
+
+func _open_ws() -> void:
+	_close_ws()
+	if not active or _auth_blocked or account_token.is_empty():
+		return
+	var peer := WebSocketPeer.new()
+	peer.inbound_buffer_size = 65536
+	peer.outbound_buffer_size = 32768
+	var err := peer.connect_to_url(_ws_url())
+	if err != OK:
+		return
+	_ws = peer
+	_ws_stage = 1
+	_ws_poll_timer = 0.0
+	_ws_reconnect_timer = 0.0
+
+
+func _close_ws() -> void:
+	if _ws != null:
+		var st := _ws.get_ready_state()
+		if st == WebSocketPeer.STATE_OPEN or st == WebSocketPeer.STATE_CONNECTING:
+			_ws.close(1000, "client_disconnect")
+		_ws = null
+	_ws_stage = 0
+	_ws_poll_timer = 0.0
+
+
+func is_ws_subscribed() -> bool:
+	return _ws != null and _ws_stage == 4 and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+
+func set_bridge_active(enabled: bool) -> void:
+	_bridge_active = enabled
+	if enabled and is_ws_subscribed():
+		_ws_poll_timer = 0.0
+		_ws.send_text(JSON.stringify({"type": "poll"}))
+
+
+func session_id() -> String:
+	var acct := str((latest_universe.get("principal", {}) as Dictionary).get("account_id", ""))
+	if acct.is_empty():
+		var dot_i := account_token.find(".")
+		if dot_i > 0:
+			acct = account_token.substr(0, dot_i)
+	if acct.is_empty():
+		acct = "captain"
+	return "%s:godot" % acct
+
+
+func is_helm_holder() -> bool:
+	if latest_raw_state.is_empty():
+		return false
+	var owners: Variant = latest_raw_state.get("seat_owners", {})
+	if not (owners is Dictionary):
+		return false
+	return str((owners as Dictionary).get("helm", "")) == session_id()
+
+
+func is_armed() -> bool:
+	return bool(latest_raw_state.get("armed", false))
+
+
+func is_online_fresh() -> bool:
+	if not active or _auth_blocked or latest_raw_state.is_empty() or _last_telemetry_us <= 0:
+		return false
+	var max_age_us := 700_000 if is_ws_subscribed() else 2_500_000
+	return (Time.get_ticks_usec() - _last_telemetry_us) < max_age_us
+
+
+func _poll_ws(delta: float) -> void:
+	if _ws == null:
+		if not account_token.is_empty():
+			_ws_reconnect_timer += delta
+			if _ws_reconnect_timer >= 2.0:
+				_ws_reconnect_timer = 0.0
+				_open_ws()
+		return
+	_ws.poll()
+	var st := _ws.get_ready_state()
+	if st == WebSocketPeer.STATE_CLOSED:
+		_ws = null
+		_ws_stage = 0
+		_ws_reconnect_timer = 0.0
+		return
+	if st != WebSocketPeer.STATE_OPEN:
+		return
+	if _ws_stage == 1:
+		_ws_stage = 2
+	var received_state := false
+	while _ws != null and _ws.get_available_packet_count() > 0:
+		var pkt := _ws.get_packet()
+		var txt := pkt.get_string_from_utf8()
+		if txt.is_empty():
+			continue
+		var parsed: Variant = JSON.parse_string(txt)
+		if not (parsed is Dictionary):
+			continue
+		var msg: Dictionary = parsed
+		var mtype := str(msg.get("type", "")).to_lower()
+		if mtype == "hello":
+			_ws.send_text(JSON.stringify({"type": "auth", "token": account_token}))
+			_ws_stage = 3
+		elif mtype == "auth_ok":
+			_ws.send_text(JSON.stringify({"type": "subscribe", "ship_id": ship_id}))
+			_ws_stage = 4
+			_ws_poll_timer = 0.0
+		elif mtype in ["auth_error", "session_revoked"]:
+			_close_ws()
+			_handle_auth_failed("WebSocket authentication failed (%s) — click RE-SYNC LOCAL TOKENS." % str(msg.get("reason", mtype)))
+			return
+		elif mtype in ["subscribe_error", "subscription_revoked"]:
+			_close_ws()
+			return
+		elif mtype == "keyframe":
+			var st_val: Variant = msg.get("state")
+			if st_val is Dictionary:
+				latest_raw_state = (st_val as Dictionary).duplicate(true)
+				_last_telemetry_us = Time.get_ticks_usec()
+				received_state = true
+		elif mtype == "delta":
+			var ch_val: Variant = msg.get("changes")
+			if ch_val is Dictionary:
+				for k in (ch_val as Dictionary).keys():
+					latest_raw_state[k] = (ch_val as Dictionary)[k]
+			var rem_val: Variant = msg.get("removals")
+			if rem_val is Array:
+				for rk in (rem_val as Array):
+					latest_raw_state.erase(rk)
+			_last_telemetry_us = Time.get_ticks_usec()
+			received_state = true
+		elif mtype == "pong":
+			_last_telemetry_us = Time.get_ticks_usec()
+		elif mtype == "command_ack":
+			_last_telemetry_us = Time.get_ticks_usec()
+			var ctype := str(msg.get("command_type", ""))
+			var res_v: Variant = msg.get("result")
+			var res_d: Dictionary = res_v if res_v is Dictionary else {}
+			command_acknowledged.emit(ctype, res_d)
+			if ctype != "input":
+				var ok_c := str(res_d.get("status", "")) == "accepted"
+				if ok_c:
+					status_message.emit("%s: %s" % [ctype.to_upper(), str(res_d.get("reason", "OK"))], false)
+				else:
+					status_message.emit("%s denied: %s" % [ctype.to_upper(), str(res_d.get("reason", "rejected"))], true)
+	if received_state:
+		_emit_combined_snapshot()
+	if _ws != null and _ws_stage == 4 and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		_ws_poll_timer += delta
+		var interval := 0.05 if _bridge_active else 0.25
+		if _ws_poll_timer >= interval:
+			_ws_poll_timer = 0.0
+			_ws.send_text(JSON.stringify({"type": "poll"}))
 
 
 func _auth_headers(use_admin: bool = false, with_json: bool = false) -> PackedStringArray:
@@ -324,6 +525,10 @@ func _handle_auth_failed(msg: String) -> void:
 	_action_in_flight = false
 	_pending_action_kind = ""
 	_action_queue.clear()
+	_ctrl_in_flight = false
+	_ctrl_kind = ""
+	_ctrl_queue.clear()
+	_close_ws()
 	_auth_blocked = true
 	auth_error_message = msg
 	status_message.emit(auth_error_message, true)
@@ -396,7 +601,11 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 
 	if _poll_stage == 2:
 		if response_code == 200:
-			latest_raw_state = data
+			var incoming_rev := int(data.get("entity_revision", 0))
+			var cur_rev := int(latest_raw_state.get("entity_revision", -1))
+			if not is_ws_subscribed() or latest_raw_state.is_empty() or incoming_rev >= cur_rev:
+				latest_raw_state = data
+				_last_telemetry_us = Time.get_ticks_usec()
 			# Auto-fetch trajectory for an executing/holding plan on reconnect, or clear stale trajectories after completion/abort!
 			var ap: Variant = data.get("active_plan")
 			if ap is Dictionary:
@@ -565,8 +774,224 @@ func _emit_combined_snapshot() -> void:
 		"market_by_id": market_by_id,
 		"absence_summary": abs_sum,
 		"last_preview_hash": last_preview_hash,
+		"bridge_view": latest_raw_state.get("bridge_view", {}),
+		"ws_connected": is_ws_subscribed(),
 	}
 	state_updated.emit(snap)
+	if not latest_raw_state.is_empty():
+		flight_snapshot_updated.emit(build_flight_snapshot())
+
+
+func build_flight_snapshot() -> Dictionary:
+	## Project authoritative PU state + server-subtracted LOCAL bridge_view into FlightView/Instruments/CIC schema.
+	if latest_raw_state.is_empty():
+		return {}
+	_last_flight_rev = maxi(_last_flight_rev + 1, int(latest_raw_state.get("entity_revision", 0)))
+	var orb: Dictionary = latest_raw_state.get("orbital_state", {}) if latest_raw_state.get("orbital_state") is Dictionary else {}
+	var eng: Dictionary = orb.get("engineering", {}) if orb.get("engineering") is Dictionary else {}
+	var clk: Dictionary = latest_raw_state.get("clock", latest_universe.get("clock", {})) if latest_raw_state.get("clock") is Dictionary else latest_universe.get("clock", {})
+	var rate_obj: Variant = clk.get("rate", {})
+	var rate_num := int((rate_obj as Dictionary).get("num", clk.get("rate_num", 1))) if rate_obj is Dictionary else int(clk.get("rate_num", 1))
+	var sim_ns_str := str(clk.get("sim_time_ns", latest_ready.get("sim_time_ns", "0")))
+	var sim_s := float(sim_ns_str) / 1e9
+	var tick_idx := int(clk.get("tick_index", roundi(sim_s * 60.0)))
+	var bv: Dictionary = latest_raw_state.get("bridge_view", {}) if latest_raw_state.get("bridge_view") is Dictionary else {}
+	var tel: Dictionary = bv.get("telemetry", {}) if bv.get("telemetry") is Dictionary else {}
+	var pbody: Dictionary = bv.get("primary_body", {}) if bv.get("primary_body") is Dictionary else {}
+	var ref_st: Dictionary = bv.get("reference_station", {}) if bv.get("reference_station") is Dictionary else {}
+	var frame_obj: Dictionary = latest_raw_state.get("frame", {}) if latest_raw_state.get("frame") is Dictionary else {}
+	var frame_id := str(bv.get("origin_frame_id", frame_obj.get("id", orb.get("frame_id", "BCI:ceres"))))
+	var frame_rev := int(bv.get("frame_revision", frame_obj.get("revision", 0)))
+	var q_arr: Array = latest_raw_state.get("q_wxyz", orb.get("q_wxyz", [1.0, 0.0, 0.0, 0.0]))
+	if q_arr.size() != 4:
+		q_arr = [1.0, 0.0, 0.0, 0.0]
+	var omega_arr: Array = latest_raw_state.get("omega_body_rad_s", [0.0, 0.0, 0.0])
+	if omega_arr.size() != 3:
+		omega_arr = [0.0, 0.0, 0.0]
+
+	var gravs: Array = []
+	if not pbody.is_empty() and pbody.get("rel_position_m") is Array:
+		gravs.push_back({
+			"id": str(pbody.get("body_id", "ceres")),
+			"name": str(pbody.get("name", "Ceres")),
+			"position_m": pbody.get("rel_position_m", [-700000.0, 0.0, 0.0]),
+			"radius_m": float(pbody.get("radius_m", 473000.0)),
+			"mu": float(pbody.get("mu", 6.26284e10)),
+		})
+
+	var beacon_id := str(ref_st.get("station_id", pbody.get("body_id", "ceres")))
+	var ref_berth_id := str(ref_st.get("berth_id", ""))
+	var ref_st_id := str(ref_st.get("station_id", ""))
+	var berth_pos: Variant = ref_st.get("berth_rel_position_m") if not ref_st.is_empty() else null
+	var dock_state := str(ref_st.get("dock_state", "HARD_LATCH" if str(orb.get("fidelity", "")) == "DOCKED" else "FREE"))
+	var beacon_pos: Array = (
+		ref_st.get("station_rel_position_m", [-80.0, 0.0, 0.0])
+		if (dock_state == "HARD_LATCH" and not ref_st.is_empty())
+		else ref_st.get("berth_rel_position_m", pbody.get("rel_position_m", [0.0, 0.0, 0.0]))
+	)
+	var dock_metrics: Dictionary = ref_st.get("dock_metrics", {}) if ref_st.get("dock_metrics") is Dictionary else {}
+
+	# Ship local relative velocity (relative to reference berth when local, else orbital velocity)
+	var vel_local: Array = orb.get("velocity_mps", latest_raw_state.get("velocity_mps", [0.0, 0.0, 0.0]))
+	if not ref_st.is_empty() and ref_st.get("berth_rel_velocity_mps") is Array:
+		var brv: Array = ref_st.get("berth_rel_velocity_mps")
+		if brv.size() == 3 and (float(ref_st.get("range_m", 0.0)) <= 50000.0 or dock_state == "HARD_LATCH"):
+			vel_local = [-float(brv[0]), -float(brv[1]), -float(brv[2])]
+
+	var tracks: Dictionary = {}
+	if not ref_st.is_empty() and not ref_berth_id.is_empty() and berth_pos is Array:
+		tracks[ref_berth_id] = {
+			"id": ref_berth_id,
+			"name": "%s · %s" % [str(ref_st.get("name", ref_st_id)), ref_berth_id],
+			"kind": "berth",
+			"model_key": "belt_station",
+			"position_m": berth_pos,
+			"velocity_mps": [0.0, 0.0, 0.0],
+			"forward_world": ref_st.get("berth_forward_world", [1.0, 0.0, 0.0]),
+			"up_world": ref_st.get("berth_up_world", [0.0, 0.0, 1.0]),
+			"range_m": float(ref_st.get("range_m", 0.0)),
+			"hostile": false,
+			"lost": false,
+		}
+	var loc_sts: Variant = bv.get("local_stations", [])
+	if loc_sts is Array:
+		for st_item in (loc_sts as Array):
+			if not (st_item is Dictionary):
+				continue
+			var sd: Dictionary = st_item
+			var st_tid := str(sd.get("station_id", ""))
+			if st_tid.is_empty() or st_tid == ref_st_id:
+				continue
+			tracks[st_tid] = {
+				"id": st_tid,
+				"name": str(sd.get("name", st_tid)),
+				"kind": "gate",
+				"model_key": "belt_station",
+				"position_m": sd.get("rel_position_m", [0.0, 0.0, 0.0]),
+				"velocity_mps": sd.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+				"forward_world": sd.get("forward_world", [1.0, 0.0, 0.0]),
+				"up_world": sd.get("up_world", [0.0, 0.0, 1.0]),
+				"range_m": float(sd.get("range_m", 0.0)),
+				"hostile": false,
+				"lost": false,
+			}
+	var near_ships: Variant = bv.get("nearby_ships", [])
+	if near_ships is Array:
+		for ns_item in (near_ships as Array):
+			if not (ns_item is Dictionary):
+				continue
+			var nsd: Dictionary = ns_item
+			var nsid := str(nsd.get("ship_id", ""))
+			if nsid.is_empty():
+				continue
+			tracks[nsid] = {
+				"id": nsid,
+				"name": nsid.to_upper(),
+				"kind": "ship",
+				"hull_id": str(nsd.get("hull_id", "lab_courier")),
+				"model_key": str(nsd.get("hull_id", "lab_courier")),
+				"position_m": nsd.get("rel_position_m", [0.0, 0.0, 0.0]),
+				"velocity_mps": nsd.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+				"forward_world": nsd.get("forward_world", [1.0, 0.0, 0.0]),
+				"up_world": nsd.get("up_world", [0.0, 0.0, 1.0]),
+				"range_m": float(nsd.get("range_m", 0.0)),
+				"hostile": false,
+				"lost": false,
+			}
+
+	var owners: Dictionary = latest_raw_state.get("seat_owners", {}) if latest_raw_state.get("seat_owners") is Dictionary else {}
+	var my_sess := session_id()
+	var held_seats: Array = []
+	for sname in owners.keys():
+		if str(owners.get(sname, "")) == my_sess:
+			held_seats.push_back(str(sname))
+	var ap: Variant = latest_raw_state.get("active_plan")
+	var ap_active := ap is Dictionary and str((ap as Dictionary).get("status", "")).to_upper() in ["EXECUTING", "HOLDING", "APPROVED"]
+	var armed_flag := bool(latest_raw_state.get("armed", false))
+	var hid := str(latest_raw_state.get("hull_id", "lab_courier"))
+	var main_fuel := float(eng.get("main_fuel_kg", latest_raw_state.get("main_fuel_kg", 0.0)))
+	var rcs_fuel := float(eng.get("rcs_fuel_kg", latest_raw_state.get("rcs_fuel_kg", 0.0)))
+	var fid := str(orb.get("fidelity", latest_raw_state.get("fidelity", "DOCKED")))
+
+	return {
+		"v": 4,
+		"type": "snapshot",
+		"persistent_mode": true,
+		"epoch": str(latest_raw_state.get("epoch", latest_universe.get("epoch", "pu"))),
+		"session": my_sess,
+		"tick": tick_idx,
+		"revision": _last_flight_rev,
+		"sim_time_s": sim_s,
+		"sector_id": "%s:%d" % [frame_id, frame_rev],
+		"fixture": "persistent_universe",
+		"ship_id": str(latest_raw_state.get("ship_id", ship_id)),
+		"hull_id": hid,
+		"bridge_class": "MEDIUM_DECK",
+		"bridge_shutter_closed": false,
+		"cam_wall_mode": "FWD_OPTICAL",
+		"optics_status": "NOMINAL",
+		"position_m": [0.0, 0.0, 0.0],
+		"velocity_mps": vel_local,
+		"q": q_arr,
+		"omega_body_rad_s": omega_arr,
+		"rate_rad_s": omega_arr,
+		"heading_deg": float(tel.get("heading_deg", 0.0)),
+		"pitch_deg": float(tel.get("pitch_deg", 0.0)),
+		"roll_deg": float(tel.get("roll_deg", 0.0)),
+		"beacon_id": beacon_id,
+		"beacon_position_m": beacon_pos,
+		"beacon_velocity_mps": [0.0, 0.0, 0.0],
+		"berth_id": ref_berth_id if not ref_berth_id.is_empty() else null,
+		"berth_position_m": berth_pos,
+		"dock_state": dock_state,
+		"dock_metrics": dock_metrics,
+		"gravity_sources": gravs,
+		"tracks": tracks,
+		"mode": "manual" if armed_flag else ("assist" if ap_active else "manual"),
+		"assist_mode": "ORBIT_PLAN" if (ap_active and not armed_flag) else "MANUAL",
+		"owner": owners.get("helm"),
+		"seat_owners": owners,
+		"held_seats": held_seats,
+		"enabled_seats": ["helm", "engineering", "ops", "command"],
+		"role": "pilot" if ("helm" in held_seats) else "observer",
+		"armed": armed_flag,
+		"neutral_ready": true,
+		"requested": float(latest_raw_state.get("requested", 0.0)),
+		"available": float(latest_raw_state.get("available", 1.0)),
+		"delivered": float(latest_raw_state.get("delivered", 0.0)),
+		"rcs_delivered_n": tel.get("rcs_delivered_n", [0.0, 0.0, 0.0]),
+		"main_fuel_kg": main_fuel,
+		"main_fuel_cap_kg": float(tel.get("main_fuel_cap_kg", eng.get("main_fuel_cap_kg", 1200.0))),
+		"rcs_fuel_kg": rcs_fuel,
+		"rcs_fuel_cap_kg": float(tel.get("rcs_fuel_cap_kg", eng.get("rcs_fuel_cap_kg", 150.0))),
+		"drive_s": main_fuel,
+		"rcs_s": rcs_fuel,
+		"drive_temp_k": float(eng.get("temp_k", latest_raw_state.get("drive_temp_k", 300.0))),
+		"o2_kg": float(tel.get("o2_kg", eng.get("o2_kg", 80.0))),
+		"hull_integrity": float(tel.get("hull_integrity", eng.get("hull_integrity", 1.0))),
+		"range_m": float(tel.get("range_m", 0.0)),
+		"speed_mps": float(tel.get("speed_mps", 0.0)),
+		"closing_mps": float(tel.get("closing_mps", 0.0)),
+		"altitude_m": float(tel.get("altitude_m", 0.0)),
+		"accel_g": float(tel.get("accel_g", 0.0)),
+		"nav_guidance": tel.get("nav_guidance", {}),
+		"hud_bus_online": true,
+		"sas_enabled": true,
+		"cruise_rate": maxi(1, rate_num),
+		"finished": false,
+		"alerts": [],
+		"sensor_mode": "PASSIVE",
+		"sensor_health": 1.0,
+		"pu_frame_id": frame_id,
+		"pu_frame_revision": frame_rev,
+		"pu_fidelity": fid,
+		"pu_lifecycle": str(latest_ready.get("lifecycle", latest_raw_state.get("lifecycle", "RUNNING"))),
+		"pu_rate_num": rate_num,
+		"pu_primary_body_name": str(pbody.get("name", "Ceres")),
+		"pu_reference_station_id": ref_st_id,
+		"pu_reference_station_name": str(ref_st.get("name", "")),
+		"pu_ws_connected": is_ws_subscribed(),
+	}
 
 
 func _enqueue_action(kind: String, url: String, use_admin: bool, method: int, body: String = "", start_status: String = "") -> void:
@@ -956,22 +1381,135 @@ func update_standing_orders(orders: Dictionary) -> void:
 	)
 
 
-func toggle_helm_seat(claim: bool) -> void:
-	var kind := "claim_helm" if claim else "release_helm"
-	var cmd_id := "godot-%s-%d" % [kind, Time.get_ticks_usec()]
-	var acct := str((latest_universe.get("principal", {}) as Dictionary).get("account_id", "captain"))
+func send_ship_command(cmd_type: String, extra: Dictionary = {}, durable: bool = true) -> bool:
+	if not active or _auth_blocked:
+		return false
+	var cmd: Dictionary = extra.duplicate(true)
+	cmd["type"] = cmd_type
+	var sess := session_id()
+	if is_ws_subscribed():
+		var ws_msg := {
+			"type": "command",
+			"ship_id": ship_id,
+			"session": sess,
+			"command": cmd,
+		}
+		if durable:
+			ws_msg["command_id"] = "godot-%s-%d" % [cmd_type, Time.get_ticks_usec()]
+		return _ws.send_text(JSON.stringify(ws_msg)) == OK
+	# Dedicated non-blocking REST fallback
+	if _ctrl_http == null:
+		return false
+	if cmd_type == "input" and _ctrl_in_flight:
+		return false
 	var body := JSON.stringify({
-		"command_id": cmd_id,
-		"session": "%s:godot" % acct,
-		"command": {"type": "claim" if claim else "release", "seat": "helm"},
+		"command_id": "godot-%s-%d" % [cmd_type, Time.get_ticks_usec()],
+		"session": sess,
+		"command": cmd,
 	})
-	_enqueue_action(
-		kind,
+	var req := {"kind": cmd_type, "body": body}
+	if cmd_type == "cut" and _ctrl_in_flight and _ctrl_kind != "cut":
+		_ctrl_http.cancel_request()
+		_ctrl_in_flight = false
+		_ctrl_queue.clear()
+	if _ctrl_in_flight:
+		if _ctrl_queue.size() < 8:
+			_ctrl_queue.push_back(req)
+		return true
+	_dispatch_ctrl_req(req)
+	return true
+
+
+func _dispatch_ctrl_req(req: Dictionary) -> void:
+	if not active or _ctrl_http == null or _auth_blocked:
+		_ctrl_in_flight = false
+		_ctrl_kind = ""
+		return
+	_ctrl_in_flight = true
+	_ctrl_kind = str(req.get("kind", ""))
+	var err := _ctrl_http.request(
 		"%s/api/v2/ships/%s/commands" % [server_url, ship_id],
-		false,
+		_auth_headers(false, true),
 		HTTPClient.METHOD_POST,
-		body
+		str(req.get("body", ""))
 	)
+	if err != OK:
+		_ctrl_in_flight = false
+		_ctrl_kind = ""
+
+
+func _on_ctrl_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var kind := _ctrl_kind
+	_ctrl_in_flight = false
+	_ctrl_kind = ""
+	if not active:
+		return
+	if response_code == 401:
+		_handle_auth_failed("401 Unauthorized on ship command — click RE-SYNC LOCAL TOKENS.")
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	var data: Dictionary = parsed if parsed is Dictionary else {}
+	if result == HTTPRequest.RESULT_SUCCESS:
+		command_acknowledged.emit(kind, data)
+		if kind != "input":
+			var ok_c := response_code >= 200 and response_code < 300 and str(data.get("status", "")) == "accepted"
+			if ok_c:
+				status_message.emit("%s: %s" % [kind.to_upper(), str(data.get("reason", "OK"))], false)
+				_start_poll_cycle()
+			else:
+				status_message.emit("%s denied: %s" % [kind.to_upper(), str(data.get("reason", data.get("error", response_code)))], true)
+	if not _ctrl_queue.is_empty():
+		var nxt: Dictionary = _ctrl_queue.pop_front()
+		_dispatch_ctrl_req(nxt)
+
+
+func claim_helm() -> bool:
+	return send_ship_command("claim", {"seat": "helm"}, true)
+
+
+func release_helm() -> bool:
+	return send_ship_command("release", {"seat": "helm"}, true)
+
+
+func arm_helm() -> bool:
+	return send_ship_command("arm", {
+		"throttle": 0.0,
+		"translation": [0.0, 0.0, 0.0],
+		"rate": [0.0, 0.0, 0.0],
+	}, true)
+
+
+func send_manual_input(demand: Dictionary) -> bool:
+	return send_ship_command("input", {
+		"throttle": float(demand.get("throttle", 0.0)),
+		"translation": demand.get("translation", [0.0, 0.0, 0.0]),
+		"rate": demand.get("rate", [0.0, 0.0, 0.0]),
+	}, false)
+
+
+func hard_cut() -> bool:
+	return send_ship_command("cut", {}, true)
+
+
+func undock_ship() -> bool:
+	return send_ship_command("undock", {}, true)
+
+
+func dock_ship(station_id: String = "", berth_id: String = "") -> bool:
+	var extra: Dictionary = {}
+	if not station_id.is_empty():
+		extra["station_id"] = station_id
+	if not berth_id.is_empty():
+		extra["berth_id"] = berth_id
+	return send_ship_command("dock", extra, true)
+
+
+func toggle_helm_seat(claim: bool) -> void:
+	if claim:
+		claim_helm()
+	else:
+		release_helm()
 
 
 func set_clock_rate(rate: int) -> void:

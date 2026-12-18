@@ -20,6 +20,8 @@ signal ops_action_requested(action: String, params: Dictionary)
 signal tactical_action_requested(action: String, serial: int)
 signal seat_claim_requested(seat: String)
 signal alert_ack_requested
+signal bridge_view_requested
+signal orbital_mode_changed(enabled: bool)
 signal closed
 
 var holotable: Control  # CicTacticalScene3D instance (compatible property name)
@@ -34,11 +36,13 @@ var _own_status_lbl: Label
 var _focus_pill: Label
 var _recenter_btn: Button
 var _contacts_toggle_btn: Button
+var _bridge_btn: Button
 var _orbital_toggle_btn: Button
 var _help_btn: Button
 var _tactical_body: HBoxContainer
 var orbital_panel: PanelContainer
 var _orbital_view_active := false
+var _persistent_mode := false
 var _bar_btns: Array[Button] = []
 var _bar_lbls: Array[Label] = []
 
@@ -223,8 +227,17 @@ func _ready() -> void:
 	)
 	top.add_child(_contacts_toggle_btn)
 
+	_bridge_btn = _pill_btn("3D BRIDGE [F1]")
+	_bridge_btn.visible = false
+	_bridge_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_green"))
+	_bridge_btn.tooltip_text = "Switch to live 3D bridge cockpit & manual helm flight [F1]"
+	_bridge_btn.pressed.connect(func() -> void:
+		bridge_view_requested.emit()
+	)
+	top.add_child(_bridge_btn)
+
 	_orbital_toggle_btn = _pill_btn("ORBITAL VIEW")
-	_orbital_toggle_btn.tooltip_text = "Switch between 3D Tactical CIC and Persistent Ceres Orbital Transfer View"
+	_orbital_toggle_btn.tooltip_text = "Switch between 3D Tactical CIC and Persistent Orbital / Sol Map"
 	_orbital_toggle_btn.pressed.connect(func() -> void:
 		set_orbital_view_enabled(not _orbital_view_active)
 	)
@@ -1290,7 +1303,7 @@ func _refresh_top_ribbon() -> void:
 		return
 	var held := _held_seats()
 	var en := _enabled_seats()
-	if _exit_btn != null:
+	if _exit_btn != null and not _persistent_mode:
 		_exit_btn.text = "← WATCH CONSOLE [\\]" if (en == ["tactical"] or not ("helm" in en)) else "← COCKPIT [\\]"
 
 	if _role_pill != null:
@@ -2287,10 +2300,18 @@ func set_orbital_view_enabled(enabled: bool) -> void:
 		if orbital_panel.has_method("apply_scale"):
 			orbital_panel.apply_scale(ui_font_scale)
 	if _orbital_toggle_btn != null:
-		_orbital_toggle_btn.text = "TACTICAL 3D" if enabled else "ORBITAL VIEW"
+		_orbital_toggle_btn.text = "TACTICAL 3D" if enabled else "ORBITAL / SOL"
+	if _persistent_mode:
+		for ctrl in [_focus_pill, _recenter_btn, _contacts_toggle_btn, _help_btn]:
+			if ctrl != null:
+				(ctrl as Control).visible = not enabled
+		if _title_lbl != null:
+			_title_lbl.text = "PERSISTENT UNIVERSE" if enabled else "PERSISTENT CIC 3D"
+	orbital_mode_changed.emit(enabled)
 
 
 func set_persistent_mode(enabled: bool) -> void:
+	_persistent_mode = enabled
 	if _exit_btn != null:
 		_exit_btn.text = "← MAIN MENU" if enabled else "← COCKPIT [\\]"
 		_exit_btn.tooltip_text = (
@@ -2300,7 +2321,11 @@ func set_persistent_mode(enabled: bool) -> void:
 		)
 	if _title_lbl != null:
 		_title_lbl.text = "PERSISTENT UNIVERSE" if enabled else "CIC"
-	for ctrl in [_focus_pill, _recenter_btn, _contacts_toggle_btn, _orbital_toggle_btn, _help_btn]:
+	if _bridge_btn != null:
+		_bridge_btn.visible = enabled
+	if _orbital_toggle_btn != null:
+		_orbital_toggle_btn.visible = true
+	for ctrl in [_focus_pill, _recenter_btn, _contacts_toggle_btn, _help_btn]:
 		if ctrl != null:
 			(ctrl as Control).visible = not enabled
 	if enabled:
