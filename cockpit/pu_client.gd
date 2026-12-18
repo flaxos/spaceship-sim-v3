@@ -20,6 +20,7 @@ var latest_trajectory: Array = []
 var latest_comms: Dictionary = {}
 var latest_cargo: Dictionary = {}
 var latest_contracts: Array = []
+var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -51,6 +52,7 @@ var _comms_http: HTTPRequest
 var _cargo_http: HTTPRequest
 var _contracts_http: HTTPRequest
 var _market_http: HTTPRequest
+var _logistics_http: HTTPRequest
 var _pending_action_kind := ""
 var _action_in_flight := false
 var _action_queue: Array[Dictionary] = []
@@ -62,6 +64,7 @@ var _comms_in_flight := false
 var _cargo_in_flight := false
 var _contracts_in_flight := false
 var _market_in_flight_sid := ""
+var _logistics_in_flight := false
 var _cat_loading := false
 var _cat_loading_hash := ""
 var _cat_pending_page := 0
@@ -118,6 +121,11 @@ func _ready() -> void:
 	_market_http.request_completed.connect(_on_market_completed)
 	add_child(_market_http)
 
+	_logistics_http = HTTPRequest.new()
+	_logistics_http.timeout = 5.0
+	_logistics_http.request_completed.connect(_on_logistics_completed)
+	add_child(_logistics_http)
+
 
 func _exit_tree() -> void:
 	if _resync_thread != null and _resync_thread.is_started():
@@ -143,6 +151,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_candidates = []
 	latest_trajectory = []
 	latest_comms = {}
+	latest_logistics = {}
 	latest_cargo = {}
 	latest_contracts = []
 	market_by_id = {}
@@ -551,6 +560,7 @@ func _emit_combined_snapshot() -> void:
 		"wallet_balance_minor": int(cargo_sum.get("wallet_balance_minor", latest_cargo.get("wallet_balance_minor", 0))),
 		"wallet_cr": float(cargo_sum.get("wallet_cr", latest_cargo.get("wallet_cr", 0.0))),
 		"contracts": latest_contracts,
+		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
 		"absence_summary": abs_sum,
@@ -870,6 +880,11 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var ek := _contracts_http.request("%s/api/v2/contracts" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if ek != OK:
 			_contracts_in_flight = false
+	if _logistics_http != null and not _logistics_in_flight:
+		_logistics_in_flight = true
+		var el := _logistics_http.request("%s/api/v2/logistics/summary" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if el != OK:
+			_logistics_in_flight = false
 	var sid := station_id.strip_edges()
 	if _market_http != null and not sid.is_empty() and _market_in_flight_sid != sid:
 		_market_in_flight_sid = sid
@@ -1040,6 +1055,17 @@ func _on_market_completed(result: int, response_code: int, _headers: PackedStrin
 		if not sid.is_empty():
 			market_by_id[sid] = d
 			_emit_combined_snapshot()
+
+
+func _on_logistics_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_logistics_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_logistics = parsed
+		_emit_combined_snapshot()
 
 
 func _on_traj_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:

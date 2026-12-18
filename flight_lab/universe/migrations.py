@@ -7,7 +7,7 @@ from typing import Any
 
 from .clock import default_utc_iso
 
-SCHEMA_VERSION_LATEST = 3
+SCHEMA_VERSION_LATEST = 4
 
 MIGRATION_1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -520,10 +520,68 @@ CREATE TABLE escrow_holds (
 ) STRICT;
 """
 
+MIGRATION_4_SQL = """
+CREATE TABLE npc_ships (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  ship_id TEXT NOT NULL,
+  home_station_id TEXT NOT NULL,
+  region_id TEXT NOT NULL,
+  faction TEXT NOT NULL,
+  drive_profile TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN('HAULER','REFUELLER','SALVAGE','PATROL')),
+  status TEXT NOT NULL CHECK(status IN(
+    'IDLE','WAITING_BERTH','LOADING','EN_ROUTE','UNLOADING','REFUELLING','DISABLED','RETIRED','DESTROYED'
+  )),
+  assigned_contract_id TEXT,
+  origin_station_id TEXT,
+  dest_station_id TEXT,
+  cargo_commodity_id TEXT,
+  depart_ns INTEGER NOT NULL DEFAULT 0 CHECK(depart_ns>=0),
+  eta_ns INTEGER NOT NULL DEFAULT 0 CHECK(eta_ns>=0),
+  wait_started_ns INTEGER NOT NULL DEFAULT 0 CHECK(wait_started_ns>=0),
+  total_wait_ns INTEGER NOT NULL DEFAULT 0 CHECK(total_wait_ns>=0),
+  trips_completed INTEGER NOT NULL DEFAULT 0 CHECK(trips_completed>=0),
+  trips_failed INTEGER NOT NULL DEFAULT 0 CHECK(trips_failed>=0),
+  route_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(route_json)),
+  PRIMARY KEY(universe_id,ship_id)
+) STRICT;
+CREATE INDEX npc_ships_region_idx ON npc_ships(universe_id,region_id,status);
+
+CREATE TABLE station_recipes (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  station_id TEXT NOT NULL,
+  recipe_id TEXT NOT NULL,
+  cycle_ns INTEGER NOT NULL CHECK(cycle_ns>0),
+  next_run_ns INTEGER NOT NULL CHECK(next_run_ns>=0),
+  runs_completed INTEGER NOT NULL DEFAULT 0 CHECK(runs_completed>=0),
+  runs_blocked_input INTEGER NOT NULL DEFAULT 0 CHECK(runs_blocked_input>=0),
+  runs_blocked_cap INTEGER NOT NULL DEFAULT 0 CHECK(runs_blocked_cap>=0),
+  last_status TEXT NOT NULL DEFAULT 'READY',
+  PRIMARY KEY(universe_id,station_id,recipe_id)
+) STRICT;
+
+CREATE TABLE logistics_metrics (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  metric_epoch_ns INTEGER NOT NULL CHECK(metric_epoch_ns>=0),
+  region_id TEXT NOT NULL,
+  stockouts_count INTEGER NOT NULL DEFAULT 0 CHECK(stockouts_count>=0),
+  contracts_generated INTEGER NOT NULL DEFAULT 0 CHECK(contracts_generated>=0),
+  contracts_completed INTEGER NOT NULL DEFAULT 0 CHECK(contracts_completed>=0),
+  contracts_failed INTEGER NOT NULL DEFAULT 0 CHECK(contracts_failed>=0),
+  npc_dispatches INTEGER NOT NULL DEFAULT 0 CHECK(npc_dispatches>=0),
+  route_revalidations_failed INTEGER NOT NULL DEFAULT 0 CHECK(route_revalidations_failed>=0),
+  total_wait_s REAL NOT NULL DEFAULT 0.0 CHECK(total_wait_s>=0.0),
+  phantom_replenishments INTEGER NOT NULL DEFAULT 0 CHECK(phantom_replenishments>=0),
+  report_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(report_json)),
+  PRIMARY KEY(universe_id,region_id)
+) STRICT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "core_universe_entities_auth_kinematics", MIGRATION_1_SQL),
     (2, "plans_commands_events_outbox_economy_recovery", MIGRATION_2_SQL),
     (3, "pu10_trade_lots_berths_transfers_escrow", MIGRATION_3_SQL),
+    (4, "pu11_npc_logistics_recipes_routes", MIGRATION_4_SQL),
 )
 
 

@@ -35,6 +35,7 @@
     "/api/v2/contracts/{id}/accept": { "post": { "summary": "Claim freight contract with escrow lock, source/dest reservations & idempotency" } },
     "/api/v2/contracts/{id}/cancel": { "post": { "summary": "Cancel active freight contract and release unused reservations/escrow once" } },
     "/api/v2/ships/{id}/cargo": { "get": { "summary": "Inspect authoritative ship cargo lots, active transfer jobs, wallet & contracts" } },
-    "/api/v2/ships/{id}/trade": { "post": { "summary": "Execute physical cargo load/unload, spot buy/sell, transfer cancel or berth reservation" } }
+    "/api/v2/ships/{id}/trade": { "post": { "summary": "Execute physical cargo load/unload, spot buy/sell, transfer cancel or berth reservation" } },
+    "/api/v2/logistics/summary": { "get": { "summary": "FoW-safe aggregate regional Sol economy, recipe throughput, refuelling chains and NPC fleet traffic" } }
   }
 }

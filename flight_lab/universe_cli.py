@@ -232,8 +232,10 @@ def _quickstart_local(args: argparse.Namespace) -> int:
         pu_dir.mkdir(parents=True, exist_ok=True)
         if not db_path.exists():
             cat_ver = CATALOGUE_VERSION_SOL if str(getattr(args, "catalogue", "ceres")).lower() == "sol" else CATALOGUE_VERSION_CERES
+            req_npcs = int(getattr(args, "npcs", -1))
+            npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
             world, tokens = create_ceres_universe(
-                db_path, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver
+                db_path, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver, npc_count=npc_n
             )
             world.close(clean_shutdown=True)
             tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
@@ -441,6 +443,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         autonomy_handler=world.autonomy,
         service_handler=world.services,
         comms_handler=world.comms,
+        logistics_handler=world.logistics,
         on_recovery_committed=_on_gw_recovery,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
@@ -487,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_create.add_argument("--seed", type=int, default=2026)
     p_create.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_create.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto: 0 ceres, 105 sol)")
     p_create.add_argument("--out-tokens", default="", help="Optional JSON file path to save initial credentials (0600)")
 
     p_serve = sub.add_parser("serve", help="Run loopback-default Persistent Universe server + /api/v2 + /universe Web UI")
@@ -535,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_qs.add_argument("--seed", type=int, default=2026)
     p_qs.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_qs.add_argument("--npcs", type=int, default=-1)
     p_qs.add_argument("--bind", default="127.0.0.1")
     p_qs.add_argument("--port", type=int, default=8770)
     p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8))
@@ -560,8 +565,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "create":
         cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
+        req_npcs = int(getattr(args, "npcs", -1))
+        npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
         world, tokens = create_ceres_universe(
-            args.db, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver
+            args.db, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver, npc_count=npc_n
         )
         world.close(clean_shutdown=True)
         if args.out_tokens:
@@ -587,6 +594,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ships": {sid: n.to_dict() for sid, n in world.scheduler.nodes.items()},
                 "services": world.services.stocks,
                 "trade": world.trade.reconcile_ledger(),
+                "logistics": world.logistics.public_summary(),
             }
             print(json.dumps(out, indent=2))
         finally:

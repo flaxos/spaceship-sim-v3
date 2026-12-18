@@ -137,7 +137,7 @@ class OrbitalElements:
         """Evaluate exact inertial position r_m in parent BCI frame at `epoch_ns`."""
         dt_s = (int(epoch_ns) - int(self.epoch_ns)) / float(NS_PER_SECOND)
         M = self.m0_rad + math.sqrt(float(mu) / (self.a_m ** 3)) * dt_s
-        E = solve_kepler_elliptic(M, self.e)
+        E = M if self.e == 0.0 else solve_kepler_elliptic(M, self.e)
         cE = math.cos(E)
         sE = math.sin(E)
         p1, p2, p3, q1, q2, q3, sqrt_1me2 = self._pqw
@@ -150,7 +150,7 @@ class OrbitalElements:
         dt_s = (int(epoch_ns) - int(self.epoch_ns)) / float(NS_PER_SECOND)
         n = math.sqrt(float(mu) / (self.a_m ** 3))
         M = self.m0_rad + n * dt_s
-        E = solve_kepler_elliptic(M, self.e)
+        E = M if self.e == 0.0 else solve_kepler_elliptic(M, self.e)
         cE = math.cos(E)
         sE = math.sin(E)
         p1, p2, p3, q1, q2, q3, sqrt_1me2 = self._pqw
@@ -340,6 +340,7 @@ class CelestialCatalogue:
         self._parent_rv_cache: dict[int, dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]]] = {}
         self._topo_pos_specs = self._build_topo_pos_specs()
         self._perturbers_by_primary = self._build_perturber_map()
+        self._pos_specs_by_primary = self._build_primary_pos_specs()
         self.frames = self._build_frame_resolver()
 
     def _root_planet(self, bid: str) -> str:
@@ -374,6 +375,39 @@ class CelestialCatalogue:
                     plist.append((bid, float(b.gm_m3_s2)))
             out[prim_id] = tuple(plist)
         return out
+
+    def _build_primary_pos_specs(self) -> dict[str, tuple[tuple[str, str | None, float, float, OrbitalElements | None], ...]]:
+        """Precompute minimal topological subset of bodies needed for each primary's perturbers."""
+        out: dict[str, tuple[tuple[str, str | None, float, float, OrbitalElements | None], ...]] = {}
+        for prim_id, plist in self._perturbers_by_primary.items():
+            needed: set[str] = {prim_id}
+            for bid, _ in plist:
+                cur: str | None = bid
+                while cur is not None and cur not in needed:
+                    needed.add(cur)
+                    b = self.bodies.get(cur)
+                    cur = b.parent_id if b is not None else None
+            out[prim_id] = tuple(spec for spec in self._topo_pos_specs if spec[0] in needed)
+        return out
+
+    def body_positions_for_primary(self, primary_body_id: str, epoch_ns: int) -> dict[str, tuple[float, float, float]]:
+        ep = int(epoch_ns)
+        cached = self._sol_pos_cache.get(ep)
+        if cached is not None:
+            return cached
+        specs = self._pos_specs_by_primary.get(primary_body_id)
+        if specs is None:
+            return self.body_positions_sol(ep)
+        self.check_validity_epoch(ep)
+        pos_map: dict[str, tuple[float, float, float]] = {}
+        for bid, pid, _mu_b, mu_p, el in specs:
+            if pid is None or el is None:
+                pos_map[bid] = ZERO
+            else:
+                rx, ry, rz = el.r_at(ep, mu_p)
+                px, py, pz = pos_map[pid]
+                pos_map[bid] = (px + rx, py + ry, pz + rz)
+        return pos_map
 
     def _build_topo_pos_specs(self) -> tuple[tuple[str, str | None, float, float, OrbitalElements | None], ...]:
         ordered: list[tuple[str, str | None, float, float, OrbitalElements | None]] = []

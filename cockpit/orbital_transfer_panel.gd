@@ -94,6 +94,7 @@ var _comms_lbl: Label
 var _hail_input: LineEdit
 var _hail_btn: Button
 var _cargo_lbl: Label
+var _logistics_lbl: Label
 var _contract_opt: OptionButton
 var _contract_ids: Array[String] = []
 var _contracts_sig := ""
@@ -779,6 +780,12 @@ func _ready() -> void:
 	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
 	right_v.add_child(_cargo_lbl)
 
+	_logistics_lbl = Label.new()
+	_logistics_lbl.text = "SOL LOGISTICS: syncing regional traffic..."
+	_logistics_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_logistics_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	right_v.add_child(_logistics_lbl)
+
 	_contract_opt = OptionButton.new()
 	_contract_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_contract_opt.clip_text = true
@@ -1237,11 +1244,12 @@ func _refresh_trade_controls() -> void:
 				var cd: Dictionary = c_var
 				var cid := str(cd.get("contract_id", ""))
 				_contract_ids.push_back(cid)
+				var mkind := str(cd.get("mission_kind", "CARGO"))
 				var st_s := str(cd.get("status", "OFFERED"))
 				var qty_k := float(cd.get("mass_kg", cd.get("quantity_kg", 0.0)))
 				var rew_c := float(cd.get("reward_cr", 0.0))
-				_contract_opt.add_item("[%s] %s -> %s (%.0fkg / %.0f Cr)" % [
-					st_s, str(cd.get("source_station_id", "")), str(cd.get("dest_station_id", "")), qty_k, rew_c
+				_contract_opt.add_item("[%s·%s] %s -> %s (%.0fkg / %.0f Cr)" % [
+					mkind, st_s, str(cd.get("source_station_id", "")), str(cd.get("dest_station_id", "")), qty_k, rew_c
 				])
 		var keep_i := _contract_ids.find(prev_cid)
 		if keep_i >= 0:
@@ -1276,6 +1284,22 @@ func _refresh_trade_controls() -> void:
 	var loaded_kg := float(sel_ctr.get("loaded_kg", 0.0))
 
 	_cargo_lbl.text = "CARGO & WALLET · %.2f Cr · Hold %.1f / %.0f kg%s" % [wallet_cr, cargo_kg, cap_kg, xfer_txt]
+	if _logistics_lbl != null:
+		var lg: Dictionary = _state.get("logistics", {}) if _state.get("logistics") is Dictionary else {}
+		if bool(lg.get("ok", false)):
+			var regs: Array = Array(lg.get("regions", []))
+			var rf := "REFUEL OK" if bool(lg.get("refuelling_chains_ok", true)) else "REFUEL GAP"
+			_logistics_lbl.text = "SOL LOGISTICS (%d regions · %s): Active NPC %d/%d · Trips %d · Recipes %d · Phantom %d" % [
+				regs.size(),
+				rf,
+				int(lg.get("active_npc_vessels", 0)),
+				int(lg.get("total_npc_vessels", 0)),
+				int(lg.get("trips_completed", 0)),
+				int(lg.get("recipes_completed", 0)),
+				int(lg.get("phantom_replenishments", 0)),
+			]
+		else:
+			_logistics_lbl.text = "SOL LOGISTICS: aggregate traffic idle"
 	if _accept_ctr_btn != null:
 		_accept_ctr_btn.disabled = sel_cid.is_empty() or ctr_st != "OFFERED"
 	if _load_ctr_btn != null:
@@ -1322,7 +1346,7 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:

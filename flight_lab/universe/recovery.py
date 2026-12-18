@@ -134,9 +134,11 @@ class OutageRecoveryManager:
             trade_events: list[dict[str, Any]] = []
             saved_srv = clone.config.get("_pu_station_services")
             saved_auto = clone.config.get("_pu_autonomy_state")
-            if isinstance(saved_auto, dict) or isinstance(saved_srv, dict):
+            saved_log = clone.config.get("_pu_npc_logistics")
+            if isinstance(saved_auto, dict) or isinstance(saved_srv, dict) or isinstance(saved_log, dict):
                 from .autonomy import AutonomyController, advance_autonomy_with_scheduled_events
                 from .ephemeris import resolve_catalogue_from_config
+                from .npc_logistics import NpcLogisticsDirector
                 from .scheduler import HybridPropagationScheduler
                 from .trade import PhysicalTradeEngine
 
@@ -155,10 +157,18 @@ class OutageRecoveryManager:
                 if isinstance(saved_auto, dict):
                     auto.restore_state(saved_auto)
                 trade = PhysicalTradeEngine.from_saved(cat, sched, universe_id=self.universe_id, saved=saved_srv)
+                logistics = NpcLogisticsDirector.from_saved(
+                    cat, sched, trade, registry=clone.registry, universe_id=self.universe_id, saved=saved_log
+                )
                 sched.berth_reserved_by_fn = trade.berth_blocker_for_dock
                 sched.on_ship_docked = trade.on_docked
                 sched.on_ship_undocked = trade.on_undocked
-                sched.on_ship_destroyed = lambda sid, ep_ns, rsn: trade_events.extend(trade.on_ship_destroyed(sid, ep_ns, rsn))
+
+                def _rec_destroyed(sid: str, ep_ns: int, rsn: str) -> None:
+                    trade_events.extend(trade.on_ship_destroyed(sid, ep_ns, rsn))
+                    trade_events.extend(logistics.on_ship_destroyed(sid, ep_ns, rsn, runtime=clone))
+
+                sched.on_ship_destroyed = _rec_destroyed
 
                 start_tick = clone.clock.tick_index
                 target_tick = (target_ns * 60) // NS_PER_SECOND
@@ -174,6 +184,7 @@ class OutageRecoveryManager:
                     events = advance_autonomy_with_scheduled_events(clone, auto, commit_ns)
                 clone.clock.advance_to_tick(commit_tick)
                 trade_events.extend(trade.advance_to(int(clone.clock.sim_time_ns), runtime=clone))
+                logistics.advance_to(int(clone.clock.sim_time_ns), runtime=clone)
                 steps = clone.clock.tick_index - start_tick
                 clone.clock.subtick_rem_ns = (
                     (target_ns - commit_ns)
@@ -202,6 +213,7 @@ class OutageRecoveryManager:
                                 rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
                 clone.config["_pu_autonomy_state"] = auto.export_state()
                 clone.config["_pu_station_services"] = trade.export_state()
+                clone.config["_pu_npc_logistics"] = logistics.export_state()
                 events.extend(trade_events)
                 for sid, node in sched.nodes.items():
                     rec = clone.registry.get(sid)
