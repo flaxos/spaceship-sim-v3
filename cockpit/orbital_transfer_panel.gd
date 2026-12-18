@@ -25,6 +25,7 @@ signal comms_send_requested(target_id: String, body: String)
 signal contract_accept_requested(contract_id: String)
 signal contract_cancel_requested(contract_id: String)
 signal trade_action_requested(action: String, payload: Dictionary)
+signal fly_bridge_requested
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -75,6 +76,7 @@ var _hold_btn: Button
 var _resume_btn: Button
 var _abort_btn: Button
 var _take_helm_btn: Button
+var _fly_bridge_btn: Button
 var _refuel_btn: Button
 var _rcs_btn: Button
 var _repair_btn: Button
@@ -748,6 +750,13 @@ func _ready() -> void:
 	_abort_btn.pressed.connect(func() -> void: plan_action_requested.emit("abort"))
 	act_row.add_child(_abort_btn)
 
+	_fly_bridge_btn = Button.new()
+	_fly_bridge_btn.text = "FLY 3D BRIDGE [F1]"
+	_fly_bridge_btn.tooltip_text = "Switch from orbital map to live 3D bridge cockpit & manual helm flight"
+	_fly_bridge_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_fly_bridge_btn.pressed.connect(func() -> void: fly_bridge_requested.emit())
+	act_row.add_child(_fly_bridge_btn)
+
 	_dock_lbl = Label.new()
 	_dock_lbl.text = "STATION SERVICES: Awaiting station selection & catalogue data"
 	_dock_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1360,7 +1369,7 @@ func apply_scale(font_scale: float) -> void:
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
 		_plot_btn, _approve_btn, _hold_btn,
-		_resume_btn, _take_helm_btn, _abort_btn, _refuel_btn, _rcs_btn,
+		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _refuel_btn, _rcs_btn,
 		_repair_btn, _accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,

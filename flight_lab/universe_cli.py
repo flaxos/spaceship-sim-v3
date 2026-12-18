@@ -467,7 +467,8 @@ async def _serve_loop(args: argparse.Namespace) -> int:
     try:
         while not stop_ev.is_set():
             clk = world.runtime.clock
-            poll_s = 0.02 if clk.debt_ns > 0 else (0.1 if world.runtime._manual_watchdogs else 0.25)
+            has_ws = bool(getattr(gw, "_ws_sessions", None))
+            poll_s = 0.02 if (clk.debt_ns > 0 or world.runtime._manual_watchdogs) else (0.05 if has_ws else 0.25)
             await asyncio.sleep(poll_s)
             step_serve_world_once(world, gw, max_60hz_steps=30)
             now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)

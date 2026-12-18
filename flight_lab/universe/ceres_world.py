@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
-from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale
+from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale, sub
 from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .auth import AuthService
 from .autonomy import (
@@ -257,6 +257,7 @@ class CeresPersistentWorld:
         self.runtime.on_urgent_cut = self._on_urgent_cut
         self.runtime.on_seat_released = self._on_seat_released
         self.runtime.on_undock = self._on_manual_undock
+        self.runtime.on_dock = self._on_manual_dock
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -315,6 +316,50 @@ class CeresPersistentWorld:
     def _on_manual_undock(self, ship_id: str, _principal_id: str, _session: str) -> dict[str, Any]:
         res = self.scheduler.undock_ship(ship_id, int(self.runtime.clock.sim_time_ns), push_off_mps=0.1)
         if res.get("ok"):
+            self.sync_ship_actors_from_nodes()
+        return res
+
+    def _on_manual_dock(
+        self,
+        ship_id: str,
+        station_id: str | None,
+        berth_id: str | None,
+        principal_id: str,
+        _session: str,
+    ) -> dict[str, Any]:
+        node = self.scheduler.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        st_id = station_id
+        b_id = berth_id
+        if not st_id:
+            best_d = math.inf
+            for cand_sid in sorted(self.catalogue.stations.keys()):
+                st = self.catalogue.stations[cand_sid]
+                if not st.public_visible or st.parent_body_id != node.primary_body_id:
+                    continue
+                sv = self.catalogue.station_state_bci(cand_sid, now_ns)
+                d = norm(sub(sv.position_m, node.position_m))
+                if d < best_d:
+                    best_d = d
+                    st_id = cand_sid
+        if not st_id or st_id not in self.catalogue.stations:
+            return {"ok": False, "reason": "no_nearby_station"}
+        st = self.catalogue.stations[st_id]
+        if not b_id:
+            best_bd = math.inf
+            for p in st.ports:
+                ps = self.catalogue.port_state_bci(st_id, p.berth_id, now_ns)
+                d = norm(sub(ps.position_m, node.position_m))
+                if d < best_bd:
+                    best_bd = d
+                    b_id = p.berth_id
+        if not b_id:
+            return {"ok": False, "reason": "unknown_berth"}
+        res = self.scheduler.dock_ship(ship_id, st_id, b_id, now_ns)
+        if res.get("ok"):
+            self.autonomy.hard_cut(ship_id, principal_id, reason="manual_dock")
             self.sync_ship_actors_from_nodes()
         return res
 
@@ -618,16 +663,27 @@ class CeresPersistentWorld:
                         node.cumulative_analytic_err_m = 0.0
                         self.scheduler._apply_eng_events(node, now_ns, eng_out.events)
                         emitted.extend(eng_out.events)
+                        actor.requested = float(thr_frac)
+                        actor.available = 1.0 if (not node.engineering.thermal_tripped and node.engineering.main_fuel_kg > 1e-6) else 0.0
                         actor.delivered = float(
                             actor.pilot.throttle
                             if (has_main and not node.engineering.thermal_tripped and f_main_eff > 0.0)
                             else (rcs_mag if f_rcs_eff > 0.0 else 0.0)
                         )
+                        if has_rcs and f_rcs_eff > 0.0:
+                            u_body = normalize(tr_vec, fallback=(1.0, 0.0, 0.0))
+                            actor.rcs_force = scale(u_body, f_rcs_eff)
+                        else:
+                            actor.rcs_force = (0.0, 0.0, 0.0)
                     manual_powered_ids.add(sid)
                 else:
+                    actor.requested = 0.0
                     actor.delivered = 0.0
+                    actor.rcs_force = (0.0, 0.0, 0.0)
             elif actor is not None:
+                actor.requested = 0.0
                 actor.delivered = 0.0
+                actor.rcs_force = (0.0, 0.0, 0.0)
 
         # Advance all remaining ships & plans in lockstep with full swept collision/encounter bracketing
         step_evs = self.autonomy.advance_universe_step(now_ns, ignore_ship_plans=manual_powered_ids)

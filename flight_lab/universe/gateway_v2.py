@@ -16,6 +16,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .auth import AuthService, Principal
+from .bridge_view import build_bridge_view
 from .ephemeris import CelestialCatalogue
 from .recovery import OutageRecoveryManager
 from .supply_network import build_sol_supply_network
@@ -207,6 +208,24 @@ class PersistentApiGateway:
             return None
         if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "enrich_snapshot"):
             self.autonomy_handler.enrich_snapshot(ship_id, sn)
+            sched = getattr(self.autonomy_handler, "scheduler", None)
+            if sched is not None:
+                ap_obj = (
+                    self.autonomy_handler.active_plan_for_ship(ship_id)
+                    if hasattr(self.autonomy_handler, "active_plan_for_ship")
+                    else None
+                )
+                bv = build_bridge_view(
+                    account_id=account_id,
+                    ship_id=ship_id,
+                    runtime=self.runtime,
+                    auth=self.auth,
+                    catalogue=self.catalogue,
+                    scheduler=sched,
+                    active_plan=ap_obj,
+                )
+                if bv is not None:
+                    sn["bridge_view"] = bv
         if self.service_handler is not None and hasattr(self.service_handler, "ship_cargo_snapshot"):
             csnap = self.service_handler.ship_cargo_snapshot(ship_id, account_id=account_id)
             if csnap.get("ok"):
@@ -669,8 +688,8 @@ class PersistentApiGateway:
                 cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
-                if kind in ("claim", "release", "arm", "input", "cut", "undock"):
-                    seat = "helm" if kind in ("arm", "input", "cut", "undock") else str(cmd.get("seat", "helm")).lower()
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock"):
+                    seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock") else str(cmd.get("seat", "helm")).lower()
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
                         return
@@ -1156,6 +1175,7 @@ class PersistentApiGateway:
         ws_id = f"ws_{uuid.uuid4().hex[:8]}"
         principal: Principal | None = None
         channels: dict[str, ScopedReplicationChannel] = {}
+        ws_claimed_sessions: set[str] = set()
         ping_sent = False
         try:
             while True:
@@ -1239,6 +1259,71 @@ class PersistentApiGateway:
                         for out in ch.drain_outbound():
                             writer.write(_ws_encode_text(out))
                         await writer.drain()
+                elif mtype == "command":
+                    sid = str(msg.get("ship_id", ""))
+                    if not sid or not self.auth.can_view_ship(principal.account_id, sid):
+                        writer.write(_ws_encode_text({
+                            "v": 4, "type": "command_ack", "ship_id": sid,
+                            "command_id": str(msg.get("command_id", "")),
+                            "result": {"status": "denied", "reason": "not_visible"},
+                        }))
+                        await writer.drain()
+                        continue
+                    cmd_raw = msg.get("command") if isinstance(msg.get("command"), dict) else {}
+                    cmd = dict(cmd_raw)
+                    cmd["ship_id"] = sid
+                    kind = str(cmd.get("type", "")).lower()
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock"):
+                        seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock") else str(cmd.get("seat", "helm")).lower()
+                        if not self.auth.can_claim_seat(principal.account_id, sid, seat):
+                            writer.write(_ws_encode_text({
+                                "v": 4, "type": "command_ack", "ship_id": sid,
+                                "command_id": str(msg.get("command_id", "")),
+                                "result": {"status": "denied", "reason": "forbidden_role", "seat": seat},
+                            }))
+                            await writer.drain()
+                            continue
+                    raw_sess = str(msg.get("session") or ws_id).strip() or ws_id
+                    if raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:"):
+                        sess_id = raw_sess
+                    else:
+                        sess_id = f"{principal.account_id}:{raw_sess}"
+                    cmd_id = str(msg.get("command_id") or "")
+                    if kind == "input" and not cmd_id:
+                        # High-frequency real-time pilot stick/key stream bypasses SQLite journal write amplification.
+                        dispatch_msg = dict(cmd)
+                        dispatch_msg["principal_id"] = principal.account_id
+                        dispatch_msg["session"] = sess_id
+                        out = self.runtime.dispatch(dispatch_msg)
+                    else:
+                        out = self.store.execute_durable_command(
+                            self.runtime,
+                            principal_id=principal.account_id,
+                            command_id=cmd_id or uuid.uuid4().hex,
+                            command=cmd,
+                            session=sess_id,
+                        )
+                    if out.get("status") == "accepted":
+                        if kind in ("claim", "arm", "input"):
+                            ws_claimed_sessions.add(sess_id)
+                        elif kind == "release" and str(cmd.get("seat", "helm")).lower() == "helm":
+                            ws_claimed_sessions.discard(sess_id)
+                    writer.write(_ws_encode_text({
+                        "v": 4, "type": "command_ack", "ship_id": sid,
+                        "command_id": cmd_id,
+                        "command_type": kind,
+                        "result": out,
+                    }))
+                    if out.get("status") == "accepted" and kind != "input" and sid in channels:
+                        sn = self._build_ship_snapshot(principal.account_id, sid)
+                        if sn is not None:
+                            ch = channels[sid]
+                            ch.push_snapshot(sn)
+                            for frame_out in ch.drain_outbound():
+                                if frame_out.get("type") == "delta" and not frame_out.get("changes") and not frame_out.get("removals"):
+                                    continue
+                                writer.write(_ws_encode_text(frame_out))
+                    await writer.drain()
                 elif mtype == "poll":
                     wrote = False
                     for sid, ch in list(channels.items()):
@@ -1256,13 +1341,21 @@ class PersistentApiGateway:
                                     continue
                                 writer.write(_ws_encode_text(out))
                                 wrote = True
-                    if wrote:
-                        await writer.drain()
+                    if not wrote:
+                        writer.write(_ws_encode_text({
+                            "v": 4,
+                            "type": "pong",
+                            "sim_time_ns": str(self.runtime.clock.sim_time_ns),
+                            "lifecycle": self.runtime.lifecycle,
+                        }))
+                    await writer.drain()
         except (ConnectionError, OSError):
             pass
         finally:
             for c_sid in list(channels.keys()):
                 self.runtime.set_ship_session_online(c_sid, ws_id, False)
+            for claimed_sess in list(ws_claimed_sessions):
+                self.runtime.notify_disconnect(claimed_sess)
             self._ws_sessions.pop(ws_id, None)
             try:
                 writer.close()

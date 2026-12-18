@@ -1969,9 +1969,12 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 	var v2 := rel_v.length_squared()
 	var t_cpa := float(matched_cpa.get("t_cpa_s", clampf(-rel_p.dot(rel_v) / maxf(1e-6, v2), 0.0, 300.0) if v2 > 0.01 else 0.0))
 	var d_cpa := float(matched_cpa.get("cpa_m", (rel_p + rel_v * t_cpa).length()))
-	var risk := str(matched_cpa.get("risk", "CRITICAL" if (d_cpa <= 150.0 and t_cpa <= 60.0) else ("CAUTION" if d_cpa <= 400.0 else "LOW")))
+	var docked_here := str(_snapshot.get("dock_state", "FREE")) == "HARD_LATCH" and dist_m < 5.0
+	var risk := "LOW" if docked_here else str(matched_cpa.get("risk", "CRITICAL" if (d_cpa <= 150.0 and t_cpa <= 60.0) else ("CAUTION" if d_cpa <= 400.0 else "LOW")))
 	_round_panel(box, PANEL, 10)
-	if risk == "CRITICAL":
+	if docked_here:
+		draw_rect(box, _remap_color(EMERALD), false, 1.2)
+	elif risk == "CRITICAL":
 		draw_rect(box, _remap_color(ALERT_RED), false, 1.5)
 	hud_rects["contact_detail"] = box
 	var col := WARNING if tr.get("hostile", false) else TEAL
@@ -1987,8 +1990,12 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 	else:
 		line1 = "TGT %s · %s" % [ReadoutLabels.contact_name(tid), "%.1fkm" % (dist_m / 1000.0) if dist_m >= 1000.0 else "%.0fm" % dist_m]
 		line2 = "VREL %.1fm/s · CLS %+.1fm/s" % [v_rel, cls]
-		line3 = "CPA %.0fm %s%s" % [d_cpa, "IN %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)", " · RISK" if risk == "CRITICAL" else ""]
-		c3 = ALERT_RED if risk == "CRITICAL" else (AMBER if risk == "CAUTION" else LAVENDER)
+		if docked_here:
+			line3 = "DOCKED · HARD LATCH"
+			c3 = EMERALD
+		else:
+			line3 = "CPA %.0fm %s%s" % [d_cpa, "IN %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)", " · RISK" if risk == "CRITICAL" else ""]
+			c3 = ALERT_RED if risk == "CRITICAL" else (AMBER if risk == "CAUTION" else LAVENDER)
 	var boost := _vp_boost(get_viewport_rect().size.x)
 	var inner_w := box.size.x - 18.0
 	var s1 := _fit_size(_mono, line1, 12 + boost, inner_w, 9)
@@ -2692,7 +2699,9 @@ func _footer(view: Vector2) -> void:
 	hud_rects["footer_identity"] = Rect2(id_x, foot_rect.position.y + (foot_rect.size.y - float(id_m.height)) * 0.5, float(id_m.width), float(id_m.height))
 
 	var keys := "ESC MENU   ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET"
-	if _training():
+	if bool(_snapshot.get("persistent_mode", false)):
+		keys = "ESC MENU   ENTER CLAIM/ARM   SPACE CUT   U UNDOCK   L DOCK   M ORBITAL   \\ CIC 3D   C CAM   V HUD"
+	elif _training():
 		keys = "Esc · Menu    Space · Cut drive    V · Display detail    ? · Explain instruments    F5 · Restart"
 	var keys_max_w := maxf(120.0, id_x - 30.0 - 16.0)
 	var lesson: Dictionary = _local.get("lesson", {})

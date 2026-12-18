@@ -55,6 +55,9 @@ var _contextual_guide: Control
 var _instrument_inspector: Control
 var _main_menu: Control
 var _pu_client: Node
+var _pu_context := "ORBITAL"  # "ORBITAL" | "BRIDGE" | "TACTICAL"
+var _pu_last_input_us := 0
+const PU_INPUT_HEARTBEAT_US := 50_000
 var _pause_menu: Control
 var _replay_theatre: Control
 var _cic_dock: HBoxContainer
@@ -333,12 +336,25 @@ func _ready() -> void:
 		if _link.online and not _stale:
 			_send("alert_ack", {"target": "all"}, _key_id)
 	)
+	_cic_holotable.bridge_view_requested.connect(func() -> void:
+		if _in_persistent_mode():
+			set_pu_context("BRIDGE")
+	)
+	_cic_holotable.orbital_mode_changed.connect(func(en: bool) -> void:
+		if _in_persistent_mode() and _cic_holotable.visible:
+			_pu_context = "ORBITAL" if en else "TACTICAL"
+			if _pu_client != null:
+				_pu_client.set_bridge_active(not en)
+			_sync_cic_panels()
+	)
 	_cic_holotable.closed.connect(_on_cic_closed)
 	cic_layer.add_child(_cic_holotable)
 
-	# PU-07: Live Godot Persistent Universe HTTP client bound to CIC Orbital View (no second cockpit!)
+	# PU-07/PU-14: Live Godot Persistent Universe WS+REST client bound to 3D Bridge, Orbital Map & 3D Tactical CIC
 	_pu_client = PuClient.new()
 	add_child(_pu_client)
+	_pu_client.flight_snapshot_updated.connect(_on_pu_flight_snapshot)
+	_pu_client.command_acknowledged.connect(_on_pu_command_ack)
 	_pu_client.state_updated.connect(func(snap: Dictionary) -> void:
 		if _cic_holotable != null:
 			_cic_holotable.update_orbital_snapshot(snap)
@@ -421,6 +437,11 @@ func _ready() -> void:
 			OS.shell_open("%s/universe#%s" % [_pu_client.server_url, frag])
 		)
 		op.return_to_menu_requested.connect(_exit_persistent_to_menu)
+		if op.has_signal("fly_bridge_requested"):
+			op.fly_bridge_requested.connect(func() -> void:
+				if _in_persistent_mode():
+					set_pu_context("BRIDGE")
+			)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
@@ -511,6 +532,10 @@ func _ready() -> void:
 			btn.tooltip_text = "Tactical operations [Alt+F7]"
 	_cut_guard = TactileWidgets.GuardedSwitch.new("CUT", Color("ff4c44"), "cut_power")
 	_cut_guard.triggered.connect(func() -> void:
+		if _in_persistent_mode():
+			_suspend("Guarded Master Cut", _key_id)
+			_notify("GUARDED MASTER CUT SENT", 1_600_000)
+			return
 		_pilot.clear_demand()
 		_last_demand = {}
 		_send("cut", {}, _key_id)
@@ -723,6 +748,16 @@ func _ready() -> void:
 			get_tree().quit(2)
 			return
 		_layout_cic_panels()
+	elif options.has("pu-url"):
+		_enter_persistent_universe({
+			"server_url": str(options.get("pu-url", "http://127.0.0.1:8770")),
+			"account_token": str(options.get("pu-token", "")),
+			"admin_token": str(options.get("pu-admin-token", "")),
+			"ship_id": str(options.get("pu-ship", "hesper_01")),
+		})
+		var req_ctx := str(options.get("pu-context", "orbital")).to_upper()
+		if req_ctx in ["BRIDGE", "ORBITAL", "TACTICAL"]:
+			set_pu_context(req_ctx)
 	elif options.get("menu", "0") == "1" or (_link.port == 0 and not options.has("key-script")):
 		if _main_menu != null:
 			_main_menu.visible = true
@@ -756,43 +791,49 @@ func _process(_delta: float) -> void:
 			_key_script.advance(Time.get_ticks_usec(), mstate)
 		return
 	var now := Time.get_ticks_usec()
-	if _link.online and not _buffer.latest.is_empty() and _buffer.stale(now) and not _stale:
-		_stale = true
-		if str(_buffer.latest.get("assist_mode", "MANUAL")) == "MANUAL":
-			_suspend("Telemetry stale")
-		else:
-			# Dead-man stale watchdog only cuts live manual thrust; leave active shipboard assist running.
-			_pilot.clear_demand()
-			_last_demand = {}
-			_trace("safety", {"reason": "Telemetry stale"})
-	_link.poll(now)
-	_apply_sortie_presentation()
+	var in_pu := _in_persistent_mode()
+	if not in_pu:
+		if _link.online and not _buffer.latest.is_empty() and _buffer.stale(now) and not _stale:
+			_stale = true
+			if str(_buffer.latest.get("assist_mode", "MANUAL")) == "MANUAL":
+				_suspend("Telemetry stale")
+			else:
+				# Dead-man stale watchdog only cuts live manual thrust; leave active shipboard assist running.
+				_pilot.clear_demand()
+				_last_demand = {}
+				_trace("safety", {"reason": "Telemetry stale"})
+		_link.poll(now)
+		_apply_sortie_presentation()
+	else:
+		_stale = not _pu_client.is_online_fresh()
 	_refresh(now)
 	var active_tgt := _active_target("")
-	if _pilot.device_active and _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
+	if not in_pu and _pilot.device_active and _link.version >= 2 and _link.online and _focused and not _buffer.latest.is_empty():
 		for hbtn in _pilot.poll_button_presses():
 			_dispatch_combat_action(_combat_hotkeys.resolve_hotas_button(hbtn, _buffer.latest, active_tgt, _is_pilot(), now))
 	_view.selected_target_id = active_tgt
 	_view.instruments.selected_target_id = active_tgt
+	var link_online: bool = bool(_pu_client.is_online_fresh()) if in_pu else _link.online
 	var pose_time := now
-	if _stale or not _link.online:
+	if _stale or not link_online:
 		pose_time = _buffer.received_us + SnapshotBuffer.STALE_US
-	var lesson := _training_prompt(now, active_tgt)
+	var lesson := {} if in_pu else _training_prompt(now, active_tgt)
 	var active_rd_rect := Rect2()
 	var active_comp_rect := Rect2()
-	if _station == "helm":
-		for dp in [_tactical, _ops, _engineering, _command, _comms]:
-			if dp != null and (dp as Control).visible:
-				active_rd_rect = (dp as Control).get_global_rect()
-				break
-	else:
-		var cp_ctrl: Control = _tactical if _station == "tactical" else (_engineering if _station == "engineering" else (_ops if _station == "ops" else _command))
-		if cp_ctrl != null and cp_ctrl.visible:
-			active_comp_rect = cp_ctrl.get_global_rect()
+	if not in_pu:
+		if _station == "helm":
+			for dp in [_tactical, _ops, _engineering, _command, _comms]:
+				if dp != null and (dp as Control).visible:
+					active_rd_rect = (dp as Control).get_global_rect()
+					break
+		else:
+			var cp_ctrl: Control = _tactical if _station == "tactical" else (_engineering if _station == "engineering" else (_ops if _station == "ops" else _command))
+			if cp_ctrl != null and cp_ctrl.visible:
+				active_comp_rect = cp_ctrl.get_global_rect()
 	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
-		"online": _link.online and not _buffer.latest.is_empty(),
+		"online": link_online and not _buffer.latest.is_empty(),
 		"stale": _stale,
-		"station": _station,
+		"station": "helm" if in_pu else _station,
 		"fullscreen_holo_open": _cic_holotable != null and _cic_holotable.visible,
 		"right_drawer_rect": active_rd_rect,
 		"companion_panel_rect": active_comp_rect,
@@ -887,10 +928,26 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if _cic_holotable != null and _cic_holotable.visible:
-		var in_pu: bool = bool(_pu_client != null and _pu_client.active) and not _link.online
+		var in_pu: bool = _in_persistent_mode()
 		if event is InputEventKey:
 			var cic_kev := event as InputEventKey
 			var cic_code := Pilot.event_key(cic_kev)
+			var cic_focus := get_viewport().gui_get_focus_owner()
+			var cic_text_focus: bool = cic_focus is LineEdit or cic_focus is TextEdit
+			if cic_text_focus:
+				if cic_kev.pressed and not cic_kev.echo and cic_code == KEY_ESCAPE:
+					cic_focus.release_focus()
+					get_viewport().set_input_as_handled()
+				return
+			if in_pu and cic_kev.pressed and not cic_kev.echo:
+				if cic_code == KEY_F1:
+					set_pu_context("BRIDGE")
+					get_viewport().set_input_as_handled()
+					return
+				if cic_code == KEY_M:
+					set_pu_context("BRIDGE" if _pu_context == "ORBITAL" else "ORBITAL")
+					get_viewport().set_input_as_handled()
+					return
 			if cic_kev.pressed and not cic_kev.echo and cic_code in [KEY_ESCAPE, KEY_BACKSLASH]:
 				if cic_code == KEY_ESCAPE and _cic_holotable.handle_cic_key(KEY_ESCAPE, true, cic_kev.shift_pressed):
 					get_viewport().set_input_as_handled()
@@ -900,6 +957,7 @@ func _input(event: InputEvent) -> void:
 						_pause_menu.visible = not _pause_menu.visible
 						get_viewport().set_input_as_handled()
 					elif cic_code == KEY_BACKSLASH:
+						set_pu_context("BRIDGE" if _pu_context == "TACTICAL" else "TACTICAL")
 						get_viewport().set_input_as_handled()
 					return
 				_toggle_holotable()
@@ -988,6 +1046,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
+			if _in_persistent_mode():
+				set_pu_context("ORBITAL")
+				get_viewport().set_input_as_handled()
+				return
 			_shipos.toggle_open()
 			get_viewport().set_input_as_handled()
 			return
@@ -1020,6 +1082,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_F11:
+			if _in_persistent_mode():
+				set_pu_context("ORBITAL")
+				get_viewport().set_input_as_handled()
+				return
 			_handle_dock_action("cic")
 			_notify("Navigation panels %s" % ("on" if _cic_panels_enabled else "off"), 1_000_000)
 			get_viewport().set_input_as_handled()
@@ -1124,8 +1190,21 @@ func _input(event: InputEvent) -> void:
 			_notify("HUD: %s" % modes[idx], 1_000_000)
 			return
 		if raw_code == KEY_BACKSLASH or (raw_code == KEY_M and ((event as InputEventKey).shift_pressed or not ("ops" in _buffer.latest.get("held_seats", [])))):
+			if _in_persistent_mode():
+				set_pu_context("TACTICAL" if raw_code == KEY_BACKSLASH else "ORBITAL")
+				get_viewport().set_input_as_handled()
+				return
 			_toggle_holotable()
 			return
+		if _in_persistent_mode():
+			if raw_code == KEY_U:
+				_pu_client.undock_ship()
+				get_viewport().set_input_as_handled()
+				return
+			if raw_code == KEY_L:
+				_pu_client.dock_ship()
+				get_viewport().set_input_as_handled()
+				return
 		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
 			var pmode_pip: String = _orientation_pip.cycle_display_mode()
 			_layout_cic_panels()
@@ -1221,6 +1300,12 @@ func _input(event: InputEvent) -> void:
 				_suspend("Hard cut requested", _key_id)
 				return
 			KEY_BACKSPACE:
+				if _in_persistent_mode():
+					if _is_pilot():
+						_pu_client.release_helm()
+						_pilot.clear_demand()
+						_last_demand = {}
+					return
 				if _is_pilot():
 					_send("release", {"seat": _station} if _link.version >= 2 else {}, _key_id)
 					_pilot.clear_demand()
@@ -1241,6 +1326,14 @@ func _send_assist(mode: String, target_id: Variant) -> void:
 
 
 func _claim_or_arm() -> void:
+	if _in_persistent_mode():
+		if not _can_send_motion():
+			return
+		if not _pu_client.is_helm_holder():
+			_pu_client.claim_helm()
+		elif not _pu_client.is_armed() and _pilot.can_recover():
+			_pu_client.arm_helm()
+		return
 	var snapshot := _buffer.latest
 	if not _can_send_motion():
 		return
@@ -1255,6 +1348,16 @@ func _claim_or_arm() -> void:
 
 
 func _refresh(now: int, key_id: int = 0) -> void:
+	if _in_persistent_mode():
+		if not _is_pilot() or not _can_send_motion() or not _pu_client.is_armed():
+			return
+		var pu_demand: Dictionary = _pilot.demand()
+		if now - _pu_last_input_us < PU_INPUT_HEARTBEAT_US and pu_demand == _last_demand:
+			return
+		if _pu_client.send_manual_input(pu_demand):
+			_pu_last_input_us = now
+			_last_demand = pu_demand
+		return
 	if not _is_pilot() or not _can_send_motion():
 		return
 	var armed: bool = _buffer.latest.armed
@@ -1269,11 +1372,15 @@ func _refresh(now: int, key_id: int = 0) -> void:
 
 
 func _can_send_motion() -> bool:
+	if _in_persistent_mode():
+		return _pu_context == "BRIDGE" and _focused and not _wait_for_cut and _pu_client.is_online_fresh()
 	return _link.online and _focused and not _stale and not _wait_for_cut \
 		and not _buffer.latest.is_empty() and not _buffer.stale(Time.get_ticks_usec())
 
 
 func _is_pilot() -> bool:
+	if _in_persistent_mode():
+		return _pu_client.is_helm_holder()
 	if _buffer.latest.is_empty():
 		return false
 	if _link.version >= 2:
@@ -1307,6 +1414,12 @@ func _send_tactical(action: String, serial: int) -> void:
 func _suspend(reason: String, key_id: int = 0) -> void:
 	_pilot.clear_demand()
 	_last_demand = {}
+	if _in_persistent_mode():
+		if _pu_client.is_helm_holder() or _pu_client.is_armed():
+			_wait_for_cut = true
+			_pu_client.hard_cut()
+		_trace("safety", {"reason": reason, "mode": "pu"})
+		return
 	if _is_pilot() and _link.online:
 		_wait_for_cut = true
 		_send("cut", {}, key_id)
@@ -1566,6 +1679,27 @@ func _on_display(snapshot: Dictionary) -> void:
 func _next_action(now: int) -> String:
 	if now < _notice_until_us:
 		return _notice
+	if _in_persistent_mode():
+		if _buffer.latest.is_empty() or not _pu_client.is_online_fresh():
+			return "PERSISTENT UNIVERSE · SYNCING TELEMETRY"
+		if not _focused:
+			return "FOCUS LOST · RETURN TO BRIDGE TO RECOVER"
+		var dst := str(_buffer.latest.get("dock_state", "FREE"))
+		var st_name := str(_buffer.latest.get("pu_reference_station_name", "")).to_upper()
+		if not _pu_client.is_helm_holder():
+			return "PU BRIDGE · ENTER CLAIM HELM · M ORBITAL · \\ CIC"
+		if dst == "HARD_LATCH":
+			return "DOCKED %s · U UNDOCK · M ORBITAL · \\ CIC" % (st_name if not st_name.is_empty() else "BERTH")
+		if _wait_for_cut:
+			return "WAITING FOR CUT CONFIRMATION"
+		if _pu_client.is_armed():
+			var dm_v: Variant = _buffer.latest.get("dock_metrics")
+			if dm_v is Dictionary and bool((dm_v as Dictionary).get("corridor_ok", false)):
+				return "DOCK CORRIDOR READY · L LATCH · SPACE CUT · M ORBITAL"
+			return "PU HELM LIVE (1×) · WASD/RF RCS · ARROWS ATTITUDE · [/] DRIVE · SPACE CUT"
+		if not _pilot.can_recover():
+			return "NEUTRAL CONTROLS TO ARM PU HELM"
+		return "ENTER TO ARM PU HELM · SPACE CUT · M ORBITAL · \\ CIC"
 	if _stale:
 		return "TELEMETRY FROZEN · WAIT FOR LOCAL LINK"
 	if not _link.online or _buffer.latest.is_empty():
@@ -1829,30 +1963,31 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	if tier != _last_hud_tier:
 		_last_hud_tier = tier
 		_layout_cic_panels()
-	var show_wings: bool = _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
-	if lesson.is_empty() and _buffer.latest.get("shakedown") is Dictionary:
+	var in_pu := _in_persistent_mode()
+	var show_wings: bool = (not in_pu) and _cic_panels_enabled and _station == "helm" and hud_online and not declutter_min and not lobby_open and not holo_open
+	if lesson.is_empty() and not in_pu and _buffer.latest.get("shakedown") is Dictionary:
 		lesson = _training_prompt(Time.get_ticks_usec(), _active_target(""))
 	var shipos_covers_nav := _shipos != null and _shipos.visible and _shipos.get_global_rect().intersects(_helm_nav.get_global_rect())
 	_helm_nav.visible = show_wings and tier >= 1 and not shipos_covers_nav and not _buffer.latest.is_empty()
 	_helm_plot.visible = show_wings and tier >= 4 and not right_drawer_open and not _buffer.latest.is_empty()
 	if _dock_scope != null:
 		var shipos_open := _shipos != null and _shipos.visible
-		var show_scope: bool = (_station == "helm") and tier >= 4 and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
-		if _buffer.latest.get("shakedown") is Dictionary:
+		var show_scope: bool = (in_pu or _station == "helm") and tier >= 4 and hud_online and not declutter_min and not right_drawer_open and not shipos_open and not holo_open and not _buffer.latest.is_empty() and bool(_dock_scope.should_show(_buffer.latest))
+		if not in_pu and _buffer.latest.get("shakedown") is Dictionary:
 			show_scope = show_scope and _buffer.latest.shakedown.get("gate_id") == "M0.11"
 			# A geometrically valid latch can still be unavailable after a cut or a seat change.
 			if lesson.get("blocked", false) and _buffer.latest.get("dock_metrics") is Dictionary and _buffer.latest.dock_metrics.get("corridor_ok", false):
 				show_scope = false
 		_dock_scope.visible = show_scope
 		if show_scope:
-			_dock_scope.update_scope(_buffer.latest, _link.online and not _stale)
+			_dock_scope.update_scope(_buffer.latest, (_pu_client.is_online_fresh() if in_pu else (_link.online and not _stale)))
 	if _orientation_pip != null:
 		var shipos_open2 := _shipos != null and _shipos.visible
 		if not _buffer.latest.is_empty():
 			_orientation_pip.update_state(_buffer.latest)
-		var show_pip: bool = (_station == "helm") and tier >= 2 and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
+		var show_pip: bool = (in_pu or _station == "helm") and tier >= 2 and not lobby_open and not shipos_open2 and not _buffer.latest.is_empty() and bool(_orientation_pip.should_be_visible(declutter_mode, holo_open, hud_online))
 		_orientation_pip.visible = show_pip
-	_cic_dock.visible = (_station == "helm") and hud_online and not holo_open and not _buffer.latest.is_empty()
+	_cic_dock.visible = (in_pu or _station == "helm") and hud_online and not holo_open and not _buffer.latest.is_empty()
 	var insp_open: bool = _instrument_inspector != null and bool(_instrument_inspector.active)
 	if _shakedown_bar != null:
 		var shk_v: Variant = _buffer.latest.get("shakedown")
@@ -1893,24 +2028,45 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var wall_m: String = str(_buffer.latest.get("cam_wall_mode", "FWD_OPTICAL")).to_upper()
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
-	if _dock_btns.has("tac"):
-		var tb: Button = _dock_btns["tac"]
-		var want_tac := _buffer.latest.has("tactical")
-		if tb.visible != want_tac:
-			tb.visible = want_tac
+	if in_pu:
+		var pu_keep := ["menu", "cic", "holo", "pip", "hotas", "cam", "hud"]
+		for tag_k in _dock_btns.keys():
+			var db: Button = _dock_btns[tag_k]
+			var want_vis: bool = str(tag_k) in pu_keep
+			if db.visible != want_vis:
+				db.visible = want_vis
+				dock_changed = true
+		if _dock_btns.has("cic") and (_dock_btns["cic"] as Button).text != "ORB [M]":
+			(_dock_btns["cic"] as Button).text = "ORB [M]"
+			(_dock_btns["cic"] as Button).tooltip_text = "Open Persistent Orbital / Sol Map [M]"
 			dock_changed = true
-	if _dock_btns.has("shutter"):
-		var sb: Button = _dock_btns["shutter"]
-		var want_sb: bool = (bcls == "MEDIUM_DECK")
-		if sb.visible != want_sb:
-			sb.visible = want_sb
+	else:
+		if _dock_btns.has("cic") and (_dock_btns["cic"] as Button).text != "NAV":
+			(_dock_btns["cic"] as Button).text = "NAV"
+			(_dock_btns["cic"] as Button).tooltip_text = "Navigation panels [F11]"
 			dock_changed = true
-	if _dock_btns.has("wall"):
-		var wb: Button = _dock_btns["wall"]
-		var want_wb: bool = (bcls == "LARGE_CIC") or (bcls == "MEDIUM_DECK" and sh_closed)
-		if wb.visible != want_wb:
-			wb.visible = want_wb
-			dock_changed = true
+		for tag_k in ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "lobby", "shipos", "hotas", "cam", "hud", "inspect"]:
+			if _dock_btns.has(tag_k) and not (_dock_btns[tag_k] as Button).visible:
+				(_dock_btns[tag_k] as Button).visible = true
+				dock_changed = true
+		if _dock_btns.has("tac"):
+			var tb: Button = _dock_btns["tac"]
+			var want_tac := _buffer.latest.has("tactical")
+			if tb.visible != want_tac:
+				tb.visible = want_tac
+				dock_changed = true
+		if _dock_btns.has("shutter"):
+			var sb: Button = _dock_btns["shutter"]
+			var want_sb: bool = (bcls == "MEDIUM_DECK")
+			if sb.visible != want_sb:
+				sb.visible = want_sb
+				dock_changed = true
+		if _dock_btns.has("wall"):
+			var wb: Button = _dock_btns["wall"]
+			var want_wb: bool = (bcls == "LARGE_CIC") or (bcls == "MEDIUM_DECK" and sh_closed)
+			if wb.visible != want_wb:
+				wb.visible = want_wb
+				dock_changed = true
 	if dock_changed and _cic_dock != null:
 		_cic_dock.reset_size()
 		call_deferred("_layout_cic_panels")
@@ -1953,11 +2109,11 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 			_helm_nav.update_state(_buffer.latest, tgt)
 		if _helm_plot.visible:
 			_helm_plot.update_state(_buffer.latest, tgt)
-		if holo_open:
+		if holo_open and (not in_pu or _pu_context == "TACTICAL"):
 			var trks_d: Variant = _buffer.latest.get("tracks")
 			var cic_tgt := _selected_target_id if (not _selected_target_id.is_empty() and trks_d is Dictionary and (trks_d as Dictionary).has(_selected_target_id)) else tgt
-			_cic_holotable.update_state(_buffer.latest, cic_tgt, _stale, _link.online)
-	elif holo_open:
+			_cic_holotable.update_state(_buffer.latest, cic_tgt, _stale, (_pu_client.is_online_fresh() if in_pu else _link.online))
+	elif holo_open and not in_pu:
 		_cic_holotable.update_state({}, "", _stale, _link.online)
 
 
@@ -1969,12 +2125,18 @@ func _handle_dock_action(tag: String) -> void:
 				if _pause_menu.visible:
 					_pilot.clear_demand()
 		"cic":
+			if _in_persistent_mode():
+				set_pu_context("ORBITAL")
+				return
 			_cic_panels_enabled = not _cic_panels_enabled
 			if _shakedown_hud_tier() < 1:
 				_lesson_notice("Navigation opens in lesson 2. Choose Qualified for all instruments.")
 			_layout_cic_panels()
 			_sync_cic_panels()
 		"holo":
+			if _in_persistent_mode():
+				set_pu_context("TACTICAL")
+				return
 			_toggle_holotable()
 		"pip":
 			if _orientation_pip != null:
@@ -2197,6 +2359,88 @@ func _on_cic_closed() -> void:
 	_sync_cic_panels()
 
 
+func _in_persistent_mode() -> bool:
+	return _pu_client != null and _pu_client.active and not _link.online
+
+
+func set_pu_context(ctx: String) -> void:
+	if not _in_persistent_mode():
+		return
+	var target := ctx.to_upper()
+	if target not in ["BRIDGE", "ORBITAL", "TACTICAL"]:
+		target = "ORBITAL"
+	_pu_context = target
+	if target == "BRIDGE":
+		if _pu_client != null:
+			_pu_client.set_bridge_active(true)
+		if _cic_holotable != null:
+			if _cic_holotable.holotable != null and _cic_holotable.holotable.has_method("clear_held_keys"):
+				_cic_holotable.holotable.clear_held_keys()
+			_cic_holotable.visible = false
+		if _view != null and _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(false)
+		_layout_cic_panels()
+		_sync_cic_panels()
+		_notify("3D PERSISTENT BRIDGE · ENTER CLAIM/ARM · M ORBITAL · \\ CIC", 2_000_000)
+	else:
+		_pilot._down.clear()
+		_freelook_dragging = false
+		if _pu_client != null:
+			_pu_client.set_bridge_active(target == "TACTICAL")
+		if _cic_holotable != null:
+			_cic_holotable.visible = true
+			_cic_holotable.set_orbital_view_enabled(target == "ORBITAL")
+		if _view != null and _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(true)
+		_layout_cic_panels()
+		_sync_cic_panels()
+
+
+func _on_pu_flight_snapshot(fsnap: Dictionary) -> void:
+	if not _in_persistent_mode() or fsnap.is_empty():
+		return
+	var prev := _buffer.latest
+	if not _buffer.accept(fsnap, Time.get_ticks_usec()):
+		return
+	_stale = false
+	if not bool(fsnap.get("armed", false)) or str(fsnap.get("role", "")) != "pilot":
+		_wait_for_cut = false
+	if prev.get("role") != fsnap.get("role") or (bool(prev.get("armed", false)) and not bool(fsnap.get("armed", false))):
+		_pilot.clear_demand()
+		_last_demand = {}
+	if not prev.is_empty():
+		if not bool(prev.get("armed", false)) and bool(fsnap.get("armed", false)) and str(fsnap.get("role", "")) == "pilot":
+			_view.tone("armed")
+		if bool(prev.get("armed", false)) and not bool(fsnap.get("armed", false)):
+			_view.tone("cut")
+		if str(prev.get("dock_state", "FREE")) != "HARD_LATCH" and str(fsnap.get("dock_state", "FREE")) == "HARD_LATCH":
+			_view.tone("latch")
+
+
+func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
+	if not _in_persistent_mode() or cmd_type == "input":
+		return
+	var ok_c := str(res.get("status", "")) == "accepted"
+	var rsn := str(res.get("reason", "")).replace("_", " ").to_upper()
+	if ok_c:
+		match cmd_type:
+			"claim":
+				_notify("PU HELM CLAIMED · ENTER TO ARM", 1_800_000)
+			"arm":
+				_notify("PU HELM ARMED · 1× LIVE CONTROL", 1_800_000)
+			"cut":
+				_wait_for_cut = false
+				_notify("PU HARD CUT LATCHED", 1_800_000)
+			"undock":
+				_notify("UNDOCKED · CLEAR STATION COLLAR", 2_000_000)
+			"dock":
+				_notify("DOCKED HARD LATCH", 2_200_000)
+			"release":
+				_notify("PU HELM RELEASED", 1_600_000)
+	else:
+		_notify("%s DENIED · %s" % [cmd_type.to_upper(), rsn if not rsn.is_empty() else "REJECTED"], 2_600_000)
+
+
 func _enter_persistent_universe(cfg: Dictionary) -> void:
 	_stop_embedded_server()  # Stops only temporary scenario host; NEVER touches detached persistent server!
 	if _link.online:
@@ -2209,6 +2453,8 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 	_seen_link = false
 	_stale = false
 	_wait_for_cut = false
+	_pu_context = "ORBITAL"
+	_pu_last_input_us = 0
 	if _view != null:
 		if _view.has_method("stop_all_audio"):
 			_view.stop_all_audio()
@@ -2238,8 +2484,18 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 func _exit_persistent_to_menu() -> void:
 	if _pause_menu != null:
 		_pause_menu.visible = false
+	_pilot.clear_demand()
+	_pilot._down.clear()
+	_last_demand = {}
+	_pu_context = "ORBITAL"
+	_buffer.clear()
+	_displayed = {}
+	_wait_for_cut = false
 	if _pu_client != null:
 		_pu_client.disconnect_from_server()
+	for pnl in [_dock_scope, _orientation_pip, _cic_dock, _calibration]:
+		if pnl != null:
+			(pnl as Control).visible = false
 	if _cic_holotable != null:
 		if _cic_holotable.holotable != null and _cic_holotable.holotable.has_method("clear_held_keys"):
 			_cic_holotable.holotable.clear_held_keys()
@@ -2251,6 +2507,7 @@ func _exit_persistent_to_menu() -> void:
 			_view.stop_all_audio()
 		if _view.has_method("set_cic_obscured"):
 			_view.set_cic_obscured(false)
+	_sync_cic_panels()
 	if _main_menu != null:
 		_main_menu.visible = true
 		_main_menu.select_tab("persistent")
@@ -2625,7 +2882,7 @@ func _command_line() -> Dictionary:
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette"]:
+		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette", "pu-url", "pu-token", "pu-admin-token", "pu-ship", "pu-context"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

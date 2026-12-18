@@ -78,6 +78,7 @@ class UniverseRuntime:
         self._online_ship_sessions: dict[str, set[str]] = {}
         self.on_urgent_cut: Callable[[str, str, str], None] | None = None
         self.on_undock: Callable[[str, str, str], dict[str, Any]] | None = None
+        self.on_dock: Callable[[str, str | None, str | None, str, str], dict[str, Any]] | None = None
         self.on_seat_released: Callable[[str, str, str], None] | None = None
 
         self.clock = UniverseClock(
@@ -354,8 +355,8 @@ class UniverseRuntime:
         if self.lifecycle not in ("READY", "RUNNING", "PAUSED"):
             return {"status": "denied", "reason": f"universe_unavailable:{self.lifecycle}"}
 
-        # Manual flight input / arming forces automatic shared-clock return to 1x if >1x!
-        if kind in ("input", "arm", "claim") and self.clock.rate_num > self.clock.rate_den:
+        # Manual flight input / arming / proximity docking forces automatic shared-clock return to 1x if >1x!
+        if kind in ("input", "arm", "claim", "undock", "dock") and self.clock.rate_num > self.clock.rate_den:
             self.clock.set_rate(1, 1, reason="auto_downgrade_manual_control", update_requested=False)
             self._record_event(
                 kind="clock_auto_downgraded",
@@ -438,6 +439,35 @@ class UniverseRuntime:
             self.revision += 1
             ev = self._record_event(kind="ship_undocked", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload=res)
             return {"status": "accepted", "reason": "undocked", "revision": rec.revision, "event_seq": ev["event_seq"], **res}
+
+        if kind == "dock":
+            if actor.pilot.seats.get("helm") is not None and actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "occupied"}
+            if self.on_dock is None:
+                return {"status": "denied", "reason": "dock_unavailable"}
+            st_req = command.get("station_id")
+            b_req = command.get("berth_id")
+            res = self.on_dock(
+                rec.entity_id,
+                str(st_req) if st_req else None,
+                str(b_req) if b_req else None,
+                str(principal_id),
+                session,
+            )
+            if not res.get("ok"):
+                denied = {"status": "denied", "reason": str(res.get("reason", "dock_rejected"))}
+                for k in ("distance_m", "rel_speed_mps", "axial_m", "lateral_m", "max_lateral_m", "angle_deg", "roll_deg", "attitude_err_deg", "station_id", "berth_id"):
+                    if k in res:
+                        denied[k] = res[k]
+                return denied
+            actor.pilot.latch(tick, "docked_latched")
+            actor.delivered = 0.0
+            actor.rcs_force = ZERO
+            self._manual_watchdogs.pop(rec.entity_id, None)
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(kind="ship_docked", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload=res)
+            return {"status": "accepted", "reason": "docked_latched", "revision": rec.revision, "event_seq": ev["event_seq"], **res}
 
         if kind == "arm":
             if actor.pilot.seats.get("helm") != session:
