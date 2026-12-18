@@ -98,6 +98,7 @@ class PersistentApiGateway:
         planner_handler: Callable[..., dict[str, Any]] | None = None,
         autonomy_handler: Any | None = None,
         service_handler: Any | None = None,
+        comms_handler: Any | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
@@ -117,6 +118,7 @@ class PersistentApiGateway:
         self.planner_handler = planner_handler
         self.autonomy_handler = autonomy_handler
         self.service_handler = service_handler
+        self.comms_handler = comms_handler if comms_handler is not None else getattr(autonomy_handler, "comms_handler", None)
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
         self.before_clock_change = before_clock_change
@@ -551,6 +553,45 @@ class PersistentApiGateway:
                     res = self.autonomy_handler.set_standing_orders(ship_id, principal.account_id, data)
                     await self._send_json(writer, 200 if res.get("ok") else 400, res)
                     return
+
+            if sub == ["comms"]:
+                comms = self.comms_handler or getattr(self.autonomy_handler, "comms_handler", None)
+                if comms is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "comms_unavailable"})
+                    return
+                if method == "GET":
+                    raw_tgt = (query.get("target_id") or [""])[0]
+                    tgt = raw_tgt.strip() or None
+                    if tgt is not None and hasattr(comms, "_target_visible") and not comms._target_visible(principal.account_id, tgt):
+                        await self._send_json(writer, 404, {"ok": False, "error": "not_visible"})
+                        return
+                    res = comms.list_ship_comms(ship_id, target_id=tgt)
+                    await self._send_json(writer, 200 if res.get("ok") else 404, res)
+                    return
+                if method == "POST":
+                    if not self.auth.can_command_ship(principal.account_id, ship_id):
+                        await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                        return
+                    if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                        await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                        return
+                    res = comms.send_message(
+                        ship_id=ship_id,
+                        principal_id=principal.account_id,
+                        target_id=str(data.get("target_id", "")),
+                        body=str(data.get("body", "")),
+                        kind=str(data.get("kind", "HAIL")),
+                    )
+                    if res.get("ok"):
+                        st_code = 200
+                    elif res.get("reason") in ("target_not_visible", "not_visible"):
+                        st_code = 404
+                    else:
+                        st_code = 400
+                    await self._send_json(writer, st_code, res)
+                    return
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "v2" and parts[2] == "plans" and self.autonomy_handler is not None:

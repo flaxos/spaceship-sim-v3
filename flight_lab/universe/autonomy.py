@@ -4,16 +4,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import math
+import time
 from typing import Any, Callable
 
 from ..motion import ZERO, add, angle_between_vectors, clamp, cross, dot, norm, normalize, quat_angle, rotate, scale, sub
-from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
+from .astrodynamics import (
+    compute_hill_radius_m,
+    effective_navigation_radius_m,
+    light_delay_seconds,
+    multi_body_accel_bci,
+    orbital_elements,
+    propagate_numeric_adaptive,
+    propagate_universal,
+    solve_lambert_multi_rev,
+)
 from .clock import NS_PER_SECOND
 from .engineering import advance_engineering_interval
 from .ephemeris import CelestialCatalogue
-from .frames import q_from_basis, q_norm
-from .planner import ManoeuvreStage, PlanCandidate, plan_station_transfer
-from .propulsion import check_non_relativistic
+from .frames import SOL_ICRF, StateVector, q_from_basis, q_norm
+from .planner import ManoeuvreStage, PlanCandidate, plan_station_transfer, solve_lambert_universal
+from .propulsion import check_non_relativistic, propellant_required_kg
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import UniverseStore
 
@@ -139,18 +149,23 @@ class AutonomyController:
         store: UniverseStore | None = None,
         universe_id: str = "u-default",
         is_ship_online_fn: Callable[[str], bool] | None = None,
+        comms_handler: Any | None = None,
     ) -> None:
         self.catalogue = catalogue
         self.scheduler = scheduler
         self.store = store
         self.universe_id = str(universe_id)
         self.is_ship_online_fn = is_ship_online_fn
+        self.comms_handler = comms_handler
         self._online_ships: set[str] = set()
         self.plans: dict[str, ManagedFlightPlan] = {}
         self.standing_orders: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self._event_seq = 0
         self.on_state_mutated: Any | None = None
+        self._persisted_manoeuvre_keys: set[tuple[str, int]] = set()
+        self._dirty_plan_ids: set[str] = set()
+        self._last_plan_flush_wall_s: float = time.monotonic()
 
     def set_ship_online(self, ship_id: str, online: bool) -> None:
         sid = str(ship_id)
@@ -308,11 +323,23 @@ class AutonomyController:
         node = self.scheduler.nodes.get(str(ship_id))
         if node is None:
             return {"ok": False, "reason": "unknown_ship"}
-        dest_station = str(request.get("dest_station_id", "ceres_high_depot"))
+        dest_body_id = str(request.get("dest_body_id") or "").strip() or None
+        raw_dest = request.get("dest_station_id")
+        if raw_dest is None or not str(raw_dest).strip():
+            dest_station: str | None = "ceres_high_depot" if dest_body_id is None else None
+        else:
+            dest_station = str(raw_dest).strip()
+        raw_arr = request.get("arrival_mode")
+        if raw_arr is not None:
+            arr_mode = str(raw_arr).upper()
+        elif dest_station is None and dest_body_id is not None:
+            arr_mode = "ORBIT"
+        else:
+            arr_mode = "DOCK"
         raw_berth = str(request.get("dest_berth_id") or "").strip()
         if raw_berth:
             dest_berth = raw_berth
-        elif dest_station in self.catalogue.stations and self.catalogue.stations[dest_station].ports:
+        elif dest_station and dest_station in self.catalogue.stations and self.catalogue.stations[dest_station].ports:
             dest_berth = self.catalogue.stations[dest_station].ports[0].berth_id
         else:
             dest_berth = "berth_alpha"
@@ -335,10 +362,20 @@ class AutonomyController:
                 dep_ns = int(raw_dep)
             except (TypeError, ValueError):
                 return {"ok": False, "reason": "invalid_depart_epoch_ns"}
+        max_revs = int(max(0, min(2, int(request.get("max_revs", 1)))))
+        dep_win_raw = request.get("depart_window_s")
+        dep_win_s = float(dep_win_raw) if dep_win_raw is not None and not isinstance(dep_win_raw, bool) else None
+        max_tof_raw = request.get("max_tof_s")
+        max_tof_s = float(max_tof_raw) if max_tof_raw is not None and not isinstance(max_tof_raw, bool) else None
         res = plan_station_transfer(
             self.catalogue, node, dest_station, dest_berth,
             depart_epoch_ns=dep_ns,
             min_fuel_reserve_kg=min_res,
+            arrival_mode=arr_mode,
+            dest_body_id=dest_body_id,
+            max_revs=max_revs,
+            depart_window_s=dep_win_s,
+            max_tof_s=max_tof_s,
         )
         if not res.get("ok"):
             return res
@@ -347,12 +384,16 @@ class AutonomyController:
             mp = self.propose_candidate(cand)
             proposed.append(mp.to_dict())
         self._emit(ship_id, node.epoch_ns, "plans_proposed", {"principal_id": principal_id, "count": len(proposed)})
-        return {
+        out: dict[str, Any] = {
             "ok": True,
             "ship_id": ship_id,
             "hohmann_reference": res["hohmann_reference"],
             "candidates": proposed,
         }
+        for k in ("dest_station_id", "dest_berth_id", "dest_body_id", "arrival_mode", "transfer_kind", "trajectory_frame", "light_delay_s", "alternate_stations"):
+            if k in res:
+                out[k] = res[k]
+        return out
 
     def approve_plan(
         self,
@@ -386,7 +427,8 @@ class AutonomyController:
         raw_offline = approval.get("allow_offline_execution", True)
         if not isinstance(raw_offline, bool):
             return {"ok": False, "reason": "invalid_authority_limits"}
-        raw_max_prop = approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * 1.35 + 10.0)
+        prop_mult = 2.25 if getattr(mp.candidate, "transfer_kind", "INTRA_SOI") != "INTRA_SOI" else 1.45
+        raw_max_prop = approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * prop_mult + 25.0)
         raw_min_res = approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))
         raw_max_t = approval.get("max_temp_k", orders.get("max_temp_k", 900.0))
         if any(isinstance(v, bool) for v in (raw_max_prop, raw_min_res, raw_max_t)):
@@ -536,7 +578,16 @@ class AutonomyController:
         node = self.scheduler.nodes.get(str(ship_id))
         if node is None:
             return {"ok": False, "reason": "unknown_ship"}
-        if target_epoch_ns <= node.epoch_ns or node.fidelity == "DESTROYED":
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            mp_dead = self.active_plan_for_ship(ship_id)
+            if mp_dead is not None and mp_dead.status in ACTIVE_PLAN_STATUSES:
+                mp_dead.status = "FAILED"
+                mp_dead.progress.phase = "FAILED"
+                mp_dead.progress.suspended_reason = str(node.engineering.destroy_reason or "ship_destroyed")
+                node.thrust_controller = None
+                self._persist_plan(mp_dead)
+            return {"ok": True, "epoch_ns": node.epoch_ns, "events": []}
+        if target_epoch_ns <= node.epoch_ns:
             return {"ok": True, "epoch_ns": node.epoch_ns, "events": []}
 
         emitted: list[dict[str, Any]] = []
@@ -621,33 +672,125 @@ class AutonomyController:
             rem_stage_ns = int(round(rem_stage_s * NS_PER_SECOND))
             step_end_ns = min(target_epoch_ns, node.epoch_ns + max(1, rem_stage_ns))
             step_dt_s = (step_end_ns - node.epoch_ns) / float(NS_PER_SECOND)
+            st_mode = str(stage.params.get("mode", "")) if stage.params else ""
 
             if stage.kind in ("ALIGN", "COAST", "HOLD"):
                 node.thrust_controller = None
-                self.scheduler._advance_single_node(node, step_end_ns)
-                prev_el = mp.progress.stage_elapsed_s
-                new_el = prev_el + step_dt_s
-                if stage.kind == "ALIGN":
-                    q_tgt = _direction_to_quat(stage.direction_bci)
-                    rem_frac = clamp(step_dt_s / max(1e-3, stage.duration_s - prev_el), 0.0, 1.0)
-                    node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
-                elif stage.kind == "COAST" and (mp.progress.sequence + 1) < len(mp.candidate.stages):
-                    nxt_st = mp.candidate.stages[mp.progress.sequence + 1]
-                    if nxt_st.kind in ("INSERT", "BURN", "CORRECT"):
-                        slew_win = min(30.0, max(5.0, stage.duration_s * 0.35))
-                        pre_start = max(0.0, stage.duration_s - slew_win)
-                        if new_el > pre_start:
-                            q_tgt = _direction_to_quat(nxt_st.direction_bci)
-                            win_prev = max(prev_el, pre_start)
-                            rem_frac = clamp((new_el - win_prev) / max(1e-3, stage.duration_s - win_prev), 0.0, 1.0)
-                            node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
-                mp.progress.stage_elapsed_s = new_el
-                mp.progress.last_epoch_ns = node.epoch_ns
+                if stage.kind == "HOLD" and st_mode == "flyby_verify":
+                    tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or node.primary_body_id)
+                    if tgt_b in self.catalogue.bodies:
+                        sv_tgt = self.catalogue.frames.transform(
+                            StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                            f"BCI:{tgt_b}",
+                        )
+                        emitted.append(self._emit(ship_id, node.epoch_ns, "flyby_verified", {
+                            "body_id": tgt_b,
+                            "range_m": round(norm(sv_tgt.position_m), 2),
+                            "altitude_m": round(norm(sv_tgt.position_m) - self.catalogue.bodies[tgt_b].radius_m, 2),
+                            "rel_speed_mps": round(norm(sv_tgt.velocity_mps), 3),
+                        }))
+                    self.scheduler._advance_single_node(node, step_end_ns)
+                    mp.progress.stage_elapsed_s = stage.duration_s
+                    mp.progress.last_epoch_ns = node.epoch_ns
+                elif stage.kind == "COAST" and st_mode == "approach_to_periapsis":
+                    tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or node.primary_body_id)
+                    r_cap = float(stage.params.get("capture_radius_m", self.catalogue.bodies[tgt_b].radius_m * 1.5))
+                    half_cap_s = max(60.0, 0.45 * float(stage.params.get("est_capture_dur_s", 120.0)))
+                    sv_t0 = self.catalogue.frames.transform(
+                        StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                        f"BCI:{tgt_b}",
+                    )
+                    d0 = norm(sv_t0.position_m)
+                    v0_sq = max(1.0, dot(sv_t0.velocity_mps, sv_t0.velocity_mps))
+                    rdot0 = dot(sv_t0.position_m, sv_t0.velocity_mps)
+                    t_ca0 = -rdot0 / v0_sq if rdot0 < 0.0 else 0.0
+                    r_nav_t = effective_navigation_radius_m(self.catalogue, tgt_b)
+                    if rdot0 < 0.0:
+                        if d0 > max(r_cap * 4.0, r_nav_t * 1.15):
+                            sub_max = min(21_600.0, max(60.0, 0.35 * max(60.0, t_ca0)))
+                        else:
+                            sub_max = min(3_600.0, max(20.0, 0.25 * max(60.0, t_ca0)))
+                    else:
+                        sub_max = 1800.0
+                    sub_end_ns = min(step_end_ns, node.epoch_ns + max(1, int(round(sub_max * NS_PER_SECOND))))
+                    actual_dt = (sub_end_ns - node.epoch_ns) / float(NS_PER_SECOND)
+                    self.scheduler._advance_single_node(node, sub_end_ns, force_numeric=True)
+                    mp.progress.stage_elapsed_s += actual_dt
+                    mp.progress.last_epoch_ns = node.epoch_ns
+
+                    sv_t1 = self.catalogue.frames.transform(
+                        StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                        f"BCI:{tgt_b}",
+                    )
+                    d1 = norm(sv_t1.position_m)
+                    v1_sq = max(1.0, dot(sv_t1.velocity_mps, sv_t1.velocity_mps))
+                    rdot1 = dot(sv_t1.position_m, sv_t1.velocity_mps)
+                    t_ca1 = -rdot1 / v1_sq if rdot1 < 0.0 else 0.0
+                    v_inb = max(0.0, -rdot1 / max(1.0, d1))
+                    is_flyby = str(stage.params.get("arrival_mode", "")).upper() == "FLYBY"
+                    if is_flyby:
+                        d_stop_req = 0.0
+                    else:
+                        a_cap_max = max(0.5, float(node.profile.max_thrust_n) / max(1.0, node.engineering.total_mass_kg))
+                        d_stop_req = (v_inb * v_inb) / (2.0 * a_cap_max) * 1.55
+                    r_trig_cap = max(r_cap * (1.4 if is_flyby else 2.2), self.catalogue.bodies[tgt_b].radius_m * 2.2 + d_stop_req, d_stop_req * 1.4)
+                    r_trig_cap = min(r_trig_cap, max(r_cap * 2.4, r_nav_t * 0.85))
+                    near_cap = (d1 <= r_trig_cap) or (d1 <= 0.90 * r_nav_t and ((rdot0 < 0.0 and rdot1 >= 0.0) or rdot1 >= 0.0))
+                    due_trig = (d1 <= max(r_trig_cap * 1.15, r_nav_t * 0.35) and (t_ca1 <= half_cap_s or (not is_flyby and d1 <= r_trig_cap) or rdot1 >= 0.0))
+                    if near_cap and (due_trig or (not is_flyby and d1 <= r_trig_cap) or (rdot0 < 0.0 and rdot1 >= 0.0) or (d1 <= 0.90 * r_nav_t and rdot1 >= 0.0)):
+                        if d1 <= r_nav_t * 1.08:
+                            self.scheduler.reparent_node(node, tgt_b, reason="capture_periapsis_entry")
+                        mp.progress.stage_elapsed_s = stage.duration_s
+                    elif mp.progress.stage_elapsed_s >= stage.duration_s - 1e-6:
+                        if rdot1 < 0.0 and d1 > r_cap * 1.5 and stage.duration_s < 180.0 * 86_400.0:
+                            # Extend approach coast smoothly until reaching actual capture periapsis
+                            stage.duration_s += min(86_400.0, max(600.0, t_ca1 * 0.85))
+                else:
+                    force_num_coast = (stage.kind == "COAST" and stage.sequence >= 4 and len(mp.candidate.stages) >= 7)
+                    self.scheduler._advance_single_node(node, step_end_ns, force_numeric=force_num_coast)
+                    prev_el = mp.progress.stage_elapsed_s
+                    new_el = prev_el + step_dt_s
+                    if stage.kind == "ALIGN":
+                        q_tgt = _direction_to_quat(stage.direction_bci)
+                        rem_frac = clamp(step_dt_s / max(1e-3, stage.duration_s - prev_el), 0.0, 1.0)
+                        node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                    elif stage.kind == "COAST" and (mp.progress.sequence + 1) < len(mp.candidate.stages):
+                        nxt_st = mp.candidate.stages[mp.progress.sequence + 1]
+                        if nxt_st.kind in ("INSERT", "BURN", "CORRECT"):
+                            slew_win = min(30.0, max(5.0, stage.duration_s * 0.35))
+                            pre_start = max(0.0, stage.duration_s - slew_win)
+                            if new_el > pre_start:
+                                q_tgt = _direction_to_quat(nxt_st.direction_bci)
+                                win_prev = max(prev_el, pre_start)
+                                rem_frac = clamp((new_el - win_prev) / max(1e-3, stage.duration_s - win_prev), 0.0, 1.0)
+                                node.q_wxyz = _slerp_quat(node.q_wxyz, q_tgt, rem_frac)
+                    mp.progress.stage_elapsed_s = new_el
+                    mp.progress.last_epoch_ns = node.epoch_ns
+            elif stage.kind == "BURN" and st_mode == "electric_spiral_escape":
+                res_e = self._execute_electric_spiral_escape(node, mp, stage, step_end_ns)
+                emitted.extend(res_e["events"])
+            elif stage.kind == "CORRECT" and st_mode == "bplane_mcc":
+                res_m = self._execute_bplane_mcc_chunk(node, mp, stage, step_end_ns)
+                emitted.extend(res_m["events"])
+            elif stage.kind == "CORRECT" and st_mode == "low_thrust_steer":
+                res_lt = self._execute_low_thrust_steer_chunk(node, mp, stage, step_end_ns)
+                emitted.extend(res_lt["events"])
+            elif stage.kind == "INSERT" and st_mode in ("dynamic_capture", "electric_spiral_capture"):
+                res_c = self._execute_dynamic_capture_chunk(node, mp, stage, step_end_ns)
+                emitted.extend(res_c["events"])
+            elif stage.kind == "INSERT" and st_mode == "moon_orbit_hop":
+                done_mh, mh_evs = self._execute_interplanetary_rendezvous_chunk(node, mp, stage, step_end_ns, stop_at_orbit=True)
+                emitted.extend(mh_evs)
+                if done_mh:
+                    mp.progress.stage_elapsed_s = stage.duration_s
             elif stage.kind in ("BURN", "INSERT", "CORRECT"):
                 res_b = self._execute_finite_burn_chunk(node, mp, stage, step_end_ns)
                 emitted.extend(res_b["events"])
             elif stage.kind == "RENDEZVOUS":
-                done_rv, rv_evs = self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+                if st_mode == "interplanetary_rendezvous":
+                    done_rv, rv_evs = self._execute_interplanetary_rendezvous_chunk(node, mp, stage, step_end_ns)
+                else:
+                    done_rv, rv_evs = self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
                 emitted.extend(rv_evs)
                 if done_rv:
                     mp.progress.stage_elapsed_s = stage.duration_s
@@ -713,9 +856,19 @@ class AutonomyController:
                     emitted.append(self._emit(ship_id, node.epoch_ns, "plan_completed", {"plan_id": mp.candidate.plan_id}))
                 self._persist_plan(mp)
             else:
-                self._persist_plan(mp)
+                self._dirty_plan_ids.add(mp.candidate.plan_id)
 
         return {"ok": True, "epoch_ns": node.epoch_ns, "events": emitted}
+
+    def _fail_if_destroyed(self, ship_id: str, node: HybridShipNode) -> None:
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            mp_dead = self.active_plan_for_ship(ship_id)
+            if mp_dead is not None and mp_dead.status in ACTIVE_PLAN_STATUSES:
+                mp_dead.status = "FAILED"
+                mp_dead.progress.phase = "FAILED"
+                mp_dead.progress.suspended_reason = str(node.engineering.destroy_reason or "ship_destroyed")
+                node.thrust_controller = None
+                self._persist_plan(mp_dead)
 
     def _post_pair_event_cleanup(self, ev: dict[str, Any]) -> list[dict[str, Any]]:
         extra: list[dict[str, Any]] = []
@@ -839,10 +992,65 @@ class AutonomyController:
                     rem_ns = max(1, int(round(max(0.0, st.duration_s - mp.progress.stage_elapsed_s) * NS_PER_SECOND)))
                     if st.kind in ("BURN", "INSERT", "CORRECT"):
                         powered_ids.add(sid)
-                        next_stop_ns = min(next_stop_ns, cur_ns + min(5 * NS_PER_SECOND, rem_ns))
+                        step_cap_s = 5.0
+                        if node.engineering.temp_k < node.engineering.t_warn_k - 80.0:
+                            near_other = False
+                            for osid, onode in self.scheduler.nodes.items():
+                                if osid == sid or onode.fidelity in ("DESTROYED", "DOCKED"):
+                                    continue
+                                if node.primary_body_id != "sol" and onode.primary_body_id == node.primary_body_id:
+                                    near_other = True
+                                    break
+                                if node.primary_body_id == "sol" and onode.primary_body_id == "sol":
+                                    d_other = norm(sub(node.position_m, onode.position_m))
+                                    if d_other < 50_000_000.0:
+                                        near_other = True
+                                        break
+                            if not near_other:
+                                mode_s = str(st.params.get("mode", "")) if st.params else ""
+                                if mode_s == "low_thrust_steer" and node.primary_body_id == "sol":
+                                    step_cap_s = 43_200.0 if rem_ns > 86_400 * NS_PER_SECOND else 3_600.0
+                                elif mode_s == "moon_orbit_hop" and node.primary_body_id != st.params.get("target_body_id"):
+                                    step_cap_s = 1_800.0
+                                elif node.primary_body_id == "sol" or node.profile.family == "ELECTRIC":
+                                    step_cap_s = 3600.0 if st.duration_s > 600.0 else 60.0
+                                else:
+                                    step_cap_s = 60.0
+                        cap_ns = int(round(step_cap_s * NS_PER_SECOND))
+                        next_stop_ns = min(next_stop_ns, cur_ns + min(cap_ns, rem_ns))
                     elif st.kind == "RENDEZVOUS":
                         powered_ids.add(sid)
-                        next_stop_ns = min(next_stop_ns, cur_ns + min(2 * NS_PER_SECOND, rem_ns))
+                        rv_cap_s = 2.0
+                        near_rv_ship = False
+                        for osid, onode in self.scheduler.nodes.items():
+                            if osid != sid and onode.fidelity not in ("DESTROYED", "DOCKED") and onode.primary_body_id == node.primary_body_id:
+                                near_rv_ship = True
+                                break
+                        if not near_rv_ship and st.target_station_id in self.catalogue.stations:
+                            st_rv = self.catalogue.stations[st.target_station_id]
+                            if st_rv.parent_body_id == node.primary_body_id:
+                                sv_rv = self.catalogue.station_state_bci(st.target_station_id, cur_ns)
+                                dist_st = norm(sub(node.position_m, sv_rv.position_m))
+                                if dist_st > 50_000.0:
+                                    rv_cap_s = 120.0
+                                    leg_p = st.params.get("phase_leg") if st.params else None
+                                    if isinstance(leg_p, dict) and leg_p.get("state") == "coast" and dist_st > 5_000_000.0:
+                                        c_end_ns = int(leg_p.get("coast_end_ns") or 0)
+                                        rem_c_s = (c_end_ns - cur_ns) / float(NS_PER_SECOND)
+                                        if rem_c_s > 2_400.0:
+                                            rv_cap_s = min(1_800.0, max(120.0, (rem_c_s - 1_800.0) * 0.5))
+                                if node.profile.family == "ELECTRIC" and dist_st > 25_000.0:
+                                    rv_cap_s = max(rv_cap_s, 1_800.0)
+                            elif st.params.get("mode") == "interplanetary_rendezvous":
+                                phase_leg = st.params.get("phase_leg")
+                                if isinstance(phase_leg, dict) and phase_leg.get("state") == "coast":
+                                    c_end_ns = int(phase_leg.get("coast_end_ns") or 0)
+                                    rem_c_s = (c_end_ns - cur_ns) / float(NS_PER_SECOND)
+                                    rv_cap_s = min(1_800.0, max(180.0, (rem_c_s - 1_800.0) * 0.5)) if rem_c_s > 2_400.0 else 180.0
+                                else:
+                                    rv_cap_s = 180.0
+                        rv_cap_ns = int(round(rv_cap_s * NS_PER_SECOND))
+                        next_stop_ns = min(next_stop_ns, cur_ns + min(rv_cap_ns, rem_ns))
                     elif st.kind in ("ALIGN", "COAST", "HOLD"):
                         next_stop_ns = min(next_stop_ns, cur_ns + rem_ns)
 
@@ -890,6 +1098,7 @@ class AutonomyController:
                 else:
                     res = self.advance_ship_to(sid, next_stop_ns)
                     all_events.extend(res.get("events", []))
+                    self._fail_if_destroyed(sid, node)
 
             if step_powered:
                 p_hits = self.scheduler.sweep_powered_pairs(start_pos, start_vel, cur_ns, next_stop_ns, step_powered)
@@ -912,6 +1121,8 @@ class AutonomyController:
                     for e in evs:
                         all_events.extend(self._post_pair_event_cleanup(e))
 
+        if self._dirty_plan_ids and (time.monotonic() - self._last_plan_flush_wall_s) >= 2.0:
+            self.flush_dirty_plans()
         return all_events
 
     def _execute_finite_burn_chunk(
@@ -923,20 +1134,121 @@ class AutonomyController:
     ) -> dict[str, Any]:
         """Exact-once chunked finite burn accounting impulse, propellant & kinematics atomically."""
         events: list[dict[str, Any]] = []
-        chunk_ns = 10 * NS_PER_SECOND
+        st_mode = str(stage.params.get("mode", "")) if stage.params else ""
+        src_b = str(stage.params.get("src_body_id") or node.primary_body_id) if stage.params else node.primary_body_id
+        lca_b = str(stage.params.get("lca_body_id") or node.primary_body_id) if stage.params else node.primary_body_id
+        raw_v_tgt = stage.params.get("target_v_lca") if stage.params else None
+        raw_v_inf = stage.params.get("v_inf_lca") if stage.params else None
+        raw_r_ign = stage.params.get("target_r_ign_m") if stage.params else None
+        t_orb_est = float(stage.params.get("t_orb_src_s") or 0.0) if stage.params else 0.0
+
         while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
             t_cur = node.epoch_ns
-            t_nxt = min(step_end_ns, t_cur + chunk_ns)
+            body_cur = self.catalogue.bodies[node.primary_body_id]
+            r_cur_m = max(body_cur.radius_m, norm(node.position_m))
+            t_orb_s = 2.0 * math.pi * math.sqrt((r_cur_m ** 3) / max(1.0, body_cur.gm_m3_s2))
+            rem_step_s = max(0.0, (step_end_ns - t_cur) / float(NS_PER_SECOND))
+
+            # Closed-loop escape energy & LCA velocity vector steering for interplanetary departure
+            dir_mode = stage.direction_mode
+            dt_energy_cap_s = rem_step_s
+            u_esc_steer: tuple[float, float, float] | None = None
+            if st_mode == "interplanetary_escape":
+                t_orb_ref = t_orb_est if t_orb_est > 1.0 else t_orb_s
+                long_arc = stage.duration_s > 0.08 * t_orb_ref
+                v_inf_sq_val = sum(float(x) * float(x) for x in raw_v_inf) if raw_v_inf else 0.0
+                v_inf_mag = math.sqrt(v_inf_sq_val)
+                v_esc_loc = math.sqrt((2.0 * body_cur.gm_m3_s2) / max(1.0, r_cur_m))
+                thresh_mult = 1.25 if (node.profile.family == "FUSION_TORCH" and src_b != lca_b) else 2.0
+                high_excess_mode = (raw_v_tgt is not None) and (src_b != lca_b) and (v_inf_mag > thresh_mult * v_esc_loc or node.primary_body_id != src_b)
+                if raw_v_tgt and (high_excess_mode or (src_b != lca_b and node.primary_body_id != src_b)):
+                    lca_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+                    sv_lca_now = self.catalogue.frames.transform(
+                        StateVector(node.frame_id, t_cur, node.position_m, node.velocity_mps),
+                        lca_frame,
+                    )
+                    v_tgt_lca_vec = (float(raw_v_tgt[0]), float(raw_v_tgt[1]), float(raw_v_tgt[2]))
+                    dv_lca_vec = sub(v_tgt_lca_vec, sv_lca_now.velocity_mps)
+                    v_cur_mag = norm(node.velocity_mps)
+                    if node.primary_body_id == src_b and r_cur_m < body_cur.radius_m * 1.45 and v_cur_mag < 1.15 * v_esc_loc:
+                        t_pro = normalize(node.velocity_mps, fallback=stage.direction_bci)
+                        u_esc_steer = normalize(add(scale(t_pro, 0.7), scale(normalize(dv_lca_vec), 0.3)), fallback=t_pro)
+                    else:
+                        u_esc_steer = normalize(dv_lca_vec, fallback=stage.direction_bci)
+                        dir_mode = "FIXED"
+                if node.primary_body_id == src_b:
+                    if src_b == lca_b and raw_v_tgt:
+                        r_ref = max(body_cur.radius_m * 1.05, norm(tuple(float(x) for x in raw_r_ign))) if raw_r_ign else r_cur_m
+                        v_tgt_sq = sum(float(x) * float(x) for x in raw_v_tgt)
+                        eps_tgt = 0.5 * v_tgt_sq - body_cur.gm_m3_s2 / r_ref
+                    elif raw_v_inf:
+                        eps_tgt = 0.5 * v_inf_sq_val
+                    else:
+                        eps_tgt = None
+                    if eps_tgt is not None:
+                        v_cur_sq = dot(node.velocity_mps, node.velocity_mps)
+                        eps_cur = 0.5 * v_cur_sq - body_cur.gm_m3_s2 / r_cur_m
+                        eps_tol = max(150.0, 0.004 * abs(eps_tgt))
+                        is_moon_hyperbolic = (src_b in self.catalogue.bodies and self.catalogue.bodies[src_b].parent_id not in (None, lca_b) and v_inf_mag > 2.0 * v_esc_loc)
+                        if u_esc_steer is not None and is_moon_hyperbolic and raw_v_tgt:
+                            v_rem_lca = norm(sub(v_tgt_lca_vec, sv_lca_now.velocity_mps))
+                            v_stop_tol = max(15.0, 0.005 * max(v_inf_mag, norm(v_tgt_lca_vec)))
+                            if v_rem_lca <= v_stop_tol:
+                                mp.progress.stage_elapsed_s = stage.duration_s
+                                events.append(self._emit(node.ship_id, t_cur, "escape_energy_cutoff", {"v_rem_lca": round(v_rem_lca, 2), "eps_tgt": round(eps_tgt, 1)}))
+                                break
+                            a_est = max(0.05, stage.thrust_n / max(1.0, node.engineering.total_mass_kg))
+                            dt_energy_cap_s = max(1.0, min(rem_step_s, (v_rem_lca / a_est) * 1.02))
+                        elif eps_cur >= eps_tgt - eps_tol:
+                            mp.progress.stage_elapsed_s = stage.duration_s
+                            events.append(self._emit(node.ship_id, t_cur, "escape_energy_cutoff", {"eps_cur": round(eps_cur, 1), "eps_tgt": round(eps_tgt, 1)}))
+                            break
+                        else:
+                            a_est = max(0.05, stage.thrust_n / max(1.0, node.engineering.total_mass_kg))
+                            v_est = max(50.0, math.sqrt(max(0.0, v_cur_sq)))
+                            dt_need = (eps_tgt - eps_cur) / (v_est * a_est)
+                            dt_energy_cap_s = max(1.0, min(rem_step_s, dt_need * 1.02))
+                    if long_arc and u_esc_steer is None:
+                        dir_mode = "PROGRADE"
+                        if src_b != lca_b and raw_v_inf and norm(node.velocity_mps) > 0.9 * math.sqrt((2.0 * body_cur.gm_m3_s2) / r_cur_m):
+                            inf_tup = tuple(float(x) for x in raw_v_inf)
+                            u_esc_steer = normalize(add(scale(normalize(node.velocity_mps), 0.45), scale(normalize(inf_tup), 0.55)), fallback=normalize(node.velocity_mps))
+                            dir_mode = "FIXED"
+
+            if node.primary_body_id == "sol":
+                chunk_s = max(15.0, min(43_200.0 if node.profile.family == "ELECTRIC" else 7_200.0, 0.03 * t_orb_s))
+            elif r_cur_m >= 8.0 * body_cur.radius_m:
+                chunk_s = max(15.0, min(7200.0, 0.03 * t_orb_s))
+            elif node.profile.family == "ELECTRIC":
+                chunk_s = max(60.0, min(1800.0, 0.25 * t_orb_s))
+            elif st_mode == "interplanetary_escape":
+                chunk_s = max(15.0, min(180.0, max(20.0, t_orb_s / 24.0)))
+            else:
+                chunk_s = 10.0
+            chunk_s = min(chunk_s, dt_energy_cap_s)
+            t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
             dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
             if dt_s <= 0.0:
                 break
 
-            if stage.direction_mode == "PROGRADE":
+            if u_esc_steer is not None:
+                u_dir = u_esc_steer
+                if r_cur_m < body_cur.radius_m * 1.35:
+                    r_hat_loc = normalize(node.position_m, fallback=(1.0, 0.0, 0.0))
+                    rd = dot(u_dir, r_hat_loc)
+                    if rd < -0.08:
+                        u_dir = normalize(add(u_dir, scale(r_hat_loc, -rd + 0.08)), fallback=normalize(node.velocity_mps))
+            elif dir_mode == "PROGRADE":
                 u_dir = normalize(node.velocity_mps, fallback=stage.direction_bci)
-            elif stage.direction_mode == "RETROGRADE":
+            elif dir_mode == "RETROGRADE":
                 u_dir = scale(normalize(node.velocity_mps, fallback=stage.direction_bci), -1.0)
             else:
                 u_dir = normalize(stage.direction_bci, fallback=(1.0, 0.0, 0.0))
+                if st_mode == "interplanetary_escape" and r_cur_m < body_cur.radius_m * 1.35:
+                    r_hat_loc = normalize(node.position_m, fallback=(1.0, 0.0, 0.0))
+                    rd = dot(u_dir, r_hat_loc)
+                    if rd < -0.10:
+                        u_dir = normalize(add(u_dir, scale(r_hat_loc, -rd + 0.05)), fallback=normalize(node.velocity_mps))
 
             m0 = node.engineering.total_mass_kg
             eng_out = advance_engineering_interval(
@@ -948,17 +1260,29 @@ class AutonomyController:
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
 
-            def _acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+            def _acc(t: float, r: tuple[float, float, float], v: tuple[float, float, float]) -> tuple[float, float, float]:
                 ag = multi_body_accel_bci(r, node.primary_body_id, t_cur + int(round(t * NS_PER_SECOND)), self.catalogue)
                 if f_eff <= 0.0:
                     return ag
                 mt = max(1.0, m0 - mdot * t)
-                return add(ag, scale(u_dir, f_eff / mt))
+                if dir_mode == "PROGRADE":
+                    ut = normalize(v, fallback=u_dir)
+                elif dir_mode == "RETROGRADE":
+                    ut = scale(normalize(v, fallback=u_dir), -1.0)
+                else:
+                    ut = u_dir
+                return add(ag, scale(ut, f_eff / mt))
 
-            rk = propagate_numeric_adaptive(
-                node.position_m, node.velocity_mps, 0.0, dt_s, _acc,
-                rtol=1e-10, atol_pos=1e-5, atol_vel=1e-8,
-            )
+            if node.profile.family == "ELECTRIC":
+                rk = propagate_numeric_adaptive(
+                    node.position_m, node.velocity_mps, 0.0, dt_s, _acc,
+                    rtol=1e-6, atol_pos=1.0, atol_vel=1e-3,
+                )
+            else:
+                rk = propagate_numeric_adaptive(
+                    node.position_m, node.velocity_mps, 0.0, dt_s, _acc,
+                    rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7,
+                )
             if not rk.ok or not check_non_relativistic(norm(rk.v)):
                 mp.status = "FAILED"
                 break
@@ -1047,10 +1371,16 @@ class AutonomyController:
             lateral_m = norm(sub(rel_pos, scale(port_fwd, axial_m)))
             dist = norm(rel_pos)
 
-            # Guide toward ps in general orbital approach; bias onto outward collar axis once inside 28 m.
+            # Guide toward outward standoff on fast-spinning docking collars, or standard 28 m corridor on calm depots
+            high_spin = norm(ps.omega_rad_s) > 0.005
             in_corridor = axial_m >= -0.25 and lateral_m <= max(2.2, 0.25 * max(0.0, axial_m) + 1.0)
-            if dist <= 28.0 and not in_corridor:
-                target_off = scale(port_fwd, 4.0 if axial_m < 0.0 else clamp(0.25 * dist, 1.0, 4.0))
+            if high_spin and dist > 35.0 and not in_corridor:
+                target_off = scale(port_fwd, 18.0)
+                target_pos = add(ps.position_m, target_off)
+                target_vel = add(ps.velocity_mps, cross(ps.omega_rad_s, target_off))
+            elif dist <= (35.0 if high_spin else 28.0) and not in_corridor:
+                standoff = (6.0 if axial_m < 0.0 else clamp(0.28 * dist, 1.5, 6.0)) if high_spin else (4.0 if axial_m < 0.0 else clamp(0.25 * dist, 1.0, 4.0))
+                target_off = scale(port_fwd, standoff)
                 target_pos = add(ps.position_m, target_off)
                 target_vel = add(ps.velocity_mps, cross(ps.omega_rad_s, target_off))
             else:
@@ -1065,16 +1395,19 @@ class AutonomyController:
             if dt_s <= 0.0:
                 break
 
-            rv_thrust_cap = max(float(stage.thrust_n), min(float(node.profile.max_thrust_n), 1000.0)) if dist <= 220.0 else float(stage.thrust_n)
+            rv_thrust_cap = min(8000.0, max(float(stage.thrust_n), min(float(node.profile.max_thrust_n), 1000.0))) if dist <= 220.0 else float(stage.thrust_n)
             a_max = max(0.05, rv_thrust_cap / max(1.0, node.engineering.total_mass_kg))
             r_hat_rv = normalize(dr, fallback=scale(port_fwd, -1.0))
             v_ship_rel = sub(node.velocity_mps, target_vel)
             v_close_now = dot(v_ship_rel, r_hat_rv)
             v_tan_mag = norm(sub(v_ship_rel, scale(r_hat_rv, v_close_now)))
             v_cap_mps = 18.0 if dist_tgt > 1500.0 else (10.0 if dist_tgt > 200.0 else 4.0)
-            v_des_mag = min(math.sqrt(max(0.0, 0.55 * a_max * max(0.0, dist_tgt - 0.5))), v_cap_mps)
+            v_kin_cap = math.sqrt(max(0.0, 0.55 * a_max * max(0.0, dist_tgt - 0.5)))
+            v_des_mag = min(v_kin_cap, v_cap_mps)
             if v_tan_mag > max(0.35, 0.6 * max(v_des_mag, 0.4)):
                 v_des_mag *= clamp(0.35 / max(v_tan_mag, 0.35), 0.15, 0.6)
+                if dist_tgt > 18.0 and (high_spin or a_max >= 0.4):
+                    v_des_mag = max(v_des_mag, min(v_kin_cap, v_cap_mps, max(1.6, 0.04 * dist_tgt)))
             v_des_rel = scale(r_hat_rv, v_des_mag) if dist_tgt > 0.4 else ZERO
             dv_cmd = sub(add(target_vel, v_des_rel), node.velocity_mps)
             dv_err_mag = norm(dv_cmd)
@@ -1159,6 +1492,829 @@ class AutonomyController:
         arrived = (not node.engineering.destroyed) and self._rendezvous_ready(node, ps_end, port_spec)
         return arrived, events
 
+    @staticmethod
+    def _solve_3x3(A: list[list[float]], b: list[float]) -> list[float] | None:
+        m = [[float(A[r][c]) for c in range(3)] + [float(b[r])] for r in range(3)]
+        for col in range(3):
+            piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+            m[col], m[piv] = m[piv], m[col]
+            if abs(m[col][col]) <= 1e-14:
+                return None
+            div = m[col][col]
+            for c in range(col, 4):
+                m[col][c] /= div
+            for r in range(3):
+                if r != col and abs(m[r][col]) > 1e-18:
+                    fac = m[r][col]
+                    for c in range(col, 4):
+                        m[r][c] -= fac * m[col][c]
+        return [m[0][3], m[1][3], m[2][3]]
+
+    def _compute_bplane_aim(
+        self,
+        lca_body_id: str,
+        target_body_id: str,
+        dest_station_id: str | None,
+        aim_radius_m: float,
+        t_arr_ns: int,
+        v_pred_arr: tuple[float, float, float],
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+        """Return (r_aim_lca, r_tgt_lca, v_tgt_lca) on prograde capture corridor outside surface hazard."""
+        t_frame = SOL_ICRF if lca_body_id == "sol" else f"BCI:{lca_body_id}"
+        sv_tgt = self.catalogue.frames.transform(
+            StateVector(f"BCI:{target_body_id}", t_arr_ns, ZERO, ZERO),
+            t_frame,
+        )
+        r_t, v_t = sv_tgt.position_m, sv_tgt.velocity_mps
+        if dest_station_id and dest_station_id in self.catalogue.stations:
+            st_sv = self.catalogue.station_state_bci(dest_station_id, t_arr_ns)
+            h_plane = normalize(cross(st_sv.position_m, st_sv.velocity_mps), fallback=(0.0, 0.0, 1.0))
+        else:
+            h_plane = (0.0, 0.0, 1.0)
+        v_in = sub(v_pred_arr, v_t)
+        v_in_sq = max(100.0, dot(v_in, v_in))
+        b_vec = cross(v_in, h_plane)
+        if norm(b_vec) <= 1e-6:
+            b_vec = cross(h_plane, (1.0, 0.0, 0.0))
+        mu_tgt = self.catalogue.bodies[target_body_id].gm_m3_s2
+        r_p_des = max(self.catalogue.bodies[target_body_id].radius_m * 1.45, float(aim_radius_m))
+        b_raw = math.sqrt(r_p_des * r_p_des + (2.0 * mu_tgt * r_p_des) / v_in_sq)
+        b_aim = min(b_raw, r_p_des * 1.60)
+        r_aim = add(r_t, scale(normalize(b_vec, fallback=(1.0, 0.0, 0.0)), b_aim))
+        return r_aim, r_t, v_t
+
+    def _execute_electric_spiral_escape(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        stage: ManoeuvreStage,
+        step_end_ns: int,
+    ) -> dict[str, Any]:
+        out = self._execute_finite_burn_chunk(node, mp, stage, step_end_ns)
+        rep = self.scheduler.maybe_reparent_node(node)
+        if rep:
+            out["events"].append(self._emit(node.ship_id, node.epoch_ns, "primary_body_changed", rep))
+        src_b = str(stage.params.get("src_body_id") or "")
+        lca_b = str(stage.params.get("lca_body_id") or "sol")
+        if node.primary_body_id == lca_b:
+            mp.progress.stage_elapsed_s = stage.duration_s
+            return out
+        if src_b and node.primary_body_id == src_b:
+            el = orbital_elements(node.position_m, node.velocity_mps, self.catalogue.bodies[src_b].gm_m3_s2)
+            r_h = compute_hill_radius_m(self.catalogue, src_b)
+            if el.specific_energy_j_kg >= 0.0 and norm(node.position_m) >= 0.70 * r_h:
+                self.scheduler.reparent_node(node, lca_b, reason="electric_spiral_escape_complete")
+                mp.progress.stage_elapsed_s = stage.duration_s
+        return out
+
+    def _execute_bplane_mcc_chunk(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        stage: ManoeuvreStage,
+        step_end_ns: int,
+    ) -> dict[str, Any]:
+        events: list[dict[str, Any]] = []
+        if not stage.params.get("mcc_solved"):
+            self.scheduler.maybe_reparent_node(node)
+            lca_b = str(stage.params.get("lca_body_id") or "sol")
+            tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or "ceres")
+            dst_st = stage.params.get("dest_station_id")
+            aim_r = float(stage.params.get("aim_radius_m", self.catalogue.bodies[tgt_b].radius_m * 1.4))
+            t_arr_ns = int(stage.params.get("arrival_epoch_ns", mp.candidate.arrival_epoch_ns))
+            t_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+
+            sv0 = self.catalogue.frames.transform(
+                StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps), t_frame
+            )
+            r0_lca, v0_lca = sv0.position_m, sv0.velocity_mps
+            dt_rem = max(300.0, (t_arr_ns - node.epoch_ns) / float(NS_PER_SECOND))
+            if t_arr_ns <= node.epoch_ns + 300 * NS_PER_SECOND:
+                sv_t0 = self.catalogue.frames.transform(StateVector(f"BCI:{tgt_b}", node.epoch_ns, ZERO, ZERO), t_frame)
+                dist_now = norm(sub(sv_t0.position_m, r0_lca))
+                v_rel_now = max(100.0, norm(sub(v0_lca, sv_t0.velocity_mps)))
+                dt_rem = max(600.0, dist_now / v_rel_now)
+                t_arr_ns = node.epoch_ns + int(round(dt_rem * NS_PER_SECOND))
+
+            def _prop_end(v_try: tuple[float, float, float], *, jac_eval: bool = False) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+                if lca_b in self.catalogue.bodies:
+                    el_try = orbital_elements(r0_lca, v_try, self.catalogue.bodies[lca_b].gm_m3_s2)
+                    if el_try.regime != "RADIAL" and el_try.periapsis_m <= self.catalogue.bodies[lca_b].radius_m * 1.05:
+                        return None
+                if jac_eval:
+                    rt, ap, av, ms = (1e-5, 2_000.0, 0.5, 25_000)
+                elif dt_rem < 50.0 * 86_400.0:
+                    rt, ap, av, ms = (1e-7, 100.0, 0.05, 45_000)
+                else:
+                    rt, ap, av, ms = (1e-5, 1_000.0, 0.5, 40_000)
+                rk = propagate_numeric_adaptive(
+                    r0_lca, v_try, 0.0, dt_rem,
+                    lambda t, r, _v: multi_body_accel_bci(r, lca_b, node.epoch_ns + int(round(t * NS_PER_SECOND)), self.catalogue),
+                    rtol=rt, atol_pos=ap, atol_vel=av, max_steps=ms,
+                )
+                return (rk.r, rk.v) if rk.ok else None
+
+            end0 = _prop_end(v0_lca)
+            dv_vec = ZERO
+            if end0 is not None:
+                r_aim, _r_t_arr, _ = self._compute_bplane_aim(lca_b, tgt_b, dst_st, aim_r, t_arr_ns, end0[1])
+                miss0 = norm(sub(r_aim, end0[0]))
+                v_cur = v0_lca
+                if miss0 > max(2_500.0, 0.05 * aim_r):
+                    mu_lca = self.catalogue.bodies[lca_b].gm_m3_s2
+                    r_lca_min = self.catalogue.bodies[lca_b].radius_m * (10.0 if lca_b == "sol" else 1.04)
+                    lam_br = []
+                    for pf in (True, False):
+                        for b_try in solve_lambert_multi_rev(r0_lca, r_aim, dt_rem, mu_lca, prograde=pf, max_revs=0):
+                            if norm(r0_lca) > 0.0 and orbital_elements(r0_lca, b_try.v1_mps, mu_lca).periapsis_m <= r_lca_min:
+                                continue
+                            lam_br.append(b_try)
+                    if not lam_br:
+                        lam_br = solve_lambert_multi_rev(r0_lca, r_aim, dt_rem, mu_lca, prograde=True, max_revs=0)
+                    if lam_br:
+                        v_lam = min(lam_br, key=lambda b: norm(sub(b.v1_mps, v0_lca))).v1_mps
+                        if check_non_relativistic(norm(v_lam)):
+                            v_cur = v_lam
+                    best_v = v_cur
+                    end_c = _prop_end(v_cur)
+                    best_miss = norm(sub(r_aim, end_c[0])) if end_c else math.inf
+                    if end0 is not None and miss0 < best_miss:
+                        best_v, best_miss = v0_lca, miss0
+                    v_cur = best_v
+                    for _ in range(2):
+                        ec = _prop_end(v_cur)
+                        if ec is None:
+                            break
+                        err_vec = sub(r_aim, ec[0])
+                        err_mag = norm(err_vec)
+                        if err_mag <= max(5_000.0, 0.04 * aim_r):
+                            best_v, best_miss = v_cur, err_mag
+                            break
+                        eps_dv = max(0.5, min(250.0, 0.005 * norm(v_cur)))
+                        jac: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(3)]
+                        ok_j = True
+                        for k in range(3):
+                            vp = (
+                                v_cur[0] + (eps_dv if k == 0 else 0.0),
+                                v_cur[1] + (eps_dv if k == 1 else 0.0),
+                                v_cur[2] + (eps_dv if k == 2 else 0.0),
+                            )
+                            ep = _prop_end(vp, jac_eval=True)
+                            if ep is None:
+                                ok_j = False
+                                break
+                            dr = sub(ep[0], ec[0])
+                            jac[0][k] = dr[0] / eps_dv
+                            jac[1][k] = dr[1] / eps_dv
+                            jac[2][k] = dr[2] / eps_dv
+                        if not ok_j:
+                            break
+                        step_dv = self._solve_3x3(jac, [err_vec[0], err_vec[1], err_vec[2]])
+                        if step_dv is None:
+                            break
+                        s_vec = (step_dv[0], step_dv[1], step_dv[2])
+                        s_mag = norm(s_vec)
+                        max_step_dv = max(500.0, 0.15 * norm(v_cur))
+                        if s_mag > max_step_dv:
+                            s_vec = scale(s_vec, max_step_dv / s_mag)
+                        v_next = add(v_cur, s_vec)
+                        en = _prop_end(v_next)
+                        if en is None:
+                            break
+                        m_next = norm(sub(r_aim, en[0]))
+                        if m_next < best_miss:
+                            best_v, best_miss = v_next, m_next
+                            v_cur = v_next
+                        else:
+                            v_half = add(v_cur, scale(s_vec, 0.5))
+                            eh = _prop_end(v_half)
+                            if eh and norm(sub(r_aim, eh[0])) < best_miss:
+                                best_v, best_miss = v_half, norm(sub(r_aim, eh[0]))
+                                v_cur = v_half
+                            else:
+                                break
+                    dv_vec = sub(best_v, v0_lca)
+            dv_mag = norm(dv_vec)
+            stage.params["mcc_solved"] = True
+            stage.params["mcc_dv_mps"] = round(dv_mag, 3)
+            if dv_mag < 0.05 or node.engineering.main_fuel_kg <= float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0)):
+                stage.duration_s = 1.0
+                stage.thrust_n = 0.0
+                mp.progress.stage_elapsed_s = 1.0
+                mp.progress.last_epoch_ns = node.epoch_ns
+                events.append(self._emit(node.ship_id, node.epoch_ns, "mcc_skipped_on_corridor", {"dv_mps": round(dv_mag, 3)}))
+                return {"events": events}
+            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
+            avail_kg = max(0.0, node.engineering.main_fuel_kg - min_res)
+            max_mcc_dv = node.profile.exhaust_velocity_mps * math.log(node.engineering.total_mass_kg / max(1.0, node.engineering.total_mass_kg - avail_kg)) if avail_kg > 0 else 0.0
+            eff_dv = min(dv_mag, max(0.0, max_mcc_dv * 0.65))
+            fuel_m = propellant_required_kg(node.engineering.total_mass_kg, eff_dv, node.profile.isp_s)
+            f_req = max(1.0, float(stage.thrust_n))
+            dur_s = max(1.0, fuel_m / max(1e-9, f_req / node.profile.exhaust_velocity_mps))
+            stage.direction_bci = normalize(dv_vec, fallback=(1.0, 0.0, 0.0))
+            stage.direction_mode = "FIXED"
+            stage.target_dv_mps = eff_dv
+            stage.duration_s = dur_s
+            events.append(self._emit(node.ship_id, node.epoch_ns, "mcc_burn_scheduled", {"dv_mps": round(eff_dv, 2), "duration_s": round(dur_s, 1)}))
+
+        step_cap_ns = min(step_end_ns, node.epoch_ns + max(1, int(round(max(0.0, stage.duration_s - mp.progress.stage_elapsed_s) * NS_PER_SECOND))))
+        b_out = self._execute_finite_burn_chunk(node, mp, stage, step_cap_ns)
+        events.extend(b_out["events"])
+        return {"events": events}
+
+    def _execute_low_thrust_steer_chunk(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        stage: ManoeuvreStage,
+        step_end_ns: int,
+    ) -> dict[str, Any]:
+        events: list[dict[str, Any]] = []
+        lca_b = str(stage.params.get("lca_body_id") or "sol")
+        tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or "mars")
+        t_arr_ns = int(stage.params.get("arrival_epoch_ns", mp.candidate.arrival_epoch_ns))
+        t_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+        mu_lca = self.catalogue.bodies[lca_b].gm_m3_s2
+        r_nav_t = effective_navigation_radius_m(self.catalogue, tgt_b)
+
+        while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
+            self.scheduler.maybe_reparent_node(node)
+            sv_tgt_local = self.catalogue.frames.transform(
+                StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                f"BCI:{tgt_b}",
+            )
+            d_t = norm(sv_tgt_local.position_m)
+            rdot_t = dot(sv_tgt_local.position_m, sv_tgt_local.velocity_mps)
+            rel_v_t = norm(sv_tgt_local.velocity_mps)
+            if d_t <= 0.75 * r_nav_t and rdot_t < 0.0 and (rel_v_t <= 1_100.0 or d_t <= 0.18 * r_nav_t):
+                self.scheduler.reparent_node(node, tgt_b, reason="low_thrust_capture_entry")
+                mp.progress.stage_elapsed_s = stage.duration_s
+                break
+
+            sv_lca = self.catalogue.frames.transform(
+                StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps), t_frame
+            )
+            a_ship_max = max(1e-5, float(stage.thrust_n) / max(1.0, node.engineering.total_mass_kg))
+            t_brake_need_s = rel_v_t / a_ship_max
+            dt_sched = (t_arr_ns - node.epoch_ns) / float(NS_PER_SECOND)
+            dt_rem = max(43_200.0, dt_sched if dt_sched > 86_400.0 else max(43_200.0, d_t / max(450.0, rel_v_t)))
+            t_q_ns = node.epoch_ns + int(round(dt_rem * NS_PER_SECOND))
+            sv_tb, _r_t_b, _v_t_b = self._compute_bplane_aim(
+                lca_b, tgt_b, stage.params.get("dest_station_id"),
+                float(stage.params.get("aim_radius_m", self.catalogue.bodies[tgt_b].radius_m * 2.0)),
+                t_q_ns, sv_lca.velocity_mps,
+            )
+            # Two-phase low-thrust guidance: Lambert intercept + coast in mid-cruise, then ZEM/ZEV braking in final ~110 days
+            coast_instead = False
+            use_zem_zev = (dt_sched <= 110.0 * 86_400.0) or (d_t <= 25.0 * r_nav_t)
+            if use_zem_zev:
+                pr_zem = propagate_universal(sv_lca.position_m, sv_lca.velocity_mps, dt_rem, mu_lca)
+                if pr_zem.ok:
+                    zem = sub(sv_tb, pr_zem.r)
+                    zev = sub(_v_t_b, pr_zem.v)
+                    a_cmd = sub(scale(zem, 6.0 / (dt_rem * dt_rem)), scale(zev, 2.0 / dt_rem))
+                    a_cmd_mag = norm(a_cmd)
+                    stage.direction_bci = normalize(a_cmd, fallback=(1.0, 0.0, 0.0))
+                    stage.direction_mode = "FIXED"
+                    if d_t > 2.5 * r_nav_t and a_cmd_mag < 0.35 * a_ship_max and norm(zem) < 4e8 and norm(zev) < 120.0:
+                        coast_instead = True
+            else:
+                lam = solve_lambert_multi_rev(sv_lca.position_m, sv_tb, dt_rem, mu_lca, prograde=True, max_revs=0)
+                if lam:
+                    v_des = min(lam, key=lambda b: norm(sub(b.v1_mps, sv_lca.velocity_mps))).v1_mps
+                    dv_dir = sub(v_des, sv_lca.velocity_mps)
+                    stage.direction_bci = normalize(dv_dir, fallback=(1.0, 0.0, 0.0))
+                    stage.direction_mode = "FIXED"
+                    coast_instead = norm(dv_dir) < 40.0 and d_t > 4.0 * r_nav_t
+            if coast_instead:
+                c_end = min(step_end_ns, node.epoch_ns + 43_200 * NS_PER_SECOND)
+                dt_c = (c_end - node.epoch_ns) / float(NS_PER_SECOND)
+                self.scheduler._advance_single_node(node, c_end, force_numeric=True)
+                mp.progress.stage_elapsed_s += dt_c
+                mp.progress.last_epoch_ns = node.epoch_ns
+                continue
+            sub_step_lt = 43_200 if d_t > 5.0 * r_nav_t else (14_400 if d_t > r_nav_t else 3_600)
+            if mp.progress.stage_elapsed_s + sub_step_lt >= stage.duration_s - 3600.0 and stage.duration_s < 730.0 * 86_400.0:
+                stage.duration_s = min(730.0 * 86_400.0, mp.progress.stage_elapsed_s + sub_step_lt + 20.0 * 86_400.0)
+            sub_end = min(step_end_ns, node.epoch_ns + sub_step_lt * NS_PER_SECOND)
+            b_out = self._execute_finite_burn_chunk(node, mp, stage, sub_end)
+            events.extend(b_out["events"])
+        return {"events": events}
+
+    def _execute_dynamic_capture_chunk(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        stage: ManoeuvreStage,
+        step_end_ns: int,
+    ) -> dict[str, Any]:
+        events: list[dict[str, Any]] = []
+        tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or node.primary_body_id)
+        dst_st = stage.params.get("dest_station_id")
+        arr_mode = str(stage.params.get("arrival_mode", mp.candidate.arrival_mode)).upper()
+        body = self.catalogue.bodies[tgt_b]
+        mu = body.gm_m3_s2
+        r_tgt = max(body.radius_m * 1.25, float(stage.params.get("target_orbit_radius_m", body.radius_m * 1.5)))
+        r_nav = effective_navigation_radius_m(self.catalogue, tgt_b)
+
+        while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
+            t_cur = node.epoch_ns
+            if node.primary_body_id != tgt_b:
+                sv_chk = self.catalogue.frames.transform(
+                    StateVector(node.frame_id, t_cur, node.position_m, node.velocity_mps),
+                    f"BCI:{tgt_b}",
+                )
+                if norm(sv_chk.position_m) <= 1.25 * r_nav:
+                    rep = self.scheduler.reparent_node(node, tgt_b, reason="dynamic_capture_reparent")
+                    if rep:
+                        events.append(self._emit(node.ship_id, t_cur, "primary_body_changed", rep))
+                r_vec, v_vec = sv_chk.position_m, sv_chk.velocity_mps
+            else:
+                r_vec, v_vec = node.position_m, node.velocity_mps
+
+            r_mag = max(body.radius_m * 0.5, norm(r_vec))
+            r_hat = normalize(r_vec, fallback=(1.0, 0.0, 0.0))
+            if dst_st and dst_st in self.catalogue.stations and self.catalogue.stations[dst_st].parent_body_id == tgt_b:
+                sv_st = self.catalogue.station_state_bci(dst_st, t_cur)
+                h_des = normalize(cross(sv_st.position_m, sv_st.velocity_mps), fallback=(0.0, 0.0, 1.0))
+            else:
+                h_des = normalize(cross(r_vec, v_vec), fallback=(0.0, 0.0, 1.0))
+            t_hat = normalize(cross(h_des, r_hat), fallback=normalize(v_vec, fallback=(0.0, 1.0, 0.0)))
+            v_circ = math.sqrt(mu / r_mag)
+            el = orbital_elements(r_vec, v_vec, mu)
+            rdot_loc = dot(v_vec, r_hat)
+
+            is_elec = node.profile.family == "ELECTRIC"
+            if el.specific_energy_j_kg >= 0.0 or el.eccentricity > 0.45:
+                v_rad_lift = (0.28 * v_circ) if r_mag < r_tgt * 1.05 else 0.0
+            elif is_elec and abs(r_mag - r_tgt) > 0.18 * r_tgt:
+                # Continuous low-thrust spiral down/up to target station orbit without Impulsive Lambert hop
+                v_rad_lift = 0.0
+            elif (not is_elec) and (arr_mode in ("RENDEZVOUS", "DOCK") and bool(dst_st)) and abs(r_mag - r_tgt) > 0.30 * r_tgt:
+                # Circularize cleanly at current apo/peri radius and let Lambert rendezvous bridge to target orbit
+                v_rad_lift = 0.0
+            else:
+                tau_r = max(120.0, r_mag / max(50.0, v_circ))
+                v_rad_lift = clamp((r_tgt - r_mag) / tau_r, -0.08 * v_circ, 0.08 * v_circ)
+            if is_elec and el.specific_energy_j_kg < 0.0 and abs(r_mag - r_tgt) > 0.18 * r_tgt:
+                # Smooth continuous blend with no discontinuous e threshold (avoids bang-bang oscillation).
+                orbit_cap_rad = 0.72 * r_nav if arr_mode == "ORBIT" else 1.18 * r_tgt
+                if r_mag > orbit_cap_rad:
+                    e_blend = clamp((0.85 - el.eccentricity) / 0.25, 0.0, 1.0)
+                    r_blend = clamp((r_mag - orbit_cap_rad) / max(1.0, 0.20 * orbit_cap_rad), 0.0, 1.0)
+                    sp_w = e_blend * r_blend
+                    inward_frac = 0.45 if r_mag > 12.0 * r_tgt else 0.28
+                    t_mult = 1.0 - 0.10 * sp_w
+                    v_rad_lift = (-inward_frac * v_circ * sp_w) + ((1.0 - sp_w) * v_rad_lift)
+                elif arr_mode == "ORBIT":
+                    t_mult = 1.0
+                    v_rad_lift = 0.0
+                else:
+                    t_mult = 1.08
+                    v_rad_lift = 0.18 * v_circ
+            else:
+                t_mult = 1.0
+            if (el.regime != "RADIAL" and el.periapsis_m < body.radius_m * 1.32) or (r_mag < body.radius_m * 1.50 and rdot_loc < 0.0):
+                t_mult = max(t_mult, 1.0)
+                v_rad_lift = max(v_rad_lift, max(0.0, -rdot_loc) * 1.15 + 0.55 * v_circ)
+            v_des = add(scale(t_hat, v_circ * t_mult), scale(r_hat, v_rad_lift))
+            dv_vec = sub(v_des, v_vec)
+            dv_mag = norm(dv_vec)
+
+            bound_ok = (
+                node.primary_body_id == tgt_b
+                and r_mag <= 0.95 * r_nav
+                and el.regime in ("CIRCULAR", "ELLIPTIC")
+                and el.eccentricity <= 0.14
+                and el.periapsis_m > body.radius_m * 1.10
+            )
+            tol_dv = max(4.0, 0.012 * v_circ) if arr_mode in ("RENDEZVOUS", "DOCK") else max(2.5, 0.008 * v_circ)
+            circular_handoff = (
+                (not is_elec)
+                and bound_ok
+                and (arr_mode in ("RENDEZVOUS", "DOCK") and bool(dst_st))
+                and el.eccentricity <= 0.10
+                and abs(r_mag - r_tgt) > 0.25 * r_tgt
+            )
+            if circular_handoff or (bound_ok and (dv_mag <= tol_dv or (abs(r_mag - r_tgt) / max(1.0, r_tgt) <= 0.18 and dv_mag <= tol_dv * 2.0))):
+                events.append(self._emit(node.ship_id, t_cur, "orbit_captured", {
+                    "body_id": tgt_b, "radius_m": round(r_mag, 1), "eccentricity": round(el.eccentricity, 5),
+                }))
+                mp.progress.stage_elapsed_s = stage.duration_s
+                break
+            if is_elec and mp.progress.stage_elapsed_s + 3_600.0 >= stage.duration_s and stage.duration_s < 180.0 * 86_400.0:
+                stage.duration_s = min(180.0 * 86_400.0, stage.duration_s + 30.0 * 86_400.0)
+
+            t_orb_s = 2.0 * math.pi * math.sqrt((r_mag ** 3) / max(1.0, mu))
+            if node.profile.family == "ELECTRIC":
+                sub_s = min(3600.0, max(30.0, 0.20 * t_orb_s))
+            else:
+                sub_cap = 900.0 if r_mag > 4.0 * body.radius_m else (180.0 if dv_mag > tol_dv * 4.0 else 30.0)
+                sub_s = min(sub_cap, max(5.0, 0.03 * t_orb_s))
+            t_nxt = min(step_end_ns, t_cur + max(1, int(round(sub_s * NS_PER_SECOND))))
+            dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
+            if dt_s <= 0.0:
+                break
+
+            m0 = node.engineering.total_mass_kg
+            f_req = min(float(stage.thrust_n), (dv_mag / max(dt_s, 1.0)) * m0)
+            u_dir = normalize(dv_vec, fallback=scale(normalize(v_vec), -1.0))
+
+            eng_out = advance_engineering_interval(
+                node.engineering, dt_s, requested_thrust_n=f_req, profile=node.profile, external_heat_w=node.external_heat_w
+            )
+            f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+            mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
+
+            def _cap_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                ag = multi_body_accel_bci(r, node.primary_body_id, t_cur + int(round(t * NS_PER_SECOND)), self.catalogue)
+                if f_eff <= 0.0:
+                    return ag
+                return add(ag, scale(u_dir, f_eff / max(1.0, m0 - mdot * t)))
+
+            if node.profile.family == "ELECTRIC":
+                rk = propagate_numeric_adaptive(node.position_m, node.velocity_mps, 0.0, dt_s, _cap_acc, rtol=1e-6, atol_pos=1.0, atol_vel=1e-3)
+            else:
+                rk = propagate_numeric_adaptive(node.position_m, node.velocity_mps, 0.0, dt_s, _cap_acc, rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7)
+            if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = f"capture_prop_error:{rk.reason}"
+                break
+
+            node.position_m = rk.r
+            node.velocity_mps = rk.v
+            node.q_wxyz = _direction_to_quat(u_dir)
+            node.epoch_ns = t_nxt
+            node.fidelity = "POWERED"
+            mp.progress.stage_elapsed_s += dt_s
+            mp.progress.last_epoch_ns = t_nxt
+            mp.progress.delivered_impulse_n_s += eng_out.delivered_impulse_n_s
+            mp.progress.consumed_propellant_kg += eng_out.consumed_main_fuel_kg
+            self.scheduler._apply_eng_events(node, t_nxt, eng_out.events)
+            for ev in eng_out.events:
+                events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
+            if node.engineering.destroyed:
+                node.fidelity = "DESTROYED"
+                mp.status = "FAILED"
+                mp.progress.phase = "FAILED"
+                break
+            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
+            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
+            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = "thermal_limit_reached"
+                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
+                break
+            if node.engineering.main_fuel_kg <= min_res:
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = "reserve_limit_reached"
+                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+                break
+            if mp.progress.stage_elapsed_s >= stage.duration_s - 1e-6 and mp.status == "EXECUTING":
+                if stage.duration_s < 86_400.0 * 14.0:
+                    stage.duration_s += max(120.0, sub_s * 20.0)
+        return {"events": events}
+
+    def _execute_interplanetary_rendezvous_chunk(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        stage: ManoeuvreStage,
+        step_end_ns: int,
+        *,
+        stop_at_orbit: bool = False,
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Bridge from interplanetary capture orbit (incl. moon hops & phasing transfers) into orbit or terminal docking."""
+        events: list[dict[str, Any]] = []
+        st_id = str(stage.target_station_id or "")
+        b_id = str(stage.target_berth_id or "")
+        st_dest = self.catalogue.stations.get(st_id)
+        dst_body = str(stage.params.get("target_body_id") or (st_dest.parent_body_id if st_dest is not None else node.primary_body_id))
+
+        while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
+            hop = str(stage.params.get("hop_state", ""))
+
+            if node.primary_body_id != dst_body and hop != "terminal":
+                parent_planet = self.catalogue.bodies[dst_body].parent_id or "sol"
+                if node.primary_body_id == parent_planet:
+                    if not hop or hop == "plan_hop":
+                        mu_p = self.catalogue.bodies[parent_planet].gm_m3_s2
+                        moon_r = self.catalogue.bodies[dst_body].elements.a_m if self.catalogue.bodies[dst_body].elements else 4e8
+                        ship_r = max(1e5, norm(node.position_m))
+                        t_hop_s = max(1800.0, math.pi * math.sqrt(((0.5 * (ship_r + moon_r)) ** 3) / max(1.0, mu_p)))
+                        best_br = None
+                        best_dv = math.inf
+                        for mul in (0.6, 0.85, 1.0, 1.25):
+                            dt_h = t_hop_s * mul
+                            m_rv = self.catalogue.body_state_parent_bci(dst_body, node.epoch_ns + int(round(dt_h * NS_PER_SECOND)))
+                            for pf_h in (True, False):
+                                sol = solve_lambert_universal(node.position_m, m_rv[0], dt_h, mu_p, prograde=pf_h)
+                                if sol.ok:
+                                    el_h = orbital_elements(node.position_m, sol.v1_mps, mu_p)
+                                    if el_h.regime != "RADIAL" and el_h.periapsis_m <= self.catalogue.bodies[parent_planet].radius_m * 1.10:
+                                        continue
+                                    dv_h = norm(sub(sol.v1_mps, node.velocity_mps))
+                                    if dv_h < best_dv:
+                                        best_dv = dv_h
+                                        best_br = (dt_h, sol.v1_mps)
+                        if best_br is not None:
+                            dt_h, v1_h = best_br
+                            dv_vec = sub(v1_h, node.velocity_mps)
+                            dv_mag = norm(dv_vec)
+                            stage.params["hop_state"] = "coast_to_moon"
+                            stage.params["hop_arr_ns"] = str(node.epoch_ns + int(round(dt_h * NS_PER_SECOND)))
+                            fuel_h = propellant_required_kg(node.engineering.total_mass_kg, dv_mag, node.profile.isp_s)
+                            dur_h = max(1.0, fuel_h / max(1e-9, max(1.0, float(stage.thrust_n)) / node.profile.exhaust_velocity_mps))
+                            if stop_at_orbit:
+                                stage.duration_s = min(30.0 * 86_400.0, max(stage.duration_s, mp.progress.stage_elapsed_s + dur_h + dt_h + 43_200.0))
+                            tmp_stage = ManoeuvreStage(
+                                sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_hop", kind="BURN",
+                                earliest_ns=node.epoch_ns, latest_ns=node.epoch_ns + int(round(dur_h * NS_PER_SECOND)),
+                                duration_s=dur_h, thrust_n=stage.thrust_n,
+                                direction_bci=normalize(dv_vec, fallback=(1.0, 0.0, 0.0)), direction_mode="FIXED",
+                            )
+                            b_res = self._execute_finite_burn_chunk(node, mp, tmp_stage, min(step_end_ns, tmp_stage.latest_ns))
+                            events.extend(b_res["events"])
+                            continue
+                    elif hop == "coast_to_moon":
+                        r_nav_m = effective_navigation_radius_m(self.catalogue, dst_body)
+                        sv_m = self.catalogue.frames.transform(
+                            StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                            f"BCI:{dst_body}",
+                        )
+                        if norm(sv_m.position_m) <= r_nav_m * 0.92:
+                            self.scheduler.reparent_node(node, dst_body, reason="moon_hop_hill_entry")
+                            stage.params["hop_state"] = "capture_moon"
+                            continue
+                        sub_end = min(step_end_ns, node.epoch_ns + 1800 * NS_PER_SECOND)
+                        dt_sub = (sub_end - node.epoch_ns) / float(NS_PER_SECOND)
+                        self.scheduler._advance_single_node(node, sub_end)
+                        mp.progress.stage_elapsed_s += dt_sub
+                        mp.progress.last_epoch_ns = node.epoch_ns
+                        sv_m2 = self.catalogue.frames.transform(
+                            StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                            f"BCI:{dst_body}",
+                        )
+                        if norm(sv_m2.position_m) <= r_nav_m * 0.92:
+                            self.scheduler.reparent_node(node, dst_body, reason="moon_hop_hill_entry")
+                            stage.params["hop_state"] = "capture_moon"
+                        elif stop_at_orbit:
+                            # If overshot coast window without Hill entry, re-solve moon hop leg cleanly
+                            hop_arr_ns = int(stage.params.get("hop_arr_ns") or 0)
+                            if hop_arr_ns and node.epoch_ns >= hop_arr_ns + 7200 * NS_PER_SECOND:
+                                stage.params["hop_state"] = "plan_hop"
+                            elif mp.progress.stage_elapsed_s >= stage.duration_s - 3600.0 and stage.duration_s < 30.0 * 86_400.0:
+                                stage.duration_s = min(30.0 * 86_400.0, stage.duration_s + 86_400.0)
+                        continue
+                self.scheduler.reparent_node(node, dst_body, reason="rendezvous_frame_switch")
+                stage.params["hop_state"] = "capture_moon"
+                continue
+
+            if hop == "capture_moon":
+                r_orb_tgt = float(
+                    stage.params.get(
+                        "target_orbit_radius_m",
+                        st_dest.elements.a_m if st_dest is not None else self.catalogue.bodies[dst_body].radius_m * 1.5,
+                    )
+                )
+                cap_st = ManoeuvreStage(
+                    sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_mcap", kind="INSERT",
+                    earliest_ns=node.epoch_ns, latest_ns=node.epoch_ns + 7200 * NS_PER_SECOND,
+                    duration_s=7200.0, thrust_n=stage.thrust_n,
+                    params={
+                        "mode": "dynamic_capture", "target_body_id": dst_body,
+                        "dest_station_id": st_id or None, "target_orbit_radius_m": r_orb_tgt,
+                        "arrival_mode": "ORBIT" if stop_at_orbit else "RENDEZVOUS",
+                    },
+                )
+                cap_res = self._execute_dynamic_capture_chunk(node, mp, cap_st, step_end_ns)
+                events.extend(cap_res["events"])
+                mu_m = self.catalogue.bodies[dst_body].gm_m3_s2
+                el_m = orbital_elements(node.position_m, node.velocity_mps, mu_m)
+                if el_m.regime in ("CIRCULAR", "ELLIPTIC") and el_m.eccentricity <= 0.14:
+                    if stop_at_orbit or st_dest is None:
+                        return True, events
+                    stage.params["hop_state"] = "local_phase"
+                elif stop_at_orbit and mp.progress.stage_elapsed_s >= stage.duration_s - 1800.0 and stage.duration_s < 30.0 * 86_400.0:
+                    stage.duration_s = min(30.0 * 86_400.0, stage.duration_s + 14_400.0)
+                continue
+
+            if stop_at_orbit or st_dest is None:
+                mu_d = self.catalogue.bodies[dst_body].gm_m3_s2
+                if node.primary_body_id == dst_body:
+                    el_d = orbital_elements(node.position_m, node.velocity_mps, mu_d)
+                    if el_d.regime in ("CIRCULAR", "ELLIPTIC") and el_d.eccentricity <= 0.14:
+                        return True, events
+                    stage.params["hop_state"] = "capture_moon"
+                    continue
+                stage.params["hop_state"] = "plan_hop"
+                continue
+
+            ps = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
+            dist_p = norm(sub(node.position_m, ps.position_m))
+            vrel_p = norm(sub(node.velocity_mps, ps.velocity_mps))
+            if ((dist_p <= 12_000.0 and vrel_p <= 60.0) or dist_p <= 2_500.0) and dist_p <= 25_000.0:
+                stage.params["hop_state"] = "terminal"
+                return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+            if hop == "terminal" and dist_p <= 25_000.0:
+                return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+
+            phase_leg = stage.params.get("phase_leg")
+            if not isinstance(phase_leg, dict):
+                mu_loc = self.catalogue.bodies[dst_body].gm_m3_s2
+                r_orb = self.catalogue.bodies[dst_body].radius_m
+                r_ship_cur = max(r_orb, norm(node.position_m))
+                a_trans = 0.5 * (r_ship_cur + st_dest.elements.a_m)
+                t_hoh_loc = math.pi * math.sqrt((a_trans ** 3) / max(1.0, mu_loc))
+                best_sol = None
+                cand_tofs = [max(300.0, t_hoh_loc * (0.25 + 0.12 * k)) for k in range(1, 14)]
+                if dist_p < 0.35 * st_dest.elements.a_m and dist_p < 500_000.0:
+                    cand_tofs = [min(max(240.0, dist_p / s), max(360.0, t_hoh_loc * 0.6)) for s in (120.0, 220.0, 380.0, 650.0)] + [max(180.0, t_hoh_loc * f) for f in (0.04, 0.08, 0.15, 0.25)]
+                for tof_loc in cand_tofs:
+                    t_arr_l = node.epoch_ns + int(round(tof_loc * NS_PER_SECOND))
+                    if t_arr_l >= self.catalogue.validity_end_ns:
+                        continue
+                    ps_a = self.catalogue.port_state_bci(st_id, b_id, t_arr_l)
+                    for prog_flag in (True, False):
+                        sol_l = solve_lambert_universal(node.position_m, ps_a.position_m, tof_loc, mu_loc, prograde=prog_flag)
+                        if not sol_l.ok:
+                            continue
+                        el_l = orbital_elements(node.position_m, sol_l.v1_mps, mu_loc)
+                        if el_l.periapsis_m <= r_orb * 1.04:
+                            continue
+                        dv_tot_l = norm(sub(sol_l.v1_mps, node.velocity_mps)) + norm(sub(ps_a.velocity_mps, sol_l.v2_mps))
+                        if best_sol is None or dv_tot_l < best_sol[0]:
+                            best_sol = (dv_tot_l, tof_loc, t_arr_l, sol_l.v1_mps, ps_a.velocity_mps, sol_l.v2_mps, prog_flag)
+                if best_sol is not None:
+                    _, tof_loc_b, t_arr_l, v1_l, _vp_a, _v2_l, prog_use = best_sol
+                    dv1_l = sub(v1_l, node.velocity_mps)
+                    dv1_mag = norm(dv1_l)
+                    f_l = max(1.0, float(stage.thrust_n))
+                    fuel1 = propellant_required_kg(node.engineering.total_mass_kg, dv1_mag, node.profile.isp_s)
+                    dur1 = max(1.0, fuel1 / max(1e-9, f_l / node.profile.exhaust_velocity_mps))
+                    stage.duration_s = max(stage.duration_s, dur1 + tof_loc_b + 7200.0)
+                    stage.params["phase_leg"] = {
+                        "state": "burn1",
+                        "burn1_end_ns": str(node.epoch_ns + int(round(dur1 * NS_PER_SECOND))),
+                        "coast_end_ns": str(t_arr_l),
+                        "target_v1": [round(x, 6) for x in v1_l],
+                        "dir1": [round(x, 8) for x in normalize(dv1_l, fallback=(1.0, 0.0, 0.0))],
+                        "prograde": bool(prog_use),
+                        "corr_count": 0,
+                        "hops": int(stage.params.get("phase_hops", 0)) + 1,
+                    }
+                    stage.params["phase_hops"] = int(stage.params.get("phase_hops", 0)) + 1
+                else:
+                    stage.params["hop_state"] = "terminal"
+                    return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+
+            leg = stage.params["phase_leg"]
+            l_st = str(leg["state"])
+            if l_st == "burn1":
+                b1_end = int(leg["burn1_end_ns"])
+                if node.epoch_ns < b1_end:
+                    # Closed-loop burn toward target departure velocity
+                    v1_tgt = tuple(float(x) for x in (leg.get("target_v1") or [0.0, 0.0, 0.0]))
+                    dv_rem_v = sub(v1_tgt, node.velocity_mps)
+                    if leg.get("target_v1") and norm(dv_rem_v) <= max(2.0, 0.015 * norm(v1_tgt)):
+                        leg["state"] = "coast"
+                        continue
+                    dir_b = normalize(dv_rem_v, fallback=tuple(float(x) for x in leg["dir1"])) if leg.get("target_v1") else tuple(float(x) for x in leg["dir1"])
+                    rem_b = max(1.0, norm(dv_rem_v) * node.engineering.total_mass_kg / max(1.0, float(stage.thrust_n)))
+                    b1_cap = min(step_end_ns, node.epoch_ns + max(1, int(round(min(rem_b, 300.0) * NS_PER_SECOND))))
+                    tmp_b = ManoeuvreStage(
+                        sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_p1", kind="BURN",
+                        earliest_ns=node.epoch_ns, latest_ns=b1_cap,
+                        duration_s=max(1.0, (b1_cap - node.epoch_ns) / float(NS_PER_SECOND)),
+                        thrust_n=stage.thrust_n,
+                        direction_bci=dir_b,
+                        direction_mode="FIXED",
+                    )
+                    res_p1 = self._execute_finite_burn_chunk(node, mp, tmp_b, b1_cap)
+                    events.extend(res_p1["events"])
+                if node.epoch_ns >= b1_end:
+                    leg["state"] = "coast"
+            elif l_st == "coast":
+                c_end = int(leg["coast_end_ns"])
+                if node.epoch_ns < c_end:
+                    # Two-stage closed-loop Lambert verniers along coast (mid-leg & final approach)
+                    rem_s = (c_end - node.epoch_ns) / float(NS_PER_SECOND)
+                    total_c = max(200.0, (c_end - int(leg["burn1_end_ns"])) / float(NS_PER_SECOND))
+                    cc = int(leg.get("corr_count", 0))
+                    want_corr = (
+                        (cc == 0 and 120.0 < rem_s <= 0.68 * total_c)
+                        or (cc == 1 and 90.0 < rem_s <= min(3_600.0, 0.30 * total_c))
+                        or (cc == 2 and 45.0 < rem_s <= min(900.0, 0.14 * total_c))
+                        or (cc == 3 and 30.0 < rem_s <= 240.0)
+                    )
+                    if want_corr:
+                        mu_loc = self.catalogue.bodies[dst_body].gm_m3_s2
+                        ps_arr = self.catalogue.port_state_bci(st_id, b_id, c_end)
+                        r_orb_c = self.catalogue.bodies[dst_body].radius_m
+                        sol_c = None
+                        best_cdv = math.inf
+                        for pf in (bool(leg.get("prograde", True)), not bool(leg.get("prograde", True))):
+                            sc_try = solve_lambert_universal(node.position_m, ps_arr.position_m, rem_s, mu_loc, prograde=pf)
+                            if not sc_try.ok:
+                                continue
+                            el_c = orbital_elements(node.position_m, sc_try.v1_mps, mu_loc)
+                            if el_c.regime != "RADIAL" and el_c.periapsis_m <= r_orb_c * 1.03:
+                                continue
+                            dv_t = norm(sub(sc_try.v1_mps, node.velocity_mps))
+                            if dv_t < best_cdv:
+                                best_cdv = dv_t
+                                sol_c = sc_try
+                        if sol_c is not None and 1.0 < best_cdv < 2500.0:
+                            dv_corr = sub(sol_c.v1_mps, node.velocity_mps)
+                            dv_cm = best_cdv
+                            f_c = max(1.0, float(stage.thrust_n))
+                            fuel_c = propellant_required_kg(node.engineering.total_mass_kg, dv_cm, node.profile.isp_s)
+                            dur_c = max(1.0, min(rem_s * 0.25, fuel_c / max(1e-9, f_c / node.profile.exhaust_velocity_mps)))
+                            c_b_end = min(step_end_ns, node.epoch_ns + max(1, int(round(dur_c * NS_PER_SECOND))))
+                            tmp_c = ManoeuvreStage(
+                                sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_pc", kind="BURN",
+                                earliest_ns=node.epoch_ns, latest_ns=c_b_end,
+                                duration_s=max(1.0, (c_b_end - node.epoch_ns) / float(NS_PER_SECOND)),
+                                thrust_n=stage.thrust_n,
+                                direction_bci=normalize(dv_corr, fallback=(1.0, 0.0, 0.0)),
+                                direction_mode="FIXED",
+                            )
+                            res_pc = self._execute_finite_burn_chunk(node, mp, tmp_c, c_b_end)
+                            events.extend(res_pc["events"])
+                        leg["corr_count"] = cc + 1
+                        continue
+                    nxt_c = min(step_end_ns, c_end)
+                    if cc == 0 and total_c > 300.0:
+                        t_gate1 = c_end - int(round(0.62 * total_c * NS_PER_SECOND))
+                        if t_gate1 > node.epoch_ns:
+                            nxt_c = min(nxt_c, t_gate1)
+                    elif cc == 1 and total_c > 300.0:
+                        t_gate2 = c_end - int(round(min(3_200.0, 0.26 * total_c) * NS_PER_SECOND))
+                        if t_gate2 > node.epoch_ns:
+                            nxt_c = min(nxt_c, t_gate2)
+                    elif cc == 2 and total_c > 240.0:
+                        t_gate3 = c_end - int(round(min(720.0, 0.11 * total_c) * NS_PER_SECOND))
+                        if t_gate3 > node.epoch_ns:
+                            nxt_c = min(nxt_c, t_gate3)
+                    elif cc == 3 and total_c > 180.0:
+                        t_gate4 = c_end - int(round(180.0 * NS_PER_SECOND))
+                        if t_gate4 > node.epoch_ns:
+                            nxt_c = min(nxt_c, t_gate4)
+                    dt_c = (nxt_c - node.epoch_ns) / float(NS_PER_SECOND)
+                    self.scheduler._advance_single_node(node, nxt_c)
+                    mp.progress.stage_elapsed_s += dt_c
+                    mp.progress.last_epoch_ns = node.epoch_ns
+                ps_c = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
+                d_cur = norm(sub(node.position_m, ps_c.position_m))
+                if node.epoch_ns >= c_end or d_cur <= 3_500.0:
+                    if d_cur > 15_000.0 and int(leg.get("hops", 1)) < 6:
+                        stage.params.pop("phase_leg", None)
+                        continue
+                    leg["state"] = "brake"
+            elif l_st == "brake":
+                ps_b = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
+                d_br = norm(sub(node.position_m, ps_b.position_m))
+                dv_match = sub(ps_b.velocity_mps, node.velocity_mps)
+                dvm = norm(dv_match)
+                if dvm <= 25.0:
+                    if d_br <= 25_000.0:
+                        stage.params["hop_state"] = "terminal"
+                        stage.params.pop("phase_leg", None)
+                        return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+                    if int(leg.get("hops", 1)) >= 8:
+                        mp.status = "HOLDING"
+                        mp.progress.phase = "HOLDING"
+                        mp.progress.suspended_reason = "rendezvous_corridor_missed"
+                        break
+                    stage.params.pop("phase_leg", None)
+                    continue
+                f_br = max(1.0, float(stage.thrust_n))
+                dt_br = min(30.0, max(1.0, dvm * node.engineering.total_mass_kg / f_br))
+                br_end = min(step_end_ns, node.epoch_ns + max(1, int(round(dt_br * NS_PER_SECOND))))
+                tmp_br = ManoeuvreStage(
+                    sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_p2", kind="BURN",
+                    earliest_ns=node.epoch_ns, latest_ns=br_end,
+                    duration_s=max(1.0, (br_end - node.epoch_ns) / float(NS_PER_SECOND)),
+                    thrust_n=stage.thrust_n,
+                    direction_bci=normalize(dv_match, fallback=(1.0, 0.0, 0.0)),
+                    direction_mode="FIXED",
+                )
+                res_br = self._execute_finite_burn_chunk(node, mp, tmp_br, br_end)
+                events.extend(res_br["events"])
+            else:
+                stage.params["hop_state"] = "terminal"
+                return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
+
+        if stop_at_orbit or st_dest is None:
+            el_fin = orbital_elements(node.position_m, node.velocity_mps, self.catalogue.bodies[dst_body].gm_m3_s2)
+            return (not node.engineering.destroyed) and node.primary_body_id == dst_body and el_fin.regime in ("CIRCULAR", "ELLIPTIC") and el_fin.eccentricity <= 0.14, events
+        ps_end = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
+        arrived = (not node.engineering.destroyed) and self._rendezvous_ready(node, ps_end, next(p for p in st_dest.ports if p.berth_id == b_id))
+        return arrived, events
+
     def return_after_absence_summary(self, ship_id: str, since_epoch_ns: int = 0) -> dict[str, Any]:
         """Build the committed Return-After-Absence Bridge Summary for reconnecting crew."""
         node = self.scheduler.nodes.get(str(ship_id))
@@ -1226,8 +2382,12 @@ class AutonomyController:
                 "ports": ports_pos,
             }
         snap["station_poses"] = station_poses
+        if self.comms_handler is not None and hasattr(self.comms_handler, "summary_for_ship"):
+            dest_hint = ap.candidate.dest_station_id if ap is not None else None
+            snap["comms_summary"] = self.comms_handler.summary_for_ship(ship_id, dest_id=dest_hint)
 
     def export_state(self) -> dict[str, Any]:
+        self.flush_dirty_plans()
         return {
             "universe_id": self.universe_id,
             "event_seq": self._event_seq,
@@ -1244,6 +2404,15 @@ class AutonomyController:
                     "primary_body_id": mp.candidate.primary_body_id,
                     "dest_station_id": mp.candidate.dest_station_id,
                     "dest_berth_id": mp.candidate.dest_berth_id,
+                    "dest_body_id": mp.candidate.dest_body_id,
+                    "arrival_mode": mp.candidate.arrival_mode,
+                    "transfer_kind": mp.candidate.transfer_kind,
+                    "trajectory_frame": mp.candidate.trajectory_frame,
+                    "n_revs": mp.candidate.n_revs,
+                    "depart_window_wait_s": mp.candidate.depart_window_wait_s,
+                    "alternate_stations": list(mp.candidate.alternate_stations),
+                    "drive_profile_id": mp.candidate.drive_profile_id,
+                    "light_delay_s": mp.candidate.light_delay_s,
                     "depart_epoch_ns": mp.candidate.depart_epoch_ns,
                     "arrival_epoch_ns": mp.candidate.arrival_epoch_ns,
                     "valid_until_ns": mp.candidate.valid_until_ns,
@@ -1273,6 +2442,8 @@ class AutonomyController:
         from .propulsion import get_propulsion_profile
 
         self._event_seq = int(saved.get("event_seq", 0))
+        self._persisted_manoeuvre_keys.clear()
+        self._dirty_plan_ids.clear()
         self.events = [dict(e) for e in saved.get("events", ())]
         self.standing_orders = dict(saved.get("standing_orders", {}))
         self.scheduler._active_collisions = {
@@ -1321,6 +2492,7 @@ class AutonomyController:
                     target_station_id=sd.get("target_station_id"),
                     target_berth_id=sd.get("target_berth_id"),
                     notes=str(sd.get("notes", "")),
+                    params=dict(sd.get("params", {})),
                 )
                 for sd in pd["stages"]
             ]
@@ -1342,6 +2514,15 @@ class AutonomyController:
                 trajectory_samples=list(pd.get("trajectory_samples", ())),
                 candidate_hash=str(pd["candidate_hash"]),
                 warnings=list(pd.get("warnings", ())),
+                dest_body_id=pd.get("dest_body_id"),
+                arrival_mode=str(pd.get("arrival_mode", "DOCK")),
+                transfer_kind=str(pd.get("transfer_kind", "INTRA_SOI")),
+                trajectory_frame=pd.get("trajectory_frame"),
+                n_revs=int(pd.get("n_revs", 0)),
+                depart_window_wait_s=float(pd.get("depart_window_wait_s", 0.0)),
+                alternate_stations=list(pd.get("alternate_stations", ())),
+                drive_profile_id=str(pd.get("drive_profile_id", "")),
+                light_delay_s=float(pd.get("light_delay_s", 0.0)),
             )
             mp = ManagedFlightPlan(
                 candidate=cand,
@@ -1395,90 +2576,123 @@ class AutonomyController:
                 self.store.conn.execute("ROLLBACK")
                 raise
 
+    def flush_dirty_plans(self) -> None:
+        if not self._dirty_plan_ids:
+            return
+        dirty = [self.plans[pid] for pid in sorted(self._dirty_plan_ids) if pid in self.plans]
+        self._dirty_plan_ids.clear()
+        self._persist_plans(dirty)
+        self._last_plan_flush_wall_s = time.monotonic()
+
     def _persist_plan(self, mp: ManagedFlightPlan) -> None:
         """Persist plan & progress into SQLite when bound to a UniverseStore (best-effort if ship exists)."""
-        if self.store is None:
+        self._dirty_plan_ids.discard(mp.candidate.plan_id)
+        self._persist_plans([mp])
+
+    def _persist_plans(self, mps: list[ManagedFlightPlan]) -> None:
+        """Persist one or more flight plans & progress rows into SQLite in a single transaction."""
+        if self.store is None or not mps:
             return
-        row = self.store.conn.execute(
-            "SELECT 1 FROM ships WHERE universe_id=? AND ship_id=?",
-            (self.universe_id, mp.candidate.ship_id),
-        ).fetchone()
-        if row is None:
+        valid_mps: list[ManagedFlightPlan] = []
+        ship_cache: dict[str, bool] = {}
+        for mp in mps:
+            sid = mp.candidate.ship_id
+            ok_ship = ship_cache.get(sid)
+            if ok_ship is None:
+                row = self.store.conn.execute(
+                    "SELECT 1 FROM ships WHERE universe_id=? AND ship_id=?",
+                    (self.universe_id, sid),
+                ).fetchone()
+                ok_ship = row is not None
+                ship_cache[sid] = ok_ship
+            if ok_ship:
+                valid_mps.append(mp)
+        if not valid_mps:
             return
         self.store.conn.execute("BEGIN IMMEDIATE")
+        newly_persisted_keys: list[tuple[str, int]] = []
         try:
-            if mp.status in ACTIVE_PLAN_STATUSES:
+            for mp in valid_mps:
+                if mp.status in ACTIVE_PLAN_STATUSES:
+                    self.store.conn.execute(
+                        """
+                        UPDATE flight_plans
+                        SET status='SUPERSEDED'
+                        WHERE universe_id=? AND ship_id=? AND plan_id!=?
+                          AND status IN('APPROVED','QUEUED','EXECUTING','HOLDING')
+                        """,
+                        (self.universe_id, mp.candidate.ship_id, mp.candidate.plan_id),
+                    )
+                req_json = getattr(mp, "_cached_req_json", None)
+                if req_json is None:
+                    req_json = json.dumps(mp.candidate.summary_dict(), sort_keys=True)
+                    setattr(mp, "_cached_req_json", req_json)
                 self.store.conn.execute(
                     """
-                    UPDATE flight_plans
-                    SET status='SUPERSEDED'
-                    WHERE universe_id=? AND ship_id=? AND plan_id!=?
-                      AND status IN('APPROVED','QUEUED','EXECUTING','HOLDING')
-                    """,
-                    (self.universe_id, mp.candidate.ship_id, mp.candidate.plan_id),
-                )
-            self.store.conn.execute(
-                """
-                INSERT INTO flight_plans(
-                  universe_id, plan_id, revision, ship_id, candidate_hash, status,
-                  approved_by, approved_ns, validity_ns, request_json, authority_json
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, plan_id, revision) DO UPDATE SET
-                  status=excluded.status,
-                  approved_by=excluded.approved_by,
-                  approved_ns=excluded.approved_ns,
-                  authority_json=excluded.authority_json
-                """,
-                (
-                    self.universe_id, mp.candidate.plan_id, int(mp.revision), mp.candidate.ship_id,
-                    mp.candidate.candidate_hash, mp.status, mp.approved_by, mp.approved_ns,
-                    int(mp.candidate.valid_until_ns),
-                    json.dumps(mp.candidate.summary_dict(), sort_keys=True),
-                    json.dumps(mp.authority_limits, sort_keys=True),
-                ),
-            )
-            for st in mp.candidate.stages:
-                self.store.conn.execute(
-                    """
-                    INSERT OR IGNORE INTO manoeuvres(
-                      universe_id, plan_id, plan_revision, sequence, manoeuvre_id,
-                      kind, earliest_ns, latest_ns, definition_json
-                    ) VALUES(?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        self.universe_id, mp.candidate.plan_id, int(mp.revision),
-                        int(st.sequence), st.manoeuvre_id, st.kind,
-                        int(st.earliest_ns), int(st.latest_ns),
-                        json.dumps(st.to_dict(), sort_keys=True),
-                    ),
-                )
-            seq_idx = min(mp.progress.sequence, max(0, len(mp.candidate.stages) - 1))
-            if mp.candidate.stages:
-                self.store.conn.execute(
-                    """
-                    INSERT INTO plan_progress(
-                      universe_id, plan_id, plan_revision, sequence, phase, last_epoch_ns,
-                      started_ns, delivered_impulse_n_s, consumed_propellant_kg, event_cursor, controller_json
+                    INSERT INTO flight_plans(
+                      universe_id, plan_id, revision, ship_id, candidate_hash, status,
+                      approved_by, approved_ns, validity_ns, request_json, authority_json
                     ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(universe_id, plan_id, plan_revision) DO UPDATE SET
-                      sequence=excluded.sequence,
-                      phase=excluded.phase,
-                      last_epoch_ns=excluded.last_epoch_ns,
-                      started_ns=excluded.started_ns,
-                      delivered_impulse_n_s=excluded.delivered_impulse_n_s,
-                      consumed_propellant_kg=excluded.consumed_propellant_kg,
-                      event_cursor=excluded.event_cursor,
-                      controller_json=excluded.controller_json
+                    ON CONFLICT(universe_id, plan_id, revision) DO UPDATE SET
+                      status=excluded.status,
+                      approved_by=excluded.approved_by,
+                      approved_ns=excluded.approved_ns,
+                      authority_json=excluded.authority_json
                     """,
                     (
-                        self.universe_id, mp.candidate.plan_id, int(mp.revision), seq_idx,
-                        mp.progress.phase, int(mp.progress.last_epoch_ns), mp.progress.started_ns,
-                        float(mp.progress.delivered_impulse_n_s), float(mp.progress.consumed_propellant_kg),
-                        int(mp.progress.event_cursor),
-                        json.dumps({"stage_elapsed_s": mp.progress.stage_elapsed_s, "suspended_reason": mp.progress.suspended_reason}),
+                        self.universe_id, mp.candidate.plan_id, int(mp.revision), mp.candidate.ship_id,
+                        mp.candidate.candidate_hash, mp.status, mp.approved_by, mp.approved_ns,
+                        int(mp.candidate.valid_until_ns),
+                        req_json,
+                        json.dumps(mp.authority_limits, sort_keys=True),
                     ),
                 )
+                mkey = (mp.candidate.plan_id, int(mp.revision))
+                if mkey not in self._persisted_manoeuvre_keys:
+                    for st in mp.candidate.stages:
+                        self.store.conn.execute(
+                            """
+                            INSERT OR IGNORE INTO manoeuvres(
+                              universe_id, plan_id, plan_revision, sequence, manoeuvre_id,
+                              kind, earliest_ns, latest_ns, definition_json
+                            ) VALUES(?,?,?,?,?,?,?,?,?)
+                            """,
+                            (
+                                self.universe_id, mp.candidate.plan_id, int(mp.revision),
+                                int(st.sequence), st.manoeuvre_id, st.kind,
+                                int(st.earliest_ns), int(st.latest_ns),
+                                json.dumps(st.to_dict(), sort_keys=True),
+                            ),
+                        )
+                    newly_persisted_keys.append(mkey)
+                seq_idx = min(mp.progress.sequence, max(0, len(mp.candidate.stages) - 1))
+                if mp.candidate.stages:
+                    self.store.conn.execute(
+                        """
+                        INSERT INTO plan_progress(
+                          universe_id, plan_id, plan_revision, sequence, phase, last_epoch_ns,
+                          started_ns, delivered_impulse_n_s, consumed_propellant_kg, event_cursor, controller_json
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(universe_id, plan_id, plan_revision) DO UPDATE SET
+                          sequence=excluded.sequence,
+                          phase=excluded.phase,
+                          last_epoch_ns=excluded.last_epoch_ns,
+                          started_ns=excluded.started_ns,
+                          delivered_impulse_n_s=excluded.delivered_impulse_n_s,
+                          consumed_propellant_kg=excluded.consumed_propellant_kg,
+                          event_cursor=excluded.event_cursor,
+                          controller_json=excluded.controller_json
+                        """,
+                        (
+                            self.universe_id, mp.candidate.plan_id, int(mp.revision), seq_idx,
+                            mp.progress.phase, int(mp.progress.last_epoch_ns), mp.progress.started_ns,
+                            float(mp.progress.delivered_impulse_n_s), float(mp.progress.consumed_propellant_kg),
+                            int(mp.progress.event_cursor),
+                            json.dumps({"stage_elapsed_s": mp.progress.stage_elapsed_s, "suspended_reason": mp.progress.suspended_reason}),
+                        ),
+                    )
             self.store.conn.execute("COMMIT")
+            self._persisted_manoeuvre_keys.update(newly_persisted_keys)
         except Exception:
             self.store.conn.execute("ROLLBACK")
             raise

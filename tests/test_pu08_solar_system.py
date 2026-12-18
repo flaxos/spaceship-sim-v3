@@ -183,7 +183,7 @@ class PU08SolarSystemTests(unittest.TestCase):
         self.assertTrue(cb["ok"])
         self.assertGreater(tsiolkovsky_dv(2_600.0, 2_200.0, ion_node.profile.isp_s), 5_000.0)
 
-        # Cross-body transit explicitly stays gated OUTSIDE_MODEL until PU-09; unknown berth fails TARGET_UNCERTAIN
+        # Cross-body transit is unlocked in PU-09: low-delta-v courier fails INSUFFICIENT_RESOURCES; high-dv torch returns 5 candidates
         ceres_node = HybridShipNode(
             ship_id="ceres_cross", primary_body_id="ceres", epoch_ns=0,
             position_m=cat.port_state_bci("ceres_low_depot", "berth_alpha", 0).position_m,
@@ -193,7 +193,21 @@ class PU08SolarSystemTests(unittest.TestCase):
         )
         cross = plan_station_transfer(cat, ceres_node, "mars_ares_hub", "ares_prime")
         self.assertFalse(cross["ok"])
-        self.assertEqual(cross["reason"], "OUTSIDE_MODEL")
+        self.assertEqual(cross["reason"], "INSUFFICIENT_RESOURCES")
+        torch_node = HybridShipNode(
+            ship_id="ceres_cross_torch", primary_body_id="ceres", epoch_ns=0,
+            position_m=ceres_node.position_m,
+            velocity_mps=ceres_node.velocity_mps,
+            fidelity="DOCKED", docked_station_id="ceres_low_depot", docked_berth_id="berth_alpha",
+            profile=get_propulsion_profile("fusion_torch"),
+            engineering=ShipEngineeringState(
+                main_fuel_kg=15_000.0, main_fuel_cap_kg=15_000.0,
+                radiator_area_m2=2500.0, reactor_power_w=60_000_000.0,
+            ),
+        )
+        cross_ok = plan_station_transfer(cat, torch_node, "mars_ares_hub", "ares_prime")
+        self.assertTrue(cross_ok["ok"])
+        self.assertEqual(cross_ok["transfer_kind"], "INTERPLANETARY")
         bad_berth = plan_station_transfer(cat, ceres_node, "ceres_high_depot", "nonexistent_berth")
         self.assertFalse(bad_berth["ok"])
         self.assertEqual(bad_berth["reason"], "TARGET_UNCERTAIN")
@@ -419,10 +433,10 @@ class PU08SolarSystemTests(unittest.TestCase):
                             )
                             await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01")
                             await browser.wait(
-                                "document.querySelector('#puDestSelect option[value=\"zarya_ceres_relay\"]') !== null",
-                                "later-page zarya_ceres_relay option",
+                                "document.querySelector('#puDestSelect option[value=\"zarya_ceres_relay\"]') !== null && document.querySelector('#puDestSelect option[value=\"mars_ares_hub\"]') !== null",
+                                "later-page zarya_ceres_relay and mars_ares_hub options",
                             )
-                            # Cross-body check on Mars Ares Hub
+                            # Cross-body check on Mars Ares Hub (unlocked in PU-09)
                             await browser.evaluate(
                                 """(() => {
                                     const s = document.querySelector('#puDestSelect');
@@ -430,9 +444,9 @@ class PU08SolarSystemTests(unittest.TestCase):
                                     s.dispatchEvent(new Event('change', {bubbles: true}));
                                 })()"""
                             )
-                            await browser.text("#puCrossBodyNotice", "PU-09")
+                            await browser.text("#puCrossBodyNotice", "INTERPLANETARY")
                             plan_disabled = await browser.evaluate("Boolean(document.querySelector('#puPlanBtn').disabled)")
-                            self.assertTrue(plan_disabled)
+                            self.assertFalse(plan_disabled)
 
                             # Select custom later-page station & non-alpha custom berth!
                             await browser.evaluate(

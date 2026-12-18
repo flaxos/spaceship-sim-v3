@@ -12,6 +12,7 @@ from typing import Any
 from ..motion import ZERO, add, cross, dot, norm, normalize, scale, sub
 from .astrodynamics import (
     ceres_hohmann_reference,
+    light_delay_seconds,
     multi_body_accel_bci,
     orbital_elements,
     propagate_numeric_adaptive,
@@ -21,7 +22,13 @@ from .astrodynamics import (
 from .clock import NS_PER_SECOND
 from .engineering import ShipEngineeringState
 from .ephemeris import CelestialCatalogue
-from .propulsion import PropulsionProfile, propellant_required_kg
+from .frames import SOL_ICRF, StateVector
+from .interplanetary import (
+    VALID_ARRIVAL_MODES,
+    compute_alternate_stations,
+    plan_interplanetary_transfer,
+)
+from .propulsion import PropulsionProfile, check_non_relativistic, propellant_required_kg
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 
 
@@ -147,9 +154,10 @@ class ManoeuvreStage:
     target_station_id: str | None = None
     target_berth_id: str | None = None
     notes: str = ""
+    params: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "sequence": int(self.sequence),
             "manoeuvre_id": self.manoeuvre_id,
             "kind": self.kind,
@@ -164,6 +172,9 @@ class ManoeuvreStage:
             "target_berth_id": self.target_berth_id,
             "notes": self.notes,
         }
+        if self.params:
+            out["params"] = dict(self.params)
+        return out
 
 
 @dataclass
@@ -185,10 +196,19 @@ class PlanCandidate:
     trajectory_samples: list[dict[str, Any]]
     candidate_hash: str = ""
     warnings: list[str] = field(default_factory=list)
+    dest_body_id: str | None = None
+    arrival_mode: str = "DOCK"
+    transfer_kind: str = "INTRA_SOI"
+    trajectory_frame: str | None = None
+    n_revs: int = 0
+    depart_window_wait_s: float = 0.0
+    alternate_stations: list[dict[str, Any]] = field(default_factory=list)
+    drive_profile_id: str = ""
+    light_delay_s: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.candidate_hash:
-            canonical = {
+            canonical: dict[str, Any] = {
                 "profile_name": self.profile_name,
                 "ship_id": self.ship_id,
                 "primary_body_id": self.primary_body_id,
@@ -198,6 +218,10 @@ class PlanCandidate:
                 "arrival_epoch_ns": str(self.arrival_epoch_ns),
                 "stages": [s.to_dict() for s in self.stages],
             }
+            if self.arrival_mode != "DOCK" or self.transfer_kind != "INTRA_SOI":
+                canonical["arrival_mode"] = self.arrival_mode
+                canonical["dest_body_id"] = self.dest_body_id
+                canonical["transfer_kind"] = self.transfer_kind
             self.candidate_hash = hashlib.sha256(
                 json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
@@ -211,6 +235,15 @@ class PlanCandidate:
             "primary_body_id": self.primary_body_id,
             "dest_station_id": self.dest_station_id,
             "dest_berth_id": self.dest_berth_id,
+            "dest_body_id": self.dest_body_id or self.primary_body_id,
+            "arrival_mode": self.arrival_mode,
+            "transfer_kind": self.transfer_kind,
+            "trajectory_frame": self.trajectory_frame or f"BCI:{self.primary_body_id}",
+            "n_revs": int(self.n_revs),
+            "depart_window_wait_s": round(float(self.depart_window_wait_s), 1),
+            "alternate_stations": list(self.alternate_stations),
+            "drive_profile_id": self.drive_profile_id,
+            "light_delay_s": round(float(self.light_delay_s), 4),
             "depart_epoch_ns": str(self.depart_epoch_ns),
             "arrival_epoch_ns": str(self.arrival_epoch_ns),
             "tof_s": round((self.arrival_epoch_ns - self.depart_epoch_ns) / float(NS_PER_SECOND), 2),
@@ -256,29 +289,82 @@ def _sample_coast_trajectory(
 def plan_station_transfer(
     catalogue: CelestialCatalogue,
     node: HybridShipNode,
-    dest_station_id: str,
-    dest_berth_id: str = "berth_alpha",
+    dest_station_id: str | None,
+    dest_berth_id: str | None = "berth_alpha",
     *,
     depart_epoch_ns: int | None = None,
     min_fuel_reserve_kg: float = 30.0,
-    max_wall_s: float = 3.0,
+    max_wall_s: float = 4.0,
     profiles: tuple[str, ...] = ("FAST", "BALANCED", "FUEL_SAVER", "LOW_G", "LOW_SIG"),
+    arrival_mode: str = "DOCK",
+    dest_body_id: str | None = None,
+    max_revs: int = 1,
+    depart_window_s: float | None = None,
+    max_tof_s: float | None = None,
 ) -> dict[str, Any]:
-    """Solve moving-station Lambert + finite-burn transfer candidates under real ship & gravity limits."""
+    """Solve intra-SOI, interplanetary, multi-rev & low-thrust transfer candidates under real ship & gravity limits."""
     t_wall_start = time.perf_counter()
+    arr_mode = str(arrival_mode or "DOCK").upper()
+    if arr_mode not in VALID_ARRIVAL_MODES:
+        return {"ok": False, "reason": "INVALID_ARRIVAL_MODE", "detail": f"unsupported_arrival_mode:{arr_mode}"}
     if node.fidelity == "DESTROYED" or node.engineering.destroyed:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "ship_destroyed"}
-    if dest_station_id not in catalogue.stations:
-        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_station:{dest_station_id}"}
 
-    st_dest = catalogue.stations[dest_station_id]
+    # Route body-only destinations, cross-body routes, and electric drives through PU-09 interplanetary solver
+    st_id_clean = str(dest_station_id).strip() if dest_station_id is not None and str(dest_station_id).strip() else None
+    if st_id_clean is None:
+        return plan_interplanetary_transfer(
+            catalogue,
+            node,
+            dest_station_id=None,
+            dest_berth_id=None,
+            dest_body_id=dest_body_id,
+            arrival_mode=arr_mode,
+            depart_epoch_ns=depart_epoch_ns,
+            min_fuel_reserve_kg=min_fuel_reserve_kg,
+            max_wall_s=max_wall_s,
+            max_revs=max_revs,
+            depart_window_s=depart_window_s,
+            max_tof_s=max_tof_s,
+            profiles=profiles,
+            plan_candidate_cls=PlanCandidate,
+            stage_cls=ManoeuvreStage,
+        )
+
+    if st_id_clean not in catalogue.stations:
+        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_station:{st_id_clean}"}
+
+    st_dest = catalogue.stations[st_id_clean]
     if not st_dest.ports:
-        return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": f"station_has_no_ports:{dest_station_id}"}
+        return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": f"station_has_no_ports:{st_id_clean}"}
     berth_ids = {p.berth_id for p in st_dest.ports}
-    if dest_berth_id not in berth_ids:
-        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_berth:{dest_station_id}:{dest_berth_id}"}
-    if st_dest.parent_body_id != node.primary_body_id:
-        return {"ok": False, "reason": "OUTSIDE_MODEL", "detail": "cross_body_planner_queued_for_pu09"}
+    use_berth = str(dest_berth_id) if (dest_berth_id is not None and str(dest_berth_id).strip()) else st_dest.ports[0].berth_id
+    if arr_mode == "DOCK" and use_berth not in berth_ids:
+        return {"ok": False, "reason": "TARGET_UNCERTAIN", "detail": f"unknown_berth:{st_id_clean}:{use_berth}"}
+    if use_berth not in berth_ids:
+        use_berth = st_dest.ports[0].berth_id
+
+    if st_dest.parent_body_id != node.primary_body_id or node.profile.family == "ELECTRIC":
+        return plan_interplanetary_transfer(
+            catalogue,
+            node,
+            dest_station_id=st_id_clean,
+            dest_berth_id=use_berth,
+            dest_body_id=st_dest.parent_body_id,
+            arrival_mode=arr_mode,
+            depart_epoch_ns=depart_epoch_ns,
+            min_fuel_reserve_kg=min_fuel_reserve_kg,
+            max_wall_s=max_wall_s,
+            max_revs=max_revs,
+            depart_window_s=depart_window_s,
+            max_tof_s=max_tof_s,
+            profiles=profiles,
+            plan_candidate_cls=PlanCandidate,
+            stage_cls=ManoeuvreStage,
+        )
+
+    dest_station_id = st_id_clean
+    dest_berth_id = use_berth
 
     body = catalogue.bodies[node.primary_body_id]
     mu = body.gm_m3_s2
@@ -471,9 +557,14 @@ def plan_station_transfer(
             failure_reasons.append(f"{pname}:INSUFFICIENT_RESOURCES")
             continue
 
-        # Build finite-burn multi-stage plan: ALIGN -> BURN (departure) -> COAST -> INSERT (arrival match) -> RENDEZVOUS -> DOCK!
+        # Check non-relativistic speed bound on transfer velocities
+        if not check_non_relativistic(norm(sol.v1_mps)) or not check_non_relativistic(norm(sol.v2_mps)):
+            failure_reasons.append(f"{pname}:OUTSIDE_MODEL")
+            continue
+
+        # Build finite-burn multi-stage plan tailored to arrival_mode (DOCK | RENDEZVOUS | ORBIT | FLYBY)
         coast_s = max(30.0, rem_s - 0.5 * dur2_s)
-        rendez_s = 1200.0  # Up to 20 min closed-loop terminal rendezvous onto moving port
+        rendez_s = 1200.0 if arr_mode in ("RENDEZVOUS", "DOCK") else 0.0
         t_s0 = t_dep_ns_w
         t_s1 = t_s0 + int(round(align_s * NS_PER_SECOND))
         t_s2 = t_s1 + int(round(dur1_s * NS_PER_SECOND))
@@ -503,33 +594,58 @@ def plan_station_transfer(
                 earliest_ns=t_s2, latest_ns=t_s3, duration_s=coast_s,
                 notes=f"Orbital transfer coast ({coast_s / 60.0:.1f} min)",
             ),
-            ManoeuvreStage(
-                sequence=3, manoeuvre_id=f"{plan_id}_s3_insert", kind="INSERT",
-                earliest_ns=t_s3, latest_ns=t_s4, duration_s=dur2_s,
-                thrust_n=f_burn,
-                direction_bci=normalize(dv2_vec, fallback=(0.0, 1.0, 0.0)),
-                direction_mode="FIXED",
-                target_dv_mps=dv2,
-                notes=f"Arrival circularisation burn ({dv2:.2f} m/s, {dur2_s:.1f}s)",
-            ),
-            ManoeuvreStage(
-                sequence=4, manoeuvre_id=f"{plan_id}_s4_rendezvous", kind="RENDEZVOUS",
-                earliest_ns=t_s4, latest_ns=t_s5, duration_s=rendez_s,
-                thrust_n=f_burn,
-                direction_mode="TARGET_PORT",
-                target_station_id=dest_station_id,
-                target_berth_id=dest_berth_id,
-                notes=f"Closed-loop moving collar approach ({dest_station_id}:{dest_berth_id})",
-            ),
-            ManoeuvreStage(
-                sequence=5, manoeuvre_id=f"{plan_id}_s5_dock", kind="DOCK",
-                earliest_ns=t_s5, latest_ns=t_s5 + 60 * NS_PER_SECOND, duration_s=10.0,
-                target_station_id=dest_station_id,
-                target_berth_id=dest_berth_id,
-                notes=f"Hard latch at {dest_station_id}:{dest_berth_id}",
-            ),
         ]
+        if arr_mode == "FLYBY":
+            dv_tot = dv1
+            dv_budget = dv1 * 1.05 + 2.0
+            est_fuel_kg = fuel1_kg
+            t_final_ns = t_s3
+            stages.append(
+                ManoeuvreStage(
+                    sequence=3, manoeuvre_id=f"{plan_id}_s3_flyby", kind="HOLD",
+                    earliest_ns=t_s3, latest_ns=t_s3 + 30 * NS_PER_SECOND, duration_s=30.0,
+                    notes=f"Gravity flyby past {dest_station_id}",
+                )
+            )
+            t_final_ns = t_s3 + 30 * NS_PER_SECOND
+        else:
+            stages.append(
+                ManoeuvreStage(
+                    sequence=3, manoeuvre_id=f"{plan_id}_s3_insert", kind="INSERT",
+                    earliest_ns=t_s3, latest_ns=t_s4, duration_s=dur2_s,
+                    thrust_n=f_burn,
+                    direction_bci=normalize(dv2_vec, fallback=(0.0, 1.0, 0.0)),
+                    direction_mode="FIXED",
+                    target_dv_mps=dv2,
+                    notes=f"Arrival circularisation burn ({dv2:.2f} m/s, {dur2_s:.1f}s)",
+                )
+            )
+            t_final_ns = t_s4
+            if arr_mode in ("RENDEZVOUS", "DOCK"):
+                stages.append(
+                    ManoeuvreStage(
+                        sequence=4, manoeuvre_id=f"{plan_id}_s4_rendezvous", kind="RENDEZVOUS",
+                        earliest_ns=t_s4, latest_ns=t_s5, duration_s=rendez_s,
+                        thrust_n=f_burn,
+                        direction_mode="TARGET_PORT",
+                        target_station_id=dest_station_id,
+                        target_berth_id=dest_berth_id,
+                        notes=f"Closed-loop moving collar approach ({dest_station_id}:{dest_berth_id})",
+                    )
+                )
+                t_final_ns = t_s5
+            if arr_mode == "DOCK":
+                stages.append(
+                    ManoeuvreStage(
+                        sequence=5, manoeuvre_id=f"{plan_id}_s5_dock", kind="DOCK",
+                        earliest_ns=t_s5, latest_ns=t_s5 + 60 * NS_PER_SECOND, duration_s=10.0,
+                        target_station_id=dest_station_id,
+                        target_berth_id=dest_berth_id,
+                        notes=f"Hard latch at {dest_station_id}:{dest_berth_id}",
+                    )
+                )
 
+        alternates_local = compute_alternate_stations(catalogue, node.primary_body_id, st_dest.parent_body_id, dest_station_id)
         samples = _sample_coast_trajectory(r_coast0, v_coast0, t_s2, rem_s, mu, n_points=32)
         warnings_list: list[str] = []
         if wait_s_chosen > 1.0:
@@ -540,9 +656,18 @@ def plan_station_transfer(
             ship_id=node.ship_id,
             primary_body_id=node.primary_body_id,
             dest_station_id=dest_station_id,
-            dest_berth_id=dest_berth_id,
+            dest_berth_id=dest_berth_id if arr_mode == "DOCK" else None,
+            dest_body_id=st_dest.parent_body_id,
+            arrival_mode=arr_mode,
+            transfer_kind="INTRA_SOI",
+            trajectory_frame=f"BCI:{node.primary_body_id}",
+            n_revs=0,
+            depart_window_wait_s=float(wait_s_chosen),
+            alternate_stations=alternates_local,
+            drive_profile_id=node.profile.profile_id,
+            light_delay_s=0.0,
             depart_epoch_ns=t_dep_ns_w,
-            arrival_epoch_ns=t_s5,
+            arrival_epoch_ns=t_final_ns,
             valid_until_ns=t_dep_ns_w + 1800 * NS_PER_SECOND,
             total_dv_mps=dv_budget,
             estimated_propellant_kg=est_fuel_kg,
@@ -563,6 +688,11 @@ def plan_station_transfer(
         "ship_id": node.ship_id,
         "dest_station_id": dest_station_id,
         "dest_berth_id": dest_berth_id,
+        "dest_body_id": st_dest.parent_body_id,
+        "arrival_mode": arr_mode,
+        "transfer_kind": "INTRA_SOI",
+        "trajectory_frame": f"BCI:{node.primary_body_id}",
+        "alternate_stations": compute_alternate_stations(catalogue, node.primary_body_id, st_dest.parent_body_id, dest_station_id),
         "hohmann_reference": hoh,
         "candidates": candidates,
     }

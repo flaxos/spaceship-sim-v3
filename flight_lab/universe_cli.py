@@ -440,6 +440,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         planner_handler=world.autonomy.request_transfer_plans,
         autonomy_handler=world.autonomy,
         service_handler=world.services,
+        comms_handler=world.comms,
         on_recovery_committed=_on_gw_recovery,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )

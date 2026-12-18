@@ -186,8 +186,19 @@ def advance_engineering_interval(
                 if t_o2 < h:
                     h = t_o2
         else:
-            # Substep keeps radiative T^4 integration accurate & matches 60 Hz active thermal curve
-            h = min(dt_rem, substep_max_s)
+            # Keep 5s resolution during thermal transients/warnings; allow larger steady steps far below t_warn_k
+            q_guess = float(external_heat_w) + q_hotel
+            if profile is not None and requested_thrust_n > 0.0:
+                q_guess += profile.waste_heat_w(min(float(requested_thrust_n), float(profile.max_thrust_n)))
+            t_eq_guess = (max(0.0, state.t_ambient_k) ** 4 + q_guess / rad_k) ** 0.25
+            steady_safe = (
+                not state.thermal_tripped
+                and state.temp_k < state.t_warn_k - 80.0
+                and t_eq_guess < state.t_warn_k - 80.0
+                and abs(state.temp_k - t_eq_guess) <= 6.0
+            )
+            eff_sub = max(float(substep_max_s), 600.0) if steady_safe else float(substep_max_s)
+            h = min(dt_rem, eff_sub)
 
         # Cooldown decay
         if state.cooldown_s > 0.0:
@@ -260,7 +271,7 @@ def advance_engineering_interval(
         net_p = state.reactor_power_w - p_draw
         state.battery_j = max(0.0, min(state.battery_cap_j, state.battery_j + net_p * h))
 
-        # Thermal balance (closed-form radiative relaxation during quiescent coast; RK2 when active/hot)
+        # Thermal balance (closed-form radiative relaxation during quiescent coast; stiffness-safe RK2 / Backward-Euler)
         c_th = max(1.0, state.heat_capacity_j_k)
         if analytic_cool:
             t_mid = 0.5 * (state.temp_k + t_eq)
@@ -270,11 +281,32 @@ def advance_engineering_interval(
             q_in = float(external_heat_w) + q_hotel
             if profile is not None and f_deliv > 0.0:
                 q_in += profile.waste_heat_w(f_deliv)
-            t0 = state.temp_k
-            dt_k1 = (q_in - _radiative_cooling_w(state)) / c_th
-            state.temp_k = max(2.7, t0 + 0.5 * h * dt_k1)
-            dt_k2 = (q_in - _radiative_cooling_w(state)) / c_th
-            state.temp_k = max(2.7, t0 + h * dt_k2)
+            t_eq_step = (max(0.0, state.t_ambient_k) ** 4 + q_in / rad_k) ** 0.25
+            t_scale = max(state.temp_k, t_eq_step, 1.0)
+            tau_rad = c_th / max(1e-12, 4.0 * rad_k * (t_scale ** 3))
+            n_sub = max(1, int(math.ceil(h / max(1e-3, 0.2 * tau_rad))))
+            if n_sub <= 16:
+                dt_sub = h / float(n_sub)
+                for _ in range(n_sub):
+                    t0 = state.temp_k
+                    dt_k1 = (q_in - _radiative_cooling_w(state)) / c_th
+                    state.temp_k = max(2.7, t0 + 0.5 * dt_sub * dt_k1)
+                    dt_k2 = (q_in - _radiative_cooling_w(state)) / c_th
+                    state.temp_k = max(2.7, t0 + dt_sub * dt_k2)
+            else:
+                # Stiff unconditionally-stable Backward Euler Newton solve (zero explicit oscillation)
+                rad_coeff = (2.0 * state.radiator_emissivity * STEFAN_BOLTZMANN * area_eff) / c_th
+                rhs = state.temp_k + h * (q_in / c_th + rad_coeff * (max(0.0, state.t_ambient_k) ** 4))
+                t_g = min(max(state.temp_k, t_eq_step), t_eq_step) if state.temp_k == t_eq_step else max(2.7, 0.5 * (state.temp_k + t_eq_step))
+                for _ in range(8):
+                    f_val = t_g + h * rad_coeff * (t_g ** 4) - rhs
+                    df_val = 1.0 + 4.0 * h * rad_coeff * (t_g ** 3)
+                    t_nxt = max(2.7, t_g - f_val / max(1e-12, df_val))
+                    if abs(t_nxt - t_g) <= 1e-6:
+                        t_g = t_nxt
+                        break
+                    t_g = t_nxt
+                state.temp_k = t_g
 
         if not state.thermal_tripped and state.temp_k >= state.t_trip_k:
             state.thermal_tripped = True

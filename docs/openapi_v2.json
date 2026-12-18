@@ -24,6 +24,7 @@
     "/api/v2/ships/{id}/standing-orders": { "get": { "summary": "Read durable standing orders" }, "put": { "summary": "Update durable standing orders" } },
     "/api/v2/stations/{id}/services": { "get": { "summary": "Inspect finite station fuel/repair service inventory" } },
     "/api/v2/ships/{id}/services": { "post": { "summary": "Request docked station service transfer" } },
+    "/api/v2/ships/{id}/comms": { "get": { "summary": "Inspect physical c-delayed in-world comms queue & one-way light delay" }, "post": { "summary": "Send physical c-delayed hail/dispatch to visible station, body, or ship" } },
     "/api/v2/admin/clock": { "post": { "summary": "Admin pause/resume/shared rate control" } },
     "/api/v2/admin/recovery": { "get": { "summary": "Inspect post-outage recovery status" } },
     "/api/v2/admin/recovery/preview": { "post": { "summary": "Run isolated FREEZE or ADVANCE outage recovery preview" } },

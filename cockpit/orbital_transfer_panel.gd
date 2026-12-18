@@ -21,6 +21,7 @@ signal return_to_menu_requested
 signal resync_tokens_requested
 signal standing_orders_changed(orders: Dictionary)
 signal helm_seat_toggled(claim: bool)
+signal comms_send_requested(target_id: String, body: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -34,6 +35,10 @@ var _berth_ids: Array[String] = []
 var _dest_list_sig := ""
 var _last_auto_dock_id := ""
 var _reserve_choices := [20.0, 30.0, 40.0, 80.0, 120.0]
+var _arrival_mode := "DOCK"
+var _arrival_modes: Array[String] = ["DOCK", "RENDEZVOUS", "ORBIT", "FLYBY"]
+var _map_view_mode := "AUTO"
+var _map_views: Array[String] = ["AUTO", "LOCAL", "SOL"]
 
 var _absence_banner: PanelContainer
 var _absence_title: Label
@@ -78,6 +83,13 @@ var _menu_btn: Button
 var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
+var _map_view_btn: Button
+var _arrival_mode_lbl: Label
+var _arrival_mode_opt: OptionButton
+var _cand_meta_lbl: Label
+var _comms_lbl: Label
+var _hail_input: LineEdit
+var _hail_btn: Button
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -130,6 +142,33 @@ static func _station_orbit_pos_2d(st: Dictionary, mu: float, sim_s: float) -> Ve
 	var q1 := -cO * so - sO * co * ci
 	var q2 := -sO * so + cO * co * ci
 	return Vector2(p1 * x_p + q1 * y_p, p2 * x_p + q2 * y_p)
+
+
+static func _body_sol_pos_2d(body_id: String, bodies: Dictionary, sim_s: float) -> Vector2:
+	var pos := Vector2.ZERO
+	var cur := body_id
+	var guard := 0
+	while cur != "" and cur != "sol" and bodies.has(cur) and guard < 8:
+		guard += 1
+		var bd: Dictionary = bodies[cur]
+		var pid := str(bd.get("parent_id", ""))
+		if pid.is_empty():
+			break
+		var pmu := float((bodies.get(pid, {}) as Dictionary).get("gm_m3_s2", 0.0))
+		if pmu > 0.0:
+			pos += _station_orbit_pos_2d(bd, pmu, sim_s)
+		cur = pid
+	return pos
+
+
+static func _sol_map_px(r_sol_m: Vector2, center: Vector2, radius_px: float, max_au: float = 42.0) -> Vector2:
+	var au_m := 149_597_870_700.0
+	var mag := r_sol_m.length()
+	if mag <= 1e-3:
+		return center
+	var r_au := mag / au_m
+	var frac := pow(clampf(r_au, 0.0, max_au) / max_au, 0.42)
+	return center + Vector2(r_sol_m.x, -r_sol_m.y).normalized() * (frac * radius_px)
 
 
 static func _station_track_pts_2d(st: Dictionary, center: Vector2, px_per_m: float) -> PackedVector2Array:
@@ -188,6 +227,59 @@ class CeresOrbitCanvas extends Control:
 		var body_r_m := float(pbody.get("radius_m", 0.0))
 		var body_gm := float(pbody.get("gm_m3_s2", 0.0))
 		var body_name := str(pbody.get("name", pbody_id)).to_upper()
+		var sim_s := float(st.get("sim_time_s", 0.0))
+		var samples: Array = st.get("trajectory_samples", [])
+		var traj_frame := str((samples[0] as Dictionary).get("frame_id", "")) if (not samples.is_empty() and samples[0] is Dictionary) else ""
+		var view_mode := str(owner_panel.get("_map_view_mode"))
+		var selected_sid := str(owner_panel.get("_dest_station_id"))
+		var dest_st_dict: Dictionary = stations.get(selected_sid, {}) if stations.get(selected_sid) is Dictionary else {}
+		var dest_body_id := str(dest_st_dict.get("parent_body_id", pbody_id))
+		var cross_sol := (not dest_body_id.is_empty()) and dest_body_id != pbody_id and traj_frame == "SOL_ICRF"
+		var draw_sol := (view_mode == "SOL") or (view_mode == "AUTO" and (pbody_id == "sol" or cross_sol or traj_frame == "SOL_ICRF"))
+
+		if draw_sol and not bodies.is_empty():
+			var radius_px := minf(sz.x, sz.y) * 0.43
+			var au_m := 149_597_870_700.0
+			for ring_au in [1.0, 5.2, 10.0, 30.0]:
+				var rr := pow(clampf(float(ring_au) / 42.0, 0.0, 1.0), 0.42) * radius_px
+				draw_arc(center, rr, 0.0, TAU, 72, Color(0.26, 0.50, 0.68, 0.22), 1.0, true)
+				draw_string(font, center + Vector2(rr + 3, -3), "%.0fAU" % ring_au if ring_au >= 2.0 else "1AU", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.65))
+			draw_circle(center, 6.0, Color(1.0, 0.84, 0.28))
+			draw_string(font, center + Vector2(8, 4), "SOL", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.88, 0.45))
+
+			for bid in bodies.keys():
+				var bd: Dictionary = bodies[bid]
+				if str(bd.get("parent_id", "")) != "sol":
+					continue
+				var bpos: Vector2 = owner_panel._body_sol_pos_2d(str(bid), bodies, sim_s)
+				var bp: Vector2 = owner_panel._sol_map_px(bpos, center, radius_px)
+				var orb_r: float = (bpos.length() / au_m)
+				var ring_px: float = pow(clampf(orb_r / 42.0, 0.0, 1.0), 0.42) * radius_px
+				draw_arc(center, ring_px, 0.0, TAU, 64, Color(0.40, 0.75, 0.90, 0.16), 1.0, true)
+				var is_dest_b: bool = str(bid) == dest_body_id or owner_panel._body_ancestors_has(bodies, dest_body_id, str(bid))
+				var is_src_b: bool = str(bid) == pbody_id or owner_panel._body_ancestors_has(bodies, pbody_id, str(bid))
+				var pcol := Color(0.38, 0.96, 0.66) if is_src_b else (Color(1.0, 0.74, 0.30) if is_dest_b else Color(0.65, 0.82, 0.96))
+				draw_circle(bp, 4.5 if (is_dest_b or is_src_b) else 3.0, pcol)
+				if is_dest_b or is_src_b or str(bid) in ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"]:
+					draw_string(font, bp + Vector2(6, 3), str(bid).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, pcol)
+
+			if samples.size() > 1:
+				var spts := PackedVector2Array()
+				for sp in samples:
+					var rv: Array = (sp as Dictionary).get("r_m", [0.0, 0.0, 0.0])
+					spts.append(owner_panel._sol_map_px(Vector2(float(rv[0]), float(rv[1])), center, radius_px))
+				draw_polyline(spts, Color(0.38, 0.96, 0.66, 0.92), 2.3, true)
+				draw_circle(spts[0], 4.5, Color(0.38, 0.96, 0.66))
+				draw_circle(spts[spts.size() - 1], 4.5, Color(1.0, 0.74, 0.30))
+
+			var ship_r_arr: Array = st.get("position_m", [])
+			if bool(st.get("ship_visible", true)) and ship_r_arr.size() >= 2:
+				var ship_sol: Vector2 = owner_panel._body_sol_pos_2d(pbody_id, bodies, sim_s) + Vector2(float(ship_r_arr[0]), float(ship_r_arr[1]))
+				var spx: Vector2 = owner_panel._sol_map_px(ship_sol, center, radius_px)
+				draw_circle(spx, 5.0, Color(1.0, 1.0, 1.0))
+				draw_arc(spx, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
+				draw_string(font, spx + Vector2(10, -6), str(st.get("ship_id", "HESPER_01")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.98, 1.0))
+			return
 
 		# Collect all server-known stations orbiting the ship's active primary body
 		var local_stations: Array[Dictionary] = []
@@ -215,7 +307,6 @@ class CeresOrbitCanvas extends Control:
 		draw_line(center - Vector2(max_r_px, 0), center + Vector2(max_r_px, 0), grid_col, 1.0)
 		draw_line(center - Vector2(0, max_r_px), center + Vector2(0, max_r_px), grid_col, 1.0)
 
-		var selected_sid := str(owner_panel.get("_dest_station_id"))
 		var track_palette := [
 			Color(0.38, 0.96, 0.66),
 			Color(1.0, 0.74, 0.30),
@@ -250,7 +341,6 @@ class CeresOrbitCanvas extends Control:
 			draw_string(font, center + Vector2(-78, 4), "LOADING CATALOGUE...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.55, 0.82, 0.90))
 
 		# Draw stations using server authoritative poses when available, else Kepler from paged catalogue
-		var sim_s := float(st.get("sim_time_s", 0.0))
 		for idx in range(local_stations.size()):
 			var s_dict := local_stations[idx]
 			var sid := str(s_dict.get("station_id", ""))
@@ -272,9 +362,8 @@ class CeresOrbitCanvas extends Control:
 			var sname := str(s_dict.get("name", sid)).to_upper()
 			draw_string(font, p + Vector2(11, 4), sname, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col)
 
-		# Draw transfer trajectory samples & burn nodes if present
-		var samples: Array = st.get("trajectory_samples", [])
-		if samples.size() > 1:
+		# Draw transfer trajectory samples & burn nodes if present in active local frame
+		if samples.size() > 1 and (traj_frame.is_empty() or traj_frame == ("BCI:" + pbody_id)):
 			var pts := PackedVector2Array()
 			for sp in samples:
 				var rv: Array = sp.get("r_m", [0.0, 0.0, 0.0])
@@ -483,6 +572,16 @@ func _ready() -> void:
 	_phase_bar.custom_minimum_size = Vector2(120, 12)
 	phase_row.add_child(_phase_bar)
 
+	_map_view_btn = Button.new()
+	_map_view_btn.text = "MAP: AUTO"
+	_map_view_btn.focus_mode = Control.FOCUS_NONE
+	_map_view_btn.tooltip_text = "Toggle Orbital Map scale: AUTO | LOCAL | SOL SYSTEM"
+	_map_view_btn.pressed.connect(func() -> void:
+		var idx := (_map_views.find(_map_view_mode) + 1) % _map_views.size()
+		set_map_view_mode(_map_views[idx])
+	)
+	phase_row.add_child(_map_view_btn)
+
 	_status_lbl = Label.new()
 	_status_lbl.text = "FRAME: SOL_ICRF · MODE: IDLE · AWAITING SERVER TELEMETRY"
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -553,6 +652,25 @@ func _ready() -> void:
 	)
 	berth_row.add_child(_berth_select)
 
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(mode_row)
+	_arrival_mode_lbl = Label.new()
+	_arrival_mode_lbl.text = "MODE:"
+	_arrival_mode_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
+	mode_row.add_child(_arrival_mode_lbl)
+	_arrival_mode_opt = OptionButton.new()
+	_arrival_mode_opt.name = "ArrivalModeSelect"
+	_arrival_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for am in _arrival_modes:
+		_arrival_mode_opt.add_item(am)
+	_arrival_mode_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _arrival_modes.size():
+			_arrival_mode = _arrival_modes[idx]
+			_refresh_cross_body_gate()
+	)
+	mode_row.add_child(_arrival_mode_opt)
+
 	_cross_body_lbl = Label.new()
 	_cross_body_lbl.visible = false
 	_cross_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -568,6 +686,13 @@ func _ready() -> void:
 	_cand_box = VBoxContainer.new()
 	_cand_box.add_theme_constant_override("separation", 5)
 	right_v.add_child(_cand_box)
+
+	_cand_meta_lbl = Label.new()
+	_cand_meta_lbl.text = ""
+	_cand_meta_lbl.visible = false
+	_cand_meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cand_meta_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	right_v.add_child(_cand_meta_lbl)
 
 	_approve_btn = Button.new()
 	_approve_btn.text = "APPROVE AUTONOMOUS PLAN"
@@ -672,6 +797,32 @@ func _ready() -> void:
 	)
 	so_row.add_child(_helm_seat_btn)
 
+	_comms_lbl = Label.new()
+	_comms_lbl.text = "COMMS RELAY (c): Idle"
+	_comms_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_comms_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	right_v.add_child(_comms_lbl)
+
+	var comms_row := HBoxContainer.new()
+	comms_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(comms_row)
+	_hail_input = LineEdit.new()
+	_hail_input.placeholder_text = "Light-delay hail message..."
+	_hail_input.text = "STATUS HAIL"
+	_hail_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	comms_row.add_child(_hail_input)
+	_hail_btn = Button.new()
+	_hail_btn.text = "HAIL TARGET"
+	_hail_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_hail_btn.pressed.connect(func() -> void:
+		var msg_txt := _hail_input.text.strip_edges() if _hail_input != null else "STATUS HAIL"
+		if msg_txt.is_empty():
+			msg_txt = "STATUS HAIL"
+		if not _dest_station_id.is_empty():
+			comms_send_requested.emit(_dest_station_id, msg_txt)
+	)
+	comms_row.add_child(_hail_btn)
+
 	_feedback_lbl = Label.new()
 	_feedback_lbl.text = ""
 	_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -680,6 +831,45 @@ func _ready() -> void:
 	right_v.add_child(_feedback_lbl)
 
 	apply_scale(ui_font_scale)
+
+
+static func _body_ancestors_has(bodies: Dictionary, bid: String, candidate_anc: String) -> bool:
+	var cur := bid
+	var guard := 0
+	while cur != "" and bodies.has(cur) and guard < 8:
+		if cur == candidate_anc:
+			return true
+		cur = str((bodies[cur] as Dictionary).get("parent_id", ""))
+		guard += 1
+	return false
+
+
+func selected_arrival_mode() -> String:
+	return _arrival_mode
+
+
+func set_arrival_mode(mode: String) -> void:
+	var up := mode.strip_edges().to_upper()
+	var idx := _arrival_modes.find(up)
+	if idx >= 0:
+		_arrival_mode = up
+		if _arrival_mode_opt != null:
+			_arrival_mode_opt.select(idx)
+		_refresh_cross_body_gate()
+
+
+func set_map_view_mode(mode: String) -> void:
+	var up := mode.strip_edges().to_upper()
+	if up in _map_views:
+		_map_view_mode = up
+		if _map_view_btn != null:
+			_map_view_btn.text = "MAP: " + _map_view_mode
+		if _map_canvas != null:
+			_map_canvas.queue_redraw()
+
+
+func get_map_view_mode() -> String:
+	return _map_view_mode
 
 
 func select_destination(station_id: String, berth_id: String = "") -> void:
@@ -798,7 +988,7 @@ func _refresh_catalogue_selectors(dock_st: String) -> void:
 				var a_km := float(el.get("a_m", 0.0)) / 1000.0
 				var lbl := "%s (%.0f km)" % [sname, a_km]
 				if sb != pbody_id:
-					lbl = "[PU-09 CROSS-BODY · %s] %s" % [sb.to_upper(), sname]
+					lbl = "[%s] %s" % [sb.to_upper(), sname]
 				_dest_select.add_item(lbl)
 
 	if ordered.is_empty():
@@ -838,13 +1028,21 @@ func _refresh_cross_body_gate() -> void:
 	if _cross_body_lbl != null:
 		_cross_body_lbl.visible = cross_body
 		if cross_body:
-			_cross_body_lbl.text = "Cross-body flight unavailable until PU-09 (ship orbits %s; %s orbits %s)." % [
+			var cs: Dictionary = _state.get("comms_summary", {}) if _state.get("comms_summary") is Dictionary else {}
+			var lt_txt := ""
+			if cs.has("one_way_delay_s") and str(cs.get("target_id", "")) == _dest_station_id:
+				lt_txt = " · 1-way LT %.1f s" % float(cs.get("one_way_delay_s", 0.0))
+			_cross_body_lbl.text = "INTERPLANETARY (%s) · %s -> %s (%s)%s" % [
+				_arrival_mode,
 				pbody_id.to_upper(),
 				str(st_dict.get("name", _dest_station_id)),
 				dest_body.to_upper(),
+				lt_txt,
 			]
 	if _plot_btn != null:
-		_plot_btn.disabled = cross_body or _dest_station_id.is_empty()
+		_plot_btn.disabled = _dest_station_id.is_empty()
+	if _hail_btn != null:
+		_hail_btn.disabled = _dest_station_id.is_empty()
 
 
 func _refresh_service_label() -> void:
@@ -916,20 +1114,23 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _cross_body_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
+	if _hail_input != null:
+		_hail_input.add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _refuel_btn, _rcs_btn,
 		_repair_btn, _offline_auto_btn, _reserve_btn, _helm_seat_btn,
+		_map_view_btn, _hail_btn,
 	]
 	for rb in _rate_btns.values():
 		if rb is Button:
@@ -1056,6 +1257,14 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	]
 	var dock_st := str(_state.get("docked_station_id", ""))
 	_refresh_catalogue_selectors(dock_st)
+	if _comms_lbl != null:
+		var cs_d: Dictionary = _state.get("comms_summary", {}) if _state.get("comms_summary") is Dictionary else {}
+		var cm_d: Dictionary = _state.get("comms", {}) if _state.get("comms") is Dictionary else {}
+		var delay_s := float(cm_d.get("one_way_delay_s", cs_d.get("one_way_delay_s", 0.0)))
+		var it_cnt := int(cm_d.get("in_transit_count", cs_d.get("in_transit_count", 0)))
+		var dl_cnt := int(cm_d.get("delivered_count", cs_d.get("delivered_count", 0)))
+		var tgt_name := str(cm_d.get("target_id", cs_d.get("target_id", _dest_station_id))).to_upper()
+		_comms_lbl.text = "COMMS RELAY (%s): 1-way LT %.2f s · In Transit %d · Delivered %d" % [tgt_name, delay_s, it_cnt, dl_cnt]
 	if not dock_st.is_empty():
 		_last_auto_dock_id = dock_st
 	else:
@@ -1113,10 +1322,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			var b := Button.new()
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			b.add_theme_font_size_override("font_size", btn_sz)
-			b.text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
+			var tof_v := float(c.get("tof_s", 0.0))
+			var tof_txt := ("%.1fd" % (tof_v / 86400.0)) if tof_v >= 172800.0 else (("%.1fh" % (tof_v / 3600.0)) if tof_v >= 7200.0 else ("%.0fm" % (tof_v / 60.0)))
+			b.text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
 				("▸ " if idx == _selected_idx else "  "),
 				str(c.get("profile_name", "PROFILE")),
-				float(c.get("tof_s", 0.0)) / 60.0,
+				tof_txt,
 				float(c.get("total_dv_mps", 0.0)),
 				float(c.get("estimated_propellant_kg", 0.0)),
 			]
@@ -1130,10 +1341,12 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	else:
 		for i in range(mini(_candidates.size(), _cand_btns.size())):
 			var c: Dictionary = _candidates[i]
-			_cand_btns[i].text = "%s%s · %.0f min · Δv %.1f m/s · Fuel %.1f kg" % [
+			var tof_v := float(c.get("tof_s", 0.0))
+			var tof_txt := ("%.1fd" % (tof_v / 86400.0)) if tof_v >= 172800.0 else (("%.1fh" % (tof_v / 3600.0)) if tof_v >= 7200.0 else ("%.0fm" % (tof_v / 60.0)))
+			_cand_btns[i].text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
 				("▸ " if i == _selected_idx else "  "),
 				str(c.get("profile_name", "PROFILE")),
-				float(c.get("tof_s", 0.0)) / 60.0,
+				tof_txt,
 				float(c.get("total_dv_mps", 0.0)),
 				float(c.get("estimated_propellant_kg", 0.0)),
 			]
@@ -1149,3 +1362,23 @@ func _refresh_candidate_highlights() -> void:
 		var txt := b.text.trim_prefix("▸ ").trim_prefix("  ")
 		b.text = ("▸ " if i == _selected_idx else "  ") + txt
 		b.add_theme_color_override("font_color", Color("62f5a8") if i == _selected_idx else Color("d8e2f0"))
+	if _cand_meta_lbl != null:
+		if _selected_idx >= 0 and _selected_idx < _candidates.size():
+			var sc: Dictionary = _candidates[_selected_idx]
+			var alts: Array = Array(sc.get("alternate_stations", []))
+			var alt_names: Array[String] = []
+			for a in alts:
+				if a is Dictionary:
+					alt_names.push_back(str((a as Dictionary).get("station_id", "")))
+			_cand_meta_lbl.visible = true
+			_cand_meta_lbl.text = "ROUTE: %s · %s · Frame %s · Revs %d · LT %.1f s%s" % [
+				str(sc.get("transfer_kind", "INTRA_SOI")),
+				str(sc.get("arrival_mode", "DOCK")),
+				str(sc.get("trajectory_frame", "")),
+				int(sc.get("n_revs", 0)),
+				float(sc.get("light_delay_s", 0.0)),
+				(" · Alternates: " + ", ".join(alt_names)) if not alt_names.is_empty() else "",
+			]
+		else:
+			_cand_meta_lbl.visible = false
+			_cand_meta_lbl.text = ""
