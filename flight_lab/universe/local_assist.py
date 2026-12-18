@@ -1,0 +1,375 @@
+"""Authoritative 60 Hz Persistent Universe local bridge flight assists (PU-15).
+
+Implements real-propellant, real-inertia shipboard proximity assists that execute only
+while an authorized helm pilot holds the seat, automatically yield on manual stick input,
+urgent cut, seat release, or disconnect (ADR-078), and use zero training exemptions.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any
+
+from ..motion import (
+    ZERO,
+    add,
+    angle_between_vectors,
+    clamp,
+    conjugate,
+    cross,
+    dot,
+    norm,
+    normalize,
+    product,
+    rotate,
+    rotate_inv,
+    scale,
+    sub,
+)
+from .bridge_view import evaluate_port_corridor
+from .clock import NS_PER_SECOND
+from .ephemeris import CelestialCatalogue
+from .propulsion import PROPULSION_PROFILES
+from .scheduler import HybridShipNode
+
+PU_ASSIST_MODES = frozenset({
+    "HOLD_ATTITUDE",
+    "KILL_VELOCITY",
+    "FLIP_RETROGRADE",
+    "ALIGN_TARGET",
+    "DOCK_ALIGN",
+})
+
+MAX_DOCK_ALIGN_RANGE_M = 25_000.0
+LOCAL_REF_RANGE_M = 50_000.0
+MAX_SLEW_RATE_RAD_S = 0.70
+
+
+@dataclass(frozen=True)
+class AssistCommand:
+    """Authoritative actuator output computed for a single 60 Hz boundary step."""
+
+    throttle: float = 0.0
+    rcs_body: tuple[float, float, float] = ZERO  # normalized body-frame [-1, 1] vector (norm <= 1)
+    omega_body: tuple[float, float, float] = ZERO  # body-frame angular rate (rad/s)
+    phase: str = "ACTIVE"
+    abort_reason: str | None = None
+
+
+def _slew_to_quat_body_omega(
+    q_cur: tuple[float, float, float, float],
+    q_des: tuple[float, float, float, float],
+    *,
+    omega_ff_bci: tuple[float, float, float] = ZERO,
+    k_att: float = 2.2,
+    max_rate: float = MAX_SLEW_RATE_RAD_S,
+) -> tuple[tuple[float, float, float], float]:
+    """Shortest-arc quaternion PD controller with optional rotating-frame angular feed-forward."""
+    q_err = product(conjugate(q_cur), q_des)
+    if q_err[0] < 0.0:
+        q_err = (-q_err[0], -q_err[1], -q_err[2], -q_err[3])
+    sin_half = math.hypot(q_err[1], q_err[2], q_err[3])
+    ang = 2.0 * math.atan2(sin_half, max(0.0, q_err[0]))
+    if sin_half < 1e-6 or ang < 1e-4:
+        omega_pd = ZERO
+    else:
+        ax = (q_err[1] / sin_half, q_err[2] / sin_half, q_err[3] / sin_half)
+        omega_pd = scale(ax, min(max_rate, k_att * ang))
+    omega_ff_body = rotate_inv(q_cur, omega_ff_bci) if norm(omega_ff_bci) > 1e-9 else ZERO
+    tot = add(omega_pd, omega_ff_body)
+    mag = norm(tot)
+    cap = max_rate + norm(omega_ff_body)
+    if mag > cap and mag > 1e-9:
+        tot = scale(tot, cap / mag)
+    return tot, math.degrees(ang)
+
+
+def _slew_nose_to_dir_body_omega(
+    q_cur: tuple[float, float, float, float],
+    target_dir_bci: tuple[float, float, float],
+    *,
+    k_att: float = 2.4,
+    max_rate: float = MAX_SLEW_RATE_RAD_S,
+) -> tuple[tuple[float, float, float], float]:
+    """Shortest-arc nose (+X) alignment rate in ship body coordinates."""
+    u_des = normalize(target_dir_bci, fallback=(1.0, 0.0, 0.0))
+    ship_fwd = rotate(q_cur, (1.0, 0.0, 0.0))
+    ang = angle_between_vectors(ship_fwd, u_des)
+    if ang < 1e-4:
+        return ZERO, 0.0
+    ax_bci = cross(ship_fwd, u_des)
+    if norm(ax_bci) < 1e-5:
+        ax_bci = rotate(q_cur, (0.0, 0.0, 1.0))
+    ax_body = normalize(rotate_inv(q_cur, ax_bci), fallback=(0.0, 0.0, 1.0))
+    return scale(ax_body, min(max_rate, k_att * ang)), math.degrees(ang)
+
+
+def _resolve_reference_target(
+    node: HybridShipNode,
+    catalogue: CelestialCatalogue,
+    now_ns: int,
+    *,
+    target_id: str | None = None,
+    berth_id: str | None = None,
+    scheduler_nodes: dict[str, HybridShipNode] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve authoritative BCI target pose & velocity for local bridge assist."""
+    if target_id and target_id in catalogue.stations:
+        st = catalogue.stations[target_id]
+        if st.public_visible and st.parent_body_id == node.primary_body_id:
+            bid = berth_id or (st.ports[0].berth_id if st.ports else "berth_alpha")
+            if not any(p.berth_id == bid for p in st.ports) and st.ports:
+                bid = st.ports[0].berth_id
+            ps = catalogue.port_state_bci(target_id, bid, now_ns)
+            st_sv = catalogue.station_state_bci(target_id, now_ns)
+            return {
+                "kind": "station",
+                "target_id": target_id,
+                "station_id": target_id,
+                "berth_id": bid,
+                "position_m": ps.position_m,
+                "velocity_mps": ps.velocity_mps,
+                "q_wxyz": ps.q_wxyz,
+                "omega_rad_s": ps.omega_rad_s,
+                "station_position_m": st_sv.position_m,
+                "station_velocity_mps": st_sv.velocity_mps,
+            }
+
+    if target_id and scheduler_nodes and target_id in scheduler_nodes:
+        other = scheduler_nodes[target_id]
+        if other.ship_id != node.ship_id and other.fidelity != "DESTROYED" and other.primary_body_id == node.primary_body_id:
+            return {
+                "kind": "ship",
+                "target_id": target_id,
+                "position_m": other.position_m,
+                "velocity_mps": other.velocity_mps,
+                "q_wxyz": other.q_wxyz,
+                "omega_rad_s": other.omega_rad_s,
+            }
+
+    # Fallback: nearest public station on primary_body_id
+    best_d = math.inf
+    best_sid: str | None = None
+    for sid in sorted(catalogue.stations.keys()):
+        st = catalogue.stations[sid]
+        if not st.public_visible or st.parent_body_id != node.primary_body_id:
+            continue
+        sv = catalogue.station_state_bci(sid, now_ns)
+        d = norm(sub(sv.position_m, node.position_m))
+        if d < best_d:
+            best_d = d
+            best_sid = sid
+    if best_sid is not None:
+        st = catalogue.stations[best_sid]
+        bid = berth_id or (st.ports[0].berth_id if st.ports else "berth_alpha")
+        if not any(p.berth_id == bid for p in st.ports) and st.ports:
+            bid = st.ports[0].berth_id
+        ps = catalogue.port_state_bci(best_sid, bid, now_ns)
+        st_sv = catalogue.station_state_bci(best_sid, now_ns)
+        return {
+            "kind": "station",
+            "target_id": best_sid,
+            "station_id": best_sid,
+            "berth_id": bid,
+            "position_m": ps.position_m,
+            "velocity_mps": ps.velocity_mps,
+            "q_wxyz": ps.q_wxyz,
+            "omega_rad_s": ps.omega_rad_s,
+            "station_position_m": st_sv.position_m,
+            "station_velocity_mps": st_sv.velocity_mps,
+        }
+    return None
+
+
+def compute_pu_local_assist(
+    *,
+    mode: str,
+    node: HybridShipNode,
+    catalogue: CelestialCatalogue,
+    now_ns: int,
+    target_id: str | None = None,
+    berth_id: str | None = None,
+    hold_q_wxyz: tuple[float, float, float, float] | None = None,
+    scheduler_nodes: dict[str, HybridShipNode] | None = None,
+) -> AssistCommand:
+    """Compute physical 60 Hz actuator commands for a PU local bridge assist mode."""
+    mode_u = str(mode or "MANUAL").upper()
+    if mode_u not in PU_ASSIST_MODES:
+        return AssistCommand(phase="MANUAL")
+    if node.fidelity == "DESTROYED":
+        return AssistCommand(phase="FAULT", abort_reason="ship_destroyed")
+    if node.fidelity == "DOCKED" and mode_u != "HOLD_ATTITUDE":
+        return AssistCommand(phase="DOCKED", abort_reason="ship_is_docked")
+
+    q_cur = tuple(node.q_wxyz)
+    mass_kg = max(1.0, float(node.engineering.total_mass_kg))
+    rcs_max_n = float(PROPULSION_PROFILES["rcs_hydrazine"].max_thrust_n)
+    a_rcs_max = max(1e-4, rcs_max_n / mass_kg)
+    f_main_max = node.profile.max_available_thrust_n(
+        available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+        mass_kg=mass_kg,
+        thermal_derate=node.engineering.thermal_derate(),
+    )
+    a_main_max = max(1e-4, f_main_max / mass_kg)
+    has_rcs = float(node.engineering.rcs_fuel_kg) > 1e-6
+    has_main = float(node.engineering.main_fuel_kg) > 1e-6 and not bool(node.engineering.thermal_tripped)
+
+    if mode_u == "HOLD_ATTITUDE":
+        q_ref = hold_q_wxyz if hold_q_wxyz is not None else q_cur
+        omega_b, err_deg = _slew_to_quat_body_omega(q_cur, q_ref)
+        return AssistCommand(omega_body=omega_b, phase="HOLD" if err_deg <= 1.5 else "SLEW")
+
+    ref = _resolve_reference_target(
+        node, catalogue, now_ns,
+        target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
+    )
+
+    if mode_u == "ALIGN_TARGET":
+        if ref is None:
+            return AssistCommand(phase="FAULT", abort_reason="no_target")
+        los = sub(ref["position_m"], node.position_m)
+        if norm(los) < 0.2:
+            return AssistCommand(phase="TARGET_LOCKED")
+        omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, los)
+        return AssistCommand(omega_body=omega_b, phase="TARGET_LOCKED" if err_deg <= 2.5 else "SLEW")
+
+    ref_vel = ZERO
+    if ref is not None and norm(sub(ref["position_m"], node.position_m)) <= LOCAL_REF_RANGE_M:
+        # Use station center orbital velocity (non-spinning) for KILL_VELOCITY / FLIP_RETROGRADE
+        ref_vel = tuple(ref.get("station_velocity_mps", ref["velocity_mps"]))
+    rel_v = sub(node.velocity_mps, ref_vel)
+    v_mag = norm(rel_v)
+
+    if mode_u == "FLIP_RETROGRADE":
+        if v_mag <= 0.12:
+            return AssistCommand(phase="HOLD")
+        retro_dir = scale(rel_v, -1.0 / v_mag)
+        omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, retro_dir)
+        return AssistCommand(omega_body=omega_b, phase="RETRO_LOCKED" if err_deg <= 3.0 else "SLEW")
+
+    if mode_u == "KILL_VELOCITY":
+        if v_mag <= 0.05:
+            return AssistCommand(phase="HOLD")
+        if not has_rcs and not has_main:
+            return AssistCommand(phase="FAULT", abort_reason="insufficient_propellant")
+        retro_dir = scale(rel_v, -1.0 / v_mag)
+        # Use main drive when relative speed exceeds 1.2 m/s and main fuel is available
+        if v_mag > 1.2 and has_main:
+            omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, retro_dir)
+            thr = clamp((v_mag / 1.5) / a_main_max, 0.08, 0.95) if err_deg <= 12.0 else 0.0
+            return AssistCommand(
+                throttle=thr,
+                omega_body=omega_b,
+                phase="MAIN_BRAKE" if thr > 0.0 else "FLIP_BRAKE",
+            )
+        if not has_rcs:
+            return AssistCommand(phase="FAULT", abort_reason="insufficient_rcs_propellant")
+        # Fine proportional 6-DOF RCS braking along -rel_v (zero sign-reversal chatter!)
+        des_a = min(a_rcs_max, v_mag / 0.85)
+        frac = clamp(des_a / a_rcs_max, 0.0, 1.0)
+        rcs_bci = scale(retro_dir, frac)
+        rcs_body = rotate_inv(q_cur, rcs_bci)
+        return AssistCommand(rcs_body=rcs_body, phase="RCS_BRAKE")
+
+    # DOCK_ALIGN: station-center-relative predictive intercept + rotating-port corridor alignment
+    if ref is None or ref.get("kind") != "station":
+        return AssistCommand(phase="FAULT", abort_reason="no_dock_station")
+    st_id = str(ref["station_id"])
+    b_id = str(ref["berth_id"])
+    dist_now = norm(sub(node.position_m, ref["position_m"]))
+    if dist_now > MAX_DOCK_ALIGN_RANGE_M:
+        return AssistCommand(phase="FAULT", abort_reason="target_too_far_for_dock_align")
+    if not has_rcs and not has_main:
+        return AssistCommand(phase="FAULT", abort_reason="insufficient_propellant")
+
+    metrics, ps_now, st_sv_now = evaluate_port_corridor(node, catalogue, st_id, b_id, now_ns)
+    port_fwd_now = rotate(ps_now.q_wxyz, (1.0, 0.0, 0.0))
+    rel_p_now = sub(node.position_m, ps_now.position_m)
+    rel_v_now = sub(node.velocity_mps, ps_now.velocity_mps)
+    vrel_now = norm(rel_v_now)
+    axial_now = dot(rel_p_now, port_fwd_now)
+    lat_vec_now = sub(rel_p_now, scale(port_fwd_now, axial_now))
+    lat_now = norm(lat_vec_now)
+    in_cone_now = axial_now >= 0.5 and lat_now <= max(2.8, 0.32 * max(0.0, axial_now) + 1.8)
+
+    # Work in station-center inertial relative frame so orbital motion (~200 m/s) cancels identically!
+    r_ship_st = sub(node.position_m, st_sv_now.position_m)
+    v_ship_st = sub(node.velocity_mps, st_sv_now.velocity_mps)
+
+    # Target point inside the capture cone slightly ahead of collar
+    standoff_m = 3.5 if in_cone_now else max(12.0, min(28.0, max(axial_now, 12.0)))
+    # Never flip away for main-drive intercept while already inside a valid latch corridor!
+    use_intercept = (
+        not metrics.get("corridor_ok")
+        and (dist_now > 20.5 or vrel_now > 1.35 or not in_cone_now)
+        and has_main
+    )
+
+    if use_intercept:
+        t_lead = 0.0 if dist_now <= 26.0 else clamp(dist_now / max(3.5, min(10.0, vrel_now + 3.5)), 0.5, 4.0)
+        if t_lead > 0.0:
+            t_fut_ns = now_ns + int(round(t_lead * NS_PER_SECOND))
+            ps_lead = catalogue.port_state_bci(st_id, b_id, t_fut_ns)
+            st_lead = catalogue.station_state_bci(st_id, t_fut_ns)
+        else:
+            ps_lead = ps_now
+            st_lead = st_sv_now
+        r_port_st_lead = sub(ps_lead.position_m, st_lead.position_m)
+        v_port_st_lead = sub(ps_lead.velocity_mps, st_lead.velocity_mps)
+        lead_fwd = rotate(ps_lead.q_wxyz, (1.0, 0.0, 0.0))
+        wp_st = add(r_port_st_lead, scale(lead_fwd, standoff_m))
+        # Arc cleanly around the station hub if ship is behind the port plane
+        if axial_now < -4.0 and norm(r_ship_st) < 160.0:
+            side_vec = sub(r_ship_st, scale(lead_fwd, dot(r_ship_st, lead_fwd)))
+            side_dir = normalize(side_vec, fallback=rotate(ps_lead.q_wxyz, (0.0, 1.0, 0.0)))
+            wp_st = add(wp_st, scale(side_dir, 95.0))
+        err_p = sub(wp_st, r_ship_st)
+        err_d = norm(err_p)
+        a_brake = max(0.06, 0.30 * a_main_max)
+        v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.35, min(9.0, 0.35 * err_d + 0.35))
+        v_des_st = add(v_port_st_lead, scale(normalize(err_p, fallback=lead_fwd), v_cap)) if err_d > 0.25 else v_port_st_lead
+        dv_vec = sub(v_des_st, v_ship_st)
+        dv_mag = norm(dv_vec)
+        if dv_mag > 0.18:
+            a_cmd_mag = dv_mag / 1.1
+            if a_cmd_mag > 0.90 * a_rcs_max:
+                burn_dir = scale(dv_vec, 1.0 / dv_mag)
+                omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, burn_dir)
+                thr = clamp(a_cmd_mag / a_main_max, 0.06, 0.90) if err_deg <= 14.0 else 0.0
+                return AssistCommand(
+                    throttle=thr,
+                    omega_body=omega_b,
+                    phase="INTERCEPT_BURN" if thr > 0.0 else "INTERCEPT_SLEW",
+                )
+
+    # Final proximity collar alignment: match rotating port orientation + centripetal feed-forward + RCS hover
+    omega_b, att_err_deg = _slew_to_quat_body_omega(
+        q_cur,
+        ps_now.q_wxyz,
+        omega_ff_bci=ps_now.omega_rad_s,
+        k_att=2.6,
+    )
+    hover_pos = add(ps_now.position_m, scale(port_fwd_now, 4.0))
+    pos_err = sub(hover_pos, node.position_m)
+    err_d = norm(pos_err)
+    v_cap = clamp(0.20 * err_d, 0.0, 1.1)
+    v_rel_des = scale(normalize(pos_err, fallback=port_fwd_now), v_cap) if err_d > 0.08 else ZERO
+    a_fb = scale(sub(v_rel_des, rel_v_now), 1.0 / 1.0)
+    # Exact centripetal acceleration of the rotating port collar around station center
+    r_port_st = sub(ps_now.position_m, st_sv_now.position_m)
+    a_cent = cross(ps_now.omega_rad_s, cross(ps_now.omega_rad_s, r_port_st))
+    a_tot = add(a_fb, a_cent)
+    a_mag = norm(a_tot)
+
+    rcs_body = ZERO
+    if has_rcs and a_mag > 1e-4:
+        frac = clamp(a_mag / a_rcs_max, 0.0, 1.0)
+        rcs_body = rotate_inv(q_cur, scale(a_tot, frac / a_mag))
+
+    if metrics.get("corridor_ok"):
+        phase = "READY_TO_LATCH"
+    elif att_err_deg > 12.0:
+        phase = "COLLAR_ALIGN"
+    else:
+        phase = "FINAL_APPROACH"
+    return AssistCommand(rcs_body=rcs_body, omega_body=omega_b, phase=phase)

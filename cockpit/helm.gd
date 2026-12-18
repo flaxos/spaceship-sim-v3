@@ -1129,7 +1129,13 @@ func _input(event: InputEvent) -> void:
 			return
 		if _shipos != null and _shipos.has_text_focus():
 			return
-		if raw_code == KEY_TAB and _link.version >= 2 and not _buffer.latest.is_empty():
+		if raw_code == KEY_TAB and (_in_persistent_mode() or _link.version >= 2) and not _buffer.latest.is_empty():
+			if _in_persistent_mode():
+				var new_pu_tgt := _cycle_pu_local_target(-1 if kev.shift_pressed else 1)
+				if not new_pu_tgt.is_empty():
+					_notify("PU TARGET · %s" % ReadoutLabels.text(new_pu_tgt), 1_400_000)
+				get_viewport().set_input_as_handled()
+				return
 			var new_tgt := _cycle_target(-1 if kev.shift_pressed else 1)
 			if not new_tgt.is_empty():
 				_notify("Selected · %s" % ReadoutLabels.text(new_tgt), 1_400_000)
@@ -1205,6 +1211,46 @@ func _input(event: InputEvent) -> void:
 				_pu_client.dock_ship()
 				get_viewport().set_input_as_handled()
 				return
+			if _focused and _pu_context == "BRIDGE":
+				var pu_sel: String = str(_buffer.latest.get("selected_target_id", ""))
+				if pu_sel.is_empty():
+					pu_sel = _selected_target_id
+				match raw_code:
+					KEY_H:
+						_pilot.clear_demand()
+						_last_demand = {}
+						_pu_client.engage_assist("HOLD_ATTITUDE")
+						get_viewport().set_input_as_handled()
+						return
+					KEY_K:
+						_pilot.clear_demand()
+						_last_demand = {}
+						_pu_client.engage_assist("KILL_VELOCITY", pu_sel)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_B:
+						_pilot.clear_demand()
+						_last_demand = {}
+						_pu_client.engage_assist("FLIP_RETROGRADE", pu_sel)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_N:
+						_pilot.clear_demand()
+						_last_demand = {}
+						_pu_client.engage_assist("ALIGN_TARGET", pu_sel)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_I:
+						_pilot.clear_demand()
+						_last_demand = {}
+						var dock_sid: String = str(_buffer.latest.get("pu_reference_station_id", ""))
+						_pu_client.engage_assist("DOCK_ALIGN", dock_sid)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_X:
+						_pu_client.abort_assist()
+						get_viewport().set_input_as_handled()
+						return
 		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
 			var pmode_pip: String = _orientation_pip.cycle_display_mode()
 			_layout_cic_panels()
@@ -1692,14 +1738,21 @@ func _next_action(now: int) -> String:
 			return "DOCKED %s · U UNDOCK · M ORBITAL · \\ CIC" % (st_name if not st_name.is_empty() else "BERTH")
 		if _wait_for_cut:
 			return "WAITING FOR CUT CONFIRMATION"
+		var pu_am := str(_buffer.latest.get("assist_mode", "MANUAL")).to_upper()
+		var pu_ph := str(_buffer.latest.get("assist_phase", "")).to_upper()
+		var dm_v: Variant = _buffer.latest.get("dock_metrics")
+		var corr_ok: bool = dm_v is Dictionary and bool((dm_v as Dictionary).get("corridor_ok", false))
+		if pu_am != "MANUAL" and pu_am != "ORBIT_PLAN":
+			if pu_am == "DOCK_ALIGN" and corr_ok:
+				return "DOCK ALIGN · READY TO LATCH · L DOCK · X ABORT · SPACE CUT"
+			return "PU ASSIST · %s (%s) · X ABORT · SPACE CUT · WASD TAKEOVER" % [pu_am.replace("_", " "), pu_ph if not pu_ph.is_empty() else "ACTIVE"]
 		if _pu_client.is_armed():
-			var dm_v: Variant = _buffer.latest.get("dock_metrics")
-			if dm_v is Dictionary and bool((dm_v as Dictionary).get("corridor_ok", false)):
+			if corr_ok:
 				return "DOCK CORRIDOR READY · L LATCH · SPACE CUT · M ORBITAL"
-			return "PU HELM LIVE (1×) · WASD/RF RCS · ARROWS ATTITUDE · [/] DRIVE · SPACE CUT"
+			return "PU HELM LIVE (1×) · WASD/RF RCS · I DOCK ALIGN · K KILL VEL · SPACE CUT"
 		if not _pilot.can_recover():
 			return "NEUTRAL CONTROLS TO ARM PU HELM"
-		return "ENTER TO ARM PU HELM · SPACE CUT · M ORBITAL · \\ CIC"
+		return "ENTER ARM HELM · I DOCK ALIGN · K KILL VEL · H HOLD · SPACE CUT"
 	if _stale:
 		return "TELEMETRY FROZEN · WAIT FOR LOCAL LINK"
 	if not _link.online or _buffer.latest.is_empty():
@@ -2403,6 +2456,11 @@ func _on_pu_flight_snapshot(fsnap: Dictionary) -> void:
 	if not _buffer.accept(fsnap, Time.get_ticks_usec()):
 		return
 	_stale = false
+	var srv_sel := str(fsnap.get("selected_target_id", ""))
+	if not srv_sel.is_empty():
+		var ref_sid := str(fsnap.get("pu_reference_station_id", ""))
+		var ref_bid := str(fsnap.get("berth_id", "")) if fsnap.get("berth_id") != null else ""
+		_selected_target_id = ref_bid if (srv_sel == ref_sid and not ref_bid.is_empty()) else srv_sel
 	if not bool(fsnap.get("armed", false)) or str(fsnap.get("role", "")) != "pilot":
 		_wait_for_cut = false
 	if prev.get("role") != fsnap.get("role") or (bool(prev.get("armed", false)) and not bool(fsnap.get("armed", false))):
@@ -2437,6 +2495,14 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 				_notify("DOCKED HARD LATCH", 2_200_000)
 			"release":
 				_notify("PU HELM RELEASED", 1_600_000)
+			"assist":
+				var m_lbl := str(res.get("mode", "ASSIST")).replace("_", " ").to_upper()
+				_notify("PU ASSIST · %s ENGAGED · X ABORT" % m_lbl, 2_000_000)
+			"abort_assist":
+				_notify("PU ASSIST ABORTED · MANUAL", 1_800_000)
+			"select_target":
+				var st_tid := str(res.get("target_id", ""))
+				_notify("PU TARGET · %s" % (ReadoutLabels.text(st_tid) if not st_tid.is_empty() else "AUTO"), 1_500_000)
 	else:
 		_notify("%s DENIED · %s" % [cmd_type.to_upper(), rsn if not rsn.is_empty() else "REJECTED"], 2_600_000)
 
@@ -2842,6 +2908,39 @@ func _dispatch_combat_action(act: Dictionary) -> bool:
 	if not toast.is_empty():
 		_notify(toast, 1_200_000)
 	return true
+
+
+func _cycle_pu_local_target(step: int = 1) -> String:
+	var candidates: Array = []
+	var bv_v: Variant = _pu_client.latest_raw_state.get("bridge_view") if _pu_client != null else null
+	if bv_v is Dictionary:
+		var bv: Dictionary = bv_v
+		var loc_sts: Variant = bv.get("local_stations", [])
+		if loc_sts is Array:
+			for s_item in (loc_sts as Array):
+				if s_item is Dictionary:
+					var sid := str((s_item as Dictionary).get("station_id", ""))
+					if not sid.is_empty() and not (sid in candidates):
+						candidates.push_back(sid)
+		var near_sh: Variant = bv.get("nearby_ships", [])
+		if near_sh is Array:
+			for sh_item in (near_sh as Array):
+				if sh_item is Dictionary:
+					var shid := str((sh_item as Dictionary).get("ship_id", ""))
+					if not shid.is_empty() and not (shid in candidates):
+						candidates.push_back(shid)
+	if candidates.is_empty():
+		return _selected_target_id
+	var cur := str(_buffer.latest.get("selected_target_id", ""))
+	if cur.is_empty():
+		cur = _selected_target_id
+	var cur_idx := candidates.find(cur)
+	var idx := posmod((cur_idx if cur_idx >= 0 else -1) + step, candidates.size())
+	var chosen := str(candidates[idx])
+	_set_selected_target(chosen)
+	if _pu_client != null:
+		_pu_client.select_target(chosen)
+	return chosen
 
 
 func _cycle_target(step: int = 1) -> String:

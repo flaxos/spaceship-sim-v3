@@ -908,6 +908,13 @@ func build_flight_snapshot() -> Dictionary:
 	var ap: Variant = latest_raw_state.get("active_plan")
 	var ap_active := ap is Dictionary and str((ap as Dictionary).get("status", "")).to_upper() in ["EXECUTING", "HOLDING", "APPROVED"]
 	var armed_flag := bool(latest_raw_state.get("armed", false))
+	var la_v: Variant = bv.get("local_assist")
+	var la: Dictionary = la_v if la_v is Dictionary else {}
+	var la_mode := str(la.get("mode", latest_raw_state.get("assist_mode", "MANUAL"))).to_upper()
+	var la_phase := str(la.get("phase", latest_raw_state.get("assist_phase", "IDLE"))).to_upper()
+	var la_active := la_mode != "MANUAL" and not la_mode.is_empty()
+	var la_target := str(la.get("target_id", "")) if la.get("target_id") != null else ""
+	var sel_tgt := str(bv.get("selected_target_id", "")) if bv.get("selected_target_id") != null else ""
 	var hid := str(latest_raw_state.get("hull_id", "lab_courier"))
 	var main_fuel := float(eng.get("main_fuel_kg", latest_raw_state.get("main_fuel_kg", 0.0)))
 	var rcs_fuel := float(eng.get("rcs_fuel_kg", latest_raw_state.get("rcs_fuel_kg", 0.0)))
@@ -947,8 +954,13 @@ func build_flight_snapshot() -> Dictionary:
 		"dock_metrics": dock_metrics,
 		"gravity_sources": gravs,
 		"tracks": tracks,
-		"mode": "manual" if armed_flag else ("assist" if ap_active else "manual"),
-		"assist_mode": "ORBIT_PLAN" if (ap_active and not armed_flag) else "MANUAL",
+		"mode": "assist" if (la_active or (ap_active and not armed_flag)) else "manual",
+		"assist_mode": la_mode if la_active else ("ORBIT_PLAN" if (ap_active and not armed_flag) else "MANUAL"),
+		"assist_phase": la_phase,
+		"assist_target": la_target,
+		"assist_target_id": la_target,
+		"target_id": la_target if not la_target.is_empty() else (sel_tgt if not sel_tgt.is_empty() else ref_st_id),
+		"selected_target_id": sel_tgt,
 		"owner": owners.get("helm"),
 		"seat_owners": owners,
 		"held_seats": held_seats,
@@ -959,6 +971,7 @@ func build_flight_snapshot() -> Dictionary:
 		"requested": float(latest_raw_state.get("requested", 0.0)),
 		"available": float(latest_raw_state.get("available", 1.0)),
 		"delivered": float(latest_raw_state.get("delivered", 0.0)),
+		"delivered_n": float(tel.get("delivered_n", 0.0)),
 		"rcs_delivered_n": tel.get("rcs_delivered_n", [0.0, 0.0, 0.0]),
 		"main_fuel_kg": main_fuel,
 		"main_fuel_cap_kg": float(tel.get("main_fuel_cap_kg", eng.get("main_fuel_cap_kg", 1200.0))),
@@ -1503,6 +1516,35 @@ func dock_ship(station_id: String = "", berth_id: String = "") -> bool:
 	if not berth_id.is_empty():
 		extra["berth_id"] = berth_id
 	return send_ship_command("dock", extra, true)
+
+
+func engage_assist(mode: String, target_id: String = "", berth_id: String = "") -> bool:
+	var extra: Dictionary = {"mode": mode.to_upper()}
+	if not target_id.is_empty():
+		extra["target_id"] = target_id
+	if not berth_id.is_empty():
+		extra["berth_id"] = berth_id
+	return send_ship_command("assist", extra, true)
+
+
+func abort_assist() -> bool:
+	return send_ship_command("abort_assist", {}, true)
+
+
+func select_target(target_id: String = "", berth_id: String = "") -> bool:
+	var extra: Dictionary = {"target_id": target_id if not target_id.is_empty() else null}
+	if not berth_id.is_empty():
+		extra["berth_id"] = berth_id
+	return send_ship_command("select_target", extra, true)
+
+
+func active_assist_mode() -> String:
+	var bv_v: Variant = latest_raw_state.get("bridge_view")
+	if bv_v is Dictionary:
+		var la_v: Variant = (bv_v as Dictionary).get("local_assist")
+		if la_v is Dictionary:
+			return str((la_v as Dictionary).get("mode", "MANUAL")).to_upper()
+	return str(latest_raw_state.get("assist_mode", "MANUAL")).to_upper()
 
 
 func toggle_helm_seat(claim: bool) -> void:

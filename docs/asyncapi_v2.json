@@ -14,7 +14,7 @@
         "subscribe": { "summary": "Subscribe to an authorized ship ID (uniform not_visible on denial)" },
         "keyframe": { "summary": "Full frame-tagged state snapshot with decimal-string sim_time_ns, frame_revision & server-subtracted bridge_view" },
         "delta": { "summary": "Sparse field diff against base_revision" },
-        "command": { "summary": "Authenticated low-latency ship command (claim, release, arm, input, cut, undock, dock) with disconnect safety latch" },
+        "command": { "summary": "Authenticated low-latency ship command (claim, release, arm, input, cut, undock, dock, assist, abort_assist, select_target) with disconnect safety latch" },
         "command_ack": { "summary": "Authoritative acceptance or denial outcome for a WebSocket ship command" },
         "subscription_revoked": { "summary": "Immediate push termination when crew grant or credential is revoked" }
       }

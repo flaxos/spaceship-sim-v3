@@ -28,9 +28,16 @@ FORBIDDEN_PERSISTENT_COMMANDS = {
     "restart_scenario": "FORBIDDEN_IN_PERSISTENT_MODE",
     "reset": "FORBIDDEN_IN_PERSISTENT_MODE",
     "set_unlimited_rcs": "TRAINING_EXEMPTION_FORBIDDEN",
-    "assist": "AUTONOMOUS_PLAN_OR_MANUAL_REQUIRED",
     "autopilot_legacy": "AUTONOMOUS_PLAN_OR_MANUAL_REQUIRED",
 }
+
+PU_ALLOWED_ASSIST_MODES = frozenset({
+    "HOLD_ATTITUDE",
+    "KILL_VELOCITY",
+    "FLIP_RETROGRADE",
+    "ALIGN_TARGET",
+    "DOCK_ALIGN",
+})
 
 
 class UniverseRuntime:
@@ -80,6 +87,8 @@ class UniverseRuntime:
         self.on_undock: Callable[[str, str, str], dict[str, Any]] | None = None
         self.on_dock: Callable[[str, str | None, str | None, str, str], dict[str, Any]] | None = None
         self.on_seat_released: Callable[[str, str, str], None] | None = None
+        self.on_assist_engaged: Callable[[str, str, str | None, str | None, str, str], dict[str, Any]] | None = None
+        self.on_select_target: Callable[[str, str | None, str | None, str], dict[str, Any]] | None = None
 
         self.clock = UniverseClock(
             sim_time_ns=0,
@@ -171,6 +180,7 @@ class UniverseRuntime:
             if isinstance(rec.actor, ShipActor):
                 rec.actor.pilot.clear_demand()
                 rec.actor.pilot.armed = False
+                rec.actor.assist.abort("shutdown")
         self._manual_watchdogs.clear()
         self.clean_shutdown = True
         self.lifecycle = "STOPPED"
@@ -263,7 +273,13 @@ class UniverseRuntime:
         for rec in self.registry.active_ships():
             if not isinstance(rec.actor, ShipActor):
                 continue
-            if rec.actor.pilot.owner is not None and (rec.actor.pilot.armed or rec.actor.pilot.throttle > 0.0 or any(rec.actor.pilot.translation) or any(rec.actor.pilot.rate)):
+            if rec.actor.pilot.owner is not None and (
+                rec.actor.pilot.armed
+                or rec.actor.assist.mode != "MANUAL"
+                or rec.actor.pilot.throttle > 0.0
+                or any(rec.actor.pilot.translation)
+                or any(rec.actor.pilot.rate)
+            ):
                 return True
             if rec.actor.salvos:
                 return True
@@ -355,8 +371,8 @@ class UniverseRuntime:
         if self.lifecycle not in ("READY", "RUNNING", "PAUSED"):
             return {"status": "denied", "reason": f"universe_unavailable:{self.lifecycle}"}
 
-        # Manual flight input / arming / proximity docking forces automatic shared-clock return to 1x if >1x!
-        if kind in ("input", "arm", "claim", "undock", "dock") and self.clock.rate_num > self.clock.rate_den:
+        # Manual flight input / arming / proximity docking / local bridge assist forces shared-clock return to 1x if >1x!
+        if kind in ("input", "arm", "claim", "undock", "dock", "assist") and self.clock.rate_num > self.clock.rate_den:
             self.clock.set_rate(1, 1, reason="auto_downgrade_manual_control", update_requested=False)
             self._record_event(
                 kind="clock_auto_downgraded",
@@ -419,6 +435,9 @@ class UniverseRuntime:
             actor.pilot.seats[seat] = None
             if seat == "helm":
                 actor.pilot.latch(tick, "unowned")
+                actor.assist.abort("seat_released")
+                actor.pu_assist_berth_id = None
+                actor.pu_assist_hold_q = None
                 self._manual_watchdogs.pop(rec.entity_id, None)
             if self.on_seat_released is not None:
                 self.on_seat_released(rec.entity_id, seat, str(principal_id))
@@ -461,6 +480,9 @@ class UniverseRuntime:
                         denied[k] = res[k]
                 return denied
             actor.pilot.latch(tick, "docked_latched")
+            actor.assist.abort("docked_latched")
+            actor.pu_assist_berth_id = None
+            actor.pu_assist_hold_q = None
             actor.delivered = 0.0
             actor.rcs_force = ZERO
             self._manual_watchdogs.pop(rec.entity_id, None)
@@ -514,6 +536,19 @@ class UniverseRuntime:
             thr = max(0.0, min(1.0, raw_thr))
             tr = tuple(max(-1.0, min(1.0, x)) for x in raw_tr)
             rt = tuple(max(-1.0, min(1.0, x)) for x in raw_rt)
+            non_zero = abs(thr) > 1e-6 or any(abs(x) > 1e-6 for x in tr) or any(abs(x) > 1e-6 for x in rt)
+            if non_zero and actor.assist.mode != "MANUAL":
+                prev_mode = actor.assist.mode
+                actor.assist.abort("manual_takeover")
+                actor.pu_assist_berth_id = None
+                actor.pu_assist_hold_q = None
+                self._record_event(
+                    kind="assist_aborted",
+                    priority=10,
+                    entity_id=rec.entity_id,
+                    principal_id=principal_id,
+                    payload={"from_mode": prev_mode, "reason": "manual_takeover"},
+                )
             actor.pilot.throttle = thr
             actor.pilot.translation = tr
             actor.pilot.rate = rt
@@ -523,6 +558,110 @@ class UniverseRuntime:
             rec.revision += 1
             self.revision += 1
             return {"status": "accepted", "reason": "input_applied", "revision": rec.revision}
+
+        if kind == "assist":
+            if actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            mode_u = str(command.get("mode", "")).strip().upper()
+            if mode_u not in PU_ALLOWED_ASSIST_MODES:
+                if not mode_u or mode_u in ("GOTO_TARGET", "ORBIT_HOLD", "PLOT_COURSE", "SET_HEADING", "ALIGN_PROGRADE"):
+                    return {"status": "denied", "reason": "AUTONOMOUS_PLAN_OR_MANUAL_REQUIRED"}
+                return {"status": "denied", "reason": f"unsupported_assist_mode:{mode_u}"}
+            raw_tid = command.get("target_id")
+            target_id = str(raw_tid).strip() if raw_tid else getattr(actor, "pu_selected_target_id", None)
+            raw_bid = command.get("berth_id")
+            berth_id = str(raw_bid).strip() if raw_bid else getattr(actor, "pu_selected_berth_id", None)
+            if self.on_assist_engaged is not None:
+                res = self.on_assist_engaged(rec.entity_id, mode_u, target_id, berth_id, str(principal_id), session)
+                if not res.get("ok"):
+                    return {"status": "denied", "reason": str(res.get("reason", "assist_rejected"))}
+                target_id = res.get("target_id", target_id)
+                berth_id = res.get("berth_id", berth_id)
+            actor.pilot.throttle = 0.0
+            actor.pilot.translation = ZERO
+            actor.pilot.rate = ZERO
+            actor.assist.engage(mode_u, target_id=target_id)
+            actor.pu_assist_berth_id = berth_id
+            actor.pu_assist_hold_q = tuple(actor.motion.q)
+            self._manual_watchdogs[rec.entity_id] = {
+                "session": session, "last_mono_ns": now_m, "last_tick": tick,
+            }
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="assist_engaged",
+                priority=20,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"mode": mode_u, "target_id": target_id, "berth_id": berth_id, "session": session},
+            )
+            return {
+                "status": "accepted",
+                "reason": "assist_engaged",
+                "mode": mode_u,
+                "target_id": target_id,
+                "berth_id": berth_id,
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
+        if kind == "abort_assist":
+            if actor.pilot.seats.get("helm") != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            prev_mode = actor.assist.mode
+            actor.assist.abort("pilot_abort")
+            actor.pu_assist_berth_id = None
+            actor.pu_assist_hold_q = None
+            actor.requested = 0.0
+            actor.delivered = 0.0
+            actor.rcs_force = ZERO
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="assist_aborted",
+                priority=20,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"from_mode": prev_mode, "reason": "pilot_abort", "session": session},
+            )
+            return {
+                "status": "accepted",
+                "reason": "assist_aborted",
+                "previous_mode": prev_mode,
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
+        if kind == "select_target":
+            raw_tid = command.get("target_id")
+            target_id = str(raw_tid).strip() if raw_tid else None
+            raw_bid = command.get("berth_id")
+            berth_id = str(raw_bid).strip() if raw_bid else None
+            if self.on_select_target is not None:
+                res = self.on_select_target(rec.entity_id, target_id, berth_id, str(principal_id))
+                if not res.get("ok"):
+                    return {"status": "denied", "reason": str(res.get("reason", "not_visible"))}
+                target_id = res.get("target_id", target_id)
+                berth_id = res.get("berth_id", berth_id)
+            actor.pu_selected_target_id = target_id
+            actor.pu_selected_berth_id = berth_id
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="target_selected",
+                priority=25,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"target_id": target_id, "berth_id": berth_id},
+            )
+            return {
+                "status": "accepted",
+                "reason": "target_selected",
+                "target_id": target_id,
+                "berth_id": berth_id,
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}
 
@@ -587,7 +726,7 @@ class UniverseRuntime:
         for rec in self.registry.active_ships():
             wd = self._manual_watchdogs.get(rec.entity_id)
             actor: ShipActor = rec.actor
-            if wd is not None and actor.pilot.armed:
+            if wd is not None and actor.pilot.armed and actor.assist.mode == "MANUAL":
                 wall_elapsed = now_m - int(wd["last_mono_ns"])
                 tick_elapsed = next_tick - int(wd["last_tick"])
                 if wall_elapsed >= MANUAL_WATCHDOG_WALL_NS or tick_elapsed >= MANUAL_WATCHDOG_ACTIVE_TICKS:
@@ -744,6 +883,9 @@ class UniverseRuntime:
                 "drive_temp_k": float(a.systems.drive_temp_k),
                 "mass_kg": float(a.systems.mass_kg),
                 "assist_mode": a.assist.mode,
+                "assist_target_id": a.assist.target_id,
+                "assist_phase": a.assist.phase,
+                "selected_target_id": getattr(a, "pu_selected_target_id", None),
             })
         return out
 

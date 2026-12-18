@@ -57,6 +57,7 @@ let pollTimer = null;
 let wsConn = null;
 let wsPollTimer = null;
 let wsLive = false;
+const pendingWsCmds = new Map();
 let authRejected = false;
 let lastAutoDockId = null;
 let standingOrdersDirty = false;
@@ -1178,6 +1179,7 @@ function renderState() {
   syncDestinationSelectors();
 
   renderSeats(latestState.seat_owners || {});
+  renderBridgeControls();
 
   const kvs = [
     ["SHIP / MODE", `${latestState.ship_id} · ${orb.fidelity || "?"}`, "teal"],
@@ -1286,7 +1288,75 @@ function renderCandidates() {
   $("puApproveBtn").disabled = !selectedCandidate;
 }
 
+function renderBridgeControls() {
+  const pill = $("puAssistPill");
+  const readout = $("puBridgeReadout");
+  if (!pill || !readout) return;
+  const bv = latestState?.bridge_view || {};
+  const refSt = bv.reference_station || {};
+  const dm = refSt.dock_metrics || {};
+  const la = bv.local_assist || {};
+  const tel = bv.telemetry || {};
+  const mode = String(la.mode || latestState?.assist_mode || "MANUAL").toUpperCase();
+  const phase = String(la.phase || latestState?.assist_phase || "IDLE").toUpperCase();
+  const active = mode !== "MANUAL";
+  const dockState = String(refSt.dock_state || (latestState?.orbital_state?.docked_station_id ? "HARD_LATCH" : "FREE"));
+  const corrOk = Boolean(dm.corridor_ok);
+  pill.textContent = active ? `${mode} · ${phase}` : (latestState?.armed ? "HELM ARMED" : "MANUAL");
+  pill.className = `pill mono ${corrOk ? "green" : (active ? "teal" : (latestState?.armed ? "amber" : "muted"))}`;
+  const rng = tel.range_m != null ? `${Number(tel.range_m).toFixed(1)} m` : "--";
+  const spd = tel.speed_mps != null ? `${Number(tel.speed_mps).toFixed(2)} m/s` : "--";
+  const stName = refSt.station_id ? `${refSt.station_id}/${refSt.berth_id || "berth"}` : "OPEN SPACE";
+  readout.textContent = `${dockState} · ${stName} · RNG ${rng} · VREL ${spd} · CORRIDOR ${corrOk ? "READY [L]" : "OPEN"}`;
+  const latchBtn = $("puDockLatchBtn");
+  if (latchBtn) {
+    latchBtn.className = `btn ${corrOk ? "green" : "amber"}`;
+  }
+}
+
+async function sendShipCommand(command, { preferWs = true } = {}) {
+  if (!activeShipId) {
+    return { status: 0, data: { status: "denied", reason: "no_active_ship" } };
+  }
+  const acct = latestUniverse?.principal?.account_id || "captain";
+  const sess = `${acct}:web`;
+  const cmdId = `web-${command.type || "cmd"}-${Date.now()}-${Math.floor(Math.random() * 1e5)}`;
+  if (preferWs && wsLive && wsConn && wsConn.readyState === WebSocket.OPEN) {
+    try {
+      const ack = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingWsCmds.delete(cmdId);
+          resolve(null);
+        }, 3000);
+        pendingWsCmds.set(cmdId, (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        wsConn.send(JSON.stringify({
+          type: "command",
+          ship_id: activeShipId,
+          command_id: cmdId,
+          session: sess,
+          command,
+        }));
+      });
+      if (ack) {
+        return { status: ack.status === "accepted" ? 200 : 400, data: ack, transport: "ws" };
+      }
+    } catch (_e) {}
+  }
+  const res = await api(`/api/v2/ships/${activeShipId}/commands`, {
+    method: "POST",
+    body: { command_id: cmdId, session: sess, command },
+  });
+  return { status: res.status, data: res.data || {}, transport: "rest" };
+}
+
 function closeWs() {
+  for (const [, fn] of pendingWsCmds.entries()) {
+    try { fn(null); } catch (_e) {}
+  }
+  pendingWsCmds.clear();
   if (wsPollTimer) {
     clearInterval(wsPollTimer);
     wsPollTimer = null;
@@ -1344,6 +1414,15 @@ function connectWs(shipId) {
           }
           latestState = next;
           renderState();
+        } else if (msg.type === "pong") {
+          // Heartbeat ack keeps WS v4 live without spamming redraws
+        } else if (msg.type === "command_ack") {
+          const cid = String(msg.command_id || "");
+          if (cid && pendingWsCmds.has(cid)) {
+            const cb = pendingWsCmds.get(cid);
+            pendingWsCmds.delete(cid);
+            cb(msg.result || {});
+          }
         } else if (msg.type === "auth_error" || msg.type === "session_revoked" || msg.type === "subscription_revoked") {
           setStatusMsg(`Stream disconnected (${msg.reason || msg.error || msg.type})`, true);
           closeWs();
@@ -2056,28 +2135,42 @@ if ($("puXferStopBtn")) {
   $("puXferStopBtn").addEventListener("click", async () => submitTradeAction("cancel_transfer"));
 }
 
-// Durable Helm Seat Claim / Release
+// Live Bridge Seat, Arm, Proximity Assists & Hard Cut (WS v4 first, REST fallback)
 $("puClaimHelmBtn").addEventListener("click", async () => {
   if (!activeShipId) return;
-  const acct = latestUniverse?.principal?.account_id || "captain";
-  const res = await api(`/api/v2/ships/${activeShipId}/commands`, {
-    method: "POST",
-    body: { command_id: `web-claim-${Date.now()}`, session: `${acct}:web`, command: { type: "claim", seat: "helm" } },
-  });
-  setStatusMsg(`CLAIM HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
+  const res = await sendShipCommand({ type: "claim", seat: "helm" });
+  setStatusMsg(`CLAIM HELM (${res.transport || "http"}): ${res.data.status || res.data.error || res.status}`, res.status !== 200);
   await refreshAll({ forceState: true });
 });
 
 $("puReleaseHelmBtn").addEventListener("click", async () => {
   if (!activeShipId) return;
-  const acct = latestUniverse?.principal?.account_id || "captain";
-  const res = await api(`/api/v2/ships/${activeShipId}/commands`, {
-    method: "POST",
-    body: { command_id: `web-release-${Date.now()}`, session: `${acct}:web`, command: { type: "release", seat: "helm" } },
-  });
-  setStatusMsg(`RELEASE HELM: ${res.data.status || res.data.error || res.status}`, res.status !== 200);
+  const res = await sendShipCommand({ type: "release", seat: "helm" });
+  setStatusMsg(`RELEASE HELM (${res.transport || "http"}): ${res.data.status || res.data.error || res.status}`, res.status !== 200);
   await refreshAll({ forceState: true });
 });
+
+for (const [btnId, label, cmdFn] of [
+  ["puUndockBtn", "UNDOCK", () => ({ type: "undock" })],
+  ["puArmHelmBtn", "ARM HELM", () => ({ type: "arm", throttle: 0, translation: [0, 0, 0], rate: [0, 0, 0] })],
+  ["puAssistKillBtn", "KILL VEL", () => ({ type: "assist", mode: "KILL_VELOCITY" })],
+  ["puAssistDockBtn", "DOCK ALIGN", () => ({ type: "assist", mode: "DOCK_ALIGN" })],
+  ["puDockLatchBtn", "DOCK LATCH", () => ({ type: "dock" })],
+  ["puAssistAbortBtn", "ABORT ASSIST", () => ({ type: "abort_assist" })],
+  ["puBridgeCutBtn", "HARD CUT", () => ({ type: "cut" })],
+]) {
+  const el = $(btnId);
+  if (el) {
+    el.addEventListener("click", async () => {
+      if (!activeShipId) return;
+      const res = await sendShipCommand(cmdFn());
+      const ok = res.status === 200 && res.data?.status === "accepted";
+      const detail = res.data?.reason || res.data?.error || res.data?.status || res.status;
+      setStatusMsg(`${label} (${res.transport || "http"}): ${ok ? detail : `DENIED (${detail})`}`, !ok);
+      await refreshAll({ forceState: true });
+    });
+  }
+}
 
 // Standing Orders form
 for (const fid of ["puMinFuelInput", "puMaxTempInput", "puOfflineExecChk"]) {

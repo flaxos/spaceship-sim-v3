@@ -468,7 +468,11 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         while not stop_ev.is_set():
             clk = world.runtime.clock
             has_ws = bool(getattr(gw, "_ws_sessions", None))
-            poll_s = 0.02 if (clk.debt_ns > 0 or world.runtime._manual_watchdogs) else (0.05 if has_ws else 0.25)
+            has_assist = any(
+                getattr(getattr(r.actor, "assist", None), "mode", "MANUAL") != "MANUAL"
+                for r in world.runtime.registry.active_ships()
+            )
+            poll_s = 0.02 if (clk.debt_ns > 0 or world.runtime._manual_watchdogs or has_assist) else (0.05 if has_ws else 0.25)
             await asyncio.sleep(poll_s)
             step_serve_world_once(world, gw, max_60hz_steps=30)
             now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
