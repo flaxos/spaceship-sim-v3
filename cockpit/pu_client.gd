@@ -18,6 +18,9 @@ var latest_raw_state: Dictionary = {}
 var latest_candidates: Array = []
 var latest_trajectory: Array = []
 var latest_comms: Dictionary = {}
+var latest_cargo: Dictionary = {}
+var latest_contracts: Array = []
+var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
 var latest_standing_orders: Dictionary = {}
@@ -45,6 +48,9 @@ var _traj_http: HTTPRequest
 var _cat_http: HTTPRequest
 var _svc_http: HTTPRequest
 var _comms_http: HTTPRequest
+var _cargo_http: HTTPRequest
+var _contracts_http: HTTPRequest
+var _market_http: HTTPRequest
 var _pending_action_kind := ""
 var _action_in_flight := false
 var _action_queue: Array[Dictionary] = []
@@ -53,6 +59,9 @@ var _traj_plan_id := ""
 var _traj_pending_page := 0
 var _traj_tmp_samples: Array = []
 var _comms_in_flight := false
+var _cargo_in_flight := false
+var _contracts_in_flight := false
+var _market_in_flight_sid := ""
 var _cat_loading := false
 var _cat_loading_hash := ""
 var _cat_pending_page := 0
@@ -94,6 +103,21 @@ func _ready() -> void:
 	_comms_http.request_completed.connect(_on_comms_completed)
 	add_child(_comms_http)
 
+	_cargo_http = HTTPRequest.new()
+	_cargo_http.timeout = 5.0
+	_cargo_http.request_completed.connect(_on_cargo_completed)
+	add_child(_cargo_http)
+
+	_contracts_http = HTTPRequest.new()
+	_contracts_http.timeout = 5.0
+	_contracts_http.request_completed.connect(_on_contracts_completed)
+	add_child(_contracts_http)
+
+	_market_http = HTTPRequest.new()
+	_market_http.timeout = 5.0
+	_market_http.request_completed.connect(_on_market_completed)
+	add_child(_market_http)
+
 
 func _exit_tree() -> void:
 	if _resync_thread != null and _resync_thread.is_started():
@@ -118,6 +142,10 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_raw_state = {}
 	latest_candidates = []
 	latest_trajectory = []
+	latest_comms = {}
+	latest_cargo = {}
+	latest_contracts = []
+	market_by_id = {}
 	latest_station_stock = {}
 	station_services_by_id = {}
 	latest_standing_orders = {}
@@ -140,6 +168,10 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	_cat_tmp_bodies = {}
 	_cat_tmp_stations = {}
 	_svc_in_flight_sid = ""
+	_comms_in_flight = false
+	_cargo_in_flight = false
+	_contracts_in_flight = false
+	_market_in_flight_sid = ""
 	_poll_in_flight = false
 	_poll_cycle_count = 0
 	_poll_timer = 0.0
@@ -389,6 +421,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_station_services(inspected_station_id)
 			if latest_comms.is_empty() or (_poll_cycle_count % 3) == 0:
 				fetch_comms(inspected_station_id)
+			if latest_cargo.is_empty() or latest_contracts.is_empty() or (_poll_cycle_count % 2) == 0:
+				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -459,6 +493,7 @@ func _emit_combined_snapshot() -> void:
 	var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
 	var insp_st := inspected_station_id if not inspected_station_id.is_empty() else dock_st
 	var insp_svc: Dictionary = station_services_by_id.get(insp_st, {}) if not insp_st.is_empty() else {}
+	var cargo_sum: Dictionary = latest_raw_state.get("cargo_summary", {}) if latest_raw_state.get("cargo_summary") is Dictionary else {}
 
 	var snap := {
 		"connected": active and not _auth_blocked,
@@ -508,6 +543,16 @@ func _emit_combined_snapshot() -> void:
 		"trajectory_samples": latest_trajectory,
 		"comms_summary": latest_raw_state.get("comms_summary", {}),
 		"comms": latest_comms,
+		"cargo_summary": cargo_sum,
+		"cargo": latest_cargo,
+		"cargo_mass_kg": float(cargo_sum.get("cargo_mass_kg", latest_cargo.get("cargo_mass_kg", 0.0))),
+		"cargo_cap_kg": float(cargo_sum.get("cargo_cap_kg", latest_cargo.get("cargo_cap_kg", 2000.0))),
+		"free_hold_kg": float(cargo_sum.get("free_hold_kg", latest_cargo.get("free_hold_kg", 2000.0))),
+		"wallet_balance_minor": int(cargo_sum.get("wallet_balance_minor", latest_cargo.get("wallet_balance_minor", 0))),
+		"wallet_cr": float(cargo_sum.get("wallet_cr", latest_cargo.get("wallet_cr", 0.0))),
+		"contracts": latest_contracts,
+		"inspected_station_market": market_by_id.get(insp_st, {}),
+		"market_by_id": market_by_id,
 		"absence_summary": abs_sum,
 		"last_preview_hash": last_preview_hash,
 	}
@@ -812,6 +857,80 @@ func request_service(service: String, amount_kg: float = 150.0) -> void:
 	)
 
 
+func fetch_trade_data(station_id: String = "") -> void:
+	if not active or _auth_blocked:
+		return
+	if _cargo_http != null and not _cargo_in_flight:
+		_cargo_in_flight = true
+		var ec := _cargo_http.request("%s/api/v2/ships/%s/cargo" % [server_url, ship_id], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if ec != OK:
+			_cargo_in_flight = false
+	if _contracts_http != null and not _contracts_in_flight:
+		_contracts_in_flight = true
+		var ek := _contracts_http.request("%s/api/v2/contracts" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if ek != OK:
+			_contracts_in_flight = false
+	var sid := station_id.strip_edges()
+	if _market_http != null and not sid.is_empty() and _market_in_flight_sid != sid:
+		_market_in_flight_sid = sid
+		if _market_http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+			_market_http.cancel_request()
+		var em := _market_http.request("%s/api/v2/stations/%s/market" % [server_url, sid.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if em != OK:
+			_market_in_flight_sid = ""
+
+
+func accept_contract(contract_id: String, partial_policy: String = "ALL_OR_NOTHING") -> void:
+	var cid := contract_id.strip_edges()
+	if cid.is_empty():
+		status_message.emit("Select a freight contract first.", true)
+		return
+	var cmd_id := "godot-ctr-acc-%s-%d" % [cid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"ship_id": ship_id, "partial_policy": partial_policy, "command_id": cmd_id})
+	_enqueue_action(
+		"contract_accept",
+		"%s/api/v2/contracts/%s/accept" % [server_url, cid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Accepting freight contract %s..." % cid
+	)
+
+
+func cancel_contract(contract_id: String) -> void:
+	var cid := contract_id.strip_edges()
+	if cid.is_empty():
+		return
+	var cmd_id := "godot-ctr-can-%s-%d" % [cid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"ship_id": ship_id, "command_id": cmd_id})
+	_enqueue_action(
+		"contract_cancel",
+		"%s/api/v2/contracts/%s/cancel" % [server_url, cid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Cancelling freight contract %s..." % cid
+	)
+
+
+func trade_action(action: String, extra: Dictionary = {}) -> void:
+	var act := action.strip_edges().to_lower()
+	if act.is_empty():
+		return
+	var payload: Dictionary = extra.duplicate(true)
+	payload["action"] = act
+	if not payload.has("command_id"):
+		payload["command_id"] = "godot-trade-%s-%d" % [act, Time.get_ticks_usec()]
+	_enqueue_action(
+		"trade_" + act,
+		"%s/api/v2/ships/%s/trade" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Submitting %s..." % act.to_upper()
+	)
+
+
 func update_standing_orders(orders: Dictionary) -> void:
 	_enqueue_action(
 		"standing_orders",
@@ -885,6 +1004,42 @@ func _on_comms_completed(result: int, response_code: int, _headers: PackedString
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
 		latest_comms = parsed
 		_emit_combined_snapshot()
+
+
+func _on_cargo_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_cargo_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_cargo = parsed
+		_emit_combined_snapshot()
+
+
+func _on_contracts_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_contracts_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and (parsed as Dictionary).has("contracts"):
+		latest_contracts = Array((parsed as Dictionary).get("contracts", []))
+		_emit_combined_snapshot()
+
+
+func _on_market_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_market_in_flight_sid = ""
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		var sid := str(d.get("station_id", ""))
+		if not sid.is_empty():
+			market_by_id[sid] = d
+			_emit_combined_snapshot()
 
 
 func _on_traj_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -986,6 +1141,8 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				latest_trajectory = []
 				_traj_plan_id = ""
 			status_message.emit("%s: OK" % kind.to_upper(), false)
+			if kind == "contract_accept" or kind == "contract_cancel" or kind.begins_with("trade_") or kind.begins_with("service_"):
+				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:
 			status_message.emit("%s failed: %s" % [kind.to_upper(), str(data.get("reason", data.get("error", response_code)))], true)

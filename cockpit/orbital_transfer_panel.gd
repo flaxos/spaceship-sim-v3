@@ -22,6 +22,9 @@ signal resync_tokens_requested
 signal standing_orders_changed(orders: Dictionary)
 signal helm_seat_toggled(claim: bool)
 signal comms_send_requested(target_id: String, body: String)
+signal contract_accept_requested(contract_id: String)
+signal contract_cancel_requested(contract_id: String)
+signal trade_action_requested(action: String, payload: Dictionary)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -90,6 +93,19 @@ var _cand_meta_lbl: Label
 var _comms_lbl: Label
 var _hail_input: LineEdit
 var _hail_btn: Button
+var _cargo_lbl: Label
+var _contract_opt: OptionButton
+var _contract_ids: Array[String] = []
+var _contracts_sig := ""
+var _accept_ctr_btn: Button
+var _load_ctr_btn: Button
+var _deliver_ctr_btn: Button
+var _cancel_ctr_btn: Button
+var _comm_opt: OptionButton
+var _comm_ids: Array[String] = ["water_ice_kg", "machine_parts_kg", "rations_kg", "volatiles_kg"]
+var _buy_spot_btn: Button
+var _sell_spot_btn: Button
+var _stop_xfer_btn: Button
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -757,6 +773,93 @@ func _ready() -> void:
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
 
+	_cargo_lbl = Label.new()
+	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
+	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
+	right_v.add_child(_cargo_lbl)
+
+	_contract_opt = OptionButton.new()
+	_contract_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_contract_opt.clip_text = true
+	_contract_opt.custom_minimum_size = Vector2(180, 0)
+	_contract_opt.item_selected.connect(func(_i: int) -> void: _refresh_trade_controls())
+	right_v.add_child(_contract_opt)
+
+	var ctr_row := HFlowContainer.new()
+	ctr_row.add_theme_constant_override("h_separation", 6)
+	ctr_row.add_theme_constant_override("v_separation", 6)
+	right_v.add_child(ctr_row)
+
+	_accept_ctr_btn = Button.new()
+	_accept_ctr_btn.text = "ACCEPT CTR"
+	_accept_ctr_btn.pressed.connect(func() -> void:
+		var cid := selected_contract_id()
+		if not cid.is_empty():
+			contract_accept_requested.emit(cid)
+	)
+	ctr_row.add_child(_accept_ctr_btn)
+
+	_load_ctr_btn = Button.new()
+	_load_ctr_btn.text = "LOAD CARGO"
+	_load_ctr_btn.pressed.connect(func() -> void:
+		var cid := selected_contract_id()
+		if not cid.is_empty():
+			trade_action_requested.emit("load_contract", {"contract_id": cid})
+	)
+	ctr_row.add_child(_load_ctr_btn)
+
+	_deliver_ctr_btn = Button.new()
+	_deliver_ctr_btn.text = "DELIVER"
+	_deliver_ctr_btn.pressed.connect(func() -> void:
+		var cid := selected_contract_id()
+		if not cid.is_empty():
+			trade_action_requested.emit("deliver_contract", {"contract_id": cid})
+	)
+	ctr_row.add_child(_deliver_ctr_btn)
+
+	_cancel_ctr_btn = Button.new()
+	_cancel_ctr_btn.text = "CANCEL CTR"
+	_cancel_ctr_btn.pressed.connect(func() -> void:
+		var cid := selected_contract_id()
+		if not cid.is_empty():
+			contract_cancel_requested.emit(cid)
+	)
+	ctr_row.add_child(_cancel_ctr_btn)
+
+	var mkt_row := HFlowContainer.new()
+	mkt_row.add_theme_constant_override("h_separation", 6)
+	mkt_row.add_theme_constant_override("v_separation", 6)
+	right_v.add_child(mkt_row)
+
+	_comm_opt = OptionButton.new()
+	_comm_opt.clip_text = true
+	_comm_opt.custom_minimum_size = Vector2(130, 0)
+	for cm_id in _comm_ids:
+		_comm_opt.add_item(cm_id.replace("_kg", "").replace("_", " ").to_upper())
+	mkt_row.add_child(_comm_opt)
+
+	_buy_spot_btn = Button.new()
+	_buy_spot_btn.text = "BUY 50 kg"
+	_buy_spot_btn.pressed.connect(func() -> void:
+		trade_action_requested.emit("buy", {"commodity_id": selected_commodity_id(), "amount_kg": 50.0})
+	)
+	mkt_row.add_child(_buy_spot_btn)
+
+	_sell_spot_btn = Button.new()
+	_sell_spot_btn.text = "SELL 50 kg"
+	_sell_spot_btn.pressed.connect(func() -> void:
+		trade_action_requested.emit("sell", {"commodity_id": selected_commodity_id(), "amount_kg": 50.0})
+	)
+	mkt_row.add_child(_sell_spot_btn)
+
+	_stop_xfer_btn = Button.new()
+	_stop_xfer_btn.text = "STOP XFER"
+	_stop_xfer_btn.pressed.connect(func() -> void:
+		trade_action_requested.emit("cancel_transfer", {})
+	)
+	mkt_row.add_child(_stop_xfer_btn)
+
 	# Standing orders & Helm seat authority strip
 	var so_row := HFlowContainer.new()
 	so_row.add_theme_constant_override("h_separation", 6)
@@ -882,6 +985,29 @@ func selected_station_id() -> String:
 
 func selected_berth_id() -> String:
 	return _dest_berth_id
+
+
+func selected_contract_id() -> String:
+	if _contract_opt == null or _contract_opt.selected < 0 or _contract_opt.selected >= _contract_ids.size():
+		return ""
+	return _contract_ids[_contract_opt.selected]
+
+
+func selected_commodity_id() -> String:
+	if _comm_opt == null or _comm_opt.selected < 0 or _comm_opt.selected >= _comm_ids.size():
+		return "water_ice_kg"
+	return _comm_ids[_comm_opt.selected]
+
+
+func select_contract(contract_id: String) -> void:
+	var idx := _contract_ids.find(contract_id)
+	if idx >= 0 and _contract_opt != null:
+		_contract_opt.select(idx)
+		_refresh_trade_controls()
+
+
+func contract_option_ids() -> Array[String]:
+	return _contract_ids.duplicate()
 
 
 func destination_option_ids() -> Array[String]:
@@ -1084,6 +1210,88 @@ func _refresh_service_label() -> void:
 		_dock_lbl.text = "IN ORBIT · Select a destination station/berth from the catalogue; dock to transfer propellant"
 
 
+func _refresh_trade_controls() -> void:
+	if _cargo_lbl == null:
+		return
+	var dock_st := str(_state.get("docked_station_id", ""))
+	var cargo_d: Dictionary = _state.get("cargo", {}) if _state.get("cargo") is Dictionary else {}
+	var c_sum: Dictionary = _state.get("cargo_summary", {}) if _state.get("cargo_summary") is Dictionary else {}
+	var cargo_kg := float(cargo_d.get("cargo_mass_kg", c_sum.get("cargo_mass_kg", _state.get("cargo_mass_kg", 0.0))))
+	var cap_kg := float(cargo_d.get("cargo_cap_kg", c_sum.get("cargo_cap_kg", _state.get("cargo_cap_kg", 2000.0))))
+	var wallet_cr := float(cargo_d.get("wallet_cr", c_sum.get("wallet_cr", _state.get("wallet_cr", 0.0))))
+
+	var ctrs: Array = Array(_state.get("contracts", []))
+	var sig_parts: Array[String] = []
+	for c_var in ctrs:
+		if c_var is Dictionary:
+			var cd: Dictionary = c_var
+			sig_parts.push_back("%s:%s:%s:%s" % [str(cd.get("contract_id", "")), str(cd.get("status", "")), str(cd.get("loaded_kg", 0)), str(cd.get("delivered_kg", 0))])
+	var new_sig := "|".join(sig_parts)
+	if new_sig != _contracts_sig and _contract_opt != null:
+		_contracts_sig = new_sig
+		var prev_cid := selected_contract_id()
+		_contract_opt.clear()
+		_contract_ids.clear()
+		for c_var in ctrs:
+			if c_var is Dictionary:
+				var cd: Dictionary = c_var
+				var cid := str(cd.get("contract_id", ""))
+				_contract_ids.push_back(cid)
+				var st_s := str(cd.get("status", "OFFERED"))
+				var qty_k := float(cd.get("mass_kg", cd.get("quantity_kg", 0.0)))
+				var rew_c := float(cd.get("reward_cr", 0.0))
+				_contract_opt.add_item("[%s] %s -> %s (%.0fkg / %.0f Cr)" % [
+					st_s, str(cd.get("source_station_id", "")), str(cd.get("dest_station_id", "")), qty_k, rew_c
+				])
+		var keep_i := _contract_ids.find(prev_cid)
+		if keep_i >= 0:
+			_contract_opt.select(keep_i)
+		elif not _contract_ids.is_empty():
+			_contract_opt.select(0)
+
+	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
+	var active_xfers := 0
+	var xfer_txt := ""
+	for x_var in xfers:
+		if x_var is Dictionary and str((x_var as Dictionary).get("status", "ACTIVE")) == "ACTIVE":
+			active_xfers += 1
+			var xd: Dictionary = x_var
+			xfer_txt = " · XFER %s %.1f/%.1fkg" % [
+				str(xd.get("commodity_id", "")).replace("_kg", ""),
+				float(xd.get("moved_minor", 0)) / 1000.0,
+				float(xd.get("target_minor", 0)) / 1000.0,
+			]
+
+	var sel_cid := selected_contract_id()
+	var sel_ctr: Dictionary = {}
+	for c_var in ctrs:
+		if c_var is Dictionary and str((c_var as Dictionary).get("contract_id", "")) == sel_cid:
+			sel_ctr = c_var
+			break
+	var ctr_st := str(sel_ctr.get("status", ""))
+	var my_ship := str(_state.get("ship_id", ""))
+	var assigned_ship := str(sel_ctr.get("assigned_ship_id", "") if sel_ctr.get("assigned_ship_id") != null else "")
+	var is_mine := assigned_ship == my_ship and ctr_st in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]
+	var target_kg := float(sel_ctr.get("mass_kg", sel_ctr.get("quantity_kg", 0.0)))
+	var loaded_kg := float(sel_ctr.get("loaded_kg", 0.0))
+
+	_cargo_lbl.text = "CARGO & WALLET · %.2f Cr · Hold %.1f / %.0f kg%s" % [wallet_cr, cargo_kg, cap_kg, xfer_txt]
+	if _accept_ctr_btn != null:
+		_accept_ctr_btn.disabled = sel_cid.is_empty() or ctr_st != "OFFERED"
+	if _load_ctr_btn != null:
+		_load_ctr_btn.disabled = dock_st.is_empty() or not is_mine or dock_st != str(sel_ctr.get("source_station_id", "")) or loaded_kg >= target_kg - 0.001
+	if _deliver_ctr_btn != null:
+		_deliver_ctr_btn.disabled = dock_st.is_empty() or not is_mine or dock_st != str(sel_ctr.get("dest_station_id", "")) or float(sel_ctr.get("loaded_kg", 0.0)) <= 0.0
+	if _cancel_ctr_btn != null:
+		_cancel_ctr_btn.disabled = not is_mine
+	if _buy_spot_btn != null:
+		_buy_spot_btn.disabled = dock_st.is_empty()
+	if _sell_spot_btn != null:
+		_sell_spot_btn.disabled = dock_st.is_empty() or cargo_kg <= 0.0
+	if _stop_xfer_btn != null:
+		_stop_xfer_btn.disabled = active_xfers == 0
+
+
 func set_feedback(msg: String, is_error: bool = false) -> void:
 	if _feedback_lbl != null:
 		_feedback_lbl.text = msg
@@ -1114,13 +1322,13 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _comm_opt]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
@@ -1129,7 +1337,9 @@ func apply_scale(font_scale: float) -> void:
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _refuel_btn, _rcs_btn,
-		_repair_btn, _offline_auto_btn, _reserve_btn, _helm_seat_btn,
+		_repair_btn, _accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
+		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
+		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _hail_btn,
 	]
 	for rb in _rate_btns.values():
@@ -1270,6 +1480,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	else:
 		_last_auto_dock_id = ""
 	_refresh_service_label()
+	_refresh_trade_controls()
 	_refuel_btn.disabled = dock_st.is_empty()
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()

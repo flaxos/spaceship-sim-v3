@@ -7,7 +7,7 @@ from typing import Any
 
 from .clock import default_utc_iso
 
-SCHEMA_VERSION_LATEST = 2
+SCHEMA_VERSION_LATEST = 3
 
 MIGRATION_1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -450,9 +450,80 @@ CREATE TABLE imports (
 ) STRICT;
 """
 
+MIGRATION_3_SQL = """
+CREATE TABLE cargo_lots (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  lot_id TEXT NOT NULL,
+  commodity_id TEXT NOT NULL,
+  contract_id TEXT,
+  owner_account_id TEXT,
+  custodian_entity_id TEXT NOT NULL,
+  quantity_minor INTEGER NOT NULL CHECK(quantity_minor>=0),
+  status TEXT NOT NULL CHECK(status IN('HOLD','RESERVED','TRANSIT','DELIVERED','LOST','SALVAGED','RELEASED')),
+  wreck_id TEXT,
+  created_ns INTEGER NOT NULL CHECK(created_ns>=0),
+  updated_ns INTEGER NOT NULL CHECK(updated_ns>=0),
+  PRIMARY KEY(universe_id,lot_id)
+) STRICT;
+CREATE INDEX cargo_lots_custodian_idx ON cargo_lots(universe_id,custodian_entity_id,status);
+
+CREATE TABLE berth_reservations (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  berth_res_id TEXT NOT NULL,
+  station_id TEXT NOT NULL,
+  berth_id TEXT NOT NULL,
+  ship_id TEXT NOT NULL,
+  account_id TEXT,
+  purpose TEXT NOT NULL DEFAULT 'FREIGHT',
+  expires_ns INTEGER NOT NULL CHECK(expires_ns>=0),
+  status TEXT NOT NULL CHECK(status IN('ACTIVE','DOCKED','RELEASED','EXPIRED')),
+  created_ns INTEGER NOT NULL CHECK(created_ns>=0),
+  PRIMARY KEY(universe_id,berth_res_id)
+) STRICT;
+CREATE UNIQUE INDEX one_active_berth_res ON berth_reservations(universe_id,station_id,berth_id) WHERE status='ACTIVE';
+
+CREATE TABLE transfer_jobs (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  transfer_id TEXT NOT NULL,
+  ship_id TEXT NOT NULL,
+  station_id TEXT NOT NULL,
+  berth_id TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK(direction IN('LOAD','UNLOAD','SERVICE')),
+  commodity_id TEXT,
+  service_kind TEXT,
+  target_minor INTEGER NOT NULL CHECK(target_minor>0),
+  moved_minor INTEGER NOT NULL DEFAULT 0 CHECK(moved_minor>=0),
+  unit_price_minor INTEGER NOT NULL DEFAULT 0 CHECK(unit_price_minor>=0),
+  rate_minor_s REAL NOT NULL CHECK(rate_minor_s>0),
+  contract_id TEXT,
+  lot_id TEXT,
+  reservation_id TEXT,
+  command_id TEXT,
+  status TEXT NOT NULL CHECK(status IN('ACTIVE','COMPLETED','PAUSED','CANCELLED','FAILED')),
+  remainder_minor REAL NOT NULL DEFAULT 0.0,
+  last_epoch_ns INTEGER NOT NULL CHECK(last_epoch_ns>=0),
+  movement_seq INTEGER NOT NULL DEFAULT 0 CHECK(movement_seq>=0),
+  settlement_ref TEXT,
+  PRIMARY KEY(universe_id,transfer_id)
+) STRICT;
+
+CREATE TABLE escrow_holds (
+  universe_id TEXT NOT NULL REFERENCES universes,
+  contract_id TEXT NOT NULL,
+  holder_wallet_id TEXT NOT NULL,
+  issuer_wallet_id TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>=0),
+  released_minor INTEGER NOT NULL DEFAULT 0 CHECK(released_minor>=0),
+  refunded_minor INTEGER NOT NULL DEFAULT 0 CHECK(refunded_minor>=0),
+  status TEXT NOT NULL CHECK(status IN('LOCKED','SETTLED','REFUNDED')),
+  PRIMARY KEY(universe_id,contract_id)
+) STRICT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str, str], ...] = (
     (1, "core_universe_entities_auth_kinematics", MIGRATION_1_SQL),
     (2, "plans_commands_events_outbox_economy_recovery", MIGRATION_2_SQL),
+    (3, "pu10_trade_lots_berths_transfers_escrow", MIGRATION_3_SQL),
 )
 
 

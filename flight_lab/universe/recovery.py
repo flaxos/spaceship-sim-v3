@@ -131,11 +131,14 @@ class OutageRecoveryManager:
         if mode_u == "ADVANCE" and adv_ns > 0:
             clone.lifecycle = "RUNNING"
             target_ns = start_sim_ns + int(clone.clock.subtick_rem_ns) + adv_ns
+            trade_events: list[dict[str, Any]] = []
+            saved_srv = clone.config.get("_pu_station_services")
             saved_auto = clone.config.get("_pu_autonomy_state")
-            if isinstance(saved_auto, dict):
+            if isinstance(saved_auto, dict) or isinstance(saved_srv, dict):
                 from .autonomy import AutonomyController, advance_autonomy_with_scheduled_events
                 from .ephemeris import resolve_catalogue_from_config
                 from .scheduler import HybridPropagationScheduler
+                from .trade import PhysicalTradeEngine
 
                 cat = resolve_catalogue_from_config(clone.config)
                 if self.expected_catalogue_hash is not None and cat.catalogue_hash != self.expected_catalogue_hash:
@@ -149,7 +152,13 @@ class OutageRecoveryManager:
                     universe_id=self.universe_id,
                     is_ship_online_fn=clone.is_ship_online,
                 )
-                auto.restore_state(saved_auto)
+                if isinstance(saved_auto, dict):
+                    auto.restore_state(saved_auto)
+                trade = PhysicalTradeEngine.from_saved(cat, sched, universe_id=self.universe_id, saved=saved_srv)
+                sched.berth_reserved_by_fn = trade.berth_blocker_for_dock
+                sched.on_ship_docked = trade.on_docked
+                sched.on_ship_undocked = trade.on_undocked
+                sched.on_ship_destroyed = lambda sid, ep_ns, rsn: trade_events.extend(trade.on_ship_destroyed(sid, ep_ns, rsn))
 
                 start_tick = clone.clock.tick_index
                 target_tick = (target_ns * 60) // NS_PER_SECOND
@@ -164,6 +173,7 @@ class OutageRecoveryManager:
                 ):
                     events = advance_autonomy_with_scheduled_events(clone, auto, commit_ns)
                 clone.clock.advance_to_tick(commit_tick)
+                trade_events.extend(trade.advance_to(int(clone.clock.sim_time_ns), runtime=clone))
                 steps = clone.clock.tick_index - start_tick
                 clone.clock.subtick_rem_ns = (
                     (target_ns - commit_ns)
@@ -191,6 +201,13 @@ class OutageRecoveryManager:
                             if hasattr(rec.actor, "docking"):
                                 rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
                 clone.config["_pu_autonomy_state"] = auto.export_state()
+                clone.config["_pu_station_services"] = trade.export_state()
+                events.extend(trade_events)
+                for sid, node in sched.nodes.items():
+                    rec = clone.registry.get(sid)
+                    if rec is not None and rec.actor is not None:
+                        rec.actor.systems.cargo_kg = float(node.engineering.cargo_mass_kg)
+                        rec.actor.systems.cargo_cap_kg = float(node.engineering.cargo_cap_kg)
             else:
                 res = clone.advance_until(target_ns, max_steps=max_steps)
                 steps = int(res["steps"])
@@ -249,6 +266,9 @@ class OutageRecoveryManager:
             "damage_event_count": len(damage_events),
             "event_count": len(events),
         }
+        report["trade_events_count"] = sum(
+            1 for e in events if str(e.get("kind", "")).startswith(("cargo_", "contract_", "berth_", "escrow_"))
+        )
         preview_hash = hashlib.sha256(
             json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()

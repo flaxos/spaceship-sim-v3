@@ -29,6 +29,12 @@
     "/api/v2/admin/recovery": { "get": { "summary": "Inspect post-outage recovery status" } },
     "/api/v2/admin/recovery/preview": { "post": { "summary": "Run isolated FREEZE or ADVANCE outage recovery preview" } },
     "/api/v2/admin/recovery/commit": { "post": { "summary": "Atomically commit verified preview_hash with fresh epoch" } },
-    "/api/v2/admin/recovery/cancel": { "post": { "summary": "Cancel preview while keeping universe non-ready" } }
+    "/api/v2/admin/recovery/cancel": { "post": { "summary": "Cancel preview while keeping universe non-ready" } },
+    "/api/v2/stations/{id}/market": { "get": { "summary": "Inspect finite station commodity stock, capacities & bounded spot buy/sell prices" } },
+    "/api/v2/contracts": { "get": { "summary": "List public freight contracts and principal wallet balance" } },
+    "/api/v2/contracts/{id}/accept": { "post": { "summary": "Claim freight contract with escrow lock, source/dest reservations & idempotency" } },
+    "/api/v2/contracts/{id}/cancel": { "post": { "summary": "Cancel active freight contract and release unused reservations/escrow once" } },
+    "/api/v2/ships/{id}/cargo": { "get": { "summary": "Inspect authoritative ship cargo lots, active transfer jobs, wallet & contracts" } },
+    "/api/v2/ships/{id}/trade": { "post": { "summary": "Execute physical cargo load/unload, spot buy/sell, transfer cancel or berth reservation" } }
   }
 }

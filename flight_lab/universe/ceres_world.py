@@ -36,6 +36,7 @@ from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import DatabaseQuarantineError, UniverseStore
 from .supply_network import default_station_stocks_for_catalogue
+from .trade import COMMODITY_SPECS, PhysicalTradeEngine
 
 DEFAULT_UNIVERSE_ID = "ceres_persistent_01"
 AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
@@ -221,7 +222,7 @@ class CeresPersistentWorld:
         auth: AuthService,
         scheduler: HybridPropagationScheduler,
         autonomy: AutonomyController,
-        services: StationServiceLedger,
+        services: PhysicalTradeEngine | StationServiceLedger,
         comms: CommsRelayService | None = None,
     ) -> None:
         self.store = store
@@ -231,6 +232,7 @@ class CeresPersistentWorld:
         self.scheduler = scheduler
         self.autonomy = autonomy
         self.services = services
+        self.trade: PhysicalTradeEngine = services  # type: ignore[assignment]
         self.comms = comms or CommsRelayService(
             catalogue, scheduler, auth=auth, universe_id=runtime.universe_id
         )
@@ -242,6 +244,7 @@ class CeresPersistentWorld:
     def _bind_callbacks(self) -> None:
         if not self.store.read_only:
             self.store._before_save_hook = self._sync_config_into
+            self.store._in_tx_save_hook = self._in_tx_save_trade
         self.auth.runtime = self.runtime
         self.auth.on_plan_revoke = self._on_plan_revoke
         self.runtime.on_urgent_cut = self._on_urgent_cut
@@ -251,10 +254,28 @@ class CeresPersistentWorld:
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
         self.services.on_service_applied = self._on_service_applied
+        if hasattr(self.trade, "on_trade_mutated"):
+            self.trade.on_trade_mutated = self._on_trade_mutated
+            self.trade.catalogue = self.catalogue
+            self.trade.scheduler = self.scheduler
+            self.scheduler.berth_reserved_by_fn = self.trade.berth_blocker_for_dock
+            self.scheduler.on_ship_docked = self.trade.on_docked
+            self.scheduler.on_ship_undocked = self.trade.on_undocked
+            self.scheduler.on_ship_destroyed = self._on_ship_destroyed
         self.comms.catalogue = self.catalogue
         self.comms.scheduler = self.scheduler
         self.comms.auth = self.auth
         self.comms.on_comms_mutated = self._on_comms_mutated
+
+    def _in_tx_save_trade(self, conn: Any, uid: str, rt: UniverseRuntime) -> None:
+        if rt is self.runtime:
+            if hasattr(self.trade, "sync_to_sqlite"):
+                self.trade.sync_to_sqlite(conn, uid)
+            return
+        saved = rt.config.get(SERVICES_CONFIG_KEY)
+        if isinstance(saved, dict):
+            eng = PhysicalTradeEngine.from_saved(self.catalogue, self.scheduler, universe_id=uid, saved=saved)
+            eng.sync_to_sqlite(conn, uid)
 
     def _sync_config_into(self, rt: UniverseRuntime) -> None:
         # Never overwrite an isolated recovery clone's state with the stale live runtime!
@@ -290,13 +311,30 @@ class CeresPersistentWorld:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
     def _on_service_applied(self, ship_id: str) -> None:
+        self._on_trade_mutated(ship_id, persist=True)
+
+    def _on_trade_mutated(self, ship_id: str | None = None, persist: bool = True) -> None:
         self.sync_ship_actors_from_nodes()
-        rec = self.runtime.registry.get(ship_id)
-        if rec is not None:
-            rec.revision += 1
+        if ship_id:
+            rec = self.runtime.registry.get(ship_id)
+            if rec is not None:
+                rec.revision += 1
         self.runtime.revision += 1
-        if not self.store.read_only:
+        if persist and not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
+
+    def _on_ship_destroyed(self, ship_id: str, epoch_ns: int, reason: str) -> None:
+        if hasattr(self.trade, "on_ship_destroyed"):
+            wreck_id = f"wreck_{ship_id}_{int(epoch_ns)}"
+            evs = self.trade.on_ship_destroyed(ship_id, epoch_ns, reason, wreck_id=wreck_id)
+            for te in evs:
+                self.runtime._record_event(
+                    kind=str(te.get("kind", "cargo_lot_lost")),
+                    priority=0,
+                    entity_id=ship_id,
+                    payload=te,
+                )
+        self.sync_ship_actors_from_nodes()
 
     def _on_comms_mutated(self, ship_id: str) -> None:
         rec = self.runtime.registry.get(ship_id)
@@ -314,8 +352,10 @@ class CeresPersistentWorld:
             self.autonomy.restore_state(saved_auto)
         saved_srv = new_rt.config.get(SERVICES_CONFIG_KEY)
         if isinstance(saved_srv, dict):
-            for sid, vals in saved_srv.items():
-                self.services.stocks[str(sid)] = {k: float(v) for k, v in vals.items()}
+            if "inventory" in saved_srv and hasattr(self.trade, "restore_state"):
+                self.trade.restore_state(saved_srv)
+            elif hasattr(self.trade, "restore_legacy_stocks"):
+                self.trade.restore_legacy_stocks(saved_srv)
         saved_comms = new_rt.config.get(COMMS_CONFIG_KEY)
         if isinstance(saved_comms, dict):
             self.comms.restore_state(saved_comms)
@@ -349,6 +389,11 @@ class CeresPersistentWorld:
                 )
                 rec.actor.systems.main_fuel_kg = float(node.engineering.main_fuel_kg)
                 rec.actor.systems.rcs_fuel_kg = float(node.engineering.rcs_fuel_kg)
+                rec.actor.systems.cargo_cap_kg = max(
+                    float(getattr(rec.actor.systems, "cargo_cap_kg", 200.0)),
+                    float(node.engineering.cargo_cap_kg),
+                )
+                rec.actor.systems.cargo_kg = float(node.engineering.cargo_mass_kg)
                 rec.actor.systems.drive_temp_k = float(node.engineering.temp_k)
                 rec.actor.systems.unlimited_rcs = False
                 if not rec.actor.pilot.armed and node.fidelity != "POWERED":
@@ -546,6 +591,14 @@ class CeresPersistentWorld:
                         step_evs.extend(self.autonomy._post_pair_event_cleanup(e))
         record_scheduler_events_on_runtime(self.runtime, self.scheduler, step_evs)
         emitted.extend(step_evs)
+        trade_evs = self.trade.advance_to(now_ns, runtime=self.runtime)
+        for te in trade_evs:
+            emitted.append(self.runtime._record_event(
+                kind=str(te.get("kind", "trade_event")),
+                priority=15,
+                entity_id=te.get("ship_id") or te.get("contract_id"),
+                payload=te,
+            ))
         comms_evs = self.comms.advance_to(now_ns)
         for ce in comms_evs:
             emitted.append(self.runtime._record_event(
@@ -589,6 +642,14 @@ class CeresPersistentWorld:
             return {"ok": True, "sim_time_ns": int(clk.sim_time_ns), "events": []}
 
         all_events.extend(advance_autonomy_with_scheduled_events(self.runtime, self.autonomy, commit_ns))
+        trade_evs = self.trade.advance_to(commit_ns, runtime=self.runtime)
+        for te in trade_evs:
+            all_events.append(self.runtime._record_event(
+                kind=str(te.get("kind", "trade_event")),
+                priority=15,
+                entity_id=te.get("ship_id") or te.get("contract_id"),
+                payload=te,
+            ))
         comms_evs = self.comms.advance_to(commit_ns)
         for ce in comms_evs:
             all_events.append(self.runtime._record_event(
@@ -698,7 +759,10 @@ def create_ceres_universe(
     )
     sched.add_node(node)
     autonomy = AutonomyController(cat, sched, store=store, universe_id=universe_id)
-    services = StationServiceLedger(sched, catalogue=cat)
+    services = PhysicalTradeEngine(cat, sched, universe_id=universe_id)
+    services.ensure_wallet("wallet_acct_acc_admin", owner_account_id="acc_admin", initial_minor=2_500_000)
+    services.ensure_wallet("wallet_acct_acc_captain", owner_account_id="acc_captain", initial_minor=2_500_000)
+    services.ensure_wallet("wallet_acct_acc_crew", owner_account_id="acc_crew", initial_minor=2_500_000)
     comms = CommsRelayService(cat, sched, auth=auth, universe_id=universe_id)
 
     world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms)
@@ -785,10 +849,11 @@ def open_ceres_universe(
         saved_auto = rt.config.get(AUTONOMY_CONFIG_KEY)
         if isinstance(saved_auto, dict):
             autonomy.restore_state(saved_auto)
-        services = StationServiceLedger(
+        services = PhysicalTradeEngine.from_saved(
+            cat,
             sched,
-            initial_stocks=rt.config.get(SERVICES_CONFIG_KEY),
-            catalogue=cat,
+            universe_id=universe_id,
+            saved=rt.config.get(SERVICES_CONFIG_KEY),
         )
         comms = CommsRelayService(cat, sched, auth=auth, universe_id=universe_id)
         saved_comms = rt.config.get(COMMS_CONFIG_KEY)
@@ -865,11 +930,8 @@ def migrate_universe_catalogue(
                 if dst_bid and dst_bid not in {p.berth_id for p in st.ports}:
                     raise ValueError(f"migration_missing_plan_dest_berth:{pid}:{dst_sid}:{dst_bid}")
 
-        # Seed any newly introduced stations while preserving all existing depot stocks verbatim!
-        merged_defaults = default_station_stocks_for_catalogue(target_cat)
-        for sid, vals in merged_defaults.items():
-            if sid not in world.services.stocks:
-                world.services.stocks[sid] = dict(vals)
+        # Seed any newly introduced stations & trade commodities while preserving all existing depot stocks verbatim!
+        world.trade.merge_catalogue_stations(target_cat, epoch_ns=int(world.runtime.clock.sim_time_ns))
 
         world.catalogue = target_cat
         world.scheduler.catalogue = target_cat

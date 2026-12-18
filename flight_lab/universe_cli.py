@@ -585,7 +585,8 @@ def main(argv: list[str] | None = None) -> int:
                 "lifecycle": world.runtime.lifecycle,
                 "sim_time_ns": str(world.runtime.clock.sim_time_ns),
                 "ships": {sid: n.to_dict() for sid, n in world.scheduler.nodes.items()},
-                "services": world.services.export_state(),
+                "services": world.services.stocks,
+                "trade": world.trade.reconcile_ledger(),
             }
             print(json.dumps(out, indent=2))
         finally:

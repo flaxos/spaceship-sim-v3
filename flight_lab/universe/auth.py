@@ -402,6 +402,11 @@ class AuthService:
         roles = self.roles_for_ship(account_id, ship_id)
         return bool(roles - {"OBSERVER"})
 
+    def can_trade_ship(self, account_id: str | None, ship_id: str) -> bool:
+        """True if account holds cargo/trade/ops authority on ship (blocks OBSERVER and pure HELM-only observers)."""
+        roles = self.roles_for_ship(account_id, ship_id)
+        return bool(roles & {"CAPTAIN", "LOGISTICS", "OPS", "ENGINEERING"})
+
     def list_ship_grants(self, account_id: str, ship_id: str) -> dict[str, Any]:
         """List active crew grants and universe accounts (non-secret) forship captains/owners or members."""
         if not self.can_view_ship(account_id, str(ship_id)):

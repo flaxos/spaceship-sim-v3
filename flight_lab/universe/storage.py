@@ -56,6 +56,7 @@ class UniverseStore:
         self._conn: sqlite3.Connection | None = None
         self._outbox_seq = 0
         self._before_save_hook: Callable[[UniverseRuntime], None] | None = None
+        self._in_tx_save_hook: Callable[[sqlite3.Connection, str, UniverseRuntime], None] | None = None
         self._persisted_event_ids: set[str] = set()
         self.generation = 1
         self._open()
@@ -374,6 +375,9 @@ class UniverseStore:
                         _canonical_json(sev.get("payload", {})),
                     ),
                 )
+
+            if self._in_tx_save_hook is not None:
+                self._in_tx_save_hook(self.conn, uid, runtime)
 
             ckpt_id = None
             if create_checkpoint:

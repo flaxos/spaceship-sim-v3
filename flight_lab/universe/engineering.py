@@ -30,6 +30,7 @@ class ShipEngineeringState:
 
     dry_mass_kg: float = 3_800.0
     cargo_mass_kg: float = 0.0
+    cargo_cap_kg: float = 2_000.0
     main_fuel_kg: float = 900.0
     main_fuel_cap_kg: float = 1_200.0
     rcs_fuel_kg: float = 120.0
@@ -84,6 +85,7 @@ class ShipEngineeringState:
         return {
             "dry_mass_kg": self.dry_mass_kg,
             "cargo_mass_kg": self.cargo_mass_kg,
+            "cargo_cap_kg": self.cargo_cap_kg,
             "main_fuel_kg": self.main_fuel_kg,
             "main_fuel_cap_kg": self.main_fuel_cap_kg,
             "rcs_fuel_kg": self.rcs_fuel_kg,
