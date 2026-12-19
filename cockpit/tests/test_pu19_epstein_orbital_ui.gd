@@ -175,5 +175,31 @@ func _run() -> void:
 		return
 	print("[PASS] Live EPSTEIN FLIP IN countdown, undocked refit guard & SKIP TO FLIP/APPROACH signals verified")
 
+	snap["contracts"] = [{
+		"contract_id": "layout_probe", "commodity_id": "water_ice_kg",
+		"source_station_id": "ceres_low_depot", "dest_station_id": "ceres_high_depot",
+		"status": "OFFERED", "mass_kg": 400.0, "reward_cr": 125.0,
+		"deadline_ns": "3720000000000",
+	}]
+	panel.set_orbital_snapshot(snap)
+	for resolution in [Vector2(1280, 760), Vector2(1920, 1080)]:
+		for scale: float in [1.0, 1.45]:
+			panel.custom_minimum_size = Vector2.ZERO
+			panel.size = resolution
+			panel.apply_scale(scale)
+			await process_frame
+			await process_frame
+			var freight: Label = panel._freight_detail
+			var scroll := freight.get_parent().get_parent() as ScrollContainer
+			if panel.size.x > resolution.x or panel.size.y > resolution.y or scroll.get_h_scroll_bar().visible:
+				push_error("FAIL: Orbital panel overflow at %s ×%s (panel %s, minimum %s)" % [resolution, scale, panel.size, panel.get_combined_minimum_size()])
+				quit(1)
+				return
+			if not freight.text.contains("Ceres High Depot") or not freight.text.contains("Due in"):
+				push_error("FAIL: Freight summary missing destination or deadline: " + freight.text)
+				quit(1)
+				return
+	print("[PASS] Orbital layout at 1280×760 and 1920×1080, default and maximum text size")
+
 	panel.queue_free()
 	quit(0)

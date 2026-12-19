@@ -557,6 +557,36 @@ class PU19EpsteinBrachistochroneTests(unittest.TestCase):
                         })()""")
                         self.assertEqual(layout_390["overlaps"], 0, layout_390)
                         self.assertLessEqual(layout_390["overflowX"], 2, layout_390)
+
+                        for width, height in ((1280, 760), (1920, 1080), (390, 844)):
+                            await browser.call(
+                                "Emulation.setDeviceMetricsOverride",
+                                width=width, height=height, deviceScaleFactor=1, mobile=width == 390,
+                            )
+                            layout = await browser.evaluate("""(() => {
+                                const select = document.getElementById("puTextSize");
+                                select.value = "large";
+                                select.dispatchEvent(new Event("change"));
+                                const clipped = [...document.querySelectorAll(".pu-grid button, .pu-grid select")]
+                                    .filter(control => control.getClientRects().length)
+                                    .some(control => {
+                                        const rect = control.getBoundingClientRect();
+                                        return rect.left < 0 || rect.right > innerWidth + 1;
+                                    });
+                                return {
+                                    font: getComputedStyle(document.documentElement).fontSize,
+                                    overflow: document.documentElement.scrollWidth - innerWidth,
+                                    clipped,
+                                };
+                            })()""")
+                            self.assertEqual(layout["font"], "20px", layout)
+                            self.assertLessEqual(layout["overflow"], 1, layout)
+                            self.assertFalse(layout["clipped"], layout)
+                        await browser.call("Page.reload")
+                        await browser.wait(
+                            "document.getElementById('puTextSize')?.value === 'large'",
+                            "saved text size after reload",
+                        )
                 finally:
                     await gw.close()
                     w.close(clean_shutdown=True)

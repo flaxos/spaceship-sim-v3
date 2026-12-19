@@ -221,6 +221,17 @@ async function ensureCatalogueLoaded(expectedHash, signal) {
 
 const $ = (id) => document.getElementById(id);
 
+const textSize = $("puTextSize");
+const textSizeKey = "pu_text_size";
+const savedTextSize = window.localStorage.getItem(textSizeKey);
+if (["standard", "comfortable", "large"].includes(savedTextSize)) textSize.value = savedTextSize;
+document.documentElement.dataset.puText = textSize.value;
+textSize.addEventListener("change", () => {
+  document.documentElement.dataset.puText = textSize.value;
+  saveStorage(textSizeKey, textSize.value);
+  drawCeresMap();
+});
+
 function mkEl(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -714,7 +725,11 @@ function renderTradeSummary() {
   const xferMsg = activeXfers.length
     ? `Active transfer: ${prettyToken(activeXfers[0].direction)} ${prettyToken(activeXfers[0].commodity_id)} ${(Number(activeXfers[0].moved_minor || 0) / 1000).toFixed(1)}/${(Number(activeXfers[0].target_minor || 0) / 1000).toFixed(1)} kg`
     : (selCtr ? `Contract ${stationLabel(selCtr.source_station_id)} -> ${stationLabel(selCtr.dest_station_id)} (${prettyToken(selCtr.status).toUpperCase()}): Loaded ${loadedKg.toFixed(1)}/${targetKg.toFixed(1)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(1)} kg` : "Hold ready for freight or spot trades.");
-  statusEl.textContent = xferMsg;
+  const deadlineNs = Number(selCtr?.deadline_ns || 0);
+  const nowNs = Number(latestState?.clock?.sim_time_ns ?? latestUniverse?.clock?.sim_time_ns ?? 0);
+  const due = deadlineNs > 0 ? ` · Due in ${fmtTime(Math.max(0, (deadlineNs - nowNs) / 1e9))} sim` : "";
+  const freight = selCtr ? `${prettyToken(selCtr.commodity_id)} · ${targetKg.toFixed(0)} kg · ${Number(selCtr.reward_cr || 0).toFixed(2)} Cr reward${due}. ` : "";
+  statusEl.textContent = freight + xferMsg;
 
   if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
   if ($("puCtrLoadBtn")) $("puCtrLoadBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.source_station_id || loadedKg >= targetKg - 1e-6;
@@ -1652,6 +1667,12 @@ function renderState() {
     $("puPhaseLabel").textContent = `EPSTEIN ${bG}G ${bPh} (${prettyToken(planStatus)})${flipTag}`;
   } else {
     $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
+  }
+  if (planStatus === "HOLDING") {
+    $("puPhaseLabel").textContent = `Voyage held · ${prettyToken(ap?.progress?.suspended_reason || abs.suspended_reason || "Review plan")}`;
+  } else if (["EXECUTING", "APPROVED"].includes(planStatus) && ap?.dest_station_id) {
+    const berth = ap.dest_berth_id ? ` / ${prettyToken(ap.dest_berth_id)}` : "";
+    $("puPhaseLabel").textContent += ` · ${stationLabel(ap.dest_station_id)}${berth}`;
   }
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
 

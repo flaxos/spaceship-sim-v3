@@ -2360,7 +2360,9 @@ func _build_pu_mission_overlay() -> Dictionary:
 	var fid := str(raw.get("fidelity", _buffer.latest.get("dock_state", "ACTIVE"))).to_upper()
 	var dst_st := str(plan.get("dest_station_id", plan.get("destination_station_id", "")))
 	var dst_berth := str(plan.get("dest_berth_id", plan.get("destination_berth_id", "")))
-	var phase := str(plan.get("phase", "")).to_upper()
+	var progress: Dictionary = plan.get("progress", {})
+	var phase := str(progress.get("phase", plan.get("phase", ""))).to_upper()
+	var voyage_state := str(plan.get("status", "")).to_upper()
 	var fuel_kg := float(_buffer.latest.get("main_fuel_kg", 0.0))
 	var fuel_cap := maxf(1.0, float(_buffer.latest.get("main_fuel_cap_kg", 100.0)))
 	var temp_k := float(_buffer.latest.get("drive_temp_k", 300.0))
@@ -2377,12 +2379,10 @@ func _build_pu_mission_overlay() -> Dictionary:
 				break
 	var step := "Free Flight · Open Orbital Map [M] to plot a route"
 	var wins: Array = ["Use [M] Orbital Map to plan transfers, accept contracts, and dock"]
-	if not active_ctr.is_empty():
-		var c_dst := ReadoutLabels.text(str(active_ctr.get("destination_station_id", "")))
-		var c_comm := ReadoutLabels.text(str(active_ctr.get("commodity_id", "cargo")))
-		step = "Contract: Deliver %s to %s" % [c_comm, c_dst]
-		wins = ["Deliver %s to %s (%s)" % [c_comm, c_dst, str(active_ctr.get("title", "Contract"))]]
-	elif not dst_st.is_empty() and str(plan.get("status", "")).to_upper() in ["EXECUTING", "HOLDING", "APPROVED"]:
+	if voyage_state == "HOLDING":
+		step = "Voyage held · Review [M]"
+		wins = [ReadoutLabels.text(str(progress.get("suspended_reason", "Check current plan")))]
+	elif not dst_st.is_empty() and voyage_state in ["EXECUTING", "APPROVED"]:
 		var bt_v: Variant = plan.get("brachistochrone_telemetry")
 		var bt: Dictionary = bt_v if bt_v is Dictionary else {}
 		if not bt.is_empty():
@@ -2396,10 +2396,15 @@ func _build_pu_mission_overlay() -> Dictionary:
 				flip_txt = " · 180° FLIP TURNAROUND"
 			elif b_ph == "BRAKE":
 				flip_txt = " · DECEL BURN"
-			step = "Epstein %.1fG %s -> %s%s" % [b_g, b_ph, ReadoutLabels.text(dst_st), flip_txt]
+			step = "%s · %.1f g target%s" % [ReadoutLabels.text(b_ph), b_g, flip_txt]
 		else:
 			step = "Voyage -> %s (%s)" % [ReadoutLabels.text(dst_st), ReadoutLabels.text(phase if not phase.is_empty() else "TRANSIT")]
 		wins = ["Complete transfer to %s%s" % [ReadoutLabels.text(dst_st), (" · " + ReadoutLabels.text(dst_berth)) if not dst_berth.is_empty() else ""]]
+	elif not active_ctr.is_empty():
+		var c_dst := ReadoutLabels.text(str(active_ctr.get("dest_station_id", "")))
+		var c_comm := ReadoutLabels.text(str(active_ctr.get("commodity_id", "cargo")))
+		step = "Freight · Check load or delivery [M]"
+		wins = ["Deliver %s to %s" % [c_comm, c_dst]]
 	elif fid == "DOCKED" or str(_buffer.latest.get("dock_state", "")) == "HARD_LATCH":
 		var st_n := ReadoutLabels.text(str(raw.get("docked_station_id", _buffer.latest.get("pu_reference_station_name", "depot"))))
 		step = "Docked at %s · [U] Undock or [M] Orbital" % st_n

@@ -1832,14 +1832,15 @@ func _draw_mission_strip(x_in: float, y_start: float, max_w: float, dashboard_y:
 	var dl_tag := ""
 	if ms.has("dl_s") and ms.get("dl_s") != null:
 		dl_tag = " · T-%s" % _fmt_mission_clock(int(ms.get("dl_s", 0)))
-	var hdr_txt := "OBJ · %s%s" % [step_txt, dl_tag]
+	var persistent := str(mb.get("mission_id", "")) == "persistent_universe"
+	var hdr_txt := "%s · %s%s" % ["NEXT" if persistent else "OBJ", step_txt, dl_tag]
 	var sit_txt := str(ms.get("sit", ""))
 	var sit_col := TEAL
 	if has_urgent:
 		sit_col = WARNING
 	elif not warns.is_empty():
 		sit_col = AMBER
-	var sz1 := _fit_size(_mono, hdr_txt, 10 + (boost / 2), strip_w - 64.0, 9)
+	var sz1 := _fit_size(_mono, hdr_txt, (13 if persistent else 10) + (boost / 2), strip_w - 64.0, 9)
 	var sz2 := _fit_size(_mono, sit_txt, 10, strip_w - 18.0, 8)
 	var m1 := _measure(_mono, hdr_txt, sz1)
 	var m2 := _measure(_mono, sit_txt if not sit_txt.is_empty() else "OK", sz2)

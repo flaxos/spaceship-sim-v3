@@ -121,6 +121,7 @@ var _comms_lbl: Label
 var _hail_input: LineEdit
 var _hail_btn: Button
 var _cargo_lbl: Label
+var _freight_detail: Label
 var _logistics_lbl: Label
 var _contract_opt: OptionButton
 var _contract_ids: Array[String] = []
@@ -833,7 +834,8 @@ func _ready() -> void:
 	ab_v.add_theme_constant_override("separation", 2)
 	ab_row.add_child(ab_v)
 	_absence_title = Label.new()
-	_absence_title.text = "RETURN-AFTER-ABSENCE BRIDGE SUMMARY · PERSISTENT SECTOR"
+	_absence_title.text = "Helm summary"
+	_absence_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_absence_title.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_absence_title.add_theme_color_override("font_color", Color("62f5a8"))
 	ab_v.add_child(_absence_title)
@@ -980,6 +982,9 @@ func _ready() -> void:
 	left_v.add_child(phase_row)
 	_phase_lbl = Label.new()
 	_phase_lbl.text = "VOYAGE PHASE: IDLE"
+	_phase_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_phase_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_phase_lbl.size_flags_stretch_ratio = 3.0
 	_phase_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_phase_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	phase_row.add_child(_phase_lbl)
@@ -989,7 +994,7 @@ func _ready() -> void:
 	_phase_bar.max_value = 100.0
 	_phase_bar.value = 0.0
 	_phase_bar.show_percentage = false
-	_phase_bar.custom_minimum_size = Vector2(120, 12)
+	_phase_bar.custom_minimum_size = Vector2(48, 12)
 	phase_row.add_child(_phase_bar)
 
 	_map_view_btn = Button.new()
@@ -1031,6 +1036,8 @@ func _ready() -> void:
 	_events_lbl = Label.new()
 	_events_lbl.text = "VOYAGE LOG: Compute a transfer plan and click APPROVE AUTONOMOUS PLAN to depart."
 	_events_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_events_lbl.max_lines_visible = 2
+	_events_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_events_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_events_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
 	left_v.add_child(_events_lbl)
@@ -1039,7 +1046,9 @@ func _ready() -> void:
 	var right_scroll := ScrollContainer.new()
 	right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_scroll.size_flags_stretch_ratio = 0.95
+	right_scroll.size_flags_stretch_ratio = 1.35
+	right_scroll.custom_minimum_size.x = 360
+	right_scroll.follow_focus = true
 	split.add_child(right_scroll)
 
 	var right_v := VBoxContainer.new()
@@ -1048,7 +1057,7 @@ func _ready() -> void:
 	right_scroll.add_child(right_v)
 
 	_hdr_lbl = Label.new()
-	_hdr_lbl.text = "STRATEGIC TRANSFER PROFILES"
+	_hdr_lbl.text = "Transfer plans"
 	_hdr_lbl.add_theme_font_override("font", ExpanseTheme.display_bold())
 	_hdr_lbl.add_theme_color_override("font_color", Color("ffb84d"))
 	right_v.add_child(_hdr_lbl)
@@ -1229,12 +1238,13 @@ func _ready() -> void:
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
 
-	var refit_row := HBoxContainer.new()
+	var refit_row := VBoxContainer.new()
 	refit_row.add_theme_constant_override("separation", 6)
 	right_v.add_child(refit_row)
 
 	_drive_refit_opt = OptionButton.new()
 	_drive_refit_opt.name = "DriveRefitSelect"
+	_drive_refit_opt.clip_text = true
 	_drive_refit_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drive_refit_opt.add_item("Epstein Torch (0.3-2.5G · 300k s)")
 	_drive_refit_opt.add_item("D-He3 Torch (22k s)")
@@ -1254,6 +1264,10 @@ func _ready() -> void:
 	)
 	refit_row.add_child(_refit_drive_btn)
 
+	var freight_title := Label.new()
+	freight_title.text = "Freight and cargo"
+	freight_title.add_theme_font_override("font", ExpanseTheme.display_bold())
+	right_v.add_child(freight_title)
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1272,6 +1286,11 @@ func _ready() -> void:
 	_contract_opt.custom_minimum_size = Vector2(180, 0)
 	_contract_opt.item_selected.connect(func(_i: int) -> void: _refresh_trade_controls())
 	right_v.add_child(_contract_opt)
+
+	_freight_detail = Label.new()
+	_freight_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_freight_detail.text = "Select a freight contract to see its route and deadline."
+	right_v.add_child(_freight_detail)
 
 	var ctr_row := HFlowContainer.new()
 	ctr_row.add_theme_constant_override("h_separation", 6)
@@ -1956,7 +1975,19 @@ func _refresh_trade_controls() -> void:
 	var target_kg := float(sel_ctr.get("mass_kg", sel_ctr.get("quantity_kg", 0.0)))
 	var loaded_kg := float(sel_ctr.get("loaded_kg", 0.0))
 
-	_cargo_lbl.text = "CARGO & WALLET · %.2f Cr · Hold %.1f / %.0f kg%s" % [wallet_cr, cargo_kg, cap_kg, xfer_txt]
+	_cargo_lbl.text = "Hold %.1f / %.0f kg · Wallet %.2f Cr%s" % [cargo_kg, cap_kg, wallet_cr, xfer_txt]
+	if _freight_detail != null:
+		_freight_detail.text = "Select a freight contract to see its route and deadline."
+		if not sel_ctr.is_empty():
+			var deadline := int(str(sel_ctr.get("deadline_ns", "0")))
+			var remaining := maxf(0.0, float(deadline) / 1e9 - float(_state.get("sim_time_s", 0.0)))
+			var due := " · Due in %s sim" % _fmt_duration(remaining) if deadline > 0 else ""
+			_freight_detail.text = "%s · %.0f / %.0f kg loaded · %.2f Cr reward%s\n%s → %s" % [
+				_humanize_token(str(sel_ctr.get("commodity_id", "cargo"))), loaded_kg, target_kg,
+				float(sel_ctr.get("reward_cr", 0.0)), due,
+				_pretty_station(str(sel_ctr.get("source_station_id", ""))),
+				_pretty_station(str(sel_ctr.get("dest_station_id", ""))),
+			]
 	if _logistics_lbl != null:
 		var lg: Dictionary = _state.get("logistics", {}) if _state.get("logistics") is Dictionary else {}
 		if bool(lg.get("ok", false)):
@@ -2012,14 +2043,14 @@ func set_palette_mode(mode: String) -> void:
 func apply_scale(font_scale: float) -> void:
 	ui_font_scale = clampf(font_scale, 0.85, 1.45)
 	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
-	var base_sz := int(round(13.0 * ui_font_scale))
-	var hdr_sz := int(round(15.0 * ui_font_scale))
-	var sm_sz := int(round(11.0 * ui_font_scale))
-	var btn_sz := int(round(12.0 * ui_font_scale))
+	var base_sz := int(round(15.0 * ui_font_scale))
+	var hdr_sz := int(round(17.0 * ui_font_scale))
+	var sm_sz := int(round(13.0 * ui_font_scale))
+	var btn_sz := int(round(14.0 * ui_font_scale))
 	for lbl in [_absence_title, _hdr_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _freight_detail]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
@@ -2152,6 +2183,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 				var ev: Dictionary = evs[k]
 				lines.push_back("[T+%.0fs] %s" % [float(str(ev.get("epoch_ns", "0"))) / 1e9, _humanize_token(str(ev.get("kind", "")))])
 			_events_lbl.text = "VOYAGE LOG: " + "  |  ".join(lines)
+		_events_lbl.tooltip_text = _events_lbl.text
 	elif str(_state.get("principal_role", "")) == "ADMIN" and not bool(_state.get("ship_visible", true)):
 		_absence_title.text = "HOST ADMIN CONSOLE · PERSISTENT SECTOR"
 		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly."
@@ -2279,7 +2311,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var next_ids: Array[String] = []
 	for c in _candidates:
 		next_ids.push_back(str((c as Dictionary).get("plan_id", "")))
-	var btn_sz := int(round(12.0 * ui_font_scale))
+	var btn_sz := int(round(14.0 * ui_font_scale))
 	if next_ids != _cand_plan_ids:
 		for child in _cand_box.get_children():
 			child.queue_free()
@@ -2290,6 +2322,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			var idx := i
 			var b := Button.new()
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			b.add_theme_font_size_override("font_size", btn_sz)
 			var tof_v := float(c.get("tof_s", 0.0))
 			var tof_txt := _fmt_duration(tof_v)
