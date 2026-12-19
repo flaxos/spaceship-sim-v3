@@ -11,7 +11,13 @@ import uuid
 
 from .clock import NS_PER_SECOND
 from .ephemeris import CelestialCatalogue
-from .propulsion import G0_MPS2
+from .propulsion import (
+    DRIVE_REFIT_COST_MINOR,
+    G0_MPS2,
+    REFITTABLE_DRIVE_PROFILES,
+    get_propulsion_profile,
+    starter_engineering_specs_for_drive,
+)
 from .scheduler import HybridPropagationScheduler
 
 
@@ -1840,7 +1846,15 @@ class PhysicalTradeEngine:
         service = str(request.get("service", "refuel_main")).lower()
         cmd_id = request.get("command_id")
         cid_k, dig, replay = self._check_idempotent_command(
-            principal_id, cmd_id, {"op": f"svc_{service}", "ship_id": ship_id, "station_id": sid, "amount_kg": request.get("amount_kg")},
+            principal_id,
+            cmd_id,
+            {
+                "op": f"svc_{service}",
+                "ship_id": ship_id,
+                "station_id": sid,
+                "amount_kg": request.get("amount_kg"),
+                "drive_profile": request.get("drive_profile") or request.get("profile_id"),
+            },
         )
         if replay is not None:
             return replay
@@ -1981,6 +1995,85 @@ class PhysicalTradeEngine:
                 "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
                 "hull_integrity": round(node.engineering.hull_integrity, 4),
                 "station_repair_units": round(slot.quantity_minor / float(MINOR_PER_UNIT), 4),
+            }
+            self._dirty_sql = True
+            if self.on_service_applied:
+                self.on_service_applied(ship_id)
+            elif self.on_trade_mutated:
+                self.on_trade_mutated(ship_id, True)
+            return self._store_command_result(principal_id, cid_k, dig, res)
+
+        if service == "refit_drive":
+            target_drive = str(request.get("drive_profile") or request.get("profile_id") or "").strip()
+            if target_drive not in REFITTABLE_DRIVE_PROFILES:
+                return self._store_command_result(principal_id, cid_k, dig, {
+                    "ok": False,
+                    "reason": "unsupported_drive_profile",
+                    "allowed_drives": list(REFITTABLE_DRIVE_PROFILES),
+                })
+            prev_drive = str(node.profile.profile_id)
+            if prev_drive == target_drive:
+                res = {
+                    "ok": True,
+                    "service": "refit_drive",
+                    "station_id": sid,
+                    "ship_id": ship_id,
+                    "principal_id": principal_id,
+                    "previous_drive_profile": prev_drive,
+                    "drive_profile": target_drive,
+                    "already_equipped": True,
+                    "cost_minor": 0,
+                    "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+                    "ship_main_fuel_kg": round(node.engineering.main_fuel_kg, 4),
+                    "ship_main_fuel_cap_kg": round(node.engineering.main_fuel_cap_kg, 4),
+                }
+                return self._store_command_result(principal_id, cid_k, dig, res)
+            cost_minor = int(DRIVE_REFIT_COST_MINOR)
+            if cost_minor > 0 and int(self.wallets[payer_wid]["balance_minor"]) < cost_minor:
+                return self._store_command_result(principal_id, cid_k, dig, {
+                    "ok": False,
+                    "reason": "insufficient_funds",
+                    "required_minor": cost_minor,
+                    "balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+                })
+            if cost_minor > 0:
+                sref = f"svc:{self.universe_id}:{sid}:{ship_id}:{self._next_seq()}:{uuid.uuid4().hex[:6]}"
+                self._transfer_money(
+                    debit_wallet_id=payer_wid,
+                    credit_wallet_id=st_wid,
+                    amount_minor=cost_minor,
+                    settlement_ref=sref,
+                    reason="refit_drive",
+                    epoch_ns=now_ns,
+                )
+            specs = starter_engineering_specs_for_drive(target_drive)
+            node.profile = get_propulsion_profile(target_drive)
+            node.engineering.dry_mass_kg = float(specs["dry_mass_kg"])
+            node.engineering.main_fuel_cap_kg = float(specs["main_fuel_cap_kg"])
+            node.engineering.rcs_fuel_cap_kg = float(specs["rcs_fuel_cap_kg"])
+            node.engineering.reactor_power_w = float(specs["reactor_power_w"])
+            node.engineering.radiator_area_m2 = float(specs["radiator_area_m2"])
+            # Conservation: never mint phantom reaction mass on refit; clamp to new cap only if downsizing
+            node.engineering.main_fuel_kg = round(min(node.engineering.main_fuel_kg, node.engineering.main_fuel_cap_kg), 6)
+            node.engineering.rcs_fuel_kg = round(min(node.engineering.rcs_fuel_kg, node.engineering.rcs_fuel_cap_kg), 6)
+            node.engineering.thermal_tripped = False
+            node.engineering.temp_k = min(node.engineering.temp_k, node.engineering.t_ambient_k + 40.0)
+            res = {
+                "ok": True,
+                "service": "refit_drive",
+                "station_id": sid,
+                "ship_id": ship_id,
+                "principal_id": principal_id,
+                "previous_drive_profile": prev_drive,
+                "drive_profile": target_drive,
+                "drive_name": node.profile.name,
+                "already_equipped": False,
+                "cost_minor": cost_minor,
+                "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+                "ship_main_fuel_kg": round(node.engineering.main_fuel_kg, 4),
+                "ship_main_fuel_cap_kg": round(node.engineering.main_fuel_cap_kg, 4),
+                "radiator_area_m2": round(node.engineering.radiator_area_m2, 2),
+                "reactor_power_w": round(node.engineering.reactor_power_w, 1),
             }
             self._dirty_sql = True
             if self.on_service_applied:

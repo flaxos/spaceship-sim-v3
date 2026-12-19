@@ -423,6 +423,10 @@ func _ready() -> void:
 		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))
 		op.plan_action_requested.connect(func(act: String) -> void: _pu_client.plan_action(act))
 		op.station_service_requested.connect(func(svc: String) -> void: _pu_client.request_service(svc))
+		if op.has_signal("advance_milestone_requested"):
+			op.advance_milestone_requested.connect(func(ms: String) -> void: _pu_client.advance_to_milestone(ms))
+		if op.has_signal("drive_refit_requested"):
+			op.drive_refit_requested.connect(func(drv: String) -> void: _pu_client.refit_drive(drv))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())
@@ -2345,8 +2349,8 @@ func _build_pu_mission_overlay() -> Dictionary:
 	var plan_v: Variant = raw.get("active_plan")
 	var plan: Dictionary = plan_v if plan_v is Dictionary else {}
 	var fid := str(raw.get("fidelity", _buffer.latest.get("dock_state", "ACTIVE"))).to_upper()
-	var dst_st := str(plan.get("destination_station_id", ""))
-	var dst_berth := str(plan.get("destination_berth_id", ""))
+	var dst_st := str(plan.get("dest_station_id", plan.get("destination_station_id", "")))
+	var dst_berth := str(plan.get("dest_berth_id", plan.get("destination_berth_id", "")))
 	var phase := str(plan.get("phase", "")).to_upper()
 	var fuel_kg := float(_buffer.latest.get("main_fuel_kg", 0.0))
 	var fuel_cap := maxf(1.0, float(_buffer.latest.get("main_fuel_cap_kg", 100.0)))
@@ -2370,7 +2374,22 @@ func _build_pu_mission_overlay() -> Dictionary:
 		step = "Contract: Deliver %s to %s" % [c_comm, c_dst]
 		wins = ["Deliver %s to %s (%s)" % [c_comm, c_dst, str(active_ctr.get("title", "Contract"))]]
 	elif not dst_st.is_empty() and str(plan.get("status", "")).to_upper() in ["EXECUTING", "HOLDING", "APPROVED"]:
-		step = "Voyage -> %s (%s)" % [ReadoutLabels.text(dst_st), ReadoutLabels.text(phase if not phase.is_empty() else "TRANSIT")]
+		var bt_v: Variant = plan.get("brachistochrone_telemetry")
+		var bt: Dictionary = bt_v if bt_v is Dictionary else {}
+		if not bt.is_empty():
+			var b_ph := str(bt.get("burn_phase", phase)).to_upper()
+			var b_g := float(bt.get("accel_g", plan.get("accel_g", 0.3)))
+			var flip_txt := ""
+			if bt.get("flip_in_s") != null and not bool(bt.get("flip_passed", false)):
+				var fs := maxf(0.0, float(bt.get("flip_in_s", 0.0)))
+				flip_txt = " · FLIP IN %02d:%02d" % [int(fs / 60.0), int(fmod(fs, 60.0))] if fs < 7200.0 else (" · FLIP IN %.1fh" % (fs / 3600.0))
+			elif b_ph == "FLIP":
+				flip_txt = " · 180° FLIP TURNAROUND"
+			elif b_ph == "BRAKE":
+				flip_txt = " · DECEL BURN"
+			step = "Epstein %.1fG %s -> %s%s" % [b_g, b_ph, ReadoutLabels.text(dst_st), flip_txt]
+		else:
+			step = "Voyage -> %s (%s)" % [ReadoutLabels.text(dst_st), ReadoutLabels.text(phase if not phase.is_empty() else "TRANSIT")]
 		wins = ["Complete transfer to %s%s" % [ReadoutLabels.text(dst_st), (" · " + ReadoutLabels.text(dst_berth)) if not dst_berth.is_empty() else ""]]
 	elif fid == "DOCKED" or str(_buffer.latest.get("dock_state", "")) == "HARD_LATCH":
 		var st_n := ReadoutLabels.text(str(raw.get("docked_station_id", _buffer.latest.get("pu_reference_station_name", "depot"))))

@@ -369,6 +369,8 @@
               <button id="puApproveBtn" class="btn green" type="button" disabled>APPROVE AUTONOMOUS PLAN</button>
               <button id="puHoldBtn" class="btn amber" type="button">HOLD</button>
               <button id="puResumeBtn" class="btn teal" type="button">RESUME</button>
+              <button id="puSkipFlipBtn" class="btn amber" type="button" disabled>SKIP TO FLIP</button>
+              <button id="puSkipApproachBtn" class="btn teal" type="button" disabled>SKIP TO APPROACH</button>
               <button id="puCutBtn" class="btn danger" type="button">HARD CUT / TAKE HELM</button>
               <button id="puAbortBtn" class="btn danger" type="button">ABORT</button>
             </div>
@@ -380,10 +382,19 @@
               <span id="puDockPill" class="pill muted">UNDOCKED</span>
             </div>
             <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;min-height:3.6em;">Select a station from the catalogue to inspect finite service stocks; dock to transfer propellant or repair hull.</div>
-            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
               <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>
               <button id="puRepairBtn" class="btn amber" type="button">REPAIR HULL</button>
+            </div>
+            <div class="pu-input-row" style="margin-bottom:10px;flex-wrap:wrap;">
+              <label for="puDriveRefitSelect" style="font-size:11px;color:#8de4dd;font-weight:700;">DRYDOCK DRIVE REFIT:</label>
+              <select id="puDriveRefitSelect" class="pu-input" aria-label="Drydock drive profile to install">
+                <option value="epstein_torch">Epstein Torch (0.3-2.5G · 300k s)</option>
+                <option value="fusion_torch">D-He3 Torch (22k s)</option>
+                <option value="ceres_courier_ntr">Dawn NTR (900 s)</option>
+              </select>
+              <button id="puRefitDriveBtn" class="btn amber" type="button" disabled>REFIT DRIVE (250 Cr)</button>
             </div>
             <div id="puTradeBox" style="border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
@@ -505,6 +516,8 @@
               <button class="btn teal" type="button" data-rate="4">4x</button>
               <button class="btn amber" type="button" data-rate="8">8x</button>
               <button class="btn amber" type="button" data-rate="16">16x</button>
+              <button class="btn amber" type="button" data-rate="64">64x</button>
+              <button class="btn danger" type="button" data-rate="256">256x</button>
             </div>
             <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="puPrevFreezeBtn" class="btn" type="button">PREVIEW FREEZE</button>
@@ -515,11 +528,17 @@
             <div id="puAdminMetricsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;" hidden></div>
             <div id="puAdminWipeBox" style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,110,90,0.28);" hidden>
               <div style="font-size:11px;color:#ff9e64;letter-spacing:0.06em;margin-bottom:6px;font-weight:700;">BOSS MODE · UAT SERVER WIPE (ADMIN ONLY)</div>
-              <div class="pu-input-row">
+              <div class="pu-input-row" style="flex-wrap:wrap;">
                 <label for="puWipeCatSelect" class="visually-hidden">Target universe catalogue for server wipe</label>
                 <select id="puWipeCatSelect" class="pu-input" aria-label="Target catalogue after server wipe">
                   <option value="sol">SOL SYSTEM (105 NPCs)</option>
                   <option value="ceres">CERES LOCAL (0 NPCs)</option>
+                </select>
+                <label for="puWipeDriveSelect" class="visually-hidden">Starter drive after server wipe</label>
+                <select id="puWipeDriveSelect" class="pu-input" aria-label="Starter drive profile after server wipe">
+                  <option value="epstein_torch">Epstein Torch (Default)</option>
+                  <option value="fusion_torch">D-He3 Torch</option>
+                  <option value="ceres_courier_ntr">Dawn NTR</option>
                 </select>
                 <button id="puWipeServerBtn" class="btn danger" type="button">WIPE SERVER (RESET DOCKED)</button>
               </div>

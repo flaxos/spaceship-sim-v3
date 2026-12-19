@@ -123,3 +123,17 @@ Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU
 | `UAT-PU18-01`: 50-Scenario Briefings, Mission Strip & `[Alt+M]` Ship Situation Card | — | **PENDING** | — |
 | `UAT-PU18-02`: Camera Switch Toast, Live `CAM:` Label & Rear-Facing `AFT` Warning | — | **PENDING** | — |
 | `UAT-PU18-03`: PU Controllable Ship Dropdowns (MainMenu, `M` Orbital & `/universe`) | — | **PENDING** | — |
+
+---
+
+## 10. Epstein Torch, Brachistochrone Flip-and-Burn & Fast-Transit UAT (`PU-19 · ADR-093`)
+
+1. **`UAT-PU19-01` (Ceres Local Flip-and-Burn + Live 3D Bridge):** Start fresh Sol PU (`make universe ARGS="--catalogue sol --port 8770"` — defaults to `epstein_torch`). In Godot `M` Orbital (and Web `/universe`), compute a route `Ceres Low Depot -> Ceres High Depot`, verify `[1.0G FLIP]`, `[0.3G FLIP]`, `[0.1G FLIP]` + `LOW_SIG` candidates and the color-coded cyan/amber trajectory + `◆ FLIP` diamond marker. Approve `BALANCED (0.3G)`, press `[F1]` to watch the live `EPSTEIN 0.3G ACCEL · FLIP IN MM:SS` countdown on the 3D Bridge HUD, let it cross the midpoint flip (confirm `flip_burn_started` event and automatic braking into dock), and optionally test `HARD CUT` mid-burn followed by manual helm takeover.
+2. **`UAT-PU19-02` (Interplanetary Flip-and-Burn, `64x`/`256x` & Safe Milestone Advance):** From Ceres, plot an interplanetary route to **Earth LEO Gateway** (`~2 AU`) or **Mars Ares Hub**. Verify `0.3G` ETA displays in realistic days (`~8–15 d` sim), test `64x` and `256x` shared clock rates, click `SKIP TO FLIP` and `SKIP TO APPROACH`, confirm the shared universe advances deterministically (NPCs and clock advance cleanly; clock steps back to `1x` at the flip/approach), and verify **Pluto Styx Relay** single-tank Brachistochrone rejects with `INSUFFICIENT_RESOURCES` (requiring an outer-Sol refuelling stop).
+3. **`UAT-PU19-03` (Drydock Drive Refit & Boss-Mode Wipe Drive Selection):** While docked, switch the Drydock `Drive Refit` selector between `Epstein Torch (180kN · 300k s)` and `Courier NTR (45kN · 920 s)` (`250 Cr`), confirm credits debit accurately without phantom fuel creation and planner candidates immediately switch between Brachistochrone and Hohmann/Lambert profiles. In Admin Web `/universe`, open Boss-Mode Wipe and confirm selecting `Drive Profile = Epstein Torch` resets cleanly docked with a full `2,800 kg` tank.
+
+| PU-19 UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-PU19-01`: Ceres Local Flip-and-Burn, `◆ FLIP` Marker & 3D Bridge Countdown | — | **PENDING** | — |
+| `UAT-PU19-02`: Interplanetary Earth/Mars Flip-and-Burn, `64x`/`256x` & `SKIP TO FLIP`/`APPROACH` | — | **PENDING** | — |
+| `UAT-PU19-03`: Docked Drive Refit (`250 Cr` zero-sum) & Boss-Mode Wipe Drive Picker | — | **PENDING** | — |

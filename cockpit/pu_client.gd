@@ -1384,6 +1384,37 @@ func request_service(service: String, amount_kg: float = 150.0) -> void:
 	)
 
 
+func refit_drive(drive_profile: String) -> void:
+	var drv := drive_profile.strip_edges()
+	if drv.is_empty():
+		return
+	var cmd_id := "godot-refit-%s-%d" % [drv, Time.get_ticks_usec()]
+	var body := JSON.stringify({"service": "refit_drive", "drive_profile": drv, "command_id": cmd_id})
+	_enqueue_action(
+		"service_refit_drive",
+		"%s/api/v2/ships/%s/services" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Refitting drive bay to %s..." % _humanize_id(drv)
+	)
+
+
+func advance_to_milestone(milestone: String = "NEXT_FLIP") -> void:
+	var ms := milestone.strip_edges().to_upper()
+	if ms.is_empty():
+		ms = "NEXT_FLIP"
+	var body := JSON.stringify({"milestone": ms})
+	_enqueue_action(
+		"advance_milestone",
+		"%s/api/v2/ships/%s/plans/advance-to-milestone" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Advancing universe clock to %s..." % _humanize_id(ms)
+	)
+
+
 func fetch_trade_data(station_id: String = "") -> void:
 	if not active or _auth_blocked:
 		return
@@ -1850,6 +1881,24 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_start_poll_cycle()
 		else:
 			status_message.emit("Recovery commit failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+	elif kind == "advance_milestone":
+		if ok:
+			var clk_m: Variant = data.get("clock")
+			if clk_m is Dictionary:
+				latest_raw_state["clock"] = (clk_m as Dictionary).duplicate(true)
+				latest_universe["clock"] = (clk_m as Dictionary).duplicate(true)
+			var adv_s := float(data.get("sim_advanced_s", 0.0))
+			var stop_r := _humanize_id(str(data.get("stop_reason", "reached")))
+			var early_b := bool(data.get("stopped_early", false))
+			status_message.emit(
+				"Advanced +%.1f min · %s%s" % [adv_s / 60.0, stop_r, " (halted early)" if early_b else ""],
+				early_b
+			)
+			_start_poll_cycle()
+		elif response_code == 409:
+			status_message.emit("Cannot skip: another player has manual helm armed (409)", true)
+		else:
+			status_message.emit("Advance failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
 	elif kind == "clock":
 		if ok:
 			var clk_d: Variant = data.get("clock")

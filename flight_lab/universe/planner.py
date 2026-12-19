@@ -28,6 +28,7 @@ from .interplanetary import (
     compute_alternate_stations,
     plan_interplanetary_transfer,
 )
+from .brachistochrone import plan_brachistochrone_candidates
 from .propulsion import PropulsionProfile, check_non_relativistic, propellant_required_kg
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 
@@ -205,6 +206,11 @@ class PlanCandidate:
     alternate_stations: list[dict[str, Any]] = field(default_factory=list)
     drive_profile_id: str = ""
     light_delay_s: float = 0.0
+    accel_g: float = 0.0
+    flip_epoch_ns: int | None = None
+    flip_point_m: list[float] | None = None
+    has_coast: bool = False
+    burn_profile: str = ""
 
     def __post_init__(self) -> None:
         if not self.candidate_hash:
@@ -227,7 +233,7 @@ class PlanCandidate:
             ).hexdigest()
 
     def summary_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_id": self.plan_id,
             "candidate_hash": self.candidate_hash,
             "profile_name": self.profile_name,
@@ -256,6 +262,13 @@ class PlanCandidate:
             "sample_count": len(self.trajectory_samples),
             "warnings": list(self.warnings),
         }
+        if self.transfer_kind == "BRACHISTOCHRONE" or self.flip_epoch_ns is not None:
+            out["accel_g"] = round(float(self.accel_g), 4)
+            out["flip_epoch_ns"] = str(self.flip_epoch_ns) if self.flip_epoch_ns is not None else None
+            out["flip_point_m"] = list(self.flip_point_m) if self.flip_point_m is not None else None
+            out["has_coast"] = bool(self.has_coast)
+            out["burn_profile"] = self.burn_profile
+        return out
 
 
 def _finite_burn_duration_s(m0_kg: float, dv_mps: float, thrust_n: float, isp_s: float) -> tuple[float, float]:
@@ -301,14 +314,70 @@ def plan_station_transfer(
     max_revs: int = 1,
     depart_window_s: float | None = None,
     max_tof_s: float | None = None,
+    trajectory_mode: str = "auto",
 ) -> dict[str, Any]:
-    """Solve intra-SOI, interplanetary, multi-rev & low-thrust transfer candidates under real ship & gravity limits."""
+    """Solve intra-SOI, interplanetary, multi-rev, low-thrust & Epstein Brachistochrone transfer candidates."""
     t_wall_start = time.perf_counter()
     arr_mode = str(arrival_mode or "DOCK").upper()
     if arr_mode not in VALID_ARRIVAL_MODES:
         return {"ok": False, "reason": "INVALID_ARRIVAL_MODE", "detail": f"unsupported_arrival_mode:{arr_mode}"}
     if node.fidelity == "DESTROYED" or node.engineering.destroyed:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "ship_destroyed"}
+
+    traj_mode = str(trajectory_mode or "auto").strip().lower()
+    use_brach = (traj_mode == "brachistochrone") or (traj_mode == "auto" and node.profile.family == "EPSTEIN_TORCH")
+    if use_brach:
+        brach_profs = tuple(p for p in ("FAST", "BALANCED", "LOW_G") if p in profiles) or ("FAST", "BALANCED", "LOW_G")
+        brach_res = plan_brachistochrone_candidates(
+            catalogue,
+            node,
+            dest_station_id=dest_station_id,
+            dest_berth_id=dest_berth_id,
+            dest_body_id=dest_body_id,
+            arrival_mode=arr_mode,
+            depart_epoch_ns=depart_epoch_ns,
+            min_fuel_reserve_kg=min_fuel_reserve_kg,
+            max_tof_s=max_tof_s,
+            profiles=brach_profs,
+            plan_candidate_cls=PlanCandidate,
+            stage_cls=ManoeuvreStage,
+        )
+        if traj_mode == "brachistochrone":
+            if brach_res.get("ok"):
+                brach_res.setdefault("hohmann_reference", {})
+            return brach_res
+        # Auto mode for EPSTEIN_TORCH: pair Brachistochrone candidates with 1 stealth ballistic LOW_SIG fallback
+        ballistic_res = plan_station_transfer(
+            catalogue,
+            node,
+            dest_station_id,
+            dest_berth_id,
+            depart_epoch_ns=depart_epoch_ns,
+            min_fuel_reserve_kg=min_fuel_reserve_kg,
+            max_wall_s=min(1.5, max_wall_s),
+            profiles=("LOW_SIG",),
+            arrival_mode=arr_mode,
+            dest_body_id=dest_body_id,
+            max_revs=max_revs,
+            depart_window_s=depart_window_s,
+            max_tof_s=max_tof_s,
+            trajectory_mode="ballistic",
+        )
+        if brach_res.get("ok"):
+            cands = list(brach_res["candidates"])
+            if ballistic_res.get("ok"):
+                for bc in ballistic_res.get("candidates", []):
+                    cands.append(bc)
+            brach_res["candidates"] = cands
+            brach_res["hohmann_reference"] = ballistic_res.get("hohmann_reference", {}) if ballistic_res.get("ok") else {}
+            return brach_res
+        if ballistic_res.get("ok"):
+            for bc in ballistic_res.get("candidates", []):
+                if "single_tank_brachistochrone_exceeded_refuel_at_outer_depot" not in bc.warnings:
+                    bc.warnings.append("single_tank_brachistochrone_exceeded_refuel_at_outer_depot")
+            ballistic_res["brachistochrone_rejected_reason"] = str(brach_res.get("reason", "INSUFFICIENT_RESOURCES"))
+            return ballistic_res
+        return brach_res
 
     # Route body-only destinations, cross-body routes, and electric drives through PU-09 interplanetary solver
     st_id_clean = str(dest_station_id).strip() if dest_station_id is not None and str(dest_station_id).strip() else None

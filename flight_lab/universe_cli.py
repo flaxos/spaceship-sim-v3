@@ -234,8 +234,14 @@ def _quickstart_local(args: argparse.Namespace) -> int:
             cat_ver = CATALOGUE_VERSION_SOL if str(getattr(args, "catalogue", "ceres")).lower() == "sol" else CATALOGUE_VERSION_CERES
             req_npcs = int(getattr(args, "npcs", -1))
             npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
+            starter_drv = str(getattr(args, "drive", "") or "epstein_torch").strip()
             world, tokens = create_ceres_universe(
-                db_path, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver, npc_count=npc_n
+                db_path,
+                universe_id=args.universe_id,
+                seed=args.seed,
+                catalogue_version=cat_ver,
+                npc_count=npc_n,
+                starter_drive=starter_drv,
             )
             world.close(clean_shutdown=True)
             tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
@@ -477,7 +483,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
 
     if world.runtime.lifecycle == "READY":
         world.runtime.start()
-        if args.rate is not None and args.rate in (1, 4, 8, 16):
+        if args.rate is not None and args.rate in (1, 4, 8, 16, 64, 256):
             admin_id = sorted(world.runtime.admins)[0] if world.runtime.admins else "acc_admin"
             world.runtime.set_shared_rate(int(args.rate), 1, principal_id=admin_id, reason="cli_startup_rate")
 
@@ -502,6 +508,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             gw.comms_handler = world.comms
             gw.logistics_handler = world.logistics
             gw.metrics_handler = world.collect_operational_metrics
+            gw.advance_milestone_handler = world.advance_to_milestone
         return res
 
     gw = PersistentApiGateway(
@@ -518,6 +525,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         comms_handler=world.comms,
         logistics_handler=world.logistics,
         metrics_handler=world.collect_operational_metrics,
+        advance_milestone_handler=world.advance_to_milestone,
         on_recovery_committed=_on_gw_recovery,
         on_admin_wipe=_on_gw_admin_wipe,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
@@ -588,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_create.add_argument("--seed", type=int, default=2026)
     p_create.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_create.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Starter drive (default: epstein_torch on sol, ceres_courier_ntr on ceres)")
     p_create.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto: 0 ceres, 105 sol)")
     p_create.add_argument("--out-tokens", default="", help="Optional JSON file path to save initial credentials (0600)")
 
@@ -596,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_serve.add_argument("--bind", default="127.0.0.1", help="Bind address (default 127.0.0.1 loopback only)")
     p_serve.add_argument("--port", type=int, default=8770)
-    p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8, 16))
+    p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8, 16, 64, 256))
     p_serve.add_argument("--auto-recover", choices=("freeze", "advance"), default="")
     p_serve.add_argument("--recover-duration-s", type=float, default=None)
 
@@ -637,10 +646,11 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_qs.add_argument("--seed", type=int, default=2026)
     p_qs.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_qs.add_argument("--drive", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="epstein_torch", help="Starter drive for fresh DB (default epstein_torch)")
     p_qs.add_argument("--npcs", type=int, default=-1)
     p_qs.add_argument("--bind", default="127.0.0.1")
     p_qs.add_argument("--port", type=int, default=8770)
-    p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8))
+    p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8, 16, 64, 256))
     p_qs.add_argument("--auto-recover", choices=("freeze", "advance", ""), default="freeze")
 
     p_disc = sub.add_parser("discover", help="Probe a PU server and match local ceres_tokens.json credentials live")
@@ -664,6 +674,7 @@ def main(argv: list[str] | None = None) -> int:
     p_wipe.add_argument("--url", default="", help="Live PU server base URL (e.g. http://127.0.0.1:8770)")
     p_wipe.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
     p_wipe.add_argument("--catalogue", choices=("ceres", "sol"), default=None, help="Optional target catalogue (default: keep current)")
+    p_wipe.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Optional starter drive after wipe (default: keep current)")
     p_wipe.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto)")
     p_wipe.add_argument("--seed", type=int, default=None)
     p_wipe.add_argument("--confirm", required=True, help="Must be literally WIPE_UNIVERSE")
@@ -695,6 +706,8 @@ def main(argv: list[str] | None = None) -> int:
             }
             if args.catalogue:
                 payload["catalogue"] = args.catalogue
+            if getattr(args, "drive", ""):
+                payload["drive_profile"] = str(args.drive)
             if int(args.npcs) >= 0:
                 payload["npc_count"] = int(args.npcs)
             if args.seed is not None:
@@ -726,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                     catalogue_version=args.catalogue,
                     npc_count=None if int(args.npcs) < 0 else int(args.npcs),
                     seed=args.seed,
+                    starter_drive=str(args.drive) if getattr(args, "drive", "") else None,
                     preserve_credentials=preserve_creds,
                     admin_principal_id="cli_admin",
                 )
@@ -791,8 +805,15 @@ def main(argv: list[str] | None = None) -> int:
         cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
         req_npcs = int(getattr(args, "npcs", -1))
         npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
+        drv_arg = str(getattr(args, "drive", "") or "").strip()
+        use_drv = drv_arg if drv_arg else ("epstein_torch" if cat_ver == CATALOGUE_VERSION_SOL else "ceres_courier_ntr")
         world, tokens = create_ceres_universe(
-            args.db, universe_id=args.universe_id, seed=args.seed, catalogue_version=cat_ver, npc_count=npc_n
+            args.db,
+            universe_id=args.universe_id,
+            seed=args.seed,
+            catalogue_version=cat_ver,
+            npc_count=npc_n,
+            starter_drive=use_drv,
         )
         world.close(clean_shutdown=True)
         if args.out_tokens:

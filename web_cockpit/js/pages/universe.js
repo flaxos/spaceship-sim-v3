@@ -481,6 +481,10 @@ function prettyToken(raw) {
     in_progress: "In Progress",
     loss_replacement: "Loss Replacement",
     sol_icrf: "Sol Inertial",
+    brachistochrone: "Brachistochrone Flip-Burn",
+    epstein_torch: "Epstein Torch",
+    fusion_torch: "D-He3 Torch",
+    ceres_courier_ntr: "Dawn NTR",
   };
   if (overrides[low]) return overrides[low];
   const acronyms = new Set(["rcs", "pdc", "o2", "npc", "au", "l4", "l5", "sol", "hq", "soi"]);
@@ -961,18 +965,58 @@ function drawCeresMap() {
       }
     }
 
+    let flipDrawnSol = false;
     if (samples.length > 1) {
-      ctx.strokeStyle = "#62f5a8";
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      samples.forEach((pt, idx) => {
+      const hasPhases = Boolean(samples[0]?.phase);
+      let flipPtSol = null;
+      const sPts = samples.map((pt) => {
         const [px, py] = solProjPx(pt.r_m[0], pt.r_m[1], cx, cy, radPx);
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+        const ph = String(pt.phase || "").toUpperCase();
+        if (!flipPtSol && (ph === "FLIP" || ph === "BRAKE")) {
+          flipPtSol = [px, py];
+        }
+        return { px, py, ph };
       });
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (hasPhases) {
+        for (let i = 0; i < sPts.length - 1; i += 1) {
+          const ph = sPts[i].ph;
+          ctx.strokeStyle = ph === "ACCEL" ? "#4fe3ff" : (ph === "BRAKE" ? "#ff904f" : "#7ca8c4");
+          ctx.setLineDash(ph === "COAST" ? [5, 4] : []);
+          ctx.lineWidth = ph === "COAST" ? 1.8 : 2.4;
+          ctx.beginPath();
+          ctx.moveTo(sPts[i].px, sPts[i].py);
+          ctx.lineTo(sPts[i + 1].px, sPts[i + 1].py);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      } else {
+        ctx.strokeStyle = "#62f5a8";
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        sPts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.px, p.py);
+          else ctx.lineTo(p.px, p.py);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (flipPtSol) {
+        const [fx, fy] = flipPtSol;
+        const dSz = 6;
+        ctx.fillStyle = "#ffc440";
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - dSz);
+        ctx.lineTo(fx + dSz, fy);
+        ctx.lineTo(fx, fy + dSz);
+        ctx.lineTo(fx - dSz, fy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.font = "bold 10px monospace";
+        ctx.fillStyle = "#ffd15c";
+        ctx.fillText("◆ FLIP", fx + 9, fy - 4);
+        flipDrawnSol = true;
+      }
     }
 
     if (orb && Array.isArray(orb.position_m)) {
@@ -992,7 +1036,7 @@ function drawCeresMap() {
       ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), spx + 11, spy - 6);
     }
     mapHitTargets = hitList;
-    window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList };
+    window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList, flipMarkerDrawn: flipDrawnSol };
     ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
     ctx.font = "10px monospace";
     ctx.fillText(`2D SOL · ${mapZoom.toFixed(1)}x · CLICK SELECT · DRAG PAN · WHEEL ZOOM`, 10, H - 8);
@@ -1087,6 +1131,20 @@ function drawCeresMap() {
       [anchorX - dx - tw, anchorY + 24],
       [anchorX - tw * 0.5, anchorY - 54],
       [anchorX - tw * 0.5, anchorY + 52],
+      [anchorX + dx, anchorY + 38],
+      [anchorX - dx - tw, anchorY - 38],
+      [anchorX - tw * 0.5, anchorY - 72],
+      [anchorX - tw * 0.5, anchorY + 70],
+      [6, anchorY - 24],
+      [Math.max(6, W - tw - 6), anchorY - 24],
+      [6, anchorY + 26],
+      [Math.max(6, W - tw - 6), anchorY + 26],
+      [anchorX - tw * 0.5, anchorY - 94],
+      [anchorX - tw * 0.5, anchorY + 90],
+      [6, 10],
+      [Math.max(6, W - tw - 6), 10],
+      [6, Math.max(8, H - th - 20)],
+      [Math.max(6, W - tw - 6), Math.max(8, H - th - 20)],
     ];
     let best = null;
     for (const [rxRaw, ryRaw] of candidates) {
@@ -1186,23 +1244,47 @@ function drawCeresMap() {
   });
 
   // Active or selected trajectory arc in active local frame
+  let flipDrawnLocal = false;
   if (samples.length > 1 && (!trajFrame || trajFrame === `BCI:${primaryBodyId}`)) {
-    ctx.strokeStyle = "#62f5a8";
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    samples.forEach((pt, idx) => {
+    const hasPhases = Boolean(samples[0]?.phase);
+    let flipPtLoc = null;
+    const lPts = samples.map((pt) => {
       const px = cx + pt.r_m[0] * scale;
       const py = cy - pt.r_m[1] * scale;
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+      const ph = String(pt.phase || "").toUpperCase();
+      if (!flipPtLoc && (ph === "FLIP" || ph === "BRAKE")) {
+        flipPtLoc = [px, py];
+      }
+      return { px, py, ph };
     });
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (hasPhases) {
+      for (let i = 0; i < lPts.length - 1; i += 1) {
+        const ph = lPts[i].ph;
+        ctx.strokeStyle = ph === "ACCEL" ? "#4fe3ff" : (ph === "BRAKE" ? "#ff904f" : "#7ca8c4");
+        ctx.setLineDash(ph === "COAST" ? [5, 4] : []);
+        ctx.lineWidth = ph === "COAST" ? 1.8 : 2.5;
+        ctx.beginPath();
+        ctx.moveTo(lPts[i].px, lPts[i].py);
+        ctx.lineTo(lPts[i + 1].px, lPts[i + 1].py);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    } else {
+      ctx.strokeStyle = "#62f5a8";
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      lPts.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.px, p.py);
+        else ctx.lineTo(p.px, p.py);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     const b1 = samples[0];
     const b2 = samples[samples.length - 1];
-    for (const [pt, lbl, col] of [[b1, "B1", "#62f5a8"], [b2, "B2", "#ffb84d"]]) {
+    for (const [pt, lbl, col] of [[b1, hasPhases ? "ACCEL" : "B1", hasPhases ? "#4fe3ff" : "#62f5a8"], [b2, hasPhases ? "ARRIVE" : "B2", "#ffb84d"]]) {
       const bx = cx + pt.r_m[0] * scale;
       const by = cy - pt.r_m[1] * scale;
       ctx.fillStyle = col;
@@ -1210,6 +1292,21 @@ function drawCeresMap() {
       ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
       ctx.fill();
       placeCanvasLabel(lbl, bx, by, "bold 10px monospace", col, bx > W * 0.72 ? "right" : "left", 7, -5);
+    }
+    if (flipPtLoc) {
+      const [fx, fy] = flipPtLoc;
+      const dSz = 6.5;
+      ctx.fillStyle = "#ffc440";
+      ctx.beginPath();
+      ctx.moveTo(fx, fy - dSz);
+      ctx.lineTo(fx + dSz, fy);
+      ctx.lineTo(fx, fy + dSz);
+      ctx.lineTo(fx - dSz, fy);
+      ctx.closePath();
+      ctx.fill();
+      placedObstacles.push({ x: fx - 9, y: fy - 9, w: 18, h: 18 });
+      placeCanvasLabel("◆ FLIP", fx, fy, "bold 10px monospace", "#ffd15c", fx > W * 0.68 ? "right" : "left", 10, -5);
+      flipDrawnLocal = true;
     }
   }
 
@@ -1249,7 +1346,7 @@ function drawCeresMap() {
     placeCanvasLabel(shLbl, sx, sy, "bold 12px monospace", "#eef4ff", flipSh ? "right" : "left", 12, -8);
   }
   mapHitTargets = hitList;
-  window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList };
+  window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList, flipMarkerDrawn: flipDrawnLocal };
   if (Math.abs(mapZoom - 1.0) > 0.02 || Math.hypot(mapPanX, mapPanY) > 2) {
     ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
     ctx.font = "10px monospace";
@@ -1373,7 +1470,22 @@ function renderState() {
     `IMPULSE ${(abs.delivered_impulse_n_s || 0).toFixed(0)} N·s · FUEL USED ${(abs.consumed_propellant_kg || 0).toFixed(1)} kg` +
     fmtEtaWithRate(abs.eta_s, latestState.clock || latestUniverse?.clock, planStatus);
 
-  $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
+  const bt = ap?.brachistochrone_telemetry || null;
+  if (bt) {
+    const bPh = String(bt.burn_phase || planPhase).toUpperCase();
+    const bG = Number(bt.accel_g ?? ap?.accel_g ?? 0.3).toFixed(1);
+    let flipTag = "";
+    if (bt.flip_in_s != null && !bt.flip_passed) {
+      flipTag = ` · FLIP IN ${fmtTime(Math.max(0, Number(bt.flip_in_s)))}`;
+    } else if (bPh === "FLIP") {
+      flipTag = " · 180° FLIP TURNAROUND";
+    } else if (bPh === "BRAKE") {
+      flipTag = " · BRAKING";
+    }
+    $("puPhaseLabel").textContent = `EPSTEIN ${bG}G ${bPh} (${prettyToken(planStatus)})${flipTag}`;
+  } else {
+    $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
+  }
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
 
   $("puPlanStatusPill").textContent = `${prettyToken(planStatus).toUpperCase()} · ${prettyToken(planPhase).toUpperCase()}`;
@@ -1385,6 +1497,13 @@ function renderState() {
   $("puResumeBtn").disabled = !hasActive || !isHolding;
   $("puCutBtn").disabled = !hasActive;
   $("puAbortBtn").disabled = !hasActive;
+  if ($("puSkipFlipBtn")) {
+    const canFlip = hasActive && !isHolding && (ap?.transfer_kind === "BRACHISTOCHRONE" || ap?.flip_epoch_ns != null) && !bt?.flip_passed;
+    $("puSkipFlipBtn").disabled = !canFlip;
+  }
+  if ($("puSkipApproachBtn")) {
+    $("puSkipApproachBtn").disabled = !hasActive || isHolding;
+  }
 
   // Clear stale trajectory preview once plan finishes or aborts and user has no candidate selected
   if (!hasActive && !selectedCandidate && activeTrajSamples.length) {
@@ -1398,6 +1517,17 @@ function renderState() {
   $("puRefuelBtn").disabled = !dockId;
   $("puRcsBtn").disabled = !dockId;
   $("puRepairBtn").disabled = !dockId;
+  if ($("puRefitDriveBtn")) {
+    $("puRefitDriveBtn").disabled = !dockId;
+  }
+  const refitSel = $("puDriveRefitSelect");
+  const curDriveId = String(orb.profile_id || latestState?.drive_profile || "");
+  if (refitSel && curDriveId && refitSel.dataset.syncedDrive !== curDriveId) {
+    if ([...refitSel.options].some((o) => o.value === curDriveId)) {
+      refitSel.value = curDriveId;
+      refitSel.dataset.syncedDrive = curDriveId;
+    }
+  }
 
   // Smart destination auto-flip only on genuine dock arrival when the currently selected target is this dock
   if (lastAutoDockId === null) {
@@ -1420,7 +1550,7 @@ function renderState() {
   renderBridgeControls();
 
   const kvs = [
-    ["SHIP / MODE", `${prettyToken(latestState.ship_id)} · ${prettyToken(orb.fidelity || "?")}`, "teal"],
+    ["SHIP / DRIVE", `${prettyToken(latestState.ship_id)} · ${prettyToken(orb.profile_id || latestState.drive_profile || orb.fidelity || "?")}`, "teal"],
     ["ORBITAL RADIUS", `${(rMag / 1000).toFixed(2)} km (${altKm != null ? `ALT ${altKm.toFixed(1)} km` : "ALT --"})`, "teal"],
     ["SPEED / PERIOD", `${vMag.toFixed(1)} m/s · ${periodMin != null ? `T ${periodMin.toFixed(0)}m` : "T --"}`, "amber"],
     ["MAIN FUEL", `${Number(eng.main_fuel_kg ?? latestState.main_fuel_kg ?? 0).toFixed(1)} / ${Number(eng.main_fuel_cap_kg ?? 1200).toFixed(0)} kg`, "green"],
@@ -1500,13 +1630,18 @@ function renderCandidates() {
     const tofTxt = (!clkPaused && clkEffRate > 1.01)
       ? `${fmtTime(c.tof_s)} (~${fmtTime(Number(c.tof_s || 0) / clkEffRate)} @ ${clkRateNum}x)`
       : fmtTime(c.tof_s);
+    const isBr = String(c.transfer_kind || "") === "BRACHISTOCHRONE";
+    const gTag = isBr ? ` [${Number(c.accel_g || 0.3).toFixed(1)}G FLIP]` : "";
+    const dvVal = Number(c.total_dv_mps || 0);
+    const dvTxt = dvVal >= 2000 ? `${(dvVal / 1000).toFixed(1)} km/s` : `${dvVal.toFixed(1)} m/s`;
+    const burnLine = isBr && c.burn_profile ? ` · ${c.burn_profile}` : "";
     return mkEl("div", { className: `pu-cand-card ${selectedCandidate?.plan_id === c.plan_id ? "selected" : ""}` },
       mkEl("div", {},
-        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${prettyToken(c.profile_name).toUpperCase()} · ${prettyToken(c.transfer_kind || "TRANSFER")} (${prettyToken(c.arrival_mode || "DOCK")}) · TOF ${tofTxt}` }),
+        mkEl("div", { style: "font-weight:700;color:#eef4ff;", textContent: `${prettyToken(c.profile_name).toUpperCase()}${gTag} · ${prettyToken(c.transfer_kind || "TRANSFER")} (${prettyToken(c.arrival_mode || "DOCK")}) · TOF ${tofTxt}` }),
         mkEl("div", {
           className: "mono",
           style: "font-size:12px;color:#9ab6d1;",
-          textContent: `Δv ${Number(c.total_dv_mps || 0).toFixed(1)} m/s · Fuel ${Number(c.estimated_propellant_kg || 0).toFixed(1)} kg · Revs ${Number(c.n_revs || 0)} · LT ${Number(c.light_delay_s || 0).toFixed(1)}s`,
+          textContent: `Δv ${dvTxt} · Fuel ${Number(c.estimated_propellant_kg || 0).toFixed(1)} kg${burnLine} · LT ${Number(c.light_delay_s || 0).toFixed(1)}s`,
         })
       ),
       mkEl("button", {
@@ -1525,8 +1660,13 @@ function renderCandidates() {
   if (metaEl) {
     const sel = selectedCandidate || candidates[0];
     const alts = Array.isArray(sel?.alternate_stations) ? sel.alternate_stations.map((a) => stationLabel(a.station_id)) : [];
+    let flipNote = "";
+    if (sel?.transfer_kind === "BRACHISTOCHRONE" && sel?.flip_epoch_ns != null) {
+      const flDt = Math.max(0, (Number(sel.flip_epoch_ns) - Number(sel.depart_epoch_ns || 0)) / 1e9);
+      flipNote = ` · ${Number(sel.accel_g || 0.3).toFixed(2)}G · Flip T+${fmtTime(flDt)}`;
+    }
     metaEl.hidden = false;
-    metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
+    metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${flipNote}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
   }
   $("puApproveBtn").disabled = !selectedCandidate;
 }
@@ -2395,6 +2535,58 @@ if ($("puGrantAddBtn")) {
   });
 }
 
+for (const [btnId, msName] of [["puSkipFlipBtn", "NEXT_FLIP"], ["puSkipApproachBtn", "APPROACH_25KM"]]) {
+  const el = $(btnId);
+  if (el) {
+    el.addEventListener("click", async () => {
+      if (!activeShipId) return;
+      setStatusMsg(`Advancing shared universe deterministically to ${prettyToken(msName)}…`);
+      const res = await api(`/api/v2/ships/${activeShipId}/plans/advance-to-milestone`, {
+        method: "POST",
+        body: { milestone: msName },
+      });
+      if (res.status === 200 && res.data?.ok) {
+        const advTxt = fmtTime(Number(res.data.sim_advanced_s || 0));
+        const rsnTxt = prettyToken(res.data.stop_reason || "reached");
+        setStatusMsg(
+          `ADVANCED +${advTxt} · ${rsnTxt}${res.data.stopped_early ? " (HALTED EARLY FOR SAFETY)" : ""}`,
+          Boolean(res.data.stopped_early)
+        );
+      } else if (res.status === 409) {
+        setStatusMsg("SKIP BLOCKED (409): Another player holds an armed manual helm.", true);
+      } else {
+        setStatusMsg(`SKIP FAILED: ${res.data?.reason || res.data?.error || res.status}`, true);
+      }
+      await refreshAll({ forceState: true });
+    });
+  }
+}
+
+if ($("puRefitDriveBtn")) {
+  $("puRefitDriveBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const drv = $("puDriveRefitSelect")?.value || "epstein_torch";
+    const res = await api(`/api/v2/ships/${activeShipId}/services`, {
+      method: "POST",
+      body: { service: "refit_drive", drive_profile: drv, command_id: `web-refit-${drv}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      if ($("puDriveRefitSelect")) $("puDriveRefitSelect").dataset.syncedDrive = drv;
+      setStatusMsg(
+        res.data.already_equipped
+          ? `${prettyToken(drv)} already installed.`
+          : `DRIVE REFITTED -> ${prettyToken(drv)} (-${(Number(res.data.cost_minor || 0) / 100).toFixed(2)} Cr, Tank Cap ${Number(res.data.ship_main_fuel_cap_kg || 0).toFixed(0)} kg)`
+      );
+      candidates = [];
+      selectedCandidate = null;
+      renderCandidates();
+    } else {
+      setStatusMsg(`DRIVE REFIT DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
 for (const [id, service, amount] of [["puRefuelBtn", "refuel_main", 150], ["puRcsBtn", "refuel_rcs", 30], ["puRepairBtn", "repair_hull", 0]]) {
   $(id).addEventListener("click", async () => {
     if (!activeShipId) return;
@@ -2597,15 +2789,16 @@ $("puCommitRecBtn").addEventListener("click", async () => {
 if ($("puWipeServerBtn")) {
   $("puWipeServerBtn").addEventListener("click", async () => {
     const targetCat = $("puWipeCatSelect")?.value || "sol";
+    const targetDrive = $("puWipeDriveSelect")?.value || "epstein_torch";
     const ok = await confirmDestructiveAction(
       "Confirm Boss Mode Server Wipe (UAT Reset)",
-      `This backs up the current SQLite DB, wipes all flights, cargo, and voyage history, and respawns hesper_01 DOCKED at Ceres Low Depot (berth_alpha) at T+0s in ${targetCat.toUpperCase()} mode while preserving existing login tokens.`
+      `This backs up the current SQLite DB, wipes all flights, cargo, and voyage history, and respawns hesper_01 DOCKED at Ceres Low Depot (berth_alpha) at T+0s in ${targetCat.toUpperCase()} mode (${prettyToken(targetDrive)}) while preserving existing login tokens.`
     );
     if (!ok) return;
-    setStatusMsg(`Wiping persistent universe and resetting to docked ${targetCat.toUpperCase()} state…`);
+    setStatusMsg(`Wiping persistent universe and resetting to docked ${targetCat.toUpperCase()} (${prettyToken(targetDrive)}) state…`);
     const res = await api("/api/v2/admin/wipe", {
       method: "POST",
-      body: { confirm: "WIPE_UNIVERSE", catalogue: targetCat, preserve_credentials: true },
+      body: { confirm: "WIPE_UNIVERSE", catalogue: targetCat, drive_profile: targetDrive, preserve_credentials: true },
       useAdmin: true,
     });
     if (res.status === 200 && res.data?.ok) {
