@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             "weapons": sorted(cat["weapons"].keys()),
             "pdcs": sorted(cat["pdcs"].keys()),
             "loadouts": sorted(cat["loadouts"].keys()),
+            "custom_scenarios": [sid for sid, meta in sorted(cat["scenarios"].items()) if not meta.get("is_stock", True)],
         }, indent=2))
         return 0
 

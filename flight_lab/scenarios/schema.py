@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 
 from ..ai import VALID_AI_PROFILES
-from ..hulls import VALID_LOADOUTS, is_valid_loadout
+from ..hulls import VALID_LOADOUTS, is_valid_hull, is_valid_loadout
 from ..theater import VALID_THEATER_SECTORS
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
@@ -29,6 +29,21 @@ def _list_scenarios():
 VALID_SCENARIOS = _list_scenarios()
 
 
+def is_valid_scenario(scenario_id: str) -> bool:
+    """Return True if `scenario_id` is one of the 50 stock scenarios or a validated Creation Suite overlay scenario."""
+    sid = str(scenario_id or "").strip().lower()
+    if sid in VALID_SCENARIOS:
+        return True
+    from ..creation.registry import get_content_registry
+    return get_content_registry().has_scenario(sid)
+
+
+def list_all_scenarios() -> tuple[str, ...]:
+    """Return sorted stock scenario IDs followed by sorted custom overlay scenario IDs."""
+    from ..creation.registry import get_content_registry
+    return get_content_registry().list_scenario_ids()
+
+
 def _is_vec3(val):
     return isinstance(val, list) and len(val) == 3 and all(
         type(x) in (int, float) and math.isfinite(x) for x in val
@@ -47,6 +62,8 @@ def _validate_ship_cfg(ship, label="ship"):
         raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
     if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
         raise ValueError(f"invalid {label} inertia_diag")
+    if "hull_id" in ship and str(ship["hull_id"]) != "lab_ship" and not is_valid_hull(str(ship["hull_id"])):
+        raise ValueError(f"invalid {label} hull_id {ship['hull_id']!r}")
     if "loadout" in ship and not is_valid_loadout(str(ship["loadout"]).lower()):
         raise ValueError(f"invalid {label} loadout {ship['loadout']!r}")
     if "enabled_seats" in ship:
@@ -260,7 +277,11 @@ def validate_manifest(data):
 
 def load_scenario(scenario_id):
     path = MANIFEST_DIR / f"{scenario_id}.json"
-    if not path.exists():
-        raise ValueError(f"unknown scenario {scenario_id!r}")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return validate_manifest(data)
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return validate_manifest(data)
+    from ..creation.registry import get_content_registry
+    custom = get_content_registry().get_scenario(str(scenario_id or ""))
+    if custom is not None:
+        return validate_manifest(custom)
+    raise ValueError(f"unknown scenario {scenario_id!r}")

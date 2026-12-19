@@ -18,6 +18,13 @@ import sys
 from typing import Any, Callable
 import urllib.parse
 
+from .mission_editor import (
+    VALID_AI_PROFILES,
+    VALID_OBJECTIVES,
+    build_preset_mission,
+    compute_circular_orbit_state,
+    evaluate_mission_design,
+)
 from .registry import ContentRegistry, REPO_ROOT, get_content_registry
 from .shipyard_validator import evaluate_shipyard_design, validate_custom_engine_spec
 from .weapons_schema import validate_pdc_spec, validate_weapon_spec
@@ -58,8 +65,66 @@ def dispatch_creator_api(
         cat["can_write"] = bool(can_write)
         cat["pu_spawn_available"] = bool(on_spawn_pu_ship is not None)
         cat["playtest_available"] = bool(allow_playtest_launch)
-        cat["playtest_scenarios"] = sorted(ALLOWED_PLAYTEST_SCENARIOS)
+        cat["playtest_scenarios"] = sorted(set(ALLOWED_PLAYTEST_SCENARIOS) | set(reg.list_custom_scenario_ids()))
+        cat["valid_objectives"] = sorted(VALID_OBJECTIVES)
+        cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
         return 200, cat
+
+    if method == "GET" and path.startswith("/api/v2/creator/missions/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            preset_doc = build_preset_mission(preset_kind, f"custom_{preset_kind}_01")
+            ev = evaluate_mission_design(preset_doc, registry=reg, run_10_tick_sim=True)
+            return 200, {"ok": True, "scenario": ev["resolved"], "metrics": ev["metrics"], "warnings": ev["warnings"]}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/missions/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            scen_id = urllib.parse.unquote(parts[4]).strip().lower()
+            doc = reg.get_scenario(scen_id)
+            if doc is None:
+                return 404, {"ok": False, "error": f"unknown_scenario:{scen_id}"}
+            try:
+                ev = evaluate_mission_design(doc, registry=reg, run_10_tick_sim=True)
+                return 200, {"ok": True, "scenario": doc, "metrics": ev["metrics"], "warnings": ev["warnings"]}
+            except Exception as exc:
+                return 200, {"ok": True, "scenario": doc, "metrics": None, "warnings": [str(exc)]}
+
+    if method == "POST" and path == "/api/v2/creator/missions/orbit-snap":
+        grav = data.get("gravity_source")
+        if not isinstance(grav, dict):
+            return 400, {"ok": False, "error": "gravity_source_object_required"}
+        try:
+            orb = compute_circular_orbit_state(
+                grav,
+                orbit_radius_m=float(data.get("orbit_radius_m", 10000.0)),
+                phase_deg=float(data.get("phase_deg", 0.0)),
+                inclination_deg=float(data.get("inclination_deg", 0.0)),
+                prograde=bool(data.get("prograde", True)),
+            )
+            return 200, {"ok": True, **orb}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/missions/validate":
+        item_data = data.get("data") if isinstance(data.get("data"), dict) else data
+        if not isinstance(item_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "data_object_required"}
+        auto_fix = bool(data.get("auto_deconflict", False))
+        try:
+            ev = evaluate_mission_design(item_data, registry=reg, run_10_tick_sim=True, auto_deconflict=auto_fix)
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "scenarios",
+                "resolved": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "scenarios", "error": str(exc)}
 
     if method == "POST" and path == "/api/v2/creator/shipyard/validate":
         cat_kind = str(data.get("category") or "hull").strip().lower()
@@ -146,8 +211,8 @@ def dispatch_creator_api(
         hid = str(data.get("hull_id") or "").strip().lower()
         if not reg.has_hull(hid):
             return 400, {"ok": False, "error": f"unknown_hull:{hid}"}
-        scen = str(data.get("scenario_id") or "flight_lab_02").strip()
-        if scen not in ALLOWED_PLAYTEST_SCENARIOS:
+        scen = str(data.get("scenario_id") or "flight_lab_02").strip().lower()
+        if scen not in ALLOWED_PLAYTEST_SCENARIOS and not reg.has_scenario(scen):
             return 400, {"ok": False, "error": f"disallowed_playtest_scenario:{scen}"}
         lid = str(data.get("loadout_id") or "standard").strip().lower()
         dry_run = bool(data.get("dry_run", False))
@@ -193,6 +258,81 @@ def dispatch_creator_api(
             "scenario_id": scen,
             "hull_id": hid,
             "loadout_id": lid,
+        }
+
+    if method == "POST" and path == "/api/v2/creator/missions/save":
+        item_data = data.get("data") if isinstance(data.get("data"), dict) else data
+        if not isinstance(item_data, dict):
+            return 400, {"ok": False, "error": "data_object_required"}
+        try:
+            saved = reg.save_item("scenarios", item_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/missions/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            scen_id = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = reg.delete_item("scenarios", scen_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/missions/playtest":
+        if not allow_playtest_launch:
+            return 403, {"ok": False, "error": "playtest_launch_local_loopback_only"}
+        scen = str(data.get("scenario_id") or "").strip().lower()
+        if not reg.has_scenario(scen):
+            return 400, {"ok": False, "error": f"unknown_scenario:{scen}"}
+        hid = str(data.get("hull_id") or "").strip().lower()
+        if hid and not reg.has_hull(hid):
+            return 400, {"ok": False, "error": f"unknown_hull:{hid}"}
+        lid = str(data.get("loadout_id") or "").strip().lower()
+        dry_run = bool(data.get("dry_run", False))
+        godot_bin = shutil.which("godot") or ("/home/flax/bin/godot" if Path("/home/flax/bin/godot").exists() else "")
+        cmd = [sys.executable, "-m", "flight_lab.launch", "--scenario", scen, "--wire-v3"]
+        if hid:
+            cmd.extend(["--hull", hid])
+        if lid:
+            cmd.extend(["--loadout", lid])
+        if godot_bin:
+            cmd.extend(["--godot", godot_bin])
+        if dry_run:
+            from ..simulation import Simulation
+
+            sim = Simulation(scen, hull_id=(hid or None), loadout_id=(lid or None), seed=42)
+            for _ in range(15):
+                sim.step()
+            snap = sim.snapshot_for(sim.primary_ship_id)
+            return 200, {
+                "ok": True,
+                "dry_run": True,
+                "scenario_id": scen,
+                "ship_id": sim.primary_ship_id,
+                "hull_id": snap.get("hull_id"),
+                "contact_count": len(sim.contacts),
+                "outcome": sim.outcome,
+                "command": cmd,
+            }
+        env = dict(os.environ)
+        env["SSV3_CONTENT_DIR"] = str(reg.content_dir)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return 200, {
+            "ok": True,
+            "launched_pid": proc.pid,
+            "scenario_id": scen,
+            "hull_id": hid or None,
         }
 
     return 404, {"ok": False, "error": "creator_route_not_found"}

@@ -186,6 +186,8 @@ var _sandbox_box: VBoxContainer
 var _seed_edit: LineEdit
 var _main_content: MarginContainer
 var _manifest_brief_cache: Dictionary = {}
+var custom_scenario_count := 0
+var _custom_scenario_hulls: Dictionary = {}
 
 # Live 3D Tycho Drydock orbit backdrop nodes
 var _backdrop_vp: SubViewport
@@ -579,6 +581,7 @@ func _ready() -> void:
 	)
 	add_child(settings_panel)
 
+	_load_custom_scenarios_from_overlay()
 	_set_difficulty(_selected_difficulty)
 	_set_crew_mode(false)
 	select_tab("campaign")
@@ -772,7 +775,16 @@ func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha
 	return p
 
 
-func open_creation_suite(dry_run_only: bool = false) -> String:
+func _append_suite_fragment(url: String, suite_tab: String) -> String:
+	var st := suite_tab.strip_edges().to_lower()
+	if st.is_empty():
+		return url
+	if "#" in url:
+		return url + "&suite=" + st.uri_encode()
+	return url + "#suite=" + st.uri_encode()
+
+
+func open_creation_suite(dry_run_only: bool = false, suite_tab: String = "") -> String:
 	var url := "http://127.0.0.1:8780/creator"
 	if _pu_last_online and _pu_url_edit != null:
 		var pu_base := _pu_url_edit.text.strip_edges().trim_suffix("/")
@@ -781,6 +793,7 @@ func open_creation_suite(dry_run_only: bool = false) -> String:
 			var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 			if not tok.is_empty():
 				url += "#token=" + tok.uri_encode()
+			url = _append_suite_fragment(url, suite_tab)
 			if not dry_run_only and DisplayServer.get_name() != "headless":
 				OS.shell_open(url)
 			if _status_lbl != null:
@@ -795,11 +808,84 @@ func open_creation_suite(dry_run_only: bool = false) -> String:
 			var parsed: Variant = JSON.parse_string(str(out[0]).strip_edges())
 			if parsed is Dictionary and (parsed as Dictionary).has("creator_url"):
 				url = str((parsed as Dictionary)["creator_url"])
-		if DisplayServer.get_name() != "headless":
-			OS.shell_open(url)
+	url = _append_suite_fragment(url, suite_tab)
+	if not dry_run_only and DisplayServer.get_name() != "headless":
+		OS.shell_open(url)
 	if _status_lbl != null:
 		_status_lbl.text = "CREATION SUITE READY: %s" % url
 	return url
+
+
+func _is_stock_menu_scenario(sid: String) -> bool:
+	if sid in ["sector_sandbox_v2", "tactical_lesson_01", "tactical_weapons_01"]:
+		return true
+	for item in CAMPAIGN_LIST:
+		if str(item[0]) == sid:
+			return true
+	for item in SKIRMISH_LIST:
+		if str(item[0]) == sid:
+			return true
+	for item in TACTICAL_DRILLS:
+		if str(item[0]) == sid:
+			return true
+	return false
+
+
+func _load_custom_scenarios_from_overlay() -> Array:
+	_custom_scenario_hulls.clear()
+	custom_scenario_count = 0
+	var scen_dir := ScaleRegistry.resolve_content_dir().path_join("scenarios")
+	var da := DirAccess.open(scen_dir)
+	if da == null:
+		return []
+	var fnames := PackedStringArray()
+	da.list_dir_begin()
+	while true:
+		var fn := da.get_next()
+		if fn.is_empty():
+			break
+		if not da.current_is_dir() and fn.ends_with(".json"):
+			fnames.push_back(fn)
+	da.list_dir_end()
+	fnames.sort()
+	var items: Array = []
+	for fn in fnames:
+		var full_path := scen_dir.path_join(fn)
+		var raw := FileAccess.get_file_as_string(full_path)
+		if raw.is_empty():
+			continue
+		var parsed: Variant = JSON.parse_string(raw)
+		if not (parsed is Dictionary):
+			continue
+		var d: Dictionary = parsed
+		var sid := str(d.get("scenario_id", fn.trim_suffix(".json"))).strip_edges()
+		if sid.is_empty() or _is_stock_menu_scenario(sid) or "/" in sid or "\\" in sid or ".." in sid:
+			continue
+		if not d.has("objective"):
+			continue
+		var title := str(d.get("title", sid)).strip_edges()
+		if title.is_empty():
+			title = sid
+		var hid := "corvette_escort"
+		if d.get("ships") is Array and not (d["ships"] as Array).is_empty() and (d["ships"] as Array)[0] is Dictionary:
+			hid = str(((d["ships"] as Array)[0] as Dictionary).get("hull_id", hid)).strip_edges()
+		elif d.get("ship") is Dictionary:
+			hid = str((d["ship"] as Dictionary).get("hull_id", hid)).strip_edges()
+		if hid.is_empty():
+			hid = "corvette_escort"
+		_custom_scenario_hulls[sid] = hid
+		_manifest_brief_cache.erase(sid)
+		items.append([sid, "[CUSTOM] " + title])
+	custom_scenario_count = items.size()
+	return items
+
+
+func reload_custom_scenarios() -> int:
+	ScaleRegistry.clear_cache()
+	var items := _load_custom_scenarios_from_overlay()
+	if _active_tab == "skirmish":
+		select_tab("skirmish")
+	return items.size()
 
 
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
@@ -823,6 +909,8 @@ func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 
 
 func _default_hull(scenario_id: String) -> String:
+	if _custom_scenario_hulls.has(scenario_id):
+		return str(_custom_scenario_hulls[scenario_id])
 	for drill in TACTICAL_DRILLS:
 		if drill[0] == scenario_id:
 			return drill[2]
@@ -939,6 +1027,20 @@ func select_tab(tab: String) -> void:
 		_populate_list(CAMPAIGN_LIST)
 	elif _active_tab == "skirmish":
 		_selected_scenario = "shakedown_00"
+		var custom_items := _load_custom_scenarios_from_overlay()
+		var editor_btn := _mk_btn("OPEN MISSION EDITOR (/CREATOR)", func() -> void:
+			open_creation_suite(false, "cs02")
+		, "sector_gate")
+		editor_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		editor_btn.add_theme_color_override("font_color", Color("ffb275"))
+		_scenario_list_box.add_child(editor_btn)
+		if not custom_items.is_empty():
+			var cust_hdr := Label.new()
+			cust_hdr.text = "CUSTOM MISSIONS · CREATION SUITE (%d)" % custom_items.size()
+			cust_hdr.add_theme_font_size_override("font_size", 11)
+			cust_hdr.add_theme_color_override("font_color", Color("ffb275"))
+			_scenario_list_box.add_child(cust_hdr)
+			_populate_list(custom_items)
 		var rec_hdr := Label.new()
 		rec_hdr.text = "RECOMMENDED PATH"
 		rec_hdr.add_theme_font_size_override("font_size", 11)
@@ -1042,6 +1144,10 @@ func _load_manifest_meta(sid: String) -> Dictionary:
 	if _manifest_brief_cache.has(sid) and _manifest_brief_cache[sid] is Dictionary:
 		return _manifest_brief_cache[sid] as Dictionary
 	var path := ProjectSettings.globalize_path("res://").path_join("../flight_lab/scenarios/manifests/%s.json" % sid)
+	if not FileAccess.file_exists(path):
+		var custom_path := ScaleRegistry.resolve_content_dir().path_join("scenarios/%s.json" % sid)
+		if FileAccess.file_exists(custom_path):
+			path = custom_path
 	var meta := {"briefing": "", "role_hint": "", "win_conditions": [], "loss_conditions": []}
 	if FileAccess.file_exists(path):
 		var raw := FileAccess.get_file_as_string(path)

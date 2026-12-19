@@ -206,7 +206,7 @@
     },
     "/api/v2/creator/catalogue": {
       "get": {
-        "summary": "List merged stock + Creation Suite overlay hulls, engines, weapons, PDCs, loadouts, quarantined files & content_hash"
+        "summary": "List merged stock + Creation Suite overlay hulls, engines, weapons, PDCs, loadouts, scenarios, objective schemas, quarantined files & content_hash"
       }
     },
     "/api/v2/creator/shipyard/validate": {
@@ -232,6 +232,39 @@
     "/api/v2/creator/shipyard/playtest": {
       "post": {
         "summary": "Local loopback 1-click launch (or headless dry_run verification) of a custom hull in standalone Godot 3D scenario"
+      }
+    },
+    "/api/v2/creator/missions/preset/{kind}": {
+      "get": {
+        "summary": "Generate a starter Mission Editor scenario manifest preset (combat_duel, orbital_dock, tether_rescue, squadron_2v2)"
+      }
+    },
+    "/api/v2/creator/missions/{scenario_id}": {
+      "get": {
+        "summary": "Load any stock or custom overlay scenario manifest (with optional clone_as parameter for safe cloning)"
+      },
+      "delete": {
+        "summary": "Delete a custom overlay scenario while protecting all 50 stock scenario manifests (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/missions/orbit-snap": {
+      "post": {
+        "summary": "Compute prograde or retrograde circular Keplerian orbital position & velocity around an authored gravity body"
+      }
+    },
+    "/api/v2/creator/missions/validate": {
+      "post": {
+        "summary": "Run 1:1 spawn clearance, capability checks, underscore sanitization, and live 10-tick in-memory Simulation + <= 15,000 B Wire budget certification"
+      }
+    },
+    "/api/v2/creator/missions/save": {
+      "post": {
+        "summary": "Atomically persist a 10-tick-certified custom scenario manifest into content/scenarios/*.json (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/missions/playtest": {
+      "post": {
+        "summary": "Local loopback 1-click launch (or 15-tick headless dry_run verification) of a custom or stock scenario in Godot 3D"
       }
     }
   }

@@ -30,6 +30,7 @@ from .weapons_schema import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 STOCK_HULL_DIR = REPO_ROOT / "flight_lab" / "hulls" / "manifests"
+STOCK_SCENARIO_DIR = REPO_ROOT / "flight_lab" / "scenarios" / "manifests"
 
 OVERLAY_CATEGORIES = (
     "hulls",
@@ -60,11 +61,13 @@ class ContentRegistry:
     def __init__(self, content_dir: str | Path | None = None) -> None:
         self.content_dir: Path = resolve_content_dir(content_dir)
         self._stock_hulls: dict[str, dict[str, Any]] = {}
+        self._stock_scenario_summaries: dict[str, dict[str, Any]] = {}
         self._custom_hulls: dict[str, dict[str, Any]] = {}
         self._custom_engines: dict[str, dict[str, Any]] = {}
         self._custom_weapons: dict[str, dict[str, Any]] = {}
         self._custom_pdcs: dict[str, dict[str, Any]] = {}
         self._custom_loadouts: dict[str, dict[str, Any]] = {}
+        self._custom_scenarios: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -73,7 +76,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -102,7 +105,7 @@ class ContentRegistry:
         self._last_dir_sig = sig
         self._quarantined = []
 
-        # 1. Load immutable stock hulls
+        # 1. Load immutable stock hulls & stock scenario metadata
         stock_hulls: dict[str, dict[str, Any]] = {}
         for p in sorted(STOCK_HULL_DIR.glob("*.json")):
             raw = json.loads(p.read_text(encoding="utf-8"))
@@ -111,12 +114,30 @@ class ContentRegistry:
             stock_hulls[p.stem] = raw
         self._stock_hulls = stock_hulls
 
-        # 2. Load custom engines, weapons, PDCs, loadouts BEFORE custom hulls (so hulls can link them!)
+        if not self._stock_scenario_summaries:
+            stock_scens: dict[str, dict[str, Any]] = {}
+            for p in sorted(STOCK_SCENARIO_DIR.glob("*.json")):
+                raw_s = json.loads(p.read_text(encoding="utf-8"))
+                ships_s = raw_s.get("ships") if isinstance(raw_s.get("ships"), list) else ([raw_s["ship"]] if isinstance(raw_s.get("ship"), dict) else [])
+                def_hull = str((ships_s[0].get("hull_id") if ships_s else "") or "corvette_escort")
+                stock_scens[p.stem] = {
+                    "scenario_id": p.stem,
+                    "title": str(raw_s.get("title") or p.stem),
+                    "objective_type": str((raw_s.get("objective") or {}).get("type", "")),
+                    "ship_count": len(ships_s),
+                    "contact_count": len(raw_s.get("contacts") or ()),
+                    "default_hull_id": def_hull,
+                    "is_stock": True,
+                }
+            self._stock_scenario_summaries = stock_scens
+
+        # 2. Load custom engines, weapons, PDCs, loadouts BEFORE custom hulls, then custom scenarios
         self._custom_engines = {}
         self._custom_weapons = {}
         self._custom_pdcs = {}
         self._custom_loadouts = {}
         self._custom_hulls = {}
+        self._custom_scenarios = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
@@ -124,6 +145,7 @@ class ContentRegistry:
             self._load_category("pdcs", self._load_pdc_file)
             self._load_category("loadouts", self._load_loadout_file)
             self._load_category("hulls", self._load_hull_file)
+            self._load_category("scenarios", self._load_scenario_file)
 
         digest_payload = json.dumps(
             {
@@ -132,6 +154,7 @@ class ContentRegistry:
                 "pdcs": self._custom_pdcs,
                 "loadouts": self._custom_loadouts,
                 "hulls": self._custom_hulls,
+                "scenarios": self._custom_scenarios,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -201,6 +224,17 @@ class ContentRegistry:
         resolved["is_stock"] = False
         resolved["shipyard_metrics"] = res["metrics"]
         self._custom_hulls[hid] = resolved
+
+    def _load_scenario_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .mission_editor import evaluate_mission_design
+
+        res = evaluate_mission_design(doc, registry=self, run_10_tick_sim=False)
+        resolved = res["resolved"]
+        sid = resolved["scenario_id"]
+        if sid in self._stock_scenario_summaries:
+            raise ValueError(f"cannot_overwrite_stock_scenario:{sid}")
+        resolved["is_stock"] = False
+        self._custom_scenarios[sid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -308,6 +342,52 @@ class ContentRegistry:
         self.refresh_if_changed()
         return tuple(sorted(self._custom_loadouts.keys()))
 
+    def list_scenario_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._stock_scenario_summaries.keys()) + sorted(self._custom_scenarios.keys()))
+
+    def list_custom_scenario_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_scenarios.keys()))
+
+    def has_scenario(self, scenario_id: str) -> bool:
+        self.refresh_if_changed()
+        sid = str(scenario_id or "").strip().lower()
+        return sid in self._stock_scenario_summaries or sid in self._custom_scenarios
+
+    def get_scenario(self, scenario_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        sid = str(scenario_id or "").strip().lower()
+        if sid in self._stock_scenario_summaries:
+            p = STOCK_SCENARIO_DIR / f"{sid}.json"
+            if p.exists():
+                d = json.loads(p.read_text(encoding="utf-8"))
+                d["is_stock"] = True
+                return d
+        if sid in self._custom_scenarios:
+            return copy.deepcopy(self._custom_scenarios[sid])
+        return None
+
+    def scenarios_catalogue(self) -> dict[str, dict[str, Any]]:
+        self.refresh_if_changed()
+        out: dict[str, dict[str, Any]] = {}
+        for sid, meta in self._stock_scenario_summaries.items():
+            out[sid] = dict(meta)
+        for sid, doc in self._custom_scenarios.items():
+            ships_c = doc.get("ships") if isinstance(doc.get("ships"), list) else ([doc["ship"]] if isinstance(doc.get("ship"), dict) else [])
+            def_hull = str((ships_c[0].get("hull_id") if ships_c else "") or "corvette_escort")
+            out[sid] = {
+                "scenario_id": sid,
+                "title": str(doc.get("title") or sid),
+                "objective_type": str((doc.get("objective") or {}).get("type", "")),
+                "ship_count": len(ships_c),
+                "contact_count": len(doc.get("contacts") or ()),
+                "default_hull_id": def_hull,
+                "briefing": str(doc.get("briefing") or ""),
+                "is_stock": False,
+            }
+        return out
+
     def full_catalogue(self) -> dict[str, Any]:
         """Assemble full Shipyard Studio catalogue (stock + custom) for /api/v2/creator/catalogue."""
         self.refresh_if_changed()
@@ -360,6 +440,7 @@ class ContentRegistry:
             "weapons": weapons,
             "pdcs": pdcs,
             "loadouts": loadouts,
+            "scenarios": self.scenarios_catalogue(),
             "quarantined": list(self._quarantined),
         }
 
@@ -403,6 +484,18 @@ class ContentRegistry:
             item_id = validated["hull_id"]
             if item_id in self._stock_hulls or item_id == "lab_ship":
                 raise ValueError(f"cannot_overwrite_stock_hull:{item_id}")
+        elif cat in ("scenario", "scenarios", "mission", "missions"):
+            from .mission_editor import evaluate_mission_design
+
+            cat_dir = "scenarios"
+            item_id_pre = validate_identifier(data.get("scenario_id") if isinstance(data, dict) else "", "scenario_id")
+            if item_id_pre in self._stock_scenario_summaries:
+                raise ValueError(f"cannot_overwrite_stock_scenario:{item_id_pre}")
+            ev = evaluate_mission_design(data, registry=self, run_10_tick_sim=True)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["scenario_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -432,6 +525,8 @@ class ContentRegistry:
             "weapon": "weapons", "weapons": "weapons",
             "pdc": "pdcs", "pdcs": "pdcs",
             "loadout": "loadouts", "loadouts": "loadouts",
+            "scenario": "scenarios", "scenarios": "scenarios",
+            "mission": "scenarios", "missions": "scenarios",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
@@ -443,6 +538,7 @@ class ContentRegistry:
             or (cat_dir == "weapons" and clean_id in STOCK_WEAPONS)
             or (cat_dir == "pdcs" and clean_id in STOCK_PDCS)
             or (cat_dir == "loadouts" and clean_id in self._stock_loadout_ids())
+            or (cat_dir == "scenarios" and clean_id in self._stock_scenario_summaries)
         ):
             raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
         target_path = self.content_dir / cat_dir / f"{clean_id}.json"

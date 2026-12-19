@@ -11,7 +11,7 @@ import sys
 from .balance import VALID_DIFFICULTIES
 from .engine import Flight
 from .nl_bridge import create_nl_translator
-from .scenarios import VALID_SCENARIOS
+from .scenarios import is_valid_scenario
 from .server import FlightServer
 from .simulation import Simulation
 from .wire import VERSION_V3
@@ -19,7 +19,7 @@ from .wire import VERSION_V3
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=VALID_SCENARIOS, default="last_berth_01")
+    parser.add_argument("--scenario", default="last_berth_01", help="stock or Creation Suite custom scenario ID")
     parser.add_argument("--hull", help="optional declarative hull manifest ID")
     parser.add_argument("--loadout", help="optional drydock loadout preset ID")
     parser.add_argument("--sector-save", help="checkpoint output file for docked/rest saves")
@@ -49,6 +49,8 @@ def main():
     parser.add_argument("--web-port", type=int, default=8765, help="HTTP/WS port for opt-in Ship API Gateway")
     parser.add_argument("--web-admin-token", default=None, help="explicit admin bearer token for Ship API Gateway")
     args = parser.parse_args()
+    if not args.load_save and not is_valid_scenario(args.scenario):
+        parser.error(f"unknown stock or custom overlay scenario: {args.scenario}")
 
     token = args.join_token
     if args.bind != "127.0.0.1" and not token:
