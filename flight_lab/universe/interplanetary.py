@@ -981,6 +981,7 @@ def plan_interplanetary_transfer(
             stages=stages,
             trajectory_samples=samples,
             warnings=warnings_list,
+            min_fuel_reserve_kg=float(min_fuel_reserve_kg),
         )
         candidates.append(cand)
 
@@ -1293,6 +1294,7 @@ def _plan_electric_interplanetary(
                 stages=stages,
                 trajectory_samples=samples,
                 warnings=["continuous_low_thrust_spiral"],
+                min_fuel_reserve_kg=float(min_fuel_reserve_kg),
             )
         )
 

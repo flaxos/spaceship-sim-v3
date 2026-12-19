@@ -151,17 +151,20 @@ def advance_engineering_interval(
     rcs_thrust_n: float = 0.0,
     external_heat_w: float = 0.0,
     substep_max_s: float = 5.0,
+    max_main_fuel_spend_kg: float | None = None,
 ) -> EngineeringStepOutcome:
     """Advance resources, thermal balance, O2/leaks & damage across half-open interval [t0, t1).
 
-    Splits at exact threshold roots (fuel dry, O2 empty, thermal trip/destroy) so stores never go
-    negative and analytic/interval stepping stays faithful to 60 Hz active ticking!
+    Splits at exact threshold roots (fuel dry, approved spend cap, O2 empty, thermal trip/destroy)
+    so stores never go negative, approved reserve/propellant limits are never overshot across a
+    step, and analytic/interval stepping stays faithful to 60 Hz active ticking!
     """
     dt_rem = max(0.0, float(dt_s))
     if dt_rem <= 0.0 or state.destroyed:
         return EngineeringStepOutcome(0.0, 0.0, 0.0, 0.0, [])
 
     rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+    spend_cap_kg: float | None = None if max_main_fuel_spend_kg is None else max(0.0, float(max_main_fuel_spend_kg))
     total_imp = 0.0
     total_main_kg = 0.0
     total_rcs_kg = 0.0
@@ -169,8 +172,14 @@ def advance_engineering_interval(
     events: list[dict[str, Any]] = []
 
     while dt_rem > 1e-12 and not state.destroyed:
+        main_budget_left = (
+            state.main_fuel_kg
+            if spend_cap_kg is None
+            else min(state.main_fuel_kg, max(0.0, spend_cap_kg - total_main_kg))
+        )
+        eff_req_thrust = float(requested_thrust_n) if main_budget_left > 1e-12 else 0.0
         # Closed-form radiative equilibrium check for quiescent coasting (O(1) over 24h+ spans!)
-        quiescent = (requested_thrust_n <= 0.0 and rcs_thrust_n <= 0.0 and external_heat_w <= 0.0)
+        quiescent = (eff_req_thrust <= 0.0 and rcs_thrust_n <= 0.0 and external_heat_w <= 0.0)
         area_eff = state.radiator_area_m2 if state.radiator_deployed else state.radiator_area_m2 * 0.08
         rad_k = max(1e-18, 2.0 * state.radiator_emissivity * STEFAN_BOLTZMANN * area_eff)
         q_hotel = 0.15 * state.hotel_load_w
@@ -190,8 +199,8 @@ def advance_engineering_interval(
         else:
             # Keep 5s resolution during thermal transients/warnings; allow larger steady steps far below t_warn_k
             q_guess = float(external_heat_w) + q_hotel
-            if profile is not None and requested_thrust_n > 0.0:
-                q_guess += profile.waste_heat_w(min(float(requested_thrust_n), float(profile.max_thrust_n)))
+            if profile is not None and eff_req_thrust > 0.0:
+                q_guess += profile.waste_heat_w(min(eff_req_thrust, float(profile.max_thrust_n)))
             t_eq_guess = (max(0.0, state.t_ambient_k) ** 4 + q_guess / rad_k) ** 0.25
             steady_safe = (
                 not state.thermal_tripped
@@ -211,10 +220,10 @@ def advance_engineering_interval(
             state.thermal_tripped = False
             events.append({"kind": "thermal_recovered", "temp_k": state.temp_k})
 
-        # Determine physically deliverable thrust bounded by reactor+battery power, thermal derate & fuel
+        # Determine physically deliverable thrust bounded by reactor+battery power, thermal derate & fuel/budget
         f_deliv = 0.0
         mdot_main = 0.0
-        if profile is not None and requested_thrust_n > 0.0 and state.main_fuel_kg > 1e-12 and not state.thermal_tripped:
+        if profile is not None and eff_req_thrust > 0.0 and main_budget_left > 1e-12 and not state.thermal_tripped:
             max_bat_rate_w = max(0.0, state.battery_cap_j) / 60.0
             bat_power_w = min(state.battery_j / max(h, 1.0), max_bat_rate_w)
             avail_power = state.reactor_power_w + bat_power_w
@@ -223,10 +232,10 @@ def advance_engineering_interval(
                 mass_kg=state.total_mass_kg,
                 thermal_derate=state.thermal_derate(),
             )
-            f_deliv = min(float(requested_thrust_n), f_cap)
+            f_deliv = min(eff_req_thrust, f_cap)
             mdot_main = profile.mass_flow_kg_s(f_deliv)
             if mdot_main > 0.0:
-                t_dry = state.main_fuel_kg / mdot_main
+                t_dry = main_budget_left / mdot_main
                 if t_dry < h - 1e-12:
                     h = max(1e-9, t_dry)
 
@@ -248,8 +257,8 @@ def advance_engineering_interval(
             if t_o2_dry < h - 1e-12:
                 h = max(1e-9, t_o2_dry)
 
-        # Apply exact propellant debits (strictly non-negative)
-        used_main = min(state.main_fuel_kg, mdot_main * h)
+        # Apply exact propellant debits (strictly non-negative and bounded by spend_cap_kg)
+        used_main = min(main_budget_left, mdot_main * h)
         if mdot_main > 0.0 and used_main < mdot_main * h:
             eff_h = used_main / mdot_main
             total_imp += f_deliv * eff_h
