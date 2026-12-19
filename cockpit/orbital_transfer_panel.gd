@@ -27,6 +27,8 @@ signal contract_cancel_requested(contract_id: String)
 signal trade_action_requested(action: String, payload: Dictionary)
 signal fly_bridge_requested
 signal ship_switch_requested(ship_id: String)
+signal advance_milestone_requested(milestone: String)
+signal drive_refit_requested(drive_profile: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -88,9 +90,15 @@ var _resume_btn: Button
 var _abort_btn: Button
 var _take_helm_btn: Button
 var _fly_bridge_btn: Button
+var _skip_flip_btn: Button
+var _skip_approach_btn: Button
 var _refuel_btn: Button
 var _rcs_btn: Button
 var _repair_btn: Button
+var _drive_refit_opt: OptionButton
+var _refit_drive_btn: Button
+var _drive_profile_ids: Array[String] = ["epstein_torch", "fusion_torch", "ceres_courier_ntr"]
+var _last_synced_drive := ""
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -485,12 +493,37 @@ class CeresOrbitCanvas extends Control:
 
 			if samples.size() > 1:
 				var spts := PackedVector2Array()
-				for sp in samples:
-					var rv: Array = (sp as Dictionary).get("r_m", [0.0, 0.0, 0.0])
-					spts.append(owner_panel._sol_map_px(Vector2(float(rv[0]), float(rv[1])), center, radius_px))
-				draw_polyline(spts, Color(0.38, 0.96, 0.66, 0.92), 2.3, true)
+				var flip_pt_sol := Vector2.ZERO
+				var has_flip_sol := false
+				for i in range(samples.size()):
+					var sp_d: Dictionary = samples[i] as Dictionary
+					var rv: Array = sp_d.get("r_m", [0.0, 0.0, 0.0])
+					var pt_px: Vector2 = owner_panel._sol_map_px(Vector2(float(rv[0]), float(rv[1])), center, radius_px)
+					spts.append(pt_px)
+					var ph_s := str(sp_d.get("phase", "")).to_upper()
+					if not has_flip_sol and (ph_s == "FLIP" or ph_s == "BRAKE"):
+						flip_pt_sol = pt_px
+						has_flip_sol = true
+				var has_phases_sol := (samples[0] is Dictionary) and not str((samples[0] as Dictionary).get("phase", "")).is_empty()
+				if has_phases_sol:
+					for i in range(spts.size() - 1):
+						var ph_seg := str((samples[i] as Dictionary).get("phase", "")).to_upper()
+						var seg_col := Color(0.30, 0.90, 1.0, 0.95) if ph_seg == "ACCEL" else (Color(1.0, 0.56, 0.30, 0.95) if ph_seg == "BRAKE" else Color(0.55, 0.80, 0.90, 0.72))
+						draw_line(spts[i], spts[i + 1], seg_col, 2.5, true)
+				else:
+					draw_polyline(spts, Color(0.38, 0.96, 0.66, 0.92), 2.3, true)
 				draw_circle(spts[0], 4.5, Color(0.38, 0.96, 0.66))
 				draw_circle(spts[spts.size() - 1], 4.5, Color(1.0, 0.74, 0.30))
+				if has_flip_sol:
+					var d_sz := 6.0
+					var d_poly := PackedVector2Array([
+						flip_pt_sol + Vector2(0, -d_sz),
+						flip_pt_sol + Vector2(d_sz, 0),
+						flip_pt_sol + Vector2(0, d_sz),
+						flip_pt_sol + Vector2(-d_sz, 0),
+					])
+					draw_colored_polygon(d_poly, Color(1.0, 0.76, 0.24, 0.98))
+					draw_string(font, flip_pt_sol + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
 
 			var ship_r_arr: Array = st.get("position_m", [])
 			if bool(st.get("ship_visible", true)) and ship_r_arr.size() >= 2:
@@ -597,19 +630,44 @@ class CeresOrbitCanvas extends Control:
 				"label": sname,
 			})
 
-		# Draw transfer trajectory samples & burn nodes if present in active local frame
+		# Draw transfer trajectory samples, Brachistochrone phases & burn/flip nodes if present in active local frame
 		if samples.size() > 1 and (traj_frame.is_empty() or traj_frame == ("BCI:" + pbody_id)):
 			var pts := PackedVector2Array()
-			for sp in samples:
-				var rv: Array = sp.get("r_m", [0.0, 0.0, 0.0])
-				pts.append(center + Vector2(float(rv[0]), -float(rv[1])) * px_per_m)
-			draw_polyline(pts, Color(0.38, 0.96, 0.66, 0.92), 2.4, true)
+			var flip_pt_loc := Vector2.ZERO
+			var has_flip_loc := false
+			for i in range(samples.size()):
+				var sp_d: Dictionary = samples[i] as Dictionary
+				var rv: Array = sp_d.get("r_m", [0.0, 0.0, 0.0])
+				var pt_px := center + Vector2(float(rv[0]), -float(rv[1])) * px_per_m
+				pts.append(pt_px)
+				var ph_l := str(sp_d.get("phase", "")).to_upper()
+				if not has_flip_loc and (ph_l == "FLIP" or ph_l == "BRAKE"):
+					flip_pt_loc = pt_px
+					has_flip_loc = true
+			var has_phases_loc := (samples[0] is Dictionary) and not str((samples[0] as Dictionary).get("phase", "")).is_empty()
+			if has_phases_loc:
+				for i in range(pts.size() - 1):
+					var ph_seg := str((samples[i] as Dictionary).get("phase", "")).to_upper()
+					var seg_col := Color(0.30, 0.90, 1.0, 0.95) if ph_seg == "ACCEL" else (Color(1.0, 0.56, 0.30, 0.95) if ph_seg == "BRAKE" else Color(0.55, 0.80, 0.90, 0.72))
+					draw_line(pts[i], pts[i + 1], seg_col, 2.6, true)
+			else:
+				draw_polyline(pts, Color(0.38, 0.96, 0.66, 0.92), 2.4, true)
 			var b1 := pts[0]
 			var b2 := pts[pts.size() - 1]
-			draw_circle(b1, 5.0, Color(0.38, 0.96, 0.66, 0.95))
-			draw_string(font, b1 + Vector2(8, -6), "B1", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.38, 0.96, 0.66))
+			draw_circle(b1, 5.0, Color(0.30, 0.90, 1.0, 0.95) if has_phases_loc else Color(0.38, 0.96, 0.66, 0.95))
+			draw_string(font, b1 + Vector2(8, -6), "ACCEL" if has_phases_loc else "B1", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.30, 0.90, 1.0) if has_phases_loc else Color(0.38, 0.96, 0.66))
 			draw_circle(b2, 5.0, Color(1.0, 0.74, 0.30, 0.95))
-			draw_string(font, b2 + Vector2(8, -6), "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.74, 0.30))
+			draw_string(font, b2 + Vector2(8, -6), "ARRIVE" if has_phases_loc else "B2", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.74, 0.30))
+			if has_flip_loc:
+				var fd_sz := 6.5
+				var fd_poly := PackedVector2Array([
+					flip_pt_loc + Vector2(0, -fd_sz),
+					flip_pt_loc + Vector2(fd_sz, 0),
+					flip_pt_loc + Vector2(0, fd_sz),
+					flip_pt_loc + Vector2(-fd_sz, 0),
+				])
+				draw_colored_polygon(fd_poly, Color(1.0, 0.76, 0.24, 0.98))
+				draw_string(font, flip_pt_loc + Vector2(9, -6), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
 
 		# Draw player ship position, current altitude ring & velocity arrow (only when ship is visible)
 		if bool(st.get("ship_visible", true)) and ship_r.size() >= 2:
@@ -701,7 +759,7 @@ func _ready() -> void:
 				ship_switch_requested.emit(chosen)
 	)
 	top_actions.add_child(_ship_select)
-	for r in [0, 1, 4, 8, 16]:
+	for r in [0, 1, 4, 8, 16, 64, 256]:
 		var rv := int(r)
 		var rb := Button.new()
 		rb.text = "PAUSE" if rv == 0 else "%dx" % rv
@@ -1011,6 +1069,24 @@ func _ready() -> void:
 	_fly_bridge_btn.pressed.connect(func() -> void: fly_bridge_requested.emit())
 	act_row.add_child(_fly_bridge_btn)
 
+	_skip_flip_btn = Button.new()
+	_skip_flip_btn.name = "SkipToFlipBtn"
+	_skip_flip_btn.text = "SKIP TO FLIP"
+	_skip_flip_btn.tooltip_text = "Deterministically advance shared universe to the Flip-and-Burn turnaround (stops early on encounter/alert)"
+	_skip_flip_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_skip_flip_btn.disabled = true
+	_skip_flip_btn.pressed.connect(func() -> void: advance_milestone_requested.emit("NEXT_FLIP"))
+	act_row.add_child(_skip_flip_btn)
+
+	_skip_approach_btn = Button.new()
+	_skip_approach_btn.name = "SkipToApproachBtn"
+	_skip_approach_btn.text = "SKIP TO APPROACH"
+	_skip_approach_btn.tooltip_text = "Deterministically advance shared universe to 25 km destination approach (zero teleportation; halts on hazards)"
+	_skip_approach_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_skip_approach_btn.disabled = true
+	_skip_approach_btn.pressed.connect(func() -> void: advance_milestone_requested.emit("APPROACH_25KM"))
+	act_row.add_child(_skip_approach_btn)
+
 	_dock_lbl = Label.new()
 	_dock_lbl.text = "STATION SERVICES: Awaiting station selection & catalogue data"
 	_dock_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1036,6 +1112,31 @@ func _ready() -> void:
 	_repair_btn.text = "REPAIR HULL"
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
+
+	var refit_row := HBoxContainer.new()
+	refit_row.add_theme_constant_override("separation", 6)
+	right_v.add_child(refit_row)
+
+	_drive_refit_opt = OptionButton.new()
+	_drive_refit_opt.name = "DriveRefitSelect"
+	_drive_refit_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_drive_refit_opt.add_item("Epstein Torch (0.3-2.5G · 300k s)")
+	_drive_refit_opt.add_item("D-He3 Torch (22k s)")
+	_drive_refit_opt.add_item("Dawn NTR (900 s)")
+	refit_row.add_child(_drive_refit_opt)
+
+	_refit_drive_btn = Button.new()
+	_refit_drive_btn.name = "DriveRefitBtn"
+	_refit_drive_btn.text = "REFIT DRIVE (250 Cr)"
+	_refit_drive_btn.tooltip_text = "Swap main propulsion drive while docked at a station (250 Cr bay refit fee)"
+	_refit_drive_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_refit_drive_btn.disabled = true
+	_refit_drive_btn.pressed.connect(func() -> void:
+		var idx := _drive_refit_opt.selected
+		if idx >= 0 and idx < _drive_profile_ids.size():
+			drive_refit_requested.emit(_drive_profile_ids[idx])
+	)
+	refit_row.add_child(_refit_drive_btn)
 
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
@@ -1800,7 +1901,7 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _comm_opt]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _comm_opt, _drive_refit_opt]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
@@ -1808,8 +1909,9 @@ func apply_scale(font_scale: float) -> void:
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
 		_plot_btn, _approve_btn, _hold_btn,
-		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _refuel_btn, _rcs_btn,
-		_repair_btn, _accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
+		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
+		_refuel_btn, _rcs_btn, _repair_btn, _refit_drive_btn,
+		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _hail_btn,
@@ -1911,7 +2013,22 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_absence_body.text = "Fog-of-War hides crew ships from Admin accounts. Shared clock & outage recovery controls are live; switch to CAPTAIN or CREW in Main Menu to fly."
 
 	if _phase_lbl != null and _phase_bar != null:
-		_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [_humanize_token(plan_phase), _humanize_token(plan_status)]
+		var bt_v: Variant = ap_dict.get("brachistochrone_telemetry")
+		var bt: Dictionary = bt_v if bt_v is Dictionary else {}
+		if not bt.is_empty():
+			var b_ph := str(bt.get("burn_phase", plan_phase)).to_upper()
+			var b_g := float(bt.get("accel_g", ap_dict.get("accel_g", 0.3)))
+			var flip_tag := ""
+			if bt.get("flip_in_s") != null and not bool(bt.get("flip_passed", false)):
+				var fin := maxf(0.0, float(bt.get("flip_in_s", 0.0)))
+				flip_tag = " · FLIP IN %s" % _fmt_duration(fin)
+			elif b_ph == "FLIP":
+				flip_tag = " · 180° FLIP TURNAROUND"
+			elif b_ph == "BRAKE":
+				flip_tag = " · BRAKING"
+			_phase_lbl.text = "EPSTEIN %.1fG %s (%s)%s" % [b_g, b_ph, _humanize_token(plan_status), flip_tag]
+		else:
+			_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [_humanize_token(plan_phase), _humanize_token(plan_status)]
 		_phase_bar.value = _phase_progress_pct(plan_phase, plan_status)
 
 	var frame_str := str(_state.get("frame_id", "BCI:ceres"))
@@ -1959,6 +2076,16 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_refuel_btn.disabled = dock_st.is_empty()
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()
+	if _refit_drive_btn != null:
+		_refit_drive_btn.disabled = dock_st.is_empty()
+	if _drive_refit_opt != null:
+		var orb_d: Dictionary = _state.get("orbital_state", {}) if _state.get("orbital_state") is Dictionary else {}
+		var cur_drv := str(orb_d.get("profile_id", _state.get("drive_profile", "")))
+		if not cur_drv.is_empty() and cur_drv != _last_synced_drive:
+			var d_idx := _drive_profile_ids.find(cur_drv)
+			if d_idx >= 0:
+				_drive_refit_opt.select(d_idx)
+				_last_synced_drive = cur_drv
 
 	var so: Dictionary = _state.get("standing_orders", {})
 	if _offline_auto_btn != null:
@@ -1992,6 +2119,14 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_take_helm_btn.disabled = not has_active
 	if _abort_btn != null:
 		_abort_btn.disabled = not has_active
+	if _skip_flip_btn != null:
+		var bt_sk: Variant = ap_dict.get("brachistochrone_telemetry")
+		var can_flip := has_active and not is_holding and (str(ap_dict.get("transfer_kind", "")) == "BRACHISTOCHRONE" or ap_dict.get("flip_epoch_ns") != null)
+		if can_flip and bt_sk is Dictionary and bool((bt_sk as Dictionary).get("flip_passed", false)):
+			can_flip = false
+		_skip_flip_btn.disabled = not can_flip
+	if _skip_approach_btn != null:
+		_skip_approach_btn.disabled = not has_active or is_holding
 
 	# Diff candidate selection buttons by plan_id instead of freeing/recreating every poll
 	var next_ids: Array[String] = []
@@ -2013,11 +2148,16 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			var tof_txt := _fmt_duration(tof_v)
 			if not is_paused and eff_rate > 1.01:
 				tof_txt = "%s (~%s @ %dx)" % [tof_txt, _fmt_duration(tof_v / eff_rate), cur_rate]
-			b.text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
+			var is_br := str(c.get("transfer_kind", "")) == "BRACHISTOCHRONE"
+			var g_tag := (" [%.1fG FLIP]" % float(c.get("accel_g", 0.3))) if is_br else ""
+			var dv_val := float(c.get("total_dv_mps", 0.0))
+			var dv_txt := ("%.1f km/s" % (dv_val / 1000.0)) if dv_val >= 2000.0 else ("%.1f m/s" % dv_val)
+			b.text = "%s%s%s · %s · Δv %s · Fuel %.1f kg" % [
 				("▸ " if idx == _selected_idx else "  "),
 				_humanize_token(str(c.get("profile_name", "PROFILE"))),
+				g_tag,
 				tof_txt,
-				float(c.get("total_dv_mps", 0.0)),
+				dv_txt,
 				float(c.get("estimated_propellant_kg", 0.0)),
 			]
 			b.pressed.connect(func() -> void:
@@ -2034,11 +2174,16 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 			var tof_txt := _fmt_duration(tof_v)
 			if not is_paused and eff_rate > 1.01:
 				tof_txt = "%s (~%s @ %dx)" % [tof_txt, _fmt_duration(tof_v / eff_rate), cur_rate]
-			_cand_btns[i].text = "%s%s · %s · Δv %.1f m/s · Fuel %.1f kg" % [
+			var is_br := str(c.get("transfer_kind", "")) == "BRACHISTOCHRONE"
+			var g_tag := (" [%.1fG FLIP]" % float(c.get("accel_g", 0.3))) if is_br else ""
+			var dv_val := float(c.get("total_dv_mps", 0.0))
+			var dv_txt := ("%.1f km/s" % (dv_val / 1000.0)) if dv_val >= 2000.0 else ("%.1f m/s" % dv_val)
+			_cand_btns[i].text = "%s%s%s · %s · Δv %s · Fuel %.1f kg" % [
 				("▸ " if i == _selected_idx else "  "),
 				_humanize_token(str(c.get("profile_name", "PROFILE"))),
+				g_tag,
 				tof_txt,
-				float(c.get("total_dv_mps", 0.0)),
+				dv_txt,
 				float(c.get("estimated_propellant_kg", 0.0)),
 			]
 	_approve_btn.disabled = _candidates.is_empty()
@@ -2061,12 +2206,21 @@ func _refresh_candidate_highlights() -> void:
 			for a in alts:
 				if a is Dictionary:
 					alt_names.push_back(_pretty_station(str((a as Dictionary).get("station_id", ""))))
+			var bp_str := str(sc.get("burn_profile", ""))
+			var br_note := ""
+			if str(sc.get("transfer_kind", "")) == "BRACHISTOCHRONE":
+				var dep_ns := float(str(sc.get("depart_epoch_ns", "0")))
+				var fl_ns := float(str(sc.get("flip_epoch_ns", "0")))
+				var fl_dt := maxf(0.0, (fl_ns - dep_ns) / 1e9)
+				br_note = " · %.2fG · %s · Flip T+%s" % [float(sc.get("accel_g", 0.3)), bp_str if not bp_str.is_empty() else "ACCEL->FLIP->BRAKE", _fmt_duration(fl_dt)]
+			else:
+				br_note = " · Revs %d" % int(sc.get("n_revs", 0))
 			_cand_meta_lbl.visible = true
-			_cand_meta_lbl.text = "ROUTE: %s · %s · Frame %s · Revs %d · LT %.1f s%s" % [
+			_cand_meta_lbl.text = "ROUTE: %s · %s%s · Frame %s · LT %.1f s%s" % [
 				_humanize_token(str(sc.get("transfer_kind", "INTRA_SOI"))),
 				_humanize_token(str(sc.get("arrival_mode", "DOCK"))),
+				br_note,
 				_pretty_frame(str(sc.get("trajectory_frame", ""))),
-				int(sc.get("n_revs", 0)),
 				float(sc.get("light_delay_s", 0.0)),
 				(" · Alternates: " + ", ".join(alt_names)) if not alt_names.is_empty() else "",
 			]

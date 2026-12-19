@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
@@ -31,7 +32,13 @@ from .ephemeris import (
     resolve_catalogue_from_config,
 )
 from .local_assist import MAX_DOCK_ALIGN_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
-from .propulsion import PROPULSION_PROFILES, check_non_relativistic, get_propulsion_profile
+from .propulsion import (
+    PROPULSION_PROFILES,
+    REFITTABLE_DRIVE_PROFILES,
+    check_non_relativistic,
+    get_propulsion_profile,
+    starter_engineering_specs_for_drive,
+)
 from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
 from .recovery import OutageRecoveryManager
 from .runtime import UniverseRuntime
@@ -210,6 +217,30 @@ class StationServiceLedger:
                 "repair_units_used": round(used, 4),
                 "hull_integrity": round(node.engineering.hull_integrity, 4),
                 "station_repair_units": round(stock["repair_units"], 4),
+            })
+        if service == "refit_drive":
+            target_drive = str(request.get("drive_profile") or request.get("profile_id") or "").strip()
+            if target_drive not in REFITTABLE_DRIVE_PROFILES:
+                return {"ok": False, "reason": "unsupported_drive_profile", "allowed_drives": list(REFITTABLE_DRIVE_PROFILES)}
+            prev_drive = str(node.profile.profile_id)
+            specs = starter_engineering_specs_for_drive(target_drive)
+            node.profile = get_propulsion_profile(target_drive)
+            node.engineering.dry_mass_kg = float(specs["dry_mass_kg"])
+            node.engineering.main_fuel_cap_kg = float(specs["main_fuel_cap_kg"])
+            node.engineering.rcs_fuel_cap_kg = float(specs["rcs_fuel_cap_kg"])
+            node.engineering.reactor_power_w = float(specs["reactor_power_w"])
+            node.engineering.radiator_area_m2 = float(specs["radiator_area_m2"])
+            node.engineering.main_fuel_kg = round(min(node.engineering.main_fuel_kg, node.engineering.main_fuel_cap_kg), 6)
+            node.engineering.rcs_fuel_kg = round(min(node.engineering.rcs_fuel_kg, node.engineering.rcs_fuel_cap_kg), 6)
+            return self._finish_service(ship_id, {
+                "ok": True,
+                "service": "refit_drive",
+                "station_id": sid,
+                "ship_id": ship_id,
+                "previous_drive_profile": prev_drive,
+                "drive_profile": target_drive,
+                "ship_main_fuel_kg": round(node.engineering.main_fuel_kg, 4),
+                "ship_main_fuel_cap_kg": round(node.engineering.main_fuel_cap_kg, 4),
             })
         return {"ok": False, "reason": f"unsupported_service:{service}"}
 
@@ -583,6 +614,7 @@ class CeresPersistentWorld:
             rec.frame_id = node.frame_id
             rec.epoch_ns = int(node.epoch_ns)
             rec.fidelity = node.fidelity
+            rec.drive_profile = str(node.profile.profile_id)
             if node.fidelity == "DESTROYED" or node.engineering.destroyed:
                 rec.lifecycle = "DESTROYED"
                 rec.destroyed_ns = int(node.epoch_ns)
@@ -591,14 +623,8 @@ class CeresPersistentWorld:
                 rec.actor.motion.position = tuple(node.position_m)
                 rec.actor.motion.velocity = tuple(node.velocity_mps)
                 rec.actor.motion.q = tuple(node.q_wxyz)
-                rec.actor.systems.main_fuel_cap_kg = max(
-                    float(rec.actor.systems.main_fuel_cap_kg),
-                    float(node.engineering.main_fuel_cap_kg),
-                )
-                rec.actor.systems.rcs_fuel_cap_kg = max(
-                    float(rec.actor.systems.rcs_fuel_cap_kg),
-                    float(node.engineering.rcs_fuel_cap_kg),
-                )
+                rec.actor.systems.main_fuel_cap_kg = float(node.engineering.main_fuel_cap_kg)
+                rec.actor.systems.rcs_fuel_cap_kg = float(node.engineering.rcs_fuel_cap_kg)
                 rec.actor.systems.main_fuel_kg = float(node.engineering.main_fuel_kg)
                 rec.actor.systems.rcs_fuel_kg = float(node.engineering.rcs_fuel_kg)
                 rec.actor.systems.cargo_cap_kg = max(
@@ -1040,8 +1066,283 @@ class CeresPersistentWorld:
                 rec = self.runtime.registry.get(sid)
                 if rec is not None:
                     rec.revision += 1
+        self._maybe_auto_stepdown_clock(all_events)
         self.runtime.revision += 1
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
+
+    def _maybe_auto_stepdown_clock(self, step_events: list[dict[str, Any]]) -> None:
+        """Auto-step shared clock back to 1x when high-speed time warp hits a player flip or < 25 km approach (ADR-093)."""
+        clk = self.runtime.clock
+        if clk.rate_num <= clk.rate_den:
+            return
+        cur_rate = float(clk.rate_num) / max(1.0, float(clk.rate_den))
+        for ev in step_events:
+            kind = str(ev.get("kind", ""))
+            sid = str(ev.get("ship_id", ""))
+            if not sid or sid.startswith("npc_"):
+                continue
+            if kind == "flip_burn_started" and cur_rate >= 64.0:
+                clk.set_rate(1, 1, reason="auto_stepdown_flip_burn", update_requested=False)
+                self.runtime._record_event(
+                    kind="clock_auto_downgraded", priority=10, entity_id=sid,
+                    payload={"to_rate": "1/1", "reason": "flip_burn_started"},
+                )
+                return
+            if kind in ("hostile_encounter_engaged", "plan_held_thermal_limit", "plan_held_reserve_limit"):
+                clk.set_rate(1, 1, reason=f"auto_stepdown_{kind}", update_requested=False)
+                self.runtime._record_event(
+                    kind="clock_auto_downgraded", priority=10, entity_id=sid,
+                    payload={"to_rate": "1/1", "reason": kind},
+                )
+                return
+        # Check close destination approach (< 25 km) during active Brachistochrone brake/rendezvous
+        for sid, node in self.scheduler.nodes.items():
+            if sid.startswith("npc_") or node.fidelity in ("DOCKED", "DESTROYED"):
+                continue
+            mp = self.autonomy.active_plan_for_ship(sid)
+            if mp is None or mp.status != "EXECUTING":
+                continue
+            seq = int(mp.progress.sequence)
+            if seq >= len(mp.candidate.stages):
+                continue
+            st = mp.candidate.stages[seq]
+            st_mode = str(st.params.get("mode", "")) if st.params else ""
+            if st_mode in ("brachistochrone_brake", "brachistochrone_rendezvous") and st.target_station_id in self.catalogue.stations:
+                st_spec = self.catalogue.stations[str(st.target_station_id)]
+                if st_spec.parent_body_id == node.primary_body_id:
+                    sv_t = self.catalogue.station_state_bci(str(st.target_station_id), int(node.epoch_ns))
+                    if norm(sub(node.position_m, sv_t.position_m)) <= 25_000.0:
+                        clk.set_rate(1, 1, reason="auto_stepdown_approach_25km", update_requested=False)
+                        self.runtime._record_event(
+                            kind="clock_auto_downgraded", priority=10, entity_id=sid,
+                            payload={"to_rate": "1/1", "reason": "approach_25km"},
+                        )
+                        return
+
+    def advance_to_milestone(
+        self,
+        *,
+        ship_id: str,
+        principal_id: str,
+        milestone: str = "NEXT_FLIP",
+        max_wall_s: float = 12.0,
+    ) -> dict[str, Any]:
+        """Event-bounded deterministic shared-clock advance to NEXT_FLIP | SOI_ENTRY | APPROACH_25KM (ADR-093).
+
+        Strictly advances ALL ships, NPCs, economy & encounters through `advance_to()` (ZERO teleportation!),
+        rejects with HTTP 409 if any manual helm is armed, and halts early on any encounter, hold, hail, or fault.
+        """
+        ms = str(milestone or "NEXT_FLIP").strip().upper()
+        if ms not in ("NEXT_FLIP", "SOI_ENTRY", "APPROACH_25KM"):
+            return {"ok": False, "http_status": 400, "reason": f"invalid_milestone:{ms}"}
+        node = self.scheduler.nodes.get(str(ship_id))
+        if node is None:
+            return {"ok": False, "http_status": 404, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            return {"ok": False, "http_status": 400, "reason": "ship_destroyed"}
+
+        # Reject 409 if ANY player currently holds an armed manual helm watchdog
+        for w_sid, wd in list(self.runtime._manual_watchdogs.items()):
+            rec_w = self.runtime.registry.get(w_sid)
+            if rec_w is not None and rec_w.actor is not None and rec_w.actor.pilot.armed:
+                return {
+                    "ok": False,
+                    "http_status": 409,
+                    "reason": "other_player_active",
+                    "active_ship_id": w_sid,
+                    "active_session": wd.get("session"),
+                }
+
+        mp = self.autonomy.active_plan_for_ship(ship_id)
+        if mp is None or mp.status not in ("APPROVED", "QUEUED", "EXECUTING"):
+            return {"ok": False, "http_status": 400, "reason": "no_active_plan"}
+
+        # Pre-check whether NEXT_FLIP is even ahead in this plan
+        if ms == "NEXT_FLIP":
+            has_future_flip = any(
+                int(s.sequence) >= int(mp.progress.sequence)
+                and str((s.params or {}).get("mode", "")) == "brachistochrone_flip"
+                for s in mp.candidate.stages
+            )
+            if not has_future_flip:
+                return {"ok": False, "http_status": 400, "reason": "no_upcoming_flip_stage"}
+
+        if self.runtime.lifecycle in ("READY", "PAUSED"):
+            self.runtime.lifecycle = "RUNNING"
+
+        t_wall0 = time.perf_counter()
+        t_sim_start_ns = int(self.runtime.clock.sim_time_ns)
+        start_body = str(node.primary_body_id)
+        dest_station_id = mp.candidate.dest_station_id
+        dest_body_id = str(mp.candidate.dest_body_id or node.primary_body_id)
+        max_sim_advance_s = min(60.0 * 86_400.0, max(7_200.0, (mp.candidate.arrival_epoch_ns - t_sim_start_ns) / float(NS_PER_SECOND) * 1.5 + 3_600.0))
+        sim_cap_ns = t_sim_start_ns + int(round(max_sim_advance_s * NS_PER_SECOND))
+
+        reached = False
+        stopped_early = False
+        stop_reason = "completed"
+        collected_events: list[dict[str, Any]] = []
+        interrupt_kinds = frozenset({
+            "hostile_encounter_engaged",
+            "swept_collision",
+            "surface_impact",
+            "entity_destroyed",
+            "plan_held_thermal_limit",
+            "plan_held_reserve_limit",
+            "plan_held_hostile_encounter",
+            "plan_held_offline_not_allowed",
+            "plan_dock_rejected",
+        })
+
+        def _dist_to_dest_m() -> float:
+            if dest_station_id and dest_station_id in self.catalogue.stations:
+                st_spec = self.catalogue.stations[dest_station_id]
+                if st_spec.parent_body_id == node.primary_body_id:
+                    sv_t = self.catalogue.station_state_bci(dest_station_id, int(node.epoch_ns))
+                    return norm(sub(node.position_m, sv_t.position_m))
+            if node.primary_body_id == dest_body_id and dest_body_id in self.catalogue.bodies:
+                b_spec = self.catalogue.bodies[dest_body_id]
+                return max(0.0, norm(node.position_m) - b_spec.radius_m * 1.5)
+            return math.inf
+
+        while int(self.runtime.clock.sim_time_ns) < sim_cap_ns:
+            if (time.perf_counter() - t_wall0) >= float(max_wall_s):
+                stopped_early = True
+                stop_reason = "wall_budget_reached"
+                break
+
+            now_ns = int(self.runtime.clock.sim_time_ns)
+            # Determine adaptive slice size without overshooting flip or approach
+            slice_s = 300.0
+            if ms == "NEXT_FLIP":
+                flip_ns = mp.candidate.flip_epoch_ns
+                if flip_ns is not None and flip_ns > now_ns:
+                    rem_flip_s = (flip_ns - now_ns) / float(NS_PER_SECOND)
+                    if rem_flip_s > 7_200.0:
+                        slice_s = 1_800.0
+                    elif rem_flip_s > 600.0:
+                        slice_s = 300.0
+                    elif rem_flip_s > 60.0:
+                        slice_s = 30.0
+                    else:
+                        slice_s = max(5.0, rem_flip_s + 5.0)
+                else:
+                    slice_s = 15.0
+            elif ms == "SOI_ENTRY":
+                slice_s = 1_800.0 if node.primary_body_id == "sol" else 120.0
+            else:  # APPROACH_25KM
+                d_now = _dist_to_dest_m()
+                if node.primary_body_id == "sol":
+                    slice_s = 1_800.0
+                elif d_now > 500_000.0:
+                    slice_s = 180.0
+                elif d_now > 80_000.0:
+                    slice_s = 30.0
+                else:
+                    slice_s = 10.0
+
+            next_ns = min(sim_cap_ns, now_ns + max(NS_PER_SECOND, int(round(slice_s * NS_PER_SECOND))))
+            step_res = self.advance_to(next_ns)
+            evs = list(step_res.get("events") or ())
+            collected_events.extend(evs)
+
+            # 1. Check immediate safety / encounter / comms interrupts
+            interrupted = False
+            for ev in evs:
+                ek = str(ev.get("kind", ""))
+                esid = str(ev.get("ship_id") or ev.get("entity_id") or "")
+                eships = ev.get("ships") or ()
+                involves_me = (esid == ship_id) or (ship_id in eships)
+                if ek in interrupt_kinds and (involves_me or not esid):
+                    stopped_early = True
+                    stop_reason = ek
+                    interrupted = True
+                    break
+                if ek == "comms_delivered" and esid == ship_id:
+                    stopped_early = True
+                    stop_reason = "comms_hail_received"
+                    interrupted = True
+                    break
+            if interrupted:
+                break
+
+            # 2. Check plan status terminal / hold transitions
+            if mp.status == "HOLDING":
+                stopped_early = True
+                stop_reason = str(mp.progress.suspended_reason or "plan_holding")
+                break
+            if mp.status == "FAILED":
+                stopped_early = True
+                stop_reason = str(mp.progress.suspended_reason or "plan_failed")
+                break
+            if mp.status == "COMPLETED":
+                reached = (ms == "APPROACH_25KM")
+                stopped_early = not reached
+                stop_reason = "plan_completed"
+                break
+
+            # 3. Check target milestone reached!
+            if ms == "NEXT_FLIP":
+                cur_seq = int(mp.progress.sequence)
+                cur_mode = (
+                    str((mp.candidate.stages[cur_seq].params or {}).get("mode", ""))
+                    if cur_seq < len(mp.candidate.stages)
+                    else ""
+                )
+                if any(str(e.get("kind")) == "flip_burn_started" and str(e.get("ship_id", "")) == ship_id for e in evs) or cur_mode in ("brachistochrone_flip", "brachistochrone_brake"):
+                    reached = True
+                    stop_reason = "flip_reached"
+                    break
+            elif ms == "SOI_ENTRY":
+                if str(node.primary_body_id) != start_body or any(
+                    str(e.get("kind")) == "primary_body_changed" and str(e.get("ship_id", "")) == ship_id for e in evs
+                ):
+                    reached = True
+                    stop_reason = f"soi_entered:{node.primary_body_id}"
+                    break
+            elif ms == "APPROACH_25KM":
+                if _dist_to_dest_m() <= 25_000.0:
+                    reached = True
+                    stop_reason = "approach_25km_reached"
+                    break
+
+        # Return shared clock cleanly to 1x so player takes over smoothly without time-warp overshoot
+        if self.runtime.clock.rate_num > self.runtime.clock.rate_den:
+            self.runtime.clock.set_rate(1, 1, reason=f"advance_milestone:{ms.lower()}", update_requested=False)
+        self.runtime.clock.reanchor_now()
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
+        sim_adv_s = (int(self.runtime.clock.sim_time_ns) - t_sim_start_ns) / float(NS_PER_SECOND)
+        self.runtime._record_event(
+            kind="milestone_advance_completed",
+            priority=10,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "milestone": ms,
+                "reached": reached,
+                "stopped_early": stopped_early,
+                "stop_reason": stop_reason,
+                "sim_advanced_s": round(sim_adv_s, 2),
+            },
+        )
+        return {
+            "ok": True,
+            "ship_id": ship_id,
+            "milestone": ms,
+            "reached": bool(reached),
+            "stopped_early": bool(stopped_early),
+            "stop_reason": stop_reason,
+            "sim_advanced_s": round(sim_adv_s, 2),
+            "sim_time_ns": str(self.runtime.clock.sim_time_ns),
+            "primary_body_id": node.primary_body_id,
+            "fidelity": node.fidelity,
+            "plan_status": mp.status,
+            "clock": self.runtime.clock.snapshot_dict(),
+            "event_count": len(collected_events),
+        }
 
     def advance_by_seconds(self, dt_s: float) -> dict[str, Any]:
         """Advance shared logical universe clock & all orbital/autonomous ships retaining sub-tick remainder."""
@@ -1066,6 +1367,7 @@ class CeresPersistentWorld:
         catalogue_version: str | None = None,
         npc_count: int | None = None,
         seed: int | None = None,
+        starter_drive: str | None = None,
         preserve_credentials: bool = True,
         create_backup: bool = True,
         admin_principal_id: str = "acc_admin",
@@ -1075,6 +1377,15 @@ class CeresPersistentWorld:
             raise PermissionError("store_is_read_only")
         uid = self.runtime.universe_id
         target_seed = int(self.runtime.seed if seed is None else seed)
+        cur_hesper = self.scheduler.nodes.get("hesper_01")
+        if starter_drive is not None and str(starter_drive).strip():
+            use_drive = str(starter_drive).strip()
+            if use_drive not in PROPULSION_PROFILES:
+                return {"ok": False, "reason": f"unknown_propulsion_profile:{use_drive}"}
+        elif cur_hesper is not None and cur_hesper.profile.profile_id in PROPULSION_PROFILES:
+            use_drive = str(cur_hesper.profile.profile_id)
+        else:
+            use_drive = "ceres_courier_ntr"
         if catalogue_version is None or not str(catalogue_version).strip():
             cat_ver = self.catalogue.version
         else:
@@ -1161,6 +1472,7 @@ class CeresPersistentWorld:
 
         # Spawn fresh starter courier hesper_01 docked cleanly at Ceres Low Depot (berth_alpha)
         port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
+        drive_specs = starter_engineering_specs_for_drive(use_drive)
         rt.spawn_ship(
             "hesper_01",
             "lab_courier",
@@ -1168,7 +1480,7 @@ class CeresPersistentWorld:
             position_m=list(port0.position_m),
             velocity_mps=list(port0.velocity_mps),
             frame_id="BCI:ceres",
-            drive_profile="ceres_courier_ntr",
+            drive_profile=use_drive,
         )
         # Ensure ship row exists in SQLite before creating crew grants
         self.store.save_runtime(rt, create_checkpoint=False, generation=1, clean_shutdown=False)
@@ -1185,16 +1497,8 @@ class CeresPersistentWorld:
             fidelity="DOCKED",
             docked_station_id="ceres_low_depot",
             docked_berth_id="berth_alpha",
-            profile=get_propulsion_profile("ceres_courier_ntr"),
-            engineering=ShipEngineeringState(
-                dry_mass_kg=3_800.0,
-                main_fuel_kg=620.0,
-                main_fuel_cap_kg=1_200.0,
-                rcs_fuel_kg=120.0,
-                rcs_fuel_cap_kg=150.0,
-                reactor_power_w=500_000.0,
-                radiator_area_m2=40.0,
-            ),
+            profile=get_propulsion_profile(use_drive),
+            engineering=ShipEngineeringState(**drive_specs),
         )
         sched.add_node(node)
         autonomy = AutonomyController(cat, sched, store=self.store, universe_id=uid)
@@ -1247,6 +1551,7 @@ class CeresPersistentWorld:
             "catalogue_hash": cat.catalogue_hash,
             "npc_count": len(logistics.npc_ships),
             "ship_id": "hesper_01",
+            "drive_profile": use_drive,
             "docked_station_id": "ceres_low_depot",
             "docked_berth_id": "berth_alpha",
             "preserve_credentials": bool(preserve_credentials),
@@ -1320,8 +1625,12 @@ def create_ceres_universe(
     extra_bodies: list[Any] | None = None,
     extra_stations: list[Any] | None = None,
     npc_count: int = 0,
+    starter_drive: str = "ceres_courier_ntr",
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
+    use_drive = str(starter_drive or "ceres_courier_ntr").strip()
+    if use_drive not in PROPULSION_PROFILES:
+        raise KeyError(f"unknown_propulsion_profile:{use_drive}")
     cat_params = build_catalogue_params(
         version=catalogue_version,
         high_depot_phase_deg=high_depot_phase_deg,
@@ -1350,6 +1659,7 @@ def create_ceres_universe(
 
     # Spawn starter courier hesper_01 docked at moving Ceres Low Depot (700 km)
     port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
+    drive_specs = starter_engineering_specs_for_drive(use_drive)
     rt.spawn_ship(
         "hesper_01",
         "lab_courier",
@@ -1357,7 +1667,7 @@ def create_ceres_universe(
         position_m=list(port0.position_m),
         velocity_mps=list(port0.velocity_mps),
         frame_id="BCI:ceres",
-        drive_profile="ceres_courier_ntr",
+        drive_profile=use_drive,
     )
     auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "HELM")
     auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "ENGINEERING")
@@ -1372,16 +1682,8 @@ def create_ceres_universe(
         fidelity="DOCKED",
         docked_station_id="ceres_low_depot",
         docked_berth_id="berth_alpha",
-        profile=get_propulsion_profile("ceres_courier_ntr"),
-        engineering=ShipEngineeringState(
-            dry_mass_kg=3_800.0,
-            main_fuel_kg=620.0,
-            main_fuel_cap_kg=1_200.0,
-            rcs_fuel_kg=120.0,
-            rcs_fuel_cap_kg=150.0,
-            reactor_power_w=500_000.0,
-            radiator_area_m2=40.0,
-        ),
+        profile=get_propulsion_profile(use_drive),
+        engineering=ShipEngineeringState(**drive_specs),
     )
     sched.add_node(node)
     autonomy = AutonomyController(cat, sched, store=store, universe_id=universe_id)
@@ -1402,6 +1704,7 @@ def create_ceres_universe(
         "catalogue_version": cat.version,
         "catalogue_hash": cat.catalogue_hash,
         "ship_id": "hesper_01",
+        "drive_profile": use_drive,
         "npc_count": len(logistics.npc_ships),
         "accounts": {
             "admin": {"account_id": admin["account_id"], "token": admin["token"]},
@@ -1421,6 +1724,7 @@ def create_sol_universe(
     extra_bodies: list[Any] | None = None,
     extra_stations: list[Any] | None = None,
     npc_count: int = 0,
+    starter_drive: str = "ceres_courier_ntr",
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted full Solar System universe (pu-sol-system-v1) cleanly."""
     return create_ceres_universe(
@@ -1432,6 +1736,7 @@ def create_sol_universe(
         extra_bodies=extra_bodies,
         extra_stations=extra_stations,
         npc_count=npc_count,
+        starter_drive=starter_drive,
     )
 
 

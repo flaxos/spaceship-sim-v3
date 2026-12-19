@@ -15,7 +15,7 @@ class PropulsionProfile:
     """Declarative propulsion specification obeying m_dot = F / v_e and jet-power limits."""
 
     profile_id: str
-    family: str  # CHEMICAL | ELECTRIC | NUCLEAR_THERMAL | FUSION_TORCH | RCS
+    family: str  # CHEMICAL | ELECTRIC | NUCLEAR_THERMAL | FUSION_TORCH | EPSTEIN_TORCH | RCS
     name: str
     max_thrust_n: float
     isp_s: float
@@ -171,6 +171,21 @@ PROPULSION_PROFILES: dict[str, PropulsionProfile] = {
         max_accel_g=3.0,
         propellant_kind="fusion_pellets_water",
     ),
+    "epstein_torch": PropulsionProfile(
+        profile_id="epstein_torch",
+        family="EPSTEIN_TORCH",
+        name="Epstein Inertial Fusion Torch",
+        max_thrust_n=180_000.0,
+        isp_s=300_000.0,
+        min_throttle=0.01,
+        max_power_w=120_000_000.0,
+        jet_efficiency=0.92,
+        heat_fraction=0.00004,
+        max_continuous_burn_s=86_400.0 * 14.0,
+        restart_cooldown_s=10.0,
+        max_accel_g=2.5,
+        propellant_kind="reaction_mass_water",
+    ),
     "rcs_hydrazine": PropulsionProfile(
         profile_id="rcs_hydrazine",
         family="RCS",
@@ -187,6 +202,44 @@ PROPULSION_PROFILES: dict[str, PropulsionProfile] = {
         propellant_kind="rcs_monoprop",
     ),
 }
+
+
+REFITTABLE_DRIVE_PROFILES: tuple[str, ...] = ("epstein_torch", "fusion_torch", "ceres_courier_ntr")
+DRIVE_REFIT_COST_MINOR: int = 25_000  # 250.00 Cr zero-sum drydock bay refit fee
+
+
+def starter_engineering_specs_for_drive(profile_id: str) -> dict[str, float]:
+    """Return balanced hull/tank/reactor/radiator specs paired with a propulsion profile (ADR-093)."""
+    pid = str(profile_id or "ceres_courier_ntr")
+    if pid == "epstein_torch":
+        return {
+            "dry_mass_kg": 4_200.0,
+            "main_fuel_kg": 2_800.0,
+            "main_fuel_cap_kg": 2_800.0,
+            "rcs_fuel_kg": 150.0,
+            "rcs_fuel_cap_kg": 150.0,
+            "reactor_power_w": 125_000_000.0,
+            "radiator_area_m2": 240.0,
+        }
+    if pid == "fusion_torch":
+        return {
+            "dry_mass_kg": 4_000.0,
+            "main_fuel_kg": 2_400.0,
+            "main_fuel_cap_kg": 2_400.0,
+            "rcs_fuel_kg": 140.0,
+            "rcs_fuel_cap_kg": 150.0,
+            "reactor_power_w": 75_000_000.0,
+            "radiator_area_m2": 180.0,
+        }
+    return {
+        "dry_mass_kg": 3_800.0,
+        "main_fuel_kg": 620.0,
+        "main_fuel_cap_kg": 1_200.0,
+        "rcs_fuel_kg": 120.0,
+        "rcs_fuel_cap_kg": 150.0,
+        "reactor_power_w": 500_000.0,
+        "radiator_area_m2": 40.0,
+    }
 
 
 def get_propulsion_profile(profile_id: str) -> PropulsionProfile:

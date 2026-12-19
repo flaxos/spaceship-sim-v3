@@ -75,7 +75,12 @@
     },
     "/api/v2/ships/{id}/plans": {
       "post": {
-        "summary": "Request strategic trajectory candidates"
+        "summary": "Request strategic trajectory candidates (Keplerian/Lambert or Epstein Torch Brachistochrone Flip-and-Burn with accel_g, flip_epoch_ns, flip_point_m, has_coast, burn_profile)"
+      }
+    },
+    "/api/v2/ships/{id}/plans/advance-to-milestone": {
+      "post": {
+        "summary": "Deterministically advance the shared universe to NEXT_FLIP, SOI_ENTRY, or APPROACH_25KM (zero teleportation; 409 if any manual helm armed; halts early on encounters/hazards/hails/holds; resets clock to 1x)"
       }
     },
     "/api/v2/plans/{id}/trajectory": {
@@ -108,7 +113,7 @@
     },
     "/api/v2/ships/{id}/services": {
       "post": {
-        "summary": "Request docked station service transfer"
+        "summary": "Request docked station service transfer (refuel_main, refuel_rcs, repair_hull, or refit_drive at 25,000 minor zero-sum)"
       }
     },
     "/api/v2/ships/{id}/comms": {
@@ -121,7 +126,7 @@
     },
     "/api/v2/admin/clock": {
       "post": {
-        "summary": "Admin pause/resume/shared rate control"
+        "summary": "Admin pause/resume/shared rate control (0x, 1x, 4x, 8x, 16x, 64x, 256x with automatic 1x safety step-down on flip/approach)"
       }
     },
     "/api/v2/admin/recovery": {
@@ -151,7 +156,7 @@
     },
     "/api/v2/admin/wipe": {
       "post": {
-        "summary": "Admin-only UAT server wipe (online pre-wipe backup, clean docked reset, optional catalogue/NPC selection, confirm=WIPE_UNIVERSE)"
+        "summary": "Admin-only UAT server wipe (online pre-wipe backup, clean docked reset, optional catalogue/NPC/drive_profile selection, confirm=WIPE_UNIVERSE)"
       }
     },
     "/api/v2/admin/tokens/rotate": {

@@ -108,6 +108,7 @@ class PersistentApiGateway:
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         on_admin_wipe: Callable[..., dict[str, Any]] | None = None,
+        advance_milestone_handler: Callable[..., dict[str, Any]] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
     ) -> None:
@@ -131,6 +132,7 @@ class PersistentApiGateway:
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
         self.on_admin_wipe = on_admin_wipe
+        self.advance_milestone_handler = advance_milestone_handler
         self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
@@ -779,6 +781,25 @@ class PersistentApiGateway:
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
 
+            if method == "POST" and sub == ["plans", "advance-to-milestone"]:
+                if self.advance_milestone_handler is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "advance_milestone_not_configured"})
+                    return
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                ms_name = str(data.get("milestone") or "NEXT_FLIP").strip().upper()
+                res = self.advance_milestone_handler(
+                    ship_id=ship_id,
+                    principal_id=principal.account_id,
+                    milestone=ms_name,
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
             if method == "POST" and sub == ["services"] and self.service_handler is not None:
                 if not self.auth.can_command_ship(principal.account_id, ship_id):
                     await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
@@ -1150,6 +1171,7 @@ class PersistentApiGateway:
                     if err_s:
                         await self._send_json(writer, 400, {"ok": False, "error": err_s})
                         return
+                raw_drive = data.get("drive_profile", data.get("starter_drive"))
                 preserve_creds = bool(data.get("preserve_credentials", True))
                 # Disconnect all active WS sessions cleanly so clients resync on fresh epoch
                 for wsid, sess in list(self._ws_sessions.items()):
@@ -1162,13 +1184,16 @@ class PersistentApiGateway:
                     except Exception:
                         pass
                     self._ws_sessions.pop(wsid, None)
-                res = self.on_admin_wipe(
-                    catalogue_version=str(raw_cat) if raw_cat else None,
-                    npc_count=npcs_val,
-                    seed=seed_val,
-                    preserve_credentials=preserve_creds,
-                    admin_principal_id=principal.account_id,
-                )
+                wipe_kwargs: dict[str, Any] = {
+                    "catalogue_version": str(raw_cat) if raw_cat else None,
+                    "npc_count": npcs_val,
+                    "seed": seed_val,
+                    "preserve_credentials": preserve_creds,
+                    "admin_principal_id": principal.account_id,
+                }
+                if raw_drive:
+                    wipe_kwargs["starter_drive"] = str(raw_drive).strip()
+                res = self.on_admin_wipe(**wipe_kwargs)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
             if method == "POST" and path == "/api/v2/admin/tokens/rotate":
