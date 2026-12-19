@@ -972,8 +972,23 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		var destination := ReadoutLabels.text(_snapshot.get("beacon_id")) if not shk.is_empty() else "BEACON"
 		_marker(target, AMBER, destination, false)
 	var vel_vec: Vector3 = _pose.get("relative_velocity", _pose.get("velocity", Vector3.ZERO))
+	var pu_vframe := str(_snapshot.get("velocity_frame", ""))
 	var vel_label := "Travel" if training else "REL VEL"
 	var retro_label := "Brake" if training else "RETRO FLIP"
+	if not training and orbit_frame == "TARGET_REL" and not pu_vframe.is_empty():
+		match pu_vframe:
+			"ROTATING_BERTH":
+				vel_label = "BERTH VEL"
+				retro_label = "BERTH RET"
+			"STATION_ORBIT":
+				vel_label = "STN VEL"
+				retro_label = "STN RET"
+			"TARGET_SHIP":
+				vel_label = "TGT VEL"
+				retro_label = "TGT RET"
+			"BODY_ORBIT":
+				vel_label = "ORB PRO"
+				retro_label = "ORB RET"
 	if orbit_frame == "SECTOR_INERTIAL":
 		vel_vec = _sim_to_godot_vec(ship_vel)
 		vel_label = "SEC VEL"
@@ -988,16 +1003,21 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 		vel_vec = _sim_to_godot_vec(ship_vel)
 		vel_label = "ORB PRO"
 		retro_label = "ORB RET"
-	if vel_vec.length_squared() > 0.000001:
+	var vel_speed := vel_vec.length()
+	if vel_speed >= 0.25:
 		var ng_v: Variant = _snapshot.get("nav_guidance")
 		var ng: Dictionary = ng_v if ng_v is Dictionary else {}
-		var pro_err := float(ng.get("prograde_err_deg", 0.0))
-		var ret_err := float(ng.get("retro_err_deg", 180.0))
-		var ret_locked := bool(ng.get("retro_locked", false))
+		var nose_g: Vector3 = (_pose.get("orientation", Quaternion.IDENTITY) as Quaternion) * Vector3(0.0, 0.0, -1.0)
+		var v_dir_g := vel_vec / vel_speed
+		var live_pro_err := rad_to_deg(nose_g.normalized().angle_to(v_dir_g))
+		var live_ret_err := 180.0 - live_pro_err
+		var pro_err := float(ng.get("prograde_err_deg", live_pro_err)) if orbit_frame == "TARGET_REL" else live_pro_err
+		var ret_err := float(ng.get("retro_err_deg", live_ret_err)) if orbit_frame == "TARGET_REL" else live_ret_err
+		var ret_locked := bool(ng.get("retro_locked", live_ret_err <= 8.0)) if orbit_frame == "TARGET_REL" else (live_ret_err <= 8.0)
 		var velocity := _project(vel_vec, marker_bounds, nose)
-		var pro_cap := "%s %.0f°" % [vel_label, pro_err] if (velocity.behind and ng.has("prograde_err_deg")) else vel_label
+		var pro_cap := "%s %.0f°" % [vel_label, pro_err] if velocity.behind else vel_label
 		_marker(velocity, TEAL, pro_cap, true, "prograde")
-		if tier >= 3 and vel_vec.length() > 1.0:
+		if tier >= 3:
 			var retro := _project(-vel_vec, marker_bounds, nose)
 			var ret_cap := "Ready to brake %.1f°" % ret_err if (ret_locked and not retro.behind and not retro.edge) else retro_label
 			_marker(retro, WARNING, ret_cap, true, "retrograde", ret_locked)
@@ -2348,9 +2368,12 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · PE %.1f AP %.1f" % [alt_km, vel.length(), v_circ, rp_km, ra_km]
 			else:
 				orbit_tag = " · ALT %.1fkm · v %.1f/%.1f · ESCAPE" % [alt_km, vel.length(), v_circ]
+	var frame_disp := ReadoutLabels.text(orbit_frame)
+	if orbit_frame == "TARGET_REL" and not str(_snapshot.get("velocity_frame", "")).is_empty():
+		frame_disp = "%s (%s)" % [frame_disp, ReadoutLabels.text(_snapshot.get("velocity_frame", ""))]
 	var fx := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
 	if frame_vel.length_squared() < 0.04 and gravs.is_empty():
-		_label("FRAME %s [O]%s" % [ReadoutLabels.text(orbit_frame), orbit_tag], Vector2(fx, 114), 10, LAVENDER, true)
+		_label("FRAME %s [O]%s" % [frame_disp, orbit_tag], Vector2(fx, 114), 10, LAVENDER, true)
 		return
 	var cur_p := pos
 	var cur_v := vel
@@ -2371,7 +2394,7 @@ func _draw_trajectory_arc(nose: Vector2, bounds: Rect2, gravs: Array) -> void:
 	if pts.size() >= 2:
 		_line(Array(pts), Color(LAVENDER.r, LAVENDER.g, LAVENDER.b, 0.7), 1.3)
 	var fx2 := 258.0 if get_viewport_rect().size.x >= 1100.0 else 28.0
-	_label("FRAME %s [O]%s" % [ReadoutLabels.text(orbit_frame), orbit_tag], Vector2(fx2, 114), 10, LAVENDER, true)
+	_label("FRAME %s [O]%s" % [frame_disp, orbit_tag], Vector2(fx2, 114), 10, LAVENDER, true)
 
 
 func _gravity_acc_at(pos: Vector3, gravs: Array) -> Vector3:
@@ -2398,9 +2421,12 @@ func _project_point(rel_pos_g: Vector3, bounds: Rect2, center: Vector2) -> Dicti
 	return _project(from_cam, bounds, center)
 
 
+const AFT_CONTINUOUS_SIN := 0.035 # ~2.0 deg continuous polar cap around exact aft (+Z), eliminating opposite-edge snap
+
+
 func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 	if camera == null:
-		return {"at": center, "edge": false, "behind": false, "direction": Vector2.RIGHT}
+		return {"at": center, "edge": false, "behind": false, "exact_aft": false, "direction": Vector2.RIGHT}
 	var norm := direction.normalized()
 	var cam_pos := camera.global_position if camera.is_inside_tree() else camera.position
 	var cam_basis := camera.global_transform.basis if camera.is_inside_tree() else Basis(camera.quaternion)
@@ -2409,7 +2435,17 @@ func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 	var behind := local_direction.z >= -0.001
 	if behind:
 		var tangent := Vector2(local_direction.x, -local_direction.y)
-		if tangent.length_squared() < 0.0001:
+		var tan_len := tangent.length()
+		if local_direction.z > 0.0 and tan_len < AFT_CONTINUOUS_SIN:
+			if tan_len <= 1e-6:
+				return {"at": center, "edge": false, "behind": true, "exact_aft": true, "direction": Vector2.DOWN}
+			var dir_u := tangent / tan_len
+			var sx := (bounds.end.x - center.x if dir_u.x >= 0.0 else center.x - bounds.position.x) / maxf(absf(dir_u.x), 0.001)
+			var sy := (bounds.end.y - center.y if dir_u.y >= 0.0 else center.y - bounds.position.y) / maxf(absf(dir_u.y), 0.001)
+			var edge_pt := center + dir_u * minf(sx, sy)
+			var frac := clampf(tan_len / AFT_CONTINUOUS_SIN, 0.0, 1.0)
+			return {"at": center.lerp(edge_pt, frac), "edge": false, "behind": true, "exact_aft": true, "direction": dir_u}
+		if tan_len <= 1e-6:
 			tangent = Vector2.DOWN
 		projected = center + tangent.normalized() * bounds.size.length()
 	else:
@@ -2420,7 +2456,7 @@ func _project(direction: Vector3, bounds: Rect2, center: Vector2) -> Dictionary:
 		var scale_x := (bounds.end.x - center.x if offset.x >= 0 else center.x - bounds.position.x) / maxf(absf(offset.x), 0.001)
 		var scale_y := (bounds.end.y - center.y if offset.y >= 0 else center.y - bounds.position.y) / maxf(absf(offset.y), 0.001)
 		projected = center + offset * minf(scale_x, scale_y)
-	return {"at": projected, "edge": edge, "behind": behind, "direction": offset.normalized()}
+	return {"at": projected, "edge": edge, "behind": behind, "exact_aft": false, "direction": offset.normalized()}
 
 
 func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, style: String = "", locked: bool = false) -> void:
@@ -2434,6 +2470,12 @@ func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, 
 		var tip: Vector2 = marker.get("direction", Vector2.RIGHT) * 8.0
 		var flank := tip.orthogonal()
 		_line([at - tip + flank, at + tip, at - tip - flank], color, 2.0)
+	elif bool(marker.get("exact_aft", false)):
+		# Distinctive dead-aft polar-cap reticle (never mistaken for a forward target!)
+		var d := size * 0.72
+		_line([at + Vector2(0, -d), at + Vector2(d, 0), at + Vector2(0, d), at + Vector2(-d, 0), at + Vector2(0, -d)], color, 1.6)
+		draw_line(at + Vector2(-d * 0.65, -d * 0.65), at + Vector2(d * 0.65, d * 0.65), rcol, 1.4, true)
+		draw_line(at + Vector2(-d * 0.65, d * 0.65), at + Vector2(d * 0.65, -d * 0.65), rcol, 1.4, true)
 	elif effective_style == "retrograde":
 		# Canonical ADR-050 Retrograde symbol: Coral circle + internal diagonal X crosshairs + 3 outer fins
 		draw_arc(at, size, 0, TAU, 32, rcol, 1.9, true)

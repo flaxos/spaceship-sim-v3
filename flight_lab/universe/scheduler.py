@@ -55,6 +55,7 @@ class HybridShipNode:
     cumulative_analytic_err_m: float = 0.0
     # Optional thrust callback: (t_s_rel, r_bci, v_bci, eng) -> (thrust_n, unit_dir_bci)
     thrust_controller: Callable[[float, tuple[float, float, float], tuple[float, float, float], ShipEngineeringState], tuple[float, tuple[float, float, float]]] | None = None
+    last_delivered_thrust_n: float = 0.0
     external_heat_w: float = 0.0
     events: list[dict[str, Any]] = field(default_factory=list)
 
@@ -304,6 +305,7 @@ class HybridPropagationScheduler:
         node.docked_berth_id = berth_id
         node.station_keeping_station_id = None
         node.thrust_controller = None
+        node.last_delivered_thrust_n = 0.0
         self._sync_docked_pose(node, epoch_ns)
         ev = {"kind": "docked_latched", "epoch_ns": int(epoch_ns), "station_id": station_id, "berth_id": berth_id}
         node.events.append(ev)
@@ -947,6 +949,7 @@ class HybridPropagationScheduler:
         dt_s = (int(target_epoch_ns) - int(t0_ns)) / float(NS_PER_SECOND)
 
         if node.fidelity == "DOCKED":
+            node.last_delivered_thrust_n = 0.0
             self._sync_docked_pose(node, target_epoch_ns)
             eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
             self._apply_eng_events(node, target_epoch_ns, eng_out.events)
@@ -968,6 +971,7 @@ class HybridPropagationScheduler:
                     node.velocity_mps = sv.velocity_mps
                 node.epoch_ns = int(target_epoch_ns)
                 node.fidelity = "COAST_ANALYTIC"
+                node.last_delivered_thrust_n = 0.0
                 eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
                 self._apply_eng_events(node, target_epoch_ns, eng_out.events)
                 return {"mode": "COAST_ANALYTIC", "dt_s": dt_s, "events": eng_out.events}
@@ -998,6 +1002,7 @@ class HybridPropagationScheduler:
                 advance_engineering_interval(node.engineering, impact_t, external_heat_w=node.external_heat_w)
             node.epoch_ns = impact_ns
             node.fidelity = "DESTROYED"
+            node.last_delivered_thrust_n = 0.0
             node.engineering.hull_integrity = 0.0
             node.engineering.destroyed = True
             node.engineering.destroy_reason = f"surface_impact:{node.primary_body_id}"
@@ -1033,6 +1038,7 @@ class HybridPropagationScheduler:
             self._advance_coast_kinematics(node, dt_s, force_numeric=True)
 
         node.epoch_ns = int(target_epoch_ns)
+        node.last_delivered_thrust_n = 0.0
         eng_out = advance_engineering_interval(node.engineering, dt_s, external_heat_w=node.external_heat_w)
         self._apply_eng_events(node, target_epoch_ns, eng_out.events)
         rep_post = self.maybe_reparent_node(node)
@@ -1110,6 +1116,7 @@ class HybridPropagationScheduler:
                 external_heat_w=node.external_heat_w,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+            node.last_delivered_thrust_n = float(f_eff)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
 
             def _powered_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:

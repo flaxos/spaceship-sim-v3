@@ -10,7 +10,13 @@ from typing import Any, Callable
 from ..fleet import DT, ShipActor
 from ..hulls.schema import VALID_HULLS, is_valid_hull, list_all_hulls, load_hull
 from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale, sub
-from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
+from .astrodynamics import (
+    compute_hill_radius_m,
+    compute_laplace_soi_m,
+    multi_body_accel_bci,
+    propagate_numeric_adaptive,
+)
+from .frames import StateVector
 from .auth import AuthService
 from .autonomy import (
     AutonomyController,
@@ -900,6 +906,7 @@ class CeresPersistentWorld:
                     node.velocity_mps = rk.v
                     node.epoch_ns = now_ns
                     node.fidelity = "POWERED" if f_tot_eff > 0.0 else "ACTIVE"
+                    node.last_delivered_thrust_n = float(f_main_eff) if f_main_eff > 0.0 else 0.0
                     node.cumulative_analytic_err_m = 0.0
                     self.scheduler._apply_eng_events(node, now_ns, eng_out.events)
                     emitted.extend(eng_out.events)
@@ -917,6 +924,7 @@ class CeresPersistentWorld:
                         actor.rcs_force = (0.0, 0.0, 0.0)
                 manual_powered_ids.add(sid)
             else:
+                node.last_delivered_thrust_n = 0.0
                 actor.requested = 0.0
                 actor.delivered = 0.0
                 actor.rcs_force = (0.0, 0.0, 0.0)
@@ -1182,14 +1190,40 @@ class CeresPersistentWorld:
             if not has_future_flip:
                 return {"ok": False, "http_status": 400, "reason": "no_upcoming_flip_stage"}
 
+        start_body = str(node.primary_body_id)
+        dest_station_id = mp.candidate.dest_station_id
+        dest_body_id = str(mp.candidate.dest_body_id or node.primary_body_id)
+        if dest_station_id and dest_station_id in self.catalogue.stations:
+            dest_body_id = str(self.catalogue.stations[dest_station_id].parent_body_id)
+        r_soi_dest = compute_laplace_soi_m(self.catalogue, dest_body_id)
+        r_hill_dest = compute_hill_radius_m(self.catalogue, dest_body_id)
+
+        def _dist_to_dest_body_m() -> float:
+            if dest_body_id not in self.catalogue.bodies:
+                return math.inf
+            if node.primary_body_id == dest_body_id:
+                return norm(node.position_m)
+            sv_db = self.catalogue.frames.transform(
+                StateVector(node.frame_id, int(node.epoch_ns), node.position_m, node.velocity_mps),
+                f"BCI:{dest_body_id}",
+            )
+            return norm(sv_db.position_m)
+
+        if ms == "SOI_ENTRY":
+            if dest_body_id == "sol" or (start_body == dest_body_id and _dist_to_dest_body_m() <= r_soi_dest):
+                return {
+                    "ok": False,
+                    "http_status": 400,
+                    "reason": "already_in_destination_soi",
+                    "dest_body_id": dest_body_id,
+                    "laplace_soi_m": round(r_soi_dest, 2) if math.isfinite(r_soi_dest) else None,
+                }
+
         if self.runtime.lifecycle in ("READY", "PAUSED"):
             self.runtime.lifecycle = "RUNNING"
 
         t_wall0 = time.perf_counter()
         t_sim_start_ns = int(self.runtime.clock.sim_time_ns)
-        start_body = str(node.primary_body_id)
-        dest_station_id = mp.candidate.dest_station_id
-        dest_body_id = str(mp.candidate.dest_body_id or node.primary_body_id)
         max_sim_advance_s = min(60.0 * 86_400.0, max(7_200.0, (mp.candidate.arrival_epoch_ns - t_sim_start_ns) / float(NS_PER_SECOND) * 1.5 + 3_600.0))
         sim_cap_ns = t_sim_start_ns + int(round(max_sim_advance_s * NS_PER_SECOND))
 
@@ -1244,7 +1278,13 @@ class CeresPersistentWorld:
                 else:
                     slice_s = 15.0
             elif ms == "SOI_ENTRY":
-                slice_s = 1_800.0 if node.primary_body_id == "sol" else 120.0
+                d_body_now = _dist_to_dest_body_m()
+                if math.isfinite(r_soi_dest) and d_body_now <= r_soi_dest * 1.6:
+                    slice_s = 60.0
+                elif math.isfinite(r_soi_dest) and d_body_now <= r_soi_dest * 4.0:
+                    slice_s = 300.0
+                else:
+                    slice_s = 1_800.0 if node.primary_body_id == "sol" else 300.0
             else:  # APPROACH_25KM
                 d_now = _dist_to_dest_m()
                 if node.primary_body_id == "sol":
@@ -1309,11 +1349,15 @@ class CeresPersistentWorld:
                     stop_reason = "flip_reached"
                     break
             elif ms == "SOI_ENTRY":
-                if str(node.primary_body_id) != start_body or any(
-                    str(e.get("kind")) == "primary_body_changed" and str(e.get("ship_id", "")) == ship_id for e in evs
-                ):
+                # Trigger ONLY upon actually entering the destination body's Laplace SOI (never on departure into sol!)
+                d_dest_body = _dist_to_dest_body_m()
+                if math.isfinite(r_soi_dest) and d_dest_body <= r_soi_dest:
+                    if str(node.primary_body_id) != dest_body_id:
+                        rep_soi = self.scheduler.reparent_node(node, dest_body_id, reason="laplace_soi_entry")
+                        if rep_soi is not None:
+                            collected_events.append(rep_soi)
                     reached = True
-                    stop_reason = f"soi_entered:{node.primary_body_id}"
+                    stop_reason = f"soi_entered:{dest_body_id}"
                     break
             elif ms == "APPROACH_25KM":
                 if _dist_to_dest_m() <= 25_000.0:
@@ -1343,7 +1387,8 @@ class CeresPersistentWorld:
                 "sim_advanced_s": round(sim_adv_s, 2),
             },
         )
-        return {
+        dist_dest_final = _dist_to_dest_body_m()
+        out_ms: dict[str, Any] = {
             "ok": True,
             "ship_id": ship_id,
             "milestone": ms,
@@ -1353,11 +1398,18 @@ class CeresPersistentWorld:
             "sim_advanced_s": round(sim_adv_s, 2),
             "sim_time_ns": str(self.runtime.clock.sim_time_ns),
             "primary_body_id": node.primary_body_id,
+            "dest_body_id": dest_body_id,
             "fidelity": node.fidelity,
             "plan_status": mp.status,
             "clock": self.runtime.clock.snapshot_dict(),
             "event_count": len(collected_events),
         }
+        if ms == "SOI_ENTRY":
+            out_ms["soi_boundary_kind"] = "laplace_soi"
+            out_ms["dest_distance_m"] = round(dist_dest_final, 2) if math.isfinite(dist_dest_final) else None
+            out_ms["laplace_soi_m"] = round(r_soi_dest, 2) if math.isfinite(r_soi_dest) else None
+            out_ms["hill_radius_m"] = round(r_hill_dest, 2) if math.isfinite(r_hill_dest) else None
+        return out_ms
 
     def advance_by_seconds(self, dt_s: float) -> dict[str, Any]:
         """Advance shared logical universe clock & all orbital/autonomous ships retaining sub-tick remainder."""

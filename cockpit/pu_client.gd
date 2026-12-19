@@ -955,12 +955,24 @@ func build_flight_snapshot() -> Dictionary:
 	)
 	var dock_metrics: Dictionary = ref_st.get("dock_metrics", {}) if ref_st.get("dock_metrics") is Dictionary else {}
 
-	# Ship local relative velocity (relative to reference berth when local, else orbital velocity)
-	var vel_local: Array = orb.get("velocity_mps", latest_raw_state.get("velocity_mps", [0.0, 0.0, 0.0]))
-	if not ref_st.is_empty() and ref_st.get("berth_rel_velocity_mps") is Array:
+	# Preserve distinct body-orbit velocity (for [O] BODY_ORBIT / SECTOR_INERTIAL) and authoritative
+	# HUD reference velocity (ROTATING_BERTH / STATION_ORBIT / TARGET_SHIP / BODY_ORBIT) separately!
+	var body_orb_vel: Array = orb.get("velocity_mps", latest_raw_state.get("velocity_mps", [0.0, 0.0, 0.0]))
+	if tel.get("body_orbit_velocity_mps") is Array and (tel.get("body_orbit_velocity_mps") as Array).size() == 3:
+		body_orb_vel = tel.get("body_orbit_velocity_mps")
+	var vel_local: Array = body_orb_vel
+	if tel.get("hud_rel_velocity_mps") is Array and (tel.get("hud_rel_velocity_mps") as Array).size() == 3:
+		vel_local = tel.get("hud_rel_velocity_mps")
+	elif not ref_st.is_empty() and ref_st.get("berth_rel_velocity_mps") is Array:
 		var brv: Array = ref_st.get("berth_rel_velocity_mps")
 		if brv.size() == 3 and (float(ref_st.get("range_m", 0.0)) <= 50000.0 or dock_state == "HARD_LATCH"):
 			vel_local = [-float(brv[0]), -float(brv[1]), -float(brv[2])]
+	var beacon_vel := [
+		float(body_orb_vel[0]) - float(vel_local[0]),
+		float(body_orb_vel[1]) - float(vel_local[1]),
+		float(body_orb_vel[2]) - float(vel_local[2]),
+	]
+	var velocity_frame := str(tel.get("velocity_frame", "BODY_ORBIT"))
 
 	var tracks: Dictionary = {}
 	if not ref_st.is_empty() and not ref_berth_id.is_empty() and berth_pos is Array:
@@ -1070,7 +1082,7 @@ func build_flight_snapshot() -> Dictionary:
 		"cam_wall_mode": "FWD_OPTICAL",
 		"optics_status": "NOMINAL",
 		"position_m": [0.0, 0.0, 0.0],
-		"velocity_mps": vel_local,
+		"velocity_mps": body_orb_vel,
 		"q": q_arr,
 		"omega_body_rad_s": omega_arr,
 		"rate_rad_s": omega_arr,
@@ -1079,7 +1091,8 @@ func build_flight_snapshot() -> Dictionary:
 		"roll_deg": float(tel.get("roll_deg", 0.0)),
 		"beacon_id": beacon_id,
 		"beacon_position_m": beacon_pos,
-		"beacon_velocity_mps": [0.0, 0.0, 0.0],
+		"beacon_velocity_mps": beacon_vel,
+		"velocity_frame": velocity_frame,
 		"berth_id": ref_berth_id if not ref_berth_id.is_empty() else null,
 		"berth_position_m": berth_pos,
 		"dock_state": dock_state,
@@ -1103,7 +1116,7 @@ func build_flight_snapshot() -> Dictionary:
 		"neutral_ready": true,
 		"requested": float(latest_raw_state.get("requested", 0.0)),
 		"available": float(latest_raw_state.get("available", 1.0)),
-		"delivered": float(latest_raw_state.get("delivered", 0.0)),
+		"delivered": float(tel.get("delivered", latest_raw_state.get("delivered", 0.0))),
 		"delivered_n": float(tel.get("delivered_n", 0.0)),
 		"rcs_delivered_n": tel.get("rcs_delivered_n", [0.0, 0.0, 0.0]),
 		"main_fuel_kg": main_fuel,
