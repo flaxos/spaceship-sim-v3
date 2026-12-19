@@ -11,6 +11,7 @@ from typing import Any
 
 from ..motion import (
     ZERO,
+    add,
     angle_between_vectors,
     attitude_euler_deg,
     clamp,
@@ -339,8 +340,31 @@ def build_bridge_view(
         })
 
     # Strict A21 Fog-of-War: ONLY include other ships explicitly visible to `account_id`!
+    def _segment_occluded_by_sphere(
+        a: tuple[float, float, float],
+        b: tuple[float, float, float],
+        center: tuple[float, float, float],
+        radius_m: float,
+    ) -> bool:
+        ab = sub(b, a)
+        ab2 = dot(ab, ab)
+        if ab2 <= 1e-6 or radius_m <= 0.0:
+            return False
+        t_param = dot(sub(center, a), ab) / ab2
+        if t_param <= 0.02 or t_param >= 0.98:
+            return False
+        closest = add(a, scale(ab, t_param))
+        return norm(sub(closest, center)) < radius_m
+
+    station_occluders: list[tuple[str, tuple[float, float, float], float]] = []
+    for _dist_m, st_occ, sv_occ in local_candidates[:MAX_LOCAL_STATIONS]:
+        max_arm = max((norm(p.offset_m) for p in st_occ.ports), default=80.0)
+        occ_r = max(45.0, min(95.0, max_arm * 0.72))
+        station_occluders.append((st_occ.station_id, sv_occ.position_m, occ_r))
+
     nearby_ships: list[dict[str, Any]] = []
     visible_candidates: list[tuple[float, str, HybridShipNode]] = []
+    out_of_range_candidates: list[tuple[float, str, HybridShipNode]] = []
     grants_map = runtime.grants
     entities_map = runtime.registry._records
     own_body = node.primary_body_id
@@ -357,7 +381,10 @@ def build_bridge_view(
         d_m = norm(sub(other_node.position_m, ship_pos))
         if d_m <= MAX_NEARBY_SHIP_RANGE_M:
             visible_candidates.append((d_m, other_sid, other_node))
+        else:
+            out_of_range_candidates.append((d_m, other_sid, other_node))
     visible_candidates.sort(key=lambda item: (item[0], item[1]))
+    out_of_range_candidates.sort(key=lambda item: (item[0], item[1]))
     for d_m, other_sid, other_node in visible_candidates[:MAX_NEARBY_SHIPS]:
         o_rec = runtime.registry.get(other_sid)
         o_hull = getattr(getattr(o_rec, "actor", None), "systems", None)
@@ -366,7 +393,15 @@ def build_bridge_view(
         rel_v = sub(other_node.velocity_mps, ship_vel)
         o_fwd = rotate(other_node.q_wxyz, (1.0, 0.0, 0.0))
         o_up = rotate(other_node.q_wxyz, (0.0, 0.0, 1.0))
-        nearby_ships.append({
+        occluded_by: str | None = None
+        if body is not None and _segment_occluded_by_sphere(ship_pos, other_node.position_m, ZERO, float(body.radius_m) * 1.005):
+            occluded_by = f"body:{own_body}"
+        else:
+            for st_occ_id, st_occ_pos, st_occ_r in station_occluders:
+                if _segment_occluded_by_sphere(ship_pos, other_node.position_m, st_occ_pos, st_occ_r):
+                    occluded_by = f"station:{st_occ_id}"
+                    break
+        entry: dict[str, Any] = {
             "ship_id": other_sid,
             "hull_id": hull_id,
             "fidelity": other_node.fidelity,
@@ -375,7 +410,33 @@ def build_bridge_view(
             "rel_velocity_mps": _r3(rel_v, 3),
             "forward_world": _r3(o_fwd, 4),
             "up_world": _r3(o_up, 4),
-        })
+            "occluded": bool(occluded_by is not None),
+            "visibility": "OCCLUDED" if occluded_by is not None else "CLEAR",
+        }
+        if occluded_by is not None:
+            entry["occluded_by"] = occluded_by
+        if other_node.fidelity == "DOCKED" and other_node.docked_station_id:
+            entry["docked_station_id"] = other_node.docked_station_id
+        nearby_ships.append(entry)
+
+    fleet_contacts_out_of_range: list[dict[str, Any]] = []
+    for d_m, other_sid, other_node in out_of_range_candidates[:MAX_NEARBY_SHIPS]:
+        o_rec = runtime.registry.get(other_sid)
+        o_hull = getattr(getattr(o_rec, "actor", None), "systems", None)
+        hull_id = str(getattr(o_hull, "hull_id", "lab_courier")) if o_hull is not None else "lab_courier"
+        oor_entry: dict[str, Any] = {
+            "ship_id": other_sid,
+            "hull_id": hull_id,
+            "fidelity": other_node.fidelity,
+            "range_m": round(d_m, 2),
+            "position_m": _r3(other_node.position_m, 1),
+            "visibility": "OUT_OF_RANGE",
+        }
+        if other_node.fidelity == "DOCKED" and other_node.docked_station_id:
+            oor_entry["docked_station_id"] = other_node.docked_station_id
+        fleet_contacts_out_of_range.append(oor_entry)
+    nearby_ships_truncated = max(0, len(visible_candidates) - len(nearby_ships))
+    out_of_range_truncated = max(0, len(out_of_range_candidates) - len(fleet_contacts_out_of_range))
 
     hdg_deg, pit_deg, rol_deg = attitude_euler_deg(ship_q)
     if sel_ship_node is not None:
@@ -513,6 +574,11 @@ def build_bridge_view(
         "reference_station": ref_station_dict,
         "local_stations": local_stations,
         "nearby_ships": nearby_ships,
+        "nearby_ships_range_m": MAX_NEARBY_SHIP_RANGE_M,
+        "nearby_ships_truncated": int(nearby_ships_truncated),
+        "out_of_range_ship_count": len(out_of_range_candidates),
+        "out_of_range_truncated": int(out_of_range_truncated),
+        "fleet_contacts_out_of_range": fleet_contacts_out_of_range,
         "selected_target_id": valid_sel_tid,
         "local_assist": {
             "mode": assist_mode_str,

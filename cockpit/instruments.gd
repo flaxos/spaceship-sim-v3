@@ -47,6 +47,7 @@ var _hit_marker_tag := ""
 var _hit_marker_kind := "hit"
 var _hit_marker_started_us := 0
 var _hit_marker_until_us := 0
+var _marker_safe_bounds := Rect2()
 
 
 func trigger_hit_marker(tag: String, kind: String = "hit", now_us: int = 0) -> void:
@@ -965,6 +966,7 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 	var pad_r := 326.0 if declutter_mode != "MINIMAL" and view.x >= 1100.0 else 48.0
 	var marker_top := 128.0 if shk.is_empty() else 204.0
 	var marker_bounds := Rect2(pad_l, marker_top, maxf(240.0, view.x - pad_l - pad_r), maxf(180.0, dashboard_y - marker_top - 22.0))
+	_marker_safe_bounds = marker_bounds
 	var pose_pos: Vector3 = _pose.get("position", Vector3.ZERO)
 	var beacon: Vector3 = _pose.get("beacon", pose_pos) - pose_pos
 	if tier >= 3 and not beacon.is_zero_approx():
@@ -1066,10 +1068,20 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 					var dir: Vector3 = p_g - _pose.position
 					if not dir.is_zero_approx():
 						var tproj := _project_point(dir, marker_bounds, nose)
+						var is_occ_tr := bool(tr.get("occluded", false))
 						var qual := str(tr.get("lock_quality", "LOCKED"))
-						var col := WARNING if tr.get("hostile", false) else (AMBER if kind in ["salvage", "berth"] else TEAL)
+						var col := WARNING if tr.get("hostile", false) else (AMBER if (is_occ_tr or kind in ["salvage", "berth"]) else TEAL)
 						var prefix := "* " if str(tid) == selected_target_id else ""
-						var caption := prefix + contact if training else "%s%s [%s]" % [prefix, contact, qual]
+						var caption := ""
+						if training:
+							caption = prefix + contact
+						elif bool(_snapshot.get("persistent_mode", false)) and kind == "ship":
+							var rng_tr := float(tr.get("range_m", dir.length()))
+							var rng_txt := "%.1fkm" % (rng_tr / 1000.0) if rng_tr >= 1000.0 else "%.0fm" % rng_tr
+							var vis_tag := " [OCC]" if is_occ_tr else ""
+							caption = "%s%s %s%s" % [prefix, contact, rng_txt, vis_tag]
+						else:
+							caption = "%s%s [%s]" % [prefix, contact, "OCC" if is_occ_tr else qual]
 						_marker(tproj, col, caption, false)
 						if str(tid) == selected_target_id:
 							var at_pt: Vector2 = tproj.at
@@ -1169,6 +1181,41 @@ func _sight(view: Vector2, dashboard_y: float) -> void:
 								draw_rect(tag_rect, Color(0.025, 0.04, 0.07, 0.82), true)
 								_draw_exact(_mono, pip_tag, Vector2(tag_rect.position.x + 5.0, _baseline_in_rect(tag_rect, pip_tag_m)), pip_tag_sz, l_col)
 								hud_rects["ballistic_lead_pip"] = Rect2(l_at - Vector2(pip_r + 4.0, pip_r + 4.0), Vector2((pip_r + 4.0) * 2.0, (pip_r + 4.0) * 2.0))
+		if bool(_snapshot.get("persistent_mode", false)):
+			var oor_n := int(_snapshot.get("out_of_range_ship_count", 0))
+			var trunc_n := int(_snapshot.get("nearby_ships_truncated", 0))
+			var rng_km_h := float(_snapshot.get("nearby_ships_range_m", 100_000.0)) / 1000.0
+			var pu_chips: Array[Dictionary] = []
+			if oor_n > 0:
+				pu_chips.push_back({
+					"text": "FLEET >%.0fkm: %d %s" % [rng_km_h, oor_n, "SHIP" if oor_n == 1 else "SHIPS"],
+					"col": TEAL,
+				})
+			if trunc_n > 0 or bool(_snapshot.get("wire_truncated", false)):
+				pu_chips.push_back({
+					"text": "CONTACTS TRUNCATED (+%d WIRE)" % trunc_n,
+					"col": AMBER,
+				})
+			if not pu_chips.is_empty():
+				var det_r := _contact_detail_rect(view)
+				var chip_x := det_r.position.x if det_r.has_area() else maxf(24.0, view.x - 280.0)
+				var chip_y := (det_r.end.y + 8.0) if det_r.has_area() else 128.0
+				var chip_max_w := det_r.size.x if det_r.has_area() else 256.0
+				var chip_union := Rect2()
+				for ch in pu_chips:
+					var ctxt := str(ch["text"])
+					var ccol: Color = ch["col"]
+					var csz := _fit_size(_mono, ctxt, 11, chip_max_w - 14.0, 9)
+					var cm := _measure(_mono, ctxt, csz)
+					var cw := ceilf(minf(chip_max_w, float(cm.width) + 14.0))
+					var ch_h := ceilf(maxf(20.0, float(cm.height) + 6.0))
+					var crect := Rect2(chip_x, chip_y, cw, ch_h)
+					_round_panel(crect, PANEL, 5)
+					draw_rect(crect, Color(ccol.r, ccol.g, ccol.b, 0.55), false, 1.0)
+					_draw_exact(_mono, ctxt, Vector2(crect.position.x + 7.0, _baseline_in_rect(crect, cm)), csz, ccol, chip_max_w - 14.0)
+					chip_union = crect if not chip_union.has_area() else chip_union.merge(crect)
+					chip_y += ch_h + 5.0
+				hud_rects["pu_fleet_summary"] = chip_union
 		for cm_pos in _snapshot.get("countermeasures", []):
 			if cm_pos is Array and cm_pos.size() == 3:
 				var cm_dir: Vector3 = _sim_to_godot_vec(_to_vec3(cm_pos)) - _pose.position
@@ -2507,6 +2554,9 @@ func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, 
 	var box_h := ceilf(maxf(16.0, float(lm.height) + 4.0))
 	var box_x := (at.x - box_w - 20.0) if velocity else (at.x + 20.0)
 	var box_y := at.y - box_h * 0.5
+	if bool(marker.get("exact_aft", false)):
+		# Clear center-right radial thermal pill (310K) so exact-aft markers never collide with gauges
+		box_y = at.y + 18.0
 	if effective_style == "retrograde" and locked and not marker.edge and not marker.behind:
 		box_x = at.x - box_w * 0.5
 		box_y = at.y - (size + 18.0 + box_h)
@@ -2516,13 +2566,39 @@ func _marker(marker: Dictionary, color: Color, caption: String, velocity: bool, 
 	if box_x < 35.0:
 		box_x = at.x + 20.0
 	box_x = clampf(box_x, 20.0, maxf(20.0, vp_w - box_w - 20.0))
+	var ml: Array = hud_rects.get("marker_labels", [])
+	var vp_h := get_viewport_rect().size.y
+	var safe_top := _marker_safe_bounds.position.y if _marker_safe_bounds.has_area() else 70.0
+	var safe_bottom := (_marker_safe_bounds.end.y - box_h) if _marker_safe_bounds.has_area() else maxf(70.0, vp_h - box_h - 60.0)
+	safe_bottom = maxf(safe_top, safe_bottom)
+	box_y = clampf(box_y, safe_top, safe_bottom)
 	var box_rect := Rect2(box_x, box_y, box_w, box_h)
+	var nudged := false
+	var step_y := box_h + 4.0
+	var prefer_up := (safe_bottom - box_y) < (step_y * 2.0)
+	for attempt in range(10):
+		var hit_existing := false
+		for prev_r in ml:
+			if prev_r is Rect2 and box_rect.grow(2.0).intersects(prev_r as Rect2):
+				hit_existing = true
+				break
+		if not hit_existing:
+			break
+		var first_dir := -1.0 if prefer_up else 1.0
+		var dir_sign := first_dir if (attempt % 2 == 0) else -first_dir
+		var ring := float((attempt / 2) + 1)
+		var try_y := clampf(box_y + dir_sign * ring * step_y, safe_top, safe_bottom)
+		box_rect = Rect2(box_x, try_y, box_w, box_h)
+		nudged = true
 	if _training() and style == "prograde":
 		lesson_markers["prograde_retro"] = Rect2(at - Vector2(24, 24), Vector2(48, 48)).merge(box_rect)
 	var cap_col := EMERALD if (effective_style == "retrograde" and locked and not marker.edge and not marker.behind) else color
+	if nudged:
+		var anchor_x := box_rect.position.x if box_rect.position.x > at.x else box_rect.end.x
+		var anchor_y := box_rect.position.y + box_rect.size.y * 0.5
+		draw_line(at, Vector2(anchor_x, anchor_y), Color(rcol.r, rcol.g, rcol.b, 0.45), 1.0, true)
 	_round_panel(box_rect, PANEL, 4)
 	_draw_exact(_mono, label_text, Vector2(box_rect.position.x + pad_x, _baseline_in_rect(box_rect, lm)), eff_sz, cap_col)
-	var ml: Array = hud_rects.get("marker_labels", [])
 	ml.push_back(box_rect)
 	hud_rects["marker_labels"] = ml
 
