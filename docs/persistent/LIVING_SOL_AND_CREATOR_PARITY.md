@@ -1,6 +1,6 @@
 # Living Sol, freight careers and native Creation Suite
 
-Status: roadmap design, not shipped. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway-cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
+Status: roadmap design, not shipped. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
 
 ## 1. Read the bridge before adding to it
 
