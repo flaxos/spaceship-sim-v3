@@ -1,11 +1,21 @@
 {
   "scenario_id": "flight_lab_02",
-  "title": "Flight Lab 02 · Assisted Transit & Coupled Systems",
+  "title": "Flight Lab 02 \u00b7 Assisted Transit & Coupled Systems",
   "seed": 0,
-  "enabled_seats": ["helm"],
+  "enabled_seats": [
+    "helm"
+  ],
   "ship": {
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "dry_mass_kg": 850.0,
     "main_fuel_kg": 120.0,
     "rcs_fuel_kg": 30.0
@@ -14,8 +24,16 @@
     {
       "id": "approach_beacon",
       "kind": "beacon",
-      "position_m": [3600.0, 5.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        3600.0,
+        5.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.0
     }
   ],
@@ -25,5 +43,15 @@
     "radius_m": 25.0,
     "speed_mps": 0.5,
     "dwell_ticks": 180
-  }
+  },
+  "briefing": "Assisted flight & systems drill: combine GOTO/HOLD/BRAKE assists with instant manual takeover while monitoring power, thermal, and propellant limits.",
+  "role_hint": "Helm + ShipOS \u00b7 Test flight assists [G/B/K/H] and thermal/fuel management",
+  "win_conditions": [
+    "Hold within 25 m of Approach Beacon at < 0.5 m/s for 3 s"
+  ],
+  "loss_conditions": [
+    "Stranded with zero main and RCS propellant outside beacon",
+    "Ship hull or drive destroyed"
+  ],
+  "stranded_loss_enabled": true
 }

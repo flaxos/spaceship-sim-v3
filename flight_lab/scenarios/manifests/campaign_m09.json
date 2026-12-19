@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m09",
-  "title": "Act IV · M9 · Dead Channel",
+  "title": "Act IV \u00b7 M9 \u00b7 Dead Channel",
   "seed": 109,
   "comms_delay": true,
   "comms_scale_mps": 12000.0,
@@ -118,7 +118,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m09",
-    "briefing": "Act IV · M9 Dead Channel: Relay sabotage enforces light-delay optical and radio comms across Juno cluster. Disable Syndicate Relay 01 and recover the cipher core.",
+    "briefing": "Act IV \u00b7 M9 Dead Channel: Relay sabotage enforces light-delay optical and radio comms across Juno cluster. Disable Syndicate Relay 01 and recover the cipher core.",
     "hails": [
       {
         "id": "m09_coalition_intercept",
@@ -192,5 +192,16 @@
     "failure_conditions": {
       "deadline_s": 2400.0
     }
-  }
+  },
+  "briefing": "Act IV \u00b7 M9 Dead Channel: Relay sabotage enforces light-delay optical and radio comms across Juno cluster. Disable Syndicate Relay 01 and recover the cipher core.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Syndicate Relay 01",
+    "OR Recover black box Bb M09 Cipher Core",
+    "OR Dock cleanly at Juno Listening Post"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (40:00)"
+  ]
 }

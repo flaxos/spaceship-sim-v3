@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m02",
-  "title": "Act I · M2 · Blackout at Tycho Dock",
+  "title": "Act I \u00b7 M2 \u00b7 Blackout at Tycho Dock",
   "seed": 102,
   "enabled_seats": [
     "helm",
@@ -93,7 +93,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m02",
-    "briefing": "Act I · M2 Blackout: EMP pulse knocked HUD bus offline and degraded reactor Bank B. Restore buses via Engineering or ShipOS and dock at Tycho Dock.",
+    "briefing": "Act I \u00b7 M2 Blackout: EMP pulse knocked HUD bus offline and degraded reactor Bank B. Restore buses via Engineering or ShipOS and dock at Tycho Dock.",
     "hails": [
       {
         "id": "m02_tycho_triage",
@@ -156,5 +156,14 @@
     "failure_conditions": {
       "deadline_s": 1200.0
     }
-  }
+  },
+  "briefing": "Act I \u00b7 M2 Blackout: EMP pulse knocked HUD bus offline and degraded reactor Bank B. Restore buses via Engineering or ShipOS and dock at Tycho Dock.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Dock cleanly at Tycho Dock"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (20:00)"
+  ]
 }

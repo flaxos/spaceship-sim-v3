@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 54,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "Taking the Watch: manage live tactical watch handoffs, delegated watch-officer relief, and continuous threat tracking without dropping coverage.",
+  "role_hint": "Tactical / CIC [\\] \u00b7 Execute clean watch relief and maintain target custody",
+  "win_conditions": [
+    "Complete all watch handoff and tactical coverage objectives"
+  ],
+  "loss_conditions": [
+    "Watch coverage breach or ship disabled"
+  ]
 }

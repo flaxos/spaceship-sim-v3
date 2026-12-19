@@ -90,6 +90,80 @@ const shell = mountShell(client, "helm");
 const root = document.getElementById("workspace");
 root.append(createTacticalWatch(client, "helm", shell));
 
+// PU-18 — Authoritative Mission Objectives & Live Ship Situation Card
+const missionBadgeEl = el("span", { className: "pill teal", textContent: "ACTIVE" });
+const missionTitleEl = el("span", { className: "panel-title", textContent: "MISSION OBJECTIVES" });
+const missionDeadlineEl = el("span", { className: "pill amber mono", hidden: true });
+const missionStepEl = el("div", { className: "mono", style: "font-size:13px;color:var(--ink);font-weight:700;" }, "Awaiting mission telemetry...");
+const missionSitEl = el("div", { className: "mono", style: "font-size:12px;color:var(--teal);margin-top:2px;" }, "");
+const missionDetailsEl = el("div", { style: "margin-top:8px;font-size:12px;color:var(--muted);display:grid;gap:4px;", hidden: true });
+const missionToggleBtn = el("button", {
+  type: "button",
+  className: "btn",
+  textContent: "BRIEFING / WIN-LOSS",
+  onClick: () => {
+    missionDetailsEl.hidden = !missionDetailsEl.hidden;
+    missionToggleBtn.textContent = missionDetailsEl.hidden ? "BRIEFING / WIN-LOSS" : "HIDE BRIEFING";
+  },
+});
+const missionPanel = el(
+  "section",
+  { id: "helmMissionCard", className: "panel accent-teal", style: "margin-bottom:12px;" },
+  el("div", { className: "panel-head" },
+    el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" }, missionTitleEl, missionBadgeEl, missionDeadlineEl),
+    missionToggleBtn
+  ),
+  missionStepEl,
+  missionSitEl,
+  missionDetailsEl
+);
+root.append(missionPanel);
+
+function renderMissionCard(s) {
+  const mb = s.mission_brief && typeof s.mission_brief === "object" ? s.mission_brief : null;
+  const ms = s.mission_status && typeof s.mission_status === "object" ? s.mission_status : null;
+  if (!mb && !ms) {
+    missionPanel.hidden = true;
+    return;
+  }
+  missionPanel.hidden = false;
+  if (mb?.title) missionTitleEl.textContent = `MISSION · ${String(mb.title).toUpperCase()}`;
+  const warns = Array.isArray(ms?.warn) ? ms.warn : [];
+  const urgent = warns.some((w) => ["BREACH", "INCOMING", "THERMAL_TRIP", "NO_FUEL", "DEADLINE", "BRAKE_NEG"].includes(String(w)));
+  missionBadgeEl.textContent = s.finished ? String(s.outcome || "COMPLETE").replaceAll("_", " ") : (urgent ? "ALERT" : (warns.length ? "CAUTION" : "NOMINAL"));
+  missionBadgeEl.className = `pill ${s.finished ? "ok" : (urgent ? "err" : (warns.length ? "warn" : "teal"))}`;
+  if (ms && Number.isFinite(Number(ms.dl_s))) {
+    const rem = Math.max(0, Math.round(Number(ms.dl_s)));
+    const mm = Math.floor(rem / 60);
+    const ss = String(rem % 60).padStart(2, "0");
+    missionDeadlineEl.textContent = `T-${mm}:${ss}`;
+    missionDeadlineEl.hidden = false;
+  } else {
+    missionDeadlineEl.hidden = true;
+  }
+  missionStepEl.textContent = ms?.step ? `OBJECTIVE: ${ms.step}` : (mb?.win_conditions?.[0] || "Mission active");
+  missionSitEl.textContent = ms?.sit ? `SITUATION: ${ms.sit}` : "";
+  missionSitEl.style.color = urgent ? "var(--coral, #ff7066)" : (warns.length ? "var(--amber, #ffb84d)" : "var(--teal, #8de4dd)");
+  const rows = [];
+  if (mb?.summary) rows.push(el("div", { style: "color:var(--ink);" }, mb.summary));
+  if (mb?.role_hint) rows.push(el("div", { style: "color:var(--amber, #ffb84d);" }, `CREW: ${mb.role_hint}`));
+  const chk = Array.isArray(ms?.chk) ? ms.chk : [];
+  if (Array.isArray(mb?.win_conditions) && mb.win_conditions.length) {
+    rows.push(el("div", { style: "color:var(--green, #62f5a8);font-weight:700;margin-top:4px;" }, "WIN CONDITIONS"));
+    mb.win_conditions.forEach((w, idx) => {
+      const mark = chk[idx] === 1 ? "[x]" : "[ ]";
+      rows.push(el("div", { className: "mono", style: "color:var(--ink);" }, `${mark} ${w}`));
+    });
+  }
+  if (Array.isArray(mb?.loss_conditions) && mb.loss_conditions.length) {
+    rows.push(el("div", { style: "color:var(--coral, #ff7066);font-weight:700;margin-top:4px;" }, "LOSS CONDITIONS"));
+    mb.loss_conditions.forEach((l) => {
+      rows.push(el("div", { className: "mono", style: "color:#ffd0cc;" }, `! ${l}`));
+    });
+  }
+  missionDetailsEl.replaceChildren(...rows);
+}
+
 // Sprint 73 — Salvage Job & Industrial Winch Console (auto-hidden when scenario has no salvage job)
 let activeSalvageContractId = "";
 let activeSalvageTargetId = "";
@@ -540,6 +614,7 @@ function renderSalvagePanel(s) {
 }
 
 function renderState(s) {
+  renderMissionCard(s);
   renderSalvagePanel(s);
   navball.updateAttitude(Number(s.heading_deg || 0), Number(s.pitch_deg || 0), Number(s.roll_deg || 0), s);
   brakingBar.updateGuidance(s.nav_guidance || {}, Number(s.range_m || 0));

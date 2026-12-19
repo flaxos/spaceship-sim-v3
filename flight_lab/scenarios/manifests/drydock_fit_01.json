@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 59,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "Fit for Purpose: verify hull compatibility, faction licences, stock expiries, and versioned Drydock 3.0 quotes before signing a combat refit.",
+  "role_hint": "Drydock / Logistics \u00b7 Check licence, mass, stock expiry, and quote version",
+  "win_conditions": [
+    "Complete a valid, licensed Drydock 3.0 refit within credit and stock bounds"
+  ],
+  "loss_conditions": [
+    "Unresolved refit rejection or invalid installation"
+  ]
 }

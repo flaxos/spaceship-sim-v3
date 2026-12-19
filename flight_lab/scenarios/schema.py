@@ -203,6 +203,20 @@ def validate_manifest(data):
         raise ValueError("continuous_save must be boolean")
     if "unlimited_rcs" in data and not isinstance(data["unlimited_rcs"], bool):
         raise ValueError("unlimited_rcs must be boolean")
+    if "stranded_loss_enabled" in data and not isinstance(data["stranded_loss_enabled"], bool):
+        raise ValueError("stranded_loss_enabled must be boolean")
+    for text_key in ("briefing", "role_hint"):
+        if text_key in data and (not isinstance(data[text_key], str) or not data[text_key].strip()):
+            raise ValueError(f"invalid {text_key}")
+    for list_key in ("win_conditions", "loss_conditions"):
+        if list_key in data:
+            items = data[list_key]
+            if not isinstance(items, list) or not items or not all(isinstance(x, str) and x.strip() for x in items):
+                raise ValueError(f"invalid {list_key}")
+    if "key_landmarks" in data:
+        lms = data["key_landmarks"]
+        if not isinstance(lms, list) or not all(isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"] for x in lms):
+            raise ValueError("invalid key_landmarks")
     if "sensor_config" in data:
         sc = data["sensor_config"]
         if not isinstance(sc, dict):

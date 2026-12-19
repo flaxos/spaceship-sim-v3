@@ -1,8 +1,13 @@
 {
   "scenario_id": "skirmish_pvp_01",
-  "title": "Belt Skirmish · Multi-Ship Fog-of-War & Fixed-Railgun Duel",
+  "title": "Belt Skirmish \u00b7 Multi-Ship Fog-of-War & Fixed-Railgun Duel",
   "seed": 6,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ships": [
     {
@@ -10,30 +15,72 @@
       "faction": "alpha",
       "hull_id": "corvette_escort",
       "physics_model": "expanse_v1",
-      "position_m": [0.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0]
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     },
     {
       "id": "opfor_corvette",
       "faction": "beta",
       "hull_id": "corvette_escort",
       "physics_model": "expanse_v1",
-      "position_m": [4900.0, 120.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "q": [0.0, 0.0, 0.0, 1.0]
+      "position_m": [
+        4900.0,
+        120.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
     }
   ],
   "contacts": [
     {
       "id": "belt_nav_relay",
       "kind": "beacon",
-      "position_m": [2450.0, 60.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        2450.0,
+        60.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.4
     }
   ],
   "objective": {
     "type": "fleet_skirmish"
-  }
+  },
+  "briefing": "Symmetric 1v1 Newtonian duel with strict Fog-of-War. Manage IR signature, sensor pings, decoys, and precision railgun/torpedo salvos.",
+  "role_hint": "PvP / Skirmish \u00b7 Out-sense and out-maneuver the opposing frigate",
+  "win_conditions": [
+    "Mission-kill the opposing faction ship"
+  ],
+  "loss_conditions": [
+    "Own faction ship mission-killed"
+  ]
 }

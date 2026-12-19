@@ -1,11 +1,22 @@
 {
   "scenario_id": "rescue_01",
-  "title": "Rescue 01 · Tumbling Stranded Vessel",
+  "title": "Rescue 01 \u00b7 Tumbling Stranded Vessel",
   "seed": 1,
-  "enabled_seats": ["helm", "engineering"],
+  "enabled_seats": [
+    "helm",
+    "engineering"
+  ],
   "ship": {
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "dry_mass_kg": 850.0,
     "main_fuel_kg": 85.0,
     "rcs_fuel_kg": 24.0
@@ -14,8 +25,16 @@
     {
       "id": "strander_01",
       "kind": "ship",
-      "position_m": [1400.0, 15.0, 0.0],
-      "velocity_mps": [2.0, -0.35, 0.0],
+      "position_m": [
+        1400.0,
+        15.0,
+        0.0
+      ],
+      "velocity_mps": [
+        2.0,
+        -0.35,
+        0.0
+      ],
       "emission": 1.15
     }
   ],
@@ -26,5 +45,14 @@
     "speed_mps": 0.5,
     "dwell_ticks": 180,
     "deadline_s": 360.0
-  }
+  },
+  "briefing": "Timed SAR intercept: rendezvous with stranded courier Strander 01 and hold station within 50 m before life-support reserves run dry.",
+  "role_hint": "Helm + Ops \u00b7 Burn efficiently, match target drift, and hold steady before 6:00",
+  "win_conditions": [
+    "Hold within 50 m of Strander 01 (< 0.5 m/s) for 3 s before 6:00"
+  ],
+  "loss_conditions": [
+    "Rescue deadline expires (6:00)",
+    "Ship disabled"
+  ]
 }

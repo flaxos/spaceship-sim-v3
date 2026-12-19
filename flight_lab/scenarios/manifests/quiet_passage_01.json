@@ -14,14 +14,26 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_annex",
       "kind": "beacon",
-      "position_m": [-220, 140, 36],
+      "position_m": [
+        -220,
+        140,
+        36
+      ],
       "emission": 1.2
     }
   ],
@@ -30,5 +42,13 @@
     "sprint": 56,
     "watch": "dedicated",
     "target_id": "ceres_annex"
-  }
+  },
+  "briefing": "Quiet Passage: transit Ceres Annex under strict EM/IR stealth rules, logging any active LIDAR exceptions through Engineering and Command.",
+  "role_hint": "Tactical + Command \u00b7 Keep emissions dark or file formal exception endorsements",
+  "win_conditions": [
+    "Complete stealth transit with compliant or endorsed signature log"
+  ],
+  "loss_conditions": [
+    "Unendorsed stealth contract breach or ship disabled"
+  ]
 }

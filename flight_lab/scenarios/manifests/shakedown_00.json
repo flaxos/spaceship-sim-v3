@@ -1,60 +1,136 @@
 {
   "scenario_id": "shakedown_00",
-  "title": "Mission 0 · Ship Shakedown (Ceres Drydock Ring-04)",
+  "title": "Mission 0 \u00b7 Ship Shakedown (Ceres Drydock Ring-04)",
   "seed": 0,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops"
+  ],
   "ship": {
     "id": "ssv_shakedown",
     "hull_id": "corvette_escort",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "main_fuel_kg": 220.0,
     "rcs_fuel_kg": 60.0,
     "unlimited_rcs": true
   },
   "berth": {
     "id": "drydock_collar_02",
-    "position_m": [-220.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      -220.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "drydock_collar_02",
       "kind": "berth",
-      "position_m": [-220.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        -220.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "nav_buoy_alpha",
       "kind": "beacon",
-      "position_m": [1800.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        1800.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.5
     },
     {
       "id": "buoy_beta",
       "kind": "beacon",
-      "position_m": [4200.0, 320.0, 380.0],
-      "velocity_mps": [0.0, 6.0, 0.0],
+      "position_m": [
+        4200.0,
+        320.0,
+        380.0
+      ],
+      "velocity_mps": [
+        0.0,
+        6.0,
+        0.0
+      ],
       "emission": 1.4
     },
     {
       "id": "tug_12",
       "kind": "ship",
-      "position_m": [2400.0, -480.0, -240.0],
-      "velocity_mps": [-2.5, 5.0, 0.0],
+      "position_m": [
+        2400.0,
+        -480.0,
+        -240.0
+      ],
+      "velocity_mps": [
+        -2.5,
+        5.0,
+        0.0
+      ],
       "emission": 1.8
     },
     {
       "id": "drift_03",
       "kind": "salvage",
-      "position_m": [1500.0, 520.0, 120.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        1500.0,
+        520.0,
+        120.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 0.25
     }
   ],
@@ -63,5 +139,13 @@
     "target_id": "nav_buoy_alpha",
     "berth_id": "drydock_collar_02",
     "gate_count": 12
-  }
+  },
+  "briefing": "Mission 0 Ship Shakedown: progressive 12-gate commissioning flight covering thrust, RCS, flip-and-burn braking, navball, and station docking.",
+  "role_hint": "Cadet Training \u00b7 Follow spotlight prompts; unlimited RCS enabled for safe practice",
+  "win_conditions": [
+    "Complete all 12 Ship Shakedown certification gates"
+  ],
+  "loss_conditions": [
+    "No failure state in shakedown \u00b7 Retry or skip any gate freely"
+  ]
 }

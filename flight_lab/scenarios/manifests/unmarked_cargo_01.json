@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 63,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "The Unmarked Cargo: inspect restricted EM, Nuclear, and Isolation payloads under lawful custody referral and per-watch session consent rules.",
+  "role_hint": "Command + Tactical \u00b7 Enforce conventional default and explicit custody referral",
+  "win_conditions": [
+    "Process unmarked restricted payloads under lawful custody and consent"
+  ],
+  "loss_conditions": [
+    "Unlawful restricted payload release or consent violation"
+  ]
 }

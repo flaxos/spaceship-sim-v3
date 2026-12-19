@@ -223,6 +223,8 @@ class FlightServer:
     def _build_static_meta(self):
         current = self.flight.snapshot()
         scenario_meta = {k: copy.deepcopy(current[k]) for k in V3_STATIC_SCENARIO_KEYS if k in current}
+        if hasattr(self.flight, "mission_brief") and "mission_brief" not in scenario_meta:
+            scenario_meta["mission_brief"] = copy.deepcopy(self.flight.mission_brief())
         ships_meta = {}
         if hasattr(self.flight, "ships"):
             for sid in self.flight.ships:
@@ -461,6 +463,8 @@ class FlightServer:
                 base_snap = queued.full_snap
                 break
         wire_target = strip_static_snapshot(view, self.static_meta)
+        if "mission_status" not in wire_target and hasattr(self.flight, "mission_status_for"):
+            wire_target["mission_status"] = self.flight.mission_status_for(wire_target.get("ship_id"))
         wire_target["v"] = self.version
         key_rec = make_v3_keyframe(wire_target)
         key_raw_len = len(json.dumps(key_rec, allow_nan=False, separators=(",", ":")).encode("utf-8")) + 1

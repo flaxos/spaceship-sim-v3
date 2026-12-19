@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Spaceship Sim V3 — Ship API Gateway",
+    "title": "Spaceship Sim V3 \u2014 Ship API Gateway",
     "version": "1.2.0",
-    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth, atomic seat handoffs, FireControlLock/ripple-salvo/saturation-PDC telemetry, salvage job/receipt custody, post-sortie debrief summaries, and strict per-ship Fog-of-War isolation (ADR-047 / ADR-055 / Sprints 73–78)."
+    "description": "Decoupled, zero-dependency HTTP/REST gateway bridging multi-client Web Cockpits, ShipOS terminals, custom MFD wallboards, and hardware panels onto FlightServer over loopback Wire v=3 with capability-scoped auth, atomic seat handoffs, FireControlLock/ripple-salvo/saturation-PDC telemetry, salvage job/receipt custody, post-sortie debrief summaries, and strict per-ship Fog-of-War isolation (ADR-047 / ADR-055 / Sprints 73\u201378)."
   },
   "servers": [
     {
@@ -22,223 +22,729 @@
     "schemas": {
       "Error": {
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "properties": {
-          "error": { "type": "string" },
-          "required": { "type": "string" }
+          "error": {
+            "type": "string"
+          },
+          "required": {
+            "type": "string"
+          }
         }
       },
       "HealthResponse": {
         "type": "object",
-        "required": ["ok", "gateway_version", "sim_connected", "scenario", "wire_version", "ships_count", "ws_clients"],
+        "required": [
+          "ok",
+          "gateway_version",
+          "sim_connected",
+          "scenario",
+          "wire_version",
+          "ships_count",
+          "ws_clients"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "gateway_version": { "type": "string" },
-          "sim_connected": { "type": "boolean" },
-          "scenario": { "type": "string" },
-          "wire_version": { "type": "integer" },
-          "ships_count": { "type": "integer" },
-          "ws_clients": { "type": "integer" }
+          "ok": {
+            "type": "boolean"
+          },
+          "gateway_version": {
+            "type": "string"
+          },
+          "sim_connected": {
+            "type": "boolean"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "wire_version": {
+            "type": "integer"
+          },
+          "ships_count": {
+            "type": "integer"
+          },
+          "ws_clients": {
+            "type": "integer"
+          }
         }
       },
       "Principal": {
         "type": "object",
-        "required": ["principal_id", "label", "ships", "scopes", "rate_limit_hz", "revoked"],
+        "required": [
+          "principal_id",
+          "label",
+          "ships",
+          "scopes",
+          "rate_limit_hz",
+          "revoked"
+        ],
         "properties": {
-          "principal_id": { "type": "string" },
-          "label": { "type": "string" },
-          "ships": { "type": "array", "items": { "type": "string" } },
+          "principal_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "ships": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "scopes": {
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["observer", "shipos:exec", "seat:helm", "seat:engineering", "seat:ops", "seat:command", "seat:tactical", "seat:cut", "hardware", "admin"]
+              "enum": [
+                "observer",
+                "shipos:exec",
+                "seat:helm",
+                "seat:engineering",
+                "seat:ops",
+                "seat:command",
+                "seat:tactical",
+                "seat:cut",
+                "hardware",
+                "admin"
+              ]
             }
           },
-          "rate_limit_hz": { "type": "number" },
-          "created_at": { "type": "number" },
-          "expires_at": { "type": ["number", "null"] },
-          "revoked": { "type": "boolean" }
+          "rate_limit_hz": {
+            "type": "number"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "expires_at": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "revoked": {
+            "type": "boolean"
+          }
         }
       },
       "PairCreateRequest": {
         "type": "object",
         "properties": {
-          "label": { "type": "string" },
-          "ships": { "type": "array", "items": { "type": "string" } },
-          "scopes": { "type": "array", "items": { "type": "string" } },
-          "station": { "type": "string", "enum": ["", "term", "engineering", "ops", "helm", "command", "tactical", "studio"] },
-          "rate_limit_hz": { "type": "number", "minimum": 1, "maximum": 30 },
-          "ttl_s": { "type": "number", "minimum": 15, "maximum": 3600 }
+          "label": {
+            "type": "string"
+          },
+          "ships": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "station": {
+            "type": "string",
+            "enum": [
+              "",
+              "term",
+              "engineering",
+              "ops",
+              "helm",
+              "command",
+              "tactical",
+              "studio"
+            ]
+          },
+          "rate_limit_hz": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "ttl_s": {
+            "type": "number",
+            "minimum": 15,
+            "maximum": 3600
+          }
         }
       },
       "PairCreateResponse": {
         "type": "object",
-        "required": ["pin", "expires_in_s", "ships", "scopes", "pair_url", "qr_svg"],
+        "required": [
+          "pin",
+          "expires_in_s",
+          "ships",
+          "scopes",
+          "pair_url",
+          "qr_svg"
+        ],
         "properties": {
-          "pin": { "type": "string", "pattern": "^[0-9]{6}$" },
-          "expires_in_s": { "type": "number" },
-          "ships": { "type": "array", "items": { "type": "string" } },
-          "scopes": { "type": "array", "items": { "type": "string" } },
-          "rate_limit_hz": { "type": "number" },
-          "pair_url": { "type": "string" },
-          "qr_svg": { "type": "string" }
+          "pin": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$"
+          },
+          "expires_in_s": {
+            "type": "number"
+          },
+          "ships": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rate_limit_hz": {
+            "type": "number"
+          },
+          "pair_url": {
+            "type": "string"
+          },
+          "qr_svg": {
+            "type": "string"
+          }
         }
       },
       "PairClaimRequest": {
         "type": "object",
-        "required": ["pin"],
+        "required": [
+          "pin"
+        ],
         "properties": {
-          "pin": { "type": "string" }
+          "pin": {
+            "type": "string"
+          }
         }
       },
       "CommandResult": {
         "type": "object",
-        "required": ["ok", "ack"],
+        "required": [
+          "ok",
+          "ack"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "ack": { "type": "object" },
-          "reply": { "type": ["object", "null"] }
+          "ok": {
+            "type": "boolean"
+          },
+          "ack": {
+            "type": "object"
+          },
+          "reply": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
         }
       },
       "CicPin": {
         "type": "object",
-        "required": ["id", "kind", "label", "seat", "tick", "position_m"],
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "seat",
+          "tick",
+          "position_m"
+        ],
         "properties": {
-          "id": { "type": "string", "description": "Unique pin identifier (e.g. pin_1)" },
-          "kind": { "type": "string", "enum": ["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"] },
-          "label": { "type": "string", "maxLength": 24 },
-          "seat": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] },
-          "tick": { "type": "integer" },
-          "target_id": { "type": ["string", "null"] },
-          "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          "id": {
+            "type": "string",
+            "description": "Unique pin identifier (e.g. pin_1)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "THREAT",
+              "WAYPOINT",
+              "BRAKE",
+              "RENDEZVOUS"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "seat": {
+            "type": "string",
+            "enum": [
+              "helm",
+              "engineering",
+              "ops",
+              "command",
+              "tactical"
+            ]
+          },
+          "tick": {
+            "type": "integer"
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position_m": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
         }
       },
       "CicPinAction": {
         "type": "object",
-        "required": ["type", "action"],
+        "required": [
+          "type",
+          "action"
+        ],
         "properties": {
-          "type": { "const": "cic_pin" },
-          "action": { "type": "string", "enum": ["add", "remove", "clear"] },
-          "pin_id": { "type": "string" },
-          "kind": { "type": "string", "enum": ["THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS"] },
-          "label": { "type": "string", "maxLength": 24 },
-          "target_id": { "type": "string" },
-          "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          "type": {
+            "const": "cic_pin"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "remove",
+              "clear"
+            ]
+          },
+          "pin_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "THREAT",
+              "WAYPOINT",
+              "BRAKE",
+              "RENDEZVOUS"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "position_m": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
         }
       },
       "NavGuidance": {
         "type": "object",
         "description": "Authoritative Python flip-and-burn braking envelope and CPA threat predictions (ADR-050)",
         "properties": {
-          "brake_state": { "type": "string", "enum": ["DOCKED", "NO_BRAKE", "STATIONARY", "CUT_READY", "BRAKING", "OVERSHOOT", "BURN_NOW", "FLIP_NOW", "OPENING", "COAST"] },
-          "brake_capable": { "type": "boolean" },
-          "a_max_mps2": { "type": "number" },
-          "prograde_err_deg": { "type": "number" },
-          "retro_err_deg": { "type": "number" },
-          "flying_aft": { "type": "boolean" },
-          "retro_locked": { "type": "boolean" },
-          "t_flip_s": { "type": "number" },
-          "d_stop_m": { "type": ["number", "null"] },
-          "brake_margin_m": { "type": ["number", "null"] },
-          "stop_point_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
-          "cpa_threats": { "type": "array", "items": { "type": "object" } }
+          "brake_state": {
+            "type": "string",
+            "enum": [
+              "DOCKED",
+              "NO_BRAKE",
+              "STATIONARY",
+              "CUT_READY",
+              "BRAKING",
+              "OVERSHOOT",
+              "BURN_NOW",
+              "FLIP_NOW",
+              "OPENING",
+              "COAST"
+            ]
+          },
+          "brake_capable": {
+            "type": "boolean"
+          },
+          "a_max_mps2": {
+            "type": "number"
+          },
+          "prograde_err_deg": {
+            "type": "number"
+          },
+          "retro_err_deg": {
+            "type": "number"
+          },
+          "flying_aft": {
+            "type": "boolean"
+          },
+          "retro_locked": {
+            "type": "boolean"
+          },
+          "t_flip_s": {
+            "type": "number"
+          },
+          "d_stop_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "brake_margin_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stop_point_m": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "cpa_threats": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
         }
       },
       "BridgeArchitectureState": {
         "type": "object",
         "description": "Three-class bridge, battle-short shutter, panoramic synthetic camera wall & optics_cam telemetry (ADR-054)",
         "properties": {
-          "bridge_class": { "type": "string", "enum": ["SMALL_CANOPY", "MEDIUM_DECK", "LARGE_CIC"] },
-          "bridge_shutter_closed": { "type": "boolean" },
-          "cam_wall_mode": { "type": "string", "enum": ["FWD_OPTICAL", "AFT_RETRO", "DOCK_CAM", "SYNTHETIC_WIRE"] },
-          "optics_status": { "type": "string", "enum": ["NOMINAL", "DEGRADED", "OFFLINE", "DESTROYED"] }
+          "bridge_class": {
+            "type": "string",
+            "enum": [
+              "SMALL_CANOPY",
+              "MEDIUM_DECK",
+              "LARGE_CIC"
+            ]
+          },
+          "bridge_shutter_closed": {
+            "type": "boolean"
+          },
+          "cam_wall_mode": {
+            "type": "string",
+            "enum": [
+              "FWD_OPTICAL",
+              "AFT_RETRO",
+              "DOCK_CAM",
+              "SYNTHETIC_WIRE"
+            ]
+          },
+          "optics_status": {
+            "type": "string",
+            "enum": [
+              "NOMINAL",
+              "DEGRADED",
+              "OFFLINE",
+              "DESTROYED"
+            ]
+          }
         }
       },
       "ShakedownState": {
         "type": "object",
         "description": "Mission 0 Ship Shakedown certification telemetry & progressive HUD tier (ADR-052 / ADR-053)",
         "properties": {
-          "active": { "type": "boolean" },
-          "mode": { "type": "string", "enum": ["CADET", "EXPERIENCED", "OFF"] },
-          "hud_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
-          "gate_id": { "type": "string" },
-          "gate_title": { "type": "string" },
-          "gates_passed": { "type": "integer" },
-          "gates_total": { "type": "integer" },
-          "certified": { "type": "boolean" }
+          "active": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "CADET",
+              "EXPERIENCED",
+              "OFF"
+            ]
+          },
+          "hud_tier": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "gate_id": {
+            "type": "string"
+          },
+          "gate_title": {
+            "type": "string"
+          },
+          "gates_passed": {
+            "type": "integer"
+          },
+          "gates_total": {
+            "type": "integer"
+          },
+          "certified": {
+            "type": "boolean"
+          }
         }
       },
       "FireControlLock": {
         "type": "object",
         "description": "Authoritative fire-control target lock state, acquisition progress, queued ripple count, and CM/ECM break reason (Sprint 75)",
         "properties": {
-          "state": { "type": "string", "enum": ["IDLE", "ACQUIRING", "LOCKED", "BROKEN"] },
-          "target_id": { "type": ["string", "null"] },
-          "progress": { "type": "number", "minimum": 0, "maximum": 1 },
-          "queued_count": { "type": "integer", "minimum": 0 },
-          "break_reason": { "type": ["string", "null"] }
+          "state": {
+            "type": "string",
+            "enum": [
+              "IDLE",
+              "ACQUIRING",
+              "LOCKED",
+              "BROKEN"
+            ]
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "queued_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "break_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       },
       "IncomingThreat": {
         "type": "object",
         "description": "Live incoming missile/torpedo threat tracked by ship sensors and PDC engagement logic (Sprint 75)",
         "properties": {
-          "id": { "type": "string" },
-          "kind": { "type": "string", "enum": ["torpedo", "missile", "rocket", "salvo"] },
-          "range_m": { "type": "number" },
-          "tti_s": { "type": ["number", "null"] },
-          "bearing_deg": { "type": "number" },
-          "pdc_state": { "type": "string" },
-          "pdc_hp": { "type": "integer", "minimum": 1 },
-          "pdc_prob": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "torpedo",
+              "missile",
+              "rocket",
+              "salvo"
+            ]
+          },
+          "range_m": {
+            "type": "number"
+          },
+          "tti_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "bearing_deg": {
+            "type": "number"
+          },
+          "pdc_state": {
+            "type": "string"
+          },
+          "pdc_hp": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pdc_prob": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          }
         }
       },
       "PdcTurretStatus": {
         "type": "object",
         "description": "Per-turret 40mm rotary PDC mount status and arc clearance",
         "properties": {
-          "id": { "type": "string" },
-          "arc": { "type": "string" },
-          "status": { "type": "string" },
-          "tracking": { "type": ["string", "null"] }
+          "id": {
+            "type": "string"
+          },
+          "arc": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tracking": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       },
       "SalvageJob": {
         "type": "object",
         "description": "Active single-job salvage contract metadata, grapple/tow custody, and destination collar (Sprint 73)",
         "properties": {
-          "job_id": { "type": "string" },
-          "status": { "type": "string", "enum": ["AVAILABLE", "ACCEPTED", "TOWING", "DELIVERED", "COMPLETED"] },
-          "target_id": { "type": "string" },
-          "cargo_label": { "type": "string" },
-          "dest_berth": { "type": "string" },
-          "reward_credits": { "type": "integer" }
+          "job_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "AVAILABLE",
+              "ACCEPTED",
+              "TOWING",
+              "DELIVERED",
+              "COMPLETED"
+            ]
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "cargo_label": {
+            "type": "string"
+          },
+          "dest_berth": {
+            "type": "string"
+          },
+          "reward_credits": {
+            "type": "integer"
+          }
         }
       },
       "SalvageReceipt": {
         "type": "object",
         "description": "Single-issue verified custody handover receipt persisted across cold save/reload (Sprint 73)",
         "properties": {
-          "receipt_id": { "type": "string" },
-          "job_id": { "type": "string" },
-          "berth_id": { "type": "string" },
-          "payout_credits": { "type": "integer" },
-          "tick": { "type": "integer" }
+          "receipt_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "berth_id": {
+            "type": "string"
+          },
+          "payout_credits": {
+            "type": "integer"
+          },
+          "tick": {
+            "type": "integer"
+          }
         }
       },
       "MissionDebrief": {
         "type": "object",
         "description": "Post-sortie telemetry summary projected in summary section when finished=true (Sprint 78)",
         "properties": {
-          "outcome": { "type": "string" },
-          "finish_tick": { "type": "integer" },
-          "sim_time_s": { "type": "number" },
-          "main_fuel_remaining_kg": { "type": "number" },
-          "rcs_fuel_remaining_kg": { "type": "number" },
-          "drive_temp_k": { "type": "number" },
-          "crew_changes": { "type": "array", "items": { "type": "object" } },
-          "tactical": { "type": "object" }
+          "outcome": {
+            "type": "string"
+          },
+          "finish_tick": {
+            "type": "integer"
+          },
+          "sim_time_s": {
+            "type": "number"
+          },
+          "main_fuel_remaining_kg": {
+            "type": "number"
+          },
+          "rcs_fuel_remaining_kg": {
+            "type": "number"
+          },
+          "drive_temp_k": {
+            "type": "number"
+          },
+          "crew_changes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tactical": {
+            "type": "object"
+          }
+        }
+      },
+      "MissionBrief": {
+        "type": "object",
+        "description": "Static scenario mission brief delivered once in Wire v=3 hello static_meta (PU-18 / ADR-092).",
+        "properties": {
+          "mission_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "objective_kind": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "role_hint": {
+            "type": "string"
+          },
+          "win_conditions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "loss_conditions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "victory_mode": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          },
+          "key_landmarks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "MissionStatus": {
+        "type": "object",
+        "description": "Compact live mission objective progress and overall ship situation digest (PU-18 / ADR-092).",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "sit": {
+            "type": "string"
+          },
+          "warn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dl_s": {
+            "type": "integer"
+          },
+          "chk": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
         }
       }
     }
@@ -250,7 +756,13 @@
         "responses": {
           "200": {
             "description": "Gateway health payload",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -258,147 +770,435 @@
     "/api/v1/openapi.json": {
       "get": {
         "summary": "Retrieve OpenAPI 3.1.0 REST specification",
-        "responses": { "200": { "description": "OpenAPI JSON schema" } }
+        "responses": {
+          "200": {
+            "description": "OpenAPI JSON schema"
+          }
+        }
       }
     },
     "/api/v1/asyncapi.json": {
       "get": {
         "summary": "Retrieve AsyncAPI 3.0.0 WebSocket specification",
-        "responses": { "200": { "description": "AsyncAPI JSON schema" } }
+        "responses": {
+          "200": {
+            "description": "AsyncAPI JSON schema"
+          }
+        }
       }
     },
     "/api/v1/theme/tokens.json": {
       "get": {
         "summary": "Retrieve shared Expanse Tactile Glass design tokens (ADR-044)",
-        "responses": { "200": { "description": "Synchronized palette & typography tokens" } }
+        "responses": {
+          "200": {
+            "description": "Synchronized palette & typography tokens"
+          }
+        }
       }
     },
     "/api/v1/me": {
       "get": {
         "summary": "Inspect authenticated principal capabilities",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
-          "200": { "description": "Principal record", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Principal" } } } },
-          "401": { "description": "Unauthorized" }
+          "200": {
+            "description": "Principal record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Principal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
         }
       }
     },
     "/api/v1/pair/create": {
       "post": {
         "summary": "Generate a one-time 6-digit PIN and scannable SVG QR pairing code (admin only)",
-        "security": [{ "bearerAuth": [] }],
-        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PairCreateRequest" } } } },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairCreateRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Created pairing PIN and QR SVG", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PairCreateResponse" } } } },
-          "403": { "description": "Admin scope required" }
+          "200": {
+            "description": "Created pairing PIN and QR SVG",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairCreateResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin scope required"
+          }
         }
       }
     },
     "/api/v1/pair/claim": {
       "post": {
         "summary": "Exchange a one-time 6-digit pairing PIN for a capability-scoped bearer token",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PairClaimRequest" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairClaimRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Issued bearer token and capabilities" },
-          "401": { "description": "Invalid, consumed, or expired PIN" }
+          "200": {
+            "description": "Issued bearer token and capabilities"
+          },
+          "401": {
+            "description": "Invalid, consumed, or expired PIN"
+          }
         }
       }
     },
     "/api/v1/tokens": {
       "get": {
         "summary": "List issued principals (admin only)",
-        "security": [{ "bearerAuth": [] }],
-        "responses": { "200": { "description": "Principal list" }, "403": { "description": "Forbidden" } }
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Principal list"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     },
     "/api/v1/tokens/revoke": {
       "post": {
         "summary": "Revoke a principal token and drop its control/WS sessions immediately (admin only)",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["principal_id"], "properties": { "principal_id": { "type": "string" } } } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
         },
-        "responses": { "200": { "description": "Revoked" }, "403": { "description": "Forbidden" } }
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     },
     "/api/v1/ships": {
       "get": {
         "summary": "List ships authorized for the calling token (Fog-of-War isolated)",
-        "security": [{ "bearerAuth": [] }],
-        "responses": { "200": { "description": "Authorized ships metadata" }, "401": { "description": "Unauthorized" } }
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized ships metadata"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/snapshot": {
       "get": {
         "summary": "Read full or section-filtered FoW snapshot for an authorized ship",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "sections", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Comma-separated section names" }
+        "security": [
+          {
+            "bearerAuth": []
+          }
         ],
-        "responses": { "200": { "description": "Authoritative ship snapshot" }, "403": { "description": "Ship not authorized" }, "404": { "description": "Unknown ship" } }
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated section names"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative ship snapshot"
+          },
+          "403": {
+            "description": "Ship not authorized"
+          },
+          "404": {
+            "description": "Unknown ship"
+          }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/sections/{section}": {
       "get": {
         "summary": "Read one typed telemetry section for an authorized ship",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "section",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "tactical", "full"]
+              "enum": [
+                "summary",
+                "propulsion",
+                "power",
+                "thermal",
+                "compartments",
+                "tracks",
+                "subsystems",
+                "alerts",
+                "shipos",
+                "navigation",
+                "weapons",
+                "command",
+                "tactical",
+                "full"
+              ]
             }
           }
         ],
-        "responses": { "200": { "description": "Section slice" }, "403": { "description": "Forbidden ship" }, "404": { "description": "Unknown section" } }
+        "responses": {
+          "200": {
+            "description": "Section slice"
+          },
+          "403": {
+            "description": "Forbidden ship"
+          },
+          "404": {
+            "description": "Unknown section"
+          }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/crew": {
       "get": {
         "summary": "List connected gateway crew consoles and native cockpit sessions for this ship, seat owners, pending handoff_offers, epoch, and disconnect grace timers",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Live ship crew roster & handoff offers" }, "403": { "description": "Forbidden ship" } }
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live ship crew roster & handoff offers"
+          },
+          "403": {
+            "description": "Forbidden ship"
+          }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/seats/{seat}/claim": {
       "post": {
         "summary": "Claim a ship station seat under FlightServer single-owner arbitration",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "helm",
+                "engineering",
+                "ops",
+                "command",
+                "tactical"
+              ]
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Authoritative seat claim ack", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandResult" } } } },
-          "403": { "description": "Missing seat:<seat> scope or forbidden ship" }
+          "200": {
+            "description": "Authoritative seat claim ack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing seat:<seat> scope or forbidden ship"
+          }
         }
       }
     },
     "/api/v1/ships/{ship_id}/seats/{seat}/release": {
       "post": {
         "summary": "Release a held ship station seat",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+        "security": [
+          {
+            "bearerAuth": []
+          }
         ],
-        "responses": { "200": { "description": "Authoritative release ack" }, "403": { "description": "Forbidden" } }
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "helm",
+                "engineering",
+                "ops",
+                "command",
+                "tactical"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative release ack"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     },
     "/api/v1/ships/{ship_id}/seats/{seat}/handoff": {
       "post": {
         "summary": "Offer a zero-gap atomic seat handoff to an authorized crew principal or live native session",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "helm",
+                "engineering",
+                "ops",
+                "command",
+                "tactical"
+              ]
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -407,47 +1207,103 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "to_principal_id": { "type": "string" },
-                  "to_session": { "type": "string" }
+                  "to_principal_id": {
+                    "type": "string"
+                  },
+                  "to_session": {
+                    "type": "string"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Authoritative handoff_offer ack" },
-          "403": { "description": "Caller or target lacks required seat scope or ship access" },
-          "503": { "description": "Simulation backend offline" }
+          "200": {
+            "description": "Authoritative handoff_offer ack"
+          },
+          "403": {
+            "description": "Caller or target lacks required seat scope or ship access"
+          },
+          "503": {
+            "description": "Simulation backend offline"
+          }
         }
       }
     },
     "/api/v1/ships/{ship_id}/seats/{seat}/handoff/accept": {
       "post": {
         "summary": "Accept an active atomic seat handoff offer (1-tick transfer; Helm handoff automatically cuts drive and aborts assist)",
-        "security": [{ "bearerAuth": [] }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
-          { "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "seat", "in": "path", "required": true, "schema": { "type": "string", "enum": ["helm", "engineering", "ops", "command", "tactical"] } }
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "seat",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "helm",
+                "engineering",
+                "ops",
+                "command",
+                "tactical"
+              ]
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Authoritative handoff_accept ack" },
-          "403": { "description": "Missing seat:<seat> scope" },
-          "503": { "description": "Simulation backend offline" }
+          "200": {
+            "description": "Authoritative handoff_accept ack"
+          },
+          "403": {
+            "description": "Missing seat:<seat> scope"
+          },
+          "503": {
+            "description": "Simulation backend offline"
+          }
         }
       }
     },
     "/api/v1/ships/{ship_id}/actions": {
       "post": {
         "summary": "Submit a typed Wire v=3 ship command intention (including tactical, cic_pin, bridge_shutter, cam_wall_mode, ops, engineering, helm; never writes sim state directly)",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["type"],
+                "required": [
+                  "type"
+                ],
                 "properties": {
                   "type": {
                     "type": "string",
@@ -459,53 +1315,164 @@
           }
         },
         "responses": {
-          "200": { "description": "FlightServer ack and optional event reply", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandResult" } } } },
-          "403": { "description": "Forbidden scope or ship" }
+          "200": {
+            "description": "FlightServer ack and optional event reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden scope or ship"
+          }
         }
       }
     },
     "/api/v1/ships/{ship_id}/shipos": {
       "post": {
         "summary": "Execute a ShipOS command line over the principal's FlightServer session",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["line"], "properties": { "line": { "type": "string", "maxLength": 256 } } } } }
-        },
-        "responses": { "200": { "description": "ShipOS ack + shipos_reply" }, "403": { "description": "Forbidden scope" } }
-      }
-    },
-    "/api/v1/ships/{ship_id}/phrase_draft": {
-      "post": {
-        "summary": "Compile an advisory ShipOS phrase or Antigravity SDK draft plan without mutating ship state",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["line"], "properties": { "line": { "type": "string" } } } } }
-        },
-        "responses": { "200": { "description": "Draft submission ack" }, "403": { "description": "Forbidden" } }
-      }
-    },
-    "/api/v1/ships/{ship_id}/phrase_confirm": {
-      "post": {
-        "summary": "Explicitly confirm or cancel an active ShipOS/SDK draft plan",
-        "security": [{ "bearerAuth": [] }],
-        "parameters": [{ "name": "ship_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["draft_id", "accept"],
-                "properties": { "draft_id": { "type": "integer", "minimum": 1 }, "accept": { "type": "boolean" } }
+                "required": [
+                  "line"
+                ],
+                "properties": {
+                  "line": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
               }
             }
           }
         },
-        "responses": { "200": { "description": "Confirm/cancel ack" }, "403": { "description": "Forbidden" } }
+        "responses": {
+          "200": {
+            "description": "ShipOS ack + shipos_reply"
+          },
+          "403": {
+            "description": "Forbidden scope"
+          }
+        }
+      }
+    },
+    "/api/v1/ships/{ship_id}/phrase_draft": {
+      "post": {
+        "summary": "Compile an advisory ShipOS phrase or Antigravity SDK draft plan without mutating ship state",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "line"
+                ],
+                "properties": {
+                  "line": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Draft submission ack"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/ships/{ship_id}/phrase_confirm": {
+      "post": {
+        "summary": "Explicitly confirm or cancel an active ShipOS/SDK draft plan",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ship_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "draft_id",
+                  "accept"
+                ],
+                "properties": {
+                  "draft_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "accept": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Confirm/cancel ack"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     }
   }

@@ -101,6 +101,8 @@ var _selected_target_id := ""
 var _last_shakedown_target_id := ""
 var _last_shipos_line := ""
 var _freelook_dragging := false
+var _mission_card_open := false
+var _camera_toast_until_us := 0
 
 
 func _ready() -> void:
@@ -437,6 +439,11 @@ func _ready() -> void:
 			OS.shell_open("%s/universe#%s" % [_pu_client.server_url, frag])
 		)
 		op.return_to_menu_requested.connect(_exit_persistent_to_menu)
+		if op.has_signal("ship_switch_requested"):
+			op.ship_switch_requested.connect(func(new_sid: String) -> void:
+				if _pu_client != null and _in_persistent_mode():
+					_pu_client.switch_ship(new_sid)
+			)
 		if op.has_signal("fly_bridge_requested"):
 			op.fly_bridge_requested.connect(func() -> void:
 				if _in_persistent_mode():
@@ -505,7 +512,7 @@ func _ready() -> void:
 		["CMD", "cmd", "command_c2"], ["COM", "comms", "comms_hail"], ["LBY", "lobby", "watch_officer"],
 		["SOS", "shipos", "bus_power"], ["HOT", "hotas", "vkb_stick"],
 		["SHTR", "shutter", "bus_power"], ["WALL", "wall", "camera_eye"],
-		["CAM", "cam", "camera_eye"], ["HUD", "hud", "boresight"], ["?", "inspect", "boresight"],
+		["CAM", "cam", "camera_eye"], ["MSN", "mission", "comms_hail"], ["HUD", "hud", "boresight"], ["?", "inspect", "boresight"],
 	]:
 		var btn := Button.new()
 		btn.text = pair[0]
@@ -514,7 +521,7 @@ func _ready() -> void:
 			"eng": "Engineering [F6]", "ops": "Operations [F7]", "cmd": "Command [F12]",
 			"comms": "Communications", "lobby": "Crew lobby", "shipos": "ShipOS terminal [F1]",
 			"hotas": "Stick settings [F8]", "shutter": "Bridge shutters", "wall": "Camera wall",
-			"cam": "Change camera [C]", "hud": "Change display detail [V]", "inspect": "Explain an instrument [?]",
+			"cam": "Change camera [C]", "mission": "Mission briefing & ship situation [Alt+M]", "hud": "Change display detail [V]", "inspect": "Explain an instrument [?]",
 		}.get(pair[1], pair[0])
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_font_size_override("font_size", 10)
@@ -830,6 +837,12 @@ func _process(_delta: float) -> void:
 			var cp_ctrl: Control = _tactical if _station == "tactical" else (_engineering if _station == "engineering" else (_ops if _station == "ops" else _command))
 			if cp_ctrl != null and cp_ctrl.visible:
 				active_comp_rect = cp_ctrl.get_global_rect()
+	var pu_mb := {}
+	var pu_ms := {}
+	if in_pu and _pu_client != null:
+		var pu_pair := _build_pu_mission_overlay()
+		pu_mb = pu_pair["brief"]
+		pu_ms = pu_pair["status"]
 	_view.show_flight(_buffer.display_pose(pose_time), _buffer.latest, {
 		"online": link_online and not _buffer.latest.is_empty(),
 		"stale": _stale,
@@ -854,6 +867,10 @@ func _process(_delta: float) -> void:
 		"activity": _device_activity(),
 		"salvo_count": _combat_hotkeys.salvo_count,
 		"hotkey_flash_slot": _combat_hotkeys.active_flash_slot(now),
+		"mission_card_open": _mission_card_open,
+		"camera_toast_until_us": _camera_toast_until_us,
+		"pu_mission_brief": pu_mb,
+		"pu_mission_status": pu_ms,
 	})
 	if _engineering != null and _engineering.visible and not _buffer.latest.is_empty():
 		_engineering.update_state(_buffer.latest, _link.online and not _stale)
@@ -1176,12 +1193,12 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_C:
-			var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
-			var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
-			_view.camera_mode = cams[cidx]
-			_view.freelook_yaw = 0.0
-			_view.freelook_pitch = 0.0
-			_notify("CAMERA: %s" % cams[cidx], 1_000_000)
+			_cycle_camera_view()
+			return
+		if raw_code == KEY_M and kev.alt_pressed:
+			_mission_card_open = not _mission_card_open
+			_sync_cic_panels()
+			get_viewport().set_input_as_handled()
 			return
 		if raw_code == KEY_Z and kev.alt_pressed and _view != null and _view.synthetic_wall != null:
 			var mag: int = _view.synthetic_wall.cycle_optical_zoom()
@@ -2098,7 +2115,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
 	if in_pu:
-		var pu_keep := ["menu", "cic", "holo", "pip", "hotas", "cam", "hud"]
+		var pu_keep := ["menu", "cic", "holo", "pip", "hotas", "cam", "mission", "hud"]
 		for tag_k in _dock_btns.keys():
 			var db: Button = _dock_btns[tag_k]
 			var want_vis: bool = str(tag_k) in pu_keep
@@ -2114,7 +2131,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 			(_dock_btns["cic"] as Button).text = "NAV"
 			(_dock_btns["cic"] as Button).tooltip_text = "Navigation panels [F11]"
 			dock_changed = true
-		for tag_k in ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "lobby", "shipos", "hotas", "cam", "hud", "inspect"]:
+		for tag_k in ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "lobby", "shipos", "hotas", "cam", "mission", "hud", "inspect"]:
 			if _dock_btns.has(tag_k) and not (_dock_btns[tag_k] as Button).visible:
 				(_dock_btns[tag_k] as Button).visible = true
 				dock_changed = true
@@ -2168,6 +2185,18 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 			active = sh_closed
 		elif tag == "wall":
 			active = (wall_m != "FWD_OPTICAL")
+		elif tag == "mission":
+			active = _mission_card_open
+		elif tag == "cam" and _view != null:
+			var ci: Dictionary = _view.camera_facing_info(_buffer.display_pose(Time.get_ticks_usec()), _buffer.latest)
+			var next_cam_txt := "CAM: %s" % str(ci.get("short", "BRIDGE"))
+			if b.text != next_cam_txt:
+				b.text = next_cam_txt
+				dock_changed = true
+			active = (_view.camera_mode != "HELM_COCKPIT") and not bool(ci.get("is_rear_facing", false))
+			if bool(ci.get("is_rear_facing", false)):
+				b.add_theme_color_override("font_color", Color("ff6b5c"))
+				continue
 		elif tag == "inspect" and _instrument_inspector != null:
 			active = _instrument_inspector.active
 		var bcol := Color("62f5a8") if active else (Color("fd826b") if (tag == "wall" and opt_st in ["OFFLINE", "DESTROYED"]) else (Color("ffb275") if ((tag == "comms" and hail_waiting) or (tag == "wall" and opt_st == "DEGRADED")) else Color("a0a9bc")))
@@ -2247,11 +2276,10 @@ func _handle_dock_action(tag: String) -> void:
 		"wall":
 			_cycle_cam_wall_mode()
 		"cam":
-			if _view != null:
-				var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
-				var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
-				_view.camera_mode = cams[cidx]
-				_notify("CAMERA: %s" % cams[cidx], 1_000_000)
+			_cycle_camera_view()
+		"mission":
+			_mission_card_open = not _mission_card_open
+			_sync_cic_panels()
 		"hud":
 			if _view != null and _view.instruments != null:
 				var modes := ["TACTICAL", "FULL", "MINIMAL"] if str(_buffer.latest.get("fixture", "")) in ["tutorial_01", "shakedown_00"] else ["FULL", "TACTICAL", "MINIMAL"]
@@ -2293,7 +2321,74 @@ func _cycle_cam_wall_mode() -> void:
 	var idx: int = (order.find(cur) + 1) % order.size()
 	var next_m: String = order[idx]
 	_send("engineering", {"action": "cam_wall_mode", "params": {"mode": next_m}}, _key_id)
-	_notify("CAM WALL: %s" % next_m.replace("_", " "), 1_400_000)
+	_camera_toast_until_us = Time.get_ticks_usec() + 2_500_000
+	_notify("CAM WALL: %s" % next_m.replace("_", " "), 1_800_000)
+
+
+func _cycle_camera_view() -> void:
+	if _view == null:
+		return
+	var cams := ["HELM_COCKPIT", "CONSOLE_LOOK", "ORBIT_EXTERIOR", "TARGET_TRACK"]
+	var cidx := (cams.find(_view.camera_mode) + 1) % cams.size()
+	_view.camera_mode = cams[cidx]
+	_view.freelook_yaw = 0.0
+	_view.freelook_pitch = 0.0
+	_camera_toast_until_us = Time.get_ticks_usec() + 2_500_000
+	var ci: Dictionary = _view.camera_facing_info(_buffer.display_pose(Time.get_ticks_usec()), _buffer.latest)
+	_notify("CAMERA · %s" % str(ci.get("label", cams[cidx])), 1_800_000)
+	_sync_cic_panels()
+
+
+func _build_pu_mission_overlay() -> Dictionary:
+	var raw: Dictionary = _pu_client.latest_raw_state if _pu_client != null else {}
+	var sid := str(raw.get("ship_id", _pu_client.ship_id if _pu_client != null else "hesper_01"))
+	var plan_v: Variant = raw.get("active_plan")
+	var plan: Dictionary = plan_v if plan_v is Dictionary else {}
+	var fid := str(raw.get("fidelity", _buffer.latest.get("dock_state", "ACTIVE"))).to_upper()
+	var dst_st := str(plan.get("destination_station_id", ""))
+	var dst_berth := str(plan.get("destination_berth_id", ""))
+	var phase := str(plan.get("phase", "")).to_upper()
+	var fuel_kg := float(_buffer.latest.get("main_fuel_kg", 0.0))
+	var fuel_cap := maxf(1.0, float(_buffer.latest.get("main_fuel_cap_kg", 100.0)))
+	var temp_k := float(_buffer.latest.get("drive_temp_k", 300.0))
+	var warns: Array = []
+	if fuel_kg / fuel_cap < 0.25:
+		warns.append("LOW_FUEL")
+	if temp_k >= float(_buffer.latest.get("t_warn_k", 1100.0)):
+		warns.append("HIGH_TEMP")
+	var active_ctr := {}
+	if _pu_client != null:
+		for ct in _pu_client.latest_contracts:
+			if ct is Dictionary and str(ct.get("assigned_ship_id", "")) == sid and str(ct.get("status", "")).to_upper() in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]:
+				active_ctr = ct
+				break
+	var step := "Free Flight · Open Orbital Map [M] to plot a route"
+	var wins: Array = ["Use [M] Orbital Map to plan transfers, accept contracts, and dock"]
+	if not active_ctr.is_empty():
+		var c_dst := ReadoutLabels.text(str(active_ctr.get("destination_station_id", "")))
+		var c_comm := ReadoutLabels.text(str(active_ctr.get("commodity_id", "cargo")))
+		step = "Contract: Deliver %s to %s" % [c_comm, c_dst]
+		wins = ["Deliver %s to %s (%s)" % [c_comm, c_dst, str(active_ctr.get("title", "Contract"))]]
+	elif not dst_st.is_empty() and str(plan.get("status", "")).to_upper() in ["EXECUTING", "HOLDING", "APPROVED"]:
+		step = "Voyage -> %s (%s)" % [ReadoutLabels.text(dst_st), ReadoutLabels.text(phase if not phase.is_empty() else "TRANSIT")]
+		wins = ["Complete transfer to %s%s" % [ReadoutLabels.text(dst_st), (" · " + ReadoutLabels.text(dst_berth)) if not dst_berth.is_empty() else ""]]
+	elif fid == "DOCKED" or str(_buffer.latest.get("dock_state", "")) == "HARD_LATCH":
+		var st_n := ReadoutLabels.text(str(raw.get("docked_station_id", _buffer.latest.get("pu_reference_station_name", "depot"))))
+		step = "Docked at %s · [U] Undock or [M] Orbital" % st_n
+	var sit := "PU %s · Fuel %d%% (%.0f kg) · %.0f K" % [ReadoutLabels.text(sid), int(round(100.0 * fuel_kg / fuel_cap)), fuel_kg, temp_k]
+	var brief := {
+		"mission_id": "persistent_universe",
+		"title": "Persistent Universe · %s" % ReadoutLabels.text(sid),
+		"summary": "Live persistent Solar System career. Ships keep moving when you disconnect.",
+		"role_hint": "Helm / Captain · [M] Orbital Map · [\\] 3D CIC · [C] Camera · [Alt+M] Toggle Brief",
+		"win_conditions": wins,
+		"loss_conditions": ["Ship hull destroyed or stranded without propellant outside depot"],
+		"key_landmarks": [],
+	}
+	var status := {"step": step, "sit": sit}
+	if not warns.is_empty():
+		status["warn"] = warns
+	return {"brief": brief, "status": status}
 
 
 func _layout_companion_panels() -> void:

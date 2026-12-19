@@ -1,18 +1,34 @@
 {
   "scenario_id": "sector_01",
-  "title": "Belt Sector 01 · Tycho-Ceres-Pallas Connected Operations",
+  "title": "Belt Sector 01 \u00b7 Tycho-Ceres-Pallas Connected Operations",
   "seed": 4,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops"
+  ],
   "ship": {
     "hull_id": "lab_courier",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0]
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "ceres_rock",
-      "position_m": [42000.0, 22000.0, 0.0],
+      "position_m": [
+        42000.0,
+        22000.0,
+        0.0
+      ],
       "mu": 1600000000.0,
       "radius_m": 1500.0,
       "soi_radius_m": 32000.0
@@ -20,60 +36,148 @@
   ],
   "berth": {
     "id": "tycho_depot",
-    "position_m": [1800.0, 5.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      1800.0,
+      5.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "tycho_depot",
       "kind": "berth",
-      "position_m": [1800.0, 5.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        1800.0,
+        5.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "ceres_relay",
       "kind": "berth",
-      "position_m": [42000.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        42000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.8
     },
     {
       "id": "pallas_refinery",
       "kind": "berth",
-      "position_m": [-36000.0, 15000.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        -36000.0,
+        15000.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
       "id": "dead_rock_salvage",
       "kind": "ship",
-      "position_m": [40000.0, 120.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        40000.0,
+        120.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "mass_kg": 1100.0,
       "emission": 1.4
     },
     {
       "id": "freighter_01",
       "kind": "ship",
-      "position_m": [14000.0, -3500.0, 0.0],
-      "velocity_mps": [6.0, 1.2, 0.0],
+      "position_m": [
+        14000.0,
+        -3500.0,
+        0.0
+      ],
+      "velocity_mps": [
+        6.0,
+        1.2,
+        0.0
+      ],
       "emission": 1.5
     },
     {
       "id": "raider_patrol",
       "kind": "hostile",
       "hostile": true,
-      "position_m": [26000.0, 8500.0, 0.0],
-      "velocity_mps": [-4.0, 0.0, 0.0],
+      "position_m": [
+        26000.0,
+        8500.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -4.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.5,
       "subsystems": {
         "reactor": 1.0,
@@ -86,5 +190,13 @@
   "objective": {
     "type": "sector_sandbox",
     "berth_id": "tycho_depot"
-  }
+  },
+  "briefing": "Open Belt sector centered on Tycho Depot: practice multi-station transits, docking services, hull refits, and local contracts.",
+  "role_hint": "Free Flight \u00b7 Plot courses [F11], dock for refuel/repair, and accept contracts",
+  "win_conditions": [
+    "Open sandbox: accept contracts, refit hulls, and dock at Belt stations"
+  ],
+  "loss_conditions": [
+    "Ship destroyed (restart or reload checkpoint)"
+  ]
 }

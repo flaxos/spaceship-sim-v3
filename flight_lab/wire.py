@@ -12,6 +12,7 @@ KEYFRAME_INTERVAL = 60
 V3_STATIC_SCENARIO_KEYS = (
     "fixture", "seed", "gravity_sources", "berth_ids", "fleet_ids",
     "narrative_briefing", "narrative_mission_id", "sandbox_enabled", "sandbox_seed", "difficulty",
+    "mission_brief",
 )
 V3_STATIC_SHIP_KEYS = (
     "hull_id", "role_class", "bridge_class", "faction", "enabled_seats", "solo_mode",

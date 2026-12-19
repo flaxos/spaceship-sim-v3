@@ -45,6 +45,8 @@ if (incomingToken || incomingAdmin || incomingShip) {
 
 let latestUniverse = null;
 let latestState = null;
+let availableShips = [];
+let lastShipListSig = "";
 let latestStandingOrders = null;
 let latestComms = null;
 let candidates = [];
@@ -1374,7 +1376,7 @@ function renderState() {
   $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
 
-  $("puPlanStatusPill").textContent = `${prettyToken(planStatus)} · ${prettyToken(planPhase)}`;
+  $("puPlanStatusPill").textContent = `${prettyToken(planStatus).toUpperCase()} · ${prettyToken(planPhase).toUpperCase()}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
 
   const hasActive = Boolean(ap && !["IDLE", "COMPLETED", "ABORTED"].includes(planStatus));
@@ -1841,13 +1843,23 @@ async function _runRefreshAll(forceState, seq, signal) {
     }
   }
 
-  // 2. Discover visible ships for this account
-  if (!activeShipId) {
+  // 2. Discover visible & controllable ships for this account and populate #puShipSelect dropdown
+  if (forceState || !activeShipId || !availableShips.length || (pollTickCount % 6) === 0) {
     const sh = await api("/api/v2/ships", { signal });
     if (sh.aborted || seq !== sessionSeq) return;
-    if (sh.status === 200 && sh.data.ships?.length) {
-      activeShipId = sh.data.ships[0].ship_id;
-      saveStorage(STORAGE_SHIP_KEY, activeShipId);
+    if (sh.status === 200 && Array.isArray(sh.data?.ships)) {
+      availableShips = sh.data.ships;
+      renderShipSelect();
+      const ctrlShips = availableShips.filter((s) => s && s.controllable !== false);
+      const validIds = new Set(availableShips.map((s) => s.ship_id));
+      if (!activeShipId || (validIds.size > 0 && !validIds.has(activeShipId))) {
+        const pick = ctrlShips[0] || availableShips[0] || null;
+        if (pick) {
+          activeShipId = pick.ship_id;
+          saveStorage(STORAGE_SHIP_KEY, activeShipId);
+          renderShipSelect();
+        }
+      }
     }
   }
 
@@ -2650,6 +2662,58 @@ window.addEventListener("hashchange", async () => {
   renderAdminMetrics(null);
   await startSession();
 });
+
+function renderShipSelect() {
+  const sel = $("puShipSelect");
+  if (!sel) return;
+  const ctrl = (availableShips || []).filter((s) => s && s.controllable !== false);
+  const rows = ctrl.length ? ctrl : (availableShips || []);
+  if (!rows.length) {
+    sel.hidden = true;
+    lastShipListSig = "";
+    return;
+  }
+  const sig = rows.map((r) => `${r.ship_id}|${r.hull_id || ""}|${r.fidelity || ""}|${r.controllable}`).join(";");
+  if (sig !== lastShipListSig) {
+    lastShipListSig = sig;
+    sel.replaceChildren(
+      ...rows.map((r) => {
+        const opt = document.createElement("option");
+        opt.value = r.ship_id;
+        const disp = r.display_name || prettyToken(r.ship_id);
+        const hull = r.hull_id ? ` · ${prettyToken(r.hull_id)}` : "";
+        const fid = r.fidelity ? ` (${prettyToken(r.fidelity)})` : "";
+        const ro = r.controllable === false ? " [RO]" : "";
+        opt.textContent = `${disp}${hull}${fid}${ro}`;
+        return opt;
+      })
+    );
+  }
+  sel.hidden = false;
+  if (activeShipId && [...sel.options].some((o) => o.value === activeShipId)) {
+    sel.value = activeShipId;
+  }
+}
+
+if ($("puShipSelect")) {
+  $("puShipSelect").addEventListener("change", async () => {
+    const nextId = String($("puShipSelect").value || "").trim();
+    if (!nextId || nextId === activeShipId) return;
+    activeShipId = nextId;
+    saveStorage(STORAGE_SHIP_KEY, activeShipId);
+    closeWs();
+    latestRev = -1;
+    latestState = null;
+    latestCargo = null;
+    latestStandingOrders = null;
+    candidates = [];
+    selectedCandidate = null;
+    activeTrajPlanId = "";
+    activeTrajSamples = [];
+    setStatusMsg(`Switched active ship to ${prettyToken(activeShipId)}…`);
+    await refreshAll({ forceState: true });
+  });
+}
 
 window.addEventListener("resize", () => drawCeresMap());
 

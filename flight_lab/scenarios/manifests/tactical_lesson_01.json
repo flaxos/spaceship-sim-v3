@@ -1,6 +1,6 @@
 {
   "scenario_id": "tactical_lesson_01",
-  "title": "Tactical Lesson · CIC Picture, Sensors & Threat Watch",
+  "title": "Tactical Lesson \u00b7 CIC Picture, Sensors & Threat Watch",
   "seed": 84,
   "enabled_seats": [
     "tactical"
@@ -21,9 +21,22 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [8.0, 0.0, 0.0],
-    "q": [1.0, 0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      8.0,
+      0.0,
+      0.0
+    ],
+    "q": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
     "sensor_mode": "PASSIVE",
     "initial_policy": "DEFEND_POINT",
     "initial_pdc_mode": "HOLD",
@@ -33,16 +46,32 @@
     {
       "id": "range_end",
       "kind": "beacon",
-      "position_m": [6000.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        6000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.5
     },
     {
       "id": "vesper_freighter",
       "kind": "ship",
       "hull_id": "heavy_tug",
-      "position_m": [1450.0, 420.0, 40.0],
-      "velocity_mps": [8.0, 1.5, 0.0],
+      "position_m": [
+        1450.0,
+        420.0,
+        40.0
+      ],
+      "velocity_mps": [
+        8.0,
+        1.5,
+        0.0
+      ],
       "emission": 1.8,
       "iff_mode": "MERCHANT",
       "iff_code": "VESPER-04"
@@ -51,8 +80,16 @@
       "id": "drone_target_alpha",
       "kind": "ship",
       "hull_id": "kestrel_recon",
-      "position_m": [2180.0, -360.0, 90.0],
-      "velocity_mps": [8.0, 0.0, 0.0],
+      "position_m": [
+        2180.0,
+        -360.0,
+        90.0
+      ],
+      "velocity_mps": [
+        8.0,
+        0.0,
+        0.0
+      ],
       "emission": 0.42,
       "iff_mode": "CUSTOM",
       "iff_code": "RNG-TGT-A"
@@ -61,8 +98,16 @@
       "id": "shadow_probe_01",
       "kind": "ship",
       "hull_id": "kestrel_recon",
-      "position_m": [4950.0, -1420.0, -440.0],
-      "velocity_mps": [8.0, -6.0, 0.0],
+      "position_m": [
+        4950.0,
+        -1420.0,
+        -440.0
+      ],
+      "velocity_mps": [
+        8.0,
+        -6.0,
+        0.0
+      ],
       "emission": 1.85,
       "iff_mode": "FRIENDLY",
       "iff_code": "PRB-SHDW-1"
@@ -71,8 +116,16 @@
       "id": "belt_torch_01",
       "kind": "ship",
       "hull_id": "heavy_tug",
-      "position_m": [16500.0, 8800.0, 520.0],
-      "velocity_mps": [-12.0, -4.0, 0.0],
+      "position_m": [
+        16500.0,
+        8800.0,
+        520.0
+      ],
+      "velocity_mps": [
+        -12.0,
+        -4.0,
+        0.0
+      ],
       "emission": 0.35,
       "anonymous_until_tracked": true,
       "thermal_burst": {
@@ -89,5 +142,13 @@
     "sprint": 84,
     "watch": "dedicated",
     "target_id": "drone_target_alpha"
-  }
+  },
+  "briefing": "Tactical Lesson 2A: hands-on spotlight training in 3D CIC covering Recon Probes, LIDAR sweeps, PDC threat intercepts, and countermeasure decoys.",
+  "role_hint": "Tactical Training \u00b7 Follow the top-center spotlight prompts in CIC [\\]",
+  "win_conditions": [
+    "Complete all 6 CIC Sensors, Probes, PDC, and Decoy lesson steps"
+  ],
+  "loss_conditions": [
+    "No failure state in guided lesson \u00b7 Retry any step cleanly"
+  ]
 }

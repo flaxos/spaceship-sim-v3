@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "bastion_gunship",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 62,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "Fleet Trials: certify Fixed, Tracking-Gimbal, and Absent rail mount configurations across Small Canopy, Medium Deck, and Windowless Large CIC bridges.",
+  "role_hint": "Tactical / Yard \u00b7 Verify mount certification and unavailable-camera fallback",
+  "win_conditions": [
+    "Complete rail-mount certification across assigned bridge classes"
+  ],
+  "loss_conditions": [
+    "Uncertified mount deployment or trial failure"
+  ]
 }

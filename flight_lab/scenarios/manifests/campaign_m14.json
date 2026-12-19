@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m14",
-  "title": "Act V · M14 · Perihelion Fracture",
+  "title": "Act V \u00b7 M14 \u00b7 Perihelion Fracture",
   "seed": 114,
   "enabled_seats": [
     "helm",
@@ -196,7 +196,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m14",
-    "briefing": "Act V · M14 Perihelion Fracture: Break Iron Crown's line at Perihelion and decide the political charter of the Outer Belt.",
+    "briefing": "Act V \u00b7 M14 Perihelion Fracture: Break Iron Crown's line at Perihelion and decide the political charter of the Outer Belt.",
     "hails": [
       {
         "id": "m14_perihelion_charter",
@@ -256,7 +256,7 @@
       {
         "id": "bb_m14_iron_crown_flightrec",
         "title": "Iron Crown Bridge Flight Recorder",
-        "summary": "Documents the full Perihelion conspiracy across Acts I–V for historical ledger archival.",
+        "summary": "Documents the full Perihelion conspiracy across Acts I\u2013V for historical ledger archival.",
         "source_id": "iron_crown",
         "proximity_m": 250.0
       }
@@ -281,5 +281,15 @@
     "failure_conditions": {
       "deadline_s": 3600.0
     }
-  }
+  },
+  "briefing": "Act V \u00b7 M14 Perihelion Fracture: Break Iron Crown's line at Perihelion and decide the political charter of the Outer Belt.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Iron Crown, Iron Wing 01",
+    "OR Dock cleanly at Perihelion Citadel"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (1h 00m)"
+  ]
 }

@@ -626,7 +626,70 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 	update_monitors(snapshot)
 	if synthetic_wall != null:
 		synthetic_wall.update_wall(pose, snapshot, _camera, camera_mode, _last_frame_delta, right_drawer_open, selected_target_id)
-	instruments.update_flight(pose, snapshot, local)
+	var hud_local := local.duplicate()
+	hud_local["camera_info"] = camera_facing_info(pose, snapshot)
+	instruments.update_flight(pose, snapshot, hud_local)
+
+
+func camera_facing_info(pose: Dictionary = {}, snapshot: Dictionary = {}) -> Dictionary:
+	var label := "BRIDGE · FORWARD"
+	var short_lbl := "BRIDGE FWD"
+	var hint := "Looking out ship bow · [C] Next Camera"
+	match camera_mode:
+		"CONSOLE_LOOK":
+			label = "BRIDGE · CONSOLE LOOK"
+			short_lbl = "CONSOLE"
+			hint = "Bridge instrument angle · [C] Next Camera"
+		"ORBIT_EXTERIOR":
+			label = "EXTERIOR ORBIT"
+			short_lbl = "EXT ORBIT"
+			hint = "[RMB Drag] Orbit · [2xRMB] Lock Target · [C] Bridge"
+		"TARGET_TRACK":
+			label = "TARGET TRACK CAM"
+			short_lbl = "TGT TRACK"
+			hint = "Auto-aimed at active target · [C] Bridge"
+		"REPLAY_TACTICAL":
+			label = "REPLAY · TACTICAL"
+			short_lbl = "TACTICAL"
+			hint = "Tactical replay angle"
+		"REPLAY_TORPEDO":
+			label = "REPLAY · ORDNANCE"
+			short_lbl = "ORDNANCE"
+			hint = "Ordnance replay camera"
+
+	var ship_ori: Quaternion = pose.get("orientation", Quaternion.IDENTITY) if (pose.get("orientation") is Quaternion) else Quaternion.IDENTITY
+	var ship_fwd: Vector3 = (ship_ori * Vector3.FORWARD).normalized()
+	var cam_fwd: Vector3 = (-_camera.global_transform.basis.z).normalized() if _camera != null else ship_fwd
+	var off_nose_deg := rad_to_deg(acos(clampf(cam_fwd.dot(ship_fwd), -1.0, 1.0)))
+
+	var bcls := str(snapshot.get("bridge_class", "MEDIUM_DECK")).to_upper()
+	var shuttered := bool(snapshot.get("bridge_shutter_closed", false))
+	var wall_active := (camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]) and (bcls == "LARGE_CIC" or (bcls == "MEDIUM_DECK" and shuttered))
+	var wall_mode := str(snapshot.get("cam_wall_mode", "FWD_OPTICAL")).to_upper()
+	var rear_wall := wall_active and wall_mode == "AFT_RETRO"
+	var rear_ext := (camera_mode in ["ORBIT_EXTERIOR", "TARGET_TRACK"]) and off_nose_deg >= 105.0
+	var is_rear := rear_wall or rear_ext
+	var facing := "AFT" if is_rear else ("OBLIQUE" if (camera_mode in ["ORBIT_EXTERIOR", "TARGET_TRACK"] and off_nose_deg >= 45.0) else "FORWARD")
+
+	if rear_wall:
+		label = "AFT RETRO-CAM · REAR VIEW"
+		short_lbl = "AFT RETRO"
+		hint = "Looking out stern · [Alt+C] Forward Cam"
+		off_nose_deg = 180.0
+	elif rear_ext:
+		short_lbl = "%s · AFT" % short_lbl
+
+	return {
+		"mode": camera_mode,
+		"label": label,
+		"short": short_lbl,
+		"hint": hint,
+		"facing": facing,
+		"off_nose_deg": off_nose_deg,
+		"is_rear_facing": is_rear,
+		"wall_mode": wall_mode if wall_active else "",
+		"orbit_target_locked": orbit_target_locked if camera_mode == "ORBIT_EXTERIOR" else false,
+	}
 
 
 func orbit_drag(rel: Vector2) -> void:

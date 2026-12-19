@@ -10,6 +10,7 @@ from .balance import get_difficulty
 from .fleet import DT, HZ, ShipActor
 from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
+from .mission_brief import build_mission_brief
 from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
 from .narrative import NarrativeDirector
 from .nav_guidance import compute_nav_guidance
@@ -126,6 +127,8 @@ class Simulation:
         self.finished = False
         self.outcome = "IN_PROGRESS"
         self.debrief = None
+        self._stranded_ticks = 0
+        self._mission_brief = build_mission_brief(self.manifest)
 
         self._sync_ephemeris(0.0)
         self._refresh_all_tracks()
@@ -2131,6 +2134,9 @@ class Simulation:
                 self.finished = True
                 self.outcome = "CERTIFIED"
 
+        if not self.finished:
+            self._check_stranded_fuel_loss(obj, p_ship)
+
         if self.finished:
             self.debrief = {
                 "outcome": self.outcome,
@@ -2218,6 +2224,8 @@ class Simulation:
             ckpt["probes"] = export_probes(self.probes)
             ckpt["probe_seq"] = int(self.probe_seq)
         ckpt["difficulty"] = self.difficulty
+        if self._stranded_ticks > 0:
+            ckpt["stranded_ticks"] = int(self._stranded_ticks)
         if self.sandbox is not None:
             ckpt["sandbox"] = self.sandbox.export_state()
         if self.shakedown is not None:
@@ -2261,6 +2269,7 @@ class Simulation:
         sim._sync_ephemeris(sim.tick * DT)
         sim.finished = bool(data.get("finished", False))
         sim.outcome = str(data.get("outcome", "IN_PROGRESS"))
+        sim._stranded_ticks = int(data.get("stranded_ticks", 0))
         sim.hostile_cooldown = int(data.get("hostile_cooldown", sim.hostile_cooldown))
         sim.proj_seq = int(data.get("proj_seq", 0))
         sim.salvo_seq = int(data.get("salvo_seq", 0))
@@ -2341,6 +2350,61 @@ class Simulation:
         # Keep the input so replay can perform restore-time transitions itself.
         sim._trace_checkpoint_origin = (deepcopy(data), bool(resume_armed))
         return sim
+
+    def _check_stranded_fuel_loss(self, obj, p_ship):
+        """Fail cleanly as STRANDED_OUT_OF_FUEL if both main and RCS tanks are empty and unable to coast into target/abort."""
+        if not (self.manifest.get("stranded_loss_enabled", False) or obj.get("stranded_loss_enabled", False)):
+            return
+        if getattr(p_ship.systems, "unlimited_rcs", False) or p_ship.docking.latched:
+            self._stranded_ticks = 0
+            return
+        if p_ship.systems.main_fuel_kg > 0.01 or p_ship.systems.rcs_fuel_kg > 0.01:
+            self._stranded_ticks = 0
+            return
+        check_targets = []
+        if obj.get("target_id"):
+            check_targets.append((obj["target_id"], float(obj.get("radius_m", 25.0))))
+        if obj.get("berth_id"):
+            check_targets.append((obj["berth_id"], 25.0))
+        if obj.get("abort_id"):
+            check_targets.append((obj["abort_id"], float(obj.get("abort_radius_m", 30.0))))
+        coasting_in = False
+        for tid, rad in check_targets:
+            c = self._find_contact(tid)
+            if c is None:
+                continue
+            dist_m, _spd, closing_mps = p_ship.motion.relative(tuple(c["position_m"]), tuple(c.get("velocity_mps", ZERO)))
+            if dist_m <= rad or closing_mps > 0.25:
+                coasting_in = True
+                break
+        if coasting_in:
+            self._stranded_ticks = 0
+            return
+        self._stranded_ticks += 1
+        if self._stranded_ticks >= 600:
+            self.finished = True
+            self.outcome = "STRANDED_OUT_OF_FUEL"
+
+    def mission_brief(self):
+        return deepcopy(self._mission_brief)
+
+    def mission_status_for(self, ship_id=None):
+        from .mission_brief import build_mission_status
+
+        ship = self.ships.get(ship_id, self.primary_ship) if ship_id else self.primary_ship
+        primary_id = self.primary_target_id(ship)
+        c = self.find_entity(primary_id, exclude_ship=ship.ship_id)
+        t_pos = tuple(c["position_m"]) if c else ZERO
+        t_vel = tuple(c.get("velocity_mps", ZERO)) if c else ZERO
+        distance, _speed, closing = ship.motion.relative(t_pos, t_vel)
+        return build_mission_status(
+            self,
+            ship,
+            self._mission_brief,
+            distance_m=distance,
+            closing_mps=closing,
+            threats=ship._incoming_threats(),
+        )
 
     def snapshot_for(self, ship_id):
         ship = self.ships.get(ship_id, self.primary_ship)

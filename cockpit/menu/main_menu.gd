@@ -45,9 +45,12 @@ const SKIRMISH_LIST := [
 	["encounter_01", "Encounter 01 · Contested Transit (3-Seat)"],
 	["salvage_job_01", "Salvage Job 01 · Ice Core Recovery (Tycho South)"],
 	["flight_lab_02", "Training Drill · Assisted Flip & ShipOS"],
+	["flight_lab_01", "Manual Flight Lab · Pure Newtonian Checkout"],
+	["expanse_transit_01", "Expanse Torch · 60 km Flip-and-Burn Transit"],
 	["last_berth_01", "Last Berth · Dock with reduced thrust"],
 	["rescue_01", "Rescue · Moving Beacon Intercept"],
 	["orbital_skirmish_01", "Orbital Skirmish · Vesta AI + Escort Wingman"],
+	["sector_01", "Belt Sector 01 · Multi-Station Transit Sandbox"],
 	["belt_theater_01", "Belt Theatre · Five-Station Transit"],
 	["fleet_coop_01", "Squadron Co-op · Vanguard & Mule Tug"],
 	["skirmish_pvp_01", "2-Ship Skirmish · Escort Corvette vs Raider"],
@@ -152,6 +155,9 @@ var _pu_status_lbl: Label
 var _pu_url_edit: LineEdit
 var _pu_tok_edit: LineEdit
 var _pu_ship_edit: LineEdit
+var _pu_ship_opt: OptionButton
+var _pu_ship_ids: Array[String] = []
+var _pu_ships_http: HTTPRequest
 var _pu_role_btns: Dictionary = {}
 var _pu_local_tokens: Dictionary = {}
 var _pu_admin_token := ""
@@ -388,9 +394,34 @@ func _ready() -> void:
 	_pu_tok_edit.name = "PersistentTokenEdit"
 	_pu_tok_edit.secret = true
 	_pu_tok_edit.text_changed.connect(func(_t: String) -> void: _pu_tok_dirty = true)
-	_pu_ship_edit = _mk_input(_pu_box, "SHIP ID:", "hesper_01")
+	var pu_ship_row := HBoxContainer.new()
+	pu_ship_row.add_theme_constant_override("separation", 6)
+	_pu_box.add_child(pu_ship_row)
+	var pu_ship_lbl := Label.new()
+	pu_ship_lbl.text = "SHIP:"
+	pu_ship_lbl.custom_minimum_size = Vector2(90, 0)
+	pu_ship_row.add_child(pu_ship_lbl)
+	_pu_ship_opt = OptionButton.new()
+	_pu_ship_opt.name = "PersistentShipSelect"
+	_pu_ship_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pu_ship_opt.tooltip_text = "Available controllable ships for this account on the Persistent Universe server"
+	_pu_ship_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _pu_ship_ids.size() and _pu_ship_edit != null:
+			_pu_ship_edit.text = _pu_ship_ids[idx]
+			_pu_ship_dirty = true
+	)
+	pu_ship_row.add_child(_pu_ship_opt)
+	var pu_ship_ref := _mk_btn("REFRESH", func() -> void: fetch_pu_available_ships())
+	pu_ship_ref.tooltip_text = "Query server for controllable player ships"
+	pu_ship_row.add_child(pu_ship_ref)
+	# Keep hidden compatibility LineEdit synced with dropdown selection for headless scripts/configs.
+	_pu_ship_edit = LineEdit.new()
 	_pu_ship_edit.name = "PersistentShipEdit"
+	_pu_ship_edit.text = "hesper_01"
+	_pu_ship_edit.visible = false
 	_pu_ship_edit.text_changed.connect(func(_t: String) -> void: _pu_ship_dirty = true)
+	_pu_box.add_child(_pu_ship_edit)
+	_pu_set_ship_options([{"ship_id": "hesper_01", "display_name": "Hesper 01", "hull_id": "lab_courier", "controllable": true}], "hesper_01")
 
 	var conn_pu_btn := _mk_btn("CONNECT PERSISTENT UNIVERSE", func() -> void: _pu_emit_connect())
 	conn_pu_btn.add_theme_color_override("font_color", Color("8de4dd"))
@@ -400,6 +431,10 @@ func _ready() -> void:
 	_pu_probe_http.timeout = 2.0
 	_pu_probe_http.request_completed.connect(_on_pu_probe_completed)
 	add_child(_pu_probe_http)
+	_pu_ships_http = HTTPRequest.new()
+	_pu_ships_http.timeout = 2.5
+	_pu_ships_http.request_completed.connect(_on_pu_ships_completed)
+	add_child(_pu_ships_http)
 	_pu_load_saved_and_local_tokens()
 
 	# Center transparent showcase spacer exposing the live 3D Tycho Drydock + outfitted player ship!
@@ -956,24 +991,35 @@ func _mission_name() -> String:
 	return ReadoutLabels.text(_selected_scenario)
 
 
-func _load_manifest_briefing(sid: String) -> String:
+func _load_manifest_meta(sid: String) -> Dictionary:
 	if sid.is_empty():
-		return ""
-	if _manifest_brief_cache.has(sid):
-		return str(_manifest_brief_cache[sid])
+		return {}
+	if _manifest_brief_cache.has(sid) and _manifest_brief_cache[sid] is Dictionary:
+		return _manifest_brief_cache[sid] as Dictionary
 	var path := ProjectSettings.globalize_path("res://").path_join("../flight_lab/scenarios/manifests/%s.json" % sid)
-	var brief := ""
+	var meta := {"briefing": "", "role_hint": "", "win_conditions": [], "loss_conditions": []}
 	if FileAccess.file_exists(path):
 		var raw := FileAccess.get_file_as_string(path)
 		var parsed: Variant = JSON.parse_string(raw)
 		if parsed is Dictionary:
-			var narr: Variant = parsed.get("narrative", {})
-			if narr is Dictionary:
-				brief = str(narr.get("briefing", "")).strip_edges()
+			var d: Dictionary = parsed
+			var brief := str(d.get("briefing", "")).strip_edges()
 			if brief.is_empty():
-				brief = str(parsed.get("briefing", "")).strip_edges()
-	_manifest_brief_cache[sid] = brief
-	return brief
+				var narr: Variant = d.get("narrative", {})
+				if narr is Dictionary:
+					brief = str((narr as Dictionary).get("briefing", "")).strip_edges()
+			meta["briefing"] = brief
+			meta["role_hint"] = str(d.get("role_hint", "")).strip_edges()
+			if d.get("win_conditions") is Array:
+				meta["win_conditions"] = d["win_conditions"]
+			if d.get("loss_conditions") is Array:
+				meta["loss_conditions"] = d["loss_conditions"]
+	_manifest_brief_cache[sid] = meta
+	return meta
+
+
+func _load_manifest_briefing(sid: String) -> String:
+	return str(_load_manifest_meta(sid).get("briefing", ""))
 
 
 func _briefing() -> String:
@@ -1020,8 +1066,24 @@ func _refresh_summary() -> void:
 		else:
 			var crew_txt := "Multi-crew · one seat" if _crew_mode else "Solo · all seats"
 			var lines := PackedStringArray([_mission_name(), ReadoutLabels.text(_selected_difficulty) + "  ·  " + crew_txt])
+			var meta := _load_manifest_meta(_selected_scenario)
 			if not _briefing().is_empty():
 				lines.append(_briefing())
+			var wins_v: Variant = meta.get("win_conditions", [])
+			if wins_v is Array and not (wins_v as Array).is_empty():
+				var w_parts := PackedStringArray()
+				for w in (wins_v as Array):
+					w_parts.push_back(str(w))
+				lines.append("WIN: " + " | ".join(w_parts))
+			var losses_v: Variant = meta.get("loss_conditions", [])
+			if losses_v is Array and not (losses_v as Array).is_empty():
+				var l_parts := PackedStringArray()
+				for l in (losses_v as Array):
+					l_parts.push_back(str(l))
+				lines.append("LOSS: " + " | ".join(l_parts))
+			var rh := str(meta.get("role_hint", ""))
+			if not rh.is_empty():
+				lines.append("CREW: " + rh)
 			if not compat_note.is_empty():
 				lines.append(compat_note)
 			_detail_lbl.text = "\n".join(lines)
@@ -1109,6 +1171,71 @@ func _pu_select_local_role(role_key: String) -> void:
 		_pu_tok_edit.text = str(acc.get("token", ""))
 		_pu_tok_dirty = false
 	_pu_refresh_role_buttons()
+	if _pu_last_online:
+		fetch_pu_available_ships()
+
+
+func _pu_set_ship_options(rows: Array, preferred_id: String = "") -> void:
+	if _pu_ship_opt == null:
+		return
+	var ctrl_rows: Array = []
+	for item in rows:
+		if item is Dictionary and bool((item as Dictionary).get("controllable", true)):
+			ctrl_rows.push_back(item as Dictionary)
+	_pu_ship_ids.clear()
+	_pu_ship_opt.clear()
+	if ctrl_rows.is_empty():
+		_pu_ship_opt.add_item("No Controllable Ships for This Role")
+		_pu_ship_opt.disabled = true
+		return
+	_pu_ship_opt.disabled = false
+	for r in ctrl_rows:
+		var sid := str(r.get("ship_id", ""))
+		var disp := str(r.get("display_name", ReadoutLabels.text(sid)))
+		var hull := ReadoutLabels.text(str(r.get("hull_id", "")))
+		var fid := ReadoutLabels.text(str(r.get("fidelity", "")))
+		var lbl := disp
+		if not hull.is_empty():
+			lbl += " · " + hull
+		if not fid.is_empty():
+			lbl += " (%s)" % fid
+		_pu_ship_ids.push_back(sid)
+		_pu_ship_opt.add_item(lbl)
+	var pick := preferred_id if not preferred_id.is_empty() else (_pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else "")
+	var sel_i := _pu_ship_ids.find(pick)
+	if sel_i < 0:
+		sel_i = 0
+	_pu_ship_opt.select(sel_i)
+	if _pu_ship_edit != null and sel_i < _pu_ship_ids.size():
+		_pu_ship_edit.text = _pu_ship_ids[sel_i]
+
+
+func fetch_pu_available_ships() -> void:
+	if _pu_ships_http == null or _pu_url_edit == null or _pu_tok_edit == null:
+		return
+	var url := _pu_url_edit.text.strip_edges().trim_suffix("/")
+	var tok := _pu_tok_edit.text.strip_edges()
+	if url.is_empty() or tok.is_empty():
+		return
+	_pu_ships_http.cancel_request()
+	var hdrs := PackedStringArray(["Authorization: Bearer %s" % tok])
+	_pu_ships_http.request("%s/api/v2/ships?controllable=true" % url, hdrs, HTTPClient.METHOD_GET)
+
+
+func _on_pu_ships_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return
+	var rows: Variant = (parsed as Dictionary).get("ships", [])
+	if rows is Array:
+		var pref := _pu_ship_edit.text.strip_edges() if _pu_ship_edit != null else ""
+		_pu_set_ship_options(rows as Array, pref)
+
+
+func pu_ship_option_ids() -> Array[String]:
+	return _pu_ship_ids.duplicate()
 
 
 func _pu_save_connection() -> void:
@@ -1300,6 +1427,8 @@ func _on_pu_probe_completed(result: int, response_code: int, _headers: PackedStr
 	var url := _pu_url_edit.text.strip_edges().trim_suffix("/") if _pu_url_edit != null else ""
 	if _pu_is_local_url(url) and not _pu_worker_busy:
 		_start_pu_worker("discover", PackedStringArray(["discover", "--url", url]), {"url": url, "lifecycle": lc, "ready": rdy})
+	else:
+		fetch_pu_available_ships()
 
 
 func _pu_quickstart_and_connect() -> void:

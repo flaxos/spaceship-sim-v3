@@ -1,6 +1,6 @@
 {
   "scenario_id": "tactical_weapons_01",
-  "title": "Tactical Weapons · Missiles, Torpedoes & Railgun",
+  "title": "Tactical Weapons \u00b7 Missiles, Torpedoes & Railgun",
   "seed": 89,
   "enabled_seats": [
     "tactical"
@@ -19,9 +19,22 @@
     "hull_id": "corvette_escort",
     "loadout": "guided_missile_rack",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [10.0, 0.0, 0.0],
-    "q": [1.0, 0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      10.0,
+      0.0,
+      0.0
+    ],
+    "q": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
     "sensor_mode": "ACTIVE",
     "initial_policy": "ENGAGE_AUTHORIZED",
     "initial_pdc_mode": "INTERCEPT",
@@ -31,8 +44,16 @@
     {
       "id": "weapons_range_end",
       "kind": "beacon",
-      "position_m": [16000.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        16000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.5
     },
     {
@@ -40,8 +61,16 @@
       "kind": "ship",
       "hull_id": "kestrel_recon",
       "hostile": true,
-      "position_m": [2150.0, 240.0, 35.0],
-      "velocity_mps": [10.0, 0.0, 0.0],
+      "position_m": [
+        2150.0,
+        240.0,
+        35.0
+      ],
+      "velocity_mps": [
+        10.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.85,
       "cm_ammo": 0,
       "pd_ammo": 0,
@@ -53,8 +82,16 @@
       "kind": "ship",
       "hull_id": "heavy_tug",
       "hostile": true,
-      "position_m": [2650.0, -460.0, -45.0],
-      "velocity_mps": [10.0, 0.0, 0.0],
+      "position_m": [
+        2650.0,
+        -460.0,
+        -45.0
+      ],
+      "velocity_mps": [
+        10.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.95,
       "cm_ammo": 0,
       "pd_ammo": 0,
@@ -66,9 +103,17 @@
       "kind": "ship",
       "hull_id": "morrigan_patrol",
       "hostile": true,
-      "position_m": [3150.0, 520.0, 85.0],
-      "velocity_mps": [8.5, -1.5, 0.0],
-      "emission": 1.90,
+      "position_m": [
+        3150.0,
+        520.0,
+        85.0
+      ],
+      "velocity_mps": [
+        8.5,
+        -1.5,
+        0.0
+      ],
+      "emission": 1.9,
       "cm_ammo": 0,
       "pd_ammo": 0,
       "iff_mode": "CUSTOM",
@@ -80,5 +125,13 @@
     "sprint": 89,
     "watch": "dedicated",
     "target_id": "drone_bravo"
-  }
+  },
+  "briefing": "Tactical Lesson 2B: live-fire weapons training in 3D CIC covering Missiles, Torpedoes, Subsystem Aiming, and automatic Align & Fire Railgun.",
+  "role_hint": "Tactical Training \u00b7 Use CIC Weapons Deck; Helm aligns automatically",
+  "win_conditions": [
+    "Complete all live-fire Missile, Torpedo, Subsystem, and Railgun beats"
+  ],
+  "loss_conditions": [
+    "No failure state in guided lesson \u00b7 Retry any step cleanly"
+  ]
 }

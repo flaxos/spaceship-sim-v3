@@ -637,18 +637,46 @@ class PersistentApiGateway:
             return
 
         if method == "GET" and path == "/api/v2/ships":
+            from ..mission_brief import humanize_id
+
+            only_ctrl = str((query.get("controllable") or [""])[0]).strip().lower() in ("1", "true", "yes")
             vis = self.auth.visible_ship_ids(principal.account_id)
             ships = []
             for sid in vis:
                 sn = self.auth.scoped_snapshot(principal.account_id, sid)
-                if sn is not None:
-                    ships.append({
-                        "ship_id": sid,
-                        "hull_id": sn.get("hull_id"),
-                        "lifecycle": sn.get("entity_lifecycle"),
-                        "frame": sn.get("frame"),
-                        "roles": sorted(self.auth.roles_for_ship(principal.account_id, sid)),
-                    })
+                if sn is None:
+                    continue
+                roles = sorted(self.auth.roles_for_ship(principal.account_id, sid))
+                controllable = bool(self.auth.can_command_ship(principal.account_id, sid))
+                if only_ctrl and not controllable:
+                    continue
+                rec = self.runtime.registry.get(sid)
+                is_npc = bool(getattr(rec, "is_npc", False)) or str(sid).startswith("npc_")
+                node = None
+                if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "scheduler"):
+                    node = self.autonomy_handler.scheduler.nodes.get(sid)
+                drive_profile = ""
+                fidelity = str(sn.get("entity_lifecycle") or "ACTIVE")
+                docked_station_id = sn.get("docked_station_id")
+                if node is not None:
+                    if getattr(node, "profile", None) is not None:
+                        drive_profile = str(node.profile.profile_id)
+                    fidelity = str(getattr(node, "fidelity", fidelity))
+                    docked_station_id = getattr(node, "docked_station_id", docked_station_id)
+                ships.append({
+                    "ship_id": sid,
+                    "display_name": humanize_id(sid),
+                    "hull_id": sn.get("hull_id"),
+                    "drive_profile": drive_profile,
+                    "fidelity": fidelity,
+                    "docked_station_id": docked_station_id,
+                    "lifecycle": sn.get("entity_lifecycle"),
+                    "frame": sn.get("frame"),
+                    "roles": roles,
+                    "controllable": controllable,
+                    "is_npc": is_npc,
+                })
+            ships.sort(key=lambda row: (not row["controllable"], row["is_npc"], str(row["ship_id"])))
             await self._send_json(writer, 200, {"ships": ships})
             return
 

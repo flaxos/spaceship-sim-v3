@@ -8,6 +8,7 @@ from .compartments import CompartmentGraph
 from .docking import Berth, DockingController
 from .gravity import gravity_accel
 from .hulls import apply_loadout_to_hull, load_hull, validate_scenario_capabilities
+from .mission_brief import build_mission_status
 from .motion import ZERO, Motion, add, angle_between_vectors, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import translate_intent
@@ -2486,6 +2487,16 @@ class ShipActor:
         snap.update(self.sector.snapshot_dict())
         if getattr(world, "shakedown", None) is not None:
             snap["shakedown"] = world.shakedown.snapshot_dict(snap)
+        if hasattr(world, "mission_brief") and getattr(world, "sandbox", None) is None and getattr(world, "operation", None) is None:
+            snap["mission_status"] = build_mission_status(
+                world,
+                self,
+                world.mission_brief(),
+                nav_guidance=nav_guidance,
+                distance_m=distance,
+                closing_mps=closing,
+                threats=threats,
+            )
         return snap
 
     def apply_drydock_loadout(self, loadout_id: str, *, require_docked: bool = True) -> str | None:

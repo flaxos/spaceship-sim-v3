@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m01",
-  "title": "Act I · M1 · Shakedown on Three Thrusters",
+  "title": "Act I \u00b7 M1 \u00b7 Shakedown on Three Thrusters",
   "seed": 101,
   "enabled_seats": [
     "helm",
@@ -120,7 +120,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m01",
-    "briefing": "Act I · M1 Shakedown: Cold launch around Ceres, latch magnetic tether to drifting Prospector Barge 01, and bring her safe to Ceres Berth.",
+    "briefing": "Act I \u00b7 M1 Shakedown: Cold launch around Ceres, latch magnetic tether to drifting Prospector Barge 01, and bring her safe to Ceres Berth.",
     "hails": [
       {
         "id": "m01_tycho_dispatch",
@@ -180,14 +180,18 @@
         "kind": "dock_berth",
         "berth_id": "ceres_berth",
         "tether_target_id": "prospect_barge_01"
-      },
-      {
-        "kind": "dock_berth",
-        "berth_id": "ceres_berth"
       }
     ],
     "failure_conditions": {
       "deadline_s": 1800.0
     }
-  }
+  },
+  "role_hint": "Helm \u00b7 Latch tether [T] onto Prospector Barge 01, then dock at Ceres Berth",
+  "win_conditions": [
+    "Tow Prospector Barge 01 and hard-latch at Ceres Berth"
+  ],
+  "loss_conditions": [
+    "Player ship mission-killed"
+  ],
+  "briefing": "Act I \u00b7 M1 Shakedown: Cold launch around Ceres, latch magnetic tether to drifting Prospector Barge 01, and bring her safe to Ceres Berth."
 }
