@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any
 
+from .crew_envelope import G0_MPS2, crew_stress_rate_per_s
 from .propulsion import PROPULSION_PROFILES, PropulsionProfile
 
 STEFAN_BOLTZMANN = 5.670374419e-8
@@ -61,6 +62,10 @@ class ShipEngineeringState:
     life_support_depleted: bool = False
     destroyed: bool = False
     destroy_reason: str | None = None
+    max_safe_g: float = 1.0
+    crew_stress: float = 0.0
+    g_loc_active: bool = False
+    last_accel_g: float = 0.0
 
     @property
     def total_mass_kg(self) -> float:
@@ -117,6 +122,10 @@ class ShipEngineeringState:
             "life_support_depleted": self.life_support_depleted,
             "destroyed": self.destroyed,
             "destroy_reason": self.destroy_reason,
+            "max_safe_g": self.max_safe_g,
+            "crew_stress": round(float(self.crew_stress), 6),
+            "g_loc_active": bool(self.g_loc_active),
+            "last_accel_g": round(float(self.last_accel_g), 4),
         }
 
     @classmethod
@@ -152,6 +161,7 @@ def advance_engineering_interval(
     external_heat_w: float = 0.0,
     substep_max_s: float = 5.0,
     max_main_fuel_spend_kg: float | None = None,
+    enforce_crew_g_limit: bool = False,
 ) -> EngineeringStepOutcome:
     """Advance resources, thermal balance, O2/leaks & damage across half-open interval [t0, t1).
 
@@ -233,6 +243,9 @@ def advance_engineering_interval(
                 thermal_derate=state.thermal_derate(),
             )
             f_deliv = min(eff_req_thrust, f_cap)
+            if enforce_crew_g_limit and state.g_loc_active:
+                f_gloc_cap = max(0.0, state.total_mass_kg * max(0.1, float(state.max_safe_g)) * G0_MPS2 * 0.25)
+                f_deliv = min(f_deliv, f_gloc_cap)
             mdot_main = profile.mass_flow_kg_s(f_deliv)
             if mdot_main > 0.0:
                 t_dry = main_budget_left / mdot_main
@@ -343,6 +356,18 @@ def advance_engineering_interval(
         # Mild wear accumulation under sustained thrust
         if f_deliv > 0.0 and profile is not None:
             state.wear = min(1.0, state.wear + (h / max(1.0, profile.max_continuous_burn_s)) * 0.002)
+
+        # Authoritative crew acceleration stress & recovery curve (comfort <= max_safe_g ~1.0G has zero net load)
+        accel_g_step = (f_deliv / max(1.0, state.total_mass_kg)) / G0_MPS2
+        state.last_accel_g = accel_g_step
+        stress_rate = crew_stress_rate_per_s(accel_g_step, max_safe_g=state.max_safe_g)
+        state.crew_stress = max(0.0, min(1.0, float(state.crew_stress) + stress_rate * h))
+        if not state.g_loc_active and state.crew_stress >= 0.99:
+            state.g_loc_active = True
+            events.append({"kind": "crew_g_loc", "crew_stress": round(state.crew_stress, 4), "accel_g": round(accel_g_step, 3)})
+        elif state.g_loc_active and state.crew_stress <= 0.65:
+            state.g_loc_active = False
+            events.append({"kind": "crew_g_loc_recovered", "crew_stress": round(state.crew_stress, 4)})
 
         dt_rem -= h
         dt_done += h

@@ -788,6 +788,7 @@ class CeresPersistentWorld:
             is_assist = actor.pilot.owner is not None and actor.assist.mode != "MANUAL"
 
             if is_assist:
+                ast_orders = self.autonomy.get_standing_orders(sid)
                 ast_cmd = compute_pu_local_assist(
                     mode=actor.assist.mode,
                     node=node,
@@ -797,6 +798,8 @@ class CeresPersistentWorld:
                     berth_id=getattr(actor, "pu_assist_berth_id", None),
                     hold_q_wxyz=getattr(actor, "pu_assist_hold_q", None),
                     scheduler_nodes=self.scheduler.nodes,
+                    crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
+                    max_crew_g=ast_orders.get("max_crew_g"),
                 )
                 if ast_cmd.abort_reason:
                     prev_m = actor.assist.mode
@@ -872,6 +875,7 @@ class CeresPersistentWorld:
                         profile=node.profile,
                         rcs_thrust_n=req_rcs_f,
                         external_heat_w=node.external_heat_w,
+                        enforce_crew_g_limit=is_assist,
                     )
                     f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
                     f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)

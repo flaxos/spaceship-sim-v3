@@ -21,6 +21,15 @@ from .astrodynamics import (
     solve_lambert_multi_rev,
 )
 from .clock import NS_PER_SECOND
+from .crew_envelope import (
+    AUTONOMY_SLEW_RATE_RAD_S,
+    CREW_ENVELOPE_BANDS,
+    DEFAULT_CREW_G_BAND,
+    G0_MPS2,
+    normalize_crew_g_band,
+    resolve_crew_g_cap,
+    slew_gate_deg_for_band,
+)
 from .engineering import advance_engineering_interval
 from .ephemeris import CelestialCatalogue
 from .frames import SOL_ICRF, StateVector, q_from_basis, q_norm
@@ -281,6 +290,8 @@ class AutonomyController:
             "revision": 1,
             "min_fuel_reserve_kg": 30.0,
             "max_temp_k": 900.0,
+            "crew_g_band": DEFAULT_CREW_G_BAND,
+            "max_crew_g": 1.0,
             "abort_on_hostile": True,
             "auto_dock_authorized": True,
         }))
@@ -293,6 +304,7 @@ class AutonomyController:
         bounds = {
             "min_fuel_reserve_kg": (0.0, 5000.0),
             "max_temp_k": (300.0, 2000.0),
+            "max_crew_g": (0.05, 2.5),
         }
         for k, (lo, hi) in bounds.items():
             if k in policy:
@@ -306,6 +318,11 @@ class AutonomyController:
                 if not math.isfinite(val) or val < lo or val > hi:
                     return {"ok": False, "reason": f"out_of_range_{k}"}
                 validated[k] = val
+        if "crew_g_band" in policy:
+            nb = normalize_crew_g_band(policy["crew_g_band"])
+            if nb is None:
+                return {"ok": False, "reason": "invalid_crew_g_band"}
+            validated["crew_g_band"] = nb
         for k in ("abort_on_hostile", "auto_dock_authorized"):
             if k in policy:
                 if not isinstance(policy[k], bool):
@@ -388,6 +405,25 @@ class AutonomyController:
         max_tof_raw = request.get("max_tof_s")
         max_tof_s = float(max_tof_raw) if max_tof_raw is not None and not isinstance(max_tof_raw, bool) else None
         traj_mode = str(request.get("trajectory_mode") or "auto").strip().lower()
+        raw_band = request.get("crew_g_band", orders.get("crew_g_band", DEFAULT_CREW_G_BAND))
+        crew_band = normalize_crew_g_band(raw_band)
+        if crew_band is None:
+            return {"ok": False, "reason": "invalid_crew_g_band"}
+        raw_max_g = request.get("max_crew_g")
+        if raw_max_g is None and crew_band == DEFAULT_CREW_G_BAND and "max_crew_g" in orders:
+            raw_max_g = orders.get("max_crew_g")
+        req_max_g: float | None = None
+        if raw_max_g is not None:
+            if isinstance(raw_max_g, bool):
+                return {"ok": False, "reason": "invalid_max_crew_g"}
+            try:
+                req_max_g = float(raw_max_g)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "invalid_max_crew_g"}
+            if not math.isfinite(req_max_g) or req_max_g <= 0.0 or req_max_g > 2.5:
+                return {"ok": False, "reason": "invalid_max_crew_g"}
+        req_max_temp = request.get("max_temp_k", orders.get("max_temp_k"))
+        max_temp_plan = float(req_max_temp) if (req_max_temp is not None and not isinstance(req_max_temp, bool)) else None
         t0_plan = time.perf_counter()
         res = plan_station_transfer(
             self.catalogue, node, dest_station, dest_berth,
@@ -399,6 +435,9 @@ class AutonomyController:
             depart_window_s=dep_win_s,
             max_tof_s=max_tof_s,
             trajectory_mode=traj_mode,
+            crew_g_band=crew_band,
+            max_crew_g=req_max_g,
+            max_temp_k=max_temp_plan,
         )
         self._planner_latencies_ms.append(round((time.perf_counter() - t0_plan) * 1000.0, 3))
         if not res.get("ok"):
@@ -471,16 +510,60 @@ class AutonomyController:
         )
         raw_min_res = approval.get("min_fuel_reserve_kg", default_min_res)
         raw_max_t = approval.get("max_temp_k", orders.get("max_temp_k", 900.0))
-        if any(isinstance(v, bool) for v in (raw_max_prop, raw_min_res, raw_max_t)):
+        default_band = getattr(mp.candidate, "crew_g_band", None) or orders.get("crew_g_band", DEFAULT_CREW_G_BAND)
+        raw_band_ap = approval.get("crew_g_band", default_band)
+        crew_band_ap = normalize_crew_g_band(raw_band_ap)
+        if crew_band_ap is None:
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        cand_max_g = getattr(mp.candidate, "max_crew_g", None)
+        if cand_max_g is None and getattr(mp.candidate, "transfer_kind", "") == "BRACHISTOCHRONE" and mp.candidate.accel_g > 0.0:
+            cand_max_g = float(mp.candidate.accel_g)
+        default_max_g = (
+            float(cand_max_g)
+            if cand_max_g is not None
+            else resolve_crew_g_cap(crew_g_band=crew_band_ap, max_crew_g=orders.get("max_crew_g"))
+        )
+        raw_max_g_ap = approval.get("max_crew_g", default_max_g)
+        raw_confirm_hg = approval.get("confirm_high_g", False)
+        if not isinstance(raw_confirm_hg, bool):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        if any(isinstance(v, bool) for v in (raw_max_prop, raw_min_res, raw_max_t, raw_max_g_ap)):
             return {"ok": False, "reason": "invalid_authority_limits"}
         try:
             max_prop = float(raw_max_prop)
             min_res = float(raw_min_res)
             max_t = float(raw_max_t)
+            max_g_ap = float(raw_max_g_ap)
         except (TypeError, ValueError):
             return {"ok": False, "reason": "invalid_authority_limits"}
-        if not (math.isfinite(max_prop) and max_prop > 0.0 and math.isfinite(min_res) and min_res >= 0.0 and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0):
+        if not (
+            math.isfinite(max_prop) and max_prop > 0.0
+            and math.isfinite(min_res) and min_res >= 0.0
+            and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0
+            and math.isfinite(max_g_ap) and 0.05 <= max_g_ap <= 2.5
+        ):
             return {"ok": False, "reason": "invalid_authority_limits"}
+        band_max_g = float(CREW_ENVELOPE_BANDS[crew_band_ap]["max_g"])
+        if max_g_ap > band_max_g + 1e-6:
+            return {
+                "ok": False,
+                "reason": "max_crew_g_exceeds_band",
+                "crew_g_band": crew_band_ap,
+                "band_max_g": band_max_g,
+                "max_crew_g": max_g_ap,
+            }
+        needs_high_g_opt_in = (
+            max_g_ap > float(node.engineering.max_safe_g) + 1e-6
+            or (crew_band_ap != DEFAULT_CREW_G_BAND and ("crew_g_band" in approval or max_g_ap > float(node.engineering.max_safe_g) + 1e-6))
+        )
+        if needs_high_g_opt_in and not raw_confirm_hg:
+            return {
+                "ok": False,
+                "reason": "high_g_opt_in_required",
+                "crew_g_band": crew_band_ap,
+                "max_crew_g": round(max_g_ap, 4),
+                "max_safe_g": float(node.engineering.max_safe_g),
+            }
         est_prop_kg = max(0.0, float(mp.candidate.estimated_propellant_kg))
         usable_fuel_kg = max(0.0, float(node.engineering.main_fuel_kg) - min_res)
         is_transfer = (mp.candidate.profile_name != "CONTINUOUS_BURN")
@@ -513,6 +596,9 @@ class AutonomyController:
             "max_propellant_kg": max_prop,
             "min_fuel_reserve_kg": min_res,
             "max_temp_k": max_t,
+            "crew_g_band": crew_band_ap,
+            "max_crew_g": round(max_g_ap, 4),
+            "confirm_high_g": raw_confirm_hg,
         }
 
         # Enforce one_active_plan per ship only after replacement limits are verified valid!
@@ -1543,6 +1629,118 @@ class AutonomyController:
             return None
         return t_nxt, dt_s, rem_budget_kg
 
+    @staticmethod
+    def _plan_crew_envelope(
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+    ) -> tuple[str, float]:
+        """Return authoritative (crew_g_band, max_crew_g) active for this plan."""
+        raw_band = mp.authority_limits.get("crew_g_band") or getattr(mp.candidate, "crew_g_band", DEFAULT_CREW_G_BAND)
+        band = normalize_crew_g_band(raw_band) or DEFAULT_CREW_G_BAND
+        raw_g = mp.authority_limits.get("max_crew_g")
+        if raw_g is None:
+            raw_g = getattr(mp.candidate, "max_crew_g", None)
+        if raw_g is None and getattr(mp.candidate, "transfer_kind", "") == "BRACHISTOCHRONE" and mp.candidate.accel_g > 0.0:
+            raw_g = float(mp.candidate.accel_g)
+        return band, resolve_crew_g_cap(crew_g_band=band, max_crew_g=raw_g)
+
+    def _cap_thrust_to_crew_envelope(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        req_f: float,
+        *,
+        dt_s: float = 0.0,
+    ) -> float:
+        """Dynamically cap requested thrust so delivered acceleration never exceeds approved max_crew_g."""
+        f_in = max(0.0, float(req_f))
+        if f_in <= 0.0:
+            return 0.0
+        _band, max_g = self._plan_crew_envelope(node, mp)
+        if node.engineering.g_loc_active:
+            max_g = min(max_g, max(0.1, float(node.engineering.max_safe_g) * 0.25))
+        m_now = max(1.0, float(node.engineering.total_mass_kg))
+        f_cap_now = m_now * max_g * G0_MPS2
+        f_out = min(f_in, f_cap_now)
+        if dt_s > 0.0 and f_out > 0.0:
+            dm_est = node.profile.mass_flow_kg_s(f_out) * float(dt_s)
+            m_end = max(float(node.engineering.dry_mass_kg), m_now - dm_est)
+            f_out = min(f_out, m_end * max_g * G0_MPS2)
+        return max(0.0, f_out)
+
+    def _maybe_slew_before_burn(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        req_f: float,
+        u_dir: tuple[float, float, float],
+        t_cur: int,
+        step_end_ns: int,
+        events: list[dict[str, Any]],
+        *,
+        count_stage_elapsed: bool = True,
+    ) -> bool:
+        """Throttle to zero and slew smoothly via RCS before thrusting when misalignment exceeds crew envelope gate."""
+        if req_f <= 0.0 or node.epoch_ns >= step_end_ns:
+            return False
+        m0 = max(1.0, float(node.engineering.total_mass_kg))
+        req_g = float(req_f) / (m0 * G0_MPS2)
+        if req_g <= 0.05:
+            return False
+        band, _max_g = self._plan_crew_envelope(node, mp)
+        gate_deg = slew_gate_deg_for_band(band)
+        ship_fwd = rotate(node.q_wxyz, (1.0, 0.0, 0.0))
+        ang_rad = angle_between_vectors(ship_fwd, u_dir)
+        ang_deg = math.degrees(ang_rad)
+        need_slew = (req_g > 0.30 and ang_deg > gate_deg) or (req_g > 0.05 and ang_deg > 25.0)
+        if not need_slew:
+            return False
+
+        slew_need_s = max(0.5, ang_rad / AUTONOMY_SLEW_RATE_RAD_S)
+        rem_step_s = max(0.0, (step_end_ns - t_cur) / float(NS_PER_SECOND))
+        if rem_step_s <= 0.0:
+            return False
+        dt_slew_s = min(slew_need_s, rem_step_s)
+        t_nxt = min(step_end_ns, t_cur + max(1, int(round(dt_slew_s * NS_PER_SECOND))))
+        dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
+        if dt_s <= 0.0:
+            return False
+
+        eng_out = advance_engineering_interval(
+            node.engineering,
+            dt_s,
+            requested_thrust_n=0.0,
+            profile=node.profile,
+            external_heat_w=node.external_heat_w,
+            enforce_crew_g_limit=True,
+        )
+        rk = propagate_numeric_adaptive(
+            node.position_m,
+            node.velocity_mps,
+            0.0,
+            dt_s,
+            lambda t, r, _v: multi_body_accel_bci(r, node.primary_body_id, t_cur + int(round(t * NS_PER_SECOND)), self.catalogue),
+            rtol=1e-9,
+            atol_pos=1e-4,
+            atol_vel=1e-7,
+        )
+        if not rk.ok or not check_non_relativistic(norm(rk.v)):
+            mp.status = "FAILED"
+            return True
+        node.position_m = rk.r
+        node.velocity_mps = rk.v
+        q_target = _direction_to_quat(u_dir)
+        frac = clamp(dt_s / max(1e-6, slew_need_s), 0.0, 1.0)
+        node.q_wxyz = q_target if frac >= 0.999 else _slerp_quat(node.q_wxyz, q_target, frac)
+        node.epoch_ns = t_nxt
+        node.fidelity = "ACTIVE"
+        if count_stage_elapsed:
+            mp.progress.stage_elapsed_s += dt_s
+        mp.progress.last_epoch_ns = t_nxt
+        for ev in eng_out.events:
+            events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
+        return True
+
     def _check_post_burn_limits(
         self,
         node: HybridShipNode,
@@ -1550,7 +1748,7 @@ class AutonomyController:
         t_nxt: int,
         events: list[dict[str, Any]],
     ) -> bool:
-        """Check destruction, thermal trip, fuel reserve floor, and approved max_propellant_kg after a burn step."""
+        """Check destruction, thermal trip, crew G-LOC, fuel reserve floor, and approved max_propellant_kg after a burn step."""
         if node.engineering.destroyed:
             node.fidelity = "DESTROYED"
             mp.status = "FAILED"
@@ -1566,6 +1764,18 @@ class AutonomyController:
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
             events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
+            return True
+        if node.engineering.g_loc_active:
+            mp.status = "HOLDING"
+            mp.progress.phase = "HOLDING"
+            mp.progress.suspended_reason = "crew_g_limit_reached"
+            node.thrust_controller = None
+            if node.fidelity == "POWERED":
+                node.fidelity = "ACTIVE"
+            events.append(self._emit(node.ship_id, t_nxt, "plan_held_crew_g_limit", {
+                "crew_stress": round(float(node.engineering.crew_stress), 4),
+                "last_accel_g": round(float(node.engineering.last_accel_g), 4),
+            }))
             return True
         _min_res, _max_prop, avail_res, avail_prop = self._plan_propellant_budget_kg(node, mp)
         if avail_res <= 1e-9 or avail_prop <= 1e-9:
@@ -1658,8 +1868,10 @@ class AutonomyController:
                     if rd < -0.05:
                         u_dir = normalize(add(u_dir, scale(r_hat, -rd + 0.12)), fallback=normalize(node.velocity_mps))
 
-            # Cap thrust smoothly around planned G profile (+35% headroom for gravity losses)
-            a_cap = min(f_max / max(1.0, m0), max(a_nom * 1.35, 0.5 * 9.80665))
+            # Enforce approved crew acceleration envelope strictly (no hidden +35% / 0.5G override)
+            _crew_band, max_crew_g = self._plan_crew_envelope(node, mp)
+            a_crew_cap = min(max_crew_g, max(0.05, accel_g)) * G0_MPS2
+            a_cap = min(f_max / max(1.0, m0), a_crew_cap)
             req_f = min(f_max, m0 * min(a_cap, a_req_mag))
             if dv_need_mag <= 0.5:
                 req_f = 0.0
@@ -1674,6 +1886,10 @@ class AutonomyController:
                 chunk_s = 2.0
             chunk_s = min(chunk_s, rem_step_s, t1_rem)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
+            dt_try = max(0.0, (t_nxt - t_cur) / float(NS_PER_SECOND))
+            req_f = self._cap_thrust_to_crew_envelope(node, mp, req_f, dt_s=dt_try)
+            if self._maybe_slew_before_burn(node, mp, req_f, u_dir, t_cur, step_end_ns, events, count_stage_elapsed=True):
+                continue
             clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
             if clamped is None:
                 break
@@ -1686,6 +1902,7 @@ class AutonomyController:
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
                 max_main_fuel_spend_kg=spend_cap_kg,
+                enforce_crew_g_limit=True,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -1821,7 +2038,7 @@ class AutonomyController:
                             and el_cap.eccentricity < 0.45
                             and el_cap.periapsis_m > b_dst_spec.radius_m * 1.15
                             and h_align >= 0.92
-                            and r_now_dst <= max(r_cap_orbit * 6.0, 40_000_000.0)
+                            and r_now_dst <= max(r_cap_orbit * 2.4, b_dst_spec.radius_m * 2.5)
                         ):
                             mp.progress.stage_elapsed_s = stage.duration_s
                             events.append(self._emit(node.ship_id, t_cur, "brachistochrone_capture_ready", {
@@ -1858,8 +2075,10 @@ class AutonomyController:
                 thermal_derate=node.engineering.thermal_derate(),
             )
             a_ship_max = f_max / max(1.0, m0)
-            a_nom = min(a_ship_max * 0.85, max(0.08 * 9.80665, accel_g * 9.80665))
-            a_ctrl_max = min(a_ship_max, max(a_nom * 1.8, 1.0 * 9.80665))
+            _crew_band_b, max_crew_g_b = self._plan_crew_envelope(node, mp)
+            a_crew_cap = min(max_crew_g_b, max(0.05, accel_g)) * G0_MPS2
+            a_ctrl_max = min(a_ship_max, a_crew_cap)
+            a_nom = min(a_ctrl_max, max(0.05 * G0_MPS2, accel_g * G0_MPS2))
 
             if not in_dst and dist > 100_000.0:
                 # Deep-space interplanetary braking (SOL_ICRF): Apollo ZEM/ZEV aiming cleanly at destination body center
@@ -1878,9 +2097,10 @@ class AutonomyController:
                         r_lead, v_lead = self._brachistochrone_target_state(
                             stage, g_frame, t_cur + int(round(t_go * NS_PER_SECOND)), node, lead_s=t_go,
                         )
-                    d_lead = norm(sub(r_lead, sv_s.position_m))
+                    dr_lead_rel = sub(sub(r_lead, sv_s.position_m), scale(v_lead, t_go))
+                    d_lead_rel = norm(dr_lead_rel)
                     v_lead_rel = norm(sub(sv_s.velocity_mps, v_lead))
-                    t_go = max(60.0, min(45.0 * 86_400.0, (2.0 * d_lead) / max(v_lead_rel, 50.0)))
+                    t_go = max(60.0, min(45.0 * 86_400.0, (2.0 * d_lead_rel) / max(v_lead_rel, 50.0)))
                 mu_g = self.catalogue.bodies[g_body_id].gm_m3_s2
                 rs_m = max(1.0, norm(sv_s.position_m))
                 rl_m = max(1.0, norm(r_lead))
@@ -1930,7 +2150,7 @@ class AutonomyController:
 
                 d_goal = 120.0 if (st_id is not None and r_tgt_eff == r_t) else 2_000.0
                 d_rem = max(0.0, dist_eff - d_goal)
-                v_des = math.sqrt(max(0.0, 2.0 * (0.76 * a_nom) * d_rem))
+                v_des = math.sqrt(max(0.0, 2.0 * (0.86 * a_nom) * d_rem))
                 a_stop = (v_c * v_c) / max(2.0, 2.0 * max(1.0, d_rem)) if v_c > 0.0 else 0.0
                 t_go = max(2.0, (2.0 * max(dist_eff, 1.0)) / max(abs(v_c), v_des, 10.0))
                 tau_los = max(2.0, min(90.0, t_go * 0.14))
@@ -1949,11 +2169,14 @@ class AutonomyController:
                 if a_lat_mag > lat_cap:
                     a_lat_vec = scale(a_lat_vec, lat_cap / a_lat_mag)
 
-                # Cancel ship's own gravity cleanly; add target gravity feed-forward only inside close 20 km proximity
+                # Cancel ship's own gravity cleanly on intra-SOI legs; add target gravity feed-forward only inside
+                # close 20 km proximity. During cross-body planetary capture (> 20 km), let natural gravity curve the capture orbit.
                 a_g_s = multi_body_accel_bci(sv_s.position_m, g_body_id, t_cur, self.catalogue)
                 if dist <= 20_000.0 and r_tgt_eff == r_t:
                     a_g_t = multi_body_accel_bci(r_t, g_body_id, t_cur, self.catalogue)
                     a_grav_ff = sub(a_g_t, a_g_s)
+                elif cross_body and in_dst:
+                    a_grav_ff = ZERO
                 else:
                     a_grav_ff = scale(a_g_s, -1.0)
                 a_cmd = add(add(scale(u_r, a_par), a_lat_vec), a_grav_ff)
@@ -1993,6 +2216,10 @@ class AutonomyController:
             t_vzero = v_rel_mag / max(0.5, min(a_ctrl_max, a_cmd_mag))
             chunk_s = min(base_chunk, max(1.0, 0.12 * t_close), max(1.0, 0.28 * t_vzero), rem_step_s)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
+            dt_try = max(0.0, (t_nxt - t_cur) / float(NS_PER_SECOND))
+            req_f = self._cap_thrust_to_crew_envelope(node, mp, req_f, dt_s=dt_try)
+            if self._maybe_slew_before_burn(node, mp, req_f, u_dir, t_cur, step_end_ns, events, count_stage_elapsed=True):
+                continue
             clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
             if clamped is None:
                 break
@@ -2005,6 +2232,7 @@ class AutonomyController:
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
                 max_main_fuel_spend_kg=spend_cap_kg,
+                enforce_crew_g_limit=True,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2151,10 +2379,6 @@ class AutonomyController:
                 chunk_s = 10.0
             chunk_s = min(chunk_s, dt_energy_cap_s)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
-            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, float(stage.thrust_n), events)
-            if clamped is None:
-                break
-            t_nxt, dt_s, spend_cap_kg = clamped
 
             if u_esc_steer is not None:
                 u_dir = u_esc_steer
@@ -2175,13 +2399,23 @@ class AutonomyController:
                     if rd < -0.10:
                         u_dir = normalize(add(u_dir, scale(r_hat_loc, -rd + 0.05)), fallback=normalize(node.velocity_mps))
 
+            dt_try = max(0.0, (t_nxt - t_cur) / float(NS_PER_SECOND))
+            req_f_fb = self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n), dt_s=dt_try)
+            if self._maybe_slew_before_burn(node, mp, req_f_fb, u_dir, t_cur, step_end_ns, events, count_stage_elapsed=False):
+                continue
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f_fb, events)
+            if clamped is None:
+                break
+            t_nxt, dt_s, spend_cap_kg = clamped
+
             m0 = node.engineering.total_mass_kg
             eng_out = advance_engineering_interval(
                 node.engineering, dt_s,
-                requested_thrust_n=stage.thrust_n,
+                requested_thrust_n=req_f_fb,
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
                 max_main_fuel_spend_kg=spend_cap_kg,
+                enforce_crew_g_limit=True,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2306,6 +2540,10 @@ class AutonomyController:
                 break
 
             rv_thrust_cap = min(8000.0, max(float(stage.thrust_n), min(float(node.profile.max_thrust_n), 1000.0))) if dist <= 220.0 else float(stage.thrust_n)
+            rv_thrust_cap = self._cap_thrust_to_crew_envelope(node, mp, rv_thrust_cap, dt_s=dt_s)
+            if dist <= 180.0:
+                # Inside 180 m docking collar, ship slerps to port attitude -> keep lateral/RCS pulses strictly <= 0.30 G
+                rv_thrust_cap = min(rv_thrust_cap, max(1.0, node.engineering.total_mass_kg) * 0.30 * G0_MPS2)
             a_max = max(0.05, rv_thrust_cap / max(1.0, node.engineering.total_mass_kg))
             r_hat_rv = normalize(dr, fallback=scale(port_fwd, -1.0))
             v_ship_rel = sub(node.velocity_mps, target_vel)
@@ -2337,6 +2575,9 @@ class AutonomyController:
                 req_f = min(rv_thrust_cap, norm(a_cmd) * node.engineering.total_mass_kg)
                 u_dir = normalize(a_cmd, fallback=scale(r_hat_rv, -1.0))
 
+            req_f = self._cap_thrust_to_crew_envelope(node, mp, req_f, dt_s=dt_s)
+            if dist > 180.0 and self._maybe_slew_before_burn(node, mp, req_f, u_dir, t_cur, step_end_ns, events, count_stage_elapsed=True):
+                continue
             clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
             if clamped is None:
                 break
@@ -2349,6 +2590,7 @@ class AutonomyController:
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
                 max_main_fuel_spend_kg=spend_cap_kg,
+                enforce_crew_g_limit=True,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2819,7 +3061,10 @@ class AutonomyController:
 
             m0 = node.engineering.total_mass_kg
             f_req = min(float(stage.thrust_n), (dv_mag / max(dt_s, 1.0)) * m0)
+            f_req = self._cap_thrust_to_crew_envelope(node, mp, f_req, dt_s=dt_s)
             u_dir = normalize(dv_vec, fallback=scale(normalize(v_vec), -1.0))
+            if self._maybe_slew_before_burn(node, mp, f_req, u_dir, t_cur, step_end_ns, events, count_stage_elapsed=True):
+                continue
             clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, f_req, events)
             if clamped is None:
                 break
@@ -2828,6 +3073,7 @@ class AutonomyController:
             eng_out = advance_engineering_interval(
                 node.engineering, dt_s, requested_thrust_n=f_req, profile=node.profile,
                 external_heat_w=node.external_heat_w, max_main_fuel_spend_kg=spend_cap_kg,
+                enforce_crew_g_limit=True,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2925,13 +3171,14 @@ class AutonomyController:
                             stage.params["hop_state"] = "coast_to_moon"
                             stage.params["hop_arr_ns"] = str(node.epoch_ns + int(round(dt_h * NS_PER_SECOND)))
                             fuel_h = propellant_required_kg(node.engineering.total_mass_kg, dv_mag, node.profile.isp_s)
-                            dur_h = max(1.0, fuel_h / max(1e-9, max(1.0, float(stage.thrust_n)) / node.profile.exhaust_velocity_mps))
+                            f_hop_use = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
+                            dur_h = max(1.0, fuel_h / max(1e-9, f_hop_use / node.profile.exhaust_velocity_mps))
                             if stop_at_orbit:
                                 stage.duration_s = min(30.0 * 86_400.0, max(stage.duration_s, mp.progress.stage_elapsed_s + dur_h + dt_h + 43_200.0))
                             tmp_stage = ManoeuvreStage(
                                 sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_hop", kind="BURN",
-                                earliest_ns=node.epoch_ns, latest_ns=node.epoch_ns + int(round(dur_h * NS_PER_SECOND)),
-                                duration_s=dur_h, thrust_n=stage.thrust_n,
+                                earliest_ns=node.epoch_ns, latest_ns=node.epoch_ns + int(round((dur_h + 15.0) * NS_PER_SECOND)),
+                                duration_s=dur_h, thrust_n=f_hop_use,
                                 direction_bci=normalize(dv_vec, fallback=(1.0, 0.0, 0.0)), direction_mode="FIXED",
                             )
                             b_res = self._execute_finite_burn_chunk(node, mp, tmp_stage, min(step_end_ns, tmp_stage.latest_ns))
@@ -3018,10 +3265,10 @@ class AutonomyController:
             ps = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
             dist_p = norm(sub(node.position_m, ps.position_m))
             vrel_p = norm(sub(node.velocity_mps, ps.velocity_mps))
-            if ((dist_p <= 12_000.0 and vrel_p <= 60.0) or dist_p <= 2_500.0) and dist_p <= 25_000.0:
+            if ((dist_p <= 12_000.0 and vrel_p <= 60.0) or (dist_p <= 2_500.0 and vrel_p <= 120.0)) and dist_p <= 25_000.0:
                 stage.params["hop_state"] = "terminal"
                 return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
-            if hop == "terminal" and dist_p <= 25_000.0:
+            if hop == "terminal" and dist_p <= 25_000.0 and vrel_p <= 200.0:
                 return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
 
             phase_leg = stage.params.get("phase_leg")
@@ -3061,7 +3308,7 @@ class AutonomyController:
                     _, tof_loc_b, t_arr_l, v1_l, _vp_a, _v2_l, prog_use = best_sol
                     dv1_l = sub(v1_l, node.velocity_mps)
                     dv1_mag = norm(dv1_l)
-                    f_l = max(1.0, float(stage.thrust_n))
+                    f_l = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
                     fuel1 = propellant_required_kg(node.engineering.total_mass_kg, dv1_mag, node.profile.isp_s)
                     dur1 = max(1.0, fuel1 / max(1e-9, f_l / node.profile.exhaust_velocity_mps))
                     if is_brach_rv:
@@ -3070,10 +3317,11 @@ class AutonomyController:
                         stage.duration_s = max(stage.duration_s, dur1 + tof_loc_b + 7200.0)
                     stage.params["phase_leg"] = {
                         "state": "burn1",
-                        "burn1_end_ns": str(node.epoch_ns + int(round(dur1 * NS_PER_SECOND))),
+                        "burn1_end_ns": str(node.epoch_ns + int(round((dur1 + 20.0) * NS_PER_SECOND))),
                         "coast_end_ns": str(t_arr_l),
                         "target_v1": [round(x, 6) for x in v1_l],
                         "dir1": [round(x, 8) for x in normalize(dv1_l, fallback=(1.0, 0.0, 0.0))],
+                        "dv2_est": round(norm(sub(_vp_a, _v2_l)), 3),
                         "prograde": bool(prog_use),
                         "corr_count": 0,
                         "hops": int(stage.params.get("phase_hops", 0)) + 1,
@@ -3100,10 +3348,12 @@ class AutonomyController:
                         continue
                     dir_b = normalize(dv_rem_v, fallback=tuple(float(x) for x in leg["dir1"])) if leg.get("target_v1") else tuple(float(x) for x in leg["dir1"])
                     m_now = max(1.0, node.engineering.total_mass_kg)
-                    f_nom_b1 = max(1.0, float(stage.thrust_n))
+                    f_nom_b1 = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
                     raw_rem_b = norm(dv_rem_v) * m_now / f_nom_b1
                     rem_b = max(1.0, raw_rem_b)
                     f_use_b1 = f_nom_b1 if raw_rem_b >= 1.0 else max(1.0, norm(dv_rem_v) * m_now / rem_b)
+                    if self._maybe_slew_before_burn(node, mp, f_use_b1, dir_b, node.epoch_ns, step_end_ns, events, count_stage_elapsed=True):
+                        continue
                     b1_cap = min(step_end_ns, node.epoch_ns + max(1, int(round(min(rem_b, 300.0) * NS_PER_SECOND))))
                     tmp_b = ManoeuvreStage(
                         sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_p1", kind="BURN",
@@ -3159,18 +3409,21 @@ class AutonomyController:
                         if sol_c is not None and 1.0 < best_cdv < 2500.0:
                             dv_corr = sub(sol_c.v1_mps, node.velocity_mps)
                             dv_cm = best_cdv
-                            f_c = max(1.0, float(stage.thrust_n))
+                            f_c = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
                             fuel_c = propellant_required_kg(node.engineering.total_mass_kg, dv_cm, node.profile.isp_s)
                             raw_dur_c = fuel_c / max(1e-9, f_c / node.profile.exhaust_velocity_mps)
                             dur_c = max(1.0, min(rem_s * 0.25, raw_dur_c))
                             f_use_c = f_c if raw_dur_c >= 1.0 else max(1.0, dv_cm * node.engineering.total_mass_kg / dur_c)
+                            dir_c = normalize(dv_corr, fallback=(1.0, 0.0, 0.0))
+                            if self._maybe_slew_before_burn(node, mp, f_use_c, dir_c, node.epoch_ns, step_end_ns, events, count_stage_elapsed=True):
+                                continue
                             c_b_end = min(step_end_ns, node.epoch_ns + max(1, int(round(dur_c * NS_PER_SECOND))))
                             tmp_c = ManoeuvreStage(
                                 sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_pc", kind="BURN",
                                 earliest_ns=node.epoch_ns, latest_ns=c_b_end,
                                 duration_s=max(1.0, (c_b_end - node.epoch_ns) / float(NS_PER_SECOND)),
                                 thrust_n=f_use_c,
-                                direction_bci=normalize(dv_corr, fallback=(1.0, 0.0, 0.0)),
+                                direction_bci=dir_c,
                                 direction_mode="FIXED",
                             )
                             res_pc = self._execute_finite_burn_chunk(node, mp, tmp_c, c_b_end)
@@ -3196,17 +3449,28 @@ class AutonomyController:
                         t_gate4 = c_end - int(round(180.0 * NS_PER_SECOND))
                         if t_gate4 > node.epoch_ns:
                             nxt_c = min(nxt_c, t_gate4)
+                    dv2_est_c = float(leg.get("dv2_est", 0.0))
+                    a_br_c = max(0.05, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)) / max(1.0, node.engineering.total_mass_kg))
+                    t_lead_s = min(0.30 * total_c, 0.50 * (dv2_est_c / a_br_c)) if dv2_est_c > 80.0 else 0.0
+                    if t_lead_s > 15.0:
+                        t_lead_gate = c_end - int(round(t_lead_s * NS_PER_SECOND))
+                        if t_lead_gate > node.epoch_ns:
+                            nxt_c = min(nxt_c, t_lead_gate)
                     dt_c = (nxt_c - node.epoch_ns) / float(NS_PER_SECOND)
                     self.scheduler._advance_single_node(node, nxt_c)
                     mp.progress.stage_elapsed_s += dt_c
                     mp.progress.last_epoch_ns = node.epoch_ns
                 ps_c = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
                 d_cur = norm(sub(node.position_m, ps_c.position_m))
-                if node.epoch_ns >= c_end or d_cur <= 3_500.0:
-                    if d_cur > 15_000.0 and int(leg.get("hops", 1)) < (10 if d_cur > 150_000.0 else 6):
+                rem_after_s = (c_end - node.epoch_ns) / float(NS_PER_SECOND)
+                dv2_est_after = float(leg.get("dv2_est", 0.0))
+                a_br_after = max(0.05, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)) / max(1.0, node.engineering.total_mass_kg))
+                lead_trig_s = min(0.30 * max(200.0, (c_end - int(leg["burn1_end_ns"])) / float(NS_PER_SECOND)), 0.50 * (dv2_est_after / a_br_after)) if dv2_est_after > 80.0 else 0.0
+                if node.epoch_ns >= c_end or d_cur <= 3_500.0 or (lead_trig_s > 15.0 and rem_after_s <= lead_trig_s + 1.0):
+                    if node.epoch_ns >= c_end and d_cur > 15_000.0 and int(leg.get("hops", 1)) < (10 if d_cur > 150_000.0 else 6):
                         stage.params.pop("phase_leg", None)
                         continue
-                    if d_cur > 150_000.0:
+                    if node.epoch_ns >= c_end and d_cur > 150_000.0:
                         mp.status = "HOLDING"
                         mp.progress.phase = "HOLDING"
                         mp.progress.suspended_reason = "rendezvous_corridor_missed"
@@ -3229,17 +3493,31 @@ class AutonomyController:
                         break
                     stage.params.pop("phase_leg", None)
                     continue
-                f_br = max(1.0, float(stage.thrust_n))
+                if d_br > 150_000.0 and dvm > 250.0 and node.epoch_ns >= int(leg["coast_end_ns"]):
+                    # Finite arrival burn drifted too far from fast-orbiting station -> safely re-circularize & re-phase
+                    mu_b_chk = self.catalogue.bodies[dst_body].gm_m3_s2
+                    r_b_chk = self.catalogue.bodies[dst_body].radius_m
+                    el_b_chk = orbital_elements(node.position_m, node.velocity_mps, mu_b_chk)
+                    stage.params.pop("phase_leg", None)
+                    if el_b_chk.regime not in ("CIRCULAR", "ELLIPTIC") or el_b_chk.eccentricity > 0.20 or el_b_chk.periapsis_m < r_b_chk * 1.08:
+                        stage.params["hop_state"] = "capture_moon"
+                    else:
+                        stage.params["hop_state"] = "local_phase"
+                    continue
+                f_br = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
                 raw_dt_br = dvm * node.engineering.total_mass_kg / f_br
                 dt_br = min(30.0, max(1.0, raw_dt_br))
                 f_use_br = f_br if raw_dt_br >= 1.0 else max(1.0, dvm * node.engineering.total_mass_kg / dt_br)
+                dir_br = normalize(dv_match, fallback=(1.0, 0.0, 0.0))
+                if self._maybe_slew_before_burn(node, mp, f_use_br, dir_br, node.epoch_ns, step_end_ns, events, count_stage_elapsed=True):
+                    continue
                 br_end = min(step_end_ns, node.epoch_ns + max(1, int(round(dt_br * NS_PER_SECOND))))
                 tmp_br = ManoeuvreStage(
                     sequence=stage.sequence, manoeuvre_id=stage.manoeuvre_id + "_p2", kind="BURN",
                     earliest_ns=node.epoch_ns, latest_ns=br_end,
                     duration_s=max(1.0, (br_end - node.epoch_ns) / float(NS_PER_SECOND)),
                     thrust_n=f_use_br,
-                    direction_bci=normalize(dv_match, fallback=(1.0, 0.0, 0.0)),
+                    direction_bci=dir_br,
                     direction_mode="FIXED",
                 )
                 res_br = self._execute_finite_burn_chunk(node, mp, tmp_br, br_end)
@@ -3393,6 +3671,8 @@ class AutonomyController:
                     "has_coast": mp.candidate.has_coast,
                     "burn_profile": mp.candidate.burn_profile,
                     "min_fuel_reserve_kg": mp.candidate.min_fuel_reserve_kg,
+                    "crew_g_band": mp.candidate.crew_g_band,
+                    "max_crew_g": mp.candidate.max_crew_g,
                     "depart_epoch_ns": mp.candidate.depart_epoch_ns,
                     "arrival_epoch_ns": mp.candidate.arrival_epoch_ns,
                     "valid_until_ns": mp.candidate.valid_until_ns,
@@ -3509,6 +3789,8 @@ class AutonomyController:
                 has_coast=bool(pd.get("has_coast", False)),
                 burn_profile=str(pd.get("burn_profile", "")),
                 min_fuel_reserve_kg=float(pd["min_fuel_reserve_kg"]) if pd.get("min_fuel_reserve_kg") is not None else None,
+                crew_g_band=str(pd.get("crew_g_band", DEFAULT_CREW_G_BAND)),
+                max_crew_g=float(pd["max_crew_g"]) if pd.get("max_crew_g") is not None else None,
             )
             mp = ManagedFlightPlan(
                 candidate=cand,

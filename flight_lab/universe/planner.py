@@ -20,6 +20,13 @@ from .astrodynamics import (
     stumpff_c_s,
 )
 from .clock import NS_PER_SECOND
+from .crew_envelope import (
+    BALLISTIC_PROFILE_MAX_G,
+    DEFAULT_CREW_G_BAND,
+    G0_MPS2,
+    normalize_crew_g_band,
+    resolve_crew_g_cap,
+)
 from .engineering import ShipEngineeringState
 from .ephemeris import CelestialCatalogue
 from .frames import SOL_ICRF, StateVector
@@ -212,6 +219,8 @@ class PlanCandidate:
     has_coast: bool = False
     burn_profile: str = ""
     min_fuel_reserve_kg: float | None = None
+    crew_g_band: str = DEFAULT_CREW_G_BAND
+    max_crew_g: float | None = None
 
     def __post_init__(self) -> None:
         if not self.candidate_hash:
@@ -231,6 +240,10 @@ class PlanCandidate:
                 canonical["transfer_kind"] = self.transfer_kind
             if self.min_fuel_reserve_kg is not None:
                 canonical["min_fuel_reserve_kg"] = round(float(self.min_fuel_reserve_kg), 6)
+            if self.crew_g_band != DEFAULT_CREW_G_BAND or self.max_crew_g is not None:
+                canonical["crew_g_band"] = str(self.crew_g_band)
+                if self.max_crew_g is not None:
+                    canonical["max_crew_g"] = round(float(self.max_crew_g), 4)
             self.candidate_hash = hashlib.sha256(
                 json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
@@ -267,6 +280,9 @@ class PlanCandidate:
         }
         if self.min_fuel_reserve_kg is not None:
             out["min_fuel_reserve_kg"] = round(float(self.min_fuel_reserve_kg), 3)
+        out["crew_g_band"] = str(self.crew_g_band)
+        if self.max_crew_g is not None:
+            out["max_crew_g"] = round(float(self.max_crew_g), 4)
         if self.transfer_kind == "BRACHISTOCHRONE" or self.flip_epoch_ns is not None:
             out["accel_g"] = round(float(self.accel_g), 4)
             out["flip_epoch_ns"] = str(self.flip_epoch_ns) if self.flip_epoch_ns is not None else None
@@ -320,6 +336,9 @@ def plan_station_transfer(
     depart_window_s: float | None = None,
     max_tof_s: float | None = None,
     trajectory_mode: str = "auto",
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
+    max_temp_k: float | None = None,
 ) -> dict[str, Any]:
     """Solve intra-SOI, interplanetary, multi-rev, low-thrust & Epstein Brachistochrone transfer candidates."""
     t_wall_start = time.perf_counter()
@@ -328,6 +347,9 @@ def plan_station_transfer(
         return {"ok": False, "reason": "INVALID_ARRIVAL_MODE", "detail": f"unsupported_arrival_mode:{arr_mode}"}
     if node.fidelity == "DESTROYED" or node.engineering.destroyed:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "ship_destroyed"}
+    norm_band = normalize_crew_g_band(crew_g_band)
+    if norm_band is None:
+        return {"ok": False, "reason": "INVALID_CREW_ENVELOPE", "detail": f"unsupported_crew_g_band:{crew_g_band}"}
 
     traj_mode = str(trajectory_mode or "auto").strip().lower()
     use_brach = (traj_mode == "brachistochrone") or (traj_mode == "auto" and node.profile.family == "EPSTEIN_TORCH")
@@ -344,6 +366,9 @@ def plan_station_transfer(
             min_fuel_reserve_kg=min_fuel_reserve_kg,
             max_tof_s=max_tof_s,
             profiles=brach_profs,
+            crew_g_band=norm_band,
+            max_crew_g=max_crew_g,
+            max_temp_k=max_temp_k,
             plan_candidate_cls=PlanCandidate,
             stage_cls=ManoeuvreStage,
         )
@@ -367,6 +392,9 @@ def plan_station_transfer(
             depart_window_s=depart_window_s,
             max_tof_s=max_tof_s,
             trajectory_mode="ballistic",
+            crew_g_band=norm_band,
+            max_crew_g=max_crew_g,
+            max_temp_k=max_temp_k,
         )
         if brach_res.get("ok"):
             cands = list(brach_res["candidates"])
@@ -401,6 +429,8 @@ def plan_station_transfer(
             depart_window_s=depart_window_s,
             max_tof_s=max_tof_s,
             profiles=profiles,
+            crew_g_band=norm_band,
+            max_crew_g=max_crew_g,
             plan_candidate_cls=PlanCandidate,
             stage_cls=ManoeuvreStage,
         )
@@ -433,6 +463,8 @@ def plan_station_transfer(
             depart_window_s=depart_window_s,
             max_tof_s=max_tof_s,
             profiles=profiles,
+            crew_g_band=norm_band,
+            max_crew_g=max_crew_g,
             plan_candidate_cls=PlanCandidate,
             stage_cls=ManoeuvreStage,
         )
@@ -579,8 +611,15 @@ def plan_station_transfer(
             mass_kg=node.engineering.total_mass_kg,
             thermal_derate=1.0,
         )
-        f_burn = max(1.0, f_max * thr_frac)
         m0 = node.engineering.total_mass_kg
+        prof_g_cap = BALLISTIC_PROFILE_MAX_G.get(pname) if norm_band == DEFAULT_CREW_G_BAND else None
+        eff_crew_g = resolve_crew_g_cap(
+            crew_g_band=norm_band,
+            max_crew_g=max_crew_g,
+            profile_cap_g=prof_g_cap,
+        )
+        f_crew_cap = max(1.0, m0 * eff_crew_g * G0_MPS2)
+        f_burn = min(f_crew_cap, max(1.0, f_max * thr_frac))
 
         # 2-iteration finite-burn differential shooting under full multi-body gravity
         t_arr_target = t_ign_w + int(round(tof_s * NS_PER_SECOND))
@@ -619,7 +658,9 @@ def plan_station_transfer(
             dv2_vec = sub(dest_arr.velocity_mps, sol_rem.v2_mps)
 
         dv2 = norm(dv2_vec)
-        dur2_s, fuel2_kg = _finite_burn_duration_s(max(1.0, m0 - fuel1_kg), dv2, f_burn, node.profile.isp_s)
+        m_arr_est = max(node.engineering.dry_mass_kg, m0 - fuel1_kg)
+        f_burn_arr = min(f_burn, max(1.0, m_arr_est * eff_crew_g * G0_MPS2))
+        dur2_s, fuel2_kg = _finite_burn_duration_s(max(1.0, m0 - fuel1_kg), dv2, f_burn_arr, node.profile.isp_s)
         dv_tot = dv1 + dv2
 
         # Include 20% finite-burn & terminal rendezvous reserve budget
@@ -687,7 +728,7 @@ def plan_station_transfer(
                 ManoeuvreStage(
                     sequence=3, manoeuvre_id=f"{plan_id}_s3_insert", kind="INSERT",
                     earliest_ns=t_s3, latest_ns=t_s4, duration_s=dur2_s,
-                    thrust_n=f_burn,
+                    thrust_n=f_burn_arr,
                     direction_bci=normalize(dv2_vec, fallback=(0.0, 1.0, 0.0)),
                     direction_mode="FIXED",
                     target_dv_mps=dv2,
@@ -696,11 +737,13 @@ def plan_station_transfer(
             )
             t_final_ns = t_s4
             if arr_mode in ("RENDEZVOUS", "DOCK"):
+                m_rv_est = max(node.engineering.dry_mass_kg, m0 - fuel1_kg - fuel2_kg)
+                f_burn_rv = min(f_burn_arr, max(1.0, m_rv_est * eff_crew_g * G0_MPS2))
                 stages.append(
                     ManoeuvreStage(
                         sequence=4, manoeuvre_id=f"{plan_id}_s4_rendezvous", kind="RENDEZVOUS",
                         earliest_ns=t_s4, latest_ns=t_s5, duration_s=rendez_s,
-                        thrust_n=f_burn,
+                        thrust_n=f_burn_rv,
                         direction_mode="TARGET_PORT",
                         target_station_id=dest_station_id,
                         target_berth_id=dest_berth_id,
@@ -751,6 +794,8 @@ def plan_station_transfer(
             trajectory_samples=samples,
             warnings=warnings_list,
             min_fuel_reserve_kg=float(min_fuel_reserve_kg),
+            crew_g_band=norm_band,
+            max_crew_g=round(eff_crew_g, 4),
         )
         candidates.append(cand)
 
@@ -781,21 +826,28 @@ def plan_continuous_burn(
     direction_mode: str = "PROGRADE",
     start_epoch_ns: int | None = None,
     min_fuel_reserve_kg: float = 30.0,
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
 ) -> dict[str, Any]:
     """Create an immutable approved long-duration finite burn plan (e.g. A09 45-min continuous burn)."""
+    norm_band = normalize_crew_g_band(crew_g_band)
+    if norm_band is None:
+        return {"ok": False, "reason": "INVALID_CREW_ENVELOPE", "detail": f"unsupported_crew_g_band:{crew_g_band}"}
     t0_ns = int(start_epoch_ns if start_epoch_ns is not None else node.epoch_ns)
     dur = float(duration_s)
+    m0 = node.engineering.total_mass_kg
+    eff_crew_g = resolve_crew_g_cap(crew_g_band=norm_band, max_crew_g=max_crew_g)
     f_max = node.profile.max_available_thrust_n(
         available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
-        mass_kg=node.engineering.total_mass_kg,
+        mass_kg=m0,
         thermal_derate=1.0,
     )
-    f_burn = max(1.0, f_max * max(0.05, min(1.0, float(throttle))))
+    f_crew_cap = max(1.0, m0 * eff_crew_g * G0_MPS2)
+    f_burn = min(f_crew_cap, max(1.0, f_max * max(0.05, min(1.0, float(throttle)))))
     est_fuel = node.profile.mass_flow_kg_s(f_burn) * dur
     if est_fuel > node.engineering.main_fuel_kg - min_fuel_reserve_kg:
         return {"ok": False, "reason": "INSUFFICIENT_RESOURCES", "required_kg": est_fuel, "available_kg": node.engineering.main_fuel_kg}
 
-    m0 = node.engineering.total_mass_kg
     mf = max(1.0, m0 - est_fuel)
     dv = node.profile.exhaust_velocity_mps * math.log(m0 / mf)
     t1_ns = t0_ns + int(round(dur * NS_PER_SECOND))
@@ -828,5 +880,7 @@ def plan_continuous_burn(
         stages=stages,
         trajectory_samples=[],
         min_fuel_reserve_kg=float(min_fuel_reserve_kg),
+        crew_g_band=norm_band,
+        max_crew_g=round(eff_crew_g, 4),
     )
     return {"ok": True, "candidate": cand}
