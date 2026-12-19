@@ -157,18 +157,18 @@ class ManoeuvreStage:
     notes: str = ""
     params: dict[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, exact: bool = False) -> dict[str, Any]:
         out: dict[str, Any] = {
             "sequence": int(self.sequence),
             "manoeuvre_id": self.manoeuvre_id,
             "kind": self.kind,
             "earliest_ns": str(self.earliest_ns),
             "latest_ns": str(self.latest_ns),
-            "duration_s": round(float(self.duration_s), 6),
-            "thrust_n": round(float(self.thrust_n), 6),
-            "direction_bci": [round(float(c), 9) for c in self.direction_bci],
+            "duration_s": float(self.duration_s) if exact else round(float(self.duration_s), 6),
+            "thrust_n": float(self.thrust_n) if exact else round(float(self.thrust_n), 6),
+            "direction_bci": [float(c) for c in self.direction_bci] if exact else [round(float(c), 9) for c in self.direction_bci],
             "direction_mode": self.direction_mode,
-            "target_dv_mps": round(float(self.target_dv_mps), 6),
+            "target_dv_mps": float(self.target_dv_mps) if exact else round(float(self.target_dv_mps), 6),
             "target_station_id": self.target_station_id,
             "target_berth_id": self.target_berth_id,
             "notes": self.notes,
@@ -211,6 +211,7 @@ class PlanCandidate:
     flip_point_m: list[float] | None = None
     has_coast: bool = False
     burn_profile: str = ""
+    min_fuel_reserve_kg: float | None = None
 
     def __post_init__(self) -> None:
         if not self.candidate_hash:
@@ -228,6 +229,8 @@ class PlanCandidate:
                 canonical["arrival_mode"] = self.arrival_mode
                 canonical["dest_body_id"] = self.dest_body_id
                 canonical["transfer_kind"] = self.transfer_kind
+            if self.min_fuel_reserve_kg is not None:
+                canonical["min_fuel_reserve_kg"] = round(float(self.min_fuel_reserve_kg), 6)
             self.candidate_hash = hashlib.sha256(
                 json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
@@ -262,6 +265,8 @@ class PlanCandidate:
             "sample_count": len(self.trajectory_samples),
             "warnings": list(self.warnings),
         }
+        if self.min_fuel_reserve_kg is not None:
+            out["min_fuel_reserve_kg"] = round(float(self.min_fuel_reserve_kg), 3)
         if self.transfer_kind == "BRACHISTOCHRONE" or self.flip_epoch_ns is not None:
             out["accel_g"] = round(float(self.accel_g), 4)
             out["flip_epoch_ns"] = str(self.flip_epoch_ns) if self.flip_epoch_ns is not None else None
@@ -745,6 +750,7 @@ def plan_station_transfer(
             stages=stages,
             trajectory_samples=samples,
             warnings=warnings_list,
+            min_fuel_reserve_kg=float(min_fuel_reserve_kg),
         )
         candidates.append(cand)
 
@@ -821,5 +827,6 @@ def plan_continuous_burn(
         peak_temp_k=min(node.engineering.t_warn_k, node.engineering.temp_k + 120.0),
         stages=stages,
         trajectory_samples=[],
+        min_fuel_reserve_kg=float(min_fuel_reserve_kg),
     )
     return {"ok": True, "candidate": cand}

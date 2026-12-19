@@ -693,6 +693,7 @@ def plan_brachistochrone_candidates(
             flip_point_m=[round(c, 2) for c in flip_pos],
             has_coast=bool(has_coast),
             burn_profile=burn_profile,
+            min_fuel_reserve_kg=float(min_fuel_reserve_kg),
         )
         candidates.append(cand)
 

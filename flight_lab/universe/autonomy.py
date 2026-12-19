@@ -91,7 +91,7 @@ class PlanProgress:
     event_cursor: int = 0
     suspended_reason: str | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, exact: bool = False) -> dict[str, Any]:
         return {
             "plan_id": self.plan_id,
             "revision": int(self.revision),
@@ -99,9 +99,9 @@ class PlanProgress:
             "phase": self.phase,
             "last_epoch_ns": str(self.last_epoch_ns),
             "started_ns": str(self.started_ns) if self.started_ns is not None else None,
-            "stage_elapsed_s": round(float(self.stage_elapsed_s), 6),
-            "delivered_impulse_n_s": round(float(self.delivered_impulse_n_s), 6),
-            "consumed_propellant_kg": round(float(self.consumed_propellant_kg), 6),
+            "stage_elapsed_s": float(self.stage_elapsed_s) if exact else round(float(self.stage_elapsed_s), 6),
+            "delivered_impulse_n_s": float(self.delivered_impulse_n_s) if exact else round(float(self.delivered_impulse_n_s), 6),
+            "consumed_propellant_kg": float(self.consumed_propellant_kg) if exact else round(float(self.consumed_propellant_kg), 6),
             "event_cursor": int(self.event_cursor),
             "suspended_reason": self.suspended_reason,
         }
@@ -459,11 +459,17 @@ class AutonomyController:
         # Validate ALL authority limits BEFORE checking/superseding any existing active plan!
         orders = self.get_standing_orders(mp.candidate.ship_id)
         raw_offline = approval.get("allow_offline_execution", True)
-        if not isinstance(raw_offline, bool):
+        raw_allow_partial = approval.get("allow_partial_burn", False)
+        if not isinstance(raw_offline, bool) or not isinstance(raw_allow_partial, bool):
             return {"ok": False, "reason": "invalid_authority_limits"}
         prop_mult = 2.25 if getattr(mp.candidate, "transfer_kind", "INTRA_SOI") != "INTRA_SOI" else 1.45
         raw_max_prop = approval.get("max_propellant_kg", mp.candidate.estimated_propellant_kg * prop_mult + 25.0)
-        raw_min_res = approval.get("min_fuel_reserve_kg", orders.get("min_fuel_reserve_kg", 30.0))
+        default_min_res = (
+            mp.candidate.min_fuel_reserve_kg
+            if getattr(mp.candidate, "min_fuel_reserve_kg", None) is not None
+            else orders.get("min_fuel_reserve_kg", 30.0)
+        )
+        raw_min_res = approval.get("min_fuel_reserve_kg", default_min_res)
         raw_max_t = approval.get("max_temp_k", orders.get("max_temp_k", 900.0))
         if any(isinstance(v, bool) for v in (raw_max_prop, raw_min_res, raw_max_t)):
             return {"ok": False, "reason": "invalid_authority_limits"}
@@ -475,6 +481,33 @@ class AutonomyController:
             return {"ok": False, "reason": "invalid_authority_limits"}
         if not (math.isfinite(max_prop) and max_prop > 0.0 and math.isfinite(min_res) and min_res >= 0.0 and math.isfinite(max_t) and 300.0 <= max_t <= 2000.0):
             return {"ok": False, "reason": "invalid_authority_limits"}
+        est_prop_kg = max(0.0, float(mp.candidate.estimated_propellant_kg))
+        usable_fuel_kg = max(0.0, float(node.engineering.main_fuel_kg) - min_res)
+        is_transfer = (mp.candidate.profile_name != "CONTINUOUS_BURN")
+        if is_transfer and not raw_allow_partial:
+            if usable_fuel_kg + 1e-9 < est_prop_kg:
+                return {
+                    "ok": False,
+                    "reason": "insufficient_fuel_for_reserve",
+                    "required_propellant_kg": round(est_prop_kg, 4),
+                    "usable_fuel_kg": round(usable_fuel_kg, 4),
+                    "min_fuel_reserve_kg": min_res,
+                }
+            if max_prop + 1e-9 < est_prop_kg:
+                return {
+                    "ok": False,
+                    "reason": "insufficient_propellant_budget",
+                    "required_propellant_kg": round(est_prop_kg, 4),
+                    "max_propellant_kg": max_prop,
+                }
+        elif usable_fuel_kg <= 1e-9:
+            return {
+                "ok": False,
+                "reason": "insufficient_fuel_for_reserve",
+                "required_propellant_kg": round(est_prop_kg, 4),
+                "usable_fuel_kg": round(usable_fuel_kg, 4),
+                "min_fuel_reserve_kg": min_res,
+            }
         limits = {
             "allow_offline_execution": raw_offline,
             "max_propellant_kg": max_prop,
@@ -592,8 +625,12 @@ class AutonomyController:
                 if next_stage.kind == "DOCK" and not bool(self.get_standing_orders(mp.candidate.ship_id).get("auto_dock_authorized", True)):
                     return {"ok": False, "reason": "auto_dock_not_authorized"}
             min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 30.0))
-            if node.engineering.main_fuel_kg <= min_res:
+            max_prop = float(mp.authority_limits.get("max_propellant_kg", 1e9))
+            if node.engineering.main_fuel_kg <= min_res + 1e-9:
                 return {"ok": False, "reason": "insufficient_fuel_reserve_to_resume"}
+            rem_stages = mp.candidate.stages[mp.progress.sequence:]
+            if any(st.kind in ("BURN", "INSERT", "CORRECT", "RENDEZVOUS") for st in rem_stages) and mp.progress.consumed_propellant_kg >= max_prop - 1e-9:
+                return {"ok": False, "reason": "propellant_budget_exhausted_to_resume"}
             if node.fidelity == "DOCKED" and mp.progress.sequence == 0 and now_ns < mp.candidate.depart_epoch_ns:
                 mp.status = "QUEUED"
                 mp.progress.phase = "QUEUED"
@@ -643,6 +680,14 @@ class AutonomyController:
                 self.scheduler._advance_single_node(node, target_epoch_ns)
                 break
 
+            prev_progress_key = (
+                int(node.epoch_ns),
+                str(mp.candidate.plan_id),
+                str(mp.status),
+                int(mp.progress.sequence),
+                float(mp.progress.stage_elapsed_s),
+            )
+
             if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(ship_id):
                 emitted.append(self._hold_for_authority(
                     mp,
@@ -660,7 +705,7 @@ class AutonomyController:
                     mp.progress.last_epoch_ns = node.epoch_ns
                     if node.epoch_ns < mp.candidate.depart_epoch_ns:
                         break
-                # Re-check offline permission at departure before auto-undocking or burning!
+                # Re-check offline permission and propellant reserve at departure before auto-undocking or burning!
                 if not bool(mp.authority_limits.get("allow_offline_execution", True)) and not self.is_ship_online(ship_id):
                     emitted.append(self._hold_for_authority(
                         mp,
@@ -670,6 +715,12 @@ class AutonomyController:
                         event_kind="plan_held_offline_not_allowed",
                     ))
                     continue
+                if any(st.kind in ("BURN", "INSERT", "CORRECT", "RENDEZVOUS") for st in mp.candidate.stages[mp.progress.sequence:]):
+                    _mr, _mp_lim, _av_res, _av_prop = self._plan_propellant_budget_kg(node, mp)
+                    if _av_res <= 1e-9 or _av_prop <= 1e-9:
+                        self._hold_for_propellant_limit(node, mp, node.epoch_ns, emitted)
+                        self._persist_plan(mp)
+                        continue
                 # Begin execution! Auto-undock inheriting rotating port velocity if currently docked
                 if node.fidelity == "DOCKED":
                     u_res = self.scheduler.undock_ship(ship_id, node.epoch_ns, push_off_mps=0.1)
@@ -692,16 +743,11 @@ class AutonomyController:
             mp.progress.phase = stage.kind
 
             # Check offline authority limits BEFORE stepping further!
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            max_prop = float(mp.authority_limits.get("max_propellant_kg", 1e9))
+            min_res, max_prop, avail_res_kg, avail_prop_kg = self._plan_propellant_budget_kg(node, mp)
             max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
             if stage.kind in ("BURN", "INSERT", "CORRECT", "RENDEZVOUS"):
-                if node.engineering.main_fuel_kg <= min_res or mp.progress.consumed_propellant_kg >= max_prop:
-                    mp.status = "HOLDING"
-                    mp.progress.phase = "HOLDING"
-                    mp.progress.suspended_reason = "reserve_limit_reached"
-                    node.thrust_controller = None
-                    emitted.append(self._emit(ship_id, node.epoch_ns, "plan_held_reserve_limit", {"plan_id": mp.candidate.plan_id}))
+                if avail_res_kg <= 1e-9 or avail_prop_kg <= 1e-9:
+                    self._hold_for_propellant_limit(node, mp, node.epoch_ns, emitted)
                     self._persist_plan(mp)
                     continue
                 if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
@@ -719,7 +765,13 @@ class AutonomyController:
             step_dt_s = (step_end_ns - node.epoch_ns) / float(NS_PER_SECOND)
             st_mode = str(stage.params.get("mode", "")) if stage.params else ""
 
-            if stage.kind in ("ALIGN", "COAST", "HOLD"):
+            if (
+                stage.kind in ("ALIGN", "COAST", "HOLD", "BURN", "INSERT", "CORRECT")
+                and st_mode not in ("approach_to_periapsis", "brachistochrone_brake", "dynamic_capture", "electric_spiral_capture")
+                and rem_stage_s <= 1e-9
+            ):
+                mp.progress.stage_elapsed_s = stage.duration_s
+            elif stage.kind in ("ALIGN", "COAST", "HOLD"):
                 node.thrust_controller = None
                 if stage.kind == "HOLD" and st_mode == "flyby_verify":
                     tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or node.primary_body_id)
@@ -929,8 +981,35 @@ class AutonomyController:
                     node.thrust_controller = None
                     emitted.append(self._emit(ship_id, node.epoch_ns, "plan_completed", {"plan_id": mp.candidate.plan_id}))
                 self._persist_plan(mp)
+            elif mp.status in ("HOLDING", "FAILED"):
+                self._persist_plan(mp)
             else:
                 self._dirty_plan_ids.add(mp.candidate.plan_id)
+
+            # Monotonic-progress invariant: every loop iteration MUST advance epoch, stage, elapsed time, or plan status.
+            post_mp = self.active_plan_for_ship(ship_id)
+            if (
+                node.fidelity != "DESTROYED"
+                and post_mp is mp
+                and str(mp.status) == prev_progress_key[2]
+                and int(node.epoch_ns) <= prev_progress_key[0]
+                and int(mp.progress.sequence) == prev_progress_key[3]
+                and float(mp.progress.stage_elapsed_s) <= prev_progress_key[4] + 1e-12
+            ):
+                if mp.status == "EXECUTING" and mp.progress.sequence < len(mp.candidate.stages):
+                    st_chk = mp.candidate.stages[mp.progress.sequence]
+                    if st_chk.kind in ("ALIGN", "COAST", "HOLD", "BURN", "INSERT", "CORRECT") and (st_chk.duration_s - mp.progress.stage_elapsed_s) <= 1e-6:
+                        mp.progress.stage_elapsed_s = st_chk.duration_s
+                        continue
+                emitted.append(self._hold_for_authority(
+                    mp,
+                    node,
+                    ship_id,
+                    reason="executor_stalled_no_progress",
+                    event_kind="plan_held_executor_stall",
+                    payload={"sequence": int(mp.progress.sequence), "phase": str(mp.progress.phase)},
+                ))
+                continue
 
         return {"ok": True, "epoch_ns": node.epoch_ns, "events": emitted}
 
@@ -1124,6 +1203,12 @@ class AutonomyController:
                     if cur_ns < mp.candidate.depart_epoch_ns:
                         next_stop_ns = min(next_stop_ns, mp.candidate.depart_epoch_ns)
                         continue
+                    if any(st.kind in ("BURN", "INSERT", "CORRECT", "RENDEZVOUS") for st in mp.candidate.stages[mp.progress.sequence:]):
+                        _mr, _mp_lim, _av_res, _av_prop = self._plan_propellant_budget_kg(node, mp)
+                        if _av_res <= 1e-9 or _av_prop <= 1e-9:
+                            self._hold_for_propellant_limit(node, mp, cur_ns, all_events)
+                            self._persist_plan(mp)
+                            continue
                     if node.fidelity == "DOCKED":
                         u_res = self.scheduler.undock_ship(sid, cur_ns, push_off_mps=0.1)
                         all_events.append(self._emit(sid, cur_ns, "plan_auto_undock", u_res))
@@ -1382,6 +1467,112 @@ class AutonomyController:
         sv_f = self.catalogue.frames.transform(sv_bci, frame_id)
         return sv_f.position_m, sv_f.velocity_mps
 
+    @staticmethod
+    def _plan_propellant_budget_kg(
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+    ) -> tuple[float, float, float, float]:
+        """Return (min_fuel_reserve_kg, max_propellant_kg, avail_above_reserve_kg, avail_in_budget_kg)."""
+        min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
+        max_prop = float(mp.authority_limits.get("max_propellant_kg", 1e9))
+        avail_res = max(0.0, float(node.engineering.main_fuel_kg) - min_res)
+        avail_prop = max(0.0, max_prop - float(mp.progress.consumed_propellant_kg))
+        return min_res, max_prop, avail_res, avail_prop
+
+    def _hold_for_propellant_limit(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        t_ns: int,
+        events: list[dict[str, Any]],
+    ) -> None:
+        min_res, max_prop, avail_res, avail_prop = self._plan_propellant_budget_kg(node, mp)
+        limit_kind = "max_propellant_kg" if avail_prop < avail_res else "min_fuel_reserve_kg"
+        mp.status = "HOLDING"
+        mp.progress.phase = "HOLDING"
+        mp.progress.suspended_reason = "reserve_limit_reached"
+        node.thrust_controller = None
+        if node.fidelity == "POWERED":
+            node.fidelity = "ACTIVE"
+        events.append(self._emit(node.ship_id, t_ns, "plan_held_reserve_limit", {
+            "plan_id": mp.candidate.plan_id,
+            "limit_kind": limit_kind,
+            "main_fuel_kg": round(float(node.engineering.main_fuel_kg), 6),
+            "min_fuel_reserve_kg": min_res,
+            "consumed_propellant_kg": round(float(mp.progress.consumed_propellant_kg), 6),
+            "max_propellant_kg": max_prop,
+        }))
+
+    def _clamp_burn_step_to_budget(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        t_cur: int,
+        t_nxt: int,
+        req_f: float,
+        events: list[dict[str, Any]],
+    ) -> tuple[int, float, float] | None:
+        """Clamp step end timestamp BEFORE burning so neither reserve floor nor max_propellant_kg can be overshot."""
+        _min_res, _max_prop, avail_res, avail_prop = self._plan_propellant_budget_kg(node, mp)
+        rem_budget_kg = min(avail_res, avail_prop)
+        if req_f > 0.0:
+            if rem_budget_kg <= 1e-9:
+                self._hold_for_propellant_limit(node, mp, t_cur, events)
+                return None
+            dt_raw = max(1e-9, (t_nxt - t_cur) / float(NS_PER_SECOND))
+            max_bat_rate_w = max(0.0, node.engineering.battery_cap_j) / 60.0
+            bat_power_w = min(node.engineering.battery_j / max(dt_raw, 1.0), max_bat_rate_w)
+            avail_power = node.engineering.reactor_power_w + bat_power_w
+            f_cap_est = node.profile.max_available_thrust_n(
+                available_power_w=max(0.0, avail_power - node.engineering.hotel_load_w),
+                mass_kg=node.engineering.total_mass_kg,
+                thermal_derate=node.engineering.thermal_derate(),
+            )
+            f_est = min(float(req_f), f_cap_est)
+            mdot_est = node.profile.mass_flow_kg_s(f_est)
+            if mdot_est > 0.0:
+                dt_budget_s = rem_budget_kg / mdot_est
+                if dt_budget_s < dt_raw:
+                    dt_budget_ns = int(math.floor(dt_budget_s * NS_PER_SECOND))
+                    if dt_budget_ns <= 0:
+                        self._hold_for_propellant_limit(node, mp, t_cur, events)
+                        return None
+                    t_nxt = min(t_nxt, t_cur + dt_budget_ns)
+        dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
+        if dt_s <= 0.0:
+            return None
+        return t_nxt, dt_s, rem_budget_kg
+
+    def _check_post_burn_limits(
+        self,
+        node: HybridShipNode,
+        mp: ManagedFlightPlan,
+        t_nxt: int,
+        events: list[dict[str, Any]],
+    ) -> bool:
+        """Check destruction, thermal trip, fuel reserve floor, and approved max_propellant_kg after a burn step."""
+        if node.engineering.destroyed:
+            node.fidelity = "DESTROYED"
+            mp.status = "FAILED"
+            mp.progress.phase = "FAILED"
+            node.thrust_controller = None
+            return True
+        max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
+        if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
+            mp.status = "HOLDING"
+            mp.progress.phase = "HOLDING"
+            mp.progress.suspended_reason = "thermal_limit_reached"
+            node.thrust_controller = None
+            if node.fidelity == "POWERED":
+                node.fidelity = "ACTIVE"
+            events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
+            return True
+        _min_res, _max_prop, avail_res, avail_prop = self._plan_propellant_budget_kg(node, mp)
+        if avail_res <= 1e-9 or avail_prop <= 1e-9:
+            self._hold_for_propellant_limit(node, mp, t_nxt, events)
+            return True
+        return False
+
     def _execute_brachistochrone_accel_chunk(
         self,
         node: HybridShipNode,
@@ -1408,7 +1599,8 @@ class AutonomyController:
         while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
             t_cur = int(node.epoch_ns)
             t1_rem = max(0.0, stage.duration_s - mp.progress.stage_elapsed_s)
-            if t1_rem <= 1e-3:
+            if t1_rem <= 1e-9:
+                mp.progress.stage_elapsed_s = stage.duration_s
                 break
             rem_step_s = max(0.0, (step_end_ns - t_cur) / float(NS_PER_SECOND))
             sv_s = self.catalogue.frames.transform(
@@ -1482,9 +1674,10 @@ class AutonomyController:
                 chunk_s = 2.0
             chunk_s = min(chunk_s, rem_step_s, t1_rem)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
-            dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
-            if dt_s <= 0.0:
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
+            if clamped is None:
                 break
+            t_nxt, dt_s, spend_cap_kg = clamped
 
             eng_out = advance_engineering_interval(
                 node.engineering,
@@ -1492,6 +1685,7 @@ class AutonomyController:
                 requested_thrust_n=req_f,
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
+                max_main_fuel_spend_kg=spend_cap_kg,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -1525,23 +1719,7 @@ class AutonomyController:
             mp.progress.consumed_propellant_kg += eng_out.consumed_main_fuel_kg
             for ev in eng_out.events:
                 events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
-            if node.engineering.destroyed:
-                node.fidelity = "DESTROYED"
-                mp.status = "FAILED"
-                break
-            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "thermal_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
-                break
-            if node.engineering.main_fuel_kg <= min_res:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "reserve_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+            if self._check_post_burn_limits(node, mp, t_nxt, events):
                 break
 
         return {"events": events}
@@ -1815,9 +1993,10 @@ class AutonomyController:
             t_vzero = v_rel_mag / max(0.5, min(a_ctrl_max, a_cmd_mag))
             chunk_s = min(base_chunk, max(1.0, 0.12 * t_close), max(1.0, 0.28 * t_vzero), rem_step_s)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
-            dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
-            if dt_s <= 0.0:
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
+            if clamped is None:
                 break
+            t_nxt, dt_s, spend_cap_kg = clamped
 
             eng_out = advance_engineering_interval(
                 node.engineering,
@@ -1825,6 +2004,7 @@ class AutonomyController:
                 requested_thrust_n=req_f,
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
+                max_main_fuel_spend_kg=spend_cap_kg,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -1858,23 +2038,7 @@ class AutonomyController:
             mp.progress.consumed_propellant_kg += eng_out.consumed_main_fuel_kg
             for ev in eng_out.events:
                 events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
-            if node.engineering.destroyed:
-                node.fidelity = "DESTROYED"
-                mp.status = "FAILED"
-                break
-            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "thermal_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
-                break
-            if node.engineering.main_fuel_kg <= min_res:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "reserve_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+            if self._check_post_burn_limits(node, mp, t_nxt, events):
                 break
 
             # Smooth bounded extension if gravity loss delayed terminal capture by a small margin
@@ -1987,9 +2151,10 @@ class AutonomyController:
                 chunk_s = 10.0
             chunk_s = min(chunk_s, dt_energy_cap_s)
             t_nxt = min(step_end_ns, t_cur + max(1, int(round(chunk_s * NS_PER_SECOND))))
-            dt_s = (t_nxt - t_cur) / float(NS_PER_SECOND)
-            if dt_s <= 0.0:
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, float(stage.thrust_n), events)
+            if clamped is None:
                 break
+            t_nxt, dt_s, spend_cap_kg = clamped
 
             if u_esc_steer is not None:
                 u_dir = u_esc_steer
@@ -2016,6 +2181,7 @@ class AutonomyController:
                 requested_thrust_n=stage.thrust_n,
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
+                max_main_fuel_spend_kg=spend_cap_kg,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2061,23 +2227,7 @@ class AutonomyController:
 
             for ev in eng_out.events:
                 events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
-            if node.engineering.destroyed:
-                node.fidelity = "DESTROYED"
-                mp.status = "FAILED"
-                break
-            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "thermal_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
-                break
-            if node.engineering.main_fuel_kg <= min_res:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "reserve_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+            if self._check_post_burn_limits(node, mp, t_nxt, events):
                 break
 
         return {"events": events}
@@ -2187,12 +2337,18 @@ class AutonomyController:
                 req_f = min(rv_thrust_cap, norm(a_cmd) * node.engineering.total_mass_kg)
                 u_dir = normalize(a_cmd, fallback=scale(r_hat_rv, -1.0))
 
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, req_f, events)
+            if clamped is None:
+                break
+            t_nxt, dt_s, spend_cap_kg = clamped
+
             m0 = node.engineering.total_mass_kg
             eng_out = advance_engineering_interval(
                 node.engineering, dt_s,
                 requested_thrust_n=req_f,
                 profile=node.profile,
                 external_heat_w=node.external_heat_w,
+                max_main_fuel_spend_kg=spend_cap_kg,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2228,26 +2384,11 @@ class AutonomyController:
             self.scheduler._apply_eng_events(node, t_nxt, eng_out.events)
             for ev in eng_out.events:
                 events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
-            if node.engineering.destroyed:
-                node.fidelity = "DESTROYED"
-                mp.status = "FAILED"
-                mp.progress.phase = "FAILED"
-                break
-            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "thermal_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
-                break
-            if node.engineering.main_fuel_kg <= min_res:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "reserve_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+            if self._check_post_burn_limits(node, mp, t_nxt, events):
                 break
 
+        if mp.status != "EXECUTING":
+            return False, events
         ps_end = self.catalogue.port_state_bci(st_id, b_id, node.epoch_ns)
         arrived = (not node.engineering.destroyed) and self._rendezvous_ready(node, ps_end, port_spec)
         return arrived, events
@@ -2457,15 +2598,15 @@ class AutonomyController:
             dv_mag = norm(dv_vec)
             stage.params["mcc_solved"] = True
             stage.params["mcc_dv_mps"] = round(dv_mag, 3)
-            if dv_mag < 0.05 or node.engineering.main_fuel_kg <= float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0)):
+            _min_res_m, _max_prop_m, avail_res_m, avail_prop_m = self._plan_propellant_budget_kg(node, mp)
+            avail_kg = min(avail_res_m, avail_prop_m)
+            if dv_mag < 0.05 or avail_kg <= 1e-9:
                 stage.duration_s = 1.0
                 stage.thrust_n = 0.0
                 mp.progress.stage_elapsed_s = 1.0
                 mp.progress.last_epoch_ns = node.epoch_ns
                 events.append(self._emit(node.ship_id, node.epoch_ns, "mcc_skipped_on_corridor", {"dv_mps": round(dv_mag, 3)}))
                 return {"events": events}
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            avail_kg = max(0.0, node.engineering.main_fuel_kg - min_res)
             max_mcc_dv = node.profile.exhaust_velocity_mps * math.log(node.engineering.total_mass_kg / max(1.0, node.engineering.total_mass_kg - avail_kg)) if avail_kg > 0 else 0.0
             eff_dv = min(dv_mag, max(0.0, max_mcc_dv * 0.65))
             fuel_m = propellant_required_kg(node.engineering.total_mass_kg, eff_dv, node.profile.isp_s)
@@ -2679,9 +2820,14 @@ class AutonomyController:
             m0 = node.engineering.total_mass_kg
             f_req = min(float(stage.thrust_n), (dv_mag / max(dt_s, 1.0)) * m0)
             u_dir = normalize(dv_vec, fallback=scale(normalize(v_vec), -1.0))
+            clamped = self._clamp_burn_step_to_budget(node, mp, t_cur, t_nxt, f_req, events)
+            if clamped is None:
+                break
+            t_nxt, dt_s, spend_cap_kg = clamped
 
             eng_out = advance_engineering_interval(
-                node.engineering, dt_s, requested_thrust_n=f_req, profile=node.profile, external_heat_w=node.external_heat_w
+                node.engineering, dt_s, requested_thrust_n=f_req, profile=node.profile,
+                external_heat_w=node.external_heat_w, max_main_fuel_spend_kg=spend_cap_kg,
             )
             f_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
             mdot = eng_out.consumed_main_fuel_kg / max(1e-12, dt_s)
@@ -2714,24 +2860,7 @@ class AutonomyController:
             self.scheduler._apply_eng_events(node, t_nxt, eng_out.events)
             for ev in eng_out.events:
                 events.append(self._emit(node.ship_id, t_nxt, ev["kind"], ev))
-            if node.engineering.destroyed:
-                node.fidelity = "DESTROYED"
-                mp.status = "FAILED"
-                mp.progress.phase = "FAILED"
-                break
-            max_temp = float(mp.authority_limits.get("max_temp_k", 920.0))
-            min_res = float(mp.authority_limits.get("min_fuel_reserve_kg", 20.0))
-            if node.engineering.temp_k >= max_temp or node.engineering.thermal_tripped:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "thermal_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
-                break
-            if node.engineering.main_fuel_kg <= min_res:
-                mp.status = "HOLDING"
-                mp.progress.phase = "HOLDING"
-                mp.progress.suspended_reason = "reserve_limit_reached"
-                events.append(self._emit(node.ship_id, t_nxt, "plan_held_reserve_limit", {"main_fuel_kg": node.engineering.main_fuel_kg}))
+            if self._check_post_burn_limits(node, mp, t_nxt, events):
                 break
             if mp.progress.stage_elapsed_s >= stage.duration_s - 1e-6 and mp.status == "EXECUTING":
                 if stage.duration_s < 86_400.0 * 14.0:
@@ -2754,7 +2883,16 @@ class AutonomyController:
         st_dest = self.catalogue.stations.get(st_id)
         dst_body = str(stage.params.get("target_body_id") or (st_dest.parent_body_id if st_dest is not None else node.primary_body_id))
 
+        zero_advance_turns = 0
+        last_rv_epoch_ns = int(node.epoch_ns)
         while node.epoch_ns < step_end_ns and mp.status == "EXECUTING" and not node.engineering.destroyed:
+            if int(node.epoch_ns) > last_rv_epoch_ns:
+                last_rv_epoch_ns = int(node.epoch_ns)
+                zero_advance_turns = 0
+            else:
+                zero_advance_turns += 1
+                if zero_advance_turns > 16:
+                    break
             hop = str(stage.params.get("hop_state", ""))
 
             if node.primary_body_id != dst_body and hop != "terminal":
@@ -2798,6 +2936,8 @@ class AutonomyController:
                             )
                             b_res = self._execute_finite_burn_chunk(node, mp, tmp_stage, min(step_end_ns, tmp_stage.latest_ns))
                             events.extend(b_res["events"])
+                            if mp.status != "EXECUTING":
+                                break
                             continue
                     elif hop == "coast_to_moon":
                         r_nav_m = effective_navigation_radius_m(self.catalogue, dst_body)
@@ -2852,6 +2992,8 @@ class AutonomyController:
                 )
                 cap_res = self._execute_dynamic_capture_chunk(node, mp, cap_st, step_end_ns)
                 events.extend(cap_res["events"])
+                if mp.status != "EXECUTING":
+                    break
                 mu_m = self.catalogue.bodies[dst_body].gm_m3_s2
                 el_m = orbital_elements(node.position_m, node.velocity_mps, mu_m)
                 if el_m.regime in ("CIRCULAR", "ELLIPTIC") and el_m.eccentricity <= 0.14:
@@ -2973,6 +3115,8 @@ class AutonomyController:
                     )
                     res_p1 = self._execute_finite_burn_chunk(node, mp, tmp_b, b1_cap)
                     events.extend(res_p1["events"])
+                    if mp.status != "EXECUTING":
+                        break
                 if node.epoch_ns >= b1_end:
                     leg["state"] = "coast"
             elif l_st == "coast":
@@ -3031,6 +3175,8 @@ class AutonomyController:
                             )
                             res_pc = self._execute_finite_burn_chunk(node, mp, tmp_c, c_b_end)
                             events.extend(res_pc["events"])
+                            if mp.status != "EXECUTING":
+                                break
                         leg["corr_count"] = cc + 1
                         continue
                     nxt_c = min(step_end_ns, c_end)
@@ -3098,10 +3244,14 @@ class AutonomyController:
                 )
                 res_br = self._execute_finite_burn_chunk(node, mp, tmp_br, br_end)
                 events.extend(res_br["events"])
+                if mp.status != "EXECUTING":
+                    break
             else:
                 stage.params["hop_state"] = "terminal"
                 return self._execute_rendezvous_chunk(node, mp, stage, step_end_ns)
 
+        if mp.status != "EXECUTING":
+            return False, events
         if stop_at_orbit or st_dest is None:
             el_fin = orbital_elements(node.position_m, node.velocity_mps, self.catalogue.bodies[dst_body].gm_m3_s2)
             return (not node.engineering.destroyed) and node.primary_body_id == dst_body and el_fin.regime in ("CIRCULAR", "ELLIPTIC") and el_fin.eccentricity <= 0.14, events
@@ -3242,6 +3392,7 @@ class AutonomyController:
                     "flip_point_m": list(mp.candidate.flip_point_m) if mp.candidate.flip_point_m is not None else None,
                     "has_coast": mp.candidate.has_coast,
                     "burn_profile": mp.candidate.burn_profile,
+                    "min_fuel_reserve_kg": mp.candidate.min_fuel_reserve_kg,
                     "depart_epoch_ns": mp.candidate.depart_epoch_ns,
                     "arrival_epoch_ns": mp.candidate.arrival_epoch_ns,
                     "valid_until_ns": mp.candidate.valid_until_ns,
@@ -3250,7 +3401,7 @@ class AutonomyController:
                     "fuel_reserve_after_kg": mp.candidate.fuel_reserve_after_kg,
                     "peak_temp_k": mp.candidate.peak_temp_k,
                     "candidate_hash": mp.candidate.candidate_hash,
-                    "stages": [s.to_dict() for s in mp.candidate.stages],
+                    "stages": [s.to_dict(exact=True) for s in mp.candidate.stages],
                     "trajectory_samples": list(mp.candidate.trajectory_samples),
                     "warnings": list(mp.candidate.warnings),
                     "revision": mp.revision,
@@ -3258,7 +3409,7 @@ class AutonomyController:
                     "approved_by": mp.approved_by,
                     "approved_ns": mp.approved_ns,
                     "authority_limits": dict(mp.authority_limits),
-                    "progress": mp.progress.to_dict(),
+                    "progress": mp.progress.to_dict(exact=True),
                     "history": list(mp.history[-64:]),
                 }
                 for pid, mp in sorted(self.plans.items())
@@ -3357,6 +3508,7 @@ class AutonomyController:
                 flip_point_m=[float(x) for x in pd["flip_point_m"]] if pd.get("flip_point_m") is not None else None,
                 has_coast=bool(pd.get("has_coast", False)),
                 burn_profile=str(pd.get("burn_profile", "")),
+                min_fuel_reserve_kg=float(pd["min_fuel_reserve_kg"]) if pd.get("min_fuel_reserve_kg") is not None else None,
             )
             mp = ManagedFlightPlan(
                 candidate=cand,
