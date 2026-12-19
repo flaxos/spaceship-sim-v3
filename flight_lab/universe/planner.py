@@ -221,6 +221,7 @@ class PlanCandidate:
     min_fuel_reserve_kg: float | None = None
     crew_g_band: str = DEFAULT_CREW_G_BAND
     max_crew_g: float | None = None
+    nominal_arrival_epoch_ns: int | None = None
 
     def __post_init__(self) -> None:
         if not self.candidate_hash:
@@ -269,6 +270,32 @@ class PlanCandidate:
             "depart_epoch_ns": str(self.depart_epoch_ns),
             "arrival_epoch_ns": str(self.arrival_epoch_ns),
             "tof_s": round((self.arrival_epoch_ns - self.depart_epoch_ns) / float(NS_PER_SECOND), 2),
+            "nominal_arrival_epoch_ns": str(
+                int(self.nominal_arrival_epoch_ns) if self.nominal_arrival_epoch_ns is not None else int(self.arrival_epoch_ns)
+            ),
+            "nominal_tof_s": round(
+                max(
+                    0.0,
+                    (
+                        (int(self.nominal_arrival_epoch_ns) if self.nominal_arrival_epoch_ns is not None else int(self.arrival_epoch_ns))
+                        - self.depart_epoch_ns
+                    )
+                    / float(NS_PER_SECOND),
+                ),
+                2,
+            ),
+            "max_window_s": round(max(0.0, (self.arrival_epoch_ns - self.depart_epoch_ns) / float(NS_PER_SECOND)), 2),
+            "eta_padding_s": round(
+                max(
+                    0.0,
+                    (
+                        int(self.arrival_epoch_ns)
+                        - (int(self.nominal_arrival_epoch_ns) if self.nominal_arrival_epoch_ns is not None else int(self.arrival_epoch_ns))
+                    )
+                    / float(NS_PER_SECOND),
+                ),
+                2,
+            ),
             "valid_until_ns": str(self.valid_until_ns),
             "total_dv_mps": round(self.total_dv_mps, 3),
             "estimated_propellant_kg": round(self.estimated_propellant_kg, 3),
@@ -317,6 +344,122 @@ def _sample_coast_trajectory(
                 "r_m": [round(c, 2) for c in pr.r],
                 "v_mps": [round(c, 4) for c in pr.v],
             })
+    return samples
+
+
+def _rk4_ballistic_step(
+    r: tuple[float, float, float],
+    v: tuple[float, float, float],
+    t_ns: int,
+    dt_s: float,
+    primary_body_id: str,
+    catalogue: CelestialCatalogue,
+    u_dir: tuple[float, float, float] | None = None,
+    thrust_n: float = 0.0,
+    m_start_kg: float = 1_000.0,
+    mdot_kg_s: float = 0.0,
+) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
+    def _acc(t_off: float, r_x: tuple[float, float, float]) -> tuple[float, float, float]:
+        ag = multi_body_accel_bci(r_x, primary_body_id, t_ns + int(round(t_off * NS_PER_SECOND)), catalogue)
+        if thrust_n > 0.0 and u_dir is not None:
+            m_t = max(1.0, m_start_kg - mdot_kg_s * t_off)
+            return add(ag, scale(u_dir, thrust_n / m_t))
+        return ag
+
+    k1_r = v
+    k1_v = _acc(0.0, r)
+    half = 0.5 * dt_s
+    r2 = add(r, scale(k1_r, half))
+    v2 = add(v, scale(k1_v, half))
+    k2_r = v2
+    k2_v = _acc(half, r2)
+    r3 = add(r, scale(k2_r, half))
+    v3 = add(v, scale(k2_v, half))
+    k3_r = v3
+    k3_v = _acc(half, r3)
+    r4 = add(r, scale(k3_r, dt_s))
+    v4 = add(v, scale(k3_v, dt_s))
+    k4_r = v4
+    k4_v = _acc(dt_s, r4)
+
+    r_nxt = add(r, scale(add(add(k1_r, scale(add(k2_r, k3_r), 2.0)), k4_r), dt_s / 6.0))
+    v_nxt = add(v, scale(add(add(k1_v, scale(add(k2_v, k3_v), 2.0)), k4_v), dt_s / 6.0))
+    m_nxt = max(1.0, m_start_kg - mdot_kg_s * dt_s)
+    return r_nxt, v_nxt, m_nxt
+
+
+def _sample_ballistic_transfer_trajectory(
+    *,
+    catalogue: CelestialCatalogue,
+    primary_body_id: str,
+    r_ign: tuple[float, float, float],
+    v_ign: tuple[float, float, float],
+    t_s1: int,
+    dur1_s: float,
+    u_dep: tuple[float, float, float],
+    f_burn: float,
+    m0_kg: float,
+    fuel1_kg: float,
+    coast_s: float,
+    dur2_s: float,
+    u_arr: tuple[float, float, float],
+    f_burn_arr: float,
+    fuel2_kg: float,
+    include_insert: bool = True,
+) -> list[dict[str, Any]]:
+    """Sample full multi-body finite-burn departure -> coast -> arrival-insert trajectory."""
+    samples: list[dict[str, Any]] = []
+    frame_label = f"BCI:{primary_body_id}"
+    r_cur, v_cur, m_cur = r_ign, v_ign, max(1.0, float(m0_kg))
+    t_cur = int(t_s1)
+
+    def _rec(phase: str) -> None:
+        samples.append({
+            "epoch_ns": str(t_cur),
+            "frame_id": frame_label,
+            "phase": phase,
+            "r_m": [round(c, 2) for c in r_cur],
+            "v_mps": [round(c, 4) for c in v_cur],
+        })
+
+    _rec("BURN")
+    n_b1 = max(2, min(6, int(math.ceil(dur1_s / 60.0))))
+    mdot1 = fuel1_kg / max(1e-9, dur1_s)
+    dt1 = dur1_s / n_b1 if dur1_s > 0.0 else 0.0
+    for _ in range(n_b1):
+        if dt1 <= 0.0:
+            break
+        r_cur, v_cur, m_cur = _rk4_ballistic_step(
+            r_cur, v_cur, t_cur, dt1, primary_body_id, catalogue,
+            u_dir=u_dep, thrust_n=f_burn, m_start_kg=m_cur, mdot_kg_s=mdot1,
+        )
+        t_cur += int(round(dt1 * NS_PER_SECOND))
+        _rec("BURN")
+
+    n_c = 20
+    dt_c = coast_s / n_c if coast_s > 0.0 else 0.0
+    for _ in range(n_c):
+        if dt_c <= 0.0:
+            break
+        r_cur, v_cur, m_cur = _rk4_ballistic_step(
+            r_cur, v_cur, t_cur, dt_c, primary_body_id, catalogue,
+            u_dir=None, thrust_n=0.0, m_start_kg=m_cur, mdot_kg_s=0.0,
+        )
+        t_cur += int(round(dt_c * NS_PER_SECOND))
+        _rec("COAST")
+
+    if include_insert and dur2_s > 0.0:
+        n_b2 = max(2, min(6, int(math.ceil(dur2_s / 60.0))))
+        mdot2 = fuel2_kg / max(1e-9, dur2_s)
+        dt2 = dur2_s / n_b2
+        for _ in range(n_b2):
+            r_cur, v_cur, m_cur = _rk4_ballistic_step(
+                r_cur, v_cur, t_cur, dt2, primary_body_id, catalogue,
+                u_dir=u_arr, thrust_n=f_burn_arr, m_start_kg=m_cur, mdot_kg_s=mdot2,
+            )
+            t_cur += int(round(dt2 * NS_PER_SECOND))
+            _rec("INSERT")
+
     return samples
 
 
@@ -621,13 +764,13 @@ def plan_station_transfer(
         f_crew_cap = max(1.0, m0 * eff_crew_g * G0_MPS2)
         f_burn = min(f_crew_cap, max(1.0, f_max * thr_frac))
 
-        # 2-iteration finite-burn differential shooting under full multi-body gravity
+        # 3-iteration finite-burn differential shooting under full multi-body gravity + exact final burn propagation
         t_arr_target = t_ign_w + int(round(tof_s * NS_PER_SECOND))
         dest_arr = catalogue.port_state_bci(dest_station_id, dest_berth_id, t_arr_target)
         r_coast0, v_coast0, rem_s = r_ign, sol.v1_mps, tof_s
         dv1 = norm(dv1_vec)
         dur1_s, fuel1_kg = _finite_burn_duration_s(m0, dv1, f_burn, node.profile.isp_s)
-        for _ in range(2):
+        for _ in range(3):
             dv1_try = norm(dv1_vec)
             dur1_try, fuel1_try = _finite_burn_duration_s(m0, dv1_try, f_burn, node.profile.isp_s)
             if dur1_try <= 0.1 or dur1_try >= tof_s - 60.0:
@@ -652,10 +795,33 @@ def plan_station_transfer(
             el_rem = orbital_elements(rk1.r, sol_rem.v1_mps, mu)
             if el_rem.periapsis_m <= body.radius_m * 1.04:
                 break
-            dv1_vec = add(dv1_vec, sub(sol_rem.v1_mps, rk1.v))
-            dv1, dur1_s, fuel1_kg = norm(dv1_vec), dur1_try, fuel1_try
+            dv_corr = sub(sol_rem.v1_mps, rk1.v)
+            dv1_vec = add(dv1_vec, dv_corr)
+            dv1 = norm(dv1_vec)
+            dur1_s, fuel1_kg = _finite_burn_duration_s(m0, dv1, f_burn, node.profile.isp_s)
             r_coast0, v_coast0, rem_s = rk1.r, rk1.v, rem_try
             dv2_vec = sub(dest_arr.velocity_mps, sol_rem.v2_mps)
+            if norm(dv_corr) <= 0.05:
+                break
+
+        # Final re-propagation with converged (dv1_vec, dur1_s) so coast & arrival burn align with execution
+        if 0.1 < dur1_s < tof_s - 60.0:
+            u_fin = normalize(dv1_vec, fallback=(1.0, 0.0, 0.0))
+            mdot_fin = fuel1_kg / max(1e-9, dur1_s)
+
+            def _burn_acc_fin(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                ag = multi_body_accel_bci(r, node.primary_body_id, t_ign_w + int(round(t * NS_PER_SECOND)), catalogue)
+                return add(ag, scale(u_fin, f_burn / max(1.0, m0 - mdot_fin * t)))
+
+            rk_fin = propagate_numeric_adaptive(r_ign, v_ign, 0.0, dur1_s, _burn_acc_fin, rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7)
+            if rk_fin.ok:
+                t_s2_fin = t_ign_w + int(round(dur1_s * NS_PER_SECOND))
+                rem_fin = (t_arr_target - t_s2_fin) / float(NS_PER_SECOND)
+                if rem_fin > 60.0:
+                    r_coast0, v_coast0, rem_s = rk_fin.r, rk_fin.v, rem_fin
+                    sol_fin = solve_lambert_universal(rk_fin.r, dest_arr.position_m, rem_fin, mu, prograde=True)
+                    if sol_fin.ok:
+                        dv2_vec = sub(dest_arr.velocity_mps, sol_fin.v2_mps)
 
         dv2 = norm(dv2_vec)
         m_arr_est = max(node.engineering.dry_mass_kg, m0 - fuel1_kg)
@@ -748,6 +914,7 @@ def plan_station_transfer(
                         target_station_id=dest_station_id,
                         target_berth_id=dest_berth_id,
                         notes=f"Closed-loop moving collar approach ({dest_station_id}:{dest_berth_id})",
+                        params={"nominal_duration_s": 180.0},
                     )
                 )
                 t_final_ns = t_s5
@@ -763,7 +930,28 @@ def plan_station_transfer(
                 )
 
         alternates_local = compute_alternate_stations(catalogue, node.primary_body_id, st_dest.parent_body_id, dest_station_id)
-        samples = _sample_coast_trajectory(r_coast0, v_coast0, t_s2, rem_s, mu, n_points=32)
+        samples = _sample_ballistic_transfer_trajectory(
+            catalogue=catalogue,
+            primary_body_id=node.primary_body_id,
+            r_ign=r_ign,
+            v_ign=v_ign,
+            t_s1=t_s1,
+            dur1_s=dur1_s,
+            u_dep=normalize(dv1_vec, fallback=(0.0, 1.0, 0.0)),
+            f_burn=f_burn,
+            m0_kg=m0,
+            fuel1_kg=fuel1_kg,
+            coast_s=coast_s,
+            dur2_s=dur2_s,
+            u_arr=normalize(dv2_vec, fallback=(0.0, 1.0, 0.0)),
+            f_burn_arr=f_burn_arr,
+            fuel2_kg=fuel2_kg,
+            include_insert=(arr_mode != "FLYBY"),
+        )
+        if arr_mode in ("RENDEZVOUS", "DOCK"):
+            nom_arr_ns = min(t_final_ns, t_s4 + int(round((180.0 + (1.0 if arr_mode == "DOCK" else 0.0)) * NS_PER_SECOND)))
+        else:
+            nom_arr_ns = t_final_ns
         warnings_list: list[str] = []
         if wait_s_chosen > 1.0:
             warnings_list.append(f"departure_window_wait_{int(round(wait_s_chosen))}s")
@@ -796,6 +984,7 @@ def plan_station_transfer(
             min_fuel_reserve_kg=float(min_fuel_reserve_kg),
             crew_g_band=norm_band,
             max_crew_g=round(eff_crew_g, 4),
+            nominal_arrival_epoch_ns=int(nom_arr_ns),
         )
         candidates.append(cand)
 

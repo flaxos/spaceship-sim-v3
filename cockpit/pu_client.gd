@@ -1238,10 +1238,9 @@ func compute_plans(dest_station_id: String = "", dest_berth_id: String = "", arr
 		req_dict["dest_body_id"] = target_station.substr(5)
 	else:
 		var target_berth := dest_berth_id.strip_edges()
-		if target_berth.is_empty():
-			target_berth = default_berth_for_station(target_station)
 		req_dict["dest_station_id"] = target_station
-		req_dict["dest_berth_id"] = target_berth
+		if not target_berth.is_empty():
+			req_dict["dest_berth_id"] = target_berth
 	var body := JSON.stringify(req_dict)
 	_enqueue_action(
 		"plans",

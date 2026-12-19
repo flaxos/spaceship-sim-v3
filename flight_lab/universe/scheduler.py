@@ -300,6 +300,21 @@ class HybridPropagationScheduler:
                 "attitude_err_deg": att_angle_deg,
             }
 
+        closing_mps = -dot(rel_pos, sub(node.velocity_mps, ps.velocity_mps)) / dist if dist > 1e-6 else 0.0
+        pre_dock_metrics = {
+            "range_m": round(dist, 4),
+            "axial_m": round(abs(axial_m), 4),
+            "signed_axial_m": round(axial_m, 4),
+            "lateral_m": round(lateral_m, 4),
+            "max_lateral_m": round(max_lat_m, 4),
+            "closing_mps": round(closing_mps, 4),
+            "rel_speed_mps": round(vrel, 4),
+            "angle_deg": round(fwd_angle_deg, 2),
+            "roll_deg": round(roll_angle_deg, 2),
+            "attitude_err_deg": round(att_angle_deg, 2),
+            "corridor_ok": True,
+        }
+
         node.fidelity = "DOCKED"
         node.docked_station_id = station_id
         node.docked_berth_id = berth_id
@@ -307,7 +322,13 @@ class HybridPropagationScheduler:
         node.thrust_controller = None
         node.last_delivered_thrust_n = 0.0
         self._sync_docked_pose(node, epoch_ns)
-        ev = {"kind": "docked_latched", "epoch_ns": int(epoch_ns), "station_id": station_id, "berth_id": berth_id}
+        ev = {
+            "kind": "docked_latched",
+            "epoch_ns": int(epoch_ns),
+            "station_id": station_id,
+            "berth_id": berth_id,
+            "pre_dock_metrics": pre_dock_metrics,
+        }
         node.events.append(ev)
         self.record_promotion_reason("dock")
         if self.on_ship_docked is not None:
