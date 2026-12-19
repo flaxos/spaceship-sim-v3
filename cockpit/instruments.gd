@@ -8,6 +8,7 @@ const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ExpanseTokens = preload("res://theme/expanse_tokens.gd")
 const ArrivalTiming = preload("res://arrival_timing.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
+const ScaleRegistry = preload("res://scale_registry.gd")
 
 const INK := Color("f2ecdf")
 const MUTED := Color("a0a9bc")
@@ -2151,11 +2152,13 @@ func _draw_salvage_job_card(bx: float, py: float, bw: float, dashboard_y: float,
 		else:
 			var d_pod := -1.0
 			var v_pod := 0.0
+			var max_grapple_r := 85.0
 			if tracks.has(tgt_id) and tracks[tgt_id] is Dictionary and tracks[tgt_id].get("position_m") is Array:
 				var ptr: Dictionary = tracks[tgt_id]
 				d_pod = (_to_vec3(ptr.position_m) - ship_pos).length()
 				v_pod = (_to_vec3(ptr.get("velocity_mps", [0.0, 0.0, 0.0])) - ship_vel).length()
-			var in_env := (d_pod >= 0.0 and d_pod <= 22.0 and v_pod <= 0.55)
+				max_grapple_r = ScaleRegistry.tether_attach_range_m(str(_snapshot.get("hull_id", "lab_courier")), tgt_id, ptr)
+			var in_env := (d_pod >= 0.0 and d_pod <= max_grapple_r and v_pod <= 0.85)
 			line1 = "SALVAGE 2/4 · GRAPPLE POD (+%d cr)" % reward_cr
 			line2 = "%s · %s · %.2f m/s" % [cargo_name, ("%.0fm" % d_pod) if d_pod >= 0.0 else "—", v_pod]
 			if in_env:
@@ -2164,7 +2167,7 @@ func _draw_salvage_job_card(bx: float, py: float, bw: float, dashboard_y: float,
 				col1 = EMERALD
 				col3 = EMERALD
 			else:
-				line3 = "Close <=22m & <=0.55m/s · [Tab] select · [T] grapple"
+				line3 = "Close <=%.0fm & <=0.85m/s · [Tab] select · [T] grapple" % max_grapple_r
 				border_col = TEAL
 				col1 = TEAL
 				col3 = AMBER
@@ -2255,6 +2258,19 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 		if docked_here:
 			line3 = "DOCKED · HARD LATCH"
 			c3 = EMERALD
+		elif not bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) in ["ship", "salvage"] and dist_m <= 500.0:
+			var t_st := str(_snapshot.get("tether_state", "FREE")).to_upper()
+			var t_tid := str(_snapshot.get("tether_target", "")) if _snapshot.get("tether_target") != null else ""
+			var g_max := ScaleRegistry.tether_attach_range_m(str(_snapshot.get("hull_id", "lab_courier")), tid, tr)
+			if t_st == "ATTACHED" and t_tid == tid:
+				line3 = "TETHER ATTACHED · %.0f/%.0f N" % [float(_snapshot.get("tether_tension_n", 0.0)), float(_snapshot.get("tether_max_n", 450.0))]
+				c3 = EMERALD
+			elif dist_m <= g_max and v_rel <= 0.85:
+				line3 = "GRAPPLE READY · PRESS [T]"
+				c3 = EMERALD
+			else:
+				line3 = "WINCH <=%.0fm & <=0.85m/s [T]" % g_max
+				c3 = AMBER if dist_m <= g_max else TEAL
 		else:
 			line3 = "CPA %.0fm %s%s" % [d_cpa, "IN %.0fs" % t_cpa if t_cpa > 0.5 else "(NOW)", " · RISK" if risk == "CRITICAL" else ""]
 			c3 = ALERT_RED if risk == "CRITICAL" else (AMBER if risk == "CAUTION" else LAVENDER)

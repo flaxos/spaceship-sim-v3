@@ -108,6 +108,7 @@ class PersistentApiGateway:
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         on_admin_wipe: Callable[..., dict[str, Any]] | None = None,
+        on_admin_spawn_ship: Callable[..., dict[str, Any]] | None = None,
         advance_milestone_handler: Callable[..., dict[str, Any]] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
@@ -132,6 +133,7 @@ class PersistentApiGateway:
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
         self.on_admin_wipe = on_admin_wipe
+        self.on_admin_spawn_ship = on_admin_spawn_ship
         self.advance_milestone_handler = advance_milestone_handler
         self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
@@ -358,6 +360,17 @@ class PersistentApiGateway:
             return None, f"non_finite_{field}"
         return f, None
 
+    def _server_capabilities_dict(self) -> dict[str, Any]:
+        return {
+            "server_build": "pu-20",
+            "epstein_torch": True,
+            "refit_drive": True,
+            "advance_milestone": self.advance_milestone_handler is not None,
+            "controllable_ships_filter": True,
+            "admin_spawn_ship": self.on_admin_spawn_ship is not None,
+            "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
+        }
+
     def _build_admin_metrics(self) -> dict[str, Any]:
         """Assemble structured admin-only operational metrics & alerts without leaking plaintext secrets."""
         if self.metrics_handler is not None:
@@ -519,12 +532,14 @@ class PersistentApiGateway:
             return
 
         if method == "GET" and path == "/api/v2/hello":
-            await self._send_json(writer, 200, build_minimal_hello(
+            hello_doc = build_minimal_hello(
                 universe_id=self.runtime.universe_id,
                 epoch=self.runtime.epoch,
                 catalogue_hash=self.catalogue.catalogue_hash,
                 lifecycle=self.runtime.lifecycle,
-            ))
+            )
+            hello_doc["server_capabilities"] = self._server_capabilities_dict()
+            await self._send_json(writer, 200, hello_doc)
             return
 
         if method == "GET" and path == "/api/v2/openapi.json":
@@ -578,6 +593,7 @@ class PersistentApiGateway:
                 "catalogue_version": self.catalogue.version,
                 "catalogue_hash": self.catalogue.catalogue_hash,
                 "clock": self.runtime.clock.snapshot_dict(),
+                "server_capabilities": self._server_capabilities_dict(),
                 "principal": {
                     "account_id": principal.account_id,
                     "display_name": principal.display_name,
@@ -1172,6 +1188,13 @@ class PersistentApiGateway:
                         await self._send_json(writer, 400, {"ok": False, "error": err_s})
                         return
                 raw_drive = data.get("drive_profile", data.get("starter_drive"))
+                raw_pships = data.get("player_ships")
+                pships_val: int | None = None
+                if raw_pships is not None and raw_pships != "":
+                    pships_val, err_ps = self._parse_int(raw_pships, field="player_ships")
+                    if err_ps or pships_val is None or pships_val < 1 or pships_val > 6:
+                        await self._send_json(writer, 400, {"ok": False, "error": err_ps or "invalid_player_ships"})
+                        return
                 preserve_creds = bool(data.get("preserve_credentials", True))
                 # Disconnect all active WS sessions cleanly so clients resync on fresh epoch
                 for wsid, sess in list(self._ws_sessions.items()):
@@ -1193,8 +1216,26 @@ class PersistentApiGateway:
                 }
                 if raw_drive:
                     wipe_kwargs["starter_drive"] = str(raw_drive).strip()
+                if pships_val is not None:
+                    wipe_kwargs["player_ships"] = pships_val
                 res = self.on_admin_wipe(**wipe_kwargs)
                 await self._send_json(writer, 200 if res.get("ok") else 400, res)
+                return
+            if method == "POST" and path == "/api/v2/admin/ships":
+                if self.on_admin_spawn_ship is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "admin_spawn_ship_not_configured"})
+                    return
+                res = self.on_admin_spawn_ship(
+                    ship_id=data.get("ship_id"),
+                    hull_id=str(data.get("hull_id") or "corvette_escort"),
+                    station_id=str(data.get("station_id") or "ceres_low_depot"),
+                    berth_id=data.get("berth_id"),
+                    drive_profile=data.get("drive_profile"),
+                    owner_account_id=str(data.get("owner_account_id") or "acc_captain"),
+                    grant_accounts=data.get("grant_accounts"),
+                    admin_principal_id=principal.account_id,
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
                 return
             if method == "POST" and path == "/api/v2/admin/tokens/rotate":
                 aid = str(data.get("account_id") or "").strip()

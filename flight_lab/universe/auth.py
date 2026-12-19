@@ -253,6 +253,28 @@ class AuthService:
             rotation_seq=int(row["rotation_seq"]),
         )
 
+    def get_account(self, account_id: str | None) -> dict[str, Any] | None:
+        """Return active account & universe membership metadata, or None if absent/revoked."""
+        aid = str(account_id or "").strip()
+        if not aid:
+            return None
+        row = self.store.conn.execute(
+            """
+            SELECT a.account_id, a.display_name, m.role
+            FROM accounts a
+            JOIN membership m ON m.account_id = a.account_id AND m.universe_id = ?
+            WHERE a.account_id = ? AND a.revoked_utc IS NULL AND m.revoked_utc IS NULL
+            """,
+            (self.runtime.universe_id, aid),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "account_id": str(row[0]),
+            "display_name": str(row[1]),
+            "role": str(row[2]),
+        }
+
     def is_admin(self, account_id: str | None) -> bool:
         if not account_id:
             return False

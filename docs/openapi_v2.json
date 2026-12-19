@@ -18,12 +18,12 @@
     },
     "/api/v2/hello": {
       "get": {
-        "summary": "Minimal Wire v=4 capability handshake without ship/account leaks"
+        "summary": "Minimal Wire v=4 capability handshake and server_capabilities (build, epstein_torch, refit_drive, admin_spawn_ship, allowed_rates) without ship/account leaks"
       }
     },
     "/api/v2/universe": {
       "get": {
-        "summary": "Authenticated universe clock and principal metadata"
+        "summary": "Authenticated universe clock, server_capabilities, and principal metadata"
       }
     },
     "/api/v2/catalogue/bodies": {
@@ -156,7 +156,12 @@
     },
     "/api/v2/admin/wipe": {
       "post": {
-        "summary": "Admin-only UAT server wipe (online pre-wipe backup, clean docked reset, optional catalogue/NPC/drive_profile selection, confirm=WIPE_UNIVERSE)"
+        "summary": "Admin-only UAT server wipe (online pre-wipe backup, clean docked reset, optional catalogue/NPC/drive_profile/player_ships selection, confirm=WIPE_UNIVERSE)"
+      }
+    },
+    "/api/v2/admin/ships": {
+      "post": {
+        "summary": "Admin-only live player ship spawn (spawns docked ship at free berth with full tank, crew grants, and durable SQLite persistence without wiping)"
       }
     },
     "/api/v2/admin/tokens/rotate": {

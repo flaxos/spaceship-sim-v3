@@ -375,10 +375,11 @@ func _ready() -> void:
 	role_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
 	_pu_box.add_child(role_lbl)
 
-	var role_row := HBoxContainer.new()
-	role_row.add_theme_constant_override("separation", 6)
+	var role_row := HFlowContainer.new()
+	role_row.add_theme_constant_override("h_separation", 6)
+	role_row.add_theme_constant_override("v_separation", 4)
 	_pu_box.add_child(role_row)
-	for rname in ["captain", "crew", "admin"]:
+	for rname in ["captain", "crew", "pilot2", "admin"]:
 		var rk := str(rname)
 		var rb := _mk_btn(rk.to_upper(), func() -> void: _pu_select_local_role(rk))
 		role_row.add_child(rb)
@@ -1043,7 +1044,7 @@ func _briefing() -> String:
 		"encounter_01":
 			return "Contested transit past raider Corsair 01 toward Safe Harbor. Coordinate Helm, Engineering (hot Bank B), and CIC to hold, disengage, or commit."
 		"salvage_job_01":
-			return "Accept Tycho Union salvage job, grapple adrift Freight Pod 08 (<=22 m, <=0.55 m/s), haul it to Tycho South Collar (avoiding Ceres North Collar) for 650 cr, and press F9 to test save/reload."
+			return "Accept Tycho Union salvage job, grapple adrift Freight Pod 08 (<=85 m, <=0.85 m/s), haul it to Tycho South Collar (avoiding Ceres North Collar) for 650 cr, and press F9 to test save/reload."
 		"sector_sandbox_v2":
 			return "Open Belt sector with live factions, traffic, salvage jobs, orbital drydocks, and persistent ship state."
 	return _load_manifest_briefing(_selected_scenario)
@@ -1436,8 +1437,8 @@ func _pu_quickstart_and_connect() -> void:
 		return
 	if _qs_btn != null:
 		_qs_btn.disabled = true
-	set_launch_status("Starting detached local Dawn Ceres Persistent Universe...", false)
-	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--port", "8770", "--rate", "4"]))
+	set_launch_status("Starting detached local Sol Persistent Universe (Epstein Torch · 3 starter ships)...", false)
+	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", "sol", "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]))
 
 
 func _pu_stop_local_server() -> void:

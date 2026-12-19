@@ -1345,9 +1345,11 @@ func _update_tether_beam(pose: Dictionary, snapshot: Dictionary) -> void:
 	var winch_g: Vector3 = ship_origin + (ori * (hspec.tether_hardpoint_g as Vector3))
 	var tp_g := Vector3(-float(tp_arr[1]), float(tp_arr[2]), -float(tp_arr[0]))
 	var end_g: Vector3 = tp_g - pose.position
-	# Keep tethered pod endpoint visually clear of bow winch boom when center-to-center distance is short
+	# Keep tethered target endpoint visually clear of bow winch boom when center-to-center distance is short
 	var com_vec: Vector3 = end_g - ship_origin
-	var min_clear := float(hspec.length_m) * 0.5 + 8.5
+	var tgt_mkey := ScaleRegistry.resolve_track_model_key(tid, tracks[tid] as Dictionary)
+	var tgt_half := ScaleRegistry.target_length_for_model_key(tgt_mkey) * 0.5
+	var min_clear := float(hspec.length_m) * 0.5 + maxf(8.5, tgt_half + 4.0)
 	if com_vec.length() > 0.1 and com_vec.length() < min_clear:
 		end_g = ship_origin + com_vec.normalized() * min_clear
 	var rel: Vector3 = end_g - winch_g
@@ -1421,7 +1423,9 @@ func _update_contact_marker(pose: Dictionary, snapshot: Dictionary) -> void:
 				var pos_rel: Vector3 = p_g - (pose.position as Vector3)
 				if str(tid) == tethered_tid:
 					var com_v: Vector3 = pos_rel - ship_origin
-					var min_c := own_half_len + 8.5
+					var t_mkey := ScaleRegistry.resolve_track_model_key(str(tid), tr)
+					var t_half := ScaleRegistry.target_length_for_model_key(t_mkey) * 0.5
+					var min_c := own_half_len + maxf(8.5, t_half + 4.0)
 					if com_v.length() > 0.1 and com_v.length() < min_c:
 						pos_rel = ship_origin + com_v.normalized() * min_c
 				if pos_rel.length() > 240_000.0:

@@ -1699,16 +1699,28 @@ class Simulation:
                     if ship.systems.hardpoints.get("tether_winch", 1) < 1:
                         ok, reason = False, "no_tether_winch"
                     else:
+                        from .scale_registry import tether_attach_range_m
                         tid = act.get("target_id") or default_target
                         target_s = self.ships.get(tid)
                         restriction = (self.operation.line_error(ship, tid)
                                        if hasattr(self.operation, "line_error") else None)
+                        eff_max_r = 85.0
                         if restriction:
                             ok, reason = False, restriction
                         elif target_s is not None and target_s.faction == ship.faction and target_s is not ship:
-                            ok, reason = ship.tether.try_attach(ship.motion, target_s.as_contact(), max_range_m=35.0, max_speed_mps=1.2)
+                            tgt_c = target_s.as_contact()
+                            eff_max_r = tether_attach_range_m(
+                                ship.systems.hull_id, tid, tgt_c, base_range_m=110.0, surface_clearance_m=55.0
+                            )
+                            ok, reason = ship.tether.try_attach(ship.motion, tgt_c, max_range_m=eff_max_r, max_speed_mps=1.2)
                         else:
-                            ok, reason = ship.tether.try_attach(ship.motion, self.find_entity(tid, exclude_ship=ship.ship_id))
+                            tgt_c = self.find_entity(tid, exclude_ship=ship.ship_id)
+                            eff_max_r = tether_attach_range_m(
+                                ship.systems.hull_id, tid or "", tgt_c, base_range_m=85.0, surface_clearance_m=45.0
+                            )
+                            ok, reason = ship.tether.try_attach(ship.motion, tgt_c, max_range_m=eff_max_r)
+                        if not ok and ack and reason == "out_of_tether_range":
+                            ack["max_range_m"] = eff_max_r
                 elif act["action"] in ("reel", "payout", "hold"):
                     if ship.systems.hardpoints.get("tether_winch", 1) < 1:
                         ok, reason = False, "no_tether_winch"
