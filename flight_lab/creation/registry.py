@@ -68,6 +68,7 @@ class ContentRegistry:
         self._custom_pdcs: dict[str, dict[str, Any]] = {}
         self._custom_loadouts: dict[str, dict[str, Any]] = {}
         self._custom_scenarios: dict[str, dict[str, Any]] = {}
+        self._custom_campaigns: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -76,7 +77,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -127,17 +128,19 @@ class ContentRegistry:
                     "ship_count": len(ships_s),
                     "contact_count": len(raw_s.get("contacts") or ()),
                     "default_hull_id": def_hull,
+                    "has_narrative": bool(isinstance(raw_s.get("narrative"), dict) and raw_s["narrative"].get("hails")),
                     "is_stock": True,
                 }
             self._stock_scenario_summaries = stock_scens
 
-        # 2. Load custom engines, weapons, PDCs, loadouts BEFORE custom hulls, then custom scenarios
+        # 2. Load custom engines, weapons, PDCs, loadouts BEFORE custom hulls, then custom scenarios, then custom campaigns
         self._custom_engines = {}
         self._custom_weapons = {}
         self._custom_pdcs = {}
         self._custom_loadouts = {}
         self._custom_hulls = {}
         self._custom_scenarios = {}
+        self._custom_campaigns = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
@@ -146,6 +149,7 @@ class ContentRegistry:
             self._load_category("loadouts", self._load_loadout_file)
             self._load_category("hulls", self._load_hull_file)
             self._load_category("scenarios", self._load_scenario_file)
+            self._load_category("campaigns", self._load_campaign_file)
 
         digest_payload = json.dumps(
             {
@@ -155,6 +159,7 @@ class ContentRegistry:
                 "loadouts": self._custom_loadouts,
                 "hulls": self._custom_hulls,
                 "scenarios": self._custom_scenarios,
+                "campaigns": self._custom_campaigns,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -235,6 +240,18 @@ class ContentRegistry:
             raise ValueError(f"cannot_overwrite_stock_scenario:{sid}")
         resolved["is_stock"] = False
         self._custom_scenarios[sid] = resolved
+
+    def _load_campaign_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .story_linter import STOCK_CAMPAIGN_IDS, evaluate_campaign_design
+
+        res = evaluate_campaign_design(doc, registry=self)
+        resolved = res["resolved"]
+        cid = resolved["campaign_id"]
+        if cid in STOCK_CAMPAIGN_IDS:
+            raise ValueError(f"cannot_overwrite_stock_campaign:{cid}")
+        resolved["is_stock"] = False
+        resolved["campaign_metrics"] = res["metrics"]
+        self._custom_campaigns[cid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -384,6 +401,61 @@ class ContentRegistry:
                 "contact_count": len(doc.get("contacts") or ()),
                 "default_hull_id": def_hull,
                 "briefing": str(doc.get("briefing") or ""),
+                "has_narrative": bool(isinstance(doc.get("narrative"), dict) and doc["narrative"].get("hails")),
+                "is_stock": False,
+            }
+        return out
+
+    def list_campaign_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        from .story_linter import STOCK_CAMPAIGN_IDS
+
+        return tuple(sorted(STOCK_CAMPAIGN_IDS) + sorted(self._custom_campaigns.keys()))
+
+    def list_custom_campaign_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_campaigns.keys()))
+
+    def has_campaign(self, campaign_id: str) -> bool:
+        self.refresh_if_changed()
+        from .story_linter import STOCK_CAMPAIGN_IDS
+
+        cid = str(campaign_id or "").strip().lower()
+        return cid in STOCK_CAMPAIGN_IDS or cid in self._custom_campaigns
+
+    def get_campaign(self, campaign_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        from ..campaigns.campaign_loader import stock_iron_in_the_dust_manifest
+
+        cid = str(campaign_id or "").strip().lower()
+        if cid == "iron_in_the_dust":
+            return stock_iron_in_the_dust_manifest()
+        if cid in self._custom_campaigns:
+            return copy.deepcopy(self._custom_campaigns[cid])
+        return None
+
+    def campaigns_catalogue(self) -> dict[str, dict[str, Any]]:
+        self.refresh_if_changed()
+        from ..campaigns.campaign_loader import stock_iron_in_the_dust_manifest
+
+        stock_doc = stock_iron_in_the_dust_manifest()
+        out: dict[str, dict[str, Any]] = {
+            "iron_in_the_dust": {
+                "campaign_id": "iron_in_the_dust",
+                "title": stock_doc["title"],
+                "subtitle": stock_doc["subtitle"],
+                "mission_count": len(stock_doc["missions"]),
+                "entry_node_id": stock_doc["entry_node_id"],
+                "is_stock": True,
+            }
+        }
+        for cid, doc in self._custom_campaigns.items():
+            out[cid] = {
+                "campaign_id": cid,
+                "title": str(doc.get("title") or cid),
+                "subtitle": str(doc.get("subtitle") or ""),
+                "mission_count": len(doc.get("missions") or ()),
+                "entry_node_id": str(doc.get("entry_node_id") or ""),
                 "is_stock": False,
             }
         return out
@@ -441,6 +513,7 @@ class ContentRegistry:
             "pdcs": pdcs,
             "loadouts": loadouts,
             "scenarios": self.scenarios_catalogue(),
+            "campaigns": self.campaigns_catalogue(),
             "quarantined": list(self._quarantined),
         }
 
@@ -496,6 +569,18 @@ class ContentRegistry:
             metrics = ev["metrics"]
             warnings = ev["warnings"]
             item_id = validated["scenario_id"]
+        elif cat in ("campaign", "campaigns"):
+            from .story_linter import STOCK_CAMPAIGN_IDS, evaluate_campaign_design
+
+            cat_dir = "campaigns"
+            item_id_pre = validate_identifier(data.get("campaign_id") if isinstance(data, dict) else "", "campaign_id")
+            if item_id_pre in STOCK_CAMPAIGN_IDS:
+                raise ValueError(f"cannot_overwrite_stock_campaign:{item_id_pre}")
+            ev = evaluate_campaign_design(data, registry=self)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["campaign_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -527,11 +612,14 @@ class ContentRegistry:
             "loadout": "loadouts", "loadouts": "loadouts",
             "scenario": "scenarios", "scenarios": "scenarios",
             "mission": "scenarios", "missions": "scenarios",
+            "campaign": "campaigns", "campaigns": "campaigns",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
             raise ValueError(f"unsupported_category:{category}")
         clean_id = validate_identifier(item_id, "item_id")
+        from .story_linter import STOCK_CAMPAIGN_IDS
+
         if (
             (cat_dir == "hulls" and (clean_id in self._stock_hulls or clean_id == "lab_ship"))
             or (cat_dir == "engines" and clean_id in self._stock_engine_ids())
@@ -539,6 +627,7 @@ class ContentRegistry:
             or (cat_dir == "pdcs" and clean_id in STOCK_PDCS)
             or (cat_dir == "loadouts" and clean_id in self._stock_loadout_ids())
             or (cat_dir == "scenarios" and clean_id in self._stock_scenario_summaries)
+            or (cat_dir == "campaigns" and clean_id in STOCK_CAMPAIGN_IDS)
         ):
             raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
         target_path = self.content_dir / cat_dir / f"{clean_id}.json"

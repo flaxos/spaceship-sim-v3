@@ -377,6 +377,58 @@
       color: var(--ink);
       border: 1px solid var(--border-muted);
     }
+    #storyMain .sub-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      padding-block-end: 4px;
+    }
+    #storyMain .sub-tab {
+      flex: none;
+      position: relative;
+      scroll-snap-align: start;
+    }
+    #storyMain .sub-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent-amber);
+    }
+    .story-graph-wrap {
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      padding: 6px;
+      margin-bottom: 12px;
+      overflow-x: auto;
+      max-inline-size: 100%;
+    }
+    .story-graph-wrap svg {
+      display: block;
+      inline-size: 100%;
+      min-inline-size: 560px;
+      block-size: auto;
+    }
+    .story-choice-card {
+      padding: 8px 10px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      border-left: 3px solid var(--accent-teal);
+      margin-bottom: 8px;
+    }
+    .story-sim-box {
+      padding: 10px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      margin-bottom: 8px;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .story-rep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 6px;
+      margin-bottom: 8px;
+    }
   </style>
 </head>
 <body>
@@ -398,7 +450,7 @@
     <nav class="suite-tabs" aria-label="Creation Suite Modules">
       <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPYARD <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">CS-03</span></button>
+      <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">CS-04</span></button>
       <button type="button" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">CS-05</span></button>
       <button type="button" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">CS-06</span></button>
@@ -1294,6 +1346,390 @@
         <div id="customMissionInventoryList" class="inventory-list"></div>
       </aside>
     </main>
+
+    <!-- CS-03: STORY, RADIO HAIL & CAMPAIGN GRAPH EDITOR -->
+    <main id="storyMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: INTERACTIVE SVG DAG + 4 STORY/CAMPAIGN WORKSPACES -->
+      <section class="panel accent-teal">
+        <div class="msn-toolbar">
+          <button id="storyGraphModeHailsBtn" type="button" class="btn teal">VIEW: HAIL DIALOGUE DAG</button>
+          <button id="storyGraphModeCampBtn" type="button" class="btn">VIEW: CAMPAIGN ACT DAG</button>
+          <button id="storyPresetSmugglerBtn" type="button" class="btn amber">PRESET: IFF BLUFF</button>
+          <button id="storyPresetSosBtn" type="button" class="btn amber">PRESET: SOS BLACK BOX</button>
+          <button id="storyPresetParleyBtn" type="button" class="btn amber">PRESET: LIDAR PARLEY</button>
+          <button id="campPresetBranchBtn" type="button" class="btn teal">ARC: 3-ACT BRANCHING</button>
+          <button id="campPresetCoopBtn" type="button" class="btn teal">ARC: CO-OP SQUADRON</button>
+        </div>
+
+        <div class="story-graph-wrap">
+          <svg id="storyGraphSvg" viewBox="0 0 760 270" role="img" aria-label="Interactive Story Hail and Campaign Node Graph"></svg>
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Story and Campaign Workspaces">
+          <button type="button" id="storySubBtnHails" role="tab" aria-selected="true" class="sub-tab active" data-stab="hails">1. HAILS &amp; CHOICES</button>
+          <button type="button" id="storySubBtnBoxes" role="tab" aria-selected="false" class="sub-tab" data-stab="boxes">2. BLACK BOXES &amp; FLAGS</button>
+          <button type="button" id="storySubBtnSim" role="tab" aria-selected="false" class="sub-tab" data-stab="sim">3. DIALOGUE SIMULATOR</button>
+          <button type="button" id="storySubBtnCampaign" role="tab" aria-selected="false" class="sub-tab" data-stab="campaign">4. CAMPAIGN ARC GRAPH</button>
+        </div>
+
+        <!-- TAB 1: RADIO HAILS, TELEMETRY TRIGGERS & BRANCHING CHOICES -->
+        <div id="storyPaneHails" role="tabpanel" aria-labelledby="storySubBtnHails">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="storyScenarioSelect">Load Narrative From Stock or Custom Scenario</label>
+              <select id="storyScenarioSelect"></select>
+            </div>
+            <button id="storyLoadScenarioBtn" type="button" class="btn teal">LOAD SCENARIO STORY</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="storyMissionId">Story Mission ID (`a-z0-9_`)</label>
+              <input id="storyMissionId" type="text" value="custom_smuggler_run_01">
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="storyBriefing">Narrative Briefing</label>
+              <textarea id="storyBriefing" rows="2"></textarea>
+            </div>
+          </div>
+
+          <div class="section-divider">RADIO HAIL ROSTER &amp; TELEMETRY TRIGGER</div>
+          <div class="clone-bar">
+            <div class="field">
+              <label for="storyHailSelect">Selected Radio Hail (or click node in SVG DAG)</label>
+              <select id="storyHailSelect"></select>
+            </div>
+            <button id="storyAddHailBtn" type="button" class="btn teal">+ ADD HAIL</button>
+            <button id="storyRemoveHailBtn" type="button" class="btn danger">- REMOVE</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="storyHailId">Hail ID (`a-z0-9_`)</label>
+              <input id="storyHailId" type="text" value="opening_hail">
+            </div>
+            <div class="field">
+              <label for="storyHailSender">Radio Sender Callsign</label>
+              <input id="storyHailSender" type="text" value="BLOCKADE FRIGATE">
+            </div>
+            <div class="field">
+              <label for="storyHailFaction">Sender Faction</label>
+              <select id="storyHailFaction">
+                <option value="">(Unaligned / Neutral)</option>
+                <option value="tycho_union">tycho_union</option>
+                <option value="ceres_combine">ceres_combine</option>
+                <option value="pallas_syndicate">pallas_syndicate</option>
+                <option value="coalition_navy">coalition_navy</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="storyHailTimeout">Timeout Ticks (`&gt;= 1800` = 30s)</label>
+              <input id="storyHailTimeout" type="number" min="1800" max="216000" step="60" value="2700">
+            </div>
+            <div class="field">
+              <label for="storyHailTimeoutChoice">Timeout Fallback Choice ID</label>
+              <select id="storyHailTimeoutChoice"></select>
+            </div>
+            <div class="field">
+              <label for="storyTrigKind">Primary Telemetry Trigger</label>
+              <select id="storyTrigKind">
+                <option value="tick_gte">tick_gte (Elapsed Tick)</option>
+                <option value="sensor_ping">sensor_ping (Active LIDAR Sweep)</option>
+                <option value="breach_detected">breach_detected (Hull Decompression)</option>
+                <option value="range_lte">range_lte (Contact Distance &lt;= m)</option>
+                <option value="target_subsystem_disabled">target_subsystem_disabled</option>
+                <option value="hard_latched">hard_latched (Docked at Berth)</option>
+                <option value="iff_mode">iff_mode (Own-Ship Transponder)</option>
+                <option value="tether_attached">tether_attached (Grappled Contact)</option>
+                <option value="black_box_recovered">black_box_recovered</option>
+                <option value="flag_set">flag_set (Story Flag True)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="storyTrigParam1">Trigger Target / Tick / Flag</label>
+              <input id="storyTrigParam1" type="text" value="20" placeholder="20 / contact_id / flag_id">
+            </div>
+            <div class="field">
+              <label for="storyTrigParam2">Trigger Distance (m) / Subsystem</label>
+              <input id="storyTrigParam2" type="text" value="" placeholder="1500 / drive_a">
+            </div>
+            <div class="field">
+              <label for="storyTrigAfterHail">Chain After Upstream Hail (`after_hail`)</label>
+              <select id="storyTrigAfterHail"></select>
+            </div>
+            <div class="field">
+              <label for="storyTrigAfterChoice">Upstream Choice Filter (Optional)</label>
+              <input id="storyTrigAfterChoice" type="text" value="" placeholder="choice_id or blank for any">
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="storyHailText">Incoming Radio Transmission Text</label>
+              <textarea id="storyHailText" rows="2"></textarea>
+            </div>
+          </div>
+
+          <div class="section-divider" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>BRANCHING PLAYER CHOICES, IFF BLUFFS &amp; CONSEQUENCES</span>
+            <button id="storyAddChoiceBtn" type="button" class="btn teal" style="padding:3px 8px;font-size:10px;">+ ADD CHOICE</button>
+          </div>
+          <div id="storyChoicesList"></div>
+        </div>
+
+        <!-- TAB 2: BLACK BOXES, STARTING STANDINGS & INITIAL FLAGS -->
+        <div id="storyPaneBoxes" role="tabpanel" aria-labelledby="storySubBtnBoxes" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="storyBoxSelect">Recoverable Black-Box Lore Collectibles</label>
+              <select id="storyBoxSelect"></select>
+            </div>
+            <button id="storyAddBoxBtn" type="button" class="btn teal">+ ADD BLACK BOX</button>
+            <button id="storyRemoveBoxBtn" type="button" class="btn danger">- REMOVE</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="storyBoxId">Black Box ID (`a-z0-9_`)</label>
+              <input id="storyBoxId" type="text" value="bb_lane_cipher">
+            </div>
+            <div class="field">
+              <label for="storyBoxTitle">Display Title</label>
+              <input id="storyBoxTitle" type="text" value="Blockade Schedule Cipher">
+            </div>
+            <div class="field">
+              <label for="storyBoxSource">Source Contact ID (Proximity / Tether)</label>
+              <input id="storyBoxSource" type="text" value="" placeholder="optional contact_id">
+            </div>
+            <div class="field">
+              <label for="storyBoxBerth">Dock Berth ID (Auto-Unlock on Latch)</label>
+              <input id="storyBoxBerth" type="text" value="" placeholder="optional berth_id">
+            </div>
+            <div class="field">
+              <label for="storyBoxProx">Proximity Capture Radius (m)</label>
+              <input id="storyBoxProx" type="number" min="10" max="5000" step="10" value="150">
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="storyBoxSummary">Recovered Lore / Intelligence Summary</label>
+              <textarea id="storyBoxSummary" rows="2"></textarea>
+            </div>
+          </div>
+
+          <div class="section-divider">INITIAL FACTION REPUTATION STANDINGS</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="storyInitRepTycho">Tycho Union</label>
+              <input id="storyInitRepTycho" type="number" min="-100" max="100" value="0">
+            </div>
+            <div class="field">
+              <label for="storyInitRepCeres">Ceres Combine</label>
+              <input id="storyInitRepCeres" type="number" min="-100" max="100" value="0">
+            </div>
+            <div class="field">
+              <label for="storyInitRepPallas">Pallas Syndicate</label>
+              <input id="storyInitRepPallas" type="number" min="-100" max="100" value="0">
+            </div>
+            <div class="field">
+              <label for="storyInitRepCoalition">Coalition Navy</label>
+              <input id="storyInitRepCoalition" type="number" min="-100" max="100" value="0">
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: INTERACTIVE DIALOGUE WALKTHROUGH DRY-RUNNER -->
+        <div id="storyPaneSim" role="tabpanel" aria-labelledby="storySubBtnSim" class="hidden">
+          <div class="msn-toolbar">
+            <label style="font-family:var(--font-mono);font-size:11px;display:inline-flex;align-items:center;gap:6px;">
+              SHIP IFF:
+              <select id="storySimIffMode" style="padding:4px 6px;background:var(--bg-void);color:var(--ink);border:1px solid var(--border-muted);font-family:var(--font-mono);">
+                <option value="COALITION">COALITION</option>
+                <option value="MERCHANT">MERCHANT</option>
+                <option value="DARK">DARK</option>
+                <option value="CUSTOM">CUSTOM</option>
+              </select>
+            </label>
+            <label style="font-family:var(--font-mono);font-size:11px;display:inline-flex;align-items:center;gap:4px;">
+              <input id="storySimIffCompromised" type="checkbox"> Compromised
+            </label>
+            <button id="storySimPingBtn" type="button" class="btn teal">SIM: LIDAR PING</button>
+            <button id="storySimBreachBtn" type="button" class="btn amber">SIM: BREACH</button>
+            <button id="storySimLatchBtn" type="button" class="btn teal">SIM: DOCK LATCH</button>
+            <button id="storySimTickBtn" type="button" class="btn">+600 TICKS</button>
+            <button id="storySimResetBtn" type="button" class="btn danger">RESET WALKTHROUGH</button>
+          </div>
+
+          <div id="storySimRepStrip" class="story-rep-grid"></div>
+          <div id="storySimFlagsStrip" class="story-sim-box">Flags: (none) · Credits Δ: 0 cr</div>
+
+          <div class="section-divider">ACTIVE / ELIGIBLE INCOMING RADIO HAILS (CLICK TO REPLY)</div>
+          <div id="storySimActiveBox" class="story-sim-box">Click RESET WALKTHROUGH or select choices below.</div>
+
+          <div class="section-divider">GATED / UPCOMING HAILS &amp; UNMET TRIGGERS</div>
+          <div id="storySimBlockedBox" class="story-sim-box">None</div>
+
+          <div class="section-divider">COMMS WALKTHROUGH TRANSCRIPT</div>
+          <div id="storySimTranscript" class="story-sim-box">No transmissions resolved yet.</div>
+        </div>
+
+        <!-- TAB 4: MULTI-MISSION BRANCHING CAMPAIGN ARC GRAPH -->
+        <div id="storyPaneCampaign" role="tabpanel" aria-labelledby="storySubBtnCampaign" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="campTemplateSelect">Load Stock ('Iron in the Dust') or Custom Campaign</label>
+              <select id="campTemplateSelect"></select>
+            </div>
+            <button id="campLoadBtn" type="button" class="btn teal">LOAD / CLONE CAMPAIGN</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="campId">Campaign ID (`a-z0-9_`)</label>
+              <input id="campId" type="text" value="custom_pallas_shadows_01">
+            </div>
+            <div class="field">
+              <label for="campTitle">Campaign Title</label>
+              <input id="campTitle" type="text" value="Shadows Over Pallas">
+            </div>
+            <div class="field">
+              <label for="campCredits">Starting Credits</label>
+              <input id="campCredits" type="number" min="0" max="1000000" step="50" value="650">
+            </div>
+            <div class="field">
+              <label for="campEntryNode">Entry Mission Node</label>
+              <select id="campEntryNode"></select>
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="campSubtitle">Campaign Subtitle / Arc Summary</label>
+              <input id="campSubtitle" type="text" value="Branching 3-Act Belt Story Arc">
+            </div>
+          </div>
+
+          <div class="section-divider">CAMPAIGN ACT &amp; MISSION NODES</div>
+          <div class="clone-bar">
+            <div class="field">
+              <label for="campNodeSelect">Selected Mission Node (or click node in Campaign SVG DAG)</label>
+              <select id="campNodeSelect"></select>
+            </div>
+            <button id="campAddNodeBtn" type="button" class="btn teal">+ ADD MISSION NODE</button>
+            <button id="campRemoveNodeBtn" type="button" class="btn danger">- REMOVE NODE</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="campNodeId">Node ID (`a-z0-9_`)</label>
+              <input id="campNodeId" type="text" value="act1_opening">
+            </div>
+            <div class="field">
+              <label for="campNodeAct">Act Number (`1..10`)</label>
+              <input id="campNodeAct" type="number" min="1" max="10" value="1">
+            </div>
+            <div class="field">
+              <label for="campNodeActTitle">Act Title</label>
+              <input id="campNodeActTitle" type="text" value="False Transponders">
+            </div>
+            <div class="field">
+              <label for="campNodeScenario">Scenario (Stock or `CS-02` Custom)</label>
+              <select id="campNodeScenario"></select>
+            </div>
+            <div class="field">
+              <label for="campNodeHull">Default Hull (Stock or `CS-01` Custom)</label>
+              <select id="campNodeHull"></select>
+            </div>
+            <div class="field">
+              <label for="campNodeTitle">Mission Display Title</label>
+              <input id="campNodeTitle" type="text" value="Silent Freight">
+            </div>
+            <div class="field">
+              <label for="campNodeDefaultNext">Default Next Mission Node</label>
+              <select id="campNodeDefaultNext"></select>
+            </div>
+            <div class="field" style="justify-content:center;">
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-top:16px;">
+                <input id="campNodeCoop" type="checkbox"> Multi-Ship Co-Op Sortie
+              </label>
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="campNodeBrief">Campaign Mission Summary</label>
+              <textarea id="campNodeBrief" rows="2"></textarea>
+            </div>
+          </div>
+
+          <div class="section-divider" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>CONDITIONAL BRANCHING RULES (`next_mission_rules`)</span>
+            <button id="campAddBranchBtn" type="button" class="btn teal" style="padding:3px 8px;font-size:10px;">+ ADD BRANCH RULE</button>
+          </div>
+          <div id="campBranchRulesList"></div>
+
+          <div class="section-divider" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>CAMPAIGN ENDINGS (`endings`)</span>
+            <button id="campAddEndingBtn" type="button" class="btn amber" style="padding:3px 8px;font-size:10px;">+ ADD ENDING</button>
+          </div>
+          <div id="campEndingsList"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: LIVE DAG LINTER AUDIT, SCENARIO STORY ATTACH & CAMPAIGN OVERLAY SAVE -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">STORY &amp; CAMPAIGN DAG LINTER AUDIT</h2>
+          <span class="pill amber">CS-03</span>
+        </div>
+
+        <div id="storyCertBanner" class="cert-banner">CERTIFIED · HAIL &amp; CAMPAIGN DAG LINTER OK</div>
+        <ul id="storyCertWarnings" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">HAILS / CHOICES</div>
+            <div id="storyMetricHails" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">BLACK BOXES / BLUFFS</div>
+            <div id="storyMetricBoxes" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">STORY FLAGS</div>
+            <div id="storyMetricFlags" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">CAMPAIGN NODES / ACTS</div>
+            <div id="storyMetricCampNodes" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">BRANCHES / ENDINGS</div>
+            <div id="storyMetricBranches" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">DAG VERDICT</div>
+            <div id="storyMetricDag" class="metric-val ok">--</div>
+          </div>
+        </div>
+
+        <div class="section-divider">ATTACH STORY GRAPH TO CUSTOM MISSION (`CS-02` + `CS-03`)</div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="storyTargetScenarioId">Target Custom Scenario ID</label>
+            <input id="storyTargetScenarioId" type="text" value="custom_story_mission_01">
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button id="saveStoryMissionBtn" type="button" class="btn teal">SAVE STORY TO MISSION</button>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="playtestStoryMissionBtn" type="button" class="btn teal">LAUNCH STORY MISSION IN GODOT</button>
+        </div>
+
+        <div class="section-divider">SAVE BRANCHING CAMPAIGN ARC (`content/campaigns`)</div>
+        <div class="btn-row">
+          <button id="saveCampaignBtn" type="button" class="btn teal">SAVE CAMPAIGN TO OVERLAY</button>
+          <button id="deleteCampaignBtn" type="button" class="btn danger">DELETE CAMPAIGN</button>
+          <button id="exportStoryJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+        </div>
+
+        <div id="storyStatusToast" class="status-toast" aria-live="polite">Ready — build branching radio hails, dry-run IFF bluffs in the Dialogue Simulator, or wire multi-act campaigns.</div>
+
+        <div class="section-divider">CUSTOM CAMPAIGNS OVERLAY (`SSV3_CONTENT_DIR/campaigns`)</div>
+        <div id="customCampaignInventoryList" class="inventory-list"></div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -1306,5 +1742,6 @@
 
   <script type="module" src="/js/pages/creator_shipyard.js"></script>
   <script type="module" src="/js/pages/creator_mission.js"></script>
+  <script type="module" src="/js/pages/creator_story.js"></script>
 </body>
 </html>

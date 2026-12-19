@@ -188,6 +188,12 @@ var _main_content: MarginContainer
 var _manifest_brief_cache: Dictionary = {}
 var custom_scenario_count := 0
 var _custom_scenario_hulls: Dictionary = {}
+var custom_campaign_count := 0
+var active_campaign_id := "iron_in_the_dust"
+var _custom_campaigns: Dictionary = {}
+var _active_campaign_node_hulls: Dictionary = {}
+var _active_campaign_node_briefs: Dictionary = {}
+var _active_campaign_node_branches: Dictionary = {}
 
 # Live 3D Tycho Drydock orbit backdrop nodes
 var _backdrop_vp: SubViewport
@@ -582,6 +588,7 @@ func _ready() -> void:
 	add_child(settings_panel)
 
 	_load_custom_scenarios_from_overlay()
+	_load_custom_campaigns_from_overlay()
 	_set_difficulty(_selected_difficulty)
 	_set_crew_mode(false)
 	select_tab("campaign")
@@ -888,6 +895,64 @@ func reload_custom_scenarios() -> int:
 	return items.size()
 
 
+func _load_custom_campaigns_from_overlay() -> Dictionary:
+	_custom_campaigns.clear()
+	custom_campaign_count = 0
+	var camp_dir := ScaleRegistry.resolve_content_dir().path_join("campaigns")
+	var da := DirAccess.open(camp_dir)
+	if da == null:
+		if active_campaign_id != "iron_in_the_dust":
+			active_campaign_id = "iron_in_the_dust"
+		return {}
+	var fnames := PackedStringArray()
+	da.list_dir_begin()
+	while true:
+		var fn := da.get_next()
+		if fn.is_empty():
+			break
+		if not da.current_is_dir() and fn.ends_with(".json"):
+			fnames.push_back(fn)
+	da.list_dir_end()
+	fnames.sort()
+	for fn in fnames:
+		var raw := FileAccess.get_file_as_string(camp_dir.path_join(fn))
+		if raw.is_empty():
+			continue
+		var parsed: Variant = JSON.parse_string(raw)
+		if not (parsed is Dictionary):
+			continue
+		var d: Dictionary = parsed
+		var cid := str(d.get("campaign_id", fn.trim_suffix(".json"))).strip_edges()
+		if cid.is_empty() or cid == "iron_in_the_dust" or "/" in cid or "\\" in cid or ".." in cid:
+			continue
+		if not (d.get("missions") is Array) or (d["missions"] as Array).is_empty():
+			continue
+		_custom_campaigns[cid] = d
+	custom_campaign_count = _custom_campaigns.size()
+	if active_campaign_id != "iron_in_the_dust" and not _custom_campaigns.has(active_campaign_id):
+		active_campaign_id = "iron_in_the_dust"
+	return _custom_campaigns
+
+
+func reload_custom_campaigns() -> int:
+	ScaleRegistry.clear_cache()
+	_load_custom_scenarios_from_overlay()
+	_load_custom_campaigns_from_overlay()
+	if _active_tab == "campaign":
+		select_tab("campaign")
+	return custom_campaign_count
+
+
+func select_campaign(cid: String) -> void:
+	var target := cid.strip_edges()
+	if target == "iron_in_the_dust" or _custom_campaigns.has(target):
+		active_campaign_id = target
+	else:
+		active_campaign_id = "iron_in_the_dust"
+	if _active_tab == "campaign":
+		select_tab("campaign")
+
+
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 	if scenario_id == "tactical_lesson_01":
 		return "Tactical Lesson uses its assigned range vessel and instruments."
@@ -909,6 +974,8 @@ func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 
 
 func _default_hull(scenario_id: String) -> String:
+	if _active_tab == "campaign" and _active_campaign_node_hulls.has(scenario_id):
+		return str(_active_campaign_node_hulls[scenario_id])
 	if _custom_scenario_hulls.has(scenario_id):
 		return str(_custom_scenario_hulls[scenario_id])
 	for drill in TACTICAL_DRILLS:
@@ -920,7 +987,7 @@ func _default_hull(scenario_id: String) -> String:
 func build_launch_config() -> Dictionary:
 	var seed_v := int(_seed_edit.text) if (_seed_edit != null and _seed_edit.text.is_valid_int()) else _sandbox_seed
 	var use_custom := _custom_outfit and _is_custom_hull_compatible(_selected_scenario, _selected_hull).is_empty()
-	return {
+	var cfg := {
 		"scenario": _selected_scenario,
 		"hull": _selected_hull if use_custom else "",
 		"loadout": _selected_loadout if use_custom else "",
@@ -928,6 +995,9 @@ func build_launch_config() -> Dictionary:
 		"seed": seed_v,
 		"crew": _crew_mode,
 	}
+	if _active_tab == "campaign":
+		cfg["campaign_id"] = active_campaign_id
+	return cfg
 
 
 func trigger_launch() -> void:
@@ -1023,8 +1093,80 @@ func select_tab(tab: String) -> void:
 			_launch_btn.text = "LAUNCH SORTIE"
 
 	if _active_tab == "campaign":
-		_selected_scenario = "campaign_m01"
-		_populate_list(CAMPAIGN_LIST)
+		_load_custom_scenarios_from_overlay()
+		_load_custom_campaigns_from_overlay()
+		_active_campaign_node_hulls.clear()
+		_active_campaign_node_briefs.clear()
+		_active_campaign_node_branches.clear()
+		var story_btn := _mk_btn("OPEN STORY & CAMPAIGN EDITOR (/CREATOR)", func() -> void:
+			open_creation_suite(false, "cs03")
+		, "command_c2")
+		story_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		story_btn.add_theme_color_override("font_color", Color("ffb275"))
+		_scenario_list_box.add_child(story_btn)
+		if custom_campaign_count > 0:
+			var arc_hdr := Label.new()
+			arc_hdr.text = "STORY CAMPAIGN ARCS (%d CUSTOM)" % custom_campaign_count
+			arc_hdr.add_theme_font_size_override("font_size", 11)
+			arc_hdr.add_theme_color_override("font_color", Color("ffb275"))
+			_scenario_list_box.add_child(arc_hdr)
+			var stock_arc_btn := _mk_btn(("▸ " if active_campaign_id == "iron_in_the_dust" else "") + "Iron in the Dust (14 Missions)", func() -> void:
+				select_campaign("iron_in_the_dust")
+			)
+			stock_arc_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			stock_arc_btn.add_theme_color_override("font_color", Color("62f5a8") if active_campaign_id == "iron_in_the_dust" else Color("d8e2f0"))
+			_scenario_list_box.add_child(stock_arc_btn)
+			for cid_k in _custom_campaigns.keys():
+				var cid_s := str(cid_k)
+				var cdoc_i: Dictionary = _custom_campaigns[cid_s]
+				var m_cnt := (cdoc_i.get("missions", []) as Array).size()
+				var c_lbl := "[CUSTOM] %s (%d Missions)" % [str(cdoc_i.get("title", cid_s)), m_cnt]
+				var c_btn := _mk_btn(("▸ " if active_campaign_id == cid_s else "") + c_lbl, func() -> void:
+					select_campaign(cid_s)
+				)
+				c_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				c_btn.add_theme_color_override("font_color", Color("62f5a8") if active_campaign_id == cid_s else Color("8de4dd"))
+				_scenario_list_box.add_child(c_btn)
+		if active_campaign_id != "iron_in_the_dust" and _custom_campaigns.has(active_campaign_id):
+			var cdoc: Dictionary = _custom_campaigns[active_campaign_id]
+			var raw_ms: Array = cdoc.get("missions", [])
+			var custom_camp_items: Array = []
+			var entry_nid := str(cdoc.get("entry_node_id", ""))
+			var entry_sid := ""
+			for idx_m in range(raw_ms.size()):
+				if not (raw_ms[idx_m] is Dictionary):
+					continue
+				var m: Dictionary = raw_ms[idx_m]
+				var sid_m := str(m.get("scenario_id", "")).strip_edges()
+				if sid_m.is_empty():
+					continue
+				var nid_m := str(m.get("node_id", sid_m)).strip_edges()
+				if nid_m == entry_nid or entry_sid.is_empty():
+					if entry_sid.is_empty() or nid_m == entry_nid:
+						entry_sid = sid_m
+				var act_n := int(m.get("act", 1))
+				var m_num := int(m.get("mission_num", idx_m + 1))
+				var m_ttl := str(m.get("title", sid_m)).strip_edges()
+				var rules_m: Array = m.get("next_mission_rules", []) if (m.get("next_mission_rules") is Array) else []
+				var tag_b := " [BRANCH]" if not rules_m.is_empty() else ""
+				custom_camp_items.append([sid_m, "Act %d · M%d · %s%s" % [act_n, m_num, m_ttl, tag_b]])
+				_active_campaign_node_hulls[sid_m] = str(m.get("default_hull", "corvette_escort")).strip_edges()
+				_active_campaign_node_briefs[sid_m] = str(m.get("brief", "")).strip_edges()
+				var b_parts := PackedStringArray()
+				for r_v in rules_m:
+					if r_v is Dictionary:
+						var rd: Dictionary = r_v
+						b_parts.push_back("%s -> %s" % [str(rd.get("label", "Branch")), str(rd.get("next_node_id", "END"))])
+				var def_nxt := str(m.get("default_next_node_id", "")).strip_edges()
+				if not def_nxt.is_empty() and def_nxt != "null":
+					b_parts.push_back("Default -> " + def_nxt)
+				if not b_parts.is_empty():
+					_active_campaign_node_branches[sid_m] = " | ".join(b_parts)
+			_selected_scenario = entry_sid if not entry_sid.is_empty() else "campaign_m01"
+			_populate_list(custom_camp_items)
+		else:
+			_selected_scenario = "campaign_m01"
+			_populate_list(CAMPAIGN_LIST)
 	elif _active_tab == "skirmish":
 		_selected_scenario = "shakedown_00"
 		var custom_items := _load_custom_scenarios_from_overlay()
@@ -1235,6 +1377,13 @@ func _refresh_summary() -> void:
 			var rh := str(meta.get("role_hint", ""))
 			if not rh.is_empty():
 				lines.append("CREW: " + rh)
+			if _active_tab == "campaign" and active_campaign_id != "iron_in_the_dust":
+				var cbrief := str(_active_campaign_node_briefs.get(_selected_scenario, "")).strip_edges()
+				if not cbrief.is_empty() and not _briefing().contains(cbrief):
+					lines.append("ARC NOTE: " + cbrief)
+				var cbranch := str(_active_campaign_node_branches.get(_selected_scenario, "")).strip_edges()
+				if not cbranch.is_empty():
+					lines.append("BRANCHES: " + cbranch)
 			if not compat_note.is_empty():
 				lines.append(compat_note)
 			_detail_lbl.text = "\n".join(lines)
