@@ -7,7 +7,7 @@ from .assist import FlightAssist
 from .compartments import CompartmentGraph
 from .docking import Berth, DockingController
 from .gravity import gravity_accel
-from .hulls import apply_loadout_to_hull, load_hull, validate_scenario_capabilities
+from .hulls import VALID_HULLS, apply_loadout_to_hull, load_hull, validate_scenario_capabilities
 from .mission_brief import build_mission_status
 from .motion import ZERO, Motion, add, angle_between_vectors, attitude_euler_deg, bounded, clamp, dot, norm, normalize, rotate, rotate_inv, scale, sub
 from .nav_guidance import compute_nav_guidance
@@ -132,8 +132,15 @@ class ShipActor:
         default_main = float(hull["main_fuel_cap_kg"]) if hull else 120.0
         default_rcs = float(hull["rcs_fuel_cap_kg"]) if hull else 30.0
         pd_t = int(hull["hardpoints"].get("pd_turrets", 1)) if hull else 1
-        pd_cap = (48 if pd_t >= 4 else pd_t * 24) if hull else 24
+        pdc_spec = hull.get("pdc_spec") if (hull and isinstance(hull.get("pdc_spec"), dict)) else None
+        if pdc_spec is not None:
+            pd_cap = pd_t * int(pdc_spec.get("bursts_per_turret", 24))
+        else:
+            pd_cap = (48 if pd_t >= 4 else pd_t * 24) if hull else 24
+        rg_cap_draw_mj = float(hull.get("railgun_cap_draw_mj", 2.5)) if hull else 2.5
         pd_cap_mj = 18.0 if (hull and pd_t >= 4) else 12.0
+        if hull and "railgun_cap_draw_mj" in hull:
+            pd_cap_mj = max(pd_cap_mj, round(rg_cap_draw_mj * 1.5, 1))
         cm_cap = int(hull["hardpoints"].get("cm_racks", 8)) if hull else 8
         prb_cap = int(hull.get("probe_ammo_cap", 4)) if hull else int(ship_cfg.get("probe_ammo", 4))
         rg_cap = int(hull.get("railgun_ammo_cap", 12)) if hull else int(ship_cfg.get("railgun_ammo", 12))
@@ -141,6 +148,9 @@ class ShipActor:
         ord_cap = int(hull.get("ordnance_ammo_cap", 0)) if hull else int(ship_cfg.get("ordnance_ammo_cap", 0))
         role_cls = hull["role_class"] if hull else "courier"
         spare_cap = 10 if role_cls == "tug" else 3
+        is_custom_hull = bool(hull and hull["hull_id"] not in VALID_HULLS and hull["hull_id"] != "lab_ship")
+        vis_model = str(hull.get("visual_model", "")) if is_custom_hull else ""
+        bcls_override = str(hull.get("geometry", {}).get("bridge_class", "")) if is_custom_hull else ""
         self.systems = ShipSystems(
             ceiling=ceiling,
             dry_mass_kg=float(_h("dry_mass_kg", 850.0)),
@@ -177,6 +187,10 @@ class ShipActor:
             railgun_ammo_cap=rg_cap,
             railgun_recoil_ns=float(hull.get("railgun_recoil_ns", ship_cfg.get("railgun_recoil_ns", 180.0))) if hull else float(ship_cfg.get("railgun_recoil_ns", 180.0)),
             railgun_damage=float(hull.get("railgun_damage", 0.65)) if hull else 0.65,
+            railgun_muzzle_mps=float(hull.get("railgun_muzzle_mps", RAILGUN_SLUG_SPEED_MPS)) if hull else RAILGUN_SLUG_SPEED_MPS,
+            railgun_cooldown_ticks=int(hull.get("railgun_cooldown_ticks", 0)) if hull else 0,
+            railgun_cap_draw_mj=rg_cap_draw_mj,
+            railgun_waste_heat_mj=float(hull.get("railgun_waste_heat_mj", 0.0)) if hull else 0.0,
             torpedo_ammo=min(trp_cap, int(ship_cfg.get("torpedo_ammo", trp_cap))) if hull else int(ship_cfg.get("torpedo_ammo", trp_cap)),
             torpedo_ammo_cap=trp_cap,
             ordnance_family=str(hull.get("ordnance_family", "")) if hull else "",
@@ -185,6 +199,8 @@ class ShipActor:
             ordnance_ammo_cap=ord_cap,
             hull_id=hull["hull_id"] if hull else "lab_ship",
             role_class=hull["role_class"] if hull else "courier",
+            visual_model=vis_model,
+            bridge_class_override=bcls_override,
             loadout_id=hull.get("loadout_id", chosen_loadout) if hull else chosen_loadout,
             cargo_cap_kg=float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0,
             cargo_kg=min(float(hull.get("cargo_cap_kg", 200.0)) if hull else 200.0, float(ship_cfg.get("cargo_kg", 0.0))),
@@ -224,7 +240,7 @@ class ShipActor:
             if init_pol in VALID_POLICIES:
                 self.policy.policy = init_pol
                 self.policy.target_id = ship_cfg.get("initial_policy_target")
-        self.pdc = PdcBattery(int(self.systems.hardpoints.get("pd_turrets", 1)))
+        self.pdc = PdcBattery(int(self.systems.hardpoints.get("pd_turrets", 1)), pdc_spec=pdc_spec)
         if ship_cfg.get("initial_pdc_mode"):
             self.pdc.set_mode(ship_cfg["initial_pdc_mode"])
         self.iff_mode = str(ship_cfg.get("iff_mode", "COALITION")).upper()
@@ -489,15 +505,26 @@ class ShipActor:
             return "weapon_destroyed"
         if self.systems.railgun_ammo <= 0:
             return "out_of_ammo"
-        if self.systems.pd_capacitor_mj < 2.5:
+        cap_draw = float(self.systems.railgun_cap_draw_mj)
+        if self.systems.pd_capacitor_mj < cap_draw:
             return "capacitor_low"
         if self.policy.engage_cooldown_ticks > 0:
             return "weapon_cycling"
         self.systems.railgun_ammo -= 1
-        self.systems.pd_capacitor_mj -= 2.5
-        self.policy.engage_cooldown_ticks = 24 if self.systems.hardpoints.get("railguns", 1) >= 2 else 35
+        self.systems.pd_capacitor_mj -= cap_draw
+        if self.systems.railgun_waste_heat_mj > 0.0:
+            self.systems.heatsink_temp_k = min(
+                self.systems.heatsink_max_k,
+                self.systems.heatsink_temp_k + float(self.systems.railgun_waste_heat_mj) * 1.8,
+            )
+        cd_ticks = int(self.systems.railgun_cooldown_ticks)
+        if cd_ticks > 0:
+            self.policy.engage_cooldown_ticks = cd_ticks
+        else:
+            self.policy.engage_cooldown_ticks = 24 if self.systems.hardpoints.get("railguns", 1) >= 2 else 35
         self.policy.shots_fired += 1
         world.proj_seq += 1
+        slug_speed = float(self.systems.railgun_muzzle_mps)
         fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
         shot_dir = fwd
         gimbal_used = 0.0
@@ -523,7 +550,7 @@ class ShipActor:
                 aim_pos = ballistic_lead_position(
                     self.motion.position, self.motion.velocity,
                     tuple(tr["position_m"]), tuple(tr.get("velocity_mps") or ZERO),
-                    RAILGUN_SLUG_SPEED_MPS, gravity_sources=world.gravity_sources,
+                    slug_speed, gravity_sources=world.gravity_sources,
                 )
                 lead_dir = normalize(sub(aim_pos, self.motion.position), fallback=fwd)
                 ang_deg = math.degrees(angle_between_vectors(fwd, lead_dir))
@@ -531,12 +558,12 @@ class ShipActor:
                     shot_dir = lead_dir
                     gimbal_used = round(ang_deg, 2)
                     break
-        vel = add(self.motion.velocity, scale(shot_dir, RAILGUN_SLUG_SPEED_MPS))
+        vel = add(self.motion.velocity, scale(shot_dir, slug_speed))
         slug_id = f"slug_{world.proj_seq}"
         prefer_bore_tid = (self.rail_align_request or {}).get("target_id") or self.fc_target_id or self.policy.target_id
         bore_sol = forward_boresight_solution(
             self.motion, self.tracks, prefer_bore_tid,
-            gravity_sources=world.gravity_sources, gimbal_deg=g_max,
+            lead_speed=slug_speed, gravity_sources=world.gravity_sources, gimbal_deg=g_max,
         )
         is_precision = bool(
             self.target_subsystem
@@ -1880,7 +1907,9 @@ class ShipActor:
 
         self._step_fire_control(tick, world, events)
         _, _, _, bore_aligned = forward_boresight(
-            self.motion, self.tracks, self.policy.target_id, gravity_sources=world.gravity_sources,
+            self.motion, self.tracks, self.policy.target_id,
+            lead_speed=self.systems.railgun_muzzle_mps,
+            gravity_sources=world.gravity_sources,
             gimbal_deg=self.systems.weapon_gimbal_deg,
         )
         engage_range = 12000.0 if (multi_ship and self.systems.physics_model == "expanse_v1") else 3200.0
@@ -2303,6 +2332,7 @@ class ShipActor:
         prefer_bore_tid = (self.rail_align_request or {}).get("target_id") or self.fc_target_id or self.policy.target_id
         bore_sol = forward_boresight_solution(
             self.motion, self.tracks, prefer_bore_tid,
+            lead_speed=self.systems.railgun_muzzle_mps,
             gravity_sources=world.gravity_sources, gimbal_deg=self.systems.weapon_gimbal_deg,
         )
         bore_tid = bore_sol["target_id"] if bore_sol else None
@@ -2478,6 +2508,8 @@ class ShipActor:
         if hasattr(world, "difficulty"):
             snap["difficulty"] = str(world.difficulty)
         snap.update(self.systems.snapshot_dict())
+        if self.systems.visual_model:
+            snap["hull_geometry"] = hull_geometry(self.systems.hull_id)
         snap.update(self.pdc.snapshot_dict())
         snap.update(self.assist.snapshot_dict())
         snap.update(self.docking.snapshot_dict())

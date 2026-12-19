@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from .hulls.schema import VALID_HULLS, load_hull
+from .hulls.schema import VALID_HULLS, is_valid_hull, list_all_hulls, load_hull
 
 # Canonical 1:1 meter specs for exterior NPC hulls, salvage pods, beacons & stations (ADR-076)
 STRUCTURE_GEOMETRY: dict[str, dict[str, Any]] = {
@@ -67,14 +67,28 @@ INTERIOR_CAMERA_FAR_M = 20.0
 
 
 @lru_cache(maxsize=16)
-def hull_geometry(hull_id: str) -> dict[str, Any]:
-    """Return canonical 1:1 physical geometry dictionary for a playable hull."""
-    key = hull_id if hull_id in VALID_HULLS else "lab_courier"
-    manifest = load_hull(key)
+def _stock_hull_geometry(hull_id: str) -> dict[str, Any]:
+    manifest = load_hull(hull_id)
     geom = dict(manifest["geometry"])
     geom["hull_id"] = manifest["hull_id"]
     geom["title"] = manifest.get("title", manifest["hull_id"])
+    geom["visual_model"] = manifest.get("visual_model", manifest["hull_id"])
     return geom
+
+
+def hull_geometry(hull_id: str) -> dict[str, Any]:
+    """Return canonical 1:1 physical geometry dictionary for a stock or custom playable hull."""
+    hid = str(hull_id or "").strip().lower()
+    if hid in VALID_HULLS:
+        return dict(_stock_hull_geometry(hid))
+    if hid and is_valid_hull(hid):
+        manifest = load_hull(hid)
+        geom = dict(manifest["geometry"])
+        geom["hull_id"] = manifest["hull_id"]
+        geom["title"] = manifest.get("title", manifest["hull_id"])
+        geom["visual_model"] = manifest.get("visual_model", "corvette_escort")
+        return geom
+    return dict(_stock_hull_geometry("lab_courier"))
 
 
 def structure_geometry(structure_id: str) -> dict[str, Any]:
@@ -84,15 +98,16 @@ def structure_geometry(structure_id: str) -> dict[str, Any]:
     return dict(STRUCTURE_GEOMETRY[structure_id])
 
 
-def all_hull_geometries() -> dict[str, dict[str, Any]]:
-    return {hid: hull_geometry(hid) for hid in VALID_HULLS}
+def all_hull_geometries(*, include_custom: bool = False) -> dict[str, dict[str, Any]]:
+    ids = list_all_hulls() if include_custom else VALID_HULLS
+    return {hid: hull_geometry(hid) for hid in ids}
 
 
 def resolve_contact_model_key(contact_id: str, contact: dict[str, Any] | None = None) -> str:
     """Resolve canonical 1:1 visual/bounding model key matching cockpit/scale_registry.gd."""
     c = contact or {}
     explicit = str(c.get("hull_id") or c.get("model_key") or "").strip().lower()
-    if explicit in VALID_HULLS or explicit in STRUCTURE_GEOMETRY:
+    if explicit in VALID_HULLS or explicit in STRUCTURE_GEOMETRY or (explicit and is_valid_hull(explicit)):
         return explicit
     tkind = str(c.get("kind", "ship")).strip().lower()
     low = str(contact_id or c.get("id") or "").strip().lower()
@@ -122,7 +137,7 @@ def resolve_contact_model_key(contact_id: str, contact: dict[str, Any] | None = 
 def resolve_contact_bounding_radius_m(contact_id: str, contact: dict[str, Any] | None = None) -> float:
     """Return canonical 1:1 bounding radius in meters for a ship or exterior contact."""
     key = resolve_contact_model_key(contact_id, contact)
-    if key in VALID_HULLS:
+    if key in VALID_HULLS or (key not in STRUCTURE_GEOMETRY and is_valid_hull(key)):
         return float(hull_geometry(key).get("bounding_radius_m", 17.5))
     if key in STRUCTURE_GEOMETRY:
         return float(STRUCTURE_GEOMETRY[key].get("bounding_radius_m", 24.0))

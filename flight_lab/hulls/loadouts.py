@@ -163,10 +163,28 @@ LOADOUT_PRESETS = {
 VALID_LOADOUTS = tuple(LOADOUT_PRESETS.keys())
 
 
+def get_loadout_preset(loadout_id: str | None) -> dict | None:
+    """Resolve stock loadout preset or Creation Suite custom overlay loadout."""
+    lid = str(loadout_id or "standard").strip().lower()
+    if lid in LOADOUT_PRESETS:
+        return LOADOUT_PRESETS[lid]
+    from ..creation.registry import get_content_registry
+    return get_content_registry().get_custom_loadout(lid)
+
+
+def is_valid_loadout(loadout_id: str | None) -> bool:
+    return get_loadout_preset(loadout_id) is not None
+
+
+def list_all_loadouts() -> tuple[str, ...]:
+    from ..creation.registry import get_content_registry
+    return VALID_LOADOUTS + get_content_registry().list_custom_loadout_ids()
+
+
 def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
     """Return a copy of `hull_dict` with validated drydock loadout modifiers applied."""
     lid = str(loadout_id or "standard").lower()
-    preset = LOADOUT_PRESETS.get(lid)
+    preset = get_loadout_preset(lid)
     if preset is None:
         raise ValueError(f"unknown_loadout:{loadout_id}")
 
@@ -201,7 +219,7 @@ def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
         out["railgun_recoil_ns"] = float(preset["railgun_recoil_ns"])
     out["weapon_mount"] = str(preset.get("weapon_mount", out.get("weapon_mount", "FIXED_FORWARD")))
     out["weapon_gimbal_deg"] = float(preset.get("weapon_gimbal_deg", out.get("weapon_gimbal_deg", 0.0)))
-    out["ordnance_family"] = str(preset.get("ordnance_family", ""))
-    out["ordnance_variant"] = str(preset.get("ordnance_variant", ""))
-    out["ordnance_ammo_cap"] = max(0, int(preset.get("ordnance_ammo_cap", 0)))
+    out["ordnance_family"] = str(preset.get("ordnance_family", out.get("ordnance_family", "")))
+    out["ordnance_variant"] = str(preset.get("ordnance_variant", out.get("ordnance_variant", "")))
+    out["ordnance_ammo_cap"] = max(0, int(preset.get("ordnance_ammo_cap", out.get("ordnance_ammo_cap", 0))))
     return out

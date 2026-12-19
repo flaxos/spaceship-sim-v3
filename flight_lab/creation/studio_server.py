@@ -1,0 +1,341 @@
+"""Zero-dependency Creation Suite REST dispatcher & standalone local HTTP server (CS-01 · ADR-095).
+
+Mounted under `/api/v2/creator/*` on:
+1. Standalone `CreatorStudioServer` (`python3 -m flight_lab.creation_cli serve --port 8780`)
+2. Persistent Universe `PersistentApiGateway` (`gateway_v2.py`)
+3. Tactical/Standalone `ShipApiGateway` (`api_gateway.py`)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from typing import Any, Callable
+import urllib.parse
+
+from .registry import ContentRegistry, REPO_ROOT, get_content_registry
+from .shipyard_validator import evaluate_shipyard_design, validate_custom_engine_spec
+from .weapons_schema import validate_pdc_spec, validate_weapon_spec
+
+WEB_ROOT = REPO_ROOT / "web_cockpit"
+ICONS_DIR = REPO_ROOT / "cockpit" / "assets" / "icons"
+FONTS_DIR = REPO_ROOT / "cockpit" / "assets" / "fonts"
+THEME_TOKENS_PATH = REPO_ROOT / "cockpit" / "theme" / "tokens.json"
+
+ALLOWED_PLAYTEST_SCENARIOS = frozenset({
+    "flight_lab_02",
+    "encounter_01",
+    "orbital_skirmish_01",
+    "sector_01",
+    "sector_sandbox_v2",
+    "expanse_transit_01",
+})
+
+
+def dispatch_creator_api(
+    method: str,
+    path: str,
+    data: dict[str, Any],
+    *,
+    registry: ContentRegistry | None = None,
+    can_write: bool = True,
+    on_spawn_pu_ship: Callable[..., dict[str, Any]] | None = None,
+    allow_playtest_launch: bool = False,
+    admin_principal_id: str = "acc_admin",
+) -> tuple[int, dict[str, Any]] | None:
+    """Handle `/api/v2/creator/*` routes cleanly. Returns `(http_status, payload)` or `None` if path doesn't match."""
+    if not path.startswith("/api/v2/creator/"):
+        return None
+    reg = registry if registry is not None else get_content_registry()
+
+    if method == "GET" and path == "/api/v2/creator/catalogue":
+        cat = reg.full_catalogue()
+        cat["can_write"] = bool(can_write)
+        cat["pu_spawn_available"] = bool(on_spawn_pu_ship is not None)
+        cat["playtest_available"] = bool(allow_playtest_launch)
+        cat["playtest_scenarios"] = sorted(ALLOWED_PLAYTEST_SCENARIOS)
+        return 200, cat
+
+    if method == "POST" and path == "/api/v2/creator/shipyard/validate":
+        cat_kind = str(data.get("category") or "hull").strip().lower()
+        item_data = data.get("data")
+        if not isinstance(item_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "data_object_required"}
+        try:
+            if cat_kind in ("hull", "hulls"):
+                ev = evaluate_shipyard_design(item_data, registry=reg)
+                return 200, {
+                    "ok": True,
+                    "valid": True,
+                    "category": "hulls",
+                    "resolved": ev["resolved"],
+                    "metrics": ev["metrics"],
+                    "warnings": ev["warnings"],
+                }
+            if cat_kind in ("engine", "engines"):
+                resolved = validate_custom_engine_spec(item_data)
+                return 200, {"ok": True, "valid": True, "category": "engines", "resolved": resolved, "warnings": []}
+            if cat_kind in ("weapon", "weapons"):
+                resolved = validate_weapon_spec(item_data)
+                return 200, {"ok": True, "valid": True, "category": "weapons", "resolved": resolved, "warnings": []}
+            if cat_kind in ("pdc", "pdcs"):
+                resolved = validate_pdc_spec(item_data)
+                return 200, {"ok": True, "valid": True, "category": "pdcs", "resolved": resolved, "warnings": []}
+            if cat_kind in ("loadout", "loadouts"):
+                resolved = reg.validate_custom_loadout(item_data)
+                return 200, {"ok": True, "valid": True, "category": "loadouts", "resolved": resolved, "warnings": []}
+            return 400, {"ok": False, "valid": False, "error": f"unsupported_category:{cat_kind}"}
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": cat_kind, "error": str(exc)}
+
+    if not can_write:
+        return 403, {"ok": False, "error": "creator_write_requires_admin"}
+
+    if method == "POST" and path == "/api/v2/creator/shipyard/save":
+        cat_kind = str(data.get("category") or "hull").strip().lower()
+        item_data = data.get("data")
+        if not isinstance(item_data, dict):
+            return 400, {"ok": False, "error": "data_object_required"}
+        try:
+            saved = reg.save_item(cat_kind, item_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/shipyard/"):
+        parts = [p for p in path.split("/") if p]
+        # ["api", "v2", "creator", "shipyard", "<category>", "<item_id>"]
+        if len(parts) == 6:
+            cat_kind, item_id = parts[4], urllib.parse.unquote(parts[5])
+            try:
+                res = reg.delete_item(cat_kind, item_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/shipyard/spawn-pu":
+        if on_spawn_pu_ship is None:
+            return 501, {"ok": False, "error": "pu_spawn_not_connected_open_creator_on_pu_server_port"}
+        hid = str(data.get("hull_id") or "").strip().lower()
+        if not reg.has_hull(hid):
+            return 400, {"ok": False, "error": f"unknown_hull:{hid}"}
+        hull_doc = reg.get_hull(hid) or {}
+        drv = str(data.get("drive_profile") or hull_doc.get("engine_profile_id") or "epstein_torch").strip().lower()
+        st_id = str(data.get("station_id") or "ceres_low_depot").strip()
+        res = on_spawn_pu_ship(
+            ship_id=data.get("ship_id"),
+            hull_id=hid,
+            station_id=st_id,
+            berth_id=data.get("berth_id"),
+            drive_profile=drv,
+            owner_account_id=str(data.get("owner_account_id") or "acc_captain"),
+            admin_principal_id=admin_principal_id,
+        )
+        return (200 if res.get("ok") else int(res.get("http_status", 400))), res
+
+    if method == "POST" and path == "/api/v2/creator/shipyard/playtest":
+        if not allow_playtest_launch:
+            return 403, {"ok": False, "error": "playtest_launch_local_loopback_only"}
+        hid = str(data.get("hull_id") or "").strip().lower()
+        if not reg.has_hull(hid):
+            return 400, {"ok": False, "error": f"unknown_hull:{hid}"}
+        scen = str(data.get("scenario_id") or "flight_lab_02").strip()
+        if scen not in ALLOWED_PLAYTEST_SCENARIOS:
+            return 400, {"ok": False, "error": f"disallowed_playtest_scenario:{scen}"}
+        lid = str(data.get("loadout_id") or "standard").strip().lower()
+        dry_run = bool(data.get("dry_run", False))
+        godot_bin = shutil.which("godot") or ("/home/flax/bin/godot" if Path("/home/flax/bin/godot").exists() else "")
+        cmd = [
+            sys.executable, "-m", "flight_lab.launch",
+            "--scenario", scen,
+            "--hull", hid,
+            "--loadout", lid,
+            "--wire-v3",
+        ]
+        if godot_bin:
+            cmd.extend(["--godot", godot_bin])
+        if dry_run:
+            # Verify Simulation boots 5 ticks cleanly with the custom hull & loadout without opening a desktop window!
+            from ..simulation import Simulation
+            sim = Simulation(scen, hull_id=hid, loadout_id=lid, seed=42)
+            for _ in range(5):
+                sim.step()
+            snap = sim.snapshot()
+            return 200, {
+                "ok": True,
+                "dry_run": True,
+                "scenario_id": scen,
+                "hull_id": snap.get("hull_id"),
+                "dry_mass_kg": snap.get("dry_mass_kg"),
+                "main_max_n": snap.get("main_max_n"),
+                "command": cmd,
+            }
+        env = dict(os.environ)
+        env["SSV3_CONTENT_DIR"] = str(reg.content_dir)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return 200, {
+            "ok": True,
+            "launched_pid": proc.pid,
+            "scenario_id": scen,
+            "hull_id": hid,
+            "loadout_id": lid,
+        }
+
+    return 404, {"ok": False, "error": "creator_route_not_found"}
+
+
+class CreatorStudioServer:
+    """Lightweight loopback-bound HTTP server hosting `/creator` & `/api/v2/creator/*`."""
+
+    def __init__(
+        self,
+        *,
+        bind_host: str = "127.0.0.1",
+        port: int = 8780,
+        content_dir: str | Path | None = None,
+        allow_playtest_launch: bool = True,
+    ) -> None:
+        self.bind_host = bind_host
+        self.port = int(port)
+        self.registry = ContentRegistry(content_dir)
+        self.allow_playtest_launch = bool(allow_playtest_launch) and bind_host in ("127.0.0.1", "::1", "localhost")
+        self._server: asyncio.AbstractServer | None = None
+
+    async def start(self) -> tuple[str, int]:
+        self._server = await asyncio.start_server(self._handle_conn, self.bind_host, self.port)
+        sock = self._server.sockets[0].getsockname()
+        self.port = int(sock[1])
+        return str(sock[0]), self.port
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+
+    async def _send_http(
+        self,
+        writer: asyncio.StreamWriter,
+        status: int,
+        reason: str,
+        body: bytes,
+        *,
+        content_type: str = "application/json; charset=utf-8",
+    ) -> None:
+        hdr = (
+            f"HTTP/1.1 {status} {reason}\r\n"
+            f"Content-Type: {content_type}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("latin1")
+        writer.write(hdr + body)
+        await writer.drain()
+
+    async def _send_json(self, writer: asyncio.StreamWriter, status: int, doc: dict[str, Any]) -> None:
+        reasons = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 501: "Not Implemented"}
+        raw = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+        await self._send_http(writer, status, reasons.get(status, "OK"), raw)
+
+    async def _handle_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head_raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
+            lines = head_raw.decode("latin1").split("\r\n")
+            req_parts = lines[0].split(" ")
+            if len(req_parts) < 2:
+                return
+            method = req_parts[0].upper()
+            parsed = urllib.parse.urlsplit(req_parts[1])
+            path = parsed.path or "/"
+            headers: dict[str, str] = {}
+            for ln in lines[1:]:
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            clen = int(headers.get("content-length", "0") or "0")
+            if clen > 2_000_000:
+                await self._send_json(writer, 400, {"ok": False, "error": "payload_too_large"})
+                return
+            body = await asyncio.wait_for(reader.readexactly(clen), timeout=5.0) if clen > 0 else b""
+
+            if method == "GET" and path in ("/health", "/ready"):
+                await self._send_json(writer, 200, {"ok": True, "ready": True, "service": "creation_suite", "content_hash": self.registry.content_hash})
+                return
+            if method == "GET" and path == "/api/v1/theme/tokens.json" and THEME_TOKENS_PATH.exists():
+                await self._send_http(writer, 200, "OK", THEME_TOKENS_PATH.read_bytes())
+                return
+
+            if path.startswith("/api/v2/creator/"):
+                data: dict[str, Any] = {}
+                if body:
+                    try:
+                        parsed_body = json.loads(body.decode("utf-8"))
+                        if not isinstance(parsed_body, dict):
+                            await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"})
+                            return
+                        data = parsed_body
+                    except Exception:
+                        await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                        return
+                res = dispatch_creator_api(
+                    method,
+                    path,
+                    data,
+                    registry=self.registry,
+                    can_write=True,
+                    on_spawn_pu_ship=None,
+                    allow_playtest_launch=self.allow_playtest_launch,
+                )
+                if res is not None:
+                    code, payload = res
+                    await self._send_json(writer, code, payload)
+                    return
+
+            if method == "GET" and not path.startswith("/api/"):
+                await self._serve_static(writer, path)
+                return
+
+            await self._send_json(writer, 404, {"ok": False, "error": "not_found"})
+        except Exception:
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def _serve_static(self, writer: asyncio.StreamWriter, path: str) -> None:
+        if ".." in path:
+            await self._send_json(writer, 403, {"error": "forbidden"})
+            return
+        if path in ("/", "/creator"):
+            target = WEB_ROOT / "creator.html"
+        elif path.startswith("/assets/icons/") or path.startswith("/icons/"):
+            target = ICONS_DIR / Path(path).name
+        elif path.startswith("/assets/fonts/") or path.startswith("/fonts/"):
+            target = FONTS_DIR / Path(path).name
+        else:
+            rel = path.lstrip("/")
+            target = WEB_ROOT / rel
+            if not target.exists() and not rel.endswith(".html"):
+                target = WEB_ROOT / f"{rel}.html"
+        if not target.exists() or not target.is_file():
+            await self._send_json(writer, 404, {"error": "not_found"})
+            return
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        await self._send_http(writer, 200, "OK", target.read_bytes(), content_type=ctype)

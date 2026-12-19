@@ -368,6 +368,7 @@ class PersistentApiGateway:
             "advance_milestone": self.advance_milestone_handler is not None,
             "controllable_ships_filter": True,
             "admin_spawn_ship": self.on_admin_spawn_ship is not None,
+            "creation_suite": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -681,7 +682,7 @@ class PersistentApiGateway:
                         drive_profile = str(node.profile.profile_id)
                     fidelity = str(getattr(node, "fidelity", fidelity))
                     docked_station_id = getattr(node, "docked_station_id", docked_station_id)
-                ships.append({
+                row_out: dict[str, Any] = {
                     "ship_id": sid,
                     "display_name": humanize_id(sid),
                     "hull_id": sn.get("hull_id"),
@@ -693,7 +694,10 @@ class PersistentApiGateway:
                     "roles": roles,
                     "controllable": controllable,
                     "is_npc": is_npc,
-                })
+                }
+                if sn.get("visual_model"):
+                    row_out["visual_model"] = sn.get("visual_model")
+                ships.append(row_out)
             ships.sort(key=lambda row: (not row["controllable"], row["is_npc"], str(row["ship_id"])))
             await self._send_json(writer, 200, {"ships": ships})
             return
@@ -1262,6 +1266,24 @@ class PersistentApiGateway:
                     "token": rotated["token"],
                     "ws_disconnected": True,
                 })
+                return
+
+        if path.startswith("/api/v2/creator/"):
+            from ..creation.studio_server import dispatch_creator_api
+
+            is_loopback = self.bind_host in ("127.0.0.1", "::1", "localhost")
+            res = dispatch_creator_api(
+                method,
+                path,
+                data,
+                can_write=(principal.membership_role == "ADMIN"),
+                on_spawn_pu_ship=self.on_admin_spawn_ship,
+                allow_playtest_launch=is_loopback,
+                admin_principal_id=principal.account_id,
+            )
+            if res is not None:
+                code, payload = res
+                await self._send_json(writer, code, payload)
                 return
 
         await self._send_json(writer, 404, {"error": "not_found"})

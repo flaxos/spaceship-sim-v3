@@ -8,7 +8,7 @@ import time
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
-from ..hulls.schema import VALID_HULLS
+from ..hulls.schema import VALID_HULLS, is_valid_hull, list_all_hulls, load_hull
 from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale, sub
 from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .auth import AuthService
@@ -38,6 +38,9 @@ from .propulsion import (
     REFITTABLE_DRIVE_PROFILES,
     check_non_relativistic,
     get_propulsion_profile,
+    is_refittable_drive_profile,
+    is_valid_propulsion_profile,
+    list_refittable_drive_profiles,
     starter_engineering_specs_for_drive,
 )
 from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
@@ -228,8 +231,8 @@ class StationServiceLedger:
             })
         if service == "refit_drive":
             target_drive = str(request.get("drive_profile") or request.get("profile_id") or "").strip()
-            if target_drive not in REFITTABLE_DRIVE_PROFILES:
-                return {"ok": False, "reason": "unsupported_drive_profile", "allowed_drives": list(REFITTABLE_DRIVE_PROFILES)}
+            if not is_refittable_drive_profile(target_drive):
+                return {"ok": False, "reason": "unsupported_drive_profile", "allowed_drives": list(list_refittable_drive_profiles())}
             prev_drive = str(node.profile.profile_id)
             specs = starter_engineering_specs_for_drive(target_drive)
             node.profile = get_propulsion_profile(target_drive)
@@ -1385,9 +1388,10 @@ class CeresPersistentWorld:
         """Admin-only live spawn of a new player-controllable ship docked at any public station (PU-20)."""
         if self.store.read_only:
             return {"ok": False, "http_status": 403, "reason": "store_is_read_only"}
-        use_hull = str(hull_id or "corvette_escort").strip()
-        if use_hull not in VALID_HULLS:
-            return {"ok": False, "http_status": 400, "reason": f"unknown_hull:{use_hull}", "allowed_hulls": sorted(VALID_HULLS)}
+        use_hull = str(hull_id or "corvette_escort").strip().lower()
+        if not is_valid_hull(use_hull):
+            return {"ok": False, "http_status": 400, "reason": f"unknown_hull:{use_hull}", "allowed_hulls": list(list_all_hulls())}
+        hull_doc = load_hull(use_hull)
         sid_st = str(station_id or "ceres_low_depot").strip()
         if sid_st not in self.catalogue.stations:
             return {"ok": False, "http_status": 400, "reason": f"unknown_station:{sid_st}"}
@@ -1409,8 +1413,9 @@ class CeresPersistentWorld:
             }
             bid_use = next((b for b in valid_berths if b not in occupied), valid_berths[0])
 
-        use_drive = str(drive_profile or "epstein_torch").strip()
-        if use_drive not in PROPULSION_PROFILES:
+        default_drv = str(hull_doc.get("engine_profile_id") or "epstein_torch").strip()
+        use_drive = str(drive_profile or default_drv or "epstein_torch").strip()
+        if not is_valid_propulsion_profile(use_drive):
             return {"ok": False, "http_status": 400, "reason": f"unknown_propulsion_profile:{use_drive}"}
 
         # Generate clean ship_id if omitted
@@ -1423,7 +1428,7 @@ class CeresPersistentWorld:
                 "morrigan_patrol": "morrigan",
                 "heavy_tug": "tug",
                 "bastion_gunship": "bastion",
-            }.get(use_hull, "vessel")
+            }.get(use_hull, use_hull[:18])
             idx = 2
             while f"{prefix}_{idx:02d}" in self.scheduler.nodes or self.runtime.registry.get(f"{prefix}_{idx:02d}") is not None:
                 idx += 1
@@ -1441,7 +1446,7 @@ class CeresPersistentWorld:
         now_ns = int(self.runtime.clock.sim_time_ns)
         port_st = self.catalogue.port_state_bci(sid_st, bid_use, now_ns)
         frame_id = f"BCI:{st_spec.parent_body_id}"
-        drive_specs = starter_engineering_specs_for_drive(use_drive)
+        drive_specs = starter_engineering_specs_for_drive(use_drive, hull_spec=hull_doc)
         self.runtime.spawn_ship(
             raw_sid,
             use_hull,
@@ -1526,7 +1531,7 @@ class CeresPersistentWorld:
         """Ensure multi-ship starter fleet (meridian_02, kestrel_03) & acc_pilot2 exist on an existing DB without wiping."""
         want_n = max(1, min(6, int(player_ships)))
         use_drv = str(drive_profile or "epstein_torch").strip()
-        if use_drv not in PROPULSION_PROFILES:
+        if not is_valid_propulsion_profile(use_drv):
             use_drv = "epstein_torch"
         issued_accounts: dict[str, Any] = {}
         if want_n >= 2 and self.auth.get_account("acc_pilot2") is None:
@@ -1593,9 +1598,9 @@ class CeresPersistentWorld:
         cur_hesper = self.scheduler.nodes.get("hesper_01")
         if starter_drive is not None and str(starter_drive).strip():
             use_drive = str(starter_drive).strip()
-            if use_drive not in PROPULSION_PROFILES:
+            if not is_valid_propulsion_profile(use_drive):
                 return {"ok": False, "reason": f"unknown_propulsion_profile:{use_drive}"}
-        elif cur_hesper is not None and cur_hesper.profile.profile_id in PROPULSION_PROFILES:
+        elif cur_hesper is not None and is_valid_propulsion_profile(cur_hesper.profile.profile_id):
             use_drive = str(cur_hesper.profile.profile_id)
         else:
             use_drive = "ceres_courier_ntr"
@@ -1874,7 +1879,7 @@ def create_ceres_universe(
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
     use_drive = str(starter_drive or "ceres_courier_ntr").strip()
-    if use_drive not in PROPULSION_PROFILES:
+    if not is_valid_propulsion_profile(use_drive):
         raise KeyError(f"unknown_propulsion_profile:{use_drive}")
     cat_params = build_catalogue_params(
         version=catalogue_version,

@@ -16,6 +16,7 @@ const cards = [
   { href: "/helm", title: "HELM ASTROGATION & CUT", tag: "/helm", icon: "helm_nav", accent: "accent-teal", desc: "Prograde/Retrograde navball with Emerald Lock Ring, braking-margin ladder, docking latch readiness, bridge shutters & guarded MASTER CUT." },
   { href: "/command", title: "CAPTAIN'S PAD & C2", tag: "/command", icon: "command_c2", accent: "accent-lavender", desc: "Live combat status strip, Battle Stations GREEN/YELLOW/RED, shared CIC pins, interactive narrative hails ([1]..[3]), Watch-Officers & Squadron C2." },
   { href: "/studio", title: "CUSTOM MFD STUDIO", tag: "/studio", icon: "boresight", accent: "accent-amber", desc: "Drag-and-drop MFD composer with 12 widgets (Fire Control & Threats, Braking Ladder, Cameras, Navball, Radar), Valkyrie Combat Wall preset & JSON export." },
+  { href: "/creator", title: "CREATION SUITE · SHIPYARD", tag: "/creator", icon: "reactor", accent: "accent-teal", desc: "Non-destructive Shipyard Studio (CS-01): author custom hulls, Epstein/fusion/NTR engines, railguns, ordnance & rotary PDCs with live Δv, thermal & blind-arc certification." },
   { href: `http://${window.location.hostname || "127.0.0.1"}:8770/universe`, external: true, title: "PERSISTENT UNIVERSE · CERES", tag: ":8770/universe", icon: "helm_nav", accent: "accent-teal", desc: "Real-time persistent Dawn Ceres orbital operations on standalone port 8770 (make universe or Godot PU tab): Lambert finite-burn planner, explicit offline autonomy approval, Return-After-Absence summary & finite depot services." },
 ];
 

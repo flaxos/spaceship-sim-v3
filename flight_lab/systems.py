@@ -140,6 +140,10 @@ class ShipSystems:
     railgun_ammo: int = 12
     railgun_recoil_ns: float = 180.0
     railgun_damage: float = 0.65
+    railgun_muzzle_mps: float = 6000.0
+    railgun_cooldown_ticks: int = 0
+    railgun_cap_draw_mj: float = 2.5
+    railgun_waste_heat_mj: float = 0.0
     torpedo_ammo: int = 4
     ordnance_family: str = ""
     ordnance_variant: str = ""
@@ -147,6 +151,8 @@ class ShipSystems:
     ordnance_ammo_cap: int = 0
     hull_id: str = "lab_ship"
     role_class: str = "courier"
+    visual_model: str = ""
+    bridge_class_override: str = ""
     loadout_id: str = "standard"
     cargo_cap_kg: float = 200.0
     cargo_kg: float = 0.0
@@ -406,6 +412,8 @@ class ShipSystems:
             raise ValueError(f"unknown breaker {target}")
 
     def bridge_class(self) -> str:
+        if self.bridge_class_override in VALID_BRIDGE_CLASSES:
+            return self.bridge_class_override
         return bridge_class_for_hull(self.hull_id, self.role_class)
 
     def optics_status(self) -> str:
@@ -542,4 +550,6 @@ class ShipSystems:
             out["ordnance_variant"] = self.ordnance_variant
             out["ordnance_ammo"] = int(self.ordnance_ammo)
             out["ordnance_ammo_cap"] = int(self.ordnance_ammo_cap)
+        if self.visual_model:
+            out["visual_model"] = self.visual_model
         return out

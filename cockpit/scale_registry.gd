@@ -84,33 +84,31 @@ static func sim_to_godot(arr: Variant) -> Vector3:
 	return Vector3.ZERO
 
 
-static func _load_manifest_geometry(hull_id: String) -> Dictionary:
-	var project_root := ProjectSettings.globalize_path("res://").path_join("..")
-	var path := project_root.path_join("flight_lab/hulls/manifests/%s.json" % hull_id)
-	if not FileAccess.file_exists(path):
-		return {}
-	var txt := FileAccess.get_file_as_string(path)
-	if txt.is_empty():
-		return {}
-	var parsed: Variant = JSON.parse_string(txt)
-	if parsed is Dictionary and (parsed as Dictionary).get("geometry") is Dictionary:
-		return (parsed as Dictionary)["geometry"] as Dictionary
-	return {}
+static func resolve_content_dir() -> String:
+	var env_dir := OS.get_environment("SSV3_CONTENT_DIR").strip_edges()
+	if not env_dir.is_empty():
+		return env_dir
+	var home := OS.get_environment("HOME").strip_edges()
+	if not home.is_empty():
+		return home.path_join(".local/share/spaceship-sim-v3/content")
+	return OS.get_user_data_dir().path_join("content")
 
 
-static func hull_spec(hull_id: String) -> Dictionary:
-	var key := hull_id if FALLBACK_HULLS.has(hull_id) else "lab_courier"
-	if _cache.has(key):
-		return _cache[key] as Dictionary
-	var raw: Dictionary = _load_manifest_geometry(key)
-	if raw.is_empty():
-		raw = FALLBACK_HULLS[key] as Dictionary
+static func clear_cache() -> void:
+	_cache.clear()
+
+
+static func _build_spec_dict(key: String, raw: Dictionary, visual_model: String, is_custom: bool, hardpoints: Dictionary = {}) -> Dictionary:
 	var dims: Array = raw.get("dimensions_m", [32.0, 9.0, 7.0])
 	var length_m := float(dims[0]) if dims.size() >= 1 else 32.0
 	var beam_m := float(dims[1]) if dims.size() >= 2 else 9.0
 	var height_m := float(dims[2]) if dims.size() >= 3 else 7.0
-	var spec := {
+	var vis := visual_model if FALLBACK_HULLS.has(visual_model) else (key if FALLBACK_HULLS.has(key) else "corvette_escort")
+	return {
 		"hull_id": key,
+		"visual_model": vis,
+		"is_custom": is_custom,
+		"hardpoints": hardpoints,
 		"length_m": length_m,
 		"beam_m": beam_m,
 		"height_m": height_m,
@@ -124,8 +122,66 @@ static func hull_spec(hull_id: String) -> Dictionary:
 		"muzzle_offsets_m": raw.get("muzzle_offsets_m", {"railgun": [], "pdc": []}),
 		"orbit_distance_m": maxf(12.0, length_m * 1.45),
 	}
+
+
+static func register_dynamic_hull(hull_id: String, geom: Dictionary, visual_model: String = "", hardpoints: Dictionary = {}) -> void:
+	if hull_id.is_empty() or FALLBACK_HULLS.has(hull_id) or geom.is_empty():
+		return
+	_cache[hull_id] = _build_spec_dict(hull_id, geom, visual_model, true, hardpoints)
+
+
+static func _load_manifest_doc(hull_id: String) -> Dictionary:
+	if hull_id.is_empty() or "/" in hull_id or "\\" in hull_id or ".." in hull_id:
+		return {}
+	var project_root := ProjectSettings.globalize_path("res://").path_join("..")
+	var stock_path := project_root.path_join("flight_lab/hulls/manifests/%s.json" % hull_id)
+	var path := stock_path
+	if not FileAccess.file_exists(path):
+		var custom_path := resolve_content_dir().path_join("hulls/%s.json" % hull_id)
+		if not FileAccess.file_exists(custom_path):
+			return {}
+		path = custom_path
+	var txt := FileAccess.get_file_as_string(path)
+	if txt.is_empty():
+		return {}
+	var parsed: Variant = JSON.parse_string(txt)
+	if parsed is Dictionary and (parsed as Dictionary).get("geometry") is Dictionary:
+		return parsed as Dictionary
+	return {}
+
+
+static func has_hull(hull_id: String) -> bool:
+	if FALLBACK_HULLS.has(hull_id) or _cache.has(hull_id):
+		return true
+	return not _load_manifest_doc(hull_id).is_empty()
+
+
+static func hull_spec(hull_id: String) -> Dictionary:
+	if not hull_id.is_empty() and _cache.has(hull_id):
+		return _cache[hull_id] as Dictionary
+	var doc := _load_manifest_doc(hull_id)
+	if not doc.is_empty():
+		var raw_g: Dictionary = doc["geometry"] as Dictionary
+		var vis := str(doc.get("visual_model", hull_id if FALLBACK_HULLS.has(hull_id) else "corvette_escort"))
+		var hp: Dictionary = doc.get("hardpoints", {}) if doc.get("hardpoints") is Dictionary else {}
+		var spec_loaded := _build_spec_dict(hull_id, raw_g, vis, not FALLBACK_HULLS.has(hull_id), hp)
+		_cache[hull_id] = spec_loaded
+		return spec_loaded
+	var key := hull_id if FALLBACK_HULLS.has(hull_id) else "lab_courier"
+	if _cache.has(key):
+		return _cache[key] as Dictionary
+	var raw: Dictionary = FALLBACK_HULLS[key] as Dictionary
+	var spec := _build_spec_dict(key, raw, key, false)
 	_cache[key] = spec
 	return spec
+
+
+static func visual_model_for_hull(hull_id: String) -> String:
+	if FALLBACK_HULLS.has(hull_id):
+		return hull_id
+	if has_hull(hull_id):
+		return str(hull_spec(hull_id).get("visual_model", "corvette_escort"))
+	return "lab_courier"
 
 
 static func structure_spec(struct_id: String) -> Dictionary:
@@ -144,7 +200,7 @@ static func visual_station_berth_offset_m(hull_id: String) -> float:
 
 static func resolve_track_model_key(tid: String, tr: Dictionary) -> String:
 	var explicit_hull := str(tr.get("hull_id", "")).to_lower()
-	if explicit_hull in FALLBACK_HULLS:
+	if not explicit_hull.is_empty() and has_hull(explicit_hull):
 		return explicit_hull
 	var tkind := str(tr.get("kind", "ship")).to_lower()
 	var low := tid.to_lower()
@@ -172,19 +228,19 @@ static func resolve_track_model_key(tid: String, tr: Dictionary) -> String:
 
 
 static func target_length_for_model_key(model_key: String) -> float:
-	if FALLBACK_HULLS.has(model_key):
-		return float(hull_spec(model_key).get("length_m", 36.0))
 	if STRUCTURES.has(model_key):
 		return float((STRUCTURES[model_key] as Dictionary).get("length_m", 42.0))
+	if has_hull(model_key):
+		return float(hull_spec(model_key).get("length_m", 36.0))
 	return 36.0
 
 
 static func target_bounding_radius_m(tid: String, tr: Dictionary) -> float:
 	var mkey := resolve_track_model_key(tid, tr)
-	if FALLBACK_HULLS.has(mkey):
-		return float(hull_spec(mkey).get("bounding_radius_m", 17.5))
 	if STRUCTURES.has(mkey):
 		return float((STRUCTURES[mkey] as Dictionary).get("bounding_radius_m", 24.0))
+	if has_hull(mkey):
+		return float(hull_spec(mkey).get("bounding_radius_m", 17.5))
 	return 19.5
 
 

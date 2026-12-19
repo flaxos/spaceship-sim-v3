@@ -887,6 +887,11 @@ class UniverseRuntime:
                 "assist_phase": a.assist.phase,
                 "selected_target_id": getattr(a, "pu_selected_target_id", None),
             })
+            if a.systems.visual_model:
+                from ..scale_registry import hull_geometry
+                out["visual_model"] = a.systems.visual_model
+                out["hull_geometry"] = hull_geometry(a.systems.hull_id)
+                out["bridge_class"] = a.systems.bridge_class()
         return out
 
     def export_snapshot_bundle(self) -> dict[str, Any]:

@@ -203,6 +203,36 @@
       "get": {
         "summary": "FoW-safe aggregate regional Sol economy, recipe throughput, refuelling chains and NPC fleet traffic"
       }
+    },
+    "/api/v2/creator/catalogue": {
+      "get": {
+        "summary": "List merged stock + Creation Suite overlay hulls, engines, weapons, PDCs, loadouts, quarantined files & content_hash"
+      }
+    },
+    "/api/v2/creator/shipyard/validate": {
+      "post": {
+        "summary": "Validate custom hull/engine/weapon/pdc/loadout against conservation laws and return live Δv, TWR, radiator K, IR & 3D PDC sky-coverage metrics"
+      }
+    },
+    "/api/v2/creator/shipyard/save": {
+      "post": {
+        "summary": "Atomically persist a validated custom hull/engine/weapon/pdc/loadout into user overlay directory (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/shipyard/{category}/{item_id}": {
+      "delete": {
+        "summary": "Delete a custom overlay asset while protecting all stock manifests (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/shipyard/spawn-pu": {
+      "post": {
+        "summary": "Admin-only live spawn of a custom or stock Shipyard Studio vessel docked at a Persistent Universe station"
+      }
+    },
+    "/api/v2/creator/shipyard/playtest": {
+      "post": {
+        "summary": "Local loopback 1-click launch (or headless dry_run verification) of a custom hull in standalone Godot 3D scenario"
+      }
     }
   }
 }

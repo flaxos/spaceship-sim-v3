@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Creation Suite · Shipyard Studio · /creator</title>
+  <link rel="icon" href="/icons/boresight.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/expanse.css">
+  <style>
+    html, body {
+      overflow-x: hidden;
+      max-inline-size: 100vw;
+    }
+    .creator-shell {
+      max-inline-size: 1480px;
+      margin: 0 auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .creator-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-muted);
+      border-left: 3px solid var(--accent-teal);
+    }
+    .creator-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-inline-size: 0;
+    }
+    .creator-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--accent-teal);
+    }
+    .creator-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .creator-auth-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .creator-auth-bar input {
+      inline-size: 180px;
+      max-inline-size: 100%;
+      padding: 5px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg-void);
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+    }
+    .suite-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .suite-tab {
+      padding: 7px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      background: var(--bg-button);
+      color: var(--muted);
+      border: 1px solid var(--border-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .suite-tab.active {
+      color: var(--bg-void);
+      background: var(--accent-teal);
+      border-color: var(--accent-teal);
+    }
+    .suite-tab .badge {
+      font-size: 9px;
+      padding: 1px 5px;
+      border: 1px solid currentColor;
+      opacity: 0.85;
+    }
+    .shipyard-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .shipyard-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+    .sub-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .sub-tab {
+      padding: 7px 11px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--bg-void);
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+      cursor: pointer;
+    }
+    .sub-tab.active {
+      border-color: var(--accent-amber);
+      color: var(--accent-amber);
+      background: rgba(255, 178, 117, 0.12);
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+      gap: 10px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-inline-size: 0;
+    }
+    .field label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .field input,
+    .field select {
+      inline-size: 100%;
+      max-inline-size: 100%;
+      padding: 6px 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--bg-void);
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+    }
+    .field input:focus,
+    .field select:focus {
+      outline: 1px solid var(--border-focus);
+      border-color: var(--border-focus);
+    }
+    .section-divider {
+      margin: 14px 0 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent-teal);
+      letter-spacing: 0.06em;
+    }
+    .clone-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: end;
+      padding: 10px;
+      margin-bottom: 12px;
+      background: rgba(13, 23, 42, 0.65);
+      border: 1px solid var(--border-muted);
+    }
+    .clone-bar .field {
+      flex: 1 1 200px;
+    }
+    .seat-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 6px 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .seat-checks label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 8px;
+    }
+    .metric-box {
+      padding: 8px 10px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      min-inline-size: 0;
+    }
+    .metric-lbl {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+    .metric-val {
+      margin-top: 3px;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    .metric-val.ok { color: var(--accent-green); }
+    .metric-val.warn { color: var(--accent-amber); }
+    .metric-val.danger { color: var(--danger); }
+    .cert-banner {
+      padding: 9px 11px;
+      margin-bottom: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid var(--accent-green);
+      background: rgba(98, 245, 168, 0.1);
+      color: var(--accent-green);
+      overflow-wrap: anywhere;
+    }
+    .cert-banner.invalid {
+      border-color: var(--alert-red);
+      background: rgba(255, 59, 48, 0.18);
+      color: #ffd6d2;
+    }
+    .warn-list {
+      margin: 8px 0;
+      padding-left: 18px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-amber);
+    }
+    .blueprint-wrap {
+      margin-top: 12px;
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      padding: 6px;
+    }
+    .blueprint-wrap canvas {
+      display: block;
+      inline-size: 100%;
+      block-size: auto;
+      max-inline-size: 100%;
+    }
+    .inventory-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-block-size: 240px;
+      overflow-y: auto;
+    }
+    .inv-item {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .status-toast {
+      margin-top: 8px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg-elevated);
+      border-left: 3px solid var(--accent-teal);
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    .status-toast.error {
+      border-left-color: var(--alert-red);
+      color: var(--danger);
+    }
+    .hidden { display: none !important; }
+    dialog.json-modal {
+      max-inline-size: min(680px, 94vw);
+      inline-size: 100%;
+      background: var(--bg-panel);
+      color: var(--ink);
+      border: 1px solid var(--accent-teal);
+      padding: 14px;
+    }
+    dialog.json-modal textarea {
+      inline-size: 100%;
+      block-size: 320px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg-void);
+      color: var(--accent-green);
+      border: 1px solid var(--border-muted);
+      padding: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="creator-shell">
+    <header class="creator-header">
+      <div class="creator-title-group">
+        <h1 class="creator-title">SPACESHIP SIM V3 · CREATION SUITE &amp; SHIPYARD STUDIO</h1>
+        <div id="overlayMeta" class="creator-sub">Overlay Registry: connecting...</div>
+      </div>
+      <div class="creator-auth-bar">
+        <span id="writeAccessBadge" class="pill muted">CHECKING</span>
+        <input id="creatorTokenInput" type="password" placeholder="Admin / Bearer Token (PU)" aria-label="Bearer token">
+        <button id="creatorTokenBtn" type="button" class="btn teal">AUTH</button>
+        <a href="/universe" class="btn">PU CONSOLE</a>
+        <a href="/" class="btn">WEB HUB</a>
+      </div>
+    </header>
+
+    <nav class="suite-tabs" aria-label="Creation Suite Modules">
+      <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPYARD <span class="badge">LIVE</span></button>
+      <button type="button" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">CS-02</span></button>
+      <button type="button" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">CS-03</span></button>
+      <button type="button" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">CS-04</span></button>
+      <button type="button" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">CS-05</span></button>
+      <button type="button" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">CS-06</span></button>
+      <button type="button" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">CS-07</span></button>
+      <button type="button" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">CS-08</span></button>
+    </nav>
+
+    <section id="roadmapPreviewPanel" class="panel accent-amber hidden">
+      <div class="panel-head">
+        <h2 id="roadmapPreviewTitle" class="panel-title">CREATION SUITE ROADMAP MODULE</h2>
+        <button id="roadmapBackBtn" type="button" class="btn teal">RETURN TO SHIPYARD (CS-01)</button>
+      </div>
+      <p id="roadmapPreviewDesc" style="margin:0;font-size:13px;color:var(--ink);line-height:1.5;"></p>
+    </section>
+
+    <main id="shipyardMain" class="shipyard-layout">
+      <!-- LEFT COLUMN: 4 AUTHORING WORKSPACES -->
+      <section class="panel accent-teal">
+        <div class="sub-tabs" role="tablist">
+          <button type="button" id="tabBtnHull" class="sub-tab active" data-tab="hull">1. HULL &amp; FRAME</button>
+          <button type="button" id="tabBtnEngine" class="sub-tab" data-tab="engine">2. ENGINE FOUNDRY</button>
+          <button type="button" id="tabBtnWeapon" class="sub-tab" data-tab="weapon">3. WEAPONS &amp; ORDNANCE</button>
+          <button type="button" id="tabBtnPdc" class="sub-tab" data-tab="pdc">4. ROTARY PDC</button>
+        </div>
+
+        <!-- WORKSPACE 1: HULL & FRAME ARCHITECT -->
+        <div id="paneHull">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="hullCloneSelect">Template / Existing Hull</label>
+              <select id="hullCloneSelect"></select>
+            </div>
+            <button id="hullLoadBtn" type="button" class="btn teal">LOAD / CLONE HULL</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="hullId">Hull ID (`a-z0-9_`)</label>
+              <input id="hullId" type="text" value="custom_valkyrie_cruiser">
+            </div>
+            <div class="field">
+              <label for="hullTitle">Vessel Class Title</label>
+              <input id="hullTitle" type="text" value="Valkyrie Strike Cruiser">
+            </div>
+            <div class="field">
+              <label for="hullRole">Role Class</label>
+              <select id="hullRole">
+                <option value="escort">escort</option>
+                <option value="gunship">gunship</option>
+                <option value="patrol">patrol</option>
+                <option value="recon">recon</option>
+                <option value="courier">courier</option>
+                <option value="tug">tug</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hullVisualModel">3D Visual Rig (1:1 Scaled `.glb`)</label>
+              <select id="hullVisualModel">
+                <option value="corvette_escort">corvette_escort (Corvette)</option>
+                <option value="bastion_gunship">bastion_gunship (Gunship)</option>
+                <option value="morrigan_patrol">morrigan_patrol (Destroyer)</option>
+                <option value="kestrel_recon">kestrel_recon (Skiff)</option>
+                <option value="lab_courier">lab_courier (Courier)</option>
+                <option value="heavy_tug">heavy_tug (Salvage Tug)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hullBridgeClass">Bridge Architecture</label>
+              <select id="hullBridgeClass">
+                <option value="MEDIUM_DECK">MEDIUM_DECK (Armored Shutters)</option>
+                <option value="LARGE_CIC">LARGE_CIC (Buried Synthetic Wall)</option>
+                <option value="SMALL_CANOPY">SMALL_CANOPY (Direct Optical)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hullDefaultLoadout">Default Loadout</label>
+              <select id="hullDefaultLoadout"></select>
+            </div>
+          </div>
+
+          <div class="section-divider">1:1 PHYSICAL DIMENSIONS &amp; MASS BUDGET</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="hullLenM">Length (m) [12–320]</label>
+              <input id="hullLenM" type="number" step="0.5" min="12" max="320" value="64">
+            </div>
+            <div class="field">
+              <label for="hullBeamM">Beam / Width (m) [4–140]</label>
+              <input id="hullBeamM" type="number" step="0.5" min="4" max="140" value="18">
+            </div>
+            <div class="field">
+              <label for="hullHeightM">Height (m) [3.5–140]</label>
+              <input id="hullHeightM" type="number" step="0.5" min="3.5" max="140" value="16">
+            </div>
+            <div class="field">
+              <label for="hullDryMassKg">Dry Mass (kg)</label>
+              <input id="hullDryMassKg" type="number" step="50" min="150" max="250000" value="2400">
+            </div>
+            <div class="field">
+              <label for="hullMainFuelKg">Main Propellant Cap (kg)</label>
+              <input id="hullMainFuelKg" type="number" step="20" min="10" max="250000" value="950">
+            </div>
+            <div class="field">
+              <label for="hullRcsFuelKg">RCS Monoprop Cap (kg)</label>
+              <input id="hullRcsFuelKg" type="number" step="10" min="5" max="50000" value="140">
+            </div>
+            <div class="field">
+              <label for="hullCargoCapKg">Cargo Hold Cap (kg)</label>
+              <input id="hullCargoCapKg" type="number" step="50" min="0" max="250000" value="600">
+            </div>
+            <div class="field">
+              <label for="hullMaxSafeG">Max Safe Crew G</label>
+              <input id="hullMaxSafeG" type="number" step="0.1" min="0.5" max="12" value="2.8">
+            </div>
+          </div>
+
+          <div class="section-divider">PROPULSION, POWER, THERMAL &amp; HARDPOINTS</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="hullEngineSelect">Installed Main Drive</label>
+              <select id="hullEngineSelect"></select>
+            </div>
+            <div class="field">
+              <label for="hullRailgunSelect">Spinal / Gimbal Railgun</label>
+              <select id="hullRailgunSelect"></select>
+            </div>
+            <div class="field">
+              <label for="hullPdcSelect">Rotary PDC System</label>
+              <select id="hullPdcSelect"></select>
+            </div>
+            <div class="field">
+              <label for="hullReactorMw">Reactor Output (MW)</label>
+              <input id="hullReactorMw" type="number" step="1" min="1" max="5000" value="28">
+            </div>
+            <div class="field">
+              <label for="hullRadiatorM2">Radiator Panel Area (m²)</label>
+              <input id="hullRadiatorM2" type="number" step="2" min="2" max="5000" value="65">
+            </div>
+            <div class="field">
+              <label for="hullHeatsinkMaxK">Heatsink Trip Limit (K)</label>
+              <input id="hullHeatsinkMaxK" type="number" step="10" min="380" max="1400" value="620">
+            </div>
+            <div class="field">
+              <label for="hullRcsMaxN">RCS Translation (N)</label>
+              <input id="hullRcsMaxN" type="number" step="50" min="50" max="250000" value="1400">
+            </div>
+            <div class="field">
+              <label for="hullRcsTorqueNm">RCS Attitude Torque (N·m)</label>
+              <input id="hullRcsTorqueNm" type="number" step="50" min="50" max="500000" value="2200">
+            </div>
+            <div class="field">
+              <label for="hpPdc">PDC Turret Hardpoints [0–8]</label>
+              <input id="hpPdc" type="number" step="1" min="0" max="8" value="4">
+            </div>
+            <div class="field">
+              <label for="hpRail">Railgun Mounts [0–4]</label>
+              <input id="hpRail" type="number" step="1" min="0" max="4" value="2">
+            </div>
+            <div class="field">
+              <label for="hpTorp">Torpedo / Missile Tubes [0–8]</label>
+              <input id="hpTorp" type="number" step="1" min="0" max="8" value="2">
+            </div>
+            <div class="field">
+              <label for="hpCm">Countermeasure Racks [0–48]</label>
+              <input id="hpCm" type="number" step="1" min="0" max="48" value="16">
+            </div>
+            <div class="field">
+              <label for="hpTether">Magnetic Tether Winch [0–2]</label>
+              <input id="hpTether" type="number" step="1" min="0" max="2" value="1">
+            </div>
+          </div>
+
+          <div class="section-divider">BRIDGE CREW STATIONS</div>
+          <div class="seat-checks">
+            <label><input type="checkbox" value="helm" checked disabled> HELM (REQUIRED)</label>
+            <label><input type="checkbox" class="hull-seat-cb" value="engineering" checked> ENGINEERING</label>
+            <label><input type="checkbox" class="hull-seat-cb" value="ops" checked> OPS / FIRE CTRL</label>
+            <label><input type="checkbox" class="hull-seat-cb" value="command" checked> COMMAND</label>
+            <label><input type="checkbox" class="hull-seat-cb" value="tactical" checked> TACTICAL</label>
+          </div>
+
+          <div class="blueprint-wrap">
+            <canvas id="hullBlueprintCanvas" width="620" height="170"></canvas>
+          </div>
+        </div>
+
+        <!-- WORKSPACE 2: ENGINE & PROPULSION FOUNDRY -->
+        <div id="paneEngine" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="engineCloneSelect">Template / Existing Drive</label>
+              <select id="engineCloneSelect"></select>
+            </div>
+            <button id="engineLoadBtn" type="button" class="btn teal">LOAD / CLONE DRIVE</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="engId">Drive Profile ID</label>
+              <input id="engId" type="text" value="custom_sol_epstein_mk2">
+            </div>
+            <div class="field">
+              <label for="engName">Drive Designation</label>
+              <input id="engName" type="text" value="Sol-II High-Isp Epstein Torch">
+            </div>
+            <div class="field">
+              <label for="engFamily">Propulsion Family</label>
+              <select id="engFamily">
+                <option value="EPSTEIN_TORCH">EPSTEIN_TORCH (Isp ≤ 350,000s)</option>
+                <option value="FUSION_TORCH">FUSION_TORCH (D-He3 Magnetic)</option>
+                <option value="NUCLEAR_THERMAL">NUCLEAR_THERMAL (Isp ≤ 2,500s)</option>
+                <option value="ELECTRIC">ELECTRIC (Jet Power Bounded)</option>
+                <option value="CHEMICAL">CHEMICAL (Isp ≤ 600s)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="engThrustN">Max Thrust (N)</label>
+              <input id="engThrustN" type="number" step="500" min="5" max="2500000" value="220000">
+            </div>
+            <div class="field">
+              <label for="engIspS">Specific Impulse Isp (s)</label>
+              <input id="engIspS" type="number" step="100" min="180" max="350000" value="315000">
+            </div>
+            <div class="field">
+              <label for="engPowerW">Reactor Drive Power (W)</label>
+              <input id="engPowerW" type="number" step="100000" min="0" max="500000000000" value="145000000">
+            </div>
+            <div class="field">
+              <label for="engEff">Jet Efficiency η [0.15–0.98]</label>
+              <input id="engEff" type="number" step="0.01" min="0.15" max="0.98" value="0.92">
+            </div>
+            <div class="field">
+              <label for="engHeatFrac">Waste Heat Fraction (≥ 0.00002)</label>
+              <input id="engHeatFrac" type="number" step="0.00001" min="0.00002" max="0.60" value="0.00004">
+            </div>
+            <div class="field">
+              <label for="engMaxG">Structural Accel Cap (G)</label>
+              <input id="engMaxG" type="number" step="0.1" min="0.05" max="12" value="3.2">
+            </div>
+          </div>
+
+          <div id="engPhysicsSummary" class="status-toast" style="margin-top:12px;">
+            Exhaust velocity &amp; jet power summary ready.
+          </div>
+
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="saveEngineBtn" type="button" class="btn teal">SAVE DRIVE TO OVERLAY</button>
+            <button id="deleteEngineBtn" type="button" class="btn danger">DELETE CUSTOM DRIVE</button>
+          </div>
+        </div>
+
+        <!-- WORKSPACE 3: WEAPONS & ORDNANCE LAB -->
+        <div id="paneWeapon" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="weaponCloneSelect">Template / Existing Weapon</label>
+              <select id="weaponCloneSelect"></select>
+            </div>
+            <button id="weaponLoadBtn" type="button" class="btn teal">LOAD / CLONE WEAPON</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="wpnId">Weapon ID</label>
+              <input id="wpnId" type="text" value="custom_hyper_rail_mk1">
+            </div>
+            <div class="field">
+              <label for="wpnTitle">Weapon Title</label>
+              <input id="wpnTitle" type="text" value="Hyper-Velocity 9km/s Spinal Rail">
+            </div>
+            <div class="field">
+              <label for="wpnKind">Weapon Category</label>
+              <select id="wpnKind">
+                <option value="RAILGUN">RAILGUN (Electromagnetic Slug)</option>
+                <option value="ORDNANCE">ORDNANCE (Rocket / Missile / Torpedo)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="railgunFields" class="form-grid" style="margin-top:10px;">
+            <div class="field">
+              <label for="wpnMount">Mount Type</label>
+              <select id="wpnMount">
+                <option value="FIXED_FORWARD">FIXED_FORWARD (0° Spinal)</option>
+                <option value="TRACKING_GIMBAL">TRACKING_GIMBAL (Auto-Lead Cone)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wpnGimbalDeg">Gimbal Cone (°) [0–25]</label>
+              <input id="wpnGimbalDeg" type="number" step="0.5" min="0" max="25" value="0">
+            </div>
+            <div class="field">
+              <label for="wpnMassKg">Slug Mass (kg) [0.005–5.0]</label>
+              <input id="wpnMassKg" type="number" step="0.005" min="0.005" max="5.0" value="0.045">
+            </div>
+            <div class="field">
+              <label for="wpnMuzzleMps">Muzzle Velocity (m/s) [1500–15000]</label>
+              <input id="wpnMuzzleMps" type="number" step="100" min="1500" max="15000" value="8500">
+            </div>
+            <div class="field">
+              <label for="wpnChargeTicks">Charge Cooldown (60Hz ticks)</label>
+              <input id="wpnChargeTicks" type="number" step="1" min="12" max="240" value="36">
+            </div>
+            <div class="field">
+              <label for="wpnCapMj">Capacitor Draw (MJ) [≥ E_k/0.55]</label>
+              <input id="wpnCapMj" type="number" step="0.1" min="0.5" max="250" value="3.2">
+            </div>
+            <div class="field">
+              <label for="wpnRecoilNs">Newtonian Recoil (N·s) [≥ m·v]</label>
+              <input id="wpnRecoilNs" type="number" step="5" min="1" max="100000" value="382.5">
+            </div>
+            <div class="field">
+              <label for="wpnDamage">Subsystem Damage [0.15–1.35]</label>
+              <input id="wpnDamage" type="number" step="0.02" min="0.15" max="1.35" value="0.88">
+            </div>
+          </div>
+
+          <div id="ordnanceFields" class="form-grid hidden" style="margin-top:10px;">
+            <div class="field">
+              <label for="ordFamily">Ordnance Family</label>
+              <select id="ordFamily">
+                <option value="missile">missile</option>
+                <option value="torpedo">torpedo</option>
+                <option value="rocket">rocket</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ordVariant">Guidance Variant</label>
+              <select id="ordVariant">
+                <option value="guided">guided</option>
+                <option value="smart">smart</option>
+                <option value="unguided">unguided</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ordAmmoCap">Magazine Capacity [1–48]</label>
+              <input id="ordAmmoCap" type="number" step="1" min="1" max="48" value="12">
+            </div>
+            <div class="field">
+              <label for="ordMassKg">Pod Dry Mass (kg)</label>
+              <input id="ordMassKg" type="number" step="5" min="20" max="1200" value="140">
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="syncWeaponPhysicsBtn" type="button" class="btn amber">SYNC NEWTONIAN RECOIL &amp; MIN CAP MJ</button>
+            <button id="saveWeaponBtn" type="button" class="btn teal">SAVE WEAPON TO OVERLAY</button>
+            <button id="deleteWeaponBtn" type="button" class="btn danger">DELETE CUSTOM WEAPON</button>
+          </div>
+        </div>
+
+        <!-- WORKSPACE 4: ROTARY PDC DESIGNER -->
+        <div id="panePdc" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="pdcCloneSelect">Template / Existing PDC</label>
+              <select id="pdcCloneSelect"></select>
+            </div>
+            <button id="pdcLoadBtn" type="button" class="btn teal">LOAD / CLONE PDC</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="pdcId">PDC System ID</label>
+              <input id="pdcId" type="text" value="custom_35mm_aegis_ciws">
+            </div>
+            <div class="field">
+              <label for="pdcTitle">PDC Designation</label>
+              <input id="pdcTitle" type="text" value="Aegis 35mm High-Velocity CIWS">
+            </div>
+            <div class="field">
+              <label for="pdcCaliber">Caliber (mm) [15–60]</label>
+              <input id="pdcCaliber" type="number" step="1" min="15" max="60" value="35">
+            </div>
+            <div class="field">
+              <label for="pdcTracerMps">Muzzle Velocity (m/s) [1000–4500]</label>
+              <input id="pdcTracerMps" type="number" step="50" min="1000" max="4500" value="2850">
+            </div>
+            <div class="field">
+              <label for="pdcSlewDeg">Slew Rate (°/s) [60–540]</label>
+              <input id="pdcSlewDeg" type="number" step="10" min="60" max="540" value="340">
+            </div>
+            <div class="field">
+              <label for="pdcIntRangeM">Intercept Envelope (m) [350–1800]</label>
+              <input id="pdcIntRangeM" type="number" step="50" min="350" max="1800" value="1150">
+            </div>
+            <div class="field">
+              <label for="pdcStrafeRangeM">CQB Strafe Range (m) [500–2500]</label>
+              <input id="pdcStrafeRangeM" type="number" step="50" min="500" max="2500" value="1600">
+            </div>
+            <div class="field">
+              <label for="pdcConeDeg">Fire Cone (°) [2–18]</label>
+              <input id="pdcConeDeg" type="number" step="0.5" min="2" max="18" value="7.0">
+            </div>
+            <div class="field">
+              <label for="pdcArcCos">Hull Arc Cos Limit [-0.35 to 0.50]</label>
+              <input id="pdcArcCos" type="number" step="0.02" min="-0.35" max="0.50" value="-0.18">
+            </div>
+            <div class="field">
+              <label for="pdcBursts">Bursts / Turret [6–96]</label>
+              <input id="pdcBursts" type="number" step="2" min="6" max="96" value="32">
+            </div>
+          </div>
+
+          <div class="blueprint-wrap">
+            <canvas id="pdcArcCanvas" width="620" height="165"></canvas>
+          </div>
+
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="savePdcBtn" type="button" class="btn teal">SAVE PDC TO OVERLAY</button>
+            <button id="deletePdcBtn" type="button" class="btn danger">DELETE CUSTOM PDC</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: LIVE CERTIFICATION TELEMETRY, SPAWN/PLAYTEST & OVERLAY CATALOGUE -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">LIVE ENGINEERING &amp; COMBAT CERTIFICATION</h2>
+          <span id="activeCategoryPill" class="pill amber">HULLS</span>
+        </div>
+
+        <div id="certBanner" class="cert-banner">CERTIFIED · CONSERVATION LAWS SATISFIED</div>
+        <ul id="certWarnings" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">Δv (UNLOADED)</div>
+            <div id="metricDvUnloaded" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">Δv (CARGO FULL)</div>
+            <div id="metricDvLoaded" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">WET / DRY TWR</div>
+            <div id="metricTwr" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">FULL-BURN TIME</div>
+            <div id="metricEndurance" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">0.3G RADIATOR EQ</div>
+            <div id="metricTherm03g" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">100% TORCH EQ</div>
+            <div id="metricThermMax" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">REACTOR MARGIN</div>
+            <div id="metricReactorMargin" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">IR DETECT (DARK / TORCH)</div>
+            <div id="metricIrRange" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">3D PDC SKY COVERAGE</div>
+            <div id="metricPdcCoverage" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">RAIL RECOIL / SLUG</div>
+            <div id="metricRecoilDv" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="saveHullBtn" type="button" class="btn teal">SAVE HULL TO OVERLAY</button>
+          <button id="deleteHullBtn" type="button" class="btn danger">DELETE HULL</button>
+          <button id="exportJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+        </div>
+
+        <div class="section-divider">1-CLICK PLAYTEST &amp; PERSISTENT UNIVERSE SPAWN</div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="playtestScenarioSelect">Standalone Arena</label>
+            <select id="playtestScenarioSelect">
+              <option value="flight_lab_02">flight_lab_02 (Docking &amp; Shakedown)</option>
+              <option value="encounter_01">encounter_01 (Combat Intercept)</option>
+              <option value="orbital_skirmish_01">orbital_skirmish_01 (Orbital Skirmish)</option>
+              <option value="sector_01">sector_01 (Belt Sandbox)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button id="playtestBtn" type="button" class="btn teal">LAUNCH IN GODOT 3D</button>
+          </div>
+        </div>
+
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="field">
+            <label for="puStationSelect">PU Depot Station</label>
+            <select id="puStationSelect">
+              <option value="ceres_low_depot">ceres_low_depot (Ceres Low)</option>
+              <option value="ceres_high_depot">ceres_high_depot (Ceres High)</option>
+              <option value="earth_leo_gateway">earth_leo_gateway (Earth LEO)</option>
+              <option value="earth_meo_drydock">earth_meo_drydock (Terra Drydock)</option>
+              <option value="mars_ares_hub">mars_ares_hub (Mars Ares Hub)</option>
+              <option value="phobos_ore_depot">phobos_ore_depot (Phobos Depot)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="puShipIdInput">Optional PU Ship ID</label>
+            <input id="puShipIdInput" type="text" placeholder="auto (e.g. valkyrie_02)">
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="spawnPuBtn" type="button" class="btn amber">SPAWN DOCKED SHIP IN PU</button>
+        </div>
+
+        <div id="actionStatusToast" class="status-toast">Ready — stock manifests remain read-only; custom assets save to user overlay.</div>
+
+        <div class="section-divider">USER OVERLAY INVENTORY (`SSV3_CONTENT_DIR`)</div>
+        <div id="customInventoryList" class="inventory-list"></div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="jsonModal" class="json-modal">
+    <div class="panel-head">
+      <h3 class="panel-title">DECLARATIVE OVERLAY MANIFEST JSON</h3>
+      <button id="closeJsonModalBtn" type="button" class="btn">CLOSE</button>
+    </div>
+    <textarea id="jsonModalText" readonly></textarea>
+  </dialog>
+
+  <script type="module" src="/js/pages/creator_shipyard.js"></script>
+</body>
+</html>
