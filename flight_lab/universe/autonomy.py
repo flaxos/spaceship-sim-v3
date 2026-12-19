@@ -345,6 +345,64 @@ class AutonomyController:
                 return mp
         return None
 
+    def _berth_occupancy_info(
+        self,
+        station_id: str,
+        berth_id: str,
+        ship_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any] | None:
+        """Check whether `(station_id, berth_id)` is occupied, reserved, or targeted for DOCK by another ship."""
+        st_s = str(station_id)
+        b_s = str(berth_id)
+        sid_s = str(ship_id)
+        for other in sorted(self.scheduler.nodes.values(), key=lambda n: n.ship_id):
+            if (
+                other.ship_id != sid_s
+                and other.fidelity == "DOCKED"
+                and other.docked_station_id == st_s
+                and other.docked_berth_id == b_s
+            ):
+                return {"kind": "docked", "ship_id": other.ship_id}
+        if self.scheduler.berth_reserved_by_fn is not None:
+            res_holder = self.scheduler.berth_reserved_by_fn(st_s, b_s, sid_s, int(epoch_ns))
+            if res_holder is not None and str(res_holder) != sid_s:
+                return {"kind": "reserved", "ship_id": str(res_holder)}
+        for other_mp in self.plans.values():
+            if (
+                other_mp.candidate.ship_id != sid_s
+                and other_mp.status in ACTIVE_PLAN_STATUSES
+                and other_mp.candidate.arrival_mode == "DOCK"
+                and other_mp.candidate.dest_station_id == st_s
+                and other_mp.candidate.dest_berth_id == b_s
+            ):
+                return {
+                    "kind": "inbound_plan",
+                    "ship_id": other_mp.candidate.ship_id,
+                    "plan_id": other_mp.candidate.plan_id,
+                }
+        return None
+
+    def _station_berth_availability(
+        self,
+        station_id: str,
+        ship_id: str,
+        epoch_ns: int,
+    ) -> tuple[list[str], dict[str, dict[str, Any]]]:
+        """Return `(free_berth_ids, occupied_berths_map)` in port declaration order."""
+        st = self.catalogue.stations.get(str(station_id))
+        if st is None or not st.ports:
+            return [], {}
+        free: list[str] = []
+        occupied: dict[str, dict[str, Any]] = {}
+        for port in st.ports:
+            occ = self._berth_occupancy_info(st.station_id, port.berth_id, ship_id, epoch_ns)
+            if occ is None:
+                free.append(port.berth_id)
+            else:
+                occupied[port.berth_id] = occ
+        return free, occupied
+
     def propose_candidate(self, candidate: PlanCandidate) -> ManagedFlightPlan:
         mp = ManagedFlightPlan(candidate=candidate, status="PROPOSED")
         self.plans[candidate.plan_id] = mp
@@ -375,10 +433,69 @@ class AutonomyController:
         else:
             arr_mode = "DOCK"
         raw_berth = str(request.get("dest_berth_id") or "").strip()
+        raw_allow_occ = request.get("allow_occupied_berth", False)
+        raw_strict_berth = request.get("strict_berth", False)
+        if not isinstance(raw_allow_occ, bool):
+            return {"ok": False, "reason": "invalid_allow_occupied_berth"}
+        if not isinstance(raw_strict_berth, bool):
+            return {"ok": False, "reason": "invalid_strict_berth"}
+        berth_auto_selected = False
+        auto_selected_from_occupied: str | None = None
+        berth_reassigned = False
+        requested_berth_id: str | None = None
+        reassigned_from_occupied_by: str | None = None
+        berth_occ_warning: str | None = None
         if raw_berth:
             dest_berth = raw_berth
+            if arr_mode == "DOCK" and dest_station and dest_station in self.catalogue.stations:
+                st_obj = self.catalogue.stations[dest_station]
+                if any(p.berth_id == dest_berth for p in st_obj.ports):
+                    free_berths, occ_map = self._station_berth_availability(dest_station, ship_id, node.epoch_ns)
+                    if dest_berth in occ_map:
+                        occ = occ_map[dest_berth]
+                        if raw_strict_berth or (not free_berths and not raw_allow_occ):
+                            return {
+                                "ok": False,
+                                "reason": "BERTH_OCCUPIED",
+                                "detail": f"berth_occupied:{dest_station}:{dest_berth}",
+                                "station_id": dest_station,
+                                "berth_id": dest_berth,
+                                "occupied_by": occ["ship_id"],
+                                "occupancy_kind": occ["kind"],
+                                "available_berths": free_berths,
+                            }
+                        if free_berths and not raw_allow_occ:
+                            requested_berth_id = raw_berth
+                            dest_berth = free_berths[0]
+                            berth_reassigned = True
+                            reassigned_from_occupied_by = str(occ["ship_id"])
+                            berth_occ_warning = f"berth_reassigned_from_occupied:{raw_berth}->{dest_berth}:{occ['ship_id']}"
+                        else:
+                            berth_occ_warning = f"berth_currently_occupied:{dest_berth}:{occ['ship_id']}"
         elif dest_station and dest_station in self.catalogue.stations and self.catalogue.stations[dest_station].ports:
-            dest_berth = self.catalogue.stations[dest_station].ports[0].berth_id
+            st_obj = self.catalogue.stations[dest_station]
+            if arr_mode == "DOCK":
+                free_berths, occ_map = self._station_berth_availability(dest_station, ship_id, node.epoch_ns)
+                if free_berths:
+                    dest_berth = free_berths[0]
+                    if dest_berth != st_obj.ports[0].berth_id:
+                        berth_auto_selected = True
+                        auto_selected_from_occupied = st_obj.ports[0].berth_id
+                elif not raw_allow_occ:
+                    return {
+                        "ok": False,
+                        "reason": "BERTH_OCCUPIED",
+                        "detail": f"all_berths_occupied:{dest_station}",
+                        "station_id": dest_station,
+                        "occupied_berths": {bid: dict(info) for bid, info in occ_map.items()},
+                        "available_berths": [],
+                    }
+                else:
+                    dest_berth = st_obj.ports[0].berth_id
+                    occ0 = occ_map.get(dest_berth, {})
+                    berth_occ_warning = f"berth_currently_occupied:{dest_berth}:{occ0.get('ship_id', 'unknown')}"
+            else:
+                dest_berth = st_obj.ports[0].berth_id
         else:
             dest_berth = "berth_alpha"
         orders = self.get_standing_orders(ship_id)
@@ -445,6 +562,10 @@ class AutonomyController:
             return res
         proposed = []
         for cand in res["candidates"]:
+            if berth_auto_selected and f"auto_selected_free_berth:{dest_berth}" not in cand.warnings:
+                cand.warnings.append(f"auto_selected_free_berth:{dest_berth}")
+            if berth_occ_warning and berth_occ_warning not in cand.warnings:
+                cand.warnings.append(berth_occ_warning)
             mp = self.propose_candidate(cand)
             proposed.append(mp.to_dict())
         self._emit(ship_id, node.epoch_ns, "plans_proposed", {"principal_id": principal_id, "count": len(proposed)})
@@ -454,6 +575,13 @@ class AutonomyController:
             "hohmann_reference": res.get("hohmann_reference", {}),
             "candidates": proposed,
         }
+        if berth_auto_selected:
+            out["berth_auto_selected"] = True
+            out["auto_selected_from_occupied"] = auto_selected_from_occupied
+        if berth_reassigned:
+            out["berth_reassigned"] = True
+            out["requested_berth_id"] = requested_berth_id
+            out["reassigned_from_occupied_by"] = reassigned_from_occupied_by
         for k in (
             "dest_station_id",
             "dest_berth_id",
@@ -592,6 +720,32 @@ class AutonomyController:
                 "usable_fuel_kg": round(usable_fuel_kg, 4),
                 "min_fuel_reserve_kg": min_res,
             }
+        raw_allow_occ_ap = approval.get("allow_occupied_berth", False)
+        if not isinstance(raw_allow_occ_ap, bool):
+            return {"ok": False, "reason": "invalid_authority_limits"}
+        if (
+            mp.candidate.arrival_mode == "DOCK"
+            and mp.candidate.dest_station_id
+            and mp.candidate.dest_berth_id
+            and not raw_allow_occ_ap
+        ):
+            occ_ap = self._berth_occupancy_info(
+                str(mp.candidate.dest_station_id),
+                str(mp.candidate.dest_berth_id),
+                mp.candidate.ship_id,
+                now_ns,
+            )
+            if occ_ap is not None:
+                free_ap, _ = self._station_berth_availability(str(mp.candidate.dest_station_id), mp.candidate.ship_id, now_ns)
+                return {
+                    "ok": False,
+                    "reason": "berth_occupied",
+                    "station_id": mp.candidate.dest_station_id,
+                    "berth_id": mp.candidate.dest_berth_id,
+                    "occupied_by": occ_ap["ship_id"],
+                    "occupancy_kind": occ_ap["kind"],
+                    "available_berths": free_ap,
+                }
         limits = {
             "allow_offline_execution": raw_offline,
             "max_propellant_kg": max_prop,
@@ -3571,6 +3725,81 @@ class AutonomyController:
         arrived = (not node.engineering.destroyed) and self._rendezvous_ready(node, ps_end, next(p for p in st_dest.ports if p.berth_id == b_id))
         return arrived, events
 
+    def _estimate_live_eta_s(self, node: HybridShipNode, mp: ManagedFlightPlan) -> float:
+        """Compute dynamic, stage-aware nominal ETA (seconds) without conflating conservative timeout windows."""
+        cand = mp.candidate
+        now_ns = int(node.epoch_ns)
+        if mp.status in ("APPROVED", "QUEUED"):
+            wait_s = max(0.0, (int(cand.depart_epoch_ns) - now_ns) / float(NS_PER_SECOND))
+            nom_arr = int(cand.nominal_arrival_epoch_ns) if cand.nominal_arrival_epoch_ns is not None else int(cand.arrival_epoch_ns)
+            nom_dur = max(0.0, (nom_arr - int(cand.depart_epoch_ns)) / float(NS_PER_SECOND))
+            return max(0.0, wait_s + nom_dur)
+
+        stages = cand.stages
+        seq = int(mp.progress.sequence)
+        if seq >= len(stages):
+            return 0.0
+
+        same_body = (str(cand.dest_body_id or cand.primary_body_id) == str(cand.primary_body_id))
+
+        def _stage_nominal_s(st: ManoeuvreStage) -> float:
+            if st.kind == "DOCK":
+                return 1.0
+            if st.kind == "RENDEZVOUS":
+                nom = st.params.get("nominal_duration_s") if st.params else None
+                if nom is not None:
+                    return max(1.0, float(nom))
+                return min(float(st.duration_s), 60.0 if same_body else 3_600.0)
+            return max(0.0, float(st.duration_s))
+
+        cur_st = stages[seq]
+        rem_stage_s = max(0.0, float(cur_st.duration_s) - float(mp.progress.stage_elapsed_s))
+        cur_rem = rem_stage_s
+        if cur_st.kind == "DOCK":
+            cur_rem = 1.0
+        elif cur_st.kind == "RENDEZVOUS":
+            st_id = cur_st.target_station_id or cand.dest_station_id
+            b_id = cur_st.target_berth_id or cand.dest_berth_id
+            dst_b = str((cur_st.params or {}).get("target_body_id") or cand.dest_body_id or node.primary_body_id)
+            if st_id and str(st_id) in self.catalogue.stations and node.primary_body_id == dst_b:
+                st_obj = self.catalogue.stations[str(st_id)]
+                if not b_id or not any(p.berth_id == b_id for p in st_obj.ports):
+                    b_id = st_obj.ports[0].berth_id if st_obj.ports else None
+                if b_id:
+                    ps = self.catalogue.port_state_bci(str(st_id), str(b_id), now_ns)
+                    rel_p = sub(ps.position_m, node.position_m)
+                    d_port = norm(rel_p)
+                    rel_v = sub(node.velocity_mps, ps.velocity_mps)
+                    v_rel = norm(rel_v)
+                    v_close = dot(rel_p, rel_v) / max(1e-6, d_port)
+                    if d_port <= 25.0:
+                        cur_rem = clamp(d_port / max(0.35, v_close, v_rel * 0.5) + 1.0, 0.5, 12.0)
+                    elif d_port <= 15_000.0:
+                        a_rv = max(0.15, float(cur_st.thrust_n or 2_000.0) / max(1.0, node.engineering.total_mass_kg))
+                        v_est = max(v_close, min(40.0, max(2.0, math.sqrt(2.0 * a_rv * d_port) * 0.35)))
+                        cur_rem = min(rem_stage_s, d_port / max(0.5, v_est) + 12.0)
+                    else:
+                        cur_rem = min(rem_stage_s, max(120.0, min(_stage_nominal_s(cur_st), d_port / max(50.0, v_rel) + 600.0)))
+                else:
+                    cur_rem = min(rem_stage_s, _stage_nominal_s(cur_st))
+            else:
+                cur_rem = min(rem_stage_s, _stage_nominal_s(cur_st))
+        elif cur_st.kind == "BURN" and (cur_st.params or {}).get("mode") == "brachistochrone_brake" and rem_stage_s <= 1.0:
+            # If braking ran slightly beyond nominal duration, estimate live stopping tail rather than 0.0
+            st_id = cur_st.target_station_id or cand.dest_station_id
+            b_id = cur_st.target_berth_id or cand.dest_berth_id
+            dst_b = str((cur_st.params or {}).get("target_body_id") or cand.dest_body_id or node.primary_body_id)
+            if st_id and str(st_id) in self.catalogue.stations and node.primary_body_id == dst_b:
+                st_obj = self.catalogue.stations[str(st_id)]
+                b_use = b_id if (b_id and any(p.berth_id == b_id for p in st_obj.ports)) else st_obj.ports[0].berth_id
+                ps = self.catalogue.port_state_bci(str(st_id), b_use, now_ns)
+                v_rel = norm(sub(node.velocity_mps, ps.velocity_mps))
+                a_brk = max(0.5, float(cand.accel_g or 0.3) * G0_MPS2)
+                cur_rem = max(1.0, v_rel / a_brk)
+
+        tail_s = sum(_stage_nominal_s(s) for s in stages[seq + 1:])
+        return max(0.0, cur_rem + tail_s)
+
     def return_after_absence_summary(self, ship_id: str, since_epoch_ns: int = 0) -> dict[str, Any]:
         """Build the committed Return-After-Absence Bridge Summary for reconnecting crew."""
         node = self.scheduler.nodes.get(str(ship_id))
@@ -3587,8 +3816,10 @@ class AutonomyController:
             elif mine:
                 latest_plan = mine[-1]
         eta_s = None
+        max_window_eta_s = None
         if active is not None:
-            eta_s = max(0.0, (active.candidate.arrival_epoch_ns - node.epoch_ns) / float(NS_PER_SECOND))
+            eta_s = self._estimate_live_eta_s(node, active)
+            max_window_eta_s = max(0.0, (active.candidate.arrival_epoch_ns - node.epoch_ns) / float(NS_PER_SECOND))
         return {
             "ok": True,
             "ship_id": str(ship_id),
@@ -3604,6 +3835,7 @@ class AutonomyController:
             "delivered_impulse_n_s": round(latest_plan.progress.delivered_impulse_n_s, 2) if latest_plan else 0.0,
             "consumed_propellant_kg": round(latest_plan.progress.consumed_propellant_kg, 3) if latest_plan else 0.0,
             "eta_s": round(eta_s, 1) if eta_s is not None else None,
+            "max_window_eta_s": round(max_window_eta_s, 1) if max_window_eta_s is not None else None,
             "main_fuel_kg": round(node.engineering.main_fuel_kg, 2),
             "rcs_fuel_kg": round(node.engineering.rcs_fuel_kg, 2),
             "temp_k": round(node.engineering.temp_k, 1),
@@ -3707,6 +3939,7 @@ class AutonomyController:
                     "min_fuel_reserve_kg": mp.candidate.min_fuel_reserve_kg,
                     "crew_g_band": mp.candidate.crew_g_band,
                     "max_crew_g": mp.candidate.max_crew_g,
+                    "nominal_arrival_epoch_ns": mp.candidate.nominal_arrival_epoch_ns,
                     "depart_epoch_ns": mp.candidate.depart_epoch_ns,
                     "arrival_epoch_ns": mp.candidate.arrival_epoch_ns,
                     "valid_until_ns": mp.candidate.valid_until_ns,
@@ -3825,6 +4058,7 @@ class AutonomyController:
                 min_fuel_reserve_kg=float(pd["min_fuel_reserve_kg"]) if pd.get("min_fuel_reserve_kg") is not None else None,
                 crew_g_band=str(pd.get("crew_g_band", DEFAULT_CREW_G_BAND)),
                 max_crew_g=float(pd["max_crew_g"]) if pd.get("max_crew_g") is not None else None,
+                nominal_arrival_epoch_ns=int(pd["nominal_arrival_epoch_ns"]) if pd.get("nominal_arrival_epoch_ns") is not None else None,
             )
             mp = ManagedFlightPlan(
                 candidate=cand,
