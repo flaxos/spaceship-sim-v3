@@ -22,6 +22,21 @@ def _list_hulls():
 VALID_HULLS = _list_hulls()
 
 
+def is_valid_hull(hull_id: str) -> bool:
+    """Check whether `hull_id` is a stock playable hull or a validated Creation Suite overlay hull."""
+    hid = str(hull_id or "").strip().lower()
+    if hid in VALID_HULLS:
+        return True
+    from ..creation.registry import get_content_registry
+    return get_content_registry().has_hull(hid)
+
+
+def list_all_hulls() -> tuple[str, ...]:
+    """Return sorted stock hulls followed by sorted custom overlay hulls."""
+    from ..creation.registry import get_content_registry
+    return get_content_registry().list_hull_ids()
+
+
 def _pos_num(v, *, allow_zero=False):
     return type(v) in (int, float) and math.isfinite(v) and (v >= 0.0 if allow_zero else v > 0.0)
 
@@ -91,6 +106,19 @@ def validate_hull(data):
         raise ValueError("invalid hull cargo_cap_kg")
     if "default_loadout" in data and not isinstance(data["default_loadout"], str):
         raise ValueError("invalid hull default_loadout")
+    if "visual_model" in data and (not isinstance(data["visual_model"], str) or not data["visual_model"].strip()):
+        raise ValueError("invalid hull visual_model")
+    for opt_id_key in ("engine_profile_id", "railgun_id", "pdc_id"):
+        if opt_id_key in data and not isinstance(data[opt_id_key], str):
+            raise ValueError(f"invalid hull {opt_id_key}")
+    if "railgun_muzzle_mps" in data and not _pos_num(data["railgun_muzzle_mps"]):
+        raise ValueError("invalid hull railgun_muzzle_mps")
+    if "railgun_cooldown_ticks" in data and (type(data["railgun_cooldown_ticks"]) is not int or data["railgun_cooldown_ticks"] < 0):
+        raise ValueError("invalid hull railgun_cooldown_ticks")
+    if "railgun_cap_draw_mj" in data and not _pos_num(data["railgun_cap_draw_mj"]):
+        raise ValueError("invalid hull railgun_cap_draw_mj")
+    if "railgun_waste_heat_mj" in data and not _pos_num(data["railgun_waste_heat_mj"], allow_zero=True):
+        raise ValueError("invalid hull railgun_waste_heat_mj")
     _validate_geometry(data["geometry"])
     seats = data["enabled_seats"]
     if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
@@ -100,9 +128,13 @@ def validate_hull(data):
 
 def load_hull(hull_id):
     path = MANIFEST_DIR / f"{hull_id}.json"
-    if not path.exists():
-        raise ValueError(f"unknown hull {hull_id!r}")
-    return validate_hull(json.loads(path.read_text(encoding="utf-8")))
+    if path.exists():
+        return validate_hull(json.loads(path.read_text(encoding="utf-8")))
+    from ..creation.registry import get_content_registry
+    custom = get_content_registry().get_hull(str(hull_id or ""))
+    if custom is not None:
+        return validate_hull(custom)
+    raise ValueError(f"unknown hull {hull_id!r}")
 
 
 def validate_scenario_capabilities(hull, manifest):

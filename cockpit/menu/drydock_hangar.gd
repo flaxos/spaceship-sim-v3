@@ -5,6 +5,7 @@ extends Control
 
 signal selection_confirmed(hull_id: String, loadout_id: String)
 signal back_requested
+signal creator_requested
 
 const AssetLoader = preload("res://asset_loader.gd")
 const ScaleRegistry = preload("res://scale_registry.gd")
@@ -162,6 +163,10 @@ var scale_grid_spacing_m := 10.0
 var eva_tech_height_m := 1.8
 
 var _hull_specs: Dictionary = {}
+var _loadout_specs: Dictionary = {}
+var custom_hull_count := 0
+var _hull_list_box: VBoxContainer
+var _loadout_list_box: VBoxContainer
 var _target_yaw := -1.04
 var _target_pitch := 0.28
 var _target_dist := 63.5
@@ -187,12 +192,16 @@ var _focus_btns: Dictionary = {}
 
 
 func _load_hull_specs_from_manifests() -> void:
+	ScaleRegistry.clear_cache()
 	_hull_specs = {}
+	_loadout_specs = LOADOUT_SPECS.duplicate(true)
 	manifest_sync_count = 0
+	custom_hull_count = 0
 	var base_dir := ProjectSettings.globalize_path("res://").path_join("../flight_lab/hulls/manifests")
 	for hid_v in HULL_SPECS.keys():
 		var hid := str(hid_v)
 		var spec: Dictionary = (HULL_SPECS[hid] as Dictionary).duplicate(true)
+		spec["is_custom"] = false
 		var mpath := base_dir.path_join("%s.json" % hid)
 		if FileAccess.file_exists(mpath):
 			var f := FileAccess.open(mpath, FileAccess.READ)
@@ -218,6 +227,80 @@ func _load_hull_specs_from_manifests() -> void:
 						spec["winch"] = int(hp.get("tether_winch", spec.get("winch", 0)))
 					manifest_sync_count += 1
 		_hull_specs[hid] = spec
+
+	# Load user-authored Creation Suite custom hulls & custom loadouts from overlay directory
+	var overlay_root := ScaleRegistry.resolve_content_dir()
+	var custom_hulls_dir := overlay_root.path_join("hulls")
+	var da := DirAccess.open(custom_hulls_dir)
+	if da != null:
+		da.list_dir_begin()
+		var fname := da.get_next()
+		var custom_files: Array[String] = []
+		while not fname.is_empty():
+			if not da.current_is_dir() and fname.ends_with(".json") and not fname.begins_with("."):
+				custom_files.push_back(fname)
+			fname = da.get_next()
+		da.list_dir_end()
+		custom_files.sort()
+		for cf in custom_files:
+			var cpath := custom_hulls_dir.path_join(cf)
+			var txt := FileAccess.get_file_as_string(cpath)
+			var parsed_c: Variant = JSON.parse_string(txt)
+			if parsed_c is Dictionary:
+				var cd: Dictionary = parsed_c
+				var chid := str(cd.get("hull_id", cf.trim_suffix(".json"))).strip_edges().to_lower()
+				if chid.is_empty() or HULL_SPECS.has(chid) or not (cd.get("geometry") is Dictionary):
+					continue
+				var chp: Dictionary = cd.get("hardpoints", {}) if cd.get("hardpoints") is Dictionary else {}
+				var reac_mw := float(cd.get("reactor_max_mw", 15.0))
+				var rad_m2 := float(cd.get("radiator_area_m2", 30.0))
+				var role_str := str(cd.get("role_class", "escort")).capitalize()
+				var title_str := str(cd.get("title", chid))
+				_hull_specs[chid] = {
+					"title": title_str,
+					"short": "[CUSTOM] " + title_str.left(22),
+					"role": role_str,
+					"dry_kg": int(roundf(float(cd.get("dry_mass_kg", 1200.0)))),
+					"fuel_kg": int(roundf(float(cd.get("main_fuel_cap_kg", 240.0)))),
+					"thrust_n": int(roundf(float(cd.get("main_max_n", 30000.0)))),
+					"main_ve": float(cd.get("main_ve", 32000.0)),
+					"pdc": int(chp.get("pd_turrets", 0)),
+					"rail": int(chp.get("railguns", 0)),
+					"torp": int(chp.get("torpedo_tubes", 0)),
+					"winch": int(chp.get("tether_winch", 0)),
+					"ir_kw": roundf(18.0 + reac_mw * 2.2 + rad_m2 * 0.45),
+					"visual_model": str(cd.get("visual_model", "corvette_escort")),
+					"is_custom": true,
+				}
+				custom_hull_count += 1
+
+	var custom_loadouts_dir := overlay_root.path_join("loadouts")
+	var lda := DirAccess.open(custom_loadouts_dir)
+	if lda != null:
+		lda.list_dir_begin()
+		var lfn := lda.get_next()
+		while not lfn.is_empty():
+			if not lda.current_is_dir() and lfn.ends_with(".json") and not lfn.begins_with("."):
+				var ltxt := FileAccess.get_file_as_string(custom_loadouts_dir.path_join(lfn))
+				var lp: Variant = JSON.parse_string(ltxt)
+				if lp is Dictionary:
+					var ld: Dictionary = lp
+					var lid_c := str(ld.get("loadout_id", lfn.trim_suffix(".json"))).strip_edges().to_lower()
+					if not lid_c.is_empty() and not LOADOUT_SPECS.has(lid_c):
+						var req_map := {"railguns": "rail", "torpedo_tubes": "torp", "pd_turrets": "pdc", "tether_winch": "winch"}
+						var r_raw := str(ld.get("requires_hardpoint", ""))
+						_loadout_specs[lid_c] = {
+							"title": "[CUSTOM] " + str(ld.get("title", lid_c)),
+							"req": str(req_map.get(r_raw, "")),
+							"req_min": int(ld.get("requires_min_count", 0)),
+							"d_dry": int(roundf(float(ld.get("dry_mass_delta_kg", 0.0)))),
+							"d_fuel": int(roundf(float(ld.get("main_fuel_cap_delta_kg", 0.0)))),
+							"d_ir": 4.0,
+							"focus": "overview",
+							"note": "Custom Creation Suite drydock loadout.",
+						}
+			lfn = lda.get_next()
+		lda.list_dir_end()
 
 
 func _hull_spec(hid: String) -> Dictionary:
@@ -258,6 +341,11 @@ func _ready() -> void:
 	title.add_theme_color_override("font_color", Color("ffb275"))
 	hdr.add_child(title)
 
+	var studio_b := _mk_btn("SHIPYARD STUDIO (/CREATOR)", func() -> void: creator_requested.emit())
+	studio_b.add_theme_color_override("font_color", Color("7ce8ff"))
+	hdr.add_child(studio_b)
+	var refresh_b := _mk_btn("REFRESH OVERLAY", func() -> void: reload_custom_overlay())
+	hdr.add_child(refresh_b)
 	var back_b := _mk_btn("BACK TO MENU", func() -> void: back_requested.emit())
 	hdr.add_child(back_b)
 
@@ -274,17 +362,18 @@ func _ready() -> void:
 	left_p.add_child(left_v)
 
 	var h_lbl := Label.new()
-	h_lbl.text = "SELECT HULL CLASS (6 ASYMMETRIC FRAMES)"
+	h_lbl.text = "SELECT HULL CLASS (STOCK & CUSTOM OVERLAY)"
 	h_lbl.add_theme_font_size_override("font_size", 11)
 	h_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	left_v.add_child(h_lbl)
-	for hid in HULL_SPECS.keys():
-		var hkey := str(hid)
-		var hs: Dictionary = _hull_spec(hkey)
-		var b := _mk_btn("%s  —  %s" % [hs.get("short", hs["title"]), hs["role"]], func() -> void: select_hull(hkey))
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		left_v.add_child(b)
-		_hull_btns[hkey] = b
+	var h_scroll := ScrollContainer.new()
+	h_scroll.custom_minimum_size = Vector2(0, 178)
+	h_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	left_v.add_child(h_scroll)
+	_hull_list_box = VBoxContainer.new()
+	_hull_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hull_list_box.add_theme_constant_override("separation", 4)
+	h_scroll.add_child(_hull_list_box)
 
 	left_v.add_child(HSeparator.new())
 
@@ -295,22 +384,14 @@ func _ready() -> void:
 	left_v.add_child(l_lbl)
 	var l_scroll := ScrollContainer.new()
 	l_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	l_scroll.custom_minimum_size = Vector2(0, 150)
+	l_scroll.custom_minimum_size = Vector2(0, 140)
 	l_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	left_v.add_child(l_scroll)
-	var l_list := VBoxContainer.new()
-	l_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	l_list.add_theme_constant_override("separation", 4)
-	l_scroll.add_child(l_list)
-	for lid in LOADOUT_SPECS.keys():
-		var lkey := str(lid)
-		var ls: Dictionary = LOADOUT_SPECS[lkey]
-		var fpart := str(ls.get("focus", "overview"))
-		var lb := _mk_btn(str(ls["title"]), func() -> void: select_loadout(lkey))
-		lb.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		lb.mouse_entered.connect(func() -> void: focus_hardpoint(fpart))
-		l_list.add_child(lb)
-		_loadout_btns[lkey] = lb
+	_loadout_list_box = VBoxContainer.new()
+	_loadout_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_loadout_list_box.add_theme_constant_override("separation", 4)
+	l_scroll.add_child(_loadout_list_box)
+	_rebuild_selector_buttons()
 
 	left_v.add_child(HSeparator.new())
 	_stat_bars = _StatBars.new()
@@ -718,8 +799,47 @@ func _mk_panel(min_sz: Vector2) -> PanelContainer:
 	return p
 
 
+func _rebuild_selector_buttons() -> void:
+	_hull_btns.clear()
+	if _hull_list_box != null:
+		for ch in _hull_list_box.get_children():
+			_hull_list_box.remove_child(ch)
+			ch.free()
+		for hid in _hull_specs.keys():
+			var hkey := str(hid)
+			var hs: Dictionary = _hull_spec(hkey)
+			var b := _mk_btn("%s  —  %s" % [hs.get("short", hs["title"]), hs["role"]], func() -> void: select_hull(hkey))
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			_hull_list_box.add_child(b)
+			_hull_btns[hkey] = b
+	_loadout_btns.clear()
+	if _loadout_list_box != null:
+		for ch in _loadout_list_box.get_children():
+			_loadout_list_box.remove_child(ch)
+			ch.free()
+		var lsrc := _loadout_specs if not _loadout_specs.is_empty() else LOADOUT_SPECS
+		for lid in lsrc.keys():
+			var lkey := str(lid)
+			var ls: Dictionary = lsrc[lkey]
+			var fpart := str(ls.get("focus", "overview"))
+			var lb := _mk_btn(str(ls["title"]), func() -> void: select_loadout(lkey))
+			lb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			lb.mouse_entered.connect(func() -> void: focus_hardpoint(fpart))
+			_loadout_list_box.add_child(lb)
+			_loadout_btns[lkey] = lb
+
+
+func reload_custom_overlay() -> void:
+	_load_hull_specs_from_manifests()
+	_rebuild_selector_buttons()
+	if not _hull_specs.has(selected_hull):
+		selected_hull = "corvette_escort"
+	select_hull(selected_hull)
+
+
 func _is_loadout_compatible(hid: String, lid: String) -> bool:
-	var spec: Dictionary = LOADOUT_SPECS.get(lid, {})
+	var lsrc := _loadout_specs if not _loadout_specs.is_empty() else LOADOUT_SPECS
+	var spec: Dictionary = lsrc.get(lid, {})
 	var req := str(spec.get("req", ""))
 	if req.is_empty():
 		return true
@@ -739,7 +859,8 @@ func select_hull(hid: String) -> void:
 		for ch in _turntable_pivot.get_children():
 			_turntable_pivot.remove_child(ch)
 			ch.free()
-		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid, true)
+		var vis_key := ScaleRegistry.visual_model_for_hull(hid)
+		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % vis_key, true)
 		if inst != null:
 			var target_len := float(ScaleRegistry.hull_spec(hid).get("length_m", 46.0))
 			var fit := AssetLoader.fit_node_to_length_m(inst, target_len, "z")
@@ -757,24 +878,26 @@ func select_hull(hid: String) -> void:
 
 
 func select_loadout(lid: String) -> void:
-	if not LOADOUT_SPECS.has(lid):
+	var lsrc := _loadout_specs if not _loadout_specs.is_empty() else LOADOUT_SPECS
+	if not lsrc.has(lid):
 		return
 	if not _is_loadout_compatible(selected_hull, lid):
-		var rmin := maxi(1, int(LOADOUT_SPECS[lid].get("req_min", 1)))
-		var rname := str(LOADOUT_SPECS[lid]["req"]).to_upper()
+		var rmin := maxi(1, int(lsrc[lid].get("req_min", 1)))
+		var rname := str(lsrc[lid]["req"]).to_upper()
 		_compat_lbl.text = "INCOMPATIBLE: %s requires >=%d %s hardpoint(s) on %s." % [
 			lid.to_upper(), rmin, rname, selected_hull.to_upper()
 		]
 		_compat_lbl.add_theme_color_override("font_color", Color("fd826b"))
 		return
 	selected_loadout = lid
-	focus_hardpoint(str(LOADOUT_SPECS[lid].get("focus", "overview")))
+	focus_hardpoint(str(lsrc[lid].get("focus", "overview")))
 	_refresh_labels()
 
 
 func _refresh_labels() -> void:
 	var hs: Dictionary = _hull_spec(selected_hull)
-	var ls: Dictionary = LOADOUT_SPECS.get(selected_loadout, {})
+	var lsrc := _loadout_specs if not _loadout_specs.is_empty() else LOADOUT_SPECS
+	var ls: Dictionary = lsrc.get(selected_loadout, {})
 	for hid in _hull_btns:
 		(_hull_btns[hid] as Button).add_theme_color_override("font_color", Color("62f5a8") if hid == selected_hull else Color("d7e0ef"))
 	for lid in _loadout_btns:
@@ -800,5 +923,6 @@ func _refresh_labels() -> void:
 		]
 	if _compat_lbl != null:
 		var sync_tag := "  ·  LIVE MANIFESTS (%d/6)" % manifest_sync_count if manifest_sync_count > 0 else ""
-		_compat_lbl.text = "DRYDOCK FIT READY · ALL HARDPOINTS VERIFIED%s" % sync_tag
+		var cust_tag := "  ·  +%d CUSTOM OVERLAY" % custom_hull_count if custom_hull_count > 0 else ""
+		_compat_lbl.text = "DRYDOCK FIT READY · ALL HARDPOINTS VERIFIED%s%s" % [sync_tag, cust_tag]
 		_compat_lbl.add_theme_color_override("font_color", Color("62f5a8"))

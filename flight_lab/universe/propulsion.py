@@ -208,11 +208,38 @@ REFITTABLE_DRIVE_PROFILES: tuple[str, ...] = ("epstein_torch", "fusion_torch", "
 DRIVE_REFIT_COST_MINOR: int = 25_000  # 250.00 Cr zero-sum drydock bay refit fee
 
 
-def starter_engineering_specs_for_drive(profile_id: str) -> dict[str, float]:
-    """Return balanced hull/tank/reactor/radiator specs paired with a propulsion profile (ADR-093)."""
-    pid = str(profile_id or "ceres_courier_ntr")
-    if pid == "epstein_torch":
-        return {
+def is_valid_propulsion_profile(profile_id: str) -> bool:
+    """Return True if `profile_id` is a stock drive or a validated Creation Suite custom drive."""
+    pid = str(profile_id or "").strip()
+    if pid in PROPULSION_PROFILES:
+        return True
+    from ..creation.registry import get_content_registry
+    return get_content_registry().get_custom_propulsion_profile(pid) is not None
+
+
+def list_refittable_drive_profiles() -> tuple[str, ...]:
+    """Return stock drydock-refittable drives plus all user-authored Creation Suite drives."""
+    from ..creation.registry import get_content_registry
+    return REFITTABLE_DRIVE_PROFILES + get_content_registry().list_custom_engine_ids()
+
+
+def is_refittable_drive_profile(profile_id: str) -> bool:
+    return str(profile_id or "").strip() in list_refittable_drive_profiles()
+
+
+def starter_engineering_specs_for_drive(
+    profile_id: str,
+    hull_spec: dict[str, Any] | None = None,
+) -> dict[str, float]:
+    """Return balanced hull/tank/reactor/radiator specs paired with a propulsion profile (ADR-093, ADR-095)."""
+    pid = str(profile_id or "ceres_courier_ntr").strip()
+    prof = PROPULSION_PROFILES.get(pid)
+    if prof is None and is_valid_propulsion_profile(pid):
+        prof = get_propulsion_profile(pid)
+
+    fam = prof.family if prof is not None else ""
+    if pid == "epstein_torch" or fam == "EPSTEIN_TORCH":
+        specs: dict[str, float] = {
             "dry_mass_kg": 4_200.0,
             "main_fuel_kg": 2_800.0,
             "main_fuel_cap_kg": 2_800.0,
@@ -221,8 +248,8 @@ def starter_engineering_specs_for_drive(profile_id: str) -> dict[str, float]:
             "reactor_power_w": 125_000_000.0,
             "radiator_area_m2": 240.0,
         }
-    if pid == "fusion_torch":
-        return {
+    elif pid == "fusion_torch" or fam == "FUSION_TORCH":
+        specs = {
             "dry_mass_kg": 4_000.0,
             "main_fuel_kg": 2_400.0,
             "main_fuel_cap_kg": 2_400.0,
@@ -231,22 +258,51 @@ def starter_engineering_specs_for_drive(profile_id: str) -> dict[str, float]:
             "reactor_power_w": 75_000_000.0,
             "radiator_area_m2": 180.0,
         }
-    return {
-        "dry_mass_kg": 3_800.0,
-        "main_fuel_kg": 620.0,
-        "main_fuel_cap_kg": 1_200.0,
-        "rcs_fuel_kg": 120.0,
-        "rcs_fuel_cap_kg": 150.0,
-        "reactor_power_w": 500_000.0,
-        "radiator_area_m2": 40.0,
-    }
+    else:
+        specs = {
+            "dry_mass_kg": 3_800.0,
+            "main_fuel_kg": 620.0,
+            "main_fuel_cap_kg": 1_200.0,
+            "rcs_fuel_kg": 120.0,
+            "rcs_fuel_cap_kg": 150.0,
+            "reactor_power_w": 500_000.0,
+            "radiator_area_m2": 40.0,
+        }
+
+    if prof is not None and prof.max_power_w > 0.0:
+        specs["reactor_power_w"] = max(specs["reactor_power_w"], round(float(prof.max_power_w) * 1.05, 1))
+
+    if isinstance(hull_spec, dict) and not hull_spec.get("is_stock", True):
+        # Apply custom Shipyard Studio hull capacities cleanly for Persistent Universe spawns
+        h_dry = float(hull_spec.get("dry_mass_kg", specs["dry_mass_kg"]))
+        h_fuel_cap = max(float(hull_spec.get("main_fuel_cap_kg", 0.0)), specs["main_fuel_cap_kg"])
+        h_rcs_cap = max(float(hull_spec.get("rcs_fuel_cap_kg", 0.0)), specs["rcs_fuel_cap_kg"])
+        h_reac_w = max(specs["reactor_power_w"], float(hull_spec.get("reactor_max_mw", 10.0)) * 1_000_000.0)
+        h_rad = max(specs["radiator_area_m2"], float(hull_spec.get("radiator_area_m2", 40.0)))
+        h_cargo = max(2_000.0, float(hull_spec.get("cargo_cap_kg", 2_000.0)))
+        specs.update({
+            "dry_mass_kg": round(h_dry, 2),
+            "main_fuel_kg": round(h_fuel_cap, 2),
+            "main_fuel_cap_kg": round(h_fuel_cap, 2),
+            "rcs_fuel_kg": round(h_rcs_cap, 2),
+            "rcs_fuel_cap_kg": round(h_rcs_cap, 2),
+            "reactor_power_w": round(h_reac_w, 1),
+            "radiator_area_m2": round(h_rad, 2),
+            "cargo_cap_kg": round(h_cargo, 2),
+        })
+    return specs
 
 
 def get_propulsion_profile(profile_id: str) -> PropulsionProfile:
-    p = PROPULSION_PROFILES.get(str(profile_id))
-    if p is None:
-        raise KeyError(f"unknown_propulsion_profile:{profile_id}")
-    return p
+    pid = str(profile_id)
+    p = PROPULSION_PROFILES.get(pid)
+    if p is not None:
+        return p
+    from ..creation.registry import get_content_registry
+    custom = get_content_registry().get_custom_propulsion_profile(pid)
+    if custom is not None:
+        return custom
+    raise KeyError(f"unknown_propulsion_profile:{profile_id}")
 
 
 def tsiolkovsky_dv(m0_kg: float, mf_kg: float, isp_s: float) -> float:

@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 
 from ..ai import VALID_AI_PROFILES
-from ..hulls import VALID_LOADOUTS
+from ..hulls import VALID_LOADOUTS, is_valid_loadout
 from ..theater import VALID_THEATER_SECTORS
 
 MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
@@ -47,7 +47,7 @@ def _validate_ship_cfg(ship, label="ship"):
         raise ValueError(f"invalid physics_model {ship['physics_model']!r}")
     if "inertia_diag" in ship and not _is_vec3(ship["inertia_diag"]):
         raise ValueError(f"invalid {label} inertia_diag")
-    if "loadout" in ship and str(ship["loadout"]).lower() not in VALID_LOADOUTS:
+    if "loadout" in ship and not is_valid_loadout(str(ship["loadout"]).lower()):
         raise ValueError(f"invalid {label} loadout {ship['loadout']!r}")
     if "enabled_seats" in ship:
         s_seats = ship["enabled_seats"]

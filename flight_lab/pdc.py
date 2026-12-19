@@ -110,10 +110,30 @@ class PdcTurret:
 class PdcBattery:
     """Hull-mounted rotary PDC array enforcing physical mounting cones, slew limits, and tracer rounds."""
 
-    def __init__(self, turret_count: int = 1):
+    def __init__(self, turret_count: int = 1, pdc_spec: dict | None = None):
+        spec = pdc_spec if isinstance(pdc_spec, dict) else {}
+        self.pdc_id: str = str(spec.get("pdc_id", ""))
+        self.intercept_range_m: float = float(spec.get("intercept_range_m", PDC_INTERCEPT_RANGE_M))
+        self.manual_flak_range_m: float = float(spec.get("manual_flak_range_m", PDC_MANUAL_FLAK_RANGE_M))
+        self.strafe_range_m: float = float(spec.get("strafe_range_m", PDC_STRAFE_RANGE_M))
+        self.tracer_speed_mps: float = float(spec.get("tracer_speed_mps", PDC_TRACER_SPEED_MPS))
+        self.slew_rate_deg_s: float = float(spec.get("slew_rate_deg_s", PDC_SLEW_RATE_DEG_S))
+        self.fire_cone_deg: float = float(spec.get("fire_cone_deg", PDC_FIRE_CONE_DEG))
+        self.arc_cos_limit: float = float(spec.get("arc_cos_limit", PDC_ARC_COS_LIMIT))
+        self.strafe_damage: float = float(spec.get("strafe_damage", 0.14))
+
         count = max(0, int(turret_count))
+        custom_normals = spec.get("turret_normals")
         if count == 0:
             self.turrets: list[PdcTurret] = []
+        elif isinstance(custom_normals, list) and custom_normals:
+            self.turrets = [
+                PdcTurret(
+                    f"mount_{idx + 1}",
+                    normalize(tuple(float(c) for c in custom_normals[idx % len(custom_normals)]), fallback=(0.0, 0.0, 1.0)),
+                )
+                for idx in range(count)
+            ]
         elif count == 1:
             self.turrets = [PdcTurret("dorsal", (0.0, 0.0, 1.0))]
         elif count == 2:
@@ -134,6 +154,15 @@ class PdcBattery:
                 PdcTurret("ventral_fore", normalize((0.15, 0.0, -1.0))),
                 PdcTurret("ventral_aft", normalize((-0.15, 0.0, -1.0))),
             ]
+            extra_mounts = (
+                ("port_dorsal", (0.0, 1.0, 0.35)),
+                ("starboard_dorsal", (0.0, -1.0, 0.35)),
+                ("port_ventral", (0.0, 1.0, -0.35)),
+                ("starboard_ventral", (0.0, -1.0, -0.35)),
+            )
+            for idx in range(4, min(8, count)):
+                mid, nvec = extra_mounts[idx - 4]
+                self.turrets.append(PdcTurret(mid, normalize(nvec)))
         self.mode = "INTERCEPT"
         self.last_status = "nominal"
         self.blind_arc_active = False
@@ -164,7 +193,13 @@ class PdcBattery:
         self._manual_burst_target = raw if raw and raw.lower() not in ("none", "auto") else None
 
     @staticmethod
-    def compute_intercept_prob(motion, threat: dict, *, jammed: bool = False) -> float:
+    def compute_intercept_prob(
+        motion,
+        threat: dict,
+        *,
+        jammed: bool = False,
+        intercept_range_m: float = PDC_INTERCEPT_RANGE_M,
+    ) -> float:
         """Compute deterministic rotary PDC single-burst hit probability [0.28, 0.96]."""
         spos = tuple(threat["position_m"])
         svel = tuple(threat.get("velocity_mps") or ZERO)
@@ -178,7 +213,7 @@ class PdcBattery:
         omega_cross = v_perp / max(90.0, rng)
         prob = (
             0.90
-            - 0.08 * clamp(rng / PDC_INTERCEPT_RANGE_M, 0.0, 1.0)
+            - 0.08 * clamp(rng / max(1.0, float(intercept_range_m)), 0.0, 1.0)
             - 0.16 * clamp(v_close / 900.0, 0.0, 1.0)
             - 0.34 * clamp(omega_cross / 1.2, 0.0, 1.0)
         )
@@ -206,13 +241,19 @@ class PdcBattery:
         return list(self.turrets)
 
     @staticmethod
-    def in_arc(turret: PdcTurret, dir_body: tuple[float, float, float]) -> bool:
+    def in_arc(turret: PdcTurret, dir_body: tuple[float, float, float], *, arc_cos_limit: float = PDC_ARC_COS_LIMIT) -> bool:
         d_u = normalize(dir_body, fallback=(1.0, 0.0, 0.0))
-        return dot(d_u, turret.normal_body) >= PDC_ARC_COS_LIMIT
+        return dot(d_u, turret.normal_body) >= float(arc_cos_limit)
 
     @staticmethod
-    def slew_toward(turret: PdcTurret, dir_body: tuple[float, float, float], dt: float) -> float:
-        max_step = math.radians(PDC_SLEW_RATE_DEG_S) * max(0.0, float(dt))
+    def slew_toward(
+        turret: PdcTurret,
+        dir_body: tuple[float, float, float],
+        dt: float,
+        *,
+        slew_rate_deg_s: float = PDC_SLEW_RATE_DEG_S,
+    ) -> float:
+        max_step = math.radians(float(slew_rate_deg_s)) * max(0.0, float(dt))
         new_aim, rem_deg = _rotate_toward(turret.aim_body, dir_body, max_step)
         turret.aim_body = new_aim
         return rem_deg
@@ -246,7 +287,7 @@ class PdcBattery:
                 "owner_ship": ship_id,
                 "faction": faction,
                 "position_m": list(pos),
-                "velocity_mps": list(add(motion.velocity, scale(t_dir, PDC_TRACER_SPEED_MPS))),
+                "velocity_mps": list(add(motion.velocity, scale(t_dir, self.tracer_speed_mps))),
                 "ttl": ttl,
                 "damage": damage,
                 "target_subsystem": target_subsystem,
@@ -315,14 +356,14 @@ class PdcBattery:
         if manual_req:
             flak_cands = [
                 s for s in salvos
-                if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= PDC_MANUAL_FLAK_RANGE_M
+                if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= self.manual_flak_range_m
             ] + [
                 p for p in projectiles
                 if p.get("active", True)
                 and p.get("kind") == "rocket"
                 and p.get("owner_ship") != ship_id
                 and p.get("faction") != faction
-                and norm(sub(tuple(p["position_m"]), motion.position)) <= PDC_MANUAL_FLAK_RANGE_M
+                and norm(sub(tuple(p["position_m"]), motion.position)) <= self.manual_flak_range_m
             ]
             pref_flak = manual_tgt or self.priority_target_id
             flak_cands.sort(key=lambda s: (0 if str(s.get("id")) == pref_flak else 1, norm(sub(tuple(s["position_m"]), motion.position))))
@@ -331,7 +372,7 @@ class PdcBattery:
                 tgt = flak_cands[0]
                 rel_world = sub(tuple(tgt["position_m"]), motion.position)
                 dir_body = normalize(rotate_inv(motion.q, rel_world), fallback=(1.0, 0.0, 0.0))
-                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body)]
+                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body, arc_cos_limit=self.arc_cos_limit)]
                 if not in_arc_list:
                     self.blind_arc_active = True
                     self.last_status = "blind_arc"
@@ -360,7 +401,7 @@ class PdcBattery:
                         shot_seq=policy.shots_fired, count=3, kind="pdc_tracer", ttl=12, max_rad=0.008,
                         muzzle_offset_m=muzzle_offset_m,
                     )
-                    prob = round(min(0.96, self.compute_intercept_prob(motion, tgt, jammed=jammed) + 0.12), 2)
+                    prob = round(min(0.96, self.compute_intercept_prob(motion, tgt, jammed=jammed, intercept_range_m=self.intercept_range_m) + 0.12), 2)
                     self.last_intercept_prob = prob
                     hp = int(tgt.get("pdc_hp", 1))
                     hit = True if hp <= 1 else (_pdc_hit_roll(seed, tick, policy.shots_fired, str(tgt.get("id"))) <= prob)
@@ -387,14 +428,14 @@ class PdcBattery:
                 for cand in (manual_tgt, policy.target_id):
                     if cand and cand in tracks:
                         tr = tracks[cand]
-                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M:
+                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= self.strafe_range_m:
                             tid = cand
                             break
                 if tid is None:
                     hcands = [
                         (tr.get("range_m", 99999.0), cid)
                         for cid, tr in tracks.items()
-                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M
+                        if not tr.get("lost") and tr.get("hostile") and (tr.get("range_m") or 99999.0) <= self.strafe_range_m
                     ]
                     if hcands:
                         hcands.sort()
@@ -404,12 +445,12 @@ class PdcBattery:
                     lead_pos = ballistic_lead_position(
                         motion.position, motion.velocity,
                         tuple(tr["position_m"]), tuple(tr.get("velocity_mps") or ZERO),
-                        PDC_TRACER_SPEED_MPS, gravity_sources=gravity_sources,
+                        self.tracer_speed_mps, gravity_sources=gravity_sources,
                     )
                     dir_body = normalize(rotate_inv(motion.q, sub(lead_pos, motion.position)), fallback=(1.0, 0.0, 0.0))
                 else:
                     dir_body = (1.0, 0.0, 0.0)
-                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body)] or op_turrets
+                in_arc_list = [t for t in op_turrets if self.in_arc(t, dir_body, arc_cos_limit=self.arc_cos_limit)] or op_turrets
                 if systems.pd_ammo < 2:
                     self.last_status = "out_of_ammo"
                 elif systems.pd_capacitor_mj < 1.2:
@@ -432,7 +473,7 @@ class PdcBattery:
                         shot_seq=policy.shots_fired, count=3,
                         kind="pdc_round" if tid is not None else "pdc_tracer",
                         ttl=45 if tid is not None else 16,
-                        damage=0.14 if tid is not None else 0.0,
+                        damage=self.strafe_damage if tid is not None else 0.0,
                         target_subsystem=(target_subsystem or "radiators") if tid is not None else None,
                         max_rad=0.008,
                         muzzle_offset_m=muzzle_offset_m,
@@ -455,14 +496,14 @@ class PdcBattery:
         if self.mode in ("INTERCEPT", "BOTH") and policy.policy in ("DEFEND_POINT", "ENGAGE_AUTHORIZED"):
             incoming = [
                 s for s in salvos
-                if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= PDC_INTERCEPT_RANGE_M
+                if s.get("active", True) and norm(sub(tuple(s["position_m"]), motion.position)) <= self.intercept_range_m
             ] + [
                 p for p in projectiles
                 if p.get("active", True)
                 and p.get("kind") == "rocket"
                 and p.get("owner_ship") != ship_id
                 and p.get("faction") != faction
-                and norm(sub(tuple(p["position_m"]), motion.position)) <= PDC_INTERCEPT_RANGE_M
+                and norm(sub(tuple(p["position_m"]), motion.position)) <= self.intercept_range_m
             ]
             incoming.sort(key=lambda s: (0 if str(s.get("id")) == self.priority_target_id else 1, norm(sub(tuple(s["position_m"]), motion.position))))
             if not incoming and not manual_req:
@@ -470,9 +511,9 @@ class PdcBattery:
             for idx_inc, threat in enumerate(incoming):
                 rel_world = sub(tuple(threat["position_m"]), motion.position)
                 dir_body = normalize(rotate_inv(motion.q, rel_world), fallback=(1.0, 0.0, 0.0))
-                free_in_arc = [t for t in op_turrets if t.mount_id not in busy_intercept and self.in_arc(t, dir_body)]
+                free_in_arc = [t for t in op_turrets if t.mount_id not in busy_intercept and self.in_arc(t, dir_body, arc_cos_limit=self.arc_cos_limit)]
                 if not free_in_arc:
-                    any_in_arc = any(self.in_arc(t, dir_body) for t in op_turrets)
+                    any_in_arc = any(self.in_arc(t, dir_body, arc_cos_limit=self.arc_cos_limit) for t in op_turrets)
                     if not any_in_arc and idx_inc == 0:
                         self.blind_arc_active = True
                         self.last_status = "blind_arc"
@@ -483,11 +524,11 @@ class PdcBattery:
                     continue
                 turret = min(free_in_arc, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
                 busy_intercept.add(turret.mount_id)
-                err_deg = self.slew_toward(turret, dir_body, dt)
-                prob = self.compute_intercept_prob(motion, threat, jammed=jammed)
+                err_deg = self.slew_toward(turret, dir_body, dt, slew_rate_deg_s=self.slew_rate_deg_s)
+                prob = self.compute_intercept_prob(motion, threat, jammed=jammed, intercept_range_m=self.intercept_range_m)
                 if idx_inc == 0:
                     self.last_intercept_prob = prob
-                if err_deg > PDC_FIRE_CONE_DEG:
+                if err_deg > self.fire_cone_deg:
                     turret.last_status = "SLEWING"
                     turret.last_target_id = threat["id"]
                     if idx_inc == 0:
@@ -543,13 +584,13 @@ class PdcBattery:
             pref = policy.target_id
             if pref and pref in tracks:
                 tr = tracks[pref]
-                if not tr.get("lost") and tr.get("hostile") and tr.get("lock_quality") == "LOCKED" and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M:
+                if not tr.get("lost") and tr.get("hostile") and tr.get("lock_quality") == "LOCKED" and (tr.get("range_m") or 99999.0) <= self.strafe_range_m:
                     tid = pref
             if tid is None:
                 cands = [
                     (tr.get("range_m", 99999.0), cid)
                     for cid, tr in tracks.items()
-                    if not tr.get("lost") and tr.get("hostile") and tr.get("lock_quality") == "LOCKED" and (tr.get("range_m") or 99999.0) <= PDC_STRAFE_RANGE_M
+                    if not tr.get("lost") and tr.get("hostile") and tr.get("lock_quality") == "LOCKED" and (tr.get("range_m") or 99999.0) <= self.strafe_range_m
                 ]
                 if cands:
                     cands.sort()
@@ -560,19 +601,19 @@ class PdcBattery:
                 t_pos = tuple(tr["position_m"])
                 t_vel = tuple(tr.get("velocity_mps") or ZERO)
                 lead_pos = ballistic_lead_position(
-                    motion.position, motion.velocity, t_pos, t_vel, PDC_TRACER_SPEED_MPS, gravity_sources=gravity_sources,
+                    motion.position, motion.velocity, t_pos, t_vel, self.tracer_speed_mps, gravity_sources=gravity_sources,
                 )
                 rel_lead = sub(lead_pos, motion.position)
                 dir_body = normalize(rotate_inv(motion.q, rel_lead), fallback=(1.0, 0.0, 0.0))
-                in_arc_list = [t for t in free_turrets if self.in_arc(t, dir_body)]
+                in_arc_list = [t for t in free_turrets if self.in_arc(t, dir_body, arc_cos_limit=self.arc_cos_limit)]
                 if not in_arc_list:
                     self.blind_arc_active = True
                     if self.last_status == "nominal":
                         self.last_status = "blind_arc"
                 else:
                     turret = min(in_arc_list, key=lambda t: angle_between_vectors(t.aim_body, dir_body))
-                    err_deg = self.slew_toward(turret, dir_body, dt)
-                    if err_deg > PDC_FIRE_CONE_DEG:
+                    err_deg = self.slew_toward(turret, dir_body, dt, slew_rate_deg_s=self.slew_rate_deg_s)
+                    if err_deg > self.fire_cone_deg:
                         turret.last_status = "SLEWING"
                         turret.last_target_id = tid
                     elif turret.cooldown_ticks == 0:
@@ -592,9 +633,9 @@ class PdcBattery:
                                 "owner_ship": ship_id,
                                 "faction": faction,
                                 "position_m": list(motion.position),
-                                "velocity_mps": list(add(motion.velocity, scale(shot_dir, PDC_TRACER_SPEED_MPS))),
+                                "velocity_mps": list(add(motion.velocity, scale(shot_dir, self.tracer_speed_mps))),
                                 "ttl": 45,
-                                "damage": 0.14,
+                                "damage": self.strafe_damage,
                                 "target_subsystem": target_subsystem or "radiators",
                                 "active": True,
                             })

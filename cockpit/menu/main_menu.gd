@@ -492,6 +492,9 @@ func _ready() -> void:
 	right_v.add_child(tools_r)
 	_drydock_btn = _mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull")
 	tools_r.add_child(_drydock_btn)
+	var creator_b := _mk_btn("CREATION SUITE", func() -> void: open_creation_suite(), "reactor")
+	creator_b.add_theme_color_override("font_color", Color("7ce8ff"))
+	tools_r.add_child(creator_b)
 	_reset_outfit_btn = _mk_btn("DEFAULT HULL", func() -> void:
 		_custom_outfit = false
 		_selected_loadout = "standard"
@@ -552,6 +555,9 @@ func _ready() -> void:
 		drydock.visible = false
 		if _main_content != null:
 			_main_content.visible = true
+	)
+	drydock.creator_requested.connect(func() -> void:
+		open_creation_suite()
 	)
 	add_child(drydock)
 
@@ -699,7 +705,8 @@ func _refresh_backdrop_ship() -> void:
 		_backdrop_ship_pivot.remove_child(ch)
 		ch.free()
 	var hid := _backdrop_hull_id()
-	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % hid, true)
+	var vis_key := ScaleRegistry.visual_model_for_hull(hid)
+	var ship := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % vis_key, true)
 	if ship != null:
 		AssetLoader.fit_node_to_length_m(ship, float(ScaleRegistry.hull_spec(hid).length_m), "z")
 		_backdrop_ship_pivot.add_child(ship)
@@ -765,16 +772,53 @@ func _mk_glass_panel(min_sz: Vector2, accent_key: String = "border_focus", alpha
 	return p
 
 
+func open_creation_suite(dry_run_only: bool = false) -> String:
+	var url := "http://127.0.0.1:8780/creator"
+	if _pu_last_online and _pu_url_edit != null:
+		var pu_base := _pu_url_edit.text.strip_edges().trim_suffix("/")
+		if not pu_base.is_empty():
+			url = pu_base + "/creator"
+			var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
+			if not tok.is_empty():
+				url += "#token=" + tok.uri_encode()
+			if not dry_run_only and DisplayServer.get_name() != "headless":
+				OS.shell_open(url)
+			if _status_lbl != null:
+				_status_lbl.text = "CREATION SUITE OPENED: %s" % url
+			return url
+	if not dry_run_only:
+		var repo_root := ProjectSettings.globalize_path("res://").path_join("..")
+		var py_boot := "import sys; sys.path.insert(0, %s); from flight_lab.creation_cli import main; raise SystemExit(main(['quickstart']))" % JSON.stringify(repo_root)
+		var out: Array = []
+		var code := OS.execute("python3", ["-c", py_boot], out, true)
+		if code == 0 and out.size() > 0:
+			var parsed: Variant = JSON.parse_string(str(out[0]).strip_edges())
+			if parsed is Dictionary and (parsed as Dictionary).has("creator_url"):
+				url = str((parsed as Dictionary)["creator_url"])
+		if DisplayServer.get_name() != "headless":
+			OS.shell_open(url)
+	if _status_lbl != null:
+		_status_lbl.text = "CREATION SUITE READY: %s" % url
+	return url
+
+
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 	if scenario_id == "tactical_lesson_01":
 		return "Tactical Lesson uses its assigned range vessel and instruments."
 	for drill in TACTICAL_DRILLS:
 		if drill[0] == scenario_id:
 			return "Operations drill uses its assigned ship and equipment."
-	if scenario_id == "rescue_01" and hull_id not in WINCH_HULLS:
-		return "Rescue requires tether winch (using mission default hull)"
-	if scenario_id in ["encounter_01", "orbital_skirmish_01"] and hull_id not in COMBAT_HULLS:
-		return "Encounter requires offensive/PD hardpoints (using mission default hull)"
+	if ScaleRegistry.FALLBACK_HULLS.has(hull_id):
+		if scenario_id == "rescue_01" and hull_id not in WINCH_HULLS:
+			return "Rescue requires tether winch (using mission default hull)"
+		if scenario_id in ["encounter_01", "orbital_skirmish_01"] and hull_id not in COMBAT_HULLS:
+			return "Encounter requires offensive/PD hardpoints (using mission default hull)"
+	elif ScaleRegistry.has_hull(hull_id):
+		var hp: Dictionary = ScaleRegistry.hull_spec(hull_id).get("hardpoints", {})
+		if scenario_id == "rescue_01" and int(hp.get("tether_winch", 0)) < 1:
+			return "Rescue requires tether winch (using mission default hull)"
+		if scenario_id in ["encounter_01", "orbital_skirmish_01"] and int(hp.get("pd_turrets", 0)) < 1 and int(hp.get("railguns", 0)) < 1:
+			return "Encounter requires offensive/PD hardpoints (using mission default hull)"
 	return ""
 
 

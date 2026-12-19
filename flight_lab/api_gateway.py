@@ -90,6 +90,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
                  "solo_mode", "tactical"),
     "summary": (
         "tick", "revision", "epoch", "fixture", "ship_id", "hull_id", "role_class",
+        "visual_model", "hull_geometry",
         "bridge_class", "bridge_shutter_closed", "cam_wall_mode", "optics_status",
         "loadout_id", "faction", "sector_id", "sector_title", "armed", "mode",
         "alert_condition", "finished", "outcome", "debrief", "dock_state", "berth_id",
@@ -240,6 +241,7 @@ PAGE_ROUTES = {
     "/command": "command.html",
     "/tactical": "tactical.html",
     "/studio": "studio.html",
+    "/creator": "creator.html",
 }
 
 
@@ -1507,6 +1509,35 @@ class ShipApiGateway:
             await self._send_json(writer, 200, payload)
             return
 
+        if path.startswith("/api/v2/creator/"):
+            from .creation.studio_server import dispatch_creator_api
+
+            data_in: dict[str, Any] = {}
+            if body:
+                try:
+                    parsed_in = json.loads(body.decode("utf-8"))
+                    if not isinstance(parsed_in, dict):
+                        await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"}, "Bad Request")
+                        return
+                    data_in = parsed_in
+                except Exception:
+                    await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"}, "Bad Request")
+                    return
+            is_loopback = self.bound_host in ("127.0.0.1", "::1", "localhost")
+            res = dispatch_creator_api(
+                method,
+                path,
+                data_in,
+                can_write=("admin" in token_rec.scopes),
+                on_spawn_pu_ship=None,
+                allow_playtest_launch=is_loopback,
+                admin_principal_id=token_rec.principal_id,
+            )
+            if res is not None:
+                code, payload = res
+                await self._send_json(writer, code, payload)
+                return
+
         # Admin pairing & token lifecycle
         if path == "/api/v1/pair/create" and method == "POST":
             if "admin" not in token_rec.scopes:
@@ -1528,7 +1559,7 @@ class ShipApiGateway:
                 await self._send_json(writer, 400, {"error": str(err)}, "Bad Request")
                 return
             host_hdr = headers.get("host") or f"{self.bound_host}:{self.bound_port}"
-            route = f"/{station}" if station in ("term", "engineering", "ops", "helm", "command", "tactical", "studio") else "/"
+            route = f"/{station}" if station in ("term", "engineering", "ops", "helm", "command", "tactical", "studio", "creator") else "/"
             ship_q = f"&ship={sorted(pin_rec.ships)[0]}" if "*" not in pin_rec.ships and pin_rec.ships else ""
             pair_url = f"http://{host_hdr}{route}?pin={pin_rec.pin}{ship_q}"
             await self._send_json(

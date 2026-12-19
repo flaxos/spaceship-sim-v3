@@ -1,0 +1,472 @@
+"""Unified non-destructive Content Overlay Registry for Creation Suite (CS-01..CS-08 · ADR-095).
+
+Stock repository manifests remain 100% read-only; custom hulls, engines, weapons, PDCs,
+loadouts, scenarios, campaigns, attributes, and star systems live in an isolated user overlay directory.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .shipyard_validator import (
+    STOCK_VISUAL_MODELS,
+    evaluate_shipyard_design,
+    propulsion_profile_from_dict,
+    validate_custom_engine_spec,
+)
+from .weapons_schema import (
+    STOCK_PDCS,
+    STOCK_WEAPONS,
+    stock_pdcs_copy,
+    stock_weapons_copy,
+    validate_identifier,
+    validate_pdc_spec,
+    validate_weapon_spec,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+STOCK_HULL_DIR = REPO_ROOT / "flight_lab" / "hulls" / "manifests"
+
+OVERLAY_CATEGORIES = (
+    "hulls",
+    "engines",
+    "weapons",
+    "pdcs",
+    "loadouts",
+    "scenarios",
+    "campaigns",
+    "attributes",
+    "catalogues",
+)
+
+
+def resolve_content_dir(explicit: str | Path | None = None) -> Path:
+    """Resolve active Creation Suite overlay directory (honoring SSV3_CONTENT_DIR for isolated tests)."""
+    if explicit is not None:
+        return Path(explicit).expanduser().resolve()
+    env_dir = os.environ.get("SSV3_CONTENT_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return (Path.home() / ".local" / "share" / "spaceship-sim-v3" / "content").resolve()
+
+
+class ContentRegistry:
+    """Hot-reloadable, non-destructive content overlay registry merging stock & user-authored manifests."""
+
+    def __init__(self, content_dir: str | Path | None = None) -> None:
+        self.content_dir: Path = resolve_content_dir(content_dir)
+        self._stock_hulls: dict[str, dict[str, Any]] = {}
+        self._custom_hulls: dict[str, dict[str, Any]] = {}
+        self._custom_engines: dict[str, dict[str, Any]] = {}
+        self._custom_weapons: dict[str, dict[str, Any]] = {}
+        self._custom_pdcs: dict[str, dict[str, Any]] = {}
+        self._custom_loadouts: dict[str, dict[str, Any]] = {}
+        self._quarantined: list[dict[str, str]] = []
+        self._last_dir_sig: str = ""
+        self.content_hash: str = ""
+        self.reload(force=True)
+
+    def _compute_dir_sig(self) -> str:
+        parts: list[str] = [str(self.content_dir)]
+        if self.content_dir.exists():
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls"):
+                cdir = self.content_dir / cat
+                if not cdir.is_dir():
+                    continue
+                for p in sorted(cdir.glob("*.json")):
+                    try:
+                        st = p.stat()
+                        parts.append(f"{cat}/{p.name}:{st.st_mtime_ns}:{st.st_size}")
+                    except OSError:
+                        continue
+        return "|".join(parts)
+
+    def refresh_if_changed(self) -> None:
+        cur_root = resolve_content_dir()
+        if cur_root != self.content_dir:
+            self.content_dir = cur_root
+            self.reload(force=True)
+            return
+        sig = self._compute_dir_sig()
+        if sig != self._last_dir_sig:
+            self.reload(force=True)
+
+    def reload(self, *, force: bool = False) -> None:
+        sig = self._compute_dir_sig()
+        if not force and sig == self._last_dir_sig:
+            return
+        self._last_dir_sig = sig
+        self._quarantined = []
+
+        # 1. Load immutable stock hulls
+        stock_hulls: dict[str, dict[str, Any]] = {}
+        for p in sorted(STOCK_HULL_DIR.glob("*.json")):
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw["is_stock"] = True
+            raw.setdefault("visual_model", p.stem)
+            stock_hulls[p.stem] = raw
+        self._stock_hulls = stock_hulls
+
+        # 2. Load custom engines, weapons, PDCs, loadouts BEFORE custom hulls (so hulls can link them!)
+        self._custom_engines = {}
+        self._custom_weapons = {}
+        self._custom_pdcs = {}
+        self._custom_loadouts = {}
+        self._custom_hulls = {}
+
+        if self.content_dir.exists():
+            self._load_category("engines", self._load_engine_file)
+            self._load_category("weapons", self._load_weapon_file)
+            self._load_category("pdcs", self._load_pdc_file)
+            self._load_category("loadouts", self._load_loadout_file)
+            self._load_category("hulls", self._load_hull_file)
+
+        digest_payload = json.dumps(
+            {
+                "engines": self._custom_engines,
+                "weapons": self._custom_weapons,
+                "pdcs": self._custom_pdcs,
+                "loadouts": self._custom_loadouts,
+                "hulls": self._custom_hulls,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        self.content_hash = hashlib.sha256(digest_payload).hexdigest()[:16]
+
+    def _load_category(self, cat: str, loader_fn) -> None:
+        cdir = self.content_dir / cat
+        if not cdir.is_dir():
+            return
+        for p in sorted(cdir.glob("*.json")):
+            if p.is_symlink():
+                self._quarantined.append({"category": cat, "file": p.name, "reason": "symlink_rejected"})
+                continue
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+                loader_fn(p, doc)
+            except Exception as exc:
+                self._quarantined.append({"category": cat, "file": p.name, "reason": str(exc)})
+
+    def _stock_engine_ids(self) -> set[str]:
+        from ..universe.propulsion import PROPULSION_PROFILES
+        return set(PROPULSION_PROFILES.keys())
+
+    def _stock_loadout_ids(self) -> set[str]:
+        from ..hulls.loadouts import LOADOUT_PRESETS
+        return set(LOADOUT_PRESETS.keys())
+
+    def _load_engine_file(self, p: Path, doc: dict[str, Any]) -> None:
+        validated = validate_custom_engine_spec(doc)
+        pid = validated["profile_id"]
+        if pid in self._stock_engine_ids():
+            raise ValueError(f"cannot_overwrite_stock_engine:{pid}")
+        validated["is_stock"] = False
+        self._custom_engines[pid] = validated
+
+    def _load_weapon_file(self, p: Path, doc: dict[str, Any]) -> None:
+        validated = validate_weapon_spec(doc)
+        wid = validated["weapon_id"]
+        if wid in STOCK_WEAPONS:
+            raise ValueError(f"cannot_overwrite_stock_weapon:{wid}")
+        validated["is_stock"] = False
+        self._custom_weapons[wid] = validated
+
+    def _load_pdc_file(self, p: Path, doc: dict[str, Any]) -> None:
+        validated = validate_pdc_spec(doc)
+        pid = validated["pdc_id"]
+        if pid in STOCK_PDCS:
+            raise ValueError(f"cannot_overwrite_stock_pdc:{pid}")
+        validated["is_stock"] = False
+        self._custom_pdcs[pid] = validated
+
+    def _load_loadout_file(self, p: Path, doc: dict[str, Any]) -> None:
+        validated = self.validate_custom_loadout(doc)
+        lid = validated["loadout_id"]
+        if lid in self._stock_loadout_ids():
+            raise ValueError(f"cannot_overwrite_stock_loadout:{lid}")
+        validated["is_stock"] = False
+        self._custom_loadouts[lid] = validated
+
+    def _load_hull_file(self, p: Path, doc: dict[str, Any]) -> None:
+        res = evaluate_shipyard_design(doc, registry=self)
+        resolved = res["resolved"]
+        hid = resolved["hull_id"]
+        if hid in self._stock_hulls or hid == "lab_ship":
+            raise ValueError(f"cannot_overwrite_stock_hull:{hid}")
+        resolved["is_stock"] = False
+        resolved["shipyard_metrics"] = res["metrics"]
+        self._custom_hulls[hid] = resolved
+
+    @staticmethod
+    def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValueError("loadout_must_be_object")
+        lid = validate_identifier(data.get("loadout_id"), "loadout_id")
+        title = str(data.get("title") or lid).strip()
+        if not title or len(title) > 96:
+            raise ValueError("invalid_loadout_title")
+        out: dict[str, Any] = {
+            "loadout_id": lid,
+            "title": title,
+            "dry_mass_delta_kg": round(max(-100.0, min(2500.0, float(data.get("dry_mass_delta_kg", 0.0)))), 2),
+            "inertia_scale": round(max(0.85, min(2.0, float(data.get("inertia_scale", 1.0)))), 3),
+            "main_fuel_cap_delta_kg": round(max(0.0, min(5000.0, float(data.get("main_fuel_cap_delta_kg", 0.0)))), 2),
+            "rcs_fuel_cap_delta_kg": round(max(0.0, min(500.0, float(data.get("rcs_fuel_cap_delta_kg", 0.0)))), 2),
+            "cargo_cap_delta_kg": round(max(0.0, min(5000.0, float(data.get("cargo_cap_delta_kg", 0.0)))), 2),
+            "railgun_ammo_cap_delta": max(0, min(64, int(data.get("railgun_ammo_cap_delta", 0)))),
+            "torpedo_ammo_cap_delta": max(0, min(24, int(data.get("torpedo_ammo_cap_delta", 0)))),
+            "torpedo_tubes_delta": max(0, min(6, int(data.get("torpedo_tubes_delta", 0)))),
+            "cm_racks_delta": max(0, min(32, int(data.get("cm_racks_delta", 0)))),
+            "avionics_mw_delta": round(max(0.0, min(5.0, float(data.get("avionics_mw_delta", 0.0)))), 3),
+        }
+        if data.get("requires_hardpoint") in ("railguns", "torpedo_tubes", "pd_turrets", "tether_winch"):
+            out["requires_hardpoint"] = str(data["requires_hardpoint"])
+            out["requires_min_count"] = max(1, min(4, int(data.get("requires_min_count", 1))))
+        if data.get("weapon_mount") in ("FIXED_FORWARD", "TRACKING_GIMBAL"):
+            out["weapon_mount"] = str(data["weapon_mount"])
+            out["weapon_gimbal_deg"] = 0.0 if out["weapon_mount"] == "FIXED_FORWARD" else max(0.5, min(25.0, float(data.get("weapon_gimbal_deg", 8.0))))
+        if data.get("ordnance_family") in ("rocket", "missile", "torpedo"):
+            out["ordnance_family"] = str(data["ordnance_family"])
+            out["ordnance_variant"] = str(data.get("ordnance_variant", "guided"))
+            out["ordnance_ammo_cap"] = max(1, min(48, int(data.get("ordnance_ammo_cap", 8))))
+        return out
+
+    # --- Lookups ---
+    def list_hull_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._stock_hulls.keys()) + sorted(self._custom_hulls.keys()))
+
+    def has_hull(self, hull_id: str) -> bool:
+        self.refresh_if_changed()
+        hid = str(hull_id or "").strip().lower()
+        return hid in self._stock_hulls or hid in self._custom_hulls
+
+    def get_hull(self, hull_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        hid = str(hull_id or "").strip().lower()
+        if hid in self._stock_hulls:
+            return copy.deepcopy(self._stock_hulls[hid])
+        if hid in self._custom_hulls:
+            return copy.deepcopy(self._custom_hulls[hid])
+        return None
+
+    def get_engine_dict(self, profile_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        from ..universe.propulsion import PROPULSION_PROFILES
+        pid = str(profile_id or "").strip().lower()
+        if pid in PROPULSION_PROFILES:
+            d = PROPULSION_PROFILES[pid].to_dict()
+            d["is_stock"] = True
+            return d
+        if pid in self._custom_engines:
+            return copy.deepcopy(self._custom_engines[pid])
+        return None
+
+    def get_custom_propulsion_profile(self, profile_id: str):
+        self.refresh_if_changed()
+        pid = str(profile_id or "").strip().lower()
+        doc = self._custom_engines.get(pid)
+        if doc is None:
+            return None
+        return propulsion_profile_from_dict(doc)
+
+    def list_custom_engine_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_engines.keys()))
+
+    def get_weapon(self, weapon_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        wid = str(weapon_id or "").strip().lower()
+        if wid in STOCK_WEAPONS:
+            return copy.deepcopy(STOCK_WEAPONS[wid])
+        if wid in self._custom_weapons:
+            return copy.deepcopy(self._custom_weapons[wid])
+        return None
+
+    def get_pdc(self, pdc_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        pid = str(pdc_id or "").strip().lower()
+        if pid in STOCK_PDCS:
+            return copy.deepcopy(STOCK_PDCS[pid])
+        if pid in self._custom_pdcs:
+            return copy.deepcopy(self._custom_pdcs[pid])
+        return None
+
+    def get_custom_loadout(self, loadout_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        lid = str(loadout_id or "").strip().lower()
+        if lid in self._custom_loadouts:
+            return copy.deepcopy(self._custom_loadouts[lid])
+        return None
+
+    def list_custom_loadout_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_loadouts.keys()))
+
+    def full_catalogue(self) -> dict[str, Any]:
+        """Assemble full Shipyard Studio catalogue (stock + custom) for /api/v2/creator/catalogue."""
+        self.refresh_if_changed()
+        from ..hulls.loadouts import LOADOUT_PRESETS
+        from ..universe.propulsion import PROPULSION_PROFILES
+
+        engines: dict[str, Any] = {}
+        for pid, prof in PROPULSION_PROFILES.items():
+            if prof.family == "RCS":
+                continue
+            d = prof.to_dict()
+            d["is_stock"] = True
+            engines[pid] = d
+        for pid, doc in self._custom_engines.items():
+            engines[pid] = copy.deepcopy(doc)
+
+        weapons = stock_weapons_copy()
+        for wid, doc in self._custom_weapons.items():
+            weapons[wid] = copy.deepcopy(doc)
+
+        pdcs = stock_pdcs_copy()
+        for pid, doc in self._custom_pdcs.items():
+            pdcs[pid] = copy.deepcopy(doc)
+
+        loadouts: dict[str, Any] = {}
+        for lid, ldoc in LOADOUT_PRESETS.items():
+            d = copy.deepcopy(ldoc)
+            d["loadout_id"] = lid
+            d["is_stock"] = True
+            loadouts[lid] = d
+        for lid, ldoc in self._custom_loadouts.items():
+            loadouts[lid] = copy.deepcopy(ldoc)
+
+        hulls: dict[str, Any] = {}
+        for hid, hdoc in self._stock_hulls.items():
+            d = copy.deepcopy(hdoc)
+            if "shipyard_metrics" not in d:
+                d["shipyard_metrics"] = evaluate_shipyard_design(d, registry=self)["metrics"]
+            hulls[hid] = d
+        for hid, hdoc in self._custom_hulls.items():
+            hulls[hid] = copy.deepcopy(hdoc)
+
+        return {
+            "ok": True,
+            "content_dir": str(self.content_dir),
+            "content_hash": self.content_hash,
+            "stock_visual_models": list(STOCK_VISUAL_MODELS),
+            "hulls": hulls,
+            "engines": engines,
+            "weapons": weapons,
+            "pdcs": pdcs,
+            "loadouts": loadouts,
+            "quarantined": list(self._quarantined),
+        }
+
+    # --- Mutations (Strictly Overlay-Only; Never Mutates Stock Files) ---
+    def save_item(self, category: str, data: dict[str, Any]) -> dict[str, Any]:
+        self.refresh_if_changed()
+        cat = str(category or "").strip().lower()
+        metrics: dict[str, Any] | None = None
+        warnings: list[str] = []
+
+        if cat in ("engine", "engines"):
+            cat_dir = "engines"
+            validated = validate_custom_engine_spec(data)
+            item_id = validated["profile_id"]
+            if item_id in self._stock_engine_ids():
+                raise ValueError(f"cannot_overwrite_stock_engine:{item_id}")
+        elif cat in ("weapon", "weapons"):
+            cat_dir = "weapons"
+            validated = validate_weapon_spec(data)
+            item_id = validated["weapon_id"]
+            if item_id in STOCK_WEAPONS:
+                raise ValueError(f"cannot_overwrite_stock_weapon:{item_id}")
+        elif cat in ("pdc", "pdcs"):
+            cat_dir = "pdcs"
+            validated = validate_pdc_spec(data)
+            item_id = validated["pdc_id"]
+            if item_id in STOCK_PDCS:
+                raise ValueError(f"cannot_overwrite_stock_pdc:{item_id}")
+        elif cat in ("loadout", "loadouts"):
+            cat_dir = "loadouts"
+            validated = self.validate_custom_loadout(data)
+            item_id = validated["loadout_id"]
+            if item_id in self._stock_loadout_ids():
+                raise ValueError(f"cannot_overwrite_stock_loadout:{item_id}")
+        elif cat in ("hull", "hulls"):
+            cat_dir = "hulls"
+            ev = evaluate_shipyard_design(data, registry=self)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["hull_id"]
+            if item_id in self._stock_hulls or item_id == "lab_ship":
+                raise ValueError(f"cannot_overwrite_stock_hull:{item_id}")
+        else:
+            raise ValueError(f"unsupported_category:{category}")
+
+        target_dir = self.content_dir / cat_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = target_dir / f"{item_id}.json"
+        tmp_path = target_dir / f".{item_id}.json.tmp"
+        tmp_path.write_text(json.dumps(validated, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+        tmp_path.replace(target_path)
+        self.reload(force=True)
+        return {
+            "ok": True,
+            "category": cat_dir,
+            "item_id": item_id,
+            "path": str(target_path),
+            "content_hash": self.content_hash,
+            "item": validated,
+            "metrics": metrics,
+            "warnings": warnings,
+        }
+
+    def delete_item(self, category: str, item_id: str) -> dict[str, Any]:
+        self.refresh_if_changed()
+        cat_map = {
+            "hull": "hulls", "hulls": "hulls",
+            "engine": "engines", "engines": "engines",
+            "weapon": "weapons", "weapons": "weapons",
+            "pdc": "pdcs", "pdcs": "pdcs",
+            "loadout": "loadouts", "loadouts": "loadouts",
+        }
+        cat_dir = cat_map.get(str(category or "").strip().lower())
+        if not cat_dir:
+            raise ValueError(f"unsupported_category:{category}")
+        clean_id = validate_identifier(item_id, "item_id")
+        if (
+            (cat_dir == "hulls" and (clean_id in self._stock_hulls or clean_id == "lab_ship"))
+            or (cat_dir == "engines" and clean_id in self._stock_engine_ids())
+            or (cat_dir == "weapons" and clean_id in STOCK_WEAPONS)
+            or (cat_dir == "pdcs" and clean_id in STOCK_PDCS)
+            or (cat_dir == "loadouts" and clean_id in self._stock_loadout_ids())
+        ):
+            raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
+        target_path = self.content_dir / cat_dir / f"{clean_id}.json"
+        if not target_path.exists():
+            raise KeyError(f"custom_item_not_found:{cat_dir}:{clean_id}")
+        target_path.unlink()
+        self.reload(force=True)
+        return {
+            "ok": True,
+            "category": cat_dir,
+            "deleted_id": clean_id,
+            "content_hash": self.content_hash,
+        }
+
+
+_DEFAULT_REGISTRY: ContentRegistry | None = None
+
+
+def get_content_registry(content_dir: str | Path | None = None) -> ContentRegistry:
+    global _DEFAULT_REGISTRY
+    if content_dir is not None:
+        return ContentRegistry(content_dir)
+    if _DEFAULT_REGISTRY is None:
+        _DEFAULT_REGISTRY = ContentRegistry()
+    else:
+        _DEFAULT_REGISTRY.refresh_if_changed()
+    return _DEFAULT_REGISTRY

@@ -83,6 +83,8 @@ var _hull_courier: Node3D
 var _hull_kestrel: Node3D
 var _hull_morrigan: Node3D
 var _hull_bastion: Node3D
+var _hull_custom: Node3D
+var _hull_custom_loaded_id := ""
 var _hull_dmg_mat: StandardMaterial3D
 var _hull_scorch_mat: StandardMaterial3D
 var _hull_glb_meshes: Array[MeshInstance3D] = []
@@ -446,6 +448,8 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 	if not pose.is_empty():
 		_last_pose_position = pose.position
 		var hid := str(snapshot.get("hull_id", "lab_courier"))
+		if snapshot.get("hull_geometry") is Dictionary and not ScaleRegistry.FALLBACK_HULLS.has(hid):
+			ScaleRegistry.register_dynamic_hull(hid, snapshot["hull_geometry"] as Dictionary, str(snapshot.get("visual_model", "corvette_escort")))
 		var hspec := ScaleRegistry.hull_spec(hid)
 		var bcls := BridgeRigFactory.bridge_class_for_snapshot(snapshot)
 		var shuttered := (bcls == "MEDIUM_DECK") and bool(snapshot.get("bridge_shutter_closed", false))
@@ -1073,6 +1077,8 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 			_stick_yoke.rotation = Vector3(-float(rate[1]) * 0.25, -float(rate[2]) * 0.22, -float(rate[0]) * 0.25)
 
 	var hid := str(snapshot.get("hull_id", "lab_courier"))
+	if snapshot.get("hull_geometry") is Dictionary and not ScaleRegistry.FALLBACK_HULLS.has(hid):
+		ScaleRegistry.register_dynamic_hull(hid, snapshot["hull_geometry"] as Dictionary, str(snapshot.get("visual_model", "corvette_escort")))
 	var hspec := ScaleRegistry.hull_spec(hid)
 	var h_len := float(hspec.length_m)
 	var h_beam := float(hspec.beam_m)
@@ -1114,22 +1120,36 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 			_rad_mat.emission = Color("b82c12").lerp(Color("ff8c42"), heat_t)
 			_rad_mat.emission_energy_multiplier = heat_t * 1.35
 
+	var is_custom_ship := (not hid.is_empty() and hid != "lab_ship" and not ScaleRegistry.FALLBACK_HULLS.has(hid) and ScaleRegistry.has_hull(hid))
+	if is_custom_ship and _hull_custom != null and _hull_custom_loaded_id != hid:
+		for ch in _hull_custom.get_children():
+			_hull_custom.remove_child(ch)
+			ch.free()
+		var vis_m := ScaleRegistry.visual_model_for_hull(hid)
+		var c_glb := _mount_glb_into(_hull_custom, "res://assets/models/%s.glb" % vis_m, [], true, _hull_scorch_mat)
+		if c_glb != null:
+			var f_c := AssetLoader.fit_node_to_length_m(c_glb, h_len, "z")
+			_hull_prow_top_y[hid] = AssetLoader.measure_node_aabb(c_glb).end.y * f_c
+		_hull_custom_loaded_id = hid
+	if _hull_custom != null:
+		_hull_custom.visible = is_custom_ship
 	if _hull_corvette != null:
-		_hull_corvette.visible = (hid == "corvette_escort")
+		_hull_corvette.visible = (not is_custom_ship and hid == "corvette_escort")
 	if _hull_tug != null:
-		_hull_tug.visible = (hid == "heavy_tug")
+		_hull_tug.visible = (not is_custom_ship and hid == "heavy_tug")
 	if _hull_kestrel != null:
-		_hull_kestrel.visible = (hid == "kestrel_recon")
+		_hull_kestrel.visible = (not is_custom_ship and hid == "kestrel_recon")
 	if _hull_morrigan != null:
-		_hull_morrigan.visible = (hid == "morrigan_patrol")
+		_hull_morrigan.visible = (not is_custom_ship and hid == "morrigan_patrol")
 	if _hull_bastion != null:
-		_hull_bastion.visible = (hid == "bastion_gunship")
+		_hull_bastion.visible = (not is_custom_ship and hid == "bastion_gunship")
 	if _hull_courier != null:
-		_hull_courier.visible = (hid not in ["corvette_escort", "heavy_tug", "kestrel_recon", "morrigan_patrol", "bastion_gunship"])
+		_hull_courier.visible = (not is_custom_ship and hid not in ["corvette_escort", "heavy_tug", "kestrel_recon", "morrigan_patrol", "bastion_gunship"])
+	var bcls_cur := str(snapshot.get("bridge_class", hspec.get("bridge_class", "MEDIUM_DECK")))
 	if _bridge_tug != null:
-		_bridge_tug.visible = (hid in ["heavy_tug", "bastion_gunship"])
+		_bridge_tug.visible = (hid in ["heavy_tug", "bastion_gunship"]) or (is_custom_ship and bcls_cur == "LARGE_CIC")
 	if _bridge_courier != null:
-		_bridge_courier.visible = (hid in ["lab_courier", "kestrel_recon"])
+		_bridge_courier.visible = (hid in ["lab_courier", "kestrel_recon"]) or (is_custom_ship and bcls_cur == "SMALL_CANOPY")
 	if _bridge_corvette != null:
 		_bridge_corvette.visible = not ((_bridge_tug != null and _bridge_tug.visible) or (_bridge_courier != null and _bridge_courier.visible))
 	if bridge_rig != null:
@@ -1339,6 +1359,8 @@ func _update_tether_beam(pose: Dictionary, snapshot: Dictionary) -> void:
 	if not (tp_arr is Array and tp_arr.size() == 3):
 		return
 	var hid := str(snapshot.get("hull_id", "lab_courier"))
+	if snapshot.get("hull_geometry") is Dictionary and not ScaleRegistry.FALLBACK_HULLS.has(hid):
+		ScaleRegistry.register_dynamic_hull(hid, snapshot["hull_geometry"] as Dictionary, str(snapshot.get("visual_model", "corvette_escort")))
 	var hspec := ScaleRegistry.hull_spec(hid)
 	var ori: Quaternion = pose.orientation
 	var ship_origin := (_ship_rig.position if (_ship_rig != null and _ship_rig.visible) else Vector3.ZERO)
@@ -1383,7 +1405,10 @@ func _model_res_for_track_key(model_key: String) -> String:
 				return "res://assets/models/salvage_pod.glb"
 			return "res://assets/models/wreck_hulk.glb"
 		"wreck_hulk": return "res://assets/models/wreck_hulk.glb"
-		_: return "res://assets/models/morrigan_patrol.glb"
+		_:
+			if ScaleRegistry.has_hull(model_key):
+				return "res://assets/models/%s.glb" % ScaleRegistry.visual_model_for_hull(model_key)
+			return "res://assets/models/morrigan_patrol.glb"
 
 
 func _ensure_track_model(idx: int, model_key: String) -> Node3D:
@@ -2330,6 +2355,10 @@ func _make_ship_and_contact() -> void:
 	if bastion_glb != null:
 		var f_b := AssetLoader.fit_node_to_length_m(bastion_glb, float(ScaleRegistry.hull_spec("bastion_gunship").length_m), "z")
 		_hull_prow_top_y["bastion_gunship"] = AssetLoader.measure_node_aabb(bastion_glb).end.y * f_b
+
+	_hull_custom = Node3D.new()
+	_hull_custom.visible = false
+	_ship_rig.add_child(_hull_custom)
 
 	# 4 articulated PDC rotary turrets driven by snapshot.pdc_turrets
 	for _i in range(4):

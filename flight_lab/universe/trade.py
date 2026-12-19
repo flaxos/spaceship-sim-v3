@@ -16,6 +16,8 @@ from .propulsion import (
     G0_MPS2,
     REFITTABLE_DRIVE_PROFILES,
     get_propulsion_profile,
+    is_refittable_drive_profile,
+    list_refittable_drive_profiles,
     starter_engineering_specs_for_drive,
 )
 from .scheduler import HybridPropagationScheduler
@@ -2005,11 +2007,11 @@ class PhysicalTradeEngine:
 
         if service == "refit_drive":
             target_drive = str(request.get("drive_profile") or request.get("profile_id") or "").strip()
-            if target_drive not in REFITTABLE_DRIVE_PROFILES:
+            if not is_refittable_drive_profile(target_drive):
                 return self._store_command_result(principal_id, cid_k, dig, {
                     "ok": False,
                     "reason": "unsupported_drive_profile",
-                    "allowed_drives": list(REFITTABLE_DRIVE_PROFILES),
+                    "allowed_drives": list(list_refittable_drive_profiles()),
                 })
             prev_drive = str(node.profile.profile_id)
             if prev_drive == target_drive:

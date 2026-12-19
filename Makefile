@@ -67,3 +67,16 @@ universe-wipe:
 
 universe-spawn:
 	$(PYTHON) -m flight_lab.universe_cli spawn-ship $(ARGS)
+
+.PHONY: creator creator-serve creator-stop creator-list
+creator:
+	$(PYTHON) -m flight_lab.creation_cli quickstart $(ARGS)
+
+creator-serve:
+	$(PYTHON) -m flight_lab.creation_cli serve $(ARGS)
+
+creator-stop:
+	$(PYTHON) -m flight_lab.creation_cli stop $(ARGS)
+
+creator-list:
+	$(PYTHON) -m flight_lab.creation_cli list $(ARGS)
