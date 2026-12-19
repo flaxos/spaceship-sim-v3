@@ -2,6 +2,8 @@
 
 **Now · [Persistent Universe](#persistent-universe) (`PU-00..PU-20` merged through `PR #50` @ `9c06bb3`), [Flight Dynamics & Navigation Audit Remediation](#flight-dynamics-burn-envelopes--navigation-clarity) (all P0–P2 `F1.1`–`F4.3` resolved & merged through `PRs #53–#57` @ `8b6eb59`, `ADR-097`), & [Built-In Creation Suite](#built-in-creation-suite-modding--director-tools-approved-post-pu-runway-cs-01cs-08)** — **`CS-01 · Content Overlay Registry & Shipyard Studio`** (`PR #51` @ `62c88de`), **`CS-02 · Visual Mission & Encounter Editor`** (`PR #52` @ `4b5ce61`), and **`CS-03 · Story, Radio Hail & Campaign Graph Editor`** (`69c11f1`) implemented & verified (`CS-04 · Boss-Mode Live Director` next on the approved runway), alongside ongoing Human UAT sign-off, physical Dual-VKB/mobile hardware checks, real wall-clock 7-day endurance, and independent Astra sign-off. Earlier [Ceres review items](#before-pu-08) were resolved in PR #37.
 
+**Next design runway** · [Living Sol, freight careers and native Creation Suite](#living-sol-freight-careers-and-native-creation-suite): bridge readability first, a freight economy with real regional dependencies, a staged moon catalogue and orbital-motion rollout, then native Godot authoring parity after the web suite stabilises.
+
 **CIC baseline** · Phase 20 through Sprint 90 merged in [PR #25](https://github.com/flaxos/spaceship-sim-v3/pull/25) at `f334f4a`. The sprint table and [evidence ledger](TEST_EVIDENCE.md) track the earlier work.
 
 **Historical baseline through Sprint 68** · The verification below applies to the recorded builds. [Guided Shakedown](SPRINT_69_GUIDED_SHAKEDOWN.md) begins the subsequent follow-ups.
@@ -221,6 +223,17 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 | **CS-06 · Star System Builder** | Celestial Catalogue & Orbital Sandbox Editor | Author custom star systems, planets, moons, Lagrange/orbiting stations, named docking berths, and regional trade corridors with real-time Hill-sphere stability, refuelling-chain reachability, and interplanetary Δv feasibility checks | `ephemeris.py`, `astrodynamics.py`, `planner.py`, 2D interactive Sol map |
 | **CS-07 · 3D Kitbash, Sockets & FX Tweaker** | Hardpoint Gizmo, Bridge Layout & Audio/VFX Editor | Import or kitbash `.glb` hulls and interactively place `Socket_BridgeEye`, `Socket_DockCollar`, `Socket_DriveBell`, `Socket_TetherWinch`, `Socket_RailMuzzle`, and PDC turret arcs with automated `1:1` meter-scale & clearance checks; link per-ship custom MFD layouts (`/studio`), live drive-plume / tracer shader previews, and custom bridge alert/voice audio packs | `scale_registry`, `tools/assets_hd/`, `web_cockpit/studio.html`, `sound_engine.gd`, `combat_vfx.gd` |
 | **CS-08 · Proving Grounds, Replay & Packager** | Balance Arena, Machinima & `.ssv3pack` Mod Manager | Built-in **Proving Grounds** (`N`-seed automated ship-vs-ship Monte Carlo duels & live spectator outputting TTK, PDC intercept %, flip-burn margin & thermal runaway plots); keyframed spline cameras & clip capture in **Replay Director**; extended **HOTAS / Pit-Hardware / Theme Studio** (`pilot_input.gd`, `hw_panel_bridge.py`, `tokens.json`); and versioned, checksummed, data-only **`.ssv3pack` Content Packs** with automatic server-to-client sync and safe quarantine | `soak_benchmark.py`, `balance_benchmark.py`, `replay_theatre.gd`, `HotasWizard`, `package_release.py` |
+
+### Living Sol, freight careers and native Creation Suite
+
+**Roadmap scope · planned, not implemented.** Deepen the current Persistent Universe rather than replacing its physics, physical trade, NPC logistics or existing creator tools. The [design brief](docs/persistent/LIVING_SOL_AND_CREATOR_PARITY.md) defines regional dependencies, pricing and playtest gates. This does not reorder CS-03 through CS-08.
+
+| Order | Workstream | Player-facing finish line |
+|---|---|---|
+| Next | **Readable bridge and trade panels** | Larger defaults and persistent text scaling on Godot and web. Helm, CIC, Ops, Engineering, Command and freight panels make the next action readable without hiding essential flight cues. Verify native at 1280×760 and 1920×1080 and web on desktop and phone. |
+| Next | **Freight economy and career depth** | Build on PU-10 physical trade and PU-11 NPC logistics. Prove an existing Ceres route first; then offer ice and bulk cargo haulage, shortage runs, useful return loads and standing contracts. Price goods and jobs from local production, inventory, delivery cost and risk so tiers of value are explained, not arbitrary. |
+| Horizon | **Full Sol moon catalogue and orbital motion** | Add known named and provisional natural moons of all eight planets where applicable, versioned by source. Planets orbit Sol and moons orbit their parent planets on the shared clock; author ports selectively. Validate moving destinations, navigation and save/rejoin on a Saturn loop: Enceladus ice, Titan processing and a depot consuming the output. |
+| After web CS-01–CS-08 stabilise | **Native Godot Creation Suite parity** | Ship a native Godot workspace for the stable web features. Open, edit, validate, preview, test and package the same content in either client, with one Python registry and identical permission rules. |
 
 ## 3. Anti-regression invariants (closing V2 failure classes permanently)
 
