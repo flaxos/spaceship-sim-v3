@@ -50,7 +50,7 @@
     },
     "/api/v2/ships/{id}/state": {
       "get": {
-        "summary": "Scoped ship state including server-subtracted LOCAL 3D bridge_view (uniform 404 not_visible for unauthorized or unknown ID)"
+        "summary": "Scoped ship state including server-subtracted LOCAL 3D bridge_view (unified velocity_frame, real autopilot delivered thrust, full nav_guidance, FoW-preserving CLEAR/OCCLUDED/OUT_OF_RANGE contact visibility taxonomy & non-silent truncation flags; uniform 404 not_visible for unauthorized or unknown ID)"
       }
     },
     "/api/v2/ships/{id}/commands": {
@@ -75,12 +75,12 @@
     },
     "/api/v2/ships/{id}/plans": {
       "post": {
-        "summary": "Request strategic trajectory candidates (Keplerian/Lambert or Epstein Torch Brachistochrone Flip-and-Burn with accel_g, flip_epoch_ns, flip_point_m, has_coast, burn_profile)"
+        "summary": "Request strategic trajectory candidates (gravity-integrated RK4 Epstein Torch Brachistochrone or multi-body finite-burn Keplerian/Lambert with crew_g_band, max_crew_g, min_fuel_reserve_kg bound to candidate_hash, nominal_tof_s/max_window_s/eta_padding_s, and pre-dock berth occupancy / strict_berth checks)"
       }
     },
     "/api/v2/ships/{id}/plans/advance-to-milestone": {
       "post": {
-        "summary": "Deterministically advance the shared universe to NEXT_FLIP, SOI_ENTRY, or APPROACH_25KM (zero teleportation; 409 if any manual helm armed; halts early on encounters/hazards/hails/holds; resets clock to 1x)"
+        "summary": "Deterministically advance the shared universe to NEXT_FLIP, destination-only Laplace SOI_ENTRY, or APPROACH_25KM (zero teleportation; 409 if any manual helm armed; halts early on encounters/hazards/hails/holds; resets clock to 1x)"
       }
     },
     "/api/v2/plans/{id}/trajectory": {
@@ -90,7 +90,7 @@
     },
     "/api/v2/plans/{id}/approve": {
       "post": {
-        "summary": "Explicitly approve autonomous plan candidate hash & offline limits"
+        "summary": "Explicitly approve autonomous plan candidate hash & offline limits (enforces reserve/propellant feasibility, preserves plot-bound min_fuel_reserve_kg, requires confirm_high_g for HARD_BURN/EMERGENCY bands, and guards destination berth occupancy)"
       }
     },
     "/api/v2/plans/{id}/actions": {

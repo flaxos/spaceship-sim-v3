@@ -12,9 +12,9 @@
         "hello": { "summary": "Minimal unauthenticated capability handshake (zero fleet/ship/account leaks)" },
         "auth": { "summary": "First-message bearer authentication" },
         "subscribe": { "summary": "Subscribe to an authorized ship ID (uniform not_visible on denial)" },
-        "keyframe": { "summary": "Full frame-tagged state snapshot with decimal-string sim_time_ns, frame_revision, server-subtracted bridge_view, and active_plan.brachistochrone_telemetry (burn_phase, accel_g, flip_in_s, flip_passed)" },
+        "keyframe": { "summary": "Full frame-tagged state snapshot with decimal-string sim_time_ns, frame_revision, server-subtracted bridge_view (FoW-preserving CLEAR/OCCLUDED/OUT_OF_RANGE contacts, non-silent nearby_ships_truncated/out_of_range_truncated/wire_truncated flags, unified velocity_frame, real delivered thrust), and active_plan.brachistochrone_telemetry (burn_phase, accel_g, flip_in_s, flip_passed)" },
         "delta": { "summary": "Sparse field diff against base_revision" },
-        "event": { "summary": "Reliable ship/universe event stream including flip_burn_started, brachistochrone_capture_ready, milestone_advance_completed, and safety alerts" },
+        "event": { "summary": "Reliable ship/universe event stream including flip_burn_started, brachistochrone_capture_ready, milestone_advance_completed, crew_g_loc, docked_latched/plan_docked pre_dock_metrics, and safety alerts" },
         "command": { "summary": "Authenticated low-latency ship command (claim, release, arm, input, cut, undock, dock, assist, abort_assist, select_target) with disconnect safety latch" },
         "command_ack": { "summary": "Authoritative acceptance or denial outcome for a WebSocket ship command" },
         "subscription_revoked": { "summary": "Immediate push termination when crew grant or credential is revoked" }
