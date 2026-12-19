@@ -27,7 +27,14 @@ from .mission_editor import (
 )
 from .registry import ContentRegistry, REPO_ROOT, get_content_registry
 from .shipyard_validator import evaluate_shipyard_design, validate_custom_engine_spec
-from .weapons_schema import validate_pdc_spec, validate_weapon_spec
+from .story_linter import (
+    build_preset_campaign,
+    build_preset_story,
+    evaluate_campaign_design,
+    evaluate_narrative_design,
+    simulate_narrative_walkthrough,
+)
+from .weapons_schema import validate_identifier, validate_pdc_spec, validate_weapon_spec
 
 WEB_ROOT = REPO_ROOT / "web_cockpit"
 ICONS_DIR = REPO_ROOT / "cockpit" / "assets" / "icons"
@@ -69,6 +76,110 @@ def dispatch_creator_api(
         cat["valid_objectives"] = sorted(VALID_OBJECTIVES)
         cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
         return 200, cat
+
+    if method == "GET" and path.startswith("/api/v2/creator/story/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            narr_doc = build_preset_story(preset_kind, f"custom_{preset_kind}_01")
+            ev = evaluate_narrative_design(narr_doc, registry=reg)
+            return 200, {
+                "ok": True,
+                "narrative": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/story/validate":
+        narr_data = data.get("narrative") if isinstance(data.get("narrative"), dict) else data.get("data")
+        if not isinstance(narr_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "narrative_object_required"}
+        scen_ctx: dict[str, Any] | None = data.get("scenario") if isinstance(data.get("scenario"), dict) else None
+        if scen_ctx is None and data.get("scenario_id"):
+            scen_ctx = reg.get_scenario(str(data["scenario_id"]))
+        try:
+            ev = evaluate_narrative_design(
+                narr_data,
+                scenario_context=scen_ctx,
+                incoming_flags=data.get("incoming_flags") if isinstance(data.get("incoming_flags"), dict) else None,
+                registry=reg,
+            )
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "story",
+                "resolved": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "story", "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/story/simulate":
+        narr_data = data.get("narrative") if isinstance(data.get("narrative"), dict) else data.get("data")
+        if not isinstance(narr_data, dict):
+            return 400, {"ok": False, "error": "narrative_object_required"}
+        scen_ctx = data.get("scenario") if isinstance(data.get("scenario"), dict) else None
+        if scen_ctx is None and data.get("scenario_id"):
+            scen_ctx = reg.get_scenario(str(data["scenario_id"]))
+        try:
+            sim_out = simulate_narrative_walkthrough(
+                narr_data,
+                steps=data.get("steps") if isinstance(data.get("steps"), list) else (),
+                initial_iff=str(data.get("initial_iff") or "COALITION"),
+                iff_compromised=bool(data.get("iff_compromised", False)),
+                scenario_context=scen_ctx,
+            )
+            return 200, sim_out
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/campaigns/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            camp_doc = build_preset_campaign(preset_kind, f"custom_{preset_kind}_01")
+            ev = evaluate_campaign_design(camp_doc, registry=reg)
+            return 200, {
+                "ok": True,
+                "campaign": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/campaigns/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            camp_id = urllib.parse.unquote(parts[4]).strip().lower()
+            doc = reg.get_campaign(camp_id)
+            if doc is None:
+                return 404, {"ok": False, "error": f"unknown_campaign:{camp_id}"}
+            try:
+                ev = evaluate_campaign_design(doc, registry=reg)
+                return 200, {"ok": True, "campaign": doc, "metrics": ev["metrics"], "warnings": ev["warnings"]}
+            except Exception as exc:
+                return 200, {"ok": True, "campaign": doc, "metrics": None, "warnings": [str(exc)]}
+
+    if method == "POST" and path == "/api/v2/creator/campaigns/validate":
+        camp_data = data.get("campaign") if isinstance(data.get("campaign"), dict) else (
+            data.get("data") if isinstance(data.get("data"), dict) else data
+        )
+        if not isinstance(camp_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "campaign_object_required"}
+        try:
+            ev = evaluate_campaign_design(camp_data, registry=reg)
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "campaigns",
+                "resolved": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "campaigns", "error": str(exc)}
 
     if method == "GET" and path.startswith("/api/v2/creator/missions/preset/"):
         preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
@@ -334,6 +445,55 @@ def dispatch_creator_api(
             "scenario_id": scen,
             "hull_id": hid or None,
         }
+
+    if method == "POST" and path == "/api/v2/creator/story/attach-scenario":
+        narr_data = data.get("narrative")
+        if not isinstance(narr_data, dict):
+            return 400, {"ok": False, "error": "narrative_object_required"}
+        try:
+            target_sid = validate_identifier(data.get("target_scenario_id"), "target_scenario_id")
+            base_sid = str(data.get("base_scenario_id") or target_sid).strip().lower()
+            base_doc = reg.get_scenario(target_sid) or reg.get_scenario(base_sid)
+            if base_doc is None:
+                base_doc = build_preset_mission("combat_duel", target_sid)
+            merged = json.loads(json.dumps(base_doc))
+            merged.pop("is_stock", None)
+            merged["scenario_id"] = target_sid
+            if data.get("title"):
+                merged["title"] = str(data["title"]).strip()[:120]
+            narr_copy = json.loads(json.dumps(narr_data))
+            narr_copy["mission_id"] = target_sid
+            if narr_copy.get("briefing"):
+                merged["briefing"] = str(narr_copy["briefing"]).strip()
+            merged["narrative"] = narr_copy
+            saved = reg.save_item("scenarios", merged)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/campaigns/save":
+        camp_data = data.get("campaign") if isinstance(data.get("campaign"), dict) else (
+            data.get("data") if isinstance(data.get("data"), dict) else data
+        )
+        if not isinstance(camp_data, dict):
+            return 400, {"ok": False, "error": "campaign_object_required"}
+        try:
+            saved = reg.save_item("campaigns", camp_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/campaigns/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            camp_id = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = reg.delete_item("campaigns", camp_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
 
     return 404, {"ok": False, "error": "creator_route_not_found"}
 

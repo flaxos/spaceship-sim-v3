@@ -416,8 +416,9 @@ class TestCs02MissionEditor(unittest.TestCase):
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                             await browser.navigate(url)
                             await browser.wait(
+                                "Boolean(document.getElementById('missionMain')) && "
                                 "!document.getElementById('missionMain').classList.contains('hidden') && "
-                                "document.getElementById('msnMetricBytes').textContent.includes('B')",
+                                "(document.getElementById('msnMetricBytes')?.textContent || '').includes('B')",
                                 "CS-02 Mission Editor opened via #suite=cs02 and 10-tick wire metrics populated",
                                 timeout=14.0,
                             )

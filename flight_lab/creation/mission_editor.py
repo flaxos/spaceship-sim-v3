@@ -576,11 +576,11 @@ def evaluate_mission_design(
 
     narr = data.get("narrative")
     if isinstance(narr, dict):
-        for hail in narr.get("hails") or ():
-            choices = hail.get("choices") or ()
-            tmo = hail.get("timeout_ticks")
-            if len(choices) >= 1 and tmo is not None and int(tmo) < MIN_INTERACTIVE_HAIL_TICKS:
-                raise ValueError(f"audit_violation:hail_timeout_too_short:{hail.get('id')}={tmo}t<{MIN_INTERACTIVE_HAIL_TICKS}t")
+        from .story_linter import evaluate_narrative_design
+
+        narr_ev = evaluate_narrative_design(narr, scenario_context=data, registry=registry)
+        data["narrative"] = narr_ev["resolved"]
+        warnings.extend(narr_ev["warnings"])
 
     # 6. Deterministic 10-tick in-memory Simulation dry-run & 15,000 B Wire budget check
     raw_bytes = 0

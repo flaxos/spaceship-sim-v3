@@ -266,6 +266,49 @@
       "post": {
         "summary": "Local loopback 1-click launch (or 15-tick headless dry_run verification) of a custom or stock scenario in Godot 3D"
       }
+    },
+    "/api/v2/creator/story/preset/{kind}": {
+      "get": {
+        "summary": "Generate a starter NarrativeDirector hail & black-box graph preset (smuggler_inspection, distress_blackbox, multi_stage_parley)"
+      }
+    },
+    "/api/v2/creator/story/validate": {
+      "post": {
+        "summary": "Lint a NarrativeDirector hail DAG for cycles, unreachable flag gates, <1800-tick timers, IFF bluffs, and scenario contact/berth references"
+      }
+    },
+    "/api/v2/creator/story/simulate": {
+      "post": {
+        "summary": "Execute an interactive pure-Python Dialogue Walkthrough dry-run evaluating IFF bluff checks, faction reputation deltas, flags & unmet triggers"
+      }
+    },
+    "/api/v2/creator/story/attach-scenario": {
+      "post": {
+        "summary": "Attach a validated narrative hail graph onto a custom overlay scenario and certify 10-tick Simulation + <= 15,000 B Wire budget (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/campaigns/preset/{kind}": {
+      "get": {
+        "summary": "Generate a starter multi-mission branching campaign manifest (three_act_branching, coop_squadron_arc)"
+      }
+    },
+    "/api/v2/creator/campaigns/{campaign_id}": {
+      "get": {
+        "summary": "Load stock ('iron_in_the_dust') or custom overlay multi-mission campaign manifest with DAG metrics"
+      },
+      "delete": {
+        "summary": "Delete a custom overlay campaign while protecting stock 'iron_in_the_dust' (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/campaigns/validate": {
+      "post": {
+        "summary": "Lint a multi-mission campaign DAG for acyclicity, orphan nodes, scenario/hull existence, and cross-mission flag/black-box dead-ends"
+      }
+    },
+    "/api/v2/creator/campaigns/save": {
+      "post": {
+        "summary": "Atomically persist a DAG-certified custom branching campaign into content/campaigns/*.json (Admin-only on PU)"
+      }
     }
   }
 }
