@@ -9,6 +9,12 @@ from typing import Any
 from ..motion import ZERO, add, cross, dot, norm, normalize, scale, sub
 from .astrodynamics import light_delay_seconds, propagate_universal
 from .clock import NS_PER_SECOND
+from .crew_envelope import (
+    DEFAULT_CREW_G_BAND,
+    max_sustained_high_g_duration_s,
+    normalize_crew_g_band,
+    resolve_crew_g_cap,
+)
 from .ephemeris import CelestialCatalogue
 from .frames import SOL_ICRF, StateVector
 from .interplanetary import (
@@ -36,6 +42,8 @@ BRACHISTOCHRONE_PROFILE_SPECS: dict[str, tuple[float, float, str]] = {
 
 FLIP_SLEW_DURATION_S = 30.0
 PRE_BURN_ALIGN_S = 15.0
+ACCEL_HEADROOM_FRAC = 0.04   # Keep planned accel 4% below crew cap for mass/gravity smoothing
+BRAKING_RESERVE_FRAC = 0.14  # Reserve 14% acceleration headroom on braking leg strictly inside approved crew cap
 
 
 def _target_state_in_frame(
@@ -225,6 +233,9 @@ def plan_brachistochrone_candidates(
     min_fuel_reserve_kg: float = 30.0,
     max_tof_s: float | None = None,
     profiles: tuple[str, ...] = ("FAST", "BALANCED", "LOW_G"),
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
+    max_temp_k: float | None = None,
     plan_candidate_cls: Any = None,
     stage_cls: Any = None,
 ) -> dict[str, Any]:
@@ -234,6 +245,9 @@ def plan_brachistochrone_candidates(
         return {"ok": False, "reason": "INVALID_ARRIVAL_MODE", "detail": f"unsupported_arrival_mode:{arr_mode}"}
     if node.fidelity == "DESTROYED" or node.engineering.destroyed:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "ship_destroyed"}
+    norm_band = normalize_crew_g_band(crew_g_band)
+    if norm_band is None:
+        return {"ok": False, "reason": "INVALID_CREW_ENVELOPE", "detail": f"unsupported_crew_g_band:{crew_g_band}"}
 
     st_dest = None
     if dest_station_id is not None and str(dest_station_id).strip():
@@ -311,35 +325,35 @@ def plan_brachistochrone_candidates(
     candidates: list[Any] = []
     failure_reasons: list[str] = []
 
-    for pname in profiles:
-        spec = BRACHISTOCHRONE_PROFILE_SPECS.get(pname)
-        if spec is None:
-            continue
-        req_g, prof_max_tof_s, _lbl = spec
-        eff_max_tof = min(prof_max_tof_s, float(max_tof_s)) if (max_tof_s is not None and max_tof_s > 0.0) else prof_max_tof_s
-        a_nom = min(a_ship_max * 0.92, req_g * G0_MPS2)
-        if a_nom <= 1e-4:
-            failure_reasons.append(f"{pname}:INSUFFICIENT_RESOURCES")
-            continue
-        actual_g = a_nom / G0_MPS2
+    area_eff = node.engineering.radiator_area_m2 if node.engineering.radiator_deployed else node.engineering.radiator_area_m2 * 0.08
+    rad_k = max(1e-18, 2.0 * node.engineering.radiator_emissivity * 5.670374419e-8 * area_eff)
+    t_lim_k = min(
+        float(max_temp_k) if (max_temp_k is not None and math.isfinite(float(max_temp_k)) and float(max_temp_k) > 300.0) else (node.engineering.t_trip_k - 30.0),
+        node.engineering.t_trip_k - 30.0,
+    )
+    q_max_steady_w = max(
+        0.0,
+        rad_k * max(0.0, (t_lim_k ** 4) - (max(0.0, node.engineering.t_ambient_k) ** 4)) - 0.15 * node.engineering.hotel_load_w,
+    )
+    q_at_fmax_w = node.profile.waste_heat_w(f_max)
+    f_therm_steady = (f_max * (q_max_steady_w / q_at_fmax_w)) if q_at_fmax_w > 1e-6 else f_max
+    eff_band_cap = resolve_crew_g_cap(crew_g_band=norm_band, max_crew_g=max_crew_g)
+    ship_frac = 0.98 if norm_band == "EMERGENCY" else 0.92
 
-        # Initial chord estimate at t_ign_ns
-        r_t0, v_t0 = _target_state_in_frame(
-            catalogue,
-            dest_station_id=st_id,
-            dest_berth_id=dest_berth_id,
-            dest_body_id=dst_body,
-            target_frame=transfer_frame,
-            epoch_ns=t_ign_ns,
-            staging_orbit_r_m=staging_orbit_r,
-            approach_dir_hint=sub(r0_f, dst_sol0 if lca_body == "sol" else ZERO),
-        )
-        d_init = max(100.0, norm(sub(r_t0, r0_f)))
-        t_est = max(60.0, 2.0 * math.sqrt(d_init / a_nom) + FLIP_SLEW_DURATION_S)
-
-        feasible = False
-        sol_data: dict[str, Any] = {}
-        fail_tag = "NO_FEASIBLE_ROUTE"
+    def _solve_profile_accel(
+        a_cap_try: float,
+        eff_max_tof: float,
+        r_t0_in: tuple[float, float, float],
+        d_init_in: float,
+        max_high_g_s: float | None,
+    ) -> tuple[bool, dict[str, Any], str]:
+        a_acc = max(1e-4, a_cap_try * (1.0 - ACCEL_HEADROOM_FRAC))
+        a_brk = max(1e-4, a_cap_try * (1.0 - BRAKING_RESERVE_FRAC))
+        a_harm = (2.0 * a_acc * a_brk) / max(1e-9, a_acc + a_brk)
+        t_est = max(60.0, 2.0 * math.sqrt(d_init_in / a_harm) + FLIP_SLEW_DURATION_S)
+        feasible_loc = False
+        sol_loc: dict[str, Any] = {}
+        fail_loc = "NO_FEASIBLE_ROUTE"
 
         # Fixed-point moving-target iteration (6 passes -> < 1 ms wall, exact moving intercept)
         for _it in range(6):
@@ -352,7 +366,7 @@ def plan_brachistochrone_candidates(
                 target_frame=transfer_frame,
                 epoch_ns=t_arr_try,
                 staging_orbit_r_m=staging_orbit_r,
-                approach_dir_hint=sub(r0_f, r_t0),
+                approach_dir_hint=sub(r0_f, r_t0_in),
             )
             v_avg = scale(add(v0_f, v_t), 0.5)
             dv_orb_vec = sub(v_t, v0_f)
@@ -365,50 +379,53 @@ def plan_brachistochrone_candidates(
             # For symmetric accel/brake with velocity change dv_orb:
             # |dv1| + |dv2| <= 2 * v_rel + dv_orb  (exact triangle bound)
             if dv_usable <= dv_orb + 20.0:
-                fail_tag = "INSUFFICIENT_RESOURCES"
-                feasible = False
+                fail_loc = "INSUFFICIENT_RESOURCES"
+                feasible_loc = False
                 break
             v_rel_fuel_cap = max(50.0, 0.49 * (dv_usable - dv_orb))
             v_rel_cap = min(v_rel_rel_cap, v_rel_fuel_cap)
+            if max_high_g_s is not None and math.isfinite(max_high_g_s):
+                v_rel_cap = min(v_rel_cap, max(50.0, a_brk * max_high_g_s * 0.88))
 
-            # Symmetric Brachistochrone relative peak speed vs capped trapezoidal cruise
-            # Exact identity with coast/flip t_c: s = v_rel * (t_b + t_c) with t_b = v_rel / a_nom
+            # Asymmetric-reserve Brachistochrone relative peak speed vs capped trapezoidal cruise
+            # Exact identity: s = v_rel^2 / a_harm + v_rel * (t_coast + t_flip)
             t_flip = FLIP_SLEW_DURATION_S if s_mag > 15_000.0 else 15.0
-            # Solve v_rel^2 / a_nom + t_flip * v_rel - s_mag = 0 for minimum-time symmetric case (zero extra coast)
-            disc = (t_flip * t_flip) + (4.0 * s_mag / a_nom)
-            v_rel_sym = 0.5 * a_nom * (-t_flip + math.sqrt(max(0.0, disc)))
+            disc = (t_flip * t_flip) + (4.0 * s_mag / a_harm)
+            v_rel_sym = 0.5 * a_harm * (-t_flip + math.sqrt(max(0.0, disc)))
             if v_rel_sym <= v_rel_cap:
                 v_rel = max(10.0, v_rel_sym)
-                t_b = max(10.0, v_rel / a_nom)
+                t_b1 = max(10.0, v_rel / a_acc)
+                t_b2 = max(10.0, v_rel / a_brk)
                 t_coast = 0.0
             else:
                 v_rel = v_rel_cap
-                t_b = max(10.0, v_rel / a_nom)
-                t_coast = max(0.0, (s_mag / max(1.0, v_rel)) - t_b - t_flip)
+                t_b1 = max(10.0, v_rel / a_acc)
+                t_b2 = max(10.0, v_rel / a_brk)
+                t_coast = max(0.0, ((s_mag - (v_rel * v_rel) / a_harm) / max(1.0, v_rel)) - t_flip)
 
-            t_new = 2.0 * t_b + t_coast + t_flip
+            t_new = t_b1 + t_b2 + t_coast + t_flip
             if t_new > eff_max_tof:
-                fail_tag = "INSUFFICIENT_RESOURCES"
-                feasible = False
+                fail_loc = "INSUFFICIENT_RESOURCES"
+                feasible_loc = False
                 break
 
             u_s = normalize(s_vec, fallback=normalize(sub(r_t, r0_f), fallback=(1.0, 0.0, 0.0)))
             v_mid = add(v_avg, scale(u_s, v_rel))
             if not check_non_relativistic(norm(v_mid)) or not check_non_relativistic(norm(v_t)):
-                fail_tag = "OUTSIDE_MODEL"
-                feasible = False
+                fail_loc = "OUTSIDE_MODEL"
+                feasible_loc = False
                 break
 
             dv1_vec = sub(v_mid, v0_f)
             dv2_vec = sub(v_t, v_mid)
             dv1 = norm(dv1_vec)
             dv2 = norm(dv2_vec)
-            # Actual finite burn durations matched to exact velocity legs
-            t_accel = max(10.0, dv1 / a_nom)
-            t_brake = max(10.0, dv2 / a_nom)
+            # Actual finite burn durations matched to exact velocity legs with explicit braking reserve
+            t_accel = max(10.0, dv1 / a_acc)
+            t_brake = max(10.0, dv2 / a_brk)
             t_new_exact = t_accel + t_coast + t_flip + t_brake
 
-            sol_data = {
+            sol_loc = {
                 "r_t": r_t,
                 "v_t": v_t,
                 "v_mid": v_mid,
@@ -423,11 +440,82 @@ def plan_brachistochrone_candidates(
                 "t_tot": t_new_exact,
                 "v_rel": v_rel,
             }
-            feasible = True
+            feasible_loc = True
             if abs(t_new_exact - t_est) <= max(1.0, 0.002 * t_est):
                 t_est = t_new_exact
                 break
             t_est = 0.65 * t_new_exact + 0.35 * t_est
+
+        return feasible_loc, sol_loc, fail_loc
+
+    for pname in profiles:
+        spec = BRACHISTOCHRONE_PROFILE_SPECS.get(pname)
+        if spec is None:
+            continue
+        req_g, prof_max_tof_s, _lbl = spec
+        eff_max_tof = min(prof_max_tof_s, float(max_tof_s)) if (max_tof_s is not None and max_tof_s > 0.0) else prof_max_tof_s
+        prof_target_g = eff_band_cap if (pname == "FAST" and norm_band != DEFAULT_CREW_G_BAND) else min(req_g, eff_band_cap)
+        a_nom = min(a_ship_max * ship_frac, prof_target_g * G0_MPS2)
+        if a_nom <= 1e-4:
+            failure_reasons.append(f"{pname}:INSUFFICIENT_RESOURCES")
+            continue
+        actual_g = a_nom / G0_MPS2
+        envelope_warnings: list[str] = []
+
+        # Initial chord estimate at t_ign_ns
+        r_t0, v_t0 = _target_state_in_frame(
+            catalogue,
+            dest_station_id=st_id,
+            dest_berth_id=dest_berth_id,
+            dest_body_id=dst_body,
+            target_frame=transfer_frame,
+            epoch_ns=t_ign_ns,
+            staging_orbit_r_m=staging_orbit_r,
+            approach_dir_hint=sub(r0_f, dst_sol0 if lca_body == "sol" else ZERO),
+        )
+        d_init = max(100.0, norm(sub(r_t0, r0_f)))
+
+        max_hg_s: float | None = None
+        if actual_g > node.engineering.max_safe_g + 1e-6:
+            max_hg_s = max_sustained_high_g_duration_s(actual_g, max_safe_g=node.engineering.max_safe_g, stress_budget=0.85)
+
+        feasible, sol_data, fail_tag = _solve_profile_accel(a_nom, eff_max_tof, r_t0, d_init, max_hg_s)
+
+        # Enforce sustained high-G duration budget: if burn legs still exceed crew G-LOC window, fall back cleanly to sustained comfort G
+        if max_hg_s is not None and (
+            (not feasible)
+            or max(float(sol_data.get("t_accel", 0.0)), float(sol_data.get("t_brake", 0.0))) > max_hg_s
+        ):
+            a_comfort = min(a_nom, max(0.05 * G0_MPS2, node.engineering.max_safe_g * G0_MPS2))
+            if a_comfort < a_nom - 1e-4:
+                a_nom = a_comfort
+                actual_g = a_nom / G0_MPS2
+                envelope_warnings.append("high_g_duration_capped_to_comfort")
+                feasible, sol_data, fail_tag = _solve_profile_accel(a_nom, eff_max_tof, r_t0, d_init, None)
+
+        # Thermal coupling: cap sustained burn acceleration if equilibrium heat exceeds thermal limit within the burn duration
+        if feasible and sol_data:
+            f_try = min(f_max, max(1.0, m0 * a_nom * (1.0 - ACCEL_HEADROOM_FRAC)))
+            q_try = node.profile.waste_heat_w(f_try) + 0.15 * node.engineering.hotel_load_w
+            t_eq_try = (max(0.0, node.engineering.t_ambient_k) ** 4 + q_try / rad_k) ** 0.25
+            if t_eq_try > t_lim_k and f_therm_steady < f_try - 1.0:
+                q_rad_avg = 0.5 * rad_k * ((t_lim_k ** 4) + (max(0.0, node.engineering.temp_k) ** 4))
+                net_q = max(1.0, q_try - q_rad_avg)
+                t_therm_safe_s = max(30.0, node.engineering.heat_capacity_j_k * max(0.0, t_lim_k - node.engineering.temp_k) / net_q)
+                if max(float(sol_data["t_accel"]), float(sol_data["t_brake"])) > t_therm_safe_s:
+                    a_therm = min(a_nom, max(0.05 * G0_MPS2, f_therm_steady / max(1.0, m0)))
+                    if a_therm < a_nom - 1e-4:
+                        a_nom = a_therm
+                        actual_g = a_nom / G0_MPS2
+                        envelope_warnings.append("thermal_envelope_capped")
+                        max_hg_2 = (
+                            max_sustained_high_g_duration_s(actual_g, max_safe_g=node.engineering.max_safe_g, stress_budget=0.85)
+                            if actual_g > node.engineering.max_safe_g + 1e-6
+                            else None
+                        )
+                        feasible, sol_data, fail_tag = _solve_profile_accel(a_nom, eff_max_tof, r_t0, d_init, max_hg_2)
+
+        a_plan = a_nom * (1.0 - BRAKING_RESERVE_FRAC)
 
         if not feasible or not sol_data:
             failure_reasons.append(f"{pname}:{fail_tag}")
@@ -462,8 +550,8 @@ def plan_brachistochrone_candidates(
         lca_radius = catalogue.bodies[lca_body].radius_m
         clear_off = _chord_clearance_offset(r0_f, r_t, v0_f, lca_radius) if src_body == dst_body else ZERO
 
-        # Compute exact stage epochs
-        f_burn = min(f_max, max(1.0, m0 * a_nom))
+        # Compute exact stage epochs (planned at a_plan with explicit 20% braking reserve inside actual_g cap)
+        f_burn = min(f_max, max(1.0, m0 * a_plan))
         t_s0 = t_dep_ns
         t_s1 = t_ign_ns
         t_s2 = t_s1 + int(round(t_accel * NS_PER_SECOND))
@@ -486,6 +574,8 @@ def plan_brachistochrone_candidates(
             "dest_berth_id": dest_berth_id,
             "arrival_mode": arr_mode,
             "accel_g": round(actual_g, 4),
+            "plan_accel_g": round(a_plan / G0_MPS2, 4),
+            "braking_reserve_frac": BRAKING_RESERVE_FRAC,
             "t_arr_ns": int(t_s_brake_end),
             "t_flip_start_ns": int(t_s_coast_end),
             "t_brake_start_ns": int(t_s_flip_end),
@@ -597,6 +687,8 @@ def plan_brachistochrone_candidates(
         elif arr_mode in ("RENDEZVOUS", "DOCK") and st_id is not None:
             rv_dur = 240.0 if src_body == dst_body else 28_800.0
             t_rv = t_cursor + int(round(rv_dur * NS_PER_SECOND))
+            m_arr_est = max(node.engineering.dry_mass_kg, m0 - est_fuel_kg)
+            f_rv_crew = min(f_max, max(1.0, m_arr_est * actual_g * G0_MPS2))
             stages.append(
                 stage_cls(
                     sequence=seq,
@@ -605,7 +697,7 @@ def plan_brachistochrone_candidates(
                     earliest_ns=t_cursor,
                     latest_ns=t_rv,
                     duration_s=rv_dur,
-                    thrust_n=f_max if src_body != dst_body else min(f_burn, 24_000.0),
+                    thrust_n=f_rv_crew if src_body != dst_body else min(f_rv_crew, 24_000.0),
                     direction_mode="TARGET_PORT",
                     target_station_id=st_id,
                     target_berth_id=dest_berth_id,
@@ -648,19 +740,19 @@ def plan_brachistochrone_candidates(
         )
 
         # Estimate steady-state radiator equilibrium temp for this thrust level
-        area_eff = node.engineering.radiator_area_m2 if node.engineering.radiator_deployed else node.engineering.radiator_area_m2 * 0.08
-        rad_k = max(1e-18, 2.0 * node.engineering.radiator_emissivity * 5.670374419e-8 * area_eff)
         q_w = node.profile.waste_heat_w(f_burn) + 0.15 * node.engineering.hotel_load_w
         t_eq = (max(0.0, node.engineering.t_ambient_k) ** 4 + q_w / rad_k) ** 0.25
         peak_temp_k = min(node.engineering.t_trip_k, max(node.engineering.temp_k, t_eq))
 
-        warnings_list: list[str] = []
+        warnings_list: list[str] = list(envelope_warnings)
         if has_coast:
             warnings_list.append("trapezoidal_cruise_coast_capped")
         if peak_temp_k >= node.engineering.t_warn_k - 20.0:
             warnings_list.append("high_thermal_load")
         if norm(clear_off) > 1.0:
             warnings_list.append("limb_clearance_curved_arc")
+        if norm_band != DEFAULT_CREW_G_BAND and actual_g > node.engineering.max_safe_g + 1e-6:
+            warnings_list.append(f"high_g_opt_in_required:{norm_band}")
 
         cand = plan_candidate_cls(
             plan_id=plan_id,
@@ -694,6 +786,8 @@ def plan_brachistochrone_candidates(
             has_coast=bool(has_coast),
             burn_profile=burn_profile,
             min_fuel_reserve_kg=float(min_fuel_reserve_kg),
+            crew_g_band=norm_band,
+            max_crew_g=round(actual_g, 4),
         )
         candidates.append(cand)
 

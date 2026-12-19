@@ -19,6 +19,13 @@ from .astrodynamics import (
     solve_lambert_multi_rev,
 )
 from .clock import NS_PER_SECOND
+from .crew_envelope import (
+    BALLISTIC_PROFILE_MAX_G,
+    DEFAULT_CREW_G_BAND,
+    G0_MPS2,
+    normalize_crew_g_band,
+    resolve_crew_g_cap,
+)
 from .engineering import STEFAN_BOLTZMANN
 from .ephemeris import CelestialCatalogue
 from .frames import SOL_ICRF, StateVector
@@ -293,9 +300,14 @@ def plan_interplanetary_transfer(
     profiles: tuple[str, ...] = ("FAST", "BALANCED", "FUEL_SAVER", "LOW_G", "LOW_SIG"),
     plan_candidate_cls: Any = None,
     stage_cls: Any = None,
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
 ) -> dict[str, Any]:
     """Solve cross-body, multi-rev, low-thrust & alternate-mode planetary/interplanetary transfer candidates."""
     t_wall_start = time.perf_counter()
+    band = normalize_crew_g_band(crew_g_band)
+    if band is None:
+        return {"ok": False, "reason": "INVALID_CREW_G_BAND", "detail": f"unsupported_crew_g_band:{crew_g_band}"}
     arr_mode = str(arrival_mode or "DOCK").upper()
     if arr_mode not in VALID_ARRIVAL_MODES:
         return {"ok": False, "reason": "INVALID_ARRIVAL_MODE", "detail": f"unsupported_arrival_mode:{arr_mode}"}
@@ -430,6 +442,8 @@ def plan_interplanetary_transfer(
             profiles=profiles,
             plan_candidate_cls=plan_candidate_cls,
             stage_cls=stage_cls,
+            crew_g_band=band,
+            max_crew_g=max_crew_g,
         )
 
     # Fast/Ballistic Lambert + Patched-Conic + Differential B-Plane Shooting for CHEMICAL / NTR / TORCH
@@ -679,7 +693,10 @@ def plan_interplanetary_transfer(
             break
         pick = _pick_for_profile(pname)
         thr_frac = profile_throttle.get(pname, 0.85)
-        f_burn = _thermal_safe_thrust(max(1.0, f_max * thr_frac), max(pick["dv1_est"], pick["dv2_est"]))
+        prof_g_cap = None if (pname == "FAST" and band != DEFAULT_CREW_G_BAND) else BALLISTIC_PROFILE_MAX_G.get(pname)
+        eff_crew_g = resolve_crew_g_cap(crew_g_band=band, max_crew_g=max_crew_g, profile_cap_g=prof_g_cap)
+        f_crew_lim = max(1.0, m0 * eff_crew_g * G0_MPS2)
+        f_burn = min(f_crew_lim, _thermal_safe_thrust(max(1.0, f_max * thr_frac), max(pick["dv1_est"], pick["dv2_est"])))
 
         t_dep_plan_ns = pick["t_dep_ns"]
         est_b1_s = max(1.0, propellant_required_kg(m0, pick["dv1_est"], node.profile.isp_s) / max(1e-9, f_burn / ve))
@@ -982,6 +999,8 @@ def plan_interplanetary_transfer(
             trajectory_samples=samples,
             warnings=warnings_list,
             min_fuel_reserve_kg=float(min_fuel_reserve_kg),
+            crew_g_band=band,
+            max_crew_g=round(eff_crew_g, 4),
         )
         candidates.append(cand)
 
@@ -1036,6 +1055,8 @@ def _plan_electric_interplanetary(
     profiles: tuple[str, ...],
     plan_candidate_cls: Any,
     stage_cls: Any,
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
 ) -> dict[str, Any]:
     """Build low-thrust electric spiral-escape -> Lambert-steered cruise -> spiral-capture plans (A17, §7.1)."""
     if f_max <= 1e-6:
@@ -1295,6 +1316,8 @@ def _plan_electric_interplanetary(
                 trajectory_samples=samples,
                 warnings=["continuous_low_thrust_spiral"],
                 min_fuel_reserve_kg=float(min_fuel_reserve_kg),
+                crew_g_band=crew_g_band,
+                max_crew_g=round(resolve_crew_g_cap(crew_g_band=crew_g_band, max_crew_g=max_crew_g), 4),
             )
         )
 

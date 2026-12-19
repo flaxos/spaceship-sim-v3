@@ -1,7 +1,7 @@
 # Spaceship Sim V3 · Flight Dynamics, Burn Envelopes & Navigation Clarity Audit (`3692872`)
 
 - **Audit baseline:** Clean `main` at `369287297a1ee1e3fafedc701f84976a08a2c252` (`3692872`)
-- **Remediation status:** **P0 (`F1.1`–`F1.5`) resolved and verified on `c6fdd8b`** (`tests/test_pu_clock_and_reserve_p0.py`, `38/38` clean-commit P0+baseline tests, `120/120` full PU suite, `26/26` Godot PU UI checks; see `TEST_EVIDENCE.md`). Baseline `3692872` diagnostic findings below are preserved verbatim for historical traceability; `P1`–`P2` (`F2.1`–`F4.3`) remain open.
+- **Remediation status:** **P0 (`F1.1`–`F1.5`) resolved on `c6fdd8b` (PR #53)** and **P1 Slice 1 (`F2.1`–`F2.3`, Crew Envelope & Burn Caps) resolved and verified on `a1c4ace`** (`tests/test_pu_crew_envelope_p1.py`, `58/58` clean-commit Python/Chrome/live-Godot suite, `26/26` headless Godot PU UI checks, `propulsion.py` untouched; see `TEST_EVIDENCE.md`). Baseline `3692872` diagnostic findings below are preserved verbatim for historical traceability; `F3.1`–`F4.3` remain open.
 - **Recovered diagnostic archive:** `~/Documents/Spaceship-V3-Astra-flight-audit-3692872.tar.gz` (`tests.log`, `stall.log`, `earth.log`, `local.log`, `extras.log`, `native.log`, `probe.log` + disposable probe scripts)
 - **Scope:** Audit & roadmap prioritization only — **no flight-code patches, no drive-spec rebalancing, no worktree changes, no real save edits, no merges/pushes.** Existing `arrival-review` and `cockpit-review` worktrees were left untouched.
 - **Document discipline:** **Observed results** (verified runs on `3692872`), **Accepted decisions** (existing ADRs), and **Proposed designs / regression checks** are explicitly separated below.

@@ -28,6 +28,7 @@ from ..motion import (
 )
 from .bridge_view import evaluate_port_corridor
 from .clock import NS_PER_SECOND
+from .crew_envelope import DEFAULT_CREW_G_BAND, G0_MPS2, resolve_crew_g_cap
 from .ephemeris import CelestialCatalogue
 from .propulsion import PROPULSION_PROFILES
 from .scheduler import HybridShipNode
@@ -191,6 +192,8 @@ def compute_pu_local_assist(
     berth_id: str | None = None,
     hold_q_wxyz: tuple[float, float, float, float] | None = None,
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
+    crew_g_band: str = DEFAULT_CREW_G_BAND,
+    max_crew_g: float | None = None,
 ) -> AssistCommand:
     """Compute physical 60 Hz actuator commands for a PU local bridge assist mode."""
     mode_u = str(mode or "MANUAL").upper()
@@ -211,6 +214,11 @@ def compute_pu_local_assist(
         thermal_derate=node.engineering.thermal_derate(),
     )
     a_main_max = max(1e-4, f_main_max / mass_kg)
+    eff_crew_g = resolve_crew_g_cap(crew_g_band=crew_g_band, max_crew_g=max_crew_g)
+    if bool(getattr(node.engineering, "g_loc_active", False)):
+        eff_crew_g = min(eff_crew_g, max(0.1, float(getattr(node.engineering, "max_safe_g", 1.0))) * 0.25)
+    a_crew_max = min(a_main_max, eff_crew_g * G0_MPS2)
+    thr_crew_cap = clamp(a_crew_max / a_main_max, 0.0, 1.0)
     has_rcs = float(node.engineering.rcs_fuel_kg) > 1e-6
     has_main = float(node.engineering.main_fuel_kg) > 1e-6 and not bool(node.engineering.thermal_tripped)
 
@@ -256,7 +264,8 @@ def compute_pu_local_assist(
         # Use main drive when relative speed exceeds 1.2 m/s and main fuel is available
         if v_mag > 1.2 and has_main:
             omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, retro_dir)
-            thr = clamp((v_mag / 1.5) / a_main_max, 0.08, 0.95) if err_deg <= 12.0 else 0.0
+            thr_max_kill = min(0.95, thr_crew_cap)
+            thr = clamp((v_mag / 1.5) / a_main_max, min(0.08, thr_max_kill), thr_max_kill) if err_deg <= 12.0 else 0.0
             return AssistCommand(
                 throttle=thr,
                 omega_body=omega_b,
@@ -325,17 +334,18 @@ def compute_pu_local_assist(
             wp_st = add(wp_st, scale(side_dir, 95.0))
         err_p = sub(wp_st, r_ship_st)
         err_d = norm(err_p)
-        a_brake = max(0.06, 0.30 * a_main_max)
+        a_brake = max(0.06, 0.30 * a_crew_max)
         v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.35, min(9.0, 0.35 * err_d + 0.35))
         v_des_st = add(v_port_st_lead, scale(normalize(err_p, fallback=lead_fwd), v_cap)) if err_d > 0.25 else v_port_st_lead
         dv_vec = sub(v_des_st, v_ship_st)
         dv_mag = norm(dv_vec)
         if dv_mag > 0.18:
-            a_cmd_mag = dv_mag / 1.1
+            a_cmd_mag = min(dv_mag / 1.1, a_crew_max)
             if a_cmd_mag > 0.90 * a_rcs_max:
                 burn_dir = scale(dv_vec, 1.0 / dv_mag)
                 omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, burn_dir)
-                thr = clamp(a_cmd_mag / a_main_max, 0.06, 0.90) if err_deg <= 14.0 else 0.0
+                thr_max_dock = min(0.90, thr_crew_cap)
+                thr = clamp(a_cmd_mag / a_main_max, min(0.06, thr_max_dock), thr_max_dock) if err_deg <= 14.0 else 0.0
                 return AssistCommand(
                     throttle=thr,
                     omega_body=omega_b,
