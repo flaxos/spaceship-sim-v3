@@ -18,7 +18,7 @@ from .nl_bridge import summarize_bridge_context, translate_intent, validate_tran
 from .operations import make_operation
 from .probes import export_probes, restore_probes, step_probes
 from .sandbox import LivingBeltSandbox
-from .scenarios import load_scenario
+from .scenarios import load_scenario, validate_manifest
 from .sensors import ship_emission
 from .shakedown import ShakedownDirector
 from .shipos import HELP_TEXT, build_plan_from_actions, format_status
@@ -46,8 +46,8 @@ class Simulation:
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
                  epoch=None, solo_mode=True, join_token=None, hull_id=None, loadout_id=None,
                  sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0,
-                 difficulty=None):
-        self.manifest = load_scenario(scenario_id)
+                 difficulty=None, manifest_data=None):
+        self.manifest = validate_manifest(deepcopy(manifest_data)) if manifest_data is not None else load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
         self.difficulty, self.balance = get_difficulty(difficulty if difficulty is not None else self.manifest.get("difficulty", "spacer"))
         self.seed = int(self.manifest["seed"] if seed is None else seed)

@@ -57,12 +57,21 @@ def _oriented_box_overlap(pos_a: list[float], hull_a: str | None, pos_b: list[fl
     )
 
 
-def audit_all(*, strict: bool = False) -> tuple[list[dict], list[str]]:
+def audit_all(*, strict: bool = False, include_custom: bool = False, only_scenario: str | None = None) -> tuple[list[dict], list[str]]:
     reports: list[dict] = []
     errors: list[str] = []
 
-    for path in sorted(MANIFEST_DIR.glob("*.json")):
-        sid = path.stem
+    scenario_ids = [p.stem for p in sorted(MANIFEST_DIR.glob("*.json"))]
+    if include_custom:
+        from flight_lab.creation.registry import get_content_registry
+
+        for csid in get_content_registry().list_custom_scenario_ids():
+            if csid not in scenario_ids:
+                scenario_ids.append(csid)
+    if only_scenario:
+        scenario_ids = [only_scenario]
+
+    for sid in scenario_ids:
         sc_errs: list[str] = []
         try:
             data = load_scenario(sid)
@@ -149,9 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit all Spaceship Sim V3 scenario manifests.")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero on any finding.")
     parser.add_argument("--json", action="store_true", help="Print JSON summary.")
+    parser.add_argument("--include-custom", action="store_true", help="Also audit Creation Suite user overlay scenarios.")
+    parser.add_argument("--scenario", default=None, help="Audit a single scenario ID (stock or custom).")
     args = parser.parse_args(argv)
 
-    reports, errors = audit_all(strict=args.strict)
+    reports, errors = audit_all(strict=args.strict, include_custom=args.include_custom, only_scenario=args.scenario)
     passed = sum(1 for r in reports if r["ok"])
     max_b = max((r.get("raw_bytes", 0) for r in reports), default=0)
 

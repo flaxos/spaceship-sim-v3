@@ -258,6 +258,9 @@ async function loadCatalogue() {
   $("spawnPuBtn").disabled = !catalogue.pu_spawn_available;
   $("playtestBtn").disabled = !catalogue.playtest_available;
   refreshSelectors();
+  if (window.__ssv3MissionEditor && typeof window.__ssv3MissionEditor.onCatalogueUpdated === "function") {
+    window.__ssv3MissionEditor.onCatalogueUpdated(catalogue);
+  }
   return true;
 }
 
@@ -799,13 +802,22 @@ function wireEvents() {
       const key = btn.dataset.suite;
       if (key === "cs01") {
         $("roadmapPreviewPanel").classList.add("hidden");
+        $("missionMain")?.classList.add("hidden");
         $("shipyardMain").classList.remove("hidden");
+      } else if (key === "cs02") {
+        $("roadmapPreviewPanel").classList.add("hidden");
+        $("shipyardMain").classList.add("hidden");
+        $("missionMain")?.classList.remove("hidden");
+        if (window.__ssv3MissionEditor && typeof window.__ssv3MissionEditor.onActivated === "function") {
+          window.__ssv3MissionEditor.onActivated();
+        }
       } else {
         const info = ROADMAP_MODULES[key];
         $("roadmapPreviewTitle").textContent = info.title;
         $("roadmapPreviewDesc").textContent = info.desc;
         $("roadmapPreviewPanel").classList.remove("hidden");
         $("shipyardMain").classList.add("hidden");
+        $("missionMain")?.classList.add("hidden");
       }
     });
   });
@@ -814,8 +826,8 @@ function wireEvents() {
     document.querySelector('.suite-tab[data-suite="cs01"]').click();
   });
 
-  // 4 Shipyard sub-tabs
-  document.querySelectorAll(".sub-tab").forEach((btn) => {
+  // 4 Shipyard sub-tabs (scoped strictly to #shipyardMain)
+  document.querySelectorAll("#shipyardMain .sub-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchSubTab(btn.dataset.tab));
   });
 
@@ -912,6 +924,16 @@ function wireEvents() {
     setToast(`Spawned '${res.data.ship_id}' (${res.data.hull_id} · ${res.data.drive_profile}) docked at ${res.data.station_id} (${res.data.berth_id})!`);
   });
 }
+
+window.__ssv3CreatorBridge = {
+  apiCall,
+  getCatalogue: () => catalogue,
+  reloadCatalogue: loadCatalogue,
+  openJsonModal: (obj) => {
+    $("jsonModalText").value = JSON.stringify(obj, null, 2);
+    $("jsonModal").showModal();
+  },
+};
 
 (async function init() {
   wireEvents();

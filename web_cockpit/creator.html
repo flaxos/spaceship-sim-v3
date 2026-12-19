@@ -314,6 +314,69 @@
       border: 1px solid var(--border-muted);
       padding: 8px;
     }
+    .field textarea {
+      inline-size: 100%;
+      max-inline-size: 100%;
+      padding: 6px 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--bg-void);
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+      resize: vertical;
+    }
+    .msn-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .msn-toolbar .btn {
+      padding: 5px 8px;
+      font-size: 10px;
+    }
+    .msn-arena-wrap {
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      padding: 6px;
+      margin-bottom: 12px;
+    }
+    .msn-arena-wrap canvas {
+      display: block;
+      inline-size: 100%;
+      block-size: auto;
+      max-inline-size: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+    .msn-brief-card {
+      padding: 10px 12px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      border-left: 3px solid var(--accent-teal);
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .msn-vc-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      padding: 6px 8px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      margin-bottom: 6px;
+    }
+    .msn-vc-row select,
+    .msn-vc-row input {
+      padding: 4px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: #070c17;
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+    }
   </style>
 </head>
 <body>
@@ -334,7 +397,7 @@
 
     <nav class="suite-tabs" aria-label="Creation Suite Modules">
       <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPYARD <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">CS-02</span></button>
+      <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">CS-03</span></button>
       <button type="button" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">CS-04</span></button>
       <button type="button" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">CS-05</span></button>
@@ -855,6 +918,382 @@
         <div id="customInventoryList" class="inventory-list"></div>
       </aside>
     </main>
+
+    <!-- CS-02: VISUAL MISSION & ENCOUNTER EDITOR -->
+    <main id="missionMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: 2D SPATIAL/ORBITAL ARENA CANVAS & 4 INSPECTOR SUB-TABS -->
+      <section class="panel accent-teal">
+        <div class="clone-bar">
+          <div class="field">
+            <label for="msnTemplateSelect">Stock or Custom Scenario Template</label>
+            <select id="msnTemplateSelect"></select>
+          </div>
+          <button id="msnCloneBtn" type="button" class="btn teal">LOAD / CLONE</button>
+          <button id="msnPresetDuelBtn" type="button" class="btn">DUEL</button>
+          <button id="msnPresetOrbitBtn" type="button" class="btn">ORBIT DOCK</button>
+          <button id="msnPresetRescueBtn" type="button" class="btn">TETHER TOW</button>
+          <button id="msnPreset2v2Btn" type="button" class="btn">2V2 FLEET</button>
+        </div>
+
+        <div class="msn-toolbar">
+          <button id="msnAddShipBtn" type="button" class="btn teal">+ ADD SHIP</button>
+          <button id="msnAddContactBtn" type="button" class="btn teal">+ ADD CONTACT</button>
+          <button id="msnAddGravBtn" type="button" class="btn amber">+ GRAVITY BODY</button>
+          <button id="msnSnapOrbitBtn" type="button" class="btn amber">SNAP SELECTED TO ORBIT</button>
+          <button id="msnAutoFixBtn" type="button" class="btn">AUTO-FIX OVERLAPS</button>
+          <button id="msnFitViewBtn" type="button" class="btn">FIT VIEW</button>
+          <button id="msnPlaneBtn" type="button" class="btn">PLANE: X-Y TOP</button>
+        </div>
+
+        <div class="msn-arena-wrap">
+          <canvas id="missionArenaCanvas" width="640" height="320"></canvas>
+        </div>
+
+        <div class="sub-tabs" role="tablist">
+          <button type="button" id="msnSubBtnMeta" class="sub-tab msn-sub-tab active" data-mtab="meta">1. BRIEFING &amp; RULES</button>
+          <button type="button" id="msnSubBtnShips" class="sub-tab msn-sub-tab" data-mtab="ships">2. SHIPS ROSTER</button>
+          <button type="button" id="msnSubBtnContacts" class="sub-tab msn-sub-tab" data-mtab="contacts">3. CONTACTS &amp; ORBITS</button>
+          <button type="button" id="msnSubBtnObjective" class="sub-tab msn-sub-tab" data-mtab="objective">4. OBJECTIVE &amp; WIN/LOSS</button>
+        </div>
+
+        <!-- SUB-TAB 1: BRIEFING & RULES -->
+        <div id="msnPaneMeta">
+          <div class="form-grid">
+            <div class="field">
+              <label for="msnId">Scenario ID (`a-z0-9_`)</label>
+              <input id="msnId" type="text" value="custom_belt_ambush_01">
+            </div>
+            <div class="field">
+              <label for="msnTitle">Mission Title</label>
+              <input id="msnTitle" type="text" value="Belt Intercept · Raider Patrol Duel">
+            </div>
+            <div class="field">
+              <label for="msnSeed">Deterministic Seed</label>
+              <input id="msnSeed" type="number" step="1" value="42">
+            </div>
+          </div>
+
+          <div class="seat-checks" style="margin-top:8px;">
+            <label><input type="checkbox" checked disabled> HELM</label>
+            <label><input type="checkbox" class="msn-seat-cb" value="engineering" checked> ENGINEERING</label>
+            <label><input type="checkbox" class="msn-seat-cb" value="ops" checked> OPS</label>
+            <label><input type="checkbox" class="msn-seat-cb" value="command" checked> COMMAND</label>
+            <label><input type="checkbox" class="msn-seat-cb" value="tactical"> TACTICAL</label>
+            <label><input id="msnContSave" type="checkbox" checked> CONTINUOUS SAVE</label>
+            <label><input id="msnUnlimRcs" type="checkbox"> UNLIMITED RCS</label>
+            <label><input id="msnCommsDelay" type="checkbox"> LIGHT-SPEED COMMS DELAY</label>
+          </div>
+
+          <div class="form-grid" style="margin-top:8px;">
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="msnBriefing">Player Briefing</label>
+              <textarea id="msnBriefing" rows="2"></textarea>
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="msnRoleHint">Crew Role Hint</label>
+              <input id="msnRoleHint" type="text">
+            </div>
+            <div class="field">
+              <label for="msnWinLines">Win Conditions (1 per line)</label>
+              <textarea id="msnWinLines" rows="3"></textarea>
+            </div>
+            <div class="field">
+              <label for="msnLossLines">Loss Conditions (1 per line)</label>
+              <textarea id="msnLossLines" rows="3"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 2: SHIPS ROSTER -->
+        <div id="msnPaneShips" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="msnShipSelect">Selected Ship in Roster</label>
+              <select id="msnShipSelect"></select>
+            </div>
+            <button id="msnRemoveShipBtn" type="button" class="btn danger">REMOVE SHIP</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="msnShipId">Ship Callsign ID</label>
+              <input id="msnShipId" type="text">
+            </div>
+            <div class="field">
+              <label for="msnShipFaction">Faction</label>
+              <select id="msnShipFaction">
+                <option value="alpha">alpha (Player / Friendly)</option>
+                <option value="bravo">bravo (Opposing Force)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="msnShipHull">Hull Class (Stock &amp; Custom)</label>
+              <select id="msnShipHull"></select>
+            </div>
+            <div class="field">
+              <label for="msnShipLoadout">Drydock Loadout (Stock &amp; Custom)</label>
+              <select id="msnShipLoadout"></select>
+            </div>
+            <div class="field">
+              <label for="msnShipX">Pos X (m)</label>
+              <input id="msnShipX" type="number" step="10" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipY">Pos Y (m)</label>
+              <input id="msnShipY" type="number" step="10" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipZ">Pos Z (m)</label>
+              <input id="msnShipZ" type="number" step="10" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipVx">Vel VX (m/s)</label>
+              <input id="msnShipVx" type="number" step="0.5" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipVy">Vel VY (m/s)</label>
+              <input id="msnShipVy" type="number" step="0.5" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipVz">Vel VZ (m/s)</label>
+              <input id="msnShipVz" type="number" step="0.5" value="0">
+            </div>
+            <div class="field">
+              <label for="msnShipDoctrine">AI Watch-Officer Doctrine</label>
+              <select id="msnShipDoctrine">
+                <option value="">HUMAN / MANUAL DEFAULT</option>
+                <option value="AGGRESSIVE">AGGRESSIVE (Auto-Engage)</option>
+                <option value="CONSERVATIVE">CONSERVATIVE (Point Defense)</option>
+                <option value="STEALTH">STEALTH (EMCON Passive)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 3: CONTACTS, BERTH & GRAVITY -->
+        <div id="msnPaneContacts" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="msnContactSelect">Selected Contact / Station</label>
+              <select id="msnContactSelect"></select>
+            </div>
+            <button id="msnMakeBerthBtn" type="button" class="btn amber">SET PRIMARY BERTH</button>
+            <button id="msnRemoveContactBtn" type="button" class="btn danger">REMOVE CONTACT</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="msnContactId">Contact ID</label>
+              <input id="msnContactId" type="text">
+            </div>
+            <div class="field">
+              <label for="msnContactKind">Contact Kind</label>
+              <select id="msnContactKind">
+                <option value="hostile">hostile</option>
+                <option value="ship">ship</option>
+                <option value="berth">berth (Station Collar)</option>
+                <option value="beacon">beacon (Nav Marker)</option>
+                <option value="salvage">salvage (Derelict / Pod)</option>
+                <option value="asteroid">asteroid (Occluder)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="msnContactAi">NPC AI Profile</label>
+              <select id="msnContactAi">
+                <option value="">(None / Passive Drift)</option>
+                <option value="raider_expanse">raider_expanse (Hostile Combat AI)</option>
+                <option value="escort_friendly">escort_friendly (Escort PD AI)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="msnContactEmission">Thermal Emission (kW factor)</label>
+              <input id="msnContactEmission" type="number" step="0.1" min="0" max="20" value="1.4">
+            </div>
+            <div class="field">
+              <label for="msnContactX">Pos X (m)</label>
+              <input id="msnContactX" type="number" step="10" value="2000">
+            </div>
+            <div class="field">
+              <label for="msnContactY">Pos Y (m)</label>
+              <input id="msnContactY" type="number" step="10" value="0">
+            </div>
+            <div class="field">
+              <label for="msnContactZ">Pos Z (m)</label>
+              <input id="msnContactZ" type="number" step="10" value="0">
+            </div>
+            <div class="field">
+              <label for="msnContactVx">Vel VX (m/s)</label>
+              <input id="msnContactVx" type="number" step="0.5" value="0">
+            </div>
+            <div class="field">
+              <label for="msnContactVy">Vel VY (m/s)</label>
+              <input id="msnContactVy" type="number" step="0.5" value="0">
+            </div>
+            <div class="field">
+              <label for="msnContactVz">Vel VZ (m/s)</label>
+              <input id="msnContactVz" type="number" step="0.5" value="0">
+            </div>
+          </div>
+          <div class="seat-checks">
+            <label><input id="msnContactHostile" type="checkbox"> HOSTILE TRACK</label>
+            <label><input id="msnContactGravBound" type="checkbox"> GRAVITY BOUND (KEPLERIAN)</label>
+            <label><input id="msnContactAnon" type="checkbox"> ANONYMOUS UNTIL TRACKED</label>
+          </div>
+
+          <div class="section-divider">LOCAL GRAVITY WELLS / PLANETOIDS</div>
+          <div class="clone-bar">
+            <div class="field">
+              <label for="msnGravSelect">Gravity Body</label>
+              <select id="msnGravSelect"></select>
+            </div>
+            <button id="msnRemoveGravBtn" type="button" class="btn danger">REMOVE BODY</button>
+          </div>
+          <div id="msnGravFields" class="form-grid">
+            <div class="field">
+              <label for="msnGravId">Body ID</label>
+              <input id="msnGravId" type="text" value="ceres_rock">
+            </div>
+            <div class="field">
+              <label for="msnGravMu">GM μ (m³/s²)</label>
+              <input id="msnGravMu" type="number" step="10000000" value="1600000000">
+            </div>
+            <div class="field">
+              <label for="msnGravRadius">Surface Radius (m)</label>
+              <input id="msnGravRadius" type="number" step="100" value="1500">
+            </div>
+            <div class="field">
+              <label for="msnGravSoi">SOI Radius (m)</label>
+              <input id="msnGravSoi" type="number" step="500" value="32000">
+            </div>
+            <div class="field">
+              <label for="msnGravX">Body Pos X (m)</label>
+              <input id="msnGravX" type="number" step="100" value="0">
+            </div>
+            <div class="field">
+              <label for="msnGravY">Body Pos Y (m)</label>
+              <input id="msnGravY" type="number" step="100" value="0">
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 4: OBJECTIVE & VICTORY RULES -->
+        <div id="msnPaneObjective" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label for="msnObjType">Scenario Objective Type</label>
+              <select id="msnObjType">
+                <option value="encounter_survive_or_neutralize">encounter_survive_or_neutralize</option>
+                <option value="beacon_dwell">beacon_dwell</option>
+                <option value="dock_or_abort">dock_or_abort</option>
+                <option value="rescue_hold">rescue_hold</option>
+                <option value="campaign_mission">campaign_mission (Multi-Rule)</option>
+                <option value="fleet_skirmish">fleet_skirmish (Opposing Factions)</option>
+                <option value="fleet_coop">fleet_coop (2+ Friendly Ships)</option>
+                <option value="sector_sandbox">sector_sandbox</option>
+              </select>
+            </div>
+            <div id="objHostileWrap" class="field">
+              <label for="msnObjHostile">Hostile Contact</label>
+              <select id="msnObjHostile"></select>
+            </div>
+            <div id="objSafeWrap" class="field">
+              <label for="msnObjSafe">Safe / Nav Contact</label>
+              <select id="msnObjSafe"></select>
+            </div>
+            <div id="objTargetWrap" class="field hidden">
+              <label for="msnObjTarget">Target Contact</label>
+              <select id="msnObjTarget"></select>
+            </div>
+            <div id="objBerthWrap" class="field hidden">
+              <label for="msnObjBerth">Docking Berth Contact</label>
+              <select id="msnObjBerth"></select>
+            </div>
+            <div id="objAbortWrap" class="field hidden">
+              <label for="msnObjAbort">Abort Beacon Contact</label>
+              <select id="msnObjAbort"></select>
+            </div>
+          </div>
+
+          <div id="campaignRulesWrap" class="hidden" style="margin-top:12px;">
+            <div class="section-divider">CAMPAIGN MULTI-CONDITION COMPOSER</div>
+            <div class="btn-row" style="margin-bottom:8px;">
+              <label style="font-family:var(--font-mono);font-size:11px;display:inline-flex;align-items:center;gap:6px;">
+                VICTORY MODE:
+                <select id="msnCampMode" style="padding:4px 6px;background:var(--bg-void);color:var(--ink);border:1px solid var(--border-muted);font-family:var(--font-mono);">
+                  <option value="all">ALL CONDITIONS REQUIRED</option>
+                  <option value="any">ANY CONDITION SUFFICES</option>
+                </select>
+              </label>
+              <button id="msnAddVcBtn" type="button" class="btn teal">+ ADD VICTORY RULE</button>
+            </div>
+            <div id="msnVcList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: 10-TICK SIMULATION AUDIT, WIRE BUDGET & 1-CLICK PLAYTEST -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">LIVE 10-TICK SIMULATION &amp; LINTER AUDIT</h2>
+          <span class="pill amber">CS-02</span>
+        </div>
+
+        <div id="msnCertBanner" class="cert-banner">CERTIFIED · 10-TICK DRY-RUN &amp; STRICT LINTER OK</div>
+        <ul id="msnCertWarnings" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">WIRE SNAPSHOT BUDGET</div>
+            <div id="msnMetricBytes" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">10-TICK SIM BOOT</div>
+            <div id="msnMetricBoot" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">MIN SPAWN CLEARANCE</div>
+            <div id="msnMetricClearance" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ARENA ENTITIES</div>
+            <div id="msnMetricCounts" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">OBJECTIVE TYPE</div>
+            <div id="msnMetricObj" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ARENA SPAN</div>
+            <div id="msnMetricSpan" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div class="section-divider">PLAYER MISSION BRIEFING CARD PREVIEW</div>
+        <div id="msnBriefPreview" class="msn-brief-card">Loading mission preview...</div>
+
+        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="saveMissionBtn" type="button" class="btn teal">SAVE MISSION TO OVERLAY</button>
+          <button id="deleteMissionBtn" type="button" class="btn danger">DELETE MISSION</button>
+          <button id="exportMissionJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+        </div>
+
+        <div class="section-divider">1-CLICK PLAYTEST IN GODOT 3D</div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="msnPlaytestHullSelect">Optional Hull Override</label>
+            <select id="msnPlaytestHullSelect"></select>
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button id="playtestMissionBtn" type="button" class="btn teal">LAUNCH MISSION IN GODOT</button>
+          </div>
+        </div>
+
+        <div id="msnStatusToast" class="status-toast">Ready — drag entities on the 2D arena canvas or clone any of the 50 stock missions.</div>
+
+        <div class="section-divider">CUSTOM MISSIONS OVERLAY (`SSV3_CONTENT_DIR/scenarios`)</div>
+        <div id="customMissionInventoryList" class="inventory-list"></div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -866,5 +1305,6 @@
   </dialog>
 
   <script type="module" src="/js/pages/creator_shipyard.js"></script>
+  <script type="module" src="/js/pages/creator_mission.js"></script>
 </body>
 </html>
