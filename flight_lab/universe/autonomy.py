@@ -223,6 +223,7 @@ class AutonomyController:
     ) -> dict[str, Any]:
         if node is not None:
             node.thrust_controller = None
+            node.last_delivered_thrust_n = 0.0
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
             now_ns = int(node.epoch_ns)
@@ -635,6 +636,7 @@ class AutonomyController:
         had_ctrl = bool(node is not None and node.thrust_controller is not None)
         if node is not None:
             node.thrust_controller = None
+            node.last_delivered_thrust_n = 0.0
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
         mp = self.active_plan_for_ship(ship_id)
@@ -821,6 +823,7 @@ class AutonomyController:
                 mp.status = "COMPLETED"
                 mp.progress.phase = "COMPLETED"
                 node.thrust_controller = None
+                node.last_delivered_thrust_n = 0.0
                 emitted.append(self._emit(ship_id, node.epoch_ns, "plan_completed", {"plan_id": mp.candidate.plan_id}))
                 self._persist_plan(mp)
                 continue
@@ -841,6 +844,7 @@ class AutonomyController:
                     mp.progress.phase = "HOLDING"
                     mp.progress.suspended_reason = "thermal_limit_reached"
                     node.thrust_controller = None
+                    node.last_delivered_thrust_n = 0.0
                     emitted.append(self._emit(ship_id, node.epoch_ns, "plan_held_thermal_limit", {"plan_id": mp.candidate.plan_id}))
                     self._persist_plan(mp)
                     continue
@@ -1011,6 +1015,7 @@ class AutonomyController:
                     mp.progress.phase = "HOLDING"
                     mp.progress.suspended_reason = "rendezvous_timeout"
                     node.thrust_controller = None
+                    node.last_delivered_thrust_n = 0.0
                     emitted.append(self._emit(ship_id, node.epoch_ns, "plan_held_rendezvous_timeout", {"plan_id": mp.candidate.plan_id}))
                     mp.history.append({"epoch_ns": str(node.epoch_ns), "event": "rendezvous_timeout"})
                     self._persist_plan(mp)
@@ -1578,6 +1583,7 @@ class AutonomyController:
         mp.progress.phase = "HOLDING"
         mp.progress.suspended_reason = "reserve_limit_reached"
         node.thrust_controller = None
+        node.last_delivered_thrust_n = 0.0
         if node.fidelity == "POWERED":
             node.fidelity = "ACTIVE"
         events.append(self._emit(node.ship_id, t_ns, "plan_held_reserve_limit", {
@@ -1734,6 +1740,7 @@ class AutonomyController:
         node.q_wxyz = q_target if frac >= 0.999 else _slerp_quat(node.q_wxyz, q_target, frac)
         node.epoch_ns = t_nxt
         node.fidelity = "ACTIVE"
+        node.last_delivered_thrust_n = 0.0
         if count_stage_elapsed:
             mp.progress.stage_elapsed_s += dt_s
         mp.progress.last_epoch_ns = t_nxt
@@ -1761,6 +1768,7 @@ class AutonomyController:
             mp.progress.phase = "HOLDING"
             mp.progress.suspended_reason = "thermal_limit_reached"
             node.thrust_controller = None
+            node.last_delivered_thrust_n = 0.0
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
             events.append(self._emit(node.ship_id, t_nxt, "plan_held_thermal_limit", {"temp_k": node.engineering.temp_k}))
@@ -1770,6 +1778,7 @@ class AutonomyController:
             mp.progress.phase = "HOLDING"
             mp.progress.suspended_reason = "crew_g_limit_reached"
             node.thrust_controller = None
+            node.last_delivered_thrust_n = 0.0
             if node.fidelity == "POWERED":
                 node.fidelity = "ACTIVE"
             events.append(self._emit(node.ship_id, t_nxt, "plan_held_crew_g_limit", {
@@ -1926,6 +1935,7 @@ class AutonomyController:
             node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
+            node.last_delivered_thrust_n = float(f_eff)
             ev_rep = self.scheduler.maybe_reparent_node(node)
             if ev_rep is not None:
                 events.append(ev_rep)
@@ -2256,6 +2266,7 @@ class AutonomyController:
             node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
+            node.last_delivered_thrust_n = float(f_eff)
             ev_rep = self.scheduler.maybe_reparent_node(node)
             if ev_rep is not None:
                 events.append(ev_rep)
@@ -2452,6 +2463,7 @@ class AutonomyController:
             node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED"
+            node.last_delivered_thrust_n = float(f_eff)
 
             # Atomic progress accounting coupled directly to this step!
             mp.progress.stage_elapsed_s += dt_s
@@ -2618,6 +2630,7 @@ class AutonomyController:
                 node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED" if f_eff > 0.0 else "ACTIVE"
+            node.last_delivered_thrust_n = float(f_eff)
             mp.progress.stage_elapsed_s += dt_s
             mp.progress.last_epoch_ns = t_nxt
             mp.progress.delivered_impulse_n_s += eng_out.delivered_impulse_n_s
@@ -2968,7 +2981,7 @@ class AutonomyController:
                     StateVector(node.frame_id, t_cur, node.position_m, node.velocity_mps),
                     f"BCI:{tgt_b}",
                 )
-                if norm(sv_chk.position_m) <= 1.25 * r_nav:
+                if norm(sv_chk.position_m) <= 0.96 * r_nav:
                     rep = self.scheduler.reparent_node(node, tgt_b, reason="dynamic_capture_reparent")
                     if rep:
                         events.append(self._emit(node.ship_id, t_cur, "primary_body_changed", rep))
@@ -3100,6 +3113,7 @@ class AutonomyController:
             node.q_wxyz = _direction_to_quat(u_dir)
             node.epoch_ns = t_nxt
             node.fidelity = "POWERED"
+            node.last_delivered_thrust_n = float(f_eff)
             mp.progress.stage_elapsed_s += dt_s
             mp.progress.last_epoch_ns = t_nxt
             mp.progress.delivered_impulse_n_s += eng_out.delivered_impulse_n_s
@@ -3217,9 +3231,28 @@ class AutonomyController:
                             elif mp.progress.stage_elapsed_s >= stage.duration_s - 3600.0 and stage.duration_s < 30.0 * 86_400.0:
                                 stage.duration_s = min(30.0 * 86_400.0, stage.duration_s + 86_400.0)
                         continue
-                self.scheduler.reparent_node(node, dst_body, reason="rendezvous_frame_switch")
-                stage.params["hop_state"] = "capture_moon"
-                continue
+                sv_dst_chk_rv = self.catalogue.frames.transform(
+                    StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps),
+                    f"BCI:{dst_body}",
+                )
+                r_nav_dst_rv = effective_navigation_radius_m(self.catalogue, dst_body)
+                if norm(sv_dst_chk_rv.position_m) <= 1.05 * r_nav_dst_rv:
+                    rep_rv = self.scheduler.reparent_node(node, dst_body, reason="rendezvous_frame_switch")
+                    if rep_rv:
+                        events.append(self._emit(node.ship_id, node.epoch_ns, "primary_body_changed", rep_rv))
+                    stage.params["hop_state"] = "capture_moon"
+                    continue
+                mp.status = "HOLDING"
+                mp.progress.phase = "HOLDING"
+                mp.progress.suspended_reason = "outside_destination_soi"
+                node.last_delivered_thrust_n = 0.0
+                events.append(self._emit(node.ship_id, node.epoch_ns, "plan_held_outside_soi", {
+                    "plan_id": mp.candidate.plan_id,
+                    "target_body_id": dst_body,
+                    "distance_m": round(norm(sv_dst_chk_rv.position_m), 2),
+                    "navigation_radius_m": round(r_nav_dst_rv, 2),
+                }))
+                break
 
             if hop == "capture_moon":
                 r_orb_tgt = float(

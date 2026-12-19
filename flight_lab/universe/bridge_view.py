@@ -13,6 +13,7 @@ from ..motion import (
     ZERO,
     angle_between_vectors,
     attitude_euler_deg,
+    clamp,
     dot,
     norm,
     normalize,
@@ -22,6 +23,7 @@ from ..motion import (
     sub,
 )
 from .auth import AuthService
+from .crew_envelope import AUTONOMY_SLEW_RATE_RAD_S, G0_MPS2
 from .ephemeris import CelestialCatalogue, StationSpec
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
@@ -30,6 +32,50 @@ MAX_LOCAL_STATIONS = 6
 MAX_NEARBY_SHIPS = 8
 MAX_NEARBY_SHIP_RANGE_M = 100_000.0
 LOCAL_REF_SPEED_THRESHOLD_M = 50_000.0
+ROTATING_BERTH_FRAME_RANGE_M = 40.0
+NAV_GUIDANCE_MIN_SPEED_MPS = 0.25
+RETRO_LOCK_TOL_DEG = 8.0
+
+
+def resolve_reference_velocity_frame(
+    *,
+    ship_pos: tuple[float, float, float],
+    docked: bool = False,
+    target_kind: str | None = None,
+    target_pos: tuple[float, float, float] | None = None,
+    target_vel: tuple[float, float, float] | None = None,
+    station_pos: tuple[float, float, float] | None = None,
+    station_vel: tuple[float, float, float] | None = None,
+    berth_pos: tuple[float, float, float] | None = None,
+    berth_vel: tuple[float, float, float] | None = None,
+) -> tuple[str, tuple[float, float, float], tuple[float, float, float]]:
+    """Single source of truth for HUD & local-assist velocity reference frames (F3.1).
+
+    Returns `(velocity_frame, ref_vel_for_hud, true_target_vel)`:
+      - `TARGET_SHIP`: selected ship within 50 km (`ref_vel = target_vel`).
+      - `ROTATING_BERTH`: docked or within 40 m collar zone of the port (`ref_vel = berth_vel`).
+      - `STATION_ORBIT`: station-center within 50 km outside collar zone (`ref_vel = station_vel`).
+      - `BODY_ORBIT`: beyond 50 km (or no local reference) -> `ref_vel = ZERO` (`BCI:<body_id>`),
+        while `true_target_vel` still carries the target's true inertial velocity for accurate closing rate!
+    """
+    if target_kind == "ship" and target_pos is not None and target_vel is not None:
+        dist_m = norm(sub(target_pos, ship_pos))
+        if dist_m <= LOCAL_REF_SPEED_THRESHOLD_M:
+            return "TARGET_SHIP", tuple(target_vel), tuple(target_vel)
+        return "BODY_ORBIT", ZERO, tuple(target_vel)
+
+    if target_kind == "station" and station_pos is not None and station_vel is not None:
+        st_dist_m = norm(sub(station_pos, ship_pos))
+        b_pos = berth_pos if berth_pos is not None else station_pos
+        b_vel = berth_vel if berth_vel is not None else station_vel
+        berth_dist_m = norm(sub(b_pos, ship_pos))
+        if docked or berth_dist_m <= ROTATING_BERTH_FRAME_RANGE_M:
+            return "ROTATING_BERTH", tuple(b_vel), tuple(b_vel)
+        if st_dist_m <= LOCAL_REF_SPEED_THRESHOLD_M:
+            return "STATION_ORBIT", tuple(station_vel), tuple(station_vel)
+        return "BODY_ORBIT", ZERO, tuple(station_vel)
+
+    return "BODY_ORBIT", ZERO, ZERO
 
 
 def _r3(v: tuple[float, float, float], ndigits: int = 3) -> list[float]:
@@ -235,9 +281,15 @@ def build_bridge_view(
     )
     ref_station_dict: dict[str, Any] | None = None
     ref_vel_for_hud = ZERO
+    target_vel_true = ZERO
+    velocity_frame = "BODY_ORBIT"
     ref_rel_pos = ZERO
     ref_target_id = body.body_id if body is not None else "ceres"
     dock_metrics: dict[str, Any] = {}
+    ref_st_pos: tuple[float, float, float] | None = None
+    ref_st_vel: tuple[float, float, float] | None = None
+    ref_berth_pos: tuple[float, float, float] | None = None
+    ref_berth_vel: tuple[float, float, float] | None = None
 
     if ref_st is not None and ref_berth_id is not None:
         dock_metrics, ps, st_sv = evaluate_port_corridor(node, catalogue, ref_st.station_id, ref_berth_id, now_ns)
@@ -250,8 +302,10 @@ def build_bridge_view(
         st_range_m = norm(st_rel_pos)
         ref_rel_pos = berth_rel_pos
         ref_target_id = ref_st.station_id
-        if st_range_m <= LOCAL_REF_SPEED_THRESHOLD_M or node.fidelity == "DOCKED":
-            ref_vel_for_hud = ps.velocity_mps
+        ref_st_pos = st_sv.position_m
+        ref_st_vel = st_sv.velocity_mps
+        ref_berth_pos = ps.position_m
+        ref_berth_vel = ps.velocity_mps
         ref_station_dict = {
             "station_id": ref_st.station_id,
             "name": ref_st.name,
@@ -327,14 +381,35 @@ def build_bridge_view(
     if sel_ship_node is not None:
         ref_rel_pos = sub(sel_ship_node.position_m, ship_pos)
         ref_target_id = str(sel_ship_node.ship_id)
-        if norm(ref_rel_pos) <= LOCAL_REF_SPEED_THRESHOLD_M:
-            ref_vel_for_hud = sel_ship_node.velocity_mps
+        velocity_frame, ref_vel_for_hud, target_vel_true = resolve_reference_velocity_frame(
+            ship_pos=ship_pos,
+            docked=(node.fidelity == "DOCKED"),
+            target_kind="ship",
+            target_pos=sel_ship_node.position_m,
+            target_vel=sel_ship_node.velocity_mps,
+        )
+    elif ref_station_dict is not None and ref_st_pos is not None and ref_st_vel is not None:
+        velocity_frame, ref_vel_for_hud, target_vel_true = resolve_reference_velocity_frame(
+            ship_pos=ship_pos,
+            docked=(node.fidelity == "DOCKED"),
+            target_kind="station",
+            station_pos=ref_st_pos,
+            station_vel=ref_st_vel,
+            berth_pos=ref_berth_pos,
+            berth_vel=ref_berth_vel,
+        )
+    else:
+        velocity_frame, ref_vel_for_hud, target_vel_true = "BODY_ORBIT", ZERO, ZERO
+
     rel_vel_hud = sub(ship_vel, ref_vel_for_hud)
     speed_mps = norm(rel_vel_hud)
     orbital_speed_mps = norm(ship_vel)
+    target_rel_vel = sub(ship_vel, target_vel_true)
+    target_rel_speed_mps = norm(target_rel_vel)
     has_local_ref = sel_ship_node is not None or ref_station_dict is not None
     range_m = norm(ref_rel_pos) if has_local_ref else (norm(ship_pos) if body is not None else 0.0)
-    closing_mps = (dot(ref_rel_pos, rel_vel_hud) / range_m) if (has_local_ref and range_m > 1e-6) else 0.0
+    # True closing rate against the target's actual velocity at ALL ranges (never drops station velocity > 50 km!)
+    closing_mps = (dot(ref_rel_pos, target_rel_vel) / range_m) if (has_local_ref and range_m > 1e-6) else 0.0
 
     f_max = node.profile.max_available_thrust_n(
         available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
@@ -342,20 +417,87 @@ def build_bridge_view(
         thermal_derate=node.engineering.thermal_derate(),
     )
     a_max = max(0.01, f_max / max(1.0, node.engineering.total_mass_kg))
-    delivered = float(getattr(actor, "delivered", 0.0)) if actor is not None else 0.0
-    if node.fidelity == "POWERED" and delivered <= 0.0 and active_plan is not None:
-        delivered = 0.75
-    delivered_n = delivered * f_max
-    accel_g = delivered_n / max(1.0, node.engineering.total_mass_kg) / 9.80665
+    actor_delivered = float(getattr(actor, "delivered", 0.0)) if actor is not None else 0.0
+    if actor_delivered > 1e-9:
+        delivered = clamp(actor_delivered, 0.0, 1.0)
+        delivered_n = delivered * f_max
+    elif node.fidelity == "POWERED":
+        real_ap_n = max(0.0, float(getattr(node, "last_delivered_thrust_n", 0.0)))
+        delivered_n = min(f_max, real_ap_n)
+        delivered = clamp(delivered_n / max(1.0, f_max), 0.0, 1.0)
+    else:
+        delivered = 0.0
+        delivered_n = 0.0
+    accel_g = delivered_n / max(1.0, node.engineering.total_mass_kg) / G0_MPS2
     rcs_n = list(getattr(actor, "rcs_force", (0.0, 0.0, 0.0))) if actor is not None else [0.0, 0.0, 0.0]
 
     ship_fwd = rotate(ship_q, (1.0, 0.0, 0.0))
-    retro_locked = False
-    if speed_mps > 0.25:
+    if speed_mps >= NAV_GUIDANCE_MIN_SPEED_MPS:
         v_hat = normalize(rel_vel_hud, fallback=(1.0, 0.0, 0.0))
-        retro_locked = dot(ship_fwd, (-v_hat[0], -v_hat[1], -v_hat[2])) >= math.cos(math.radians(8.0))
-    brake_time_s = speed_mps / a_max if speed_mps > 0.05 else 0.0
-    stop_dist_m = 0.5 * speed_mps * brake_time_s
+        cos_pro = clamp(dot(ship_fwd, v_hat), -1.0, 1.0)
+        prograde_err_deg = math.degrees(math.acos(cos_pro))
+        retro_err_deg = 180.0 - prograde_err_deg
+        flying_aft = (speed_mps >= 0.5) and (prograde_err_deg >= 120.0)
+        retro_locked = retro_err_deg <= RETRO_LOCK_TOL_DEG
+    else:
+        prograde_err_deg = 0.0
+        retro_err_deg = 180.0
+        flying_aft = False
+        retro_locked = False
+
+    brake_capable = (
+        f_max > 1e-3
+        and float(node.engineering.main_fuel_kg) > 1e-6
+        and not bool(node.engineering.thermal_tripped)
+    )
+    # Crew-envelope braking authority for HUD stopping guidance (honors default 1.0G comfort on high-G torches)
+    a_brake_auth = min(a_max, max(0.1, float(getattr(node.engineering, "max_safe_g", 1.0))) * G0_MPS2) if brake_capable else 0.0
+    t_flip_s = (math.radians(retro_err_deg) / AUTONOMY_SLEW_RATE_RAD_S) if speed_mps >= NAV_GUIDANCE_MIN_SPEED_MPS else 0.0
+    v_brake = closing_mps if closing_mps > NAV_GUIDANCE_MIN_SPEED_MPS else speed_mps
+    if brake_capable and a_brake_auth > 1e-4:
+        d_brake_burn_m = (v_brake * v_brake) / (2.0 * a_brake_auth) if v_brake > 0.05 else 0.0
+        d_flip_lead_m = max(0.0, closing_mps) * t_flip_s
+        d_stop_m = d_brake_burn_m + d_flip_lead_m
+        brake_time_s = (v_brake / a_brake_auth) + t_flip_s if v_brake > 0.05 else 0.0
+        if flying_aft and delivered >= 0.02:
+            decel_live = a_max * delivered * max(0.0, math.cos(math.radians(retro_err_deg)))
+            t_stop_live_s = (v_brake / decel_live) if decel_live > 0.05 else brake_time_s
+        else:
+            t_stop_live_s = brake_time_s
+        brake_margin_m = range_m - d_stop_m
+        t_to_flip_s = max(0.0, brake_margin_m / closing_mps) if (closing_mps > 0.5 and node.fidelity != "DOCKED") else None
+        if closing_mps > 0.5 and node.fidelity != "DOCKED":
+            avail_dist = max(1.0, range_m - 25.0 - d_flip_lead_m)
+            v_eff = speed_mps if (speed_mps > v_brake + 1.5) else v_brake
+            recommended_brake_throttle = clamp((v_eff * v_eff) / (2.0 * a_max * avail_dist), 0.0, 1.0)
+        else:
+            recommended_brake_throttle = 0.0
+    else:
+        d_stop_m = 0.0
+        brake_time_s = 0.0
+        t_stop_live_s = None
+        brake_margin_m = None
+        t_to_flip_s = None
+        recommended_brake_throttle = 0.0
+
+    if node.fidelity == "DOCKED":
+        brake_state = "DOCKED"
+    elif not brake_capable and speed_mps >= 0.5:
+        brake_state = "NO_BRAKE"
+    elif speed_mps < NAV_GUIDANCE_MIN_SPEED_MPS:
+        brake_state = "STATIONARY"
+    elif flying_aft and speed_mps <= 2.0 and delivered >= 0.02:
+        brake_state = "CUT_READY"
+    elif flying_aft and delivered >= 0.05:
+        brake_state = "BRAKING"
+    elif closing_mps > 1.0 and brake_margin_m is not None and brake_margin_m < 0.0:
+        brake_state = "OVERSHOOT"
+    elif closing_mps > 1.0 and brake_margin_m is not None and brake_margin_m <= max(40.0, d_stop_m * 0.18):
+        brake_state = "BURN_NOW" if retro_locked else "FLIP_NOW"
+    elif closing_mps <= 0.5 and not flying_aft:
+        brake_state = "OPENING"
+    else:
+        brake_state = "COAST"
 
     assist_obj = getattr(actor, "assist", None) if actor is not None else None
     assist_mode_str = str(getattr(assist_obj, "mode", "MANUAL")) if assist_obj is not None else "MANUAL"
@@ -383,12 +525,18 @@ def build_bridge_view(
             "heading_deg": round(hdg_deg, 2),
             "pitch_deg": round(pit_deg, 2),
             "roll_deg": round(rol_deg, 2),
+            "velocity_frame": velocity_frame,
+            "hud_rel_velocity_mps": _r3(rel_vel_hud, 4),
+            "body_orbit_velocity_mps": _r3(ship_vel, 4),
+            "target_rel_velocity_mps": _r3(target_rel_vel, 4),
+            "target_rel_speed_mps": round(target_rel_speed_mps, 3),
             "speed_mps": round(speed_mps, 3),
             "orbital_speed_mps": round(orbital_speed_mps, 3),
             "range_m": round(range_m, 2),
             "closing_mps": round(closing_mps, 3),
             "altitude_m": round(altitude_m, 2),
             "accel_g": round(accel_g, 4),
+            "delivered": round(delivered, 4),
             "delivered_n": round(delivered_n, 1),
             "max_accel_mps2": round(a_max, 4),
             "rcs_delivered_n": [round(float(c), 2) for c in rcs_n[:3]],
@@ -400,12 +548,25 @@ def build_bridge_view(
             "target_id": ref_target_id,
             "nav_guidance": {
                 "target_id": ref_target_id,
+                "velocity_frame": velocity_frame,
                 "range_m": round(range_m, 2),
                 "rel_speed_mps": round(speed_mps, 3),
                 "closing_mps": round(closing_mps, 3),
-                "stop_distance_m": round(stop_dist_m, 2),
+                "d_stop_m": round(d_stop_m, 2) if brake_capable else None,
+                "stop_distance_m": round(d_stop_m, 2),
                 "brake_time_s": round(brake_time_s, 2),
+                "t_stop_live_s": round(t_stop_live_s, 2) if t_stop_live_s is not None else None,
+                "t_flip_s": round(t_flip_s, 2),
+                "t_to_flip_s": round(t_to_flip_s, 2) if t_to_flip_s is not None else None,
+                "brake_margin_m": round(brake_margin_m, 2) if brake_margin_m is not None else None,
+                "brake_capable": bool(brake_capable),
+                "brake_state": brake_state,
+                "recommended_brake_throttle": round(recommended_brake_throttle, 3),
+                "prograde_err_deg": round(prograde_err_deg, 2),
+                "retro_err_deg": round(retro_err_deg, 2),
+                "flying_aft": bool(flying_aft),
                 "retro_locked": bool(retro_locked),
+                "a_max_mps2": round(a_brake_auth, 4),
             },
         },
     }

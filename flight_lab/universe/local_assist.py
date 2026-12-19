@@ -26,7 +26,11 @@ from ..motion import (
     scale,
     sub,
 )
-from .bridge_view import evaluate_port_corridor
+from .bridge_view import (
+    LOCAL_REF_SPEED_THRESHOLD_M,
+    evaluate_port_corridor,
+    resolve_reference_velocity_frame,
+)
 from .clock import NS_PER_SECOND
 from .crew_envelope import DEFAULT_CREW_G_BAND, G0_MPS2, resolve_crew_g_cap
 from .ephemeris import CelestialCatalogue
@@ -42,7 +46,7 @@ PU_ASSIST_MODES = frozenset({
 })
 
 MAX_DOCK_ALIGN_RANGE_M = 25_000.0
-LOCAL_REF_RANGE_M = 50_000.0
+LOCAL_REF_RANGE_M = LOCAL_REF_SPEED_THRESHOLD_M
 MAX_SLEW_RATE_RAD_S = 0.70
 
 
@@ -242,9 +246,18 @@ def compute_pu_local_assist(
         return AssistCommand(omega_body=omega_b, phase="TARGET_LOCKED" if err_deg <= 2.5 else "SLEW")
 
     ref_vel = ZERO
-    if ref is not None and norm(sub(ref["position_m"], node.position_m)) <= LOCAL_REF_RANGE_M:
-        # Use station center orbital velocity (non-spinning) for KILL_VELOCITY / FLIP_RETROGRADE
-        ref_vel = tuple(ref.get("station_velocity_mps", ref["velocity_mps"]))
+    if ref is not None:
+        _vf, ref_vel, _tv = resolve_reference_velocity_frame(
+            ship_pos=node.position_m,
+            docked=(node.fidelity == "DOCKED"),
+            target_kind=str(ref.get("kind", "")),
+            target_pos=ref.get("position_m"),
+            target_vel=ref.get("velocity_mps"),
+            station_pos=ref.get("station_position_m"),
+            station_vel=ref.get("station_velocity_mps"),
+            berth_pos=ref.get("position_m") if ref.get("kind") == "station" else None,
+            berth_vel=ref.get("velocity_mps") if ref.get("kind") == "station" else None,
+        )
     rel_v = sub(node.velocity_mps, ref_vel)
     v_mag = norm(rel_v)
 
