@@ -2852,7 +2852,8 @@ class AutonomyController:
             max_mcc_dv = node.profile.exhaust_velocity_mps * math.log(node.engineering.total_mass_kg / max(1.0, node.engineering.total_mass_kg - avail_kg)) if avail_kg > 0 else 0.0
             eff_dv = min(dv_mag, max(0.0, max_mcc_dv * 0.65))
             fuel_m = propellant_required_kg(node.engineering.total_mass_kg, eff_dv, node.profile.isp_s)
-            f_req = max(1.0, float(stage.thrust_n))
+            f_req = max(1.0, self._cap_thrust_to_crew_envelope(node, mp, float(stage.thrust_n)))
+            stage.thrust_n = f_req
             dur_s = max(1.0, fuel_m / max(1e-9, f_req / node.profile.exhaust_velocity_mps))
             stage.direction_bci = normalize(dv_vec, fallback=(1.0, 0.0, 0.0))
             stage.direction_mode = "FIXED"
@@ -2993,8 +2994,8 @@ class AutonomyController:
             elif is_elec and abs(r_mag - r_tgt) > 0.18 * r_tgt:
                 # Continuous low-thrust spiral down/up to target station orbit without Impulsive Lambert hop
                 v_rad_lift = 0.0
-            elif (not is_elec) and (arr_mode in ("RENDEZVOUS", "DOCK") and bool(dst_st)) and abs(r_mag - r_tgt) > 0.30 * r_tgt:
-                # Circularize cleanly at current apo/peri radius and let Lambert rendezvous bridge to target orbit
+            elif (not is_elec) and (arr_mode in ("RENDEZVOUS", "DOCK") and bool(dst_st)) and abs(r_mag - r_tgt) > 0.30 * r_tgt and r_mag <= 0.90 * r_nav:
+                # Circularize cleanly at current apo/peri radius once safely inside 0.90 * r_nav, then let Lambert rendezvous bridge to target orbit
                 v_rad_lift = 0.0
             else:
                 tau_r = max(120.0, r_mag / max(50.0, v_circ))
