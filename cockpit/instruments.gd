@@ -186,6 +186,9 @@ func _draw() -> void:
 			], Vector2(30, view.y - 46.0), 13, TEAL, true)
 	else:
 		_hud_blackout(view, dashboard_y)
+	if hud_online and not holo_open and not comp_rect.has_area():
+		_draw_camera_clarity(view)
+		_draw_mission_card_overlay(view, dashboard_y)
 	_footer(view)
 	if _snapshot.is_empty():
 		return
@@ -1600,6 +1603,8 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			var alt_rect := Rect2(x_in, y_al, alt_w, alt_h)
 			_round_panel(alt_rect, PANEL, 6)
 			_draw_exact(_mono, alt_txt, Vector2(x_in + 8.0, _baseline_in_rect(alt_rect, alt_m)), alt_sz, WARNING, alt_w - 16.0)
+			y_al += alt_h + 5.0
+	_draw_mission_strip(x_in, y_al, max_alert_w, dashboard_y, boost)
 	if not details.has_area():
 		return
 	var subs: Variant = _snapshot.get("subsystems")
@@ -1700,6 +1705,260 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		_draw_salvage_job_card(bx, py, bw, dashboard_y, ship_pos, ship_vel, boost)
 		var sub_y: float = ((hud_rects["salvage_job_card"] as Rect2).end.y + 4.0) if hud_rects.has("salvage_job_card") else py
 		_draw_target_subsystems_card(bx, sub_y, bw, dashboard_y, boost)
+
+
+func _fmt_mission_clock(sec_total: int) -> String:
+	var s := maxi(0, sec_total)
+	var mins := s / 60
+	var rem := s % 60
+	if mins >= 60:
+		return "%dh %02dm" % [mins / 60, mins % 60]
+	return "%d:%02d" % [mins, rem]
+
+
+func _active_mission_brief() -> Dictionary:
+	var mb_v: Variant = _snapshot.get("mission_brief")
+	if mb_v is Dictionary and not (mb_v as Dictionary).is_empty():
+		return mb_v as Dictionary
+	var pu_v: Variant = _local.get("pu_mission_brief")
+	if pu_v is Dictionary and not (pu_v as Dictionary).is_empty():
+		return pu_v as Dictionary
+	return {}
+
+
+func _active_mission_status() -> Dictionary:
+	var ms_v: Variant = _snapshot.get("mission_status")
+	if ms_v is Dictionary and not (ms_v as Dictionary).is_empty():
+		return ms_v as Dictionary
+	var pu_v: Variant = _local.get("pu_mission_status")
+	if pu_v is Dictionary and not (pu_v as Dictionary).is_empty():
+		return pu_v as Dictionary
+	return {}
+
+
+func _draw_mission_strip(x_in: float, y_start: float, max_w: float, dashboard_y: float, boost: int) -> void:
+	if _training() and declutter_mode != "FULL":
+		return
+	var mb := _active_mission_brief()
+	var ms := _active_mission_status()
+	if mb.is_empty() and ms.is_empty():
+		return
+	var warns: Array = ms.get("warn", []) if ms.get("warn") is Array else []
+	var has_urgent := false
+	for w in warns:
+		if str(w) in ["BREACH", "INCOMING", "THERMAL_TRIP", "NO_FUEL", "DEADLINE", "BRAKE_NEG"]:
+			has_urgent = true
+			break
+	if declutter_mode == "MINIMAL" and not has_urgent:
+		return
+	if max_w < 190.0 or dashboard_y - y_start < 56.0:
+		return
+	var strip_w := clampf(max_w, 220.0, 396.0)
+	var step_txt := str(ms.get("step", ""))
+	if step_txt.is_empty():
+		var wins: Variant = mb.get("win_conditions")
+		if wins is Array and not (wins as Array).is_empty():
+			step_txt = str((wins as Array)[0])
+		else:
+			step_txt = str(mb.get("title", "Mission Active"))
+	var dl_tag := ""
+	if ms.has("dl_s") and ms.get("dl_s") != null:
+		dl_tag = " · T-%s" % _fmt_mission_clock(int(ms.get("dl_s", 0)))
+	var hdr_txt := "OBJ · %s%s" % [step_txt, dl_tag]
+	var sit_txt := str(ms.get("sit", ""))
+	var sit_col := TEAL
+	if has_urgent:
+		sit_col = WARNING
+	elif not warns.is_empty():
+		sit_col = AMBER
+	var sz1 := _fit_size(_mono, hdr_txt, 10 + (boost / 2), strip_w - 64.0, 9)
+	var sz2 := _fit_size(_mono, sit_txt, 10, strip_w - 18.0, 8)
+	var m1 := _measure(_mono, hdr_txt, sz1)
+	var m2 := _measure(_mono, sit_txt if not sit_txt.is_empty() else "OK", sz2)
+	var strip_h := ceilf(maxf(40.0, float(m1.height) + (float(m2.height) + 6.0 if not sit_txt.is_empty() else 0.0) + 12.0))
+	if y_start + strip_h > dashboard_y - 14.0:
+		return
+	var rect := Rect2(x_in, y_start, strip_w, strip_h)
+	_round_panel(rect, PANEL, 6)
+	var border_col := _remap_color(sit_col)
+	draw_rect(rect, Color(border_col.r, border_col.g, border_col.b, 0.72 if not warns.is_empty() else 0.38), false, 1.4 if has_urgent else 1.0)
+	var row1_r := Rect2(x_in, y_start + 3.0, strip_w, float(m1.height) + 5.0)
+	_draw_exact(_mono, hdr_txt, Vector2(x_in + 9.0, _baseline_in_rect(row1_r, m1)), sz1, INK, strip_w - 64.0)
+	var cue_txt := "[Alt+M]"
+	var cue_m := _measure(_mono, cue_txt, 9)
+	_draw_exact(_mono, cue_txt, Vector2(rect.end.x - 8.0 - float(cue_m.width), _baseline_in_rect(row1_r, cue_m)), 9, MUTED)
+	if not sit_txt.is_empty():
+		var row2_r := Rect2(x_in, row1_r.end.y + 1.0, strip_w, float(m2.height) + 5.0)
+		_draw_exact(_mono, sit_txt, Vector2(x_in + 9.0, _baseline_in_rect(row2_r, m2)), sz2, sit_col, strip_w - 18.0)
+	hud_rects["mission_strip"] = rect
+
+
+func _draw_mission_card_overlay(view: Vector2, dashboard_y: float) -> void:
+	if not bool(_local.get("mission_card_open", false)):
+		return
+	var mb := _active_mission_brief()
+	var ms := _active_mission_status()
+	if mb.is_empty() and ms.is_empty():
+		return
+	var card_w := clampf(view.x * 0.44, 420.0, 620.0)
+	var lines: Array = []
+	var title := str(mb.get("title", "ACTIVE MISSION"))
+	var summary := str(mb.get("summary", ""))
+	var role_hint := str(mb.get("role_hint", ""))
+	lines.push_back({"text": "MISSION BRIEFING · %s" % title.to_upper(), "col": TEAL, "sz": 13})
+	if not summary.is_empty():
+		lines.push_back({"text": summary, "col": INK, "sz": 11})
+	if not role_hint.is_empty():
+		lines.push_back({"text": "CREW: %s" % role_hint, "col": AMBER, "sz": 10})
+	var sit := str(ms.get("sit", ""))
+	if not sit.is_empty():
+		var warns_v: Variant = ms.get("warn", [])
+		var sc := WARNING if (warns_v is Array and not (warns_v as Array).is_empty()) else EMERALD
+		lines.push_back({"text": "SHIP SITUATION: %s" % sit, "col": sc, "sz": 11})
+	if ms.has("dl_s") and ms.get("dl_s") != null:
+		lines.push_back({"text": "DEADLINE REMAINING: %s" % _fmt_mission_clock(int(ms.get("dl_s", 0))), "col": AMBER, "sz": 11})
+	var wins_v: Variant = mb.get("win_conditions", [])
+	var chk_v: Variant = ms.get("chk", [])
+	if wins_v is Array and not (wins_v as Array).is_empty():
+		lines.push_back({"text": "WIN CONDITIONS:", "col": EMERALD, "sz": 11})
+		for wi in range((wins_v as Array).size()):
+			var mark := "[ ]"
+			if chk_v is Array and wi < (chk_v as Array).size() and int((chk_v as Array)[wi]) == 1:
+				mark = "[x]"
+			lines.push_back({"text": "  %s %s" % [mark, str((wins_v as Array)[wi])], "col": INK, "sz": 10})
+	var losses_v: Variant = mb.get("loss_conditions", [])
+	if losses_v is Array and not (losses_v as Array).is_empty():
+		lines.push_back({"text": "LOSS CONDITIONS:", "col": WARNING, "sz": 11})
+		for li in (losses_v as Array):
+			lines.push_back({"text": "  ! %s" % str(li), "col": Color("ffd0cc"), "sz": 10})
+	var lms_v: Variant = mb.get("key_landmarks", [])
+	if lms_v is Array and not (lms_v as Array).is_empty():
+		var lm_parts := PackedStringArray()
+		for lm in (lms_v as Array):
+			if lm is Dictionary:
+				lm_parts.push_back(str(lm.get("label", lm.get("id", ""))))
+		if not lm_parts.is_empty():
+			lines.push_back({"text": "KEY LANDMARKS: %s" % " · ".join(lm_parts), "col": TEAL, "sz": 10})
+	lines.push_back({"text": "[Alt+M] or click MSN to close", "col": MUTED, "sz": 9})
+
+	# Wrap long lines cleanly and measure total height
+	var wrapped: Array = []
+	var inner_w := card_w - 28.0
+	for item in lines:
+		var raw_s := str(item["text"])
+		var sz := _scaled_size(int(item["sz"]))
+		var col: Color = item["col"]
+		var words := raw_s.split(" ")
+		var cur := ""
+		for w in words:
+			var cand := w if cur.is_empty() else (cur + " " + w)
+			if float(_measure(_mono, cand, sz).width) > inner_w and not cur.is_empty():
+				wrapped.push_back({"text": cur, "col": col, "sz": sz})
+				cur = "  " + w
+			else:
+				cur = cand
+		if not cur.is_empty():
+			wrapped.push_back({"text": cur, "col": col, "sz": sz})
+
+	var total_h := 22.0
+	for wl in wrapped:
+		total_h += float(_measure(_mono, str(wl["text"]), int(wl["sz"])).height) + 4.0
+	var card_h := minf(total_h, maxf(180.0, dashboard_y - 130.0))
+	var cx := clampf((view.x - card_w) * 0.5, 24.0, maxf(24.0, view.x - card_w - 24.0))
+	var cy := clampf(116.0, 96.0, maxf(96.0, dashboard_y - card_h - 14.0))
+	var rect := Rect2(cx, cy, card_w, card_h)
+	_round_panel(rect, Color(0.025, 0.045, 0.082, 0.94), 9)
+	draw_rect(rect, _remap_color(TEAL), false, 1.6)
+	var ry := cy + 12.0
+	for wl in wrapped:
+		var sz := int(wl["sz"])
+		var txt := str(wl["text"])
+		var wm := _measure(_mono, txt, sz)
+		if ry + float(wm.height) > rect.end.y - 8.0:
+			break
+		_draw_exact(_mono, txt, Vector2(cx + 14.0, ry + float(wm.ascent)), sz, wl["col"], inner_w)
+		ry += float(wm.height) + 4.0
+	hud_rects["mission_card"] = rect
+
+
+func _draw_camera_clarity(view: Vector2) -> void:
+	var cam_v: Variant = _local.get("camera_info")
+	if not (cam_v is Dictionary) or (cam_v as Dictionary).is_empty():
+		return
+	var cam: Dictionary = cam_v
+	var is_rear := bool(cam.get("is_rear_facing", false))
+	var mode_s := str(cam.get("mode", "HELM_COCKPIT"))
+	var label_s := str(cam.get("label", "BRIDGE · FORWARD"))
+	var facing_s := str(cam.get("facing", "FORWARD"))
+	var off_deg := int(round(float(cam.get("off_nose_deg", 0.0))))
+	var hint_s := str(cam.get("hint", "[C] Cycle Camera"))
+	var now_us := Time.get_ticks_usec()
+	var toast_active := now_us < int(_local.get("camera_toast_until_us", 0))
+	var dock_r: Rect2 = _local.get("cic_dock_rect", Rect2())
+	var y_top := maxf(108.0, (dock_r.end.y + 34.0) if dock_r.has_area() else 108.0)
+	if not _shakedown_dict().is_empty():
+		y_top = maxf(y_top, shakedown_strip_bottom_y(view.x) + 36.0)
+
+	# 1. Persistent Rear-Facing / AFT Camera Warning Banner + Corner Viewfinder Brackets
+	if is_rear:
+		var bc := _remap_color(WARNING)
+		var b_len := 24.0
+		var m := 12.0
+		draw_line(Vector2(m, m), Vector2(m + b_len, m), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(m, m), Vector2(m, m + b_len), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(view.x - m, m), Vector2(view.x - m - b_len, m), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(view.x - m, m), Vector2(view.x - m, m + b_len), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(m, view.y - m), Vector2(m + b_len, view.y - m), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(m, view.y - m), Vector2(m, view.y - m - b_len), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(view.x - m, view.y - m), Vector2(view.x - m - b_len, view.y - m), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+		draw_line(Vector2(view.x - m, view.y - m), Vector2(view.x - m, view.y - m - b_len), Color(bc.r, bc.g, bc.b, 0.72), 2.5)
+
+		var warn_txt := "◀ AFT VIEW · LOOKING BACKWARD (%d° OFF NOSE) · THRUST OPPOSITE VIEW · [C] BRIDGE FWD ▶" % off_deg
+		var max_bw := minf(view.x - 160.0, 740.0)
+		var wsz := _fit_size(_mono, warn_txt, 12, max_bw - 24.0, 9)
+		var wm := _measure(_mono, warn_txt, wsz)
+		var bw := ceilf(minf(max_bw, float(wm.width) + 26.0))
+		var bh := ceilf(maxf(28.0, float(wm.height) + 10.0))
+		var brect := Rect2((view.x - bw) * 0.5, y_top, bw, bh)
+		_round_panel(brect, Color(0.24, 0.05, 0.05, 0.94), 7)
+		draw_rect(brect, bc, false, 2.0)
+		_draw_exact(_mono, warn_txt, Vector2(brect.position.x + 13.0, _baseline_in_rect(brect, wm)), wsz, Color("ffd4cc"), bw - 26.0)
+		hud_rects["aft_cam_warning"] = brect
+		y_top = brect.end.y + 6.0
+
+	# 2. Brief 2.5 s Camera Switch Toast when cycling [C] / [Alt+C]
+	if toast_active:
+		var dir_badge := "▼ AFT — LOOKING BACKWARD" if is_rear else ("◆ OBLIQUE %d° OFF NOSE" % off_deg if facing_s == "OBLIQUE" else "▲ LOOKING FORWARD")
+		var t1 := "CAMERA · %s  [%s]" % [label_s, dir_badge]
+		var max_tw := minf(view.x - 180.0, 560.0)
+		var sz1 := _fit_size(_mono, t1, 12, max_tw - 24.0, 9)
+		var sz2 := _fit_size(_mono, hint_s, 10, max_tw - 24.0, 8)
+		var tm1 := _measure(_mono, t1, sz1)
+		var tm2 := _measure(_mono, hint_s, sz2)
+		var tw := ceilf(minf(max_tw, maxf(float(tm1.width), float(tm2.width)) + 26.0))
+		var th := ceilf(float(tm1.height) + float(tm2.height) + 18.0)
+		var trect := Rect2((view.x - tw) * 0.5, y_top, tw, th)
+		var tcol := WARNING if is_rear else (AMBER if facing_s == "OBLIQUE" else TEAL)
+		_round_panel(trect, Color(0.03, 0.055, 0.095, 0.93), 7)
+		draw_rect(trect, _remap_color(tcol), false, 1.6)
+		var r1 := Rect2(trect.position.x, trect.position.y + 4.0, tw, float(tm1.height) + 4.0)
+		var r2 := Rect2(trect.position.x, r1.end.y + 1.0, tw, float(tm2.height) + 4.0)
+		_draw_exact(_mono, t1, Vector2(trect.position.x + (tw - float(tm1.width)) * 0.5, _baseline_in_rect(r1, tm1)), sz1, tcol, tw - 20.0)
+		_draw_exact(_mono, hint_s, Vector2(trect.position.x + (tw - float(tm2.width)) * 0.5, _baseline_in_rect(r2, tm2)), sz2, INK, tw - 20.0)
+		hud_rects["camera_toast"] = trect
+	elif not is_rear and mode_s != "HELM_COCKPIT":
+		var p_dir := "OBLIQUE %d°" % off_deg if facing_s == "OBLIQUE" else "FWD"
+		var p_txt := "CAM · %s (%s) · [C] Bridge" % [label_s, p_dir]
+		var psz := _fit_size(_mono, p_txt, 10, 360.0, 9)
+		var pm := _measure(_mono, p_txt, psz)
+		var pw := ceilf(float(pm.width) + 20.0)
+		var ph := ceilf(maxf(22.0, float(pm.height) + 8.0))
+		var prect := Rect2((view.x - pw) * 0.5, y_top, pw, ph)
+		_round_panel(prect, PANEL, 6)
+		var pcol := AMBER if facing_s == "OBLIQUE" else TEAL
+		draw_rect(prect, Color(_remap_color(pcol).r, _remap_color(pcol).g, _remap_color(pcol).b, 0.65), false, 1.1)
+		_draw_exact(_mono, p_txt, Vector2(prect.position.x + 10.0, _baseline_in_rect(prect, pm)), psz, pcol)
+		hud_rects["camera_mode_pill"] = prect
 
 
 func _draw_target_subsystems_card(bx: float, py: float, bw: float, dashboard_y: float, boost: int) -> void:

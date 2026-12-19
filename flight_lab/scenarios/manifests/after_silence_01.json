@@ -14,18 +14,42 @@
     {
       "id": "freight_08",
       "kind": "salvage",
-      "position_m": [16, 0, 0],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        16,
+        0,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "mass_kg": 340,
       "emission": 1.2
     },
     {
       "kind": "berth",
       "id": "south_berth",
-      "position_m": [10, 0, 0],
-      "velocity_mps": [0, 0, 0],
-      "forward_world": [-1, 0, 0],
-      "up_world": [0, 0, 1],
+      "position_m": [
+        10,
+        0,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
+      "forward_world": [
+        -1,
+        0,
+        0
+      ],
+      "up_world": [
+        0,
+        0,
+        1
+      ],
       "emission": 1.6
     }
   ],
@@ -37,27 +61,67 @@
   },
   "berth": {
     "id": "south_berth",
-    "position_m": [10, 0, 0],
-    "velocity_mps": [0, 0, 0],
-    "forward_world": [-1, 0, 0],
-    "up_world": [0, 0, 1]
+    "position_m": [
+      10,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ],
+    "forward_world": [
+      -1,
+      0,
+      0
+    ],
+    "up_world": [
+      0,
+      0,
+      1
+    ]
   },
   "ships": [
     {
       "id": "meridian",
       "hull_id": "corvette_escort",
       "physics_model": "expanse_v1",
-      "position_m": [-72, 30, 0],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        -72,
+        30,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "faction": "alpha"
     },
     {
       "id": "resolute",
       "hull_id": "heavy_tug",
       "physics_model": "expanse_v1",
-      "position_m": [0, 0, 0],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        0,
+        0,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "faction": "alpha"
     }
+  ],
+  "briefing": "After the Silence: hand off an incident from Meridian Corvette to Resolute Heavy Tug while preserving campaign/sandbox custody and crew records.",
+  "role_hint": "Multi-Hull Ops \u00b7 Execute clean cross-hull handoff and complete recovery",
+  "win_conditions": [
+    "Complete cross-hull handoff and finalize recovery incident records"
+  ],
+  "loss_conditions": [
+    "Custody break or ship disabled"
   ]
 }

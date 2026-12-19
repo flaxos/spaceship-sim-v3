@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m04",
-  "title": "Act II · M4 · Silent Freight",
+  "title": "Act II \u00b7 M4 \u00b7 Silent Freight",
   "seed": 104,
   "enabled_seats": [
     "helm",
@@ -115,7 +115,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m04",
-    "briefing": "Act II · M4 Silent Freight: Set civilian MERCHANT transponder and glide past Syndicate picket to Pallas Drop without blowing cover.",
+    "briefing": "Act II \u00b7 M4 Silent Freight: Set civilian MERCHANT transponder and glide past Syndicate picket to Pallas Drop without blowing cover.",
     "hails": [
       {
         "id": "m04_picket_challenge",
@@ -125,7 +125,7 @@
         "trigger": {
           "tick_gte": 20
         },
-        "timeout_ticks": 600,
+        "timeout_ticks": 2700,
         "timeout_choice": "bluff_merchant",
         "choices": [
           {
@@ -155,7 +155,7 @@
                 },
                 "alert": {
                   "severity": "CRITICAL",
-                  "text": "Spoof rejected — Syndicate picket weapons free."
+                  "text": "Spoof rejected \u2014 Syndicate picket weapons free."
                 }
               }
             }
@@ -212,5 +212,16 @@
     "failure_conditions": {
       "deadline_s": 1800.0
     }
-  }
+  },
+  "role_hint": "Ops + Command \u00b7 Switch IFF to MERCHANT (`iff merchant` or Ops [F7]) within 45 s, then answer Picket hail [F2]",
+  "win_conditions": [
+    "Pass Syndicate Picket inspection with MERCHANT IFF",
+    "OR dock at Pallas Drop",
+    "OR disable Syndicate Picket 01"
+  ],
+  "loss_conditions": [
+    "Player ship mission-killed",
+    "Mission timer expires (25:00)"
+  ],
+  "briefing": "Act II \u00b7 M4 Silent Freight: Set civilian MERCHANT transponder and glide past Syndicate picket to Pallas Drop without blowing cover."
 }

@@ -109,3 +109,17 @@ Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU
 | `UAT-PU12-01`: Godot Desktop `1920x1080` + Compact `1280x760@1.45x` Persistent Sol Career | — | **PENDING** | — |
 | `UAT-PU12-02`: Mobile Web `/universe` (`390x844` touch) Co-op + Grant/Revoke + `/comms` | — | **PENDING** | — |
 | `UAT-PU12-03`: Outage Crash Recovery (`FREEZE`/`ADVANCE`), Backup Verify & Token Rotation | — | **PENDING** | — |
+
+---
+
+## 9. Mission Clarity, Camera Direction & PU Controllable Ship Picker UAT (`PU-18 · ADR-092`)
+
+1. **`UAT-PU18-01` (MainMenu Win/Loss & Mission Situation HUD):** Open Main Menu, inspect `WIN:` / `LOSS:` / `CREW:` briefings across `campaign_m01`, `campaign_m04`, `campaign_m12`, `flight_lab_01`, `expanse_transit_01`, and `sector_01`. Launch `campaign_m12`, verify top-left Mission Strip (`Refuel at Refuel Cache Alpha`, `T-90:00`, `LOW FUEL`) and press `[Alt+M]` (or click `MSN`) to toggle the full Mission & Ship Situation card with zero HUD overlap at `1920x1080` and `1280x760@1.45x`.
+2. **`UAT-PU18-02` (Camera View & Rear-Facing `AFT` Clarity):** Press `[C]` repeatedly through `BRIDGE · FORWARD`, `CONSOLE LOOK`, `EXTERIOR ORBIT`, and `TARGET TRACK CAM`; verify the 2.5 s switch banner and live `CAM: ...` topbar label. In `EXTERIOR ORBIT`, right-drag around the bow until looking backward (`>= 105°` off nose) — or switch to `AFT_RETRO` on a `LARGE_CIC` hull — and confirm the persistent coral-amber `AFT VIEW · LOOKING BACKWARD` warning banner + corner viewfinder brackets make rear-facing camera unmistakable.
+3. **`UAT-PU18-03` (PU Controllable Ship Dropdowns):** Open Persistent Universe in Godot (`MainMenu -> Persistent Universe`, `M` Orbital header) and Web `/universe`, verify the Ship Dropdown populates from live `GET /api/v2/ships?controllable=true` (clean names + hull + status, hiding observer-only/inaccessible ships) and switches active ship smoothly when multiple controllable ships are granted.
+
+| PU-18 UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-PU18-01`: 50-Scenario Briefings, Mission Strip & `[Alt+M]` Ship Situation Card | — | **PENDING** | — |
+| `UAT-PU18-02`: Camera Switch Toast, Live `CAM:` Label & Rear-Facing `AFT` Warning | — | **PENDING** | — |
+| `UAT-PU18-03`: PU Controllable Ship Dropdowns (MainMenu, `M` Orbital & `/universe`) | — | **PENDING** | — |

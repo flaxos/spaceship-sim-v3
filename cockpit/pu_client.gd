@@ -9,6 +9,7 @@ signal command_acknowledged(cmd_type: String, result: Dictionary)
 signal status_message(msg: String, is_error: bool)
 signal connection_changed(online: bool, lifecycle: String)
 signal auth_failed(code: int, message: String)
+signal ships_updated(ships: Array)
 
 var server_url := "http://127.0.0.1:8770"
 var account_token := ""
@@ -29,6 +30,7 @@ var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
 var latest_standing_orders: Dictionary = {}
 var latest_ready: Dictionary = {}
+var available_ships: Array = []
 var last_preview_hash := ""
 var auth_error_message := ""
 var principal_role := ""
@@ -56,6 +58,8 @@ var _cargo_http: HTTPRequest
 var _contracts_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
+var _ships_http: HTTPRequest
+var _ships_in_flight := false
 var _pending_action_kind := ""
 var _action_in_flight := false
 var _action_queue: Array[Dictionary] = []
@@ -147,6 +151,11 @@ func _ready() -> void:
 	_ctrl_http.request_completed.connect(_on_ctrl_completed)
 	add_child(_ctrl_http)
 
+	_ships_http = HTTPRequest.new()
+	_ships_http.timeout = 4.0
+	_ships_http.request_completed.connect(_on_ships_completed)
+	add_child(_ships_http)
+
 
 func _exit_tree() -> void:
 	if _resync_thread != null and _resync_thread.is_started():
@@ -180,6 +189,8 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	station_services_by_id = {}
 	latest_standing_orders = {}
 	latest_ready = {}
+	available_ships = []
+	_ships_in_flight = false
 	last_preview_hash = ""
 	catalogue_version = ""
 	catalogue_hash = ""
@@ -221,9 +232,62 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 		_cat_http.cancel_request()
 	if _svc_http != null:
 		_svc_http.cancel_request()
+	if _ships_http != null:
+		_ships_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
+	fetch_available_ships()
+
+
+func switch_ship(new_ship_id: String) -> void:
+	var target := new_ship_id.strip_edges()
+	if target.is_empty() or target == ship_id or not active:
+		return
+	ship_id = target
+	latest_raw_state = {}
+	latest_candidates = []
+	latest_trajectory = []
+	latest_cargo = {}
+	latest_standing_orders = {}
+	_selected_plan_id = ""
+	_traj_plan_id = ""
+	_last_flight_rev = 0
+	_poll_in_flight = false
+	if _poll_http != null:
+		_poll_http.cancel_request()
+	_close_ws()
+	status_message.emit("Switching active ship to %s..." % ship_id, false)
+	_open_ws()
+	_start_poll_cycle()
+	fetch_available_ships()
+
+
+func fetch_available_ships() -> void:
+	if not active or _auth_blocked or _ships_http == null or _ships_in_flight:
+		return
+	_ships_in_flight = true
+	var err := _ships_http.request(
+		"%s/api/v2/ships" % server_url,
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_ships_in_flight = false
+
+
+func _on_ships_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_ships_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return
+	var rows: Variant = (parsed as Dictionary).get("ships", [])
+	if rows is Array:
+		available_ships = rows as Array
+		ships_updated.emit(available_ships)
+		_emit_combined_snapshot()
 
 
 func disconnect_from_server() -> void:
@@ -643,6 +707,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_comms(inspected_station_id)
 			if latest_cargo.is_empty() or latest_contracts.is_empty() or (_poll_cycle_count % 2) == 0:
 				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
+			if available_ships.is_empty() or (_poll_cycle_count % 6) == 0:
+				fetch_available_ships()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -732,6 +798,7 @@ func _emit_combined_snapshot() -> void:
 		"paused": bool(clk.get("paused", false)) or rate_num == 0,
 		"ship_id": str(latest_raw_state.get("ship_id", ship_id)),
 		"ship_visible": not latest_raw_state.is_empty(),
+		"available_ships": available_ships,
 		"frame_id": str(orb.get("frame_id", "BCI:ceres")),
 		"fidelity": str(orb.get("fidelity", "DOCKED")),
 		"sim_time_s": sim_s,

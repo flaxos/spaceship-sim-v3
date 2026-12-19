@@ -1,9 +1,9 @@
 {
   "asyncapi": "3.0.0",
   "info": {
-    "title": "Spaceship Sim V3 — Ship WebSocket Telemetry & Command Stream",
+    "title": "Spaceship Sim V3 \u2014 Ship WebSocket Telemetry & Command Stream",
     "version": "1.2.0",
-    "description": "Multiplexed RFC-6455 WebSocket stream (/ws/v1/stream) delivering capability-scoped, Fog-of-War-isolated sparse deltas (5/15/30 Hz) including nav_guidance, cic_pins, shakedown, three-class bridge/optics, FireControlLock/threats/PDC combat telemetry, salvage job/receipt state, post-sortie debrief summaries, atomic handoff_notice pushes, and bidirectional command RPC with first-message authentication and strict Origin CSWSH validation (ADR-047 / ADR-055 / Sprints 73–78)."
+    "description": "Multiplexed RFC-6455 WebSocket stream (/ws/v1/stream) delivering capability-scoped, Fog-of-War-isolated sparse deltas (5/15/30 Hz) including nav_guidance, cic_pins, shakedown, three-class bridge/optics, FireControlLock/threats/PDC combat telemetry, salvage job/receipt state, post-sortie debrief summaries, atomic handoff_notice pushes, and bidirectional command RPC with first-message authentication and strict Origin CSWSH validation (ADR-047 / ADR-055 / Sprints 73\u201378)."
   },
   "servers": {
     "loopback": {
@@ -22,10 +22,17 @@
           "summary": "First-message capability token authentication (never passed in URL query string)",
           "payload": {
             "type": "object",
-            "required": ["type", "token"],
+            "required": [
+              "type",
+              "token"
+            ],
             "properties": {
-              "type": { "const": "auth" },
-              "token": { "type": "string" }
+              "type": {
+                "const": "auth"
+              },
+              "token": {
+                "type": "string"
+              }
             }
           }
         },
@@ -33,16 +40,50 @@
           "name": "auth_ok",
           "payload": {
             "type": "object",
-            "required": ["type", "principal_id", "ships", "scopes", "rate_limit_hz"],
+            "required": [
+              "type",
+              "principal_id",
+              "ships",
+              "scopes",
+              "rate_limit_hz"
+            ],
             "properties": {
-              "type": { "const": "auth_ok" },
-              "principal_id": { "type": "string" },
-              "label": { "type": "string" },
-              "ships": { "type": "array", "items": { "type": "string" } },
-              "scopes": { "type": "array", "items": { "type": "string" } },
-              "rate_limit_hz": { "type": "number" },
-              "sim_sessions": { "type": "object", "additionalProperties": { "type": "string" } },
-              "sim_online": { "type": "object", "additionalProperties": { "type": "boolean" } }
+              "type": {
+                "const": "auth_ok"
+              },
+              "principal_id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "ships": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "rate_limit_hz": {
+                "type": "number"
+              },
+              "sim_sessions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "sim_online": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         },
@@ -51,18 +92,46 @@
           "summary": "Subscribe to one or more ship telemetry topics at 1..30 Hz",
           "payload": {
             "type": "object",
-            "required": ["type", "ship_id", "topics"],
+            "required": [
+              "type",
+              "ship_id",
+              "topics"
+            ],
             "properties": {
-              "type": { "const": "subscribe" },
-              "ship_id": { "type": "string" },
+              "type": {
+                "const": "subscribe"
+              },
+              "ship_id": {
+                "type": "string"
+              },
               "topics": {
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["summary", "propulsion", "power", "thermal", "compartments", "tracks", "subsystems", "alerts", "shipos", "navigation", "weapons", "command", "tactical", "full"]
+                  "enum": [
+                    "summary",
+                    "propulsion",
+                    "power",
+                    "thermal",
+                    "compartments",
+                    "tracks",
+                    "subsystems",
+                    "alerts",
+                    "shipos",
+                    "navigation",
+                    "weapons",
+                    "command",
+                    "tactical",
+                    "full"
+                  ]
                 }
               },
-              "hz": { "type": "number", "minimum": 1, "maximum": 30, "default": 15 }
+              "hz": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 30,
+                "default": 15
+              }
             }
           }
         },
@@ -71,16 +140,43 @@
           "summary": "Initial full topic payload or subsequent recursive sparse diff_dict delta",
           "payload": {
             "type": "object",
-            "required": ["type", "mode", "ship_id", "topic", "tick", "revision"],
+            "required": [
+              "type",
+              "mode",
+              "ship_id",
+              "topic",
+              "tick",
+              "revision"
+            ],
             "properties": {
-              "type": { "const": "telemetry" },
-              "mode": { "type": "string", "enum": ["full", "delta"] },
-              "ship_id": { "type": "string" },
-              "topic": { "type": "string" },
-              "tick": { "type": "integer" },
-              "revision": { "type": "integer" },
-              "data": { "type": "object" },
-              "changed": { "type": "object" }
+              "type": {
+                "const": "telemetry"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "delta"
+                ]
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "data": {
+                "type": "object"
+              },
+              "changed": {
+                "type": "object"
+              }
             }
           }
         },
@@ -89,11 +185,21 @@
           "summary": "Real-time FlightServer ship-scoped event (alerts, hails, chat, shipos_reply, cic_pin_changed, shakedown_action, lock_acquired, lock_broken, salvo_ripple_queued, pdc_burst_ordered, pd_intercept, hull_impact, cargo_received)",
           "payload": {
             "type": "object",
-            "required": ["type", "ship_id", "event"],
+            "required": [
+              "type",
+              "ship_id",
+              "event"
+            ],
             "properties": {
-              "type": { "const": "event" },
-              "ship_id": { "type": "string" },
-              "event": { "type": "object" }
+              "type": {
+                "const": "event"
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "event": {
+                "type": "object"
+              }
             }
           }
         },
@@ -102,13 +208,28 @@
           "summary": "Submit a typed station action (including tactical, cic_pin, bridge_shutter, cam_wall_mode, ops [designate/launch_salvo/pdc_burst/pdc_priority/grapple/winch_mode], engineering, helm, command) or seat claim/release/handoff over WebSocket RPC",
           "payload": {
             "type": "object",
-            "required": ["type", "cmd_id", "ship_id", "action"],
+            "required": [
+              "type",
+              "cmd_id",
+              "ship_id",
+              "action"
+            ],
             "properties": {
-              "type": { "const": "cmd" },
-              "cmd_id": { "type": "string" },
-              "ship_id": { "type": "string" },
-              "action": { "type": "string" },
-              "payload": { "type": "object" }
+              "type": {
+                "const": "cmd"
+              },
+              "cmd_id": {
+                "type": "string"
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              },
+              "payload": {
+                "type": "object"
+              }
             }
           }
         },
@@ -117,12 +238,25 @@
           "summary": "Submit a ShipOS terminal line over WebSocket RPC",
           "payload": {
             "type": "object",
-            "required": ["type", "cmd_id", "ship_id", "line"],
+            "required": [
+              "type",
+              "cmd_id",
+              "ship_id",
+              "line"
+            ],
             "properties": {
-              "type": { "const": "shipos" },
-              "cmd_id": { "type": "string" },
-              "ship_id": { "type": "string" },
-              "line": { "type": "string" }
+              "type": {
+                "const": "shipos"
+              },
+              "cmd_id": {
+                "type": "string"
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              }
             }
           }
         },
@@ -131,16 +265,46 @@
           "summary": "Authoritative command acknowledgement correlated by cmd_id",
           "payload": {
             "type": "object",
-            "required": ["type", "cmd_id", "ok", "status_code"],
+            "required": [
+              "type",
+              "cmd_id",
+              "ok",
+              "status_code"
+            ],
             "properties": {
-              "type": { "const": "cmd_ack" },
-              "cmd_id": { "type": ["string", "null"] },
-              "ok": { "type": "boolean" },
-              "status_code": { "type": "integer" },
-              "ack": { "type": "object" },
-              "reply": { "type": ["object", "null"] },
-              "session": { "type": ["string", "null"] },
-              "error": { "type": "string" }
+              "type": {
+                "const": "cmd_ack"
+              },
+              "cmd_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "status_code": {
+                "type": "integer"
+              },
+              "ack": {
+                "type": "object"
+              },
+              "reply": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "type": "string"
+              }
             }
           }
         },
@@ -149,14 +313,33 @@
           "summary": "Gateway-to-FlightServer link online/offline transition & reconnect epoch notification",
           "payload": {
             "type": "object",
-            "required": ["type", "ship_id", "online"],
+            "required": [
+              "type",
+              "ship_id",
+              "online"
+            ],
             "properties": {
-              "type": { "const": "sim_link" },
-              "ship_id": { "type": "string" },
-              "online": { "type": "boolean" },
-              "epoch": { "type": ["string", "null"] },
-              "reason": { "type": "string" },
-              "reconnect_count": { "type": "integer" }
+              "type": {
+                "const": "sim_link"
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "online": {
+                "type": "boolean"
+              },
+              "epoch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "reconnect_count": {
+                "type": "integer"
+              }
             }
           }
         },
@@ -165,16 +348,40 @@
           "summary": "Targeted notification pushed to the relief principal when a crewmate offers an atomic seat handoff",
           "payload": {
             "type": "object",
-            "required": ["type", "ship_id", "seat", "to_session"],
+            "required": [
+              "type",
+              "ship_id",
+              "seat",
+              "to_session"
+            ],
             "properties": {
-              "type": { "const": "handoff_notice" },
-              "ship_id": { "type": "string" },
-              "seat": { "type": "string" },
-              "from_principal_id": { "type": "string" },
-              "from_label": { "type": "string" },
-              "from_session": { "type": ["string", "null"] },
-              "to_principal_id": { "type": "string" },
-              "to_session": { "type": "string" }
+              "type": {
+                "const": "handoff_notice"
+              },
+              "ship_id": {
+                "type": "string"
+              },
+              "seat": {
+                "type": "string"
+              },
+              "from_principal_id": {
+                "type": "string"
+              },
+              "from_label": {
+                "type": "string"
+              },
+              "from_session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to_principal_id": {
+                "type": "string"
+              },
+              "to_session": {
+                "type": "string"
+              }
             }
           }
         },
@@ -183,10 +390,16 @@
           "summary": "Client request to flush delta baselines and immediately send fresh lossless mode=full keyframes",
           "payload": {
             "type": "object",
-            "required": ["type"],
+            "required": [
+              "type"
+            ],
             "properties": {
-              "type": { "const": "resync" },
-              "ship_id": { "type": "string" }
+              "type": {
+                "const": "resync"
+              },
+              "ship_id": {
+                "type": "string"
+              }
             }
           }
         }
@@ -194,10 +407,66 @@
     }
   },
   "operations": {
-    "authenticate": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/AuthRequest" }] },
-    "subscribeTelemetry": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/SubscribeRequest" }] },
-    "receiveTelemetry": { "action": "receive", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/TelemetryFrame" }, { "$ref": "#/channels/stream/messages/ShipEvent" }] },
-    "sendCommand": { "action": "send", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/CommandRequest" }, { "$ref": "#/channels/stream/messages/ShipOSRequest" }] },
-    "receiveAck": { "action": "receive", "channel": { "$ref": "#/channels/stream" }, "messages": [{ "$ref": "#/channels/stream/messages/CommandAck" }] }
+    "authenticate": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/stream"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stream/messages/AuthRequest"
+        }
+      ]
+    },
+    "subscribeTelemetry": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/stream"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stream/messages/SubscribeRequest"
+        }
+      ]
+    },
+    "receiveTelemetry": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/stream"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stream/messages/TelemetryFrame"
+        },
+        {
+          "$ref": "#/channels/stream/messages/ShipEvent"
+        }
+      ]
+    },
+    "sendCommand": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/stream"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stream/messages/CommandRequest"
+        },
+        {
+          "$ref": "#/channels/stream/messages/ShipOSRequest"
+        }
+      ]
+    },
+    "receiveAck": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/stream"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/stream/messages/CommandAck"
+        }
+      ]
+    }
   }
 }

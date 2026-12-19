@@ -14,14 +14,26 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_annex",
       "kind": "beacon",
-      "position_m": [-220, 140, 36],
+      "position_m": [
+        -220,
+        140,
+        36
+      ],
       "emission": 1.2
     }
   ],
@@ -30,5 +42,13 @@
     "sprint": 55,
     "watch": "dedicated",
     "target_id": "ceres_annex"
-  }
+  },
+  "briefing": "Heat Debt: manage a finite 32 MJ ship services cooling loop with a 4 MJ cabin reserve while arbitrating Engineering and Tactical heat requests.",
+  "role_hint": "Tactical + Engineering \u00b7 Balance active cooling grants against cabin reserve",
+  "win_conditions": [
+    "Resolve tactical engagement without breaching the 4 MJ cabin cooling reserve"
+  ],
+  "loss_conditions": [
+    "Cabin cooling reserve depleted or ship disabled"
+  ]
 }

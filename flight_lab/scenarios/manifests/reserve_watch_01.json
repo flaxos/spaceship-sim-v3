@@ -14,14 +14,26 @@
     "id": "meridian",
     "hull_id": "bastion_gunship",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_annex",
       "kind": "beacon",
-      "position_m": [-220, 140, 36],
+      "position_m": [
+        -220,
+        140,
+        36
+      ],
       "emission": 1.2
     }
   ],
@@ -30,5 +42,13 @@
     "sprint": 58,
     "watch": "dedicated",
     "target_id": "ceres_annex"
-  }
+  },
+  "briefing": "Running on Reserve: fight from a windowless Large CIC under stale sensor feeds and restricted services while coordinating Engineering relief.",
+  "role_hint": "Large CIC \u00b7 Separate stale feed age from live alarms and request Engineering relief",
+  "win_conditions": [
+    "Sustain degraded CIC watch through recovery and station clearance"
+  ],
+  "loss_conditions": [
+    "Unmitigated degraded-watch failure or ship disabled"
+  ]
 }

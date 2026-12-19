@@ -1,21 +1,38 @@
 {
   "scenario_id": "campaign_m06",
-  "title": "Act II · M6 · Long Shot at Dawn",
+  "title": "Act II \u00b7 M6 \u00b7 Long Shot at Dawn",
   "seed": 106,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "rocinante",
     "hull_id": "corvette_escort",
     "loadout": "heavy_rail",
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0]
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "vesta_ridge",
-      "position_m": [3200.0, 650.0, 0.0],
+      "position_m": [
+        3200.0,
+        650.0,
+        0.0
+      ],
       "mu": 3200000.0,
       "radius_m": 600.0,
       "soi_radius_m": 8000.0
@@ -23,19 +40,51 @@
   ],
   "berth": {
     "id": "vesta_safe_buoy",
-    "position_m": [-1200.0, -600.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
-    "forward_world": [1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      -1200.0,
+      -600.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "forward_world": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "contacts": [
     {
       "id": "vesta_safe_buoy",
       "kind": "berth",
-      "position_m": [-1200.0, -600.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
-      "forward_world": [1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        -1200.0,
+        -600.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "forward_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.3
     },
     {
@@ -44,32 +93,49 @@
       "hostile": true,
       "ai_profile": "raider_expanse",
       "standoff_m": 2600.0,
-      "position_m": [5400.0, 950.0, 0.0],
-      "velocity_mps": [0.0, -5.0, 0.0],
+      "position_m": [
+        5400.0,
+        950.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        -5.0,
+        0.0
+      ],
       "emission": 0.7,
       "cm_ammo": 8,
       "pd_ammo": 60,
-      "subsystems": {"reactor": 1.0, "drive_a": 1.0, "drive_b": 1.0, "pd_turret": 1.0}
+      "subsystems": {
+        "reactor": 1.0,
+        "drive_a": 1.0,
+        "drive_b": 1.0,
+        "pd_turret": 1.0
+      }
     }
   ],
   "narrative": {
     "mission_id": "campaign_m06",
-    "briefing": "Act II · M6 Long Shot at Dawn: Occluded rail sniper lurks in Vesta shadow. Use active LIDAR pings selectively to break cover without eating counter-battery.",
+    "briefing": "Act II \u00b7 M6 Long Shot at Dawn: Occluded rail sniper lurks in Vesta shadow. Use active LIDAR pings selectively to break cover without eating counter-battery.",
     "hails": [
       {
         "id": "m06_vesta_brief",
         "sender": "VESTA RECON CONTROL",
         "faction": "tycho_union",
         "text": "Escort, Ghost Rail-06 is tucked in Vesta shadow. Burn active LIDAR only when braced for counter-battery.",
-        "trigger": {"tick_gte": 10},
-        "timeout_ticks": 900,
+        "trigger": {
+          "tick_gte": 10
+        },
+        "timeout_ticks": 2700,
         "timeout_choice": "ack_stealth",
         "choices": [
           {
             "id": "ack_stealth",
             "label": "Run cold passive sweep around Vesta",
             "effects": {
-              "set_flag": {"m06_passive_sweep": true}
+              "set_flag": {
+                "m06_passive_sweep": true
+              }
             }
           }
         ]
@@ -79,24 +145,35 @@
         "sender": "GHOST RAIL-06",
         "faction": "pallas_syndicate",
         "text": "Keep burning your active LIDAR, Corvette. Every ping paints a cleaner firing solution around Vesta.",
-        "trigger": {"sensor_ping": true},
-        "timeout_ticks": 900,
+        "trigger": {
+          "sensor_ping": true
+        },
+        "timeout_ticks": 2700,
         "timeout_choice": "lock_telemetry",
         "choices": [
           {
             "id": "lock_telemetry",
             "label": "Triangulate return chirp & return fire (+Tycho)",
             "effects": {
-              "reputation": {"tycho_union": 8, "pallas_syndicate": -6},
-              "set_flag": {"m06_triangulated": true}
+              "reputation": {
+                "tycho_union": 8,
+                "pallas_syndicate": -6
+              },
+              "set_flag": {
+                "m06_triangulated": true
+              }
             }
           },
           {
             "id": "offer_parley",
             "label": "Offer Coalition amnesty if sniper stands down (+Coalition)",
             "effects": {
-              "reputation": {"coalition_navy": 6},
-              "set_flag": {"m06_offered_parley": true}
+              "reputation": {
+                "coalition_navy": 6
+              },
+              "set_flag": {
+                "m06_offered_parley": true
+              }
             }
           }
         ]
@@ -116,11 +193,29 @@
     "type": "campaign_mission",
     "victory_mode": "any",
     "victory_conditions": [
-      {"kind": "neutralize_contacts", "contact_ids": ["vesta_sniper"]},
-      {"kind": "recover_black_box", "black_box_id": "bb_m06_sniper_telemetry"}
+      {
+        "kind": "neutralize_contacts",
+        "contact_ids": [
+          "vesta_sniper"
+        ]
+      },
+      {
+        "kind": "recover_black_box",
+        "black_box_id": "bb_m06_sniper_telemetry"
+      }
     ],
     "failure_conditions": {
       "deadline_s": 1800.0
     }
-  }
+  },
+  "briefing": "Act II \u00b7 M6 Long Shot at Dawn: Occluded rail sniper lurks in Vesta shadow. Use active LIDAR pings selectively to break cover without eating counter-battery.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Vesta Sniper",
+    "OR Recover black box Bb M06 Sniper Telemetry"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (30:00)"
+  ]
 }

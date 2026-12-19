@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m12",
-  "title": "Act V · M12 · The Longest Burn",
+  "title": "Act V \u00b7 M12 \u00b7 The Longest Burn",
   "seed": 112,
   "enabled_seats": [
     "helm",
@@ -107,7 +107,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m12",
-    "briefing": "Act V · M12 The Longest Burn: 180 km crossing at 22% reserve fuel (48.4 kg) and degraded Bank B. Fly a ballistic coast curve and nurse coolant to Ganymede Outpost.",
+    "briefing": "Act V \u00b7 M12 The Longest Burn: 180 km crossing at 22% reserve fuel (48.4 kg) and degraded Bank B. Fly a ballistic coast curve and nurse coolant to Ganymede Outpost.",
     "hails": [
       {
         "id": "m12_endurance_alert",
@@ -176,5 +176,27 @@
     "failure_conditions": {
       "deadline_s": 5400.0
     }
-  }
+  },
+  "role_hint": "Helm + Engineering \u00b7 Starts at 48.4 kg fuel (1,308 m/s) & degraded Bank B \u00b7 Stop at Refuel Cache Alpha (90 km)",
+  "win_conditions": [
+    "Dock cleanly at Ganymede Outpost before 90:00",
+    "OR hold at Refuel Cache Alpha (90 km) to refuel & clear leg"
+  ],
+  "loss_conditions": [
+    "Player ship mission-killed",
+    "Mission deadline expires (90:00)"
+  ],
+  "key_landmarks": [
+    {
+      "id": "refuel_cache_alpha",
+      "label": "Refuel Cache Alpha (90 km)",
+      "kind": "refuel"
+    },
+    {
+      "id": "ganymede_outpost",
+      "label": "Ganymede Outpost (180 km)",
+      "kind": "berth"
+    }
+  ],
+  "briefing": "Act V \u00b7 M12 The Longest Burn: 180 km crossing at 22% reserve fuel (48.4 kg) and degraded Bank B. Fly a ballistic coast curve and nurse coolant to Ganymede Outpost."
 }

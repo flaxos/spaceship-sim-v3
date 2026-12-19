@@ -1,8 +1,13 @@
 {
   "scenario_id": "knife_fight_01",
-  "title": "Valkyrie Pass · Missile Duel & PDC Knife-Fight",
+  "title": "Valkyrie Pass \u00b7 Missile Duel & PDC Knife-Fight",
   "seed": 75,
-  "enabled_seats": ["helm", "engineering", "ops", "command"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops",
+    "command"
+  ],
   "continuous_save": true,
   "ships": [
     {
@@ -11,9 +16,22 @@
       "hull_id": "corvette_escort",
       "loadout": "guided_missile_rack",
       "physics_model": "expanse_v1",
-      "position_m": [0.0, 0.0, 0.0],
-      "velocity_mps": [28.0, 0.0, 0.0],
-      "q": [1.0, 0.0, 0.0, 0.0],
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        28.0,
+        0.0,
+        0.0
+      ],
+      "q": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
       "sensor_mode": "ACTIVE",
       "initial_policy": "DEFEND_POINT",
       "initial_pdc_mode": "BOTH",
@@ -25,9 +43,22 @@
       "hull_id": "morrigan_patrol",
       "loadout": "guided_missile_rack",
       "physics_model": "expanse_v1",
-      "position_m": [4600.0, 260.0, 45.0],
-      "velocity_mps": [-105.0, -10.0, 0.0],
-      "q": [0.0, 0.0, 0.0, 1.0],
+      "position_m": [
+        4600.0,
+        260.0,
+        45.0
+      ],
+      "velocity_mps": [
+        -105.0,
+        -10.0,
+        0.0
+      ],
+      "q": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
       "standoff_m": 1800.0,
       "cm_ammo": 2,
       "pd_ammo": 8,
@@ -50,9 +81,22 @@
       "hull_id": "kestrel_recon",
       "loadout": "rocket_pod",
       "physics_model": "expanse_v1",
-      "position_m": [5000.0, -1180.0, 150.0],
-      "velocity_mps": [-110.0, 32.0, -4.0],
-      "q": [0.0, 0.0, 0.0, 1.0],
+      "position_m": [
+        5000.0,
+        -1180.0,
+        150.0
+      ],
+      "velocity_mps": [
+        -110.0,
+        32.0,
+        -4.0
+      ],
+      "q": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
       "standoff_m": 2200.0,
       "cm_ammo": 1,
       "pd_ammo": 6,
@@ -73,12 +117,28 @@
     {
       "id": "valkyrie_relay",
       "kind": "beacon",
-      "position_m": [2100.0, -280.0, 30.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        2100.0,
+        -280.0,
+        30.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 1.4
     }
   ],
   "objective": {
     "type": "fleet_skirmish"
-  }
+  },
+  "briefing": "Close-quarters Newtonian duel: lock targets [2], fire staggered missile salvos [3], screen incoming fire with 40mm PDCs [5], and aim spinal railguns [LMB/P].",
+  "role_hint": "Combat Helm/Ops \u00b7 Master lock-on, ripple salvos, PDC bursts, and subsystem shots",
+  "win_conditions": [
+    "Disable all opposing combat vessels"
+  ],
+  "loss_conditions": [
+    "All friendly vessels mission-killed"
+  ]
 }

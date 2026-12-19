@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 60,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "Proving Ground: run certified stand trials across Rocket, Missile, and Torpedo equipment families with serialized stock-ID receipts.",
+  "role_hint": "Tactical / Yard \u00b7 Issue, trial, and return each ordnance family cleanly",
+  "win_conditions": [
+    "Complete Rocket, Missile, and Torpedo family trials with full receipts"
+  ],
+  "loss_conditions": [
+    "Trial stand mismatch or lost stock custody"
+  ]
 }

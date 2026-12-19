@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m13",
-  "title": "Act V · M13 · Convoy Under Fire",
+  "title": "Act V \u00b7 M13 \u00b7 Convoy Under Fire",
   "seed": 113,
   "enabled_seats": [
     "helm",
@@ -183,7 +183,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m13",
-    "briefing": "Act V · M13 Convoy Under Fire: Three-ship Belt squadron (Meridian, Mule Tug, Vanguard Alpha) clears staggered Syndicate torpedo ambushes and completes underway resupply.",
+    "briefing": "Act V \u00b7 M13 Convoy Under Fire: Three-ship Belt squadron (Meridian, Mule Tug, Vanguard Alpha) clears staggered Syndicate torpedo ambushes and completes underway resupply.",
     "hails": [
       {
         "id": "m13_convoy_coord",
@@ -256,5 +256,16 @@
     "failure_conditions": {
       "deadline_s": 3000.0
     }
-  }
+  },
+  "briefing": "Act V \u00b7 M13 Convoy Under Fire: Three-ship Belt squadron (Meridian, Mule Tug, Vanguard Alpha) clears staggered Syndicate torpedo ambushes and completes underway resupply.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Syndicate Torp 01, Syndicate Torp 02",
+    "OR Dock cleanly at Convoy Rally Buoy",
+    "OR Complete 1 underway resupply transfer"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (50:00)"
+  ]
 }

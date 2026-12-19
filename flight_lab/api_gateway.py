@@ -97,7 +97,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "difficulty", "sim_time_s", "cruise_rate", "credits", "hud_bus_online",
         "main_fuel_kg", "drive_temp_k", "policy_shots", "policy_intercepts",
         "salvage_job", "salvage_receipt", "shakedown", "cic_pins", "handoff_offers",
-        "fire_control",
+        "fire_control", "mission_brief", "mission_status",
     ),
     "propulsion": (
         "tick", "revision", "ship_id", "armed", "mode", "requested", "available",

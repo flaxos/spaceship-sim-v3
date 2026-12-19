@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m05",
-  "title": "Act II · M5 · Ash on Pallas",
+  "title": "Act II \u00b7 M5 \u00b7 Ash on Pallas",
   "seed": 105,
   "enabled_seats": [
     "helm",
@@ -131,7 +131,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m05",
-    "briefing": "Act II · M5 Ash on Pallas: Syndicate inspection sprung an ambush. Dose G-Juice, answer the hail, and either cripple Syndicate Enforcer's Drive A or break to Escape Nav.",
+    "briefing": "Act II \u00b7 M5 Ash on Pallas: Syndicate inspection sprung an ambush. Dose G-Juice, answer the hail, and either cripple Syndicate Enforcer's Drive A or break to Escape Nav.",
     "hails": [
       {
         "id": "m05_inspection_trap",
@@ -141,7 +141,7 @@
         "trigger": {
           "tick_gte": 15
         },
-        "timeout_ticks": 900,
+        "timeout_ticks": 2700,
         "timeout_choice": "defy",
         "choices": [
           {
@@ -160,7 +160,7 @@
               },
               "alert": {
                 "severity": "WARNING",
-                "text": "Enforcer railgun charged — dose G-Juice for high-G break."
+                "text": "Enforcer railgun charged \u2014 dose G-Juice for high-G break."
               }
             }
           },
@@ -247,5 +247,16 @@
     "failure_conditions": {
       "deadline_s": 1800.0
     }
-  }
+  },
+  "briefing": "Act II \u00b7 M5 Ash on Pallas: Syndicate inspection sprung an ambush. Dose G-Juice, answer the hail, and either cripple Syndicate Enforcer's Drive A or break to Escape Nav.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Syndicate Enforcer 01",
+    "OR Dock cleanly at Escape Nav",
+    "OR Hold within 150 m of Escape Nav (< 12.0 m/s)"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (30:00)"
+  ]
 }

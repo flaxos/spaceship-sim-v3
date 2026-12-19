@@ -1,28 +1,65 @@
 {
   "scenario_id": "orbital_skirmish_01",
-  "title": "Ceres Orbit Patrol · Keplerian Raider & Escort PD Skirmish",
+  "title": "Ceres Orbit Patrol \u00b7 Keplerian Raider & Escort PD Skirmish",
   "seed": 12,
-  "enabled_seats": ["helm", "engineering", "ops"],
+  "enabled_seats": [
+    "helm",
+    "engineering",
+    "ops"
+  ],
   "continuous_save": true,
   "ship": {
     "id": "lab_ship",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [18000.0, -800.0, 0.0],
-    "velocity_mps": [13.2, 297.85, 0.0],
-    "q": [1.0, 0.0, 0.0, 0.0]
+    "position_m": [
+      18000.0,
+      -800.0,
+      0.0
+    ],
+    "velocity_mps": [
+      13.2,
+      297.85,
+      0.0
+    ],
+    "q": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ]
   },
   "berth": {
     "id": "ceres_orbit_hub",
-    "position_m": [18000.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 298.1424, 0.0],
-    "forward_world": [-1.0, 0.0, 0.0],
-    "up_world": [0.0, 0.0, 1.0]
+    "position_m": [
+      18000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      298.1424,
+      0.0
+    ],
+    "forward_world": [
+      -1.0,
+      0.0,
+      0.0
+    ],
+    "up_world": [
+      0.0,
+      0.0,
+      1.0
+    ]
   },
   "gravity_sources": [
     {
       "id": "ceres_rock",
-      "position_m": [0.0, 0.0, 0.0],
+      "position_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "mu": 1600000000.0,
       "radius_m": 1500.0,
       "soi_radius_m": 32000.0
@@ -33,10 +70,26 @@
       "id": "ceres_orbit_hub",
       "kind": "berth",
       "gravity_bound": true,
-      "position_m": [18000.0, 0.0, 0.0],
-      "velocity_mps": [0.0, 298.1424, 0.0],
-      "forward_world": [-1.0, 0.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        18000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        298.1424,
+        0.0
+      ],
+      "forward_world": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.6
     },
     {
@@ -48,10 +101,26 @@
       "escort_target_id": "lab_ship",
       "ai_max_accel": 6.5,
       "pd_ammo": 16,
-      "position_m": [17760.0, -640.0, 0.0],
-      "velocity_mps": [10.6, 297.8, 0.0],
-      "forward_world": [0.0, 1.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        17760.0,
+        -640.0,
+        0.0
+      ],
+      "velocity_mps": [
+        10.6,
+        297.8,
+        0.0
+      ],
+      "forward_world": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.4,
       "subsystems": {
         "reactor": 1.0,
@@ -70,10 +139,26 @@
       "ai_max_accel": 5.5,
       "standoff_m": 1900.0,
       "cm_ammo": 4,
-      "position_m": [18000.0, 1400.0, 0.0],
-      "velocity_mps": [-23.0, 297.2, 0.0],
-      "forward_world": [0.0, -1.0, 0.0],
-      "up_world": [0.0, 0.0, 1.0],
+      "position_m": [
+        18000.0,
+        1400.0,
+        0.0
+      ],
+      "velocity_mps": [
+        -23.0,
+        297.2,
+        0.0
+      ],
+      "forward_world": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "up_world": [
+        0.0,
+        0.0,
+        1.0
+      ],
       "emission": 1.8,
       "subsystems": {
         "reactor": 1.0,
@@ -91,5 +176,14 @@
     "safe_radius_m": 120.0,
     "safe_speed_mps": 3.0,
     "dwell_ticks": 180
-  }
+  },
+  "briefing": "Moving-orbit duel around Ceres: fight Raider Corsair in live local gravity or break away to Ceres Orbit Hub while accounting for tidal drift.",
+  "role_hint": "Helm + Ops \u00b7 Use [J] Orbit Hold, gravity-curved rail lead, and PDC screening",
+  "win_conditions": [
+    "Neutralize Raider Corsair",
+    "OR reach and hold at Ceres Orbit Hub"
+  ],
+  "loss_conditions": [
+    "Own ship mission-killed"
+  ]
 }

@@ -14,14 +14,26 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_annex",
       "kind": "beacon",
-      "position_m": [-220, 140, 36],
+      "position_m": [
+        -220,
+        140,
+        36
+      ],
       "emission": 1.2
     }
   ],
@@ -30,5 +42,13 @@
     "sprint": 57,
     "watch": "dedicated",
     "target_id": "ceres_annex"
-  }
+  },
+  "briefing": "Bad Reception: operate through contested EW jamming using report-age audits, finite countermeasure vouchers, and reusable 4 MJ ECW slots.",
+  "role_hint": "Ops + Tactical \u00b7 Audit stale DL-37 tracks and deploy ECW/vouchers cleanly",
+  "win_conditions": [
+    "Confirm and resolve contested EW tracks without exhausting defenses"
+  ],
+  "loss_conditions": [
+    "Track escalation failure or ship disabled"
+  ]
 }

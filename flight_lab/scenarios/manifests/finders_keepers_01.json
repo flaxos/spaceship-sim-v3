@@ -14,26 +14,58 @@
     "id": "resolute",
     "hull_id": "heavy_tug",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0],
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ],
     "faction": "alpha"
   },
   "contacts": [
     {
       "id": "freight_08",
       "kind": "salvage",
-      "position_m": [16, 0, 0],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        16,
+        0,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "mass_kg": 340,
       "emission": 1.2
     },
     {
       "kind": "berth",
       "id": "south_berth",
-      "position_m": [10, 0, 0],
-      "velocity_mps": [0, 0, 0],
-      "forward_world": [-1, 0, 0],
-      "up_world": [0, 0, 1],
+      "position_m": [
+        10,
+        0,
+        0
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
+      "forward_world": [
+        -1,
+        0,
+        0
+      ],
+      "up_world": [
+        0,
+        0,
+        1
+      ],
       "emission": 1.6
     }
   ],
@@ -45,9 +77,33 @@
   },
   "berth": {
     "id": "south_berth",
-    "position_m": [10, 0, 0],
-    "velocity_mps": [0, 0, 0],
-    "forward_world": [-1, 0, 0],
-    "up_world": [0, 0, 1]
-  }
+    "position_m": [
+      10,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ],
+    "forward_world": [
+      -1,
+      0,
+      0
+    ],
+    "up_world": [
+      0,
+      0,
+      1
+    ]
+  },
+  "briefing": "Finders Keepers: evacuate 3 survivors unconditionally, then settle salvage rights (joint permit vs contested adjudication) for a single payout receipt.",
+  "role_hint": "Command + Salvage \u00b7 Evacuate survivors first, then resolve salvage permit lawfully",
+  "win_conditions": [
+    "Evacuate all 3 survivors and settle salvage custody with one valid receipt"
+  ],
+  "loss_conditions": [
+    "Survivor loss or unlawful salvage breach"
+  ]
 }

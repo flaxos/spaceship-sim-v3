@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m11",
-  "title": "Act IV · M11 · Cold Knife",
+  "title": "Act IV \u00b7 M11 \u00b7 Cold Knife",
   "seed": 111,
   "enabled_seats": [
     "helm",
@@ -116,7 +116,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m11",
-    "briefing": "Act IV · M11 Cold Knife: Retract radiators, engage EM jammer pod, and slip through Ganymede lanes to silence Syndicate Jammer 01.",
+    "briefing": "Act IV \u00b7 M11 Cold Knife: Retract radiators, engage EM jammer pod, and slip through Ganymede lanes to silence Syndicate Jammer 01.",
     "hails": [
       {
         "id": "m11_stealth_channel",
@@ -126,7 +126,7 @@
         "trigger": {
           "tick_gte": 20
         },
-        "timeout_ticks": 1200,
+        "timeout_ticks": 2700,
         "timeout_choice": "cold_strike",
         "choices": [
           {
@@ -193,5 +193,16 @@
     "failure_conditions": {
       "deadline_s": 2400.0
     }
-  }
+  },
+  "briefing": "Act IV \u00b7 M11 Cold Knife: Retract radiators, engage EM jammer pod, and slip through Ganymede lanes to silence Syndicate Jammer 01.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Disable Syndicate Jammer 01",
+    "OR Dock cleanly at Ganymede Dark Slip",
+    "OR Recover black box Bb M11 Fleet Orders"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (40:00)"
+  ]
 }

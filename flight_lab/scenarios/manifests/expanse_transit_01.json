@@ -1,12 +1,23 @@
 {
   "scenario_id": "expanse_transit_01",
-  "title": "Expanse Transit 01 · 60 km Torch Flip-and-Burn",
+  "title": "Expanse Transit 01 \u00b7 60 km Torch Flip-and-Burn",
   "seed": 3,
-  "enabled_seats": ["helm", "engineering"],
+  "enabled_seats": [
+    "helm",
+    "engineering"
+  ],
   "ship": {
     "physics_model": "expanse_v1",
-    "position_m": [0.0, 0.0, 0.0],
-    "velocity_mps": [0.0, 0.0, 0.0],
+    "position_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "dry_mass_kg": 850.0,
     "main_fuel_kg": 120.0,
     "rcs_fuel_kg": 30.0,
@@ -16,14 +27,26 @@
     "rcs_ve": 1200.0,
     "rcs_torque_nm": 450.0,
     "max_safe_g": 1.5,
-    "inertia_diag": [420.0, 950.0, 950.0]
+    "inertia_diag": [
+      420.0,
+      950.0,
+      950.0
+    ]
   },
   "contacts": [
     {
       "id": "ceres_station",
       "kind": "beacon",
-      "position_m": [60000.0, 120.0, 0.0],
-      "velocity_mps": [0.0, 0.0, 0.0],
+      "position_m": [
+        60000.0,
+        120.0,
+        0.0
+      ],
+      "velocity_mps": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "emission": 2.0
     }
   ],
@@ -33,5 +56,15 @@
     "radius_m": 25.0,
     "speed_mps": 0.5,
     "dwell_ticks": 180
-  }
+  },
+  "briefing": "60 km Expanse torch flip-and-burn: accelerate toward Ceres Station, flip at midpoint using the Braking Margin ladder, and settle into a 25 m hold.",
+  "role_hint": "Helm \u00b7 Watch braking margin & G-load; flip early before margin turns negative",
+  "win_conditions": [
+    "Hold within 25 m of Ceres Station at < 0.5 m/s for 3 s"
+  ],
+  "loss_conditions": [
+    "Stranded with zero main and RCS propellant outside station",
+    "Ship hull or drive destroyed"
+  ],
+  "stranded_loss_enabled": true
 }

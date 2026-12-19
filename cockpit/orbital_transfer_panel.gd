@@ -26,6 +26,7 @@ signal contract_accept_requested(contract_id: String)
 signal contract_cancel_requested(contract_id: String)
 signal trade_action_requested(action: String, payload: Dictionary)
 signal fly_bridge_requested
+signal ship_switch_requested(ship_id: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -36,6 +37,8 @@ var _dest_station_id := ""
 var _dest_berth_id := ""
 var _dest_ids: Array[String] = []
 var _berth_ids: Array[String] = []
+var _ship_ids: Array[String] = []
+var _ship_list_sig := ""
 var _dest_list_sig := ""
 var _last_auto_dock_id := ""
 var _reserve_choices := [20.0, 30.0, 40.0, 80.0, 120.0]
@@ -73,6 +76,7 @@ var _dest_lbl: Label
 var _dest_select: OptionButton
 var _berth_lbl: Label
 var _berth_select: OptionButton
+var _ship_select: OptionButton
 var _cross_body_lbl: Label
 var _plot_btn: Button
 var _cand_box: VBoxContainer
@@ -685,6 +689,18 @@ func _ready() -> void:
 	_clock_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_clock_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	top_actions.add_child(_clock_lbl)
+	_ship_select = OptionButton.new()
+	_ship_select.name = "PuActiveShipSelect"
+	_ship_select.focus_mode = Control.FOCUS_NONE
+	_ship_select.custom_minimum_size = Vector2(180, 0)
+	_ship_select.tooltip_text = "Switch between controllable player ships in this Persistent Universe"
+	_ship_select.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _ship_ids.size():
+			var chosen := _ship_ids[idx]
+			if not chosen.is_empty() and chosen != str(_state.get("ship_id", "")):
+				ship_switch_requested.emit(chosen)
+	)
+	top_actions.add_child(_ship_select)
 	for r in [0, 1, 4, 8, 16]:
 		var rv := int(r)
 		var rb := Button.new()
@@ -1400,6 +1416,58 @@ func berth_option_ids() -> Array[String]:
 	return _berth_ids.duplicate()
 
 
+func controllable_ship_ids() -> Array[String]:
+	return _ship_ids.duplicate()
+
+
+func _sync_ship_selector() -> void:
+	if _ship_select == null:
+		return
+	var cur_sid := str(_state.get("ship_id", ""))
+	var raw_ships: Variant = _state.get("available_ships", [])
+	var rows: Array = []
+	if raw_ships is Array:
+		for item in (raw_ships as Array):
+			if item is Dictionary and bool((item as Dictionary).get("controllable", true)):
+				rows.push_back(item as Dictionary)
+	if rows.is_empty() and not cur_sid.is_empty() and bool(_state.get("ship_visible", false)):
+		rows.push_back({
+			"ship_id": cur_sid,
+			"display_name": _humanize_token(cur_sid),
+			"hull_id": "",
+			"fidelity": str(_state.get("fidelity", "ACTIVE")),
+			"controllable": true,
+		})
+	var sig_parts := PackedStringArray()
+	for r in rows:
+		sig_parts.push_back("%s|%s|%s" % [str(r.get("ship_id", "")), str(r.get("hull_id", "")), str(r.get("fidelity", ""))])
+	var new_sig := ";".join(sig_parts)
+	if new_sig != _ship_list_sig:
+		_ship_list_sig = new_sig
+		_ship_ids.clear()
+		_ship_select.clear()
+		if rows.is_empty():
+			_ship_select.add_item("No Controllable Ships")
+			_ship_select.disabled = true
+			return
+		_ship_select.disabled = false
+		for r in rows:
+			var sid := str(r.get("ship_id", ""))
+			var disp := str(r.get("display_name", _humanize_token(sid)))
+			var hull := _humanize_token(str(r.get("hull_id", "")))
+			var fid := _humanize_token(str(r.get("fidelity", "")))
+			var lbl := disp
+			if not hull.is_empty():
+				lbl += " · " + hull
+			if not fid.is_empty():
+				lbl += " (%s)" % fid
+			_ship_ids.push_back(sid)
+			_ship_select.add_item(lbl)
+	var sel_i := _ship_ids.find(cur_sid)
+	if sel_i >= 0 and _ship_select.selected != sel_i:
+		_ship_select.select(sel_i)
+
+
 func selected_station_pose_m() -> Vector2:
 	var poses: Dictionary = _state.get("station_poses", {}) if _state.get("station_poses") is Dictionary else {}
 	if not _dest_station_id.is_empty() and poses.has(_dest_station_id) and poses[_dest_station_id] is Dictionary:
@@ -1795,6 +1863,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_commit_rec_btn.disabled = str(_state.get("last_preview_hash", "")).is_empty()
 
 	var sim_s := float(_state.get("sim_time_s", 0.0))
+	_sync_ship_selector()
 	var mins := int(sim_s / 60.0)
 	var secs := int(fmod(sim_s, 60.0))
 	var is_paused := bool(_state.get("paused", false))

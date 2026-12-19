@@ -1,6 +1,6 @@
 {
   "scenario_id": "campaign_m03",
-  "title": "Act I · M3 · The Ice Hauler's Debt",
+  "title": "Act I \u00b7 M3 \u00b7 The Ice Hauler's Debt",
   "seed": 103,
   "enabled_seats": [
     "helm",
@@ -105,7 +105,7 @@
   ],
   "narrative": {
     "mission_id": "campaign_m03",
-    "briefing": "Act I · M3 Ice Hauler's Debt: Attach magnetic tether to heavy Cryo-Hauler 09 and haul it into Ceres Station Dock before boil-off.",
+    "briefing": "Act I \u00b7 M3 Ice Hauler's Debt: Attach magnetic tether to heavy Cryo-Hauler 09 and haul it into Ceres Station Dock before boil-off.",
     "hails": [
       {
         "id": "m03_combine_claim",
@@ -173,5 +173,15 @@
     "failure_conditions": {
       "deadline_s": 1800.0
     }
-  }
+  },
+  "briefing": "Act I \u00b7 M3 Ice Hauler's Debt: Attach magnetic tether to heavy Cryo-Hauler 09 and haul it into Ceres Station Dock before boil-off.",
+  "role_hint": "Campaign Sortie \u00b7 Monitor Comms [F2], Ops [F7], and Engineering [F6]",
+  "win_conditions": [
+    "Tow Cryo Hauler 09 and dock at Ceres Station Dock",
+    "OR Attach magnetic tether to Cryo Hauler 09"
+  ],
+  "loss_conditions": [
+    "All player ships mission-killed",
+    "Mission timer expires (30:00)"
+  ]
 }

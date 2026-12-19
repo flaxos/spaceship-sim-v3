@@ -14,22 +14,46 @@
     "id": "meridian",
     "hull_id": "corvette_escort",
     "physics_model": "expanse_v1",
-    "position_m": [0, 0, 0],
-    "velocity_mps": [0, 0, 0]
+    "position_m": [
+      0,
+      0,
+      0
+    ],
+    "velocity_mps": [
+      0,
+      0,
+      0
+    ]
   },
   "contacts": [
     {
       "id": "kite_07",
       "kind": "beacon",
-      "position_m": [420, 30, 90],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        420,
+        30,
+        90
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     },
     {
       "id": "mica_12",
       "kind": "beacon",
-      "position_m": [300, -200, -60],
-      "velocity_mps": [0, 0, 0],
+      "position_m": [
+        300,
+        -200,
+        -60
+      ],
+      "velocity_mps": [
+        0,
+        0,
+        0
+      ],
       "emission": 1.5
     }
   ],
@@ -38,5 +62,13 @@
     "sprint": 61,
     "watch": "dedicated",
     "target_id": "kite_07"
-  }
+  },
+  "briefing": "Factory Acceptance: validate Unguided, Guided, and Smart ordnance variants under delegated review grants without seat leakage.",
+  "role_hint": "Tactical / Command \u00b7 Approve variants under valid review grants",
+  "win_conditions": [
+    "Complete Unguided, Guided, and Smart variant acceptance trials"
+  ],
+  "loss_conditions": [
+    "Unauthorized smart-variant release or failed acceptance"
+  ]
 }
