@@ -1031,6 +1031,9 @@ func build_flight_snapshot() -> Dictionary:
 				"forward_world": nsd.get("forward_world", [1.0, 0.0, 0.0]),
 				"up_world": nsd.get("up_world", [0.0, 0.0, 1.0]),
 				"range_m": float(nsd.get("range_m", 0.0)),
+				"occluded": bool(nsd.get("occluded", false)),
+				"occluded_by": str(nsd.get("occluded_by", "")) if nsd.get("occluded_by") != null else "",
+				"visibility": str(nsd.get("visibility", "OCCLUDED" if bool(nsd.get("occluded", false)) else "CLEAR")),
 				"hostile": false,
 				"lost": false,
 			}
@@ -1150,6 +1153,11 @@ func build_flight_snapshot() -> Dictionary:
 		"pu_reference_station_id": ref_st_id,
 		"pu_reference_station_name": str(ref_st.get("name", "")),
 		"pu_ws_connected": is_ws_subscribed(),
+		"nearby_ships_range_m": float(bv.get("nearby_ships_range_m", 100_000.0)),
+		"nearby_ships_truncated": int(bv.get("nearby_ships_truncated", 0)),
+		"out_of_range_ship_count": int(bv.get("out_of_range_ship_count", 0)),
+		"fleet_contacts_out_of_range": bv.get("fleet_contacts_out_of_range", []),
+		"wire_truncated": bool(bv.get("wire_truncated", false)),
 	}
 
 

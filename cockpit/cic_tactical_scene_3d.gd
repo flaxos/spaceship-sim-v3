@@ -1847,8 +1847,9 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		var is_hostile := bool(tr.get("hostile", false))
 		var is_coarse := str(tr.get("lock_quality", "LOCKED")).to_upper() == "COARSE"
 		var is_jammed := bool(tr.get("jammed", false))
+		var is_occ := bool(tr.get("occluded", false))
 		var is_nav := kind in ["beacon", "berth", "gate"]
-		var c_col := col_nose if is_sel else (col_ret if is_hostile else (col_nrm if kind == "gate" else (col_teal if is_nav else col_pro)))
+		var c_col := col_nose if is_sel else (col_ret if is_hostile else (col_nrm if kind == "gate" else (col_tgt if is_occ else (col_teal if is_nav else col_pro))))
 
 		# Mount close-range real 1:1 PBR model when server genuinely provides hull_id (LOCKED only!)
 		var c_hid := str(tr.get("hull_id", ""))
@@ -1859,12 +1860,14 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 		if show_stems and absf(rp.y) > 4.0:
 			_draw_elevation_stem(_lines_im, rp, Color(c_col.r, c_col.g, c_col.b, 0.72), mk_r)
 
-		# Honest uncertainty volume sphere/ring for COARSE / JAMMED tracks
+		# Honest uncertainty volume sphere/ring for COARSE / JAMMED tracks, or amber dashed ring for OCCLUDED LOS
 		var unc_m := float(tr.get("uncertainty_m", 0.0))
 		if is_coarse or is_jammed:
 			var ur := maxf(unc_m, mk_r * 1.7)
 			_im_dashed_ring(_lines_im, rp, ur, Color(col_tgt.r, col_tgt.g, col_tgt.b, 0.85), 28)
 			_im_ring(_lines_im, rp, ur * 0.96, Color(col_tgt.r, col_tgt.g, col_tgt.b, 0.28), 24, true)
+		elif is_occ:
+			_im_dashed_ring(_lines_im, rp, mk_r * 1.45, Color(col_tgt.r, col_tgt.g, col_tgt.b, 0.78), 20)
 
 		if is_sel:
 			_overlay_select_active = true
@@ -1903,6 +1906,8 @@ func _rebuild_dynamic_scene(snapshot: Dictionary) -> void:
 				detail_tag = " · JAMMED ±%.0fm" % unc_m
 			elif is_coarse:
 				detail_tag = " · UNCERTAIN ±%.0fm" % unc_m
+			elif bool(tr.get("occluded", false)):
+				detail_tag = " · %s [OCC]" % _fmt_dist(rng_m)
 			elif _cam_dist < 18_000.0:
 				detail_tag = " · %s" % _fmt_dist(rng_m)
 			_overlay_labels.push_back({

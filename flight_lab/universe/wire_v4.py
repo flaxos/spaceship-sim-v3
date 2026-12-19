@@ -199,11 +199,19 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
         if isinstance(bv, dict):
             if isinstance(bv.get("local_stations"), list) and len(bv["local_stations"]) > 3:
                 bv["local_stations"] = bv["local_stations"][:3]
+            if isinstance(bv.get("fleet_contacts_out_of_range"), list) and len(bv["fleet_contacts_out_of_range"]) > 2:
+                dropped_oor = len(bv["fleet_contacts_out_of_range"]) - 2
+                bv["fleet_contacts_out_of_range"] = bv["fleet_contacts_out_of_range"][:2]
+                bv["out_of_range_truncated"] = int(bv.get("out_of_range_truncated", 0)) + dropped_oor
+                bv["wire_truncated"] = True
             if isinstance(bv.get("nearby_ships"), list) and len(bv["nearby_ships"]) > 3:
+                dropped_ns = len(bv["nearby_ships"]) - 3
                 bv["nearby_ships"] = bv["nearby_ships"][:3]
+                bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + dropped_ns
+                bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
-        # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields
+        # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields & truncation counters
         if isinstance(ap, dict) and isinstance(ap.get("history"), list):
             ap["history"] = ap["history"][-1:]
         if isinstance(abs_sum, dict) and isinstance(abs_sum.get("events_since"), list):
@@ -215,7 +223,14 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             cgs["active_contracts"] = []
         if isinstance(bv, dict):
             bv["local_stations"] = bv.get("local_stations", [])[:1] if isinstance(bv.get("local_stations"), list) else []
-            bv["nearby_ships"] = []
+            if isinstance(bv.get("fleet_contacts_out_of_range"), list) and bv["fleet_contacts_out_of_range"]:
+                bv["out_of_range_truncated"] = int(bv.get("out_of_range_truncated", 0)) + len(bv["fleet_contacts_out_of_range"])
+                bv["fleet_contacts_out_of_range"] = []
+                bv["wire_truncated"] = True
+            if isinstance(bv.get("nearby_ships"), list) and bv["nearby_ships"]:
+                bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + len(bv["nearby_ships"])
+                bv["nearby_ships"] = []
+                bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
@@ -224,6 +239,7 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             box.pop("cargo_summary", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("bridge_view", None)
+            box["bridge_view_truncated"] = True
     return trimmed
 
 

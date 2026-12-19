@@ -860,6 +860,10 @@ async function selectMapTarget2d(hit) {
   if (!destSel) return;
   let chosenSid = "";
   let msg = "";
+  if (hit.kind === "ship" && hit.shipId) {
+    setStatusMsg(hit.detail || `CONTACT: ${hit.label}`);
+    return;
+  }
   if (hit.kind === "station" && hit.stationId) {
     chosenSid = hit.stationId;
     msg = `MAP SELECTED: ${hit.label}`;
@@ -1029,8 +1033,46 @@ function drawCeresMap() {
       }
     }
 
+    const bvSol = latestState?.bridge_view || {};
+    const nearShipsSol = Array.isArray(bvSol.nearby_ships) ? bvSol.nearby_ships : [];
+    const oorShipsSol = Array.isArray(bvSol.fleet_contacts_out_of_range) ? bvSol.fleet_contacts_out_of_range : [];
+    const truncSol = Number(bvSol.nearby_ships_truncated || 0);
+    const drawnNearSol = [];
+    const drawnOorSol = [];
     if (orb && Array.isArray(orb.position_m)) {
       const [bx, by] = bodySolPos2d(primaryBodyId, simS);
+      for (const ns of nearShipsSol) {
+        if (!ns || !Array.isArray(ns.rel_position_m)) continue;
+        const [nx, ny] = solProjPx(
+          bx + Number(orb.position_m[0] || 0) + Number(ns.rel_position_m[0] || 0),
+          by + Number(orb.position_m[1] || 0) + Number(ns.rel_position_m[1] || 0),
+          cx, cy, radPx,
+        );
+        const occ = Boolean(ns.occluded);
+        ctx.fillStyle = occ ? "#ffb84d" : "#62f5a8";
+        ctx.beginPath();
+        ctx.moveTo(nx, ny - 4.5);
+        ctx.lineTo(nx + 4.5, ny);
+        ctx.lineTo(nx, ny + 4.5);
+        ctx.lineTo(nx - 4.5, ny);
+        ctx.closePath();
+        ctx.fill();
+        drawnNearSol.push(String(ns.ship_id || ""));
+      }
+      for (const fs of oorShipsSol) {
+        if (!fs || !Array.isArray(fs.position_m)) continue;
+        const [fx, fy] = solProjPx(bx + Number(fs.position_m[0] || 0), by + Number(fs.position_m[1] || 0), cx, cy, radPx);
+        ctx.strokeStyle = "#8de4dd";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - 4.5);
+        ctx.lineTo(fx + 4.5, fy);
+        ctx.lineTo(fx, fy + 4.5);
+        ctx.lineTo(fx - 4.5, fy);
+        ctx.closePath();
+        ctx.stroke();
+        drawnOorSol.push(String(fs.ship_id || ""));
+      }
       const [spx, spy] = solProjPx(bx + Number(orb.position_m[0] || 0), by + Number(orb.position_m[1] || 0), cx, cy, radPx);
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
@@ -1046,7 +1088,16 @@ function drawCeresMap() {
       ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), spx + 11, spy - 6);
     }
     mapHitTargets = hitList;
-    window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList, flipMarkerDrawn: flipDrawnSol };
+    window.__puMapState = {
+      panX: mapPanX,
+      panY: mapPanY,
+      zoom: mapZoom,
+      hitTargets: hitList,
+      flipMarkerDrawn: flipDrawnSol,
+      nearbyShipsDrawn: drawnNearSol,
+      outOfRangeShipsDrawn: drawnOorSol,
+      nearbyShipsTruncated: truncSol,
+    };
     ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
     ctx.font = "10px monospace";
     ctx.fillText(`2D SOL · ${mapZoom.toFixed(1)}x · CLICK SELECT · DRAG PAN · WHEEL ZOOM`, 10, H - 8);
@@ -1355,12 +1406,118 @@ function drawCeresMap() {
     const flipSh = sx > W * 0.65;
     placeCanvasLabel(shLbl, sx, sy, "bold 12px monospace", "#eef4ff", flipSh ? "right" : "left", 12, -8);
   }
+
+  // Permitted ships from authoritative bridge_view (strict A21 FoW preserved by server)
+  const bvLoc = latestState?.bridge_view || {};
+  const nearShipsLoc = Array.isArray(bvLoc.nearby_ships) ? bvLoc.nearby_ships : [];
+  const oorShipsLoc = Array.isArray(bvLoc.fleet_contacts_out_of_range) ? bvLoc.fleet_contacts_out_of_range : [];
+  const truncLoc = Number(bvLoc.nearby_ships_truncated || 0);
+  const rangeKmLoc = Math.round(Number(bvLoc.nearby_ships_range_m || 100000) / 1000);
+  const drawnNearLoc = [];
+  const drawnOorLoc = [];
+
+  if (orb && Array.isArray(orb.position_m)) {
+    for (const ns of nearShipsLoc) {
+      if (!ns || !Array.isArray(ns.rel_position_m)) continue;
+      const nsid = String(ns.ship_id || "");
+      if (!nsid) continue;
+      const nxM = Number(orb.position_m[0] || 0) + Number(ns.rel_position_m[0] || 0);
+      const nyM = Number(orb.position_m[1] || 0) + Number(ns.rel_position_m[1] || 0);
+      const npx = cx + nxM * scale;
+      const npy = cy - nyM * scale;
+      const occ = Boolean(ns.occluded);
+      const col = occ ? "#ffb84d" : "#62f5a8";
+      const dSz = 5.5;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(npx, npy - dSz);
+      ctx.lineTo(npx + dSz, npy);
+      ctx.lineTo(npx, npy + dSz);
+      ctx.lineTo(npx - dSz, npy);
+      ctx.closePath();
+      ctx.fill();
+      if (occ) {
+        ctx.strokeStyle = "rgba(255, 184, 77, 0.85)";
+        ctx.setLineDash([3, 2]);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(npx, npy, 9.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      placedObstacles.push({ x: npx - 9, y: npy - 9, w: 18, h: 18 });
+      const nm = prettyToken(nsid).toUpperCase();
+      const distTxt = Number(ns.range_m || 0) >= 1000
+        ? `${(Number(ns.range_m || 0) / 1000).toFixed(1)} km`
+        : `${Number(ns.range_m || 0).toFixed(0)} m`;
+      const occNote = occ ? ` [OCC:${prettyToken(String(ns.occluded_by || "").replace(/^(station|body):/, "")).toUpperCase()}]` : "";
+      const lbl = occ ? `${nm} [OCC]` : nm;
+      placeCanvasLabel(lbl, npx, npy, "bold 10px monospace", col, npx > W * 0.65 ? "right" : "left", 11, 14);
+      hitList.push({
+        kind: "ship",
+        id: `ship:${nsid}`,
+        shipId: nsid,
+        x: npx,
+        y: npy,
+        radius: 14,
+        label: `${nm} (${distTxt})`,
+        detail: `CONTACT ${nm} · ${distTxt} · ${prettyToken(ns.fidelity || "ACTIVE").toUpperCase()}${occNote}`,
+      });
+      drawnNearLoc.push(nsid);
+    }
+  }
+
+  for (const fs of oorShipsLoc) {
+    if (!fs || !Array.isArray(fs.position_m)) continue;
+    const fsid = String(fs.ship_id || "");
+    if (!fsid) continue;
+    const fx = cx + Number(fs.position_m[0] || 0) * scale;
+    const fy = cy - Number(fs.position_m[1] || 0) * scale;
+    const col = "#8de4dd";
+    const dSz = 5.0;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - dSz);
+    ctx.lineTo(fx + dSz, fy);
+    ctx.lineTo(fx, fy + dSz);
+    ctx.lineTo(fx - dSz, fy);
+    ctx.closePath();
+    ctx.stroke();
+    placedObstacles.push({ x: fx - 8, y: fy - 8, w: 16, h: 16 });
+    const nm = prettyToken(fsid).toUpperCase();
+    const distKm = (Number(fs.range_m || 0) / 1000).toFixed(1);
+    const lbl = W < 480 ? `${nm} (>${rangeKmLoc}k)` : `${nm} (>${rangeKmLoc}km)`;
+    placeCanvasLabel(lbl, fx, fy, "bold 10px monospace", col, fx > W * 0.62 ? "right" : "left", 10, 14);
+    hitList.push({
+      kind: "ship",
+      id: `ship:${fsid}`,
+      shipId: fsid,
+      x: fx,
+      y: fy,
+      radius: 14,
+      label: `${nm} (${distKm} km · OUT OF RANGE)`,
+      detail: `FLEET CONTACT ${nm} · ${distKm} km (OUT OF ${rangeKmLoc} km TACTICAL RANGE)`,
+    });
+    drawnOorLoc.push(fsid);
+  }
+
   mapHitTargets = hitList;
-  window.__puMapState = { panX: mapPanX, panY: mapPanY, zoom: mapZoom, hitTargets: hitList, flipMarkerDrawn: flipDrawnLocal };
-  if (Math.abs(mapZoom - 1.0) > 0.02 || Math.hypot(mapPanX, mapPanY) > 2) {
-    ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
+  window.__puMapState = {
+    panX: mapPanX,
+    panY: mapPanY,
+    zoom: mapZoom,
+    hitTargets: hitList,
+    flipMarkerDrawn: flipDrawnLocal,
+    nearbyShipsDrawn: drawnNearLoc,
+    outOfRangeShipsDrawn: drawnOorLoc,
+    nearbyShipsTruncated: truncLoc,
+  };
+  if (Math.abs(mapZoom - 1.0) > 0.02 || Math.hypot(mapPanX, mapPanY) > 2 || truncLoc > 0) {
+    ctx.fillStyle = truncLoc > 0 ? "#ffb84d" : "rgba(141, 228, 221, 0.78)";
     ctx.font = "10px monospace";
-    ctx.fillText(`2D LOCAL · ${mapZoom.toFixed(1)}x`, 10, H - 8);
+    const truncTag = truncLoc > 0 ? ` · TRUNCATED (+${truncLoc} WIRE)` : "";
+    ctx.fillText(`2D LOCAL · ${mapZoom.toFixed(1)}x${truncTag}`, 10, H - 8);
   }
 }
 
@@ -1705,6 +1862,40 @@ function renderBridgeControls() {
   const latchBtn = $("puDockLatchBtn");
   if (latchBtn) {
     latchBtn.className = `btn ${corrOk ? "green" : "amber"}`;
+  }
+  const contactsEl = $("puContactsReadout");
+  if (contactsEl) {
+    const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
+    const oorArr = Array.isArray(bv.fleet_contacts_out_of_range) ? bv.fleet_contacts_out_of_range : [];
+    const truncN = Number(bv.nearby_ships_truncated || 0);
+    const oorCount = Math.max(oorArr.length, Number(bv.out_of_range_ship_count || 0));
+    const rngKm = Math.round(Number(bv.nearby_ships_range_m || 100000) / 1000);
+    const fmtShip = (s, isOor = false) => {
+      const nm = prettyToken(String(s.ship_id || "")).toUpperCase();
+      const rm = Number(s.range_m || 0);
+      const rTxt = rm >= 1000 ? `${(rm / 1000).toFixed(1)} km` : `${rm.toFixed(0)} m`;
+      if (isOor) return `${nm} ${rTxt}`;
+      if (s.occluded) {
+        const occBy = prettyToken(String(s.occluded_by || "").replace(/^(station|body):/, "")).toUpperCase();
+        return `${nm} ${rTxt} [OCCLUDED${occBy ? `: ${occBy}` : ""}]`;
+      }
+      return `${nm} ${rTxt} [CLEAR]`;
+    };
+    const parts = [];
+    if (nearArr.length) {
+      parts.push(`CONTACTS (<=${rngKm}km): ${nearArr.map((s) => fmtShip(s, false)).join(", ")}`);
+    } else {
+      parts.push(`CONTACTS (<=${rngKm}km): NONE IN RANGE`);
+    }
+    if (oorCount > 0) {
+      const oorTxt = oorArr.length ? oorArr.map((s) => fmtShip(s, true)).join(", ") : `${oorCount} SHIP${oorCount === 1 ? "" : "S"}`;
+      parts.push(`OUT OF RANGE (>${rngKm}km): ${oorTxt}`);
+    }
+    if (truncN > 0 || bv.wire_truncated) {
+      parts.push(`WIRE TRUNCATED (+${truncN})`);
+    }
+    contactsEl.textContent = parts.join(" · ");
+    contactsEl.style.color = (truncN > 0 || nearArr.some((s) => s.occluded)) ? "#ffb84d" : "#8de4dd";
   }
 }
 

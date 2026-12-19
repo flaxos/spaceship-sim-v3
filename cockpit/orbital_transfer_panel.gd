@@ -53,6 +53,7 @@ var _map_pan_px := Vector2.ZERO
 var _map_hit_targets: Array[Dictionary] = []
 var _map_hover_id := ""
 var _map_hover_label := ""
+var _last_drawn_contacts: Array[Dictionary] = []
 const MAP_MIN_ZOOM := 0.5
 const MAP_MAX_ZOOM := 12.0
 
@@ -685,12 +686,117 @@ class CeresOrbitCanvas extends Control:
 			draw_arc(sp_pos, 9.0, 0.0, TAU, 24, Color(0.30, 0.88, 1.0, 0.95), 1.7, true)
 			draw_string(font, sp_pos + Vector2(12, -8), owner_panel._humanize_token(str(st.get("ship_id", "hesper_01"))).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.98, 1.0))
 
+		# Draw permitted contacts from authoritative bridge_view (strict A21 FoW preserved by server)
+		var drawn_contacts: Array[Dictionary] = []
+		var bv_v: Variant = st.get("bridge_view", {})
+		var bv: Dictionary = bv_v if bv_v is Dictionary else {}
+		var near_ships_v: Variant = bv.get("nearby_ships", [])
+		var near_ships: Array = near_ships_v if near_ships_v is Array else []
+		var oor_ships_v: Variant = bv.get("fleet_contacts_out_of_range", [])
+		var oor_ships: Array = oor_ships_v if oor_ships_v is Array else []
+		var trunc_n := int(bv.get("nearby_ships_truncated", 0))
+		var rng_km := float(bv.get("nearby_ships_range_m", 100_000.0)) / 1000.0
+
+		if bool(st.get("ship_visible", true)) and ship_r.size() >= 2:
+			var ship_xy := Vector2(float(ship_r[0]), float(ship_r[1]))
+			for ns_item in near_ships:
+				if not (ns_item is Dictionary):
+					continue
+				var nsd: Dictionary = ns_item
+				var nsid := str(nsd.get("ship_id", ""))
+				var rel_v: Variant = nsd.get("rel_position_m")
+				if nsid.is_empty() or not (rel_v is Array) or (rel_v as Array).size() < 2:
+					continue
+				var rel_a: Array = rel_v
+				var n_pos_m := Vector2(ship_xy.x + float(rel_a[0]), ship_xy.y + float(rel_a[1]))
+				var np := center + Vector2(n_pos_m.x, -n_pos_m.y) * px_per_m
+				var is_occ := bool(nsd.get("occluded", false))
+				var ncol := Color(1.0, 0.74, 0.30) if is_occ else Color(0.38, 0.96, 0.66)
+				var dsz := 5.5
+				var dpoly := PackedVector2Array([
+					np + Vector2(0, -dsz),
+					np + Vector2(dsz, 0),
+					np + Vector2(0, dsz),
+					np + Vector2(-dsz, 0),
+				])
+				draw_colored_polygon(dpoly, ncol)
+				if is_occ:
+					draw_arc(np, 9.5, 0.0, TAU, 20, Color(1.0, 0.74, 0.30, 0.85), 1.4, true)
+				var nm: String = str(owner_panel._humanize_token(nsid)).to_upper()
+				var lbl: String = "%s [OCC]" % nm if is_occ else nm
+				draw_string(font, np + Vector2(12, 16), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, ncol)
+				drawn_contacts.push_back({
+					"ship_id": nsid,
+					"label": lbl,
+					"visibility": "OCCLUDED" if is_occ else "CLEAR",
+					"occluded": is_occ,
+					"occluded_by": str(nsd.get("occluded_by", "")) if nsd.get("occluded_by") != null else "",
+					"range_m": float(nsd.get("range_m", 0.0)),
+					"pos": np,
+				})
+				hit_list.push_back({
+					"kind": "ship",
+					"id": "ship:" + nsid,
+					"ship_id": nsid,
+					"pos": np,
+					"radius": 14.0,
+					"label": "%s (%.0fm%s)" % [nm, float(nsd.get("range_m", 0.0)), " · OCCLUDED" if is_occ else ""],
+				})
+
+		for oor_item in oor_ships:
+			if not (oor_item is Dictionary):
+				continue
+			var fsd: Dictionary = oor_item
+			var fsid := str(fsd.get("ship_id", ""))
+			var fpos_v: Variant = fsd.get("position_m")
+			if fsid.is_empty() or not (fpos_v is Array) or (fpos_v as Array).size() < 2:
+				continue
+			var fpos_a: Array = fpos_v
+			var fp := center + Vector2(float(fpos_a[0]), -float(fpos_a[1])) * px_per_m
+			var fcol := Color(0.55, 0.89, 0.87, 0.90)
+			var fsz := 5.0
+			var fpoly := PackedVector2Array([
+				fp + Vector2(0, -fsz),
+				fp + Vector2(fsz, 0),
+				fp + Vector2(0, fsz),
+				fp + Vector2(-fsz, 0),
+				fp + Vector2(0, -fsz),
+			])
+			draw_polyline(fpoly, fcol, 1.6, true)
+			var fnm: String = str(owner_panel._humanize_token(fsid)).to_upper()
+			var flbl: String = "%s (>%.0fkm)" % [fnm, rng_km]
+			draw_string(font, fp + Vector2(11, 16), flbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, fcol)
+			drawn_contacts.push_back({
+				"ship_id": fsid,
+				"label": flbl,
+				"visibility": "OUT_OF_RANGE",
+				"occluded": false,
+				"range_m": float(fsd.get("range_m", 0.0)),
+				"pos": fp,
+			})
+			hit_list.push_back({
+				"kind": "ship",
+				"id": "ship:" + fsid,
+				"ship_id": fsid,
+				"pos": fp,
+				"radius": 14.0,
+				"label": "%s (%.1fkm · OUT OF RANGE)" % [fnm, float(fsd.get("range_m", 0.0)) / 1000.0],
+			})
+
+		owner_panel._set_drawn_contacts(drawn_contacts)
 		owner_panel._set_map_hit_targets(hit_list)
-		var loc_hint := "2D LOCAL · %.1fx · CLICK STATION SELECT · DRAG PAN · WHEEL ZOOM · DBL-CLICK RECENTER" % zoom
+		var contact_tag := ""
+		if not near_ships.is_empty() or not oor_ships.is_empty() or trunc_n > 0:
+			contact_tag = " · SHIPS %d NEAR" % near_ships.size()
+			if not oor_ships.is_empty():
+				contact_tag += " / %d >%.0fkm" % [oor_ships.size(), rng_km]
+			if trunc_n > 0:
+				contact_tag += " / TRUNC +%d" % trunc_n
+		var loc_hint := "2D LOCAL · %.1fx%s · CLICK STATION SELECT · DRAG PAN · WHEEL ZOOM" % [zoom, contact_tag]
 		var hov_lbl := str(owner_panel.get("_map_hover_label"))
 		if not hov_lbl.is_empty():
 			loc_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl, zoom]
-		draw_string(font, Vector2(10, sz.y - 8), loc_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.85))
+		draw_string(font, Vector2(10, sz.y - 8), loc_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1.0, 0.78, 0.36, 0.92) if trunc_n > 0 else Color(0.56, 0.82, 0.92, 0.85))
 
 
 func _ready() -> void:
@@ -1372,6 +1478,14 @@ func map_hit_targets() -> Array[Dictionary]:
 
 func _set_map_hit_targets(targets: Array[Dictionary]) -> void:
 	_map_hit_targets = targets
+
+
+func _set_drawn_contacts(contacts: Array[Dictionary]) -> void:
+	_last_drawn_contacts = contacts
+
+
+func drawn_contacts() -> Array[Dictionary]:
+	return _last_drawn_contacts.duplicate(true)
 
 
 func _stations_under_body(root_body_id: String) -> Array[String]:
