@@ -88,6 +88,61 @@ def all_hull_geometries() -> dict[str, dict[str, Any]]:
     return {hid: hull_geometry(hid) for hid in VALID_HULLS}
 
 
+def resolve_contact_model_key(contact_id: str, contact: dict[str, Any] | None = None) -> str:
+    """Resolve canonical 1:1 visual/bounding model key matching cockpit/scale_registry.gd."""
+    c = contact or {}
+    explicit = str(c.get("hull_id") or c.get("model_key") or "").strip().lower()
+    if explicit in VALID_HULLS or explicit in STRUCTURE_GEOMETRY:
+        return explicit
+    tkind = str(c.get("kind", "ship")).strip().lower()
+    low = str(contact_id or c.get("id") or "").strip().lower()
+    if tkind == "salvage":
+        if any(k in low for k in ("pod", "crate", "container", "cargo")):
+            return "salvage_pod"
+        return "wreck_hulk"
+    if tkind == "berth" or any(k in low for k in ("station", "depot", "yards", "collar")):
+        return "belt_station"
+    if any(k in low for k in ("bastion", "gunship", "iron_crown", "enforcer")):
+        return "bastion_gunship"
+    if any(k in low for k in ("tug", "resolute", "mule")):
+        return "heavy_tug"
+    if "prospect" in low and "barge" in low:
+        return "wreck_hulk"
+    if any(k in low for k in ("freight", "hauler", "barge", "ferry", "lark")):
+        return "freighter_hull"
+    if any(k in low for k in ("kestrel", "skiff", "scout", "jackal")):
+        return "kestrel_recon"
+    if any(k in low for k in ("courier", "halcyon", "hesper")):
+        return "lab_courier"
+    if any(k in low for k in ("corvette", "meridian", "rocinante", "corsair", "raider", "vanguard")):
+        return "corvette_escort"
+    return "morrigan_patrol"
+
+
+def resolve_contact_bounding_radius_m(contact_id: str, contact: dict[str, Any] | None = None) -> float:
+    """Return canonical 1:1 bounding radius in meters for a ship or exterior contact."""
+    key = resolve_contact_model_key(contact_id, contact)
+    if key in VALID_HULLS:
+        return float(hull_geometry(key).get("bounding_radius_m", 17.5))
+    if key in STRUCTURE_GEOMETRY:
+        return float(STRUCTURE_GEOMETRY[key].get("bounding_radius_m", 24.0))
+    return 19.5
+
+
+def tether_attach_range_m(
+    own_hull_id: str,
+    target_id: str,
+    target_contact: dict[str, Any] | None = None,
+    *,
+    base_range_m: float = 85.0,
+    surface_clearance_m: float = 45.0,
+) -> float:
+    """1:1 scale-aware magnetic grapple launch envelope (guarantees safe hull-to-hull standoff)."""
+    own_r = float(hull_geometry(own_hull_id).get("bounding_radius_m", 17.5))
+    tgt_r = resolve_contact_bounding_radius_m(target_id, target_contact)
+    return round(max(float(base_range_m), own_r + tgt_r + float(surface_clearance_m)), 1)
+
+
 def orbit_camera_distance_m(hull_id: str) -> float:
     """Default hull-proportional exterior orbit camera distance (1.45x ship length)."""
     dims = hull_geometry(hull_id)["dimensions_m"]

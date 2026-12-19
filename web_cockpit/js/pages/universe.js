@@ -246,6 +246,16 @@ function showAuthBanner(title, text, { isError = false, visible = true } = {}) {
   $("puTokenInput").setAttribute("aria-invalid", isError ? "true" : "false");
 }
 
+function outdatedServerWarning(uniData) {
+  if (!uniData || typeof uniData !== "object") return "";
+  const caps = uniData.server_capabilities;
+  const rates = Array.isArray(caps?.allowed_rates) ? caps.allowed_rates.map(Number) : [];
+  if (!caps || !caps.refit_drive || !caps.epstein_torch || !rates.some((r) => r >= 64)) {
+    return "Your running Persistent Universe server is from an older build. Restart it (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and live multi-ship spawn.";
+  }
+  return "";
+}
+
 function setStatusMsg(msg, isError = false) {
   const el = $("puAdminMsg");
   if (!el) return;
@@ -1515,6 +1525,7 @@ function renderState() {
   $("puDockPill").textContent = dockId ? `DOCKED · ${stationLabel(dockId)}` : "IN ORBIT";
   $("puDockPill").className = `pill ${dockId ? "green" : "muted"}`;
   $("puRefuelBtn").disabled = !dockId;
+  if ($("puRefuelFullBtn")) $("puRefuelFullBtn").disabled = !dockId;
   $("puRcsBtn").disabled = !dockId;
   $("puRepairBtn").disabled = !dockId;
   if ($("puRefitDriveBtn")) {
@@ -2032,7 +2043,14 @@ async function _runRefreshAll(forceState, seq, signal) {
     if (st.aborted || seq !== sessionSeq) return;
   }
   if (st.status === 200 && st.data) {
-    if (ready.data.ready || lc === "PAUSED") showAuthBanner("", "", { visible: false });
+    if (ready.data.ready || lc === "PAUSED") {
+      const staleMsg = outdatedServerWarning(latestUniverse);
+      if (staleMsg) {
+        showAuthBanner("OLDER PU SERVER DETECTED — RESTART RECOMMENDED", staleMsg, { isError: false, visible: true });
+      } else {
+        showAuthBanner("", "", { visible: false });
+      }
+    }
     const stRev = Number(st.data.entity_revision ?? st.data.universe_revision ?? st.data.revision ?? -1);
     if (forceState || stRev < 0 || stRev >= latestRev) {
       if (stRev >= 0) latestRev = stRev;
@@ -2575,26 +2593,50 @@ if ($("puRefitDriveBtn")) {
       setStatusMsg(
         res.data.already_equipped
           ? `${prettyToken(drv)} already installed.`
-          : `DRIVE REFITTED -> ${prettyToken(drv)} (-${(Number(res.data.cost_minor || 0) / 100).toFixed(2)} Cr, Tank Cap ${Number(res.data.ship_main_fuel_cap_kg || 0).toFixed(0)} kg)`
+          : `DRIVE REFITTED -> ${prettyToken(drv)} (-${(Number(res.data.cost_minor || 0) / 100).toFixed(2)} Cr, Tank ${Number(res.data.ship_main_fuel_kg || 0).toFixed(0)} / ${Number(res.data.ship_main_fuel_cap_kg || 0).toFixed(0)} kg) — click FILL TANK (FULL) to top up!`
       );
       candidates = [];
       selectedCandidate = null;
       renderCandidates();
     } else {
-      setStatusMsg(`DRIVE REFIT DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+      const rsn = String(res.data?.reason || res.data?.error || res.status);
+      if (rsn.toLowerCase().includes("unsupported_service")) {
+        setStatusMsg("DRIVE REFIT FAILED (unsupported_service) — Your PU server is from an older build. Restart it (Ctrl+C -> make universe-serve).", true);
+      } else {
+        setStatusMsg(`DRIVE REFIT DENIED: ${rsn}`, true);
+      }
     }
     await refreshAll({ forceState: true });
   });
 }
 
-for (const [id, service, amount] of [["puRefuelBtn", "refuel_main", 150], ["puRcsBtn", "refuel_rcs", 30], ["puRepairBtn", "repair_hull", 0]]) {
-  $(id).addEventListener("click", async () => {
+for (const [id, service, amount] of [
+  ["puRefuelBtn", "refuel_main", 150],
+  ["puRefuelFullBtn", "refuel_main", 10000],
+  ["puRcsBtn", "refuel_rcs", 30],
+  ["puRepairBtn", "repair_hull", 0],
+]) {
+  const btn = $(id);
+  if (!btn) continue;
+  btn.addEventListener("click", async () => {
     if (!activeShipId) return;
     const res = await api(`/api/v2/ships/${activeShipId}/services`, { method: "POST", body: { service, amount_kg: amount } });
-    setStatusMsg(
-      res.status === 200 ? `SERVICE ${service.toUpperCase()} COMPLETED` : `SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`,
-      res.status !== 200
-    );
+    if (res.status === 200) {
+      if (service === "refuel_main" && res.data?.transferred_kg != null) {
+        const xfer = Number(res.data.transferred_kg || 0);
+        const cur = Number(res.data.ship_main_fuel_kg || 0);
+        const cap = Number(res.data.ship_main_fuel_cap_kg || 0);
+        setStatusMsg(
+          xfer <= 0.01
+            ? `MAIN TANK ALREADY FULL (${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
+            : `REFUELED +${xfer.toFixed(0)} kg MAIN PROPELLANT (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
+        );
+      } else {
+        setStatusMsg(`SERVICE ${service.toUpperCase()} COMPLETED`);
+      }
+    } else {
+      setStatusMsg(`SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`, true);
+    }
     await refreshAll({ forceState: true });
   });
 }
@@ -2757,7 +2799,14 @@ document.querySelectorAll("[data-rate]").forEach((btn) => {
     } else if (res.status === 403) {
       setStatusMsg("Host Clock requires Admin token — load ceres_tokens.json or open via Godot OPEN WEB UI.", true);
     } else {
-      setStatusMsg(`CLOCK ${r}x FAILED: ${res.data.error || res.status}`, true);
+      const rsn = String(res.data?.reason || res.data?.error || res.status);
+      if (rsn === "rate_not_qualified") {
+        setStatusMsg(`CLOCK ${r}x REJECTED (rate_not_qualified) — Your PU server predates 16x/64x/256x. Restart it (Ctrl+C -> make universe-serve).`, true);
+      } else if (rsn === "unsafe_rate_manual_or_hazard_active") {
+        setStatusMsg(`CLOCK ${r}x BLOCKED: Disarm manual helm (HARD CUT) or clear proximity hazard before exceeding 4x.`, true);
+      } else {
+        setStatusMsg(`CLOCK ${r}x FAILED: ${rsn}`, true);
+      }
     }
     await refreshAll({ forceState: true });
   });
@@ -2790,21 +2839,24 @@ if ($("puWipeServerBtn")) {
   $("puWipeServerBtn").addEventListener("click", async () => {
     const targetCat = $("puWipeCatSelect")?.value || "sol";
     const targetDrive = $("puWipeDriveSelect")?.value || "epstein_torch";
+    const targetShips = Math.max(1, Math.min(8, Number($("puWipeShipsSelect")?.value || 3)));
     const ok = await confirmDestructiveAction(
       "Confirm Boss Mode Server Wipe (UAT Reset)",
-      `This backs up the current SQLite DB, wipes all flights, cargo, and voyage history, and respawns hesper_01 DOCKED at Ceres Low Depot (berth_alpha) at T+0s in ${targetCat.toUpperCase()} mode (${prettyToken(targetDrive)}) while preserving existing login tokens.`
+      `This backs up the current SQLite DB, wipes all flights, cargo, and voyage history, and respawns ${targetShips} starter player ship(s) DOCKED at T+0s in ${targetCat.toUpperCase()} mode (${prettyToken(targetDrive)}) while preserving existing login tokens.`
     );
     if (!ok) return;
-    setStatusMsg(`Wiping persistent universe and resetting to docked ${targetCat.toUpperCase()} (${prettyToken(targetDrive)}) state…`);
+    setStatusMsg(`Wiping persistent universe and resetting to docked ${targetCat.toUpperCase()} (${prettyToken(targetDrive)}, ${targetShips} ship(s))…`);
     const res = await api("/api/v2/admin/wipe", {
       method: "POST",
-      body: { confirm: "WIPE_UNIVERSE", catalogue: targetCat, drive_profile: targetDrive, preserve_credentials: true },
+      body: { confirm: "WIPE_UNIVERSE", catalogue: targetCat, drive_profile: targetDrive, player_ships: targetShips, preserve_credentials: true },
       useAdmin: true,
     });
     if (res.status === 200 && res.data?.ok) {
       closeWs();
       latestRev = -1;
       latestState = null;
+      availableShips = [];
+      lastShipListSig = "";
       candidates = [];
       selectedCandidate = null;
       activeTrajPlanId = "";
@@ -2813,12 +2865,40 @@ if ($("puWipeServerBtn")) {
       catalogueHash = "";
       lastDestListSig = "";
       recenterMap2d();
-      setStatusMsg(`SERVER WIPED -> DOCKED AT ${String(res.data.docked_station_id || "ceres_low_depot").toUpperCase()} (${res.data.catalogue_version}, ${res.data.npc_count} NPCs). Backup saved.`);
+      const shipCnt = Array.isArray(res.data.player_ships) ? res.data.player_ships.length : targetShips;
+      setStatusMsg(`SERVER WIPED -> ${shipCnt} SHIP(S) DOCKED (${res.data.catalogue_version}, ${res.data.npc_count} NPCs). Backup saved.`);
       await startSession();
     } else if (res.status === 403) {
       setStatusMsg("Server wipe denied: ADMIN privileges required.", true);
     } else {
       setStatusMsg(`SERVER WIPE FAILED: ${res.data?.error || res.data?.reason || res.status}`, true);
+    }
+  });
+}
+
+if ($("puSpawnShipBtn")) {
+  $("puSpawnShipBtn").addEventListener("click", async () => {
+    const hullId = $("puSpawnHullSelect")?.value || "corvette_escort";
+    const stationId = $("puSpawnStationSelect")?.value || "ceres_low_depot";
+    const driveProfile = $("puSpawnDriveSelect")?.value || "epstein_torch";
+    setStatusMsg(`Spawning ${prettyToken(hullId)} (${prettyToken(driveProfile)}) at ${stationLabel(stationId)}…`);
+    const res = await api("/api/v2/admin/ships", {
+      method: "POST",
+      body: { hull_id: hullId, station_id: stationId, drive_profile: driveProfile },
+      useAdmin: true,
+    });
+    if (res.status === 200 && res.data?.ok) {
+      lastShipListSig = "";
+      setStatusMsg(
+        `SPAWNED ${prettyToken(res.data.ship_id).toUpperCase()} (${prettyToken(res.data.hull_id)}) DOCKED @ ${stationLabel(res.data.station_id)} (${prettyToken(res.data.berth_id)}) · Fuel ${Number(res.data.main_fuel_kg || 0).toFixed(0)} kg!`
+      );
+      await refreshAll({ forceState: true });
+    } else if (res.status === 403) {
+      setStatusMsg("Spawn ship denied: ADMIN privileges required.", true);
+    } else if (res.status === 404) {
+      setStatusMsg("Spawn ship endpoint unavailable (404) — restart your PU server to enable PU-20 live multi-ship spawn.", true);
+    } else {
+      setStatusMsg(`SPAWN SHIP FAILED: ${res.data?.error || res.data?.reason || res.status}`, true);
     }
   });
 }

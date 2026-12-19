@@ -152,7 +152,7 @@
           {
             "id": "ack_manifest",
             "label": "Copy manifest \u2014 heading for Freight Pod 08",
-            "reply_text": "Dispatch: Confirmed. Match within 22 m and 0.55 m/s to grapple [T], keep line tension below 900 N, and save any time with [F9].",
+            "reply_text": "Dispatch: Confirmed. Match within 85 m and 0.85 m/s to grapple [T], keep line tension below 900 N, and save any time with [F9].",
             "reputation": {
               "tycho_union": 1
             }

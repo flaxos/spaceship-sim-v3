@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
+from ..hulls.schema import VALID_HULLS
 from ..motion import ZERO, add, clamp, norm, normalize, product, rotate, scale, sub
 from .astrodynamics import multi_body_accel_bci, propagate_numeric_adaptive
 from .auth import AuthService
@@ -53,6 +54,13 @@ SERVICES_CONFIG_KEY = "_pu_station_services"
 COMMS_CONFIG_KEY = "_pu_comms_state"
 LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
+
+# Starter multi-ship cooperative player fleet (PU-20)
+STARTER_EXTRA_PLAYER_SHIPS: tuple[tuple[str, str, str, str, str], ...] = (
+    # (ship_id, hull_id, station_id, berth_id, owner_account_id)
+    ("meridian_02", "corvette_escort", "ceres_low_depot", "berth_beta", "acc_captain"),
+    ("kestrel_03", "kestrel_recon", "ceres_high_depot", "berth_alpha", "acc_pilot2"),
+)
 
 
 class StationServiceLedger:
@@ -1361,6 +1369,210 @@ class CeresPersistentWorld:
         finally:
             self.store.close()
 
+    def spawn_player_ship(
+        self,
+        *,
+        ship_id: str | None = None,
+        hull_id: str = "corvette_escort",
+        station_id: str = "ceres_low_depot",
+        berth_id: str | None = None,
+        drive_profile: str | None = None,
+        owner_account_id: str = "acc_captain",
+        grant_accounts: list[str] | None = None,
+        admin_principal_id: str = "acc_admin",
+        persist_now: bool = True,
+    ) -> dict[str, Any]:
+        """Admin-only live spawn of a new player-controllable ship docked at any public station (PU-20)."""
+        if self.store.read_only:
+            return {"ok": False, "http_status": 403, "reason": "store_is_read_only"}
+        use_hull = str(hull_id or "corvette_escort").strip()
+        if use_hull not in VALID_HULLS:
+            return {"ok": False, "http_status": 400, "reason": f"unknown_hull:{use_hull}", "allowed_hulls": sorted(VALID_HULLS)}
+        sid_st = str(station_id or "ceres_low_depot").strip()
+        if sid_st not in self.catalogue.stations:
+            return {"ok": False, "http_status": 400, "reason": f"unknown_station:{sid_st}"}
+        st_spec = self.catalogue.stations[sid_st]
+        if not st_spec.ports:
+            return {"ok": False, "http_status": 400, "reason": f"station_has_no_berths:{sid_st}"}
+
+        # Choose requested berth or first unoccupied berth at station
+        bid_use = str(berth_id or "").strip()
+        valid_berths = [p.berth_id for p in st_spec.ports]
+        if bid_use:
+            if bid_use not in valid_berths:
+                return {"ok": False, "http_status": 400, "reason": f"unknown_berth:{bid_use}", "berths": valid_berths}
+        else:
+            occupied = {
+                str(n.docked_berth_id)
+                for n in self.scheduler.nodes.values()
+                if n.fidelity == "DOCKED" and n.docked_station_id == sid_st and n.docked_berth_id
+            }
+            bid_use = next((b for b in valid_berths if b not in occupied), valid_berths[0])
+
+        use_drive = str(drive_profile or "epstein_torch").strip()
+        if use_drive not in PROPULSION_PROFILES:
+            return {"ok": False, "http_status": 400, "reason": f"unknown_propulsion_profile:{use_drive}"}
+
+        # Generate clean ship_id if omitted
+        raw_sid = str(ship_id or "").strip()
+        if not raw_sid:
+            prefix = {
+                "lab_courier": "hesper",
+                "corvette_escort": "meridian",
+                "kestrel_recon": "kestrel",
+                "morrigan_patrol": "morrigan",
+                "heavy_tug": "tug",
+                "bastion_gunship": "bastion",
+            }.get(use_hull, "vessel")
+            idx = 2
+            while f"{prefix}_{idx:02d}" in self.scheduler.nodes or self.runtime.registry.get(f"{prefix}_{idx:02d}") is not None:
+                idx += 1
+            raw_sid = f"{prefix}_{idx:02d}"
+        if raw_sid in self.scheduler.nodes or self.runtime.registry.get(raw_sid) is not None:
+            return {"ok": False, "http_status": 409, "reason": f"ship_already_exists:{raw_sid}"}
+        if raw_sid.startswith("npc_"):
+            return {"ok": False, "http_status": 400, "reason": "player_ship_id_cannot_start_with_npc"}
+
+        # Ensure owner account is active; fallback to acc_captain
+        owner_aid = str(owner_account_id or "acc_captain").strip()
+        if self.auth.get_account(owner_aid) is None:
+            owner_aid = "acc_captain"
+
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        port_st = self.catalogue.port_state_bci(sid_st, bid_use, now_ns)
+        frame_id = f"BCI:{st_spec.parent_body_id}"
+        drive_specs = starter_engineering_specs_for_drive(use_drive)
+        self.runtime.spawn_ship(
+            raw_sid,
+            use_hull,
+            owner_account_id=owner_aid,
+            position_m=list(port_st.position_m),
+            velocity_mps=list(port_st.velocity_mps),
+            frame_id=frame_id,
+            drive_profile=use_drive,
+        )
+        # Ensure ship row exists in SQLite BEFORE creating crew grants (FK safety)
+        self.store.save_runtime(self.runtime, create_checkpoint=False, clean_shutdown=False)
+
+        node = HybridShipNode(
+            ship_id=raw_sid,
+            primary_body_id=st_spec.parent_body_id,
+            epoch_ns=now_ns,
+            position_m=port_st.position_m,
+            velocity_mps=port_st.velocity_mps,
+            fidelity="DOCKED",
+            docked_station_id=sid_st,
+            docked_berth_id=bid_use,
+            profile=get_propulsion_profile(use_drive),
+            engineering=ShipEngineeringState(**drive_specs),
+        )
+        self.scheduler.add_node(node)
+        self.trade.ensure_wallet(self.trade.account_wallet_id(owner_aid), owner_account_id=owner_aid, initial_minor=2_500_000)
+
+        # Grant controllable roles to standard crew/co-op accounts so every player sees it in their dropdown!
+        target_grants = list(grant_accounts) if grant_accounts is not None else ["acc_captain", "acc_crew", "acc_pilot2"]
+        granted_list: list[str] = []
+        for g_aid in target_grants:
+            aid_s = str(g_aid or "").strip()
+            if not aid_s or aid_s == owner_aid:
+                continue
+            if self.auth.get_account(aid_s) is None:
+                continue
+            if aid_s == "acc_captain":
+                self.auth.grant_ship_role(owner_aid, raw_sid, aid_s, "CAPTAIN")
+                granted_list.append(f"{aid_s}:CAPTAIN")
+            else:
+                self.auth.grant_ship_role(owner_aid, raw_sid, aid_s, "HELM")
+                self.auth.grant_ship_role(owner_aid, raw_sid, aid_s, "ENGINEERING")
+                granted_list.append(f"{aid_s}:HELM+ENG")
+
+        self.sync_ship_actors_from_nodes(ship_ids={raw_sid})
+        self.runtime._record_event(
+            kind="player_ship_spawned",
+            priority=10,
+            entity_id=raw_sid,
+            principal_id=admin_principal_id,
+            payload={
+                "ship_id": raw_sid,
+                "hull_id": use_hull,
+                "station_id": sid_st,
+                "berth_id": bid_use,
+                "drive_profile": use_drive,
+                "owner_account_id": owner_aid,
+            },
+        )
+        if persist_now:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+        return {
+            "ok": True,
+            "ship_id": raw_sid,
+            "hull_id": use_hull,
+            "station_id": sid_st,
+            "berth_id": bid_use,
+            "drive_profile": use_drive,
+            "owner_account_id": owner_aid,
+            "main_fuel_kg": round(node.engineering.main_fuel_kg, 2),
+            "main_fuel_cap_kg": round(node.engineering.main_fuel_cap_kg, 2),
+            "granted": granted_list,
+        }
+
+    def ensure_starter_fleet(
+        self,
+        *,
+        player_ships: int = 3,
+        drive_profile: str | None = None,
+        admin_principal_id: str = "acc_admin",
+    ) -> dict[str, Any]:
+        """Ensure multi-ship starter fleet (meridian_02, kestrel_03) & acc_pilot2 exist on an existing DB without wiping."""
+        want_n = max(1, min(6, int(player_ships)))
+        use_drv = str(drive_profile or "epstein_torch").strip()
+        if use_drv not in PROPULSION_PROFILES:
+            use_drv = "epstein_torch"
+        issued_accounts: dict[str, Any] = {}
+        if want_n >= 2 and self.auth.get_account("acc_pilot2") is None:
+            inv = self.auth.create_invitation(
+                admin_principal_id if admin_principal_id in self.runtime.admins else "acc_admin",
+                target_role="MEMBER",
+            )
+            p2 = self.auth.redeem_invitation(inv["invite_code"], account_id="acc_pilot2", display_name="Wing Pilot 2")
+            issued_accounts["pilot2"] = {"account_id": p2["account_id"], "token": p2["token"]}
+            self.trade.ensure_wallet("wallet_acct_acc_pilot2", owner_account_id="acc_pilot2", initial_minor=2_500_000)
+            if "hesper_01" in self.scheduler.nodes:
+                self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "HELM")
+                self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "ENGINEERING")
+        spawned: list[dict[str, Any]] = []
+        extra_needed = max(0, want_n - 1)
+        for sid, hull, st_id, b_id, owner_id in STARTER_EXTRA_PLAYER_SHIPS[:extra_needed]:
+            if sid in self.scheduler.nodes:
+                continue
+            if st_id not in self.catalogue.stations:
+                st_id = "ceres_low_depot"
+                b_id = None
+            res = self.spawn_player_ship(
+                ship_id=sid,
+                hull_id=hull,
+                station_id=st_id,
+                berth_id=b_id,
+                drive_profile=use_drv,
+                owner_account_id=owner_id,
+                admin_principal_id=admin_principal_id,
+                persist_now=False,
+            )
+            if res.get("ok"):
+                spawned.append(res)
+        if spawned or issued_accounts:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+        player_ids = [
+            s for s in sorted(self.scheduler.nodes.keys())
+            if not s.startswith("npc_") and self.scheduler.nodes[s].fidelity != "DESTROYED"
+        ]
+        return {
+            "ok": True,
+            "spawned": spawned,
+            "issued_accounts": issued_accounts,
+            "player_ships": player_ids,
+        }
+
     def wipe_and_reinitialize(
         self,
         *,
@@ -1368,6 +1580,7 @@ class CeresPersistentWorld:
         npc_count: int | None = None,
         seed: int | None = None,
         starter_drive: str | None = None,
+        player_ships: int = 1,
         preserve_credentials: bool = True,
         create_backup: bool = True,
         admin_principal_id: str = "acc_admin",
@@ -1458,6 +1671,10 @@ class CeresPersistentWorld:
                 inv = auth.create_invitation(admin_principal_id if admin_principal_id in rt.admins else "acc_admin", target_role="MEMBER")
                 crw = auth.redeem_invitation(inv["invite_code"], account_id="acc_crew", display_name="Flight Engineer / Crew")
                 issued_tokens["crew"] = {"account_id": crw["account_id"], "token": crw["token"]}
+            if int(player_ships) >= 2 and "acc_pilot2" not in active_ids:
+                inv = auth.create_invitation(admin_principal_id if admin_principal_id in rt.admins else "acc_admin", target_role="MEMBER")
+                p2 = auth.redeem_invitation(inv["invite_code"], account_id="acc_pilot2", display_name="Wing Pilot 2")
+                issued_tokens["pilot2"] = {"account_id": p2["account_id"], "token": p2["token"]}
         else:
             adm = auth.create_account("acc_admin", "Sector Host Admin", role="ADMIN")
             inv_cap = auth.create_invitation("acc_admin", target_role="MEMBER")
@@ -1469,6 +1686,10 @@ class CeresPersistentWorld:
                 "captain": {"account_id": cap["account_id"], "token": cap["token"]},
                 "crew": {"account_id": crew["account_id"], "token": crew["token"]},
             }
+            if int(player_ships) >= 2:
+                inv_p2 = auth.create_invitation("acc_admin", target_role="MEMBER")
+                p2 = auth.redeem_invitation(inv_p2["invite_code"], account_id="acc_pilot2", display_name="Wing Pilot 2")
+                issued_tokens["pilot2"] = {"account_id": p2["account_id"], "token": p2["token"]}
 
         # Spawn fresh starter courier hesper_01 docked cleanly at Ceres Low Depot (berth_alpha)
         port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
@@ -1539,6 +1760,28 @@ class CeresPersistentWorld:
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
         self._bind_callbacks()
+        spawned_player_ids = ["hesper_01"]
+        if int(player_ships) >= 2:
+            if self.auth.get_account("acc_pilot2") is not None:
+                self.trade.ensure_wallet("wallet_acct_acc_pilot2", owner_account_id="acc_pilot2", initial_minor=2_500_000)
+                self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "HELM")
+                self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "ENGINEERING")
+            extra_n = max(0, min(len(STARTER_EXTRA_PLAYER_SHIPS), int(player_ships) - 1))
+            for ex_sid, ex_hull, ex_st, ex_b, ex_own in STARTER_EXTRA_PLAYER_SHIPS[:extra_n]:
+                if ex_st not in self.catalogue.stations:
+                    ex_st, ex_b = "ceres_low_depot", "berth_beta"
+                sp_r = self.spawn_player_ship(
+                    ship_id=ex_sid,
+                    hull_id=ex_hull,
+                    station_id=ex_st,
+                    berth_id=ex_b,
+                    drive_profile=use_drive,
+                    owner_account_id=ex_own,
+                    admin_principal_id=admin_principal_id,
+                    persist_now=False,
+                )
+                if sp_r.get("ok"):
+                    spawned_player_ids.append(ex_sid)
         self.persist(clean_shutdown=False, create_checkpoint=True)
         out: dict[str, Any] = {
             "ok": True,
@@ -1551,6 +1794,7 @@ class CeresPersistentWorld:
             "catalogue_hash": cat.catalogue_hash,
             "npc_count": len(logistics.npc_ships),
             "ship_id": "hesper_01",
+            "player_ships": spawned_player_ids,
             "drive_profile": use_drive,
             "docked_station_id": "ceres_low_depot",
             "docked_berth_id": "berth_alpha",
@@ -1626,6 +1870,7 @@ def create_ceres_universe(
     extra_stations: list[Any] | None = None,
     npc_count: int = 0,
     starter_drive: str = "ceres_courier_ntr",
+    player_ships: int = 1,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
     use_drive = str(starter_drive or "ceres_courier_ntr").strip()
@@ -1697,6 +1942,16 @@ def create_ceres_universe(
         logistics.seed_fleet(int(npc_count), epoch_ns=0)
 
     world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics)
+    accounts_out: dict[str, Any] = {
+        "admin": {"account_id": admin["account_id"], "token": admin["token"]},
+        "captain": {"account_id": cap["account_id"], "token": cap["token"]},
+        "crew": {"account_id": crew["account_id"], "token": crew["token"]},
+    }
+    player_ship_ids = ["hesper_01"]
+    if int(player_ships) >= 2:
+        ef = world.ensure_starter_fleet(player_ships=int(player_ships), drive_profile=use_drive)
+        accounts_out.update(ef.get("issued_accounts", {}))
+        player_ship_ids = list(ef.get("player_ships", player_ship_ids))
     world.persist(clean_shutdown=True, create_checkpoint=True)
     tokens = {
         "universe_id": universe_id,
@@ -1704,13 +1959,10 @@ def create_ceres_universe(
         "catalogue_version": cat.version,
         "catalogue_hash": cat.catalogue_hash,
         "ship_id": "hesper_01",
+        "player_ships": player_ship_ids,
         "drive_profile": use_drive,
         "npc_count": len(logistics.npc_ships),
-        "accounts": {
-            "admin": {"account_id": admin["account_id"], "token": admin["token"]},
-            "captain": {"account_id": cap["account_id"], "token": cap["token"]},
-            "crew": {"account_id": crew["account_id"], "token": crew["token"]},
-        },
+        "accounts": accounts_out,
     }
     return world, tokens
 
@@ -1725,6 +1977,7 @@ def create_sol_universe(
     extra_stations: list[Any] | None = None,
     npc_count: int = 0,
     starter_drive: str = "ceres_courier_ntr",
+    player_ships: int = 1,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
     """Bootstrap a persisted full Solar System universe (pu-sol-system-v1) cleanly."""
     return create_ceres_universe(
@@ -1737,6 +1990,7 @@ def create_sol_universe(
         extra_stations=extra_stations,
         npc_count=npc_count,
         starter_drive=starter_drive,
+        player_ships=player_ships,
     )
 
 

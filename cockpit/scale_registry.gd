@@ -158,6 +158,8 @@ static func resolve_track_model_key(tid: String, tr: Dictionary) -> String:
 		return "bastion_gunship"
 	if "tug" in low or "resolute" in low or "mule" in low:
 		return "heavy_tug"
+	if "prospect" in low and "barge" in low:
+		return "wreck_hulk"
 	if "freight" in low or "hauler" in low or "barge" in low or "ferry" in low or "lark" in low:
 		return "freighter_hull"
 	if "kestrel" in low or "skiff" in low or "scout" in low or "jackal" in low:
@@ -175,3 +177,18 @@ static func target_length_for_model_key(model_key: String) -> float:
 	if STRUCTURES.has(model_key):
 		return float((STRUCTURES[model_key] as Dictionary).get("length_m", 42.0))
 	return 36.0
+
+
+static func target_bounding_radius_m(tid: String, tr: Dictionary) -> float:
+	var mkey := resolve_track_model_key(tid, tr)
+	if FALLBACK_HULLS.has(mkey):
+		return float(hull_spec(mkey).get("bounding_radius_m", 17.5))
+	if STRUCTURES.has(mkey):
+		return float((STRUCTURES[mkey] as Dictionary).get("bounding_radius_m", 24.0))
+	return 19.5
+
+
+static func tether_attach_range_m(own_hull_id: String, tid: String, tr: Dictionary, base_range_m: float = 85.0, surface_clearance_m: float = 45.0) -> float:
+	var own_r := float(hull_spec(own_hull_id).get("bounding_radius_m", 17.5))
+	var tgt_r := target_bounding_radius_m(tid, tr)
+	return snappedf(maxf(base_range_m, own_r + tgt_r + surface_clearance_m), 0.1)

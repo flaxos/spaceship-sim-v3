@@ -2,7 +2,9 @@
 from .motion import ZERO, dot, norm, normalize, scale, sub
 
 VALID_TRANSFER_RESOURCES = ("main_fuel", "rcs", "coolant", "rail", "torp", "spare")
-UMBILICAL_MAX_RANGE_M = 45.0
+UMBILICAL_MAX_RANGE_M = 120.0
+DEFAULT_TETHER_RANGE_M = 85.0
+DEFAULT_TETHER_MAX_SPEED_MPS = 0.85
 
 
 def step_umbilical_transfer(dt: float, xfer: dict, donor, receiver, dist_m: float) -> tuple[bool, str | None]:
@@ -121,7 +123,7 @@ class TetherController:
         self.target_id = None
         self.rest_length_m = 12.0
         self.min_rest_m = 6.0
-        self.max_rest_m = 35.0
+        self.max_rest_m = 200.0
         self.spool_mode = "HOLD"  # HOLD | REEL | PAYOUT
         self.spool_rate_mps = 0.50
         self.max_tension_n = float(max_tension_n)
@@ -130,7 +132,14 @@ class TetherController:
         self.last_tension_n = 0.0
         self.peak_tension_n = 0.0
 
-    def try_attach(self, ship_motion, target_contact, *, max_range_m=22.0, max_speed_mps=0.55):
+    def try_attach(
+        self,
+        ship_motion,
+        target_contact,
+        *,
+        max_range_m=DEFAULT_TETHER_RANGE_M,
+        max_speed_mps=DEFAULT_TETHER_MAX_SPEED_MPS,
+    ):
         if target_contact is None:
             return False, "missing_target"
         if self.state == "ATTACHED":
@@ -144,6 +153,7 @@ class TetherController:
             return False, "relative_speed_too_high"
         self.state = "ATTACHED"
         self.target_id = target_contact["id"]
+        self.max_rest_m = max(self.max_rest_m, float(max_range_m) + 35.0)
         self.rest_length_m = max(self.min_rest_m, dist_m)
         self.spool_mode = "HOLD"
         self.last_tension_n = 0.0

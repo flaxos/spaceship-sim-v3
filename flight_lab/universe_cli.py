@@ -235,6 +235,7 @@ def _quickstart_local(args: argparse.Namespace) -> int:
             req_npcs = int(getattr(args, "npcs", -1))
             npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
             starter_drv = str(getattr(args, "drive", "") or "epstein_torch").strip()
+            req_pships = int(getattr(args, "player_ships", 3))
             world, tokens = create_ceres_universe(
                 db_path,
                 universe_id=args.universe_id,
@@ -242,6 +243,7 @@ def _quickstart_local(args: argparse.Namespace) -> int:
                 catalogue_version=cat_ver,
                 npc_count=npc_n,
                 starter_drive=starter_drv,
+                player_ships=max(1, req_pships),
             )
             world.close(clean_shutdown=True)
             tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
@@ -509,6 +511,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             gw.logistics_handler = world.logistics
             gw.metrics_handler = world.collect_operational_metrics
             gw.advance_milestone_handler = world.advance_to_milestone
+            gw.on_admin_spawn_ship = world.spawn_player_ship
         return res
 
     gw = PersistentApiGateway(
@@ -528,6 +531,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         advance_milestone_handler=world.advance_to_milestone,
         on_recovery_committed=_on_gw_recovery,
         on_admin_wipe=_on_gw_admin_wipe,
+        on_admin_spawn_ship=world.spawn_player_ship,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
     host, port = await gw.start()
@@ -597,6 +601,7 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--seed", type=int, default=2026)
     p_create.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
     p_create.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Starter drive (default: epstein_torch on sol, ceres_courier_ntr on ceres)")
+    p_create.add_argument("--player-ships", type=int, default=-1, help="Starter player-controllable ships (-1 = auto: 3 on sol, 1 on ceres)")
     p_create.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto: 0 ceres, 105 sol)")
     p_create.add_argument("--out-tokens", default="", help="Optional JSON file path to save initial credentials (0600)")
 
@@ -647,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--seed", type=int, default=2026)
     p_qs.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
     p_qs.add_argument("--drive", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="epstein_torch", help="Starter drive for fresh DB (default epstein_torch)")
+    p_qs.add_argument("--player-ships", type=int, default=3, help="Starter controllable player ships for fresh DB (default 3)")
     p_qs.add_argument("--npcs", type=int, default=-1)
     p_qs.add_argument("--bind", default="127.0.0.1")
     p_qs.add_argument("--port", type=int, default=8770)
@@ -675,10 +681,25 @@ def main(argv: list[str] | None = None) -> int:
     p_wipe.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
     p_wipe.add_argument("--catalogue", choices=("ceres", "sol"), default=None, help="Optional target catalogue (default: keep current)")
     p_wipe.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Optional starter drive after wipe (default: keep current)")
+    p_wipe.add_argument("--player-ships", type=int, default=3, help="Starter controllable player ships after wipe (default 3)")
     p_wipe.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto)")
     p_wipe.add_argument("--seed", type=int, default=None)
     p_wipe.add_argument("--confirm", required=True, help="Must be literally WIPE_UNIVERSE")
     p_wipe.add_argument("--rotate-credentials", action="store_true", help="Issue brand-new credentials instead of preserving existing tokens")
+
+    p_spawn = sub.add_parser("spawn-ship", help="Admin-only: spawn extra controllable player ship(s) into a live or offline PU DB")
+    p_spawn.add_argument("--db", default="", help="Offline SQLite database path (when server is stopped)")
+    p_spawn.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_spawn.add_argument("--url", default="", help="Live PU server base URL (e.g. http://127.0.0.1:8770)")
+    p_spawn.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
+    p_spawn.add_argument("--tokens", default="", help="Optional ceres_tokens.json to update if --ensure-starter-fleet creates pilot2")
+    p_spawn.add_argument("--ship-id", default="", help="Optional explicit ship ID (auto-generated if omitted)")
+    p_spawn.add_argument("--hull", default="corvette_escort", choices=("lab_courier", "corvette_escort", "kestrel_recon", "morrigan_patrol", "heavy_tug", "bastion_gunship"))
+    p_spawn.add_argument("--station", default="ceres_low_depot")
+    p_spawn.add_argument("--berth", default="")
+    p_spawn.add_argument("--drive", default="epstein_torch", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"))
+    p_spawn.add_argument("--owner", default="acc_captain")
+    p_spawn.add_argument("--ensure-starter-fleet", action="store_true", help="Offline --db: ensure meridian_02, kestrel_03 & acc_pilot2 exist without wiping")
 
     args = ap.parse_args(argv)
 
@@ -708,6 +729,8 @@ def main(argv: list[str] | None = None) -> int:
                 payload["catalogue"] = args.catalogue
             if getattr(args, "drive", ""):
                 payload["drive_profile"] = str(args.drive)
+            if int(getattr(args, "player_ships", 3)) >= 1:
+                payload["player_ships"] = int(args.player_ships)
             if int(args.npcs) >= 0:
                 payload["npc_count"] = int(args.npcs)
             if args.seed is not None:
@@ -740,6 +763,7 @@ def main(argv: list[str] | None = None) -> int:
                     npc_count=None if int(args.npcs) < 0 else int(args.npcs),
                     seed=args.seed,
                     starter_drive=str(args.drive) if getattr(args, "drive", "") else None,
+                    player_ships=int(getattr(args, "player_ships", 3)),
                     preserve_credentials=preserve_creds,
                     admin_principal_id="cli_admin",
                 )
@@ -801,12 +825,81 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
 
+    if args.cmd == "spawn-ship":
+        if args.url:
+            if not args.admin_token:
+                print(json.dumps({"ok": False, "error": "admin_token_required_for_live_spawn"}), file=sys.stderr)
+                return 2
+            payload = {
+                "hull_id": str(args.hull),
+                "station_id": str(args.station),
+                "drive_profile": str(args.drive),
+                "owner_account_id": str(args.owner),
+            }
+            if args.ship_id:
+                payload["ship_id"] = str(args.ship_id)
+            if args.berth:
+                payload["berth_id"] = str(args.berth)
+            req = Request(
+                args.url.rstrip("/") + "/api/v2/admin/ships",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {args.admin_token.strip()}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(req, timeout=10.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+            except HTTPError as err:
+                body = err.read().decode("utf-8", errors="ignore")
+                print(body or json.dumps({"ok": False, "http_status": err.code}), file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.db:
+            world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            if world is None:
+                return 2
+            try:
+                if args.ensure_starter_fleet:
+                    res = world.ensure_starter_fleet(player_ships=3, drive_profile=str(args.drive))
+                else:
+                    res = world.spawn_player_ship(
+                        ship_id=args.ship_id or None,
+                        hull_id=str(args.hull),
+                        station_id=str(args.station),
+                        berth_id=args.berth or None,
+                        drive_profile=str(args.drive),
+                        owner_account_id=str(args.owner),
+                        persist_now=False,
+                    )
+                world.persist(clean_shutdown=True, create_checkpoint=True)
+            finally:
+                world.store.close()
+            if res.get("ok") and args.tokens and res.get("issued_accounts"):
+                tp = Path(args.tokens)
+                if tp.exists():
+                    tdoc = json.loads(tp.read_text(encoding="utf-8"))
+                    tdoc.setdefault("accounts", {}).update(res["issued_accounts"])
+                    if res.get("player_ships"):
+                        tdoc["player_ships"] = res["player_ships"]
+                    tp.write_text(json.dumps(tdoc, indent=2), encoding="utf-8")
+                    tp.chmod(0o600)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        print(json.dumps({"ok": False, "error": "either_db_or_url_required"}), file=sys.stderr)
+        return 2
+
     if args.cmd == "create":
         cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
         req_npcs = int(getattr(args, "npcs", -1))
         npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
         drv_arg = str(getattr(args, "drive", "") or "").strip()
         use_drv = drv_arg if drv_arg else ("epstein_torch" if cat_ver == CATALOGUE_VERSION_SOL else "ceres_courier_ntr")
+        req_ps = int(getattr(args, "player_ships", -1))
+        ps_n = (3 if cat_ver == CATALOGUE_VERSION_SOL else 1) if req_ps < 0 else max(1, req_ps)
         world, tokens = create_ceres_universe(
             args.db,
             universe_id=args.universe_id,
@@ -814,6 +907,7 @@ def main(argv: list[str] | None = None) -> int:
             catalogue_version=cat_ver,
             npc_count=npc_n,
             starter_drive=use_drv,
+            player_ships=ps_n,
         )
         world.close(clean_shutdown=True)
         if args.out_tokens:

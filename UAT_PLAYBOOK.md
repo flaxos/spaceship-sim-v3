@@ -137,3 +137,17 @@ Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU
 | `UAT-PU19-01`: Ceres Local Flip-and-Burn, `◆ FLIP` Marker & 3D Bridge Countdown | — | **PENDING** | — |
 | `UAT-PU19-02`: Interplanetary Earth/Mars Flip-and-Burn, `64x`/`256x` & `SKIP TO FLIP`/`APPROACH` | — | **PENDING** | — |
 | `UAT-PU19-03`: Docked Drive Refit (`250 Cr` zero-sum) & Boss-Mode Wipe Drive Picker | — | **PENDING** | — |
+
+---
+
+## 11. Realistic 1:1 Tether, Full-Tank Refuel, Stale-Server Warnings & Multi-Ship Co-Op UAT (`PU-20 · ADR-094`)
+
+1. **`UAT-PU20-01` (Mission 1 Realistic 1:1 Magnetic Tether):** Launch **Mission 1 (`campaign_m01`)** in Godot. Approach `prospect_barge_01` (now compact `42 m` wreck geometry) to `60–80 m` exterior standoff and relative drift `<= 0.85 m/s`. Confirm target card shows `GRAPPLE READY · PRESS [T]`, press `[T]`, verify clean exterior magnetic winch attachment with zero hull clipping, tow back to `Ceres Berth`, and complete the mission.
+2. **`UAT-PU20-02` (Ceres High Depot Drive Refit, 1-Click `FILL TANK (FULL)` & `16x`/`64x`/`256x` Clock):** Restart your PU server on the PU-20 build (`make universe-serve` or fresh `make universe`). Dock at **Ceres High Depot**, refit to **Epstein Torch** (if on Dawn NTR), click **`FILL TANK (FULL)`** to top up to `2,800 kg` in one click (confirming finite station stock decreases accordingly), plot a route to **Earth LEO Gateway**, and verify `16x`, `64x`, and `256x` shared clock switches work cleanly while disarmed (and show a clear disarm hint if manual helm is armed).
+3. **`UAT-PU20-03` (Multi-Ship Fleet, `PILOT2` & Boss-Mode Live Ship Spawn):** Start a fresh 3-ship Sol PU (`make universe ARGS="--catalogue sol --port 8770"`) OR upgrade an existing DB without wiping via `make universe-spawn ARGS="--db <path>/ceres_pu.db --tokens <path>/ceres_tokens.json --ensure-starter-fleet"`. Connect two or more Godot/Web clients simultaneously as `CAPTAIN` (`hesper_01`), `CREW` (`meridian_02`), and `PILOT2` (`kestrel_03`). In Admin Web `/universe`, use Boss-Mode **`SPAWN PLAYER SHIP`** to add a 4th ship live without wiping and confirm it appears immediately in connected clients' Ship Dropdowns.
+
+| PU-20 UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-PU20-01`: Mission 1 (`campaign_m01`) `~86.5 m` Exterior Tether Grapple & Tow | — | **PENDING** | — |
+| `UAT-PU20-02`: Ceres High Depot Refit, `FILL TANK (FULL)` -> Earth LEO & `16x`/`64x`/`256x` | — | **PENDING** | — |
+| `UAT-PU20-03`: 3-Ship Multi-Client Co-Op (`CAPTAIN`/`CREW`/`PILOT2`) & Live Admin Ship Spawn | — | **PENDING** | — |

@@ -765,6 +765,57 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 		_emit_combined_snapshot()
 
 
+static func build_outdated_server_warning(universe_doc: Dictionary) -> String:
+	if universe_doc.is_empty():
+		return ""
+	var caps_v: Variant = universe_doc.get("server_capabilities")
+	if not (caps_v is Dictionary):
+		return "OLDER PU SERVER DETECTED — Restart your local universe server (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
+	var caps: Dictionary = caps_v
+	var rates: Array = Array(caps.get("allowed_rates", []))
+	var has_fast := false
+	for rv in rates:
+		if int(rv) >= 64:
+			has_fast = true
+			break
+	if not bool(caps.get("refit_drive", false)) or not bool(caps.get("epstein_torch", false)) or not has_fast:
+		return "OLDER PU SERVER DETECTED — Restart your local universe server (Ctrl+C -> make universe-serve) to enable Epstein drive refit, 16x/64x/256x clock speeds, and multi-ship spawn."
+	return ""
+
+
+static func format_action_error(kind: String, response_code: int, data: Dictionary) -> String:
+	var raw_reason := str(data.get("reason", data.get("error", response_code)))
+	var low := raw_reason.to_lower()
+	if kind == "service_refit_drive":
+		if low.contains("unsupported_service"):
+			return "Drive refit failed (unsupported_service) — your running PU server is from an older build. Restart it (Ctrl+C -> make universe-serve) to enable drydock refit."
+		if low == "ship_must_be_docked":
+			return "Drive refit denied: dock at a station berth first."
+		if low == "insufficient_credits":
+			return "Drive refit denied: need 250 Cr in account wallet."
+		return "Drive refit failed: %s" % raw_reason
+	if kind == "clock":
+		if low == "rate_not_qualified":
+			return "Clock rate rejected (rate_not_qualified) — your running PU server predates 16x/64x/256x. Restart the PU server (Ctrl+C -> make universe-serve)."
+		if low == "unsafe_rate_manual_or_hazard_active":
+			return "Clock speed >4x blocked while manual helm is armed or a proximity hazard is active — disarm helm (SPACE / HARD CUT) first."
+		if response_code == 403 or low == "admin_required":
+			return "Shared clock control requires an Admin token — re-sync local tokens or sign in with Admin credentials."
+		return "Clock update failed: %s" % raw_reason
+	if kind == "advance_milestone":
+		if response_code == 404:
+			return "Milestone skip unavailable (404) — restart your PU server to enable PU-19+ skip-to-flip."
+		if response_code == 409:
+			return "Cannot skip: another player has manual helm armed (409)."
+		return "Advance failed: %s" % raw_reason
+	if kind.begins_with("service_"):
+		if low == "ship_must_be_docked":
+			return "%s denied: dock at a station berth first." % _humanize_id(kind)
+		if low == "insufficient_station_stock":
+			return "%s denied: docked station stock exhausted." % _humanize_id(kind)
+	return "%s failed: %s" % [_humanize_id(kind), raw_reason]
+
+
 func _emit_combined_snapshot() -> void:
 	var orb: Dictionary = latest_raw_state.get("orbital_state", {})
 	var eng: Dictionary = orb.get("engineering", {})
@@ -798,6 +849,9 @@ func _emit_combined_snapshot() -> void:
 		"paused": bool(clk.get("paused", false)) or rate_num == 0,
 		"ship_id": str(latest_raw_state.get("ship_id", ship_id)),
 		"ship_visible": not latest_raw_state.is_empty(),
+		"drive_profile": str(orb.get("profile_id", latest_raw_state.get("drive_profile", ""))),
+		"server_capabilities": latest_universe.get("server_capabilities", {}),
+		"server_outdated_warning": build_outdated_server_warning(latest_universe),
 		"available_ships": available_ships,
 		"frame_id": str(orb.get("frame_id", "BCI:ceres")),
 		"fidelity": str(orb.get("fidelity", "DOCKED")),
@@ -1895,10 +1949,26 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				early_b
 			)
 			_start_poll_cycle()
-		elif response_code == 409:
-			status_message.emit("Cannot skip: another player has manual helm armed (409)", true)
 		else:
-			status_message.emit("Advance failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+			status_message.emit(format_action_error(kind, response_code, data), true)
+	elif kind == "service_refit_drive":
+		if ok:
+			latest_candidates = []
+			var drv_name := _humanize_id(str(data.get("drive_profile", "epstein_torch")))
+			if bool(data.get("already_equipped", false)):
+				status_message.emit("%s already installed." % drv_name, false)
+			else:
+				var cap_kg := float(data.get("ship_main_fuel_cap_kg", 0.0))
+				var fuel_kg := float(data.get("ship_main_fuel_kg", 0.0))
+				status_message.emit(
+					"Drive refitted -> %s (Fuel %.0f / %.0f kg) — click FILL TANK (FULL) to top up for interplanetary transit!" % [drv_name, fuel_kg, cap_kg],
+					false
+				)
+			fetch_available_ships()
+			fetch_trade_data(inspected_station_id)
+			_start_poll_cycle()
+		else:
+			status_message.emit(format_action_error(kind, response_code, data), true)
 	elif kind == "clock":
 		if ok:
 			var clk_d: Variant = data.get("clock")
@@ -1917,19 +1987,28 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			_emit_combined_snapshot()
 			_start_poll_cycle()
 		else:
-			status_message.emit("Clock update failed: %s" % str(data.get("reason", data.get("error", response_code))), true)
+			status_message.emit(format_action_error(kind, response_code, data), true)
 	else:
 		if ok:
 			if kind == "action_abort" or kind == "action_cut":
 				latest_candidates = []
 				latest_trajectory = []
 				_traj_plan_id = ""
-			status_message.emit("%s: OK" % _humanize_id(kind), false)
+			if kind == "service_refuel_main" and data.has("transferred_kg"):
+				var xfer_kg := float(data.get("transferred_kg", 0.0))
+				var ship_f := float(data.get("ship_main_fuel_kg", 0.0))
+				var ship_c := float(data.get("ship_main_fuel_cap_kg", 0.0))
+				if xfer_kg <= 0.01:
+					status_message.emit("Main propellant tank already full (%.0f / %.0f kg)." % [ship_f, ship_c], false)
+				else:
+					status_message.emit("Refueled +%.0f kg main propellant (Tank: %.0f / %.0f kg)." % [xfer_kg, ship_f, ship_c], false)
+			else:
+				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind == "contract_accept" or kind == "contract_cancel" or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:
-			status_message.emit("%s failed: %s" % [_humanize_id(kind), str(data.get("reason", data.get("error", response_code)))], true)
+			status_message.emit(format_action_error(kind, response_code, data), true)
 	_drain_action_queue()
 
 

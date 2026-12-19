@@ -49,7 +49,7 @@ tactical-progression:
 tactical-browser-smoke:
 	$(PYTHON) -m tools.tactical_browser_smoke $(ARGS)
 
-.PHONY: universe universe-stop universe-create universe-serve universe-wipe
+.PHONY: universe universe-stop universe-create universe-serve universe-wipe universe-spawn
 universe:
 	$(PYTHON) -m flight_lab.universe_cli quickstart $(ARGS)
 
@@ -64,3 +64,6 @@ universe-serve:
 
 universe-wipe:
 	$(PYTHON) -m flight_lab.universe_cli wipe $(ARGS)
+
+universe-spawn:
+	$(PYTHON) -m flight_lab.universe_cli spawn-ship $(ARGS)

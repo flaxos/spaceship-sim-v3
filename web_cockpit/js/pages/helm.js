@@ -589,13 +589,13 @@ function renderSalvagePanel(s) {
     salvageReceiptCard.hidden = true;
   }
 
-  const grappleReady = toPod.dist != null && toPod.dist <= 22.0 && toPod.speed <= 0.55;
+  const grappleReady = toPod.dist != null && toPod.dist <= 85.0 && toPod.speed <= 0.85;
   const collarReady = podToBerth.dist != null && podToBerth.dist <= 120.0 && podToBerth.speed <= 1.5;
   const tens = Number(s.tether_tension_n || 0);
   const maxN = Number(s.tether_max_n || 450);
   salvageMetricsGrid.replaceChildren(...[
     ["POD RANGE / VREL", toPod.dist != null ? `${toPod.dist.toFixed(1)} m · ${toPod.speed.toFixed(2)} m/s` : "—", grappleReady ? "green" : "teal"],
-    ["GRAPPLE ENVELOPE", tethered ? `ATTACHED (${Number(s.tether_rest_m || 12).toFixed(1)} m)` : (grappleReady ? "READY — PRESS [T]" : "<= 22 m & <= 0.55 m/s"), tethered || grappleReady ? "green" : "amber"],
+    ["GRAPPLE ENVELOPE", tethered ? `ATTACHED (${Number(s.tether_rest_m || 12).toFixed(1)} m)` : (grappleReady ? "READY — PRESS [T]" : "<= 85 m & <= 0.85 m/s"), tethered || grappleReady ? "green" : "amber"],
     ["TOW LOAD / WINCH", `${Math.round(tens)} / ${Math.round(maxN)} N · ${String(s.tether_spool || "HOLD").toUpperCase()}`, tens >= maxN * 0.75 ? "danger" : (tethered ? "amber" : "muted")],
     ["BOOKED COLLAR", podToBerth.dist != null ? `${podToBerth.dist.toFixed(0)} m · ${podToBerth.speed.toFixed(2)} m/s` : "—", collarReady ? "green" : "teal"],
   ].map(([k, v, cls]) => el("div", { className: "kv-card" },

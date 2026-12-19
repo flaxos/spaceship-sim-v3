@@ -422,7 +422,14 @@ func _ready() -> void:
 		op.candidate_selected.connect(func(pid: String) -> void: _pu_client.fetch_trajectory(pid))
 		op.plan_approve_requested.connect(func(pid: String, ch: String) -> void: _pu_client.approve_plan(pid, ch))
 		op.plan_action_requested.connect(func(act: String) -> void: _pu_client.plan_action(act))
-		op.station_service_requested.connect(func(svc: String) -> void: _pu_client.request_service(svc))
+		op.station_service_requested.connect(func(svc: String) -> void:
+			if svc == "refuel_main_full":
+				_pu_client.request_service("refuel_main", 10000.0)
+			elif svc == "refuel_rcs":
+				_pu_client.request_service("refuel_rcs", 30.0)
+			else:
+				_pu_client.request_service(svc)
+		)
 		if op.has_signal("advance_milestone_requested"):
 			op.advance_milestone_requested.connect(func(ms: String) -> void: _pu_client.advance_to_milestone(ms))
 		if op.has_signal("drive_refit_requested"):
@@ -1747,6 +1754,8 @@ func _on_ack(ack: Dictionary) -> void:
 		_shipos.append_line("DENIED: %s" % ack.reason, "fd826b")
 	if ack.status == "denied" and ack.request_type != "input":
 		var reason := "%s · %s" % [ack.request_type.capitalize(), ReadoutLabels.reason_label(ack.reason)]
+		if ack.reason == "out_of_tether_range" and ack.has("max_range_m"):
+			reason = "Tether · Too far to grapple — close within %.0f m (<= 0.85 m/s)" % float(ack.get("max_range_m", 85.0))
 		if _buffer.latest.has("shakedown"):
 			if ack.request_type == "dock_latch" and ack.reason == "outside_dock_corridor":
 				reason = DockingScope.latch_hint(_buffer.latest, _link.online and not _stale)

@@ -60,6 +60,7 @@ var _absence_banner: PanelContainer
 var _absence_title: Label
 var _absence_body: Label
 var _auth_bar: PanelContainer
+var _auth_bar_sb: StyleBoxFlat
 var _auth_bar_lbl: Label
 var _resync_btn: Button
 var _recovery_bar: PanelContainer
@@ -93,6 +94,7 @@ var _fly_bridge_btn: Button
 var _skip_flip_btn: Button
 var _skip_approach_btn: Button
 var _refuel_btn: Button
+var _refuel_full_btn: Button
 var _rcs_btn: Button
 var _repair_btn: Button
 var _drive_refit_opt: OptionButton
@@ -781,15 +783,15 @@ func _ready() -> void:
 	_menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
 	top_actions.add_child(_menu_btn)
 
-	# 1A. Visible 401 Auth Recovery Bar (hidden unless authentication failed!)
+	# 1A. Visible 401 Auth Recovery / Stale-Server Warning Bar (hidden unless needed)
 	_auth_bar = PanelContainer.new()
 	_auth_bar.visible = false
-	var auth_sb := StyleBoxFlat.new()
-	auth_sb.bg_color = Color(0.24, 0.06, 0.06, 0.96)
-	auth_sb.border_color = Color(1.0, 0.42, 0.36, 0.95)
-	auth_sb.set_border_width_all(1)
-	auth_sb.set_content_margin_all(7)
-	_auth_bar.add_theme_stylebox_override("panel", auth_sb)
+	_auth_bar_sb = StyleBoxFlat.new()
+	_auth_bar_sb.bg_color = Color(0.24, 0.06, 0.06, 0.96)
+	_auth_bar_sb.border_color = Color(1.0, 0.42, 0.36, 0.95)
+	_auth_bar_sb.set_border_width_all(1)
+	_auth_bar_sb.set_content_margin_all(7)
+	_auth_bar.add_theme_stylebox_override("panel", _auth_bar_sb)
 	root_v.add_child(_auth_bar)
 	var auth_r := HFlowContainer.new()
 	auth_r.add_theme_constant_override("h_separation", 8)
@@ -1102,6 +1104,14 @@ func _ready() -> void:
 	_refuel_btn.text = "STATION REFUEL (+150 kg)"
 	_refuel_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_main"))
 	svc_row.add_child(_refuel_btn)
+
+	_refuel_full_btn = Button.new()
+	_refuel_full_btn.name = "RefuelFullBtn"
+	_refuel_full_btn.text = "FILL TANK (FULL)"
+	_refuel_full_btn.tooltip_text = "Top up main propellant tank to 100% capacity from docked station stock"
+	_refuel_full_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_refuel_full_btn.pressed.connect(func() -> void: station_service_requested.emit("refuel_main_full"))
+	svc_row.add_child(_refuel_full_btn)
 
 	_rcs_btn = Button.new()
 	_rcs_btn.text = "REFUEL RCS (+30 kg)"
@@ -1910,7 +1920,7 @@ func apply_scale(font_scale: float) -> void:
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
-		_refuel_btn, _rcs_btn, _repair_btn, _refit_drive_btn,
+		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _refit_drive_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
@@ -1951,10 +1961,30 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_selected_idx = 0
 
 	var auth_err := str(_state.get("auth_error", ""))
+	var outdated_warn := str(_state.get("server_outdated_warning", ""))
 	if _auth_bar != null:
-		_auth_bar.visible = not auth_err.is_empty()
-	if _auth_bar_lbl != null and not auth_err.is_empty():
-		_auth_bar_lbl.text = auth_err
+		if not auth_err.is_empty():
+			_auth_bar.visible = true
+			if _auth_bar_sb != null:
+				_auth_bar_sb.bg_color = Color(0.24, 0.06, 0.06, 0.96)
+				_auth_bar_sb.border_color = Color(1.0, 0.42, 0.36, 0.95)
+			if _auth_bar_lbl != null:
+				_auth_bar_lbl.text = auth_err
+				_auth_bar_lbl.add_theme_color_override("font_color", Color("ffd0cc"))
+			if _resync_btn != null:
+				_resync_btn.visible = true
+		elif not outdated_warn.is_empty():
+			_auth_bar.visible = true
+			if _auth_bar_sb != null:
+				_auth_bar_sb.bg_color = Color(0.24, 0.14, 0.04, 0.96)
+				_auth_bar_sb.border_color = Color(1.0, 0.72, 0.30, 0.95)
+			if _auth_bar_lbl != null:
+				_auth_bar_lbl.text = outdated_warn
+				_auth_bar_lbl.add_theme_color_override("font_color", Color("ffe0a8"))
+			if _resync_btn != null:
+				_resync_btn.visible = false
+		else:
+			_auth_bar.visible = false
 
 	var lc := str(_state.get("lifecycle", "RUNNING"))
 	var is_admin := bool(_state.get("principal_is_admin", false))
@@ -2046,7 +2076,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var alt_txt := ("ALT %.1f km" % maxf(0.0, (r_m - body_r_m) / 1000.0)) if body_r_m > 0.0 else "ALT --"
 	var period_txt := ("T %.0fm" % ((TAU * sqrt(pow(maxf(r_m, body_r_m), 3.0) / body_gm)) / 60.0)) if (body_gm > 0.0 and r_m > 0.0) else "T --"
 	var v_mps := Vector3(float(v_arr[0]), float(v_arr[1]), float(v_arr[2])).length() if v_arr.size() >= 3 else 0.0
-	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (%s · %s) · V %.1f m/s · FUEL: %.1f kg · RCS: %.1f kg · TEMP: %.0f K" % [
+	_status_lbl.text = "FRAME: %s · MODE: %s · R %.1f km (%s · %s) · V %.1f m/s · FUEL: %.1f/%.0f kg · RCS: %.1f kg · TEMP: %.0f K" % [
 		_pretty_frame(frame_str),
 		_humanize_token(str(_state.get("fidelity", "ACTIVE"))),
 		r_km,
@@ -2054,6 +2084,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		period_txt,
 		v_mps,
 		float(_state.get("main_fuel_kg", 0.0)),
+		float(_state.get("main_fuel_cap_kg", 1200.0)),
 		float(_state.get("rcs_fuel_kg", 0.0)),
 		float(_state.get("temp_k", 300.0)),
 	]
@@ -2074,6 +2105,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_refresh_service_label()
 	_refresh_trade_controls()
 	_refuel_btn.disabled = dock_st.is_empty()
+	if _refuel_full_btn != null:
+		_refuel_full_btn.disabled = dock_st.is_empty()
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()
 	if _refit_drive_btn != null:
