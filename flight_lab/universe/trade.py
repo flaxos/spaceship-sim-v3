@@ -417,6 +417,19 @@ class PhysicalTradeEngine:
                 "ceres_low_depot", "ceres_high_depot", "machine_parts_kg", 300.0, 310_000, 14.0 * 86_400.0,
             ),
         ]
+        # Ceres Low's commercial hub consumes rations. Offer a return load from
+        # High's existing stock without invoking the legacy starter-stock top-up.
+        return_kg = 250.0
+        return_minor = int(return_kg * MINOR_PER_UNIT)
+        if (
+            self.available_stock_minor("ceres_high_depot", "rations_kg") >= return_minor
+            and self.available_capacity_minor("ceres_low_depot", "rations_kg") >= return_minor
+        ):
+            specs.append((
+                "ctr_ceres_rations_return_03",
+                "Ceres High → Ceres Low Crew Rations Return Load",
+                "ceres_high_depot", "ceres_low_depot", "rations_kg", return_kg, 140_000, 14.0 * 86_400.0,
+            ))
         if "earth_leo_gateway" in self.catalogue.stations and "luna_shackleton_orbital" in self.catalogue.stations:
             specs.append((
                 "ctr_earth_luna_med_01",

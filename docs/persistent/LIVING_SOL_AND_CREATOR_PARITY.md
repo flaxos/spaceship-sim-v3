@@ -1,6 +1,6 @@
 # Living Sol, freight careers and native Creation Suite
 
-Status: roadmap design, not shipped. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
+Status: Living Sol roadmap design with a first Ceres freight slice. Build on [PU-08 through PU-11](PERSISTENT_UNIVERSE_PROGRAMME.md), the current flight/navigation fixes, and the existing [Creation Suite runway](../../ROADMAP.md#built-in-creation-suite-modding--director-tools-approved-post-pu-runway--cs-01cs-08). The role of each region below is a proposed in-game economy, not a claim that these industries exist today.
 
 ## 1. Read the bridge before adding to it
 
@@ -28,6 +28,10 @@ Water does not need to travel from Saturn to Earth by default. A cheap nearby so
 - Reuse PU-10 custody and PU-11 NPC competition. A job discloses cargo, origin, destination, loading/berth requirements, transfer conditions, expiry and pay. Shortage haulage and spotting a profitable return load come first; add standing contracts, competing NPC haulers and more elaborate return chains after a repeatable loop is fun. Never pay twice on retry, reconnect or restore; support partial transfer explicitly if the job allows it.
 - **First proof:** use an existing Ceres water route to verify the complete job today, then author a Saturn chain: Enceladus ice works → Titan processor/orbital hub → depot life-support or ship-supply stock. A full hold changes the burn and cost, a berth queue affects the best departure, and a late delivery visibly affects the consumer. Bring a return load of filters/pump parts. Verify the shortage clears and premium falls after delivery; normal NPC traffic can also resolve it. Compare uninterrupted vs save/rejoin with exactly one custody receipt, settlement and consumption record. Run multi-week economy checks for runaway prices, free-money loops and permanently stranded ports; keep human play separate from automated proof.
 - Physical inspiration: [NASA's Enceladus profile](https://science.nasa.gov/saturn/moons/enceladus/) documents water and ice in its plumes. The commercial installation and its production rates are fictional. A real resource occurrence is not proof that extraction is viable.
+
+**Ceres return-load slice.** Fresh Ceres and Sol universes offer the existing 450 kg water-ice shipment from Low Depot to High Depot and a 250 kg crew-rations load from High back to Low. Low Depot already lists rations as local demand. The return load uses High's finite stock and Low's receiving capacity. The 1,400 Cr gross reward and 14-day simulation deadline are provisional starter values. The offer uses the existing freight list on both clients.
+
+With the three-ship starter fleet, use High Depot Beta and return to Low Depot Alpha. The offer is seeded on world creation. Previously created universes keep their contract inventory, and the offer does not regenerate after settlement.
 
 ## 4. Catalogue the moons and put the system in motion
 
