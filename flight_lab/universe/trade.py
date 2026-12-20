@@ -363,7 +363,7 @@ class PhysicalTradeEngine:
                     st_stock.setdefault(k, float(v))
             for cid, spec in COMMODITY_SPECS.items():
                 qty_units = float(st_stock.get(cid, 0.0))
-                if qty_units <= 0.0 and cid in ("water_ice_kg", "rations_kg") and st.public_visible:
+                if cid not in st_stock and cid in ("water_ice_kg", "rations_kg") and st.public_visible:
                     qty_units = 600.0
                 qty_minor = max(0, int(round(qty_units * MINOR_PER_UNIT)))
                 cap_minor = max(spec.default_station_cap_minor, qty_minor * 2)
@@ -417,19 +417,27 @@ class PhysicalTradeEngine:
                 "ceres_low_depot", "ceres_high_depot", "machine_parts_kg", 300.0, 310_000, 14.0 * 86_400.0,
             ),
         ]
-        # Ceres Low's commercial hub consumes rations. Offer a return load from
-        # High's existing stock without invoking the legacy starter-stock top-up.
-        return_kg = 250.0
-        return_minor = int(return_kg * MINOR_PER_UNIT)
-        if (
-            self.available_stock_minor("ceres_high_depot", "rations_kg") >= return_minor
-            and self.available_capacity_minor("ceres_low_depot", "rations_kg") >= return_minor
-        ):
-            specs.append((
+        # Authored jobs draw on finite stock and skip the legacy starter-stock top-up.
+        stock_backed_specs = (
+            (
                 "ctr_ceres_rations_return_03",
                 "Ceres High → Ceres Low Crew Rations Return Load",
-                "ceres_high_depot", "ceres_low_depot", "rations_kg", return_kg, 140_000, 14.0 * 86_400.0,
-            ))
+                "ceres_high_depot", "ceres_low_depot", "rations_kg", 250.0, 140_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_saturn_titan_ice_01",
+                "Enceladus → Titan Ice for the Industrial Ring",
+                "enceladus_plume_harvest", "titan_industrial_hub", "water_ice_kg", 50.0, 160_000, 14.0 * 86_400.0,
+            ),
+        )
+        for offer in stock_backed_specs:
+            _, _, src, dst, commodity, quantity, _, _ = offer
+            required = int(round(quantity * MINOR_PER_UNIT))
+            if (
+                self.available_stock_minor(src, commodity) >= required
+                and self.available_capacity_minor(dst, commodity) >= required
+            ):
+                specs.append(offer)
         if "earth_leo_gateway" in self.catalogue.stations and "luna_shackleton_orbital" in self.catalogue.stations:
             specs.append((
                 "ctr_earth_luna_med_01",

@@ -245,6 +245,8 @@ def _quickstart_local(args: argparse.Namespace) -> int:
                 starter_drive=starter_drv,
                 player_ships=max(1, req_pships),
             )
+            if args.economy:
+                world.logistics.enable_economy()
             world.close(clean_shutdown=True)
             tok_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
             tok_path.chmod(0o600)
@@ -654,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--drive", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="epstein_torch", help="Starter drive for fresh DB (default epstein_torch)")
     p_qs.add_argument("--player-ships", type=int, default=3, help="Starter controllable player ships for fresh DB (default 3)")
     p_qs.add_argument("--npcs", type=int, default=-1)
+    p_qs.add_argument("--economy", action="store_true", help="Enable station production and demand in a fresh world even with zero NPC ships")
     p_qs.add_argument("--bind", default="127.0.0.1")
     p_qs.add_argument("--port", type=int, default=8770)
     p_qs.add_argument("--rate", type=int, default=4, choices=(1, 4, 8, 16, 64, 256))
