@@ -483,6 +483,155 @@ class PU10PhysicalTradeTests(unittest.TestCase):
 
         asyncio.run(_scenario())
 
+    def test_ceres_return_offer_needs_stock_and_receiving_capacity(self) -> None:
+        low, high = "ceres_low_depot", "ceres_high_depot"
+        rations = "rations_kg"
+        with tempfile.TemporaryDirectory() as tmp:
+            world, _ = create_ceres_universe(Path(tmp) / "offer.sqlite")
+            try:
+                trade = PhysicalTradeEngine(world.catalogue, world.scheduler, initial_stocks={high: {rations: 200.0}})
+                self.assertNotIn("ctr_ceres_rations_return_03", trade.contracts)
+                self.assertEqual(trade.inventory[(high, rations)].quantity_minor, 200_000)
+                trade = PhysicalTradeEngine(world.catalogue, world.scheduler)
+                self.assertIn("ctr_ceres_rations_return_03", trade.contracts)
+                trade.contracts.pop("ctr_ceres_rations_return_03")
+                destination = trade.inventory[(low, rations)]
+                destination.capacity_minor = destination.quantity_minor + 100_000
+                trade.ensure_default_contracts()
+                self.assertNotIn("ctr_ceres_rations_return_03", trade.contracts)
+                self.assertEqual(trade.inventory[(high, rations)].quantity_minor, 600_000)
+                self.assertTrue(trade.reconcile_ledger()["ok"])
+            finally:
+                world.close(clean_shutdown=True)
+
+    def test_ceres_water_out_and_rations_return_survive_partial_delivery_restart(self) -> None:
+        async def scenario(db: Path) -> None:
+            ship = "hesper_01"
+            low, high = "ceres_low_depot", "ceres_high_depot"
+            outbound, backhaul = "ctr_ceres_water_01", "ctr_ceres_rations_return_03"
+            world, tokens = create_sol_universe(db, starter_drive="epstein_torch", player_ships=3, npc_count=0)
+            token = tokens["accounts"]["captain"]["token"]
+
+            async def connect() -> tuple[PersistentApiGateway, str]:
+                world.runtime.start()
+                gateway = PersistentApiGateway(
+                    world.runtime, world.store, world.auth, world.catalogue, port=0,
+                    planner_handler=world.autonomy.request_transfer_plans,
+                    autonomy_handler=world.autonomy, service_handler=world.services,
+                )
+                host, port = await gateway.start()
+                return gateway, f"http://{host}:{port}"
+
+            gateway, base = await connect()
+
+            async def api(path: str, **payload: Any) -> dict[str, Any]:
+                status, doc = await asyncio.to_thread(
+                    _http_json, f"{base}/api/v2/{path}", token=token,
+                    method="POST" if payload else "GET", payload=payload or None,
+                )
+                self.assertEqual(status, 200, doc)
+                return doc
+
+            async def transfer(contract: str, action: str) -> dict[str, Any]:
+                return await api(
+                    f"ships/{ship}/trade", action=action, contract_id=contract,
+                    command_id=f"{contract}:{action}",
+                )
+
+            async def accept_and_load(contract: str, mass_kg: float) -> None:
+                await api(f"contracts/{contract}/accept", ship_id=ship, command_id=f"{contract}:accept")
+                await transfer(contract, "load_contract")
+                world.advance_by_seconds(60.0)
+                cargo = await api(f"ships/{ship}/cargo")
+                self.assertEqual(cargo["cargo_mass_kg"], mass_kg)
+                self.assertEqual(world.scheduler.nodes[ship].engineering.cargo_mass_kg, mass_kg)
+
+            async def fly_to(station: str, berth: str) -> None:
+                result = await api(
+                    f"ships/{ship}/plans", dest_station_id=station,
+                    dest_berth_id=berth, arrival_mode="DOCK",
+                )
+                plan = next(c for c in result["candidates"] if c["profile_name"] == "BALANCED")
+                await api(f"plans/{plan['plan_id']}/approve", candidate_hash=plan["candidate_hash"])
+                for _ in range(120):
+                    world.advance_by_seconds(60.0)
+                    managed = world.autonomy.plans[plan["plan_id"]]
+                    if managed.status != "EXECUTING" and managed.status != "APPROVED":
+                        break
+                self.assertEqual(managed.status, "COMPLETED", managed.progress.to_dict())
+                node = world.scheduler.nodes[ship]
+                self.assertEqual((node.fidelity, node.docked_station_id, node.docked_berth_id), ("DOCKED", station, berth))
+
+            def quantity(station: str, commodity: str) -> int:
+                return world.trade.inventory[(station, commodity)].quantity_minor
+
+            def assert_delivered_once(contract_id: str, commodity: str, amount: int, reward: int) -> None:
+                trade = world.trade
+                contract = trade.contracts[contract_id]
+                lot = trade.cargo_lots[contract.lot_id]
+                self.assertEqual((contract.status, contract.delivered_minor), ("COMPLETED", amount))
+                self.assertEqual((lot.status, lot.quantity_minor), ("DELIVERED", 0))
+                self.assertEqual(sum(l.contract_id == contract_id for l in trade.cargo_lots.values()), 1)
+                moves = [m for m in trade.commodity_ledger if m["commodity_id"] == commodity and m["reason"] == "contract_deliver"]
+                self.assertEqual(sum(m["quantity_minor"] for m in moves), amount)
+                self.assertEqual(len({m["movement_id"] for m in moves}), len(moves))
+                payouts = [m["amount_minor"] for m in trade.money_ledger if m["reason"] == f"contract_payout:{contract_id}"]
+                self.assertEqual(payouts, [reward])
+
+            try:
+                offers = {c["contract_id"]: c for c in (await api("contracts"))["contracts"]}
+                offer = offers[backhaul]
+                self.assertEqual(
+                    (offer["source_station_id"], offer["dest_station_id"], offer["commodity_id"], offer["status"]),
+                    (high, low, "rations_kg", "OFFERED"),
+                )
+                ice_low, ice_high = quantity(low, "water_ice_kg"), quantity(high, "water_ice_kg")
+                rations_low, rations_high = quantity(low, "rations_kg"), quantity(high, "rations_kg")
+                await accept_and_load(outbound, 450.0)
+                self.assertEqual(quantity(low, "water_ice_kg"), ice_low - 450_000)
+                # High Alpha is occupied by the third starter player ship.
+                await fly_to(high, "berth_beta")
+                await transfer(outbound, "deliver_contract")
+                world.advance_by_seconds(60.0)
+                self.assertEqual(quantity(high, "water_ice_kg"), ice_high + 450_000)
+                assert_delivered_once(outbound, "water_ice_kg", 450_000, 220_000)
+                self.assertEqual((await api(f"ships/{ship}/cargo"))["wallet_balance_minor"], 2_720_000)
+
+                await accept_and_load(backhaul, 250.0)
+                self.assertEqual(quantity(high, "rations_kg"), rations_high - 250_000)
+                await fly_to(low, "berth_alpha")
+                delivery = await transfer(backhaul, "deliver_contract")
+                world.advance_by_seconds(5.0)
+                partial = world.trade.contracts[backhaul].delivered_minor
+                self.assertGreater(partial, 0)
+                self.assertLess(partial, 250_000)
+                self.assertEqual(quantity(low, "rations_kg"), rations_low + partial)
+                await gateway.close()
+                world.close(clean_shutdown=True)
+
+                world = open_ceres_universe(db)
+                gateway, base = await connect()
+                self.assertEqual(world.trade.contracts[backhaul].delivered_minor, partial)
+                self.assertEqual((await transfer(backhaul, "deliver_contract"))["transfer"]["transfer_id"], delivery["transfer"]["transfer_id"])
+                world.advance_by_seconds(60.0)
+                self.assertEqual((await transfer(backhaul, "deliver_contract"))["transfer"]["transfer_id"], delivery["transfer"]["transfer_id"])
+                world.advance_by_seconds(60.0)
+                self.assertEqual(quantity(low, "rations_kg"), rations_low + 250_000)
+                self.assertEqual(quantity(high, "rations_kg"), rations_high - 250_000)
+                assert_delivered_once(outbound, "water_ice_kg", 450_000, 220_000)
+                assert_delivered_once(backhaul, "rations_kg", 250_000, 140_000)
+                cargo = await api(f"ships/{ship}/cargo")
+                self.assertEqual((cargo["cargo_mass_kg"], cargo["wallet_balance_minor"]), (0.0, 2_860_000))
+                audit = world.trade.reconcile_ledger()
+                self.assertTrue(audit["ok"], audit)
+                self.assertEqual(audit["escrow_balance_minor"], 0)
+            finally:
+                await gateway.close()
+                world.close(clean_shutdown=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(scenario(Path(tmp) / "ceres_round_trip.sqlite"))
+
     def test_ship_destruction_cargo_loss_and_outage_recovery_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "pu10_destroy.sqlite"
