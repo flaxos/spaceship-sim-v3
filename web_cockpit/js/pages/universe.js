@@ -689,15 +689,21 @@ function renderTradeSummary() {
   const walletCr = Number(latestCargo?.wallet_cr ?? csum.wallet_cr ?? 0);
   pill.textContent = `${cargoKg.toFixed(1)} / ${capKg.toFixed(0)} kg · ${walletCr.toFixed(2)} Cr`;
 
-  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}`).join("|");
+  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}:${c.deadline_ns}`).join("|");
   if (sig !== lastContractsSig) {
     lastContractsSig = sig;
     const prev = ctrSel.value;
     ctrSel.replaceChildren(...(latestContracts.length
-      ? latestContracts.map((c) => mkEl("option", {
-          value: c.contract_id,
-          textContent: `[${prettyToken(c.mission_kind || "CARGO").toUpperCase()} · ${prettyToken(c.status).toUpperCase()}] ${stationLabel(c.source_station_id)} -> ${stationLabel(c.dest_station_id)} (${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr)`,
-        }))
+      ? latestContracts.map((c) => {
+          const deadline = Number(c.deadline_ns || 0) / 1e9;
+          const deadlineText = deadline >= 86400 ? `${(deadline / 86400).toFixed(1)}d` : fmtTime(deadline);
+          const due = deadline > 0 ? ` · Due T+${deadlineText}` : "";
+          const terms = `${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr${due}`;
+          return mkEl("option", {
+            value: c.contract_id,
+            textContent: `[${prettyToken(c.mission_kind || "CARGO").toUpperCase()} · ${prettyToken(c.status).toUpperCase()}] ${terms} · ${stationLabel(c.source_station_id)} → ${stationLabel(c.dest_station_id)}`,
+          });
+        })
       : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
     ));
     if (prev && latestContracts.some((c) => c.contract_id === prev)) ctrSel.value = prev;

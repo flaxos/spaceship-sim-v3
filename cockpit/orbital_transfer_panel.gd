@@ -1900,7 +1900,10 @@ func _refresh_trade_controls() -> void:
 	for c_var in ctrs:
 		if c_var is Dictionary:
 			var cd: Dictionary = c_var
-			sig_parts.push_back("%s:%s:%s:%s" % [str(cd.get("contract_id", "")), str(cd.get("status", "")), str(cd.get("loaded_kg", 0)), str(cd.get("delivered_kg", 0))])
+			sig_parts.push_back("%s:%s:%s:%s:%s" % [
+				cd.get("contract_id", ""), cd.get("status", ""), cd.get("loaded_kg", 0),
+				cd.get("delivered_kg", 0), cd.get("deadline_ns", ""),
+			])
 	var new_sig := "|".join(sig_parts)
 	if new_sig != _contracts_sig and _contract_opt != null:
 		_contracts_sig = new_sig
@@ -1916,13 +1919,16 @@ func _refresh_trade_controls() -> void:
 				var st_s := str(cd.get("status", "OFFERED"))
 				var qty_k := float(cd.get("mass_kg", cd.get("quantity_kg", 0.0)))
 				var rew_c := float(cd.get("reward_cr", 0.0))
-				_contract_opt.add_item("[%s · %s] %s -> %s (%.0f kg · %.0f Cr)" % [
+				var deadline_s := float(str(cd.get("deadline_ns", "0"))) / 1e9
+				var due := " · Due T+%s" % _fmt_duration(deadline_s) if deadline_s > 0.0 else ""
+				_contract_opt.add_item("[%s · %s] %.0f kg · %.0f Cr%s · %s → %s" % [
 					_humanize_token(mkind).to_upper(),
 					_humanize_token(st_s).to_upper(),
-					_pretty_station(str(cd.get("source_station_id", ""))),
-					_pretty_station(str(cd.get("dest_station_id", ""))),
 					qty_k,
 					rew_c,
+					due,
+					_pretty_station(str(cd.get("source_station_id", ""))),
+					_pretty_station(str(cd.get("dest_station_id", ""))),
 				])
 		var keep_i := _contract_ids.find(prev_cid)
 		if keep_i >= 0:

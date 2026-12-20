@@ -632,6 +632,133 @@ class PU10PhysicalTradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(scenario(Path(tmp) / "ceres_round_trip.sqlite"))
 
+    def test_saturn_ice_delivery_restarts_and_feeds_one_titan_batch(self) -> None:
+        async def scenario(db: Path) -> None:
+            source, dest = "enceladus_plume_harvest", "titan_industrial_hub"
+            ship, contract = "saturn_courier", "ctr_saturn_titan_ice_01"
+            ice, ore, fuel, volatiles = "water_ice_kg", "refined_ore_kg", "main_fuel_kg", "volatiles_kg"
+            recipe_key = (dest, "titan_synth")
+            world, tokens = create_sol_universe(db, starter_drive="epstein_torch", npc_count=0)
+            world.logistics.enable_economy()
+            spawned = world.spawn_player_ship(
+                ship_id=ship, hull_id="lab_courier", station_id=source,
+                berth_id="plume_dock", drive_profile="epstein_torch",
+            )
+            self.assertTrue(spawned["ok"], spawned)
+            token = tokens["accounts"]["captain"]["token"]
+
+            async def connect() -> tuple[PersistentApiGateway, str]:
+                world.runtime.start()
+                gateway = PersistentApiGateway(
+                    world.runtime, world.store, world.auth, world.catalogue, port=0,
+                    planner_handler=world.autonomy.request_transfer_plans,
+                    autonomy_handler=world.autonomy, service_handler=world.services,
+                )
+                host, port = await gateway.start()
+                return gateway, f"http://{host}:{port}"
+
+            gateway, base = await connect()
+
+            async def api(path: str, **payload: Any) -> dict[str, Any]:
+                status, doc = await asyncio.to_thread(
+                    _http_json, f"{base}/api/v2/{path}", token=token,
+                    method="POST" if payload else "GET", payload=payload or None,
+                )
+                self.assertEqual(status, 200, doc)
+                return doc
+
+            def qty(station: str, commodity: str) -> int:
+                return world.trade.inventory[(station, commodity)].quantity_minor
+
+            try:
+                offers = [c for c in (await api(f"contracts?station_id={dest}"))["contracts"] if c["commodity_id"] == ice]
+                self.assertEqual([c["contract_id"] for c in offers], [contract])
+                offer = offers[0]
+                self.assertEqual((offer["source_station_id"], offer["mass_kg"], offer["reward_cr"]), (source, 50.0, 1600.0))
+                self.assertEqual(int(offer["deadline_ns"]), 14 * 86_400 * NS_PER_SECOND)
+                source_ice = qty(source, ice)
+                self.assertEqual((qty(dest, ice), qty(dest, ore)), (0, 40_000))
+                await api(f"contracts/{contract}/accept", ship_id=ship, command_id="saturn_accept")
+                await api(f"ships/{ship}/trade", action="load_contract", contract_id=contract, command_id="saturn_load")
+                world.advance_by_seconds(10.0)
+                self.assertEqual(qty(source, ice), source_ice - 50_000)
+                self.assertEqual(world.scheduler.nodes[ship].engineering.cargo_mass_kg, 50.0)
+
+                result = await api(f"ships/{ship}/plans", dest_station_id=dest, dest_berth_id="methane_dock")
+                plan = next(c for c in result["candidates"] if c["profile_name"] == "BALANCED")
+                self.assertEqual(plan["trajectory_frame"], "BCI:saturn")
+                await api(f"plans/{plan['plan_id']}/approve", candidate_hash=plan["candidate_hash"])
+                for _ in range(180):
+                    world.advance_by_seconds(600.0)
+                    managed = world.autonomy.plans[plan["plan_id"]]
+                    if managed.status not in ("QUEUED", "APPROVED", "EXECUTING"):
+                        break
+                self.assertEqual(managed.status, "COMPLETED", managed.progress.to_dict())
+                node = world.scheduler.nodes[ship]
+                self.assertEqual((node.primary_body_id, node.fidelity, node.docked_berth_id), ("titan", "DOCKED", "methane_dock"))
+                state = world.logistics.recipe_states[recipe_key]
+                self.assertEqual((state.runs_completed, state.last_status), (0, "BLOCKED_INPUT"))
+                competing = [
+                    c["contract_id"] for c in (await api(f"contracts?station_id={dest}"))["contracts"]
+                    if c["dest_station_id"] == dest and c["commodity_id"] == ice
+                    and c["status"] in ("OFFERED", "RESERVED", "ACCEPTED", "IN_PROGRESS")
+                ]
+                self.assertEqual(competing, [contract])
+
+                unload = {"action": "deliver_contract", "contract_id": contract, "command_id": "saturn_unload"}
+                delivery = await api(f"ships/{ship}/trade", **unload)
+                world.advance_by_seconds(1.0)
+                partial = qty(dest, ice)
+                self.assertGreater(partial, 0)
+                self.assertLess(partial, 50_000)
+                await gateway.close()
+                world.close(clean_shutdown=True)
+
+                world = open_ceres_universe(db)
+                gateway, base = await connect()
+                self.assertEqual(qty(dest, ice), partial)
+                retry = await api(f"ships/{ship}/trade", **unload)
+                self.assertEqual(retry["transfer"]["transfer_id"], delivery["transfer"]["transfer_id"])
+                world.advance_by_seconds(10.0)
+                self.assertEqual(qty(dest, ice), 50_000)
+                self.assertEqual(world.trade.contracts[contract].status, "COMPLETED")
+                outputs_before = (qty(dest, fuel), qty(dest, volatiles))
+                state = world.logistics.recipe_states[recipe_key]
+                until_batch = (state.next_run_ns - world.runtime.clock.sim_time_ns) / NS_PER_SECOND
+                world.advance_by_seconds(until_batch + 1.0)
+                self.assertEqual(state.runs_completed, 1)
+                self.assertEqual((qty(dest, ice), qty(dest, ore)), (0, 0))
+                self.assertEqual((qty(dest, fuel), qty(dest, volatiles)), tuple(q + 45_000 for q in outputs_before))
+
+                await gateway.close()
+                world.close(clean_shutdown=True)
+                world = open_ceres_universe(db)
+                gateway, base = await connect()
+                retry = await api(f"ships/{ship}/trade", **unload)
+                self.assertEqual(retry["transfer"]["transfer_id"], delivery["transfer"]["transfer_id"])
+                world.advance_by_seconds(6 * 3600.0)
+                state = world.logistics.recipe_states[recipe_key]
+                self.assertEqual((state.runs_completed, state.last_status), (1, "BLOCKED_INPUT"))
+                self.assertEqual((qty(dest, fuel), qty(dest, volatiles)), tuple(q + 45_000 for q in outputs_before))
+                trade = world.trade
+                payouts = [m["amount_minor"] for m in trade.money_ledger if m["reason"] == f"contract_payout:{contract}"]
+                self.assertEqual(payouts, [160_000])
+                delivered = [m for m in trade.commodity_ledger if m["reason"] == "contract_deliver" and m["source_entity_id"] == ship]
+                self.assertEqual(sum(m["quantity_minor"] for m in delivered), 50_000)
+                self.assertEqual(len({m["movement_id"] for m in delivered}), len(delivered))
+                self.assertEqual(qty(source, ice), source_ice - 50_000)
+                cargo = await api(f"ships/{ship}/cargo")
+                self.assertEqual((cargo["cargo_mass_kg"], cargo["wallet_balance_minor"]), (0.0, 2_660_000))
+                audit = trade.reconcile_ledger()
+                self.assertTrue(audit["ok"], audit)
+                self.assertEqual(audit["escrow_balance_minor"], 0)
+            finally:
+                await gateway.close()
+                world.close(clean_shutdown=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(scenario(Path(tmp) / "saturn_ice.sqlite"))
+
     def test_ship_destruction_cargo_loss_and_outage_recovery_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "pu10_destroy.sqlite"

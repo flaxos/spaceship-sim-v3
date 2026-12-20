@@ -33,6 +33,10 @@ Water does not need to travel from Saturn to Earth by default. A cheap nearby so
 
 With the three-ship starter fleet, use High Depot Beta and return to Low Depot Alpha. The offer is seeded on world creation. Previously created universes keep their contract inventory, and the offer does not regenerate after settlement.
 
+**Saturn ice-processing slice.** Fresh Sol worlds offer 50 kg of ice from Enceladus Ice Harvester to the Titan Industrial Ring for a provisional 1,600 Cr gross reward, due by simulation day 14. The Ring starts with 40 kg of refined ore and an empty ice bin. The existing six-hour *Titan Synth* cycle consumes that ice and ore and adds 45 kg each of volatiles and main propellant to finite station stock. These yields are a mass-balanced game abstraction. The preview leaves the next batch blocked until both inputs are supplied again. Titan starts without pump or filter stock, so this slice offers the outbound leg. The Enceladus extraction recipe and the wider Saturn economy are unchanged. Existing databases keep their own stock and offers. Future runs of Titan Synth use the corrected yields.
+
+For an isolated preview, start a fresh Sol world with station production enabled and zero NPC ships. In the host admin view, spawn an Epstein lab courier at Enceladus Ice Harvester, Plume Dock, with Captain as owner. Switch back to Captain and select that courier. Accept and load the ice, plot a Balanced route to Titan Industrial Ring, Methane Dock, unload, then advance to the next six-hour recipe cycle. The contract option shows the gross reward and due time against the simulation clock.
+
 ## 4. Catalogue the moons and put the system in motion
 
 - Target the full known natural-moon catalogue of the eight planets, including provisionally designated moons where source data supports them. Use versioned astronomy sources (e.g. JPL Horizons/NAIF and IAU designations), stable IDs, parent, epoch, orbital elements or source ephemerides, radius, provenance and uncertainty. Mark insufficient data honestly. Catalogue entries do not all need ports or to become gravity perturbers.

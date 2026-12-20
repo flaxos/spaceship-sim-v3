@@ -97,6 +97,7 @@ func _run_standalone_checks() -> void:
 				"loaded_kg": 150.0,
 				"delivered_kg": 0.0,
 				"reward_cr": 2200.0,
+				"deadline_ns": "1209600000000000",
 				"status": "IN_PROGRESS",
 				"assigned_ship_id": "hesper_01",
 			},
@@ -134,6 +135,8 @@ func _run_standalone_checks() -> void:
 	)
 
 	_check(op.contract_option_ids() == ["ctr_ceres_water_01", "ctr_ceres_parts_02"], "Contract selector lists both contracts cleanly")
+	var freight_offer := op._contract_opt.get_item_text(0) as String
+	_check("2200 Cr" in freight_offer and "Due T+14.0d" in freight_offer, "Freight option shows gross reward and simulation deadline")
 	_check(not op._load_ctr_btn.disabled and op._accept_ctr_btn.disabled and not op._cancel_ctr_btn.disabled and not op._stop_xfer_btn.disabled,
 		"Active IN_PROGRESS contract at source enables LOAD/CANCEL/STOP XFER and disables ACCEPT")
 

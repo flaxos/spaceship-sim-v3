@@ -227,12 +227,16 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "stock": {"main_fuel_kg": 15_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 35.0, "o2_kg": 2_200.0, "water_ice_kg": 4_500.0},
     },
     "INDUSTRIAL_HUB": {
-        "produces": ("volatiles_kg", "main_fuel_kg", "machine_parts_kg"),
+        "produces": ("volatiles_kg", "main_fuel_kg"),
         "consumes": ("refined_ore_kg", "water_ice_kg", "rations_kg"),
         "recipes": (
-            ProductionRecipe("titan_synth", {"water_ice_kg": 50.0, "refined_ore_kg": 40.0}, {"volatiles_kg": 110.0, "main_fuel_kg": 90.0}, 6.0),
+            ProductionRecipe("titan_synth", {"water_ice_kg": 50.0, "refined_ore_kg": 40.0}, {"volatiles_kg": 45.0, "main_fuel_kg": 45.0}, 6.0),
         ),
-        "stock": {"main_fuel_kg": 16_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 90.0, "o2_kg": 1_400.0, "volatiles_kg": 3_200.0},
+        # One batch of ore is on hand. Ice arrives as a finite shipment.
+        "stock": {
+            "main_fuel_kg": 16_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 90.0,
+            "o2_kg": 1_400.0, "volatiles_kg": 3_200.0, "refined_ore_kg": 40.0, "water_ice_kg": 0.0,
+        },
     },
     "PETROCHEM_REFINERY": {
         "produces": ("rcs_fuel_kg", "volatiles_kg"),
