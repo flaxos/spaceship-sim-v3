@@ -191,6 +191,12 @@ var _custom_scenario_hulls: Dictionary = {}
 var custom_campaign_count := 0
 var active_campaign_id := "iron_in_the_dust"
 var _custom_campaigns: Dictionary = {}
+var custom_attribute_pack_count := 0
+var active_attribute_pack_id := "stock_canonical"
+var _custom_attribute_packs: Dictionary = {}
+var _attr_pack_row: HBoxContainer
+var _attr_pack_opt: OptionButton
+var _attr_pack_ids: Array[String] = []
 var _active_campaign_node_hulls: Dictionary = {}
 var _active_campaign_node_briefs: Dictionary = {}
 var _active_campaign_node_branches: Dictionary = {}
@@ -483,6 +489,24 @@ func _ready() -> void:
 		_diff_row.add_child(db)
 		_diff_btns[dkey] = db
 
+	_attr_pack_row = HBoxContainer.new()
+	_attr_pack_row.add_theme_constant_override("separation", 6)
+	_attr_pack_row.visible = false
+	right_v.add_child(_attr_pack_row)
+	var apl := Label.new()
+	apl.text = "RULES PACK:"
+	_attr_pack_row.add_child(apl)
+	_attr_pack_opt = OptionButton.new()
+	_attr_pack_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_attr_pack_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _attr_pack_ids.size():
+			select_attribute_pack(_attr_pack_ids[idx])
+	)
+	_attr_pack_row.add_child(_attr_pack_opt)
+	var tune_b := _mk_btn("TUNER", func() -> void: open_creation_suite(false, "cs05"))
+	tune_b.add_theme_color_override("font_color", Color("7ce8ff"))
+	_attr_pack_row.add_child(tune_b)
+
 	_crew_row = HBoxContainer.new()
 	_crew_row.add_theme_constant_override("separation", 6)
 	right_v.add_child(_crew_row)
@@ -589,6 +613,7 @@ func _ready() -> void:
 
 	_load_custom_scenarios_from_overlay()
 	_load_custom_campaigns_from_overlay()
+	_load_custom_attribute_packs_from_overlay()
 	_set_difficulty(_selected_difficulty)
 	_set_crew_mode(false)
 	select_tab("campaign")
@@ -955,6 +980,78 @@ func select_campaign(cid: String) -> void:
 		select_tab("campaign")
 
 
+func _load_custom_attribute_packs_from_overlay() -> Dictionary:
+	_custom_attribute_packs.clear()
+	custom_attribute_pack_count = 0
+	var attr_dir := ScaleRegistry.resolve_content_dir().path_join("attributes")
+	var da := DirAccess.open(attr_dir)
+	if da != null:
+		var fnames := PackedStringArray()
+		da.list_dir_begin()
+		while true:
+			var fn := da.get_next()
+			if fn.is_empty():
+				break
+			if not da.current_is_dir() and fn.ends_with(".json"):
+				fnames.push_back(fn)
+		da.list_dir_end()
+		fnames.sort()
+		for fn in fnames:
+			var raw := FileAccess.get_file_as_string(attr_dir.path_join(fn))
+			if raw.is_empty():
+				continue
+			var parsed: Variant = JSON.parse_string(raw)
+			if not (parsed is Dictionary):
+				continue
+			var d: Dictionary = parsed
+			var pid := str(d.get("pack_id", fn.trim_suffix(".json"))).strip_edges()
+			if pid.is_empty() or pid == "stock_canonical" or "/" in pid or "\\" in pid or ".." in pid:
+				continue
+			if not (d.get("factions") is Dictionary) or not (d.get("difficulty_presets") is Dictionary):
+				continue
+			_custom_attribute_packs[pid] = d
+	custom_attribute_pack_count = _custom_attribute_packs.size()
+	if active_attribute_pack_id != "stock_canonical" and not _custom_attribute_packs.has(active_attribute_pack_id):
+		active_attribute_pack_id = "stock_canonical"
+	_refresh_attribute_pack_selector()
+	return _custom_attribute_packs
+
+
+func _refresh_attribute_pack_selector() -> void:
+	_attr_pack_ids.clear()
+	if _attr_pack_opt == null or _attr_pack_row == null:
+		return
+	_attr_pack_opt.clear()
+	_attr_pack_ids.push_back("stock_canonical")
+	_attr_pack_opt.add_item("[STOCK] Canonical Balance & Economy")
+	var cids := _custom_attribute_packs.keys()
+	cids.sort()
+	for pid_v in cids:
+		var pid := str(pid_v)
+		var d: Dictionary = _custom_attribute_packs[pid]
+		var title := str(d.get("title", pid)).strip_edges()
+		_attr_pack_ids.push_back(pid)
+		_attr_pack_opt.add_item("[CUSTOM] " + title)
+	_attr_pack_row.visible = custom_attribute_pack_count > 0 and _active_tab not in ["persistent", "multiplayer"]
+	var sel_idx := _attr_pack_ids.find(active_attribute_pack_id)
+	_attr_pack_opt.select(sel_idx if sel_idx >= 0 else 0)
+
+
+func reload_custom_attribute_packs() -> int:
+	ScaleRegistry.clear_cache()
+	_load_custom_attribute_packs_from_overlay()
+	return custom_attribute_pack_count
+
+
+func select_attribute_pack(pid: String) -> void:
+	var target := pid.strip_edges()
+	if target == "stock_canonical" or _custom_attribute_packs.has(target):
+		active_attribute_pack_id = target
+	else:
+		active_attribute_pack_id = "stock_canonical"
+	_refresh_attribute_pack_selector()
+
+
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 	if scenario_id == "tactical_lesson_01":
 		return "Tactical Lesson uses its assigned range vessel and instruments."
@@ -999,6 +1096,8 @@ func build_launch_config() -> Dictionary:
 	}
 	if _active_tab == "campaign":
 		cfg["campaign_id"] = active_campaign_id
+	if active_attribute_pack_id != "stock_canonical" and _custom_attribute_packs.has(active_attribute_pack_id):
+		cfg["attribute_pack"] = active_attribute_pack_id
 	return cfg
 
 
@@ -1081,6 +1180,8 @@ func select_tab(tab: String) -> void:
 	for ctrl in [_diff_row, _crew_row, _drydock_btn, _rep_box, _outfit_lbl]:
 		if ctrl != null:
 			(ctrl as Control).visible = show_sortie_cfg
+	if _attr_pack_row != null:
+		_attr_pack_row.visible = show_sortie_cfg and custom_attribute_pack_count > 0
 	if _reset_outfit_btn != null:
 		_reset_outfit_btn.visible = show_sortie_cfg and _custom_outfit
 	if _active_tab == "persistent":

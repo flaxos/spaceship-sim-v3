@@ -346,6 +346,7 @@ class NpcLogisticsDirector:
         registry: UniverseRegistry | None = None,
         universe_id: str = "ceres_persistent_01",
         seed: int = 2026,
+        upkeep_6h: dict[str, float] | None = None,
     ) -> None:
         self.catalogue = catalogue
         self.scheduler = scheduler
@@ -353,6 +354,11 @@ class NpcLogisticsDirector:
         self.registry = registry
         self.universe_id = str(universe_id)
         self.seed = int(seed)
+        self.upkeep_6h: dict[str, float] = (
+            {str(k): float(v) for k, v in upkeep_6h.items()}
+            if upkeep_6h is not None
+            else dict(STATION_UPKEEP_6H)
+        )
         self.network: RegionalSupplyNetwork = build_sol_supply_network(catalogue)
 
         self.npc_ships: dict[str, NpcShipRecord] = {}
@@ -942,40 +948,47 @@ class NpcLogisticsDirector:
 
     def _step_recipes_and_upkeep(self, target_ns: int) -> None:
         # 1. Advance station recipes chronologically up to target_ns (ZERO phantom creation!)
-        for key in sorted(self.recipe_states.keys()):
-            st_rec = self.recipe_states[key]
-            prof = self.network.stations.get(st_rec.station_id)
-            if prof is None:
-                continue
-            recipe = next((r for r in prof.recipes if r.recipe_id == st_rec.recipe_id), None)
-            if recipe is None:
-                continue
-            inputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.inputs.items()}
-            outputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.outputs.items()}
-            while st_rec.next_run_ns <= target_ns:
-                ok, reason = self.trade.apply_recipe_exchange(
-                    station_id=st_rec.station_id,
-                    recipe_id=st_rec.recipe_id,
-                    inputs_minor=inputs_m,
-                    outputs_minor=outputs_m,
-                    epoch_ns=st_rec.next_run_ns,
-                )
-                if ok:
-                    st_rec.runs_completed += 1
-                    st_rec.last_status = "COMPLETED"
-                    self._missing_inputs_by_station.pop(st_rec.station_id, None)
-                elif str(reason).upper() == "BLOCKED_INPUT":
-                    st_rec.runs_blocked_input += 1
-                    st_rec.last_status = "BLOCKED_INPUT"
-                    missing = {
-                        cid for cid, req_m in inputs_m.items()
-                        if self.trade.available_stock_minor(st_rec.station_id, cid) < req_m
-                    }
-                    self._missing_inputs_by_station.setdefault(st_rec.station_id, set()).update(missing)
-                else:
-                    st_rec.runs_blocked_cap += 1
-                    st_rec.last_status = "BLOCKED_CAP"
-                st_rec.next_run_ns += st_rec.cycle_ns
+        if self.recipe_states:
+            earliest_rec_ns = min(sr.next_run_ns for sr in self.recipe_states.values())
+        else:
+            earliest_rec_ns = target_ns + 1
+        if earliest_rec_ns <= target_ns:
+            for key in sorted(self.recipe_states.keys()):
+                st_rec = self.recipe_states[key]
+                if st_rec.next_run_ns > target_ns:
+                    continue
+                prof = self.network.stations.get(st_rec.station_id)
+                if prof is None:
+                    continue
+                recipe = next((r for r in prof.recipes if r.recipe_id == st_rec.recipe_id), None)
+                if recipe is None:
+                    continue
+                inputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.inputs.items()}
+                outputs_m = {k: int(round(float(v) * MINOR_PER_UNIT)) for k, v in recipe.outputs.items()}
+                while st_rec.next_run_ns <= target_ns:
+                    ok, reason = self.trade.apply_recipe_exchange(
+                        station_id=st_rec.station_id,
+                        recipe_id=st_rec.recipe_id,
+                        inputs_minor=inputs_m,
+                        outputs_minor=outputs_m,
+                        epoch_ns=st_rec.next_run_ns,
+                    )
+                    if ok:
+                        st_rec.runs_completed += 1
+                        st_rec.last_status = "COMPLETED"
+                        self._missing_inputs_by_station.pop(st_rec.station_id, None)
+                    elif str(reason).upper() == "BLOCKED_INPUT":
+                        st_rec.runs_blocked_input += 1
+                        st_rec.last_status = "BLOCKED_INPUT"
+                        missing = {
+                            cid for cid, req_m in inputs_m.items()
+                            if self.trade.available_stock_minor(st_rec.station_id, cid) < req_m
+                        }
+                        self._missing_inputs_by_station.setdefault(st_rec.station_id, set()).update(missing)
+                    else:
+                        st_rec.runs_blocked_cap += 1
+                        st_rec.last_status = "BLOCKED_CAP"
+                    st_rec.next_run_ns += st_rec.cycle_ns
 
         # 2. Controlled finite station upkeep (food, oxygen, medical, maintenance)
         while self.next_upkeep_ns <= target_ns:
@@ -983,7 +996,9 @@ class NpcLogisticsDirector:
             for sid, st in sorted(self.catalogue.stations.items()):
                 if not st.public_visible:
                     continue
-                for cid, amt_u in STATION_UPKEEP_6H.items():
+                for cid, amt_u in self.upkeep_6h.items():
+                    if amt_u <= 0.0:
+                        continue
                     req_m = int(round(amt_u * MINOR_PER_UNIT))
                     taken = self.trade.consume_station_upkeep(
                         station_id=sid,
@@ -1054,8 +1069,9 @@ class NpcLogisticsDirector:
 
         candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
         created_budget = max(0, 90 - active_offer_count)
+        comm_specs = getattr(self.trade, "commodity_specs", COMMODITY_SPECS)
         for _prio, dst_sid, comm, mkind in candidates[: min(24, created_budget)]:
-            spec = COMMODITY_SPECS[comm]
+            spec = comm_specs[comm]
             qty_m = 5_000 if comm == "repair_units" else 400_000
             cap_m = self.trade.available_capacity_minor(dst_sid, comm)
             qty_m = min(qty_m, (cap_m // MINOR_PER_UNIT) * MINOR_PER_UNIT)
@@ -1375,66 +1391,116 @@ class NpcLogisticsDirector:
         if not idle_ships:
             return
 
+        comm_specs = getattr(self.trade, "commodity_specs", COMMODITY_SPECS)
+        isp_by_drive = {pid: get_propulsion_profile(pid).isp_s for pid in {r.drive_profile for r in idle_ships}}
+        eligible_idle: list[tuple[NpcShipRecord, HybridShipNode, float]] = []
+        for r in idle_ships:
+            n = self.scheduler.nodes.get(r.ship_id)
+            if n is not None and n.fidelity != "DESTROYED":
+                eligible_idle.append((r, n, float(n.engineering.total_mass_kg)))
+        if not eligible_idle:
+            return
+
         used_ships: set[str] = set()
         for ctr in offered:
-            if len(used_ships) >= len(idle_ships):
+            if len(used_ships) >= len(eligible_idle):
                 break
-            req_kg = float(ctr.quantity_minor) * COMMODITY_SPECS[ctr.commodity_id].kg_per_minor_unit
+            req_kg = float(ctr.quantity_minor) * comm_specs[ctr.commodity_id].kg_per_minor_unit
             src_reg = self._station_region(ctr.source_station_id)
             dst_reg = self._station_region(ctr.dest_station_id)
             same_reg_haul = (src_reg == dst_reg)
+            origin_fuel_kg = self.trade.available_stock_minor(ctr.source_station_id, "main_fuel_kg") / float(MINOR_PER_UNIT)
+            base_haul_by_drive: dict[str, CachedLeg | None] = {}
+            base_repos_cache: dict[tuple[str, str], CachedLeg | None] = {}
 
             best_cand: tuple[float, NpcShipRecord, CachedLeg, CachedLeg | None] | None = None
-            for rec in idle_ships:
+            for rec, node, ship_mass_kg in eligible_idle:
                 if rec.ship_id in used_ships:
                     continue
-                node = self.scheduler.nodes.get(rec.ship_id)
-                if node is None or node.fidelity == "DESTROYED" or node.engineering.cargo_cap_kg + 1e-6 < req_kg:
+                if node.engineering.cargo_cap_kg + 1e-6 < req_kg:
                     continue
                 # Early cheap filter before leg planner: short-range craft never cross regions empty or interplanetary
                 if not same_reg_haul and rec.ship_class in ("COURIER", "REGIONAL_FREIGHTER"):
                     continue
                 if rec.current_station_id != ctr.source_station_id and rec.region_id != src_reg and rec.ship_class in ("COURIER", "REGIONAL_FREIGHTER"):
                     continue
-                repos_leg: CachedLeg | None = None
+
+                drv = rec.drive_profile
+                isp_s = isp_by_drive[drv]
+                repos_base: CachedLeg | None = None
+                repos_fuel_kg = 0.0
                 if rec.current_station_id != ctr.source_station_id:
-                    repos_leg = self._plan_leg(
-                        rec.current_station_id,
-                        ctr.source_station_id,
-                        rec.drive_profile,
-                        now_ns,
-                        total_mass_kg=node.engineering.total_mass_kg,
-                    )
-                    if repos_leg is None:
+                    rk = (rec.current_station_id, drv)
+                    if rk not in base_repos_cache:
+                        base_repos_cache[rk] = self._plan_leg(
+                            rec.current_station_id,
+                            ctr.source_station_id,
+                            drv,
+                            now_ns,
+                        )
+                    repos_base = base_repos_cache[rk]
+                    if repos_base is None:
                         continue
-                haul_leg = self._plan_leg(
-                    ctr.source_station_id,
-                    ctr.dest_station_id,
-                    rec.drive_profile,
-                    now_ns,
-                    total_mass_kg=node.engineering.total_mass_kg + req_kg,
-                )
-                if haul_leg is None:
+                    repos_fuel_kg = propellant_required_kg(ship_mass_kg, repos_base.dv_mps, isp_s)
+                    if repos_fuel_kg * 1.15 > node.engineering.main_fuel_kg:
+                        continue
+
+                if drv not in base_haul_by_drive:
+                    base_haul_by_drive[drv] = self._plan_leg(
+                        ctr.source_station_id,
+                        ctr.dest_station_id,
+                        drv,
+                        now_ns,
+                    )
+                haul_base = base_haul_by_drive[drv]
+                if haul_base is None:
                     continue
+                haul_fuel_kg = propellant_required_kg(ship_mass_kg + req_kg, haul_base.dv_mps, isp_s)
+
                 # Check fuel tank physical envelope AND origin fuel stock reachability before locking contract
                 max_loaded_fuel = node.engineering.main_fuel_cap_kg
-                if haul_leg.nominal_fuel_kg * 1.12 > max_loaded_fuel:
+                if haul_fuel_kg * 1.12 > max_loaded_fuel:
                     continue
-                origin_fuel_kg = self.trade.available_stock_minor(ctr.source_station_id, "main_fuel_kg") / float(MINOR_PER_UNIT)
                 max_tank_after_origin_refuel = min(max_loaded_fuel, node.engineering.main_fuel_kg + origin_fuel_kg)
-                if haul_leg.nominal_fuel_kg * 1.12 > max_tank_after_origin_refuel:
+                if haul_fuel_kg * 1.12 > max_tank_after_origin_refuel:
                     continue
-                if repos_leg is not None and repos_leg.nominal_fuel_kg * 1.15 > node.engineering.main_fuel_kg:
-                    continue
-                tot_tof = haul_leg.tof_s + (repos_leg.tof_s if repos_leg else 0.0)
+                tot_tof = haul_base.tof_s + (repos_base.tof_s if repos_base else 0.0)
                 if now_ns + int(round((tot_tof + 7_200.0) * NS_PER_SECOND)) > ctr.deadline_ns:
                     continue
 
                 loc_bonus = 0.0 if rec.current_station_id == ctr.source_station_id else (20_000.0 if rec.region_id == src_reg else 90_000.0)
                 if src_reg != dst_reg and rec.ship_class == "TORCH_LINER":
                     loc_bonus -= 5_000.0
-                score = loc_bonus + tot_tof + haul_leg.dv_mps
+                score = loc_bonus + tot_tof + haul_base.dv_mps
                 if best_cand is None or score < best_cand[0]:
+                    haul_leg = CachedLeg(
+                        source_station_id=haul_base.source_station_id,
+                        dest_station_id=haul_base.dest_station_id,
+                        drive_profile=haul_base.drive_profile,
+                        epoch_bucket_ns=haul_base.epoch_bucket_ns,
+                        common_parent_id=haul_base.common_parent_id,
+                        dv_mps=haul_base.dv_mps,
+                        tof_s=haul_base.tof_s,
+                        nominal_fuel_kg=haul_fuel_kg,
+                        same_body=haul_base.same_body,
+                        same_region=haul_base.same_region,
+                    )
+                    repos_leg = (
+                        CachedLeg(
+                            source_station_id=repos_base.source_station_id,
+                            dest_station_id=repos_base.dest_station_id,
+                            drive_profile=repos_base.drive_profile,
+                            epoch_bucket_ns=repos_base.epoch_bucket_ns,
+                            common_parent_id=repos_base.common_parent_id,
+                            dv_mps=repos_base.dv_mps,
+                            tof_s=repos_base.tof_s,
+                            nominal_fuel_kg=repos_fuel_kg,
+                            same_body=repos_base.same_body,
+                            same_region=repos_base.same_region,
+                        )
+                        if repos_base is not None
+                        else None
+                    )
                     best_cand = (score, rec, haul_leg, repos_leg)
 
             if best_cand is None:
