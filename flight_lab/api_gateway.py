@@ -1404,10 +1404,10 @@ class ShipApiGateway:
 
             content_len = int(headers.get("content-length", "0") or "0")
             max_body_bytes = MAX_HTTP_BODY_BYTES
-            if method == "POST" and path == "/api/v2/creator/kitbash/upload-asset":
+            if method == "POST" and path in ("/api/v2/creator/kitbash/upload-asset", "/api/v2/creator/packs/install"):
                 tok_check = self._bearer_token(headers)
                 if tok_check is not None and "admin" in tok_check.scopes:
-                    max_body_bytes = 24 * 1024 * 1024
+                    max_body_bytes = 48 * 1024 * 1024
             if content_len < 0 or content_len > max_body_bytes:
                 await self._send_json(writer, 413, {"error": "payload_too_large"}, "Payload Too Large")
                 writer.close()

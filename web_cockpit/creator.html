@@ -810,6 +810,95 @@
     .kb-vec3-inline .attr-num.compact {
       inline-size: 62px;
     }
+    /* CS-08 Proving Grounds, Replay Director, Theme/HOTAS & .ssv3pack Mod Manager */
+    #provingMain {
+      color-scheme: dark;
+      accent-color: var(--accent-teal);
+    }
+    #provingMain .sub-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      padding-block-end: 4px;
+    }
+    #provingMain .sub-tab {
+      flex: none;
+      position: relative;
+      scroll-snap-align: start;
+    }
+    #provingMain .sub-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent-amber);
+    }
+    progress.expanse-progress {
+      appearance: none;
+      border: 0 solid;
+      overflow: clip;
+      container-type: inline-size;
+      inline-size: 100%;
+      block-size: 0.72rem;
+      --progress-bar-radius: 1e5px;
+      --progress-bar-track: #142238;
+      --progress-bar-fill: var(--accent-teal);
+      --progress-bar-indeterminate-size: 30%;
+      --progress-bar-indeterminate-animation-duration: 1.5s;
+      border-radius: var(--progress-bar-radius);
+      background: var(--progress-bar-track);
+      box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      progress.expanse-progress {
+        --progress-bar-indeterminate-animation-duration: 10s;
+      }
+    }
+    progress.expanse-progress:indeterminate {
+      --progress-bar-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+    }
+    progress.expanse-progress::-webkit-progress-bar {
+      background: transparent;
+    }
+    progress.expanse-progress::-webkit-progress-value {
+      background: var(--progress-bar-fill);
+      border-radius: var(--progress-bar-radius);
+      transition: inline-size 0.28s;
+      animation: var(--progress-bar-animation, revert-rule);
+    }
+    progress.expanse-progress::-moz-progress-bar {
+      background: var(--progress-bar-fill);
+      border-radius: var(--progress-bar-radius);
+      transition: inline-size 0.28s;
+      animation: var(--progress-bar-animation, revert-rule);
+    }
+    @keyframes progress-bar-indeterminate {
+      from, to {
+        inline-size: var(--progress-bar-indeterminate-size);
+        margin-right: auto;
+      }
+      from { translate: -100%; }
+      to { translate: 100cqi; }
+    }
+    .pk-checklist-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 6px;
+      max-block-size: 190px;
+      overflow-y: auto;
+      padding: 8px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      margin-block-end: 10px;
+    }
+    .pk-check-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      min-inline-size: 0;
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
 <body>
@@ -836,7 +925,7 @@
       <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs06" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs07" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">CS-08</span></button>
+      <button type="button" id="suiteTabCs08" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">LIVE</span></button>
     </nav>
 
     <section id="roadmapPreviewPanel" class="panel accent-amber hidden">
@@ -3631,6 +3720,418 @@
         </div>
       </aside>
     </main>
+
+    <!-- CS-08: PROVING GROUNDS, REPLAY DIRECTOR, THEME/HOTAS & .SSV3PACK MOD MANAGER -->
+    <main id="provingMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: 4 WORKSPACES -->
+      <section class="panel accent-teal">
+        <div class="panel-head">
+          <h2 class="panel-title">CS-08 · PROVING GROUNDS, REPLAY DIRECTOR &amp; `.SSV3PACK` MOD MANAGER</h2>
+          <span class="pill teal">ADR-103 · ALL 8 MODULES LIVE</span>
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Proving Grounds, Replay Director and Mod Pack Workspaces">
+          <button type="button" id="pgTabDuel" class="sub-tab active" role="tab" aria-selected="true" data-pgtab="duel">1. PROVING GROUNDS</button>
+          <button type="button" id="pgTabReplay" class="sub-tab" role="tab" aria-selected="false" data-pgtab="replay">2. REPLAY DIRECTOR</button>
+          <button type="button" id="pgTabPacks" class="sub-tab" role="tab" aria-selected="false" data-pgtab="packs">3. `.SSV3PACK` MANAGER</button>
+          <button type="button" id="pgTabTheme" class="sub-tab" role="tab" aria-selected="false" data-pgtab="theme">4. THEME &amp; HOTAS STUDIO</button>
+        </div>
+
+        <!-- SUB-PANE 1: N-SEED MONTE CARLO PROVING GROUNDS -->
+        <div id="pgPaneDuel" role="tabpanel" aria-labelledby="pgTabDuel">
+          <div class="msn-toolbar">
+            <button id="pgPresetMirrorBtn" type="button" class="btn">PRESET: CORVETTE MIRROR</button>
+            <button id="pgPresetBastionBtn" type="button" class="btn">PRESET: BASTION VS CORVETTE</button>
+            <button id="pgPresetStealthBtn" type="button" class="btn">PRESET: STEALTH AMBUSH</button>
+            <button id="pgPreset2v2Btn" type="button" class="btn">PRESET: 2V2 SQUADRON</button>
+          </div>
+
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="pgMode">Engagement Format</label>
+              <select id="pgMode">
+                <option value="1v1">1v1 Ship-vs-Ship Duel</option>
+                <option value="2v2">2v2 Squadron Skirmish</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pgRangeM">Initial Range (m) [800–25000]</label>
+              <input id="pgRangeM" type="number" step="100" min="800" max="25000" value="3800">
+            </div>
+            <div class="field">
+              <label for="pgSeeds">Monte Carlo Seeds (`N`) [1–32]</label>
+              <input id="pgSeeds" type="number" step="1" min="1" max="32" value="8">
+            </div>
+            <div class="field">
+              <label for="pgMaxTicks">Max 60 Hz Ticks [300–7200]</label>
+              <input id="pgMaxTicks" type="number" step="300" min="300" max="7200" value="2400">
+            </div>
+            <div class="field">
+              <label for="pgDifficulty">Difficulty Balance</label>
+              <select id="pgDifficulty">
+                <option value="spacer">spacer (Canonical 1.0×)</option>
+                <option value="cadet">cadet (Forgiving)</option>
+                <option value="veteran">veteran (Lethal)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pgAttrPack">Rules / Attribute Pack (`CS-05`)</label>
+              <select id="pgAttrPack"></select>
+            </div>
+          </div>
+
+          <div class="section-divider">ALPHA FACTION VS BETA FACTION ROSTER (STOCK + `CS-01` CUSTOM HULLS)</div>
+          <div class="form-grid" style="margin-block-end:10px;">
+            <div class="field">
+              <label for="pgAlphaHull">Alpha Lead Hull</label>
+              <select id="pgAlphaHull"></select>
+            </div>
+            <div class="field">
+              <label for="pgAlphaLoadout">Alpha Drydock Loadout</label>
+              <select id="pgAlphaLoadout"></select>
+            </div>
+            <div class="field">
+              <label for="pgAlphaDoctrine">Alpha AI Watch-Officer</label>
+              <select id="pgAlphaDoctrine">
+                <option value="AGGRESSIVE">AGGRESSIVE</option>
+                <option value="CONSERVATIVE">CONSERVATIVE</option>
+                <option value="STEALTH">STEALTH</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pgAlphaWingHull">Alpha Wingman (`2v2`)</label>
+              <select id="pgAlphaWingHull"></select>
+            </div>
+
+            <div class="field">
+              <label for="pgBetaHull">Beta Lead Hull</label>
+              <select id="pgBetaHull"></select>
+            </div>
+            <div class="field">
+              <label for="pgBetaLoadout">Beta Drydock Loadout</label>
+              <select id="pgBetaLoadout"></select>
+            </div>
+            <div class="field">
+              <label for="pgBetaDoctrine">Beta AI Watch-Officer</label>
+              <select id="pgBetaDoctrine">
+                <option value="AGGRESSIVE">AGGRESSIVE</option>
+                <option value="CONSERVATIVE">CONSERVATIVE</option>
+                <option value="STEALTH">STEALTH</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pgBetaWingHull">Beta Wingman (`2v2`)</label>
+              <select id="pgBetaWingHull"></select>
+            </div>
+          </div>
+
+          <div class="clone-bar">
+            <div class="field">
+              <label for="pgReplayId">Median Match `.jsonl` Replay ID</label>
+              <input id="pgReplayId" type="text" value="proving_duel_01">
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;padding-block-end:6px;">
+              <input id="pgSaveReplayCb" type="checkbox" checked> Save Median `.jsonl` Replay
+            </label>
+            <button id="pgRunDuelBtn" type="button" class="btn teal">RUN MONTE CARLO PROVING DUEL</button>
+          </div>
+
+          <div style="margin-block-end:10px;">
+            <div class="slider-head">
+              <label for="pgWinProgress">Alpha Win-Rate Share &amp; Simulation Progress</label>
+              <span id="pgWinProgressLbl" class="slider-readout">50.0% ALPHA · READY</span>
+            </div>
+            <progress id="pgWinProgress" class="expanse-progress" max="100" value="50"></progress>
+          </div>
+
+          <div class="sparkline-wrap">
+            <svg id="pgTelemetrySvg" viewBox="0 0 680 175" role="img" aria-label="Representative match range and heatsink temperature curves"></svg>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="pgScoreCap" class="attr-table-wrapper" style="margin-block-end:10px;">
+            <table class="attr-table" style="--col-2:'Alpha Faction';--col-3:'Beta Faction';">
+              <caption id="pgScoreCap">HEADLESS 60 Hz COMBAT &amp; THERMAL BALANCE SCORECARD</caption>
+              <thead>
+                <tr>
+                  <th scope="col">TELEMETRY METRIC</th>
+                  <th scope="col">ALPHA FACTION</th>
+                  <th scope="col">BETA FACTION</th>
+                </tr>
+              </thead>
+              <tbody id="pgComparisonTbody"></tbody>
+            </table>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="pgSeedCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Winner';--col-3:'Duration';--col-4:'Min Range';--col-5:'Surviving Hull %';">
+              <caption id="pgSeedCap">PER-SEED DETERMINISTIC DUEL OUTCOMES</caption>
+              <thead>
+                <tr>
+                  <th scope="col">SEED</th>
+                  <th scope="col">WINNER</th>
+                  <th scope="col">TTK (s / ticks)</th>
+                  <th scope="col">MIN RANGE / FLIP</th>
+                  <th scope="col">ALPHA / BETA HP</th>
+                </tr>
+              </thead>
+              <tbody id="pgSeedsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: REPLAY DIRECTOR & CATMULL-ROM CAMERA SPLINE COMPOSER -->
+        <div id="pgPaneReplay" hidden role="tabpanel" aria-labelledby="pgTabReplay">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="pgReplaySelect">Saved `.jsonl` Flight &amp; Proving Replays (`content/replays/`)</label>
+              <select id="pgReplaySelect"></select>
+            </div>
+            <button id="pgReloadReplaysBtn" type="button" class="btn">REFRESH</button>
+            <button id="pgLaunchReplayBtn" type="button" class="btn amber">LAUNCH 3D REPLAY DIRECTOR (GODOT)</button>
+          </div>
+
+          <div class="star-orbit-wrap">
+            <canvas id="pgSplineCanvas" width="700" height="235" aria-label="Top-down Catmull-Rom camera spline trajectory and FOV cone preview"></canvas>
+          </div>
+
+          <div class="msn-toolbar">
+            <button id="pgAddKfBtn" type="button" class="btn teal">+ ADD CAMERA KEYFRAME</button>
+            <button id="pgAutoSplineBtn" type="button" class="btn">AUTO-GENERATE 4-SHOT FLYBY</button>
+            <button id="pgSaveSplineBtn" type="button" class="btn amber">SAVE `.CAM.JSON` SPLINE</button>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="pgKfCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Cam Offset XYZ (m)';--col-3:'Look Offset XYZ (m)';--col-4:'FOV (°)';--col-5:'Action';">
+              <caption id="pgKfCap">CATMULL-ROM CAMERA SPLINE KEYFRAMES (`C¹` INTERPOLATED IN `ReplayTheatre`)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">TICK &amp; SHOT</th>
+                  <th scope="col">CAM OFFSET X / Y / Z (m)</th>
+                  <th scope="col">LOOK OFFSET X / Y / Z (m)</th>
+                  <th scope="col">FOV (°)</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="pgKeyframesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: .SSV3PACK MOD BUNDLE BUILDER, QUARANTINE IMPORTER & SYNC MANAGER -->
+        <div id="pgPanePacks" hidden role="tabpanel" aria-labelledby="pgTabPacks">
+          <div class="section-divider">BUILD DETERMINISTIC `.SSV3PACK` MOD BUNDLE (DATA-ONLY + SHA-256)</div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="pkId">Pack ID (`a-z0-9_`)</label>
+              <input id="pkId" type="text" value="custom_valkyrie_pack_01">
+            </div>
+            <div class="field">
+              <label for="pkTitle">Pack Title</label>
+              <input id="pkTitle" type="text" value="Valkyrie Frontier Expansion Pack">
+            </div>
+            <div class="field">
+              <label for="pkVersion">SemVer (`X.Y.Z`)</label>
+              <input id="pkVersion" type="text" value="1.0.0">
+            </div>
+            <div class="field">
+              <label for="pkAuthor">Author / Callsign</label>
+              <input id="pkAuthor" type="text" value="Commander">
+            </div>
+            <div class="field">
+              <label for="pkDesc">Description</label>
+              <input id="pkDesc" type="text" value="Custom hulls, missions, attributes, and FX rigs.">
+            </div>
+          </div>
+
+          <div class="msn-toolbar">
+            <button id="pkSelectAllBtn" type="button" class="btn">SELECT ALL CUSTOM ITEMS</button>
+            <button id="pkSelectNoneBtn" type="button" class="btn">CLEAR SELECTION</button>
+            <button id="pkBuildBtn" type="button" class="btn teal">BUILD &amp; REGISTER `.SSV3PACK`</button>
+          </div>
+          <div id="pkChecklistBox" class="pk-checklist-grid" role="group" aria-label="Custom overlay items to include in pack"></div>
+
+          <div class="section-divider">IMPORT `.SSV3PACK` ARCHIVE (ZERO-TRUST QUARANTINE GATE)</div>
+          <div class="clone-bar">
+            <div class="field">
+              <label for="pkFileInput">Select `.ssv3pack` Archive (`≤ 32 MiB` · No Executables / Symlinks / Zip-Bombs)</label>
+              <input id="pkFileInput" class="kb-file-input" type="file" accept=".ssv3pack,application/zip">
+            </div>
+            <button id="pkInstallBtn" type="button" class="btn amber">INSPECT &amp; INSTALL `.SSV3PACK`</button>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="pkInstCap" class="attr-table-wrapper" style="margin-block-end:10px;">
+            <table class="attr-table" style="--col-2:'Version & Files';--col-3:'SHA-256 Digest';--col-4:'Status';--col-5:'Actions';">
+              <caption id="pkInstCap">INSTALLED `.SSV3PACK` CONTENT BUNDLES</caption>
+              <thead>
+                <tr>
+                  <th scope="col">PACK ID &amp; TITLE</th>
+                  <th scope="col">VER / FILES</th>
+                  <th scope="col">SHA-256</th>
+                  <th scope="col">STATE</th>
+                  <th scope="col">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="pkInstalledTbody"></tbody>
+            </table>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="pkQuarCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Quarantine Reason';--col-3:'Bytes';">
+              <caption id="pkQuarCap">QUARANTINED ARCHIVE SECURITY LOG</caption>
+              <thead>
+                <tr>
+                  <th scope="col">ARCHIVE SOURCE</th>
+                  <th scope="col">QUARANTINE REASON</th>
+                  <th scope="col">SIZE</th>
+                </tr>
+              </thead>
+              <tbody id="pkQuarantineTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 4: UI THEME PALETTE & DUAL-VKB / HOTAS RESPONSE CURVE STUDIO -->
+        <div id="pgPaneTheme" hidden role="tabpanel" aria-labelledby="pgTabTheme">
+          <div class="section-divider">UI / HUD THEME PALETTE STUDIO (WCAG `≥ 4.5:1` LEGIBILITY VERIFIED)</div>
+          <div class="msn-toolbar">
+            <button id="thPresetMcrnBtn" type="button" class="btn">PRESET: MCRN AMBER</button>
+            <button id="thPresetBelterBtn" type="button" class="btn">PRESET: TYCHO HIGH-CONTRAST</button>
+            <button id="thPresetUnnBtn" type="button" class="btn">PRESET: UNN COBALT</button>
+          </div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="thId">Theme ID</label>
+              <input id="thId" type="text" value="custom_mcrn_amber">
+            </div>
+            <div class="field">
+              <label for="thTitle">Theme Title</label>
+              <input id="thTitle" type="text" value="MCRN Tactical Amber &amp; Obsidian">
+            </div>
+            <div class="field">
+              <label for="thBgPanelHex">Panel Surface</label>
+              <div class="kb-color-row">
+                <input id="thBgPanelPicker" class="kb-color-swatch" type="color" value="#0b111d" aria-label="Panel background color">
+                <input id="thBgPanelHex" type="text" value="#0b111d">
+              </div>
+            </div>
+            <div class="field">
+              <label for="thInkHex">Primary HUD Ink</label>
+              <div class="kb-color-row">
+                <input id="thInkPicker" class="kb-color-swatch" type="color" value="#f4f0e6" aria-label="Primary ink color">
+                <input id="thInkHex" type="text" value="#f4f0e6">
+              </div>
+            </div>
+            <div class="field">
+              <label for="thTealHex">Accent Teal</label>
+              <div class="kb-color-row">
+                <input id="thTealPicker" class="kb-color-swatch" type="color" value="#7ce8ff" aria-label="Accent teal color">
+                <input id="thTealHex" type="text" value="#7ce8ff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="thAmberHex">Accent Amber</label>
+              <div class="kb-color-row">
+                <input id="thAmberPicker" class="kb-color-swatch" type="color" value="#ffb275" aria-label="Accent amber color">
+                <input id="thAmberHex" type="text" value="#ffb275">
+              </div>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-block-end:14px;">
+            <button id="thPreviewBtn" type="button" class="btn">LIVE PREVIEW IN `/CREATOR`</button>
+            <button id="thResetCssBtn" type="button" class="btn">RESTORE DEFAULT PALETTE</button>
+            <button id="thSaveBtn" type="button" class="btn teal">SAVE THEME TO OVERLAY</button>
+          </div>
+
+          <div class="section-divider">DUAL-VKB / HOTAS DEADZONE &amp; EXPO RESPONSE CURVE STUDIO</div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="htId">HOTAS Profile ID</label>
+              <input id="htId" type="text" value="custom_dual_vkb_01">
+            </div>
+            <div class="field">
+              <label for="htTitle">Profile Title</label>
+              <input id="htTitle" type="text" value="Dual-VKB Gladiator NXT + Left Omni-Throttle">
+            </div>
+            <div class="field">
+              <label for="htLayout">Stick Architecture</label>
+              <select id="htLayout">
+                <option value="DUAL_STICK_6DOF">DUAL_STICK_6DOF (Right Attitude + Left 3-Axis RCS/Throttle)</option>
+                <option value="STICK_AND_THROTTLE">STICK_AND_THROTTLE (Single Stick + Quadrant)</option>
+                <option value="GAMEPAD_TWIN">GAMEPAD_TWIN (Twin Thumbstick)</option>
+              </select>
+            </div>
+          </div>
+          <div class="slider-grid">
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="htDeadzoneSlider">Center Deadzone</label>
+                <span id="htDeadzoneVal" class="slider-readout">0.04</span>
+              </div>
+              <input id="htDeadzoneSlider" class="expanse-range" type="range" min="0.0" max="0.30" step="0.01" value="0.04">
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="htExpoSlider">Attitude Expo Curve</label>
+                <span id="htExpoVal" class="slider-readout">0.42</span>
+              </div>
+              <input id="htExpoSlider" class="expanse-range" type="range" min="0.0" max="0.85" step="0.02" value="0.42">
+            </div>
+          </div>
+          <div class="sparkline-wrap">
+            <svg id="htCurveSvg" viewBox="0 0 680 140" role="img" aria-label="HOTAS deadzone and exponential response curve"></svg>
+          </div>
+          <div class="btn-row">
+            <button id="htSaveBtn" type="button" class="btn teal">SAVE HOTAS PROFILE TO OVERLAY</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: PROVING GROUNDS SUMMARY & MULTIPLAYER PACK PARITY -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">PROVING TELEMETRY &amp; PACK PARITY</h2>
+          <span class="pill amber">CS-08 · LIVE</span>
+        </div>
+
+        <div id="pgCertBanner" class="cert-banner">READY · 60 Hz PROVING GROUNDS &amp; `.SSV3PACK` QUARANTINE ACTIVE</div>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">ALPHA / BETA WIN %</div>
+            <div id="pgMetricWinSplit" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">MEDIAN / P95 TTK</div>
+            <div id="pgMetricTtk" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">RAIL HIT / PDC INTCPT</div>
+            <div id="pgMetricWeapons" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">PEAK HEATSINK K</div>
+            <div id="pgMetricThermal" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ACTIVE `.SSV3PACKS`</div>
+            <div id="pgMetricPacks" class="metric-val ok">0 ACTIVE</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">MULTIPLAYER SYNC HASH</div>
+            <div id="pgMetricSyncHash" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div id="pgStatusToast" class="status-toast" aria-live="polite">Ready — run an N-seed Monte Carlo combat duel, keyframe a 3D Replay Director camera spline, or package a checksummed `.ssv3pack` mod bundle.</div>
+
+        <div class="section-divider">QUICK ACTIONS &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="pgQuickRunBtn" type="button" class="btn teal">RUN PROVING DUEL</button>
+          <button id="pgViewSyncBtn" type="button" class="btn">VIEW SYNC MANIFEST</button>
+          <button id="pgExportReportBtn" type="button" class="btn amber">EXPORT DUEL JSON</button>
+        </div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -3648,5 +4149,6 @@
   <script type="module" src="/js/pages/creator_attributes.js"></script>
   <script type="module" src="/js/pages/creator_starsystem.js"></script>
   <script type="module" src="/js/pages/creator_kitbash.js"></script>
+  <script type="module" src="/js/pages/creator_proving.js"></script>
 </body>
 </html>

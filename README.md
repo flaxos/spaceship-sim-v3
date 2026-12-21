@@ -80,14 +80,16 @@ When `--web-gateway` is enabled (loopback `127.0.0.1:8765` by default; pass `--w
 
 ## Persistent Universe & Built-In Creation Suite
 
-Start a local Sol Persistent Universe (`PU-00..PU-20`, `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, `CS-04` Boss-Mode Live Director, `CS-05` Attribute, AI & Economy Data Studio, `CS-06` Star System & Celestial Catalogue Builder, and `CS-07` 3D Kitbash, Hardpoint Socket Gizmos & Audio/VFX Tweaker):
+Start a local Sol Persistent Universe (`PU-00..PU-20`, `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, `CS-04` Boss-Mode Live Director, `CS-05` Attribute, AI & Economy Data Studio, `CS-06` Star System & Celestial Catalogue Builder, `CS-07` 3D Kitbash, Hardpoint Socket Gizmos & Audio/VFX Tweaker, and `CS-08` Proving Grounds, Replay Director & `.ssv3pack` Mod Manager):
 
 ```sh
 make universe          # Quickstart persistent Sol server + /universe web client
 make universe-stop     # Graceful checkpoint & stop
 make universe-spawn    # Spawn additional player ship or upgrade legacy DBs (--ensure-starter-fleet)
 make universe-wipe     # Admin pre-wipe backup & clean reset
-make creator           # Launch standalone Creation Suite (/creator & #suite=cs02..cs07)
+make creator           # Launch standalone Creation Suite (/creator & #suite=cs01..cs08, all 8 tabs LIVE)
+python3 -m flight_lab.creation_cli duel --alpha bastion_gunship --beta corvette_escort --seeds 16
+python3 -m flight_lab.creation_cli pack --pack-id my_mod_01 --version 1.0.0
 ```
 
 See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.

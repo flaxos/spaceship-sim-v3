@@ -149,6 +149,8 @@ var _token_edit: LineEdit
 var _station_val := "helm"
 var _station_btns: Dictionary = {}
 var _replay_edit: LineEdit
+var _replay_opt: OptionButton
+var _proving_replay_paths: Array[String] = []
 var _multi_box: VBoxContainer
 var _pu_box: VBoxContainer
 var _pu_status_lbl: Label
@@ -567,6 +569,14 @@ func _ready() -> void:
 	_rep_box = HBoxContainer.new()
 	_rep_box.add_theme_constant_override("separation", 6)
 	right_v.add_child(_rep_box)
+	_replay_opt = OptionButton.new()
+	_replay_opt.name = "ProvingReplaySelect"
+	_replay_opt.custom_minimum_size = Vector2(160, 0)
+	_replay_opt.item_selected.connect(func(idx: int) -> void:
+		if idx > 0 and idx - 1 < _proving_replay_paths.size() and _replay_edit != null:
+			_replay_edit.text = _proving_replay_paths[idx - 1]
+	)
+	_rep_box.add_child(_replay_opt)
 	_replay_edit = LineEdit.new()
 	_replay_edit.placeholder_text = "Path to a saved flight recording"
 	_replay_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -576,6 +586,10 @@ func _ready() -> void:
 		if not rp.is_empty():
 			replay_requested.emit(rp)
 	, "camera_eye"))
+	var prov_btn := _mk_btn("PROVING & PACKS", func() -> void: open_creation_suite(false, "cs08"))
+	prov_btn.add_theme_color_override("font_color", Color("ffb275"))
+	_rep_box.add_child(prov_btn)
+	reload_proving_replays()
 
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1967,3 +1981,42 @@ func _pu_open_web_station() -> void:
 		full = "%s/universe#%s" % [url, frag]
 	OS.shell_open(full)
 	set_launch_status("Opened Web Station in browser (%s/universe) with verified credentials" % url, false)
+
+
+func reload_proving_replays() -> int:
+	## CS-08 (ADR-103): Discover saved Proving Grounds & flight .jsonl replays from content/replays/.
+	_proving_replay_paths.clear()
+	if _replay_opt != null:
+		_replay_opt.clear()
+		_replay_opt.add_item("SAVED REPLAYS...")
+	var rep_dir := ScaleRegistry.resolve_content_dir().path_join("replays")
+	var da := DirAccess.open(rep_dir)
+	if da == null:
+		if _replay_opt != null:
+			_replay_opt.disabled = true
+		return 0
+	var files: Array[String] = []
+	da.list_dir_begin()
+	while true:
+		var fn := da.get_next()
+		if fn.is_empty():
+			break
+		if not da.current_is_dir() and fn.ends_with(".jsonl") and not fn.begins_with("."):
+			files.push_back(fn)
+	da.list_dir_end()
+	files.sort()
+	for fn in files:
+		var full_p := rep_dir.path_join(fn)
+		var stem := fn.trim_suffix(".jsonl")
+		var label := stem
+		var meta_p := rep_dir.path_join(stem + ".meta.json")
+		if FileAccess.file_exists(meta_p):
+			var mp: Variant = JSON.parse_string(FileAccess.get_file_as_string(meta_p))
+			if mp is Dictionary and not str((mp as Dictionary).get("title", "")).is_empty():
+				label = str((mp as Dictionary)["title"])
+		_proving_replay_paths.push_back(full_p)
+		if _replay_opt != null:
+			_replay_opt.add_item(label)
+	if _replay_opt != null:
+		_replay_opt.disabled = _proving_replay_paths.is_empty()
+	return _proving_replay_paths.size()

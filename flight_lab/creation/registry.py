@@ -43,6 +43,8 @@ OVERLAY_CATEGORIES = (
     "attributes",
     "catalogues",
     "kitbash",
+    "themes",
+    "hotas",
 )
 
 
@@ -60,6 +62,7 @@ class ContentRegistry:
     """Hot-reloadable, non-destructive content overlay registry merging stock & user-authored manifests."""
 
     def __init__(self, content_dir: str | Path | None = None) -> None:
+        self._pinned_content_dir: bool = content_dir is not None
         self.content_dir: Path = resolve_content_dir(content_dir)
         self._stock_hulls: dict[str, dict[str, Any]] = {}
         self._stock_scenario_summaries: dict[str, dict[str, Any]] = {}
@@ -73,6 +76,8 @@ class ContentRegistry:
         self._custom_attributes: dict[str, dict[str, Any]] = {}
         self._custom_catalogues: dict[str, dict[str, Any]] = {}
         self._custom_kitbash: dict[str, dict[str, Any]] = {}
+        self._custom_themes: dict[str, dict[str, Any]] = {}
+        self._custom_hotas: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -81,7 +86,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes", "catalogues", "kitbash"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes", "catalogues", "kitbash", "themes", "hotas"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -104,11 +109,12 @@ class ContentRegistry:
         return "|".join(parts)
 
     def refresh_if_changed(self) -> None:
-        cur_root = resolve_content_dir()
-        if cur_root != self.content_dir:
-            self.content_dir = cur_root
-            self.reload(force=True)
-            return
+        if not self._pinned_content_dir:
+            cur_root = resolve_content_dir()
+            if cur_root != self.content_dir:
+                self.content_dir = cur_root
+                self.reload(force=True)
+                return
         sig = self._compute_dir_sig()
         if sig != self._last_dir_sig:
             self.reload(force=True)
@@ -158,6 +164,8 @@ class ContentRegistry:
         self._custom_attributes = {}
         self._custom_catalogues = {}
         self._custom_kitbash = {}
+        self._custom_themes = {}
+        self._custom_hotas = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
@@ -170,6 +178,8 @@ class ContentRegistry:
             self._load_category("campaigns", self._load_campaign_file)
             self._load_category("attributes", self._load_attribute_file)
             self._load_category("catalogues", self._load_catalogue_file)
+            self._load_category("themes", self._load_theme_file)
+            self._load_category("hotas", self._load_hotas_file)
 
         digest_payload = json.dumps(
             {
@@ -183,6 +193,8 @@ class ContentRegistry:
                 "campaigns": self._custom_campaigns,
                 "attributes": self._custom_attributes,
                 "catalogues": self._custom_catalogues,
+                "themes": self._custom_themes,
+                "hotas": self._custom_hotas,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -311,6 +323,27 @@ class ContentRegistry:
         resolved["is_stock"] = False
         resolved["kitbash_metrics"] = res["metrics"]
         self._custom_kitbash[kid] = resolved
+
+    def _load_theme_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .pack_manager import STOCK_THEME_IDS, evaluate_theme_preset
+
+        res = evaluate_theme_preset(doc)
+        resolved = res["resolved"]
+        tid = resolved["theme_id"]
+        if tid in STOCK_THEME_IDS:
+            raise ValueError(f"cannot_overwrite_stock_theme:{tid}")
+        resolved["theme_metrics"] = res["metrics"]
+        self._custom_themes[tid] = resolved
+
+    def _load_hotas_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .pack_manager import STOCK_HOTAS_IDS, evaluate_hotas_preset
+
+        res = evaluate_hotas_preset(doc)
+        resolved = res["resolved"]
+        pid = resolved["profile_id"]
+        if pid in STOCK_HOTAS_IDS:
+            raise ValueError(f"cannot_overwrite_stock_hotas:{pid}")
+        self._custom_hotas[pid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -836,6 +869,8 @@ class ContentRegistry:
             "attributes": self.attributes_catalogue(),
             "catalogues": self.catalogues_summary(),
             "kitbash": self.kitbash_catalogue(),
+            "themes": copy.deepcopy(self._custom_themes),
+            "hotas": copy.deepcopy(self._custom_hotas),
             "custom_glb_assets": self.list_custom_binary_assets("glb"),
             "custom_wav_assets": self.list_custom_binary_assets("wav"),
             "quarantined": list(self._quarantined),
@@ -947,6 +982,24 @@ class ContentRegistry:
             metrics = ev["metrics"]
             warnings = ev["warnings"]
             item_id = validated["kitbash_id"]
+        elif cat in ("theme", "themes"):
+            from .pack_manager import evaluate_theme_preset
+
+            cat_dir = "themes"
+            ev = evaluate_theme_preset(data)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["theme_id"]
+        elif cat in ("hotas", "hotas_profile", "hotas_profiles"):
+            from .pack_manager import evaluate_hotas_preset
+
+            cat_dir = "hotas"
+            ev = evaluate_hotas_preset(data)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["profile_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -984,6 +1037,8 @@ class ContentRegistry:
             "catalogue": "catalogues", "catalogues": "catalogues",
             "star_system": "catalogues", "star_systems": "catalogues",
             "kitbash": "kitbash", "kitbashes": "kitbash",
+            "theme": "themes", "themes": "themes",
+            "hotas": "hotas", "hotas_profile": "hotas", "hotas_profiles": "hotas",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
@@ -991,6 +1046,7 @@ class ContentRegistry:
         raw_del_id = str(item_id or "").strip().lower()
         from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
         from .kitbash_schema import STOCK_KITBASH_IDS
+        from .pack_manager import STOCK_HOTAS_IDS, STOCK_THEME_IDS
         from .star_system_builder import STOCK_CATALOGUE_IDS
         from .story_linter import STOCK_CAMPAIGN_IDS
 
@@ -998,6 +1054,10 @@ class ContentRegistry:
             raise ValueError(f"cannot_delete_stock_item:catalogues:{raw_del_id}")
         if cat_dir == "kitbash" and raw_del_id in STOCK_KITBASH_IDS:
             raise ValueError(f"cannot_delete_stock_item:kitbash:{raw_del_id}")
+        if cat_dir == "themes" and raw_del_id in STOCK_THEME_IDS:
+            raise ValueError(f"cannot_delete_stock_item:themes:{raw_del_id}")
+        if cat_dir == "hotas" and raw_del_id in STOCK_HOTAS_IDS:
+            raise ValueError(f"cannot_delete_stock_item:hotas:{raw_del_id}")
         clean_id = validate_identifier(item_id, "item_id")
 
         if (

@@ -276,6 +276,9 @@ async function loadCatalogue() {
   if (window.__ssv3KitbashStudio && typeof window.__ssv3KitbashStudio.onCatalogueUpdated === "function") {
     window.__ssv3KitbashStudio.onCatalogueUpdated(catalogue);
   }
+  if (window.__ssv3ProvingStudio && typeof window.__ssv3ProvingStudio.onCatalogueUpdated === "function") {
+    window.__ssv3ProvingStudio.onCatalogueUpdated(catalogue);
+  }
   return true;
 }
 
@@ -826,6 +829,7 @@ function wireEvents() {
         "attributesMain",
         "starSystemMain",
         "kitbashMain",
+        "provingMain",
       ];
       if (key === "cs01") {
         $("roadmapPreviewPanel").classList.add("hidden");
@@ -865,6 +869,12 @@ function wireEvents() {
         allMains.forEach((id) => $(id)?.classList.toggle("hidden", id !== "kitbashMain"));
         if (window.__ssv3KitbashStudio && typeof window.__ssv3KitbashStudio.onActivated === "function") {
           window.__ssv3KitbashStudio.onActivated();
+        }
+      } else if (key === "cs08") {
+        $("roadmapPreviewPanel").classList.add("hidden");
+        allMains.forEach((id) => $(id)?.classList.toggle("hidden", id !== "provingMain"));
+        if (window.__ssv3ProvingStudio && typeof window.__ssv3ProvingStudio.onActivated === "function") {
+          window.__ssv3ProvingStudio.onActivated();
         }
       } else {
         const info = ROADMAP_MODULES[key];

@@ -5,16 +5,19 @@ extends PanelContainer
 
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const ReadoutLabels = preload("res://readout_labels.gd")
+const ScaleRegistry = preload("res://scale_registry.gd")
 
 signal exited_to_menu
 
-const CAMERA_PRESETS := ["CHASE", "TARGET", "TACTICAL", "TORPEDO"]
+const CAMERA_PRESETS := ["CHASE", "TARGET", "TACTICAL", "TORPEDO", "DIRECTOR"]
 
 
 class _BookmarkBar extends Control:
 	var total_rows := 1
 	var current_idx := 0
+	var max_tick := 1
 	var bookmarks: Array[Dictionary] = []
+	var director_keyframes: Array[Dictionary] = []
 	var _mono: Font
 
 	func _init() -> void:
@@ -42,10 +45,23 @@ class _BookmarkBar extends Control:
 			if x - last_lbl_x >= 56.0 and x < w - 44.0:
 				draw_string(font, Vector2(x + 4.0, h - 4.0), tag, HORIZONTAL_ALIGNMENT_LEFT, 52.0, 8, col)
 				last_lbl_x = x
+		var tick_denom := float(maxi(1, max_tick))
+		for kf in director_keyframes:
+			var kt := float(kf.get("tick", 0))
+			var kx := clampf(kt / tick_denom, 0.0, 1.0) * (w - 12.0) + 6.0
+			var kcol := Color("d6a4ff")
+			var pts := PackedVector2Array([
+				Vector2(kx, h - 7.0),
+				Vector2(kx + 3.2, h - 3.8),
+				Vector2(kx, h - 0.8),
+				Vector2(kx - 3.2, h - 3.8),
+			])
+			draw_colored_polygon(pts, kcol)
 
 
 var rows: Array[Dictionary] = []
 var bookmarks: Array[Dictionary] = []
+var director_keyframes: Array[Dictionary] = []
 var current_idx := 0
 var playing := false
 var speed := 1.0
@@ -112,6 +128,9 @@ func _ready() -> void:
 
 	top.add_child(_mk_btn("< EVENT", func() -> void: jump_prev_bookmark()))
 	top.add_child(_mk_btn("EVENT >", func() -> void: jump_next_bookmark()))
+	top.add_child(_mk_btn("+ KEY", func() -> void: add_keyframe_at_playhead()))
+	top.add_child(_mk_btn("AUTO CAM", func() -> void: generate_auto_cinematic_spline()))
+	top.add_child(_mk_btn("CLR KEYS", func() -> void: clear_director_keyframes()))
 
 	_photo_btn = _mk_btn("[H] PHOTO", func() -> void: toggle_photo_mode())
 	top.add_child(_photo_btn)
@@ -190,11 +209,24 @@ func load_trace(path: String) -> bool:
 	photo_mode = false
 	var first_snap: Dictionary = rows[0].get("snapshot", {})
 	subject_ship_id = str(first_snap.get("ship_id", ""))
+	director_keyframes.clear()
 	_extract_bookmarks()
+	if _bm_bar != null:
+		var last_snap: Dictionary = rows[rows.size() - 1].get("snapshot", {})
+		_bm_bar.max_tick = maxi(1, int(last_snap.get("tick", rows.size())))
+		_bm_bar.director_keyframes.clear()
 	if _scrub_bar != null:
 		_scrub_bar.max_value = maxi(0, rows.size() - 1)
 		_scrub_bar.value = 0
 	visible = true
+	var cam_sidecar := path.trim_suffix(".jsonl") + ".cam.json"
+	if FileAccess.file_exists(cam_sidecar):
+		var ctxt := FileAccess.get_file_as_string(cam_sidecar)
+		var cparsed: Variant = JSON.parse_string(ctxt)
+		if cparsed is Dictionary and import_director_spline_dict(cparsed as Dictionary) > 0:
+			set_camera_preset("DIRECTOR")
+			_render_current()
+			return true
 	set_camera_preset("CHASE")
 	_render_current()
 	return true
@@ -335,9 +367,198 @@ func set_camera_preset(preset: String) -> void:
 				_flight_view.camera_mode = "REPLAY_TACTICAL"
 			"TORPEDO":
 				_flight_view.camera_mode = "REPLAY_TORPEDO"
+			"DIRECTOR":
+				_flight_view.camera_mode = "REPLAY_DIRECTOR"
 			_:
 				_flight_view.camera_mode = "ORBIT_EXTERIOR"
 	_render_current()
+
+
+static func _catmull_scalar(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
+	var u2 := u * u
+	var u3 := u2 * u
+	return 0.5 * (
+		(2.0 * p1)
+		+ (-p0 + p2) * u
+		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
+		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
+	)
+
+
+static func _catmull_vec3(v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3, u: float) -> Vector3:
+	return Vector3(
+		_catmull_scalar(v0.x, v1.x, v2.x, v3.x, u),
+		_catmull_scalar(v0.y, v1.y, v2.y, v3.y, u),
+		_catmull_scalar(v0.z, v1.z, v2.z, v3.z, u)
+	)
+
+
+func _sync_keyframe_bar() -> void:
+	if _bm_bar != null:
+		_bm_bar.director_keyframes.assign(director_keyframes)
+		_bm_bar.queue_redraw()
+
+
+func add_director_keyframe(tick_val: int, offset_m: Vector3, look_offset_m: Vector3 = Vector3.ZERO, fov_deg: float = 62.0, label: String = "") -> int:
+	var clean_t := maxi(0, tick_val)
+	var clean_fov := clampf(fov_deg, 25.0, 110.0)
+	var entry := {
+		"tick": clean_t,
+		"offset_m": offset_m,
+		"look_offset_m": look_offset_m,
+		"fov_deg": clean_fov,
+		"label": label if not label.is_empty() else ("KF_%d" % (director_keyframes.size() + 1)),
+	}
+	var replaced := false
+	for i in range(director_keyframes.size()):
+		if int(director_keyframes[i].get("tick", -1)) == clean_t:
+			director_keyframes[i] = entry
+			replaced = true
+			break
+	if not replaced:
+		director_keyframes.push_back(entry)
+	director_keyframes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("tick", 0)) < int(b.get("tick", 0))
+	)
+	_sync_keyframe_bar()
+	_render_current()
+	return director_keyframes.size()
+
+
+func add_keyframe_at_playhead() -> int:
+	var cur_tick := current_idx
+	var orbit_d := 58.0
+	if not rows.is_empty():
+		var snap: Dictionary = rows[current_idx].get("snapshot", {})
+		cur_tick = int(snap.get("tick", current_idx))
+		var hid := str(snap.get("hull_id", "corvette_escort"))
+		orbit_d = float(ScaleRegistry.hull_spec(hid).get("orbit_distance_m", 58.0))
+	var phase := float(director_keyframes.size()) * 1.15
+	var off := Vector3(sin(phase) * orbit_d * 0.85, orbit_d * (0.26 + 0.12 * cos(phase)), cos(phase) * orbit_d * 0.92)
+	var cnt := add_director_keyframe(cur_tick, off, Vector3(0.0, 0.0, -orbit_d * 0.14), 58.0)
+	set_camera_preset("DIRECTOR")
+	return cnt
+
+
+func clear_director_keyframes() -> void:
+	director_keyframes.clear()
+	_sync_keyframe_bar()
+	_render_current()
+
+
+func generate_auto_cinematic_spline() -> int:
+	director_keyframes.clear()
+	var first_t := 0
+	var end_t := 600
+	var orbit_d := 58.0
+	if not rows.is_empty():
+		var s0: Dictionary = rows[0].get("snapshot", {})
+		var s1: Dictionary = rows[rows.size() - 1].get("snapshot", {})
+		first_t = int(s0.get("tick", 0))
+		end_t = maxi(first_t + 24, int(s1.get("tick", rows.size())))
+		var hid := str(s0.get("hull_id", "corvette_escort"))
+		orbit_d = float(ScaleRegistry.hull_spec(hid).get("orbit_distance_m", 58.0))
+	var span := maxi(24, end_t - first_t)
+	add_director_keyframe(first_t, Vector3(-orbit_d * 0.72, orbit_d * 0.28, orbit_d * 0.92), Vector3(0.0, 0.0, -orbit_d * 0.22), 66.0, "BOW_ESTABLISH")
+	add_director_keyframe(first_t + int(round(span * 0.32)), Vector3(orbit_d * 0.95, orbit_d * 0.42, -orbit_d * 0.20), Vector3(0.0, 1.5, -orbit_d * 0.30), 54.0, "FLANK_SALVO")
+	add_director_keyframe(first_t + int(round(span * 0.68)), Vector3(orbit_d * 0.38, -orbit_d * 0.22, -orbit_d * 0.88), Vector3(0.0, 0.0, orbit_d * 0.15), 48.0, "PROW_RAIL_CLOSE")
+	add_director_keyframe(end_t, Vector3(-orbit_d * 1.15, orbit_d * 0.85, orbit_d * 1.05), Vector3.ZERO, 64.0, "TACTICAL_OUTRO")
+	set_camera_preset("DIRECTOR")
+	return director_keyframes.size()
+
+
+func evaluate_director_spline(tick_f: float) -> Dictionary:
+	if director_keyframes.is_empty():
+		return {
+			"tick": tick_f,
+			"offset_m": Vector3(-38.0, 16.0, 44.0),
+			"look_offset_m": Vector3(0.0, 0.0, -6.0),
+			"fov_deg": 62.0,
+		}
+	if director_keyframes.size() == 1 or tick_f <= float(director_keyframes[0]["tick"]):
+		var k_first := director_keyframes[0]
+		return {
+			"tick": tick_f,
+			"offset_m": k_first["offset_m"],
+			"look_offset_m": k_first["look_offset_m"],
+			"fov_deg": float(k_first["fov_deg"]),
+		}
+	var last_i := director_keyframes.size() - 1
+	if tick_f >= float(director_keyframes[last_i]["tick"]):
+		var k_last := director_keyframes[last_i]
+		return {
+			"tick": tick_f,
+			"offset_m": k_last["offset_m"],
+			"look_offset_m": k_last["look_offset_m"],
+			"fov_deg": float(k_last["fov_deg"]),
+		}
+	var seg := 0
+	for i in range(last_i):
+		if float(director_keyframes[i]["tick"]) <= tick_f and tick_f <= float(director_keyframes[i + 1]["tick"]):
+			seg = i
+			break
+	var k1 := director_keyframes[seg]
+	var k2 := director_keyframes[seg + 1]
+	var k0 := director_keyframes[maxi(0, seg - 1)]
+	var k3 := director_keyframes[mini(last_i, seg + 2)]
+	var span := maxf(0.0001, float(k2["tick"]) - float(k1["tick"]))
+	var u := clampf((tick_f - float(k1["tick"])) / span, 0.0, 1.0)
+	return {
+		"tick": tick_f,
+		"offset_m": _catmull_vec3(k0["offset_m"], k1["offset_m"], k2["offset_m"], k3["offset_m"], u),
+		"look_offset_m": _catmull_vec3(k0["look_offset_m"], k1["look_offset_m"], k2["look_offset_m"], k3["look_offset_m"], u),
+		"fov_deg": clampf(_catmull_scalar(float(k0["fov_deg"]), float(k1["fov_deg"]), float(k2["fov_deg"]), float(k3["fov_deg"]), u), 25.0, 110.0),
+	}
+
+
+func export_director_spline_dict(replay_id: String = "replay_01") -> Dictionary:
+	var kfs: Array[Dictionary] = []
+	for k in director_keyframes:
+		var o: Vector3 = k["offset_m"]
+		var l: Vector3 = k["look_offset_m"]
+		kfs.push_back({
+			"tick": int(k["tick"]),
+			"offset_m": [snappedf(o.x, 0.001), snappedf(o.y, 0.001), snappedf(o.z, 0.001)],
+			"look_offset_m": [snappedf(l.x, 0.001), snappedf(l.y, 0.001), snappedf(l.z, 0.001)],
+			"fov_deg": snappedf(float(k["fov_deg"]), 0.01),
+			"label": str(k.get("label", "KF")),
+		})
+	return {
+		"format_version": 1,
+		"replay_id": replay_id,
+		"hide_hud_default": photo_mode,
+		"default_speed": speed,
+		"keyframes": kfs,
+	}
+
+
+func import_director_spline_dict(doc: Dictionary) -> int:
+	var raw_kfs: Variant = doc.get("keyframes", [])
+	if not (raw_kfs is Array):
+		return 0
+	director_keyframes.clear()
+	for item in (raw_kfs as Array):
+		if not (item is Dictionary):
+			continue
+		var kd: Dictionary = item
+		var oa: Variant = kd.get("offset_m", [-38.0, 16.0, 44.0])
+		var la: Variant = kd.get("look_offset_m", [0.0, 0.0, -6.0])
+		if not (oa is Array) or (oa as Array).size() != 3 or not (la is Array) or (la as Array).size() != 3:
+			continue
+		var ov := Vector3(float((oa as Array)[0]), float((oa as Array)[1]), float((oa as Array)[2]))
+		var lv := Vector3(float((la as Array)[0]), float((la as Array)[1]), float((la as Array)[2]))
+		director_keyframes.push_back({
+			"tick": maxi(0, int(kd.get("tick", 0))),
+			"offset_m": ov,
+			"look_offset_m": lv,
+			"fov_deg": clampf(float(kd.get("fov_deg", 62.0)), 25.0, 110.0),
+			"label": str(kd.get("label", "KF")),
+		})
+	director_keyframes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("tick", 0)) < int(b.get("tick", 0))
+	)
+	_sync_keyframe_bar()
+	return director_keyframes.size()
 
 
 func cycle_camera_preset() -> void:
@@ -375,11 +596,11 @@ func cycle_subject() -> void:
 
 
 func _cycle_speed() -> void:
-	var speeds := [0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
+	var speeds := [0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
 	var i := speeds.find(speed)
 	speed = speeds[(i + 1) % speeds.size()]
 	if _speed_btn != null:
-		_speed_btn.text = "%.2gx" % speed
+		_speed_btn.text = "%sx" % str(snappedf(speed, 0.01))
 
 
 func seek_index(idx: int) -> void:
@@ -473,6 +694,8 @@ func _render_current() -> void:
 		_bm_bar.current_idx = current_idx
 		_bm_bar.queue_redraw()
 	if _flight_view != null:
+		if camera_preset == "DIRECTOR":
+			_flight_view.replay_director_pose = evaluate_director_spline(float(snap.get("tick", current_idx)))
 		var p_arr: Array = snap.get("position_m", [0.0, 0.0, 0.0])
 		var b_arr: Array = snap.get("beacon_position_m", [0.0, 0.0, 0.0])
 		var v_arr: Array = snap.get("relative_velocity_mps", snap.get("velocity_mps", [0.0, 0.0, 0.0]))

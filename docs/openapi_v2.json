@@ -399,6 +399,79 @@
         "summary": "Validate & store a Base64 glTF 2.0 (.glb <= 16 MiB, no external URIs) or RIFF/WAVE PCM (.wav <= 2 MiB) asset into content/assets/{models,audio}/ (Admin-only on PU)"
       }
     },
+    "/api/v2/creator/proving/presets": {
+      "get": {
+        "summary": "List curated CS-08 Proving Grounds 1v1 and 2v2 Monte Carlo combat duel presets"
+      }
+    },
+    "/api/v2/creator/proving/run": {
+      "post": {
+        "summary": "Run deterministic N-seed 60 Hz Proving Grounds combat duels (win-rate %, median/p95 TTK, railgun hit %, PDC intercept %, heatsink K, flip-burn margin & optional median .jsonl replay; Admin-only on PU when save_replay=true)"
+      }
+    },
+    "/api/v2/creator/proving/replays": {
+      "get": {
+        "summary": "List saved Proving Grounds & flight .jsonl replay traces and Catmull-Rom camera spline metadata"
+      }
+    },
+    "/api/v2/creator/proving/spline/{replay_id}": {
+      "get": {
+        "summary": "Fetch Replay Director Catmull-Rom camera spline keyframes (.cam.json) for a saved replay"
+      },
+      "post": {
+        "summary": "Validate & persist Replay Director Catmull-Rom camera spline keyframes (.cam.json) for a saved replay (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/proving/launch-replay": {
+      "post": {
+        "summary": "Launch native Godot 3D Replay Director (--replay) on loopback for a saved Proving Grounds .jsonl trace (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/packs/list": {
+      "get": {
+        "summary": "List installed .ssv3pack content bundles, enabled state, SHA-256 digests, and quarantined pack reports"
+      }
+    },
+    "/api/v2/creator/packs/sync-manifest": {
+      "get": {
+        "summary": "Fetch lightweight server-to-client content_hash & active .ssv3pack digest manifest for multiplayer mod parity"
+      }
+    },
+    "/api/v2/creator/packs/build": {
+      "post": {
+        "summary": "Package selected custom Creation Suite items & .glb/.wav assets into a deterministic checksummed .ssv3pack archive (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/packs/install": {
+      "post": {
+        "summary": "Inspect (zero-trust path/symlink/zip-bomb/SHA-256/schema quarantine gate) and atomically install a Base64 .ssv3pack bundle (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/packs/toggle": {
+      "post": {
+        "summary": "Enable or disable an installed .ssv3pack bundle without deleting its archive (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/packs/download/{pack_id}": {
+      "get": {
+        "summary": "Download a Base64-encoded .ssv3pack archive with SHA-256 digest for client sync or backup"
+      }
+    },
+    "/api/v2/creator/packs/{pack_id}": {
+      "delete": {
+        "summary": "Uninstall a .ssv3pack bundle and remove its overlay files (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/themes/save": {
+      "post": {
+        "summary": "Validate (WCAG >= 4.5:1 contrast check) and persist a custom HUD/UI theme palette into content/themes/*.json (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/hotas/save": {
+      "post": {
+        "summary": "Validate and persist a custom Dual-VKB / HOTAS deadzone & response-curve preset into content/hotas/*.json (Admin-only on PU)"
+      }
+    },
     "/api/v2/admin/director/state": {
       "get": {
         "summary": "Admin-only FoW-unfiltered God-View tactical & Sol snapshot of player ships, NPCs, spawned encounters, contracts, bookmarks & director_action audit log"
