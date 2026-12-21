@@ -8,6 +8,7 @@ Mounted under `/api/v2/creator/*` on:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import mimetypes
 import os
@@ -25,6 +26,11 @@ from .attributes_schema import (
     stock_canonical_attributes,
 )
 from .economy_sim import simulate_sol_economy
+from .kitbash_schema import (
+    STOCK_KITBASH_IDS,
+    build_preset_kitbash,
+    evaluate_kitbash_design,
+)
 from .mission_editor import (
     VALID_AI_PROFILES,
     VALID_OBJECTIVES,
@@ -92,7 +98,63 @@ def dispatch_creator_api(
         cat["live_director_available"] = True
         cat["attribute_studio_available"] = True
         cat["star_system_builder_available"] = True
+        cat["kitbash_studio_available"] = True
         return 200, cat
+
+    if method == "GET" and path.startswith("/api/v2/creator/kitbash/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            doc = build_preset_kitbash(preset_kind)
+            ev = evaluate_kitbash_design(doc, content_dir=reg.content_dir)
+            return 200, {
+                "ok": True,
+                "kitbash": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/kitbash/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            kb_id = urllib.parse.unquote(parts[4]).strip().lower()
+            doc = reg.get_kitbash(kb_id)
+            if doc is None:
+                return 404, {"ok": False, "error": f"unknown_kitbash:{kb_id}"}
+            try:
+                ev = evaluate_kitbash_design(doc, content_dir=reg.content_dir)
+                return 200, {
+                    "ok": True,
+                    "kitbash": ev["resolved"],
+                    "metrics": ev["metrics"],
+                    "warnings": ev["warnings"],
+                }
+            except Exception as exc:
+                return 200, {"ok": True, "kitbash": doc, "metrics": None, "warnings": [str(exc)]}
+
+    if method == "POST" and path == "/api/v2/creator/kitbash/validate":
+        kb_data = (
+            data.get("kitbash")
+            if isinstance(data.get("kitbash"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(kb_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "kitbash_object_required"}
+        try:
+            kid_in = str(kb_data.get("kitbash_id") or "").strip().lower()
+            allow_stock = bool(data.get("allow_stock_id", False)) and kid_in in STOCK_KITBASH_IDS
+            ev = evaluate_kitbash_design(kb_data, content_dir=reg.content_dir, allow_stock_id=allow_stock)
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "kitbash",
+                "resolved": ev["resolved"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "kitbash", "error": str(exc)}
 
     if method == "GET" and path.startswith("/api/v2/creator/catalogues/preset/"):
         preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
@@ -744,6 +806,58 @@ def dispatch_creator_api(
             except Exception as exc:
                 return 400, {"ok": False, "error": str(exc)}
 
+    if method == "POST" and path == "/api/v2/creator/kitbash/save":
+        kb_data = (
+            data.get("kitbash")
+            if isinstance(data.get("kitbash"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(kb_data, dict):
+            return 400, {"ok": False, "error": "kitbash_object_required"}
+        try:
+            saved = reg.save_item("kitbash", kb_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/kitbash/apply-to-hull":
+        kb_data = data.get("kitbash") if isinstance(data.get("kitbash"), dict) else data.get("data")
+        target_hid = str(data.get("target_hull_id") or (kb_data.get("target_hull_id") if isinstance(kb_data, dict) else "") or "").strip().lower()
+        if not isinstance(kb_data, dict) or not target_hid:
+            return 400, {"ok": False, "error": "kitbash_and_target_hull_id_required"}
+        try:
+            out = reg.apply_kitbash_to_hull(kb_data, target_hid)
+            return 200, out
+        except KeyError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/kitbash/upload-asset":
+        kind = str(data.get("kind") or "").strip().lower()
+        fname = str(data.get("filename") or "").strip().lower()
+        b64 = data.get("content_b64")
+        if not kind or not fname or not isinstance(b64, str):
+            return 400, {"ok": False, "error": "kind_filename_and_content_b64_required"}
+        try:
+            raw_bytes = base64.b64decode(b64, validate=True)
+            res = reg.save_binary_asset(kind, fname, raw_bytes)
+            return 200, res
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/kitbash/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            kb_id = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = reg.delete_item("kitbash", kb_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
     return 404, {"ok": False, "error": "creator_route_not_found"}
 
 
@@ -829,10 +943,12 @@ class CreatorStudioServer:
                     k, v = ln.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
             clen = int(headers.get("content-length", "0") or "0")
-            if clen > 2_000_000:
+            max_clen = 24_000_000 if (method == "POST" and path == "/api/v2/creator/kitbash/upload-asset") else 2_000_000
+            if clen < 0 or clen > max_clen:
                 await self._send_json(writer, 400, {"ok": False, "error": "payload_too_large"})
                 return
-            body = await asyncio.wait_for(reader.readexactly(clen), timeout=5.0) if clen > 0 else b""
+            read_timeout = 15.0 if clen > 2_000_000 else 5.0
+            body = await asyncio.wait_for(reader.readexactly(clen), timeout=read_timeout) if clen > 0 else b""
 
             if method == "GET" and path in ("/health", "/ready"):
                 await self._send_json(writer, 200, {"ok": True, "ready": True, "service": "creation_suite", "content_hash": self.registry.content_hash})

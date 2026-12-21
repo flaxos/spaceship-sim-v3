@@ -6,6 +6,11 @@ uniform float throttle : hint_range(0.0, 1.0) = 0.0;
 uniform float overdrive : hint_range(0.0, 1.0) = 0.0;
 uniform float time_sec = 0.0;
 uniform float shell_layer : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 core_tint = vec3(0.88, 0.96, 1.0);
+uniform vec3 mid_tint = vec3(0.18, 0.66, 1.0);
+uniform vec3 tail_tint = vec3(1.0, 0.52, 0.16);
+uniform vec3 overdrive_tint = vec3(0.52, 0.42, 1.0);
+uniform float mach_diamond_gain : hint_range(0.0, 2.5) = 1.0;
 
 float _hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -33,7 +38,8 @@ void fragment() {
 	float mach = 0.5 + 0.5 * sin(axial * mix(26.0, 38.0, shell_layer) - time_sec * speed);
 	float diamonds = pow(mach, mix(2.0, 3.0, shell_layer));
 	float turb = _noise(vec2(UV.x * 9.0, axial * 14.0 - time_sec * 24.0));
-	float pulse = mix(0.42, 1.55, diamonds) * mix(0.84, 1.18, turb);
+	float diamond_pulse = mix(1.0, mix(0.42, 1.55, diamonds), clamp(mach_diamond_gain, 0.0, 2.5));
+	float pulse = diamond_pulse * mix(0.84, 1.18, turb);
 
 	// Smooth nozzle-throat fade-in and axial plume tail attenuation
 	float fade_in = smoothstep(0.0, 0.06, axial);
@@ -41,9 +47,9 @@ void fragment() {
 	float shape = fade_in * fade_out * edge_soft;
 
 	// Fusion throat white-blue -> sapphire magnetic pinch -> ionized amber-cyan tail (or Cherenkov violet on overdrive)
-	vec3 core_col = mix(vec3(0.88, 0.96, 1.0), vec3(0.18, 0.66, 1.0), smoothstep(0.06, 0.42, axial));
-	vec3 tail_col = mix(core_col, vec3(1.0, 0.52, 0.16), smoothstep(0.48, 0.92, axial));
-	vec3 ov_col = mix(vec3(0.95, 0.92, 1.0), vec3(0.52, 0.42, 1.0), smoothstep(0.08, 0.55, axial));
+	vec3 core_col = mix(core_tint, mid_tint, smoothstep(0.06, 0.42, axial));
+	vec3 tail_col = mix(core_col, tail_tint, smoothstep(0.48, 0.92, axial));
+	vec3 ov_col = mix(vec3(0.95, 0.92, 1.0), overdrive_tint, smoothstep(0.08, 0.55, axial));
 	ov_col = mix(ov_col, vec3(0.20, 0.88, 1.0), smoothstep(0.50, 0.95, axial));
 	vec3 col = mix(tail_col, ov_col, overdrive);
 	// Inner shell is hotter and tighter

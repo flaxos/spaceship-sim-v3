@@ -82,11 +82,23 @@ def hull_geometry(hull_id: str) -> dict[str, Any]:
     if hid in VALID_HULLS:
         return dict(_stock_hull_geometry(hid))
     if hid and is_valid_hull(hid):
-        manifest = load_hull(hid)
+        from .creation.registry import get_content_registry
+
+        reg = get_content_registry()
+        raw_custom = reg.get_hull(hid)
+        manifest = raw_custom if raw_custom is not None else load_hull(hid)
         geom = dict(manifest["geometry"])
         geom["hull_id"] = manifest["hull_id"]
         geom["title"] = manifest.get("title", manifest["hull_id"])
         geom["visual_model"] = manifest.get("visual_model", "corvette_escort")
+        if isinstance(manifest.get("kitbash"), dict):
+            geom["kitbash"] = dict(manifest["kitbash"])
+        elif manifest.get("kitbash_id"):
+            kb_doc = reg.get_kitbash(str(manifest["kitbash_id"]))
+            if kb_doc is not None:
+                from .creation.kitbash_schema import build_compact_hull_kitbash_embed
+
+                geom["kitbash"] = build_compact_hull_kitbash_embed(kb_doc)
         return geom
     return dict(_stock_hull_geometry("lab_courier"))
 

@@ -6,9 +6,11 @@ extends Control
 signal selection_confirmed(hull_id: String, loadout_id: String)
 signal back_requested
 signal creator_requested
+signal kitbash_requested
 
 const AssetLoader = preload("res://asset_loader.gd")
 const ScaleRegistry = preload("res://scale_registry.gd")
+const HardpointGizmoView = preload("res://menu/hardpoint_gizmo_view.gd")
 const DeepSpaceSkyShader = preload("res://shaders/deep_space_sky.gdshader")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
@@ -177,6 +179,9 @@ var _auto_spin := true
 
 var _turntable_pivot: Node3D
 var _turntable_root: Node3D
+var gizmo_view: Node3D
+var _gizmo_toggle_btn: Button
+var _plume_toggle_btn: Button
 var _scale_grid_root: Node3D
 var _scale_grid_mesh: ImmediateMesh
 var _eva_tech_rig: Node3D
@@ -344,6 +349,9 @@ func _ready() -> void:
 	var studio_b := _mk_btn("SHIPYARD STUDIO (/CREATOR)", func() -> void: creator_requested.emit())
 	studio_b.add_theme_color_override("font_color", Color("7ce8ff"))
 	hdr.add_child(studio_b)
+	var kitbash_b := _mk_btn("KITBASH & FX (/CREATOR)", func() -> void: kitbash_requested.emit())
+	kitbash_b.add_theme_color_override("font_color", Color("ffb275"))
+	hdr.add_child(kitbash_b)
 	var refresh_b := _mk_btn("REFRESH OVERLAY", func() -> void: reload_custom_overlay())
 	hdr.add_child(refresh_b)
 	var back_b := _mk_btn("BACK TO MENU", func() -> void: back_requested.emit())
@@ -416,6 +424,12 @@ func _ready() -> void:
 		var fb := _mk_btn(str(HARDPOINT_PRESETS[fk]["label"]), func() -> void: focus_hardpoint(fk))
 		focus_bar.add_child(fb)
 		_focus_btns[fk] = fb
+	_gizmo_toggle_btn = _mk_btn("3D SOCKETS & CONES: ON", func() -> void: toggle_socket_gizmos())
+	_gizmo_toggle_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	focus_bar.add_child(_gizmo_toggle_btn)
+	_plume_toggle_btn = _mk_btn("PLUME FX: ON", func() -> void: toggle_plume_preview())
+	_plume_toggle_btn.add_theme_color_override("font_color", Color("ffb275"))
+	focus_bar.add_child(_plume_toggle_btn)
 
 	_svc = SubViewportContainer.new()
 	_svc.stretch = true
@@ -486,6 +500,9 @@ func _ready() -> void:
 	vp.add_child(_turntable_root)
 	_turntable_pivot = Node3D.new()
 	_turntable_root.add_child(_turntable_pivot)
+	gizmo_view = HardpointGizmoView.new()
+	gizmo_view.name = "HardpointGizmoView"
+	_turntable_root.add_child(gizmo_view)
 	_build_scale_reference(_turntable_root)
 
 	var info_row := HBoxContainer.new()
@@ -848,6 +865,28 @@ func _is_loadout_compatible(hid: String, lid: String) -> bool:
 	return int(hs.get(req, 0)) >= req_min
 
 
+func toggle_socket_gizmos() -> bool:
+	if gizmo_view == null:
+		return false
+	var next_v := not bool(gizmo_view.gizmos_enabled)
+	gizmo_view.set_gizmos_enabled(next_v)
+	if _gizmo_toggle_btn != null:
+		_gizmo_toggle_btn.text = "3D SOCKETS & CONES: %s" % ("ON" if next_v else "OFF")
+		_gizmo_toggle_btn.add_theme_color_override("font_color", Color("62f5a8") if next_v else Color("8aa4c2"))
+	return next_v
+
+
+func toggle_plume_preview() -> bool:
+	if gizmo_view == null:
+		return false
+	var next_v := not bool(gizmo_view.plume_preview_enabled)
+	gizmo_view.set_plume_preview_enabled(next_v)
+	if _plume_toggle_btn != null:
+		_plume_toggle_btn.text = "PLUME FX: %s" % ("ON" if next_v else "OFF")
+		_plume_toggle_btn.add_theme_color_override("font_color", Color("ffb275") if next_v else Color("8aa4c2"))
+	return next_v
+
+
 func select_hull(hid: String) -> void:
 	if _hull_spec(hid).is_empty():
 		return
@@ -855,19 +894,26 @@ func select_hull(hid: String) -> void:
 	if not _is_loadout_compatible(selected_hull, selected_loadout):
 		selected_loadout = "standard"
 	var hull_aabb := AABB()
+	var sspec := ScaleRegistry.hull_spec(hid)
+	var kb: Dictionary = sspec.get("kitbash", {}) if sspec.get("kitbash") is Dictionary else {}
 	if _turntable_pivot != null:
 		for ch in _turntable_pivot.get_children():
 			_turntable_pivot.remove_child(ch)
 			ch.free()
 		var vis_key := ScaleRegistry.visual_model_for_hull(hid)
-		var inst := AssetLoader.load_glb_instance("res://assets/models/%s.glb" % vis_key, true)
+		var custom_glb := str(kb.get("custom_glb_file", ""))
+		var inst := AssetLoader.load_custom_or_stock_glb(vis_key, custom_glb, true, ScaleRegistry.resolve_content_dir())
 		if inst != null:
-			var target_len := float(ScaleRegistry.hull_spec(hid).get("length_m", 46.0))
+			var target_len := float(sspec.get("length_m", 46.0))
 			var fit := AssetLoader.fit_node_to_length_m(inst, target_len, "z")
+			if kb.get("pbr_livery") is Dictionary and not (kb["pbr_livery"] as Dictionary).is_empty():
+				AssetLoader.apply_pbr_livery(inst, kb["pbr_livery"] as Dictionary)
 			hull_aabb = AssetLoader.measure_node_aabb(inst)
 			hull_aabb.position *= fit
 			hull_aabb.size *= fit
 			_turntable_pivot.add_child(inst)
+	if gizmo_view != null:
+		gizmo_view.configure_for_hull(hid, sspec)
 	_update_scale_reference(hid, hull_aabb)
 	focus_hardpoint(focused_hardpoint)
 	# Snap camera immediately on hull change so frame 1 is perfectly framed for every hull size

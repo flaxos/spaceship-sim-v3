@@ -366,6 +366,39 @@
         "summary": "Atomically persist an astrodynamics-certified custom CelestialCatalogue into content/catalogues/*.json (Admin-only on PU)"
       }
     },
+    "/api/v2/creator/kitbash/preset/{kind}": {
+      "get": {
+        "summary": "Generate a curated CS-07 3D Kitbash, Hardpoint Socket, MFD Link & Plume/Audio FX preset ('valkyrie_interceptor_rig', 'deep_salvage_gantry_rig', 'stealth_prowler_rig', 'heavy_dreadnought_rig')"
+      }
+    },
+    "/api/v2/creator/kitbash/{kitbash_id}": {
+      "get": {
+        "summary": "Load a saved custom overlay CS-07 Kitbash & Socket/FX rig with 1:1 clearance & 4*pi PDC coverage metrics"
+      },
+      "delete": {
+        "summary": "Delete a custom overlay CS-07 Kitbash rig (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/kitbash/validate": {
+      "post": {
+        "summary": "Validate a CS-07 Kitbash rig against 1:1 meter bounding boxes, forward docking collar clearance, bridge sightline, exterior PDC muzzle non-occlusion, /studio MFD widgets, and .glb/.wav binary headers"
+      }
+    },
+    "/api/v2/creator/kitbash/save": {
+      "post": {
+        "summary": "Atomically persist a validated CS-07 Kitbash, Hardpoint Socket & FX rig into content/kitbash/*.json (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/kitbash/apply-to-hull": {
+      "post": {
+        "summary": "Bind a validated CS-07 Kitbash rig's 1:1 hardpoint sockets, modular sub-meshes, PBR livery, linked /studio MFD layout, and plume/audio FX directly onto a custom CS-01 hull (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/kitbash/upload-asset": {
+      "post": {
+        "summary": "Validate & store a Base64 glTF 2.0 (.glb <= 16 MiB, no external URIs) or RIFF/WAVE PCM (.wav <= 2 MiB) asset into content/assets/{models,audio}/ (Admin-only on PU)"
+      }
+    },
     "/api/v2/admin/director/state": {
       "get": {
         "summary": "Admin-only FoW-unfiltered God-View tactical & Sol snapshot of player ships, NPCs, spawned encounters, contracts, bookmarks & director_action audit log"

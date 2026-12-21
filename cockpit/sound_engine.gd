@@ -18,6 +18,8 @@ var rwr_active := false
 var rwr_interval_ms := 900
 var instructor_audio_mode := "VOICE+TEXT"  # VOICE+TEXT | TEXT ONLY | MINIMAL BEEP
 var last_instructor_cue := ""
+var active_audio_kitbash_hull := ""
+var applied_audio_binding_count := 0
 
 var _hum_player: AudioStreamPlayer
 var _suit_player: AudioStreamPlayer
@@ -359,6 +361,74 @@ func _synth_radio_cue(freqs: Array, tone_s: float, with_squelch: bool) -> AudioS
 	wav.stereo = false
 	wav.data = pcm
 	return wav
+
+
+func apply_hull_audio_bindings(hull_id: String, kitbash: Dictionary, content_dir: String = "") -> int:
+	## CS-07 (ADR-102): Apply per-hull custom .wav or procedural synth:<f1>:<f2>:<dur_ms> audio bindings.
+	if hull_id == active_audio_kitbash_hull:
+		return applied_audio_binding_count
+	active_audio_kitbash_hull = hull_id
+	applied_audio_binding_count = 0
+	var vfx_aud: Dictionary = kitbash.get("vfx_audio", {}) if kitbash.get("vfx_audio") is Dictionary else {}
+	var bindings: Dictionary = vfx_aud.get("audio_bindings", {}) if vfx_aud.get("audio_bindings") is Dictionary else {}
+	if bindings.is_empty():
+		return 0
+	var croot := content_dir if not content_dir.is_empty() else OS.get_environment("SSV3_CONTENT_DIR").strip_edges()
+	if croot.is_empty():
+		var home := OS.get_environment("HOME").strip_edges()
+		croot = home.path_join(".local/share/spaceship-sim-v3/content") if not home.is_empty() else OS.get_user_data_dir().path_join("content")
+
+	for slot_v in bindings.keys():
+		var slot := str(slot_v)
+		if not (bindings[slot_v] is Dictionary):
+			continue
+		var entry: Dictionary = bindings[slot_v]
+		var src := str(entry.get("source", "")).strip_edges().to_lower()
+		var pitch := clampf(float(entry.get("pitch_scale", 1.0)), 0.5, 2.0)
+		var gain_db := clampf(float(entry.get("gain_db", 0.0)), -24.0, 6.0)
+		var stream: AudioStreamWAV = null
+		var is_loop := (slot == "epstein_hum")
+
+		if src.begins_with("synth:"):
+			var parts := src.split(":")
+			if parts.size() >= 3:
+				var freqs: Array = [float(parts[1])]
+				var dur_ms := float(parts[2])
+				if parts.size() >= 4:
+					freqs.push_back(float(parts[2]))
+					dur_ms = float(parts[3])
+				stream = _synth_radio_cue(freqs, clampf(dur_ms / 1000.0, 0.02, 1.5), false)
+		elif not src.is_empty() and not ("/" in src or "\\" in src or ".." in src):
+			var stock_res := "res://assets/audio/" + src
+			if FileAccess.file_exists(stock_res):
+				stream = _load_wav(stock_res, is_loop)
+			else:
+				var custom_abs := croot.path_join("assets/audio").path_join(src)
+				if FileAccess.file_exists(custom_abs):
+					stream = AudioStreamWAV.load_from_file(custom_abs)
+					if stream != null and is_loop:
+						stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+						var sc: int = stream.data.size() / 2
+						if sc > 0:
+							stream.loop_end = sc
+
+		if stream != null:
+			if slot == "epstein_hum" and _hum_player != null:
+				_hum_player.stream = stream
+				_hum_player.pitch_scale = pitch
+				applied_audio_binding_count += 1
+			elif _fx_players.has(slot):
+				var fp: AudioStreamPlayer = _fx_players[slot]
+				fp.stream = stream
+				fp.pitch_scale = pitch
+				fp.volume_db = gain_db
+				applied_audio_binding_count += 1
+				if slot == "pdc_strafe" and _fx_players.has("pd_intercept"):
+					var pdp: AudioStreamPlayer = _fx_players["pd_intercept"]
+					pdp.stream = stream
+					pdp.pitch_scale = pitch
+					pdp.volume_db = gain_db
+	return applied_audio_binding_count
 
 
 func _synth_detonation_cue() -> AudioStreamWAV:

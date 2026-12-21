@@ -2,6 +2,7 @@ extends Node3D
 
 const AssetLoader = preload("res://asset_loader.gd")
 const ScaleRegistry = preload("res://scale_registry.gd")
+const HardpointGizmoView = preload("res://menu/hardpoint_gizmo_view.gd")
 const CombatVfx = preload("res://vfx/combat_vfx.gd")
 const SoundEngine = preload("res://sound_engine.gd")
 const PlumeShader = preload("res://shaders/epstein_plume.gdshader")
@@ -1084,11 +1085,14 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 	var h_beam := float(hspec.beam_m)
 	var h_ht := float(hspec.height_m)
 	var bell_g: Vector3 = hspec.drive_bell_g
+	var kb: Dictionary = hspec.get("kitbash", {}) if hspec.get("kitbash") is Dictionary else {}
+	var kb_vfx: Dictionary = kb.get("vfx_audio", {}) if kb.get("vfx_audio") is Dictionary else {}
+	var plume_len_mult := clampf(float(kb_vfx.get("plume_length_scale", 1.0)), 0.5, 2.0)
 
 	if _drive_plume != null:
 		_drive_plume.visible = delivered > 0.01
 		var pw := clampf(h_beam * 0.28, 1.8, 9.5)
-		var pl := clampf(h_len * 0.22, 4.0, 26.0) * (0.35 + delivered * 2.15)
+		var pl := clampf(h_len * 0.22, 4.0, 26.0) * (0.35 + delivered * 2.15) * plume_len_mult
 		_drive_plume.scale = Vector3(pw, pl, pw)
 		_drive_plume.position = bell_g + Vector3(0.0, 0.0, pl * 0.85)
 		if _plume_mat != null:
@@ -1096,9 +1100,19 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 		if _plume_shader_mat != null:
 			_plume_shader_mat.set_shader_parameter("throttle", clampf(delivered, 0.0, 1.0))
 			_plume_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
+			if not kb_vfx.is_empty():
+				HardpointGizmoView.apply_plume_vfx_parameters(_plume_shader_mat, kb_vfx)
 		if _plume_inner_shader_mat != null:
 			_plume_inner_shader_mat.set_shader_parameter("throttle", clampf(delivered, 0.0, 1.0))
 			_plume_inner_shader_mat.set_shader_parameter("overdrive", 1.0 if overdrive else 0.0)
+			if not kb_vfx.is_empty():
+				HardpointGizmoView.apply_plume_vfx_parameters(_plume_inner_shader_mat, kb_vfx)
+	if not kb_vfx.is_empty() and _fx_mat != null and kb_vfx.has("railgun_beam_hex"):
+		var rcol := Color.from_string(str(kb_vfx["railgun_beam_hex"]), Color("7ce8ff"))
+		_fx_mat.albedo_color = rcol
+		_fx_mat.emission = rcol
+	if not kb.is_empty() and sound_engine != null and sound_engine.has_method("apply_hull_audio_bindings"):
+		sound_engine.apply_hull_audio_bindings(hid, kb, ScaleRegistry.resolve_content_dir())
 	if _plume_light != null:
 		_plume_light.visible = delivered > 0.01
 		_plume_light.position = bell_g + Vector3(0.0, 0.0, h_len * 0.22)
@@ -1126,10 +1140,21 @@ func _update_ship_visuals(snapshot: Dictionary, local: Dictionary) -> void:
 			_hull_custom.remove_child(ch)
 			ch.free()
 		var vis_m := ScaleRegistry.visual_model_for_hull(hid)
-		var c_glb := _mount_glb_into(_hull_custom, "res://assets/models/%s.glb" % vis_m, [], true, _hull_scorch_mat)
+		var custom_glb := str(kb.get("custom_glb_file", ""))
+		var c_glb: Node3D = null
+		if not custom_glb.is_empty():
+			c_glb = AssetLoader.load_custom_or_stock_glb(vis_m, custom_glb, true, ScaleRegistry.resolve_content_dir())
+			if c_glb != null:
+				_hull_custom.add_child(c_glb)
+		if c_glb == null:
+			c_glb = _mount_glb_into(_hull_custom, "res://assets/models/%s.glb" % vis_m, [], true, _hull_scorch_mat)
 		if c_glb != null:
 			var f_c := AssetLoader.fit_node_to_length_m(c_glb, h_len, "z")
+			if kb.get("pbr_livery") is Dictionary and not (kb["pbr_livery"] as Dictionary).is_empty():
+				AssetLoader.apply_pbr_livery(c_glb, kb["pbr_livery"] as Dictionary)
 			_hull_prow_top_y[hid] = AssetLoader.measure_node_aabb(c_glb).end.y * f_c
+		if not kb.is_empty():
+			HardpointGizmoView.build_kitbash_modules_into(_hull_custom, kb)
 		_hull_custom_loaded_id = hid
 	if _hull_custom != null:
 		_hull_custom.visible = is_custom_ship
