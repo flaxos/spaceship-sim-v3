@@ -34,6 +34,13 @@ from .mission_editor import (
 )
 from .registry import ContentRegistry, REPO_ROOT, get_content_registry
 from .shipyard_validator import evaluate_shipyard_design, validate_custom_engine_spec
+from .star_system_builder import (
+    STOCK_CATALOGUE_IDS,
+    build_celestial_catalogue_from_manifest,
+    build_preset_star_system,
+    compute_transfer_matrix,
+    evaluate_star_system_design,
+)
 from .story_linter import (
     build_preset_campaign,
     build_preset_story,
@@ -84,7 +91,100 @@ def dispatch_creator_api(
         cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
         cat["live_director_available"] = True
         cat["attribute_studio_available"] = True
+        cat["star_system_builder_available"] = True
         return 200, cat
+
+    if method == "GET" and path.startswith("/api/v2/creator/catalogues/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            doc = build_preset_star_system(preset_kind)
+            ev = evaluate_star_system_design(doc, verify_live_planner=True)
+            return 200, {
+                "ok": True,
+                "catalogue": ev["resolved"],
+                "catalogue_hash": ev["catalogue_hash"],
+                "transfer_matrix": ev["transfer_matrix"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/catalogues/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            cat_id = urllib.parse.unquote(parts[4]).strip().lower()
+            doc = reg.get_catalogue_manifest(cat_id)
+            if doc is None:
+                return 404, {"ok": False, "error": f"unknown_catalogue:{cat_id}"}
+            try:
+                ev = evaluate_star_system_design(
+                    doc,
+                    allow_stock_id=(cat_id in STOCK_CATALOGUE_IDS),
+                    verify_live_planner=(cat_id not in ("sol", "pu-sol-system-v1", "stock_sol")),
+                )
+                return 200, {
+                    "ok": True,
+                    "catalogue": ev["resolved"],
+                    "catalogue_hash": ev["catalogue_hash"],
+                    "transfer_matrix": ev["transfer_matrix"],
+                    "metrics": ev["metrics"],
+                    "warnings": ev["warnings"],
+                }
+            except Exception as exc:
+                return 200, {
+                    "ok": True,
+                    "catalogue": doc,
+                    "catalogue_hash": "",
+                    "transfer_matrix": None,
+                    "metrics": None,
+                    "warnings": [str(exc)],
+                }
+
+    if method == "POST" and path == "/api/v2/creator/catalogues/validate":
+        cat_data = (
+            data.get("catalogue")
+            if isinstance(data.get("catalogue"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(cat_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "catalogue_object_required"}
+        try:
+            cid_in = str(cat_data.get("catalogue_id") or "").strip().lower()
+            allow_stock = bool(data.get("allow_stock_id", False)) and cid_in in STOCK_CATALOGUE_IDS
+            verify_lp = bool(data.get("verify_live_planner", False))
+            ev = evaluate_star_system_design(cat_data, allow_stock_id=allow_stock, verify_live_planner=verify_lp)
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "catalogues",
+                "resolved": ev["resolved"],
+                "catalogue_hash": ev["catalogue_hash"],
+                "transfer_matrix": ev["transfer_matrix"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "catalogues", "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/catalogues/transfer-matrix":
+        cat_data = (
+            data.get("catalogue")
+            if isinstance(data.get("catalogue"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else None)
+        )
+        if cat_data is None and data.get("catalogue_id"):
+            cat_data = reg.get_catalogue_manifest(str(data["catalogue_id"]))
+            if cat_data is None:
+                return 404, {"ok": False, "error": f"unknown_catalogue:{data['catalogue_id']}"}
+        if not isinstance(cat_data, dict):
+            return 400, {"ok": False, "error": "catalogue_object_required"}
+        try:
+            cat_obj = build_celestial_catalogue_from_manifest(cat_data)
+            mat = compute_transfer_matrix(cat_obj, epoch_ns=int(data.get("epoch_ns", 0)))
+            return 200, {"ok": True, "catalogue_hash": cat_obj.catalogue_hash, "transfer_matrix": mat}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
 
     if method == "GET" and path.startswith("/api/v2/creator/attributes/preset/"):
         preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
@@ -612,6 +712,32 @@ def dispatch_creator_api(
             pack_id = urllib.parse.unquote(parts[4]).strip().lower()
             try:
                 res = reg.delete_item("attributes", pack_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/catalogues/save":
+        cat_data = (
+            data.get("catalogue")
+            if isinstance(data.get("catalogue"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(cat_data, dict):
+            return 400, {"ok": False, "error": "catalogue_object_required"}
+        try:
+            saved = reg.save_item("catalogues", cat_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/catalogues/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            cat_id = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = reg.delete_item("catalogues", cat_id)
                 return 200, res
             except KeyError as exc:
                 return 404, {"ok": False, "error": str(exc)}

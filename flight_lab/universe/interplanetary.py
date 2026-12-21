@@ -269,7 +269,7 @@ def _sample_lca_trajectory(
 ) -> list[dict[str, Any]]:
     mu = catalogue.bodies[lca_body_id].gm_m3_s2
     samples: list[dict[str, Any]] = []
-    frame_label = SOL_ICRF if lca_body_id == "sol" else f"BCI:{lca_body_id}"
+    frame_label = SOL_ICRF if lca_body_id == catalogue.root_body_id else f"BCI:{lca_body_id}"
     for k in range(n_points + 1):
         dt = dur_s * (k / max(1, n_points))
         pr = propagate_universal(r0_lca, v0_lca, dt, mu)
@@ -346,11 +346,12 @@ def plan_interplanetary_transfer(
     if base_dep_ns < node.epoch_ns:
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "departure_in_past"}
 
+    root_star = catalogue.root_body_id
     lca_body = lowest_common_body_ancestor(catalogue, src_body, dst_body)
     anchor_src = _anchor_under_lca(catalogue, src_body, lca_body)
     anchor_dst = _anchor_under_lca(catalogue, dst_body, lca_body)
-    transfer_frame = SOL_ICRF if lca_body == "sol" else f"BCI:{lca_body}"
-    transfer_kind = "INTERPLANETARY" if lca_body == "sol" else ("INTRA_SOI" if src_body == dst_body else "LOCAL_SYSTEM")
+    transfer_frame = SOL_ICRF if lca_body == root_star else f"BCI:{lca_body}"
+    transfer_kind = "INTERPLANETARY" if lca_body == root_star else ("INTRA_SOI" if src_body == dst_body else "LOCAL_SYSTEM")
 
     mu_lca = catalogue.bodies[lca_body].gm_m3_s2
     lca_radius_m = catalogue.bodies[lca_body].radius_m
@@ -456,13 +457,13 @@ def plan_interplanetary_transfer(
         wait_grid_s = (0.0,)
     else:
         win = float(depart_window_s) if depart_window_s is not None else max_win_s
-        n_w = 8 if lca_body == "sol" else 6
+        n_w = 8 if lca_body == root_star else 6
         wait_grid_s = tuple(round((win * k) / float(n_w), 1) for k in range(n_w + 1))
 
     # Build rich TOF grid spanning torch/hyperbolic short trips -> Hohmann -> multi-rev slow transfers
     if node.profile.family == "FUSION_TORCH":
         base_tof_muls = [0.05, 0.10, 0.20, 0.35, 0.55, 0.78, 0.95, 1.15, 1.45, 1.90, 2.50]
-    elif lca_body != "sol":
+    elif lca_body != root_star:
         # Non-torch local-system (NTR/chemical): avoid extreme sub-Hohmann arcs requiring huge LEO finite-burn angles
         base_tof_muls = [0.45, 0.65, 0.85, 1.0, 1.25, 1.60, 2.10]
     else:
@@ -476,7 +477,7 @@ def plan_interplanetary_transfer(
         if ts <= tof_cap_s:
             tof_candidates_s.append(ts)
     # Also ensure explicit medium-horizon grid (20d, 60d, 120d, 200d) when in SOL_ICRF for torch
-    if lca_body == "sol":
+    if lca_body == root_star:
         for d in (12.0, 30.0, 75.0, 140.0, 220.0):
             ts = d * 86_400.0
             if ts <= tof_cap_s:
@@ -551,14 +552,14 @@ def plan_interplanetary_transfer(
             branches = list(solve_lambert_multi_rev(r1_vec, r2_vec, tof_s, mu_lca, prograde=True, max_revs=max_revs))
             if norm(r1_vec) > 0.0 and norm(r2_vec) > 0.0:
                 min_pg_v1 = min((norm(sub(b.v1_mps, v1_body)) for b in branches), default=math.inf)
-                if (not branches) or (lca_body == "sol" and min_pg_v1 > 45_000.0):
+                if (not branches) or (lca_body == root_star and min_pg_v1 > 45_000.0):
                     retro_0 = solve_lambert_multi_rev(r1_vec, r2_vec, tof_s, mu_lca, prograde=False, max_revs=0)
                     branches.extend(retro_0)
             for br in branches:
                 if not check_non_relativistic(norm(br.v1_mps)) or not check_non_relativistic(norm(br.v2_mps)):
                     saw_relativistic_only = True
                     continue
-                if lca_body == "sol":
+                if lca_body == root_star:
                     # Check safe solar clearance (>10 solar radii) & peak heliocentric speed
                     el_c = orbital_elements(r1_vec, br.v1_mps, mu_lca)
                     if el_c.periapsis_m <= lca_radius_m * 10.0:
@@ -781,7 +782,7 @@ def plan_interplanetary_transfer(
         t_s7 = t_s6 + int(round(c3_s * NS_PER_SECOND))
 
         t_arr_target_ns = t_s7
-        capture_body_use = dst_body if (anchor_dst == dst_body or lca_body != "sol") else anchor_dst
+        capture_body_use = dst_body if (anchor_dst == dst_body or lca_body != catalogue.root_body_id) else anchor_dst
         # Compute accurate capture target radius around capture_body_use
         if capture_body_use == dst_body:
             r_cap_use = capture_orbit_r
@@ -1105,7 +1106,7 @@ def _plan_electric_interplanetary(
 
     thr_map = {"FAST": 1.00, "BALANCED": 0.90, "FUEL_SAVER": 0.80, "LOW_G": 0.65, "LOW_SIG": 0.50}
     candidates: list[Any] = []
-    capture_body_use = dst_body if (anchor_dst == dst_body or lca_body != "sol") else anchor_dst
+    capture_body_use = dst_body if (anchor_dst == dst_body or lca_body != catalogue.root_body_id) else anchor_dst
     st_id = st_dest.station_id if st_dest is not None else None
     t_hoh = math.pi * math.sqrt(((0.5 * (r1_lca + r2_lca)) ** 3) / max(1.0, mu_lca))
 

@@ -70,6 +70,7 @@ class ContentRegistry:
         self._custom_scenarios: dict[str, dict[str, Any]] = {}
         self._custom_campaigns: dict[str, dict[str, Any]] = {}
         self._custom_attributes: dict[str, dict[str, Any]] = {}
+        self._custom_catalogues: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -78,7 +79,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes", "catalogues"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -143,6 +144,7 @@ class ContentRegistry:
         self._custom_scenarios = {}
         self._custom_campaigns = {}
         self._custom_attributes = {}
+        self._custom_catalogues = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
@@ -153,6 +155,7 @@ class ContentRegistry:
             self._load_category("scenarios", self._load_scenario_file)
             self._load_category("campaigns", self._load_campaign_file)
             self._load_category("attributes", self._load_attribute_file)
+            self._load_category("catalogues", self._load_catalogue_file)
 
         digest_payload = json.dumps(
             {
@@ -164,6 +167,7 @@ class ContentRegistry:
                 "scenarios": self._custom_scenarios,
                 "campaigns": self._custom_campaigns,
                 "attributes": self._custom_attributes,
+                "catalogues": self._custom_catalogues,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -268,6 +272,18 @@ class ContentRegistry:
         resolved["is_stock"] = False
         resolved["attribute_metrics"] = res["metrics"]
         self._custom_attributes[pid] = resolved
+
+    def _load_catalogue_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .star_system_builder import STOCK_CATALOGUE_IDS, evaluate_star_system_design
+
+        res = evaluate_star_system_design(doc, verify_live_planner=False)
+        resolved = res["resolved"]
+        cid = resolved["catalogue_id"]
+        if cid in STOCK_CATALOGUE_IDS:
+            raise ValueError(f"cannot_overwrite_stock_catalogue:{cid}")
+        resolved["is_stock"] = False
+        resolved["catalogue_metrics"] = res["metrics"]
+        self._custom_catalogues[cid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -531,6 +547,72 @@ class ContentRegistry:
             }
         return out
 
+    def list_catalogue_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(["ceres", "sol"] + sorted(self._custom_catalogues.keys()))
+
+    def list_custom_catalogue_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_catalogues.keys()))
+
+    def has_catalogue(self, catalogue_id: str) -> bool:
+        self.refresh_if_changed()
+        from .star_system_builder import STOCK_CATALOGUE_IDS
+
+        cid = str(catalogue_id or "").strip().lower()
+        return cid in STOCK_CATALOGUE_IDS or cid in self._custom_catalogues
+
+    def get_catalogue_manifest(self, catalogue_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        from .star_system_builder import STOCK_CATALOGUE_IDS, stock_catalogue_manifest
+
+        cid = str(catalogue_id or "").strip().lower()
+        if cid in STOCK_CATALOGUE_IDS:
+            return stock_catalogue_manifest("sol" if "sol" in cid and "ceres" not in cid else "ceres")
+        if cid in self._custom_catalogues:
+            return copy.deepcopy(self._custom_catalogues[cid])
+        return None
+
+    def catalogues_summary(self) -> dict[str, dict[str, Any]]:
+        self.refresh_if_changed()
+        from ..universe.ephemeris import build_sol_ceres_catalogue, build_sol_system_catalogue
+
+        c_ceres = build_sol_ceres_catalogue()
+        c_sol = build_sol_system_catalogue()
+        out: dict[str, dict[str, Any]] = {
+            "ceres": {
+                "catalogue_id": "ceres",
+                "title": "Dawn Ceres Reference Sector",
+                "description": "5 bodies · 2 orbital depots (700 km & 1,000 km)",
+                "body_count": len(c_ceres.bodies),
+                "station_count": len(c_ceres.stations),
+                "catalogue_hash": c_ceres.catalogue_hash,
+                "is_stock": True,
+            },
+            "sol": {
+                "catalogue_id": "sol",
+                "title": "Sol System (9 Regions · 35 Stations)",
+                "description": "Canonical 32-body offline Solar System ephemeris",
+                "body_count": len(c_sol.bodies),
+                "station_count": len(c_sol.stations),
+                "catalogue_hash": c_sol.catalogue_hash,
+                "is_stock": True,
+            },
+        }
+        for cid, doc in self._custom_catalogues.items():
+            met = doc.get("catalogue_metrics") or {}
+            out[cid] = {
+                "catalogue_id": cid,
+                "title": str(doc.get("title") or cid),
+                "description": str(doc.get("description") or ""),
+                "body_count": len(doc.get("bodies") or ()),
+                "station_count": len(doc.get("stations") or ()),
+                "starter_station_id": str(doc.get("starter_station_id") or ""),
+                "catalogue_hash": str(met.get("catalogue_hash") or ""),
+                "is_stock": False,
+            }
+        return out
+
     def full_catalogue(self) -> dict[str, Any]:
         """Assemble full Shipyard Studio catalogue (stock + custom) for /api/v2/creator/catalogue."""
         self.refresh_if_changed()
@@ -586,6 +668,7 @@ class ContentRegistry:
             "scenarios": self.scenarios_catalogue(),
             "campaigns": self.campaigns_catalogue(),
             "attributes": self.attributes_catalogue(),
+            "catalogues": self.catalogues_summary(),
             "quarantined": list(self._quarantined),
         }
 
@@ -665,6 +748,21 @@ class ContentRegistry:
             metrics = ev["metrics"]
             warnings = ev["warnings"]
             item_id = validated["pack_id"]
+        elif cat in ("catalogue", "catalogues", "star_system", "star_systems"):
+            from .star_system_builder import STOCK_CATALOGUE_IDS, evaluate_star_system_design
+
+            cat_dir = "catalogues"
+            raw_cid_in = str((data.get("catalogue_id") if isinstance(data, dict) else "") or "").strip().lower()
+            if raw_cid_in in STOCK_CATALOGUE_IDS:
+                raise ValueError(f"cannot_overwrite_stock_catalogue:{raw_cid_in}")
+            item_id_pre = validate_identifier(raw_cid_in, "catalogue_id")
+            if item_id_pre in STOCK_CATALOGUE_IDS:
+                raise ValueError(f"cannot_overwrite_stock_catalogue:{item_id_pre}")
+            ev = evaluate_star_system_design(data, verify_live_planner=True)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["catalogue_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -699,13 +797,20 @@ class ContentRegistry:
             "campaign": "campaigns", "campaigns": "campaigns",
             "attribute": "attributes", "attributes": "attributes",
             "attribute_pack": "attributes", "attribute_packs": "attributes",
+            "catalogue": "catalogues", "catalogues": "catalogues",
+            "star_system": "catalogues", "star_systems": "catalogues",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
             raise ValueError(f"unsupported_category:{category}")
-        clean_id = validate_identifier(item_id, "item_id")
+        raw_del_id = str(item_id or "").strip().lower()
         from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
+        from .star_system_builder import STOCK_CATALOGUE_IDS
         from .story_linter import STOCK_CAMPAIGN_IDS
+
+        if cat_dir == "catalogues" and raw_del_id in STOCK_CATALOGUE_IDS:
+            raise ValueError(f"cannot_delete_stock_item:catalogues:{raw_del_id}")
+        clean_id = validate_identifier(item_id, "item_id")
 
         if (
             (cat_dir == "hulls" and (clean_id in self._stock_hulls or clean_id == "lab_ship"))
@@ -716,6 +821,7 @@ class ContentRegistry:
             or (cat_dir == "scenarios" and clean_id in self._stock_scenario_summaries)
             or (cat_dir == "campaigns" and clean_id in STOCK_CAMPAIGN_IDS)
             or (cat_dir == "attributes" and clean_id in STOCK_ATTRIBUTE_PACK_IDS)
+            or (cat_dir == "catalogues" and clean_id in STOCK_CATALOGUE_IDS)
         ):
             raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
         target_path = self.content_dir / cat_dir / f"{clean_id}.json"

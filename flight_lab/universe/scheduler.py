@@ -144,7 +144,7 @@ class HybridPropagationScheduler:
 
     def node_state_sol(self, node: HybridShipNode) -> StateVector:
         """Transform `node` kinematics cleanly to `SOL_ICRF` at `node.epoch_ns`."""
-        if node.primary_body_id == "sol":
+        if node.primary_body_id == self.catalogue.root_body_id:
             return StateVector(
                 SOL_ICRF,
                 int(node.epoch_ns),
@@ -207,7 +207,7 @@ class HybridPropagationScheduler:
         """Check Hill-sphere hysteresis navigation label and reparent if crossing domain boundary."""
         if node.fidelity in ("DOCKED", "DESTROYED"):
             return None
-        if node.primary_body_id == "sol":
+        if node.primary_body_id == self.catalogue.root_body_id:
             r_sol = node.position_m
         else:
             bpos = self.catalogue.body_positions_sol(int(node.epoch_ns))[node.primary_body_id]
@@ -375,7 +375,7 @@ class HybridPropagationScheduler:
         if r0_m <= body.radius_m:
             return 0.0
         # Also verify non-primary child/nearby bodies cannot suffer direct surface grazing during long coasts
-        if node.primary_body_id == "sol" or dt_s > 600.0:
+        if node.primary_body_id == self.catalogue.root_body_id or dt_s > 600.0:
             sv_sol = self.node_state_sol(node)
             v_est = norm(sv_sol.velocity_mps) + 45_000.0
             for bid, bspec in self.catalogue.bodies.items():
@@ -538,7 +538,7 @@ class HybridPropagationScheduler:
         r_p = max(1.0, a_m * (1.0 - ecc))
         r_a = a_m * (1.0 + ecc)
         v_max = math.sqrt(max(v_sq, mu * max(0.0, 2.0 / r_p - 1.0 / a_m))) + 50.0
-        pad = max(50_000.0, 1e-4 * r_a + 100_000.0) if node.primary_body_id == "sol" else max(50_000.0, 0.01 * r_a)
+        pad = max(50_000.0, 1e-4 * r_a + 100_000.0) if node.primary_body_id == self.catalogue.root_body_id else max(50_000.0, 0.01 * r_a)
         return (max(0.0, r_p - pad), r_a + pad, v_max)
 
     def _detect_swept_pair_encounters(
@@ -677,7 +677,8 @@ class HybridPropagationScheduler:
         # Cross-body SOI-border proximity check using body-level SOL bounding spheres first
         body_ids = sorted(by_body.keys())
         if len(body_ids) > 1:
-            mu_sol = self.catalogue.bodies["sol"].gm_m3_s2
+            root_star = self.catalogue.root_body_id
+            mu_sol = self.catalogue.bodies[root_star].gm_m3_s2
             body_min_ns: dict[str, int] = {}
             for bid in body_ids:
                 items = by_body[bid]
@@ -696,7 +697,7 @@ class HybridPropagationScheduler:
                         unbounded_b = True
                     max_v_b = max(max_v_b, norm(s.velocity_mps))
                     max_thresh_b = max(max_thresh_b, s.collision_radius_m, s.encounter_radius_m)
-                if unbounded_b or bid == "sol":
+                if unbounded_b or bid == root_star:
                     max_r_b = math.inf
                 body_bounds[bid] = (b_sv.position_m, max_r_b, max_v_b, max_thresh_b)
 
@@ -719,8 +720,8 @@ class HybridPropagationScheduler:
                         if d_bodies - r_a - r_b > sep_pad:
                             continue
                     # Fast heliocentric band filter when one side orbits "sol" directly and the other is a localized body
-                    sol_band_b = (norm(pos_b), r_b + (v_b + 60_000.0) * max_dt_pair + th_b + 50_000.0) if (bid_a == "sol" and math.isfinite(r_b)) else None
-                    sol_band_a = (norm(pos_a), r_a + (v_a + 60_000.0) * max_dt_pair + th_a + 50_000.0) if (bid_b == "sol" and math.isfinite(r_a)) else None
+                    sol_band_b = (norm(pos_b), r_b + (v_b + 60_000.0) * max_dt_pair + th_b + 50_000.0) if (bid_a == root_star and math.isfinite(r_b)) else None
+                    sol_band_a = (norm(pos_a), r_a + (v_a + 60_000.0) * max_dt_pair + th_a + 50_000.0) if (bid_b == root_star and math.isfinite(r_a)) else None
                     for _a0, _a1, _av, a in items_a:
                         if sol_band_b is not None and math.isfinite(_a1):
                             rb_c, rb_pad = sol_band_b
@@ -939,12 +940,13 @@ class HybridPropagationScheduler:
 
     def _max_coast_step_s(self, node: HybridShipNode) -> float:
         v_cur = max(1.0, norm(node.velocity_mps))
-        if node.primary_body_id == "sol":
+        root_star = self.catalogue.root_body_id
+        if node.primary_body_id == root_star:
             pos_map = self.catalogue.body_positions_sol(node.epoch_ns)
             rx, ry, rz = node.position_m
             min_clear_s = 5.0 * 86_400.0
             for bid, b in self.catalogue.bodies.items():
-                if b.parent_id != "sol":
+                if b.parent_id != root_star:
                     continue
                 bx, by, bz = pos_map[bid]
                 d = math.hypot(rx - bx, ry - by, rz - bz)
@@ -1110,7 +1112,7 @@ class HybridPropagationScheduler:
             body_cur = self.catalogue.bodies[node.primary_body_id]
             r_cur_m = max(body_cur.radius_m, norm(node.position_m))
             t_orb_s = 2.0 * math.pi * math.sqrt((r_cur_m ** 3) / max(1.0, body_cur.gm_m3_s2))
-            if node.primary_body_id == "sol" or r_cur_m >= 8.0 * body_cur.radius_m:
+            if node.primary_body_id == self.catalogue.root_body_id or r_cur_m >= 8.0 * body_cur.radius_m:
                 chunk_s = max(15.0, min(7200.0, 0.03 * t_orb_s))
             elif node.profile.family == "ELECTRIC":
                 chunk_s = max(20.0, min(600.0, t_orb_s / 18.0))
@@ -1147,7 +1149,7 @@ class HybridPropagationScheduler:
                 m_t = max(1.0, m0 - mdot * t)
                 return add(ag, scale(u_dir, f_eff / m_t))
 
-            if dt_s <= 0.1 or (dt_s <= 2.0 and node.primary_body_id == "sol"):
+            if dt_s <= 0.1 or (dt_s <= 2.0 and node.primary_body_id == self.catalogue.root_body_id):
                 # Symplectic Velocity-Verlet for live 60 Hz or short <=2s heliocentric steps (O(dt^3) < 1e-10 m in Sol)
                 a0 = _powered_acc(0.0, node.position_m, node.velocity_mps)
                 r1 = add(add(node.position_m, scale(node.velocity_mps, dt_s)), scale(a0, 0.5 * dt_s * dt_s))

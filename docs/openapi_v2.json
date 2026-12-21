@@ -338,6 +338,34 @@
         "summary": "Execute an accelerated deterministic 30-day (2,592,000 s) in-memory Sol logistics dry-run returning per-region stock curves, commodity price histories, bottleneck warnings, and double-entry zero-phantom conservation verdict"
       }
     },
+    "/api/v2/creator/catalogues/preset/{kind}": {
+      "get": {
+        "summary": "Generate a curated CS-06 Star System & Celestial Catalogue preset ('tau_ceti_frontier', 'ceres_sector', 'helios_archipelago', 'jovian_moons_sandbox') with Hill-sphere metrics & Δv matrix"
+      }
+    },
+    "/api/v2/creator/catalogues/{catalogue_id}": {
+      "get": {
+        "summary": "Load stock ('sol', 'ceres') or custom overlay CelestialCatalogue manifest with astrodynamics stability metrics & NTR/Epstein Δv matrix"
+      },
+      "delete": {
+        "summary": "Delete a custom overlay CelestialCatalogue while protecting stock 'sol' and 'ceres' (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/catalogues/validate": {
+      "post": {
+        "summary": "Validate a CelestialCatalogue manifest against acyclic parent hierarchy, periapsis > 1.05 R_parent, Hill-sphere apoapsis < 0.45 R_Hill, non-overlapping station berths, and NTR/Epstein refuelling-chain Δv reachability"
+      }
+    },
+    "/api/v2/creator/catalogues/transfer-matrix": {
+      "post": {
+        "summary": "Compute station-to-station Δv, time-of-flight, and propellant reachability matrix across Dawn NTR and Epstein Torch drives"
+      }
+    },
+    "/api/v2/creator/catalogues/save": {
+      "post": {
+        "summary": "Atomically persist an astrodynamics-certified custom CelestialCatalogue into content/catalogues/*.json (Admin-only on PU)"
+      }
+    },
     "/api/v2/admin/director/state": {
       "get": {
         "summary": "Admin-only FoW-unfiltered God-View tactical & Sol snapshot of player ships, NPCs, spawned encounters, contracts, bookmarks & director_action audit log"

@@ -39,6 +39,19 @@ from .universe.storage import UniverseStore
 DEFAULT_PU_DIR = Path.home() / ".local" / "share" / "spaceship-sim-v3" / "pu"
 
 
+def _resolve_cli_catalogue_version(raw_cat: str | None) -> str:
+    val = str(raw_cat or "ceres").strip().lower()
+    if val in ("sol", CATALOGUE_VERSION_SOL):
+        return CATALOGUE_VERSION_SOL
+    if val in ("ceres", CATALOGUE_VERSION_CERES):
+        return CATALOGUE_VERSION_CERES
+    from .creation.registry import get_content_registry
+
+    if not get_content_registry().has_catalogue(val):
+        raise ValueError(f"unknown_catalogue:{val} (expected 'ceres', 'sol', or a saved CS-06 custom catalogue ID)")
+    return val
+
+
 def _probe_health(host: str, port: int, timeout_s: float = 0.7) -> dict | None:
     try:
         with urlopen(f"http://{host}:{port}/health", timeout=timeout_s) as resp:
@@ -231,9 +244,12 @@ def _quickstart_local(args: argparse.Namespace) -> int:
     else:
         pu_dir.mkdir(parents=True, exist_ok=True)
         if not db_path.exists():
-            cat_ver = CATALOGUE_VERSION_SOL if str(getattr(args, "catalogue", "ceres")).lower() == "sol" else CATALOGUE_VERSION_CERES
+            cat_ver = _resolve_cli_catalogue_version(getattr(args, "catalogue", "ceres"))
             req_npcs = int(getattr(args, "npcs", -1))
-            npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
+            if req_npcs >= 0:
+                npc_n = req_npcs
+            else:
+                npc_n = 105 if cat_ver == CATALOGUE_VERSION_SOL else (0 if cat_ver == CATALOGUE_VERSION_CERES else 16)
             starter_drv = str(getattr(args, "drive", "") or "epstein_torch").strip()
             req_pships = int(getattr(args, "player_ships", 3))
             world, tokens = create_ceres_universe(
@@ -603,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
     p_create.add_argument("--db", required=True, help="Target SQLite database path")
     p_create.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_create.add_argument("--seed", type=int, default=2026)
-    p_create.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_create.add_argument("--catalogue", default="ceres", help="Catalogue ID: 'ceres', 'sol', or a CS-06 custom catalogue ID")
     p_create.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Starter drive (default: epstein_torch on sol, ceres_courier_ntr on ceres)")
     p_create.add_argument("--player-ships", type=int, default=-1, help="Starter player-controllable ships (-1 = auto: 3 on sol, 1 on ceres)")
     p_create.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto: 0 ceres, 105 sol)")
@@ -654,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--tokens", default="")
     p_qs.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_qs.add_argument("--seed", type=int, default=2026)
-    p_qs.add_argument("--catalogue", choices=("ceres", "sol"), default="ceres")
+    p_qs.add_argument("--catalogue", default="ceres", help="Catalogue ID: 'ceres', 'sol', or a CS-06 custom catalogue ID")
     p_qs.add_argument("--drive", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="epstein_torch", help="Starter drive for fresh DB (default epstein_torch)")
     p_qs.add_argument("--player-ships", type=int, default=3, help="Starter controllable player ships for fresh DB (default 3)")
     p_qs.add_argument("--npcs", type=int, default=-1)
@@ -684,7 +700,7 @@ def main(argv: list[str] | None = None) -> int:
     p_wipe.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_wipe.add_argument("--url", default="", help="Live PU server base URL (e.g. http://127.0.0.1:8770)")
     p_wipe.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
-    p_wipe.add_argument("--catalogue", choices=("ceres", "sol"), default=None, help="Optional target catalogue (default: keep current)")
+    p_wipe.add_argument("--catalogue", default=None, help="Optional target catalogue ('ceres', 'sol', or CS-06 custom catalogue ID)")
     p_wipe.add_argument("--drive", choices=("", "epstein_torch", "fusion_torch", "ceres_courier_ntr"), default="", help="Optional starter drive after wipe (default: keep current)")
     p_wipe.add_argument("--player-ships", type=int, default=3, help="Starter controllable player ships after wipe (default 3)")
     p_wipe.add_argument("--npcs", type=int, default=-1, help="Persistent NPC freighter count (-1 = auto)")
@@ -898,13 +914,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.cmd == "create":
-        cat_ver = CATALOGUE_VERSION_SOL if args.catalogue == "sol" else CATALOGUE_VERSION_CERES
+        cat_ver = _resolve_cli_catalogue_version(args.catalogue)
         req_npcs = int(getattr(args, "npcs", -1))
-        npc_n = (105 if cat_ver == CATALOGUE_VERSION_SOL else 0) if req_npcs < 0 else req_npcs
+        if req_npcs >= 0:
+            npc_n = req_npcs
+        else:
+            npc_n = 105 if cat_ver == CATALOGUE_VERSION_SOL else (0 if cat_ver == CATALOGUE_VERSION_CERES else 16)
         drv_arg = str(getattr(args, "drive", "") or "").strip()
-        use_drv = drv_arg if drv_arg else ("epstein_torch" if cat_ver == CATALOGUE_VERSION_SOL else "ceres_courier_ntr")
+        use_drv = drv_arg if drv_arg else ("ceres_courier_ntr" if cat_ver == CATALOGUE_VERSION_CERES else "epstein_torch")
         req_ps = int(getattr(args, "player_ships", -1))
-        ps_n = (3 if cat_ver == CATALOGUE_VERSION_SOL else 1) if req_ps < 0 else max(1, req_ps)
+        ps_n = (1 if cat_ver == CATALOGUE_VERSION_CERES else 3) if req_ps < 0 else max(1, req_ps)
         world, tokens = create_ceres_universe(
             args.db,
             universe_id=args.universe_id,

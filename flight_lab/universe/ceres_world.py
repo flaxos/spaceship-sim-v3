@@ -64,6 +64,43 @@ COMMS_CONFIG_KEY = "_pu_comms_state"
 LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
+def _resolve_starter_station_and_berth(
+    cat: CelestialCatalogue,
+    preferred_station_id: str | None = None,
+) -> tuple[str, str, str]:
+    """Return `(station_id, berth_id, parent_body_id)` for spawning the starter player ship in any catalogue."""
+    if preferred_station_id and preferred_station_id in cat.stations and cat.stations[preferred_station_id].ports:
+        st = cat.stations[preferred_station_id]
+        return st.station_id, st.ports[0].berth_id, st.parent_body_id
+    if "ceres_low_depot" in cat.stations and cat.stations["ceres_low_depot"].ports:
+        st = cat.stations["ceres_low_depot"]
+        bid = "berth_alpha" if any(p.berth_id == "berth_alpha" for p in st.ports) else st.ports[0].berth_id
+        return "ceres_low_depot", bid, st.parent_body_id
+    pubs = [st for _, st in sorted(cat.stations.items()) if st.public_visible and st.ports]
+    if not pubs:
+        pubs = [st for _, st in sorted(cat.stations.items()) if st.ports]
+    if not pubs:
+        raise ValueError("catalogue_has_no_dockable_stations")
+    st0 = pubs[0]
+    return st0.station_id, st0.ports[0].berth_id, st0.parent_body_id
+
+
+def _fallback_extra_ship_slot(cat: CelestialCatalogue, idx: int) -> tuple[str, str | None]:
+    pubs = [st for _, st in sorted(cat.stations.items()) if st.public_visible and st.ports]
+    if not pubs:
+        pubs = [st for _, st in sorted(cat.stations.items()) if st.ports]
+    if idx == 0 and pubs:
+        st0 = pubs[0]
+        b_alt = st0.ports[1].berth_id if len(st0.ports) > 1 else None
+        if b_alt:
+            return st0.station_id, b_alt
+        if len(pubs) > 1:
+            return pubs[1].station_id, pubs[1].ports[0].berth_id
+        return st0.station_id, None
+    st_pick = pubs[min(idx, len(pubs) - 1)]
+    return st_pick.station_id, None
+
+
 # Starter multi-ship cooperative player fleet (PU-20)
 STARTER_EXTRA_PLAYER_SHIPS: tuple[tuple[str, str, str, str, str], ...] = (
     # (ship_id, hull_id, station_id, berth_id, owner_account_id)
@@ -1213,7 +1250,7 @@ class CeresPersistentWorld:
             return norm(sv_db.position_m)
 
         if ms == "SOI_ENTRY":
-            if dest_body_id == "sol" or (start_body == dest_body_id and _dist_to_dest_body_m() <= r_soi_dest):
+            if dest_body_id == self.catalogue.root_body_id or (start_body == dest_body_id and _dist_to_dest_body_m() <= r_soi_dest):
                 return {
                     "ok": False,
                     "http_status": 400,
@@ -1287,10 +1324,10 @@ class CeresPersistentWorld:
                 elif math.isfinite(r_soi_dest) and d_body_now <= r_soi_dest * 4.0:
                     slice_s = 300.0
                 else:
-                    slice_s = 1_800.0 if node.primary_body_id == "sol" else 300.0
+                    slice_s = 1_800.0 if node.primary_body_id == self.catalogue.root_body_id else 300.0
             else:  # APPROACH_25KM
                 d_now = _dist_to_dest_m()
-                if node.primary_body_id == "sol":
+                if node.primary_body_id == self.catalogue.root_body_id:
                     slice_s = 1_800.0
                 elif d_now > 500_000.0:
                     slice_s = 180.0
@@ -1451,7 +1488,10 @@ class CeresPersistentWorld:
         if not is_valid_hull(use_hull):
             return {"ok": False, "http_status": 400, "reason": f"unknown_hull:{use_hull}", "allowed_hulls": list(list_all_hulls())}
         hull_doc = load_hull(use_hull)
-        sid_st = str(station_id or "ceres_low_depot").strip()
+        use_st_default, _, _ = _resolve_starter_station_and_berth(self.catalogue)
+        sid_st = str(station_id or use_st_default).strip()
+        if sid_st not in self.catalogue.stations and not station_id:
+            sid_st = use_st_default
         if sid_st not in self.catalogue.stations:
             return {"ok": False, "http_status": 400, "reason": f"unknown_station:{sid_st}"}
         st_spec = self.catalogue.stations[sid_st]
@@ -1606,12 +1646,11 @@ class CeresPersistentWorld:
                 self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "ENGINEERING")
         spawned: list[dict[str, Any]] = []
         extra_needed = max(0, want_n - 1)
-        for sid, hull, st_id, b_id, owner_id in STARTER_EXTRA_PLAYER_SHIPS[:extra_needed]:
+        for idx_ex, (sid, hull, st_id, b_id, owner_id) in enumerate(STARTER_EXTRA_PLAYER_SHIPS[:extra_needed]):
             if sid in self.scheduler.nodes:
                 continue
             if st_id not in self.catalogue.stations:
-                st_id = "ceres_low_depot"
-                b_id = None
+                st_id, b_id = _fallback_extra_ship_slot(self.catalogue, idx_ex)
             res = self.spawn_player_ship(
                 ship_id=sid,
                 hull_id=hull,
@@ -1648,6 +1687,7 @@ class CeresPersistentWorld:
         preserve_credentials: bool = True,
         create_backup: bool = True,
         admin_principal_id: str = "acc_admin",
+        content_dir: str | Path | None = None,
     ) -> dict[str, Any]:
         """Admin-only UAT server wipe: online backup, wipe persisted tables, respawn fresh docked universe (ADR-091)."""
         if self.store.read_only:
@@ -1674,7 +1714,12 @@ class CeresPersistentWorld:
             else:
                 cat_ver = str(catalogue_version).strip()
         if npc_count is None or int(npc_count) < 0:
-            target_npcs = 105 if cat_ver == CATALOGUE_VERSION_SOL else 0
+            if cat_ver == CATALOGUE_VERSION_SOL:
+                target_npcs = 105
+            elif cat_ver == CATALOGUE_VERSION_CERES:
+                target_npcs = 0
+            else:
+                target_npcs = 16
         else:
             target_npcs = max(0, int(npc_count))
 
@@ -1689,14 +1734,21 @@ class CeresPersistentWorld:
         # Wipe persisted rows atomically while keeping existing account tokens when preserve_credentials=True
         preserved_memberships = self.store.reset_universe_data(uid, preserve_memberships=preserve_credentials)
 
-        cat_params = build_catalogue_params(version=cat_ver)
+        use_cdir = content_dir if content_dir is not None else getattr(self, "content_dir", None)
+        cat_params = build_catalogue_params(version=cat_ver, content_dir=use_cdir)
         cfg = {CATALOGUE_PARAMS_KEY: cat_params}
         cat = resolve_catalogue_from_config(cfg)
         cat_params["pinned_hash"] = cat.catalogue_hash
 
+        custom_title = (cat_params.get("custom_manifest") or {}).get("title") if isinstance(cat_params.get("custom_manifest"), dict) else None
+        rt_name = (
+            str(custom_title)
+            if custom_title
+            else ("Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector")
+        )
         rt = UniverseRuntime.create(
             uid,
-            name="Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector",
+            name=rt_name,
             seed=target_seed,
             catalogue_hash=cat.catalogue_hash,
             config={CATALOGUE_PARAMS_KEY: cat_params},
@@ -1755,8 +1807,10 @@ class CeresPersistentWorld:
                 p2 = auth.redeem_invitation(inv_p2["invite_code"], account_id="acc_pilot2", display_name="Wing Pilot 2")
                 issued_tokens["pilot2"] = {"account_id": p2["account_id"], "token": p2["token"]}
 
-        # Spawn fresh starter courier hesper_01 docked cleanly at Ceres Low Depot (berth_alpha)
-        port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
+        # Spawn fresh starter courier hesper_01 docked cleanly at catalogue starter station
+        pref_st = (cat_params.get("custom_manifest") or {}).get("starter_station_id") if isinstance(cat_params.get("custom_manifest"), dict) else None
+        start_st_id, start_berth_id, start_body_id = _resolve_starter_station_and_berth(cat, preferred_station_id=pref_st)
+        port0 = cat.port_state_bci(start_st_id, start_berth_id, 0)
         drive_specs = starter_engineering_specs_for_drive(use_drive)
         rt.spawn_ship(
             "hesper_01",
@@ -1764,7 +1818,7 @@ class CeresPersistentWorld:
             owner_account_id="acc_captain",
             position_m=list(port0.position_m),
             velocity_mps=list(port0.velocity_mps),
-            frame_id="BCI:ceres",
+            frame_id=f"BCI:{start_body_id}",
             drive_profile=use_drive,
         )
         # Ensure ship row exists in SQLite before creating crew grants
@@ -1775,13 +1829,13 @@ class CeresPersistentWorld:
         sched = HybridPropagationScheduler(cat)
         node = HybridShipNode(
             ship_id="hesper_01",
-            primary_body_id="ceres",
+            primary_body_id=start_body_id,
             epoch_ns=0,
             position_m=port0.position_m,
             velocity_mps=port0.velocity_mps,
             fidelity="DOCKED",
-            docked_station_id="ceres_low_depot",
-            docked_berth_id="berth_alpha",
+            docked_station_id=start_st_id,
+            docked_berth_id=start_berth_id,
             profile=get_propulsion_profile(use_drive),
             engineering=ShipEngineeringState(**drive_specs),
         )
@@ -1834,9 +1888,9 @@ class CeresPersistentWorld:
                 self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "HELM")
                 self.auth.grant_ship_role("acc_captain", "hesper_01", "acc_pilot2", "ENGINEERING")
             extra_n = max(0, min(len(STARTER_EXTRA_PLAYER_SHIPS), int(player_ships) - 1))
-            for ex_sid, ex_hull, ex_st, ex_b, ex_own in STARTER_EXTRA_PLAYER_SHIPS[:extra_n]:
+            for idx_ex, (ex_sid, ex_hull, ex_st, ex_b, ex_own) in enumerate(STARTER_EXTRA_PLAYER_SHIPS[:extra_n]):
                 if ex_st not in self.catalogue.stations:
-                    ex_st, ex_b = "ceres_low_depot", "berth_beta"
+                    ex_st, ex_b = _fallback_extra_ship_slot(self.catalogue, idx_ex)
                 sp_r = self.spawn_player_ship(
                     ship_id=ex_sid,
                     hull_id=ex_hull,
@@ -1863,8 +1917,8 @@ class CeresPersistentWorld:
             "ship_id": "hesper_01",
             "player_ships": spawned_player_ids,
             "drive_profile": use_drive,
-            "docked_station_id": "ceres_low_depot",
-            "docked_berth_id": "berth_alpha",
+            "docked_station_id": start_st_id,
+            "docked_berth_id": start_berth_id,
             "preserve_credentials": bool(preserve_credentials),
             "backup_path": backup_path_str,
         }
@@ -1938,8 +1992,9 @@ def create_ceres_universe(
     npc_count: int = 0,
     starter_drive: str = "ceres_courier_ntr",
     player_ships: int = 1,
+    content_dir: str | Path | None = None,
 ) -> tuple[CeresPersistentWorld, dict[str, Any]]:
-    """Bootstrap a persisted Dawn Ceres or full Sol universe with pinned catalogue, starter ship & crew tokens."""
+    """Bootstrap a persisted Dawn Ceres, full Sol, or CS-06 custom universe with pinned catalogue, starter ship & crew tokens."""
     use_drive = str(starter_drive or "ceres_courier_ntr").strip()
     if not is_valid_propulsion_profile(use_drive):
         raise KeyError(f"unknown_propulsion_profile:{use_drive}")
@@ -1948,13 +2003,20 @@ def create_ceres_universe(
         high_depot_phase_deg=high_depot_phase_deg,
         extra_bodies=extra_bodies,
         extra_stations=extra_stations,
+        content_dir=content_dir,
     )
     cfg = {CATALOGUE_PARAMS_KEY: cat_params}
     cat = resolve_catalogue_from_config(cfg)
     cat_params["pinned_hash"] = cat.catalogue_hash
+    custom_title = (cat_params.get("custom_manifest") or {}).get("title") if isinstance(cat_params.get("custom_manifest"), dict) else None
+    rt_name = (
+        str(custom_title)
+        if custom_title
+        else ("Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector")
+    )
     rt = UniverseRuntime.create(
         universe_id,
-        name="Sol Persistent Universe" if cat.version == CATALOGUE_VERSION_SOL else "Ceres Orbital Persistent Sector",
+        name=rt_name,
         seed=seed,
         catalogue_hash=cat.catalogue_hash,
         config={CATALOGUE_PARAMS_KEY: cat_params},
@@ -1969,8 +2031,10 @@ def create_ceres_universe(
     inv_crew = auth.create_invitation("acc_admin", target_role="MEMBER")
     crew = auth.redeem_invitation(inv_crew["invite_code"], account_id="acc_crew", display_name="Flight Engineer / Crew")
 
-    # Spawn starter courier hesper_01 docked at moving Ceres Low Depot (700 km)
-    port0 = cat.port_state_bci("ceres_low_depot", "berth_alpha", 0)
+    # Spawn starter courier hesper_01 docked at starter station (Ceres Low Depot on stock catalogues)
+    pref_st = (cat_params.get("custom_manifest") or {}).get("starter_station_id") if isinstance(cat_params.get("custom_manifest"), dict) else None
+    start_st_id, start_berth_id, start_body_id = _resolve_starter_station_and_berth(cat, preferred_station_id=pref_st)
+    port0 = cat.port_state_bci(start_st_id, start_berth_id, 0)
     drive_specs = starter_engineering_specs_for_drive(use_drive)
     rt.spawn_ship(
         "hesper_01",
@@ -1978,7 +2042,7 @@ def create_ceres_universe(
         owner_account_id="acc_captain",
         position_m=list(port0.position_m),
         velocity_mps=list(port0.velocity_mps),
-        frame_id="BCI:ceres",
+        frame_id=f"BCI:{start_body_id}",
         drive_profile=use_drive,
     )
     auth.grant_ship_role("acc_captain", "hesper_01", "acc_crew", "HELM")
@@ -1987,13 +2051,13 @@ def create_ceres_universe(
     sched = HybridPropagationScheduler(cat)
     node = HybridShipNode(
         ship_id="hesper_01",
-        primary_body_id="ceres",
+        primary_body_id=start_body_id,
         epoch_ns=0,
         position_m=port0.position_m,
         velocity_mps=port0.velocity_mps,
         fidelity="DOCKED",
-        docked_station_id="ceres_low_depot",
-        docked_berth_id="berth_alpha",
+        docked_station_id=start_st_id,
+        docked_berth_id=start_berth_id,
         profile=get_propulsion_profile(use_drive),
         engineering=ShipEngineeringState(**drive_specs),
     )
