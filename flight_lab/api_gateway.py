@@ -1403,11 +1403,17 @@ class ShipApiGateway:
                 return
 
             content_len = int(headers.get("content-length", "0") or "0")
-            if content_len < 0 or content_len > MAX_HTTP_BODY_BYTES:
+            max_body_bytes = MAX_HTTP_BODY_BYTES
+            if method == "POST" and path == "/api/v2/creator/kitbash/upload-asset":
+                tok_check = self._bearer_token(headers)
+                if tok_check is not None and "admin" in tok_check.scopes:
+                    max_body_bytes = 24 * 1024 * 1024
+            if content_len < 0 or content_len > max_body_bytes:
                 await self._send_json(writer, 413, {"error": "payload_too_large"}, "Payload Too Large")
                 writer.close()
                 return
-            body = await asyncio.wait_for(reader.readexactly(content_len), timeout=5.0) if content_len > 0 else b""
+            read_timeout = 15.0 if content_len > MAX_HTTP_BODY_BYTES else 5.0
+            body = await asyncio.wait_for(reader.readexactly(content_len), timeout=read_timeout) if content_len > 0 else b""
             await self._dispatch_http(writer, method, path, query, headers, body)
         except Exception as err:
             try:

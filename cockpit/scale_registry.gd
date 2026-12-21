@@ -98,17 +98,19 @@ static func clear_cache() -> void:
 	_cache.clear()
 
 
-static func _build_spec_dict(key: String, raw: Dictionary, visual_model: String, is_custom: bool, hardpoints: Dictionary = {}) -> Dictionary:
+static func _build_spec_dict(key: String, raw: Dictionary, visual_model: String, is_custom: bool, hardpoints: Dictionary = {}, kitbash: Dictionary = {}) -> Dictionary:
 	var dims: Array = raw.get("dimensions_m", [32.0, 9.0, 7.0])
 	var length_m := float(dims[0]) if dims.size() >= 1 else 32.0
 	var beam_m := float(dims[1]) if dims.size() >= 2 else 9.0
 	var height_m := float(dims[2]) if dims.size() >= 3 else 7.0
 	var vis := visual_model if FALLBACK_HULLS.has(visual_model) else (key if FALLBACK_HULLS.has(key) else "corvette_escort")
+	var kb: Dictionary = kitbash if not kitbash.is_empty() else (raw.get("kitbash", {}) if raw.get("kitbash") is Dictionary else {})
 	return {
 		"hull_id": key,
 		"visual_model": vis,
 		"is_custom": is_custom,
 		"hardpoints": hardpoints,
+		"kitbash": kb,
 		"length_m": length_m,
 		"beam_m": beam_m,
 		"height_m": height_m,
@@ -124,10 +126,22 @@ static func _build_spec_dict(key: String, raw: Dictionary, visual_model: String,
 	}
 
 
+static func _load_kitbash_doc(kitbash_id: String) -> Dictionary:
+	var kid := kitbash_id.strip_edges().to_lower()
+	if kid.is_empty() or "/" in kid or "\\" in kid or ".." in kid:
+		return {}
+	var kb_path := resolve_content_dir().path_join("kitbash/%s.json" % kid)
+	if not FileAccess.file_exists(kb_path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(kb_path))
+	return parsed as Dictionary if parsed is Dictionary else {}
+
+
 static func register_dynamic_hull(hull_id: String, geom: Dictionary, visual_model: String = "", hardpoints: Dictionary = {}) -> void:
 	if hull_id.is_empty() or FALLBACK_HULLS.has(hull_id) or geom.is_empty():
 		return
-	_cache[hull_id] = _build_spec_dict(hull_id, geom, visual_model, true, hardpoints)
+	var kb: Dictionary = geom.get("kitbash", {}) if geom.get("kitbash") is Dictionary else {}
+	_cache[hull_id] = _build_spec_dict(hull_id, geom, visual_model, true, hardpoints, kb)
 
 
 static func _load_manifest_doc(hull_id: String) -> Dictionary:
@@ -164,7 +178,10 @@ static func hull_spec(hull_id: String) -> Dictionary:
 		var raw_g: Dictionary = doc["geometry"] as Dictionary
 		var vis := str(doc.get("visual_model", hull_id if FALLBACK_HULLS.has(hull_id) else "corvette_escort"))
 		var hp: Dictionary = doc.get("hardpoints", {}) if doc.get("hardpoints") is Dictionary else {}
-		var spec_loaded := _build_spec_dict(hull_id, raw_g, vis, not FALLBACK_HULLS.has(hull_id), hp)
+		var kb: Dictionary = doc.get("kitbash", {}) if doc.get("kitbash") is Dictionary else {}
+		if kb.is_empty() and not str(doc.get("kitbash_id", "")).is_empty():
+			kb = _load_kitbash_doc(str(doc["kitbash_id"]))
+		var spec_loaded := _build_spec_dict(hull_id, raw_g, vis, not FALLBACK_HULLS.has(hull_id), hp, kb)
 		_cache[hull_id] = spec_loaded
 		return spec_loaded
 	var key := hull_id if FALLBACK_HULLS.has(hull_id) else "lab_courier"

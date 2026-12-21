@@ -246,6 +246,79 @@ static func fit_node_to_length_m(node: Node3D, target_length_m: float, axis: Str
 	return factor
 
 
+static func load_custom_or_stock_glb(vis_key: String, custom_glb_file: String = "", force_lod0: bool = false, content_dir: String = "") -> Node3D:
+	var cf := custom_glb_file.strip_edges().to_lower()
+	if not cf.is_empty() and not ("/" in cf or "\\" in cf or ".." in cf):
+		var croot := content_dir if not content_dir.is_empty() else OS.get_environment("SSV3_CONTENT_DIR").strip_edges()
+		if croot.is_empty():
+			var home := OS.get_environment("HOME").strip_edges()
+			croot = home.path_join(".local/share/spaceship-sim-v3/content") if not home.is_empty() else OS.get_user_data_dir().path_join("content")
+		var abs_custom := croot.path_join("assets/models").path_join(cf)
+		if FileAccess.file_exists(abs_custom):
+			var cache_key := "custom_glb::" + abs_custom
+			if _packed_cache.has(cache_key) and _packed_cache[cache_key] is PackedScene:
+				var c_inst := (_packed_cache[cache_key] as PackedScene).instantiate() as Node3D
+				if force_lod0 and c_inst != null:
+					_force_lod0_only(c_inst)
+				return c_inst
+			var doc := GLTFDocument.new()
+			var state := GLTFState.new()
+			if doc.append_from_file(abs_custom, state) == OK:
+				var root := doc.generate_scene(state)
+				if root != null:
+					_apply_lods_and_pbr(root, abs_custom)
+					_set_owner_recursive(root, root)
+					var packed := PackedScene.new()
+					if packed.pack(root) == OK:
+						_packed_cache[cache_key] = packed
+						root.free()
+						var inst2 := packed.instantiate() as Node3D
+						if force_lod0 and inst2 != null:
+							_force_lod0_only(inst2)
+						return inst2
+					if force_lod0:
+						_force_lod0_only(root)
+					return root as Node3D
+	return load_glb_instance("res://assets/models/%s.glb" % vis_key, force_lod0)
+
+
+static func apply_pbr_livery(root: Node3D, livery: Dictionary) -> int:
+	## Apply non-destructive CS-07 PBR albedo tint, roughness, metallic & emission overrides to a mounted ship instance.
+	if root == null or livery.is_empty():
+		return 0
+	var tint := Color.from_string(str(livery.get("albedo_tint_hex", "#ffffff")), Color.WHITE)
+	var rough := clampf(float(livery.get("roughness_scale", 0.5)), 0.08, 1.0)
+	var metal := clampf(float(livery.get("metallic_scale", 0.7)), 0.0, 1.0)
+	var em_col := Color.from_string(str(livery.get("emission_hex", "#4ad8ff")), Color("4ad8ff"))
+	var em_en := clampf(float(livery.get("emission_energy", 1.25)), 0.0, 4.0)
+	var modified := 0
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				for si in range(mi.mesh.get_surface_count()):
+					var base_mat := mi.get_active_material(si)
+					var dup: StandardMaterial3D
+					if base_mat is StandardMaterial3D:
+						dup = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					else:
+						dup = StandardMaterial3D.new()
+					dup.albedo_color = tint
+					dup.roughness = rough
+					dup.metallic = metal
+					if em_en > 0.01:
+						dup.emission_enabled = true
+						dup.emission = em_col
+						dup.emission_energy_multiplier = em_en
+					mi.set_surface_override_material(si, dup)
+					modified += 1
+		for ch in cur.get_children():
+			stack.push_back(ch)
+	return modified
+
+
 static func clear_cache() -> void:
 	_packed_cache.clear()
 	_tex_cache.clear()

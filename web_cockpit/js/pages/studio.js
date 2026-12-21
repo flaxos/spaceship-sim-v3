@@ -151,6 +151,51 @@ const modeBtn = el("button", {
   },
 });
 
+// CS-07 · ADR-102: Per-hull linked MFD layout button (visible whenever active ship carries kitbash.mfd_layout)
+let activeHullMfdLayout = null;
+let autoLoadedHullMfd = false;
+const shouldAutoloadHullMfd =
+  new URLSearchParams(window.location.search).get("autoload_hull_mfd") === "1" ||
+  new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "").get("autoload_hull_mfd") === "1";
+
+export function applyHullLinkedMfdLayout(mfdLayout, hullTitle = "") {
+  if (!mfdLayout || typeof mfdLayout !== "object") return false;
+  const customWidgets = Array.isArray(mfdLayout.custom_widgets)
+    ? mfdLayout.custom_widgets.filter((w) => w && WIDGET_CATALOG[w.kind])
+    : [];
+  if (customWidgets.length > 0) {
+    profile = {
+      name: hullTitle ? `${hullTitle} MFD` : "Hull-Linked Custom MFD",
+      widgets: customWidgets.map((w, idx) => ({
+        id: String(w.id || `hull_w_${idx + 1}`),
+        kind: w.kind,
+        cols: [2, 3, 4, 6, 8, 12].includes(Number(w.cols)) ? Number(w.cols) : WIDGET_CATALOG[w.kind].defaultCols,
+        bindings: Array.isArray(w.bindings) ? w.bindings.filter((b) => ACTION_BINDINGS[b]) : undefined,
+      })),
+    };
+  } else {
+    const pid = String(mfdLayout.preset_id || "combat_wall");
+    profile = structuredClone(PRESETS[pid] || PRESETS.combat_wall);
+    if (PRESETS[pid]) presetSel.value = pid;
+  }
+  saveProfile();
+  renderWallboard();
+  shell.showToast(`Applied hull-linked MFD layout (${profile.name})`, "ok");
+  return true;
+}
+
+const hullMfdBtn = el("button", {
+  id: "loadHullMfdBtn",
+  type: "button",
+  className: "btn amber hidden",
+  textContent: "LOAD HULL MFD",
+  onClick: () => {
+    if (activeHullMfdLayout) {
+      applyHullLinkedMfdLayout(activeHullMfdLayout, String(client.state?.ship_name || client.state?.hull_id || ""));
+    }
+  },
+});
+
 // Native <dialog> JSON Import / Export Modal (Modern Web Guidance compliant)
 const ioDlg = el("dialog", { id: "studio-io-dialog", "aria-labelledby": "studio-io-title" });
 const ioText = el("textarea", { className: "field", rows: "12", style: "inline-size:100%;font-size:11px;" });
@@ -207,6 +252,7 @@ const toolbar = el("section", { className: "panel accent-amber" },
           renderWallboard();
         },
       }),
+      hullMfdBtn,
       addSel,
       el("button", {
         type: "button",
@@ -663,6 +709,22 @@ function renderWallboard() {
 
 client.addEventListener("state", (ev) => {
   const s = ev.detail || {};
+  const linked = s?.hull_geometry?.kitbash?.mfd_layout;
+  if (linked && typeof linked === "object") {
+    activeHullMfdLayout = linked;
+    const tag = Array.isArray(linked.custom_widgets) && linked.custom_widgets.length > 0
+      ? `CUSTOM ×${linked.custom_widgets.length}`
+      : String(linked.preset_id || "combat_wall").toUpperCase();
+    hullMfdBtn.textContent = `LOAD HULL MFD (${tag})`;
+    hullMfdBtn.classList.remove("hidden");
+    if (shouldAutoloadHullMfd && !autoLoadedHullMfd) {
+      autoLoadedHullMfd = true;
+      applyHullLinkedMfdLayout(linked, String(s.ship_name || s.hull_id || ""));
+    }
+  } else {
+    activeHullMfdLayout = null;
+    hullMfdBtn.classList.add("hidden");
+  }
   for (const fn of liveUpdaters.values()) fn(s);
 });
 

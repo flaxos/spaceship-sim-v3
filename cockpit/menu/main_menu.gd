@@ -616,6 +616,9 @@ func _ready() -> void:
 	drydock.creator_requested.connect(func() -> void:
 		open_creation_suite()
 	)
+	drydock.kitbash_requested.connect(func() -> void:
+		open_creation_suite(false, "cs07")
+	)
 	add_child(drydock)
 
 	hotas_wizard = HotasWizard.new()

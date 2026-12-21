@@ -741,6 +741,75 @@
       overflow-wrap: anywhere;
       max-inline-size: 100%;
     }
+    /* CS-07 3D Kitbash, Hardpoint Socket Gizmos, MFD Link & Audio/VFX Tweaker */
+    #kitbashMain {
+      color-scheme: dark;
+      accent-color: var(--accent-teal);
+    }
+    #kitbashMain .sub-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      padding-block-end: 4px;
+    }
+    #kitbashMain .sub-tab {
+      flex: none;
+      position: relative;
+      scroll-snap-align: start;
+    }
+    #kitbashMain .sub-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent-amber);
+    }
+    .kb-color-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-inline-size: 0;
+    }
+    input[type="color"].kb-color-swatch {
+      forced-color-adjust: none;
+      inline-size: 38px;
+      min-inline-size: 38px;
+      block-size: 30px;
+      padding: 2px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      cursor: pointer;
+    }
+    input[type="file"].kb-file-input {
+      inline-size: 100%;
+      max-inline-size: 100%;
+      padding: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink);
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+    }
+    input[type="file"].kb-file-input::file-selector-button {
+      margin-inline-end: 8px;
+      padding: 4px 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--bg-void);
+      background: var(--accent-teal);
+      border: 0;
+      cursor: pointer;
+    }
+    .kb-vec3-inline {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+    .kb-vec3-inline .attr-num.compact {
+      inline-size: 62px;
+    }
   </style>
 </head>
 <body>
@@ -766,7 +835,7 @@
       <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs06" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">CS-07</span></button>
+      <button type="button" id="suiteTabCs07" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">CS-08</span></button>
     </nav>
 
@@ -3069,6 +3138,499 @@
         </div>
       </aside>
     </main>
+
+    <!-- CS-07: 3D KITBASH, HARDPOINT SOCKET GIZMOS, MFD LAYOUT LINK & AUDIO/VFX TWEAKER -->
+    <main id="kitbashMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: 1:1 MULTI-VIEW SOCKET & PLUME SCHEMATIC + 4 AUTHORING SUB-TABS -->
+      <section class="panel accent-teal">
+        <div class="panel-head">
+          <h2 class="panel-title">CS-07 · 3D KITBASH, HARDPOINT SOCKET GIZMOS, MFD LINK &amp; AUDIO/VFX</h2>
+          <span class="pill teal">ADR-102 · 1:1 METER SCALE</span>
+        </div>
+
+        <div class="clone-bar">
+          <div class="field">
+            <label for="kbSelect">Saved Kitbash / FX Rig</label>
+            <select id="kbSelect"></select>
+          </div>
+          <button id="kbLoadBtn" type="button" class="btn teal">LOAD</button>
+          <button id="kbPresetValkyrieBtn" type="button" class="btn">PRESET: VALKYRIE</button>
+          <button id="kbPresetSalvageBtn" type="button" class="btn">PRESET: SALVAGE GANTRY</button>
+          <button id="kbPresetStealthBtn" type="button" class="btn">PRESET: STEALTH PROWLER</button>
+          <button id="kbPresetDreadBtn" type="button" class="btn">PRESET: DREADNOUGHT</button>
+        </div>
+
+        <div class="form-grid" style="margin-block-end:10px;">
+          <div class="field">
+            <label for="kbId">Kitbash Rig ID (`a-z0-9_`)</label>
+            <input id="kbId" type="text" value="custom_valkyrie_kit_01">
+          </div>
+          <div class="field">
+            <label for="kbTitle">Rig Designation</label>
+            <input id="kbTitle" type="text" value="Valkyrie Strike Corvette Kitbash">
+          </div>
+          <div class="field">
+            <label for="kbDesc">Engineering &amp; Livery Notes</label>
+            <input id="kbDesc" type="text" value="Twin-nacelle fast escort kitbash with sapphire-violet Epstein plume.">
+          </div>
+        </div>
+
+        <div class="msn-toolbar">
+          <button id="kbViewSideBtn" type="button" class="btn amber">VIEW: SIDE (X–Z)</button>
+          <button id="kbViewTopBtn" type="button" class="btn">VIEW: TOP (X–Y)</button>
+          <button id="kbViewBowBtn" type="button" class="btn">VIEW: BOW (Y–Z)</button>
+          <button id="kbZoomInBtn" type="button" class="btn">ZOOM +</button>
+          <button id="kbZoomOutBtn" type="button" class="btn">ZOOM −</button>
+          <button id="kbZoomResetBtn" type="button" class="btn">1:1 FIT</button>
+          <button id="kbAutoSocketsBtn" type="button" class="btn teal">AUTO-FIT SOCKETS TO L×W×H</button>
+        </div>
+
+        <div class="star-orbit-wrap">
+          <canvas id="kbBlueprintCanvas" width="700" height="300" aria-label="Interactive 1:1 meter-scale hull kitbash, hardpoint socket, firing-cone, and Mach-diamond plume schematic"></canvas>
+        </div>
+        <div id="kbCanvasHint" class="stock-ref" style="margin-block-end:10px;">
+          SIDE (X–Z) · +X Forward Bow (Right) · +Z Dorsal (Up) · Drag socket markers to reposition hardpoints in 1:1 meters.
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Kitbash and FX Workspaces">
+          <button type="button" id="kbTabMesh" class="sub-tab active" role="tab" aria-selected="true" aria-controls="kbPaneMesh" data-kbtab="mesh">1. MESH, MODULES &amp; LIVERY</button>
+          <button type="button" id="kbTabSockets" class="sub-tab" role="tab" aria-selected="false" aria-controls="kbPaneSockets" data-kbtab="sockets">2. HARDPOINT SOCKETS (1:1 m)</button>
+          <button type="button" id="kbTabFx" class="sub-tab" role="tab" aria-selected="false" aria-controls="kbPaneFx" data-kbtab="fx">3. PLUME, TRACERS &amp; AUDIO</button>
+          <button type="button" id="kbTabMfd" class="sub-tab" role="tab" aria-selected="false" aria-controls="kbPaneMfd" data-kbtab="mfd">4. MFD LINK &amp; APPLY TO HULL</button>
+        </div>
+
+        <!-- SUB-PANE 1: MESH, MODULAR KITBASH ATTACHMENTS & PBR LIVERY -->
+        <div id="kbPaneMesh" role="tabpanel" aria-labelledby="kbTabMesh">
+          <div class="form-grid">
+            <div class="field">
+              <label for="kbBaseVisualModel">Base 3D Hull Mesh</label>
+              <select id="kbBaseVisualModel">
+                <option value="corvette_escort">corvette_escort (Corvette)</option>
+                <option value="bastion_gunship">bastion_gunship (Gunship)</option>
+                <option value="morrigan_patrol">morrigan_patrol (Destroyer)</option>
+                <option value="kestrel_recon">kestrel_recon (Skiff)</option>
+                <option value="lab_courier">lab_courier (Courier)</option>
+                <option value="heavy_tug">heavy_tug (Salvage Tug)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="kbCustomGlbFile">Custom Binary `.glb` Override (`content/assets/models/`)</label>
+              <input id="kbCustomGlbFile" type="text" placeholder="(none — use stock base mesh)">
+            </div>
+            <div class="field">
+              <label for="kbGlbFileInput">Import Binary glTF 2.0 (`.glb` ≤ 16 MiB)</label>
+              <input id="kbGlbFileInput" class="kb-file-input" type="file" accept=".glb,model/gltf-binary">
+            </div>
+          </div>
+          <div class="msn-toolbar" style="margin-block-top:6px;">
+            <button id="kbUploadGlbBtn" type="button" class="btn teal">UPLOAD &amp; INSPECT 1:1 .GLB</button>
+            <button id="kbClearGlbBtn" type="button" class="btn">CLEAR CUSTOM .GLB</button>
+          </div>
+
+          <div class="section-divider">PBR LIVERY &amp; EMISSIVE TRIM OVERRIDES</div>
+          <div class="form-grid" style="margin-block-end:10px;">
+            <div class="field">
+              <label for="kbAlbedoHex">Hull Albedo Tint</label>
+              <div class="kb-color-row">
+                <input id="kbAlbedoPicker" class="kb-color-swatch" type="color" value="#c8daf0" aria-label="Hull albedo color picker">
+                <input id="kbAlbedoHex" type="text" value="#c8daf0">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbTrimHex">Module Trim Accent</label>
+              <div class="kb-color-row">
+                <input id="kbTrimPicker" class="kb-color-swatch" type="color" value="#7ce8ff" aria-label="Trim accent color picker">
+                <input id="kbTrimHex" type="text" value="#7ce8ff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbEmissionHex">Running Light / Window Emission</label>
+              <div class="kb-color-row">
+                <input id="kbEmissionPicker" class="kb-color-swatch" type="color" value="#4ad8ff" aria-label="Emission color picker">
+                <input id="kbEmissionHex" type="text" value="#4ad8ff">
+              </div>
+            </div>
+          </div>
+
+          <div class="slider-grid">
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="kbRoughnessSlider">PBR Roughness</label>
+                <span id="kbRoughnessVal" class="slider-readout">0.42</span>
+              </div>
+              <input id="kbRoughnessSlider" class="expanse-range" type="range" min="0.08" max="1.0" step="0.02" value="0.42">
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="kbMetallicSlider">PBR Metallic</label>
+                <span id="kbMetallicVal" class="slider-readout">0.78</span>
+              </div>
+              <input id="kbMetallicSlider" class="expanse-range" type="range" min="0.0" max="1.0" step="0.02" value="0.78">
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="kbEmissionSlider">Emission Energy</label>
+                <span id="kbEmissionVal" class="slider-readout">1.45×</span>
+              </div>
+              <input id="kbEmissionSlider" class="expanse-range" type="range" min="0.0" max="4.0" step="0.05" value="1.45">
+            </div>
+          </div>
+
+          <div class="section-divider">MODULAR KITBASH SUB-PARTS (`≤ 12` · BOUNDED WITHIN `1.25×` ENVELOPE)</div>
+          <div class="msn-toolbar">
+            <select id="kbNewModKind" aria-label="New kitbash module kind" style="padding:4px 8px;background:var(--bg-void);color:var(--ink);border:1px solid var(--border-muted);font-family:var(--font-mono);font-size:11px;">
+              <option value="nacelle_pod">nacelle_pod</option>
+              <option value="dorsal_spine">dorsal_spine</option>
+              <option value="sensor_mast">sensor_mast</option>
+              <option value="armor_cheek">armor_cheek</option>
+              <option value="radiator_wing">radiator_wing</option>
+              <option value="cargo_saddle">cargo_saddle</option>
+              <option value="torpedo_blister">torpedo_blister</option>
+              <option value="winch_boom">winch_boom</option>
+            </select>
+            <button id="kbAddModuleBtn" type="button" class="btn teal">+ ADD KITBASH MODULE</button>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="kbModCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Offset XYZ (m)';--col-3:'Scale LWH (m)';--col-4:'Mirror P/S';--col-5:'Action';">
+              <caption id="kbModCap">ATTACHED KITBASH MODULES (`+X` FWD, `+Y` PORT, `+Z` UP)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">ID &amp; PART KIND</th>
+                  <th scope="col">OFFSET X / Y / Z (m)</th>
+                  <th scope="col">SCALE L / W / H (m)</th>
+                  <th scope="col">MIRROR</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="kbModulesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: 1:1 HARDPOINT SOCKETS & CLEARANCE GIZMOS -->
+        <div id="kbPaneSockets" class="hidden" role="tabpanel" aria-labelledby="kbTabSockets">
+          <div class="form-grid">
+            <div class="field">
+              <label for="kbDimLenM">Reference Length `L` (m) [12–320]</label>
+              <input id="kbDimLenM" type="number" step="0.5" min="12" max="320" value="48">
+            </div>
+            <div class="field">
+              <label for="kbDimBeamM">Reference Beam `W` (m) [4–140]</label>
+              <input id="kbDimBeamM" type="number" step="0.5" min="4" max="140" value="13">
+            </div>
+            <div class="field">
+              <label for="kbDimHeightM">Reference Height `H` (m) [3.5–140]</label>
+              <input id="kbDimHeightM" type="number" step="0.5" min="3.5" max="140" value="12">
+            </div>
+            <div class="field">
+              <label for="kbBridgeClass">Bridge Sightline Architecture</label>
+              <select id="kbBridgeClass">
+                <option value="MEDIUM_DECK">MEDIUM_DECK (Windowed Forward Sightline)</option>
+                <option value="SMALL_CANOPY">SMALL_CANOPY (Windowed Canopy Sightline)</option>
+                <option value="LARGE_CIC">LARGE_CIC (Buried Armored CIC)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="kbPdcArcCos">PDC Hemisphere `cos(θ)` Limit [-0.35..0.55]</label>
+              <input id="kbPdcArcCos" type="number" step="0.02" min="-0.35" max="0.55" value="-0.15">
+            </div>
+          </div>
+
+          <div class="section-divider">PRIMARY SHIP SOCKETS (`[X fwd, Y port, Z up]` IN METERS)</div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Bridge Eye Camera Offset (m)</label>
+              <div class="kb-vec3-inline">
+                <input id="kbBridgeX" class="attr-num compact" type="number" step="0.2" aria-label="Bridge eye X meters">
+                <input id="kbBridgeY" class="attr-num compact" type="number" step="0.2" aria-label="Bridge eye Y meters">
+                <input id="kbBridgeZ" class="attr-num compact" type="number" step="0.2" aria-label="Bridge eye Z meters">
+              </div>
+            </div>
+            <div class="field">
+              <label>Forward Dock Collar (`4.5 m` Clear Bore)</label>
+              <div class="kb-vec3-inline">
+                <input id="kbDockX" class="attr-num compact" type="number" step="0.2" aria-label="Dock collar X meters">
+                <input id="kbDockY" class="attr-num compact" type="number" step="0.2" aria-label="Dock collar Y meters">
+                <input id="kbDockZ" class="attr-num compact" type="number" step="0.2" aria-label="Dock collar Z meters">
+              </div>
+            </div>
+            <div class="field">
+              <label>Main Epstein Drive Bell Stern Offset (m)</label>
+              <div class="kb-vec3-inline">
+                <input id="kbDriveX" class="attr-num compact" type="number" step="0.2" aria-label="Drive bell X meters">
+                <input id="kbDriveY" class="attr-num compact" type="number" step="0.2" aria-label="Drive bell Y meters">
+                <input id="kbDriveZ" class="attr-num compact" type="number" step="0.2" aria-label="Drive bell Z meters">
+              </div>
+            </div>
+            <div class="field">
+              <label>Salvage Tether Winch Hardpoint (m)</label>
+              <div class="kb-vec3-inline">
+                <input id="kbTetherX" class="attr-num compact" type="number" step="0.2" aria-label="Tether winch X meters">
+                <input id="kbTetherY" class="attr-num compact" type="number" step="0.2" aria-label="Tether winch Y meters">
+                <input id="kbTetherZ" class="attr-num compact" type="number" step="0.2" aria-label="Tether winch Z meters">
+              </div>
+            </div>
+          </div>
+
+          <div class="section-divider">SPINAL / GIMBAL RAILGUN MUZZLE SOCKETS (`0..4`)</div>
+          <div class="msn-toolbar">
+            <button id="kbAddRailBtn" type="button" class="btn teal">+ ADD RAILGUN MUZZLE</button>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="kbRailCap" class="attr-table-wrapper" style="margin-block-end:12px;">
+            <table class="attr-table" style="--col-2:'Muzzle XYZ (m)';--col-3:'Action';">
+              <caption id="kbRailCap">RAILGUN BARREL MUZZLE COORDINATES</caption>
+              <thead>
+                <tr>
+                  <th scope="col">MOUNT #</th>
+                  <th scope="col">MUZZLE X / Y / Z (m)</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="kbRailTbody"></tbody>
+            </table>
+          </div>
+
+          <div class="section-divider">ROTARY PDC TURRET SOCKETS &amp; OUTWARD NORMALS (`0..8` · `skin_ratio &gt;= 0.72`)</div>
+          <div class="msn-toolbar">
+            <button id="kbAddPdcBtn" type="button" class="btn teal">+ ADD PDC TURRET SOCKET</button>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="kbPdcCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Turret XYZ (m)';--col-3:'Outward Normal';--col-4:'Action';">
+              <caption id="kbPdcCap">PDC EXTERIOR SKIN SOCKETS &amp; BORESIGHT NORMALS</caption>
+              <thead>
+                <tr>
+                  <th scope="col">TURRET #</th>
+                  <th scope="col">MUZZLE X / Y / Z (m)</th>
+                  <th scope="col">OUTWARD NORMAL NX / NY / NZ</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="kbPdcTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: VOLUMETRIC EPSTEIN PLUME, WEAPON TRACERS & BRIDGE AUDIO -->
+        <div id="kbPaneFx" class="hidden" role="tabpanel" aria-labelledby="kbTabFx">
+          <div class="section-divider">EPSTEIN / FUSION PLUME SHADER &amp; WEAPON TRACER PALETTE</div>
+          <div class="form-grid" style="margin-block-end:10px;">
+            <div class="field">
+              <label for="kbPlumeCoreHex">Plume Core Plasma</label>
+              <div class="kb-color-row">
+                <input id="kbPlumeCorePicker" class="kb-color-swatch" type="color" value="#e8f8ff" aria-label="Plume core color picker">
+                <input id="kbPlumeCoreHex" type="text" value="#e8f8ff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbPlumeMidHex">Plume Cherenkov Mid</label>
+              <div class="kb-color-row">
+                <input id="kbPlumeMidPicker" class="kb-color-swatch" type="color" value="#33aaff" aria-label="Plume mid color picker">
+                <input id="kbPlumeMidHex" type="text" value="#33aaff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbPlumeTailHex">Plume Exhaust Tail</label>
+              <div class="kb-color-row">
+                <input id="kbPlumeTailPicker" class="kb-color-swatch" type="color" value="#9b6bff" aria-label="Plume tail color picker">
+                <input id="kbPlumeTailHex" type="text" value="#9b6bff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbOverdriveHex">High-G Overdrive Shift</label>
+              <div class="kb-color-row">
+                <input id="kbOverdrivePicker" class="kb-color-swatch" type="color" value="#52f2ff" aria-label="Overdrive tint color picker">
+                <input id="kbOverdriveHex" type="text" value="#52f2ff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbRailBeamHex">Railgun Plasma Slug Trace</label>
+              <div class="kb-color-row">
+                <input id="kbRailBeamPicker" class="kb-color-swatch" type="color" value="#7ce8ff" aria-label="Railgun beam color picker">
+                <input id="kbRailBeamHex" type="text" value="#7ce8ff">
+              </div>
+            </div>
+            <div class="field">
+              <label for="kbPdcTracerHex">Rotary PDC Tracer Color</label>
+              <div class="kb-color-row">
+                <input id="kbPdcTracerPicker" class="kb-color-swatch" type="color" value="#ffb86b" aria-label="PDC tracer color picker">
+                <input id="kbPdcTracerHex" type="text" value="#ffb86b">
+              </div>
+            </div>
+          </div>
+
+          <div class="slider-grid">
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="kbMachSlider">Mach-Diamond Standing Shock Gain</label>
+                <span id="kbMachVal" class="slider-readout">1.35×</span>
+              </div>
+              <input id="kbMachSlider" class="expanse-range" type="range" min="0.0" max="2.5" step="0.05" value="1.35">
+            </div>
+            <div class="slider-card">
+              <div class="slider-head">
+                <label for="kbPlumeLenSlider">Plume Cone Length Scale</label>
+                <span id="kbPlumeLenVal" class="slider-readout">1.15×</span>
+              </div>
+              <input id="kbPlumeLenSlider" class="expanse-range" type="range" min="0.5" max="2.0" step="0.05" value="1.15">
+            </div>
+          </div>
+
+          <div class="section-divider">BRIDGE &amp; COMBAT AUDIO BINDINGS (`content/assets/audio/*.wav` OR `synth:f1:f2:ms`)</div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="kbWavSlotTarget">Target Audio Slot for `.wav` Import</label>
+              <select id="kbWavSlotTarget">
+                <option value="alert_klaxon">alert_klaxon (Master Caution)</option>
+                <option value="railgun_fired">railgun_fired (Railgun Discharge)</option>
+                <option value="pdc_strafe">pdc_strafe (Rotary PDC Burst)</option>
+                <option value="torpedo_launched">torpedo_launched (Torpedo Tube Eject)</option>
+                <option value="epstein_hum">epstein_hum (Main Torch Resonance)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="kbWavFileInput">Import RIFF/WAVE PCM (`.wav` ≤ 2 MiB, 8/16-bit)</label>
+              <input id="kbWavFileInput" class="kb-file-input" type="file" accept=".wav,audio/wav">
+            </div>
+          </div>
+          <div class="msn-toolbar">
+            <button id="kbUploadWavBtn" type="button" class="btn teal">UPLOAD PCM .WAV &amp; BIND TO SLOT</button>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="kbAudioCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Source (.wav / synth:)';--col-3:'Pitch';--col-4:'Gain (dB)';--col-5:'Audition';">
+              <caption id="kbAudioCap">HULL SOUND ENGINE CUE OVERRIDES</caption>
+              <thead>
+                <tr>
+                  <th scope="col">AUDIO SLOT</th>
+                  <th scope="col">SOURCE (`*.wav` OR `synth:f1:f2:ms`)</th>
+                  <th scope="col">PITCH (0.5–2.0)</th>
+                  <th scope="col">GAIN (dB)</th>
+                  <th scope="col">TEST</th>
+                </tr>
+              </thead>
+              <tbody id="kbAudioTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 4: LINKED /STUDIO MFD WALLBOARD & APPLY TO CUSTOM CS-01 HULL -->
+        <div id="kbPaneMfd" class="hidden" role="tabpanel" aria-labelledby="kbTabMfd">
+          <div class="section-divider">LINKED `/STUDIO` CUSTOM MFD WALLBOARD LAYOUT</div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="kbMfdPresetSelect">Default `/studio` Wallboard Preset</label>
+              <select id="kbMfdPresetSelect">
+                <option value="valkyrie_combat_wall">valkyrie_combat_wall (Valkyrie Knife-Fight Wall)</option>
+                <option value="combat_wall">combat_wall (Corvette Combat Wall)</option>
+                <option value="cic_command_wall">cic_command_wall (Large CIC Command Wall)</option>
+                <option value="eng_tablet">eng_tablet (Engineering Tablet)</option>
+                <option value="streamer_strip">streamer_strip (Streamer Telemetry Strip)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="kbNewWidgetKind">Optional Custom Widget Override (`0..16` tiles)</label>
+              <select id="kbNewWidgetKind">
+                <option value="navball">navball (Attitude Navball)</option>
+                <option value="fire_control">fire_control (Fire Control &amp; Threats)</option>
+                <option value="radar">radar (Live Tactical Radar)</option>
+                <option value="gauges">gauges (Propellant &amp; Thermal)</option>
+                <option value="braking">braking (Braking-Margin Ladder)</option>
+                <option value="decks">decks (6-Deck Cutaway)</option>
+                <option value="bridge">bridge (Shutters &amp; Cam Wall)</option>
+                <option value="pins">pins (Shared CIC Pins)</option>
+                <option value="switches">switches (Guarded Pushbutton Row)</option>
+                <option value="annunciator">annunciator (Master Annunciator)</option>
+                <option value="ticker">ticker (Live Alert Ticker)</option>
+                <option value="miniterm">miniterm (ShipOS Mini-Terminal)</option>
+              </select>
+            </div>
+          </div>
+          <div class="msn-toolbar">
+            <button id="kbAddWidgetBtn" type="button" class="btn teal">+ ADD CUSTOM MFD TILE</button>
+            <button id="kbClearWidgetsBtn" type="button" class="btn">CLEAR TILES (USE PRESET)</button>
+            <a href="/studio?autoload_hull_mfd=1" class="btn amber">OPEN /STUDIO WALLBOARD</a>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="kbMfdCap" class="attr-table-wrapper" style="margin-block-end:12px;">
+            <table class="attr-table" style="--col-2:'Widget Kind';--col-3:'Grid Cols (2–12)';--col-4:'Action';">
+              <caption id="kbMfdCap">CUSTOM HULL-LINKED `/STUDIO` WIDGET TILES</caption>
+              <thead>
+                <tr>
+                  <th scope="col">TILE ID</th>
+                  <th scope="col">WIDGET KIND</th>
+                  <th scope="col">COLS (2–12)</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="kbMfdWidgetsTbody"></tbody>
+            </table>
+          </div>
+
+          <div class="section-divider">BIND &amp; APPLY KITBASH RIG TO CUSTOM `CS-01` HULL</div>
+          <div class="msn-brief-card" style="margin-block-end:10px;">
+            <strong>End-to-End Drydock, FlightView &amp; `/studio` Propagation (`ADR-102`):</strong> Applying this kitbash rig onto a custom `CS-01` hull writes verified 1:1 socket coordinates, modular sub-parts, PBR livery, Epstein Mach-diamond plume colors, bridge audio cues, and linked `/studio` MFD layout directly into `content/hulls/&lt;hull_id&gt;.json` (zero byte overhead on stock scenarios).
+          </div>
+          <div class="form-grid" style="margin-block-end:8px;">
+            <div class="field">
+              <label for="kbTargetHullSelect">Target Custom `CS-01` Hull</label>
+              <select id="kbTargetHullSelect"></select>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="kbSyncHullDimsBtn" type="button" class="btn">SYNC L×W×H &amp; COUNTS FROM HULL</button>
+            <button id="kbApplyHullBtn" type="button" class="btn teal">APPLY KITBASH &amp; SOCKETS TO CUSTOM HULL</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: 1:1 CLEARANCE & FX CERTIFICATION + OVERLAY PERSISTENCE -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">1:1 CLEARANCE &amp; FX CERTIFICATION</h2>
+          <span class="pill amber">CS-07 · LIVE</span>
+        </div>
+
+        <div id="kbCertBanner" class="cert-banner">CERTIFIED · 1:1 SOCKET CLEARANCE &amp; FX VALID</div>
+        <ul id="kbWarnList" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">1:1 HULL ENVELOPE</div>
+            <div id="kbMetricEnvelope" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">KITBASH SUB-PARTS</div>
+            <div id="kbMetricModules" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">RAIL / PDC SOCKETS</div>
+            <div id="kbMetricSockets" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">4π PDC SKY COVERAGE</div>
+            <div id="kbMetricPdcSky" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">4.5m COLLAR &amp; MESH</div>
+            <div id="kbMetricCollar" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">LINKED /STUDIO MFD</div>
+            <div id="kbMetricMfd" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div id="kbStatusToast" class="status-toast" aria-live="polite">Ready — drag hardpoint sockets on the 1:1 orthographic schematic, attach kitbash pods, or tune Epstein Mach-diamond plume &amp; audio FX.</div>
+
+        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="kbSaveBtn" type="button" class="btn teal">SAVE KITBASH RIG</button>
+          <button id="kbResetPresetBtn" type="button" class="btn">RESET PRESET</button>
+          <button id="kbExportJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+          <button id="kbDeleteBtn" type="button" class="btn danger">DELETE RIG</button>
+        </div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -3085,5 +3647,6 @@
   <script type="module" src="/js/pages/creator_director.js"></script>
   <script type="module" src="/js/pages/creator_attributes.js"></script>
   <script type="module" src="/js/pages/creator_starsystem.js"></script>
+  <script type="module" src="/js/pages/creator_kitbash.js"></script>
 </body>
 </html>

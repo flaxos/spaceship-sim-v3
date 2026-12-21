@@ -42,6 +42,7 @@ OVERLAY_CATEGORIES = (
     "campaigns",
     "attributes",
     "catalogues",
+    "kitbash",
 )
 
 
@@ -71,6 +72,7 @@ class ContentRegistry:
         self._custom_campaigns: dict[str, dict[str, Any]] = {}
         self._custom_attributes: dict[str, dict[str, Any]] = {}
         self._custom_catalogues: dict[str, dict[str, Any]] = {}
+        self._custom_kitbash: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -79,7 +81,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes", "catalogues"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes", "catalogues", "kitbash"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -87,6 +89,16 @@ class ContentRegistry:
                     try:
                         st = p.stat()
                         parts.append(f"{cat}/{p.name}:{st.st_mtime_ns}:{st.st_size}")
+                    except OSError:
+                        continue
+            for acat, ext in (("assets/models", "*.glb"), ("assets/audio", "*.wav")):
+                adir = self.content_dir / acat
+                if not adir.is_dir():
+                    continue
+                for p in sorted(adir.glob(ext)):
+                    try:
+                        st = p.stat()
+                        parts.append(f"{acat}/{p.name}:{st.st_mtime_ns}:{st.st_size}")
                     except OSError:
                         continue
         return "|".join(parts)
@@ -145,12 +157,14 @@ class ContentRegistry:
         self._custom_campaigns = {}
         self._custom_attributes = {}
         self._custom_catalogues = {}
+        self._custom_kitbash = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
             self._load_category("weapons", self._load_weapon_file)
             self._load_category("pdcs", self._load_pdc_file)
             self._load_category("loadouts", self._load_loadout_file)
+            self._load_category("kitbash", self._load_kitbash_file)
             self._load_category("hulls", self._load_hull_file)
             self._load_category("scenarios", self._load_scenario_file)
             self._load_category("campaigns", self._load_campaign_file)
@@ -163,6 +177,7 @@ class ContentRegistry:
                 "weapons": self._custom_weapons,
                 "pdcs": self._custom_pdcs,
                 "loadouts": self._custom_loadouts,
+                "kitbash": self._custom_kitbash,
                 "hulls": self._custom_hulls,
                 "scenarios": self._custom_scenarios,
                 "campaigns": self._custom_campaigns,
@@ -284,6 +299,18 @@ class ContentRegistry:
         resolved["is_stock"] = False
         resolved["catalogue_metrics"] = res["metrics"]
         self._custom_catalogues[cid] = resolved
+
+    def _load_kitbash_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .kitbash_schema import STOCK_KITBASH_IDS, evaluate_kitbash_design
+
+        res = evaluate_kitbash_design(doc, content_dir=self.content_dir)
+        resolved = res["resolved"]
+        kid = resolved["kitbash_id"]
+        if kid in STOCK_KITBASH_IDS:
+            raise ValueError(f"cannot_overwrite_stock_kitbash:{kid}")
+        resolved["is_stock"] = False
+        resolved["kitbash_metrics"] = res["metrics"]
+        self._custom_kitbash[kid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -613,6 +640,145 @@ class ContentRegistry:
             }
         return out
 
+    def list_kitbash_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_kitbash.keys()))
+
+    def has_kitbash(self, kitbash_id: str) -> bool:
+        self.refresh_if_changed()
+        kid = str(kitbash_id or "").strip().lower()
+        return kid in self._custom_kitbash
+
+    def get_kitbash(self, kitbash_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        kid = str(kitbash_id or "").strip().lower()
+        if kid in self._custom_kitbash:
+            return copy.deepcopy(self._custom_kitbash[kid])
+        return None
+
+    def list_custom_binary_assets(self, kind: str) -> list[str]:
+        sub = "assets/models" if kind == "glb" else "assets/audio"
+        ext = "*.glb" if kind == "glb" else "*.wav"
+        adir = self.content_dir / sub
+        if not adir.is_dir():
+            return []
+        return sorted(p.name for p in adir.glob(ext) if p.is_file() and not p.is_symlink())
+
+    def kitbash_catalogue(self) -> dict[str, dict[str, Any]]:
+        self.refresh_if_changed()
+        out: dict[str, dict[str, Any]] = {}
+        for kid, doc in self._custom_kitbash.items():
+            met = doc.get("kitbash_metrics") or {}
+            out[kid] = {
+                "kitbash_id": kid,
+                "title": str(doc.get("title") or kid),
+                "description": str(doc.get("description") or ""),
+                "base_visual_model": str(doc.get("base_visual_model") or "corvette_escort"),
+                "custom_glb_file": str(doc.get("custom_glb_file") or ""),
+                "target_hull_id": str(doc.get("target_hull_id") or ""),
+                "module_count": len(doc.get("modules") or ()),
+                "mfd_preset_id": str((doc.get("mfd_layout") or {}).get("preset_id") or "combat_wall"),
+                "pdc_sky_coverage_pct": float(met.get("pdc_sky_coverage_pct", 0.0)),
+                "is_stock": False,
+            }
+        return out
+
+    def save_binary_asset(self, kind: str, filename: str, raw_bytes: bytes) -> dict[str, Any]:
+        """Validate & atomically save a binary .glb or .wav asset under content/assets/{models,audio}/."""
+        from .kitbash_schema import inspect_glb_bytes, inspect_wav_bytes, validate_asset_filename
+
+        k = str(kind or "").strip().lower()
+        if k == "glb":
+            clean_name = validate_asset_filename(filename, "glb")
+            report = inspect_glb_bytes(raw_bytes)
+            sub_dir = self.content_dir / "assets" / "models"
+        elif k == "wav":
+            clean_name = validate_asset_filename(filename, "wav")
+            report = inspect_wav_bytes(raw_bytes)
+            sub_dir = self.content_dir / "assets" / "audio"
+        else:
+            raise ValueError(f"unsupported_binary_asset_kind:{kind}")
+
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        target_path = sub_dir / clean_name
+        tmp_path = sub_dir / f".{clean_name}.tmp"
+        tmp_path.write_bytes(bytes(raw_bytes))
+        tmp_path.replace(target_path)
+        self.reload(force=True)
+        return {
+            "ok": True,
+            "kind": k,
+            "filename": clean_name,
+            "path": str(target_path),
+            "inspection": report,
+            "content_hash": self.content_hash,
+        }
+
+    def apply_kitbash_to_hull(self, kitbash_data: dict[str, Any], target_hull_id: str) -> dict[str, Any]:
+        """Validate a CS-07 kitbash rig and bind its 1:1 sockets, modules, livery, MFD & FX onto a custom CS-01 hull."""
+        from .kitbash_schema import build_compact_hull_kitbash_embed, evaluate_kitbash_design
+
+        hid = validate_identifier(target_hull_id, "target_hull_id")
+        if hid in self._stock_hulls or hid == "lab_ship":
+            raise ValueError(f"cannot_overwrite_stock_hull:{hid}")
+        hull_doc = self.get_hull(hid)
+        if hull_doc is None:
+            raise KeyError(f"unknown_custom_hull:{hid}")
+
+        kb_in = copy.deepcopy(kitbash_data)
+        kb_in["target_hull_id"] = hid
+        ev_kb = evaluate_kitbash_design(kb_in, content_dir=self.content_dir)
+        kb_res = ev_kb["resolved"]
+
+        # Persist the kitbash rig itself first
+        saved_kb = self.save_item("kitbash", kb_res)
+
+        sock = kb_res["sockets"]
+        hp = dict(hull_doc.get("hardpoints") or {})
+        rg_n = int(hp.get("railguns", len(sock["muzzle_offsets_m"]["railgun"])))
+        pd_n = int(hp.get("pd_turrets", len(sock["muzzle_offsets_m"]["pdc"])))
+
+        # Ensure muzzle arrays satisfy shipyard_validator's max(1, count) length while preserving exact authored sockets
+        L, _W, H = sock["dimensions_m"]
+        rail_pts = list(sock["muzzle_offsets_m"]["railgun"])
+        while len(rail_pts) < max(1, rg_n):
+            rail_pts.append([round(L * 0.47, 2), round(len(rail_pts) * 1.4, 2), round(-H * 0.12, 2)])
+        if len(rail_pts) > max(1, rg_n):
+            rail_pts = rail_pts[: max(1, rg_n)]
+
+        pdc_pts = list(sock["muzzle_offsets_m"]["pdc"])
+        while len(pdc_pts) < max(1, pd_n):
+            pdc_pts.append([round(L * 0.18, 2), 0.0, round(H * 0.48, 2)])
+
+        hull_doc["visual_model"] = kb_res["base_visual_model"]
+        hull_doc["kitbash_id"] = kb_res["kitbash_id"]
+        hull_doc["kitbash"] = build_compact_hull_kitbash_embed(kb_res)
+        geom = dict(hull_doc.get("geometry") or {})
+        geom["dimensions_m"] = list(sock["dimensions_m"])
+        geom["bounding_radius_m"] = float(sock["bounding_radius_m"])
+        geom["bridge_class"] = str(sock["bridge_class"])
+        geom["bridge_eye_offset_m"] = list(sock["bridge_eye_offset_m"])
+        geom["dock_collar_offset_m"] = list(sock["dock_collar_offset_m"])
+        geom["drive_bell_offset_m"] = list(sock["drive_bell_offset_m"])
+        geom["tether_hardpoint_m"] = list(sock["tether_hardpoint_m"])
+        geom["muzzle_offsets_m"] = {"railgun": rail_pts, "pdc": pdc_pts}
+        hull_doc["geometry"] = geom
+        # Recompute inertia tensor cleanly if dimensions changed materially
+        hull_doc.pop("inertia_diag_kg_m2", None)
+        hull_doc.pop("shipyard_metrics", None)
+
+        saved_hull = self.save_item("hulls", hull_doc)
+        return {
+            "ok": True,
+            "kitbash_id": saved_kb["item_id"],
+            "hull_id": saved_hull["item_id"],
+            "hull": saved_hull["item"],
+            "kitbash": saved_kb["item"],
+            "kitbash_metrics": ev_kb["metrics"],
+            "hull_metrics": saved_hull["metrics"],
+            "content_hash": self.content_hash,
+        }
+
     def full_catalogue(self) -> dict[str, Any]:
         """Assemble full Shipyard Studio catalogue (stock + custom) for /api/v2/creator/catalogue."""
         self.refresh_if_changed()
@@ -669,6 +835,9 @@ class ContentRegistry:
             "campaigns": self.campaigns_catalogue(),
             "attributes": self.attributes_catalogue(),
             "catalogues": self.catalogues_summary(),
+            "kitbash": self.kitbash_catalogue(),
+            "custom_glb_assets": self.list_custom_binary_assets("glb"),
+            "custom_wav_assets": self.list_custom_binary_assets("wav"),
             "quarantined": list(self._quarantined),
         }
 
@@ -763,6 +932,21 @@ class ContentRegistry:
             metrics = ev["metrics"]
             warnings = ev["warnings"]
             item_id = validated["catalogue_id"]
+        elif cat in ("kitbash", "kitbashes"):
+            from .kitbash_schema import STOCK_KITBASH_IDS, evaluate_kitbash_design
+
+            cat_dir = "kitbash"
+            raw_kid_in = str((data.get("kitbash_id") if isinstance(data, dict) else "") or "").strip().lower()
+            if raw_kid_in in STOCK_KITBASH_IDS:
+                raise ValueError(f"cannot_overwrite_stock_kitbash:{raw_kid_in}")
+            item_id_pre = validate_identifier(raw_kid_in, "kitbash_id")
+            if item_id_pre in STOCK_KITBASH_IDS:
+                raise ValueError(f"cannot_overwrite_stock_kitbash:{item_id_pre}")
+            ev = evaluate_kitbash_design(data, content_dir=self.content_dir)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["kitbash_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -799,17 +983,21 @@ class ContentRegistry:
             "attribute_pack": "attributes", "attribute_packs": "attributes",
             "catalogue": "catalogues", "catalogues": "catalogues",
             "star_system": "catalogues", "star_systems": "catalogues",
+            "kitbash": "kitbash", "kitbashes": "kitbash",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
             raise ValueError(f"unsupported_category:{category}")
         raw_del_id = str(item_id or "").strip().lower()
         from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
+        from .kitbash_schema import STOCK_KITBASH_IDS
         from .star_system_builder import STOCK_CATALOGUE_IDS
         from .story_linter import STOCK_CAMPAIGN_IDS
 
         if cat_dir == "catalogues" and raw_del_id in STOCK_CATALOGUE_IDS:
             raise ValueError(f"cannot_delete_stock_item:catalogues:{raw_del_id}")
+        if cat_dir == "kitbash" and raw_del_id in STOCK_KITBASH_IDS:
+            raise ValueError(f"cannot_delete_stock_item:kitbash:{raw_del_id}")
         clean_id = validate_identifier(item_id, "item_id")
 
         if (
@@ -822,6 +1010,7 @@ class ContentRegistry:
             or (cat_dir == "campaigns" and clean_id in STOCK_CAMPAIGN_IDS)
             or (cat_dir == "attributes" and clean_id in STOCK_ATTRIBUTE_PACK_IDS)
             or (cat_dir == "catalogues" and clean_id in STOCK_CATALOGUE_IDS)
+            or (cat_dir == "kitbash" and clean_id in STOCK_KITBASH_IDS)
         ):
             raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
         target_path = self.content_dir / cat_dir / f"{clean_id}.json"
