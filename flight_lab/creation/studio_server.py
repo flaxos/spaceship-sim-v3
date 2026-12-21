@@ -75,6 +75,7 @@ def dispatch_creator_api(
         cat["playtest_scenarios"] = sorted(set(ALLOWED_PLAYTEST_SCENARIOS) | set(reg.list_custom_scenario_ids()))
         cat["valid_objectives"] = sorted(VALID_OBJECTIVES)
         cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
+        cat["live_director_available"] = True
         return 200, cat
 
     if method == "GET" and path.startswith("/api/v2/creator/story/preset/"):
@@ -514,6 +515,19 @@ class CreatorStudioServer:
         self.registry = ContentRegistry(content_dir)
         self.allow_playtest_launch = bool(allow_playtest_launch) and bind_host in ("127.0.0.1", "::1", "localhost")
         self._server: asyncio.AbstractServer | None = None
+        self._rehearsal_director: Any | None = None
+
+    def _get_rehearsal_director(self) -> Any:
+        if self._rehearsal_director is None:
+            from ..simulation import Simulation
+            from .director import SimulationLiveDirector
+
+            self._rehearsal_director = SimulationLiveDirector(
+                Simulation("encounter_01", seed=42),
+                mode_label="rehearsal_sandbox",
+                allow_scenario_switch=True,
+            )
+        return self._rehearsal_director
 
     async def start(self) -> tuple[str, int]:
         self._server = await asyncio.start_server(self._handle_conn, self.bind_host, self.port)
@@ -578,6 +592,33 @@ class CreatorStudioServer:
             if method == "GET" and path == "/api/v1/theme/tokens.json" and THEME_TOKENS_PATH.exists():
                 await self._send_http(writer, 200, "OK", THEME_TOKENS_PATH.read_bytes())
                 return
+
+            if path.startswith("/api/v2/admin/director/"):
+                from .director import dispatch_director_api
+
+                data_dir: dict[str, Any] = {}
+                if body:
+                    try:
+                        parsed_dir = json.loads(body.decode("utf-8"))
+                        if not isinstance(parsed_dir, dict):
+                            await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"})
+                            return
+                        data_dir = parsed_dir
+                    except Exception:
+                        await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                        return
+                res_dir = dispatch_director_api(
+                    method,
+                    path,
+                    data_dir,
+                    director=self._get_rehearsal_director(),
+                    is_admin=True,
+                    admin_principal_id="local_creator",
+                )
+                if res_dir is not None:
+                    code, payload = res_dir
+                    await self._send_json(writer, code, payload)
+                    return
 
             if path.startswith("/api/v2/creator/"):
                 data: dict[str, Any] = {}

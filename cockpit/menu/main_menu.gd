@@ -800,6 +800,8 @@ func open_creation_suite(dry_run_only: bool = false, suite_tab: String = "") -> 
 			var tok := _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
 			if not tok.is_empty():
 				url += "#token=" + tok.uri_encode()
+			if _pu_is_local_url(pu_base) and not _pu_admin_token.is_empty():
+				url += ("&" if "#" in url else "#") + "admin_token=" + _pu_admin_token.uri_encode()
 			url = _append_suite_fragment(url, suite_tab)
 			if not dry_run_only and DisplayServer.get_name() != "headless":
 				OS.shell_open(url)

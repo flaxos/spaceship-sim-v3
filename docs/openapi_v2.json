@@ -309,6 +309,36 @@
       "post": {
         "summary": "Atomically persist a DAG-certified custom branching campaign into content/campaigns/*.json (Admin-only on PU)"
       }
+    },
+    "/api/v2/admin/director/state": {
+      "get": {
+        "summary": "Admin-only FoW-unfiltered God-View tactical & Sol snapshot of player ships, NPCs, spawned encounters, contracts, bookmarks & director_action audit log"
+      }
+    },
+    "/api/v2/admin/director/spawn": {
+      "post": {
+        "summary": "Admin-only live spawn of A21-dark pirate ambushes, friendly patrols, distress vessels, salvage wrecks, NPC freighters, or docked player ships (stock + CS-01 custom hulls)"
+      }
+    },
+    "/api/v2/admin/director/hail": {
+      "post": {
+        "summary": "Admin-only live radio hail injector (with optional branching choices & c light-time delay) or conserved Sol-Treasury priority freight contract injector"
+      }
+    },
+    "/api/v2/admin/director/fault": {
+      "post": {
+        "summary": "Admin-only physical ship fault & recovery switchboard (thermal spike, reactor Bank B degrade, hull breach, coolant leak, HUD EMP blackout, fuel leak, clear all) and conserved station shortage/resupply drills"
+      }
+    },
+    "/api/v2/admin/director/npc-order": {
+      "post": {
+        "summary": "Admin-only NPC logistics & GM encounter retasking (intercept, hold orbit, toggle transponder Dark/Public, redirect station, despawn) and shared clock/rehearsal controls"
+      }
+    },
+    "/api/v2/admin/director/bookmark": {
+      "post": {
+        "summary": "Admin-only named online SQLite / continuous-checkpoint rollback bookmarks (create, restore, delete, list)"
+      }
     }
   }
 }

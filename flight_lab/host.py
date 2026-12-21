@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import secrets
 import signal
@@ -86,13 +87,16 @@ def main():
         vertex=args.nl_vertex,
     ) if (args.nl_endpoint or args.nl_provider == "antigravity") else None
 
+    director_tok = (os.environ.get("SSV3_DIRECTOR_TOKEN") or secrets.token_urlsafe(24)) if args.web_gateway else None
+
     with ExitStack() as stack:
         trace_f = stack.enter_context(open(args.trace, "w", encoding="utf-8", buffering=1024 * 1024)) if args.trace else None
         stats_f = stack.enter_context(open(args.stats, "w", encoding="utf-8")) if args.stats else None
         server = stack.enter_context(
             FlightServer(sim, args.port, bind_host=args.bind, trace=trace_f, stats=stats_f,
                          wire_version=VERSION_V3 if args.wire_v3 else None,
-                         async_nl_translator=nl_translator)
+                         async_nl_translator=nl_translator,
+                         director_token=director_tok)
         )
         signal.signal(signal.SIGTERM, lambda *_: server.stop())
         signal.signal(signal.SIGINT, lambda *_: server.stop())
@@ -128,7 +132,10 @@ def main():
                 gw_cmd.extend(["--sim-token", token])
             if args.web_admin_token:
                 gw_cmd.extend(["--admin-token", args.web_admin_token])
-            gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1])
+            gw_env = dict(os.environ)
+            if director_tok:
+                gw_env["SSV3_DIRECTOR_TOKEN"] = director_tok
+            gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1], env=gw_env)
             web_hint = f"\n  Web Cockpit: http://{args.web_bind}:{args.web_port}/  (see stderr for initial Pairing PIN)"
         print(
             f"Host ready [{args.scenario}] on {host}:{port} (v={server.version}, ships: {', '.join(fleet)})\n"

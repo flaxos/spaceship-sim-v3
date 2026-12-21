@@ -109,6 +109,7 @@ class PersistentApiGateway:
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
         on_admin_wipe: Callable[..., dict[str, Any]] | None = None,
         on_admin_spawn_ship: Callable[..., dict[str, Any]] | None = None,
+        director_handler: Any | None = None,
         advance_milestone_handler: Callable[..., dict[str, Any]] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
@@ -134,6 +135,7 @@ class PersistentApiGateway:
         self.on_recovery_committed = on_recovery_committed
         self.on_admin_wipe = on_admin_wipe
         self.on_admin_spawn_ship = on_admin_spawn_ship
+        self.director_handler = director_handler
         self.advance_milestone_handler = advance_milestone_handler
         self.before_clock_change = before_clock_change
         self._server: asyncio.AbstractServer | None = None
@@ -170,6 +172,32 @@ class PersistentApiGateway:
                     writer.write(_ws_encode_text({"v": 4, "type": "subscription_revoked", "ship_id": ship_id, "reason": "grant_revoked"}))
                 except Exception:
                     pass
+
+    def rebind_from_world(self, world: Any, *, close_ws_reason: str = "director_rollback") -> None:
+        """Refresh gateway handlers after a live wipe or Live Director SQLite bookmark rollback."""
+        for wsid, sess in list(self._ws_sessions.items()):
+            ws_w = sess["writer"]
+            try:
+                ws_w.write(_ws_close_frame(4000, close_ws_reason))
+                ws_w.close()
+            except Exception:
+                pass
+            self._ws_sessions.pop(wsid, None)
+        self.runtime = world.runtime
+        self.catalogue = world.catalogue
+        self.auth = world.auth
+        self.auth.on_revocation = self._on_auth_revocation
+        self.recovery_mgr = world.recovery
+        self.planner_handler = world.autonomy.request_transfer_plans
+        self.autonomy_handler = world.autonomy
+        self.service_handler = world.services
+        self.comms_handler = world.comms
+        self.logistics_handler = world.logistics
+        self.metrics_handler = world.collect_operational_metrics
+        self.advance_milestone_handler = world.advance_to_milestone
+        self.on_admin_spawn_ship = world.spawn_player_ship
+        if hasattr(world, "director"):
+            self.director_handler = world.director
 
     async def start(self) -> tuple[str, int]:
         self._server = await asyncio.start_server(self._handle_conn, self.bind_host, self.port)
@@ -369,6 +397,7 @@ class PersistentApiGateway:
             "controllable_ships_filter": True,
             "admin_spawn_ship": self.on_admin_spawn_ship is not None,
             "creation_suite": True,
+            "live_director": self.director_handler is not None,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1267,6 +1296,21 @@ class PersistentApiGateway:
                     "ws_disconnected": True,
                 })
                 return
+            if path.startswith("/api/v2/admin/director/"):
+                from ..creation.director import dispatch_director_api
+
+                res_dir = dispatch_director_api(
+                    method,
+                    path,
+                    data,
+                    director=self.director_handler,
+                    is_admin=True,
+                    admin_principal_id=principal.account_id,
+                )
+                if res_dir is not None:
+                    code, payload = res_dir
+                    await self._send_json(writer, code, payload)
+                    return
 
         if path.startswith("/api/v2/creator/"):
             from ..creation.studio_server import dispatch_creator_api

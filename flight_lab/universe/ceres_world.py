@@ -296,6 +296,9 @@ class CeresPersistentWorld:
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
         self._bind_callbacks()
+        from ..creation.director import PersistentLiveDirector
+
+        self.director = PersistentLiveDirector(self)
 
     def _bind_callbacks(self) -> None:
         if not self.store.read_only:
@@ -1821,6 +1824,9 @@ class CeresPersistentWorld:
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
         self._bind_callbacks()
+        if hasattr(self, "director") and self.director is not None:
+            self.director.spawned_entities.clear()
+            self.director.bind_world(self)
         spawned_player_ids = ["hesper_01"]
         if int(player_ships) >= 2:
             if self.auth.get_account("acc_pilot2") is not None:
