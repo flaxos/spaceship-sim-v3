@@ -534,8 +534,10 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         on_recovery_committed=_on_gw_recovery,
         on_admin_wipe=_on_gw_admin_wipe,
         on_admin_spawn_ship=world.spawn_player_ship,
+        director_handler=world.director,
         before_clock_change=lambda: step_serve_world_once(world, gw, max_60hz_steps=600),
     )
+    world.director.on_world_rebound = lambda: gw.rebind_from_world(world) if gw is not None else None
     host, port = await gw.start()
     print(
         f"[PU] Serving {world.runtime.universe_id} on http://{host}:{port} "

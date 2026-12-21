@@ -87,7 +87,9 @@ def main(argv: list[str] | None = None) -> None:
             sim_cmd = [sys.executable, "-m", "flight_lab.server", *forwarded]
             if not args.ready_file:
                 sim_cmd.extend(["--ready-file", str(rf)])
-            sim_proc = subprocess.Popen(sim_cmd, cwd=Path(__file__).resolve().parents[1])
+            sub_env = dict(os.environ)
+            sub_env.setdefault("SSV3_DIRECTOR_TOKEN", secrets.token_urlsafe(24))
+            sim_proc = subprocess.Popen(sim_cmd, cwd=Path(__file__).resolve().parents[1], env=sub_env)
             gw_proc = None
             try:
                 deadline = _time.monotonic() + 8.0
@@ -107,7 +109,7 @@ def main(argv: list[str] | None = None) -> None:
                     gw_cmd.extend(["--sim-token", token])
                 if args.web_admin_token:
                     gw_cmd.extend(["--admin-token", args.web_admin_token])
-                gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1])
+                gw_proc = subprocess.Popen(gw_cmd, cwd=Path(__file__).resolve().parents[1], env=sub_env)
                 sim_proc.wait()
             finally:
                 for p in (gw_proc, sim_proc):

@@ -712,6 +712,7 @@ class ShipApiGateway:
         sim_port: int,
         *,
         sim_token: str | None = None,
+        sim_director_token: str | None = None,
         web_bind: str = DEFAULT_WEB_BIND,
         web_port: int = DEFAULT_WEB_PORT,
         admin_token: str | None = None,
@@ -721,6 +722,7 @@ class ShipApiGateway:
         self.sim_host = sim_host
         self.sim_port = int(sim_port)
         self.sim_token = sim_token
+        self.sim_director_token = sim_director_token if sim_director_token is not None else (os.environ.get("SSV3_DIRECTOR_TOKEN") or None)
         self.web_bind = web_bind
         self.web_port = int(web_port)
         self.registry = TokenRegistry(admin_token=admin_token)
@@ -1507,6 +1509,48 @@ class ShipApiGateway:
                 if pid == token_rec.principal_id and link.connected and link.session
             }
             await self._send_json(writer, 200, payload)
+            return
+
+        if path.startswith("/api/v2/admin/director/"):
+            if "admin" not in token_rec.scopes:
+                await self._send_json(writer, 403, {"ok": False, "error": "admin_required"}, "Forbidden")
+                return
+            data_dir: dict[str, Any] = {}
+            if body:
+                try:
+                    parsed_dir = json.loads(body.decode("utf-8"))
+                    if not isinstance(parsed_dir, dict):
+                        await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"}, "Bad Request")
+                        return
+                    data_dir = parsed_dir
+                except Exception:
+                    await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"}, "Bad Request")
+                    return
+            if not self.sim_director_token:
+                await self._send_json(writer, 501, {"ok": False, "error": "sim_director_token_not_configured"})
+                return
+            root_link = next((lnk for lnk in self.telemetry_links.values() if lnk.connected), None)
+            if root_link is None:
+                await self._send_json(writer, 503, {"ok": False, "error": "sim_offline"})
+                return
+            try:
+                ack, _ = await root_link.send_packet(
+                    "director",
+                    director_token=self.sim_director_token,
+                    method=method,
+                    path=path,
+                    payload=data_dir,
+                    principal_id=token_rec.principal_id,
+                )
+            except Exception as exc:
+                await self._send_json(writer, 503, {"ok": False, "error": f"sim_director_rpc_failed:{exc}"})
+                return
+            if ack.get("status") != "accepted":
+                await self._send_json(writer, 403, {"ok": False, "error": str(ack.get("reason") or "director_denied")}, "Forbidden")
+                return
+            code_dir = int(ack.get("http_status", 200))
+            payload_dir = ack.get("director_payload") if isinstance(ack.get("director_payload"), dict) else {"ok": False}
+            await self._send_json(writer, code_dir, payload_dir)
             return
 
         if path.startswith("/api/v2/creator/"):

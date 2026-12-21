@@ -3185,6 +3185,14 @@ if ($("puShipSelect")) {
   });
 }
 
+if ($("puOpenDirectorBtn")) {
+  $("puOpenDirectorBtn").addEventListener("click", () => {
+    const useAdm = String(adminToken || token || "").trim();
+    const frag = useAdm ? `#admin_token=${encodeURIComponent(useAdm)}&suite=cs04` : "#suite=cs04";
+    window.location.href = `/creator${frag}`;
+  });
+}
+
 window.addEventListener("resize", () => drawCeresMap());
 
 renderCandidates();

@@ -80,14 +80,14 @@ When `--web-gateway` is enabled (loopback `127.0.0.1:8765` by default; pass `--w
 
 ## Persistent Universe & Built-In Creation Suite
 
-Start a local Sol Persistent Universe (`PU-00..PU-20`, `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio & `CS-02` Visual Mission Editor):
+Start a local Sol Persistent Universe (`PU-00..PU-20`, `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, and `CS-04` Boss-Mode Live Director):
 
 ```sh
 make universe          # Quickstart persistent Sol server + /universe web client
 make universe-stop     # Graceful checkpoint & stop
 make universe-spawn    # Spawn additional player ship or upgrade legacy DBs (--ensure-starter-fleet)
 make universe-wipe     # Admin pre-wipe backup & clean reset
-make creator           # Launch standalone Creation Suite (/creator & /creator#suite=cs02)
+make creator           # Launch standalone Creation Suite (/creator & #suite=cs02..cs04)
 ```
 
 See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.

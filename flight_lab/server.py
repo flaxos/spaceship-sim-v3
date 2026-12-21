@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import secrets
 import selectors
 import signal
 import socket
@@ -153,9 +154,12 @@ class Timing:
 
 class FlightServer:
     def __init__(self, flight, port=0, *, bind_host=HOST, trace=None, stats=None,
-                 wire_version=None, async_nl_translator=None, parent_pid: int = 0):
+                 wire_version=None, async_nl_translator=None, parent_pid: int = 0,
+                 director_token: str | None = None):
         self.flight = flight
         self.parent_pid = int(parent_pid or 0)
+        self.director_token = director_token if director_token is not None else (os.environ.get("SSV3_DIRECTOR_TOKEN") or None)
+        self._director = None
         self.version = int(wire_version) if wire_version is not None else getattr(flight, "protocol_version", VERSION)
         if self.version >= VERSION_V3 and getattr(flight, "protocol_version", VERSION) < VERSION_V2:
             raise ValueError("Wire v=3 requires Simulation protocol_version >= 2")
@@ -400,6 +404,73 @@ class FlightServer:
             self._queue(peer, hello)
             self._queue_view(peer, current, replaceable=False)
 
+    def _on_director_sim_replaced(self, new_sim):
+        self.flight = new_sim
+        if self.version >= VERSION_V3:
+            self.static_meta = self._build_static_meta()
+
+    def _get_director(self):
+        from .simulation import Simulation
+
+        if self._director is None and isinstance(self.flight, Simulation):
+            from .creation.director import SimulationLiveDirector
+
+            self._director = SimulationLiveDirector(
+                self.flight,
+                mode_label="standalone_simulation",
+                allow_scenario_switch=False,
+                on_sim_replaced=self._on_director_sim_replaced,
+            )
+        return self._director
+
+    def _handle_director_packet(self, peer, record):
+        seq = record.get("seq", 0)
+        tok_in = str(record.get("director_token") or "")
+        if not self.director_token or not secrets.compare_digest(tok_in, str(self.director_token)):
+            self._queue(peer, {
+                "v": self.version,
+                "type": "ack",
+                "epoch": self.flight.epoch,
+                "session": peer.session,
+                "seq": seq,
+                "request_type": "director",
+                "status": "denied",
+                "reason": "director_admin_token_required",
+            })
+            return
+        from .creation.director import dispatch_director_api
+
+        method = str(record.get("method") or "GET").upper()
+        path = str(record.get("path") or "/api/v2/admin/director/state")
+        payload_in = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        principal_id = str(record.get("principal_id") or "web_admin")
+        res = dispatch_director_api(
+            method,
+            path,
+            payload_in,
+            director=self._get_director(),
+            is_admin=True,
+            admin_principal_id=principal_id,
+        )
+        code, dir_payload = res if res is not None else (404, {"ok": False, "error": "unknown_director_route"})
+        self._queue(peer, {
+            "v": self.version,
+            "type": "ack",
+            "epoch": self.flight.epoch,
+            "session": peer.session,
+            "seq": seq,
+            "request_type": "director",
+            "status": "accepted",
+            "http_status": int(code),
+            "director_payload": dir_payload,
+        })
+        if method != "GET":
+            if self.version >= VERSION_V3:
+                self.static_meta = self._build_static_meta()
+            current = self.flight.snapshot()
+            for p in tuple(self.peers.values()):
+                self._queue_view(p, current, replaceable=False)
+
     def _read(self, peer):
         remaining = SOCKET_IO_BYTES
         try:
@@ -410,6 +481,9 @@ class FlightServer:
                     return
                 remaining -= len(data)
                 for record, raw in peer.input.feed(data):
+                    if isinstance(record, dict) and record.get("type") == "director":
+                        self._handle_director_packet(peer, record)
+                        continue
                     peer.pending_requests += 1
                     if peer.pending_requests > MAX_PENDING_REQUESTS:
                         self._drop(peer)
@@ -561,6 +635,8 @@ class FlightServer:
         return {**current, "session": peer.session, "role": role}
 
     def _step_once(self, now, debt_s, pending, commands, disconnected, wall_expired, backlog, *, force_urgent=False):
+        if self._director is not None and self._director.paused and not commands and not disconnected:
+            return
         started = time.perf_counter() if self.timing is not None else None
         acks, events = self.flight.step(commands, disconnected, wall_expired=wall_expired, backlog=backlog)
         tick = self.flight.tick

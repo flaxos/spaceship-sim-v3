@@ -451,7 +451,7 @@
       <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPYARD <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">CS-04</span></button>
+      <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">CS-05</span></button>
       <button type="button" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">CS-06</span></button>
       <button type="button" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">CS-07</span></button>
@@ -1730,6 +1730,337 @@
         <div id="customCampaignInventoryList" class="inventory-list"></div>
       </aside>
     </main>
+
+    <!-- CS-04 · BOSS-MODE LIVE DIRECTOR (GAME MASTER / LIVE OPS CONSOLE) -->
+    <main id="directorMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: FOW-FREE 2D GOD-VIEW TACTICAL / SOL MAP & 4 GM SWITCHBOARDS -->
+      <section class="panel accent-teal">
+        <div class="panel-head">
+          <h2 class="panel-title">BOSS-MODE LIVE DIRECTOR · OMNISCIENT GOD-VIEW &amp; GM CONTROLS</h2>
+          <span id="dirModePill" class="pill amber">CONNECTING</span>
+        </div>
+
+        <!-- CLOCK / STEP / REHEARSAL SCENARIO TOOLBAR -->
+        <div class="msn-toolbar" role="toolbar" aria-label="Live Director Clock and View Controls">
+          <button id="dirRefreshBtn" type="button" class="btn teal">REFRESH GOD-VIEW</button>
+          <button id="dirAutoPollBtn" type="button" class="btn">AUTO-POLL: OFF</button>
+          <button id="dirScopeBtn" type="button" class="btn amber">VIEW: LOCAL SOI</button>
+          <button id="dirFitBtn" type="button" class="btn">FIT ALL</button>
+          <button id="dirPauseBtn" type="button" class="btn">PAUSE (0x)</button>
+          <button id="dirRate1Btn" type="button" class="btn teal">1x</button>
+          <button id="dirRate4Btn" type="button" class="btn teal">4x</button>
+          <button id="dirRate16Btn" type="button" class="btn amber">16x</button>
+          <button id="dirStep1sBtn" type="button" class="btn teal hidden">STEP +1s</button>
+          <button id="dirStep5sBtn" type="button" class="btn amber hidden">STEP +5s</button>
+        </div>
+
+        <div id="dirRehearsalBar" class="clone-bar hidden">
+          <div class="field">
+            <label for="dirRehearsalScenarioSelect">Rehearsal Sandbox Scenario (Stock or CS-02 Custom)</label>
+            <select id="dirRehearsalScenarioSelect"></select>
+          </div>
+          <button id="dirLoadRehearsalBtn" type="button" class="btn teal">LOAD SCENARIO</button>
+        </div>
+
+        <div class="msn-arena-wrap">
+          <canvas id="directorGodCanvas" width="820" height="400" aria-label="Omniscient Fog-of-War-Free Tactical and Sol God-View Map"></canvas>
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Live Director Sub-Tools">
+          <button type="button" id="dirSubBtnSpawn" class="sub-tab active" data-dirtab="spawn">1. SPAWN &amp; AMBUSH</button>
+          <button type="button" id="dirSubBtnHails" class="sub-tab" data-dirtab="hails">2. HAILS &amp; CONTRACTS</button>
+          <button type="button" id="dirSubBtnFaults" class="sub-tab" data-dirtab="faults">3. FAULT SWITCHBOARD</button>
+          <button type="button" id="dirSubBtnBookmarks" class="sub-tab" data-dirtab="bookmarks">4. NPC ORDERS &amp; BOOKMARKS</button>
+        </div>
+
+        <!-- SUB-PANE 1: LIVE ENTITY & ENCOUNTER SPAWNER -->
+        <div id="dirPaneSpawn">
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirSpawnKind">Encounter / Entity Type</label>
+              <select id="dirSpawnKind">
+                <option value="pirate_ambush">Pirate Ambush (Dark A21 FoW)</option>
+                <option value="patrol_escort">Friendly Patrol Escort</option>
+                <option value="distress_vessel">Distress Mayday Vessel (O2 Leak)</option>
+                <option value="salvage_wreck">Adrift Salvage Wreck</option>
+                <option value="npc_freighter">Logistics NPC Freighter (PU)</option>
+                <option value="player_ship">Controllable Player Ship (Docked)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnId">Optional Custom Entity ID</label>
+              <input id="dirSpawnId" type="text" placeholder="e.g. corsair_ambush_01">
+            </div>
+            <div class="field">
+              <label for="dirSpawnHull">Hull Class (Stock + CS-01 Custom)</label>
+              <select id="dirSpawnHull"></select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnDrive">Propulsion Profile</label>
+              <select id="dirSpawnDrive">
+                <option value="epstein_torch">Epstein Torch</option>
+                <option value="fusion_torch">D-He3 Fusion Torch</option>
+                <option value="ceres_courier_ntr">Dawn NTR</option>
+                <option value="electric_ion">Electric Ion</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnPlacement">Placement Mode</label>
+              <select id="dirSpawnPlacement">
+                <option value="relative_ship">Relative Standoff from Ship</option>
+                <option value="station">At / Near Orbital Station</option>
+                <option value="coordinates">Explicit Map Coordinates (Click Map)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnRefShip">Reference Target Ship</label>
+              <select id="dirSpawnRefShip"></select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnStation">Reference / Dock Station</label>
+              <select id="dirSpawnStation"></select>
+            </div>
+            <div class="field">
+              <label for="dirSpawnDistKm">Standoff Distance (km)</label>
+              <input id="dirSpawnDistKm" type="number" step="0.5" min="0.25" value="35">
+            </div>
+            <div class="field">
+              <label for="dirSpawnBearingDeg">Relative Bearing (deg)</label>
+              <input id="dirSpawnBearingDeg" type="number" step="5" value="0">
+            </div>
+            <div class="field">
+              <label for="dirSpawnClosingMps">Initial Closing Speed (m/s)</label>
+              <input id="dirSpawnClosingMps" type="number" step="5" value="25">
+            </div>
+            <div class="field">
+              <label for="dirSpawnCoordX">Map Coordinate X (m)</label>
+              <input id="dirSpawnCoordX" type="number" step="100" value="750000">
+            </div>
+            <div class="field">
+              <label for="dirSpawnCoordY">Map Coordinate Y (m)</label>
+              <input id="dirSpawnCoordY" type="number" step="100" value="0">
+            </div>
+          </div>
+          <div class="seat-checks" style="margin-top:6px;">
+            <label><input id="dirSpawnTransponder" type="checkbox"> Broadcast Public Transponder (unchecked = Dark under A21 Fog-of-War)</label>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="dirSpawnExecBtn" type="button" class="btn teal">SPAWN LIVE ENTITY / AMBUSH</button>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: DYNAMIC RADIO HAILS & EMERGENCY CONTRACTS -->
+        <div id="dirPaneHails" class="hidden">
+          <div class="section-divider">IN-FLIGHT RADIO HAIL INJECTOR</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirHailSpeaker">Sender / Callsign</label>
+              <input id="dirHailSpeaker" type="text" value="Ceres Traffic Control">
+            </div>
+            <div class="field">
+              <label for="dirHailTargetShip">Recipient Ship</label>
+              <select id="dirHailTargetShip">
+                <option value="ALL_PLAYERS">ALL PLAYER SHIPS</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <label for="dirHailText">Radio Transmission Message</label>
+            <textarea id="dirHailText" rows="2">Unidentified drive plume detected 35 km off your bow. Verify transponder or alter course immediately.</textarea>
+          </div>
+          <div class="form-grid" style="margin-top:8px;">
+            <div class="field">
+              <label for="dirHailChoice1">Optional Branch Choice [1]</label>
+              <input id="dirHailChoice1" type="text" placeholder="e.g. Acknowledge &amp; hold course">
+            </div>
+            <div class="field">
+              <label for="dirHailChoice2">Optional Branch Choice [2]</label>
+              <input id="dirHailChoice2" type="text" placeholder="e.g. Rig for silent running">
+            </div>
+          </div>
+          <div class="seat-checks">
+            <label><input id="dirHailLightDelay" type="checkbox"> Apply Physical c = 299,792 km/s Light-Time Delay (when sender is a station/ship)</label>
+          </div>
+          <div class="btn-row">
+            <button id="dirSendHailBtn" type="button" class="btn teal">TRANSMIT LIVE RADIO HAIL</button>
+          </div>
+
+          <div class="section-divider" style="margin-top:14px;">PRIORITY FREIGHT / EMERGENCY CONTRACT INJECTOR (CONSERVED TREASURY ESCROW)</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirCtrTitle">Contract Title</label>
+              <input id="dirCtrTitle" type="text" value="EMERGENCY: Medical &amp; Ice Relief Run">
+            </div>
+            <div class="field">
+              <label for="dirCtrCommodity">Commodity</label>
+              <select id="dirCtrCommodity">
+                <option value="water_ice_kg">Water Ice (kg)</option>
+                <option value="rations_kg">Crew Rations (kg)</option>
+                <option value="medical_kg">Medical Packs (kg)</option>
+                <option value="o2_kg">Breathable Oxygen (kg)</option>
+                <option value="main_fuel_kg">Reaction Propellant (kg)</option>
+                <option value="repair_units">Repair Modules (units)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dirCtrSource">Origin Station</label>
+              <select id="dirCtrSource"></select>
+            </div>
+            <div class="field">
+              <label for="dirCtrDest">Destination Station</label>
+              <select id="dirCtrDest"></select>
+            </div>
+            <div class="field">
+              <label for="dirCtrQty">Quantity (kg / units)</label>
+              <input id="dirCtrQty" type="number" min="10" step="25" value="300">
+            </div>
+            <div class="field">
+              <label for="dirCtrReward">Gross Reward (Cr)</label>
+              <input id="dirCtrReward" type="number" min="100" step="100" value="1800">
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="dirPostContractBtn" type="button" class="btn amber">POST DIRECTOR CONTRACT</button>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: SHIP & STATION FAULT / ANOMALY SWITCHBOARD -->
+        <div id="dirPaneFaults" class="hidden">
+          <div class="section-divider">SHIP SUBSYSTEM &amp; COMPARTMENT FAULT INJECTOR</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirFaultShip">Target Ship</label>
+              <select id="dirFaultShip"></select>
+            </div>
+            <div class="field">
+              <label for="dirFaultSeverity">Anomaly Severity (0.10 – 1.00)</label>
+              <input id="dirFaultSeverity" type="number" min="0.1" max="1.0" step="0.1" value="0.5">
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;">
+            <button type="button" class="btn amber" data-ship-fault="thermal_spike">THERMAL SPIKE</button>
+            <button type="button" class="btn amber" data-ship-fault="reactor_degrade">REACTOR BANK B FAULT</button>
+            <button type="button" class="btn danger" data-ship-fault="hull_breach">HULL MICRO-BREACH</button>
+            <button type="button" class="btn amber" data-ship-fault="coolant_leak">COOLANT &amp; RADIATOR TRIP</button>
+            <button type="button" class="btn danger" data-ship-fault="hud_emp_blackout">HUD EMP BLACKOUT</button>
+            <button type="button" class="btn amber" data-ship-fault="fuel_leak">FUEL FEEDLINE LEAK</button>
+            <button type="button" id="dirClearFaultsBtn" class="btn teal" data-ship-fault="clear_all_faults">CLEAR / RESTORE ALL SHIP FAULTS</button>
+          </div>
+
+          <div class="section-divider" style="margin-top:14px;">STATION SUPPLY SHORTAGE &amp; RESUPPLY DRILL (CONSERVED BASELINE)</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirFaultStation">Target Station</label>
+              <select id="dirFaultStation"></select>
+            </div>
+            <div class="field">
+              <label for="dirFaultCommodity">Station Commodity</label>
+              <select id="dirFaultCommodity">
+                <option value="main_fuel_kg">Main Reaction Propellant (kg)</option>
+                <option value="water_ice_kg">Refined Water Ice (kg)</option>
+                <option value="rations_kg">Crew Rations (kg)</option>
+                <option value="o2_kg">Breathable Oxygen (kg)</option>
+                <option value="repair_units">Repair Modules (units)</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="dirStationShortageBtn" type="button" class="btn danger">INJECT STATION SHORTAGE</button>
+            <button id="dirStationResupplyBtn" type="button" class="btn teal">RESTORE STATION TARGET STOCK</button>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 4: NPC TASKING & NAMED ROLLBACK BOOKMARKS -->
+        <div id="dirPaneBookmarks" class="hidden">
+          <div class="section-divider">NPC VESSEL &amp; SPAWNED ENCOUNTER TASKING</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirNpcSelect">NPC / Spawned Contact</label>
+              <select id="dirNpcSelect"></select>
+            </div>
+            <div class="field">
+              <label for="dirNpcTask">Tactical / Logistics Order</label>
+              <select id="dirNpcTask">
+                <option value="intercept_ship">Intercept Target Ship</option>
+                <option value="hold_orbit">Hold Circular Orbit / Position</option>
+                <option value="set_transponder">Toggle Transponder (Public / Dark FoW)</option>
+                <option value="redirect_station">Redirect Logistics NPC to Station</option>
+                <option value="despawn">Despawn GM Contact</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dirNpcTargetShip">Intercept Target Ship</label>
+              <select id="dirNpcTargetShip"></select>
+            </div>
+            <div class="field">
+              <label for="dirNpcTargetStation">Redirect Destination Station</label>
+              <select id="dirNpcTargetStation"></select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="dirIssueNpcOrderBtn" type="button" class="btn teal">ISSUE NPC ORDER</button>
+          </div>
+
+          <div class="section-divider" style="margin-top:14px;">NAMED SNAPSHOT BOOKMARKS &amp; 1-CLICK ROLLBACK</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dirBookmarkLabel">Bookmark Label</label>
+              <input id="dirBookmarkLabel" type="text" value="Pre-Ambush Set-Piece">
+            </div>
+            <div class="field">
+              <label>&nbsp;</label>
+              <button id="dirCreateBookmarkBtn" type="button" class="btn teal">CREATE ROLLBACK BOOKMARK</button>
+            </div>
+          </div>
+          <div id="dirBookmarksList" class="inventory-list" style="margin-top:8px;"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: OMNISCIENT FLEET INSPECTOR & AUDIT JOURNAL -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">OMNISCIENT VITALS &amp; DIRECTOR AUDIT JOURNAL</h2>
+          <span class="pill amber">CS-04 · ADMIN</span>
+        </div>
+
+        <div id="dirCertBanner" class="cert-banner">AUTHENTICATING LIVE DIRECTOR SESSION...</div>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">SESSION MODE</div>
+            <div id="dirMetricMode" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">SIM CLOCK / RATE</div>
+            <div id="dirMetricClock" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">PLAYER FLEET</div>
+            <div id="dirMetricPlayers" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">NPC LOGISTICS</div>
+            <div id="dirMetricNpcs" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">GM CONTACTS / SPAWNS</div>
+            <div id="dirMetricSpawns" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">LEDGER CONSERVATION</div>
+            <div id="dirMetricLedger" class="metric-val ok">--</div>
+          </div>
+        </div>
+
+        <div id="dirStatusToast" class="status-toast" aria-live="polite">Ready — inspect FoW-free fleet state, spawn dark ambushes, inject hails/faults, or save a rollback bookmark.</div>
+
+        <div class="section-divider">OMNISCIENT PLAYER &amp; GM CONTACT VITALS (CLICK TO SELECT)</div>
+        <div id="dirFleetVitalsList" class="inventory-list"></div>
+
+        <div class="section-divider">DIRECTOR AUDIT JOURNAL (`director_action` EVENTS)</div>
+        <div id="dirAuditLogList" class="inventory-list"></div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -1743,5 +2074,6 @@
   <script type="module" src="/js/pages/creator_shipyard.js"></script>
   <script type="module" src="/js/pages/creator_mission.js"></script>
   <script type="module" src="/js/pages/creator_story.js"></script>
+  <script type="module" src="/js/pages/creator_director.js"></script>
 </body>
 </html>
