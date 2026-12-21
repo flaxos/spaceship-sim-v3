@@ -270,6 +270,9 @@ async function loadCatalogue() {
   if (window.__ssv3AttributeStudio && typeof window.__ssv3AttributeStudio.onCatalogueUpdated === "function") {
     window.__ssv3AttributeStudio.onCatalogueUpdated(catalogue);
   }
+  if (window.__ssv3StarSystemStudio && typeof window.__ssv3StarSystemStudio.onCatalogueUpdated === "function") {
+    window.__ssv3StarSystemStudio.onCatalogueUpdated(catalogue);
+  }
   return true;
 }
 
@@ -818,6 +821,7 @@ function wireEvents() {
         $("storyMain")?.classList.add("hidden");
         $("directorMain")?.classList.add("hidden");
         $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
         $("shipyardMain").classList.remove("hidden");
       } else if (key === "cs02") {
         $("roadmapPreviewPanel").classList.add("hidden");
@@ -825,6 +829,7 @@ function wireEvents() {
         $("storyMain")?.classList.add("hidden");
         $("directorMain")?.classList.add("hidden");
         $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
         $("missionMain")?.classList.remove("hidden");
         if (window.__ssv3MissionEditor && typeof window.__ssv3MissionEditor.onActivated === "function") {
           window.__ssv3MissionEditor.onActivated();
@@ -835,6 +840,7 @@ function wireEvents() {
         $("missionMain")?.classList.add("hidden");
         $("directorMain")?.classList.add("hidden");
         $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
         $("storyMain")?.classList.remove("hidden");
         if (window.__ssv3StoryEditor && typeof window.__ssv3StoryEditor.onActivated === "function") {
           window.__ssv3StoryEditor.onActivated();
@@ -845,6 +851,7 @@ function wireEvents() {
         $("missionMain")?.classList.add("hidden");
         $("storyMain")?.classList.add("hidden");
         $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
         $("directorMain")?.classList.remove("hidden");
         if (window.__ssv3LiveDirector && typeof window.__ssv3LiveDirector.onActivated === "function") {
           window.__ssv3LiveDirector.onActivated();
@@ -855,9 +862,21 @@ function wireEvents() {
         $("missionMain")?.classList.add("hidden");
         $("storyMain")?.classList.add("hidden");
         $("directorMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
         $("attributesMain")?.classList.remove("hidden");
         if (window.__ssv3AttributeStudio && typeof window.__ssv3AttributeStudio.onActivated === "function") {
           window.__ssv3AttributeStudio.onActivated();
+        }
+      } else if (key === "cs06") {
+        $("roadmapPreviewPanel").classList.add("hidden");
+        $("shipyardMain").classList.add("hidden");
+        $("missionMain")?.classList.add("hidden");
+        $("storyMain")?.classList.add("hidden");
+        $("directorMain")?.classList.add("hidden");
+        $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.remove("hidden");
+        if (window.__ssv3StarSystemStudio && typeof window.__ssv3StarSystemStudio.onActivated === "function") {
+          window.__ssv3StarSystemStudio.onActivated();
         }
       } else {
         const info = ROADMAP_MODULES[key];
@@ -869,6 +888,7 @@ function wireEvents() {
         $("storyMain")?.classList.add("hidden");
         $("directorMain")?.classList.add("hidden");
         $("attributesMain")?.classList.add("hidden");
+        $("starSystemMain")?.classList.add("hidden");
       }
     });
   });

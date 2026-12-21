@@ -263,6 +263,27 @@ function setStatusMsg(msg, isError = false) {
   el.style.color = isError ? "#ff8066" : "#62f5a8";
 }
 
+let customWipeCataloguesLoaded = false;
+
+async function syncCustomWipeCatalogues() {
+  const sel = $("puWipeCatSelect");
+  if (!sel || customWipeCataloguesLoaded) return;
+  customWipeCataloguesLoaded = true;
+  try {
+    const res = await api("/api/v2/creator/catalogue", { useAdmin: true });
+    if (res.status !== 200 || !res.data?.catalogues) return;
+    const existing = new Set(Array.from(sel.options).map((o) => o.value));
+    for (const [cid, info] of Object.entries(res.data.catalogues)) {
+      if (info?.is_stock || existing.has(cid)) continue;
+      const opt = document.createElement("option");
+      opt.value = cid;
+      opt.textContent = `[CUSTOM] ${info.title || cid} (${info.station_count ?? 0} stn)`;
+      sel.appendChild(opt);
+      existing.add(cid);
+    }
+  } catch (_e) {}
+}
+
 function refreshAdminCapPill() {
   const pill = $("puAdminCapPill");
   if (!pill) return;
@@ -275,8 +296,17 @@ function refreshAdminCapPill() {
   if (wipeBox) {
     const isAdminSession = latestUniverse?.principal?.role === "ADMIN";
     wipeBox.hidden = !isAdminSession;
-    if (isAdminSession && $("puWipeCatSelect") && catalogueVersion) {
-      $("puWipeCatSelect").value = catalogueVersion.includes("sol") ? "sol" : "ceres";
+    if (isAdminSession && $("puWipeCatSelect")) {
+      syncCustomWipeCatalogues();
+      if (catalogueVersion) {
+        const sel = $("puWipeCatSelect");
+        const hasExact = Array.from(sel.options).some((o) => o.value === catalogueVersion);
+        if (hasExact) {
+          sel.value = catalogueVersion;
+        } else {
+          sel.value = catalogueVersion.includes("sol") && !catalogueVersion.includes("ceres") ? "sol" : "ceres";
+        }
+      }
     }
   }
 }

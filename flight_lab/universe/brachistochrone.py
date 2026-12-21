@@ -315,7 +315,7 @@ def _simulate_brachistochrone_trajectory(
                 if (b_d is not None and st.elements is not None)
                 else 1e9
             )
-            if lead_s > 0.20 * t_orb_st and st.parent_body_id != "sol" and b_d is not None:
+            if lead_s > 0.20 * t_orb_st and st.parent_body_id != catalogue.root_body_id and b_d is not None:
                 sv_ship_d = catalogue.frames.transform(
                     StateVector(frame_label, t_cur_ns, r_ship_f, v_ship_f),
                     f"BCI:{st.parent_body_id}",
@@ -392,7 +392,7 @@ def _simulate_brachistochrone_trajectory(
         t_brk = max(10.0, (t_s_brake_end_ns - t_s_flip_end_ns) / float(NS_PER_SECOND))
         denom = max(1.0, 0.5 * t1_rem + t_cf + 0.5 * t_brk)
         dr_total = sub(r_t, r_cur)
-        t_g_eff = min(t1_rem + t_cf + t_brk, 900.0 if lca_body != "sol" else 14.0 * 86_400.0)
+        t_g_eff = min(t1_rem + t_cf + t_brk, 900.0 if lca_body != catalogue.root_body_id else 14.0 * 86_400.0)
         rs_m = max(1.0, norm(r_cur))
         rt_m = max(1.0, norm(r_t))
         a_g_s = scale(r_cur, -mu_lca / (rs_m ** 3))
@@ -412,7 +412,7 @@ def _simulate_brachistochrone_trajectory(
         a_req = dv_need_mag / max(1.0, t1_rem)
         u_dir = normalize(dv_need, fallback=u_acc_fallback)
         # Local limb clearance guard on low-orbit departure
-        if src_body != "sol":
+        if src_body != catalogue.root_body_id:
             sv_src = catalogue.frames.transform(StateVector(frame_label, t_cur, r_cur, v_cur), f"BCI:{src_body}")
             b_src = catalogue.bodies[src_body]
             if norm(sv_src.position_m) < b_src.radius_m * 1.32:
@@ -569,7 +569,7 @@ def _simulate_brachistochrone_trajectory(
             a_cmd = sub(sub(scale(zem, 6.0 / (t_go * t_go)), scale(zev, 2.0 / t_go)), a_g_avg)
         else:
             r_tgt_eff, v_tgt_eff = r_t, v_t
-            if in_dst and dst_body != "sol" and dist > 2_000.0:
+            if in_dst and dst_body != catalogue.root_body_id and dist > 2_000.0:
                 d_ch = sub(r_t, sv_s.position_m)
                 d_ch2 = dot(d_ch, d_ch)
                 if d_ch2 > 1.0:
@@ -740,8 +740,9 @@ def plan_brachistochrone_candidates(
         return {"ok": False, "reason": "NO_FEASIBLE_ROUTE", "detail": "departure_in_past"}
     t_ign_ns = t_dep_ns + int(round(PRE_BURN_ALIGN_S * NS_PER_SECOND))
 
+    root_star = catalogue.root_body_id
     lca_body = lowest_common_body_ancestor(catalogue, src_body, dst_body)
-    transfer_frame = SOL_ICRF if lca_body == "sol" else f"BCI:{lca_body}"
+    transfer_frame = SOL_ICRF if lca_body == root_star else f"BCI:{lca_body}"
     dst_body_spec = catalogue.bodies[dst_body]
     staging_orbit_r = (
         st_dest.elements.a_m
@@ -927,7 +928,7 @@ def plan_brachistochrone_candidates(
             target_frame=transfer_frame,
             epoch_ns=t_ign_ns,
             staging_orbit_r_m=staging_orbit_r,
-            approach_dir_hint=sub(r0_f, dst_sol0 if lca_body == "sol" else ZERO),
+            approach_dir_hint=sub(r0_f, dst_sol0 if lca_body == root_star else ZERO),
         )
         d_init = max(100.0, norm(sub(r_t0, r0_f)))
 

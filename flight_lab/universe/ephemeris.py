@@ -344,34 +344,36 @@ class CelestialCatalogue:
         self.frames = self._build_frame_resolver()
 
     def _root_planet(self, bid: str) -> str:
+        root_star = getattr(self, "root_body_id", "sol")
         cur = str(bid)
         while cur in self.bodies:
             pid = self.bodies[cur].parent_id
             if pid is None:
                 return cur
-            if pid == "sol":
+            if pid == root_star:
                 return cur
             cur = pid
         return cur
 
     def _build_perturber_map(self) -> dict[str, tuple[tuple[str, float], ...]]:
-        """Precompute relevant N-body perturbers per primary (includes Sun, all direct Sol bodies, & same-system moons)."""
+        """Precompute relevant N-body perturbers per primary (includes root star, all direct star bodies, & same-system moons)."""
+        root_star = getattr(self, "root_body_id", "sol")
         out: dict[str, tuple[tuple[str, float], ...]] = {}
         sol_specs = tuple(
             (b.body_id, float(b.gm_m3_s2))
             for b in self.bodies.values()
-            if b.parent_id in (None, "sol") or b.body_id in ("luna", "charon")
+            if b.parent_id in (None, root_star) or b.body_id in ("luna", "charon")
         )
-        out["sol"] = sol_specs
+        out[root_star] = sol_specs
         for prim_id in self.bodies.keys():
-            if prim_id == "sol":
+            if prim_id == root_star:
                 continue
             prim_root = self._root_planet(prim_id)
             plist: list[tuple[str, float]] = []
             for bid, b in self.bodies.items():
                 if bid == prim_id:
                     continue
-                if b.parent_id is None or b.parent_id == "sol" or self._root_planet(bid) == prim_root:
+                if b.parent_id is None or b.parent_id == root_star or self._root_planet(bid) == prim_root:
                     plist.append((bid, float(b.gm_m3_s2)))
             out[prim_id] = tuple(plist)
         return out
@@ -449,6 +451,7 @@ class CelestialCatalogue:
         if len(roots) != 1:
             raise ValueError(f"catalogue_requires_single_root:{roots}")
         root_id = roots[0]
+        self.root_body_id: str = str(root_id)
         for bid, b in self.bodies.items():
             if b.reference_frame:
                 rf = str(b.reference_frame)
@@ -515,7 +518,7 @@ class CelestialCatalogue:
         while cur is not None:
             if cur.region_id:
                 return str(cur.region_id)
-            if cur.parent_id is None or cur.parent_id == "sol":
+            if cur.parent_id is None or cur.parent_id == getattr(self, "root_body_id", "sol"):
                 return str(cur.body_id)
             cur = self.bodies.get(cur.parent_id)
         return str(body_id)
@@ -1659,10 +1662,17 @@ def build_catalogue_params(
     validity_years: int = 100,
     extra_bodies: list[BodySpec | dict[str, Any]] | None = None,
     extra_stations: list[StationSpec | dict[str, Any]] | None = None,
+    custom_manifest: dict[str, Any] | None = None,
+    content_dir: str | Any | None = None,
 ) -> dict[str, Any]:
-    """Build deterministic config payload for pinning a versioned catalogue into DB config."""
+    """Build deterministic config payload for pinning a versioned or custom catalogue into DB config."""
+    ver = str(version).strip()
+    if ver.lower() == "sol":
+        ver = CATALOGUE_VERSION_SOL
+    elif ver.lower() == "ceres":
+        ver = CATALOGUE_VERSION_CERES
     out: dict[str, Any] = {
-        "version": str(version),
+        "version": ver,
         "high_depot_phase_deg": float(high_depot_phase_deg),
         "validity_years": int(validity_years),
     }
@@ -1670,6 +1680,16 @@ def build_catalogue_params(
         out["extra_bodies"] = [b.to_dict() if isinstance(b, BodySpec) else dict(b) for b in extra_bodies]
     if extra_stations:
         out["extra_stations"] = [s.to_dict() if isinstance(s, StationSpec) else dict(s) for s in extra_stations]
+    if custom_manifest is not None:
+        out["custom_manifest"] = json.loads(json.dumps(custom_manifest))
+    elif ver not in (CATALOGUE_VERSION_CERES, CATALOGUE_VERSION_SOL):
+        from ..creation.registry import ContentRegistry, get_content_registry
+
+        reg = ContentRegistry(content_dir) if content_dir is not None else get_content_registry()
+        doc = reg.get_catalogue_manifest(ver)
+        if doc is None:
+            raise ValueError(f"unknown_catalogue_version:{ver}")
+        out["custom_manifest"] = doc
     return out
 
 
@@ -1702,4 +1722,15 @@ def resolve_catalogue_from_config(config: dict[str, Any] | None) -> CelestialCat
             extra_bodies=extra_b,
             extra_stations=extra_s,
         )
+    custom_doc = cat_params.get("custom_manifest")
+    if isinstance(custom_doc, dict):
+        from ..creation.star_system_builder import build_celestial_catalogue_from_manifest
+
+        return build_celestial_catalogue_from_manifest(custom_doc)
+    from ..creation.registry import get_content_registry
+    from ..creation.star_system_builder import build_celestial_catalogue_from_manifest
+
+    loaded = get_content_registry().get_catalogue_manifest(version)
+    if loaded is not None:
+        return build_celestial_catalogue_from_manifest(loaded)
     raise ValueError(f"unknown_catalogue_version:{version}")

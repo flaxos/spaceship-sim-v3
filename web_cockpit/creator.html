@@ -690,6 +690,57 @@
       align-items: center;
       gap: 4px;
     }
+    /* CS-06 Star System & Celestial Catalogue Builder */
+    #starSystemMain {
+      color-scheme: dark;
+      accent-color: var(--accent-teal);
+    }
+    #starSystemMain .sub-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      padding-block-end: 4px;
+    }
+    #starSystemMain .sub-tab {
+      flex: none;
+      position: relative;
+      scroll-snap-align: start;
+    }
+    #starSystemMain .sub-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent-amber);
+    }
+    .star-orbit-wrap {
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      padding: 6px;
+      margin-block-end: 12px;
+      max-inline-size: 100%;
+      overflow: hidden;
+    }
+    .star-orbit-wrap canvas {
+      display: block;
+      inline-size: 100%;
+      max-inline-size: 100%;
+      block-size: auto;
+      cursor: grab;
+      touch-action: none;
+    }
+    .star-deploy-pre {
+      margin: 0;
+      padding: 10px;
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      border-left: 3px solid var(--accent-teal);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-green);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-inline-size: 100%;
+    }
   </style>
 </head>
 <body>
@@ -714,7 +765,7 @@
       <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">CS-06</span></button>
+      <button type="button" id="suiteTabCs06" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">CS-07</span></button>
       <button type="button" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">CS-08</span></button>
     </nav>
@@ -2651,6 +2702,373 @@
         </div>
       </aside>
     </main>
+
+    <!-- CS-06: STAR SYSTEM & CELESTIAL CATALOGUE BUILDER -->
+    <main id="starSystemMain" class="shipyard-layout hidden">
+      <section class="panel accent-teal">
+        <div class="clone-bar">
+          <div class="field">
+            <label for="starCatSelect">Saved Overlay or Stock Catalogue</label>
+            <select id="starCatSelect"></select>
+          </div>
+          <button id="starLoadCatBtn" type="button" class="btn teal">LOAD / CLONE SYSTEM</button>
+        </div>
+
+        <div class="msn-toolbar" aria-label="Star System Presets">
+          <button type="button" class="btn teal" data-star-preset="tau_ceti_frontier">PRESET: TAU CETI FRONTIER</button>
+          <button type="button" class="btn" data-star-preset="helios_archipelago">PRESET: HELIOS ARCHIPELAGO</button>
+          <button type="button" class="btn" data-star-preset="jovian_moons_sandbox">PRESET: JOVIAN MOONS</button>
+          <button type="button" class="btn" data-star-preset="ceres_sector">PRESET: CERES SECTOR</button>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="field">
+            <label for="starCatId">Catalogue ID (`a-z0-9_`)</label>
+            <input id="starCatId" type="text" value="custom_tau_ceti_01">
+          </div>
+          <div class="field">
+            <label for="starCatTitle">Star System Title</label>
+            <input id="starCatTitle" type="text" value="Tau Ceti Frontier Sector">
+          </div>
+          <div class="field">
+            <label for="starStarterStation">Starter Dock Station</label>
+            <select id="starStarterStation"></select>
+          </div>
+          <div class="field">
+            <label for="starCatDesc">Sector Summary</label>
+            <input id="starCatDesc" type="text" value="Custom multi-planet &amp; moon Keplerian star system.">
+          </div>
+        </div>
+
+        <div class="section-divider">2D KEPLERIAN ORBIT &amp; HILL-SPHERE SANDBOX</div>
+        <div class="clone-bar" style="margin-bottom:8px;">
+          <div class="field">
+            <label for="starCanvasFocusSelect">Focus Gravity Well / SOI</label>
+            <select id="starCanvasFocusSelect"></select>
+          </div>
+          <button id="starZoomInBtn" type="button" class="btn">ZOOM +</button>
+          <button id="starZoomOutBtn" type="button" class="btn">ZOOM −</button>
+          <button id="starZoomResetBtn" type="button" class="btn teal">RESET SOI</button>
+        </div>
+        <div id="starOrbitCanvasWrap" class="star-orbit-wrap">
+          <canvas id="starOrbitCanvas" width="680" height="400" role="img" aria-label="2D Keplerian orbit and Hill-sphere sandbox"></canvas>
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Star System Authoring Workspaces">
+          <button type="button" class="sub-tab active" role="tab" aria-selected="true" data-star-tab="bodies">1. CELESTIAL BODIES</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-star-tab="stations">2. STATIONS &amp; BERTHS</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-star-tab="matrix">3. Δv &amp; TRANSFER MATRIX</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-star-tab="deploy">4. DEPLOY TO PU</button>
+        </div>
+
+        <!-- SUB-PANE 1: CELESTIAL BODIES -->
+        <div id="starPaneBodies">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="starBodySelect">Selected Celestial Body</label>
+              <select id="starBodySelect"></select>
+            </div>
+            <button id="starAddBodyBtn" type="button" class="btn teal">+ ADD PLANET / MOON</button>
+            <button id="starDelBodyBtn" type="button" class="btn danger">DELETE BODY</button>
+          </div>
+
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="starBodyId">Body ID (`a-z0-9_`)</label>
+              <input id="starBodyId" type="text" value="eden">
+            </div>
+            <div class="field">
+              <label for="starBodyName">Display Name</label>
+              <input id="starBodyName" type="text" value="Tau Ceti e (Eden)">
+            </div>
+            <div class="field">
+              <label for="starBodyKind">Body Class</label>
+              <select id="starBodyKind">
+                <option value="STAR">STAR</option>
+                <option value="PLANET">PLANET</option>
+                <option value="DWARF_PLANET">DWARF_PLANET</option>
+                <option value="MOON">MOON</option>
+                <option value="ASTEROID">ASTEROID</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="starBodyParent">Parent Body</label>
+              <select id="starBodyParent"></select>
+            </div>
+            <div class="field">
+              <label for="starBodyRegion">Economy Region ID</label>
+              <input id="starBodyRegion" type="text" value="eden">
+            </div>
+            <div class="field">
+              <label for="starBodyPhysPreset">Physical Mass/Radius Template</label>
+              <select id="starBodyPhysPreset">
+                <option value="">(Keep Custom GM &amp; Radius)</option>
+                <option value="g_type_star">G-Type Star (1.0 M☉)</option>
+                <option value="k_dwarf_star">K-Dwarf Star (0.78 M☉)</option>
+                <option value="terrestrial">Terrestrial Planet (1.0 M⊕)</option>
+                <option value="super_earth">Super-Earth (1.5 M⊕)</option>
+                <option value="gas_giant">Gas Giant (Jupiter)</option>
+                <option value="dwarf_planet">Dwarf Planet (Ceres)</option>
+                <option value="large_moon">Rocky Moon (Luna)</option>
+                <option value="ice_moon">Ice Moon (Europa)</option>
+                <option value="asteroid">Belt Asteroid (Vesta)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="starBodyGm">GM (m³/s²)</label>
+              <input id="starBodyGm" type="number" step="any" min="1" value="3.986e14">
+            </div>
+            <div class="field">
+              <label for="starBodyRadius">Equatorial Radius (m)</label>
+              <input id="starBodyRadius" type="number" step="1000" min="500" value="6378137">
+            </div>
+          </div>
+
+          <div id="starBodyElementsBox">
+            <div class="section-divider">KEPLERIAN ORBITAL ELEMENTS (`r_p &gt; 1.05 R_parent` · `r_a &lt; 0.45 R_Hill`)</div>
+            <div class="form-grid" style="margin-bottom:10px;">
+              <div class="field">
+                <label for="starBodyA">Semi-Major Axis `a` (m)</label>
+                <input id="starBodyA" type="number" step="10000" min="1000" value="82000000000">
+              </div>
+              <div class="field">
+                <label for="starBodyE">Eccentricity `e` [0–0.92]</label>
+                <input id="starBodyE" type="number" step="0.001" min="0" max="0.92" value="0.015">
+              </div>
+              <div class="field">
+                <label for="starBodyI">Inclination `i` (deg)</label>
+                <input id="starBodyI" type="number" step="0.1" min="0" max="180" value="0.5">
+              </div>
+              <div class="field">
+                <label for="starBodyRaan">RAAN `Ω` (deg)</label>
+                <input id="starBodyRaan" type="number" step="1" min="0" max="360" value="0">
+              </div>
+              <div class="field">
+                <label for="starBodyArgp">Arg. Periapsis `ω` (deg)</label>
+                <input id="starBodyArgp" type="number" step="1" min="0" max="360" value="0">
+              </div>
+              <div class="field">
+                <label for="starBodyM0">Mean Anomaly `M0` (deg)</label>
+                <input id="starBodyM0" type="number" step="1" min="0" max="360" value="0">
+              </div>
+            </div>
+            <div class="slider-grid">
+              <div class="slider-card">
+                <div class="slider-head">
+                  <label for="starBodyERange">Eccentricity `e` Slider</label>
+                </div>
+                <input id="starBodyERange" class="expanse-range" type="range" min="0" max="0.85" step="0.005" value="0.015">
+              </div>
+              <div class="slider-card">
+                <div class="slider-head">
+                  <label for="starBodyM0Range">Orbital Phase `M0` (0°–360°)</label>
+                </div>
+                <input id="starBodyM0Range" class="expanse-range" type="range" min="0" max="360" step="1" value="0">
+              </div>
+            </div>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="starBodiesTableCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Parent';--col-3:'Orbit / Radius';--col-4:'Hill Stability';--col-5:'SOI';">
+              <caption id="starBodiesTableCap">SYSTEM HIERARCHY &amp; HILL-SPHERE STABILITY SUMMARY</caption>
+              <thead>
+                <tr>
+                  <th scope="col">BODY</th>
+                  <th scope="col">PARENT</th>
+                  <th scope="col">ORBIT `a` / RADIUS</th>
+                  <th scope="col">HILL / SOI</th>
+                  <th scope="col">VIEW</th>
+                </tr>
+              </thead>
+              <tbody id="starBodiesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: STATIONS & DOCKING BERTH COLLARS -->
+        <div id="starPaneStations" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="starStationSelect">Selected Orbital Station</label>
+              <select id="starStationSelect"></select>
+            </div>
+            <button id="starAddStationBtn" type="button" class="btn teal">+ ADD STATION</button>
+            <button id="starDelStationBtn" type="button" class="btn danger">DELETE STATION</button>
+          </div>
+
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="starStationId">Station ID (`a-z0-9_`)</label>
+              <input id="starStationId" type="text" value="eden_low_gateway">
+            </div>
+            <div class="field">
+              <label for="starStationName">Station Display Name</label>
+              <input id="starStationName" type="text" value="Eden Low Gateway">
+            </div>
+            <div class="field">
+              <label for="starStationParent">Host Parent Body</label>
+              <select id="starStationParent"></select>
+            </div>
+            <div class="field">
+              <label for="starStationRegion">Supply Region ID</label>
+              <input id="starStationRegion" type="text" value="eden">
+            </div>
+            <div class="field">
+              <label for="starStationArchetype">Economy Archetype</label>
+              <select id="starStationArchetype">
+                <option value="COMMERCIAL_HUB">COMMERCIAL_HUB (Electrolysis Fuel/O2)</option>
+                <option value="LOGISTICS_DEPOT">LOGISTICS_DEPOT (Fuel/RCS Reprocess)</option>
+                <option value="WATER_HARVESTER">WATER_HARVESTER (Ice/Fuel/O2)</option>
+                <option value="FUEL_HARVESTER">FUEL_HARVESTER (He-3/Fuel Skimmer)</option>
+                <option value="VOLATILE_PRODUCER">VOLATILE_PRODUCER (Cryo Ice/Fuel)</option>
+                <option value="INDUSTRIAL_HUB">INDUSTRIAL_HUB (Synth Volatiles/Fuel)</option>
+                <option value="SHIPYARD">SHIPYARD (Machine Parts/Repairs)</option>
+                <option value="SALVAGE_YARD">SALVAGE_YARD (Repairs/Refined Ore)</option>
+                <option value="REFINERY">REFINERY (Ore/Parts Smelter)</option>
+                <option value="PASSENGER_HUB">PASSENGER_HUB (Rations/Medical/O2)</option>
+                <option value="MEDICAL_EXPORT_HUB">MEDICAL_EXPORT_HUB (Biolab Medical)</option>
+                <option value="CIVIL_MILITARY_HUB">CIVIL_MILITARY_HUB (Garrison Hub)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="starStationFaction">Controlling Faction</label>
+              <input id="starStationFaction" type="text" value="TYCHO_UNION">
+            </div>
+          </div>
+
+          <div class="section-divider">STATION ORBITAL ELEMENTS &amp; QUICK ALTITUDE SNAP</div>
+          <div class="msn-toolbar">
+            <button id="starSnapLowOrbitBtn" type="button" class="btn teal">SNAP LOW ORBIT (1.48× R)</button>
+            <button id="starSnapHighOrbitBtn" type="button" class="btn">SNAP HIGH DEPOT (3.0× R)</button>
+          </div>
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="starStationA">Semi-Major Axis `a` (m)</label>
+              <input id="starStationA" type="number" step="1000" min="1000" value="9500000">
+            </div>
+            <div class="field">
+              <label for="starStationE">Eccentricity `e`</label>
+              <input id="starStationE" type="number" step="0.0005" min="0" max="0.5" value="0.001">
+            </div>
+            <div class="field">
+              <label for="starStationI">Inclination `i` (deg)</label>
+              <input id="starStationI" type="number" step="0.1" min="0" max="180" value="0.5">
+            </div>
+            <div class="field">
+              <label for="starStationRaan">RAAN `Ω` (deg)</label>
+              <input id="starStationRaan" type="number" step="1" min="0" max="360" value="0">
+            </div>
+            <div class="field">
+              <label for="starStationArgp">Arg. Periapsis `ω` (deg)</label>
+              <input id="starStationArgp" type="number" step="1" min="0" max="360" value="0">
+            </div>
+            <div class="field">
+              <label for="starStationM0">Mean Anomaly `M0` (deg)</label>
+              <input id="starStationM0" type="number" step="1" min="0" max="360" value="0">
+            </div>
+          </div>
+
+          <div class="section-divider">DOCKING BERTH COLLARS (`sep &gt;= max(35 m, r1 + r2)`)</div>
+          <div class="msn-toolbar">
+            <button id="starAddBerthBtn" type="button" class="btn teal">+ ADD BERTH COLLAR</button>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="starBerthsCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Offset XYZ (m)';--col-3:'Capture (m)';--col-4:'Max Speed';--col-5:'Action';">
+              <caption id="starBerthsCap">STATION PORT &amp; COLLAR GEOMETRY</caption>
+              <thead>
+                <tr>
+                  <th scope="col">BERTH ID</th>
+                  <th scope="col">OFFSET X / Y / Z (m)</th>
+                  <th scope="col">CAP RAD (m)</th>
+                  <th scope="col">MAX V (m/s)</th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="starBerthsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: Δv & TRANSFER REACHABILITY MATRIX -->
+        <div id="starPaneMatrix" class="hidden">
+          <div tabindex="0" role="region" aria-labelledby="starTransferCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Regime';--col-3:'Dawn NTR (900s)';--col-4:'Epstein Torch (110ks)';">
+              <caption id="starTransferCap">STATION-TO-STATION Δv, FLIGHT TIME &amp; REFUEL REACHABILITY</caption>
+              <thead>
+                <tr>
+                  <th scope="col">ROUTE (ORIGIN → DEST)</th>
+                  <th scope="col">REGIME</th>
+                  <th scope="col">DAWN NTR (`Isp` 900s)</th>
+                  <th scope="col">EPSTEIN TORCH (`Isp` 110ks)</th>
+                </tr>
+              </thead>
+              <tbody id="starTransferTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 4: DEPLOY TO PERSISTENT UNIVERSE -->
+        <div id="starPaneDeploy" class="hidden">
+          <div class="msn-brief-card" style="margin-bottom:10px;">
+            <strong>Persistent Universe Deployment (`ADR-101`):</strong> After clicking <strong>SAVE CATALOGUE TO OVERLAY</strong>, your custom star system (`content/catalogues/&lt;catalogue_id&gt;.json`) is immediately selectable in:
+            <ul style="margin:6px 0 0;padding-left:18px;">
+              <li><strong>Web Boss-Mode Wipe (`/universe`):</strong> Open <a href="/universe" style="color:var(--accent-teal);">PU Console</a> → Boss-Mode Wipe dropdown (`#puWipeCatSelect`) → select your `[CUSTOM]` catalogue to re-seed the live universe with pinned SHA-256 `catalogue_hash`.</li>
+              <li><strong>Native Godot 3D Main Menu:</strong> Open the <strong>PERSISTENT UNIVERSE</strong> tab and pick your custom star system in the <strong>STAR SYSTEM</strong> selector.</li>
+              <li><strong>Headless CLI (`universe_cli`):</strong> Run either command below.</li>
+            </ul>
+          </div>
+          <pre id="starDeployCliBox" class="star-deploy-pre"></pre>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: ASTRODYNAMICS CERTIFICATION & OVERLAY PERSISTENCE -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">ASTRODYNAMICS &amp; REFUEL CERTIFICATION</h2>
+          <span class="pill amber">CS-06 · LIVE</span>
+        </div>
+
+        <div id="starCertBanner" class="cert-banner">CERTIFIED · KEPLERIAN &amp; HILL-SPHERE ASTRODYNAMICS VALID</div>
+        <ul id="starWarnList" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">CELESTIAL BODIES</div>
+            <div id="starMetricBodies" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ORBITAL STATIONS</div>
+            <div id="starMetricStations" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">DOCKING BERTHS</div>
+            <div id="starMetricBerths" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">NTR DIRECT LEGS</div>
+            <div id="starMetricNtr" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">EPSTEIN NETWORK</div>
+            <div id="starMetricEpstein" class="metric-val ok">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">PINNED SHA-256</div>
+            <div id="starMetricHash" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div id="starStatusToast" class="status-toast" aria-live="polite">Ready — drag orbits on the 2D Keplerian canvas, configure station berths, or inspect the NTR/Epstein Δv matrix.</div>
+
+        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="starSaveCatBtn" type="button" class="btn teal">SAVE CATALOGUE TO OVERLAY</button>
+          <button id="starResetPresetBtn" type="button" class="btn">RESET PRESET</button>
+          <button id="starExportJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+          <button id="starDeleteCatBtn" type="button" class="btn danger">DELETE CATALOGUE</button>
+        </div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -2666,5 +3084,6 @@
   <script type="module" src="/js/pages/creator_story.js"></script>
   <script type="module" src="/js/pages/creator_director.js"></script>
   <script type="module" src="/js/pages/creator_attributes.js"></script>
+  <script type="module" src="/js/pages/creator_starsystem.js"></script>
 </body>
 </html>

@@ -461,6 +461,26 @@ class PhysicalTradeEngine:
                 "ceres_low_depot", "pallas_refinery", "water_ice_kg", 600.0, 1_200_000, 360.0 * 86_400.0,
             ))
 
+        # For CS-06 custom star systems without ceres_low_depot, seed conserved stock-backed starter contracts
+        if "ceres_low_depot" not in self.catalogue.stations:
+            pub_sids = [sid for sid, st in sorted(self.catalogue.stations.items()) if st.public_visible]
+            if len(pub_sids) >= 2:
+                s_a, s_b = pub_sids[0], pub_sids[1]
+                for idx_c, (comm_c, qty_c, rew_c) in enumerate((("water_ice_kg", 200.0, 180_000), ("rations_kg", 150.0, 160_000))):
+                    req_m = int(round(qty_c * MINOR_PER_UNIT))
+                    if self.available_stock_minor(s_a, comm_c) >= req_m and self.available_capacity_minor(s_b, comm_c) >= req_m:
+                        specs.append((
+                            f"ctr_custom_seed_{idx_c + 1:02d}",
+                            f"{self.catalogue.stations[s_a].name} → {self.catalogue.stations[s_b].name} ({COMMODITY_SPECS[comm_c].name})",
+                            s_a, s_b, comm_c, qty_c, rew_c, 21.0 * 86_400.0,
+                        ))
+                    elif self.available_stock_minor(s_b, comm_c) >= req_m and self.available_capacity_minor(s_a, comm_c) >= req_m:
+                        specs.append((
+                            f"ctr_custom_seed_{idx_c + 1:02d}",
+                            f"{self.catalogue.stations[s_b].name} → {self.catalogue.stations[s_a].name} ({COMMODITY_SPECS[comm_c].name})",
+                            s_b, s_a, comm_c, qty_c, rew_c, 21.0 * 86_400.0,
+                        ))
+
         for cid, title, src, dst, comm, qty_u, reward_minor, dur_s in specs:
             if cid in self.contracts:
                 continue

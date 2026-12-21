@@ -126,8 +126,9 @@ def _canonical_json(obj: Any) -> str:
 
 
 def _station_root_body(cat: CelestialCatalogue, body_id: str) -> str:
+    root_star = cat.root_body_id
     cur = cat.bodies.get(str(body_id))
-    while cur is not None and cur.parent_id is not None and cur.parent_id != "sol":
+    while cur is not None and cur.parent_id is not None and cur.parent_id != root_star:
         cur = cat.bodies.get(cur.parent_id)
     return cur.body_id if cur is not None else str(body_id)
 
@@ -144,7 +145,7 @@ def _common_parent_body(cat: CelestialCatalogue, b1: str, b2: str) -> str:
         if cur2.body_id in chain_set:
             return cur2.body_id
         cur2 = cat.bodies.get(cur2.parent_id) if cur2.parent_id else None
-    return "sol"
+    return cat.root_body_id
 
 
 @dataclass
@@ -564,7 +565,7 @@ class NpcLogisticsDirector:
                     tof_s = max(5_400.0, min(4 * 86_400.0, dist_m / 24_000.0 + 7_200.0))
             else:
                 # Interplanetary heliocentric leg bounded cleanly inside real physical limits (<= 0.01c)
-                sol_b = self.catalogue.bodies["sol"]
+                sol_b = self.catalogue.bodies[self.catalogue.root_body_id]
                 root1 = _station_root_body(self.catalogue, src_st.parent_body_id)
                 root2 = _station_root_body(self.catalogue, dst_st.parent_body_id)
                 b1 = self.catalogue.bodies[root1]
@@ -1328,11 +1329,11 @@ class NpcLogisticsDirector:
             node.position_m = src_sv.position_m
             node.velocity_mps = scale(src_sv.velocity_mps, 1.02)
         else:
-            parent_id = "sol"
+            parent_id = self.catalogue.root_body_id
             root_id = _station_root_body(self.catalogue, src_st.parent_body_id)
             b_src = self.catalogue.body_state_sol(root_id, now_ns)
-            sol_b = self.catalogue.bodies["sol"]
-            hill_r = (compute_hill_radius_m(self.catalogue, root_id) or 2.5e9) if root_id != "sol" else 2.5e9
+            sol_b = self.catalogue.bodies[parent_id]
+            hill_r = (compute_hill_radius_m(self.catalogue, root_id) or 2.5e9) if root_id != parent_id else 2.5e9
             # Place deep-space departure cleanly outside planetary Hill sphere so helio coast avoids tidal singularity
             offset_r = max(2.5e9, hill_r * 1.45) + float((self._next_seq() % 29) + 1) * 5.0e7
             r_hat = scale(b_src.position_m, 1.0 / max(1.0, norm(b_src.position_m)))

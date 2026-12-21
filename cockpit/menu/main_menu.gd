@@ -197,6 +197,11 @@ var _custom_attribute_packs: Dictionary = {}
 var _attr_pack_row: HBoxContainer
 var _attr_pack_opt: OptionButton
 var _attr_pack_ids: Array[String] = []
+var custom_catalogue_count := 0
+var active_pu_catalogue_id := "sol"
+var _custom_catalogues: Dictionary = {}
+var _pu_cat_opt: OptionButton
+var _pu_cat_ids: Array[String] = []
 var _active_campaign_node_hulls: Dictionary = {}
 var _active_campaign_node_briefs: Dictionary = {}
 var _active_campaign_node_branches: Dictionary = {}
@@ -381,6 +386,26 @@ func _ready() -> void:
 	var stop_pu_btn := _mk_btn("STOP LOCAL", func() -> void: _pu_stop_local_server())
 	stop_pu_btn.add_theme_color_override("font_color", Color("ff8066"))
 	pu_host_row.add_child(stop_pu_btn)
+
+	var pu_cat_row := HBoxContainer.new()
+	pu_cat_row.add_theme_constant_override("separation", 6)
+	_pu_box.add_child(pu_cat_row)
+	var pu_cat_lbl := Label.new()
+	pu_cat_lbl.text = "STAR SYSTEM:"
+	pu_cat_lbl.custom_minimum_size = Vector2(90, 0)
+	pu_cat_row.add_child(pu_cat_lbl)
+	_pu_cat_opt = OptionButton.new()
+	_pu_cat_opt.name = "PersistentCatalogueSelect"
+	_pu_cat_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pu_cat_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _pu_cat_ids.size():
+			select_pu_catalogue(_pu_cat_ids[idx])
+	)
+	pu_cat_row.add_child(_pu_cat_opt)
+	var star_builder_btn := _mk_btn("STAR BUILDER", func() -> void: open_creation_suite(false, "cs06"))
+	star_builder_btn.add_theme_color_override("font_color", Color("ffb275"))
+	pu_cat_row.add_child(star_builder_btn)
+	_load_custom_catalogues_from_overlay()
 
 	_pu_box.add_child(HSeparator.new())
 	var role_lbl := Label.new()
@@ -1052,6 +1077,82 @@ func select_attribute_pack(pid: String) -> void:
 	_refresh_attribute_pack_selector()
 
 
+func _load_custom_catalogues_from_overlay() -> Dictionary:
+	_custom_catalogues.clear()
+	custom_catalogue_count = 0
+	var stock_cat_ids := ["sol", "ceres", "pu-sol-system-v1", "pu-sol-ceres-v1", "stock_sol", "stock_ceres"]
+	var cat_dir := ScaleRegistry.resolve_content_dir().path_join("catalogues")
+	var da := DirAccess.open(cat_dir)
+	if da != null:
+		var fnames := PackedStringArray()
+		da.list_dir_begin()
+		while true:
+			var fn := da.get_next()
+			if fn.is_empty():
+				break
+			if not da.current_is_dir() and fn.ends_with(".json"):
+				fnames.push_back(fn)
+		da.list_dir_end()
+		fnames.sort()
+		for fn in fnames:
+			var raw := FileAccess.get_file_as_string(cat_dir.path_join(fn))
+			if raw.is_empty():
+				continue
+			var parsed: Variant = JSON.parse_string(raw)
+			if not (parsed is Dictionary):
+				continue
+			var d: Dictionary = parsed
+			var cid := str(d.get("catalogue_id", fn.trim_suffix(".json"))).strip_edges().to_lower()
+			if cid.is_empty() or cid in stock_cat_ids or "/" in cid or "\\" in cid or ".." in cid:
+				continue
+			if not (d.get("bodies") is Array) or (d["bodies"] as Array).is_empty():
+				continue
+			if not (d.get("stations") is Array) or (d["stations"] as Array).is_empty():
+				continue
+			_custom_catalogues[cid] = d
+	custom_catalogue_count = _custom_catalogues.size()
+	if active_pu_catalogue_id not in ["sol", "ceres"] and not _custom_catalogues.has(active_pu_catalogue_id):
+		active_pu_catalogue_id = "sol"
+	_refresh_pu_catalogue_selector()
+	return _custom_catalogues
+
+
+func _refresh_pu_catalogue_selector() -> void:
+	_pu_cat_ids.clear()
+	if _pu_cat_opt == null:
+		return
+	_pu_cat_opt.clear()
+	_pu_cat_ids.push_back("sol")
+	_pu_cat_opt.add_item("[STOCK] Full Solar System (sol)")
+	_pu_cat_ids.push_back("ceres")
+	_pu_cat_opt.add_item("[STOCK] Dawn Ceres Sector (ceres)")
+	var cids := _custom_catalogues.keys()
+	cids.sort()
+	for cid_v in cids:
+		var cid := str(cid_v)
+		var d: Dictionary = _custom_catalogues[cid]
+		var title := str(d.get("title", cid)).strip_edges()
+		_pu_cat_ids.push_back(cid)
+		_pu_cat_opt.add_item("[CUSTOM] %s (%s)" % [title, cid])
+	var sel_idx := _pu_cat_ids.find(active_pu_catalogue_id)
+	_pu_cat_opt.select(sel_idx if sel_idx >= 0 else 0)
+
+
+func reload_custom_catalogues() -> int:
+	ScaleRegistry.clear_cache()
+	_load_custom_catalogues_from_overlay()
+	return custom_catalogue_count
+
+
+func select_pu_catalogue(cid: String) -> void:
+	var target := cid.strip_edges().to_lower()
+	if target in ["sol", "ceres"] or _custom_catalogues.has(target):
+		active_pu_catalogue_id = target
+	else:
+		active_pu_catalogue_id = "sol"
+	_refresh_pu_catalogue_selector()
+
+
 func _is_custom_hull_compatible(scenario_id: String, hull_id: String) -> String:
 	if scenario_id == "tactical_lesson_01":
 		return "Tactical Lesson uses its assigned range vessel and instruments."
@@ -1185,6 +1286,7 @@ func select_tab(tab: String) -> void:
 	if _reset_outfit_btn != null:
 		_reset_outfit_btn.visible = show_sortie_cfg and _custom_outfit
 	if _active_tab == "persistent":
+		_load_custom_catalogues_from_overlay()
 		_pu_load_saved_and_local_tokens()
 		probe_persistent_server()
 	if _launch_btn != null and not _launching:
@@ -1839,8 +1941,8 @@ func _pu_quickstart_and_connect() -> void:
 		return
 	if _qs_btn != null:
 		_qs_btn.disabled = true
-	set_launch_status("Starting detached local Sol Persistent Universe (Epstein Torch · 3 starter ships)...", false)
-	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", "sol", "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]))
+	set_launch_status("Starting detached local Persistent Universe (%s · Epstein Torch · 3 starter ships)..." % active_pu_catalogue_id, false)
+	_start_pu_worker("quickstart", PackedStringArray(["quickstart", "--catalogue", active_pu_catalogue_id, "--drive", "epstein_torch", "--player-ships", "3", "--port", "8770", "--rate", "4"]))
 
 
 func _pu_stop_local_server() -> void:

@@ -1340,10 +1340,11 @@ class AutonomyController:
                 self._sol_broadphase_node_count = len(self.scheduler.nodes)
 
             # Bodies with an active online/manual ship stay full 60 Hz (O(|always_active|), avoiding full-fleet pass)
+            root_star = self.catalogue.root_body_id
             hot_bodies: set[str] = set()
             for a_sid in always_active:
                 a_nd = self.scheduler.nodes.get(a_sid)
-                if a_nd is not None and a_nd.fidelity != "DESTROYED" and a_nd.primary_body_id != "sol":
+                if a_nd is not None and a_nd.fidelity != "DESTROYED" and a_nd.primary_body_id != root_star:
                     hot_bodies.add(a_nd.primary_body_id)
 
             due_sids = set()
@@ -1376,10 +1377,10 @@ class AutonomyController:
                     sid in always_active
                     or fid == "ACTIVE"
                     or (pbid in hot_bodies)
-                    or (not is_npc and pbid != "sol" and (sid in plan_sids or fid in ("COAST_NUMERIC", "DOCKED")))
+                    or (not is_npc and pbid != root_star and (sid in plan_sids or fid in ("COAST_NUMERIC", "DOCKED")))
                 ):
                     due_sids.add(sid)
-                    if pbid == "sol":
+                    if pbid == root_star:
                         sol_active_present = True
                     else:
                         due_bodies.add(pbid)
@@ -1390,9 +1391,9 @@ class AutonomyController:
                         lazy_slots[sid] = slot
                     if tick_mod_60 == (slot % 60) or (target_epoch_ns - int(nd.epoch_ns)) >= NS_PER_SECOND:
                         due_sids.add(sid)
-                        if pbid != "sol":
+                        if pbid != root_star:
                             due_bodies.add(pbid)
-                    elif pbid != "sol":
+                    elif pbid != root_star:
                         skipped_non_sol_bodies.add(pbid)
                 else:
                     slot = lazy_slots.get(sid)
@@ -1401,13 +1402,13 @@ class AutonomyController:
                         lazy_slots[sid] = slot
                     if tick_mod_600 == (slot % 600) or (target_epoch_ns - int(nd.epoch_ns)) >= 10 * NS_PER_SECOND:
                         due_sids.add(sid)
-                        if pbid != "sol":
+                        if pbid != root_star:
                             due_bodies.add(pbid)
-                    elif pbid != "sol":
+                    elif pbid != root_star:
                         skipped_non_sol_bodies.add(pbid)
             cold_bodies = skipped_non_sol_bodies - due_bodies
             if not sol_active_present:
-                cold_bodies.add("sol")
+                cold_bodies.add(root_star)
             if cold_bodies:
                 skip_bodies = cold_bodies
 
@@ -1511,24 +1512,24 @@ class AutonomyController:
                                 if osid == sid or onode.fidelity in ("DESTROYED", "DOCKED") or onode.primary_body_id != node.primary_body_id:
                                     continue
                                 d_other = norm(sub(node.position_m, onode.position_m))
-                                prox_limit = 50_000_000.0 if node.primary_body_id == "sol" else max(150_000.0, float(onode.encounter_radius_m) * 3.0)
+                                prox_limit = 50_000_000.0 if node.primary_body_id == self.catalogue.root_body_id else max(150_000.0, float(onode.encounter_radius_m) * 3.0)
                                 if d_other < prox_limit:
                                     near_other = True
                                     break
                             if not near_other:
                                 mode_s = str(st.params.get("mode", "")) if st.params else ""
                                 if mode_s in ("brachistochrone_accel", "brachistochrone_brake"):
-                                    if node.primary_body_id == "sol" and rem_ns > 1800 * NS_PER_SECOND:
+                                    if node.primary_body_id == self.catalogue.root_body_id and rem_ns > 1800 * NS_PER_SECOND:
                                         step_cap_s = 1_800.0
                                     elif rem_ns > 120 * NS_PER_SECOND:
                                         step_cap_s = 60.0
                                     else:
                                         step_cap_s = 10.0
-                                elif mode_s == "low_thrust_steer" and node.primary_body_id == "sol":
+                                elif mode_s == "low_thrust_steer" and node.primary_body_id == self.catalogue.root_body_id:
                                     step_cap_s = 43_200.0 if rem_ns > 86_400 * NS_PER_SECOND else 3_600.0
                                 elif mode_s == "moon_orbit_hop" and node.primary_body_id != st.params.get("target_body_id"):
                                     step_cap_s = 1_800.0
-                                elif node.primary_body_id == "sol" or node.profile.family == "ELECTRIC":
+                                elif node.primary_body_id == self.catalogue.root_body_id or node.profile.family == "ELECTRIC":
                                     step_cap_s = 3600.0 if st.duration_s > 600.0 else 60.0
                                 else:
                                     step_cap_s = 60.0
@@ -1676,7 +1677,7 @@ class AutonomyController:
                 if (b_dst is not None and st.elements is not None)
                 else 1e9
             )
-            if lead_s > 0.20 * t_orb_st and st.parent_body_id != "sol" and b_dst is not None:
+            if lead_s > 0.20 * t_orb_st and st.parent_body_id != self.catalogue.root_body_id and b_dst is not None:
                 sv_ship_dst = self.catalogue.frames.transform(
                     StateVector(node.frame_id, int(node.epoch_ns), node.position_m, node.velocity_mps),
                     f"BCI:{st.parent_body_id}",
@@ -1957,7 +1958,7 @@ class AutonomyController:
         events: list[dict[str, Any]] = []
         params = stage.params or {}
         lca_b = str(params.get("lca_body_id") or node.primary_body_id)
-        lca_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+        lca_frame = SOL_ICRF if lca_b == self.catalogue.root_body_id else f"BCI:{lca_b}"
         accel_g = max(0.05, float(params.get("accel_g", mp.candidate.accel_g or 0.3)))
         t_arr_ns = int(params.get("t_arr_ns") or mp.candidate.arrival_epoch_ns)
         t_brake_start_ns = int(params.get("t_brake_start_ns") or (t_arr_ns - int(round(stage.duration_s * NS_PER_SECOND))))
@@ -1990,7 +1991,7 @@ class AutonomyController:
             denom = max(1.0, 0.5 * t1_rem + t_cf + 0.5 * t_brake)
             dr_total = sub(r_t, sv_s.position_m)
 
-            t_g_eff = min(t1_rem + t_cf + t_brake, 900.0 if lca_b != "sol" else 14.0 * 86_400.0)
+            t_g_eff = min(t1_rem + t_cf + t_brake, 900.0 if lca_b != self.catalogue.root_body_id else 14.0 * 86_400.0)
             mu_lca = self.catalogue.bodies[lca_b].gm_m3_s2
             rs_m = max(1.0, norm(sv_s.position_m))
             rt_m = max(1.0, norm(r_t))
@@ -2022,7 +2023,7 @@ class AutonomyController:
             u_dir = normalize(dv_need, fallback=stage.direction_bci)
 
             # Local planetoid limb clearance guard on low-orbit departure
-            if node.primary_body_id != "sol":
+            if node.primary_body_id != self.catalogue.root_body_id:
                 b_cur = self.catalogue.bodies[node.primary_body_id]
                 r_cur_m = norm(node.position_m)
                 if r_cur_m < b_cur.radius_m * 1.32:
@@ -2039,9 +2040,9 @@ class AutonomyController:
             if dv_need_mag <= 0.5:
                 req_f = 0.0
 
-            if node.primary_body_id == "sol" and t1_rem > 3_600.0:
+            if node.primary_body_id == self.catalogue.root_body_id and t1_rem > 3_600.0:
                 chunk_s = 1_800.0
-            elif t1_rem > 300.0 and (node.primary_body_id == "sol" or norm(node.position_m) > self.catalogue.bodies[node.primary_body_id].radius_m * 2.5):
+            elif t1_rem > 300.0 and (node.primary_body_id == self.catalogue.root_body_id or norm(node.position_m) > self.catalogue.bodies[node.primary_body_id].radius_m * 2.5):
                 chunk_s = 120.0
             elif t1_rem > 30.0:
                 chunk_s = 15.0
@@ -2119,7 +2120,7 @@ class AutonomyController:
         src_b = str(params.get("src_body_id") or lca_b)
         dst_b = str(params.get("target_body_id") or mp.candidate.dest_body_id or node.primary_body_id)
         cross_body = (src_b != dst_b)
-        lca_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+        lca_frame = SOL_ICRF if lca_b == self.catalogue.root_body_id else f"BCI:{lca_b}"
         st_id = stage.target_station_id or params.get("dest_station_id")
         arr_mode = str(params.get("arrival_mode", mp.candidate.arrival_mode or "DOCK")).upper()
         accel_g = max(0.05, float(params.get("accel_g", mp.candidate.accel_g or 0.3)))
@@ -2280,7 +2281,7 @@ class AutonomyController:
             else:
                 # Inside destination SOI (or close approach): smooth velocity-nulling curve with limb occlusion bypass
                 r_tgt_eff, v_tgt_eff = r_t, v_t
-                if in_dst and dst_b != "sol" and dist > 2_000.0:
+                if in_dst and dst_b != self.catalogue.root_body_id and dist > 2_000.0:
                     b_dst_spec = self.catalogue.bodies[dst_b]
                     # Check if direct chord r_s -> r_t passes through planet/moon interior (< 1.14 * R_body)
                     d_ch = sub(r_t, sv_s.position_m)
@@ -2346,7 +2347,7 @@ class AutonomyController:
                 a_cmd = add(add(scale(u_r, a_par), a_lat_vec), a_grav_ff)
 
             # Surface clearance guard around planetoid/moon during close curved braking
-            if node.primary_body_id != "sol":
+            if node.primary_body_id != self.catalogue.root_body_id:
                 b_cur = self.catalogue.bodies[node.primary_body_id]
                 r_b_cur = norm(node.position_m)
                 if r_b_cur < b_cur.radius_m * 1.18:
@@ -2479,7 +2480,7 @@ class AutonomyController:
                 thresh_mult = 1.25 if (node.profile.family == "FUSION_TORCH" and src_b != lca_b) else 2.0
                 high_excess_mode = (raw_v_tgt is not None) and (src_b != lca_b) and (v_inf_mag > thresh_mult * v_esc_loc or node.primary_body_id != src_b)
                 if raw_v_tgt and (high_excess_mode or (src_b != lca_b and node.primary_body_id != src_b)):
-                    lca_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+                    lca_frame = SOL_ICRF if lca_b == self.catalogue.root_body_id else f"BCI:{lca_b}"
                     sv_lca_now = self.catalogue.frames.transform(
                         StateVector(node.frame_id, t_cur, node.position_m, node.velocity_mps),
                         lca_frame,
@@ -2532,7 +2533,7 @@ class AutonomyController:
                             u_esc_steer = normalize(add(scale(normalize(node.velocity_mps), 0.45), scale(normalize(inf_tup), 0.55)), fallback=normalize(node.velocity_mps))
                             dir_mode = "FIXED"
 
-            if node.primary_body_id == "sol":
+            if node.primary_body_id == self.catalogue.root_body_id:
                 chunk_s = max(15.0, min(43_200.0 if node.profile.family == "ELECTRIC" else 7_200.0, 0.03 * t_orb_s))
             elif r_cur_m >= 8.0 * body_cur.radius_m:
                 chunk_s = max(15.0, min(7200.0, 0.03 * t_orb_s))
@@ -2830,7 +2831,7 @@ class AutonomyController:
         v_pred_arr: tuple[float, float, float],
     ) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
         """Return (r_aim_lca, r_tgt_lca, v_tgt_lca) on prograde capture corridor outside surface hazard."""
-        t_frame = SOL_ICRF if lca_body_id == "sol" else f"BCI:{lca_body_id}"
+        t_frame = SOL_ICRF if lca_body_id == self.catalogue.root_body_id else f"BCI:{lca_body_id}"
         sv_tgt = self.catalogue.frames.transform(
             StateVector(f"BCI:{target_body_id}", t_arr_ns, ZERO, ZERO),
             t_frame,
@@ -2865,7 +2866,7 @@ class AutonomyController:
         if rep:
             out["events"].append(self._emit(node.ship_id, node.epoch_ns, "primary_body_changed", rep))
         src_b = str(stage.params.get("src_body_id") or "")
-        lca_b = str(stage.params.get("lca_body_id") or "sol")
+        lca_b = str(stage.params.get("lca_body_id") or self.catalogue.root_body_id)
         if node.primary_body_id == lca_b:
             mp.progress.stage_elapsed_s = stage.duration_s
             return out
@@ -2887,12 +2888,12 @@ class AutonomyController:
         events: list[dict[str, Any]] = []
         if not stage.params.get("mcc_solved"):
             self.scheduler.maybe_reparent_node(node)
-            lca_b = str(stage.params.get("lca_body_id") or "sol")
+            lca_b = str(stage.params.get("lca_body_id") or self.catalogue.root_body_id)
             tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or "ceres")
             dst_st = stage.params.get("dest_station_id")
             aim_r = float(stage.params.get("aim_radius_m", self.catalogue.bodies[tgt_b].radius_m * 1.4))
             t_arr_ns = int(stage.params.get("arrival_epoch_ns", mp.candidate.arrival_epoch_ns))
-            t_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+            t_frame = SOL_ICRF if lca_b == self.catalogue.root_body_id else f"BCI:{lca_b}"
 
             sv0 = self.catalogue.frames.transform(
                 StateVector(node.frame_id, node.epoch_ns, node.position_m, node.velocity_mps), t_frame
@@ -2932,7 +2933,7 @@ class AutonomyController:
                 v_cur = v0_lca
                 if miss0 > max(2_500.0, 0.05 * aim_r):
                     mu_lca = self.catalogue.bodies[lca_b].gm_m3_s2
-                    r_lca_min = self.catalogue.bodies[lca_b].radius_m * (10.0 if lca_b == "sol" else 1.04)
+                    r_lca_min = self.catalogue.bodies[lca_b].radius_m * (10.0 if lca_b == self.catalogue.root_body_id else 1.04)
                     lam_br = []
                     for pf in (True, False):
                         for b_try in solve_lambert_multi_rev(r0_lca, r_aim, dt_rem, mu_lca, prograde=pf, max_revs=0):
@@ -3041,10 +3042,10 @@ class AutonomyController:
         step_end_ns: int,
     ) -> dict[str, Any]:
         events: list[dict[str, Any]] = []
-        lca_b = str(stage.params.get("lca_body_id") or "sol")
+        lca_b = str(stage.params.get("lca_body_id") or self.catalogue.root_body_id)
         tgt_b = str(stage.params.get("target_body_id") or mp.candidate.dest_body_id or "mars")
         t_arr_ns = int(stage.params.get("arrival_epoch_ns", mp.candidate.arrival_epoch_ns))
-        t_frame = SOL_ICRF if lca_b == "sol" else f"BCI:{lca_b}"
+        t_frame = SOL_ICRF if lca_b == self.catalogue.root_body_id else f"BCI:{lca_b}"
         mu_lca = self.catalogue.bodies[lca_b].gm_m3_s2
         r_nav_t = effective_navigation_radius_m(self.catalogue, tgt_b)
 
@@ -3311,7 +3312,7 @@ class AutonomyController:
             hop = str(stage.params.get("hop_state", ""))
 
             if node.primary_body_id != dst_body and hop != "terminal":
-                parent_planet = self.catalogue.bodies[dst_body].parent_id or "sol"
+                parent_planet = self.catalogue.bodies[dst_body].parent_id or self.catalogue.root_body_id
                 if node.primary_body_id == parent_planet:
                     if not hop or hop == "plan_hop":
                         mu_p = self.catalogue.bodies[parent_planet].gm_m3_s2
