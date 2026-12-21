@@ -2898,6 +2898,10 @@ func _start_embedded_server(cfg: Dictionary) -> void:
 	if not loadout_s.is_empty():
 		server_args.push_back("--loadout")
 		server_args.push_back(loadout_s)
+	var attr_pack_s := str(cfg.get("attribute_pack", "")).strip_edges()
+	if not attr_pack_s.is_empty() and attr_pack_s != "stock_canonical":
+		server_args.push_back("--attribute-pack")
+		server_args.push_back(attr_pack_s)
 	if bool(cfg.get("crew", false)):
 		server_args.push_back("--crew")
 	var py_code := "import os, runpy, sys; os.chdir(sys.argv[1]); sys.path.insert(0, os.getcwd()); sys.stderr = open(sys.argv[2], 'w', encoding='utf-8', buffering=1); sys.argv = ['flight_lab.server'] + sys.argv[3:]; runpy.run_module('flight_lab.server', run_name='__main__')"

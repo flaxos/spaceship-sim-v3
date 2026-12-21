@@ -46,10 +46,30 @@ class Simulation:
     def __init__(self, scenario_id="flight_lab_02", *, ceiling=1.0, seed=None,
                  epoch=None, solo_mode=True, join_token=None, hull_id=None, loadout_id=None,
                  sector_save_path=None, translator=None, comms_delay=False, comms_scale_mps=15000.0,
-                 difficulty=None, manifest_data=None):
+                 difficulty=None, manifest_data=None, attribute_pack=None):
         self.manifest = validate_manifest(deepcopy(manifest_data)) if manifest_data is not None else load_scenario(scenario_id)
         self.fixture = self.manifest["scenario_id"]
-        self.difficulty, self.balance = get_difficulty(difficulty if difficulty is not None else self.manifest.get("difficulty", "spacer"))
+        raw_pack = attribute_pack if attribute_pack is not None else self.manifest.get("attribute_pack")
+        if raw_pack:
+            from .creation.attributes_schema import resolve_attribute_pack
+
+            self.attribute_pack = resolve_attribute_pack(raw_pack)
+        else:
+            self.attribute_pack = None
+        self.attribute_pack_id = (
+            str(self.attribute_pack.get("pack_id"))
+            if isinstance(self.attribute_pack, dict)
+            else "stock_canonical"
+        )
+        self.ai_tuning = (
+            dict(self.attribute_pack.get("npc_profiles") or {})
+            if isinstance(self.attribute_pack, dict)
+            else None
+        )
+        self.difficulty, self.balance = get_difficulty(
+            difficulty if difficulty is not None else self.manifest.get("difficulty", "spacer"),
+            attribute_pack=self.attribute_pack,
+        )
         self.seed = int(self.manifest["seed"] if seed is None else seed)
         self.epoch = uuid.uuid4().hex if epoch is None else epoch
         self.ceiling = ceiling
@@ -84,6 +104,12 @@ class Simulation:
         self.transfer_completed_count = 0
         self.fleet_c2 = FleetC2Manager()
         self.narrative = NarrativeDirector(self.manifest)
+        if isinstance(self.attribute_pack, dict):
+            manifest_narr = self.manifest.get("narrative") or {}
+            if not manifest_narr.get("initial_reputation"):
+                for fid, fdoc in (self.attribute_pack.get("factions") or {}).items():
+                    if fid in self.narrative.reputation and isinstance(fdoc, dict):
+                        self.narrative.reputation[fid] = int(fdoc.get("initial_reputation", 0))
         self.shakedown = ShakedownDirector() if self.manifest["objective"]["type"] == "ship_shakedown" else None
 
         ship_cfgs = self.manifest.get("ships") or [dict(self.manifest["ship"], id=self.manifest["ship"].get("id", "lab_ship"), faction="alpha")]
@@ -105,6 +131,8 @@ class Simulation:
                 actor.systems.banks["b"].status = str(scfg["initial_bank_b_status"]).upper()
             if "initial_main_fuel_kg" in scfg:
                 actor.systems.main_fuel_kg = float(scfg["initial_main_fuel_kg"])
+            if isinstance(self.attribute_pack, dict) and isinstance(self.attribute_pack.get("watch_officer"), dict):
+                actor.watch_officers.tuning = dict(self.attribute_pack["watch_officer"])
             self.ships[actor.ship_id] = actor
         self.primary_ship_id = next(iter(self.ships))
 
@@ -699,6 +727,7 @@ class Simulation:
                 ai_acc, fwd, deploy_cm, pd_salvo = step_npc_contact(
                     c, living_ships, self.contacts, self.projectiles, self.gravity_sources, DT, self.tick,
                     outbound_salvos=self.outbound_salvos,
+                    ai_tuning=self.ai_tuning,
                 )
                 if fwd is not None:
                     c["forward_world"] = list(fwd)

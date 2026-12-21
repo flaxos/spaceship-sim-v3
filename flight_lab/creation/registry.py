@@ -69,6 +69,7 @@ class ContentRegistry:
         self._custom_loadouts: dict[str, dict[str, Any]] = {}
         self._custom_scenarios: dict[str, dict[str, Any]] = {}
         self._custom_campaigns: dict[str, dict[str, Any]] = {}
+        self._custom_attributes: dict[str, dict[str, Any]] = {}
         self._quarantined: list[dict[str, str]] = []
         self._last_dir_sig: str = ""
         self.content_hash: str = ""
@@ -77,7 +78,7 @@ class ContentRegistry:
     def _compute_dir_sig(self) -> str:
         parts: list[str] = [str(self.content_dir)]
         if self.content_dir.exists():
-            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns"):
+            for cat in ("engines", "weapons", "pdcs", "loadouts", "hulls", "scenarios", "campaigns", "attributes"):
                 cdir = self.content_dir / cat
                 if not cdir.is_dir():
                     continue
@@ -141,6 +142,7 @@ class ContentRegistry:
         self._custom_hulls = {}
         self._custom_scenarios = {}
         self._custom_campaigns = {}
+        self._custom_attributes = {}
 
         if self.content_dir.exists():
             self._load_category("engines", self._load_engine_file)
@@ -150,6 +152,7 @@ class ContentRegistry:
             self._load_category("hulls", self._load_hull_file)
             self._load_category("scenarios", self._load_scenario_file)
             self._load_category("campaigns", self._load_campaign_file)
+            self._load_category("attributes", self._load_attribute_file)
 
         digest_payload = json.dumps(
             {
@@ -160,6 +163,7 @@ class ContentRegistry:
                 "hulls": self._custom_hulls,
                 "scenarios": self._custom_scenarios,
                 "campaigns": self._custom_campaigns,
+                "attributes": self._custom_attributes,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -252,6 +256,18 @@ class ContentRegistry:
         resolved["is_stock"] = False
         resolved["campaign_metrics"] = res["metrics"]
         self._custom_campaigns[cid] = resolved
+
+    def _load_attribute_file(self, p: Path, doc: dict[str, Any]) -> None:
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS, evaluate_attribute_pack
+
+        res = evaluate_attribute_pack(doc)
+        resolved = res["resolved"]
+        pid = resolved["pack_id"]
+        if pid in STOCK_ATTRIBUTE_PACK_IDS:
+            raise ValueError(f"cannot_overwrite_stock_attribute_pack:{pid}")
+        resolved["is_stock"] = False
+        resolved["attribute_metrics"] = res["metrics"]
+        self._custom_attributes[pid] = resolved
 
     @staticmethod
     def validate_custom_loadout(data: dict[str, Any]) -> dict[str, Any]:
@@ -460,6 +476,61 @@ class ContentRegistry:
             }
         return out
 
+    def list_attribute_pack_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
+
+        return tuple(sorted(STOCK_ATTRIBUTE_PACK_IDS) + sorted(self._custom_attributes.keys()))
+
+    def list_custom_attribute_pack_ids(self) -> tuple[str, ...]:
+        self.refresh_if_changed()
+        return tuple(sorted(self._custom_attributes.keys()))
+
+    def has_attribute_pack(self, pack_id: str) -> bool:
+        self.refresh_if_changed()
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
+
+        pid = str(pack_id or "").strip().lower()
+        return pid in STOCK_ATTRIBUTE_PACK_IDS or pid in self._custom_attributes
+
+    def get_attribute_pack(self, pack_id: str) -> dict[str, Any] | None:
+        self.refresh_if_changed()
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_ID, stock_canonical_attributes
+
+        pid = str(pack_id or "").strip().lower()
+        if pid == STOCK_ATTRIBUTE_PACK_ID:
+            return stock_canonical_attributes()
+        if pid in self._custom_attributes:
+            return copy.deepcopy(self._custom_attributes[pid])
+        return None
+
+    def attributes_catalogue(self) -> dict[str, dict[str, Any]]:
+        self.refresh_if_changed()
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_ID, stock_canonical_attributes
+
+        stock_doc = stock_canonical_attributes()
+        out: dict[str, dict[str, Any]] = {
+            STOCK_ATTRIBUTE_PACK_ID: {
+                "pack_id": STOCK_ATTRIBUTE_PACK_ID,
+                "title": stock_doc["title"],
+                "description": stock_doc["description"],
+                "modified_count": 0,
+                "faction_count": len(stock_doc["factions"]),
+                "is_stock": True,
+            }
+        }
+        for pid, doc in self._custom_attributes.items():
+            met = doc.get("attribute_metrics") or {}
+            out[pid] = {
+                "pack_id": pid,
+                "title": str(doc.get("title") or pid),
+                "description": str(doc.get("description") or ""),
+                "modified_count": int(met.get("modified_count", 0)),
+                "faction_count": len(doc.get("factions") or {}),
+                "is_stock": False,
+            }
+        return out
+
     def full_catalogue(self) -> dict[str, Any]:
         """Assemble full Shipyard Studio catalogue (stock + custom) for /api/v2/creator/catalogue."""
         self.refresh_if_changed()
@@ -514,6 +585,7 @@ class ContentRegistry:
             "loadouts": loadouts,
             "scenarios": self.scenarios_catalogue(),
             "campaigns": self.campaigns_catalogue(),
+            "attributes": self.attributes_catalogue(),
             "quarantined": list(self._quarantined),
         }
 
@@ -581,6 +653,18 @@ class ContentRegistry:
             metrics = ev["metrics"]
             warnings = ev["warnings"]
             item_id = validated["campaign_id"]
+        elif cat in ("attribute", "attributes", "attribute_pack", "attribute_packs"):
+            from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS, evaluate_attribute_pack
+
+            cat_dir = "attributes"
+            item_id_pre = validate_identifier(data.get("pack_id") if isinstance(data, dict) else "", "pack_id")
+            if item_id_pre in STOCK_ATTRIBUTE_PACK_IDS:
+                raise ValueError(f"cannot_overwrite_stock_attribute_pack:{item_id_pre}")
+            ev = evaluate_attribute_pack(data)
+            validated = ev["resolved"]
+            metrics = ev["metrics"]
+            warnings = ev["warnings"]
+            item_id = validated["pack_id"]
         else:
             raise ValueError(f"unsupported_category:{category}")
 
@@ -613,11 +697,14 @@ class ContentRegistry:
             "scenario": "scenarios", "scenarios": "scenarios",
             "mission": "scenarios", "missions": "scenarios",
             "campaign": "campaigns", "campaigns": "campaigns",
+            "attribute": "attributes", "attributes": "attributes",
+            "attribute_pack": "attributes", "attribute_packs": "attributes",
         }
         cat_dir = cat_map.get(str(category or "").strip().lower())
         if not cat_dir:
             raise ValueError(f"unsupported_category:{category}")
         clean_id = validate_identifier(item_id, "item_id")
+        from .attributes_schema import STOCK_ATTRIBUTE_PACK_IDS
         from .story_linter import STOCK_CAMPAIGN_IDS
 
         if (
@@ -628,6 +715,7 @@ class ContentRegistry:
             or (cat_dir == "loadouts" and clean_id in self._stock_loadout_ids())
             or (cat_dir == "scenarios" and clean_id in self._stock_scenario_summaries)
             or (cat_dir == "campaigns" and clean_id in STOCK_CAMPAIGN_IDS)
+            or (cat_dir == "attributes" and clean_id in STOCK_ATTRIBUTE_PACK_IDS)
         ):
             raise ValueError(f"cannot_delete_stock_item:{cat_dir}:{clean_id}")
         target_path = self.content_dir / cat_dir / f"{clean_id}.json"

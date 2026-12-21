@@ -44,8 +44,23 @@ HULL_BALANCE_TARGETS = {
 }
 
 
-def get_difficulty(name: str | None) -> tuple[str, dict]:
+def get_difficulty(name: str | None, *, attribute_pack: dict | None = None) -> tuple[str, dict]:
     key = str(name or "spacer").strip().lower()
     if key not in DIFFICULTY_PRESETS:
         raise ValueError(f"unknown difficulty {name!r}; expected one of {VALID_DIFFICULTIES}")
-    return key, dict(DIFFICULTY_PRESETS[key])
+    out = dict(DIFFICULTY_PRESETS[key])
+    if isinstance(attribute_pack, dict):
+        ov = (attribute_pack.get("difficulty_presets") or {}).get(key)
+        if isinstance(ov, dict):
+            for k in (
+                "title",
+                "incoming_damage_scale",
+                "outgoing_damage_scale",
+                "hostile_cooldown_scale",
+                "sensor_range_scale",
+                "payout_scale",
+                "g_stress_scale",
+            ):
+                if k in ov:
+                    out[k] = str(ov[k]) if k == "title" else float(ov[k])
+    return key, out

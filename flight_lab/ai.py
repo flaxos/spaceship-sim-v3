@@ -65,11 +65,13 @@ def _threat_objects(contact_pos, contact_vel, contact_id, projectiles, outbound_
     return closest
 
 
-def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt, tick, *, outbound_salvos=()):
+def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt, tick, *, outbound_salvos=(), ai_tuning=None):
     """Compute deterministic (accel_world, forward_world, deploy_cm, pd_salvo_id) for an AI contact."""
     profile = contact.get("ai_profile")
     if profile not in VALID_AI_PROFILES:
         return ZERO, None, False, None
+
+    prof_cfg = (ai_tuning.get(profile) or {}) if isinstance(ai_tuning, dict) else {}
 
     subs = contact.get("subsystems")
     drive_frac, rcs_frac, pd_frac = _subsystem_scale(subs)
@@ -88,11 +90,12 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
 
         deploy_cm = False
         pd_salvo_id = None
+        raider_pd_m = float(prof_cfg.get("pd_intercept_range_m", 900.0))
         if pd_frac > 0.0 and contact.get("pd_ammo", 0) > 0 and contact.get("ai_pd_cooldown", 0) == 0:
             close_torps = [
                 s for s in outbound_salvos
                 if s.get("active", True) and s.get("target_id") == contact["id"]
-                and norm(sub(tuple(s["position_m"]), pos)) <= 900.0
+                and norm(sub(tuple(s["position_m"]), pos)) <= raider_pd_m
             ]
             if close_torps:
                 best_torp = min(close_torps, key=lambda s: norm(sub(tuple(s["position_m"]), pos)))
@@ -108,9 +111,11 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
                 r_fb = normalize(sub(fallback_v, pos), fallback=(1.0, 0.0, 0.0))
                 fwd_ev = list(r_fb) if visible_targets else contact.get("forward_world")
                 rv_hat = normalize(rel_v, fallback=r_fb)
-                sign = -1.0 if (tick // 90) % 2 else 1.0
+                jink_period = max(15, int(prof_cfg.get("jink_period_ticks", 90)))
+                max_evade = float(prof_cfg.get("max_evade_accel_mps2", 5.5))
+                sign = -1.0 if (tick // jink_period) % 2 else 1.0
                 jink_dir = normalize((-rv_hat[1] * sign, rv_hat[0] * sign, 0.28), fallback=(0.0, 1.0, 0.0))
-                evade_acc = scale(jink_dir, min(max_accel * max(0.35, drive_frac) + 2.0 * rcs_frac, 5.5))
+                evade_acc = scale(jink_dir, min(max_accel * max(0.35, drive_frac) + 2.0 * rcs_frac, max_evade))
                 return evade_acc, fwd_ev, deploy_cm, pd_salvo_id
 
         if not visible_targets:
@@ -125,7 +130,8 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
         if drive_frac <= 0.0:
             return ZERO, fwd, deploy_cm, pd_salvo_id
 
-        standoff = float(contact.get("standoff_m", 1800.0))
+        default_standoff = float(prof_cfg.get("standoff_m", 1800.0))
+        standoff = float(contact.get("standoff_m", default_standoff))
         tangent = normalize((-r_hat[1], r_hat[0], 0.12), fallback=(0.0, 1.0, 0.0))
         if dist > standoff + 250.0:
             radial_spd = clamp((dist - standoff) * 0.035, 10.0, 120.0)
@@ -144,7 +150,7 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
     pd_salvo_id = None
     if pd_frac > 0.0 and contact.get("pd_ammo", 0) > 0 and contact.get("ai_pd_cooldown", 0) == 0:
         best_s = None
-        best_d = 950.0
+        best_d = float(prof_cfg.get("pd_intercept_range_m", 950.0))
         for ship in living_ships:
             for s in ship.salvos:
                 if s.get("active", True):
@@ -174,7 +180,12 @@ def step_npc_contact(contact, ships, contacts, projectiles, gravity_sources, dt,
     if anchor_pos is None or drive_frac <= 0.0:
         return ZERO, fwd, False, pd_salvo_id
 
-    form_pos = add(anchor_pos, (-220.0, 180.0, 0.0))
+    raw_form = prof_cfg.get("formation_offset_m")
+    if isinstance(raw_form, (list, tuple)) and len(raw_form) == 3:
+        form_offset = (float(raw_form[0]), float(raw_form[1]), float(raw_form[2]))
+    else:
+        form_offset = (-220.0, 180.0, 0.0)
+    form_pos = add(anchor_pos, form_offset)
     err_p = sub(form_pos, pos)
     err_v = sub(anchor_vel, vel)
     des_acc = add(scale(err_p, 0.03), scale(err_v, 0.35))

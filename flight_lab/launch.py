@@ -27,6 +27,8 @@ def launch(args):
             command.extend(["--loadout", args.loadout])
         if args.difficulty != "spacer":
             command.extend(["--difficulty", args.difficulty])
+        if getattr(args, "attribute_pack", None):
+            command.extend(["--attribute-pack", args.attribute_pack])
         if args.sector_save:
             save_path = Path(args.sector_save)
             save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,6 +213,7 @@ def main():
     parser.add_argument("--hull")
     parser.add_argument("--loadout")
     parser.add_argument("--difficulty", choices=["rookie", "spacer", "belter_hardcore"], default="spacer")
+    parser.add_argument("--attribute-pack", default=None)
     parser.add_argument("--sector-save")
     parser.add_argument("--load-save")
     parser.add_argument("--ceiling", type=float, default=1.0)

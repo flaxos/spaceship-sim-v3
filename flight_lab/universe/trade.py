@@ -281,12 +281,16 @@ class PhysicalTradeEngine:
         universe_id: str = "ceres",
         initial_stocks: dict[str, dict[str, float]] | None = None,
         on_trade_mutated: Callable[[str | None, bool], None] | None = None,
+        commodity_specs: dict[str, CommoditySpec] | None = None,
     ) -> None:
         self.catalogue = catalogue
         self.scheduler = scheduler
         self.universe_id = str(universe_id)
         self.on_trade_mutated = on_trade_mutated
         self.on_service_applied: Callable[[str], None] | None = None
+        self.commodity_specs: dict[str, CommoditySpec] = (
+            dict(commodity_specs) if commodity_specs is not None else dict(COMMODITY_SPECS)
+        )
 
         self.inventory: dict[tuple[str, str], InventorySlot] = {}
         self.reservations: dict[str, ReservationRecord] = {}
@@ -302,12 +306,12 @@ class PhysicalTradeEngine:
         self.money_ledger: list[dict[str, Any]] = []
         self.settled_refs: set[str] = set()
         self.commodity_ledger: list[dict[str, Any]] = []
-        self.baseline_inventory_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
-        self.recipe_produced_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
-        self.recipe_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
-        self.upkeep_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
-        self.service_consumed_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
-        self.lost_cargo_minor: dict[str, int] = {cid: 0 for cid in COMMODITY_SPECS}
+        self.baseline_inventory_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.recipe_produced_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.recipe_consumed_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.upkeep_consumed_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.service_consumed_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.lost_cargo_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
         self.phantom_replenishments: int = 0
         self.command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._event_seq: int = 0
@@ -361,7 +365,7 @@ class PhysicalTradeEngine:
             if st.initial_stocks:
                 for k, v in st.initial_stocks.items():
                     st_stock.setdefault(k, float(v))
-            for cid, spec in COMMODITY_SPECS.items():
+            for cid, spec in self.commodity_specs.items():
                 qty_units = float(st_stock.get(cid, 0.0))
                 if cid not in st_stock and cid in ("water_ice_kg", "rations_kg") and st.public_visible:
                     qty_units = 600.0
@@ -494,6 +498,9 @@ class PhysicalTradeEngine:
             return
         self._live_berths = {k: v for k, v in self.berth_reservations.items() if v.status == "ACTIVE"}
         self._live_reservations = {k: v for k, v in self.reservations.items() if v.status == "ACTIVE"}
+        self._live_res_by_slot: dict[tuple[str, str], dict[str, ReservationRecord]] = {}
+        for rid, r in self._live_reservations.items():
+            self._live_res_by_slot.setdefault((r.entity_id, r.commodity_id), {})[rid] = r
         self._live_contracts = {
             k: v for k, v in self.contracts.items() if v.status in ("RESERVED", "ACCEPTED", "IN_PROGRESS")
         }
@@ -511,6 +518,7 @@ class PhysicalTradeEngine:
     def _track_reservation(self, res: ReservationRecord) -> None:
         self._ensure_live_indexes()
         self._live_reservations[res.reservation_id] = res
+        self._live_res_by_slot.setdefault((res.entity_id, res.commodity_id), {})[res.reservation_id] = res
         if self._next_expire_due_ns == 0 or res.expires_ns < self._next_expire_due_ns:
             self._next_expire_due_ns = int(res.expires_ns)
 
@@ -533,12 +541,16 @@ class PhysicalTradeEngine:
         if slot is None:
             return 0
         self._ensure_live_indexes()
+        slot_res = self._live_res_by_slot.get((station_id, commodity_id))
+        if not slot_res:
+            return max(0, slot.quantity_minor)
         res_out = 0
-        for rid, r in list(self._live_reservations.items()):
+        for rid, r in list(slot_res.items()):
             if r.status != "ACTIVE":
+                slot_res.pop(rid, None)
                 self._live_reservations.pop(rid, None)
                 continue
-            if r.direction == "OUT" and r.entity_id == station_id and r.commodity_id == commodity_id:
+            if r.direction == "OUT":
                 res_out += r.quantity_minor
         return max(0, slot.quantity_minor - res_out)
 
@@ -547,17 +559,21 @@ class PhysicalTradeEngine:
         if slot is None:
             return 0
         self._ensure_live_indexes()
+        slot_res = self._live_res_by_slot.get((station_id, commodity_id))
+        if not slot_res:
+            return max(0, slot.capacity_minor - slot.quantity_minor)
         res_in = 0
-        for rid, r in list(self._live_reservations.items()):
+        for rid, r in list(slot_res.items()):
             if r.status != "ACTIVE":
+                slot_res.pop(rid, None)
                 self._live_reservations.pop(rid, None)
                 continue
-            if r.direction == "IN" and r.entity_id == station_id and r.commodity_id == commodity_id:
+            if r.direction == "IN":
                 res_in += r.quantity_minor
         return max(0, slot.capacity_minor - slot.quantity_minor - res_in)
 
     def unit_price_minor(self, station_id: str, commodity_id: str) -> int:
-        spec = COMMODITY_SPECS[commodity_id]
+        spec = self.commodity_specs[commodity_id]
         avail = max(1, self.available_stock_minor(station_id, commodity_id))
         floor_m = max(1, spec.target_stock_minor // 8)
         ratio = float(spec.target_stock_minor) / float(max(avail, floor_m))
@@ -2246,7 +2262,7 @@ class PhysicalTradeEngine:
         escrow_bal = int(self.wallets.get("wallet_escrow", {}).get("balance_minor", 0))
         seed_bal_ok = (self.seed_capital_minor <= 0) or (total_wallet_minor == int(self.seed_capital_minor))
         comm_deltas: dict[str, int] = {}
-        for cid in COMMODITY_SPECS:
+        for cid in self.commodity_specs:
             expected_m = (
                 self.baseline_inventory_minor.get(cid, 0)
                 + self.recipe_produced_minor.get(cid, 0)
@@ -2651,7 +2667,7 @@ class PhysicalTradeEngine:
             if st.initial_stocks:
                 for k, v in st.initial_stocks.items():
                     st_stock.setdefault(k, float(v))
-            for cid, spec in COMMODITY_SPECS.items():
+            for cid, spec in self.commodity_specs.items():
                 if (sid, cid) not in self.inventory:
                     qty_u = float(st_stock.get(cid, 0.0))
                     if qty_u <= 0.0 and cid in ("water_ice_kg", "rations_kg") and st.public_visible:

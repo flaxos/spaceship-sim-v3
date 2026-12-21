@@ -9,10 +9,18 @@ VALID_WATCH_DOCTRINES = ("CONSERVATIVE", "AGGRESSIVE", "STEALTH")
 class WatchOfficerRoster:
     """Autonomous per-seat officer doctrine state machine executing solely via wire-equivalent intents."""
 
-    def __init__(self, enabled_seats=("helm",), *, salvo_hold_until_tick: int = 0, designate_hold_until_tick: int = 0):
+    def __init__(
+        self,
+        enabled_seats=("helm",),
+        *,
+        salvo_hold_until_tick: int = 0,
+        designate_hold_until_tick: int = 0,
+        tuning: dict | None = None,
+    ):
         self.enabled_seats = tuple(s for s in enabled_seats if s in VALID_WATCH_SEATS)
         self.salvo_hold_until_tick = int(salvo_hold_until_tick or 0)
         self.designate_hold_until_tick = int(designate_hold_until_tick or 0)
+        self.tuning: dict = dict(tuning) if isinstance(tuning, dict) else {}
         self.officers = {
             seat: {
                 "enabled": False,
@@ -116,7 +124,8 @@ class WatchOfficerRoster:
                 entry["active"] = False
                 continue
             entry["active"] = True
-            if tick % 15 != 0:
+            cadence = max(5, int(self.tuning.get("decision_cadence_ticks", 15)))
+            if tick % cadence != 0:
                 continue
             doc = entry["doctrine"]
             hostile_id, _, hostile_dist = self._nearest_hostile(ship)
@@ -151,13 +160,15 @@ class WatchOfficerRoster:
         sys = ship.systems
         fire_deck, fire_val, breach_deck = self._worst_deck_issue(ship)
         if doc == "STEALTH":
-            hot_sink = sys.heatsink_temp_k >= sys.heatsink_max_k - 35.0
+            vent_margin_k = float(self.tuning.get("stealth_heatsink_vent_margin_k", 35.0))
+            stealth_cap = float(self.tuning.get("stealth_reactor_cap", 0.65))
+            hot_sink = sys.heatsink_temp_k >= sys.heatsink_max_k - vent_margin_k
             if not hot_sink and sys.radiator_deployed:
                 return {"kind": "engineering", "seat": "engineering", "action": "radiator_deploy", "params": {"deployed": False}, "summary": "retract_radiators"}
             if hot_sink and not sys.radiator_deployed:
                 return {"kind": "engineering", "seat": "engineering", "action": "radiator_deploy", "params": {"deployed": True}, "summary": "vent_heatsink"}
-            if abs(sys.reactor_cap - 0.65) > 0.05:
-                return {"kind": "engineering", "seat": "engineering", "action": "reactor_cap", "params": {"fraction": 0.65}, "summary": "stealth_power_65"}
+            if abs(sys.reactor_cap - stealth_cap) > 0.05:
+                return {"kind": "engineering", "seat": "engineering", "action": "reactor_cap", "params": {"fraction": stealth_cap}, "summary": f"stealth_power_{int(round(stealth_cap * 100))}"}
         else:
             if not sys.radiator_deployed:
                 return {"kind": "engineering", "seat": "engineering", "action": "radiator_deploy", "params": {"deployed": True}, "summary": "deploy_radiators"}
@@ -183,8 +194,11 @@ class WatchOfficerRoster:
         return None
 
     def _plan_ops(self, tick, ship, doc, hostile_id, hostile_dist):
+        pdc_close_m = float(self.tuning.get("pdc_close_defence_m", 1800.0))
+        salvo_range_m = float(self.tuning.get("salvo_engage_range_m", 6500.0))
+        rocket_range_m = float(self.tuning.get("rocket_salvo_range_m", 2600.0))
         incoming_close = any(
-            norm(sub(tuple(s["position_m"]), ship.motion.position)) <= 1800.0
+            norm(sub(tuple(s["position_m"]), ship.motion.position)) <= pdc_close_m
             for s in ship.salvos if s.get("active", True)
         )
         if doc == "STEALTH":
@@ -231,11 +245,11 @@ class WatchOfficerRoster:
                     and has_salvo_ammo
                     and salvo_cd_ok
                     and not ship.salvo_queue
-                    and hostile_dist <= 6500.0
+                    and hostile_dist <= salvo_range_m
                     and ship.systems.pd_capacitor_mj >= 2.5
                     and tick % 360 == 0
                 ):
-                    if ship.systems.ordnance_family == "rocket" and hostile_dist <= 2600.0:
+                    if ship.systems.ordnance_family == "rocket" and hostile_dist <= rocket_range_m:
                         return {"kind": "ops", "seat": "ops", "action": "launch_salvo", "params": {"target_id": hostile_id, "count": 2, "ordnance": "rocket", "require_lock": False}, "summary": f"rkt_salvo_{hostile_id}"}
                     if ship.fc_state == "LOCKED" and ship.fc_target_id == hostile_id:
                         return {"kind": "ops", "seat": "ops", "action": "launch_salvo", "params": {"target_id": hostile_id, "count": 2, "ordnance": "auto", "require_lock": True}, "summary": f"salvo_{hostile_id}"}
@@ -246,7 +260,7 @@ class WatchOfficerRoster:
         else:
             if ship.pdc.mode != "INTERCEPT":
                 return {"kind": "ops", "seat": "ops", "action": "set_pdc_mode", "params": {"mode": "INTERCEPT"}, "summary": "pdc_intercept"}
-            if ship.sensors.mode != "ACTIVE" and (hostile_id and hostile_dist <= 6500.0):
+            if ship.sensors.mode != "ACTIVE" and (hostile_id and hostile_dist <= salvo_range_m):
                 return {"kind": "ops", "seat": "ops", "action": "sensor_mode", "params": {"mode": "ACTIVE"}, "summary": "sensor_active"}
             if ship.policy.policy != "DEFEND_POINT":
                 return {"kind": "ops", "seat": "ops", "action": "set_policy", "params": {"policy": "DEFEND_POINT", "target_id": hostile_id}, "summary": "policy_defend"}
@@ -265,15 +279,17 @@ class WatchOfficerRoster:
         prio = fire_deck or breach_deck
         if prio != ship.dc_priority_deck:
             return {"kind": "command", "seat": "command", "action": "dc_priority", "params": {"deck": prio}, "summary": f"dcprio_{prio or 'none'}"}
-        if ship.systems.crew_stress >= 0.78 and ship.systems.stim_load < 0.55 and ship.systems.juice_doses > 0 and not ship.systems.juice_active():
+        juice_thresh = float(self.tuning.get("command_juice_stress_threshold", 0.78))
+        if ship.systems.crew_stress >= juice_thresh and ship.systems.stim_load < 0.55 and ship.systems.juice_doses > 0 and not ship.systems.juice_active():
             return {"kind": "engineering", "seat": "command", "action": "inject_juice", "params": {}, "summary": "inject_juice"}
         return None
 
     def _plan_helm(self, tick, ship, doc, hostile_id, hostile_dist=0.0):
         if ship.pilot.owner is not None or ship.docking.latched or ship.fleet_order != "MANUAL":
             return None
+        close_m = float(self.tuning.get("helm_aggressive_close_m", 2800.0))
         if doc == "AGGRESSIVE" and hostile_id:
-            want_mode = "GOTO_TARGET" if hostile_dist > 2800.0 else "ALIGN_TARGET"
+            want_mode = "GOTO_TARGET" if hostile_dist > close_m else "ALIGN_TARGET"
             if ship.assist.mode != want_mode or ship.assist.target_id != hostile_id:
                 return {"kind": "helm_watch_assist", "seat": "helm", "mode": want_mode, "target_id": hostile_id, "summary": f"{want_mode.lower()}_{hostile_id}"}
         else:

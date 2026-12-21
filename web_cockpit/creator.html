@@ -429,6 +429,267 @@
       gap: 6px;
       margin-bottom: 8px;
     }
+    /* CS-05 Attribute, AI & Economy Data Studio (Modern Web Guidance: responsive-table, slider, brand-consistent-forms) */
+    #attributesMain {
+      color-scheme: dark;
+      accent-color: var(--accent-teal);
+    }
+    #attributesMain .sub-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      padding-block-end: 4px;
+    }
+    #attributesMain .sub-tab {
+      flex: none;
+      position: relative;
+      scroll-snap-align: start;
+    }
+    #attributesMain .sub-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent-amber);
+    }
+    .attr-table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(420px, 65vh);
+      container-type: inline-size;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-void);
+      margin-block-end: 12px;
+    }
+    .attr-table {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .attr-table caption {
+      text-align: start;
+      padding: 6px 10px;
+      font-weight: 700;
+      color: var(--accent-teal);
+      background: rgba(13, 23, 42, 0.85);
+      border-block-end: 1px solid var(--border-muted);
+    }
+    .attr-table thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: #0a1426;
+    }
+    .attr-table th,
+    .attr-table td {
+      padding: 7px 8px;
+      border-block-end: 1px solid rgba(124, 232, 255, 0.14);
+      text-align: start;
+      vertical-align: middle;
+    }
+    .attr-table tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: #070d1a;
+      color: var(--ink);
+      font-weight: 700;
+    }
+    @container (width < 560px) {
+      .attr-table,
+      .attr-table thead,
+      .attr-table tbody,
+      .attr-table tr,
+      .attr-table th,
+      .attr-table td {
+        display: block;
+      }
+      .attr-table thead {
+        display: none;
+      }
+      .attr-table tr {
+        margin-block-end: 10px;
+        border: 1px solid var(--border-muted);
+      }
+      .attr-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: #0d1a30;
+      }
+      .attr-table td:nth-child(2)::before {
+        content: var(--col-2, "Col 2") ": ";
+        color: var(--muted);
+      }
+      .attr-table td:nth-child(3)::before {
+        content: var(--col-3, "Col 3") ": ";
+        color: var(--muted);
+      }
+      .attr-table td:nth-child(4)::before {
+        content: var(--col-4, "Col 4") ": ";
+        color: var(--muted);
+      }
+      .attr-table td:nth-child(5)::before {
+        content: var(--col-5, "Col 5") ": ";
+        color: var(--muted);
+      }
+    }
+    .cell-sub {
+      font-size: 10px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .stock-ref {
+      display: block;
+      font-size: 10px;
+      color: var(--muted);
+      margin-block-start: 2px;
+    }
+    .attr-num {
+      inline-size: 92px;
+      max-inline-size: 100%;
+      padding: 4px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: #030711;
+      color: var(--ink);
+      border: 1px solid var(--border-muted);
+    }
+    .attr-num.compact {
+      inline-size: 74px;
+    }
+    .tier-badge {
+      display: inline-block;
+      margin-inline-start: 4px;
+      padding: 1px 5px;
+      font-size: 9px;
+      border: 1px solid currentColor;
+    }
+    .tier-allied, .tier-friendly { color: #62f5a8; }
+    .tier-neutral { color: #8aa4c2; }
+    .tier-rival { color: #ffb275; }
+    .tier-hostile { color: #fd826b; }
+    .slider-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      margin-block-end: 12px;
+    }
+    .slider-card {
+      padding: 8px 10px;
+      background: var(--bg-void);
+      border: 1px solid var(--border-muted);
+      min-inline-size: 0;
+    }
+    .slider-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      margin-block-end: 4px;
+    }
+    .slider-head label {
+      color: var(--ink);
+      font-weight: 700;
+    }
+    .slider-readout {
+      color: var(--accent-teal);
+    }
+    .slider-readout .stock-ref {
+      display: inline;
+    }
+    input[type="range"].expanse-range {
+      --slider-track-size: 0.42rem;
+      --slider-thumb-size: 1.05rem;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: #263a56;
+      --slider-fill-color: #7ce8ff;
+      --slider-thumb-color: var(--slider-fill-color);
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%);
+      appearance: none;
+      inline-size: 100%;
+      block-size: 1.9rem;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+    @supports not (opacity: progress(1, 0, 100)) {
+      input[type="range"].expanse-range {
+        --slider-progress: calc((var(--control-value) - var(--attr-min)) / (var(--attr-max) - var(--attr-min)) * 100%);
+      }
+    }
+    input[type="range"].expanse-range::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+    input[type="range"].expanse-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid #030711;
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+    }
+    input[type="range"].expanse-range::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+    input[type="range"].expanse-range::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+    input[type="range"].expanse-range::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid #030711;
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+    }
+    input[type="range"].expanse-range:focus-visible {
+      outline: 2px solid var(--accent-amber);
+      outline-offset: 3px;
+    }
+    .sparkline-wrap {
+      background: #030711;
+      border: 1px solid var(--border-muted);
+      padding: 6px;
+      margin-block-end: 10px;
+      max-inline-size: 100%;
+      overflow: hidden;
+    }
+    .sparkline-wrap svg {
+      display: block;
+      inline-size: 100%;
+      max-inline-size: 100%;
+      block-size: auto;
+    }
+    .recipe-out-cell {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
   </style>
 </head>
 <body>
@@ -452,7 +713,7 @@
       <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">LIVE</span></button>
       <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">LIVE</span></button>
-      <button type="button" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">CS-05</span></button>
+      <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">LIVE</span></button>
       <button type="button" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">CS-06</span></button>
       <button type="button" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">CS-07</span></button>
       <button type="button" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">CS-08</span></button>
@@ -2061,6 +2322,335 @@
         <div id="dirAuditLogList" class="inventory-list"></div>
       </aside>
     </main>
+
+    <!-- CS-05 · ATTRIBUTE, AI & ECONOMY DATA STUDIO -->
+    <main id="attributesMain" class="shipyard-layout hidden">
+      <!-- LEFT COLUMN: 5 ATTRIBUTE & 30-DAY SOL ECONOMY WORKSPACES -->
+      <section class="panel accent-teal">
+        <div class="clone-bar">
+          <div class="field">
+            <label for="attrPackSelect">Saved / Stock Attribute Pack</label>
+            <select id="attrPackSelect"></select>
+          </div>
+          <button id="attrLoadPackBtn" type="button" class="btn teal">LOAD PACK</button>
+          <button type="button" class="btn" data-attr-preset="stock_canonical">STOCK</button>
+          <button type="button" class="btn amber" data-attr-preset="frontier_scarcity">SCARCITY</button>
+          <button type="button" class="btn teal" data-attr-preset="high_traffic_boom">BOOM</button>
+          <button type="button" class="btn" data-attr-preset="stealth_cold_war">COLD WAR</button>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:12px;">
+          <div class="field">
+            <label for="attrPackId">Attribute Pack ID (`a-z0-9_`)</label>
+            <input id="attrPackId" type="text" value="custom_frontier_scarcity_01">
+          </div>
+          <div class="field">
+            <label for="attrPackTitle">Pack Title</label>
+            <input id="attrPackTitle" type="text" value="Frontier Scarcity & Hardcore Belt">
+          </div>
+          <div class="field">
+            <label for="attrPackDesc">Design Notes</label>
+            <input id="attrPackDesc" type="text" value="Tighter life-support upkeep, pricier fusion feedstock, and high-stress Belt skirmishes.">
+          </div>
+        </div>
+
+        <div class="sub-tabs" role="tablist" aria-label="Attribute Studio Workspaces">
+          <button type="button" class="sub-tab active" role="tab" aria-selected="true" data-attr-tab="factions">1. FACTIONS &amp; STANDING</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-attr-tab="balance">2. DIFFICULTY &amp; PHYSIOLOGY</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-attr-tab="ai">3. AI &amp; WATCH-OFFICERS</button>
+          <button type="button" class="sub-tab" role="tab" aria-selected="false" data-attr-tab="economy">4. COMMODITIES &amp; RECIPES</button>
+          <button type="button" id="attrTabBtnSimulator" class="sub-tab" role="tab" aria-selected="false" data-attr-tab="simulator">5. 30-DAY SOL SIMULATOR</button>
+        </div>
+
+        <!-- SUB-PANE 1: FACTIONS & STANDING MATRICES -->
+        <div id="attrPaneFactions">
+          <div tabindex="0" role="region" aria-labelledby="attrFactionsCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Start Rep';--col-3:'Dock Min Rep';--col-4:'Tariff Mult';">
+              <caption id="attrFactionsCap">FACTION STARTING REPUTATION, DOCK CLEARANCE &amp; TARIFF MULTIPLIERS</caption>
+              <thead>
+                <tr>
+                  <th scope="col">FACTION</th>
+                  <th scope="col">START REP [-100..100]</th>
+                  <th scope="col">DOCK MIN [-100..50]</th>
+                  <th scope="col">TARIFF [0.50..2.50×]</th>
+                </tr>
+              </thead>
+              <tbody id="attrFactionsTbody"></tbody>
+            </table>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="attrMatrixCap" class="attr-table-wrapper">
+            <table class="attr-table">
+              <caption id="attrMatrixCap">INTER-FACTION STANDING MATRIX (`ALLIED` ≥ +60 · `HOSTILE` ≤ -60)</caption>
+              <thead id="attrStandingMatrixThead"></thead>
+              <tbody id="attrStandingMatrixTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 2: DIFFICULTY CURVES, PHYSIOLOGY & HULL DARK-IR -->
+        <div id="attrPaneBalance" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="attrDiffTierSelect">Difficulty Preset Tier (`balance.py`)</label>
+              <select id="attrDiffTierSelect">
+                <option value="rookie">rookie · Rookie Spacer</option>
+                <option value="spacer" selected>spacer · Belt Spacer (Canonical)</option>
+                <option value="belter_hardcore">belter_hardcore · Hardcore Belt Spacer</option>
+              </select>
+            </div>
+          </div>
+          <div id="attrDiffSlidersBox" class="slider-grid"></div>
+
+          <div class="section-divider">PHYSIOLOGY, G-JUICE, SENSOR &amp; EW BUS BOUNDS</div>
+          <div id="attrPhysSlidersBox" class="slider-grid"></div>
+
+          <div tabindex="0" role="region" aria-labelledby="attrHullIrCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Tactical Role';--col-3:'Dark-IR Ceiling (m)';">
+              <caption id="attrHullIrCap">HULL PASSIVE STEALTH CALIBRATION (`HULL_BALANCE_TARGETS`)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">HULL CLASS</th>
+                  <th scope="col">TACTICAL ROLE</th>
+                  <th scope="col">DARK-IR CEILING [600–6000 m]</th>
+                </tr>
+              </thead>
+              <tbody id="attrHullIrTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 3: AI WATCH-OFFICERS & NPC TACTICAL PROFILES -->
+        <div id="attrPaneAi" class="hidden">
+          <div class="section-divider">PER-SEAT AI WATCH-OFFICER DOCTRINE THRESHOLDS (`watch_officer.py`)</div>
+          <div id="attrWatchOfficerBox" class="slider-grid"></div>
+
+          <div class="section-divider">NPC TACTICAL AI CONTROLLERS (`ai.py` · `raider_expanse` &amp; `escort_friendly`)</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="aiRaiderStandoff">Raider Standoff Range (m) [600–6000]</label>
+              <input id="aiRaiderStandoff" type="number" min="600" max="6000" step="50" value="1800">
+            </div>
+            <div class="field">
+              <label for="aiRaiderEvadeAcc">Raider Max Evade Accel (m/s²) [1.5–18]</label>
+              <input id="aiRaiderEvadeAcc" type="number" min="1.5" max="18" step="0.2" value="5.5">
+            </div>
+            <div class="field">
+              <label for="aiRaiderPdRange">Raider Torp-PD Bubble (m) [350–1800]</label>
+              <input id="aiRaiderPdRange" type="number" min="350" max="1800" step="50" value="900">
+            </div>
+            <div class="field">
+              <label for="aiRaiderJinkTicks">Raider Jink Period (ticks) [30–240]</label>
+              <input id="aiRaiderJinkTicks" type="number" min="30" max="240" step="10" value="90">
+            </div>
+            <div class="field">
+              <label for="aiEscortPdRange">Escort Wingman PD Bubble (m) [350–1800]</label>
+              <input id="aiEscortPdRange" type="number" min="350" max="1800" step="50" value="950">
+            </div>
+            <div class="field">
+              <label for="aiEscortFormX">Escort Offset X (m) (≥ 80 m norm)</label>
+              <input id="aiEscortFormX" type="number" min="-1500" max="1500" step="10" value="-220">
+            </div>
+            <div class="field">
+              <label for="aiEscortFormY">Escort Offset Y (m)</label>
+              <input id="aiEscortFormY" type="number" min="-1500" max="1500" step="10" value="180">
+            </div>
+            <div class="field">
+              <label for="aiEscortFormZ">Escort Offset Z (m)</label>
+              <input id="aiEscortFormZ" type="number" min="-1500" max="1500" step="10" value="0">
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 4: COMMODITIES, 6H STATION UPKEEP & PRODUCTION RECIPES -->
+        <div id="attrPaneEconomy" class="hidden">
+          <div class="section-divider">PER-STATION 6-HOUR FINITE UPKEEP (`STATION_UPKEEP_6H`)</div>
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="econUpkeepRations">Crew Rations (kg / 6h)</label>
+              <input id="econUpkeepRations" type="number" min="0" max="25" step="0.05" value="0.90">
+            </div>
+            <div class="field">
+              <label for="econUpkeepO2">Breathable O2 (kg / 6h)</label>
+              <input id="econUpkeepO2" type="number" min="0" max="25" step="0.1" value="3.00">
+            </div>
+            <div class="field">
+              <label for="econUpkeepMedical">Medical Packs (kg / 6h)</label>
+              <input id="econUpkeepMedical" type="number" min="0" max="25" step="0.02" value="0.36">
+            </div>
+            <div class="field">
+              <label for="econUpkeepRepair">Repair Modules (units / 6h)</label>
+              <input id="econUpkeepRepair" type="number" min="0" max="25" step="0.05" value="0.15">
+            </div>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="attrCommCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Min (minor)';--col-3:'Base (minor)';--col-4:'Max (minor)';--col-5:'Target Stock';">
+              <caption id="attrCommCap">PHYSICAL COMMODITY PRICE BANDS (`min <= base <= max`, 100 minor = 1.00 Cr)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">COMMODITY</th>
+                  <th scope="col">MIN</th>
+                  <th scope="col">BASE</th>
+                  <th scope="col">MAX</th>
+                  <th scope="col">TARGET STOCK (minor)</th>
+                </tr>
+              </thead>
+              <tbody id="attrCommoditiesTbody"></tbody>
+            </table>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="attrRecipeCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Finite Inputs';--col-3:'Cycle (h)';--col-4:'Primary Output';">
+              <caption id="attrRecipeCap">STATION ARCHETYPE FINITE RECIPES (ZERO FREE-MATTER / SELF-AMPLIFICATION)</caption>
+              <thead>
+                <tr>
+                  <th scope="col">STATION ARCHETYPE</th>
+                  <th scope="col">REQUIRED INPUTS</th>
+                  <th scope="col">CYCLE (h)</th>
+                  <th scope="col">PRIMARY OUTPUT</th>
+                </tr>
+              </thead>
+              <tbody id="attrRecipesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-PANE 5: 30-DAY HEADLESS SOL ECONOMY SIMULATOR -->
+        <div id="attrPaneSimulator" class="hidden">
+          <div class="clone-bar">
+            <div class="field">
+              <label for="econSimDaysSelect">Simulation Horizon</label>
+              <select id="econSimDaysSelect">
+                <option value="14">14 Days (1,209,600 s)</option>
+                <option value="30" selected>30 Days (2,592,000 s · Gate G5)</option>
+                <option value="60">60 Days (5,184,000 s)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="econSimNpcInput">Active Sol NPC Freighters</label>
+              <input id="econSimNpcInput" type="number" min="18" max="120" step="9" value="72">
+            </div>
+            <button id="attrRunEconSimBtn" type="button" class="btn teal">RUN 30-DAY SOL ECONOMY DRY-RUN</button>
+          </div>
+
+          <div id="econVerdictBanner" class="cert-banner">READY · CLICK "RUN 30-DAY SOL ECONOMY DRY-RUN" TO VERIFY CONSERVATION &amp; REGIONAL FLOWS</div>
+
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="econSparkRegionSelect">Region Curve Filter</label>
+              <select id="econSparkRegionSelect">
+                <option value="ALL">ALL 9 SOL REGIONS (OVERLAY)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="econSparkCommoditySelect">Sparkline Commodity</label>
+              <select id="econSparkCommoditySelect">
+                <option value="main_fuel_kg">main_fuel_kg · Reaction Propellant</option>
+                <option value="water_ice_kg">water_ice_kg · Refined Water Ice</option>
+                <option value="rations_kg">rations_kg · Crew Rations</option>
+                <option value="o2_kg">o2_kg · Breathable Oxygen</option>
+                <option value="machine_parts_kg">machine_parts_kg · Precision Spares</option>
+                <option value="repair_units">repair_units · Structural Repair Modules</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="section-divider">REGIONAL STOCK TRAJECTORIES (DAILY FINITE INVENTORY)</div>
+          <div class="sparkline-wrap">
+            <svg id="econStockSparkSvg" viewBox="0 0 620 190" role="img" aria-label="30-day regional commodity stock sparklines"></svg>
+          </div>
+
+          <div class="section-divider">SPOT PRICE TRAJECTORIES (SOL MEAN &amp; CORE HUBS · Cr/unit)</div>
+          <div class="sparkline-wrap">
+            <svg id="econPriceSparkSvg" viewBox="0 0 620 160" role="img" aria-label="30-day Sol commodity price sparklines"></svg>
+          </div>
+
+          <div class="section-divider">BOTTLENECK, RECIPE STARVATION &amp; STOCKOUT DIAGNOSTICS</div>
+          <div id="econBottlenecksList" class="inventory-list" style="margin-bottom:12px;"></div>
+
+          <div tabindex="0" role="region" aria-labelledby="econPriceTableCap" class="attr-table-wrapper">
+            <table class="attr-table" style="--col-2:'Day 0';--col-3:'End';--col-4:'Range';--col-5:'Delta';">
+              <caption id="econPriceTableCap">30-DAY COMMODITY PRICE DRIFT SUMMARY</caption>
+              <thead>
+                <tr>
+                  <th scope="col">COMMODITY</th>
+                  <th scope="col">DAY 0</th>
+                  <th scope="col">FINAL</th>
+                  <th scope="col">MIN – MAX</th>
+                  <th scope="col">Δ%</th>
+                </tr>
+              </thead>
+              <tbody id="econPricesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: STOCK-VS-MODIFIED DIFF TABLE & CONSERVATION INSPECTOR -->
+      <aside class="panel accent-amber">
+        <div class="panel-head">
+          <h2 class="panel-title">STOCK-VS-MODIFIED DIFF &amp; CONSERVATION</h2>
+          <span class="pill amber">CS-05 · LIVE</span>
+        </div>
+
+        <div id="attrCertBanner" class="cert-banner">CERTIFIED · ZERO-CHEAT CONSERVATION SATISFIED</div>
+        <ul id="attrWarnList" class="warn-list hidden"></ul>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-lbl">MODIFIED FIELDS</div>
+            <div id="attrMetricDiffs" class="metric-val ok">0 Δ</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">FACTION MATRIX</div>
+            <div id="attrMetricFactions" class="metric-val">4 FACTIONS</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">ECONOMY CATALOGUE</div>
+            <div id="attrMetricComms" class="metric-val">12 GOODS</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">SOL 6H UPKEEP</div>
+            <div id="attrMetricUpkeep" class="metric-val">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">30D CONSERVATION</div>
+            <div id="attrMetricConservation" class="metric-val ok">READY</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-lbl">30D THROUGHPUT</div>
+            <div id="attrMetricThroughput" class="metric-val">--</div>
+          </div>
+        </div>
+
+        <div id="attrStatusToast" class="status-toast" aria-live="polite">Ready — tune faction matrices, difficulty/AI curves, or commodities/recipes and run the 30-Day Sol Economy Simulator.</div>
+
+        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="btn-row">
+          <button id="attrSavePackBtn" type="button" class="btn teal">SAVE PACK TO OVERLAY</button>
+          <button id="attrResetStockBtn" type="button" class="btn">RESET TO STOCK</button>
+          <button id="attrExportJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
+          <button id="attrDeletePackBtn" type="button" class="btn danger">DELETE PACK</button>
+        </div>
+
+        <div class="section-divider">SIDE-BY-SIDE STOCK VS MODIFIED DIFF TABLE</div>
+        <div tabindex="0" role="region" aria-labelledby="attrDiffCap" class="attr-table-wrapper">
+          <table class="attr-table" style="--col-2:'Stock';--col-3:'Custom';--col-4:'Delta';">
+            <caption id="attrDiffCap">LIVE OVERRIDE DIFF AGAINST `stock_canonical`</caption>
+            <thead>
+              <tr>
+                <th scope="col">ATTRIBUTE PATH</th>
+                <th scope="col">STOCK</th>
+                <th scope="col">CUSTOM</th>
+                <th scope="col">Δ%</th>
+              </tr>
+            </thead>
+            <tbody id="attrDiffTbody"></tbody>
+          </table>
+        </div>
+      </aside>
+    </main>
   </div>
 
   <dialog id="jsonModal" class="json-modal">
@@ -2075,5 +2665,6 @@
   <script type="module" src="/js/pages/creator_mission.js"></script>
   <script type="module" src="/js/pages/creator_story.js"></script>
   <script type="module" src="/js/pages/creator_director.js"></script>
+  <script type="module" src="/js/pages/creator_attributes.js"></script>
 </body>
 </html>

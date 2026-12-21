@@ -18,6 +18,13 @@ import sys
 from typing import Any, Callable
 import urllib.parse
 
+from .attributes_schema import (
+    STOCK_ATTRIBUTE_PACK_ID,
+    build_preset_attribute_pack,
+    evaluate_attribute_pack,
+    stock_canonical_attributes,
+)
+from .economy_sim import simulate_sol_economy
 from .mission_editor import (
     VALID_AI_PROFILES,
     VALID_OBJECTIVES,
@@ -76,7 +83,96 @@ def dispatch_creator_api(
         cat["valid_objectives"] = sorted(VALID_OBJECTIVES)
         cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
         cat["live_director_available"] = True
+        cat["attribute_studio_available"] = True
         return 200, cat
+
+    if method == "GET" and path.startswith("/api/v2/creator/attributes/preset/"):
+        preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            pack_doc = build_preset_attribute_pack(preset_kind)
+            ev = evaluate_attribute_pack(pack_doc, allow_stock_id=True)
+            return 200, {
+                "ok": True,
+                "attribute_pack": ev["resolved"],
+                "diffs": ev["diffs"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+                "stock_baseline": stock_canonical_attributes(),
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/attributes/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            pack_id = urllib.parse.unquote(parts[4]).strip().lower()
+            doc = reg.get_attribute_pack(pack_id)
+            if doc is None:
+                return 404, {"ok": False, "error": f"unknown_attribute_pack:{pack_id}"}
+            try:
+                ev = evaluate_attribute_pack(doc, allow_stock_id=(pack_id == STOCK_ATTRIBUTE_PACK_ID))
+                return 200, {
+                    "ok": True,
+                    "attribute_pack": doc,
+                    "diffs": ev["diffs"],
+                    "metrics": ev["metrics"],
+                    "warnings": ev["warnings"],
+                    "stock_baseline": stock_canonical_attributes(),
+                }
+            except Exception as exc:
+                return 200, {
+                    "ok": True,
+                    "attribute_pack": doc,
+                    "diffs": [],
+                    "metrics": None,
+                    "warnings": [str(exc)],
+                    "stock_baseline": stock_canonical_attributes(),
+                }
+
+    if method == "POST" and path == "/api/v2/creator/attributes/validate":
+        pack_data = (
+            data.get("attribute_pack")
+            if isinstance(data.get("attribute_pack"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(pack_data, dict):
+            return 400, {"ok": False, "valid": False, "error": "attribute_pack_object_required"}
+        try:
+            pid_in = str(pack_data.get("pack_id") or "")
+            allow_stock = bool(data.get("allow_stock_id", False)) and pid_in == STOCK_ATTRIBUTE_PACK_ID
+            ev = evaluate_attribute_pack(pack_data, allow_stock_id=allow_stock)
+            return 200, {
+                "ok": True,
+                "valid": True,
+                "category": "attributes",
+                "resolved": ev["resolved"],
+                "diffs": ev["diffs"],
+                "metrics": ev["metrics"],
+                "warnings": ev["warnings"],
+            }
+        except Exception as exc:
+            return 200, {"ok": True, "valid": False, "category": "attributes", "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/economy/simulate":
+        pack_data: dict[str, Any] | None = None
+        if isinstance(data.get("attribute_pack"), dict):
+            pack_data = data["attribute_pack"]
+        elif isinstance(data.get("data"), dict):
+            pack_data = data["data"]
+        elif data.get("pack_id"):
+            pack_data = reg.get_attribute_pack(str(data["pack_id"]))
+            if pack_data is None:
+                return 404, {"ok": False, "error": f"unknown_attribute_pack:{data['pack_id']}"}
+        try:
+            sim_res = simulate_sol_economy(
+                pack_data,
+                days=int(data.get("days", 30)),
+                npc_count=int(data.get("npc_count", 72)),
+                seed=int(data.get("seed", 2026)),
+            )
+            return 200, sim_res
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
 
     if method == "GET" and path.startswith("/api/v2/creator/story/preset/"):
         preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
@@ -490,6 +586,32 @@ def dispatch_creator_api(
             camp_id = urllib.parse.unquote(parts[4]).strip().lower()
             try:
                 res = reg.delete_item("campaigns", camp_id)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/attributes/save":
+        pack_data = (
+            data.get("attribute_pack")
+            if isinstance(data.get("attribute_pack"), dict)
+            else (data.get("data") if isinstance(data.get("data"), dict) else data)
+        )
+        if not isinstance(pack_data, dict):
+            return 400, {"ok": False, "error": "attribute_pack_object_required"}
+        try:
+            saved = reg.save_item("attributes", pack_data)
+            return 200, saved
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/attributes/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            pack_id = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = reg.delete_item("attributes", pack_id)
                 return 200, res
             except KeyError as exc:
                 return 404, {"ok": False, "error": str(exc)}

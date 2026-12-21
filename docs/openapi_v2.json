@@ -310,6 +310,34 @@
         "summary": "Atomically persist a DAG-certified custom branching campaign into content/campaigns/*.json (Admin-only on PU)"
       }
     },
+    "/api/v2/creator/attributes/preset/{kind}": {
+      "get": {
+        "summary": "Generate a curated CS-05 Attribute, AI & Economy template pack ('stock_canonical', 'frontier_scarcity', 'high_traffic_boom', 'stealth_cold_war') with stock diff table"
+      }
+    },
+    "/api/v2/creator/attributes/{pack_id}": {
+      "get": {
+        "summary": "Load stock ('stock_canonical') or custom overlay Attribute Pack manifest with stock-vs-modified diff entries & 6h Sol economy estimates"
+      },
+      "delete": {
+        "summary": "Delete a custom overlay Attribute Pack while protecting stock 'stock_canonical' (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/attributes/validate": {
+      "post": {
+        "summary": "Validate an Attribute Pack against zero-cheat difficulty/EW bounds, 1:1 escort formation clearance, commodity price bands, and finite-input non-self-amplifying production recipe laws"
+      }
+    },
+    "/api/v2/creator/attributes/save": {
+      "post": {
+        "summary": "Atomically persist a validated Attribute Pack into content/attributes/*.json (Admin-only on PU)"
+      }
+    },
+    "/api/v2/creator/economy/simulate": {
+      "post": {
+        "summary": "Execute an accelerated deterministic 30-day (2,592,000 s) in-memory Sol logistics dry-run returning per-region stock curves, commodity price histories, bottleneck warnings, and double-entry zero-phantom conservation verdict"
+      }
+    },
     "/api/v2/admin/director/state": {
       "get": {
         "summary": "Admin-only FoW-unfiltered God-View tactical & Sol snapshot of player ships, NPCs, spawned encounters, contracts, bookmarks & director_action audit log"
