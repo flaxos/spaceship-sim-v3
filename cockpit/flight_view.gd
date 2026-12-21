@@ -93,6 +93,7 @@ var _hull_prow_top_y: Dictionary = {}
 var _pdc_turret_nodes: Array[Dictionary] = []
 var _tether_beam: MeshInstance3D
 var _tether_mat: StandardMaterial3D
+var replay_director_pose: Dictionary = {}
 var _gravity_nodes: Array[Dictionary] = []
 var _cockpit_rig: Node3D
 var _canopy_glass_nodes: Array[Node3D] = []
@@ -465,6 +466,8 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 		var fl_q := Quaternion.from_euler(Vector3(clampf(freelook_pitch, -0.48, 0.48), clampf(freelook_yaw, -0.72, 0.72), 0.0))
 		var in_cockpit_cam := camera_mode in ["HELM_COCKPIT", "CONSOLE_LOOK"]
 		# Camera modes only alter client presentation; Python remains authoritative.
+		if camera_mode != "REPLAY_DIRECTOR" and _camera != null and absf(_camera.fov - 67.0) > 0.01:
+			_camera.fov = 67.0
 		if camera_mode == "ORBIT_EXTERIOR":
 			var orbit_r := orbit_d * DEFAULT_ORBIT_RADIUS_MULT
 			var target_pt: Vector3 = pose.orientation * Vector3(0.0, -float(hspec.height_m) * 0.04, -float(hspec.length_m) * 0.04) + jitter
@@ -513,6 +516,22 @@ func show_flight(pose: Dictionary, snapshot: Dictionary, local: Dictionary) -> v
 			var target_pt_p: Vector3 = pose.orientation * Vector3(0.0, 0.1, float(hspec.length_m) * 0.08) + jitter
 			var up_p: Vector3 = (pose.orientation * Vector3.UP).normalized()
 			_camera.look_at_from_position(cam_off_p, target_pt_p, up_p)
+			if _ship_rig != null:
+				_ship_rig.quaternion = pose.orientation
+				_ship_rig.position = jitter
+				_ship_rig.visible = true
+		elif camera_mode == "REPLAY_DIRECTOR":
+			var off_d: Vector3 = replay_director_pose.get("offset_m", Vector3(-orbit_d * 0.75, orbit_d * 0.35, orbit_d * 0.95)) if (replay_director_pose.get("offset_m") is Vector3) else Vector3(-orbit_d * 0.75, orbit_d * 0.35, orbit_d * 0.95)
+			var look_d: Vector3 = replay_director_pose.get("look_offset_m", Vector3(0.0, 0.0, -float(hspec.length_m) * 0.12)) if (replay_director_pose.get("look_offset_m") is Vector3) else Vector3(0.0, 0.0, -float(hspec.length_m) * 0.12)
+			var fov_d := clampf(float(replay_director_pose.get("fov_deg", 62.0)), 25.0, 110.0)
+			_camera.fov = fov_d
+			var cam_pos_d: Vector3 = pose.orientation * off_d + jitter + recoil_off
+			var look_pt_d: Vector3 = pose.orientation * look_d + jitter
+			if (cam_pos_d - look_pt_d).length_squared() < 0.25:
+				cam_pos_d = look_pt_d + Vector3(0.0, 4.0, orbit_d)
+			var look_axis_d := (look_pt_d - cam_pos_d).normalized()
+			var up_d := Vector3.UP if absf(look_axis_d.dot(Vector3.UP)) < 0.98 else Vector3.RIGHT
+			_camera.look_at_from_position(cam_pos_d, look_pt_d, up_d)
 			if _ship_rig != null:
 				_ship_rig.quaternion = pose.orientation
 				_ship_rig.position = jitter
@@ -661,6 +680,10 @@ func camera_facing_info(pose: Dictionary = {}, snapshot: Dictionary = {}) -> Dic
 			label = "REPLAY · ORDNANCE"
 			short_lbl = "ORDNANCE"
 			hint = "Ordnance replay camera"
+		"REPLAY_DIRECTOR":
+			label = "REPLAY · DIRECTOR SPLINE"
+			short_lbl = "DIRECTOR"
+			hint = "Catmull-Rom keyframed machinima spline"
 
 	var ship_ori: Quaternion = pose.get("orientation", Quaternion.IDENTITY) if (pose.get("orientation") is Quaternion) else Quaternion.IDENTITY
 	var ship_fwd: Vector3 = (ship_ori * Vector3.FORWARD).normalized()

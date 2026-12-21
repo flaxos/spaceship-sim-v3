@@ -505,10 +505,10 @@ class PersistentApiGateway:
             writer.close()
             return
         max_body_bytes = MAX_HTTP_BODY_BYTES
-        if method.upper() == "POST" and path == "/api/v2/creator/kitbash/upload-asset":
+        if method.upper() == "POST" and path in ("/api/v2/creator/kitbash/upload-asset", "/api/v2/creator/packs/install"):
             p_check = self._bearer_principal(headers)
             if p_check is not None and p_check.membership_role == "ADMIN":
-                max_body_bytes = 24 * 1024 * 1024
+                max_body_bytes = 48 * 1024 * 1024
         if content_len > max_body_bytes:
             await self._send_json(writer, 413, {"error": "payload_too_large"})
             writer.close()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -99,7 +100,93 @@ def dispatch_creator_api(
         cat["attribute_studio_available"] = True
         cat["star_system_builder_available"] = True
         cat["kitbash_studio_available"] = True
+        cat["proving_grounds_available"] = True
+        cat["pack_manager_available"] = True
+        from .pack_manager import build_pack_sync_manifest
+        from .proving_grounds import list_saved_replays
+
+        cat["saved_replays"] = list_saved_replays(reg.content_dir)
+        cat["pack_sync"] = build_pack_sync_manifest(reg.content_dir)
         return 200, cat
+
+    if method == "GET" and path == "/api/v2/creator/proving/presets":
+        from .proving_grounds import PROVING_PRESETS
+
+        return 200, {"ok": True, "presets": PROVING_PRESETS}
+
+    if method == "GET" and path == "/api/v2/creator/proving/replays":
+        from .proving_grounds import list_saved_replays
+
+        return 200, {"ok": True, "replays": list_saved_replays(reg.content_dir)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/proving/spline/"):
+        from .proving_grounds import get_replay_spline
+
+        rid = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            sp = get_replay_spline(rid, content_dir=reg.content_dir)
+            return 200, {"ok": True, "replay_id": rid, "spline": sp}
+        except KeyError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/proving/run":
+        from .proving_grounds import run_proving_grounds
+
+        cfg = data.get("config") if isinstance(data.get("config"), dict) else data
+        if not isinstance(cfg, dict):
+            return 400, {"ok": False, "error": "proving_config_object_required"}
+        if bool(cfg.get("save_replay", True)) and not can_write:
+            return 403, {"ok": False, "error": "creator_write_requires_admin"}
+        try:
+            res = run_proving_grounds(cfg, content_dir=reg.content_dir)
+            return 200, res
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path == "/api/v2/creator/packs/list":
+        from .pack_manager import list_packs_status
+
+        return 200, list_packs_status(reg.content_dir)
+
+    if method == "GET" and path == "/api/v2/creator/packs/sync-manifest":
+        from .pack_manager import build_pack_sync_manifest
+
+        return 200, build_pack_sync_manifest(reg.content_dir)
+
+    if method == "GET" and path.startswith("/api/v2/creator/packs/download/"):
+        from .pack_manager import get_pack_archive_bytes
+
+        pid = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        try:
+            raw_b = get_pack_archive_bytes(pid, content_dir=reg.content_dir)
+            return 200, {
+                "ok": True,
+                "pack_id": pid,
+                "filename": f"{pid}.ssv3pack",
+                "archive_bytes": len(raw_b),
+                "archive_sha256": hashlib.sha256(raw_b).hexdigest(),
+                "content_b64": base64.b64encode(raw_b).decode("ascii"),
+            }
+        except KeyError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "GET" and path.startswith("/api/v2/creator/themes/preset/"):
+        from .pack_manager import build_preset_theme, evaluate_theme_preset
+
+        kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        ev = evaluate_theme_preset(build_preset_theme(kind))
+        return 200, {"ok": True, "theme": ev["resolved"], "metrics": ev["metrics"]}
+
+    if method == "GET" and path.startswith("/api/v2/creator/hotas/preset/"):
+        from .pack_manager import build_preset_hotas, evaluate_hotas_preset
+
+        kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        ev = evaluate_hotas_preset(build_preset_hotas(kind))
+        return 200, {"ok": True, "hotas": ev["resolved"], "metrics": ev["metrics"]}
 
     if method == "GET" and path.startswith("/api/v2/creator/kitbash/preset/"):
         preset_kind = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
@@ -858,6 +945,146 @@ def dispatch_creator_api(
             except Exception as exc:
                 return 400, {"ok": False, "error": str(exc)}
 
+    if method == "POST" and path.startswith("/api/v2/creator/proving/spline/"):
+        from .proving_grounds import save_replay_spline
+
+        rid = urllib.parse.unquote(path.split("/")[-1]).strip().lower()
+        sp_doc = data.get("spline") if isinstance(data.get("spline"), dict) else data
+        try:
+            res = save_replay_spline(rid, sp_doc, content_dir=reg.content_dir)
+            return 200, res
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/proving/launch-replay":
+        if not allow_playtest_launch:
+            return 403, {"ok": False, "error": "replay_launch_local_loopback_only"}
+        try:
+            rid = validate_identifier(data.get("replay_id") or "", "replay_id")
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        trace_p = reg.content_dir / "replays" / f"{rid}.jsonl"
+        if not trace_p.is_file() or trace_p.is_symlink():
+            return 404, {"ok": False, "error": f"unknown_replay:{rid}"}
+        dry_run = bool(data.get("dry_run", False))
+        godot_bin = shutil.which("godot") or ("/home/flax/bin/godot" if Path("/home/flax/bin/godot").exists() else "godot")
+        cmd = [godot_bin, "--path", str(REPO_ROOT / "cockpit"), "--", "--replay", str(trace_p)]
+        if dry_run:
+            return 200, {"ok": True, "dry_run": True, "replay_id": rid, "trace_path": str(trace_p), "command": cmd}
+        env = dict(os.environ)
+        env["SSV3_CONTENT_DIR"] = str(reg.content_dir)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return 200, {"ok": True, "launched_pid": proc.pid, "replay_id": rid, "trace_path": str(trace_p)}
+
+    if method == "POST" and path == "/api/v2/creator/packs/build":
+        from .pack_manager import build_ssv3pack
+
+        spec = data.get("pack") if isinstance(data.get("pack"), dict) else data
+        try:
+            raw_b, manifest = build_ssv3pack(spec, content_dir=reg.content_dir, write_to_overlay=True)
+            reg.reload(force=True)
+            return 200, {
+                "ok": True,
+                "pack_id": manifest["pack_id"],
+                "version": manifest["version"],
+                "archive_bytes": len(raw_b),
+                "archive_sha256": manifest["archive_sha256"],
+                "manifest": manifest,
+                "content_hash": reg.content_hash,
+            }
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/packs/install":
+        from .pack_manager import PackQuarantineError, install_ssv3pack
+
+        b64 = data.get("content_b64")
+        fname = str(data.get("filename") or "uploaded.ssv3pack").strip()
+        if not isinstance(b64, str) or not b64:
+            return 400, {"ok": False, "error": "content_b64_required"}
+        try:
+            raw_b = base64.b64decode(b64, validate=True)
+        except Exception:
+            return 400, {"ok": False, "error": "invalid_base64_payload"}
+        try:
+            res = install_ssv3pack(raw_b, content_dir=reg.content_dir, source_filename=fname, record_quarantine=True)
+            reg.reload(force=True)
+            return 200, res
+        except PackQuarantineError as exc:
+            return 400, {"ok": False, "quarantined": True, "error": str(exc)}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/packs/toggle":
+        from .pack_manager import set_pack_enabled
+
+        pid = str(data.get("pack_id") or "").strip().lower()
+        en = bool(data.get("enabled", True))
+        try:
+            res = set_pack_enabled(pid, en, content_dir=reg.content_dir)
+            reg.reload(force=True)
+            return 200, res
+        except KeyError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/packs/"):
+        from .pack_manager import uninstall_pack
+
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            pid = urllib.parse.unquote(parts[4]).strip().lower()
+            try:
+                res = uninstall_pack(pid, content_dir=reg.content_dir)
+                reg.reload(force=True)
+                return 200, res
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/themes/save":
+        tdoc = data.get("theme") if isinstance(data.get("theme"), dict) else data
+        try:
+            return 200, reg.save_item("themes", tdoc)
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/themes/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            try:
+                return 200, reg.delete_item("themes", urllib.parse.unquote(parts[4]).strip().lower())
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
+    if method == "POST" and path == "/api/v2/creator/hotas/save":
+        hdoc = data.get("hotas") if isinstance(data.get("hotas"), dict) else data
+        try:
+            return 200, reg.save_item("hotas", hdoc)
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    if method == "DELETE" and path.startswith("/api/v2/creator/hotas/"):
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 5:
+            try:
+                return 200, reg.delete_item("hotas", urllib.parse.unquote(parts[4]).strip().lower())
+            except KeyError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return 400, {"ok": False, "error": str(exc)}
+
     return 404, {"ok": False, "error": "creator_route_not_found"}
 
 
@@ -943,7 +1170,11 @@ class CreatorStudioServer:
                     k, v = ln.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
             clen = int(headers.get("content-length", "0") or "0")
-            max_clen = 24_000_000 if (method == "POST" and path == "/api/v2/creator/kitbash/upload-asset") else 2_000_000
+            is_large_upload = method == "POST" and path in (
+                "/api/v2/creator/kitbash/upload-asset",
+                "/api/v2/creator/packs/install",
+            )
+            max_clen = 48_000_000 if is_large_upload else 2_000_000
             if clen < 0 or clen > max_clen:
                 await self._send_json(writer, 400, {"ok": False, "error": "payload_too_large"})
                 return
@@ -996,15 +1227,33 @@ class CreatorStudioServer:
                     except Exception:
                         await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
                         return
-                res = dispatch_creator_api(
-                    method,
-                    path,
-                    data,
-                    registry=self.registry,
-                    can_write=True,
-                    on_spawn_pu_ship=None,
-                    allow_playtest_launch=self.allow_playtest_launch,
+                use_worker_thread = method == "POST" and path in (
+                    "/api/v2/creator/proving/run",
+                    "/api/v2/creator/economy/simulate",
+                    "/api/v2/creator/packs/build",
+                    "/api/v2/creator/packs/install",
                 )
+                if use_worker_thread:
+                    res = await asyncio.to_thread(
+                        dispatch_creator_api,
+                        method,
+                        path,
+                        data,
+                        registry=self.registry,
+                        can_write=True,
+                        on_spawn_pu_ship=None,
+                        allow_playtest_launch=self.allow_playtest_launch,
+                    )
+                else:
+                    res = dispatch_creator_api(
+                        method,
+                        path,
+                        data,
+                        registry=self.registry,
+                        can_write=True,
+                        on_spawn_pu_ship=None,
+                        allow_playtest_launch=self.allow_playtest_launch,
+                    )
                 if res is not None:
                     code, payload = res
                     await self._send_json(writer, code, payload)
