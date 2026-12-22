@@ -11,7 +11,7 @@ from .fleet import DT, HZ, ShipActor
 from .fleet_c2 import FleetC2Manager
 from .gravity import GravitySource, dominant_source, segment_occluded_by_gravity, step_ephemeris, step_orbiting_contact, verlet_step
 from .mission_brief import build_mission_brief
-from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, scale, sub
+from .motion import IDENTITY, ZERO, add, clamp, dot, norm, normalize, rotate, scale, sub
 from .narrative import NarrativeDirector
 from .nav_guidance import compute_nav_guidance
 from .nl_bridge import summarize_bridge_context, translate_intent, validate_translator_actions
@@ -1499,13 +1499,17 @@ class Simulation:
                     if tr is None or tr.get("lost"):
                         if ack: ack.update(status="denied", reason="target_lost")
                         continue
+                cd_s = float(act.get("countdown_s") or 0.0)
+                cur_fwd = rotate(ship.motion.q, (1.0, 0.0, 0.0))
                 try:
-                    ship.assist.engage(mode, target_id)
+                    ship.assist.engage(mode, target_id, countdown_s=cd_s, current_fwd_world=cur_fwd)
                 except ValueError as err:
                     if ack: ack.update(status="denied", reason=str(err))
                     continue
-                events.append(ship.event(self.tick, "assist_engaged", session=act["session"], seat="helm",
-                                         extra={"assist_mode": ship.assist.mode, "target_id": target_id}))
+                ev_extra = {"assist_mode": ship.assist.mode, "target_id": target_id}
+                if cd_s > 0.0 and ship.assist.mode == "HARD_FLIP_BURN":
+                    ev_extra["countdown_s"] = round(cd_s, 2)
+                events.append(ship.event(self.tick, "assist_engaged", session=act["session"], seat="helm", extra=ev_extra))
             elif kind == "set_heading":
                 ship.assist.engage_heading(act["heading_deg"], act["pitch_deg"], act.get("roll_deg", 0.0))
                 events.append(ship.event(self.tick, "heading_commanded", session=act["session"], seat="helm", extra={

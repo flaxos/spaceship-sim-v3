@@ -72,6 +72,7 @@ V2_EXTRA_FIELDS = {
     "cic_pin": frozenset({"action"}),
 }
 V2_OPTIONAL_FIELDS = {
+    "assist": frozenset({"countdown_s"}),
     "plot_course": frozenset({"via"}),
     "c2_order": frozenset({"position_m", "target_id", "radius_m", "tot_s"}),
     "shakedown": frozenset({"mode"}),
@@ -223,6 +224,9 @@ def invalid_command_reason(record, version=VERSION):
                 return "invalid_assist"
             if record["target_id"] is not None and not _valid_identity(record["target_id"]):
                 return "invalid_target"
+            cd_val = record.get("countdown_s")
+            if cd_val is not None and not _number_in_range(cd_val, 0.0, 30.0):
+                return "invalid_countdown"
         elif message_type == "set_heading":
             if (
                 not _number_in_range(record["heading_deg"], -360.0, 360.0)

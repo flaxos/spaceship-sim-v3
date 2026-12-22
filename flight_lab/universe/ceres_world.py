@@ -51,7 +51,7 @@ from .propulsion import (
 )
 from .npc_logistics import DEFAULT_SOL_NPC_COUNT, NpcLogisticsDirector
 from .recovery import OutageRecoveryManager
-from .runtime import UniverseRuntime
+from .runtime import UniverseRuntime, clear_pu_assist_meta
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import DatabaseQuarantineError, UniverseStore
 from .supply_network import default_station_stocks_for_catalogue
@@ -749,8 +749,7 @@ class CeresPersistentWorld:
                             actor.delivered = 0.0
                             actor.rcs_force = (0.0, 0.0, 0.0)
                             actor.assist.abort("disconnected")
-                            actor.pu_assist_berth_id = None
-                            actor.pu_assist_hold_q = None
+                            clear_pu_assist_meta(actor)
                             self.runtime._manual_watchdogs.pop(rec.entity_id, None)
                             if was_armed:
                                 self.autonomy.hard_cut(rec.entity_id, str(owner), reason="disconnected")
@@ -797,8 +796,7 @@ class CeresPersistentWorld:
                 continue
             if actor.pilot.owner is None and actor.assist.mode != "MANUAL":
                 actor.assist.abort("ownerless_unapproved")
-                actor.pu_assist_berth_id = None
-                actor.pu_assist_hold_q = None
+                clear_pu_assist_meta(actor)
             if node.fidelity == "DESTROYED":
                 if actor.delivered != 0.0 or actor.requested != 0.0:
                     actor.requested = 0.0
@@ -835,6 +833,11 @@ class CeresPersistentWorld:
 
             if is_assist:
                 ast_orders = self.autonomy.get_standing_orders(sid)
+                cd_until_ns = getattr(actor, "pu_assist_countdown_until_ns", None)
+                cd_rem_s = max(0.0, (int(cd_until_ns) - int(node.epoch_ns)) / float(NS_PER_SECOND)) if cd_until_ns is not None else 0.0
+                if cd_until_ns is not None and cd_rem_s <= 1e-3:
+                    actor.pu_assist_countdown_until_ns = None
+                    cd_rem_s = 0.0
                 ast_cmd = compute_pu_local_assist(
                     mode=actor.assist.mode,
                     node=node,
@@ -846,12 +849,14 @@ class CeresPersistentWorld:
                     scheduler_nodes=self.scheduler.nodes,
                     crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
                     max_crew_g=ast_orders.get("max_crew_g"),
+                    countdown_remaining_s=cd_rem_s,
+                    fallback_dir_bci=getattr(actor, "pu_assist_fallback_dir", None),
+                    burned_once=bool(getattr(actor, "pu_assist_burned_once", False)),
                 )
                 if ast_cmd.abort_reason:
                     prev_m = actor.assist.mode
                     actor.assist.abort(ast_cmd.abort_reason)
-                    actor.pu_assist_berth_id = None
-                    actor.pu_assist_hold_q = None
+                    clear_pu_assist_meta(actor)
                     actor.requested = 0.0
                     actor.delivered = 0.0
                     actor.rcs_force = (0.0, 0.0, 0.0)
@@ -862,6 +867,8 @@ class CeresPersistentWorld:
                         payload={"mode": prev_m, "reason": ast_cmd.abort_reason},
                     ))
                     continue
+                if actor.assist.mode == "HARD_FLIP_BURN" and ast_cmd.phase in ("HARD_BURN", "RCS_TRIM", "HOLD"):
+                    actor.pu_assist_burned_once = True
                 actor.assist.phase = ast_cmd.phase
                 actor.assist.active_ticks += 1
                 thr_in = clamp(float(ast_cmd.throttle), 0.0, 1.0)

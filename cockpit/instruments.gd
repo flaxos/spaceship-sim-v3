@@ -254,7 +254,13 @@ func _training_readings() -> Array[String]:
 		"M0.10":
 			second = "Sensors · %s     F7 · Ops" % ReadoutLabels.text(_snapshot.get("sensor_mode"))
 	if _snapshot.get("assist_mode", "MANUAL") != "MANUAL":
-		second = "Assist · %s    %s    X · Take over" % [ReadoutLabels.text(_snapshot.assist_mode), ReadoutLabels.text(_snapshot.get("assist_phase"))]
+		var m_code := str(_snapshot.get("assist_mode", "")).to_upper()
+		var p_code := str(_snapshot.get("assist_phase", "")).to_upper()
+		if m_code == "HARD_FLIP_BURN" and p_code == "BRACE":
+			var cd_s := float(_snapshot.get("hard_flip_countdown_s", 0.0))
+			second = "Assist · Hard flip & burn    Brace %.1fs (Shift+B Mark)    X · Abort" % cd_s
+		else:
+			second = "Assist · %s    %s    X · Take over" % [ReadoutLabels.text(m_code), ReadoutLabels.text(p_code)]
 	return [first, second]
 
 
@@ -596,18 +602,28 @@ func _header(width: float) -> void:
 			right_lim = minf(right_lim, rd.position.x - 10.0)
 		var avail_w := right_lim - left_lim
 		if avail_w >= 170.0:
-			var mode_s := ReadoutLabels.text(_snapshot.get("assist_mode", ""))
-			var phase_s := ReadoutLabels.text(_snapshot.get("assist_phase", ""))
+			var raw_mode := str(_snapshot.get("assist_mode", "")).to_upper()
+			var raw_phase := str(_snapshot.get("assist_phase", "")).to_upper()
+			var mode_s := ReadoutLabels.text(raw_mode)
+			var phase_s := ReadoutLabels.text(raw_phase)
 			var raw_tgt: Variant = _snapshot.get("target_id", "")
 			var disp_tgt := str(_snapshot.get("target_display_name", ""))
 			var tgt_s := disp_tgt if not disp_tgt.is_empty() else (ReadoutLabels.pretty_id(raw_tgt) if bool(_snapshot.get("persistent_mode", false)) else ReadoutLabels.contact_name(raw_tgt))
 			var eta: Variant = _snapshot.get("eta_s")
 			var eta_s := " · ETA %.0fs" % float(eta) if eta != null else ""
-			var assist_label := "ASSIST · %s (%s) -> %s%s" % [mode_s, phase_s, tgt_s, eta_s]
-			if avail_w < 300.0:
-				assist_label = "ASSIST · %s -> %s" % [mode_s, tgt_s]
-			elif avail_w < 420.0:
-				assist_label = "ASSIST · %s -> %s%s" % [mode_s, tgt_s, eta_s]
+			var is_hard_flip := raw_mode == "HARD_FLIP_BURN"
+			var cd_rem := float(_snapshot.get("hard_flip_countdown_s", 0.0))
+			var assist_label := ""
+			if is_hard_flip and raw_phase == "BRACE":
+				assist_label = "ASSIST · %s (BRACE %.1fs · SHIFT+B MARK)" % [mode_s, cd_rem] if avail_w >= 340.0 else "ASSIST · BRACE %.1fs [SHF+B]" % cd_rem
+			elif is_hard_flip or tgt_s.is_empty():
+				assist_label = "ASSIST · %s (%s)%s" % [mode_s, phase_s, eta_s] if avail_w >= 300.0 else "ASSIST · %s (%s)" % [mode_s, phase_s]
+			else:
+				assist_label = "ASSIST · %s (%s) -> %s%s" % [mode_s, phase_s, tgt_s, eta_s]
+				if avail_w < 300.0:
+					assist_label = "ASSIST · %s -> %s" % [mode_s, tgt_s]
+				elif avail_w < 420.0:
+					assist_label = "ASSIST · %s -> %s%s" % [mode_s, tgt_s, eta_s]
 			var as_sz := _fit_size(_mono, assist_label, 13 + _vp_boost(width), avail_w - 28.0, 9)
 			var as_m := _measure(_mono, assist_label, as_sz)
 			var as_w := ceilf(minf(avail_w, float(as_m.width) + 28.0))
@@ -615,9 +631,10 @@ func _header(width: float) -> void:
 			var ax := clampf(width * 0.5 - as_w * 0.5, left_lim, maxf(left_lim, right_lim - as_w))
 			var as_rect := Rect2(ax, top_banner_y, as_w, as_h)
 			_round_panel(as_rect, PANEL, 10)
-			var te_c := _remap_color(TEAL)
-			draw_rect(as_rect, Color(te_c.r, te_c.g, te_c.b, 0.72), false, 1.4)
-			_draw_exact(_mono, assist_label, Vector2(ax + 14.0, _baseline_in_rect(as_rect, as_m)), as_sz, TEAL, as_w - 28.0)
+			var banner_accent := AMBER if (is_hard_flip and raw_phase in ["BRACE", "HARD_FLIP", "HARD_BURN"]) else TEAL
+			var te_c := _remap_color(banner_accent)
+			draw_rect(as_rect, Color(te_c.r, te_c.g, te_c.b, 0.78), false, 1.5 if is_hard_flip else 1.4)
+			_draw_exact(_mono, assist_label, Vector2(ax + 14.0, _baseline_in_rect(as_rect, as_m)), as_sz, banner_accent, as_w - 28.0)
 			hud_rects["assist_banner"] = as_rect
 			hud_rects["assist_banner_text"] = Rect2(ax + 14.0, as_rect.position.y + (as_rect.size.y - float(as_m.height)) * 0.5, float(as_m.width), float(as_m.height))
 			hud_rects["critical_prompt"] = as_rect
@@ -3080,9 +3097,9 @@ func _control_panel(at: Vector2, width: float) -> void:
 			var eul: Vector3 = ori.get_euler()
 			att_s = "H%03d P%+02d  " % [int(posmod(rad_to_deg(eul.y), 360.0)), int(rad_to_deg(eul.x))]
 		var sc_txt := (
-			"%sI DCK · K KIL · B RET · N ALN · H HLD · X ABT · TAB TGT" % att_s
+			"%sI DCK · K KIL · B RET · SHF+B FLP · N ALN · H HLD · X ABT · TAB" % att_s
 			if bool(_snapshot.get("persistent_mode", false))
-			else "%sI DCK · N ALN · J ORB · ; ACK · TAB TGT · %s" % [att_s, sas_tag]
+			else "%sI DCK · B RET · SHF+B FLP · N ALN · J ORB · ; ACK · TAB · %s" % [att_s, sas_tag]
 		)
 		_draw_exact(_mono, sc_txt, at + Vector2(17, 174), mini(_fit_size(_mono, sc_txt, 10, max_w, 9), 12), LAVENDER, max_w)
 	else:

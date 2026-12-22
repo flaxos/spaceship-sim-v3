@@ -808,7 +808,10 @@ class StationManager:
                     self.last_applied_seq = msg["seq"]
                     self.last_refresh_tick = tick
                     ack.update(status="accepted", reason="assist")
-                    actions.append({"kind": "assist", "session": self.owner, "mode": msg["mode"], "target_id": msg["target_id"], "seq": msg["seq"]})
+                    act_a = {"kind": "assist", "session": self.owner, "mode": msg["mode"], "target_id": msg["target_id"], "seq": msg["seq"]}
+                    if msg.get("countdown_s") is not None:
+                        act_a["countdown_s"] = float(msg["countdown_s"])
+                    actions.append(act_a)
             elif kind == "set_heading":
                 if docked_latched:
                     ack["reason"] = "docked_latched"

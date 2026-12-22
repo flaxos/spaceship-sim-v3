@@ -8,10 +8,25 @@ import { createToggletip } from "../tooltips.js";
 
 const assistNames = {
   MANUAL: "Manual flight", ALIGN_PROGRADE: "Facing travel", FLIP_RETROGRADE: "Turning to brake",
+  HARD_FLIP_BURN: "Hard flip & burn",
   HOLD_ATTITUDE: "Holding heading", KILL_VELOCITY: "Cancelling drift",
   GOTO_TARGET: "Approaching destination", DOCK_ALIGN: "Aligning for docking", PLOT_COURSE: "Following course",
 };
+const assistPhaseNames = {
+  BRACE: "Brace", HARD_FLIP: "Combat flip", HARD_BURN: "Hard burn", RCS_TRIM: "RCS trim",
+};
 const assistLabel = (mode) => assistNames[mode || "MANUAL"] ?? String(mode).toLowerCase().replaceAll("_", " ");
+function assistReadoutText(s) {
+  const mode = String(s?.assist_mode || "MANUAL").toUpperCase();
+  if (mode === "HARD_FLIP_BURN") {
+    const phase = String(s?.assist_phase || "").toUpperCase();
+    const cd = Number(s?.hard_flip_countdown_s || 0);
+    if (phase === "BRACE" && cd > 0) return `Hard flip · Brace ${cd.toFixed(1)}s`;
+    const pLbl = assistPhaseNames[phase] || phase.toLowerCase().replaceAll("_", " ");
+    return pLbl ? `Hard flip · ${pLbl}` : "Hard flip & burn";
+  }
+  return assistLabel(mode);
+}
 
 function finiteVec3(v) {
   return Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n))) ? v.map(Number) : null;
@@ -348,6 +363,23 @@ masterCut.setAttribute("label", "MASTER CUT (ALL DRIVE ZERO)");
 masterCut.setAttribute("variant", "danger");
 masterCut.addEventListener("trigger", () => client.sendAction("cut", {}));
 
+const hardFlipBtn = el("button", {
+  id: "helmHardFlipBtn",
+  type: "button",
+  className: "btn danger",
+  textContent: "Hard flip & burn",
+  "aria-label": "Execute immediate hard Expanse flip and burn maneuver",
+  onClick: () => client.sendAction("assist", { mode: "HARD_FLIP_BURN", target_id: null }),
+});
+const armFlipBtn = el("button", {
+  id: "helmArmFlipBtn",
+  type: "button",
+  className: "btn amber",
+  textContent: "Arm flip (3s)",
+  "aria-label": "Arm 3 second crew brace countdown for hard flip and burn",
+  onClick: () => client.sendAction("assist", { mode: "HARD_FLIP_BURN", target_id: null, countdown_s: 3.0 }),
+});
+
 const helmPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "panel-head" },
     el("div", { className: "panel-title-wrap" },
@@ -378,6 +410,8 @@ const helmPanel = el("section", { className: "panel accent-teal" },
   el("div", { className: "btn-row", style: "margin-bottom:12px;" },
     el("button", { type: "button", className: "btn teal", textContent: "Face travel", onClick: () => client.sendAction("assist", { mode: "ALIGN_PROGRADE", target_id: null }) }),
     el("button", { type: "button", className: "btn amber", textContent: "Turn to brake", onClick: () => client.sendAction("assist", { mode: "FLIP_RETROGRADE", target_id: null }) }),
+    hardFlipBtn,
+    armFlipBtn,
     el("button", { type: "button", className: "btn teal", textContent: "Hold heading", onClick: () => client.sendAction("assist", { mode: "HOLD_ATTITUDE", target_id: null }) }),
     el("button", { type: "button", className: "btn amber", textContent: "Cancel drift", onClick: () => client.sendAction("assist", { mode: "KILL_VELOCITY", target_id: null }) }),
     el("button", { type: "button", className: "btn green", textContent: "ARM NEUTRAL", onClick: () => client.sendAction("arm", { throttle: 0.0, translation: [0, 0, 0], rate: [0, 0, 0] }) }),
@@ -631,11 +665,15 @@ function renderState(s) {
   seatBadge.textContent = !helmOwner ? "HELM: OPEN" : (mine ? (s.armed ? "HELM: YOURS · ARMED" : "HELM: YOURS · CUT") : (s.armed ? "HELM: HELD · ARMED" : "HELM: HELD · CUT"));
   seatBadge.className = !helmOwner ? "pill muted" : (s.armed ? "pill ok" : "pill warn");
 
+  const isHardBrace = String(s.assist_mode || "").toUpperCase() === "HARD_FLIP_BURN" && String(s.assist_phase || "").toUpperCase() === "BRACE";
+  hardFlipBtn.textContent = isHardBrace ? "Execute Mark!" : "Hard flip & burn";
+  hardFlipBtn.className = isHardBrace ? "btn green" : "btn danger";
+
   kpiGrid.replaceChildren(...[
     ["RANGE [ACTUAL]", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
     ["REL SPEED [ACTUAL]", `${Number(s.speed_mps || 0).toFixed(2)} m/s`, "teal"],
     ["CLOSING [ACTUAL]", `${Number(s.closing_mps || 0) >= 0 ? "+" : ""}${Number(s.closing_mps || 0).toFixed(2)} m/s`, "amber"],
-    ["ASSIST", `${assistLabel(s.assist_mode)}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
+    ["ASSIST", assistReadoutText(s), s.assist_mode && s.assist_mode !== "MANUAL" ? (isHardBrace ? "amber" : "green") : "muted"],
   ].map(([k, v, cls]) => el("div", { className: "kv-card" },
     el("div", { className: "kv-label", textContent: k }),
     el("div", { className: `kv-val ${cls}`, textContent: v })

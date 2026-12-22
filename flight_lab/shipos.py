@@ -4,7 +4,7 @@ import shlex
 
 HELP_TEXT = (
     "ShipOS commands: help | status | alerts | ack <all|id> | say <msg> | plan <phrase> | ask <phrase> | confirm | cancel | "
-    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | prograde | heading <hdg> [pitch] [roll] | "
+    "ship <id> | claim <seat> | release <seat> | arm | cut | sas <on|off> | flip | flipburn [sec|mark] | prograde | heading <hdg> [pitch] [roll] | "
     "align [target] | orbit [body] | plot <target|x,y,z> [thr_pct] [rendezvous|flyby|orbit|dock] | addwpt <x,y,z> | avoid | clearwpt | exec | clearplot | "
     "hold | killvel | goto <target> | abort | fire | dock | undock | tether <attach|detach|reel|payout|hold> [id] | deliver | "
     "standby <manual|thermal|combat|silent|limp> | cruise <1|4|8> | service <refuel|coolant|repair|rearm|transfer|abort_transfer> | loadout <preset> | "
@@ -63,6 +63,23 @@ def parse_line(line):
         return ("assist", {"mode": "HOLD_ATTITUDE", "target_id": None}, "helm")
     if cmd == "flip" and not args:
         return ("assist", {"mode": "FLIP_RETROGRADE", "target_id": None}, "helm")
+    if cmd in ("flipburn", "hardflip") and len(args) <= 1:
+        cd_s = 0.0
+        if len(args) == 1:
+            tok = args[0].lower()
+            if tok in ("mark", "now", "execute"):
+                cd_s = 0.0
+            else:
+                try:
+                    cd_s = float(tok)
+                except ValueError as err:
+                    raise ValueError("invalid_shipos_args") from err
+                if not 0.0 <= cd_s <= 30.0:
+                    raise ValueError("invalid_shipos_args")
+        params_fb = {"mode": "HARD_FLIP_BURN", "target_id": None}
+        if cd_s > 0.0:
+            params_fb["countdown_s"] = cd_s
+        return ("assist", params_fb, "helm")
     if cmd == "prograde" and not args:
         return ("assist", {"mode": "ALIGN_PROGRADE", "target_id": None}, "helm")
     if cmd == "heading" and 1 <= len(args) <= 3:
@@ -447,7 +464,8 @@ def parse_phrase(line):
     """Deterministically compile natural bridge phrasing into structured draft actions."""
     if not isinstance(line, str) or not line.strip() or len(line) > 256:
         raise ValueError("invalid_phrase_length")
-    clauses = [c.strip() for c in re.split(r"(?:\band\b|\bthen\b|[,;])+", line.strip(), flags=re.IGNORECASE) if c.strip()]
+    protected = re.sub(r"\bflip\s+and\s+burn\b", "flip & burn", line.strip(), flags=re.IGNORECASE)
+    clauses = [c.strip() for c in re.split(r"(?:\band\b|\bthen\b|[,;])+", protected, flags=re.IGNORECASE) if c.strip()]
     actions = []
     for clause in clauses:
         low = clause.lower().strip()
@@ -756,7 +774,21 @@ def parse_phrase(line):
         elif any(k in low for k in ("all stop", "cut thrust", "emergency stop", "hard cut")):
             actions.append({"kind": "cut", "params": {}, "required_seat": "helm", "summary": "Hard CUT thrust"})
             matched = True
-        elif any(k in low for k in ("flip retrograde", "retrograde flip", "flip and burn", "flip nose", "flip around")) or low == "flip":
+        elif any(k in low for k in ("hard flip", "flip and burn", "flip & burn", "brace for flip", "combat flip", "on my mark")):
+            m_cd = re.search(r"(\d+(?:\.\d+)?)\s*(?:s|sec|second|seconds)?", low)
+            cd_s = float(m_cd.group(1)) if (m_cd and any(w in low for w in ("brace", "arm", "in ", "count"))) else 0.0
+            cd_s = max(0.0, min(30.0, cd_s))
+            p_fb = {"mode": "HARD_FLIP_BURN", "target_id": None}
+            if cd_s > 0.0:
+                p_fb["countdown_s"] = cd_s
+            actions.append({
+                "kind": "assist",
+                "params": p_fb,
+                "required_seat": "helm",
+                "summary": f"Hard flip & burn ({cd_s:.1f}s brace)" if cd_s > 0.0 else "Hard flip & burn (MARK)",
+            })
+            matched = True
+        elif any(k in low for k in ("flip retrograde", "retrograde flip", "flip nose", "flip around")) or low == "flip":
             actions.append({"kind": "assist", "params": {"mode": "FLIP_RETROGRADE", "target_id": None}, "required_seat": "helm", "summary": "RCS flip retrograde"})
             matched = True
         elif any(k in low for k in ("dock align", "rendezvous", "align berth")):
