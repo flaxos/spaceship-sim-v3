@@ -26,6 +26,33 @@ from .scheduler import HybridPropagationScheduler
 MINOR_PER_UNIT = 1_000       # 1 unit = 1,000 minor units (gram resolution for kg commodities)
 CURRENCY_MINOR_PER_CR = 100  # 1.00 Cr = 100 minor credits
 
+VALID_COMMODITY_GRADES = ("BULK", "REFINED", "PRECISION")
+VALID_DEMAND_TIERS = ("SURVIVAL", "PRODUCTIVE", "OPTIONAL")
+VALID_HANDLING_PROFILES = (
+    "BULK_HOLD",
+    "CRYO_TANK",
+    "SEALED_PALLET",
+    "TEMP_CONTROLLED",
+    "PRESSURIZED_CYLINDER",
+    "SHIELDED_CASING",
+)
+VALID_CONTRACT_TYPES = ("FREIGHT", "SHORTAGE_RUN", "RETURN_LOAD", "STANDING")
+
+HANDLING_FEE_MINOR_PER_100KG: dict[str, int] = {
+    "BULK_HOLD": 1_200,
+    "SEALED_PALLET": 2_200,
+    "PRESSURIZED_CYLINDER": 3_000,
+    "CRYO_TANK": 3_200,
+    "TEMP_CONTROLLED": 4_500,
+    "SHIELDED_CASING": 5_500,
+}
+
+ARRIVAL_COOLING_WINDOW_NS = 48 * 3_600 * NS_PER_SECOND
+MERCHANT_SPECULATION_NOTE = (
+    "MERCHANT SPECULATION (YOUR CAPITAL): Spot buying commits your own credits to price-spread "
+    "and propellant risk; Freight Contracts haul station-owned cargo with zero capital outlay."
+)
+
 
 def _canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -47,6 +74,13 @@ class CommoditySpec:
     target_stock_minor: int
     default_station_cap_minor: int = 50_000_000
     storable_in_cargo: bool = True
+    grade: str = "BULK"                    # BULK | REFINED | PRECISION
+    demand_tier: str = "PRODUCTIVE"        # SURVIVAL | PRODUCTIVE | OPTIONAL
+    handling_profile: str = "BULK_HOLD"    # BULK_HOLD | CRYO_TANK | SEALED_PALLET | TEMP_CONTROLLED | PRESSURIZED_CYLINDER | SHIELDED_CASING
+    volume_m3_per_unit: float = 0.0012
+    lot_size_units: float = 1.0
+    is_propellant: bool = False
+    description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,22 +92,107 @@ class CommoditySpec:
             "min_price_minor": int(self.min_price_minor),
             "max_price_minor": int(self.max_price_minor),
             "target_stock_minor": int(self.target_stock_minor),
+            "grade": str(self.grade),
+            "demand_tier": str(self.demand_tier),
+            "handling_profile": str(self.handling_profile),
+            "volume_m3_per_unit": float(self.volume_m3_per_unit),
+            "lot_size_units": float(self.lot_size_units),
+            "is_propellant": bool(self.is_propellant),
+            "description": str(self.description),
         }
 
 
 COMMODITY_SPECS: dict[str, CommoditySpec] = {
-    "main_fuel_kg": CommoditySpec("main_fuel_kg", "Main Reaction Propellant", "kg", 0.001, 200, 80, 700, 10_000_000),
-    "rcs_fuel_kg": CommoditySpec("rcs_fuel_kg", "RCS Monopropellant", "kg", 0.001, 300, 120, 900, 2_400_000),
-    "o2_kg": CommoditySpec("o2_kg", "Breathable Oxygen", "kg", 0.001, 160, 60, 500, 1_500_000),
-    "repair_units": CommoditySpec("repair_units", "Structural Repair Modules", "unit", 0.010, 4_000, 1_500, 12_000, 60_000),
-    "water_ice_kg": CommoditySpec("water_ice_kg", "Refined Water Ice", "kg", 0.001, 140, 50, 480, 5_000_000),
-    "volatiles_kg": CommoditySpec("volatiles_kg", "Industrial Volatiles", "kg", 0.001, 240, 90, 780, 3_000_000),
-    "refined_ore_kg": CommoditySpec("refined_ore_kg", "Refined Structural Alloy", "kg", 0.001, 360, 140, 1_100, 3_000_000),
-    "rations_kg": CommoditySpec("rations_kg", "Crew Rations", "kg", 0.001, 280, 100, 850, 2_500_000),
-    "medical_kg": CommoditySpec("medical_kg", "Medical & Rad-Chelation Packs", "kg", 0.001, 650, 250, 1_900, 1_200_000),
-    "machine_parts_kg": CommoditySpec("machine_parts_kg", "Precision Drive & Reactor Spares", "kg", 0.001, 820, 320, 2_400, 1_500_000),
-    "he3_kg": CommoditySpec("he3_kg", "D-He3 Fusion Feedstock", "kg", 0.001, 2_200, 900, 6_500, 900_000),
-    "reactor_pellets_kg": CommoditySpec("reactor_pellets_kg", "Inertial Confinement Pellets", "kg", 0.001, 1_500, 600, 4_500, 1_000_000),
+    "main_fuel_kg": CommoditySpec(
+        "main_fuel_kg", "Main Reaction Propellant", "kg", 0.001, 200, 80, 700, 10_000_000,
+        grade="REFINED", demand_tier="PRODUCTIVE", handling_profile="CRYO_TANK",
+        volume_m3_per_unit=0.0014, lot_size_units=1.0, is_propellant=True,
+        description="Drive-grade reaction mass and refined propellant — distinct from raw ice and drinking water.",
+    ),
+    "rcs_fuel_kg": CommoditySpec(
+        "rcs_fuel_kg", "RCS Monopropellant", "kg", 0.001, 300, 120, 900, 2_400_000,
+        grade="REFINED", demand_tier="PRODUCTIVE", handling_profile="PRESSURIZED_CYLINDER",
+        volume_m3_per_unit=0.0011, lot_size_units=1.0, is_propellant=True,
+        description="High-pressure attitude-thruster monopropellant — not interchangeable with raw ice.",
+    ),
+    "o2_kg": CommoditySpec(
+        "o2_kg", "Breathable Oxygen", "kg", 0.001, 160, 60, 500, 1_500_000,
+        grade="REFINED", demand_tier="SURVIVAL", handling_profile="PRESSURIZED_CYLINDER",
+        volume_m3_per_unit=0.0009, lot_size_units=1.0, is_propellant=False,
+        description="Life-support breathable oxygen for station atmospheres and ship reserves.",
+    ),
+    "repair_units": CommoditySpec(
+        "repair_units", "Structural Repair Modules", "unit", 0.010, 4_000, 1_500, 12_000, 60_000,
+        grade="PRECISION", demand_tier="PRODUCTIVE", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0150, lot_size_units=1.0, is_propellant=False,
+        description="Fabricated hull-patch plates, pressure seals, and structural repair modules (10 kg/unit).",
+    ),
+    "water_ice_kg": CommoditySpec(
+        "water_ice_kg", "Raw Water Ice", "kg", 0.001, 140, 50, 480, 5_000_000,
+        grade="BULK", demand_tier="PRODUCTIVE", handling_profile="BULK_HOLD",
+        volume_m3_per_unit=0.0011, lot_size_units=1.0, is_propellant=False,
+        description="Raw harvested water ice feedstock for electrolysis, synthesis, and purification — not direct drive propellant or drinking water.",
+    ),
+    "potable_water_kg": CommoditySpec(
+        "potable_water_kg", "Potable Life-Support Water", "kg", 0.001, 210, 80, 680, 2_200_000,
+        grade="REFINED", demand_tier="SURVIVAL", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0010, lot_size_units=1.0, is_propellant=False,
+        description="Purified, remineralized drinking and hydroponics water for station crews — distinct from raw ice and drive propellant.",
+    ),
+    "volatiles_kg": CommoditySpec(
+        "volatiles_kg", "Industrial Volatiles", "kg", 0.001, 240, 90, 780, 3_000_000,
+        grade="BULK", demand_tier="PRODUCTIVE", handling_profile="CRYO_TANK",
+        volume_m3_per_unit=0.0015, lot_size_units=1.0, is_propellant=False,
+        description="Cryogenic nitrogen, methane, and carbon feedstock for chemical synthesis and life support.",
+    ),
+    "refined_ore_kg": CommoditySpec(
+        "refined_ore_kg", "Refined Structural Alloy", "kg", 0.001, 360, 140, 1_100, 3_000_000,
+        grade="BULK", demand_tier="PRODUCTIVE", handling_profile="BULK_HOLD",
+        volume_m3_per_unit=0.00035, lot_size_units=1.0, is_propellant=False,
+        description="Smelted structural metal ingots and industrial alloy feedstock for shipyards and fabricators.",
+    ),
+    "rations_kg": CommoditySpec(
+        "rations_kg", "Crew Rations", "kg", 0.001, 280, 100, 850, 2_500_000,
+        grade="REFINED", demand_tier="SURVIVAL", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0018, lot_size_units=1.0, is_propellant=False,
+        description="Vacuum-sealed crew rations and caloric life-support pallets.",
+    ),
+    "medical_kg": CommoditySpec(
+        "medical_kg", "Medical & Rad-Chelation Packs", "kg", 0.001, 650, 250, 1_900, 1_200_000,
+        grade="PRECISION", demand_tier="SURVIVAL", handling_profile="TEMP_CONTROLLED",
+        volume_m3_per_unit=0.0022, lot_size_units=1.0, is_propellant=False,
+        description="Temperature-controlled trauma pharmaceuticals and radiation-chelation kits.",
+    ),
+    "machine_parts_kg": CommoditySpec(
+        "machine_parts_kg", "Precision Drive & Reactor Spares", "kg", 0.001, 820, 320, 2_400, 1_500_000,
+        grade="PRECISION", demand_tier="PRODUCTIVE", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0009, lot_size_units=1.0, is_propellant=False,
+        description="Machined turbine bearings, actuator assemblies, and drive-bay replacement spares.",
+    ),
+    "filtration_spares_kg": CommoditySpec(
+        "filtration_spares_kg", "Filtration & Pump Spares", "kg", 0.001, 760, 300, 2_200, 1_100_000,
+        grade="PRECISION", demand_tier="PRODUCTIVE", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0013, lot_size_units=1.0, is_propellant=False,
+        description="High-pressure cryogenic seals, plume filtration cartridges, and industrial pump rotors.",
+    ),
+    "he3_kg": CommoditySpec(
+        "he3_kg", "D-He3 Fusion Feedstock", "kg", 0.001, 2_200, 900, 6_500, 900_000,
+        grade="PRECISION", demand_tier="PRODUCTIVE", handling_profile="SHIELDED_CASING",
+        volume_m3_per_unit=0.0060, lot_size_units=1.0, is_propellant=True,
+        description="Cryogenic Helium-3 isotope feedstock for high-specific-impulse fusion reactors.",
+    ),
+    "reactor_pellets_kg": CommoditySpec(
+        "reactor_pellets_kg", "Inertial Confinement Pellets", "kg", 0.001, 1_500, 600, 4_500, 1_000_000,
+        grade="PRECISION", demand_tier="PRODUCTIVE", handling_profile="SHIELDED_CASING",
+        volume_m3_per_unit=0.0006, lot_size_units=1.0, is_propellant=True,
+        description="Precision deuterium-tritium inertial-confinement reactor fuel pellets.",
+    ),
+    "hab_upgrades_lot": CommoditySpec(
+        "hab_upgrades_lot", "Habitat & Yard Upgrade Kits", "lot", 0.025, 3_600, 1_400, 10_500, 80_000,
+        grade="PRECISION", demand_tier="OPTIONAL", handling_profile="SEALED_PALLET",
+        volume_m3_per_unit=0.0450, lot_size_units=1.0, is_propellant=False,
+        description="Optional habitat expansion modules and yard comfort fittings (25 kg/lot); deferred whenever a station faces a survival deficit.",
+    ),
 }
 
 SERVICE_PRICES_MINOR: dict[str, tuple[str, int]] = {
@@ -184,6 +303,7 @@ class TransferJob:
     movement_seq: int = 0
     paid_minor: int = 0
     settlement_ref: str | None = None
+    settle_partial: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -203,6 +323,7 @@ class TransferJob:
             "lot_id": self.lot_id,
             "status": self.status,
             "last_epoch_ns": str(self.last_epoch_ns),
+            "settle_partial": bool(self.settle_partial),
         }
 
 
@@ -239,10 +360,20 @@ class FreightContract:
     status: str = "OFFERED"  # OFFERED | RESERVED | ACCEPTED | IN_PROGRESS | COMPLETED | FAILED | EXPIRED | CANCELLED
     revision: int = 1
     mission_kind: str = "CARGO"  # CARGO | RESUPPLY | SALVAGE | RESCUE | ESCORT | PATROL | SURVEY | MAINTENANCE
-    source: str = "SEED"  # SEED | DEMAND | FAILURE | RELIEF
+    source: str = "SEED"  # SEED | DEMAND | FAILURE | RELIEF | STANDING
+    contract_type: str = "FREIGHT"  # FREIGHT | SHORTAGE_RUN | RETURN_LOAD | STANDING
+    demand_tier: str = ""  # SURVIVAL | PRODUCTIVE | OPTIONAL (auto-derived from CommoditySpec if empty)
+    standing_series_id: str | None = None
+    standing_run_index: int = 0
+    standing_total_runs: int = 0
+    allow_partial: bool = False
+    pricing_breakdown: dict[str, Any] = field(default_factory=dict)
+    price_drivers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         spec = COMMODITY_SPECS[self.commodity_id]
+        tier = str(self.demand_tier or spec.demand_tier)
+        allow_p = bool(self.allow_partial or self.partial_policy == "PRO_RATA")
         return {
             "contract_id": self.contract_id,
             "title": self.title,
@@ -260,6 +391,7 @@ class FreightContract:
             "reward_cr": round(self.reward_minor / float(CURRENCY_MINOR_PER_CR), 2),
             "deadline_ns": str(self.deadline_ns),
             "partial_policy": self.partial_policy,
+            "allow_partial": allow_p,
             "assigned_ship_id": self.assigned_ship_id,
             "assigned_account_id": self.assigned_account_id,
             "lot_id": self.lot_id,
@@ -267,7 +399,93 @@ class FreightContract:
             "revision": int(self.revision),
             "mission_kind": self.mission_kind,
             "source": self.source,
+            "contract_type": str(self.contract_type or "FREIGHT"),
+            "demand_tier": tier,
+            "grade": str(spec.grade),
+            "handling_profile": str(spec.handling_profile),
+            "standing_series_id": self.standing_series_id,
+            "standing_run_index": int(self.standing_run_index),
+            "standing_total_runs": int(self.standing_total_runs),
+            "pricing_breakdown": dict(self.pricing_breakdown),
+            "price_drivers": list(self.price_drivers),
         }
+
+
+@dataclass
+class StandingContractSeries:
+    """Recurring multi-run freight commitment backed strictly by live station stock and capacity (LS-02 · ADR-105)."""
+
+    series_id: str
+    title: str
+    source_station_id: str
+    dest_station_id: str
+    commodity_id: str
+    quantity_minor: int
+    base_reward_minor: int
+    run_deadline_days: float = 14.0
+    total_runs: int = 3
+    completed_runs: int = 0
+    streak_bonus_bps: int = 500  # +5% reliability bonus per consecutive completed run
+    enrolled_ship_id: str | None = None
+    enrolled_account_id: str | None = None
+    active_contract_id: str | None = None
+    status: str = "AVAILABLE"  # AVAILABLE | ENROLLED | COMPLETED | CANCELLED
+    partial_policy: str = "PRO_RATA"
+
+    def next_run_reward_minor(self) -> int:
+        mult_bps = 10_000 + max(0, int(self.completed_runs)) * max(0, int(self.streak_bonus_bps))
+        return max(1_000, (int(self.base_reward_minor) * mult_bps) // 10_000)
+
+    def to_dict(self) -> dict[str, Any]:
+        spec = COMMODITY_SPECS[self.commodity_id]
+        next_rew = self.next_run_reward_minor()
+        return {
+            "series_id": self.series_id,
+            "title": self.title,
+            "source_station_id": self.source_station_id,
+            "dest_station_id": self.dest_station_id,
+            "commodity_id": self.commodity_id,
+            "commodity_name": spec.name,
+            "grade": spec.grade,
+            "demand_tier": spec.demand_tier,
+            "handling_profile": spec.handling_profile,
+            "quantity_minor": int(self.quantity_minor),
+            "mass_kg": round(self.quantity_minor * spec.kg_per_minor_unit, 3),
+            "base_reward_minor": int(self.base_reward_minor),
+            "base_reward_cr": round(self.base_reward_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "next_run_reward_minor": int(next_rew),
+            "next_run_reward_cr": round(next_rew / float(CURRENCY_MINOR_PER_CR), 2),
+            "run_deadline_days": float(self.run_deadline_days),
+            "total_runs": int(self.total_runs),
+            "completed_runs": int(self.completed_runs),
+            "streak_bonus_bps": int(self.streak_bonus_bps),
+            "enrolled_ship_id": self.enrolled_ship_id,
+            "enrolled_account_id": self.enrolled_account_id,
+            "active_contract_id": self.active_contract_id,
+            "status": self.status,
+            "partial_policy": self.partial_policy,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "StandingContractSeries":
+        return cls(
+            series_id=str(d["series_id"]),
+            title=str(d["title"]),
+            source_station_id=str(d["source_station_id"]),
+            dest_station_id=str(d["dest_station_id"]),
+            commodity_id=str(d["commodity_id"]),
+            quantity_minor=int(d["quantity_minor"]),
+            base_reward_minor=int(d["base_reward_minor"]),
+            run_deadline_days=float(d.get("run_deadline_days", 14.0)),
+            total_runs=int(d.get("total_runs", 3)),
+            completed_runs=int(d.get("completed_runs", 0)),
+            streak_bonus_bps=int(d.get("streak_bonus_bps", 500)),
+            enrolled_ship_id=d.get("enrolled_ship_id"),
+            enrolled_account_id=d.get("enrolled_account_id"),
+            active_contract_id=d.get("active_contract_id"),
+            status=str(d.get("status", "AVAILABLE")),
+            partial_policy=str(d.get("partial_policy", "PRO_RATA")),
+        )
 
 
 class PhysicalTradeEngine:
@@ -299,6 +517,13 @@ class PhysicalTradeEngine:
         self.transfer_jobs: dict[str, TransferJob] = {}
         self.contracts: dict[str, FreightContract] = {}
         self.escrows: dict[str, EscrowHold] = {}
+        self.standing_series: dict[str, StandingContractSeries] = {}
+        self.recent_arrivals: dict[tuple[str, str], list[tuple[int, int]]] = {}
+        self.custody_receipts: dict[str, dict[str, Any]] = {}
+        self._blocked_recipe_inputs: dict[str, set[str]] = {}
+        self._station_profile_cache_hash: str = ""
+        self._station_profile_cache: dict[str, Any] = {}
+        self._last_clock_ns: int = 0
 
         # Double-entry financial ledger & wallets
         self.wallets: dict[str, dict[str, Any]] = {}
@@ -353,8 +578,14 @@ class PhysicalTradeEngine:
 
         # Ensure every catalogue station has wallet + service & freight cargo inventory
         extra_freight_defaults: dict[str, dict[str, float]] = {
-            "ceres_low_depot": {"water_ice_kg": 4_500.0, "machine_parts_kg": 1_200.0, "rations_kg": 1_800.0},
-            "ceres_high_depot": {"volatiles_kg": 2_200.0, "water_ice_kg": 800.0, "rations_kg": 600.0},
+            "ceres_low_depot": {
+                "water_ice_kg": 4_500.0, "machine_parts_kg": 1_200.0, "rations_kg": 1_800.0,
+                "potable_water_kg": 900.0, "medical_kg": 220.0, "filtration_spares_kg": 240.0, "hab_upgrades_lot": 12.0,
+            },
+            "ceres_high_depot": {
+                "volatiles_kg": 2_200.0, "water_ice_kg": 800.0, "rations_kg": 600.0,
+                "potable_water_kg": 450.0, "medical_kg": 180.0, "filtration_spares_kg": 80.0,
+            },
         }
         for sid, st in sorted(self.catalogue.stations.items()):
             self.ensure_wallet(f"wallet_station_{sid}", owner_account_id=None, owner_entity_id=sid, initial_minor=50_000_000)
@@ -367,8 +598,13 @@ class PhysicalTradeEngine:
                     st_stock.setdefault(k, float(v))
             for cid, spec in self.commodity_specs.items():
                 qty_units = float(st_stock.get(cid, 0.0))
-                if cid not in st_stock and cid in ("water_ice_kg", "rations_kg") and st.public_visible:
-                    qty_units = 600.0
+                if cid not in st_stock and st.public_visible:
+                    if cid in ("water_ice_kg", "rations_kg"):
+                        qty_units = 600.0
+                    elif cid == "potable_water_kg":
+                        qty_units = 400.0
+                    elif cid == "medical_kg":
+                        qty_units = 180.0
                 qty_minor = max(0, int(round(qty_units * MINOR_PER_UNIT)))
                 cap_minor = max(spec.default_station_cap_minor, qty_minor * 2)
                 self.inventory[(sid, cid)] = InventorySlot(sid, cid, qty_minor, cap_minor)
@@ -433,7 +669,18 @@ class PhysicalTradeEngine:
                 "Enceladus → Titan Ice for the Industrial Ring",
                 "enceladus_plume_harvest", "titan_industrial_hub", "water_ice_kg", 50.0, 160_000, 14.0 * 86_400.0,
             ),
+            (
+                "ctr_saturn_enceladus_filters_return_02",
+                "Titan → Enceladus Filtration & Pump Spares Return Load",
+                "titan_industrial_hub", "enceladus_plume_harvest", "filtration_spares_kg", 60.0, 240_000, 14.0 * 86_400.0,
+            ),
+            (
+                "ctr_saturn_titan_rhea_supply_03",
+                "Titan → Rhea Depot Synthesis Volatiles Resupply",
+                "titan_industrial_hub", "rhea_research_ring", "volatiles_kg", 45.0, 195_000, 14.0 * 86_400.0,
+            ),
         )
+        stock_backed_ids = {offer[0] for offer in stock_backed_specs}
         for offer in stock_backed_specs:
             _, _, src, dst, commodity, quantity, _, _ = offer
             required = int(round(quantity * MINOR_PER_UNIT))
@@ -488,10 +735,17 @@ class PhysicalTradeEngine:
                 continue
             qty_m = int(round(qty_u * MINOR_PER_UNIT))
             slot = self.inventory.get((src, comm))
-            if slot is None or slot.quantity_minor < qty_m:
+            if cid not in stock_backed_ids and (slot is None or slot.quantity_minor < qty_m):
                 # Seed sufficient initial supply if station exists
                 if slot is not None:
                     slot.quantity_minor = max(slot.quantity_minor, qty_m * 3)
+            spec_c = self.commodity_specs.get(comm) or COMMODITY_SPECS[comm]
+            ctype = "RETURN_LOAD" if "return" in cid else ("SHORTAGE_RUN" if ("med" in cid or self.available_stock_minor(dst, comm) == 0) else "FREIGHT")
+            pricing = self.compute_contract_pricing(
+                src, dst, comm, qty_m, now_ns=epoch_ns,
+                deadline_ns=int(epoch_ns + round(dur_s * NS_PER_SECOND)),
+                contract_type=ctype,
+            )
             self.contracts[cid] = FreightContract(
                 contract_id=cid,
                 title=title,
@@ -502,8 +756,56 @@ class PhysicalTradeEngine:
                 reward_minor=int(reward_minor),
                 deadline_ns=int(epoch_ns + round(dur_s * NS_PER_SECOND)),
                 issuer_wallet_id=f"wallet_station_{dst}",
+                contract_type=ctype,
+                demand_tier=spec_c.demand_tier,
+                allow_partial=False,
+                pricing_breakdown=pricing,
+                price_drivers=list(pricing.get("price_drivers", [])),
             )
+        self.ensure_default_standing_contracts()
         self._dirty_sql = True
+
+    def ensure_default_standing_contracts(self) -> None:
+        """Seed recurring Standing Contract Series anchored to existing Sol/Ceres stations (stock-checked at enroll)."""
+        candidates = (
+            (
+                "std_ceres_ice_shuttle",
+                "Ceres Orbital Ice Shuttle (3 Runs)",
+                "ceres_low_depot", "ceres_high_depot", "water_ice_kg", 300.0, 155_000, 10.0, 3, "PRO_RATA",
+            ),
+            (
+                "std_saturn_titan_ice",
+                "Enceladus → Titan Regular Ice Feedstock (3 Runs)",
+                "enceladus_plume_harvest", "titan_industrial_hub", "water_ice_kg", 50.0, 160_000, 14.0, 3, "PRO_RATA",
+            ),
+            (
+                "std_saturn_enceladus_filters",
+                "Titan → Enceladus Filtration & Pump Spares Loop (3 Runs)",
+                "titan_industrial_hub", "enceladus_plume_harvest", "filtration_spares_kg", 45.0, 190_000, 14.0, 3, "PRO_RATA",
+            ),
+            (
+                "std_belt_pallas_ice",
+                "Ceres → Pallas Smelter Coolant Ice Standing Run (3 Runs)",
+                "ceres_low_depot", "pallas_refinery", "water_ice_kg", 350.0, 620_000, 45.0, 3, "PRO_RATA",
+            ),
+        )
+        for sid_s, title, src, dst, comm, qty_u, base_rew, days, runs, ppol in candidates:
+            if sid_s in self.standing_series:
+                continue
+            if src not in self.catalogue.stations or dst not in self.catalogue.stations:
+                continue
+            self.standing_series[sid_s] = StandingContractSeries(
+                series_id=sid_s,
+                title=title,
+                source_station_id=src,
+                dest_station_id=dst,
+                commodity_id=comm,
+                quantity_minor=int(round(qty_u * MINOR_PER_UNIT)),
+                base_reward_minor=int(base_rew),
+                run_deadline_days=float(days),
+                total_runs=int(runs),
+                partial_policy=ppol,
+            )
 
     def _station_rate_minor_s(self, station_id: str, key: str, default_units_s: float) -> float:
         st = self.catalogue.stations.get(station_id)
@@ -592,15 +894,431 @@ class PhysicalTradeEngine:
                 res_in += r.quantity_minor
         return max(0, slot.capacity_minor - slot.quantity_minor - res_in)
 
-    def unit_price_minor(self, station_id: str, commodity_id: str) -> int:
-        spec = self.commodity_specs[commodity_id]
-        avail = max(1, self.available_stock_minor(station_id, commodity_id))
-        floor_m = max(1, spec.target_stock_minor // 8)
-        ratio = float(spec.target_stock_minor) / float(max(avail, floor_m))
-        raw = int(round(spec.base_price_minor * (ratio ** 0.45)))
-        # Snap to nearest 10 minor credits so unit rates behave cleanly
+    def _station_supply_profile(self, station_id: str) -> Any | None:
+        chash = str(getattr(self.catalogue, "catalogue_hash", ""))
+        if not self._station_profile_cache or self._station_profile_cache_hash != chash:
+            from .supply_network import build_sol_supply_network
+
+            net = build_sol_supply_network(self.catalogue)
+            self._station_profile_cache = dict(net.stations)
+            self._station_profile_cache_hash = chash
+        return self._station_profile_cache.get(str(station_id))
+
+    def _current_epoch_ns(self, now_ns: int | None = None) -> int:
+        if now_ns is not None:
+            return int(now_ns)
+        if self._last_clock_ns > 0:
+            return int(self._last_clock_ns)
+        if self.scheduler.nodes:
+            return max(int(n.epoch_ns) for n in self.scheduler.nodes.values())
+        return 0
+
+    def record_arrival(self, station_id: str, commodity_id: str, quantity_minor: int, epoch_ns: int) -> None:
+        """Record a physical commodity delivery into station stock so scarcity premiums cool over 48h (LS-02)."""
+        qty_m = int(quantity_minor)
+        if qty_m <= 0:
+            return
+        ep = int(epoch_ns)
+        if ep > self._last_clock_ns:
+            self._last_clock_ns = ep
+        key = (str(station_id), str(commodity_id))
+        hist = self.recent_arrivals.setdefault(key, [])
+        hist.append((ep, qty_m))
+        cutoff = ep - ARRIVAL_COOLING_WINDOW_NS
+        if len(hist) > 32 or (hist and hist[0][0] < cutoff):
+            self.recent_arrivals[key] = [(t, q) for t, q in hist if t >= cutoff][-32:]
+        blocked_set = self._blocked_recipe_inputs.get(str(station_id))
+        if blocked_set is not None and str(commodity_id) in blocked_set:
+            blocked_set.discard(str(commodity_id))
+        self._dirty_sql = True
+
+    def station_has_survival_deficit(self, station_id: str, *, threshold_ratio: float = 0.40) -> tuple[bool, list[str]]:
+        """Return whether a station has any active SURVIVAL commodity reserve deficit below its safety floor."""
+        sid = str(station_id)
+        safety_floors_minor = {
+            "o2_kg": 200_000,
+            "potable_water_kg": 200_000,
+            "rations_kg": 200_000,
+            "medical_kg": 80_000,
+        }
+        low_comms: list[str] = []
+        for cid, spec in self.commodity_specs.items():
+            if spec.demand_tier != "SURVIVAL":
+                continue
+            if (sid, cid) not in self.inventory:
+                continue
+            avail = self.available_stock_minor(sid, cid)
+            tgt = max(1, int(spec.target_stock_minor))
+            floor_m = min(
+                int(round(tgt * float(threshold_ratio))),
+                safety_floors_minor.get(cid, int(round(tgt * float(threshold_ratio)))),
+            )
+            if avail < floor_m:
+                low_comms.append(cid)
+        return (len(low_comms) > 0), low_comms
+
+    def explain_station_price(
+        self,
+        station_id: str,
+        commodity_id: str,
+        *,
+        now_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Compute bounded local buy/sell prices with plain-English drivers (LS-02 · ADR-105)."""
+        sid = str(station_id)
+        cid = str(commodity_id)
+        spec = self.commodity_specs[cid]
+        t_ns = self._current_epoch_ns(now_ns)
+        avail = self.available_stock_minor(sid, cid)
+        tgt = max(1, int(spec.target_stock_minor))
+        stock_pct = (100.0 * avail) / float(tgt)
+        floor_m = max(1, tgt // 8)
+        ratio = float(tgt) / float(max(avail, floor_m))
+
+        # Demand-tier elasticity: survival goods swing faster on scarcity than optional upgrades
+        if spec.demand_tier == "SURVIVAL":
+            exp = 0.52 if avail < tgt else 0.38
+        elif spec.demand_tier == "OPTIONAL":
+            exp = 0.28 if avail < tgt else 0.24
+        else:
+            exp = 0.45 if avail < tgt else 0.36
+        mult = ratio ** exp
+
+        drivers: list[str] = []
+        if avail <= 0:
+            drivers.append(f"{spec.name} bin empty (0% of target reserve)")
+        elif stock_pct < 35.0:
+            drivers.append(f"{spec.demand_tier.title()} reserve low ({stock_pct:.0f}% of target)")
+        elif stock_pct > 150.0:
+            drivers.append(f"Local stock surplus ({stock_pct:.0f}% of target)")
+        else:
+            drivers.append(f"Local reserve steady ({stock_pct:.0f}% of target)")
+
+        # Local production / refinery input cost factors
+        prof = self._station_supply_profile(sid)
+        is_producer = bool(prof is not None and cid in prof.produces)
+        is_recipe_in = bool(
+            prof is not None and any(cid in r.inputs for r in prof.recipes)
+        )
+        is_consumer = bool(prof is not None and (cid in prof.consumes or is_recipe_in))
+        is_blocked_in = cid in self._blocked_recipe_inputs.get(sid, set())
+
+        if is_producer and not is_blocked_in:
+            mult *= 0.90
+            drivers.append("Local producer: lower extraction/fabrication cost (-10%)")
+        elif is_blocked_in:
+            mult *= 1.22
+            drivers.append("Refinery/processor input late — local recipe blocked (+22%)")
+        elif is_recipe_in and stock_pct < 40.0:
+            mult *= 1.14
+            drivers.append("Local refinery feedstock running low (+14%)")
+        elif is_consumer:
+            mult *= 1.06
+            drivers.append("Local station consumption demand (+6%)")
+
+        # Optional demand deferral when station faces an active survival shortage
+        optional_deferred = False
+        if spec.demand_tier == "OPTIONAL":
+            has_def, def_list = self.station_has_survival_deficit(sid, threshold_ratio=0.40)
+            if has_def:
+                optional_deferred = True
+                mult *= 0.85
+                drivers.append(
+                    f"Optional upgrade demand deferred during survival deficit ({', '.join(def_list[:2])})"
+                )
+
+        # Recent arrivals cooling (48h decaying window) so deliveries cool scarcity premiums
+        cool_pct = 0.0
+        hist = self.recent_arrivals.get((sid, cid))
+        if hist:
+            eff_arr = 0.0
+            for arr_ns, qty_m in hist:
+                age_ns = max(0, t_ns - int(arr_ns))
+                if age_ns <= ARRIVAL_COOLING_WINDOW_NS:
+                    weight = 1.0 - (age_ns / float(ARRIVAL_COOLING_WINDOW_NS))
+                    eff_arr += float(qty_m) * weight
+            if eff_arr > 0.0:
+                cool_frac = min(0.18, (eff_arr / float(max(100_000, tgt // 4))) * 0.14)
+                if cool_frac >= 0.01:
+                    mult *= (1.0 - cool_frac)
+                    cool_pct = cool_frac * 100.0
+                    drivers.append(f"Recent deliveries cooling scarcity premium (-{cool_pct:.0f}%)")
+
+        raw = int(round(spec.base_price_minor * mult))
         snapped = max(spec.min_price_minor, min(spec.max_price_minor, (raw // 10) * 10))
-        return max(10, snapped)
+        buy_p = max(20, snapped)
+        # Strict anti-arbitrage spread: sell price is ALWAYS strictly below buy price
+        sell_p = max(10, min(buy_p - 10, (int(round(buy_p * 0.88)) // 10) * 10))
+        if sell_p >= buy_p:
+            sell_p = max(10, buy_p - 10)
+        return {
+            "commodity_id": cid,
+            "buy_price_minor": int(buy_p),
+            "sell_price_minor": int(sell_p),
+            "spread_minor": int(buy_p - sell_p),
+            "base_price_minor": int(spec.base_price_minor),
+            "stock_pct_of_target": round(stock_pct, 1),
+            "demand_tier": str(spec.demand_tier),
+            "grade": str(spec.grade),
+            "handling_profile": str(spec.handling_profile),
+            "optional_deferred": bool(optional_deferred),
+            "arrival_cooling_pct": round(cool_pct, 1),
+            "price_drivers": drivers,
+        }
+
+    def unit_price_minor(self, station_id: str, commodity_id: str, *, now_ns: int | None = None) -> int:
+        return int(self.explain_station_price(station_id, commodity_id, now_ns=now_ns)["buy_price_minor"])
+
+    def sell_price_minor(self, station_id: str, commodity_id: str, *, now_ns: int | None = None) -> int:
+        return int(self.explain_station_price(station_id, commodity_id, now_ns=now_ns)["sell_price_minor"])
+
+    def station_berth_queue(self, station_id: str, *, epoch_ns: int | None = None) -> dict[str, Any]:
+        """Compute live berth occupancy, active reservations, and estimated queue delay at `station_id`."""
+        sid = str(station_id)
+        st = self.catalogue.stations.get(sid)
+        total_b = len(st.ports) if (st is not None and st.ports) else 1
+        t_ns = self._current_epoch_ns(epoch_ns)
+        occ_berths: set[str] = set()
+        for nd in self.scheduler.nodes.values():
+            if nd.fidelity == "DOCKED" and nd.docked_station_id == sid and nd.docked_berth_id:
+                occ_berths.add(str(nd.docked_berth_id))
+        res_berths: set[str] = set()
+        self._ensure_live_indexes()
+        for br in self._live_berths.values():
+            if br.status == "ACTIVE" and br.station_id == sid and br.expires_ns > t_ns:
+                res_berths.add(str(br.berth_id))
+        busy = occ_berths | res_berths
+        free_b = max(0, total_b - len(busy))
+        queued = max(0, (len(occ_berths) + len(res_berths)) - total_b)
+        est_wait_s = 0.0 if free_b > 0 else float(900 * (queued + 1))
+        return {
+            "station_id": sid,
+            "total_berths": int(total_b),
+            "occupied_berths": len(occ_berths),
+            "reserved_berths": len(res_berths),
+            "free_berths": int(free_b),
+            "queued_ships": int(queued),
+            "est_wait_s": round(est_wait_s, 1),
+            "congested": free_b == 0,
+        }
+
+    def find_return_loads_for(
+        self,
+        dest_station_id: str,
+        return_target_station_id: str | None = None,
+        *,
+        ship_id: str | None = None,
+        exclude_contract_id: str | None = None,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Surface matching stock-backed return-load offers departing from `dest_station_id` (LS-02)."""
+        dst = str(dest_station_id)
+        ret_tgt = str(return_target_station_id or "")
+        dst_st = self.catalogue.stations.get(dst)
+        dst_reg = (dst_st.region_id if dst_st and dst_st.region_id else "")
+        node = self.scheduler.nodes.get(str(ship_id)) if ship_id else None
+        cap_kg = float(node.engineering.cargo_cap_kg) if node is not None else 2_000.0
+
+        matches: list[tuple[int, int, str, dict[str, Any]]] = []
+        for c in self.contracts.values():
+            if c.status != "OFFERED" or c.contract_id == exclude_contract_id:
+                continue
+            if c.source_station_id != dst:
+                continue
+            spec = self.commodity_specs.get(c.commodity_id) or COMMODITY_SPECS[c.commodity_id]
+            mass_kg = round(c.quantity_minor * spec.kg_per_minor_unit, 3)
+            if mass_kg > cap_kg + 1e-6:
+                continue
+            if self.available_stock_minor(c.source_station_id, c.commodity_id) < c.quantity_minor:
+                continue
+            c_dst = self.catalogue.stations.get(c.dest_station_id)
+            if c_dst is not None and not c_dst.public_visible:
+                continue
+            direct = bool(ret_tgt and c.dest_station_id == ret_tgt)
+            same_reg = bool(c_dst and dst_reg and c_dst.region_id == dst_reg)
+            rank = 0 if direct else (1 if same_reg else 2)
+            matches.append((
+                rank,
+                -int(c.reward_minor),
+                c.contract_id,
+                {
+                    "contract_id": c.contract_id,
+                    "title": c.title,
+                    "contract_type": c.contract_type,
+                    "commodity_id": c.commodity_id,
+                    "commodity_name": spec.name,
+                    "grade": spec.grade,
+                    "demand_tier": spec.demand_tier,
+                    "mass_kg": mass_kg,
+                    "source_station_id": c.source_station_id,
+                    "dest_station_id": c.dest_station_id,
+                    "dest_station_name": c_dst.name if c_dst else self._humanize_berth_label(c.dest_station_id),
+                    "reward_minor": int(c.reward_minor),
+                    "reward_cr": round(c.reward_minor / float(CURRENCY_MINOR_PER_CR), 2),
+                    "direct_backhaul": direct,
+                },
+            ))
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
+        return [m[3] for m in matches[: max(1, int(limit))]]
+
+    def compute_contract_pricing(
+        self,
+        source_station_id: str,
+        dest_station_id: str,
+        commodity_id: str,
+        quantity_minor: int,
+        *,
+        ship_id: str | None = None,
+        now_ns: int | None = None,
+        deadline_ns: int | None = None,
+        contract_type: str = "FREIGHT",
+    ) -> dict[str, Any]:
+        """Itemize contract pay & cost drivers: handling, loaded-vs-empty fuel, berth queue, deadhead & urgency (LS-02)."""
+        spec = self.commodity_specs.get(commodity_id) or COMMODITY_SPECS[commodity_id]
+        t_ns = self._current_epoch_ns(now_ns)
+        src_st = self.catalogue.stations.get(source_station_id)
+        dst_st = self.catalogue.stations.get(dest_station_id)
+        node = self.scheduler.nodes.get(str(ship_id)) if ship_id else None
+
+        mass_kg = round(int(quantity_minor) * spec.kg_per_minor_unit, 3)
+        prof_id = str(
+            getattr(getattr(node, "profile", None), "profile_id", None)
+            or getattr(node, "profile_id", None)
+            or "epstein_torch"
+        )
+        try:
+            prof = get_propulsion_profile(prof_id)
+            isp_s = float(prof.isp_s)
+        except Exception:
+            isp_s = 300_000.0
+        ve_mps = max(1_200.0, isp_s * G0_MPS2)
+
+        dist_m = 2_400_000.0
+        same_body = bool(src_st and dst_st and src_st.parent_body_id == dst_st.parent_body_id)
+        try:
+            if src_st and dst_st:
+                if same_body:
+                    p1 = self.catalogue.station_state_bci(src_st.station_id, t_ns).position_m
+                    p2 = self.catalogue.station_state_bci(dst_st.station_id, t_ns).position_m
+                else:
+                    p1 = self.catalogue.station_state_icrf(src_st.station_id, t_ns).position_m
+                    p2 = self.catalogue.station_state_icrf(dst_st.station_id, t_ns).position_m
+                dist_m = max(1_000.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]))
+        except Exception:
+            dist_m = 2_400_000.0
+
+        if isp_s >= 15_000.0:
+            eff_d = min(dist_m, 9.0e11)
+            dv_est_mps = min(140_000.0, max(220.0, 2.0 * math.sqrt(0.30 * G0_MPS2 * eff_d)))
+            tof_est_s = max(1_800.0, 2.0 * math.sqrt(eff_d / (0.30 * G0_MPS2)))
+        else:
+            dv_est_mps = 680.0 if same_body else 8_400.0
+            tof_est_s = 7_200.0 if same_body else 4.0 * 86_400.0
+
+        dry_kg = float(node.engineering.dry_mass_kg) if node is not None else 1_800.0
+        cur_fuel_kg = float(node.engineering.main_fuel_kg) if node is not None else 600.0
+        fuel_cap_kg = float(node.engineering.main_fuel_cap_kg) if node is not None else 1_200.0
+        base_m0 = dry_kg + max(cur_fuel_kg, min(fuel_cap_kg, 200.0))
+        burn_frac = 1.0 - math.exp(-dv_est_mps / ve_mps)
+        empty_fuel_kg = round(min(fuel_cap_kg * 2.0, base_m0 * burn_frac), 3)
+        loaded_fuel_kg = round(min(fuel_cap_kg * 2.0, (base_m0 + mass_kg) * burn_frac), 3)
+        cargo_fuel_delta_kg = round(max(0.0, loaded_fuel_kg - empty_fuel_kg), 3)
+
+        fuel_unit_minor = self.unit_price_minor(source_station_id, "main_fuel_kg", now_ns=t_ns) if source_station_id in self.catalogue.stations else SERVICE_PRICES_MINOR["refuel_main"][1]
+        est_fuel_cost_minor = int(round(loaded_fuel_kg * fuel_unit_minor))
+        cargo_fuel_delta_minor = int(round(cargo_fuel_delta_kg * fuel_unit_minor))
+
+        # 1. Handling & cargo profile fee (bulk vs cryo vs sealed vs shielded)
+        rate_100kg = HANDLING_FEE_MINOR_PER_100KG.get(spec.handling_profile, 1_500)
+        base_handling_minor = max(2_000, int(round((mass_kg / 100.0) * rate_100kg)))
+        # Value-tier custody insurance allowance (precision/medical goods require tighter handling)
+        goods_val_minor = (int(quantity_minor) * spec.base_price_minor) // MINOR_PER_UNIT
+        if spec.grade == "PRECISION":
+            base_handling_minor += max(1_000, goods_val_minor // 12)
+        elif spec.grade == "REFINED":
+            base_handling_minor += max(400, goods_val_minor // 25)
+
+        # 2. Fuel under load allowance (covers loaded burn + explicit mass penalty)
+        fuel_under_load_minor = max(1_200, int(round(est_fuel_cost_minor * 1.25 + cargo_fuel_delta_minor * 0.75)))
+
+        # 3. Transit time & live berth queue delay compensation
+        src_q = self.station_berth_queue(source_station_id, epoch_ns=t_ns)
+        dst_q = self.station_berth_queue(dest_station_id, epoch_ns=t_ns)
+        total_wait_s = float(src_q["est_wait_s"]) + float(dst_q["est_wait_s"])
+        transit_time_minor = max(800, min(85_000, int(round((tof_est_s / 3_600.0) * 650.0))))
+        berth_delay_minor = int(round((total_wait_s / 900.0) * 1_800.0))
+        time_and_berth_delay_minor = transit_time_minor + berth_delay_minor
+
+        # 4. Deadhead vs return-load availability
+        ret_loads = self.find_return_loads_for(dest_station_id, source_station_id, ship_id=ship_id)
+        has_return = len(ret_loads) > 0
+        subtotal_ops = base_handling_minor + fuel_under_load_minor + time_and_berth_delay_minor
+        deadhead_or_return_minor = 0 if has_return else int(round(subtotal_ops * 0.15))
+
+        # 5. Scarcity, demand-tier & deadline risk urgency premium
+        dst_price = self.explain_station_price(dest_station_id, commodity_id, now_ns=t_ns) if dest_station_id in self.catalogue.stations else {
+            "buy_price_minor": spec.base_price_minor,
+            "stock_pct_of_target": 50.0,
+            "price_drivers": [],
+        }
+        scarcity_ratio = max(0.0, (float(dst_price["buy_price_minor"]) / float(max(1, spec.base_price_minor))) - 1.0)
+        tier_mult = 1.45 if spec.demand_tier == "SURVIVAL" else (1.0 if spec.demand_tier == "PRODUCTIVE" else 0.65)
+        urgency_and_risk_minor = int(round(subtotal_ops * min(0.85, scarcity_ratio * 0.75 * tier_mult)))
+        if str(contract_type).upper() == "SHORTAGE_RUN":
+            urgency_and_risk_minor = max(urgency_and_risk_minor, int(round(subtotal_ops * 0.25)))
+        if deadline_ns is not None and (int(deadline_ns) - t_ns) < int(3 * 86_400 * NS_PER_SECOND):
+            urgency_and_risk_minor += int(round(subtotal_ops * 0.15))
+
+        recommended_minor = max(
+            2_500,
+            min(
+                2_500_000,
+                ((base_handling_minor + fuel_under_load_minor + time_and_berth_delay_minor + deadhead_or_return_minor + urgency_and_risk_minor) // 100) * 100,
+            ),
+        )
+
+        p_drivers: list[str] = list(dst_price.get("price_drivers", []))
+        if cargo_fuel_delta_kg > 0.01:
+            p_drivers.append(f"Loaded hold adds +{cargo_fuel_delta_kg:.2f} kg burn ({loaded_fuel_kg:.2f} vs {empty_fuel_kg:.2f} kg empty)")
+        if total_wait_s > 0.0:
+            p_drivers.append(f"Berth congestion delay (+{int(round(total_wait_s / 60.0))}m est. queue)")
+        if has_return:
+            p_drivers.append(f"{len(ret_loads)} return load(s) available at destination")
+        else:
+            p_drivers.append("Deadhead allowance (+15%, no return load posted at destination)")
+
+        parts_txt = [
+            f"Handling {base_handling_minor / 100.0:.0f} Cr ({spec.grade}/{spec.handling_profile.replace('_', ' ')})",
+            f"Loaded burn {fuel_under_load_minor / 100.0:.0f} Cr (+{cargo_fuel_delta_kg:.2f} kg load delta)",
+            f"Time/berth {time_and_berth_delay_minor / 100.0:.0f} Cr" + (f" (queue {int(round(total_wait_s / 60.0))}m)" if total_wait_s > 0 else ""),
+        ]
+        if deadhead_or_return_minor > 0:
+            parts_txt.append(f"Deadhead +{deadhead_or_return_minor / 100.0:.0f} Cr")
+        else:
+            parts_txt.append("Return load available")
+        if urgency_and_risk_minor > 0:
+            parts_txt.append(f"Urgency/risk +{urgency_and_risk_minor / 100.0:.0f} Cr ({spec.demand_tier})")
+
+        return {
+            "base_handling_minor": int(base_handling_minor),
+            "fuel_under_load_minor": int(fuel_under_load_minor),
+            "time_and_berth_delay_minor": int(time_and_berth_delay_minor),
+            "berth_delay_minor": int(berth_delay_minor),
+            "deadhead_or_return_minor": int(deadhead_or_return_minor),
+            "urgency_and_risk_minor": int(urgency_and_risk_minor),
+            "recommended_reward_minor": int(recommended_minor),
+            "empty_fuel_kg": float(empty_fuel_kg),
+            "loaded_fuel_kg": float(loaded_fuel_kg),
+            "cargo_mass_fuel_delta_kg": float(cargo_fuel_delta_kg),
+            "est_fuel_cost_minor": int(est_fuel_cost_minor),
+            "dv_est_mps": round(dv_est_mps, 1),
+            "tof_est_s": round(tof_est_s, 1),
+            "source_wait_s": float(src_q["est_wait_s"]),
+            "dest_wait_s": float(dst_q["est_wait_s"]),
+            "has_return_load": bool(has_return),
+            "pay_explanation": " · ".join(parts_txt),
+            "price_drivers": p_drivers,
+        }
 
     def recompute_ship_cargo_mass(self, ship_id: str, runtime: Any | None = None) -> float:
         node = self.scheduler.nodes.get(ship_id)
@@ -939,52 +1657,42 @@ class PhysicalTradeEngine:
         else:
             win_status = "ON_TIME"
 
+        src_q = self.station_berth_queue(ctr.source_station_id, epoch_ns=t_ns)
+        dst_q = self.station_berth_queue(ctr.dest_station_id, epoch_ns=t_ns)
+        live_pricing = self.compute_contract_pricing(
+            ctr.source_station_id,
+            ctr.dest_station_id,
+            ctr.commodity_id,
+            ctr.quantity_minor,
+            ship_id=ship_id,
+            now_ns=t_ns,
+            deadline_ns=ctr.deadline_ns,
+            contract_type=ctr.contract_type,
+        )
+        return_loads = self.find_return_loads_for(
+            ctr.dest_station_id,
+            ctr.source_station_id,
+            ship_id=ship_id,
+            exclude_contract_id=ctr.contract_id,
+        )
+
         # 5. Expected costs & estimated net pay (explicitly distinguished from Actual gross payout)
         prof_id = str(
             getattr(getattr(node, "profile", None), "profile_id", None)
             or getattr(node, "profile_id", None)
             or "epstein_torch"
         )
-        try:
-            prof = get_propulsion_profile(prof_id)
-            isp_s = float(prof.isp_s)
-        except Exception:
-            isp_s = 300_000.0
-        ve_mps = max(1_200.0, isp_s * G0_MPS2)
-
-        dist_m = 2_400_000.0
         same_body = bool(src_st and dst_st and src_st.parent_body_id == dst_st.parent_body_id)
-        try:
-            if src_st and dst_st:
-                if same_body:
-                    p1 = self.catalogue.station_state_bci(src_st.station_id, t_ns).position_m
-                    p2 = self.catalogue.station_state_bci(dst_st.station_id, t_ns).position_m
-                else:
-                    p1 = self.catalogue.station_state_icrf(src_st.station_id, t_ns).position_m
-                    p2 = self.catalogue.station_state_icrf(dst_st.station_id, t_ns).position_m
-                dist_m = max(1_000.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]))
-        except Exception:
-            dist_m = 2_400_000.0
-
-        if isp_s >= 15_000.0:
-            # Continuous-burn torch / fusion brachistochrone 0.3G estimate
-            eff_d = min(dist_m, 9.0e11)
-            dv_est_mps = min(140_000.0, max(220.0, 2.0 * math.sqrt(0.30 * G0_MPS2 * eff_d)))
-        else:
-            # NTR / chemical Hohmann-class estimate
-            dv_est_mps = 680.0 if same_body else 8_400.0
-
-        dry_kg = float(node.engineering.dry_mass_kg) if node is not None else 1_800.0
         cur_fuel_kg = float(node.engineering.main_fuel_kg) if node is not None else 600.0
-        fuel_cap_kg = float(node.engineering.main_fuel_cap_kg) if node is not None else 1_200.0
-        m0_kg = dry_kg + max(cur_fuel_kg, min(fuel_cap_kg, 200.0)) + req_kg
-        est_fuel_kg = round(min(fuel_cap_kg * 2.0, m0_kg * (1.0 - math.exp(-dv_est_mps / ve_mps))), 2)
-        src_rate_mult = float((src_st.service_rates or {}).get("refuel_main", 1.0)) if src_st else 1.0
-        fuel_price_cr_per_kg = (SERVICE_PRICES_MINOR["refuel_main"][1] / float(CURRENCY_MINOR_PER_CR)) * src_rate_mult
-        est_fuel_cost_cr = round(est_fuel_kg * fuel_price_cr_per_kg, 2)
+        est_fuel_kg = round(float(live_pricing["loaded_fuel_kg"]), 2)
+        empty_fuel_kg = round(float(live_pricing["empty_fuel_kg"]), 2)
+        cargo_fuel_delta_kg = round(float(live_pricing["cargo_mass_fuel_delta_kg"]), 2)
+        est_fuel_cost_cr = round(float(live_pricing["est_fuel_cost_minor"]) / float(CURRENCY_MINOR_PER_CR), 2)
         est_handling_cr = 0.0
         est_total_cost_cr = round(est_fuel_cost_cr + est_handling_cr, 2)
         est_net_cr = round(gross_cr - est_total_cost_cr, 2)
+        best_ret_cr = float(return_loads[0]["reward_cr"]) if return_loads else 0.0
+        round_trip_est_net_cr = round(est_net_cr + max(0.0, best_ret_cr - est_fuel_cost_cr), 2) if return_loads else est_net_cr
 
         # 6. Ship & cargo limits
         if node is not None:
@@ -1006,21 +1714,34 @@ class PhysicalTradeEngine:
         if node is not None and cur_fuel_kg + 1e-6 < est_fuel_kg:
             limit_warnings.append(f"Est. burn uses ~{est_fuel_kg:.1f} kg propellant ({cur_fuel_kg:.1f} kg aboard — refuel before departure)")
         if not src_open:
-            limit_warnings.append(f"Pickup berths at {src_name} currently occupied — queue or wait for berth clearance")
+            limit_warnings.append(f"Pickup berths at {src_name} occupied (~{int(round(src_q['est_wait_s'] / 60.0))}m est. queue)")
         if not dst_open:
-            limit_warnings.append(f"Delivery berths at {dst_name} currently occupied — berth reservation will assign on arrival")
+            limit_warnings.append(f"Delivery berths at {dst_name} occupied (~{int(round(dst_q['est_wait_s'] / 60.0))}m est. queue)")
 
         partial_lbl = (
             "Full lot required (all-or-nothing)"
             if ctr.partial_policy == "ALL_OR_NOTHING"
             else "Partial delivery allowed (paid pro-rata)"
         )
+        qty_units = ctr.quantity_minor / float(MINOR_PER_UNIT)
+        vol_m3 = round(qty_units * float(spec.volume_m3_per_unit), 3)
 
         return {
+            "contract_type": str(ctr.contract_type or "FREIGHT"),
+            "demand_tier": str(ctr.demand_tier or spec.demand_tier),
+            "standing_series_id": ctr.standing_series_id,
+            "standing_run_index": int(ctr.standing_run_index),
+            "standing_total_runs": int(ctr.standing_total_runs),
             "cargo": {
                 "commodity_id": ctr.commodity_id,
                 "commodity_name": spec.name,
+                "grade": str(spec.grade),
+                "demand_tier": str(spec.demand_tier),
+                "handling_profile": str(spec.handling_profile),
+                "is_propellant": bool(spec.is_propellant),
+                "description": str(spec.description),
                 "quantity_kg": req_kg,
+                "volume_m3": vol_m3,
                 "unit": spec.unit,
                 "loaded_kg": loaded_kg,
                 "delivered_kg": delivered_kg,
@@ -1032,10 +1753,12 @@ class PhysicalTradeEngine:
                 "source_station_name": src_name,
                 "source_berth_id": src_bid,
                 "source_berth_name": src_bname,
+                "source_berth_queue": src_q,
                 "dest_station_id": ctr.dest_station_id,
                 "dest_station_name": dst_name,
                 "dest_berth_id": dst_bid,
                 "dest_berth_name": dst_bname,
+                "dest_berth_queue": dst_q,
                 "same_parent_body": same_body,
             },
             "delivery_window": {
@@ -1048,13 +1771,22 @@ class PhysicalTradeEngine:
                 "gross_reward_cr": gross_cr,
                 "gross_is_actual": True,
                 "estimated_fuel_kg": est_fuel_kg,
+                "empty_fuel_kg": empty_fuel_kg,
+                "cargo_mass_fuel_delta_kg": cargo_fuel_delta_kg,
                 "estimated_fuel_cost_cr": est_fuel_cost_cr,
                 "estimated_handling_fee_cr": est_handling_cr,
                 "estimated_total_cost_cr": est_total_cost_cr,
                 "estimated_net_pay_cr": est_net_cr,
+                "round_trip_est_net_cr": round_trip_est_net_cr,
                 "costs_are_estimates": True,
                 "drive_profile_used": prof_id,
+                "trade_mode": "FREIGHT_CONTRACT",
+                "capital_at_risk_cr": 0.0,
+                "pricing_breakdown": live_pricing,
+                "pay_explanation": str(live_pricing.get("pay_explanation", "")),
+                "price_drivers": list(live_pricing.get("price_drivers", [])),
             },
+            "return_loads": return_loads,
             "limits": {
                 "required_hold_kg": req_kg,
                 "ship_id": str(ship_id or ""),
@@ -1062,11 +1794,197 @@ class PhysicalTradeEngine:
                 "ship_free_hold_kg": free_hold_kg,
                 "fits_ship_hold": bool(fits_hold),
                 "partial_policy": ctr.partial_policy,
+                "allow_partial": bool(ctr.allow_partial or ctr.partial_policy == "PRO_RATA"),
                 "partial_policy_label": partial_lbl,
+                "handling_profile": str(spec.handling_profile),
                 "berth_requirement": "Hard collar latch required at pickup & delivery berths",
                 "limit_warnings": limit_warnings,
             },
         }
+
+    # --- Standing Contract Series (LS-02 · ADR-105) ---
+    def list_standing_contracts(
+        self,
+        *,
+        visible_ship_ids: set[str] | None = None,
+        station_id: str | None = None,
+        ship_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in sorted(self.standing_series.values(), key=lambda x: x.series_id):
+            src_st = self.catalogue.stations.get(s.source_station_id)
+            dst_st = self.catalogue.stations.get(s.dest_station_id)
+            if (src_st and not src_st.public_visible) or (dst_st and not dst_st.public_visible):
+                continue
+            if station_id and s.source_station_id != station_id and s.dest_station_id != station_id:
+                continue
+            if s.enrolled_ship_id and visible_ship_ids is not None and s.enrolled_ship_id not in visible_ship_ids:
+                continue
+            d = s.to_dict()
+            d["source_station_name"] = src_st.name if src_st else self._humanize_berth_label(s.source_station_id)
+            d["dest_station_name"] = dst_st.name if dst_st else self._humanize_berth_label(s.dest_station_id)
+            d["source_stock_ready"] = self.available_stock_minor(s.source_station_id, s.commodity_id) >= s.quantity_minor
+            d["dest_capacity_ready"] = self.available_capacity_minor(s.dest_station_id, s.commodity_id) >= s.quantity_minor
+            d["ship_enrolled"] = bool(ship_id and s.enrolled_ship_id == str(ship_id))
+            out.append(d)
+        return out
+
+    def _issue_standing_run(
+        self,
+        series: StandingContractSeries,
+        *,
+        run_index: int,
+        epoch_ns: int,
+    ) -> tuple[FreightContract | None, str | None]:
+        """Issue run `run_index`/`total_runs` strictly backed by live station stock and receiving capacity."""
+        if self.available_stock_minor(series.source_station_id, series.commodity_id) < series.quantity_minor:
+            return None, "insufficient_station_stock"
+        if self.available_capacity_minor(series.dest_station_id, series.commodity_id) < series.quantity_minor:
+            return None, "insufficient_dest_capacity"
+        reward_m = series.next_run_reward_minor()
+        issuer_wid = f"wallet_station_{series.dest_station_id}"
+        self.ensure_wallet(issuer_wid)
+        if int(self.wallets[issuer_wid]["balance_minor"]) < reward_m:
+            return None, "station_insufficient_funds"
+
+        spec = self.commodity_specs.get(series.commodity_id) or COMMODITY_SPECS[series.commodity_id]
+        deadline_ns = int(epoch_ns + round(series.run_deadline_days * 86_400.0 * NS_PER_SECOND))
+        cid = f"ctr_std_{series.series_id}_r{int(run_index)}"
+        if cid in self.contracts:
+            cid = f"{cid}_{self._next_seq()}"
+        pricing = self.compute_contract_pricing(
+            series.source_station_id,
+            series.dest_station_id,
+            series.commodity_id,
+            series.quantity_minor,
+            ship_id=series.enrolled_ship_id,
+            now_ns=epoch_ns,
+            deadline_ns=deadline_ns,
+            contract_type="STANDING",
+        )
+        ctr = FreightContract(
+            contract_id=cid,
+            title=f"{series.title} — Run {int(run_index)}/{int(series.total_runs)}",
+            source_station_id=series.source_station_id,
+            dest_station_id=series.dest_station_id,
+            commodity_id=series.commodity_id,
+            quantity_minor=int(series.quantity_minor),
+            reward_minor=int(reward_m),
+            deadline_ns=deadline_ns,
+            partial_policy=series.partial_policy,
+            issuer_wallet_id=issuer_wid,
+            mission_kind="CARGO",
+            source="STANDING",
+            contract_type="STANDING",
+            demand_tier=spec.demand_tier,
+            standing_series_id=series.series_id,
+            standing_run_index=int(run_index),
+            standing_total_runs=int(series.total_runs),
+            allow_partial=(series.partial_policy == "PRO_RATA"),
+            pricing_breakdown=pricing,
+            price_drivers=list(pricing.get("price_drivers", [])),
+        )
+        self.contracts[cid] = ctr
+        series.active_contract_id = cid
+        self._dirty_sql = True
+        return ctr, None
+
+    def enroll_standing_contract(
+        self,
+        *,
+        series_id: str,
+        ship_id: str,
+        principal_id: str,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Enroll `ship_id` into a Standing Contract Series and accept its current stock-backed run (LS-02)."""
+        node = self.scheduler.nodes.get(str(ship_id))
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            return {"ok": False, "reason": "ship_destroyed"}
+        cid_k, dig, replay = self._check_idempotent_command(
+            principal_id, command_id, {"op": "enroll_standing", "series_id": series_id, "ship_id": ship_id},
+        )
+        if replay is not None:
+            return replay
+
+        series = self.standing_series.get(str(series_id))
+        if series is None:
+            return {"ok": False, "reason": "unknown_standing_series"}
+        if series.status == "COMPLETED":
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "standing_series_completed"})
+        if series.enrolled_ship_id and series.enrolled_ship_id != str(ship_id):
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "standing_series_already_enrolled"})
+
+        now_ns = int(node.epoch_ns)
+        # If the next run was already issued as OFFERED for this ship, accept it; otherwise issue run k+1
+        target_ctr = self.contracts.get(series.active_contract_id or "")
+        if target_ctr is not None and target_ctr.status in ("ACCEPTED", "IN_PROGRESS") and target_ctr.assigned_ship_id == str(ship_id):
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": True,
+                "series": series.to_dict(),
+                "contract": target_ctr.to_dict(),
+                "already_active": True,
+            })
+
+        if target_ctr is None or target_ctr.status != "OFFERED":
+            next_idx = series.completed_runs + 1
+            if next_idx > series.total_runs:
+                series.status = "COMPLETED"
+                return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "standing_series_completed"})
+            series.enrolled_ship_id = str(ship_id)
+            series.enrolled_account_id = str(principal_id)
+            target_ctr, err_i = self._issue_standing_run(series, run_index=next_idx, epoch_ns=now_ns)
+            if target_ctr is None:
+                if series.completed_runs == 0:
+                    series.enrolled_ship_id = None
+                    series.enrolled_account_id = None
+                return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": err_i or "standing_run_unavailable"})
+
+        acc = self.accept_contract(
+            contract_id=target_ctr.contract_id,
+            ship_id=str(ship_id),
+            principal_id=str(principal_id),
+            partial_policy=series.partial_policy,
+        )
+        if not acc.get("ok"):
+            if series.completed_runs == 0 and series.status == "AVAILABLE":
+                series.enrolled_ship_id = None
+                series.enrolled_account_id = None
+                self.contracts.pop(target_ctr.contract_id, None)
+                series.active_contract_id = None
+            return self._store_command_result(principal_id, cid_k, dig, acc)
+
+        series.enrolled_ship_id = str(ship_id)
+        series.enrolled_account_id = str(principal_id)
+        series.status = "ENROLLED"
+        series.active_contract_id = target_ctr.contract_id
+        self._dirty_sql = True
+        if self.on_trade_mutated:
+            self.on_trade_mutated(ship_id, True)
+        return self._store_command_result(principal_id, cid_k, dig, {
+            "ok": True,
+            "series": series.to_dict(),
+            "contract": target_ctr.to_dict(),
+        })
+
+    def _advance_standing_series(self, ctr: FreightContract, epoch_ns: int) -> None:
+        if not ctr.standing_series_id:
+            return
+        series = self.standing_series.get(ctr.standing_series_id)
+        if series is None or series.status != "ENROLLED":
+            return
+        series.completed_runs = max(series.completed_runs, int(ctr.standing_run_index))
+        if series.completed_runs >= series.total_runs:
+            series.status = "COMPLETED"
+            series.active_contract_id = None
+        else:
+            # Offer next stock-backed run k+1/N cleanly without forcing hold lock (player may haul a return load first)
+            nxt_ctr, _ = self._issue_standing_run(series, run_index=series.completed_runs + 1, epoch_ns=epoch_ns)
+            if nxt_ctr is None:
+                series.active_contract_id = None
+        self._dirty_sql = True
 
     def list_contracts(
         self,
@@ -1126,6 +2044,12 @@ class PhysicalTradeEngine:
         now_ns = int(node.epoch_ns)
         self._expire_records(now_ns)
 
+        if ctr.standing_series_id:
+            s_obj = self.standing_series.get(ctr.standing_series_id)
+            if s_obj is not None and s_obj.enrolled_ship_id and s_obj.enrolled_ship_id != str(ship_id):
+                return self._store_command_result(principal_id, cid_k, dig, {
+                    "ok": False, "reason": "standing_series_owned_by_other_ship",
+                })
         if ctr.status != "OFFERED":
             return self._store_command_result(principal_id, cid_k, dig, {
                 "ok": False, "reason": f"contract_unavailable:{ctr.status}", "assigned_ship_id": ctr.assigned_ship_id,
@@ -1217,7 +2141,12 @@ class PhysicalTradeEngine:
         ctr.source_res_id = src_res.reservation_id
         ctr.dest_res_id = dst_res.reservation_id
         ctr.lot_id = lot.lot_id
-        ctr.partial_policy = str(partial_policy).upper() if str(partial_policy).upper() in ("ALL_OR_NOTHING", "PRO_RATA") else "ALL_OR_NOTHING"
+        eff_policy = str(partial_policy).upper() if str(partial_policy).upper() in ("ALL_OR_NOTHING", "PRO_RATA") else "ALL_OR_NOTHING"
+        if ctr.allow_partial and eff_policy == "ALL_OR_NOTHING":
+            eff_policy = ctr.partial_policy
+        ctr.partial_policy = eff_policy
+        if eff_policy == "PRO_RATA":
+            ctr.allow_partial = True
         ctr.revision += 1
         self._dirty_sql = True
         if self.on_trade_mutated:
@@ -1340,8 +2269,8 @@ class PhysicalTradeEngine:
             return
         recipient_wid = self.account_wallet_id(ctr.assigned_account_id or "acc_captain")
         amt = min(max(0, int(payout_minor)), max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor))
+        sref = f"contract_payout:{self.universe_id}:{ctr.contract_id}:{settlement_kind}"
         if amt > 0:
-            sref = f"contract_payout:{self.universe_id}:{ctr.contract_id}:{settlement_kind}"
             ok, err = self._transfer_money(
                 debit_wallet_id=esc.holder_wallet_id,
                 credit_wallet_id=recipient_wid,
@@ -1352,6 +2281,29 @@ class PhysicalTradeEngine:
             )
             if ok and err is None:
                 esc.released_minor += amt
+        # Record immutable custody receipt ONCE per contract settlement ref (LS-02 · ADR-105)
+        custody_ref = f"custody:{self.universe_id}:{ctr.contract_id}:{settlement_kind}"
+        if custody_ref not in self.custody_receipts:
+            self.custody_receipts[custody_ref] = {
+                "receipt_id": f"rcpt_{ctr.contract_id}_{settlement_kind.lower()}",
+                "settlement_ref": custody_ref,
+                "payout_ref": sref,
+                "contract_id": ctr.contract_id,
+                "contract_type": str(ctr.contract_type or "FREIGHT"),
+                "standing_series_id": ctr.standing_series_id,
+                "standing_run_index": int(ctr.standing_run_index),
+                "ship_id": ctr.assigned_ship_id,
+                "account_id": ctr.assigned_account_id,
+                "lot_id": ctr.lot_id,
+                "commodity_id": ctr.commodity_id,
+                "source_station_id": ctr.source_station_id,
+                "dest_station_id": ctr.dest_station_id,
+                "ordered_minor": int(ctr.quantity_minor),
+                "delivered_minor": int(ctr.delivered_minor),
+                "payout_minor": int(amt),
+                "settlement_kind": str(settlement_kind),
+                "epoch_ns": int(epoch_ns),
+            }
         # Refund any remainder on PRO_RATA short delivery
         leftover = max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor)
         if leftover > 0:
@@ -1383,6 +2335,7 @@ class PhysicalTradeEngine:
         station_id: str | None = None,
         berth_id: str | None = None,
         immediate: bool = False,
+        settle_partial: bool = False,
         command_id: str | None = None,
     ) -> dict[str, Any]:
         act = str(action or "").lower()
@@ -1505,6 +2458,8 @@ class PhysicalTradeEngine:
                     rem_del = min(rem_del, req_m)
                 if rem_del <= 0:
                     return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "nothing_to_deliver"})
+                if settle_partial and ctr.partial_policy != "PRO_RATA" and not ctr.allow_partial:
+                    return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "partial_settlement_not_allowed"})
                 job = TransferJob(
                     transfer_id=f"xfer_{uuid.uuid4().hex[:10]}",
                     ship_id=str(ship_id),
@@ -1522,6 +2477,7 @@ class PhysicalTradeEngine:
                     command_id=command_id,
                     principal_id=str(principal_id),
                     last_epoch_ns=now_ns,
+                    settle_partial=bool(settle_partial),
                 )
                 self.transfer_jobs[job.transfer_id] = job
                 self._track_job(job)
@@ -1629,7 +2585,7 @@ class PhysicalTradeEngine:
             avail_cap = self.available_capacity_minor(st_id, comm)
             if avail_cap < qty_m:
                 return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "insufficient_station_capacity", "available_cap_minor": avail_cap})
-            price = max(10, int(round(self.unit_price_minor(st_id, comm) * 0.90)))
+            price = self.sell_price_minor(st_id, comm, now_ns=now_ns)
             st_wid = f"wallet_station_{st_id}"
             self.ensure_wallet(st_wid)
             total_pay = (qty_m * price) // MINOR_PER_UNIT
@@ -1797,6 +2753,7 @@ class PhysicalTradeEngine:
                 reason="contract_deliver" if job.contract_id else "spot_sell",
                 epoch_ns=epoch_ns,
             )
+            self.record_arrival(job.station_id, comm, delta, epoch_ns)
             self.recompute_ship_cargo_mass(job.ship_id)
             return delta
 
@@ -1820,6 +2777,16 @@ class PhysicalTradeEngine:
                 for rid in (ctr.source_res_id, ctr.dest_res_id):
                     if rid and rid in self.reservations and self.reservations[rid].status == "ACTIVE":
                         self.reservations[rid].status = "CONSUMED"
+                self._advance_standing_series(ctr, epoch_ns)
+            elif job.settle_partial and ctr.delivered_minor > 0 and (ctr.partial_policy == "PRO_RATA" or ctr.allow_partial):
+                payout = (ctr.reward_minor * ctr.delivered_minor) // max(1, ctr.quantity_minor)
+                self._settle_contract_payout(ctr, payout_minor=payout, settlement_kind="PRO_RATA", epoch_ns=epoch_ns)
+                ctr.status = "COMPLETED"
+                ctr.revision += 1
+                for rid in (ctr.source_res_id, ctr.dest_res_id):
+                    if rid and rid in self.reservations and self.reservations[rid].status == "ACTIVE":
+                        self.reservations[rid].status = "RELEASED"
+                self._advance_standing_series(ctr, epoch_ns)
         self._dirty_sql = True
 
     def cancel_active_transfers(self, *, ship_id: str, principal_id: str = "", reason: str = "cancelled", command_id: str | None = None) -> dict[str, Any]:
@@ -1959,6 +2926,8 @@ class PhysicalTradeEngine:
         """Advance all active docked physical transfers & expirations cleanly to `target_epoch_ns`."""
         self._ensure_live_indexes()
         t_ns = int(target_epoch_ns)
+        if t_ns > self._last_clock_ns:
+            self._last_clock_ns = t_ns
         evs: list[dict[str, Any]] = []
         # Detect any ships that became DESTROYED on runtime/scheduler
         if self._live_lots or self._live_contracts:
@@ -2044,31 +3013,46 @@ class PhysicalTradeEngine:
                 out["service_rates"] = dict(st.service_rates)
         return out
 
-    def station_market(self, station_id: str) -> dict[str, Any]:
+    def station_market(self, station_id: str, *, now_ns: int | None = None) -> dict[str, Any]:
         sid = str(station_id)
         st = self.catalogue.stations.get(sid)
         if st is None or not st.public_visible:
             return {"ok": False, "reason": "unknown_station"}
+        t_ns = self._current_epoch_ns(now_ns)
+        has_surv_def, surv_def_comms = self.station_has_survival_deficit(sid)
+        berth_q = self.station_berth_queue(sid, epoch_ns=t_ns)
         rows: list[dict[str, Any]] = []
-        for cid, spec in sorted(COMMODITY_SPECS.items()):
+        for cid, spec in sorted(self.commodity_specs.items()):
             slot = self.inventory.get((sid, cid))
             qty = slot.quantity_minor if slot else 0
             cap = slot.capacity_minor if slot else spec.default_station_cap_minor
             avail = self.available_stock_minor(sid, cid)
             free_cap = self.available_capacity_minor(sid, cid)
-            buy_p = self.unit_price_minor(sid, cid)
-            sell_p = max(10, int(round(buy_p * 0.90)))
+            p_info = self.explain_station_price(sid, cid, now_ns=t_ns)
             rows.append({
                 "commodity_id": cid,
                 "name": spec.name,
                 "unit": spec.unit,
+                "grade": str(spec.grade),
+                "demand_tier": str(spec.demand_tier),
+                "handling_profile": str(spec.handling_profile),
+                "volume_m3_per_unit": float(spec.volume_m3_per_unit),
+                "lot_size_units": float(spec.lot_size_units),
+                "is_propellant": bool(spec.is_propellant),
+                "description": str(spec.description),
                 "stock_minor": qty,
                 "available_minor": avail,
                 "available_units": round(avail / float(MINOR_PER_UNIT), 3),
+                "stock_pct_of_target": p_info["stock_pct_of_target"],
                 "capacity_minor": cap,
                 "free_capacity_minor": free_cap,
-                "buy_price_minor": buy_p,
-                "sell_price_minor": sell_p,
+                "buy_price_minor": int(p_info["buy_price_minor"]),
+                "sell_price_minor": int(p_info["sell_price_minor"]),
+                "spread_minor": int(p_info["spread_minor"]),
+                "optional_deferred": bool(p_info["optional_deferred"]),
+                "arrival_cooling_pct": float(p_info["arrival_cooling_pct"]),
+                "price_drivers": list(p_info["price_drivers"]),
+                "trade_mode": "MERCHANT_SPECULATION",
             })
         return {
             "ok": True,
@@ -2076,6 +3060,11 @@ class PhysicalTradeEngine:
             "name": st.name,
             "parent_body_id": st.parent_body_id,
             "station_wallet_minor": int(self.wallets.get(f"wallet_station_{sid}", {}).get("balance_minor", 0)),
+            "survival_deficit_active": bool(has_surv_def),
+            "survival_deficit_commodities": surv_def_comms,
+            "deferred_optional_demand": bool(has_surv_def),
+            "berth_queue": berth_q,
+            "trade_mode_note": MERCHANT_SPECULATION_NOTE,
             "commodities": rows,
         }
 
@@ -2112,6 +3101,10 @@ class PhysicalTradeEngine:
             cm for cm in self.commodity_ledger
             if cm.get("source_entity_id") == ship_s or cm.get("dest_entity_id") == ship_s
         ][-12:]
+        receipts = [
+            dict(r) for _, r in sorted(self.custody_receipts.items())
+            if r.get("ship_id") == ship_s or r.get("account_id") == acct
+        ][-24:]
         return {
             "ok": True,
             "ship_id": ship_s,
@@ -2125,6 +3118,7 @@ class PhysicalTradeEngine:
             "transfers": jobs,
             "contracts": ctrs,
             "berth_reservations": berth_res,
+            "custody_receipts": receipts,
             "money_ledger_tail": money_tail,
             "commodity_ledger_tail": comm_tail,
         }
@@ -2486,8 +3480,14 @@ class PhysicalTradeEngine:
         mission_kind: str = "CARGO",
         source: str = "DEMAND",
         epoch_ns: int = 0,
+        contract_type: str = "FREIGHT",
+        demand_tier: str = "",
+        partial_policy: str | None = None,
+        allow_partial: bool = False,
+        pricing_breakdown: dict[str, Any] | None = None,
+        price_drivers: list[str] | None = None,
     ) -> FreightContract | None:
-        if commodity_id not in COMMODITY_SPECS or quantity_minor <= 0 or reward_minor <= 0:
+        if commodity_id not in self.commodity_specs or quantity_minor <= 0 or reward_minor <= 0:
             return None
         if source_station_id not in self.catalogue.stations or dest_station_id not in self.catalogue.stations:
             return None
@@ -2495,7 +3495,16 @@ class PhysicalTradeEngine:
         self.ensure_wallet(issuer_wid)
         if int(self.wallets[issuer_wid]["balance_minor"]) < int(reward_minor):
             return None
+        spec = self.commodity_specs[commodity_id]
         cid = f"ctr_{source.lower()}_{source_station_id[:6]}_{dest_station_id[:6]}_{self._next_seq()}_{uuid.uuid4().hex[:4]}"
+        ctype = str(contract_type or "FREIGHT").upper()
+        if ctype not in VALID_CONTRACT_TYPES:
+            ctype = "FREIGHT"
+        eff_policy = str(partial_policy).upper() if partial_policy else ("PRO_RATA" if allow_partial else "ALL_OR_NOTHING")
+        if eff_policy not in ("ALL_OR_NOTHING", "PRO_RATA"):
+            eff_policy = "ALL_OR_NOTHING"
+        pb = dict(pricing_breakdown) if isinstance(pricing_breakdown, dict) else {}
+        pd = list(price_drivers) if isinstance(price_drivers, list) else list(pb.get("price_drivers", []))
         ctr = FreightContract(
             contract_id=cid,
             title=str(title),
@@ -2505,9 +3514,15 @@ class PhysicalTradeEngine:
             quantity_minor=int(quantity_minor),
             reward_minor=int(reward_minor),
             deadline_ns=int(deadline_ns),
+            partial_policy=eff_policy,
             issuer_wallet_id=issuer_wid,
             mission_kind=str(mission_kind).upper(),
             source=str(source).upper(),
+            contract_type=ctype,
+            demand_tier=str(demand_tier or spec.demand_tier),
+            allow_partial=(eff_policy == "PRO_RATA"),
+            pricing_breakdown=pb,
+            price_drivers=pd,
         )
         self.contracts[cid] = ctr
         self._dirty_sql = True
@@ -2738,6 +3753,7 @@ class PhysicalTradeEngine:
                     "command_id": j.command_id, "principal_id": j.principal_id, "status": j.status,
                     "remainder_minor": float(j.remainder_minor), "last_epoch_ns": int(j.last_epoch_ns),
                     "movement_seq": int(j.movement_seq), "paid_minor": int(j.paid_minor), "settlement_ref": j.settlement_ref,
+                    "settle_partial": bool(j.settle_partial),
                 }
                 for _, j in sorted(self.transfer_jobs.items())
             ],
@@ -2753,9 +3769,27 @@ class PhysicalTradeEngine:
                     "loaded_minor": int(c.loaded_minor), "delivered_minor": int(c.delivered_minor),
                     "status": c.status, "revision": int(c.revision),
                     "mission_kind": c.mission_kind, "source": c.source,
+                    "contract_type": c.contract_type, "demand_tier": c.demand_tier,
+                    "standing_series_id": c.standing_series_id,
+                    "standing_run_index": int(c.standing_run_index),
+                    "standing_total_runs": int(c.standing_total_runs),
+                    "allow_partial": bool(c.allow_partial),
+                    "pricing_breakdown": dict(c.pricing_breakdown),
+                    "price_drivers": list(c.price_drivers),
                 }
                 for _, c in sorted(self.contracts.items())
             ],
+            "standing_series": [
+                s.to_dict() for _, s in sorted(self.standing_series.items())
+            ],
+            "custody_receipts": {
+                k: dict(v) for k, v in sorted(self.custody_receipts.items())
+            },
+            "recent_arrivals": {
+                f"{sid}::{cid}": [[int(ep), int(q)] for ep, q in hist[-16:]]
+                for (sid, cid), hist in sorted(self.recent_arrivals.items())
+                if hist
+            },
             "escrows": [
                 {
                     "contract_id": e.contract_id, "holder_wallet_id": e.holder_wallet_id,
@@ -2829,6 +3863,7 @@ class PhysicalTradeEngine:
                 status=str(j.get("status", "ACTIVE")), remainder_minor=float(j.get("remainder_minor", 0.0)),
                 last_epoch_ns=int(j.get("last_epoch_ns", 0)), movement_seq=int(j.get("movement_seq", 0)),
                 paid_minor=int(j.get("paid_minor", 0)), settlement_ref=j.get("settlement_ref"),
+                settle_partial=bool(j.get("settle_partial", False)),
             )
             for j in saved.get("transfer_jobs", ())
         }
@@ -2847,9 +3882,36 @@ class PhysicalTradeEngine:
                 revision=int(c.get("revision", 1)),
                 mission_kind=str(c.get("mission_kind", "CARGO")),
                 source=str(c.get("source", "SEED")),
+                contract_type=str(c.get("contract_type", "FREIGHT")),
+                demand_tier=str(c.get("demand_tier", "")),
+                standing_series_id=c.get("standing_series_id"),
+                standing_run_index=int(c.get("standing_run_index", 0)),
+                standing_total_runs=int(c.get("standing_total_runs", 0)),
+                allow_partial=bool(c.get("allow_partial", c.get("partial_policy") == "PRO_RATA")),
+                pricing_breakdown=dict(c.get("pricing_breakdown") or {}),
+                price_drivers=list(c.get("price_drivers") or []),
             )
             for c in saved.get("contracts", ())
         }
+        self.standing_series = {
+            str(s["series_id"]): StandingContractSeries.from_dict(s)
+            for s in saved.get("standing_series", ())
+            if isinstance(s, dict) and s.get("series_id")
+        }
+        if not self.standing_series:
+            self.ensure_default_standing_contracts()
+        self.custody_receipts = {
+            str(k): dict(v) for k, v in (saved.get("custody_receipts") or {}).items()
+            if isinstance(v, dict)
+        }
+        self.recent_arrivals = {}
+        for k, arr_list in (saved.get("recent_arrivals") or {}).items():
+            if "::" in str(k) and isinstance(arr_list, list):
+                sid_a, cid_a = str(k).split("::", 1)
+                self.recent_arrivals[(sid_a, cid_a)] = [
+                    (int(pair[0]), int(pair[1])) for pair in arr_list
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2
+                ]
         self.escrows = {
             str(e["contract_id"]): EscrowHold(
                 contract_id=str(e["contract_id"]), holder_wallet_id=str(e["holder_wallet_id"]),

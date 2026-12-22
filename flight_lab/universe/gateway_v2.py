@@ -1174,6 +1174,7 @@ class PersistentApiGateway:
                     station_id=data.get("station_id"),
                     berth_id=data.get("berth_id"),
                     immediate=bool(data.get("immediate", False)),
+                    settle_partial=bool(data.get("settle_partial", False)),
                     command_id=self._command_id(data, headers),
                 )
                 await self._send_json(writer, self._trade_http_status(res), res)
@@ -1282,8 +1283,59 @@ class PersistentApiGateway:
             if method != "GET":
                 await self._send_json(writer, 405, {"error": "method_not_allowed"})
                 return
-            mkt = self.service_handler.station_market(parts[3]) if hasattr(self.service_handler, "station_market") else {"ok": False, "reason": "trade_unavailable"}
+            if hasattr(self.service_handler, "station_market"):
+                try:
+                    mkt = self.service_handler.station_market(parts[3], now_ns=int(self.runtime.clock.sim_time_ns))
+                except TypeError:
+                    mkt = self.service_handler.station_market(parts[3])
+            else:
+                mkt = {"ok": False, "reason": "trade_unavailable"}
             await self._send_json(writer, 200 if mkt.get("ok") else 404, mkt)
+            return
+
+        if parts == ["api", "v2", "standing-contracts"] and self.service_handler is not None:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            vis_ships = set(self.auth.visible_ship_ids(principal.account_id))
+            st_filter = (query.get("station_id") or [""])[0].strip() or None
+            ship_q = (query.get("ship_id") or [""])[0].strip() or None
+            ship_for_q = ship_q if (ship_q and ship_q in vis_ships) else None
+            series = (
+                self.service_handler.list_standing_contracts(
+                    visible_ship_ids=vis_ships,
+                    station_id=st_filter,
+                    ship_id=ship_for_q,
+                )
+                if hasattr(self.service_handler, "list_standing_contracts")
+                else []
+            )
+            await self._send_json(writer, 200, {"ok": True, "standing_contracts": series})
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "standing-contracts"] and parts[4] == "enroll" and self.service_handler is not None:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            series_id = parts[3]
+            ship_id = str(data.get("ship_id", ""))
+            if not ship_id or not self.auth.can_view_ship(principal.account_id, ship_id):
+                await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                return
+            if not self.auth.can_trade_ship(principal.account_id, ship_id):
+                rsn = "observer_read_only" if not self.auth.can_command_ship(principal.account_id, ship_id) else "trade_role_required"
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": rsn})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            res = self.service_handler.enroll_standing_contract(
+                series_id=series_id,
+                ship_id=ship_id,
+                principal_id=principal.account_id,
+                command_id=self._command_id(data, headers),
+            )
+            await self._send_json(writer, self._trade_http_status(res), res)
             return
 
         if parts == ["api", "v2", "contracts"] and self.service_handler is not None:

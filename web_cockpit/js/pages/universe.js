@@ -157,9 +157,11 @@ let catalogueStations = {};
 let stationServicesById = {};
 let latestCargo = null;
 let latestContracts = [];
+let latestStandingSeries = [];
 let latestLogistics = null;
 let stationMarketById = {};
 let lastContractsSig = "";
+let lastStandingSig = "";
 let lastDestListSig = "";
 let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001, cx: 380, cy: 215, drawSol: false };
 let mapPanX = 0;
@@ -798,7 +800,7 @@ function renderTradeSummary() {
   const walletCr = Number(latestCargo?.wallet_cr ?? csum.wallet_cr ?? 0);
   pill.textContent = `${cargoKg.toFixed(1)} / ${capKg.toFixed(0)} kg · ${walletCr.toFixed(2)} Cr`;
 
-  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}:${c.deadline_ns}`).join("|");
+  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}:${c.deadline_ns}:${c.contract_type || ""}:${c.standing_run_index || 0}`).join("|");
   if (sig !== lastContractsSig) {
     lastContractsSig = sig;
     const prev = ctrSel.value;
@@ -807,15 +809,49 @@ function renderTradeSummary() {
           const deadline = Number(c.deadline_ns || 0) / 1e9;
           const deadlineText = deadline >= 86400 ? `${(deadline / 86400).toFixed(1)}d` : fmtTime(deadline);
           const due = deadline > 0 ? ` · Due T+${deadlineText}` : "";
+          const cType = String(c.contract_type || "FREIGHT").toUpperCase();
+          const typeTag = cType === "STANDING" && Number(c.standing_total_runs || 0) > 0
+            ? `STANDING ${Number(c.standing_run_index || 1)}/${Number(c.standing_total_runs)}`
+            : prettyToken(cType).toUpperCase();
           const terms = `${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr${due}`;
           return mkEl("option", {
             value: c.contract_id,
-            textContent: `[${prettyToken(c.mission_kind || "CARGO").toUpperCase()} · ${prettyToken(c.status).toUpperCase()}] ${terms} · ${stationLabel(c.source_station_id)} → ${stationLabel(c.dest_station_id)}`,
+            textContent: `[${typeTag} · ${prettyToken(c.status).toUpperCase()}] ${terms} · ${stationLabel(c.source_station_id)} → ${stationLabel(c.dest_station_id)}`,
           });
         })
       : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
     ));
     if (prev && latestContracts.some((c) => c.contract_id === prev)) ctrSel.value = prev;
+  }
+
+  const stdSel = $("puStandingSelect");
+  const stdBtn = $("puStandingEnrollBtn");
+  if (stdSel) {
+    const sSig = latestStandingSeries.map((s) => `${s.series_id}:${s.status}:${s.completed_runs}:${s.total_runs}:${s.ship_enrolled}:${s.source_stock_ready}`).join("|");
+    if (sSig !== lastStandingSig) {
+      lastStandingSig = sSig;
+      const prevSid = stdSel.value;
+      stdSel.replaceChildren(...(latestStandingSeries.length
+        ? latestStandingSeries.map((s) => {
+            const stTxt = s.ship_enrolled ? `ENROLLED ${s.completed_runs}/${s.total_runs}` : `${prettyToken(s.status).toUpperCase()} (${s.total_runs} runs)`;
+            const stkTag = (s.source_stock_ready === false || s.dest_capacity_ready === false) ? " · STOCK WAIT" : "";
+            return mkEl("option", {
+              value: s.series_id,
+              textContent: `[STANDING · ${stTxt}] ${s.title} (${Number(s.mass_kg || 0).toFixed(0)} kg · ${Number(s.next_run_reward_cr || s.base_reward_cr || 0).toFixed(0)} Cr/run${stkTag})`,
+            });
+          })
+        : [mkEl("option", { value: "", textContent: "No standing contract series posted" })]
+      ));
+      if (prevSid && latestStandingSeries.some((s) => s.series_id === prevSid)) stdSel.value = prevSid;
+    }
+    const selSeries = latestStandingSeries.find((s) => s.series_id === stdSel.value) || null;
+    if (stdBtn) {
+      const canEnroll = Boolean(selSeries && selSeries.status === "AVAILABLE" && selSeries.source_stock_ready !== false && selSeries.dest_capacity_ready !== false);
+      stdBtn.disabled = !canEnroll;
+      stdBtn.textContent = selSeries?.ship_enrolled
+        ? `ENROLLED (${selSeries.completed_runs}/${selSeries.total_runs})`
+        : "ENROLL STANDING";
+    }
   }
 
   const selCid = ctrSel.value;
@@ -844,12 +880,50 @@ function renderTradeSummary() {
 
   if (mktEl) {
     const mkt = inspSt ? stationMarketById[inspSt] : null;
+    const modeNoteEl = $("puTradeModeNote");
+    const driversEl = $("puMarketDrivers");
+    const tbody = $("puMarketTbody");
     if (mkt?.commodities?.length) {
       const selComm = $("puCommSelect")?.value || "water_ice_kg";
       const row = mkt.commodities.find((r) => r.commodity_id === selComm) || mkt.commodities[0];
-      mktEl.textContent = `${stationLabel(mkt.station_id)} Market · ${row.name}: Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} Cr/kg · Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/kg`;
+      const leadDriver = Array.isArray(row.price_drivers) && row.price_drivers.length ? ` · ${row.price_drivers[0]}` : "";
+      mktEl.textContent =
+        `${stationLabel(mkt.station_id)} Market · ${row.name} [${row.grade || "RAW"}/${row.demand_tier || "PRODUCTIVE"}]: ` +
+        `Stock ${Number(row.available_units || 0).toFixed(0)} ${row.unit} · Buy ${(Number(row.buy_price_minor || 0) / 100).toFixed(2)} / Sell ${(Number(row.sell_price_minor || 0) / 100).toFixed(2)} Cr/${row.unit}${leadDriver}`;
+      if (modeNoteEl) {
+        const survWarn = mkt.survival_deficit_active
+          ? ` · SURVIVAL DEFICIT ACTIVE (${(mkt.survival_deficit_commodities || []).map((c) => prettyToken(c)).join(", ")}): OPTIONAL upgrades deferred.`
+          : "";
+        modeNoteEl.textContent =
+          `MERCHANT SPECULATION (YOUR CAPITAL): ${mkt.trade_mode_note || "Spot buy/sell puts your own credits and hold space at risk. Sell price stays strictly below buy price to prevent zero-travel loops."} ` +
+          `FREIGHT CONTRACTS (ZERO CAPITAL OUTLAY): Escrowed station payouts reimburse haulage without buying stock.${survWarn}`;
+      }
+      if (driversEl) {
+        const drvList = Array.isArray(row.price_drivers) && row.price_drivers.length ? row.price_drivers.join(" · ") : "Steady local reserve";
+        const coolTxt = Number(row.arrival_cooling_pct || 0) > 0 ? ` · Arrival cooling -${Number(row.arrival_cooling_pct).toFixed(0)}%` : "";
+        const defTxt = row.optional_deferred ? " · OPTIONAL DEFERRED" : "";
+        driversEl.textContent =
+          `SELECTED ${row.name.toUpperCase()} (${row.grade || "RAW"} · ${row.demand_tier || "PRODUCTIVE"} · ${prettyToken(row.handling_profile || "BULK_DRY")}${coolTxt}${defTxt}) — Why rate changed: ${drvList}`;
+      }
+      if (tbody) {
+        tbody.replaceChildren(...mkt.commodities.map((r) => {
+          const isSel = r.commodity_id === row.commodity_id;
+          const dTxt = Array.isArray(r.price_drivers) && r.price_drivers.length ? r.price_drivers.join("; ") : "Steady";
+          return mkEl("tr", { className: isSel ? "selected-comm" : "" },
+            mkEl("th", { scope: "row", "data-label": "Commodity", textContent: `${r.name}${r.is_propellant ? " [PROP]" : ""}` }),
+            mkEl("td", { "data-label": "Grade / Tier", textContent: `${r.grade || "RAW"} · ${r.demand_tier || "PRODUCTIVE"}` }),
+            mkEl("td", { "data-label": "Handling", textContent: prettyToken(r.handling_profile || "BULK_DRY") }),
+            mkEl("td", { "data-label": "Stock", textContent: `${Number(r.available_units || 0).toFixed(0)} ${r.unit} (${Number(r.stock_pct_of_target ?? 0).toFixed(0)}%)` }),
+            mkEl("td", { "data-label": "Buy / Sell", textContent: `${(Number(r.buy_price_minor || 0) / 100).toFixed(2)} / ${(Number(r.sell_price_minor || 0) / 100).toFixed(2)} Cr` }),
+            mkEl("td", { "data-label": "Why Rate Changed", textContent: dTxt })
+          );
+        }));
+      }
     } else {
       mktEl.textContent = "";
+      if (modeNoteEl) modeNoteEl.textContent = "MERCHANT SPECULATION (YOUR CAPITAL) vs FREIGHT CONTRACT (ZERO OUTLAY) — Select or dock at a station to inspect live market grades and price drivers.";
+      if (driversEl) driversEl.textContent = "";
+      if (tbody) tbody.replaceChildren();
     }
   }
   const logEl = $("puLogisticsReadout");
@@ -870,6 +944,8 @@ function renderTradeSummary() {
 function renderContractCard(selCtr) {
   const box = $("puContractCard");
   if (!box) return;
+  const prevDetails = $("puContractPayDetails");
+  const keepPayOpen = Boolean(prevDetails && prevDetails.open);
   if (!selCtr) {
     box.replaceChildren(
       mkEl("div", { className: "contract-card-row" },
@@ -885,12 +961,22 @@ function renderContractCard(selCtr) {
   const dw = card.delivery_window || {};
   const fin = card.financials || {};
   const lim = card.limits || {};
+  const retLoads = Array.isArray(card.return_loads) ? card.return_loads : [];
 
   const commName = crg.commodity_name || prettyToken(selCtr.commodity_id);
+  const commGrade = String(crg.grade || selCtr.grade || "RAW").toUpperCase();
+  const commTier = String(crg.demand_tier || card.demand_tier || selCtr.demand_tier || "PRODUCTIVE").toUpperCase();
+  const commHandling = prettyToken(crg.handling_profile || selCtr.handling_profile || "BULK_DRY");
   const qtyKg = Number(crg.quantity_kg ?? selCtr.mass_kg ?? selCtr.quantity_kg ?? 0);
   const lKg = Number(crg.loaded_kg ?? selCtr.loaded_kg ?? 0);
   const dKg = Number(crg.delivered_kg ?? selCtr.delivered_kg ?? 0);
   const stBadge = prettyToken(selCtr.status || "OFFERED").toUpperCase();
+
+  const cTypeRaw = String(card.contract_type || selCtr.contract_type || "FREIGHT").toUpperCase();
+  const cTypeLabel = cTypeRaw === "STANDING" && Number(card.standing_total_runs || selCtr.standing_total_runs || 0) > 0
+    ? `STANDING RUN ${Number(card.standing_run_index || selCtr.standing_run_index || 1)}/${Number(card.standing_total_runs || selCtr.standing_total_runs)}`
+    : prettyToken(cTypeRaw).toUpperCase();
+  const cTypeCls = cTypeRaw === "SHORTAGE_RUN" ? "shortage" : (cTypeRaw === "RETURN_LOAD" ? "return" : (cTypeRaw === "STANDING" ? "standing" : ""));
 
   const srcName = rt.source_station_name || stationLabel(selCtr.source_station_id);
   const srcBerth = rt.source_berth_name || "Berth Alpha";
@@ -905,7 +991,11 @@ function renderContractCard(selCtr) {
   const grossCr = Number(fin.gross_reward_cr ?? selCtr.reward_cr ?? 0);
   const estCostCr = Number(fin.estimated_total_cost_cr ?? 0);
   const estFuelKg = Number(fin.estimated_fuel_kg ?? 0);
+  const loadDeltaKg = Number(fin.cargo_mass_fuel_delta_kg ?? 0);
   const estNetCr = Number(fin.estimated_net_pay_cr ?? (grossCr - estCostCr));
+  const rtNetCr = Number(fin.round_trip_est_net_cr ?? estNetCr);
+  const payExplanation = String(fin.pay_explanation || "");
+  const payDrivers = Array.isArray(fin.price_drivers) ? fin.price_drivers : [];
 
   const fits = lim.fits_ship_hold !== false;
   const freeKg = Number(lim.ship_free_hold_kg ?? latestCargo?.free_hold_kg ?? 2000);
@@ -916,8 +1006,24 @@ function renderContractCard(selCtr) {
     mkEl("span", { className: "contract-card-val" }, ...valNodes)
   );
 
-  box.replaceChildren(
-    mkRow("1. Cargo & Qty", `${commName} · ${qtyKg.toFixed(0)} ${crg.unit || "kg"} [${stBadge}] · Loaded ${lKg.toFixed(0)} kg / Delivered ${dKg.toFixed(0)} kg`),
+  const payDetails = mkEl("details", { id: "puContractPayDetails", className: "expanse-details" },
+    mkEl("summary", { textContent: "Why this pay? (Handling, loaded burn, berth & risk)" }),
+    mkEl("div", { className: "details-body mono", style: "font-size:calc(0.75rem * var(--ui-scale, 1));line-height:1.45;" },
+      mkEl("div", { textContent: payExplanation || "Escrowed freight pay reflects handling profile, loaded burn, berth delay, return-load availability, and local demand." }),
+      ...(payDrivers.length
+        ? [mkEl("div", { style: "color:var(--muted);margin-top:4px;", textContent: `Drivers: ${payDrivers.join(" · ")}` })]
+        : [])
+    )
+  );
+  if (keepPayOpen) payDetails.open = true;
+
+  const rows = [
+    mkRow(
+      "1. Cargo & Qty",
+      mkEl("span", { className: `contract-type-badge ${cTypeCls}`.trim(), textContent: cTypeLabel }),
+      " ",
+      `${commName} [${commGrade} · ${commTier} · ${commHandling}] · ${qtyKg.toFixed(0)} ${crg.unit || "kg"} [${stBadge}] · Loaded ${lKg.toFixed(0)} kg / Delivered ${dKg.toFixed(0)} kg`
+    ),
     mkRow("2. Job Reason", card.job_reason || selCtr.title || "Scheduled station resupply"),
     mkRow("3. Route & Berth", `${srcName} (${srcBerth}) → ${dstName} (${dstBerth})`),
     mkRow("4. Window", `Due T+${dueDays.toFixed(1)}d · ${remTxt} remaining [${winStatus}]`),
@@ -925,8 +1031,10 @@ function renderContractCard(selCtr) {
       "5. Pay & Costs",
       `Gross ${grossCr.toFixed(2)} Cr `,
       mkEl("span", { className: "actual-tag", textContent: "ACTUAL" }),
-      ` · Cost ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg fuel) · Net ~${estNetCr.toFixed(2)} Cr `,
-      mkEl("span", { className: "est-tag", textContent: "EST." })
+      ` · Cost ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg fuel${loadDeltaKg > 0.01 ? `, +${loadDeltaKg.toFixed(2)} kg load` : ""}) · Net ~${estNetCr.toFixed(2)} Cr `,
+      mkEl("span", { className: "est-tag", textContent: "EST." }),
+      " · FREIGHT CONTRACT (ZERO OUTLAY)",
+      payDetails
     ),
     mkRow(
       "6. Ship Limits",
@@ -936,8 +1044,40 @@ function renderContractCard(selCtr) {
       }),
       `${lim.partial_policy_label || "Full lot required"} · ${lim.berth_requirement || "Hard latch required"}`,
       ...(warnings.length ? [` · ⚠ ${warnings.join(" | ")}`] : [])
-    )
-  );
+    ),
+  ];
+
+  if (retLoads.length) {
+    const topRet = retLoads[0];
+    const retTxt = `${topRet.commodity_name} (${Number(topRet.mass_kg || 0).toFixed(0)} kg → ${topRet.dest_station_name}, ${Number(topRet.reward_cr || 0).toFixed(0)} Cr) · Round-Trip Net ~${rtNetCr.toFixed(2)} Cr `;
+    rows.push(
+      mkEl("div", { className: "contract-return-box" },
+        mkEl("span", { className: "contract-card-key", textContent: "Return Load" }),
+        mkEl("div", { className: "contract-return-row" },
+          mkEl("span", { className: "contract-card-val" },
+            retTxt,
+            mkEl("span", { className: "est-tag", textContent: "EST." })
+          ),
+          mkEl("button", {
+            id: "puSelectReturnBtn",
+            className: "btn green",
+            type: "button",
+            textContent: "SELECT RETURN",
+            onClick: () => {
+              const sel = $("puContractSelect");
+              if (sel && latestContracts.some((c) => c.contract_id === topRet.contract_id)) {
+                sel.value = topRet.contract_id;
+                renderTradeSummary();
+                setStatusMsg(`Selected matching return load: ${topRet.commodity_name} → ${topRet.dest_station_name} (${Number(topRet.reward_cr || 0).toFixed(0)} Cr).`);
+              }
+            },
+          })
+        )
+      )
+    );
+  }
+
+  box.replaceChildren(...rows);
 }
 
 function renderPilotSummary() {
@@ -2508,15 +2648,17 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (signal.aborted || seq !== sessionSeq) return;
     }
     renderStationServicesSummary();
-    if (!latestCargo || !latestContracts.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ctrRes, logRes] = await Promise.all([
+    if (!latestCargo || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
+      const [crgRes, ctrRes, stdRes, logRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
         api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
+        api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
       if (ctrRes.status === 200 && Array.isArray(ctrRes.data?.contracts)) latestContracts = ctrRes.data.contracts;
+      if (stdRes.status === 200 && Array.isArray(stdRes.data?.standing_contracts)) latestStandingSeries = stdRes.data.standing_contracts;
       if (logRes.status === 200 && logRes.data?.ok) latestLogistics = logRes.data;
     }
     renderTradeSummary();
@@ -2573,6 +2715,8 @@ async function startSession() {
   latestUniverse = null;
   latestState = null;
   latestStandingOrders = null;
+  latestStandingSeries = [];
+  lastStandingSig = "";
   latestComms = null;
   latestLogistics = null;
   latestRev = -1;
@@ -3097,8 +3241,30 @@ if ($("puContractSelect")) {
 if ($("puCommSelect")) {
   $("puCommSelect").addEventListener("change", () => renderTradeSummary());
 }
-if ($("puContractSelect")) {
-  $("puContractSelect").addEventListener("change", () => renderTradeSummary());
+if ($("puStandingSelect")) {
+  $("puStandingSelect").addEventListener("change", () => renderTradeSummary());
+}
+if ($("puStandingEnrollBtn")) {
+  $("puStandingEnrollBtn").addEventListener("click", async () => {
+    const sid = $("puStandingSelect")?.value;
+    if (!activeShipId || !sid) return;
+    const res = await api(`/api/v2/standing-contracts/${encodeURIComponent(sid)}/enroll`, {
+      method: "POST",
+      body: { ship_id: activeShipId, command_id: `web-std-enroll-${sid}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      const issuedCid = res.data?.contract?.contract_id || "";
+      setStatusMsg(`STANDING CONTRACT ENROLLED: ${res.data?.series?.title || sid} (Run 1/${res.data?.series?.total_runs || 3} issued)`);
+      await refreshAll({ forceState: true });
+      if (issuedCid && $("puContractSelect") && latestContracts.some((c) => c.contract_id === issuedCid)) {
+        $("puContractSelect").value = issuedCid;
+        renderTradeSummary();
+      }
+    } else {
+      setStatusMsg(`STANDING ENROLL DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+      await refreshAll({ forceState: true });
+    }
+  });
 }
 if ($("puCtrPlotRouteBtn")) {
   $("puCtrPlotRouteBtn").addEventListener("click", () => {

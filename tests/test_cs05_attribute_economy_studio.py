@@ -381,9 +381,11 @@ class TestCs05AttributeEconomyStudio(unittest.TestCase):
                                     priceRows: document.querySelectorAll('#econPricesTbody tr').length,
                                     certified: !document.getElementById('attrCertBanner').classList.contains('invalid'),
                                 }))()""")
+                                from flight_lab.universe.trade import COMMODITY_SPECS
+
                                 self.assertLessEqual(layout["overflowX"], 2, (vw, layout))
                                 self.assertGreaterEqual(layout["stockPolylines"], 4, layout)
-                                self.assertEqual(layout["priceRows"], 12, layout)
+                                self.assertEqual(layout["priceRows"], len(COMMODITY_SPECS), layout)
                                 self.assertTrue(layout["certified"], layout)
 
                             saved_file = cdir / "attributes" / "custom_browser_attr_01.json"

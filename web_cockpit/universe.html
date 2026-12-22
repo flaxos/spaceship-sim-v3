@@ -488,13 +488,24 @@
                 <button id="puCtrCancelBtn" class="btn danger" type="button">CANCEL</button>
               </div>
               <div id="puContractCard" class="contract-card-box" aria-live="polite"></div>
+              <div id="puStandingRow" class="pu-input-row" style="margin-bottom:8px;">
+                <label for="puStandingSelect" class="visually-hidden">Standing Contract Series</label>
+                <select id="puStandingSelect" class="pu-input" style="flex:1;min-width:170px;" aria-label="Recurring standing freight contract series"></select>
+                <button id="puStandingEnrollBtn" class="btn green" type="button" disabled>ENROLL STANDING</button>
+              </div>
               <div class="pu-input-row">
                 <label for="puCommSelect" class="visually-hidden">Commodity</label>
                 <select id="puCommSelect" class="pu-input" style="min-width:130px;">
-                  <option value="water_ice_kg">Water Ice (kg)</option>
+                  <option value="water_ice_kg">Raw Water Ice (kg)</option>
+                  <option value="potable_water_kg">Potable Water (kg)</option>
+                  <option value="filtration_spares_kg">Filtration &amp; Pump Spares (kg)</option>
                   <option value="machine_parts_kg">Machine Parts (kg)</option>
                   <option value="rations_kg">Rations (kg)</option>
                   <option value="volatiles_kg">Volatiles (kg)</option>
+                  <option value="hab_upgrades_lot">Habitation Upgrades (lot)</option>
+                  <option value="o2_kg">Liquid Oxygen (kg)</option>
+                  <option value="medical_kg">Medical Supplies (kg)</option>
+                  <option value="refined_ore_kg">Refined Ore (kg)</option>
                 </select>
                 <label for="puSpotAmtInput" class="visually-hidden">Spot trade amount in kg</label>
                 <input id="puSpotAmtInput" class="pu-input" style="width:78px;" type="number" min="1" max="2000" step="10" value="50">
@@ -503,6 +514,28 @@
                 <button id="puXferStopBtn" class="btn danger" type="button">STOP XFER</button>
               </div>
               <div id="puMarketReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-top:6px;"></div>
+              <details id="puMarketDetails" class="expanse-details">
+                <summary>Station Market Grades, Price Drivers &amp; Speculation Risk</summary>
+                <div class="details-body">
+                  <div id="puTradeModeNote" class="trade-mode-banner mono"></div>
+                  <div id="puMarketDrivers" class="mono" style="font-size:calc(0.76rem * var(--ui-scale, 1));color:var(--ink);margin-bottom:8px;"></div>
+                  <div tabindex="0" role="region" aria-label="Station commodity market" class="table-wrapper">
+                    <table class="pu-market-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Commodity</th>
+                          <th scope="col">Grade / Tier</th>
+                          <th scope="col">Handling</th>
+                          <th scope="col">Stock</th>
+                          <th scope="col">Buy / Sell</th>
+                          <th scope="col">Why Rate Changed</th>
+                        </tr>
+                      </thead>
+                      <tbody id="puMarketTbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
               <div id="puLogisticsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;">SOL LOGISTICS: syncing regional network...</div>
             </div>
           </section>

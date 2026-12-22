@@ -67,6 +67,13 @@ def _build_commodity_specs_for_pack(resolved_pack: dict[str, Any]) -> dict[str, 
             target_stock_minor=int(ov.get("target_stock_minor", stock_spec.target_stock_minor)),
             default_station_cap_minor=stock_spec.default_station_cap_minor,
             storable_in_cargo=stock_spec.storable_in_cargo,
+            grade=stock_spec.grade,
+            demand_tier=stock_spec.demand_tier,
+            handling_profile=stock_spec.handling_profile,
+            volume_m3_per_unit=stock_spec.volume_m3_per_unit,
+            lot_size_units=stock_spec.lot_size_units,
+            is_propellant=stock_spec.is_propellant,
+            description=stock_spec.description,
         )
     return out
 
@@ -81,12 +88,19 @@ def _apply_pack_recipes_to_director(director: NpcLogisticsDirector, resolved_pac
         if not isinstance(ov, dict):
             updated_stations[sid] = prof
             continue
+        rec0 = prof.recipes[0] if prof.recipes else None
         rec_obj = ProductionRecipe(
             recipe_id=str(ov["recipe_id"]),
             inputs={str(k): float(v) for k, v in ov["inputs"].items()},
             outputs={str(k): float(v) for k, v in ov["outputs"].items()},
             cycle_hours=float(ov["cycle_hours"]),
+            power_mw=float(rec0.power_mw) if rec0 is not None else 8.0,
+            loss_kg=float(rec0.loss_kg) if rec0 is not None else 0.0,
+            extraction_source=str(rec0.extraction_source) if rec0 is not None else "",
+            extraction_mass_kg=float(rec0.extraction_mass_kg) if rec0 is not None else 0.0,
+            byproduct_note=str(rec0.byproduct_note) if rec0 is not None else "",
         )
+        all_recs = (rec_obj,) + tuple(prof.recipes[1:])
         produces_set = tuple(dict.fromkeys(list(rec_obj.outputs.keys()) + list(prof.produces)))
         consumes_set = tuple(dict.fromkeys(list(rec_obj.inputs.keys()) + list(prof.consumes)))
         updated_stations[sid] = StationSupplyProfile(
@@ -98,7 +112,7 @@ def _apply_pack_recipes_to_director(director: NpcLogisticsDirector, resolved_pac
             public_visible=prof.public_visible,
             produces=produces_set,
             consumes=consumes_set,
-            recipes=(rec_obj,),
+            recipes=all_recs,
             initial_stocks=dict(prof.initial_stocks),
             service_rates=dict(prof.service_rates),
         )
