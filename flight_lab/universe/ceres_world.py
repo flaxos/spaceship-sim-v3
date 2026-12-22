@@ -25,6 +25,7 @@ from .autonomy import (
     record_scheduler_events_on_runtime,
 )
 from .clock import NS_PER_SECOND, boundary_ns_for_tick, default_utc_iso
+from .combat import PersistentCombatEngine, SALVAGE_MAX_RANGE_M, SALVAGE_MAX_SPEED_MPS
 from .comms import CommsRelayService
 from .engineering import ShipEngineeringState, advance_engineering_interval
 from .ephemeris import (
@@ -62,6 +63,7 @@ AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
 SERVICES_CONFIG_KEY = "_pu_station_services"
 COMMS_CONFIG_KEY = "_pu_comms_state"
 LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
+COMBAT_CONFIG_KEY = "_pu_combat_state"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
 def _resolve_starter_station_and_berth(
@@ -313,6 +315,7 @@ class CeresPersistentWorld:
         services: PhysicalTradeEngine | StationServiceLedger,
         comms: CommsRelayService | None = None,
         logistics: NpcLogisticsDirector | None = None,
+        combat: PersistentCombatEngine | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -328,6 +331,13 @@ class CeresPersistentWorld:
         )
         self.logistics = logistics or NpcLogisticsDirector(
             catalogue, scheduler, self.trade, registry=runtime.registry, universe_id=runtime.universe_id, seed=runtime.seed
+        )
+        self.combat = combat or PersistentCombatEngine(
+            catalogue,
+            scheduler,
+            runtime,
+            on_ship_destroyed=self._on_ship_destroyed,
+            on_combat_hot=self._on_combat_hot,
         )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -349,6 +359,14 @@ class CeresPersistentWorld:
         self.runtime.on_dock = self._on_manual_dock
         self.runtime.on_assist_engaged = self._on_assist_engaged
         self.runtime.on_select_target = self._on_select_target
+        self.runtime.on_combat_action = self._on_combat_action
+        self.runtime.on_salvage_wreck = self._on_salvage_wreck
+        self.runtime._combat_engine = self.combat
+        self.combat.catalogue = self.catalogue
+        self.combat.scheduler = self.scheduler
+        self.combat.runtime = self.runtime
+        self.combat.on_ship_destroyed = self._on_ship_destroyed
+        self.combat.on_combat_hot = self._on_combat_hot
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -394,6 +412,7 @@ class CeresPersistentWorld:
         rt.config[SERVICES_CONFIG_KEY] = self.services.export_state()
         rt.config[COMMS_CONFIG_KEY] = self.comms.export_state()
         rt.config[LOGISTICS_CONFIG_KEY] = self.logistics.export_state()
+        rt.config[COMBAT_CONFIG_KEY] = self.combat.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -509,11 +528,15 @@ class CeresPersistentWorld:
                 return {"ok": False, "reason": "not_visible"}
             return {"ok": True, "target_id": st_id, "berth_id": b_id}
         if target_id in self.scheduler.nodes:
-            if target_id == ship_id or not self.auth.can_view_ship(principal_id, target_id):
+            if target_id == ship_id:
                 return {"ok": False, "reason": "not_visible"}
             other = self.scheduler.nodes[target_id]
             if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
                 return {"ok": False, "reason": "not_visible"}
+            if not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
+                return {"ok": False, "reason": "not_visible"}
+            return {"ok": True, "target_id": target_id, "berth_id": None}
+        if self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
             return {"ok": True, "target_id": target_id, "berth_id": None}
         return {"ok": False, "reason": "not_visible"}
 
@@ -548,11 +571,15 @@ class CeresPersistentWorld:
                     return {"ok": False, "reason": "not_visible"}
                 resolved_tid, resolved_bid = st_id, b_id
             elif target_id in self.scheduler.nodes:
-                if target_id == ship_id or not self.auth.can_view_ship(principal_id, target_id):
+                if target_id == ship_id or not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
                     return {"ok": False, "reason": "not_visible"}
                 other = self.scheduler.nodes[target_id]
                 if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
                     return {"ok": False, "reason": "not_visible"}
+                if mode_u == "DOCK_ALIGN":
+                    return {"ok": False, "reason": "dock_align_requires_station"}
+                resolved_tid, resolved_bid = target_id, None
+            elif self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
                 if mode_u == "DOCK_ALIGN":
                     return {"ok": False, "reason": "dock_align_requires_station"}
                 resolved_tid, resolved_bid = target_id, None
@@ -598,10 +625,159 @@ class CeresPersistentWorld:
         if persist and not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
-    def _on_ship_destroyed(self, ship_id: str, epoch_ns: int, reason: str) -> None:
+    def _on_combat_hot(self, ship_id: str, reason: str, _now_ns: int) -> None:
+        """Auto-step shared clock back to 1x when live combat or active LIDAR sweeps engage near a player ship."""
+        clk = self.runtime.clock
+        if clk.rate_num <= clk.rate_den:
+            return
+        src = self.scheduler.nodes.get(ship_id)
+        near_player = bool(ship_id and not ship_id.startswith("npc_"))
+        if not near_player and src is not None:
+            for sid, n in self.scheduler.nodes.items():
+                if sid.startswith("npc_") or n.fidelity == "DESTROYED" or n.primary_body_id != src.primary_body_id:
+                    continue
+                if norm(sub(n.position_m, src.position_m)) <= 35_000.0:
+                    near_player = True
+                    break
+        if near_player:
+            clk.set_rate(1, 1, reason=f"auto_stepdown_combat:{reason}", update_requested=False)
+            self.runtime._record_event(
+                kind="clock_auto_downgraded",
+                priority=10,
+                entity_id=ship_id,
+                payload={"to_rate": "1/1", "reason": f"combat:{reason}"},
+            )
+
+    def _on_combat_action(
+        self,
+        ship_id: str,
+        kind: str,
+        command: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        tid = str(command["target_id"]).strip() if command.get("target_id") else None
+        sub_tgt = str(command["target_subsystem"]).strip().lower() if command.get("target_subsystem") else None
+        if kind == "fire":
+            return self.combat.fire_railgun(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                target_id=tid,
+                target_subsystem=sub_tgt,
+                now_ns=now_ns,
+                auth=self.auth,
+            )
+        if kind in ("launch_torpedo", "launch_ordnance"):
+            ord_kind = "torpedo" if kind == "launch_torpedo" else str(command.get("ordnance_kind") or "auto")
+            return self.combat.launch_ordnance(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                target_id=tid,
+                ordnance_kind=ord_kind,
+                target_subsystem=sub_tgt,
+                now_ns=now_ns,
+                auth=self.auth,
+            )
+        if kind == "launch_countermeasure":
+            return self.combat.launch_countermeasure(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                now_ns=now_ns,
+            )
+        if kind == "set_pdc_mode":
+            return self.combat.set_pdc_mode(
+                ship_id,
+                mode=str(command.get("mode", "")),
+                principal_id=principal_id,
+                session=session,
+            )
+        if kind == "sensor_ping":
+            return self.combat.trigger_sensor_ping(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                now_ns=now_ns,
+            )
+        return {"ok": False, "reason": f"unsupported_combat_action:{kind}"}
+
+    def _on_salvage_wreck(
+        self,
+        ship_id: str,
+        wreck_id: str | None,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        node = self.scheduler.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        rec_ship = self.runtime.registry.get(ship_id)
+        sel_wid = wreck_id
+        if not sel_wid and rec_ship is not None and isinstance(rec_ship.actor, ShipActor):
+            cand_sel = getattr(rec_ship.actor, "pu_selected_target_id", None)
+            if cand_sel:
+                cand_rec = self.runtime.registry.get(str(cand_sel))
+                if cand_rec is not None and cand_rec.kind == "WRECK":
+                    sel_wid = str(cand_sel)
+        w_rec = self.runtime.registry.get(sel_wid) if sel_wid else None
+        if w_rec is None or w_rec.kind != "WRECK":
+            best_d = math.inf
+            for r in self.runtime.registry._records.values():
+                if r.kind != "WRECK":
+                    continue
+                w_body = str(r.manifest.get("primary_body_id") or r.frame_id.replace("BCI:", ""))
+                if w_body != node.primary_body_id:
+                    continue
+                w_pos = tuple(float(c) for c in r.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                d = norm(sub(w_pos, node.position_m))
+                if d < best_d:
+                    best_d = d
+                    w_rec = r
+        if w_rec is None or w_rec.kind != "WRECK":
+            return {"ok": False, "reason": "no_nearby_wreck"}
+        res = self.trade.recover_wreck_cargo(
+            ship_id=ship_id,
+            wreck_record=w_rec,
+            principal_id=principal_id,
+            epoch_ns=now_ns,
+            max_range_m=SALVAGE_MAX_RANGE_M,
+            max_rel_speed_mps=SALVAGE_MAX_SPEED_MPS,
+        )
+        if not res.get("ok"):
+            return res
+        w_rec.revision += 1
+        self.sync_ship_actors_from_nodes(ship_ids={ship_id})
+        ev = self.runtime._record_event(
+            kind="pu_wreck_salvaged",
+            priority=10,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "wreck_id": w_rec.entity_id,
+                "recovered_kg": res.get("recovered_kg", 0.0),
+                "items": res.get("recovered_items", []),
+                "session": session,
+            },
+        )
+        res["event_seq"] = ev["event_seq"]
+        return res
+
+    def _on_ship_destroyed(
+        self,
+        ship_id: str,
+        epoch_ns: int,
+        reason: str,
+        wreck_id: str | None = None,
+    ) -> None:
+        if hasattr(self.autonomy, "hard_cut"):
+            self.autonomy.hard_cut(ship_id, "system", reason=f"destroyed:{reason}")
         if hasattr(self.trade, "on_ship_destroyed"):
-            wreck_id = f"wreck_{ship_id}_{int(epoch_ns)}"
-            evs = self.trade.on_ship_destroyed(ship_id, epoch_ns, reason, wreck_id=wreck_id)
+            wid = str(wreck_id) if wreck_id else f"wreck_{ship_id}_{int(epoch_ns)}"
+            evs = self.trade.on_ship_destroyed(ship_id, epoch_ns, reason, wreck_id=wid)
             for te in evs:
                 self.runtime._record_event(
                     kind=str(te.get("kind", "cargo_lot_lost")),
@@ -641,6 +817,11 @@ class CeresPersistentWorld:
             saved_log = new_rt.config.get(LOGISTICS_CONFIG_KEY)
             if isinstance(saved_log, dict):
                 self.logistics.restore_state(saved_log)
+        if hasattr(self, "combat"):
+            self.combat.runtime = new_rt
+            saved_cbt = new_rt.config.get(COMBAT_CONFIG_KEY)
+            if isinstance(saved_cbt, dict):
+                self.combat.restore_state(saved_cbt)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -706,6 +887,8 @@ class CeresPersistentWorld:
 
     def _has_live_60hz_work(self, _target_ns: int) -> bool:
         if self.runtime._disconnected_sessions:
+            return True
+        if self.combat.has_active_combat_work(int(self.runtime.clock.sim_time_ns)):
             return True
         for rec in self.runtime.registry._records.values():
             if rec.kind == "SHIP" and rec.lifecycle == "ACTIVE":
@@ -847,6 +1030,7 @@ class CeresPersistentWorld:
                     berth_id=getattr(actor, "pu_assist_berth_id", None),
                     hold_q_wxyz=getattr(actor, "pu_assist_hold_q", None),
                     scheduler_nodes=self.scheduler.nodes,
+                    registry_records=self.runtime.registry._records,
                     crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
                     max_crew_g=ast_orders.get("max_crew_g"),
                     countdown_remaining_s=cd_rem_s,
@@ -1006,6 +1190,7 @@ class CeresPersistentWorld:
                         step_evs.extend(self.autonomy._post_pair_event_cleanup(e))
         record_scheduler_events_on_runtime(self.runtime, self.scheduler, step_evs)
         emitted.extend(step_evs)
+        self.combat.advance_step(DT, now_ns)
         trade_evs = self.trade.advance_to(now_ns, runtime=self.runtime)
         for te in trade_evs:
             emitted.append(self.runtime._record_event(
@@ -1122,6 +1307,8 @@ class CeresPersistentWorld:
             ))
         clk.advance_to_tick(commit_tick)
         now_ns = int(clk.sim_time_ns)
+        if commit_ns > prev_ns:
+            self.combat.advance_step((commit_ns - prev_ns) / float(NS_PER_SECOND), commit_ns)
         clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
 
         if touched is not None:
@@ -1881,6 +2068,13 @@ class CeresPersistentWorld:
         self.trade = services
         self.comms = comms
         self.logistics = logistics
+        self.combat = PersistentCombatEngine(
+            cat,
+            sched,
+            rt,
+            on_ship_destroyed=self._on_ship_destroyed,
+            on_combat_hot=self._on_combat_hot,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -2194,7 +2388,11 @@ def open_ceres_universe(
         logistics = NpcLogisticsDirector.from_saved(
             cat, sched, services, registry=rt.registry, universe_id=universe_id, saved=rt.config.get(LOGISTICS_CONFIG_KEY)
         )
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics)
+        combat = PersistentCombatEngine(cat, sched, rt)
+        saved_cbt = rt.config.get(COMBAT_CONFIG_KEY)
+        if isinstance(saved_cbt, dict):
+            combat.restore_state(saved_cbt)
+        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat)
     except Exception:
         store.close()
         raise

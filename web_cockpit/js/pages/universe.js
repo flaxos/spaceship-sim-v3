@@ -2588,6 +2588,35 @@ function renderBridgeControls() {
   if (latchBtn) {
     latchBtn.className = `btn ${corrOk ? "green" : "amber"}`;
   }
+  const cbt = bv.combat || {};
+  const wrecks = Array.isArray(bv.nearby_wrecks) ? bv.nearby_wrecks : [];
+  const salvReadyCount = wrecks.filter((w) => Boolean(w.salvage_ready)).length;
+  const pdcMode = String(cbt.pdc_mode || "HOLD").toUpperCase();
+  const pdcPill = $("puPdcPill");
+  if (pdcPill) {
+    pdcPill.textContent = cbt.pdc_blind_arc ? `PDC: ${pdcMode} (BLIND)` : `PDC: ${pdcMode}`;
+    pdcPill.className = `pill mono ${cbt.pdc_blind_arc ? "amber" : (pdcMode === "HOLD" ? "muted" : "teal")}`;
+  }
+  const pdcSel = $("puPdcModeSelect");
+  if (pdcSel && document.activeElement !== pdcSel && Array.from(pdcSel.options).some((o) => o.value === pdcMode)) {
+    pdcSel.value = pdcMode;
+  }
+  const cbtEl = $("puCombatReadout");
+  if (cbtEl) {
+    const railTxt = `RAIL ${Number(cbt.railgun_ammo ?? 0)}/${Number(cbt.railgun_ammo_cap ?? 0)}`;
+    const torpTxt = `TORP ${Number(cbt.torpedo_ammo ?? 0)}/${Number(cbt.torpedo_ammo_cap ?? 0)}`;
+    const cmTxt = `CM ${Number(cbt.cm_ammo ?? 0)}`;
+    const pdTxt = `PDC ${Number(cbt.pd_ammo ?? 0)} · CAP ${Number(cbt.pd_capacitor_mj ?? 0).toFixed(1)}/${Number(cbt.pd_capacitor_max_mj ?? 12).toFixed(0)}MJ`;
+    const pingTxt = cbt.ping_active ? ` · PING ${Number(cbt.ping_remaining_s ?? 0).toFixed(0)}s` : "";
+    const wkTxt = wrecks.length ? ` · WRECKS ${wrecks.length}${salvReadyCount ? ` (${salvReadyCount} READY)` : ""}` : "";
+    const boreTxt = cbt.boresight_err_deg != null ? ` · BORE ${Number(cbt.boresight_err_deg).toFixed(1)}deg` : "";
+    cbtEl.textContent = `${railTxt} · ${torpTxt} · ${cmTxt} · ${pdTxt}${boreTxt}${pingTxt}${wkTxt}`;
+  }
+  const salvBtn = $("puSalvageWreckBtn");
+  if (salvBtn) {
+    salvBtn.className = `btn ${salvReadyCount > 0 ? "green" : "teal"}`;
+    salvBtn.textContent = salvReadyCount > 0 ? `SALVAGE READY (${salvReadyCount}) [T]` : "SALVAGE WRECK [T]";
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -2604,6 +2633,9 @@ function renderBridgeControls() {
         const occBy = prettyToken(String(s.occluded_by || "").replace(/^(station|body):/, "")).toUpperCase();
         return `${nm} ${rTxt} [OCCLUDED${occBy ? `: ${occBy}` : ""}]`;
       }
+      if (s.hostile) {
+        return `${nm} ${rTxt} [HOSTILE${s.detection ? `: ${s.detection}` : ""}]`;
+      }
       return `${nm} ${rTxt} [CLEAR]`;
     };
     const parts = [];
@@ -2611,6 +2643,15 @@ function renderBridgeControls() {
       parts.push(`CONTACTS (<=${rngKm}km): ${nearArr.map((s) => fmtShip(s, false)).join(", ")}`);
     } else {
       parts.push(`CONTACTS (<=${rngKm}km): NONE IN RANGE`);
+    }
+    if (wrecks.length) {
+      const wkLabels = wrecks.map((w) => {
+        const rm = Number(w.range_m || 0);
+        const rTxt = rm >= 1000 ? `${(rm / 1000).toFixed(1)} km` : `${rm.toFixed(0)} m`;
+        const kg = (Number(w.alloy_kg || 0) + Number(w.cargo_kg || 0)).toFixed(0);
+        return `${prettyToken(String(w.origin_entity_id || w.wreck_id || "")).toUpperCase()} ${rTxt} (${kg}kg${w.salvage_ready ? " READY" : ""})`;
+      });
+      parts.push(`WRECKS: ${wkLabels.join(", ")}`);
     }
     if (oorCount > 0) {
       const oorTxt = oorArr.length ? oorArr.map((s) => fmtShip(s, true)).join(", ") : `${oorCount} SHIP${oorCount === 1 ? "" : "S"}`;
@@ -3724,6 +3765,11 @@ for (const [btnId, label, cmdFn] of [
   ["puDockLatchBtn", "DOCK LATCH", () => ({ type: "dock" })],
   ["puAssistAbortBtn", "ABORT ASSIST", () => ({ type: "abort_assist" })],
   ["puBridgeCutBtn", "HARD CUT", () => ({ type: "cut" })],
+  ["puSensorPingBtn", "LIDAR PING", () => ({ type: "sensor_ping" })],
+  ["puFireRailBtn", "FIRE RAILGUN", () => ({ type: "fire" })],
+  ["puFireTorpBtn", "LAUNCH TORPEDO", () => ({ type: "launch_ordnance", ordnance_kind: "auto" })],
+  ["puLaunchCmBtn", "LAUNCH CHAFF", () => ({ type: "launch_countermeasure" })],
+  ["puSalvageWreckBtn", "SALVAGE WRECK", () => ({ type: "salvage_wreck" })],
 ]) {
   const el = $(btnId);
   if (el) {
@@ -3736,6 +3782,18 @@ for (const [btnId, label, cmdFn] of [
       await refreshAll({ forceState: true });
     });
   }
+}
+
+if ($("puPdcModeSelect")) {
+  $("puPdcModeSelect").addEventListener("change", async (e) => {
+    if (!activeShipId) return;
+    const mode = String(e.target.value || "HOLD").toUpperCase();
+    const res = await sendShipCommand({ type: "set_pdc_mode", mode });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    const detail = res.data?.pdc_mode || res.data?.reason || res.data?.error || res.status;
+    setStatusMsg(`PDC MODE (${res.transport || "http"}): ${ok ? detail : `DENIED (${detail})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
 }
 
 // Standing Orders form

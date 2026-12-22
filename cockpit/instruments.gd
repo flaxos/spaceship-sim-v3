@@ -2289,6 +2289,8 @@ func _draw_salvage_job_card(bx: float, py: float, bw: float, dashboard_y: float,
 
 func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: Dictionary) -> void:
 	var tid := selected_target_id
+	if tid.is_empty() and bool(_snapshot.get("persistent_mode", false)) and _snapshot.get("selected_target_id") != null:
+		tid = str(_snapshot.get("selected_target_id", ""))
 	var ng_v: Variant = _snapshot.get("nav_guidance")
 	var threats: Array = ng_v.get("cpa_threats", []) if (ng_v is Dictionary and ng_v.get("cpa_threats") is Array) else []
 	var matched_cpa: Dictionary = {}
@@ -2342,6 +2344,16 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 		if docked_here:
 			line3 = "DOCKED · HARD LATCH"
 			c3 = EMERALD
+		elif bool(_snapshot.get("persistent_mode", false)) and str(tr.get("kind", "")) == "salvage":
+			var salv_rdy := bool(tr.get("salvage_ready", false)) or (dist_m <= 120.0 and v_rel <= 2.0)
+			var alloy_kg := float(tr.get("alloy_kg", 0.0))
+			var cargo_kg := float(tr.get("cargo_kg", 0.0))
+			if salv_rdy:
+				line3 = "SALVAGE READY · [T] (%.0fkg)" % (alloy_kg + cargo_kg)
+				c3 = EMERALD
+			else:
+				line3 = "SALVAGE <=120m & <=2m/s [T]"
+				c3 = AMBER if dist_m <= 500.0 else TEAL
 		elif not bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) in ["ship", "salvage"] and dist_m <= 500.0:
 			var t_st := str(_snapshot.get("tether_state", "FREE")).to_upper()
 			var t_tid := str(_snapshot.get("tether_target", "")) if _snapshot.get("tether_target") != null else ""
@@ -3129,7 +3141,7 @@ func _footer(view: Vector2) -> void:
 
 	var keys := "ESC MENU   ENTER CLAIM/ARM   SPACE CUT   G/B/N/J ASSIST   F11 CIC   ~ SHIPOS   F6 ENG   F7 OPS   F5 RESET"
 	if bool(_snapshot.get("persistent_mode", false)):
-		keys = "ESC MENU   ENTER CLAIM/ARM   SPACE CUT   U UNDOCK   L DOCK   M ORBITAL   \\ CIC 3D   C CAM   V HUD"
+		keys = "ESC MENU   ENTER ARM   SPACE CUT   P RAIL   / TORP   G CM   Y PDC   T SALV   U/L DOCK   M ORB   \\ CIC   C CAM"
 	elif _training():
 		keys = "Esc · Menu    Space · Cut drive    V · Display detail    ? · Explain instruments    F5 · Restart"
 	var keys_max_w := maxf(120.0, id_x - 30.0 - 16.0)

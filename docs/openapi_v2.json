@@ -55,12 +55,12 @@
     },
     "/api/v2/ships/{id}/state": {
       "get": {
-        "summary": "Scoped ship state including server-subtracted LOCAL 3D bridge_view (unified velocity_frame, real autopilot delivered thrust, full nav_guidance, FoW-preserving CLEAR/OCCLUDED/OUT_OF_RANGE contact visibility taxonomy & non-silent truncation flags; uniform 404 not_visible for unauthorized or unknown ID)"
+        "summary": "Scoped ship state including server-subtracted LOCAL 3D bridge_view (unified velocity_frame, real autopilot delivered thrust, full nav_guidance, FoW-preserving CLEAR/OCCLUDED/OUT_OF_RANGE/SENSOR_DETECTED contact taxonomy, PU-21 combat telemetry, nearby_wrecks, active projectiles/salvos/countermeasures & non-silent truncation flags; uniform 404 not_visible for unauthorized or unknown ID)"
       }
     },
     "/api/v2/ships/{id}/commands": {
       "post": {
-        "summary": "Idempotent durable ship command: claim, release, arm, input, cut, undock, dock, assist, abort_assist, select_target (409 on payload digest mismatch)"
+        "summary": "Idempotent durable ship command: claim, release, arm, input, cut, undock, dock, assist, abort_assist, select_target, fire, launch_torpedo, launch_ordnance, launch_countermeasure, set_pdc_mode, sensor_ping, salvage_wreck (403 for OBSERVER, 409 on payload digest mismatch)"
       }
     },
     "/api/v2/ships/{id}/grants": {

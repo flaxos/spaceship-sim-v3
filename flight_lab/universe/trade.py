@@ -9,6 +9,7 @@ import sqlite3
 from typing import Any, Callable
 import uuid
 
+from ..motion import norm, sub
 from .clock import NS_PER_SECOND
 from .ephemeris import CelestialCatalogue
 from .propulsion import (
@@ -537,6 +538,7 @@ class PhysicalTradeEngine:
         self.upkeep_consumed_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
         self.service_consumed_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
         self.lost_cargo_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
+        self.salvage_recovered_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
         self.phantom_replenishments: int = 0
         self.command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._event_seq: int = 0
@@ -3001,6 +3003,163 @@ class PhysicalTradeEngine:
         self._dirty_sql = True
         return evs
 
+    def recover_wreck_cargo(
+        self,
+        *,
+        ship_id: str,
+        wreck_record: Any,
+        principal_id: str,
+        epoch_ns: int,
+        max_range_m: float = 120.0,
+        max_rel_speed_mps: float = 2.0,
+    ) -> dict[str, Any]:
+        """Physically recover surviving cargo lots & bounded hull alloy from an orbiting WRECK (PU-21)."""
+        self._ensure_live_indexes()
+        node = self.scheduler.nodes.get(ship_id)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        if node.fidelity == "DOCKED":
+            return {"ok": False, "reason": "ship_is_docked"}
+        if wreck_record is None or getattr(wreck_record, "kind", "") != "WRECK":
+            return {"ok": False, "reason": "unknown_wreck"}
+
+        wid = str(wreck_record.entity_id)
+        w_body = str(wreck_record.manifest.get("primary_body_id") or wreck_record.frame_id.replace("BCI:", ""))
+        if w_body != node.primary_body_id:
+            return {"ok": False, "reason": "wreck_different_body"}
+        w_pos = tuple(float(c) for c in wreck_record.manifest.get("position_m", [0.0, 0.0, 0.0]))
+        w_vel = tuple(float(c) for c in wreck_record.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+        dist_m = norm(sub(w_pos, node.position_m))
+        rel_v = norm(sub(w_vel, node.velocity_mps))
+        if dist_m > float(max_range_m):
+            return {"ok": False, "reason": "outside_salvage_range", "distance_m": round(dist_m, 2), "max_range_m": float(max_range_m)}
+        if rel_v > float(max_rel_speed_mps):
+            return {"ok": False, "reason": "relative_speed_too_high", "rel_speed_mps": round(rel_v, 3), "max_rel_speed_mps": float(max_rel_speed_mps)}
+
+        cur_mass = self.recompute_ship_cargo_mass(ship_id)
+        cap_kg = float(node.engineering.cargo_cap_kg)
+        free_kg = max(0.0, cap_kg - cur_mass)
+        if free_kg <= 1e-3:
+            return {"ok": False, "reason": "cargo_hold_full", "free_kg": 0.0}
+
+        recovered_items: list[dict[str, Any]] = []
+        total_recovered_kg = 0.0
+
+        # 1. Exact zero-sum recovery of surviving LOST cargo lots tagged with this wreck_id
+        matching_lots = [
+            lot for lot in self.cargo_lots.values()
+            if lot.status == "LOST" and lot.wreck_id == wid and int(lot.quantity_minor) > 0
+        ]
+        matching_lots.sort(key=lambda l: l.lot_id)
+        for lot in matching_lots:
+            if free_kg <= 1e-3:
+                break
+            spec = self.commodity_specs.get(lot.commodity_id)
+            if spec is None or float(spec.kg_per_minor_unit) <= 0.0:
+                continue
+            kg_per = float(spec.kg_per_minor_unit)
+            max_minor_fit = int(math.floor((free_kg + 1e-9) / kg_per))
+            take_minor = min(int(lot.quantity_minor), max_minor_fit)
+            if take_minor <= 0:
+                continue
+            lot.quantity_minor -= take_minor
+            lot.updated_ns = int(epoch_ns)
+            if lot.quantity_minor <= 0:
+                lot.status = "SALVAGED"
+            # Move exact quantity from lost_cargo_minor back into live HOLD custody (zero discrepancy!)
+            self.lost_cargo_minor[lot.commodity_id] = max(0, int(self.lost_cargo_minor.get(lot.commodity_id, 0)) - take_minor)
+            new_lid = f"lot_salv_{self._next_seq()}_{uuid.uuid4().hex[:6]}"
+            new_lot = CargoLot(
+                lot_id=new_lid,
+                commodity_id=lot.commodity_id,
+                quantity_minor=take_minor,
+                custodian_entity_id=ship_id,
+                owner_account_id=str(principal_id),
+                contract_id=None,
+                status="HOLD",
+                wreck_id=wid,
+                created_ns=int(epoch_ns),
+                updated_ns=int(epoch_ns),
+            )
+            self.cargo_lots[new_lid] = new_lot
+            self._live_lots[new_lid] = new_lot
+            taken_kg = take_minor * kg_per
+            free_kg = max(0.0, free_kg - taken_kg)
+            total_recovered_kg += taken_kg
+            recovered_items.append({"source": "wreck_cargo", "commodity_id": lot.commodity_id, "quantity_minor": take_minor, "mass_kg": round(taken_kg, 2), "lot_id": new_lid})
+            self._record_commodity_move(
+                movement_id=f"mv_salv_{new_lid}",
+                commodity_id=lot.commodity_id,
+                source_entity_id=wid,
+                dest_entity_id=ship_id,
+                quantity_minor=take_minor,
+                reason="SALVAGE_CARGO_RECOVERY",
+                epoch_ns=int(epoch_ns),
+            )
+
+        # 2. Finite hull alloy reclamation (bounded strictly by wreck dry_mass_kg * 0.12, never duplicable)
+        alloy_cap = float(wreck_record.manifest.get("salvage_alloy_kg", 0.0))
+        alloy_done = float(wreck_record.manifest.get("salvaged_alloy_kg", 0.0))
+        alloy_rem = max(0.0, alloy_cap - alloy_done)
+        if alloy_rem > 1e-3 and free_kg > 1e-3 and "refined_ore_kg" in self.commodity_specs:
+            spec_ore = self.commodity_specs["refined_ore_kg"]
+            kg_per = float(spec_ore.kg_per_minor_unit)
+            take_kg = min(alloy_rem, free_kg)
+            take_minor = int(math.floor((take_kg + 1e-9) / kg_per))
+            if take_minor > 0:
+                actual_kg = take_minor * kg_per
+                wreck_record.manifest["salvaged_alloy_kg"] = round(alloy_done + actual_kg, 2)
+                wreck_record.revision += 1
+                self.salvage_recovered_minor["refined_ore_kg"] = int(self.salvage_recovered_minor.get("refined_ore_kg", 0)) + take_minor
+                new_lid = f"lot_hull_{self._next_seq()}_{uuid.uuid4().hex[:6]}"
+                new_lot = CargoLot(
+                    lot_id=new_lid,
+                    commodity_id="refined_ore_kg",
+                    quantity_minor=take_minor,
+                    custodian_entity_id=ship_id,
+                    owner_account_id=str(principal_id),
+                    contract_id=None,
+                    status="HOLD",
+                    wreck_id=wid,
+                    created_ns=int(epoch_ns),
+                    updated_ns=int(epoch_ns),
+                )
+                self.cargo_lots[new_lid] = new_lot
+                self._live_lots[new_lid] = new_lot
+                free_kg = max(0.0, free_kg - actual_kg)
+                total_recovered_kg += actual_kg
+                recovered_items.append({"source": "hull_alloy", "commodity_id": "refined_ore_kg", "quantity_minor": take_minor, "mass_kg": round(actual_kg, 2), "lot_id": new_lid})
+                self._record_commodity_move(
+                    movement_id=f"mv_hull_{new_lid}",
+                    commodity_id="refined_ore_kg",
+                    source_entity_id=wid,
+                    dest_entity_id=ship_id,
+                    quantity_minor=take_minor,
+                    reason="SALVAGE_HULL_RECLAIM",
+                    epoch_ns=int(epoch_ns),
+                )
+
+        if not recovered_items:
+            if not matching_lots and alloy_rem <= 1e-3:
+                return {"ok": False, "reason": "wreck_already_stripped", "wreck_id": wid}
+            return {"ok": False, "reason": "cargo_hold_full", "wreck_id": wid}
+
+        new_mass = self.recompute_ship_cargo_mass(ship_id)
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(ship_id, True)
+        return {
+            "ok": True,
+            "wreck_id": wid,
+            "recovered_items": recovered_items,
+            "recovered_kg": round(total_recovered_kg, 2),
+            "cargo_mass_kg": round(new_mass, 2),
+            "ship_cargo_mass_kg": round(new_mass, 2),
+            "remaining_alloy_kg": round(max(0.0, float(wreck_record.manifest.get("salvage_alloy_kg", 0.0)) - float(wreck_record.manifest.get("salvaged_alloy_kg", 0.0))), 2),
+        }
+
     def advance_to(self, target_epoch_ns: int, runtime: Any | None = None) -> list[dict[str, Any]]:
         """Advance all active docked physical transfers & expirations cleanly to `target_epoch_ns`."""
         self._ensure_live_indexes()
@@ -3621,6 +3780,7 @@ class PhysicalTradeEngine:
             expected_m = (
                 self.baseline_inventory_minor.get(cid, 0)
                 + self.recipe_produced_minor.get(cid, 0)
+                + self.salvage_recovered_minor.get(cid, 0)
                 - self.recipe_consumed_minor.get(cid, 0)
                 - self.upkeep_consumed_minor.get(cid, 0)
                 - self.service_consumed_minor.get(cid, 0)
@@ -3885,6 +4045,7 @@ class PhysicalTradeEngine:
             "upkeep_consumed_minor": dict(self.upkeep_consumed_minor),
             "service_consumed_minor": dict(self.service_consumed_minor),
             "lost_cargo_minor": dict(self.lost_cargo_minor),
+            "salvage_recovered_minor": dict(self.salvage_recovered_minor),
             "phantom_replenishments": int(self.phantom_replenishments),
             "money_ledger": list(self.money_ledger[-256:]),
             "settled_refs": sorted(self.settled_refs),
@@ -4009,6 +4170,7 @@ class PhysicalTradeEngine:
             self.upkeep_consumed_minor = {k: int(v) for k, v in (saved.get("upkeep_consumed_minor") or {}).items()}
             self.service_consumed_minor = {k: int(v) for k, v in (saved.get("service_consumed_minor") or {}).items()}
             self.lost_cargo_minor = {k: int(v) for k, v in (saved.get("lost_cargo_minor") or {}).items()}
+            self.salvage_recovered_minor = {k: int(v) for k, v in (saved.get("salvage_recovered_minor") or {}).items()}
             self.phantom_replenishments = int(saved.get("phantom_replenishments", 0))
         else:
             self.baseline_inventory_minor = {
@@ -4020,6 +4182,7 @@ class PhysicalTradeEngine:
             self.upkeep_consumed_minor = {cid: 0 for cid in COMMODITY_SPECS}
             self.service_consumed_minor = {cid: 0 for cid in COMMODITY_SPECS}
             self.lost_cargo_minor = {cid: 0 for cid in COMMODITY_SPECS}
+            self.salvage_recovered_minor = {cid: 0 for cid in COMMODITY_SPECS}
             self.phantom_replenishments = 0
         self.money_ledger = [dict(m) for m in saved.get("money_ledger", ())]
         self.settled_refs = {str(x) for x in saved.get("settled_refs", ())}

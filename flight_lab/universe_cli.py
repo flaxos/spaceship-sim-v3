@@ -527,6 +527,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             gw.service_handler = world.services
             gw.comms_handler = world.comms
             gw.logistics_handler = world.logistics
+            gw.combat_handler = world.combat
             gw.metrics_handler = world.collect_operational_metrics
             gw.advance_milestone_handler = world.advance_to_milestone
             gw.on_admin_spawn_ship = world.spawn_player_ship
@@ -545,6 +546,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         service_handler=world.services,
         comms_handler=world.comms,
         logistics_handler=world.logistics,
+        combat_handler=world.combat,
         metrics_handler=world.collect_operational_metrics,
         advance_milestone_handler=world.advance_to_milestone,
         on_recovery_committed=_on_gw_recovery,

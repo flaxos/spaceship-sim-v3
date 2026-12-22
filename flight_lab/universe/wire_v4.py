@@ -247,6 +247,15 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 bv["nearby_ships"] = bv["nearby_ships"][:3]
                 bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + dropped_ns
                 bv["wire_truncated"] = True
+            if isinstance(bv.get("nearby_wrecks"), list) and len(bv["nearby_wrecks"]) > 3:
+                bv["nearby_wrecks"] = bv["nearby_wrecks"][:3]
+                bv["wire_truncated"] = True
+            if isinstance(bv.get("projectiles"), list) and len(bv["projectiles"]) > 8:
+                bv["projectiles"] = bv["projectiles"][:8]
+                bv["wire_truncated"] = True
+            if isinstance(bv.get("salvos"), list) and len(bv["salvos"]) > 6:
+                bv["salvos"] = bv["salvos"][:6]
+                bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields & truncation counters
@@ -269,6 +278,10 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + len(bv["nearby_ships"])
                 bv["nearby_ships"] = []
                 bv["wire_truncated"] = True
+            for ck in ("nearby_wrecks", "projectiles", "salvos", "countermeasures"):
+                if isinstance(bv.get(ck), list) and bv[ck]:
+                    bv[ck] = []
+                    bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
