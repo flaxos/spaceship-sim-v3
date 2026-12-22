@@ -105,6 +105,7 @@ class UniverseRuntime:
         self.on_ops_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_command_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_watch_officer: Callable[[str, str, bool, str | None, str, str], dict[str, Any]] | None = None
+        self.on_resupply_ship: Callable[[str, str, str, float | None, str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -812,6 +813,22 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", "watch_officer_updated")), "revision": rec.revision})
+            return out
+
+        if kind == "resupply_ship":
+            if self.on_resupply_ship is None:
+                return {"status": "denied", "reason": "resupply_unavailable"}
+            tgt_sid = str(command.get("target_ship_id") or command.get("target_ship") or "").strip()
+            res_name = str(command.get("resource", "")).strip()
+            amt_raw = command.get("amount")
+            res = self.on_resupply_ship(rec.entity_id, tgt_sid, res_name, amt_raw, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "resupply_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "umbilical_transfer_complete")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

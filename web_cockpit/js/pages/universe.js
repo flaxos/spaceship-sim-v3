@@ -2848,6 +2848,45 @@ function renderBridgeControls() {
       }
     }
   }
+  const resupReadout = $("puResupplyReadout");
+  const resupSel = $("puResupplyTargetSelect");
+  if (resupReadout && resupSel) {
+    const manifold = (cbt.transfer_manifold && typeof cbt.transfer_manifold === "object" && cbt.transfer_manifold.connected_ship)
+      ? cbt.transfer_manifold
+      : null;
+    const friendlyNear = (Array.isArray(bv.nearby_ships) ? bv.nearby_ships : []).filter((s) => !s.hostile);
+    if (manifold) {
+      resupReadout.textContent = `UMBILICAL READY -> ${prettyToken(String(manifold.connected_ship)).toUpperCase()} (${Number(manifold.distance_m || 0).toFixed(1)} m · ${Number(manifold.rel_speed_mps || 0).toFixed(2)} m/s) · EXACT MASS/AMMO CONSERVATION`;
+      resupReadout.style.color = "#62f5a8";
+    } else if (friendlyNear.length > 0) {
+      const f0 = friendlyNear[0];
+      resupReadout.textContent = `NEAREST FRIENDLY: ${prettyToken(String(f0.ship_id || "")).toUpperCase()} (${Number(f0.range_m || 0).toFixed(0)} m) · Close to <= 150 m & <= 2.5 m/s to connect umbilical.`;
+      resupReadout.style.color = "#ffb275";
+    } else {
+      resupReadout.textContent = "No friendly ships in local sensor range — close within 150 m & <= 2.5 m/s to transfer supplies.";
+      resupReadout.style.color = "#9ab6d1";
+    }
+    const prevVal = resupSel.value;
+    const optKey = friendlyNear.map((s) => `${s.ship_id}:${s.umbilical_ready ? 1 : 0}`).join("|");
+    if (resupSel.dataset.optKey !== optKey) {
+      resupSel.dataset.optKey = optKey;
+      resupSel.replaceChildren();
+      if (friendlyNear.length === 0) {
+        resupSel.append(mkEl("option", { value: "", textContent: "No friendly ship nearby" }));
+      } else {
+        for (const fs of friendlyNear) {
+          const sidF = String(fs.ship_id || "");
+          const rdyTag = fs.umbilical_ready ? " [READY]" : ` (${Number(fs.range_m || 0).toFixed(0)}m)`;
+          resupSel.append(mkEl("option", { value: sidF, textContent: `${prettyToken(sidF).toUpperCase()}${rdyTag}` }));
+        }
+        if (prevVal && friendlyNear.some((s) => s.ship_id === prevVal)) {
+          resupSel.value = prevVal;
+        } else if (manifold?.connected_ship) {
+          resupSel.value = String(manifold.connected_ship);
+        }
+      }
+    }
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -4249,6 +4288,36 @@ for (const [seatKey, btnId, docId, lbl] of [
       await runPuSeatAction("command", "watch_officer", { seat: seatKey, enabled: curOn, doctrine: doc }, `${lbl} ${doc}`);
     });
   }
+}
+
+if ($("puResupplyForm")) {
+  $("puResupplyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeShipId) return;
+    const tgt = String($("puResupplyTargetSelect")?.value || "").trim();
+    const resName = String($("puResupplyResourceSelect")?.value || "main_fuel").trim();
+    const amt = Number($("puResupplyAmountInput")?.value || 0);
+    if (!tgt) {
+      setStatusMsg("UMBILICAL: No friendly target ship selected.", true);
+      return;
+    }
+    const res = await api(`/api/v2/ships/${activeShipId}/resupply`, {
+      method: "POST",
+      body: {
+        target_ship_id: tgt,
+        resource: resName,
+        amount: Number.isFinite(amt) && amt > 0 ? amt : undefined,
+        command_id: `web-resup-${Date.now()}`,
+      },
+    });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    if (ok) {
+      setStatusMsg(`UMBILICAL: Transferred ${res.data.transferred} ${res.data.unit || ""} -> ${prettyToken(tgt).toUpperCase()}`, false);
+    } else {
+      setStatusMsg(`UMBILICAL DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
 }
 
 // Standing Orders form

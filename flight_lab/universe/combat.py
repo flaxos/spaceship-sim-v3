@@ -59,6 +59,34 @@ VALID_IFF_MODES = ("DARK", "MERCHANT", "COALITION", "CUSTOM")
 VALID_WATCH_SEATS = ("engineering", "ops")
 VALID_WATCH_DOCTRINES = ("CONSERVATIVE", "AGGRESSIVE", "STEALTH")
 WATCH_OFFICER_CADENCE_NS = 500_000_000  # 0.5 s bounded deterministic AI cadence
+UMBILICAL_MAX_RANGE_M = 150.0
+UMBILICAL_MAX_REL_SPEED_MPS = 2.5
+UMBILICAL_BATTERY_EFFICIENCY = 0.92  # 8% Joule line loss split into donor/receiver heatsinks
+UMBILICAL_RESOURCE_SPECS: dict[str, tuple[str, float, str]] = {
+    "fuel": ("main_fuel_kg", 100.0, "kg"),
+    "main_fuel": ("main_fuel_kg", 100.0, "kg"),
+    "main_fuel_kg": ("main_fuel_kg", 100.0, "kg"),
+    "rcs": ("rcs_fuel_kg", 20.0, "kg"),
+    "rcs_fuel": ("rcs_fuel_kg", 20.0, "kg"),
+    "rcs_fuel_kg": ("rcs_fuel_kg", 20.0, "kg"),
+    "o2": ("o2_kg", 10.0, "kg"),
+    "o2_kg": ("o2_kg", 10.0, "kg"),
+    "coolant": ("o2_kg", 10.0, "kg"),
+    "battery": ("battery_mj", 2.0, "MJ"),
+    "battery_mj": ("battery_mj", 2.0, "MJ"),
+    "power": ("battery_mj", 2.0, "MJ"),
+    "rail": ("railgun_ammo", 4.0, "slugs"),
+    "railgun": ("railgun_ammo", 4.0, "slugs"),
+    "railgun_ammo": ("railgun_ammo", 4.0, "slugs"),
+    "torp": ("torpedo_ammo", 1.0, "torps"),
+    "torpedo": ("torpedo_ammo", 1.0, "torps"),
+    "torpedo_ammo": ("torpedo_ammo", 1.0, "torps"),
+    "cm": ("cm_ammo", 4.0, "flares"),
+    "chaff": ("cm_ammo", 4.0, "flares"),
+    "cm_ammo": ("cm_ammo", 4.0, "flares"),
+    "pdc": ("pd_ammo", 200.0, "rds"),
+    "pd_ammo": ("pd_ammo", 200.0, "rds"),
+}
 
 
 def _segment_occluded_by_sphere(
@@ -1151,6 +1179,195 @@ class PersistentCombatEngine:
             return self.set_pdc_mode(ship_id, mode=str(params.get("mode", "")), principal_id=principal_id, session=session)
         return {"ok": False, "reason": f"unsupported_ops_action:{act}"}
 
+    def transfer_ship_supply(
+        self,
+        donor_ship_id: str,
+        *,
+        target_ship_id: str,
+        resource: str,
+        amount: float | None = None,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative conserved ship-to-ship underway resupply umbilical (PU-26, ADR-114).
+
+        Enforces:
+          - 1:1 physical umbilical corridor (`<= 150 m`, `<= 2.5 m/s` relative speed), same primary body,
+            unobstructed planetoid LOS, both ships undocked and alive.
+          - Strict A21 FoW visibility + non-hostile target consent + live donor `engineering` seat ownership.
+          - Exact mass/integer-ammo conservation (`donor + receiver == const`) and thermodynamic `92%`
+            battery line transfer efficiency (`8%` real Joule waste heat into donor & receiver heatsinks).
+        """
+        d_sid = str(donor_ship_id or "").strip()
+        r_sid = str(target_ship_id or "").strip()
+        if not r_sid:
+            return {"ok": False, "reason": "target_ship_required"}
+        if d_sid == r_sid:
+            return {"ok": False, "reason": "cannot_resupply_self"}
+
+        d_node = self.scheduler.nodes.get(d_sid)
+        d_rec = self.runtime.registry.get(d_sid)
+        if d_node is None or d_rec is None or not isinstance(d_rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if d_node.fidelity == "DESTROYED" or d_rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        d_actor: ShipActor = d_rec.actor
+        eng_owner = d_actor.pilot.seats.get("engineering")
+        if eng_owner is not None and eng_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        r_node = self.scheduler.nodes.get(r_sid)
+        r_rec = self.runtime.registry.get(r_sid)
+        if r_node is None or r_rec is None or not isinstance(r_rec.actor, ShipActor):
+            return {"ok": False, "reason": "target_not_visible"}
+        if auth is not None and not auth.can_view_ship(principal_id, r_sid):
+            return {"ok": False, "reason": "target_not_visible"}
+        if r_node.fidelity == "DESTROYED" or r_rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "target_destroyed"}
+        if self.is_hostile_pair(d_sid, r_sid):
+            return {"ok": False, "reason": "hostile_target_refused"}
+        if d_node.fidelity == "DOCKED" or r_node.fidelity == "DOCKED":
+            return {"ok": False, "reason": "ship_docked_use_station_services"}
+        if d_node.primary_body_id != r_node.primary_body_id:
+            return {"ok": False, "reason": "different_primary_body"}
+
+        dist_m = norm(sub(r_node.position_m, d_node.position_m))
+        rel_spd = norm(sub(r_node.velocity_mps, d_node.velocity_mps))
+        if dist_m > UMBILICAL_MAX_RANGE_M:
+            return {"ok": False, "reason": "outside_umbilical_range", "distance_m": round(dist_m, 2), "max_range_m": UMBILICAL_MAX_RANGE_M}
+        if rel_spd > UMBILICAL_MAX_REL_SPEED_MPS:
+            return {"ok": False, "reason": "relative_speed_too_high", "rel_speed_mps": round(rel_spd, 3), "max_rel_speed_mps": UMBILICAL_MAX_REL_SPEED_MPS}
+        body = self.catalogue.bodies.get(d_node.primary_body_id)
+        if body is not None and _segment_occluded_by_sphere(d_node.position_m, r_node.position_m, ZERO, float(body.radius_m) * 1.005):
+            return {"ok": False, "reason": "line_of_sight_occluded"}
+
+        res_key = str(resource or "").strip().lower()
+        spec = UMBILICAL_RESOURCE_SPECS.get(res_key)
+        if spec is None:
+            return {"ok": False, "reason": f"unknown_resupply_resource:{res_key}"}
+        canon_res, default_amt, unit = spec
+        if amount is None:
+            req_amt = float(default_amt)
+        else:
+            try:
+                req_amt = float(amount)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "invalid_amount"}
+            if not math.isfinite(req_amt):
+                return {"ok": False, "reason": "invalid_amount"}
+            if req_amt <= 0.0:
+                req_amt = float(default_amt)
+
+        r_actor: ShipActor = r_rec.actor
+        d_eng = d_node.engineering
+        r_eng = r_node.engineering
+        efficiency = 1.0
+        waste_heat_j = 0.0
+
+        if canon_res in ("main_fuel_kg", "rcs_fuel_kg", "o2_kg"):
+            cap_attr = {"main_fuel_kg": "main_fuel_cap_kg", "rcs_fuel_kg": "rcs_fuel_cap_kg", "o2_kg": "o2_cap_kg"}[canon_res]
+            d_avail = max(0.0, float(getattr(d_eng, canon_res, 0.0)))
+            r_cur = max(0.0, float(getattr(r_eng, canon_res, 0.0)))
+            r_cap = max(r_cur, float(getattr(r_eng, cap_attr, r_cur)))
+            r_room = max(0.0, r_cap - r_cur)
+            if d_avail <= 1e-6:
+                return {"ok": False, "reason": "donor_insufficient_resource", "resource": canon_res}
+            if r_room <= 1e-6:
+                return {"ok": False, "reason": "receiver_already_full", "resource": canon_res}
+            xfer = round(min(req_amt, d_avail, r_room), 6)
+            if xfer <= 1e-6:
+                return {"ok": False, "reason": "transfer_amount_zero", "resource": canon_res}
+            new_d = round(max(0.0, d_avail - xfer), 6)
+            new_r = round(min(r_cap, r_cur + xfer), 6)
+            setattr(d_eng, canon_res, new_d)
+            setattr(r_eng, canon_res, new_r)
+            donor_rem = new_d
+            recv_now = new_r
+            transferred_out = round(xfer, 4)
+        elif canon_res == "battery_mj":
+            efficiency = UMBILICAL_BATTERY_EFFICIENCY
+            d_avail_j = max(0.0, float(d_eng.battery_j))
+            r_cur_j = max(0.0, float(r_eng.battery_j))
+            r_cap_j = max(r_cur_j, float(r_eng.battery_cap_j))
+            r_room_j = max(0.0, r_cap_j - r_cur_j)
+            if d_avail_j < 10_000.0:
+                return {"ok": False, "reason": "donor_insufficient_resource", "resource": canon_res}
+            if r_room_j < 10_000.0:
+                return {"ok": False, "reason": "receiver_already_full", "resource": canon_res}
+            # Donor spends `spend_j`, receiver receives `spend_j * 0.92`, `0.08 * spend_j` heats both heatsinks
+            spend_j = min(req_amt * 1_000_000.0, d_avail_j, r_room_j / efficiency)
+            deliver_j = min(r_room_j, spend_j * efficiency)
+            waste_heat_j = max(0.0, spend_j - deliver_j)
+            d_eng.battery_j = max(0.0, d_avail_j - spend_j)
+            r_eng.battery_j = min(r_cap_j, r_cur_j + deliver_j)
+            d_eng.temp_k = float(d_eng.temp_k) + (0.5 * waste_heat_j) / max(1.0, float(d_eng.heat_capacity_j_k))
+            r_eng.temp_k = float(r_eng.temp_k) + (0.5 * waste_heat_j) / max(1.0, float(r_eng.heat_capacity_j_k))
+            donor_rem = round(d_eng.battery_j / 1_000_000.0, 3)
+            recv_now = round(r_eng.battery_j / 1_000_000.0, 3)
+            transferred_out = round(deliver_j / 1_000_000.0, 3)
+        else:
+            # Conserved integer ammunition transfer (railgun_ammo, torpedo_ammo, cm_ammo, pd_ammo)
+            cap_map = {
+                "railgun_ammo": "railgun_ammo_cap",
+                "torpedo_ammo": "torpedo_ammo_cap",
+                "cm_ammo": "cm_ammo_cap",
+                "pd_ammo": "pd_ammo_cap",
+            }
+            cap_k = cap_map[canon_res]
+            d_avail_i = max(0, int(getattr(d_actor.systems, canon_res, 0)))
+            r_cur_i = max(0, int(getattr(r_actor.systems, canon_res, 0)))
+            r_cap_i = max(r_cur_i, int(getattr(r_actor.systems, cap_k, r_cur_i)))
+            r_room_i = max(0, r_cap_i - r_cur_i)
+            if d_avail_i <= 0:
+                return {"ok": False, "reason": "donor_insufficient_resource", "resource": canon_res}
+            if r_room_i <= 0:
+                return {"ok": False, "reason": "receiver_already_full", "resource": canon_res}
+            xfer_i = min(max(1, int(round(req_amt))), d_avail_i, r_room_i)
+            setattr(d_actor.systems, canon_res, d_avail_i - xfer_i)
+            setattr(r_actor.systems, canon_res, r_cur_i + xfer_i)
+            donor_rem = d_avail_i - xfer_i
+            recv_now = r_cur_i + xfer_i
+            transferred_out = xfer_i
+
+        r_rec.revision += 1
+        self._emit_fx(d_sid, "umbilical_resupply", now_ns)
+        self._emit_fx(r_sid, "umbilical_resupply", now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_umbilical_resupply",
+            priority=20,
+            entity_id=d_sid,
+            principal_id=principal_id,
+            payload={
+                "donor_ship_id": d_sid,
+                "target_ship_id": r_sid,
+                "resource": canon_res,
+                "transferred": transferred_out,
+                "unit": unit,
+                "efficiency": efficiency,
+                "distance_m": round(dist_m, 2),
+                "rel_speed_mps": round(rel_spd, 3),
+                "session": session,
+            },
+        )
+        return {
+            "ok": True,
+            "reason": "umbilical_transfer_complete",
+            "donor_ship_id": d_sid,
+            "target_ship_id": r_sid,
+            "resource": canon_res,
+            "transferred": transferred_out,
+            "unit": unit,
+            "efficiency": efficiency,
+            "waste_heat_kj": round(waste_heat_j / 1000.0, 2),
+            "donor_remaining": donor_rem,
+            "receiver_now": recv_now,
+            "distance_m": round(dist_m, 2),
+            "rel_speed_mps": round(rel_spd, 3),
+            "event_seq": ev["event_seq"],
+        }
+
     def _ensure_watch_roster(self, ship_id: str) -> dict[str, dict[str, Any]]:
         sid = str(ship_id)
         roster = self.watch_officers.get(sid)
@@ -2120,7 +2337,13 @@ class PersistentCombatEngine:
                 or bool(getattr(a, "dc_priority_deck", None))
                 or str(getattr(a, "iff_mode", "COALITION")).upper() != "COALITION"
             )
-            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or non_def_cmd or rec.entity_id in self.jammer_ships:
+            non_def_ammo = (
+                int(getattr(a.systems, "railgun_ammo", 0)) != int(getattr(a.systems, "railgun_ammo_cap", 0))
+                or int(getattr(a.systems, "torpedo_ammo", 0)) != int(getattr(a.systems, "torpedo_ammo_cap", 0))
+                or int(getattr(a.systems, "cm_ammo", 0)) != int(getattr(a.systems, "cm_ammo_cap", 0))
+                or int(getattr(a.systems, "pd_ammo", 0)) != int(getattr(a.systems, "pd_ammo_cap", 0))
+            )
+            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or non_def_cmd or non_def_ammo or rec.entity_id in self.jammer_ships:
                 ship_dc_state[rec.entity_id] = {
                     "subsystems": {k: {"health": float(sn.health), "status": str(sn.status)} for k, sn in a.subsystems.nodes.items()},
                     "compartments": a.compartments.export_state(),
@@ -2131,6 +2354,12 @@ class PersistentCombatEngine:
                     "alert_condition": str(getattr(a, "alert_condition", "GREEN")).upper(),
                     "dc_priority_deck": getattr(a, "dc_priority_deck", None),
                     "iff_mode": str(getattr(a, "iff_mode", "COALITION")).upper(),
+                    "ammo": {
+                        "railgun_ammo": int(getattr(a.systems, "railgun_ammo", 0)),
+                        "torpedo_ammo": int(getattr(a.systems, "torpedo_ammo", 0)),
+                        "cm_ammo": int(getattr(a.systems, "cm_ammo", 0)),
+                        "pd_ammo": int(getattr(a.systems, "pd_ammo", 0)),
+                    },
                 }
         return {
             "proj_seq": int(self.proj_seq),
@@ -2195,6 +2424,12 @@ class PersistentCombatEngine:
                 a.dc_priority_deck = str(dcp) if (dcp and str(dcp) in a.compartments.compartments) else None
                 iff_m = str(sd.get("iff_mode", "COALITION")).upper()
                 a.iff_mode = iff_m if iff_m in VALID_IFF_MODES else "COALITION"
+                ammo_d = sd.get("ammo")
+                if isinstance(ammo_d, dict):
+                    for ak in ("railgun_ammo", "torpedo_ammo", "cm_ammo", "pd_ammo"):
+                        if ak in ammo_d:
+                            cap_ak = int(getattr(a.systems, f"{ak}_cap", int(ammo_d[ak])))
+                            setattr(a.systems, ak, max(0, min(cap_ak, int(ammo_d[ak]))))
         self.chat_seq = int(saved.get("chat_seq", 0))
         raw_chat = saved.get("ship_chat") or {}
         self.ship_chat = {}

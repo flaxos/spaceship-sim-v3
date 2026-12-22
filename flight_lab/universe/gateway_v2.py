@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-25",
+            "server_build": "pu-26",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -685,6 +685,7 @@ class PersistentApiGateway:
             "pu_crew_chat": True,
             "pu_command_seat": True,
             "pu_watch_officers": True,
+            "pu_umbilical_resupply": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1169,8 +1170,8 @@ class PersistentApiGateway:
                     out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
                     await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
                     return
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer"):
-                    if kind == "engineering":
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship"):
+                    if kind in ("engineering", "resupply_ship"):
                         seat = "engineering"
                     elif kind == "ops":
                         seat = "ops"
@@ -1294,6 +1295,31 @@ class PersistentApiGateway:
                     "ship_id": ship_id,
                     "action": str(data.get("action", "")).strip(),
                     "params": data.get("params") if isinstance(data.get("params"), dict) else {k: v for k, v in data.items() if k not in ("action", "command_id", "session")},
+                }
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["resupply"]:
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, "engineering"):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "seat": "engineering"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = {
+                    "type": "resupply_ship",
+                    "ship_id": ship_id,
+                    "target_ship_id": str(data.get("target_ship_id") or data.get("target_ship") or "").strip(),
+                    "resource": str(data.get("resource", "")).strip(),
+                    "amount": data.get("amount"),
                 }
                 out = self.store.execute_durable_command(
                     self.runtime,
@@ -2134,8 +2160,8 @@ class PersistentApiGateway:
                         }))
                         await writer.drain()
                         continue
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer"):
-                        if kind == "engineering":
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship"):
+                        if kind in ("engineering", "resupply_ship"):
                             seat = "engineering"
                         elif kind == "ops":
                             seat = "ops"

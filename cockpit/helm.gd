@@ -182,6 +182,9 @@ func _ready() -> void:
 		_send("loadout", {"loadout_id": lid}, _key_id)
 	)
 	_engineering.service_transfer_requested.connect(func(tgt: String, res_name: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_resupply_ship(tgt, res_name)
+			return
 		_send("service", {"action": "transfer", "params": {"target_ship": tgt, "resource": res_name}}, _key_id)
 	)
 	_engineering.service_abort_transfer_requested.connect(func() -> void:
@@ -2832,6 +2835,11 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 				_notify("PU CMD: %s" % rsn, 1_800_000)
 			"watch_officer":
 				_notify("PU WATCH: %s" % rsn, 1_800_000)
+			"resupply_ship":
+				var x_val = res.get("transferred", "")
+				var x_u := str(res.get("unit", ""))
+				var x_tgt := ReadoutLabels.text(str(res.get("target_ship_id", "")))
+				_notify("PU UMBILICAL: +%s %s -> %s" % [str(x_val), x_u, x_tgt], 2_200_000)
 			"shipos":
 				if _shipos != null:
 					var lines_v: Variant = res.get("lines", [])

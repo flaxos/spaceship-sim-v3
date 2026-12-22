@@ -429,10 +429,10 @@ class Pu25CommandSeatAndWatchOfficersTests(unittest.TestCase):
                 ops_h = {"Authorization": f"Bearer {gw.extra['ops_tok']}"}
                 obs_h = {"Authorization": f"Bearer {gw.extra['obs_tok']}"}
 
-                # Verify capabilities report PU-25
+                # Verify capabilities report PU-25+
                 c_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(c_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-25")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_command_seat"])
                 self.assertTrue(udoc["server_capabilities"]["pu_watch_officers"])
 

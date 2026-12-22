@@ -382,6 +382,7 @@ def build_bridge_view(
         station_occluders.append((st_occ.station_id, sv_occ.position_m, occ_r))
 
     nearby_ships: list[dict[str, Any]] = []
+    umbilical_partner: dict[str, Any] | None = None
     visible_candidates: list[tuple[float, str, HybridShipNode, str | None]] = []
     out_of_range_candidates: list[tuple[float, str, HybridShipNode]] = []
     grants_map = runtime.grants
@@ -451,6 +452,23 @@ def build_bridge_view(
             entry["occluded_by"] = occluded_by
         if other_node.fidelity == "DOCKED" and other_node.docked_station_id:
             entry["docked_station_id"] = other_node.docked_station_id
+        rel_spd_s = norm(rel_v)
+        umb_rdy = bool(
+            not is_hostile
+            and occluded_by is None
+            and node.fidelity != "DOCKED"
+            and other_node.fidelity != "DOCKED"
+            and d_m <= 150.0
+            and rel_spd_s <= 2.5
+        )
+        if umb_rdy:
+            entry["umbilical_ready"] = True
+            if umbilical_partner is None:
+                umbilical_partner = {
+                    "connected_ship": other_sid,
+                    "distance_m": round(d_m, 2),
+                    "rel_speed_mps": round(rel_spd_s, 3),
+                }
         nearby_ships.append(entry)
 
     fleet_contacts_out_of_range: list[dict[str, Any]] = []
@@ -814,6 +832,8 @@ def build_bridge_view(
                 else {}
             ),
         }
+        if umbilical_partner is not None:
+            combat_summary["transfer_manifold"] = umbilical_partner
         if comp_snap is not None:
             combat_summary["compartments"] = comp_snap
 

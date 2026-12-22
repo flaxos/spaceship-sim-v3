@@ -366,6 +366,7 @@ class CeresPersistentWorld:
         self.runtime.on_ops_action = self._on_ops_action
         self.runtime.on_command_action = self._on_command_action
         self.runtime.on_watch_officer = self._on_watch_officer
+        self.runtime.on_resupply_ship = self._on_resupply_ship
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.runtime._shipos_handler = self.execute_shipos
@@ -787,6 +788,29 @@ class CeresPersistentWorld:
             session=session,
             now_ns=int(self.runtime.clock.sim_time_ns),
         )
+
+    def _on_resupply_ship(
+        self,
+        donor_ship_id: str,
+        target_ship_id: str,
+        resource: str,
+        amount: float | None,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        res = self.combat.transfer_ship_supply(
+            donor_ship_id,
+            target_ship_id=target_ship_id,
+            resource=resource,
+            amount=amount,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+            auth=self.auth,
+        )
+        if res.get("ok"):
+            self.sync_ship_actors_from_nodes(ship_ids={donor_ship_id, target_ship_id})
+        return res
 
     def execute_shipos(
         self,
