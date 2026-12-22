@@ -692,6 +692,30 @@
                   <div id="puDeckDcGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px;"></div>
                 </div>
               </details>
+              <details id="puResupplyDetails" class="expanse-details" style="margin-top:8px;">
+                <summary>Ship-to-Ship Underway Resupply Umbilical (&lt;=150 m)</summary>
+                <div class="details-body">
+                  <div id="puResupplyReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Close within 150 m &amp; &lt;= 2.5 m/s of a friendly undocked ship to transfer fuel, RCS, O2, battery, or ammo.</div>
+                  <form id="puResupplyForm" class="pu-input-row" style="flex-wrap:wrap;gap:6px;" aria-label="Ship-to-ship underway resupply transfer">
+                    <label for="puResupplyTargetSelect" style="font-size:11px;color:#8de4dd;">SHIP:</label>
+                    <select id="puResupplyTargetSelect" class="pu-input mono" style="min-width:128px;"></select>
+                    <label for="puResupplyResourceSelect" style="font-size:11px;color:#8de4dd;">SUPPLY:</label>
+                    <select id="puResupplyResourceSelect" class="pu-input mono" style="min-width:128px;">
+                      <option value="main_fuel">MAIN FUEL (kg)</option>
+                      <option value="rcs">RCS FUEL (kg)</option>
+                      <option value="o2">O2 / LIFE SUP (kg)</option>
+                      <option value="battery">BATTERY (MJ, 92%)</option>
+                      <option value="rail">RAILGUN SLUGS</option>
+                      <option value="torp">TORPEDOES</option>
+                      <option value="cm">CHAFF FLARES</option>
+                      <option value="pdc">PDC ROUNDS</option>
+                    </select>
+                    <label for="puResupplyAmountInput" style="font-size:11px;color:#8de4dd;">QTY:</label>
+                    <input id="puResupplyAmountInput" class="pu-input mono" style="width:76px;" type="number" min="1" step="any" value="100">
+                    <button id="puResupplySubmitBtn" class="btn green" type="submit">TRANSFER</button>
+                  </form>
+                </div>
+              </details>
               <details id="puShipOsDetails" class="expanse-details" style="margin-top:8px;">
                 <summary>ShipOS Backup Terminal &amp; Synced Crew Chat [~]</summary>
                 <div class="details-body">

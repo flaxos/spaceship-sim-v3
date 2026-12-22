@@ -29,6 +29,7 @@ PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
     "  ENG:  breaker hud reset | patch <subsys> | rad <ext|ret> | juice",
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
+    "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc> [amount]",
     "  OPS:  ping | fire [tgt] | torp [tgt] | chaff | pdc <hold|intercept|strafe|both>",
     "        targetsub <subsys|auto> | jam <on|off> | salvage [wreck_id]",
     "  CMD:  condition <green|yellow|red> | dcprio <deck|auto> | iff <dark|merchant|coalition>",
@@ -131,7 +132,8 @@ def _format_pu_targets(*, ship_id: str, account_id: str, world: Any) -> list[str
     for ns in bv.get("nearby_ships") or ():
         tag = "HOSTILE" if ns.get("hostile") else "SHIP"
         vis = str(ns.get("visibility", "CLEAR"))
-        lines.append(f"[{tag}] {ns['ship_id']} · {float(ns.get('range_m', 0.0))/1000.0:.2f} km · {vis}")
+        umb = " [UMBILICAL READY]" if ns.get("umbilical_ready") else ""
+        lines.append(f"[{tag}] {ns['ship_id']} · {float(ns.get('range_m', 0.0))/1000.0:.2f} km · {vis}{umb}")
     for wk in bv.get("nearby_wrecks") or ():
         rdy = " [SALVAGE READY]" if wk.get("salvage_ready") else ""
         lines.append(f"[WRECK] {wk['wreck_id']} ({wk.get('origin_entity_id', '')}) · {float(wk.get('range_m', 0.0)):.0f} m{rdy}")
@@ -146,7 +148,7 @@ def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
         return "helm"
     if kind in ("claim", "release"):
         return str(cmd.get("seat", "helm")).lower()
-    if kind == "engineering":
+    if kind in ("engineering", "resupply_ship"):
         return "engineering"
     if kind in ("command", "watch_officer"):
         return "command"
@@ -260,6 +262,19 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "exec", [{"type": "engineering", "action": "dc_send", "params": {"target": tgt}}], None
     if cmd == "juice":
         return "exec", [{"type": "engineering", "action": "inject_juice", "params": {}}], None
+    if cmd in ("resupply", "transfer", "umbilical"):
+        if len(args) < 2:
+            return "error", [], "usage: resupply <target_ship> <fuel|rcs|o2|battery|rail|torp|cm|pdc> [amount]"
+        rcmd: dict[str, Any] = {"type": "resupply_ship", "target_ship_id": args[0], "resource": args[1].lower()}
+        if len(args) >= 3:
+            try:
+                amt = float(args[2])
+            except ValueError:
+                return "error", [], "usage: resupply <target_ship> <resource> [numeric_amount]"
+            if not math.isfinite(amt) or amt <= 0.0:
+                return "error", [], "invalid_amount: must be positive"
+            rcmd["amount"] = amt
+        return "exec", [rcmd], None
 
     # Ops, Combat, EW & Salvage
     if cmd == "ping":

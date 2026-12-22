@@ -561,6 +561,11 @@
       "post": {
         "summary": "Execute authoritative PU Command Seat actions (battle_stations GREEN/YELLOW/RED, dc_priority deck, set_iff, and drop-in AI watch_officer toggles/doctrines for engineering & ops with immediate human seat yield; enforces command seat RBAC & 403 forbidden_role)"
       }
+    },
+    "/api/v2/ships/{ship_id}/resupply": {
+      "post": {
+        "summary": "Execute conserved ship-to-ship underway resupply umbilical transfer (main_fuel, rcs, o2, battery at 92% thermodynamic efficiency, railgun/torpedo/chaff/PDC ammo) within <= 150 m & <= 2.5 m/s honoring A21 FoW, non-hostile consent, engineering seat RBAC & 403 forbidden_role (PU-26)"
+      }
     }
   }
 }

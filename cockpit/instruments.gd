@@ -2354,6 +2354,14 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 			else:
 				line3 = "SALVAGE <=120m & <=2m/s [T]"
 				c3 = AMBER if dist_m <= 500.0 else TEAL
+		elif bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) == "ship" and dist_m <= 500.0:
+			var umb_rdy := bool(tr.get("umbilical_ready", false)) or (dist_m <= 150.0 and v_rel <= 2.5)
+			if umb_rdy:
+				line3 = "UMBILICAL READY · [F6]"
+				c3 = EMERALD
+			else:
+				line3 = "UMBILICAL <=150m & <=2.5m/s [F6]"
+				c3 = AMBER if dist_m <= 250.0 else TEAL
 		elif not bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) in ["ship", "salvage"] and dist_m <= 500.0:
 			var t_st := str(_snapshot.get("tether_state", "FREE")).to_upper()
 			var t_tid := str(_snapshot.get("tether_target", "")) if _snapshot.get("tether_target") != null else ""

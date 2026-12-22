@@ -1070,6 +1070,7 @@ func build_flight_snapshot() -> Dictionary:
 				"hostile": bool(nsd.get("hostile", false)),
 				"hull_integrity": float(nsd.get("hull_integrity", 1.0)),
 				"detection": str(nsd.get("detection", "")),
+				"umbilical_ready": bool(nsd.get("umbilical_ready", false)),
 				"lost": false,
 			}
 	var near_wrecks: Variant = bv.get("nearby_wrecks", [])
@@ -1272,6 +1273,7 @@ func build_flight_snapshot() -> Dictionary:
 		"dc_priority_deck": cbt.get("dc_priority_deck"),
 		"iff_mode": str(cbt.get("iff_mode", "COALITION")).to_upper(),
 		"watch_officers": cbt.get("watch_officers", {}) if cbt.get("watch_officers") is Dictionary else {},
+		"transfer_manifold": cbt.get("transfer_manifold", {}) if cbt.get("transfer_manifold") is Dictionary else {},
 		"chat_log": bv.get("chat", []) if bv.get("chat") is Array else [],
 		"sas_enabled": true,
 		"cruise_rate": maxi(1, rate_num),
@@ -2074,6 +2076,17 @@ func send_command_action(action: String, params: Dictionary = {}) -> bool:
 
 func send_watch_officer(seat: String, enabled: bool, doctrine: String = "CONSERVATIVE") -> bool:
 	return send_ship_command("watch_officer", {"seat": seat.strip_edges().to_lower(), "enabled": enabled, "doctrine": doctrine.strip_edges().to_upper()}, true)
+
+
+func send_resupply_ship(target_ship_id: String, resource: String, amount: float = 0.0) -> bool:
+	var tgt := target_ship_id.strip_edges()
+	var res := resource.strip_edges().to_lower()
+	if tgt.is_empty() or res.is_empty():
+		return false
+	var payload := {"target_ship_id": tgt, "resource": res}
+	if amount > 0.0:
+		payload["amount"] = amount
+	return send_ship_command("resupply_ship", payload, true)
 
 
 func send_shipos(line: String) -> bool:
