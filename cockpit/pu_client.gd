@@ -1098,11 +1098,14 @@ func build_flight_snapshot() -> Dictionary:
 				"alloy_kg": float(wd.get("alloy_kg", 0.0)),
 				"cargo_kg": float(wd.get("cargo_kg", 0.0)),
 				"salvage_ready": bool(wd.get("salvage_ready", false)),
+				"grapple_ready": bool(wd.get("grapple_ready", false)),
 				"hostile": false,
 				"lost": false,
 			}
 	var cbt_v: Variant = bv.get("combat")
 	var cbt: Dictionary = cbt_v if cbt_v is Dictionary else {}
+	var teth_v: Variant = cbt.get("tether")
+	var teth: Dictionary = teth_v if teth_v is Dictionary else {}
 	var pu_projs: Array = []
 	var pu_proj_kinds: Array = []
 	var pu_proj_dirs: Array = []
@@ -1341,6 +1344,17 @@ func build_flight_snapshot() -> Dictionary:
 		"iff_mode": str(cbt.get("iff_mode", "COALITION")).to_upper(),
 		"watch_officers": cbt.get("watch_officers", {}) if cbt.get("watch_officers") is Dictionary else {},
 		"transfer_manifold": cbt.get("transfer_manifold", {}) if cbt.get("transfer_manifold") is Dictionary else {},
+		"tether_state": str(teth.get("state", "FREE")).to_upper(),
+		"tether_target": teth.get("target_id"),
+		"tether_target_kind": teth.get("target_kind"),
+		"tether_rest_m": float(teth.get("rest_length_m", 0.0)),
+		"tether_tension_n": float(teth.get("tension_n", 0.0)),
+		"tether_max_n": float(teth.get("max_tension_n", 12000.0)),
+		"tether_peak_n": float(teth.get("peak_tension_n", 0.0)),
+		"tether_spool": str(teth.get("spool_mode", "HOLD")).to_upper(),
+		"tether_deliver_ready": bool(teth.get("deliver_ready", false)),
+		"tether_deliver_station_id": teth.get("deliver_station_id"),
+		"tether": teth,
 		"chat_log": bv.get("chat", []) if bv.get("chat") is Array else [],
 		"sas_enabled": true,
 		"cruise_rate": maxi(1, rate_num),
@@ -2120,6 +2134,17 @@ func salvage_wreck(wreck_id: String = "") -> bool:
 	if not wreck_id.is_empty():
 		extra["wreck_id"] = wreck_id
 	return send_ship_command("salvage_wreck", extra, true)
+
+
+func send_tether(action: String, params: Dictionary = {}) -> bool:
+	var act := action.strip_edges().to_lower()
+	if act.is_empty():
+		return false
+	var extra: Dictionary = {"action": act}
+	for k in params.keys():
+		if str(k) != "type" and str(k) != "action":
+			extra[k] = params[k]
+	return send_ship_command("tether", extra, true)
 
 
 func claim_seat(seat: String) -> bool:

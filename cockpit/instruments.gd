@@ -2344,23 +2344,37 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 		if docked_here:
 			line3 = "DOCKED · HARD LATCH"
 			c3 = EMERALD
+		elif bool(_snapshot.get("persistent_mode", false)) and str(_snapshot.get("tether_state", "FREE")).to_upper() == "ATTACHED" and str(_snapshot.get("tether_target", "")) == tid:
+			var t_tens := float(_snapshot.get("tether_tension_n", 0.0))
+			var t_max := maxf(1.0, float(_snapshot.get("tether_max_n", 12000.0)))
+			var t_sp := str(_snapshot.get("tether_spool", "HOLD")).to_upper()
+			if bool(_snapshot.get("tether_deliver_ready", false)):
+				line3 = "DELIVER TO BERTH · [Shift+T]"
+				c3 = EMERALD
+			else:
+				line3 = "TETHERED · %.0f/%.0fN [%s]" % [t_tens, t_max, t_sp]
+				c3 = ALERT_RED if (t_tens / t_max) >= 0.85 else (AMBER if (t_tens / t_max) >= 0.6 else EMERALD)
 		elif bool(_snapshot.get("persistent_mode", false)) and str(tr.get("kind", "")) == "salvage":
 			var salv_rdy := bool(tr.get("salvage_ready", false)) or (dist_m <= 120.0 and v_rel <= 2.0)
+			var grap_rdy := bool(tr.get("grapple_ready", false)) or (dist_m <= 120.0 and v_rel <= 1.25)
 			var alloy_kg := float(tr.get("alloy_kg", 0.0))
 			var cargo_kg := float(tr.get("cargo_kg", 0.0))
-			if salv_rdy:
+			if salv_rdy and grap_rdy:
+				line3 = "SALV [T] · TOW [Shift+T] (%.0fkg)" % (alloy_kg + cargo_kg)
+				c3 = EMERALD
+			elif salv_rdy:
 				line3 = "SALVAGE READY · [T] (%.0fkg)" % (alloy_kg + cargo_kg)
 				c3 = EMERALD
 			else:
-				line3 = "SALVAGE <=120m & <=2m/s [T]"
+				line3 = "SALV [T] / TOW [Shift+T] <=120m"
 				c3 = AMBER if dist_m <= 500.0 else TEAL
 		elif bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) == "ship" and dist_m <= 500.0:
 			var umb_rdy := bool(tr.get("umbilical_ready", false)) or (dist_m <= 150.0 and v_rel <= 2.5)
 			if umb_rdy:
-				line3 = "UMBILICAL READY · [F6]"
+				line3 = "UMBILICAL [F6] · TOW [T]"
 				c3 = EMERALD
 			else:
-				line3 = "UMBILICAL <=150m & <=2.5m/s [F6]"
+				line3 = "UMBILICAL <=150m [F6] / TOW [T]"
 				c3 = AMBER if dist_m <= 250.0 else TEAL
 		elif not bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) in ["ship", "salvage"] and dist_m <= 500.0:
 			var t_st := str(_snapshot.get("tether_state", "FREE")).to_upper()

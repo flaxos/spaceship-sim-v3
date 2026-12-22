@@ -371,6 +371,7 @@ class CeresPersistentWorld:
         self.runtime.on_c2_order = self._on_c2_order
         self.runtime.on_c2_response = self._on_c2_response
         self.runtime.on_c2_cancel = self._on_c2_cancel
+        self.runtime.on_tether_action = self._on_tether_action
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.runtime._shipos_handler = self.execute_shipos
@@ -879,6 +880,33 @@ class CeresPersistentWorld:
             session=session,
             now_ns=int(self.runtime.clock.sim_time_ns),
         )
+
+    def _on_tether_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        res = self.combat.handle_tether_action(
+            ship_id,
+            action,
+            params,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+            auth=self.auth,
+            trade=self.trade,
+        )
+        if res.get("ok"):
+            sync_ids = {ship_id}
+            if res.get("rescued_ship_id"):
+                rid = str(res["rescued_ship_id"])
+                sync_ids.add(rid)
+                self.autonomy.hard_cut(rid, principal_id, reason="tow_rescue_docked")
+            self.sync_ship_actors_from_nodes(ship_ids=sync_ids)
+        return res
 
     def execute_shipos(
         self,
@@ -1521,6 +1549,7 @@ class CeresPersistentWorld:
             live_sids = set(manual_powered_ids)
             live_sids.update(self.runtime._manual_watchdogs.keys())
             live_sids.update(self.combat.c2_active_ship_ids())
+            live_sids.update(self.combat.tether_active_ship_ids())
             for o_sid, sess_set in self.runtime._online_ship_sessions.items():
                 if sess_set:
                     live_sids.add(o_sid)
@@ -1630,8 +1659,10 @@ class CeresPersistentWorld:
                 sid for sid, sess_set in self.runtime._online_ship_sessions.items() if sess_set
             }
             c2_sids = self.combat.c2_active_ship_ids()
+            teth_sids = self.combat.tether_active_ship_ids()
             always_active.update(c2_sids)
-            touched = set(c2_sids)
+            always_active.update(teth_sids)
+            touched = set(c2_sids) | set(teth_sids)
         all_events.extend(
             advance_autonomy_with_scheduled_events(
                 self.runtime,

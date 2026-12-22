@@ -110,6 +110,7 @@ class UniverseRuntime:
         self.on_c2_order: Callable[[str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_c2_response: Callable[[str, str, str, str, str], dict[str, Any]] | None = None
         self.on_c2_cancel: Callable[[str, str, str, str], dict[str, Any]] | None = None
+        self.on_tether_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -896,6 +897,21 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", "c2_order_cancelled")), "revision": rec.revision})
+            return out
+
+        if kind == "tether":
+            if self.on_tether_action is None:
+                return {"status": "denied", "reason": "tether_unavailable"}
+            action_name = str(command.get("action", "")).strip().lower()
+            params = command.get("params") if isinstance(command.get("params"), dict) else {k: v for k, v in command.items() if k not in ("type", "ship_id", "action", "principal_id", "session")}
+            res = self.on_tether_action(rec.entity_id, action_name, params, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "tether_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", f"tether_{action_name}_ok")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

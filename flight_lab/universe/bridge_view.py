@@ -645,7 +645,7 @@ def build_bridge_view(
     nearby_wrecks: list[dict[str, Any]] = []
     wreck_cands: list[tuple[float, str, Any]] = []
     for wid, wrec in entities_map.items():
-        if wrec.kind != "WRECK":
+        if wrec.kind != "WRECK" or wrec.manifest.get("delivered") or wrec.lifecycle == "RETIRED":
             continue
         w_body = str(wrec.manifest.get("primary_body_id") or wrec.frame_id.replace("BCI:", ""))
         if w_body != own_body:
@@ -684,6 +684,7 @@ def build_bridge_view(
             "alloy_kg": round(alloy_rem, 2),
             "cargo_kg": round(cargo_rem_kg, 2),
             "salvage_ready": bool(d_w <= 120.0 and rel_spd <= 2.0 and (alloy_rem > 0.01 or cargo_rem_kg > 0.01)),
+            "grapple_ready": bool(d_w <= 140.0 and rel_spd <= 1.25),
         })
 
     proj_out: list[dict[str, Any]] = []
@@ -860,6 +861,11 @@ def build_bridge_view(
                 combat.get_watch_officers_snapshot(ship_id, actor)
                 if (combat is not None and hasattr(combat, "get_watch_officers_snapshot"))
                 else {}
+            ),
+            "tether": (
+                combat.get_tether_snapshot_for_ship(ship_id, int(now_ns))
+                if (combat is not None and hasattr(combat, "get_tether_snapshot_for_ship"))
+                else {"state": "FREE", "target_id": None, "tension_n": 0.0, "max_tension_n": 12000.0}
             ),
         }
         if umbilical_partner is not None:

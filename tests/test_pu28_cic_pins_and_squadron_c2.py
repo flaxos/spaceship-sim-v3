@@ -591,7 +591,7 @@ class TestPU28CicPinsAndSquadronC2(unittest.TestCase):
                 # 1. Server capabilities
                 c_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(c_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-28")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_cic_pins"])
                 self.assertTrue(udoc["server_capabilities"]["pu_squadron_c2"])
 

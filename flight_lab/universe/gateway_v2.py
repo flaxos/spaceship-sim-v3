@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-28",
+            "server_build": "pu-29",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -689,6 +689,7 @@ class PersistentApiGateway:
             "pu_recon_probes": True,
             "pu_cic_pins": True,
             "pu_squadron_c2": True,
+            "pu_tow_tether": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1173,14 +1174,14 @@ class PersistentApiGateway:
                     out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
                     await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
                     return
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                     if kind in ("engineering", "resupply_ship"):
                         seat = "engineering"
                     elif kind == "ops":
                         seat = "ops"
                     elif kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
                         seat = "command"
-                    elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                    elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
                         seat = "helm"
                     else:
                         seat = str(cmd.get("seat", "helm")).lower()
@@ -1414,6 +1415,30 @@ class PersistentApiGateway:
                     "type": "c2_cancel",
                     "ship_id": ship_id,
                     "order_id": str(data.get("order_id", "")).strip(),
+                }
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["tether"]:
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, "helm"):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "seat": "helm"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = {
+                    "type": "tether",
+                    "ship_id": ship_id,
+                    "action": str(data.get("action", "")).strip(),
+                    "params": data.get("params") if isinstance(data.get("params"), dict) else {k: v for k, v in data.items() if k not in ("action", "command_id", "session")},
                 }
                 out = self.store.execute_durable_command(
                     self.runtime,
@@ -2254,14 +2279,14 @@ class PersistentApiGateway:
                         }))
                         await writer.drain()
                         continue
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                         if kind in ("engineering", "resupply_ship"):
                             seat = "engineering"
                         elif kind == "ops":
                             seat = "ops"
                         elif kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
                             seat = "command"
-                        elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                        elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
                             seat = "helm"
                         else:
                             seat = str(cmd.get("seat", "helm")).lower()

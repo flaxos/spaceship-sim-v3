@@ -2974,6 +2974,79 @@ function renderBridgeControls() {
       }
     }
   }
+  const tethReadout = $("puTetherReadout");
+  const tethBar = $("puTetherTensionBar");
+  const tethSel = $("puTetherTargetSelect");
+  if (tethReadout && tethBar && tethSel) {
+    const teth = (cbt.tether && typeof cbt.tether === "object") ? cbt.tether : { state: "FREE" };
+    const tState = String(teth.state || "FREE").toUpperCase();
+    const isAtt = tState === "ATTACHED";
+    const tMax = Math.max(1, Number(teth.max_tension_n || 12000));
+    const tTens = Math.max(0, Number(teth.tension_n || 0));
+    const pct = isAtt ? Math.min(100, Math.round((tTens / tMax) * 100)) : 0;
+    tethBar.value = pct;
+    tethBar.classList.toggle("warn", isAtt && pct >= 60 && pct < 85);
+    tethBar.classList.toggle("crit", isAtt && pct >= 85);
+    if (isAtt) {
+      const spMode = String(teth.spool_mode || "HOLD").toUpperCase();
+      const delivNote = teth.deliver_ready
+        ? ` · DELIVERY READY @ ${stationLabel(teth.deliver_station_id || "")}`
+        : (teth.deliver_station_id ? ` · ${stationLabel(teth.deliver_station_id)} ${Number(teth.deliver_range_m ?? teth.deliver_distance_m ?? 0).toFixed(0)}m` : "");
+      tethReadout.textContent = `ATTACHED -> ${prettyToken(String(teth.target_id || "")).toUpperCase()} (${String(teth.target_kind || "target").toUpperCase()}) · REST ${Number(teth.rest_length_m || 0).toFixed(1)}m · TENS ${tTens.toFixed(0)}/${tMax.toFixed(0)}N · WINCH ${spMode}${delivNote}`;
+      tethReadout.style.color = teth.deliver_ready ? "#62f5a8" : (pct >= 85 ? "#fd826b" : "#8de4dd");
+    } else if (tState === "SNAPPED") {
+      tethReadout.textContent = `CABLE SNAPPED (PEAK ${Number(teth.peak_tension_n || 0).toFixed(0)} N) · Match velocity & re-attach tow tether.`;
+      tethReadout.style.color = "#fd826b";
+    } else {
+      tethReadout.textContent = "TETHER FREE · Match speed (<= 1.25 m/s) near an undelivered wreck or friendly undocked ship to grapple.";
+      tethReadout.style.color = "#b8d7ee";
+    }
+    const attachBtn = $("puTetherAttachBtn");
+    const detachBtn = $("puTetherDetachBtn");
+    const reelBtn = $("puTetherReelBtn");
+    const holdBtn = $("puTetherHoldBtn");
+    const payoutBtn = $("puTetherPayoutBtn");
+    const deliverBtn = $("puTetherDeliverBtn");
+    if (attachBtn) attachBtn.disabled = isAtt;
+    if (detachBtn) detachBtn.disabled = !isAtt;
+    if (reelBtn) reelBtn.disabled = !isAtt;
+    if (holdBtn) holdBtn.disabled = !isAtt;
+    if (payoutBtn) payoutBtn.disabled = !isAtt;
+    if (deliverBtn) deliverBtn.disabled = !(isAtt && Boolean(teth.deliver_ready));
+    const towCandidates = [];
+    for (const w of wrecks) {
+      if (!w || !w.wreck_id) continue;
+      towCandidates.push({
+        id: String(w.wreck_id),
+        label: `WRECK ${prettyToken(String(w.origin_entity_id || w.wreck_id)).toUpperCase()} (${Number(w.range_m || 0).toFixed(0)}m${w.grapple_ready ? " · READY" : ""})`,
+      });
+    }
+    const nearFriendly = (Array.isArray(bv.nearby_ships) ? bv.nearby_ships : []).filter((s) => s && !s.hostile && String(s.fidelity || "").toUpperCase() !== "DOCKED");
+    for (const fs of nearFriendly) {
+      const fsid = String(fs.ship_id || "");
+      if (!fsid) continue;
+      towCandidates.push({
+        id: fsid,
+        label: `SHIP ${prettyToken(fsid).toUpperCase()} (${Number(fs.range_m || 0).toFixed(0)}m)`,
+      });
+    }
+    const tKey = towCandidates.map((c) => `${c.id}:${c.label}`).join("|");
+    if (tethSel.dataset.optKey !== tKey && document.activeElement !== tethSel) {
+      const prevT = tethSel.value;
+      tethSel.dataset.optKey = tKey;
+      tethSel.replaceChildren();
+      if (!towCandidates.length) {
+        tethSel.append(mkEl("option", { value: "", textContent: "(no towable wreck or ship nearby)" }));
+      } else {
+        for (const tc of towCandidates) {
+          tethSel.append(mkEl("option", { value: tc.id, textContent: tc.label }));
+        }
+        if (prevT && towCandidates.some((c) => c.id === prevT)) {
+          tethSel.value = prevT;
+        }
+      }
+    }
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -4484,6 +4557,42 @@ if ($("puResupplyForm")) {
       setStatusMsg(`UMBILICAL DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
     }
     await refreshAll({ forceState: true });
+  });
+}
+
+async function runPuTetherAction(action, extra = {}) {
+  if (!activeShipId) return;
+  const body = { action, command_id: `web-teth-${action}-${Date.now()}`, ...extra };
+  const res = await api(`/api/v2/ships/${activeShipId}/tether`, { method: "POST", body });
+  const ok = res.status === 200 && (res.data?.status === "accepted" || res.data?.ok === true);
+  if (ok) {
+    setStatusMsg(`TOW TETHER (${action.toUpperCase()}): ${res.data?.reason || "OK"}`, false);
+  } else {
+    setStatusMsg(`TOW TETHER DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+if ($("puTetherForm")) {
+  $("puTetherForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tid = String($("puTetherTargetSelect")?.value || "").trim();
+    await runPuTetherAction("attach", tid ? { target_id: tid } : {});
+  });
+}
+if ($("puTetherDetachBtn")) {
+  $("puTetherDetachBtn").addEventListener("click", async () => {
+    await runPuTetherAction("detach");
+  });
+}
+document.querySelectorAll("[data-tether-spool]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const mode = String(btn.dataset.tetherSpool || "HOLD").toUpperCase();
+    await runPuTetherAction("spool", { mode });
+  });
+});
+if ($("puTetherDeliverBtn")) {
+  $("puTetherDeliverBtn").addEventListener("click", async () => {
+    await runPuTetherAction("deliver");
   });
 }
 

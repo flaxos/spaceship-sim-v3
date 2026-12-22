@@ -1442,9 +1442,38 @@ func _input(event: InputEvent) -> void:
 						get_viewport().set_input_as_handled()
 						return
 					KEY_T:
-						var wk_id := pu_sel if pu_sel.begins_with("wreck_") else ""
-						_pu_client.salvage_wreck(wk_id)
-						_notify("SALVAGE GRAPPLE ENGAGED", 1_600_000)
+						var pu_teth_st := str(_buffer.latest.get("tether_state", "FREE")).to_upper()
+						if kev.shift_pressed:
+							if pu_teth_st == "ATTACHED" and bool(_buffer.latest.get("tether_deliver_ready", false)):
+								if _pu_client.has_method("send_tether"):
+									_pu_client.send_tether("deliver", {})
+								_notify("TOW DELIVERY TO BERTH · [Shift+T]", 1_800_000)
+							elif pu_teth_st == "ATTACHED":
+								var next_sp := "HOLD" if str(_buffer.latest.get("tether_spool", "HOLD")).to_upper() == "REEL" else "REEL"
+								if _pu_client.has_method("send_tether"):
+									_pu_client.send_tether("spool", {"mode": next_sp})
+								_notify("TOW WINCH %s · [Shift+T]" % next_sp, 1_500_000)
+							else:
+								var t_params: Dictionary = {}
+								if not pu_sel.is_empty():
+									t_params["target_id"] = pu_sel
+								if _pu_client.has_method("send_tether"):
+									_pu_client.send_tether("attach", t_params)
+								_notify("TOW TETHER GRAPPLE · [Shift+T]", 1_600_000)
+						elif pu_teth_st == "ATTACHED":
+							if _pu_client.has_method("send_tether"):
+								_pu_client.send_tether("detach", {})
+							_notify("TOW TETHER DETACHED · [T]", 1_400_000)
+						elif pu_sel.begins_with("wreck_") or not _pu_client.has_method("send_tether"):
+							var wk_id := pu_sel if pu_sel.begins_with("wreck_") else ""
+							_pu_client.salvage_wreck(wk_id)
+							_notify("SALVAGE GRAPPLE ENGAGED · [T]", 1_600_000)
+						else:
+							var t_params2: Dictionary = {}
+							if not pu_sel.is_empty():
+								t_params2["target_id"] = pu_sel
+							_pu_client.send_tether("attach", t_params2)
+							_notify("TOW TETHER GRAPPLE · [T]", 1_600_000)
 						get_viewport().set_input_as_handled()
 						return
 		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
@@ -2861,6 +2890,8 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 				var x_u := str(res.get("unit", ""))
 				var x_tgt := ReadoutLabels.text(str(res.get("target_ship_id", "")))
 				_notify("PU UMBILICAL: +%s %s -> %s" % [str(x_val), x_u, x_tgt], 2_200_000)
+			"tether":
+				_notify("PU TOW TETHER: %s" % rsn, 2_000_000)
 			"shipos":
 				if _shipos != null:
 					var lines_v: Variant = res.get("lines", [])
