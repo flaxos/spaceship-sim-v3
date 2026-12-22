@@ -28,7 +28,12 @@
     },
     "/api/v2/catalogue/bodies": {
       "get": {
-        "summary": "Paginated public celestial bodies & stations (<16 KiB pages)"
+        "summary": "Paginated public celestial bodies & stations (<16 KiB Wire v=4 pages, cached O(1), with optional ?parent_id= and ?moon_filter=ALL|MAJOR|NAMED filters)"
+      }
+    },
+    "/api/v2/catalogue/ephemeris": {
+      "get": {
+        "summary": "Authoritative server ephemeris positions & velocities in parent BCI and SOL_ICRF at any shared epoch (?epoch_ns=, ?parent_id=, ?body_ids=, ?moon_filter=) plus moon catalogue summary, provenance, and data-quality uncertainty flags"
       }
     },
     "/api/v2/ships": {

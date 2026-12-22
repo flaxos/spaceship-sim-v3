@@ -51,7 +51,12 @@ var _reserve_choices := [20.0, 30.0, 40.0, 80.0, 120.0]
 var _arrival_mode := "DOCK"
 var _arrival_modes: Array[String] = ["DOCK", "RENDEZVOUS", "ORBIT", "FLYBY"]
 var _map_view_mode := "AUTO"
-var _map_views: Array[String] = ["AUTO", "LOCAL", "SOL"]
+var _map_views: Array[String] = ["AUTO", "LOCAL", "SYSTEM", "SOL"]
+var _moon_filter_mode := "MAJOR"
+var _moon_filters: Array[String] = ["MAJOR", "NAMED", "ALL"]
+var _system_planet_id := ""
+var _inspected_moon_id := ""
+var _last_drawn_moons: Array[Dictionary] = []
 var _map_zoom := 1.0
 var _map_pan_px := Vector2.ZERO
 var _map_hit_targets: Array[Dictionary] = []
@@ -115,6 +120,8 @@ var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
 var _map_view_btn: Button
+var _moon_filter_btn: Button
+var _moon_info_lbl: Label
 var _map_zoom_out_btn: Button
 var _map_zoom_in_btn: Button
 var _map_recenter_btn: Button
@@ -366,6 +373,55 @@ static func _sol_map_px(r_sol_m: Vector2, center: Vector2, radius_px: float, max
 	return center + Vector2(r_sol_m.x, -r_sol_m.y).normalized() * (frac * radius_px)
 
 
+static func _sys_map_px(r_m: Vector2, center: Vector2, radius_px: float, max_r_m: float) -> Vector2:
+	var mag := r_m.length()
+	if mag <= 1e-3 or max_r_m <= 1e-3:
+		return center
+	var frac := pow(clampf(mag, 0.0, max_r_m) / max_r_m, 0.36)
+	return center + Vector2(r_m.x, -r_m.y).normalized() * (frac * radius_px)
+
+
+static func _planet_root_for(bodies: Dictionary, body_id: String) -> String:
+	var cur := body_id
+	var guard := 0
+	while cur != "" and bodies.has(cur) and guard < 8:
+		guard += 1
+		var pid := str((bodies[cur] as Dictionary).get("parent_id", ""))
+		if pid.is_empty() or pid == "sol":
+			return cur
+		cur = pid
+	return cur
+
+
+static func _moons_under_planet(bodies: Dictionary, planet_id: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if planet_id.is_empty():
+		return out
+	for bid in bodies.keys():
+		var bd: Dictionary = bodies[bid]
+		if str(bd.get("kind", "")).to_upper() == "MOON" and str(bd.get("parent_id", "")) == planet_id:
+			out.push_back(bd)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ea: Dictionary = a.get("elements", {}) if a.get("elements") is Dictionary else {}
+		var eb: Dictionary = b.get("elements", {}) if b.get("elements") is Dictionary else {}
+		return float(ea.get("a_m", 0.0)) < float(eb.get("a_m", 0.0))
+	)
+	return out
+
+
+static func _moon_matches_filter(bd: Dictionary, filter_mode: String, active_bid: String, dest_bid: String, has_station: bool) -> bool:
+	var bid := str(bd.get("body_id", ""))
+	if bid == active_bid or bid == dest_bid or has_station:
+		return true
+	var mf := filter_mode.to_upper()
+	var mc := str(bd.get("moon_class", "MAJOR")).to_upper()
+	if mf == "ALL":
+		return true
+	if mf == "NAMED":
+		return mc != "PROVISIONAL"
+	return mc == "MAJOR"
+
+
 static func _station_track_pts_2d(st: Dictionary, center: Vector2, px_per_m: float) -> PackedVector2Array:
 	var pts := PackedVector2Array()
 	var el: Dictionary = st.get("elements", {})
@@ -491,8 +547,12 @@ class CeresOrbitCanvas extends Control:
 		var selected_sid := str(owner_panel.get("_dest_station_id"))
 		var dest_st_dict: Dictionary = stations.get(selected_sid, {}) if stations.get(selected_sid) is Dictionary else {}
 		var dest_body_id := str(dest_st_dict.get("parent_body_id", pbody_id))
+		var src_root_p: String = owner_panel._planet_root_for(bodies, pbody_id)
+		var dst_root_p: String = owner_panel._planet_root_for(bodies, dest_body_id)
+		var same_planet_diff_moon := (not src_root_p.is_empty()) and src_root_p != "sol" and src_root_p == dst_root_p and pbody_id != dest_body_id
 		var cross_sol := (not dest_body_id.is_empty()) and dest_body_id != pbody_id and traj_frame == "SOL_ICRF"
 		var draw_sol := (view_mode == "SOL") or (view_mode == "AUTO" and (pbody_id == "sol" or cross_sol or traj_frame == "SOL_ICRF"))
+		var draw_sys := (not draw_sol) and ((view_mode == "SYSTEM") or (view_mode == "AUTO" and (same_planet_diff_moon or (traj_frame == ("BCI:" + src_root_p) and pbody_id != src_root_p))))
 
 		if draw_sol and not bodies.is_empty():
 			var radius_px := minf(sz.x, sz.y) * 0.43 * zoom
@@ -586,6 +646,126 @@ class CeresOrbitCanvas extends Control:
 			if not hov_lbl_s.is_empty():
 				sol_hint = "CLICK TO SELECT: %s · %.1fx" % [hov_lbl_s, zoom]
 			draw_string(font, Vector2(10, sz.y - 8), sol_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.85))
+			return
+
+		if draw_sys and not bodies.is_empty():
+			var moon_filter := str(owner_panel.get("_moon_filter_mode"))
+			var sys_pid := str(owner_panel.get("_system_planet_id"))
+			if sys_pid.is_empty() or not bodies.has(sys_pid) or owner_panel._moons_under_planet(bodies, sys_pid).is_empty():
+				if not owner_panel._moons_under_planet(bodies, dst_root_p).is_empty():
+					sys_pid = dst_root_p
+				elif not owner_panel._moons_under_planet(bodies, src_root_p).is_empty():
+					sys_pid = src_root_p
+				elif not owner_panel._moons_under_planet(bodies, "saturn").is_empty():
+					sys_pid = "saturn"
+				else:
+					sys_pid = pbody_id
+			var p_spec: Dictionary = bodies.get(sys_pid, pbody) if bodies.get(sys_pid) is Dictionary else pbody
+			var p_gm := float(p_spec.get("gm_m3_s2", 0.0))
+			var p_rad := float(p_spec.get("radius_m", 0.0))
+			var p_name := str(p_spec.get("name", sys_pid)).to_upper()
+			var all_moons: Array[Dictionary] = owner_panel._moons_under_planet(bodies, sys_pid)
+			var shown_moons: Array[Dictionary] = []
+			var max_r_m := maxf(p_rad * 4.0, 1.0e8)
+			for m_d in all_moons:
+				var mbid := str(m_d.get("body_id", ""))
+				var m_sts: Array[String] = owner_panel._stations_under_body(mbid)
+				if owner_panel._moon_matches_filter(m_d, moon_filter, pbody_id, dest_body_id, not m_sts.is_empty()):
+					shown_moons.push_back(m_d)
+					var mel: Dictionary = m_d.get("elements", {}) if m_d.get("elements") is Dictionary else {}
+					max_r_m = maxf(max_r_m, float(mel.get("a_m", 0.0)) * (1.0 + float(mel.get("e", 0.0))) * 1.08)
+			var rad_px := minf(sz.x, sz.y) * 0.43 * zoom
+			for rf in [0.05, 0.25, 0.60, 1.0]:
+				var rr := pow(float(rf), 0.36) * rad_px
+				draw_arc(center, rr, 0.0, TAU, 64, Color(0.28, 0.56, 0.72, 0.18), 1.0, true)
+				var dm := max_r_m * float(rf)
+				var rlbl := ("%.1fM km" % (dm / 1.0e9)) if dm >= 1.0e9 else ("%.0fk km" % (dm / 1.0e6))
+				draw_string(font, center + Vector2(4, -rr + 10), rlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.48, 0.72, 0.86, 0.52))
+			draw_circle(center, 7.5, Color(0.28, 0.41, 0.54))
+			draw_arc(center, 7.5, 0.0, TAU, 28, Color(0.55, 0.89, 0.87, 0.85), 1.6, true)
+			draw_string(font, center + Vector2(10, 4), p_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.94, 0.96, 1.0))
+
+			var insp_mid := str(owner_panel.get("_inspected_moon_id"))
+			var drawn_moons_arr: Array[Dictionary] = []
+			for m_d in shown_moons:
+				var mbid := str(m_d.get("body_id", ""))
+				var m_pos: Vector2 = owner_panel._station_orbit_pos_2d(m_d, p_gm, sim_s)
+				var mp: Vector2 = owner_panel._sys_map_px(m_pos, center, rad_px, max_r_m)
+				var m_sts: Array[String] = owner_panel._stations_under_body(mbid)
+				var mcls := str(m_d.get("moon_class", "MAJOR")).to_upper()
+				var is_maj := (mcls == "MAJOR") or (not m_sts.is_empty())
+				var is_prov := (mcls == "PROVISIONAL")
+				var mel_i: Dictionary = m_d.get("elements", {}) if m_d.get("elements") is Dictionary else {}
+				var is_retro := float(mel_i.get("i_rad", 0.0)) > (PI * 0.5)
+				var is_src_m := mbid == pbody_id
+				var is_dst_m := mbid == dest_body_id
+				var is_insp_m := mbid == insp_mid
+				var is_hov_m := hover_id == ("moon:" + mbid)
+				if is_maj or is_src_m or is_dst_m or is_insp_m or is_hov_m:
+					var ring_px := pow(clampf(m_pos.length(), 0.0, max_r_m) / max_r_m, 0.36) * rad_px
+					var rcol := Color(1.0, 0.74, 0.30, 0.42) if is_dst_m else (Color(0.38, 0.96, 0.66, 0.45) if is_src_m else Color(0.42, 0.76, 0.90, 0.22))
+					draw_arc(center, ring_px, 0.0, TAU, 56, rcol, 1.5 if (is_src_m or is_dst_m or is_insp_m) else 1.0, true)
+				var mcol := Color(0.38, 0.96, 0.66) if is_src_m else (Color(1.0, 0.74, 0.30) if is_dst_m else (Color(0.84, 0.62, 1.0) if is_prov else (Color(1.0, 0.56, 0.44) if is_retro else (Color(0.55, 0.89, 0.87) if is_maj else Color(0.45, 0.60, 0.74)))))
+				var dot_r := 5.0 if (is_src_m or is_dst_m or is_insp_m or is_hov_m) else (3.6 if is_maj else 2.2)
+				if is_prov or is_retro:
+					draw_arc(mp, dot_r, 0.0, TAU, 16, mcol, 1.6 if (is_insp_m or is_hov_m) else 1.1, true)
+				else:
+					draw_circle(mp, dot_r, mcol)
+				if is_dst_m or is_insp_m or is_hov_m:
+					draw_arc(mp, dot_r + 4.5, 0.0, TAU, 20, Color(1.0, 0.84, 0.40, 0.92) if is_dst_m else Color(0.49, 0.91, 1.0, 0.90), 1.5, true)
+				if is_maj or is_src_m or is_dst_m or is_insp_m or is_hov_m or (zoom >= 2.2 and not is_prov) or zoom >= 3.4:
+					var mlbl := str(m_d.get("name", mbid)).to_upper()
+					if not m_sts.is_empty():
+						mlbl += " [%d]" % m_sts.size()
+					draw_string(font, mp + Vector2(dot_r + 4.0, 3.0), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, mcol)
+				drawn_moons_arr.push_back({
+					"body_id": mbid,
+					"parent_id": sys_pid,
+					"moon_class": mcls,
+					"pos_m": m_pos,
+					"screen_pos": mp,
+				})
+				hit_list.push_back({
+					"kind": "moon",
+					"id": "moon:" + mbid,
+					"body_id": mbid,
+					"station_ids": m_sts,
+					"pos": mp,
+					"radius": 14.0 if is_maj else 10.0,
+					"label": "%s (%s)" % [str(m_d.get("name", mbid)).to_upper(), str(m_d.get("designation", mcls))],
+				})
+
+			if samples.size() > 1 and traj_frame == ("BCI:" + sys_pid):
+				var spts_sys := PackedVector2Array()
+				var flip_sys := Vector2.ZERO
+				var has_flip_sys := false
+				for i in range(samples.size()):
+					var sp_d: Dictionary = samples[i] as Dictionary
+					var rv: Array = sp_d.get("r_m", [0.0, 0.0, 0.0])
+					var pt_px: Vector2 = owner_panel._sys_map_px(Vector2(float(rv[0]), float(rv[1])), center, rad_px, max_r_m)
+					spts_sys.append(pt_px)
+					var ph_s := str(sp_d.get("phase", "")).to_upper()
+					if not has_flip_sys and (ph_s == "FLIP" or ph_s == "BRAKE"):
+						flip_sys = pt_px
+						has_flip_sys = true
+				draw_polyline(spts_sys, Color(0.30, 0.90, 1.0, 0.92), 2.3, true)
+				if has_flip_sys:
+					draw_circle(flip_sys, 5.5, Color(1.0, 0.76, 0.24))
+					draw_string(font, flip_sys + Vector2(8, -5), "◆ FLIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.82, 0.32))
+
+			var ship_r_sys: Array = st.get("position_m", [])
+			if bool(st.get("ship_visible", true)) and ship_r_sys.size() >= 2 and (pbody_id == sys_pid or owner_panel._body_ancestors_has(bodies, pbody_id, sys_pid)):
+				var s_rel := Vector2(float(ship_r_sys[0]), float(ship_r_sys[1]))
+				if pbody_id != sys_pid and bodies.has(pbody_id):
+					s_rel += owner_panel._station_orbit_pos_2d(bodies[pbody_id] as Dictionary, p_gm, sim_s)
+				var spx_s: Vector2 = owner_panel._sys_map_px(s_rel, center, rad_px, max_r_m)
+				draw_circle(spx_s, 5.0, Color(1.0, 1.0, 1.0))
+				draw_arc(spx_s, 8.5, 0.0, TAU, 20, Color(0.30, 0.88, 1.0, 0.95), 1.6, true)
+
+			owner_panel._set_drawn_moons(drawn_moons_arr)
+			owner_panel._set_map_hit_targets(hit_list)
+			var sys_hint := "2D %s SYSTEM · %d/%d MOONS (%s) · %.1fx · CLICK MOON INSPECT/SELECT" % [p_name, shown_moons.size(), all_moons.size(), moon_filter, zoom]
+			draw_string(font, Vector2(10, sz.y - 8), sys_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.56, 0.82, 0.92, 0.88))
 			return
 
 		# Collect all server-known stations orbiting the ship's active primary body
@@ -1127,30 +1307,50 @@ func _ready() -> void:
 	_phase_bar.custom_minimum_size = Vector2(100, 12)
 	phase_row.add_child(_phase_bar)
 
+	var map_ctrl_row := HFlowContainer.new()
+	map_ctrl_row.add_theme_constant_override("h_separation", 5)
+	map_ctrl_row.add_theme_constant_override("v_separation", 4)
+	left_v.add_child(map_ctrl_row)
+
 	_map_view_btn = Button.new()
 	_map_view_btn.text = "MAP: AUTO"
-	_map_view_btn.tooltip_text = "Toggle Orbital Map scale: AUTO | LOCAL | SOL SYSTEM"
+	_map_view_btn.tooltip_text = "Toggle Orbital Map scale: AUTO | LOCAL | PLANET SYSTEM | SOL SYSTEM"
 	_map_view_btn.pressed.connect(func() -> void:
 		var idx := (_map_views.find(_map_view_mode) + 1) % _map_views.size()
 		set_map_view_mode(_map_views[idx])
 	)
-	phase_row.add_child(_map_view_btn)
+	map_ctrl_row.add_child(_map_view_btn)
+	_moon_filter_btn = Button.new()
+	_moon_filter_btn.text = "MOONS: MAJOR"
+	_moon_filter_btn.tooltip_text = "Filter displayed moons in Planet System view: MAJOR | NAMED | ALL (+Provisional)"
+	_moon_filter_btn.pressed.connect(func() -> void:
+		var idx := (_moon_filters.find(_moon_filter_mode) + 1) % _moon_filters.size()
+		set_moon_filter(_moon_filters[idx])
+	)
+	map_ctrl_row.add_child(_moon_filter_btn)
 	_map_zoom_out_btn = Button.new()
 	_map_zoom_out_btn.text = "-"
 	_map_zoom_out_btn.tooltip_text = "Zoom out 2D orbital map"
 	_map_zoom_out_btn.pressed.connect(func() -> void: zoom_map(1.0 / 1.35))
-	phase_row.add_child(_map_zoom_out_btn)
+	map_ctrl_row.add_child(_map_zoom_out_btn)
 	_map_zoom_in_btn = Button.new()
 	_map_zoom_in_btn.text = "+"
 	_map_zoom_in_btn.tooltip_text = "Zoom in 2D orbital map"
 	_map_zoom_in_btn.pressed.connect(func() -> void: zoom_map(1.35))
-	phase_row.add_child(_map_zoom_in_btn)
+	map_ctrl_row.add_child(_map_zoom_in_btn)
 	_map_recenter_btn = Button.new()
 	_map_recenter_btn.text = "RECENTER"
 	_map_recenter_btn.tooltip_text = "Reset 2D orbital map pan and zoom to 1.0x"
 	_map_recenter_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	_map_recenter_btn.pressed.connect(func() -> void: recenter_map())
-	phase_row.add_child(_map_recenter_btn)
+	map_ctrl_row.add_child(_map_recenter_btn)
+
+	_moon_info_lbl = Label.new()
+	_moon_info_lbl.visible = false
+	_moon_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_moon_info_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_moon_info_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	left_v.add_child(_moon_info_lbl)
 
 	_detail_toggle_btn = Button.new()
 	_detail_toggle_btn.text = "▸ ORBITAL TELEMETRY, VOYAGE LOG & SOL LOGISTICS DETAIL"
@@ -1700,12 +1900,119 @@ func set_map_view_mode(mode: String) -> void:
 		_map_pan_px = Vector2.ZERO
 		if _map_view_btn != null:
 			_map_view_btn.text = "MAP: " + _map_view_mode
+		_refresh_moon_info_label()
 		if _map_canvas != null:
 			_map_canvas.queue_redraw()
 
 
 func get_map_view_mode() -> String:
 	return _map_view_mode
+
+
+func set_moon_filter(mode: String) -> void:
+	var up := mode.strip_edges().to_upper()
+	if up in _moon_filters:
+		_moon_filter_mode = up
+		if _moon_filter_btn != null:
+			_moon_filter_btn.text = "MOONS: " + ("ALL (+PROV)" if up == "ALL" else up)
+		_refresh_moon_info_label()
+		if _map_canvas != null:
+			_map_canvas.queue_redraw()
+
+
+func get_moon_filter() -> String:
+	return _moon_filter_mode
+
+
+func set_system_planet(body_id: String) -> void:
+	_system_planet_id = body_id.strip_edges().to_lower()
+	_refresh_moon_info_label()
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+
+
+func get_system_planet() -> String:
+	return _system_planet_id
+
+
+func _set_drawn_moons(moons: Array[Dictionary]) -> void:
+	_last_drawn_moons = moons
+
+
+func drawn_moons() -> Array[Dictionary]:
+	return _last_drawn_moons.duplicate(true)
+
+
+func body_parent_pos_2d(body_id: String) -> Vector2:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+	if not bodies.has(body_id):
+		return Vector2.ZERO
+	var bd: Dictionary = bodies[body_id]
+	var pid := str(bd.get("parent_id", ""))
+	if pid.is_empty() or not bodies.has(pid):
+		return Vector2.ZERO
+	var pmu := float((bodies[pid] as Dictionary).get("gm_m3_s2", 0.0))
+	return _station_orbit_pos_2d(bd, pmu, float(_state.get("sim_time_s", 0.0)))
+
+
+func inspect_moon(body_id: String) -> String:
+	_inspected_moon_id = body_id.strip_edges().to_lower()
+	_refresh_moon_info_label()
+	if _map_canvas != null:
+		_map_canvas.queue_redraw()
+	return inspected_moon_text()
+
+
+func inspected_moon_text() -> String:
+	return _moon_info_lbl.text if _moon_info_lbl != null else ""
+
+
+func _refresh_moon_info_label() -> void:
+	if _moon_info_lbl == null:
+		return
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+	if not _inspected_moon_id.is_empty() and bodies.has(_inspected_moon_id):
+		var bd: Dictionary = bodies[_inspected_moon_id]
+		var pid := str(bd.get("parent_id", ""))
+		var pmu := float((bodies.get(pid, {}) as Dictionary).get("gm_m3_s2", 0.0)) if bodies.get(pid) is Dictionary else 0.0
+		var el: Dictionary = bd.get("elements", {}) if bd.get("elements") is Dictionary else {}
+		var a_m := float(el.get("a_m", 0.0))
+		var ecc := float(el.get("e", 0.0))
+		var inc_deg := rad_to_deg(float(el.get("i_rad", 0.0)))
+		var period_d := (TAU * sqrt(pow(a_m, 3.0) / pmu) / 86400.0) if (pmu > 0.0 and a_m > 0.0) else 0.0
+		var r_now := _station_orbit_pos_2d(bd, pmu, float(_state.get("sim_time_s", 0.0))).length() / 1000.0
+		var desig := str(bd.get("designation", ""))
+		var desig_tag := (" (%s)" % desig) if not desig.is_empty() else ""
+		var mcls := _humanize_token(str(bd.get("moon_class", "MAJOR"))).to_upper()
+		var prov := str(bd.get("provenance", bd.get("citation", "JPL/IAU")))
+		var unc := _humanize_token(str(bd.get("uncertainty", "WELL_DETERMINED"))).to_upper()
+		_moon_info_lbl.visible = true
+		_moon_info_lbl.text = "MOON %s%s · %s · R %.1f km · r %.0f km (e=%.3f, i=%.1f°) · T %.2f d · Source: %s · Data: %s" % [
+			str(bd.get("name", _inspected_moon_id)),
+			desig_tag,
+			mcls,
+			float(bd.get("radius_m", 0.0)) / 1000.0,
+			r_now,
+			ecc,
+			inc_deg,
+			period_d,
+			prov,
+			unc,
+		]
+	elif _map_view_mode == "SYSTEM":
+		var pid_s := _system_planet_id if not _system_planet_id.is_empty() else _planet_root_for(bodies, _frame_primary_body(str(_state.get("frame_id", "BCI:ceres"))))
+		var all_m := _moons_under_planet(bodies, pid_s)
+		_moon_info_lbl.visible = true
+		_moon_info_lbl.text = "%s SYSTEM · %d natural moons (%s filter) · Click a moon to inspect provenance & orbital elements" % [
+			_humanize_token(pid_s).to_upper(),
+			all_m.size(),
+			_moon_filter_mode,
+		]
+	else:
+		_moon_info_lbl.visible = false
+		_moon_info_lbl.text = ""
 
 
 func set_workspace_view_mode(mode: String) -> void:
@@ -1890,7 +2197,24 @@ func select_map_target(hit: Dictionary) -> String:
 			_select_station_and_berth(sid, "")
 			set_feedback("Map selected destination: %s" % str(hit.get("label", sid)), false)
 			return sid
+	elif kind == "moon":
+		var mbid := str(hit.get("body_id", ""))
+		if not mbid.is_empty():
+			inspect_moon(mbid)
+			var m_st_ids: Array = Array(hit.get("station_ids", []))
+			if not m_st_ids.is_empty():
+				var cur_mi := m_st_ids.find(_dest_station_id)
+				var pick_mi := (cur_mi + 1) % m_st_ids.size() if cur_mi >= 0 else 0
+				var picked_m := str(m_st_ids[pick_mi])
+				_select_station_and_berth(picked_m, "")
+				set_feedback("Map selected moon %s -> %s" % [_humanize_token(mbid), _pretty_station(picked_m)], false)
+				return picked_m
+			set_feedback(_moon_info_lbl.text if _moon_info_lbl != null else ("Inspected moon: " + mbid), false)
+			return mbid
 	elif kind == "body":
+		var bid_sel := str(hit.get("body_id", ""))
+		if not bid_sel.is_empty():
+			_system_planet_id = bid_sel
 		var st_ids: Array = Array(hit.get("station_ids", []))
 		if not st_ids.is_empty():
 			var cur_i := st_ids.find(_dest_station_id)
@@ -2648,7 +2972,7 @@ func apply_scale(font_scale: float) -> void:
 	for rl in _contract_card_rows:
 		if rl != null:
 			rl.add_theme_font_size_override("font_size", sm_sz)
-	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl]:
+	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
 	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _comm_opt, _drive_refit_opt, _ship_select]:
@@ -2666,7 +2990,7 @@ func apply_scale(font_scale: float) -> void:
 		_select_return_btn, _enroll_standing_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
-		_map_view_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
+		_map_view_btn, _moon_filter_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
 	]
 	for rb in _rate_btns.values():
 		if rb is Button:
@@ -2846,6 +3170,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_last_auto_dock_id = ""
 	_refresh_service_label()
 	_refresh_trade_controls()
+	_refresh_moon_info_label()
 	_refuel_btn.disabled = dock_st.is_empty()
 	if _refuel_full_btn != null:
 		_refuel_full_btn.disabled = dock_st.is_empty()

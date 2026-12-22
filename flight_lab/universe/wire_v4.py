@@ -80,33 +80,71 @@ def build_minimal_hello(
     }
 
 
+def _body_matches_moon_filter(body: Any, moon_filter: str) -> bool:
+    mf = str(moon_filter or "ALL").strip().upper()
+    if mf == "ALL" or getattr(body, "kind", "") != "MOON":
+        return True
+    mc = str(getattr(body, "moon_class", "") or "MAJOR").upper()
+    if mf == "MAJOR":
+        return mc == "MAJOR" or bool(getattr(body, "is_gravity_perturber", False))
+    if mf == "NAMED":
+        return mc != "PROVISIONAL"
+    return True
+
+
 def paginate_catalogue(
     catalogue: CelestialCatalogue,
     *,
     page: int = 0,
     max_frame_bytes: int = 14_000,
+    parent_id: str | None = None,
+    moon_filter: str = "ALL",
 ) -> dict[str, Any]:
-    """Page public celestial bodies & published stations cleanly under the 16 KiB Wire v=4 frame ceiling."""
-    all_items: list[dict[str, Any]] = []
-    for bid in sorted(catalogue.bodies.keys()):
-        all_items.append({"item_kind": "BODY", **catalogue.bodies[bid].to_dict()})
-    for sid in sorted(catalogue.stations.keys()):
-        all_items.append({"item_kind": "STATION", **catalogue.stations[sid].to_dict()})
+    """Page public celestial bodies & published stations cleanly under the 16 KiB Wire v=4 frame ceiling (cached O(1))."""
+    p_filt = str(parent_id).strip().lower() if parent_id else ""
+    m_filt = str(moon_filter or "ALL").strip().upper()
+    if m_filt not in ("ALL", "MAJOR", "NAMED"):
+        m_filt = "ALL"
+    cache_key = (int(max_frame_bytes), p_filt, m_filt)
+    pages_cache: dict[tuple[int, str, str], list[list[dict[str, Any]]]] | None = getattr(catalogue, "_paginate_cache", None)
+    if pages_cache is None:
+        pages_cache = {}
+        setattr(catalogue, "_paginate_cache", pages_cache)
 
-    pages: list[list[dict[str, Any]]] = []
-    cur: list[dict[str, Any]] = []
-    cur_bytes = 256
-    for item in all_items:
-        item_size = len(json.dumps(item, separators=(",", ":")).encode("utf-8")) + 4
-        if cur and cur_bytes + item_size > max_frame_bytes:
+    pages = pages_cache.get(cache_key)
+    if pages is None:
+        all_items: list[dict[str, Any]] = []
+        for bid in sorted(catalogue.bodies.keys()):
+            b = catalogue.bodies[bid]
+            if p_filt and b.body_id != p_filt and b.parent_id != p_filt:
+                continue
+            if not _body_matches_moon_filter(b, m_filt):
+                continue
+            all_items.append({"item_kind": "BODY", **b.to_dict()})
+        for sid in sorted(catalogue.stations.keys()):
+            st = catalogue.stations[sid]
+            if p_filt and st.parent_body_id != p_filt:
+                pb = catalogue.bodies.get(st.parent_body_id)
+                if pb is None or pb.parent_id != p_filt:
+                    continue
+            all_items.append({"item_kind": "STATION", **st.to_dict()})
+
+        pages = []
+        cur: list[dict[str, Any]] = []
+        cur_bytes = 256
+        for item in all_items:
+            item_size = len(json.dumps(item, separators=(",", ":")).encode("utf-8")) + 4
+            if cur and cur_bytes + item_size > max_frame_bytes:
+                pages.append(cur)
+                cur = [item]
+                cur_bytes = 256 + item_size
+            else:
+                cur.append(item)
+                cur_bytes += item_size
+        if cur or not pages:
             pages.append(cur)
-            cur = [item]
-            cur_bytes = 256 + item_size
-        else:
-            cur.append(item)
-            cur_bytes += item_size
-    if cur or not pages:
-        pages.append(cur)
+        if len(pages_cache) < 32:
+            pages_cache[cache_key] = pages
 
     idx = max(0, int(page))
     items = pages[idx] if idx < len(pages) else []

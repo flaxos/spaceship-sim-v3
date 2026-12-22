@@ -312,7 +312,7 @@ class PU08SolarSystemTests(unittest.TestCase):
             self.assertTrue(mig_res["ok"])
             self.assertEqual(mig_res["from_version"], CATALOGUE_VERSION_CERES)
             self.assertEqual(mig_res["to_version"], CATALOGUE_VERSION_SOL)
-            self.assertEqual(mig_res["body_count"], 32)
+            self.assertGreaterEqual(mig_res["body_count"], 32)
             self.assertGreaterEqual(mig_res["station_count"], 35)
             self.assertTrue(p_bak.exists())
 

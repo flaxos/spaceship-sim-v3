@@ -653,7 +653,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-20",
+            "server_build": "ls-03",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -661,6 +661,7 @@ class PersistentApiGateway:
             "admin_spawn_ship": self.on_admin_spawn_ship is not None,
             "creation_suite": True,
             "live_director": self.director_handler is not None,
+            "moon_catalogue": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -907,10 +908,94 @@ class PersistentApiGateway:
             if err or page is None or page < 0:
                 await self._send_json(writer, 400, {"error": err or "invalid_page"})
                 return
+            parent_filt = str((query.get("parent_id") or [""])[0]).strip().lower() or None
+            moon_filt = str((query.get("moon_filter") or ["ALL"])[0]).strip().upper()
+            if moon_filt not in ("ALL", "MAJOR", "NAMED"):
+                await self._send_json(writer, 400, {"error": f"invalid_moon_filter:{moon_filt}"})
+                return
             await self._send_json(
                 writer, 200,
-                paginate_catalogue(self.catalogue, page=page, max_frame_bytes=self.catalogue_page_bytes),
+                paginate_catalogue(
+                    self.catalogue,
+                    page=page,
+                    max_frame_bytes=self.catalogue_page_bytes,
+                    parent_id=parent_filt,
+                    moon_filter=moon_filt,
+                ),
             )
+            return
+
+        if method == "GET" and path == "/api/v2/catalogue/ephemeris":
+            from .sol_moons_data import sol_moon_catalogue_summary
+
+            raw_ep = (query.get("epoch_ns") or [""])[0].strip()
+            if raw_ep:
+                ep_ns, err = self._parse_int(raw_ep, field="epoch_ns")
+                if err or ep_ns is None:
+                    await self._send_json(writer, 400, {"error": err or "invalid_epoch_ns"})
+                    return
+            else:
+                ep_ns = int(self.runtime.clock.sim_time_ns)
+            try:
+                self.catalogue.check_validity_epoch(ep_ns)
+            except ValueError as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+
+            parent_filt = str((query.get("parent_id") or [""])[0]).strip().lower()
+            raw_ids = str((query.get("body_ids") or [""])[0]).strip()
+            want_ids = {s.strip().lower() for s in raw_ids.split(",") if s.strip()} if raw_ids else set()
+            moon_filt = str((query.get("moon_filter") or ["ALL"])[0]).strip().upper()
+            if moon_filt not in ("ALL", "MAJOR", "NAMED"):
+                await self._send_json(writer, 400, {"error": f"invalid_moon_filter:{moon_filt}"})
+                return
+
+            rows_out: list[dict[str, Any]] = []
+            for bid in sorted(self.catalogue.bodies.keys()):
+                b = self.catalogue.bodies[bid]
+                if want_ids and bid not in want_ids:
+                    continue
+                if parent_filt and bid != parent_filt and b.parent_id != parent_filt:
+                    continue
+                if not want_ids and b.kind == "MOON":
+                    mc = str(b.moon_class or "MAJOR").upper()
+                    if moon_filt == "MAJOR" and mc != "MAJOR" and not b.is_gravity_perturber:
+                        continue
+                    if moon_filt == "NAMED" and mc == "PROVISIONAL":
+                        continue
+                r_par, v_par = self.catalogue.body_state_parent_bci(bid, ep_ns)
+                sv_sol = self.catalogue.body_state_sol(bid, ep_ns)
+                period_s = None
+                if b.parent_id is not None and b.elements is not None and b.parent_id in self.catalogue.bodies:
+                    period_s = round(b.elements.period_s(self.catalogue.bodies[b.parent_id].gm_m3_s2), 3)
+                rows_out.append({
+                    "body_id": bid,
+                    "name": b.name,
+                    "kind": b.kind,
+                    "parent_id": b.parent_id,
+                    "designation": b.designation,
+                    "moon_class": b.moon_class,
+                    "provenance": b.provenance or b.citation,
+                    "uncertainty": b.uncertainty or "WELL_DETERMINED",
+                    "is_gravity_perturber": bool(b.is_gravity_perturber),
+                    "radius_m": float(b.radius_m),
+                    "gm_m3_s2": float(b.gm_m3_s2),
+                    "period_s": period_s,
+                    "position_parent_m": [round(c, 3) for c in r_par],
+                    "velocity_parent_mps": [round(c, 6) for c in v_par],
+                    "position_sol_m": [round(c, 3) for c in sv_sol.position_m],
+                    "velocity_sol_mps": [round(c, 6) for c in sv_sol.velocity_mps],
+                })
+            await self._send_json(writer, 200, {
+                "ok": True,
+                "catalogue_version": self.catalogue.version,
+                "catalogue_hash": self.catalogue.catalogue_hash,
+                "sim_time_ns": str(self.runtime.clock.sim_time_ns),
+                "epoch_ns": str(ep_ns),
+                "summary": sol_moon_catalogue_summary(self.catalogue),
+                "count": len(rows_out),
+                "bodies": rows_out,
+            })
             return
 
         if method == "GET" and path == "/api/v2/catalogue/network":

@@ -167,8 +167,8 @@ def stock_catalogue_manifest(kind: str = "ceres") -> dict[str, Any]:
         return serialize_catalogue_to_manifest(
             cat,
             catalogue_id="sol",
-            title="Sol System (32 Bodies · 35 Stations · 9 Regions)",
-            description="Canonical IAU/JPL offline Solar System ephemeris catalogue across all 9 regions.",
+            title=f"Sol System ({len(cat.bodies)} Bodies · {len(cat.stations)} Stations · 9 Regions)",
+            description="Canonical IAU/JPL offline Solar System ephemeris catalogue across all 9 regions with full 8-planet natural-moon catalogue.",
             is_stock=True,
         )
     cat_c = build_sol_ceres_catalogue()
@@ -609,6 +609,11 @@ def build_celestial_catalogue_from_manifest(manifest: dict[str, Any]) -> Celesti
                 citation=str(rb.get("citation") or "CS-06 Custom Star System"),
                 region_id=str(rb.get("region_id") or "").strip().lower(),
                 reference_frame=str(rb.get("reference_frame") or "").strip(),
+                designation=str(rb.get("designation") or "").strip(),
+                moon_class=str(rb.get("moon_class") or "").strip(),
+                provenance=str(rb.get("provenance") or "").strip(),
+                uncertainty=str(rb.get("uncertainty") or "").strip(),
+                is_gravity_perturber=bool(rb.get("is_gravity_perturber", True)),
             )
         )
 
@@ -889,10 +894,19 @@ def evaluate_star_system_design(
         }
         if parent.parent_id is not None:
             parent_hill = compute_hill_radius_m(cat, parent.body_id)
-            max_stable_apo = 0.45 * parent_hill
+            # Regular moons follow strict 0.45 * R_Hill; Kozai-stabilized prograde irregulars reach ~0.55 R_Hill;
+            # retrograde/provisional irregular moons follow Henon (1970) / Hamilton & Burns (1991) ~0.70 R_Hill.
+            mc_up = str(b.moon_class or "").upper()
+            if b.elements.i_rad > (0.5 * math.pi) or mc_up in ("IRREGULAR_RETROGRADE", "PROVISIONAL"):
+                hill_factor = 0.72
+            elif mc_up == "IRREGULAR_PROGRADE":
+                hill_factor = 0.56
+            else:
+                hill_factor = 0.45
+            max_stable_apo = hill_factor * parent_hill
             if ra >= max_stable_apo:
                 raise ValueError(
-                    f"body_hill_sphere_instability:{bid}:apo={ra:.1f}m_gte_0.45R_Hill={max_stable_apo:.1f}m"
+                    f"body_hill_sphere_instability:{bid}:apo={ra:.1f}m_gte_{hill_factor:.2f}R_Hill={max_stable_apo:.1f}m"
                 )
             hill_metrics[bid]["parent_hill_limit_m"] = round(max_stable_apo, 1)
             hill_metrics[bid]["hill_fraction"] = round(ra / max(1.0, parent_hill), 4)
