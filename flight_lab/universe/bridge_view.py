@@ -670,6 +670,8 @@ def build_bridge_view(
     proj_out: list[dict[str, Any]] = []
     salvo_out: list[dict[str, Any]] = []
     cm_out: list[dict[str, Any]] = []
+    tracer_out: list[dict[str, Any]] = []
+    fx_out: list[dict[str, Any]] = []
     if combat is not None:
         for pr in combat.projectiles[:12]:
             if not pr.get("active") or pr.get("primary_body_id") != own_body:
@@ -680,30 +682,41 @@ def build_bridge_view(
             if body is not None and _segment_occluded_by_sphere(ship_pos, pp, ZERO, float(body.radius_m) * 1.005):
                 continue
             pv = tuple(float(c) for c in pr["velocity_mps"])
+            rel_pv = sub(pv, ship_vel)
+            p_dir = normalize(rel_pv, fallback=tuple(float(c) for c in pr.get("dir_world", [1.0, 0.0, 0.0])))
             proj_out.append({
                 "id": pr["id"],
                 "kind": pr.get("kind", "railgun"),
                 "owner": pr.get("owner_ship"),
                 "rel_position_m": _r3(sub(pp, ship_pos), 2),
-                "rel_velocity_mps": _r3(sub(pv, ship_vel), 2),
+                "rel_velocity_mps": _r3(rel_pv, 2),
+                "dir_world": _r3(p_dir, 4),
             })
         for slv in combat.salvos[:12]:
             if not slv.get("active") or slv.get("primary_body_id") != own_body:
                 continue
             sp_pos = tuple(float(c) for c in slv["position_m"])
-            if norm(sub(sp_pos, ship_pos)) > 60_000.0:
+            rel_sp = sub(sp_pos, ship_pos)
+            dist_s = norm(rel_sp)
+            if dist_s > 60_000.0:
                 continue
             if body is not None and _segment_occluded_by_sphere(ship_pos, sp_pos, ZERO, float(body.radius_m) * 1.005):
                 continue
             sp_vel = tuple(float(c) for c in slv["velocity_mps"])
+            rel_sv = sub(sp_vel, ship_vel)
+            s_dir = normalize(rel_sv, fallback=(1.0, 0.0, 0.0))
+            cls_s = (-dot(rel_sp, rel_sv) / dist_s) if dist_s > 1.0 else 0.0
+            tti_s = round(min(999.0, dist_s / max(1.0, cls_s)), 1) if cls_s > 1.0 else None
             salvo_out.append({
                 "id": slv["id"],
                 "kind": slv.get("kind", "torpedo"),
                 "owner": slv.get("owner_ship"),
                 "target_id": slv.get("target_id"),
                 "incoming": bool(slv.get("target_id") == ship_id),
-                "rel_position_m": _r3(sub(sp_pos, ship_pos), 2),
-                "rel_velocity_mps": _r3(sub(sp_vel, ship_vel), 2),
+                "tti_s": tti_s,
+                "rel_position_m": _r3(rel_sp, 2),
+                "rel_velocity_mps": _r3(rel_sv, 2),
+                "dir_world": _r3(s_dir, 4),
             })
         for cm in combat.countermeasures[:12]:
             if not cm.get("active") or cm.get("primary_body_id") != own_body:
@@ -716,6 +729,24 @@ def build_bridge_view(
                 "owner": cm.get("owner_ship"),
                 "rel_position_m": _r3(sub(cp, ship_pos), 2),
             })
+        for tr in getattr(combat, "recent_tracers", ())[:10]:
+            if tr.get("primary_body_id") != own_body:
+                continue
+            tp = tuple(float(c) for c in tr["position_m"])
+            if norm(sub(tp, ship_pos)) > 15_000.0:
+                continue
+            if body is not None and _segment_occluded_by_sphere(ship_pos, tp, ZERO, float(body.radius_m) * 1.005):
+                continue
+            tracer_out.append({
+                "id": tr["id"],
+                "rel_position_m": _r3(sub(tp, ship_pos), 2),
+                "dir_world": [round(float(c), 4) for c in tr.get("dir_world", [1.0, 0.0, 0.0])[:3]],
+            })
+        for fx in getattr(combat, "recent_fx", ())[-12:]:
+            if fx.get("ship_id") == ship_id and int(fx.get("expires_ns", 0)) > int(now_ns):
+                fx_out.append({"reason": str(fx["reason"]), "tick": int(fx.get("tick", 0))})
+        if len(fx_out) > 6:
+            fx_out = fx_out[-6:]
 
     combat_summary: dict[str, Any] | None = None
     if actor is not None and hasattr(actor, "systems"):
@@ -828,4 +859,8 @@ def build_bridge_view(
         out_bv["salvos"] = salvo_out
     if cm_out:
         out_bv["countermeasures"] = cm_out
+    if tracer_out:
+        out_bv["pdc_tracers"] = tracer_out
+    if fx_out:
+        out_bv["combat_fx_events"] = fx_out
     return out_bv

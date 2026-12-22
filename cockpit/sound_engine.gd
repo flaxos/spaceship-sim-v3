@@ -299,6 +299,8 @@ func trigger_fx(reason: String) -> void:
 	var mapped := reason
 	if mapped == "salvo_impact":
 		mapped = "hull_impact"
+	elif mapped == "salvo_launched":
+		mapped = "torpedo_launched"
 	elif mapped == "incoming_salvo":
 		mapped = "alert_klaxon"
 	elif mapped in ["pdc_flak_hit", "pdc_manual_burst", "pdc_burst_ordered"]:

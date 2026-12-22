@@ -362,11 +362,14 @@ class CeresPersistentWorld:
         self.runtime.on_combat_action = self._on_combat_action
         self.runtime.on_salvage_wreck = self._on_salvage_wreck
         self.runtime._combat_engine = self.combat
+        self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.combat.catalogue = self.catalogue
         self.combat.scheduler = self.scheduler
         self.combat.runtime = self.runtime
         self.combat.on_ship_destroyed = self._on_ship_destroyed
         self.combat.on_combat_hot = self._on_combat_hot
+        self.trade.registry = self.runtime.registry
+        self.trade.on_bounty_accepted = self._on_bounty_accepted
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -766,6 +769,138 @@ class CeresPersistentWorld:
         res["event_seq"] = ev["event_seq"]
         return res
 
+    def _on_bounty_accepted(self, bounty: dict[str, Any]) -> dict[str, Any]:
+        """Spawn the dark A21-FoW Syndicate hostile raider for an accepted station bounty (PU-22)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        st_id = str(bounty.get("station_id", "ceres_low_depot"))
+        st = self.catalogue.stations.get(st_id)
+        if st is None:
+            return {"ok": False, "reason": "unknown_station"}
+        body_id = str(st.parent_body_id)
+        st_sv = self.catalogue.station_state_bci(st_id, now_ns)
+        dist_m = max(8_000.0, float(bounty.get("patrol_radius_km", 18.0)) * 1_000.0)
+        # Spawn dark raider ahead along orbital tangent (safe clearance from planetoid & station)
+        v_hat = normalize(st_sv.velocity_mps, fallback=(0.0, 1.0, 0.0))
+        pos_m = add(st_sv.position_m, scale(v_hat, dist_m))
+        vel_m = tuple(st_sv.velocity_mps)
+        hull_id = str(bounty.get("target_hull_id") or "corvette_escort")
+        if not is_valid_hull(hull_id):
+            hull_id = "corvette_escort"
+        base_tid = f"raider_{bounty['bounty_id']}"
+        tid = base_tid
+        idx = 1
+        while tid in self.scheduler.nodes or self.runtime.registry.get(tid) is not None:
+            idx += 1
+            tid = f"{base_tid}_{idx}"
+        if self.auth.get_account("npc_director") is None:
+            self.auth.create_account("npc_director", "Live Director OPFOR/Contacts", role="MEMBER")
+        drive_id = "epstein_torch" if is_valid_propulsion_profile("epstein_torch") else "ceres_courier_ntr"
+        self.runtime.spawn_ship(
+            tid,
+            hull_id,
+            owner_account_id="npc_director",
+            position_m=list(pos_m),
+            velocity_mps=list(vel_m),
+            frame_id=f"BCI:{body_id}",
+            drive_profile=drive_id,
+            faction="pallas_syndicate",
+        )
+        rec = self.runtime.registry.get(tid)
+        if rec is not None:
+            rec.is_npc = True
+        eng = ShipEngineeringState(**starter_engineering_specs_for_drive(drive_id))
+        node = HybridShipNode(
+            ship_id=tid,
+            primary_body_id=body_id,
+            epoch_ns=now_ns,
+            position_m=pos_m,
+            velocity_mps=vel_m,
+            fidelity="COAST_ANALYTIC",
+            profile=get_propulsion_profile(drive_id),
+            engineering=eng,
+            faction="pallas_syndicate",
+            hostile_to={str(bounty.get("assigned_ship_id"))} if bounty.get("assigned_ship_id") else set(),
+        )
+        self.scheduler.add_node(node)
+        self.sync_ship_actors_from_nodes(ship_ids={tid})
+        self.runtime._record_event(
+            kind="pu_bounty_target_spawned",
+            priority=15,
+            entity_id=bounty.get("assigned_ship_id"),
+            payload={"bounty_id": bounty["bounty_id"], "station_id": st_id, "patrol_radius_km": bounty.get("patrol_radius_km")},
+        )
+        return {"ok": True, "target_ship_id": tid}
+
+    def commission_replacement_ship(
+        self,
+        destroyed_ship_id: str,
+        *,
+        station_id: str | None = None,
+        principal_id: str,
+        hull_id: str | None = None,
+        drive_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Commission a new replacement ship after permanent loss while preserving original tombstone & WRECK (PU-22)."""
+        old_sid = str(destroyed_ship_id)
+        old_node = self.scheduler.nodes.get(old_sid)
+        old_rec = self.runtime.registry.get(old_sid)
+        if old_node is None or old_rec is None:
+            return {"ok": False, "reason": "unknown_ship", "http_status": 404}
+        if old_node.fidelity != "DESTROYED" and old_rec.lifecycle != "DESTROYED":
+            return {"ok": False, "reason": "ship_not_destroyed", "http_status": 409}
+        # Pick public station (default to starter depot or first public station on same body)
+        st_id = str(station_id or "").strip()
+        if not st_id or st_id not in self.catalogue.stations:
+            st_id, _, _ = _resolve_starter_station_and_berth(self.catalogue)
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        charge = self.trade.charge_replacement_commission(
+            destroyed_ship_id=old_sid,
+            station_id=st_id,
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+        )
+        if not charge.get("ok"):
+            charge.setdefault("http_status", 400)
+            return charge
+        use_hull = str(hull_id or "").strip()
+        if not use_hull and isinstance(old_rec.actor, ShipActor):
+            use_hull = str(old_rec.actor.systems.hull_id)
+        if not is_valid_hull(use_hull):
+            use_hull = "lab_courier"
+        use_drive = str(drive_profile or old_node.profile.profile_id or "epstein_torch").strip()
+        if not is_valid_propulsion_profile(use_drive):
+            use_drive = "epstein_torch"
+        mk = 2
+        new_sid = f"{old_sid}_mk{mk}"
+        while new_sid in self.scheduler.nodes or self.runtime.registry.get(new_sid) is not None:
+            mk += 1
+            new_sid = f"{old_sid}_mk{mk}"
+        owner_aid = str(old_rec.owner_account_id or principal_id)
+        sp = self.spawn_player_ship(
+            ship_id=new_sid,
+            hull_id=use_hull,
+            station_id=st_id,
+            drive_profile=use_drive,
+            owner_account_id=owner_aid,
+            admin_principal_id=str(principal_id),
+            persist_now=True,
+        )
+        if not sp.get("ok"):
+            return {"ok": False, "reason": str(sp.get("reason", "spawn_failed")), "http_status": 400}
+        return {
+            "ok": True,
+            "replaced_ship_id": old_sid,
+            "new_ship_id": new_sid,
+            "hull_id": use_hull,
+            "station_id": st_id,
+            "berth_id": sp.get("berth_id"),
+            "drive_profile": use_drive,
+            "cost_minor": charge["cost_minor"],
+            "machine_parts_consumed_kg": charge["machine_parts_consumed_kg"],
+            "repair_units_consumed": charge["repair_units_consumed"],
+            "wallet_balance_minor": charge["wallet_balance_minor"],
+        }
+
     def _on_ship_destroyed(
         self,
         ship_id: str,
@@ -784,6 +919,15 @@ class CeresPersistentWorld:
                     priority=0,
                     entity_id=ship_id,
                     payload=te,
+                )
+        if hasattr(self.trade, "settle_bounty_on_kill"):
+            b_evs = self.trade.settle_bounty_on_kill(ship_id, epoch_ns)
+            for be in b_evs:
+                self.runtime._record_event(
+                    kind="pu_bounty_settled",
+                    priority=5,
+                    entity_id=be.get("ship_id") or ship_id,
+                    payload=be,
                 )
         if hasattr(self, "logistics") and hasattr(self.logistics, "on_ship_destroyed"):
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)

@@ -105,6 +105,7 @@ class PersistentApiGateway:
         comms_handler: Any | None = None,
         logistics_handler: Any | None = None,
         combat_handler: Any | None = None,
+        commission_replacement_handler: Callable[..., dict[str, Any]] | None = None,
         metrics_handler: Callable[[], dict[str, Any]] | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
@@ -132,6 +133,11 @@ class PersistentApiGateway:
         self.comms_handler = comms_handler if comms_handler is not None else getattr(autonomy_handler, "comms_handler", None)
         self.logistics_handler = logistics_handler
         self.combat_handler = combat_handler if combat_handler is not None else getattr(runtime, "_combat_engine", None)
+        self.commission_replacement_handler = (
+            commission_replacement_handler
+            if commission_replacement_handler is not None
+            else getattr(runtime, "_commission_replacement_fn", None)
+        )
         self.metrics_handler = metrics_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
@@ -196,6 +202,7 @@ class PersistentApiGateway:
         self.comms_handler = world.comms
         self.logistics_handler = world.logistics
         self.combat_handler = getattr(world, "combat", getattr(world.runtime, "_combat_engine", None))
+        self.commission_replacement_handler = getattr(world, "commission_replacement_ship", getattr(world.runtime, "_commission_replacement_fn", None))
         self.metrics_handler = world.collect_operational_metrics
         self.advance_milestone_handler = world.advance_to_milestone
         self.on_admin_spawn_ship = world.spawn_player_ship
@@ -658,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-21",
+            "server_build": "pu-22",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -669,6 +676,9 @@ class PersistentApiGateway:
             "moon_catalogue": True,
             "combat_weapons": True,
             "wreck_salvage": True,
+            "rearm_weapons": True,
+            "bounty_contracts": True,
+            "hull_replacement": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1233,6 +1243,27 @@ class PersistentApiGateway:
                 await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
                 return
 
+            if method == "POST" and sub == ["commission-replacement"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn = self.commission_replacement_handler or getattr(self.runtime, "_commission_replacement_fn", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "commission_unavailable"})
+                    return
+                res = fn(
+                    ship_id,
+                    station_id=data.get("station_id"),
+                    principal_id=principal.account_id,
+                    hull_id=data.get("hull_id"),
+                    drive_profile=data.get("drive_profile"),
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
             if method == "GET" and sub == ["cargo"] and self.service_handler is not None:
                 if not hasattr(self.service_handler, "ship_cargo_snapshot"):
                     await self._send_json(writer, 404, {"error": "trade_unavailable"})
@@ -1437,6 +1468,62 @@ class PersistentApiGateway:
                 command_id=self._command_id(data, headers),
             )
             await self._send_json(writer, self._trade_http_status(res), res)
+            return
+
+        if parts == ["api", "v2", "bounties"] and self.service_handler is not None:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"}, "Method Not Allowed")
+                return
+            q_ship = (query.get("ship_id") or [None])[0]
+            if q_ship and not self.auth.can_view_ship(principal.account_id, q_ship):
+                await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                return
+            blist = (
+                self.service_handler.list_bounties(ship_id=q_ship, account_id=principal.account_id)
+                if hasattr(self.service_handler, "list_bounties")
+                else []
+            )
+            await self._send_json(writer, 200, {"ok": True, "bounties": blist})
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "bounties"] and parts[4] in ("accept", "cancel") and self.service_handler is not None:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"}, "Method Not Allowed")
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            bid = parts[3]
+            act = parts[4]
+            now_ns = int(self.runtime.clock.sim_time_ns)
+            if act == "accept":
+                sid = str(data.get("ship_id", "")).strip()
+                if not sid or not self.auth.can_view_ship(principal.account_id, sid):
+                    await self._send_json(writer, 404, {"ok": False, "error": "not_visible"}, "Not Found")
+                    return
+                if not self.auth.can_command_ship(principal.account_id, sid):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                res = self.service_handler.accept_bounty(
+                    bounty_id=bid,
+                    ship_id=sid,
+                    principal_id=principal.account_id,
+                    epoch_ns=now_ns,
+                    command_id=self._command_id(data, headers),
+                )
+            else:
+                b_obj = getattr(self.service_handler, "bounties", {}).get(bid)
+                b_sid = str(b_obj.get("assigned_ship_id", "")) if isinstance(b_obj, dict) else ""
+                if b_sid and not self.auth.can_command_ship(principal.account_id, b_sid):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                res = self.service_handler.cancel_bounty(
+                    bounty_id=bid,
+                    principal_id=principal.account_id,
+                    epoch_ns=now_ns,
+                    command_id=self._command_id(data, headers),
+                )
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
             return
 
         if parts == ["api", "v2", "contracts"] and self.service_handler is not None:

@@ -107,6 +107,7 @@ var _refuel_btn: Button
 var _refuel_full_btn: Button
 var _rcs_btn: Button
 var _repair_btn: Button
+var _rearm_btn: Button
 var _drive_refit_opt: OptionButton
 var _refit_drive_btn: Button
 var _drive_profile_ids: Array[String] = ["epstein_torch", "fusion_torch", "ceres_courier_ntr"]
@@ -1583,9 +1584,18 @@ func _ready() -> void:
 	svc_row.add_child(_rcs_btn)
 
 	_repair_btn = Button.new()
-	_repair_btn.text = "REPAIR HULL"
+	_repair_btn.text = "REPAIR ALL"
+	_repair_btn.tooltip_text = "Repair hull integrity, damaged subsystems, and O2 leaks from docked station repair units"
 	_repair_btn.pressed.connect(func() -> void: station_service_requested.emit("repair_hull"))
 	svc_row.add_child(_repair_btn)
+
+	_rearm_btn = Button.new()
+	_rearm_btn.name = "RearmWeaponsBtn"
+	_rearm_btn.text = "REARM AMMO"
+	_rearm_btn.tooltip_text = "Replenish railgun slugs, torpedoes, countermeasure flares, and 40mm PDC rounds from station stock"
+	_rearm_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_rearm_btn.pressed.connect(func() -> void: station_service_requested.emit("rearm_weapons"))
+	svc_row.add_child(_rearm_btn)
 
 	var refit_row := HBoxContainer.new()
 	refit_row.add_theme_constant_override("separation", 6)
@@ -2985,7 +2995,7 @@ func apply_scale(font_scale: float) -> void:
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
-		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _refit_drive_btn,
+		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _refit_drive_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_select_return_btn, _enroll_standing_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
@@ -3176,6 +3186,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_refuel_full_btn.disabled = dock_st.is_empty()
 	_rcs_btn.disabled = dock_st.is_empty()
 	_repair_btn.disabled = dock_st.is_empty()
+	if _rearm_btn != null:
+		_rearm_btn.disabled = dock_st.is_empty()
 	if _refit_drive_btn != null:
 		_refit_drive_btn.disabled = dock_st.is_empty()
 	if _drive_refit_opt != null:

@@ -468,7 +468,8 @@
               <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
               <button id="puRefuelFullBtn" class="btn green" type="button" title="Top up main propellant tank to 100% capacity" disabled>FILL TANK (FULL)</button>
               <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>
-              <button id="puRepairBtn" class="btn amber" type="button">REPAIR HULL</button>
+              <button id="puRepairBtn" class="btn amber" type="button" aria-label="Repair hull, subsystems, and O2 leaks while docked">REPAIR HULL &amp; SYS</button>
+              <button id="puRearmBtn" class="btn amber" type="button" aria-label="Rearm railgun, torpedo, countermeasure, and PDC magazines while docked">REARM AMMO</button>
             </div>
             <div class="pu-input-row" style="margin-bottom:10px;flex-wrap:wrap;">
               <label for="puDriveRefitSelect" style="font-size:11px;color:#8de4dd;font-weight:700;">DRYDOCK DRIVE REFIT:</label>
@@ -594,6 +595,13 @@
                   <option value="BOTH">PDC: BOTH</option>
                 </select>
                 <button id="puSalvageWreckBtn" class="btn green" type="button" aria-label="Recover cargo and alloy from nearest wreck within 120 m">SALVAGE WRECK [T]</button>
+                <button id="puCommissionBtn" class="btn amber" type="button" aria-label="Commission replacement hull at station after permanent ship loss" hidden>COMMISSION HULL (1500 Cr)</button>
+              </div>
+              <div class="pu-input-row" style="margin-top:6px;">
+                <label for="puBountySelect" class="visually-hidden">Station pirate bounty contract</label>
+                <select id="puBountySelect" class="pu-input mono" style="flex:1;min-width:160px;" aria-label="Station pirate bounty contract"></select>
+                <button id="puBountyAcceptBtn" class="btn green" type="button" aria-label="Accept selected pirate bounty contract">ACCEPT BOUNTY</button>
+                <button id="puBountyCancelBtn" class="btn danger" type="button" aria-label="Cancel active pirate bounty contract">CANCEL BOUNTY</button>
               </div>
             </div>
             <div id="puCommsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">

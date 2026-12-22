@@ -1088,28 +1088,69 @@ func build_flight_snapshot() -> Dictionary:
 	var cbt_v: Variant = bv.get("combat")
 	var cbt: Dictionary = cbt_v if cbt_v is Dictionary else {}
 	var pu_projs: Array = []
+	var pu_proj_kinds: Array = []
+	var pu_proj_dirs: Array = []
 	if bv.get("projectiles") is Array:
 		for pr_i in (bv.get("projectiles") as Array):
 			if pr_i is Dictionary:
-				var pd: Dictionary = (pr_i as Dictionary).duplicate()
-				pd["position_m"] = pd.get("rel_position_m", [0.0, 0.0, 0.0])
-				pd["velocity_mps"] = pd.get("rel_velocity_mps", [0.0, 0.0, 0.0])
-				pu_projs.push_back(pd)
-	var pu_salvos: Array = []
+				var pd: Dictionary = pr_i
+				var rp: Variant = pd.get("rel_position_m")
+				if rp is Array and (rp as Array).size() == 3:
+					pu_projs.push_back(rp)
+					pu_proj_kinds.push_back(str(pd.get("kind", "railgun")))
+					var dv: Variant = pd.get("dir_world")
+					pu_proj_dirs.push_back(dv if (dv is Array and (dv as Array).size() == 3) else [1.0, 0.0, 0.0])
+	if bv.get("pdc_tracers") is Array:
+		for tr_i in (bv.get("pdc_tracers") as Array):
+			if tr_i is Dictionary:
+				var td: Dictionary = tr_i
+				var trp: Variant = td.get("rel_position_m")
+				if trp is Array and (trp as Array).size() == 3:
+					pu_projs.push_back(trp)
+					pu_proj_kinds.push_back("pdc_tracer")
+					var tdv: Variant = td.get("dir_world")
+					pu_proj_dirs.push_back(tdv if (tdv is Array and (tdv as Array).size() == 3) else [1.0, 0.0, 0.0])
+	var pu_threats: Array = []
+	var pu_salvos_in: Array = []
+	var pu_sdirs_in: Array = []
+	var pu_salvos_out: Array = []
+	var pu_sdirs_out: Array = []
 	if bv.get("salvos") is Array:
 		for sl_i in (bv.get("salvos") as Array):
 			if sl_i is Dictionary:
-				var sd2: Dictionary = (sl_i as Dictionary).duplicate()
-				sd2["position_m"] = sd2.get("rel_position_m", [0.0, 0.0, 0.0])
-				sd2["velocity_mps"] = sd2.get("rel_velocity_mps", [0.0, 0.0, 0.0])
-				pu_salvos.push_back(sd2)
+				var sd2: Dictionary = sl_i
+				var srp: Variant = sd2.get("rel_position_m")
+				if not (srp is Array and (srp as Array).size() == 3):
+					continue
+				var sdv: Variant = sd2.get("dir_world")
+				var sdir_use: Array = sdv if (sdv is Array and (sdv as Array).size() == 3) else [1.0, 0.0, 0.0]
+				if bool(sd2.get("incoming", false)):
+					pu_threats.push_back({
+						"id": str(sd2.get("id", "")),
+						"kind": str(sd2.get("kind", "torpedo")),
+						"position_m": srp,
+						"velocity_mps": sd2.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+						"tti_s": sd2.get("tti_s"),
+					})
+					pu_salvos_in.push_back(srp)
+					pu_sdirs_in.push_back(sdir_use)
+				else:
+					pu_salvos_out.push_back(srp)
+					pu_sdirs_out.push_back(sdir_use)
+	var pu_salvos: Array = []
+	pu_salvos.append_array(pu_salvos_in)
+	pu_salvos.append_array(pu_salvos_out)
+	var pu_salvo_dirs: Array = []
+	pu_salvo_dirs.append_array(pu_sdirs_in)
+	pu_salvo_dirs.append_array(pu_sdirs_out)
 	var pu_cms: Array = []
 	if bv.get("countermeasures") is Array:
 		for cm_i in (bv.get("countermeasures") as Array):
 			if cm_i is Dictionary:
-				var cd: Dictionary = (cm_i as Dictionary).duplicate()
-				cd["position_m"] = cd.get("rel_position_m", [0.0, 0.0, 0.0])
-				pu_cms.push_back(cd)
+				var crp: Variant = (cm_i as Dictionary).get("rel_position_m")
+				if crp is Array and (crp as Array).size() == 3:
+					pu_cms.push_back(crp)
+	var pu_fx: Array = bv.get("combat_fx_events", []) if bv.get("combat_fx_events") is Array else []
 
 	var owners: Dictionary = latest_raw_state.get("seat_owners", {}) if latest_raw_state.get("seat_owners") is Dictionary else {}
 	var my_sess := session_id()
@@ -1239,8 +1280,13 @@ func build_flight_snapshot() -> Dictionary:
 		"subsystems": cbt.get("subsystems", {}),
 		"nearby_wrecks": near_wrecks if near_wrecks is Array else [],
 		"projectiles": pu_projs,
+		"projectile_kinds": pu_proj_kinds,
+		"projectile_dirs": pu_proj_dirs,
+		"threats": pu_threats,
 		"salvos": pu_salvos,
+		"salvo_dirs": pu_salvo_dirs,
 		"countermeasures": pu_cms,
+		"combat_fx_events": pu_fx,
 		"pu_frame_id": frame_id,
 		"pu_frame_revision": frame_rev,
 		"pu_fidelity": fid,
@@ -1546,13 +1592,60 @@ func plan_action(action: String) -> void:
 
 
 func request_service(service: String, amount_kg: float = 150.0) -> void:
-	var body := JSON.stringify({"service": service, "amount_kg": amount_kg})
+	var cmd_id := "godot-svc-%s-%d" % [service, Time.get_ticks_usec()]
+	var body := JSON.stringify({"service": service, "amount_kg": amount_kg, "command_id": cmd_id})
 	_enqueue_action(
 		"service_" + service,
 		"%s/api/v2/ships/%s/services" % [server_url, ship_id],
 		false,
 		HTTPClient.METHOD_POST,
 		body
+	)
+
+
+func accept_bounty(bounty_id: String) -> void:
+	var bid := bounty_id.strip_edges()
+	if bid.is_empty():
+		return
+	var cmd_id := "godot-bty-acc-%s-%d" % [bid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"ship_id": ship_id, "command_id": cmd_id})
+	_enqueue_action(
+		"bounty_accept",
+		"%s/api/v2/bounties/%s/accept" % [server_url, bid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Accepting bounty %s..." % _humanize_id(bid)
+	)
+
+
+func cancel_bounty(bounty_id: String) -> void:
+	var bid := bounty_id.strip_edges()
+	if bid.is_empty():
+		return
+	var cmd_id := "godot-bty-can-%s-%d" % [bid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"command_id": cmd_id})
+	_enqueue_action(
+		"bounty_cancel",
+		"%s/api/v2/bounties/%s/cancel" % [server_url, bid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Cancelling bounty %s..." % _humanize_id(bid)
+	)
+
+
+func commission_replacement(station_id: String = "") -> void:
+	var payload: Dictionary = {}
+	if not station_id.strip_edges().is_empty():
+		payload["station_id"] = station_id.strip_edges()
+	_enqueue_action(
+		"commission_replacement",
+		"%s/api/v2/ships/%s/commission-replacement" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Commissioning replacement hull..."
 	)
 
 
@@ -2190,6 +2283,22 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 					status_message.emit("Main propellant tank already full (%.0f / %.0f kg)." % [ship_f, ship_c], false)
 				else:
 					status_message.emit("Refueled +%.0f kg main propellant (Tank: %.0f / %.0f kg)." % [xfer_kg, ship_f, ship_c], false)
+			elif kind == "service_rearm_weapons":
+				if bool(data.get("already_armed", false)):
+					status_message.emit("Weapons magazines already at 100% capacity.", false)
+				else:
+					status_message.emit("Rearmed magazines (RAIL %d · TORP %d · CM %d · PDC %d)." % [
+						int(data.get("railgun_ammo", 0)), int(data.get("torpedo_ammo", 0)),
+						int(data.get("cm_ammo", 0)), int(data.get("pd_ammo", 0)),
+					], false)
+			elif kind == "service_repair_hull":
+				var sr: Array = data.get("subsystems_repaired", []) if data.get("subsystems_repaired") is Array else []
+				status_message.emit("Hull %.0f%% repaired%s." % [
+					float(data.get("hull_integrity", 1.0)) * 100.0,
+					(" · %d subsystems restored" % sr.size()) if not sr.is_empty() else "",
+				], false)
+			elif kind == "commission_replacement" and data.has("new_ship_id"):
+				status_message.emit("Commissioned replacement hull: %s" % str(data.get("new_ship_id", "")), false)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind == "contract_accept" or kind == "contract_cancel" or kind == "standing_enroll" or kind.begins_with("trade_") or kind.begins_with("service_"):

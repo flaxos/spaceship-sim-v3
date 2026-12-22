@@ -541,6 +541,9 @@ class PhysicalTradeEngine:
         self.salvage_recovered_minor: dict[str, int] = {cid: 0 for cid in self.commodity_specs}
         self.phantom_replenishments: int = 0
         self.command_cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+        self.registry: Any | None = None
+        self.bounties: dict[str, dict[str, Any]] = {}
+        self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
         self._event_seq: int = 0
         self._dirty_sql: bool = True
 
@@ -613,6 +616,7 @@ class PhysicalTradeEngine:
                 self.baseline_inventory_minor[cid] = self.baseline_inventory_minor.get(cid, 0) + qty_minor
 
         self.ensure_default_contracts(epoch_ns=0)
+        self.ensure_default_bounties(epoch_ns=0)
 
     def ensure_wallet(
         self,
@@ -3486,10 +3490,32 @@ class PhysicalTradeEngine:
 
         if service == "repair_hull":
             missing = max(0.0, 1.0 - node.engineering.hull_integrity)
+            rec_ship = self.registry.get(str(ship_id)) if self.registry is not None else None
+            actor_ship = getattr(rec_ship, "actor", None) if rec_ship is not None else None
+            sub_dmg_units = 0.0
+            damaged_subs: list[str] = []
+            if actor_ship is not None and hasattr(actor_ship, "subsystems") and hasattr(actor_ship.subsystems, "nodes"):
+                for sk, sn in actor_ship.subsystems.nodes.items():
+                    if float(getattr(sn, "health", 1.0)) < 0.999 or str(getattr(sn, "status", "NOMINAL")) != "NOMINAL":
+                        damaged_subs.append(str(sk))
+                        sub_dmg_units += max(0.5, (1.0 - float(getattr(sn, "health", 1.0))) * 3.0)
+            breach_units = 0.0
+            has_o2_leak = float(getattr(node.engineering, "o2_leak_kg_s", 0.0)) > 1e-9
+            if has_o2_leak:
+                breach_units += 1.5
+            if actor_ship is not None and hasattr(actor_ship, "compartments") and hasattr(actor_ship.compartments, "compartments"):
+                for comp in actor_ship.compartments.compartments.values():
+                    if float(getattr(comp, "breach_rate", 0.0)) > 1e-4 or float(getattr(comp, "fire_level", 0.0)) > 1e-4 or float(getattr(comp, "coolant_leak", 0.0)) > 1e-4:
+                        breach_units += 1.0
+            base_specs = starter_engineering_specs_for_drive(node.profile.profile_id)
+            pwr_degraded = float(node.engineering.reactor_power_w) < float(base_specs["reactor_power_w"]) * 0.98
+            rad_degraded = float(node.engineering.radiator_area_m2) < float(base_specs["radiator_area_m2"]) * 0.98
+            if pwr_degraded or rad_degraded:
+                sub_dmg_units = max(sub_dmg_units, 1.5)
             avail_m = self.available_stock_minor(sid, "repair_units")
-            needed_u = missing * 20.0
+            needed_u = missing * 20.0 + sub_dmg_units + breach_units
             used_u = min(avail_m / float(MINOR_PER_UNIT), needed_u)
-            if used_u <= 0.0 and missing > 0.0:
+            if used_u <= 0.0 and needed_u > 0.0:
                 return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "station_out_of_repair_parts", "station_id": sid})
             qty_m = min(avail_m, max(0, int(round(used_u * MINOR_PER_UNIT))))
             used_u = qty_m / float(MINOR_PER_UNIT)
@@ -3505,9 +3531,30 @@ class PhysicalTradeEngine:
             slot.quantity_minor = max(0, slot.quantity_minor - qty_m)
             if qty_m > 0:
                 self.service_consumed_minor["repair_units"] = self.service_consumed_minor.get("repair_units", 0) + qty_m
-            node.engineering.hull_integrity = min(1.0, node.engineering.hull_integrity + used_u / 20.0)
+            full_rep = needed_u <= 1e-6 or (used_u >= needed_u - 1e-4)
+            node.engineering.hull_integrity = 1.0 if full_rep else min(1.0, node.engineering.hull_integrity + used_u / 20.0)
+            o2_sealed = False
+            subs_repaired: list[str] = []
             if used_u > 0.0:
-                node.engineering.wear = max(0.0, node.engineering.wear - 0.1)
+                node.engineering.wear = 0.0 if full_rep else max(0.0, node.engineering.wear - 0.1)
+                if full_rep or has_o2_leak:
+                    node.engineering.o2_leak_kg_s = 0.0
+                    o2_sealed = has_o2_leak
+                if full_rep:
+                    node.engineering.reactor_power_w = max(float(node.engineering.reactor_power_w), float(base_specs["reactor_power_w"]))
+                    node.engineering.radiator_area_m2 = max(float(node.engineering.radiator_area_m2), float(base_specs["radiator_area_m2"]))
+                    if actor_ship is not None and hasattr(actor_ship, "subsystems") and hasattr(actor_ship.subsystems, "nodes"):
+                        for sk, sn in actor_ship.subsystems.nodes.items():
+                            if float(getattr(sn, "health", 1.0)) < 0.999 or str(getattr(sn, "status", "NOMINAL")) != "NOMINAL":
+                                sn.health = 1.0
+                                sn.status = "NOMINAL"
+                                subs_repaired.append(str(sk))
+                    if actor_ship is not None and hasattr(actor_ship, "compartments") and hasattr(actor_ship.compartments, "compartments"):
+                        for comp in actor_ship.compartments.compartments.values():
+                            comp.breach_rate = 0.0
+                            comp.fire_level = 0.0
+                            comp.coolant_leak = 0.0
+                            comp.pressure_kpa = max(float(comp.pressure_kpa), 101.3)
             self._record_commodity_move(
                 movement_id=f"svc_{uuid.uuid4().hex[:10]}",
                 commodity_id="repair_units",
@@ -3526,7 +3573,111 @@ class PhysicalTradeEngine:
                 "cost_minor": cost_minor,
                 "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
                 "hull_integrity": round(node.engineering.hull_integrity, 4),
+                "o2_leak_sealed": bool(o2_sealed),
+                "subsystems_repaired": subs_repaired,
                 "station_repair_units": round(slot.quantity_minor / float(MINOR_PER_UNIT), 4),
+            }
+            self._dirty_sql = True
+            if self.on_service_applied:
+                self.on_service_applied(ship_id)
+            elif self.on_trade_mutated:
+                self.on_trade_mutated(ship_id, True)
+            return self._store_command_result(principal_id, cid_k, dig, res)
+
+        if service == "rearm_weapons":
+            rec_ship = self.registry.get(str(ship_id)) if self.registry is not None else None
+            actor_ship = getattr(rec_ship, "actor", None) if rec_ship is not None else None
+            if actor_ship is None or not hasattr(actor_ship, "systems"):
+                return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "ship_systems_unavailable"})
+            sys_o = actor_ship.systems
+            miss_rail = max(0, int(sys_o.railgun_ammo_cap) - int(sys_o.railgun_ammo))
+            miss_torp = max(0, int(sys_o.torpedo_ammo_cap) - int(sys_o.torpedo_ammo))
+            miss_ord = max(0, int(sys_o.ordnance_ammo_cap) - int(sys_o.ordnance_ammo))
+            miss_cm = max(0, int(sys_o.cm_ammo_cap) - int(sys_o.cm_ammo))
+            miss_pd = max(0, int(sys_o.pd_ammo_cap) - int(sys_o.pd_ammo))
+            total_miss = miss_rail + miss_torp + miss_ord + miss_cm + miss_pd
+            if total_miss <= 0:
+                sys_o.pd_capacitor_mj = float(sys_o.pd_capacitor_max_mj)
+                res = {
+                    "ok": True,
+                    "service": "rearm_weapons",
+                    "station_id": sid,
+                    "ship_id": ship_id,
+                    "already_armed": True,
+                    "cost_minor": 0,
+                    "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+                    "railgun_ammo": int(sys_o.railgun_ammo),
+                    "torpedo_ammo": int(sys_o.torpedo_ammo),
+                    "cm_ammo": int(sys_o.cm_ammo),
+                    "pd_ammo": int(sys_o.pd_ammo),
+                }
+                return self._store_command_result(principal_id, cid_k, dig, res)
+            req_kg = max(0.5, miss_rail * 2.5 + miss_torp * 18.0 + miss_ord * 8.0 + miss_cm * 1.0 + miss_pd * 0.4)
+            comm_used = "machine_parts_kg"
+            avail_m = self.available_stock_minor(sid, "machine_parts_kg")
+            req_m = int(round(req_kg * MINOR_PER_UNIT))
+            if avail_m < req_m:
+                # Outposts without machine_parts_kg fall back to finite repair_units (2 kg eq per unit)
+                avail_ru = self.available_stock_minor(sid, "repair_units")
+                ru_req_m = max(500, int(round((req_kg * 0.15) * MINOR_PER_UNIT)))
+                if avail_ru >= ru_req_m:
+                    comm_used = "repair_units"
+                    avail_m = avail_ru
+                    req_m = ru_req_m
+                else:
+                    return self._store_command_result(principal_id, cid_k, dig, {
+                        "ok": False,
+                        "reason": "station_out_of_ordnance_parts",
+                        "station_id": sid,
+                        "required_kg": round(req_kg, 2),
+                    })
+            price = self.unit_price_minor(sid, comm_used)
+            cost_minor = max(500, (req_m * price) // MINOR_PER_UNIT)
+            if int(self.wallets[payer_wid]["balance_minor"]) < cost_minor:
+                return self._store_command_result(principal_id, cid_k, dig, {
+                    "ok": False,
+                    "reason": "insufficient_funds",
+                    "required_minor": cost_minor,
+                    "balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+                })
+            sref = f"svc:{self.universe_id}:{sid}:{ship_id}:{self._next_seq()}:{uuid.uuid4().hex[:6]}"
+            self._transfer_money(debit_wallet_id=payer_wid, credit_wallet_id=st_wid, amount_minor=cost_minor, settlement_ref=sref, reason="rearm_weapons", epoch_ns=now_ns)
+            slot = self.inventory[(sid, comm_used)]
+            slot.quantity_minor = max(0, slot.quantity_minor - req_m)
+            self.service_consumed_minor[comm_used] = self.service_consumed_minor.get(comm_used, 0) + req_m
+            self._record_commodity_move(
+                movement_id=f"svc_{uuid.uuid4().hex[:10]}",
+                commodity_id=comm_used,
+                source_entity_id=sid,
+                dest_entity_id=str(ship_id),
+                quantity_minor=req_m,
+                reason="rearm_weapons",
+                epoch_ns=now_ns,
+            )
+            sys_o.railgun_ammo = int(sys_o.railgun_ammo_cap)
+            sys_o.torpedo_ammo = int(sys_o.torpedo_ammo_cap)
+            sys_o.ordnance_ammo = int(sys_o.ordnance_ammo_cap)
+            sys_o.cm_ammo = int(sys_o.cm_ammo_cap)
+            sys_o.pd_ammo = int(sys_o.pd_ammo_cap)
+            sys_o.pd_capacitor_mj = float(sys_o.pd_capacitor_max_mj)
+            res = {
+                "ok": True,
+                "service": "rearm_weapons",
+                "station_id": sid,
+                "ship_id": ship_id,
+                "already_armed": False,
+                "commodity_consumed": comm_used,
+                "consumed_units": round(req_m / float(MINOR_PER_UNIT), 3),
+                "rearmed": {
+                    "railgun": miss_rail, "torpedo": miss_torp, "ordnance": miss_ord,
+                    "countermeasure": miss_cm, "pdc": miss_pd,
+                },
+                "railgun_ammo": int(sys_o.railgun_ammo),
+                "torpedo_ammo": int(sys_o.torpedo_ammo),
+                "cm_ammo": int(sys_o.cm_ammo),
+                "pd_ammo": int(sys_o.pd_ammo),
+                "cost_minor": cost_minor,
+                "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
             }
             self._dirty_sql = True
             if self.on_service_applied:
@@ -3615,6 +3766,301 @@ class PhysicalTradeEngine:
             return self._store_command_result(principal_id, cid_k, dig, res)
 
         return {"ok": False, "reason": f"unsupported_service:{service}"}
+
+    # ── PU-22 Conserved Pirate Bounty Contracts & Replacement Hull Commissioning ──
+
+    def ensure_default_bounties(self, *, epoch_ns: int = 0) -> None:
+        """Seed station-escrowed Syndicate pirate intercept bounties on key public hubs (PU-22)."""
+        seeds = [
+            ("bty_ceres_syndicate_01", "ceres_low_depot", "Syndicate Raider Intercept · Ceres Patrol", "corvette_escort", 320_000, 18.0),
+            ("bty_earth_corsair_01", "earth_leo_gateway", "Belt Corsair Patrol Sweep · Earth-Luna Lane", "corvette_escort", 450_000, 22.0),
+            ("bty_mars_ambush_01", "mars_ares_hub", "Unidentified Gunship · Mars High Approach", "morrigan_patrol", 420_000, 20.0),
+            ("bty_saturn_raider_01", "titan_industrial_hub", "Outer Rim Ice Raider · Titan Ring", "corvette_escort", 520_000, 22.0),
+        ]
+        for bid, st_id, title, hull_id, reward_m, dist_km in seeds:
+            if bid in self.bounties or st_id not in self.catalogue.stations:
+                continue
+            st = self.catalogue.stations[st_id]
+            if not st.public_visible:
+                continue
+            self.bounties[bid] = {
+                "bounty_id": bid,
+                "title": title,
+                "station_id": st_id,
+                "station_name": st.name,
+                "primary_body_id": st.parent_body_id,
+                "target_hull_id": hull_id,
+                "target_faction": "pallas_syndicate",
+                "patrol_radius_km": float(dist_km),
+                "reward_minor": int(reward_m),
+                "reward_cr": round(reward_m / float(CURRENCY_MINOR_PER_CR), 2),
+                "issuer_wallet_id": f"wallet_station_{st_id}",
+                "status": "OFFERED",
+                "assigned_ship_id": None,
+                "assigned_account_id": None,
+                "target_ship_id": None,
+                "receipt_id": None,
+                "created_ns": int(epoch_ns),
+                "settled_ns": None,
+            }
+
+    def list_bounties(self, *, ship_id: str | None = None, account_id: str | None = None) -> list[dict[str, Any]]:
+        """Return FoW-safe bounty listings (never leaking dark target coordinates)."""
+        out: list[dict[str, Any]] = []
+        for _, b in sorted(self.bounties.items()):
+            st = self.catalogue.stations.get(str(b.get("station_id", "")))
+            if st is not None and not st.public_visible:
+                continue
+            item = {
+                "bounty_id": b["bounty_id"],
+                "title": b["title"],
+                "station_id": b["station_id"],
+                "station_name": b.get("station_name") or (st.name if st else b["station_id"]),
+                "primary_body_id": b["primary_body_id"],
+                "target_hull_id": b["target_hull_id"],
+                "target_faction": b["target_faction"],
+                "patrol_radius_km": b["patrol_radius_km"],
+                "reward_minor": int(b["reward_minor"]),
+                "reward_cr": round(int(b["reward_minor"]) / float(CURRENCY_MINOR_PER_CR), 2),
+                "status": b["status"],
+                "assigned_ship_id": b.get("assigned_ship_id"),
+                "assigned_account_id": b.get("assigned_account_id"),
+                "target_ship_id": b.get("target_ship_id") if b["status"] in ("ACTIVE", "SETTLED") else None,
+                "receipt_id": b.get("receipt_id"),
+                "owned_by_ship": bool(ship_id and b.get("assigned_ship_id") == ship_id),
+                "owned_by_account": bool(account_id and b.get("assigned_account_id") == account_id),
+            }
+            out.append(item)
+        return out
+
+    def accept_bounty(
+        self,
+        *,
+        bounty_id: str,
+        ship_id: str,
+        principal_id: str,
+        epoch_ns: int = 0,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        cid_k, dig, replay = self._check_idempotent_command(
+            principal_id, command_id, {"op": "accept_bounty", "bounty_id": bounty_id, "ship_id": ship_id},
+        )
+        if replay is not None:
+            return replay
+        b = self.bounties.get(str(bounty_id))
+        if b is None:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "unknown_bounty"})
+        if b["status"] != "OFFERED":
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": f"bounty_not_offered:{b['status']}"})
+        node = self.scheduler.nodes.get(str(ship_id))
+        if node is None or node.fidelity == "DESTROYED":
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "invalid_ship"})
+        issuer_wid = str(b["issuer_wallet_id"])
+        self.ensure_wallet(issuer_wid)
+        reward_m = int(b["reward_minor"])
+        if int(self.wallets[issuer_wid]["balance_minor"]) < reward_m:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "issuer_insufficient_funds"})
+        esc_ref = f"bounty_escrow:{self.universe_id}:{bounty_id}:{self._next_seq()}"
+        ok_t, err_t = self._transfer_money(
+            debit_wallet_id=issuer_wid,
+            credit_wallet_id="wallet_escrow",
+            amount_minor=reward_m,
+            settlement_ref=esc_ref,
+            reason=f"bounty_escrow_lock:{bounty_id}",
+            epoch_ns=int(epoch_ns),
+        )
+        if not ok_t:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": err_t or "escrow_failed"})
+        self.escrows[str(bounty_id)] = EscrowHold(
+            contract_id=str(bounty_id),
+            holder_wallet_id="wallet_escrow",
+            issuer_wallet_id=issuer_wid,
+            amount_minor=reward_m,
+        )
+        b["status"] = "ACTIVE"
+        b["assigned_ship_id"] = str(ship_id)
+        b["assigned_account_id"] = str(principal_id)
+        if self.on_bounty_accepted is not None:
+            sp = self.on_bounty_accepted(b)
+            if sp and sp.get("target_ship_id"):
+                b["target_ship_id"] = str(sp["target_ship_id"])
+        self._dirty_sql = True
+        if self.on_trade_mutated:
+            self.on_trade_mutated(ship_id, True)
+        return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "bounty": dict(b)})
+
+    def cancel_bounty(
+        self,
+        *,
+        bounty_id: str,
+        principal_id: str,
+        epoch_ns: int = 0,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        cid_k, dig, replay = self._check_idempotent_command(
+            principal_id, command_id, {"op": "cancel_bounty", "bounty_id": bounty_id},
+        )
+        if replay is not None:
+            return replay
+        b = self.bounties.get(str(bounty_id))
+        if b is None:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "unknown_bounty"})
+        if b["status"] != "ACTIVE":
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": f"cannot_cancel:{b['status']}"})
+        if b.get("assigned_account_id") and b["assigned_account_id"] != str(principal_id):
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "bounty_owned_by_other_account"})
+        esc = self.escrows.get(str(bounty_id))
+        if esc is not None and esc.status == "LOCKED":
+            rem = max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor)
+            if rem > 0:
+                ref = f"bounty_refund:{self.universe_id}:{bounty_id}"
+                ok_r, _ = self._transfer_money(
+                    debit_wallet_id=esc.holder_wallet_id,
+                    credit_wallet_id=esc.issuer_wallet_id,
+                    amount_minor=rem,
+                    settlement_ref=ref,
+                    reason=f"bounty_escrow_refund:{bounty_id}",
+                    epoch_ns=int(epoch_ns),
+                )
+                if ok_r:
+                    esc.refunded_minor += rem
+            esc.status = "REFUNDED"
+        b["status"] = "CANCELLED"
+        self._dirty_sql = True
+        if self.on_trade_mutated:
+            self.on_trade_mutated(b.get("assigned_ship_id"), True)
+        return self._store_command_result(principal_id, cid_k, dig, {"ok": True, "bounty": dict(b)})
+
+    def settle_bounty_on_kill(self, target_ship_id: str, epoch_ns: int) -> list[dict[str, Any]]:
+        """Release escrowed bounty reward exactly once when the target pirate ship is verified DESTROYED."""
+        settled_events: list[dict[str, Any]] = []
+        for bid, b in self.bounties.items():
+            if b.get("status") != "ACTIVE" or b.get("target_ship_id") != str(target_ship_id):
+                continue
+            esc = self.escrows.get(bid)
+            acct_id = str(b.get("assigned_account_id") or "acc_captain")
+            payee_wid = self.account_wallet_id(acct_id)
+            self.ensure_wallet(payee_wid, owner_account_id=acct_id)
+            reward_m = int(b["reward_minor"])
+            sref = f"bounty_payout:{self.universe_id}:{bid}:{target_ship_id}"
+            paid_m = 0
+            if esc is not None and esc.status == "LOCKED":
+                rem = max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor)
+                pay_amt = min(rem, reward_m)
+                if pay_amt > 0:
+                    ok_p, _ = self._transfer_money(
+                        debit_wallet_id=esc.holder_wallet_id,
+                        credit_wallet_id=payee_wid,
+                        amount_minor=pay_amt,
+                        settlement_ref=sref,
+                        reason=f"bounty_settled:{bid}",
+                        epoch_ns=int(epoch_ns),
+                    )
+                    if ok_p:
+                        esc.released_minor += pay_amt
+                        paid_m = pay_amt
+                esc.status = "SETTLED"
+            rcpt_id = f"brcpt_{bid}_{self._next_seq()}"
+            receipt = {
+                "receipt_id": rcpt_id,
+                "settlement_ref": sref,
+                "kind": "BOUNTY_KILL",
+                "bounty_id": bid,
+                "target_ship_id": str(target_ship_id),
+                "ship_id": b.get("assigned_ship_id"),
+                "account_id": acct_id,
+                "payout_minor": int(paid_m),
+                "payout_cr": round(paid_m / float(CURRENCY_MINOR_PER_CR), 2),
+                "epoch_ns": int(epoch_ns),
+            }
+            self.custody_receipts[sref] = receipt
+            b["status"] = "SETTLED"
+            b["receipt_id"] = rcpt_id
+            b["settled_ns"] = int(epoch_ns)
+            self._dirty_sql = True
+            settled_events.append({
+                "kind": "pu_bounty_settled",
+                "bounty_id": bid,
+                "target_ship_id": str(target_ship_id),
+                "ship_id": b.get("assigned_ship_id"),
+                "account_id": acct_id,
+                "payout_minor": int(paid_m),
+                "receipt_id": rcpt_id,
+            })
+        return settled_events
+
+    def charge_replacement_commission(
+        self,
+        *,
+        destroyed_ship_id: str,
+        station_id: str,
+        principal_id: str,
+        epoch_ns: int,
+        cost_minor: int = 150_000,
+        parts_kg: float = 40.0,
+        repair_units: float = 10.0,
+    ) -> dict[str, Any]:
+        """Atomically charge conserved credits & finite station build materials to commission a new hull (PU-22)."""
+        sid = str(station_id)
+        if sid not in self.catalogue.stations:
+            return {"ok": False, "reason": "unknown_station"}
+        payer_wid = self.account_wallet_id(principal_id)
+        self.ensure_wallet(payer_wid, owner_account_id=principal_id)
+        st_wid = f"wallet_station_{sid}"
+        self.ensure_wallet(st_wid, owner_entity_id=sid)
+        if int(self.wallets[payer_wid]["balance_minor"]) < int(cost_minor):
+            return {
+                "ok": False,
+                "reason": "insufficient_funds",
+                "required_minor": int(cost_minor),
+                "balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+            }
+        parts_m = int(round(float(parts_kg) * MINOR_PER_UNIT))
+        ru_m = int(round(float(repair_units) * MINOR_PER_UNIT))
+        avail_parts = self.available_stock_minor(sid, "machine_parts_kg")
+        avail_ru = self.available_stock_minor(sid, "repair_units")
+        if avail_parts < parts_m or avail_ru < ru_m:
+            return {
+                "ok": False,
+                "reason": "station_insufficient_build_materials",
+                "station_id": sid,
+                "required_machine_parts_kg": float(parts_kg),
+                "available_machine_parts_kg": round(avail_parts / float(MINOR_PER_UNIT), 2),
+                "required_repair_units": float(repair_units),
+                "available_repair_units": round(avail_ru / float(MINOR_PER_UNIT), 2),
+            }
+        sref = f"commission:{self.universe_id}:{sid}:{destroyed_ship_id}:{self._next_seq()}:{uuid.uuid4().hex[:6]}"
+        ok_m, err_m = self._transfer_money(
+            debit_wallet_id=payer_wid,
+            credit_wallet_id=st_wid,
+            amount_minor=int(cost_minor),
+            settlement_ref=sref,
+            reason=f"commission_replacement:{destroyed_ship_id}",
+            epoch_ns=int(epoch_ns),
+        )
+        if not ok_m:
+            return {"ok": False, "reason": err_m or "payment_failed"}
+        for cid, qm in (("machine_parts_kg", parts_m), ("repair_units", ru_m)):
+            slot = self.inventory[(sid, cid)]
+            slot.quantity_minor = max(0, slot.quantity_minor - qm)
+            self.service_consumed_minor[cid] = self.service_consumed_minor.get(cid, 0) + qm
+            self._record_commodity_move(
+                movement_id=f"comm_{uuid.uuid4().hex[:10]}",
+                commodity_id=cid,
+                source_entity_id=sid,
+                dest_entity_id=str(destroyed_ship_id),
+                quantity_minor=qm,
+                reason="commission_replacement",
+                epoch_ns=int(epoch_ns),
+            )
+        self._dirty_sql = True
+        return {
+            "ok": True,
+            "cost_minor": int(cost_minor),
+            "machine_parts_consumed_kg": float(parts_kg),
+            "repair_units_consumed": float(repair_units),
+            "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+        }
 
     @property
     def stocks(self) -> dict[str, dict[str, float]]:
@@ -4021,6 +4467,9 @@ class PhysicalTradeEngine:
             "standing_series": [
                 s.to_dict() for _, s in sorted(self.standing_series.items())
             ],
+            "bounties": [
+                dict(b) for _, b in sorted(self.bounties.items())
+            ],
             "custody_receipts": {
                 k: dict(v) for k, v in sorted(self.custody_receipts.items())
             },
@@ -4140,6 +4589,13 @@ class PhysicalTradeEngine:
         }
         if not self.standing_series:
             self.ensure_default_standing_contracts()
+        self.bounties = {
+            str(b["bounty_id"]): dict(b)
+            for b in saved.get("bounties", ())
+            if isinstance(b, dict) and b.get("bounty_id")
+        }
+        if not self.bounties:
+            self.ensure_default_bounties()
         self.custody_receipts = {
             str(k): dict(v) for k, v in (saved.get("custody_receipts") or {}).items()
             if isinstance(v, dict)
