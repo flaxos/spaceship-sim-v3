@@ -372,7 +372,12 @@ class CeresPersistentWorld:
         self.runtime.on_c2_response = self._on_c2_response
         self.runtime.on_c2_cancel = self._on_c2_cancel
         self.runtime.on_tether_action = self._on_tether_action
+        self.runtime.on_hail_reply = self._on_hail_reply
+        self.runtime.on_black_box_decode = self._on_black_box_decode
         self.runtime._combat_engine = self.combat
+        self.runtime._comms_service = self.comms
+        self.runtime._comms_reply_fn = self.reply_ship_hail
+        self.runtime._comms_blackbox_decode_fn = self.decode_ship_black_box
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.runtime._drydock_get_fn = self.get_ship_drydock
         self.runtime._drydock_refit_fn = self.refit_ship_loadout
@@ -384,6 +389,8 @@ class CeresPersistentWorld:
         self.combat.runtime = self.runtime
         self.combat.on_ship_destroyed = self._on_ship_destroyed
         self.combat.on_combat_hot = self._on_combat_hot
+        self.combat.on_hostile_proximity = self._on_hostile_proximity
+        self.combat.on_wreck_delivered = self._on_wreck_delivered_blackbox
         self.trade.registry = self.runtime.registry
         self.trade.on_bounty_accepted = self._on_bounty_accepted
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
@@ -993,6 +1000,21 @@ class CeresPersistentWorld:
         if not res.get("ok"):
             return res
         w_rec.revision += 1
+        # PU-31: Idempotently recover the wreck's flight-recorder black box on salvage!
+        src_sid = str(w_rec.manifest.get("source_ship_id") or w_rec.entity_id)
+        src_hull = str(w_rec.manifest.get("hull_id") or "vessel")
+        loss_rsn = str(w_rec.manifest.get("loss_reason") or "hull_loss")
+        bb = self.comms.record_black_box(
+            wreck_id=w_rec.entity_id,
+            title=f"Flight Recorder · {src_sid}",
+            summary=f"Recovered via field salvage ({src_hull}; cause: {loss_rsn}; {float(res.get('recovered_kg', 0.0)):.0f} kg recovered).",
+            method="salvage",
+            faction_id=str(w_rec.faction or "ceres_combine"),
+            ship_id=ship_id,
+            account_id=principal_id,
+            epoch_ns=now_ns,
+        )
+        res["black_box"] = bb.to_dict()
         self.sync_ship_actors_from_nodes(ship_ids={ship_id})
         ev = self.runtime._record_event(
             kind="pu_wreck_salvaged",
@@ -1325,6 +1347,139 @@ class CeresPersistentWorld:
         }
         return self.trade._store_command_result(str(principal_id), cid_k, dig, out)
 
+    def _on_hostile_proximity(self, raider_id: str, player_ship_id: str, now_ns: int) -> None:
+        """Trigger one wideband pirate toll hail when a hostile raider closes within engagement range (PU-31)."""
+        if hasattr(self.comms, "trigger_pirate_toll_if_needed"):
+            self.comms.trigger_pirate_toll_if_needed(raider_id, player_ship_id, int(now_ns))
+
+    def _on_wreck_delivered_blackbox(
+        self,
+        ship_id: str,
+        wreck_id: str,
+        principal_id: str,
+        dres: dict[str, Any],
+        now_ns: int,
+    ) -> None:
+        """Record a wreck's flight-recorder black box upon Grapple-to-Berth custody delivery (PU-31)."""
+        w_rec = self.runtime.registry.get(wreck_id)
+        src_sid = str(w_rec.manifest.get("source_ship_id") if w_rec is not None else wreck_id)
+        src_hull = str(w_rec.manifest.get("hull_id") if w_rec is not None else "vessel")
+        st_id = str(dres.get("station_id") or "station")
+        self.comms.record_black_box(
+            wreck_id=wreck_id,
+            title=f"Flight Recorder · {src_sid}",
+            summary=f"Recovered via grapple-to-berth custody at {st_id} ({src_hull}; {float(dres.get('delivered_kg', 0.0)):.0f} kg reclaimed).",
+            method="tow_custody",
+            faction_id=str(w_rec.faction if w_rec is not None else "ceres_combine"),
+            ship_id=ship_id,
+            account_id=principal_id,
+            epoch_ns=int(now_ns),
+        )
+
+    def reply_ship_hail(
+        self,
+        ship_id: str,
+        *,
+        hail_id: str | None = None,
+        choice_id: str,
+        principal_id: str,
+        session: str = "http",
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative PU-31 interactive hail reply entry point."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.comms.reply_to_hail(
+            ship_id=str(ship_id),
+            hail_id=hail_id,
+            choice_id=str(choice_id),
+            principal_id=str(principal_id),
+            session=str(session),
+            now_ns=now_ns,
+            trade=self.trade,
+            combat=self.combat,
+            runtime=self.runtime,
+            command_id=command_id,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_hail_replied",
+                priority=15,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "hail_id": res.get("hail_id"),
+                    "choice_id": res.get("choice_id"),
+                    "iff_matched": res.get("iff_matched"),
+                    "stand_down_applied": res.get("stand_down_applied"),
+                    "toll_paid_cr": res.get("toll_paid_cr", 0.0),
+                    "standing_faction": res.get("standing_faction"),
+                    "standing_delta": res.get("standing_delta", 0),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+        return res
+
+    def decode_ship_black_box(
+        self,
+        ship_id: str,
+        *,
+        box_id: str,
+        principal_id: str,
+    ) -> dict[str, Any]:
+        """Authoritative PU-31 docked black-box flight-recorder decoding for faction standing."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.comms.decode_black_box(
+            ship_id=str(ship_id),
+            box_id=str(box_id),
+            principal_id=str(principal_id),
+            now_ns=now_ns,
+            trade=self.trade,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_black_box_decoded",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "box_id": res.get("box_id"),
+                    "station_id": res.get("station_id"),
+                    "faction_id": res.get("faction_id"),
+                    "standing_delta": res.get("standing_delta", 0),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+        return res
+
+    def _on_hail_reply(
+        self,
+        ship_id: str,
+        hail_id: str | None,
+        choice_id: str,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.reply_ship_hail(
+            ship_id,
+            hail_id=hail_id,
+            choice_id=choice_id,
+            principal_id=principal_id,
+            session=session,
+        )
+
+    def _on_black_box_decode(
+        self,
+        ship_id: str,
+        box_id: str,
+        principal_id: str,
+        _session: str,
+    ) -> dict[str, Any]:
+        return self.decode_ship_black_box(
+            ship_id,
+            box_id=box_id,
+            principal_id=principal_id,
+        )
+
     def _on_ship_destroyed(
         self,
         ship_id: str,
@@ -1353,6 +1508,8 @@ class CeresPersistentWorld:
                     entity_id=be.get("ship_id") or ship_id,
                     payload=be,
                 )
+        if hasattr(self, "comms") and hasattr(self.comms, "cancel_hails_from_source"):
+            self.comms.cancel_hails_from_source(ship_id, epoch_ns, reason=reason)
         if hasattr(self, "logistics") and hasattr(self.logistics, "on_ship_destroyed"):
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
         self.sync_ship_actors_from_nodes()

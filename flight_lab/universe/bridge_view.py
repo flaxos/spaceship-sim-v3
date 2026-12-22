@@ -227,6 +227,7 @@ def build_bridge_view(
     active_plan: Any | None = None,
     combat: Any | None = None,
     trade: Any | None = None,
+    comms: Any | None = None,
 ) -> dict[str, Any] | None:
     """Build a compact, server-subtracted LOCAL:<ship_id> 3D bridge projection.
 
@@ -967,4 +968,10 @@ def build_bridge_view(
                 out_bv["c2_pending_for_me"] = pc2["c2_pending_for_me"]
             if pc2.get("datalink_allies"):
                 out_bv["datalink_allies"] = pc2["datalink_allies"]
+    comms_svc = comms if comms is not None else getattr(runtime, "_comms_service", None)
+    if comms_svc is not None and hasattr(comms_svc, "comms_deck_for_ship"):
+        deck = comms_svc.comms_deck_for_ship(ship_id, now_ns=int(now_ns), account_id=account_id, trade=trade)
+        has_standing = any(int(v) > 0 for v in (deck.get("reputation") or {}).values())
+        if deck.get("active_hail") or deck.get("comms_history") or deck.get("black_boxes") or has_standing:
+            out_bv["comms_deck"] = deck
     return out_bv

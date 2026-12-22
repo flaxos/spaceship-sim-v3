@@ -200,6 +200,8 @@ class PersistentCombatEngine:
         self.runtime = runtime
         self.on_ship_destroyed = on_ship_destroyed
         self.on_combat_hot = on_combat_hot
+        self.on_hostile_proximity: Callable[[str, str, int], None] | None = None
+        self.on_wreck_delivered: Callable[[str, str, str, dict[str, Any], int], None] | None = None
 
         self.proj_seq: int = 0
         self.salvo_seq: int = 0
@@ -231,6 +233,7 @@ class PersistentCombatEngine:
         self.c2_seq: int = 0
         self.c2_orders: list[dict[str, Any]] = []
         self.tethers: dict[str, dict[str, Any]] = {}
+        self.truce_pairs: set[tuple[str, str]] = set()
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -288,8 +291,22 @@ class PersistentCombatEngine:
             return True
         return False
 
+    def add_truce_pair(self, ship_a: str, ship_b: str) -> None:
+        """Record a diplomatic stand-down truce between two ships (PU-31); broken if either opens fire."""
+        a, b = str(ship_a or ""), str(ship_b or "")
+        if a and b and a != b:
+            self.truce_pairs.add((a, b) if a < b else (b, a))
+
+    def break_truce_pair(self, ship_a: str, ship_b: str) -> None:
+        a, b = str(ship_a or ""), str(ship_b or "")
+        if a and b and a != b:
+            self.truce_pairs.discard((a, b) if a < b else (b, a))
+
     def is_hostile_pair(self, ship_a: str, ship_b: str) -> bool:
         if ship_a == ship_b:
+            return False
+        key = (ship_a, ship_b) if ship_a < ship_b else (ship_b, ship_a)
+        if key in self.truce_pairs:
             return False
         na = self.scheduler.nodes.get(ship_a)
         nb = self.scheduler.nodes.get(ship_b)
@@ -564,6 +581,8 @@ class PersistentCombatEngine:
             "active": True,
         }
         self.projectiles.append(proj)
+        if sel_tid:
+            self.break_truce_pair(ship_id, sel_tid)
         self._mark_weapons_hot(ship_id, now_ns, reason="railgun_fired")
         self._emit_fx(ship_id, "railgun_fired", now_ns)
         ev = self.runtime._record_event(
@@ -689,6 +708,8 @@ class PersistentCombatEngine:
             "active": True,
         }
         self.salvos.append(salvo)
+        if sel_tid:
+            self.break_truce_pair(ship_id, sel_tid)
         self._mark_weapons_hot(ship_id, now_ns, reason=f"{fam}_launched")
         self._emit_fx(ship_id, "salvo_launched", now_ns)
         if sel_tid:
@@ -2897,6 +2918,8 @@ class PersistentCombatEngine:
                     return dres
                 self.tethers.pop(str(ship_id), None)
                 self._emit_fx(ship_id, "cargo_received", now_ns)
+                if self.on_wreck_delivered is not None:
+                    self.on_wreck_delivered(str(ship_id), str(tid), str(principal_id), dict(dres), int(now_ns))
                 ev = self.runtime._record_event(
                     kind="pu_tether_wreck_delivered",
                     priority=15,
@@ -3932,6 +3955,10 @@ class PersistentCombatEngine:
                 best_tid = cand_id
             if best_tid is None:
                 continue
+            if self.on_hostile_proximity is not None:
+                cand_rec = self.runtime.registry.get(best_tid)
+                if cand_rec is not None and not bool(getattr(cand_rec, "is_npc", False)):
+                    self.on_hostile_proximity(str(sid), str(best_tid), int(now_ns))
             tgt_n = self.scheduler.nodes[best_tid]
             actor = rec.actor
             # Slew nose toward ballistic lead smoothly within realistic angular rate (0.85 rad/s)
@@ -4361,6 +4388,7 @@ class PersistentCombatEngine:
             "c2_seq": int(self.c2_seq),
             "c2_orders": deepcopy(self.c2_orders[-MAX_PU_C2_ORDERS:]),
             "tethers": {str(sid_t): deepcopy(td) for sid_t, td in self.tethers.items() if td.get("state") in ("ATTACHED", "SNAPPED")},
+            "truce_pairs": [list(p) for p in sorted(self.truce_pairs)],
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -4455,3 +4483,9 @@ class PersistentCombatEngine:
             for sid_t, td in raw_teth.items():
                 if isinstance(td, dict) and td.get("state") in ("ATTACHED", "SNAPPED"):
                     self.tethers[str(sid_t)] = dict(td)
+        self.truce_pairs = set()
+        for pair in saved.get("truce_pairs") or ():
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                a, b = str(pair[0]), str(pair[1])
+                if a and b and a != b:
+                    self.truce_pairs.add((a, b) if a < b else (b, a))

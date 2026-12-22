@@ -721,6 +721,36 @@ class PersistentLiveDirector:
 
         respect_lt = bool(data.get("respect_light_delay", False))
         delivered_msgs: list[dict[str, Any]] = []
+        created_hails: list[dict[str, Any]] = []
+        structured_choices: list[dict[str, Any]] = []
+        for idx, c in enumerate(choices_raw[:4]):
+            if isinstance(c, dict):
+                lbl = str(c.get("label") or "").strip()
+                if not lbl:
+                    continue
+                structured_choices.append({
+                    "id": _safe_slug(str(c.get("id") or f"choice_{idx + 1}"), f"choice_{idx + 1}"),
+                    "label": lbl,
+                    "require_iff": str(c.get("require_iff") or "").strip().upper() or None,
+                    "toll_minor": int(c.get("toll_minor", 0) or 0),
+                    "standing_delta": int(c.get("standing_delta", 0) or 0),
+                    "fail_standing_delta": int(c.get("fail_standing_delta", 0) or 0),
+                    "faction_id": str(c.get("faction_id") or data.get("faction_id") or "").strip().lower() or None,
+                    "stand_down_source": bool(c.get("stand_down_source", False)),
+                    "outcome_text": str(c.get("outcome_text") or "").strip(),
+                    "fail_text": str(c.get("fail_text") or "").strip(),
+                })
+            elif str(c).strip():
+                structured_choices.append({
+                    "id": f"choice_{idx + 1}",
+                    "label": str(c).strip(),
+                })
+        timeout_s = float(data.get("timeout_s", 180.0) or 180.0)
+        enc_kind = str(data.get("encounter_kind") or "DIRECTOR_CUSTOM").strip().upper()
+        faction_id = str(data.get("faction_id") or "ceres_combine").strip().lower()
+        source_eid = str(data.get("source_entity_id") or "").strip() or None
+        make_interactive = bool(structured_choices) or bool(data.get("interactive", False))
+
         for r_sid in recipients:
             dist_m, delay_s, delay_ns = 0.0, 0.0, 0
             if respect_lt:
@@ -746,6 +776,24 @@ class PersistentLiveDirector:
             )
             self.world.comms.messages.append(msg)
             delivered_msgs.append(msg.to_dict())
+            if make_interactive and hasattr(self.world.comms, "queue_interactive_hail"):
+                h_choices = structured_choices or [{"id": "ack", "label": "Acknowledge Transmission"}]
+                h_res = self.world.comms.queue_interactive_hail(
+                    ship_id=r_sid,
+                    sender=speaker,
+                    text=text,
+                    choices=h_choices,
+                    now_ns=now_ns,
+                    faction_id=faction_id,
+                    encounter_kind=enc_kind,
+                    timeout_s=timeout_s,
+                    respect_light_delay=respect_lt,
+                    light_source_id=source_eid or speaker,
+                    source_entity_id=source_eid,
+                    principal_id=admin_principal_id,
+                )
+                if h_res.get("ok") and isinstance(h_res.get("hail"), dict):
+                    created_hails.append(h_res["hail"])
 
         self._record_audit(
             principal_id=admin_principal_id,
@@ -754,7 +802,7 @@ class PersistentLiveDirector:
             summary=f"Transmitted hail from '{speaker}' to {', '.join(recipients)} ({'LT-delayed' if respect_lt else 'immediate'}).",
             payload={"speaker": speaker, "recipients": recipients, "text": text, "choices": choice_labels},
         )
-        return 200, {"ok": True, "action_kind": "radio_hail", "messages": delivered_msgs}
+        return 200, {"ok": True, "action_kind": "radio_hail", "messages": delivered_msgs, "hails": created_hails}
 
     def inject_fault(self, data: dict[str, Any], *, admin_principal_id: str = "acc_admin") -> tuple[int, dict[str, Any]]:
         from ..universe.trade import COMMODITY_SPECS

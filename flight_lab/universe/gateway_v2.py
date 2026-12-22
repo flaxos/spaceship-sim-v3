@@ -269,6 +269,7 @@ class PersistentApiGateway:
                     active_plan=ap_obj,
                     combat=self.combat_handler or getattr(self.runtime, "_combat_engine", None),
                     trade=self.service_handler,
+                    comms=self.comms_handler,
                 )
                 if bv is not None:
                     sn["bridge_view"] = bv
@@ -665,7 +666,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-30",
+            "server_build": "pu-31",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -692,6 +693,8 @@ class PersistentApiGateway:
             "pu_tow_tether": True,
             "pu_drydock": True,
             "pu_faction_standing": True,
+            "pu_interactive_comms": True,
+            "pu_black_boxes": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1201,6 +1204,8 @@ class PersistentApiGateway:
                     "salvage_wreck",
                     "cic_pin",
                     "c2_response",
+                    "hail_reply",
+                    "decode_black_box",
                 ):
                     if not self.auth.can_command_ship(principal.account_id, ship_id):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
@@ -1643,7 +1648,7 @@ class PersistentApiGateway:
                     if tgt is not None and hasattr(comms, "_target_visible") and not comms._target_visible(principal.account_id, tgt):
                         await self._send_json(writer, 404, {"ok": False, "error": "not_visible"})
                         return
-                    res = comms.list_ship_comms(ship_id, target_id=tgt)
+                    res = comms.list_ship_comms(ship_id, target_id=tgt, account_id=principal.account_id, trade=self.service_handler)
                     await self._send_json(writer, 200 if res.get("ok") else 404, res)
                     return
                 if method == "POST":
@@ -1669,6 +1674,51 @@ class PersistentApiGateway:
                     await self._send_json(writer, st_code, res)
                     return
                 await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+
+            if method == "POST" and sub == ["comms", "reply"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_r = getattr(self.runtime, "_comms_reply_fn", None)
+                if fn_r is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "comms_unavailable"})
+                    return
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                res = fn_r(
+                    ship_id,
+                    hail_id=str(data.get("hail_id") or "").strip() or None,
+                    choice_id=str(data.get("choice_id") or data.get("choice") or "").strip(),
+                    principal_id=principal.account_id,
+                    session=sess_id,
+                    command_id=str(data.get("command_id") or "").strip() or None,
+                )
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
+            if method == "POST" and sub == ["comms", "blackbox-decode"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_b = getattr(self.runtime, "_comms_blackbox_decode_fn", None)
+                if fn_b is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "comms_unavailable"})
+                    return
+                res = fn_b(
+                    ship_id,
+                    box_id=str(data.get("box_id") or "").strip(),
+                    principal_id=principal.account_id,
+                )
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
                 return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
@@ -2369,6 +2419,8 @@ class PersistentApiGateway:
                         "salvage_wreck",
                         "cic_pin",
                         "c2_response",
+                        "hail_reply",
+                        "decode_black_box",
                     ):
                         if not self.auth.can_command_ship(principal.account_id, sid):
                             writer.write(_ws_encode_text({

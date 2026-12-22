@@ -284,8 +284,16 @@ func _ready() -> void:
 	_comms.visible = false
 	_comms.position = Vector2(568, 102)
 	_comms.hail_reply_requested.connect(func(hid: String, cid: String) -> void:
-		_send("hail_reply", {"hail_id": hid, "choice": cid}, _key_id)
+		if _in_persistent_mode() and _pu_client != null:
+			_pu_client.reply_hail(hid, cid)
+		else:
+			_send("hail_reply", {"hail_id": hid, "choice": cid}, _key_id)
 	)
+	if _comms.has_signal("black_box_decode_requested"):
+		_comms.black_box_decode_requested.connect(func(bid: String) -> void:
+			if _in_persistent_mode() and _pu_client != null:
+				_pu_client.decode_black_box(bid)
+		)
 	shipos_layer.add_child(_comms)
 
 	_lobby = LobbyPanel.new()
@@ -1203,7 +1211,7 @@ func _input(event: InputEvent) -> void:
 			_switch_input()
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F2 and _link.version >= 2 and _comms != null:
+		if raw_code == KEY_F2 and (_in_persistent_mode() or _link.version >= 2) and _comms != null:
 			_toggle_station_panel("comms")
 			get_viewport().set_input_as_handled()
 			return
@@ -2348,7 +2356,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
 	if in_pu:
-		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "shipos", "hotas", "cam", "mission", "hud"]
+		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "shipos", "hotas", "cam", "mission", "hud"]
 		for tag_k in _dock_btns.keys():
 			var db: Button = _dock_btns[tag_k]
 			var want_vis: bool = str(tag_k) in pu_keep
@@ -2489,7 +2497,7 @@ func _handle_dock_action(tag: String) -> void:
 		"tac":
 			_toggle_station_panel("tactical")
 		"comms":
-			if _link.version >= 2 and _comms != null:
+			if (_in_persistent_mode() or _link.version >= 2) and _comms != null:
 				_toggle_station_panel("comms")
 		"lobby":
 			if _lobby != null:

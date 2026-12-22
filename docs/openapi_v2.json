@@ -606,6 +606,16 @@
       "post": {
         "summary": "Purchase a brand-new player ship hull (stock or CS-01 custom) at the docked shipyard into an open berth with zero-sum credits, finite station materials, faction standing/discounts & immutable SHIPYARD_PURCHASE receipt (CAPTAIN/LOGISTICS RBAC; PU-30)"
       }
+    },
+    "/api/v2/ships/{ship_id}/comms/reply": {
+      "post": {
+        "summary": "Reply to an active Persistent Universe interactive radio hail (PIRATE_TOLL, CUSTOMS_INSPECTION, DISTRESS_BEACON, or CS-04 Director hail) applying authoritative IFF checks, zero-sum transit tolls, diplomatic stand-downs, and faction standing deltas (403 forbidden_role for OBSERVER; command seat occupancy respected; PU-31)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/comms/blackbox-decode": {
+      "post": {
+        "summary": "Decode and submit a recovered wreck flight-recorder black box while docked at a public station for one-time faction standing (403 forbidden_role for OBSERVER; PU-31)"
+      }
     }
   }
 }
