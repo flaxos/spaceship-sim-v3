@@ -15,6 +15,16 @@ from .weapons_schema import validate_identifier
 
 MAX_RAW_SINGLE_SHIP_BYTES = 15_000
 MIN_INTERACTIVE_HAIL_TICKS = 1_800  # 30.0 s at 60 Hz
+VALID_CONTRACT_KINDS = frozenset({
+    "haul_salvage",
+    "gravity_salvage",
+    "contested_delivery",
+    "stealth_blockade",
+    "convoy_resupply",
+    "bounty_duel",
+    "distress_escort",
+    "distress_rescue",
+})
 
 
 def _hull_half_extents(hull_id: str | None) -> tuple[float, float, float]:
@@ -368,6 +378,85 @@ def build_preset_mission(preset_kind: str, scenario_id: str = "custom_mission_01
             ],
         }
 
+    if kind == "freight_contract":
+        return {
+            "scenario_id": sid,
+            "title": "Belt Freight Contract · Ice Core Delivery",
+            "seed": 73,
+            "continuous_save": True,
+            "enabled_seats": ["helm", "engineering", "ops", "command"],
+            "ship": {
+                "id": "hauler_01",
+                "hull_id": "heavy_tug",
+                "physics_model": "expanse_v1",
+                "position_m": [0.0, 0.0, 0.0],
+                "velocity_mps": [0.0, 0.0, 0.0],
+                "tether_max_n": 900.0,
+                "faction": "alpha",
+            },
+            "contacts": [
+                {
+                    "id": "freight_pod_alpha",
+                    "kind": "salvage",
+                    "position_m": [480.0, 80.0, 0.0],
+                    "velocity_mps": [0.0, 0.0, 0.0],
+                    "mass_kg": 480.0,
+                    "emission": 1.8,
+                },
+                {
+                    "id": "ceres_north_collar",
+                    "kind": "berth",
+                    "position_m": [260.0, -280.0, 0.0],
+                    "velocity_mps": [0.0, 0.0, 0.0],
+                    "forward_world": [0.0, 1.0, 0.0],
+                    "up_world": [0.0, 0.0, 1.0],
+                    "emission": 1.6,
+                },
+                {
+                    "id": "tycho_south_collar",
+                    "kind": "berth",
+                    "position_m": [-360.0, 210.0, 0.0],
+                    "velocity_mps": [0.0, 0.0, 0.0],
+                    "forward_world": [1.0, 0.0, 0.0],
+                    "up_world": [0.0, 0.0, 1.0],
+                    "emission": 2.0,
+                },
+            ],
+            "berth": {
+                "id": "tycho_south_collar",
+                "position_m": [-360.0, 210.0, 0.0],
+                "velocity_mps": [0.0, 0.0, 0.0],
+                "forward_world": [1.0, 0.0, 0.0],
+                "up_world": [0.0, 0.0, 1.0],
+            },
+            "contracts": [
+                {
+                    "id": "freight_ice_core_01",
+                    "kind": "haul_salvage",
+                    "title": "Haul Refined Ice Core Pod to Tycho South Collar",
+                    "target_id": "freight_pod_alpha",
+                    "dest_berth": "tycho_south_collar",
+                    "customer": "Tycho Union Logistics",
+                    "cargo_label": "Refined Ice Core (480 kg)",
+                    "reward_credits": 950,
+                    "deadline_s": 3600.0,
+                }
+            ],
+            "objective": {
+                "type": "sector_sandbox",
+                "berth_id": "tycho_south_collar",
+                "target_id": "freight_pod_alpha",
+            },
+            "briefing": "Accept the Tycho Union freight manifest, grapple adrift Freight Pod Alpha (480 kg), and deliver intact custody to Tycho South Collar before the 60-minute deadline.",
+            "role_hint": "Helm + Winch · Accept manifest, grapple within 85 m, deliver to Tycho South Collar",
+            "win_conditions": [
+                "Accept freight contract and deliver Freight Pod Alpha to Tycho South Collar for 950 cr",
+            ],
+            "loss_conditions": [
+                "Cargo pod or tug destroyed, or deadline expired",
+            ],
+        }
+
     # Default: combat_duel
     return {
         "scenario_id": sid,
@@ -574,6 +663,92 @@ def evaluate_mission_design(
                 if seen_berths[bkey] > 1:
                     raise ValueError(f"audit_violation:duplicate_dock_berth_rule:{bkey}")
 
+    # 5b. Freight / Sector Contracts cross-reference & economic sanity check
+    raw_contracts = data.get("contracts")
+    validated_contracts: list[dict[str, Any]] = []
+    if raw_contracts is not None:
+        if not isinstance(raw_contracts, list):
+            raise ValueError("audit_violation:contracts_must_be_list")
+        contact_ids = {str(c.get("id")) for c in contacts if isinstance(c, dict) and c.get("id")}
+        berth_ids = {str(c.get("id")) for c in contacts if isinstance(c, dict) and c.get("kind") == "berth" and c.get("id")}
+        seen_cids: set[str] = set()
+        for idx_c, raw_c in enumerate(raw_contracts):
+            if not isinstance(raw_c, dict):
+                raise ValueError(f"audit_violation:contract[{idx_c}]_must_be_object")
+            cid = validate_identifier(raw_c.get("id"), f"contracts[{idx_c}].id")
+            if cid in seen_cids:
+                raise ValueError(f"audit_violation:duplicate_contract_id:{cid}")
+            seen_cids.add(cid)
+            ckind = str(raw_c.get("kind") or "").strip().lower()
+            if ckind not in VALID_CONTRACT_KINDS:
+                raise ValueError(f"audit_violation:invalid_contract_kind:{cid}:{ckind}")
+            ctitle = _sanitize_text_no_underscores(str(raw_c.get("title") or humanize_id(cid))).strip()
+            if not ctitle:
+                raise ValueError(f"audit_violation:empty_contract_title:{cid}")
+            reward_raw = raw_c.get("reward_credits", 500)
+            if type(reward_raw) not in (int, float) or not math.isfinite(float(reward_raw)):
+                raise ValueError(f"audit_violation:invalid_contract_reward:{cid}")
+            reward_int = int(round(float(reward_raw)))
+            if reward_int <= 0 or reward_int > 1_000_000:
+                raise ValueError(f"audit_violation:contract_reward_out_of_bounds:{cid}:{reward_int}")
+            deadline_raw = raw_c.get("deadline_s", 3600.0)
+            if type(deadline_raw) not in (int, float) or not math.isfinite(float(deadline_raw)):
+                raise ValueError(f"audit_violation:invalid_contract_deadline:{cid}")
+            deadline_f = round(float(deadline_raw), 2)
+            if deadline_f <= 0.0 or deadline_f > 2_592_000.0:
+                raise ValueError(f"audit_violation:contract_deadline_out_of_bounds:{cid}:{deadline_f}")
+
+            norm_c: dict[str, Any] = {
+                "id": cid,
+                "kind": ckind,
+                "title": ctitle,
+                "reward_credits": reward_int,
+                "deadline_s": deadline_f,
+            }
+            dest_berth = str(raw_c.get("dest_berth") or "").strip()
+            if ckind in ("haul_salvage", "gravity_salvage", "contested_delivery", "stealth_blockade", "convoy_resupply", "distress_escort", "distress_rescue"):
+                if not dest_berth or dest_berth not in berth_ids:
+                    raise ValueError(f"audit_violation:contract_missing_dest_berth:{cid}:{dest_berth}")
+                norm_c["dest_berth"] = dest_berth
+            elif dest_berth:
+                if dest_berth not in berth_ids:
+                    raise ValueError(f"audit_violation:contract_missing_dest_berth:{cid}:{dest_berth}")
+                norm_c["dest_berth"] = dest_berth
+
+            target_id = str(raw_c.get("target_id") or "").strip()
+            if ckind in ("haul_salvage", "gravity_salvage"):
+                if not target_id or target_id not in contact_ids:
+                    raise ValueError(f"audit_violation:contract_missing_target_id:{cid}:{target_id}")
+                norm_c["target_id"] = target_id
+            elif target_id:
+                if target_id not in contact_ids:
+                    raise ValueError(f"audit_violation:contract_missing_target_id:{cid}:{target_id}")
+                norm_c["target_id"] = target_id
+
+            hostile_id = str(raw_c.get("hostile_id") or "").strip()
+            if ckind in ("bounty_duel", "distress_escort", "distress_rescue"):
+                if not hostile_id or hostile_id not in contact_ids:
+                    raise ValueError(f"audit_violation:contract_missing_hostile_id:{cid}:{hostile_id}")
+                norm_c["hostile_id"] = hostile_id
+            elif hostile_id:
+                if hostile_id not in contact_ids:
+                    raise ValueError(f"audit_violation:contract_missing_hostile_id:{cid}:{hostile_id}")
+                norm_c["hostile_id"] = hostile_id
+
+            if raw_c.get("customer"):
+                norm_c["customer"] = _sanitize_text_no_underscores(str(raw_c["customer"]))[:80]
+            if raw_c.get("cargo_label"):
+                norm_c["cargo_label"] = _sanitize_text_no_underscores(str(raw_c["cargo_label"]))[:100]
+            if raw_c.get("commodity_id"):
+                norm_c["commodity_id"] = validate_identifier(raw_c["commodity_id"], f"contracts[{idx_c}].commodity_id")
+            if raw_c.get("quantity_kg") is not None:
+                qty_f = float(raw_c["quantity_kg"])
+                if not math.isfinite(qty_f) or qty_f <= 0.0 or qty_f > 500_000.0:
+                    raise ValueError(f"audit_violation:contract_quantity_out_of_bounds:{cid}:{qty_f}")
+                norm_c["quantity_kg"] = round(qty_f, 2)
+            validated_contracts.append(norm_c)
+        data["contracts"] = validated_contracts
+
     narr = data.get("narrative")
     if isinstance(narr, dict):
         from .story_linter import evaluate_narrative_design
@@ -615,6 +790,7 @@ def evaluate_mission_design(
         "ship_count": len(ships),
         "contact_count": len(contacts),
         "gravity_source_count": len(gravs),
+        "contract_count": len(validated_contracts),
         "objective_type": str(obj.get("type")),
         "raw_snapshot_bytes": raw_bytes,
         "wire_budget_max_bytes": MAX_RAW_SINGLE_SHIP_BYTES,
@@ -636,6 +812,7 @@ __all__ = [
     "MAX_RAW_SINGLE_SHIP_BYTES",
     "MIN_INTERACTIVE_HAIL_TICKS",
     "VALID_AI_PROFILES",
+    "VALID_CONTRACT_KINDS",
     "VALID_OBJECTIVES",
     "auto_resolve_spawn_overlaps",
     "build_preset_mission",

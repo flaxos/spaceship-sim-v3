@@ -12,6 +12,7 @@ signal quit_requested
 const DrydockHangar = preload("res://menu/drydock_hangar.gd")
 const HotasWizard = preload("res://menu/hotas_wizard.gd")
 const SettingsPanel = preload("res://menu/settings_panel.gd")
+const CreationSuiteWorkspace = preload("res://menu/creation_suite_workspace.gd")
 const AssetLoader = preload("res://asset_loader.gd")
 const ScaleRegistry = preload("res://scale_registry.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
@@ -122,6 +123,7 @@ const COMBAT_HULLS := ["kestrel_recon", "lab_courier", "corvette_escort", "morri
 var drydock: Control
 var hotas_wizard: Control
 var settings_panel: Control
+var creation_suite: Control
 
 var _active_tab := "campaign"
 var _selected_scenario := "campaign_m01"
@@ -404,7 +406,7 @@ func _ready() -> void:
 			select_pu_catalogue(_pu_cat_ids[idx])
 	)
 	pu_cat_row.add_child(_pu_cat_opt)
-	var star_builder_btn := _mk_btn("STAR BUILDER", func() -> void: open_creation_suite(false, "cs06"))
+	var star_builder_btn := _mk_btn("STAR BUILDER", func() -> void: open_native_creator("cs06"))
 	star_builder_btn.add_theme_color_override("font_color", Color("ffb275"))
 	pu_cat_row.add_child(star_builder_btn)
 	_load_custom_catalogues_from_overlay()
@@ -530,7 +532,7 @@ func _ready() -> void:
 			select_attribute_pack(_attr_pack_ids[idx])
 	)
 	_attr_pack_row.add_child(_attr_pack_opt)
-	var tune_b := _mk_btn("TUNER", func() -> void: open_creation_suite(false, "cs05"))
+	var tune_b := _mk_btn("TUNER", func() -> void: open_native_creator("cs05"))
 	tune_b.add_theme_color_override("font_color", Color("7ce8ff"))
 	_attr_pack_row.add_child(tune_b)
 
@@ -551,7 +553,7 @@ func _ready() -> void:
 	right_v.add_child(tools_r)
 	_drydock_btn = _mk_btn("DRYDOCK", func() -> void: open_subpanel("drydock"), "drydock_hull")
 	tools_r.add_child(_drydock_btn)
-	var creator_b := _mk_btn("CREATION SUITE", func() -> void: open_creation_suite(), "reactor")
+	var creator_b := _mk_btn("CREATION SUITE", func() -> void: open_native_creator("cs01"), "reactor")
 	creator_b.add_theme_color_override("font_color", Color("7ce8ff"))
 	tools_r.add_child(creator_b)
 	_reset_outfit_btn = _mk_btn("DEFAULT HULL", func() -> void:
@@ -586,7 +588,7 @@ func _ready() -> void:
 		if not rp.is_empty():
 			replay_requested.emit(rp)
 	, "camera_eye"))
-	var prov_btn := _mk_btn("PROVING & PACKS", func() -> void: open_creation_suite(false, "cs08"))
+	var prov_btn := _mk_btn("PROVING & PACKS", func() -> void: open_native_creator("cs08"))
 	prov_btn.add_theme_color_override("font_color", Color("ffb275"))
 	_rep_box.add_child(prov_btn)
 	reload_proving_replays()
@@ -628,10 +630,10 @@ func _ready() -> void:
 			_main_content.visible = true
 	)
 	drydock.creator_requested.connect(func() -> void:
-		open_creation_suite()
+		open_native_creator("cs01")
 	)
 	drydock.kitbash_requested.connect(func() -> void:
-		open_creation_suite(false, "cs07")
+		open_native_creator("cs07")
 	)
 	add_child(drydock)
 
@@ -652,6 +654,28 @@ func _ready() -> void:
 			_main_content.visible = true
 	)
 	add_child(settings_panel)
+
+	creation_suite = CreationSuiteWorkspace.new()
+	creation_suite.name = "NativeCreationSuite"
+	creation_suite.visible = false
+	creation_suite.back_requested.connect(func() -> void:
+		open_subpanel("")
+		_reload_all_overlay_content()
+	)
+	creation_suite.open_web_requested.connect(func(st: String) -> void:
+		open_creation_suite(false, st)
+	)
+	creation_suite.launch_sortie_requested.connect(func(cfg: Dictionary) -> void:
+		open_subpanel("")
+		_reload_all_overlay_content()
+		launch_local_requested.emit(cfg)
+	)
+	creation_suite.launch_replay_requested.connect(func(tp: String) -> void:
+		open_subpanel("")
+		_reload_all_overlay_content()
+		replay_requested.emit(tp)
+	)
+	add_child(creation_suite)
 
 	_load_custom_scenarios_from_overlay()
 	_load_custom_campaigns_from_overlay()
@@ -856,6 +880,40 @@ func _append_suite_fragment(url: String, suite_tab: String) -> String:
 	if "#" in url:
 		return url + "&suite=" + st.uri_encode()
 	return url + "#suite=" + st.uri_encode()
+
+
+func open_native_creator(suite_tab: String = "cs01", auto_connect: bool = true) -> void:
+	## LS-04 (ADR-107): Open the native Godot Creation Suite workspace backed by Python `/api/v2/creator/*`.
+	if creation_suite == null:
+		return
+	var target_url := "http://127.0.0.1:8780"
+	var bearer_tok := ""
+	var local_adm := ""
+	var pu_mode := false
+	if _pu_last_online and _pu_url_edit != null and not _pu_url_edit.text.strip_edges().is_empty():
+		target_url = _pu_url_edit.text.strip_edges().trim_suffix("/")
+		bearer_tok = _pu_tok_edit.text.strip_edges() if _pu_tok_edit != null else ""
+		if _pu_is_local_url(target_url) and not _pu_admin_token.is_empty():
+			local_adm = _pu_admin_token
+		pu_mode = true
+	creation_suite.configure_endpoint(target_url, bearer_tok, local_adm, pu_mode)
+	creation_suite.switch_suite(suite_tab)
+	open_subpanel("creator")
+	if auto_connect and DisplayServer.get_name() != "headless":
+		creation_suite.connect_and_refresh(not pu_mode)
+
+
+func _reload_all_overlay_content() -> void:
+	ScaleRegistry.clear_cache()
+	_load_custom_scenarios_from_overlay()
+	_load_custom_campaigns_from_overlay()
+	_load_custom_attribute_packs_from_overlay()
+	_load_custom_catalogues_from_overlay()
+	reload_proving_replays()
+	if drydock != null and drydock.has_method("reload_custom_hulls"):
+		drydock.reload_custom_hulls()
+	if _active_tab in ["campaign", "skirmish"]:
+		select_tab(_active_tab)
 
 
 func open_creation_suite(dry_run_only: bool = false, suite_tab: String = "") -> String:
@@ -1262,7 +1320,7 @@ func set_launch_status(msg: String, is_error: bool = false) -> void:
 
 
 func has_open_subpanel() -> bool:
-	return (drydock != null and drydock.visible) or (hotas_wizard != null and hotas_wizard.visible) or (settings_panel != null and settings_panel.visible)
+	return (drydock != null and drydock.visible) or (hotas_wizard != null and hotas_wizard.visible) or (settings_panel != null and settings_panel.visible) or (creation_suite != null and creation_suite.visible)
 
 
 func close_subpanels() -> void:
@@ -1271,7 +1329,7 @@ func close_subpanels() -> void:
 
 func select_tab(tab: String) -> void:
 	var t := tab.to_lower()
-	if t in ["drydock", "hotas", "settings"]:
+	if t in ["drydock", "hotas", "settings", "creator"]:
 		open_subpanel(t)
 		return
 	_active_tab = t
@@ -1320,8 +1378,8 @@ func select_tab(tab: String) -> void:
 		_active_campaign_node_hulls.clear()
 		_active_campaign_node_briefs.clear()
 		_active_campaign_node_branches.clear()
-		var story_btn := _mk_btn("OPEN STORY & CAMPAIGN EDITOR (/CREATOR)", func() -> void:
-			open_creation_suite(false, "cs03")
+		var story_btn := _mk_btn("OPEN STORY & CAMPAIGN EDITOR (NATIVE)", func() -> void:
+			open_native_creator("cs03")
 		, "command_c2")
 		story_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		story_btn.add_theme_color_override("font_color", Color("ffb275"))
@@ -1392,8 +1450,8 @@ func select_tab(tab: String) -> void:
 	elif _active_tab == "skirmish":
 		_selected_scenario = "shakedown_00"
 		var custom_items := _load_custom_scenarios_from_overlay()
-		var editor_btn := _mk_btn("OPEN MISSION EDITOR (/CREATOR)", func() -> void:
-			open_creation_suite(false, "cs02")
+		var editor_btn := _mk_btn("OPEN MISSION EDITOR (NATIVE)", func() -> void:
+			open_native_creator("cs02")
 		, "sector_gate")
 		editor_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		editor_btn.add_theme_color_override("font_color", Color("ffb275"))
@@ -1625,8 +1683,10 @@ func open_subpanel(which: String) -> void:
 	drydock.visible = (which == "drydock")
 	hotas_wizard.visible = (which == "hotas")
 	settings_panel.visible = (which == "settings")
+	if creation_suite != null:
+		creation_suite.visible = (which == "creator")
 	if _main_content != null:
-		_main_content.visible = not (drydock.visible or hotas_wizard.visible or settings_panel.visible)
+		_main_content.visible = not (drydock.visible or hotas_wizard.visible or settings_panel.visible or (creation_suite != null and creation_suite.visible))
 	if drydock.visible:
 		drydock.select_hull(_backdrop_hull_id())
 	if hotas_wizard.visible:

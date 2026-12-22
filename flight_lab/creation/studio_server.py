@@ -34,6 +34,7 @@ from .kitbash_schema import (
 )
 from .mission_editor import (
     VALID_AI_PROFILES,
+    VALID_CONTRACT_KINDS,
     VALID_OBJECTIVES,
     build_preset_mission,
     compute_circular_orbit_state,
@@ -96,6 +97,7 @@ def dispatch_creator_api(
         cat["playtest_scenarios"] = sorted(set(ALLOWED_PLAYTEST_SCENARIOS) | set(reg.list_custom_scenario_ids()))
         cat["valid_objectives"] = sorted(VALID_OBJECTIVES)
         cat["valid_ai_profiles"] = sorted(VALID_AI_PROFILES)
+        cat["valid_contract_kinds"] = sorted(VALID_CONTRACT_KINDS)
         cat["live_director_available"] = True
         cat["attribute_studio_available"] = True
         cat["star_system_builder_available"] = True
