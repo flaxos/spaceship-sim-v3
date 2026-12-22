@@ -974,4 +974,15 @@ def build_bridge_view(
         has_standing = any(int(v) > 0 for v in (deck.get("reputation") or {}).values())
         if deck.get("active_hail") or deck.get("comms_history") or deck.get("black_boxes") or has_standing:
             out_bv["comms_deck"] = deck
+    ho_map = getattr(runtime, "handoff_offers", None)
+    if isinstance(ho_map, dict):
+        ship_ho = ho_map.get(str(ship_id))
+        if isinstance(ship_ho, dict) and ship_ho:
+            out_bv["handoff_offers"] = {str(k): dict(v) for k, v in ship_ho.items()}
+    rdy_set = getattr(runtime, "ready_accounts", None)
+    if isinstance(rdy_set, set) and rdy_set:
+        out_bv["lobby_ready"] = {
+            "you_ready": str(account_id) in rdy_set,
+            "ready_count": len(rdy_set),
+        }
     return out_bv

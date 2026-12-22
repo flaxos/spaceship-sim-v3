@@ -92,6 +92,9 @@ class UniverseRuntime:
         self._disconnected_sessions: set[str] = set()
         # Ephemeral live client WS / UI subscriptions per ship_id (NEVER persisted across restart)
         self._online_ship_sessions: dict[str, set[str]] = {}
+        # Ephemeral live multi-crew seat handoff offers & sortie readiness (PU-32, ADR-120)
+        self.handoff_offers: dict[str, dict[str, dict[str, Any]]] = {}
+        self.ready_accounts: set[str] = set()
         self.on_urgent_cut: Callable[[str, str, str], None] | None = None
         self.on_undock: Callable[[str, str, str], dict[str, Any]] | None = None
         self.on_dock: Callable[[str, str | None, str | None, str, str], dict[str, Any]] | None = None
@@ -349,6 +352,84 @@ class UniverseRuntime:
                 if not s:
                     self._online_ship_sessions.pop(sid, None)
 
+    def build_squadron_state(
+        self,
+        account_id: str,
+        auth: Any,
+        *,
+        scheduler: Any | None = None,
+        combat: Any | None = None,
+    ) -> dict[str, Any]:
+        """Pure read-only, A21 FoW-safe multi-ship squadron roster, seat status & handoff offers (PU-32)."""
+        acct = str(account_id or "")
+        ships_out: list[dict[str, Any]] = []
+        shared_accounts: set[str] = {acct} if acct else set()
+        sched_nodes = getattr(scheduler, "nodes", {}) if scheduler is not None else {}
+        wo_map = getattr(combat, "watch_officers", {}) if combat is not None else {}
+
+        for rec in sorted(self.registry.records(kind="SHIP"), key=lambda r: r.entity_id):
+            if rec.lifecycle == "DESTROYED" or bool(getattr(rec, "is_npc", False)):
+                continue
+            if not auth.can_view_ship(acct, rec.entity_id):
+                continue
+            actor = rec.actor
+            if not isinstance(actor, ShipActor):
+                continue
+            sid = rec.entity_id
+            if rec.owner_account_id:
+                shared_accounts.add(str(rec.owner_account_id))
+            for g_acc in self.grants.get(sid, {}).keys():
+                shared_accounts.add(str(g_acc))
+            node = sched_nodes.get(sid)
+            fid = str(getattr(node, "fidelity", "ACTIVE")) if node is not None else "ACTIVE"
+            dock_st = getattr(node, "docked_station_id", None) if node is not None else None
+            wo_ship = wo_map.get(sid, {}) if isinstance(wo_map, dict) else {}
+            enabled_seats = ["helm", "engineering", "ops", "command"]
+            seats_status: dict[str, str] = {}
+            seat_owners: dict[str, str | None] = {}
+            doctrines: dict[str, str] = {}
+            for st in enabled_seats:
+                owner = actor.pilot.seats.get(st)
+                seat_owners[st] = str(owner) if owner is not None else None
+                wo_entry = wo_ship.get(st) if isinstance(wo_ship, dict) else None
+                if owner is not None:
+                    seats_status[st] = "HUMAN"
+                elif isinstance(wo_entry, dict) and bool(wo_entry.get("enabled", False)):
+                    seats_status[st] = "AI"
+                else:
+                    seats_status[st] = "OPEN"
+                if isinstance(wo_entry, dict):
+                    doctrines[st] = str(wo_entry.get("doctrine", "CONSERVATIVE")).upper()
+                else:
+                    doctrines[st] = "CONSERVATIVE"
+            offers = {
+                str(sk): dict(ov)
+                for sk, ov in (self.handoff_offers.get(sid) or {}).items()
+            }
+            hull_id_str = str(rec.manifest.get("hull_id") or getattr(actor, "hull_id", "") or getattr(node, "hull_id", "") or "")
+            ships_out.append({
+                "ship_id": sid,
+                "hull_id": hull_id_str,
+                "faction": str(rec.faction or "belt"),
+                "fidelity": fid,
+                "docked_station_id": dock_st,
+                "enabled_seats": enabled_seats,
+                "seats": seats_status,
+                "seat_owners": seat_owners,
+                "doctrines": doctrines,
+                "handoff_offers": offers,
+                "online_crew": len(self._online_ship_sessions.get(sid, set())),
+            })
+
+        visible_ready = sorted(a for a in self.ready_accounts if a in shared_accounts)
+        return {
+            "ok": True,
+            "ships": ships_out,
+            "ready_accounts": visible_ready,
+            "ready_count": len(visible_ready),
+            "you_ready": acct in self.ready_accounts,
+        }
+
     def is_ship_online(self, ship_id: str) -> bool:
         sid = str(ship_id)
         rec = self.registry.get(sid)
@@ -464,6 +545,11 @@ class UniverseRuntime:
             if actor.pilot.seats.get(seat) != session:
                 return {"status": "denied", "reason": "wrong_seat"}
             actor.pilot.seats[seat] = None
+            offers_s = self.handoff_offers.get(rec.entity_id)
+            if isinstance(offers_s, dict) and seat in offers_s:
+                offers_s.pop(seat, None)
+                if not offers_s:
+                    self.handoff_offers.pop(rec.entity_id, None)
             if seat == "helm":
                 actor.pilot.latch(tick, "unowned")
                 actor.assist.abort("seat_released")
@@ -931,6 +1017,145 @@ class UniverseRuntime:
             out.update({"status": "accepted", "reason": str(res.get("reason", "hail_resolved")), "revision": rec.revision})
             return out
 
+        if kind == "handoff_offer":
+            seat = str(command.get("seat", "helm")).lower()
+            if seat not in actor.pilot.seats:
+                return {"status": "denied", "reason": f"invalid_seat:{seat}"}
+            if actor.pilot.seats.get(seat) != session:
+                return {"status": "denied", "reason": "wrong_seat"}
+            raw_to = str(command.get("target_account") or command.get("to") or "").strip()
+            target_to = raw_to if raw_to else "ANY"
+            offer = {
+                "seat": seat,
+                "from": str(session),
+                "from_account": str(principal_id),
+                "to": target_to,
+                "offered_ns": int(self.clock.sim_time_ns),
+            }
+            self.handoff_offers.setdefault(rec.entity_id, {})[seat] = offer
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="seat_handoff_offered",
+                priority=15,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"seat": seat, "from": session, "to": target_to},
+            )
+            return {
+                "status": "accepted",
+                "reason": "handoff_offered",
+                "seat": seat,
+                "offer": dict(offer),
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
+        if kind == "handoff_accept":
+            seat = str(command.get("seat", "helm")).lower()
+            if seat not in actor.pilot.seats:
+                return {"status": "denied", "reason": f"invalid_seat:{seat}"}
+            offers_s = self.handoff_offers.get(rec.entity_id) or {}
+            offer = offers_s.get(seat)
+            if not isinstance(offer, dict):
+                return {"status": "denied", "reason": "no_handoff_offer"}
+            from_sess = str(offer.get("from", ""))
+            if actor.pilot.seats.get(seat) != from_sess:
+                offers_s.pop(seat, None)
+                if not offers_s:
+                    self.handoff_offers.pop(rec.entity_id, None)
+                return {"status": "denied", "reason": "handoff_stale"}
+            if str(session) == from_sess:
+                return {"status": "denied", "reason": "already_owner"}
+            target_to = str(offer.get("to", "ANY"))
+            if target_to != "ANY" and target_to not in (str(principal_id), str(session)):
+                return {"status": "denied", "reason": "handoff_not_for_you"}
+            # Atomic zero-gap transfer: preserves helm armed/assist/thrust continuity without cutting drive!
+            actor.pilot.seats[seat] = str(session)
+            if seat == "helm":
+                self._manual_watchdogs[rec.entity_id] = {
+                    "session": str(session),
+                    "last_mono_ns": now_m,
+                    "last_tick": tick,
+                }
+            offers_s.pop(seat, None)
+            if not offers_s:
+                self.handoff_offers.pop(rec.entity_id, None)
+            if self.on_seat_claimed is not None:
+                self.on_seat_claimed(rec.entity_id, seat, str(principal_id))
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="seat_handoff_accepted",
+                priority=15,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"seat": seat, "from": from_sess, "to_session": session, "to_account": principal_id},
+            )
+            return {
+                "status": "accepted",
+                "reason": "handoff_accepted",
+                "seat": seat,
+                "from": from_sess,
+                "to": str(session),
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
+        if kind == "handoff_cancel":
+            seat = str(command.get("seat", "helm")).lower()
+            if seat not in actor.pilot.seats:
+                return {"status": "denied", "reason": f"invalid_seat:{seat}"}
+            offers_s = self.handoff_offers.get(rec.entity_id) or {}
+            offer = offers_s.get(seat)
+            if not isinstance(offer, dict):
+                return {"status": "denied", "reason": "no_handoff_offer"}
+            if str(offer.get("from", "")) != str(session) and str(offer.get("from_account", "")) != str(principal_id):
+                return {"status": "denied", "reason": "wrong_seat"}
+            offers_s.pop(seat, None)
+            if not offers_s:
+                self.handoff_offers.pop(rec.entity_id, None)
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="seat_handoff_cancelled",
+                priority=20,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"seat": seat, "session": session},
+            )
+            return {
+                "status": "accepted",
+                "reason": "handoff_cancelled",
+                "seat": seat,
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
+        if kind == "lobby_ready":
+            rdy = bool(command.get("ready", True))
+            if rdy:
+                self.ready_accounts.add(str(principal_id))
+            else:
+                self.ready_accounts.discard(str(principal_id))
+            rec.revision += 1
+            self.revision += 1
+            ev = self._record_event(
+                kind="crew_ready_updated",
+                priority=25,
+                entity_id=rec.entity_id,
+                principal_id=principal_id,
+                payload={"ready": rdy, "account_id": str(principal_id)},
+            )
+            return {
+                "status": "accepted",
+                "reason": "ready_set" if rdy else "ready_cleared",
+                "ready": rdy,
+                "ready_count": len(self.ready_accounts),
+                "revision": rec.revision,
+                "event_seq": ev["event_seq"],
+            }
+
         if kind == "decode_black_box":
             if self.on_black_box_decode is None:
                 return {"status": "denied", "reason": "comms_unavailable"}
@@ -995,6 +1220,11 @@ class UniverseRuntime:
                 for sname, owner in list(actor.pilot.seats.items()):
                     if owner in disc:
                         actor.pilot.seats[sname] = None
+                        offers_d = self.handoff_offers.get(rec.entity_id)
+                        if isinstance(offers_d, dict) and sname in offers_d:
+                            offers_d.pop(sname, None)
+                            if not offers_d:
+                                self.handoff_offers.pop(rec.entity_id, None)
                         changed = True
                         if sname == "helm":
                             actor.pilot.latch(next_tick, "disconnected")

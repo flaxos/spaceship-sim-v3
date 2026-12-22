@@ -128,8 +128,10 @@ let availableShips = [];
 let lastShipListSig = "";
 let latestStandingOrders = null;
 let latestComms = null;
+let latestSquadron = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
+let lastLobbySig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2484,6 +2486,7 @@ function renderState() {
   }
 
   renderCommsDeck();
+  renderSquadronLobby();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -2635,6 +2638,129 @@ function renderCommsDeck() {
         const tail = h.outcome_note ? ` — ${h.outcome_note}` : (h.choice ? ` -> ${h.choice}` : ` [${h.status || "OPEN"}]`);
         line.textContent = `${h.sender || "COMMS"}: ${h.text || ""}${tail}`;
         hEl.appendChild(line);
+      });
+    }
+  }
+}
+
+function renderSquadronLobby() {
+  const detEl = $("puLobbyDetails");
+  if (!detEl) return;
+  const sq = latestSquadron || { ships: [], ready_count: 0, you_ready: false };
+  const bv = latestState?.bridge_view || {};
+  const myAcct = String(latestUniverse?.principal?.account_id || "");
+  const lr = bv.lobby_ready || null;
+  const youReady = lr ? Boolean(lr.you_ready) : Boolean(sq.you_ready);
+  const readyCount = lr ? Number(lr.ready_count || 0) : Number(sq.ready_count || 0);
+  const curOffers = (bv.handoff_offers && typeof bv.handoff_offers === "object")
+    ? bv.handoff_offers
+    : ((sq.ships || []).find((s) => s.ship_id === activeShipId)?.handoff_offers || {});
+  const offerKeys = Object.keys(curOffers);
+
+  const sumEl = $("puLobbySummary");
+  if (sumEl) {
+    sumEl.textContent = offerKeys.length
+      ? `Squadron Lobby · ${offerKeys.length} PENDING HANDOFF · READY ${readyCount} [Shift+F10]`
+      : `Squadron Lobby, Atomic Seat Handoffs & Readiness (READY ${readyCount}) [Shift+F10]`;
+  }
+
+  const rdyLbl = $("puLobbyReadyStatus");
+  const rdyBtn = $("puLobbyReadyBtn");
+  if (rdyLbl) rdyLbl.textContent = `READY CREW: ${readyCount} · STATUS: ${youReady ? "READY" : "NOT READY"}`;
+  if (rdyBtn) {
+    rdyBtn.setAttribute("aria-pressed", youReady ? "true" : "false");
+    rdyBtn.textContent = youReady ? "CLEAR READY" : "MARK READY";
+  }
+
+  const sig = JSON.stringify({ activeShipId, myAcct, youReady, readyCount, curOffers, ships: sq.ships || [] });
+  if (sig === lastLobbySig) return;
+  lastLobbySig = sig;
+
+  const hofEl = $("puPendingHandoffsList");
+  if (hofEl) {
+    hofEl.replaceChildren();
+    if (!offerKeys.length) {
+      const d = document.createElement("div");
+      d.textContent = "No pending seat handoff offers on this ship.";
+      hofEl.appendChild(d);
+    } else {
+      offerKeys.forEach((seat) => {
+        const info = curOffers[seat] || {};
+        const fromAcct = String(info.from_account || "");
+        const fromSess = String(info.from || "");
+        const toTarget = String(info.to || "ANY");
+        const isMine = Boolean(myAcct && (fromAcct === myAcct || fromSess.startsWith(`${myAcct}:`)));
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.marginBottom = "4px";
+        const span = document.createElement("span");
+        span.textContent = `${seat.toUpperCase()} offered by ${fromSess} -> ${toTarget}`;
+        row.appendChild(span);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = isMine ? "btn danger" : "btn green";
+        btn.dataset.handoffAction = isMine ? "cancel" : "accept";
+        btn.dataset.handoffSeat = seat;
+        btn.setAttribute("aria-label", isMine ? `Cancel ${seat} handoff` : `Accept ${seat} handoff`);
+        btn.textContent = isMine ? `CANCEL ${seat.toUpperCase()}` : `ACCEPT ${seat.toUpperCase()}`;
+        btn.addEventListener("click", async () => {
+          if (!activeShipId) return;
+          const cmdType = isMine ? "handoff_cancel" : "handoff_accept";
+          const res = await sendShipCommand({ type: cmdType, seat });
+          if (res?.ok) {
+            setStatusMsg(`HANDOFF ${seat.toUpperCase()}: ${res.data?.reason || cmdType}`);
+          } else {
+            setStatusMsg(`HANDOFF ERROR: ${res?.data?.reason || res?.data?.error || res?.status || "denied"}`, true);
+          }
+          await refreshAll({ forceState: true });
+        });
+        row.appendChild(btn);
+        hofEl.appendChild(row);
+      });
+    }
+  }
+
+  const rosEl = $("puSquadronRoster");
+  if (rosEl) {
+    rosEl.replaceChildren();
+    const ships = Array.isArray(sq.ships) ? sq.ships : [];
+    if (!ships.length) {
+      const d = document.createElement("div");
+      d.textContent = "No accessible squadron ships.";
+      rosEl.appendChild(d);
+    } else {
+      ships.forEach((s) => {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.marginBottom = "4px";
+        const seatsObj = s.seats || {};
+        const seatTxt = Object.keys(seatsObj).map((k) => `${k.slice(0, 3).toUpperCase()}:${seatsObj[k]}`).join(" ");
+        const lbl = document.createElement("span");
+        lbl.textContent = `${s.ship_id} (${s.hull_id}, ${s.fidelity}) · ${seatTxt}`;
+        row.appendChild(lbl);
+        if (s.ship_id !== activeShipId) {
+          const bbtn = document.createElement("button");
+          bbtn.type = "button";
+          bbtn.className = "btn teal";
+          bbtn.textContent = `BOARD ${s.ship_id}`;
+          bbtn.addEventListener("click", async () => {
+            activeShipId = s.ship_id;
+            saveStorage(STORAGE_SHIP_KEY, activeShipId);
+            lastShipListSig = "";
+            lastLobbySig = "";
+            await refreshAll({ forceState: true });
+          });
+          row.appendChild(bbtn);
+        }
+        rosEl.appendChild(row);
       });
     }
   }
@@ -3650,10 +3776,17 @@ async function _runRefreshAll(forceState, seq, signal) {
     }
 
     if (forceState || (pollTickCount % 4) === 0) {
-      const gr = await api(`/api/v2/ships/${activeShipId}/grants`, { signal });
-      if (gr.aborted || seq !== sessionSeq || !latestState) return;
+      const [gr, sqr] = await Promise.all([
+        api(`/api/v2/ships/${activeShipId}/grants`, { signal }),
+        api("/api/v2/squadron", { signal }),
+      ]);
+      if (gr.aborted || sqr.aborted || seq !== sessionSeq || !latestState) return;
       if (gr.status === 200) renderGrants(gr.data);
       else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
+      if (sqr.status === 200 && sqr.data?.ok) {
+        latestSquadron = sqr.data;
+        renderSquadronLobby();
+      }
     }
   } else if (st.status === 404) {
     if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
@@ -3689,8 +3822,10 @@ async function startSession() {
   latestStandingSeries = [];
   lastStandingSig = "";
   latestComms = null;
+  latestSquadron = null;
   lastCommsDeckSig = "";
   lastAutoOpenedHailId = "";
+  lastLobbySig = "";
   latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
@@ -4010,6 +4145,44 @@ if ($("puCommsBtn")) {
       setStatusMsg(`COMMS QUEUED -> ${tgt} (1-way c delay ${Number(m.one_way_delay_s || 0).toFixed(2)}s)`);
     } else {
       setStatusMsg(`COMMS ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puLobbyReadyBtn")) {
+  $("puLobbyReadyBtn").addEventListener("click", async () => {
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to toggle sortie readiness.", true);
+      return;
+    }
+    const curPressed = $("puLobbyReadyBtn").getAttribute("aria-pressed") === "true";
+    const res = await sendShipCommand({ type: "lobby_ready", ready: !curPressed });
+    if (res?.ok) {
+      setStatusMsg(`SORTIE READINESS: ${!curPressed ? "READY" : "NOT READY"}`);
+    } else {
+      setStatusMsg(`READY ERROR: ${res?.data?.reason || res?.data?.error || res?.status || "denied"}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puHandoffForm")) {
+  $("puHandoffForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to offer a seat handoff.", true);
+      return;
+    }
+    const seat = ($("puHandoffSeatSelect")?.value || "helm").toLowerCase();
+    const tgt = ($("puHandoffTargetInput")?.value || "").trim();
+    const cmd = { type: "handoff_offer", seat };
+    if (tgt) cmd.target_account = tgt;
+    const res = await sendShipCommand(cmd);
+    if (res?.ok) {
+      setStatusMsg(`HANDOFF OFFERED: ${seat.toUpperCase()} -> ${tgt || "ANY"}`);
+    } else {
+      setStatusMsg(`HANDOFF ERROR: ${res?.data?.reason || res?.data?.error || res?.status || "denied"}`, true);
     }
     await refreshAll({ forceState: true });
   });

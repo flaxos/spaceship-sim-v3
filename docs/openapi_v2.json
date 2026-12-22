@@ -616,6 +616,21 @@
       "post": {
         "summary": "Decode and submit a recovered wreck flight-recorder black box while docked at a public station for one-time faction standing (403 forbidden_role for OBSERVER; PU-31)"
       }
+    },
+    "/api/v2/squadron": {
+      "get": {
+        "summary": "Fetch A21 FoW-safe multi-ship Persistent Universe Squadron Lobby roster, per-seat HUMAN/AI/OPEN occupancy, watch-officer doctrines, pending atomic handoff offers & sortie readiness (read-only; PU-32)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/handoff": {
+      "post": {
+        "summary": "Offer, atomically accept (preserving helm throttle/assist continuity without cutting drive), or cancel a multi-crew seat handoff for helm/engineering/ops/command (strict per-seat RBAC -> 403 forbidden_role; PU-32)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/ready": {
+      "post": {
+        "summary": "Toggle account sortie readiness in the Persistent Universe Squadron Lobby (403 forbidden_role for OBSERVER; PU-32)"
+      }
     }
   }
 }

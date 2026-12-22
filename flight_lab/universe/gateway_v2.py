@@ -666,7 +666,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-31",
+            "server_build": "pu-32",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -695,6 +695,8 @@ class PersistentApiGateway:
             "pu_faction_standing": True,
             "pu_interactive_comms": True,
             "pu_black_boxes": True,
+            "pu_squadron_lobby": True,
+            "pu_atomic_handoffs": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1179,7 +1181,7 @@ class PersistentApiGateway:
                     out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
                     await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
                     return
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
+                if kind in ("claim", "release", "handoff_offer", "handoff_accept", "handoff_cancel", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                     if kind in ("engineering", "resupply_ship"):
                         seat = "engineering"
                     elif kind == "ops":
@@ -1206,6 +1208,7 @@ class PersistentApiGateway:
                     "c2_response",
                     "hail_reply",
                     "decode_black_box",
+                    "lobby_ready",
                 ):
                     if not self.auth.can_command_ship(principal.account_id, ship_id):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
@@ -1701,6 +1704,58 @@ class PersistentApiGateway:
                 await self._send_json(writer, code, res)
                 return
 
+            if method == "POST" and sub == ["handoff"]:
+                act = str(data.get("action") or "offer").strip().lower()
+                if act not in ("offer", "accept", "cancel"):
+                    await self._send_json(writer, 400, {"ok": False, "error": f"invalid_handoff_action:{act}"})
+                    return
+                seat = str(data.get("seat") or "helm").strip().lower()
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "seat": seat})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd_h: dict[str, Any] = {"type": f"handoff_{act}", "ship_id": ship_id, "seat": seat}
+                if data.get("target_account") or data.get("to"):
+                    cmd_h["target_account"] = str(data.get("target_account") or data.get("to"))
+                cmd_id = str(data.get("command_id") or f"hof-{uuid.uuid4().hex[:10]}")
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd_h,
+                    session=sess_id,
+                )
+                ok = out.get("status") == "accepted"
+                rsn = str(out.get("reason", ""))
+                code = 200 if ok else (409 if rsn in ("wrong_seat", "handoff_not_for_you", "already_owner", "handoff_stale") else (404 if rsn == "no_handoff_offer" else 400))
+                await self._send_json(writer, code, {"ok": ok, **out})
+                return
+
+            if method == "POST" and sub == ["ready"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd_id = str(data.get("command_id") or f"rdy-{uuid.uuid4().hex[:10]}")
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command={"type": "lobby_ready", "ship_id": ship_id, "ready": bool(data.get("ready", True))},
+                    session=sess_id,
+                )
+                ok = out.get("status") == "accepted"
+                await self._send_json(writer, 200 if ok else 400, {"ok": ok, **out})
+                return
+
             if method == "POST" and sub == ["comms", "blackbox-decode"]:
                 if not self.auth.can_command_ship(principal.account_id, ship_id):
                     await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
@@ -1778,6 +1833,16 @@ class PersistentApiGateway:
             else:
                 mkt = {"ok": False, "reason": "trade_unavailable"}
             await self._send_json(writer, 200 if mkt.get("ok") else 404, mkt)
+            return
+
+        if parts == ["api", "v2", "squadron"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            sched = getattr(self.autonomy_handler, "scheduler", None)
+            cbt = self.combat_handler or getattr(self.runtime, "_combat_engine", None)
+            res = self.runtime.build_squadron_state(principal.account_id, self.auth, scheduler=sched, combat=cbt)
+            await self._send_json(writer, 200, res)
             return
 
         if parts == ["api", "v2", "standing-contracts"] and self.service_handler is not None:
@@ -2389,7 +2454,7 @@ class PersistentApiGateway:
                         }))
                         await writer.drain()
                         continue
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
+                    if kind in ("claim", "release", "handoff_offer", "handoff_accept", "handoff_cancel", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                         if kind in ("engineering", "resupply_ship"):
                             seat = "engineering"
                         elif kind == "ops":
@@ -2421,6 +2486,7 @@ class PersistentApiGateway:
                         "c2_response",
                         "hail_reply",
                         "decode_black_box",
+                        "lobby_ready",
                     ):
                         if not self.auth.can_command_ship(principal.account_id, sid):
                             writer.write(_ws_encode_text({

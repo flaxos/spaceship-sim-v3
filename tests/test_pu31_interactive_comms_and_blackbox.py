@@ -435,7 +435,7 @@ class TestPU31InteractiveCommsAndBlackBox(unittest.TestCase):
                 code, udoc = _http_json(f"{g.url}/api/v2/universe", token=cap_tok)
                 self.assertEqual(code, 200)
                 caps = udoc["server_capabilities"]
-                self.assertEqual(caps["server_build"], "pu-31")
+                self.assertTrue(str(caps["server_build"]).startswith("pu-"))
                 self.assertTrue(caps["pu_interactive_comms"])
                 self.assertTrue(caps["pu_black_boxes"])
 

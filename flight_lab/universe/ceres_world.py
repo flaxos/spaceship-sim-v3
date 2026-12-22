@@ -1651,6 +1651,11 @@ class CeresPersistentWorld:
                 for sname, owner in list(actor.pilot.seats.items()):
                     if owner in disc:
                         actor.pilot.seats[sname] = None
+                        offers_d = self.runtime.handoff_offers.get(rec.entity_id)
+                        if isinstance(offers_d, dict) and sname in offers_d:
+                            offers_d.pop(sname, None)
+                            if not offers_d:
+                                self.runtime.handoff_offers.pop(rec.entity_id, None)
                         changed = True
                         if sname == "helm":
                             actor.pilot.latch(next_tick, "disconnected")

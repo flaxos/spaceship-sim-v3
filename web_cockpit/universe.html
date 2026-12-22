@@ -943,6 +943,36 @@
                 <button id="puGrantAddBtn" class="btn teal" type="button">GRANT</button>
               </div>
             </div>
+            <details id="puLobbyDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puLobbySummary">Squadron Lobby, Atomic Seat Handoffs &amp; Readiness [Shift+F10]</summary>
+              <div class="details-body">
+                <div class="pu-input-row" style="justify-content:space-between;margin-bottom:8px;">
+                  <div id="puLobbyReadyStatus" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;">READY CREW: 0 · STATUS: NOT READY</div>
+                  <button id="puLobbyReadyBtn" class="btn green" type="button" aria-pressed="false">MARK READY</button>
+                </div>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">PENDING ATOMIC SEAT HANDOFFS</div>
+                <div id="puPendingHandoffsList" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:8px;">No pending seat handoff offers on this ship.</div>
+                <form id="puHandoffForm" aria-labelledby="puHandoffLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puHandoffLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Offer Zero-Gap Seat Handoff</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puHandoffSeatSelect" style="font-size:11px;color:#8de4dd;">SEAT:</label>
+                      <select id="puHandoffSeatSelect" name="seat" class="pu-input mono" style="min-width:0;max-width:100%;">
+                        <option value="helm">HELM</option>
+                        <option value="engineering">ENGINEERING</option>
+                        <option value="ops">OPS</option>
+                        <option value="command">COMMAND</option>
+                      </select>
+                      <label for="puHandoffTargetInput" style="font-size:11px;color:#8de4dd;">TARGET:</label>
+                      <input id="puHandoffTargetInput" name="target_account" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;" type="text" maxlength="64" placeholder="blank = ANY crew">
+                      <button id="puHandoffOfferBtn" class="btn amber" type="submit">OFFER HANDOFF</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">FLEET SQUADRON SEAT ROSTER</div>
+                <div id="puSquadronRoster" class="mono" style="font-size:11px;color:#c9d6ed;">Loading squadron roster...</div>
+              </div>
+            </details>
             <form id="puStandingForm" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
