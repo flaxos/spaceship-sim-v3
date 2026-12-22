@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-22",
+            "server_build": "pu-23",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -679,6 +679,8 @@ class PersistentApiGateway:
             "rearm_weapons": True,
             "bounty_contracts": True,
             "hull_replacement": True,
+            "pu_engineering_dc": True,
+            "pu_ops_ew": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1140,8 +1142,15 @@ class PersistentApiGateway:
                 cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
-                    seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist") else str(cmd.get("seat", "helm")).lower()
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
+                    if kind == "engineering":
+                        seat = "engineering"
+                    elif kind == "ops":
+                        seat = "ops"
+                    elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                        seat = "helm"
+                    else:
+                        seat = str(cmd.get("seat", "helm")).lower()
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
                         return
@@ -1241,6 +1250,31 @@ class PersistentApiGateway:
                     svc_req["command_id"] = headers["idempotency-key"]
                 res = self.service_handler.request_service(ship_id=ship_id, principal_id=principal.account_id, request=svc_req)
                 await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
+            if method == "POST" and sub in (["engineering"], ["ops"]):
+                seat_req = sub[0]
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, seat_req):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat_req})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = {
+                    "type": seat_req,
+                    "ship_id": ship_id,
+                    "action": str(data.get("action", "")).strip(),
+                    "params": data.get("params") if isinstance(data.get("params"), dict) else {k: v for k, v in data.items() if k not in ("action", "command_id", "session")},
+                }
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
                 return
 
             if method == "POST" and sub == ["commission-replacement"]:
@@ -2004,8 +2038,15 @@ class PersistentApiGateway:
                     cmd = dict(cmd_raw)
                     cmd["ship_id"] = sid
                     kind = str(cmd.get("type", "")).lower()
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
-                        seat = "helm" if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist") else str(cmd.get("seat", "helm")).lower()
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
+                        if kind == "engineering":
+                            seat = "engineering"
+                        elif kind == "ops":
+                            seat = "ops"
+                        elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+                            seat = "helm"
+                        else:
+                            seat = str(cmd.get("seat", "helm")).lower()
                         if not self.auth.can_claim_seat(principal.account_id, sid, seat):
                             writer.write(_ws_encode_text({
                                 "v": 4, "type": "command_ack", "ship_id": sid,

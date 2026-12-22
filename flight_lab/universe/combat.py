@@ -28,9 +28,11 @@ from ..motion import (
 )
 from ..pdc import VALID_PDC_MODES, _pdc_hit_roll, _rotate_toward
 from ..policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
+from ..subsystems import SUBSYSTEM_KEYS
 from .astrodynamics import multi_body_accel_bci
 from .clock import NS_PER_SECOND
 from .ephemeris import CelestialCatalogue
+from .propulsion import starter_engineering_specs_for_drive
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 
@@ -43,6 +45,11 @@ WEAPONS_HOT_REVEAL_S = 30.0
 PIRATE_ENGAGE_RANGE_M = 20_000.0
 WRECK_VISIBLE_RANGE_M = 50_000.0
 SALVAGE_MAX_RANGE_M = 120.0
+FIELD_PATCH_BATTERY_J = 1_500_000.0
+FIELD_PATCH_CAP = 0.75
+REPRESSURIZE_O2_KG_PER_DECK = 0.18
+JAMMER_POWER_W = 1_200_000.0
+JAMMER_WASTE_HEAT_W = 350_000.0
 SALVAGE_MAX_SPEED_MPS = 2.0
 CAPACITOR_RECHARGE_MW_FRAC = 0.20  # fraction of reactor surplus recharging weapons capacitor
 
@@ -136,6 +143,8 @@ class PersistentCombatEngine:
         self.recent_fx: list[dict[str, Any]] = []
         self.recent_tracers: list[dict[str, Any]] = []
         self.tracer_seq: int = 0
+        self.jammer_ships: set[str] = set()
+        self.active_dc_ships: set[str] = set()
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -151,7 +160,7 @@ class PersistentCombatEngine:
 
     def has_active_combat_work(self, now_ns: int) -> bool:
         """O(1) guard keeping peaceful 1,100-ship ticks fast."""
-        if self.projectiles or self.salvos or self.countermeasures:
+        if self.projectiles or self.salvos or self.countermeasures or self.jammer_ships or self.active_dc_ships:
             return True
         if any(ts > now_ns for ts in self.weapons_hot_until_ns.values()):
             return True
@@ -216,8 +225,11 @@ class PersistentCombatEngine:
             n_obs.position_m, n_tgt.position_m, ZERO, float(body.radius_m) * 1.005
         ):
             return False, "occluded"
+        if target_id in self.jammer_ships:
+            return True, "EM_JAMMER"
         if int(self.weapons_hot_until_ns.get(target_id, 0)) > int(now_ns):
-            return True, "WEAPONS_HOT"
+            if bool(n_tgt.engineering.radiator_deployed) or dist_m <= 12_000.0:
+                return True, "WEAPONS_HOT"
         if int(self.sensor_ping_until_ns.get(observer_id, 0)) > int(now_ns):
             return True, "LIDAR_PING"
         # Also detect incoming salvo owner targeting observer!
@@ -694,6 +706,7 @@ class PersistentCombatEngine:
         breach_total = sum(float(getattr(c, "breach_rate", 0.0)) for c in actor.compartments.compartments.values())
         if breach_total > 0.0:
             eng.o2_leak_kg_s = max(float(eng.o2_leak_kg_s), min(0.008, breach_total * 0.004))
+        self.active_dc_ships.add(str(target_id))
         # Physical structural integrity drops proportionally to kinetic/warhead damage (no arbitrary HP bar; reflects real damage)
         eng.hull_integrity = clamp(float(eng.hull_integrity) - float(damage) * 0.42, 0.0, 1.0)
 
@@ -763,6 +776,8 @@ class PersistentCombatEngine:
         node.engineering.destroy_reason = str(reason)
         node.last_delivered_thrust_n = 0.0
         node.thrust_controller = None
+        self.jammer_ships.discard(str(ship_id))
+        self.active_dc_ships.discard(str(ship_id))
 
         _, wreck = self.runtime.destroy_entity(ship_id, reason=reason, spawn_wreck=True)
         wreck_id = wreck.entity_id if wreck is not None else f"wreck_{ship_id}_{int(now_ns)}"
@@ -789,6 +804,301 @@ class PersistentCombatEngine:
         if self.on_ship_destroyed is not None:
             self.on_ship_destroyed(ship_id, int(now_ns), reason, wreck_id)
         return wreck_id
+
+    def handle_engineering_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Authoritative PU multi-crew Engineering & 6-deck Damage Control actions (PU-23, ADR-111)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        eng_owner = actor.pilot.seats.get("engineering")
+        if eng_owner is not None and eng_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        act = str(action or "").strip().lower()
+        eng = node.engineering
+
+        if act == "radiator_deploy":
+            dep = bool(params.get("deployed", not bool(eng.radiator_deployed)))
+            eng.radiator_deployed = dep
+            actor.systems.radiator_deployed = dep
+            ev = self.runtime._record_event(
+                kind="pu_radiator_toggled",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"deployed": dep, "session": session},
+            )
+            return {"ok": True, "reason": "radiator_deployed" if dep else "radiator_retracted", "radiator_deployed": dep, "event_seq": ev["event_seq"]}
+
+        if act == "field_patch":
+            tgt = str(params.get("target", "")).strip().lower()
+            if tgt not in SUBSYSTEM_KEYS or tgt not in actor.subsystems.nodes:
+                return {"ok": False, "reason": f"unknown_subsystem:{tgt}"}
+            sn = actor.subsystems.nodes[tgt]
+            if float(sn.health) <= 0.0 or sn.status == "DESTROYED":
+                return {"ok": False, "reason": "subsystem_destroyed"}
+            if float(sn.health) >= FIELD_PATCH_CAP - 1e-6:
+                return {"ok": False, "reason": "already_at_field_cap"}
+            if float(eng.battery_j) < FIELD_PATCH_BATTERY_J:
+                return {"ok": False, "reason": "insufficient_battery"}
+            eng.battery_j = max(0.0, float(eng.battery_j) - FIELD_PATCH_BATTERY_J)
+            vac_pen = float(actor.compartments.engineering_vacuum_penalty())
+            gain = 0.35 * vac_pen
+            sn.health = clamp(min(FIELD_PATCH_CAP, float(sn.health) + gain), 0.0, FIELD_PATCH_CAP)
+            sn.status = "NOMINAL" if sn.health >= 0.70 else ("DEGRADED" if sn.health >= 0.35 else "OFFLINE")
+            base_specs = starter_engineering_specs_for_drive(node.profile.profile_id)
+            if tgt == "reactor":
+                eng.reactor_power_w = max(float(eng.reactor_power_w), float(base_specs["reactor_power_w"]) * float(sn.health))
+            elif tgt == "radiators":
+                eng.radiator_area_m2 = max(float(eng.radiator_area_m2), float(base_specs["radiator_area_m2"]) * float(sn.health))
+            ev = self.runtime._record_event(
+                kind="pu_field_patch",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target": tgt, "health": round(float(sn.health), 3), "status": sn.status, "session": session},
+            )
+            return {
+                "ok": True,
+                "reason": "field_patch_complete",
+                "target": tgt,
+                "health": round(float(sn.health), 3),
+                "status": sn.status,
+                "battery_j": round(float(eng.battery_j), 1),
+                "event_seq": ev["event_seq"],
+            }
+
+        if act == "vent_comp":
+            tgt = str(params.get("target", "all")).strip().lower()
+            vent = bool(params.get("vent", True))
+            comps = actor.compartments._resolve_targets(tgt)
+            if not comps:
+                return {"ok": False, "reason": f"unknown_compartment:{tgt}"}
+            o2_spent = 0.0
+            if not vent:
+                need_decks = sum(1 for c in comps if float(c.pressure_kpa) < 95.0 or c.vent_open)
+                o2_cost = need_decks * REPRESSURIZE_O2_KG_PER_DECK
+                if o2_cost > 0.0 and float(eng.o2_kg) < o2_cost:
+                    return {"ok": False, "reason": "insufficient_o2"}
+                eng.o2_kg = max(0.0, float(eng.o2_kg) - o2_cost)
+                o2_spent = o2_cost
+            ok, msg, changed = actor.compartments.set_vent(tgt, vent)
+            if not ok:
+                return {"ok": False, "reason": msg}
+            self.active_dc_ships.add(str(ship_id))
+            ev = self.runtime._record_event(
+                kind="pu_compartment_vent",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target": tgt, "vent": vent, "changed": changed, "o2_spent_kg": round(o2_spent, 3), "session": session},
+            )
+            return {"ok": True, "reason": msg, "changed": changed, "o2_spent_kg": round(o2_spent, 3), "event_seq": ev["event_seq"]}
+
+        if act == "hatch_seal":
+            tgt = str(params.get("target", "")).strip().lower()
+            sealed = bool(params.get("sealed", True))
+            ok, msg, changed = actor.compartments.set_hatch(tgt, sealed)
+            if not ok:
+                return {"ok": False, "reason": msg}
+            self.active_dc_ships.add(str(ship_id))
+            ev = self.runtime._record_event(
+                kind="pu_hatch_seal",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target": tgt, "sealed": sealed, "changed": changed, "session": session},
+            )
+            return {"ok": True, "reason": msg, "changed": changed, "event_seq": ev["event_seq"]}
+
+        if act == "dc_send":
+            tgt = str(params.get("target", "")).strip().lower()
+            ok, msg = actor.compartments.send_dc(tgt)
+            if not ok:
+                return {"ok": False, "reason": msg}
+            if actor.compartments.active_dc_deck():
+                self.active_dc_ships.add(str(ship_id))
+            ev = self.runtime._record_event(
+                kind="pu_dc_dispatched",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target": actor.compartments.active_dc_deck() or "recall", "session": session},
+            )
+            return {"ok": True, "reason": msg, "dc_deck": actor.compartments.active_dc_deck(), "event_seq": ev["event_seq"]}
+
+        if act == "inject_juice":
+            if int(actor.systems.juice_doses) <= 0:
+                return {"ok": False, "reason": "no_juice_doses"}
+            if float(eng.stim_load) >= 0.85:
+                return {"ok": False, "reason": "stim_overdose_risk"}
+            actor.systems.juice_doses = max(0, int(actor.systems.juice_doses) - 1)
+            eng.juice_timer_s = max(float(eng.juice_timer_s), 60.0)
+            actor.systems.juice_active_ticks = int(round(eng.juice_timer_s * 60.0))
+            eng.stim_load = clamp(float(eng.stim_load) + 0.30, 0.0, 1.0)
+            eng.crew_stress = max(0.0, float(eng.crew_stress) - 0.20)
+            if eng.g_loc_active and eng.crew_stress <= 0.65:
+                eng.g_loc_active = False
+            ev = self.runtime._record_event(
+                kind="pu_juice_injected",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"juice_doses": int(actor.systems.juice_doses), "juice_timer_s": round(eng.juice_timer_s, 1), "stim_load": round(eng.stim_load, 3), "session": session},
+            )
+            return {
+                "ok": True,
+                "reason": "juice_injected",
+                "juice_doses": int(actor.systems.juice_doses),
+                "juice_timer_s": round(float(eng.juice_timer_s), 1),
+                "stim_load": round(float(eng.stim_load), 3),
+                "event_seq": ev["event_seq"],
+            }
+
+        return {"ok": False, "reason": f"unsupported_engineering_action:{act}"}
+
+    def handle_ops_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative PU multi-crew Ops fire-control, called-shot & EW jammer actions (PU-23, ADR-111)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        ops_owner = actor.pilot.seats.get("ops")
+        if ops_owner is not None and ops_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        act = str(action or "").strip().lower()
+        if act == "target_subsystem":
+            raw_sub = str(params.get("subsystem", "auto")).strip().lower()
+            if raw_sub in ("", "auto", "none"):
+                actor.target_subsystem = None
+            elif raw_sub in SUBSYSTEM_KEYS:
+                actor.target_subsystem = raw_sub
+            else:
+                return {"ok": False, "reason": f"unknown_subsystem:{raw_sub}"}
+            ev = self.runtime._record_event(
+                kind="pu_target_subsystem",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target_subsystem": actor.target_subsystem or "auto", "session": session},
+            )
+            return {"ok": True, "reason": "target_subsystem_set", "target_subsystem": actor.target_subsystem or "auto", "event_seq": ev["event_seq"]}
+
+        if act == "set_jammer":
+            enabled = bool(params.get("enabled", ship_id not in self.jammer_ships))
+            if enabled:
+                if float(node.engineering.battery_j) < 1_000_000.0:
+                    return {"ok": False, "reason": "insufficient_battery"}
+                self.jammer_ships.add(str(ship_id))
+            else:
+                self.jammer_ships.discard(str(ship_id))
+            actor.systems.jammer_enabled = enabled
+            ev = self.runtime._record_event(
+                kind="pu_jammer_toggled",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"enabled": enabled, "session": session},
+            )
+            return {"ok": True, "reason": "jammer_enabled" if enabled else "jammer_disabled", "jammer_active": enabled, "event_seq": ev["event_seq"]}
+
+        if act == "sensor_ping":
+            return self.trigger_sensor_ping(ship_id, principal_id=principal_id, session=session, now_ns=now_ns)
+        if act in ("fire_forward", "fire"):
+            tid = str(params.get("target_id") or "").strip() or None
+            sub_t = str(params.get("target_subsystem") or "").strip().lower() or None
+            return self.fire_railgun(ship_id, principal_id=principal_id, session=session, target_id=tid, target_subsystem=sub_t, now_ns=now_ns, auth=auth)
+        if act in ("launch_torpedo", "launch_ordnance", "launch_salvo"):
+            tid = str(params.get("target_id") or "").strip() or None
+            okind = "torpedo" if act == "launch_torpedo" else str(params.get("ordnance_kind") or "auto")
+            sub_t = str(params.get("target_subsystem") or "").strip().lower() or None
+            return self.launch_ordnance(ship_id, principal_id=principal_id, session=session, target_id=tid, ordnance_kind=okind, target_subsystem=sub_t, now_ns=now_ns, auth=auth)
+        if act == "launch_countermeasure":
+            return self.launch_countermeasure(ship_id, principal_id=principal_id, session=session, now_ns=now_ns)
+        if act == "set_pdc_mode":
+            return self.set_pdc_mode(ship_id, mode=str(params.get("mode", "")), principal_id=principal_id, session=session)
+        return {"ok": False, "reason": f"unsupported_ops_action:{act}"}
+
+    def _step_engineering_dc(self, dt_s: float, now_ns: int) -> None:
+        """Advance live 6-deck damage control, compartment O2 leaks & 1.2 MW EW jammer draw (O(active))."""
+        for sid in list(self.active_dc_ships):
+            node = self.scheduler.nodes.get(sid)
+            rec = self.runtime.registry.get(sid)
+            if node is None or rec is None or node.fidelity == "DESTROYED" or not isinstance(rec.actor, ShipActor):
+                self.active_dc_ships.discard(sid)
+                continue
+            actor: ShipActor = rec.actor
+            actor.compartments.step(dt_s, subsystems=actor.subsystems, systems=actor.systems)
+            eng = node.engineering
+            breach_total = sum(float(c.breach_rate) for c in actor.compartments.compartments.values())
+            fire_total = sum(float(c.fire_level) for c in actor.compartments.compartments.values())
+            leak_total = sum(float(c.coolant_leak) for c in actor.compartments.compartments.values())
+            eng.o2_leak_kg_s = min(0.008, breach_total * 0.004) if breach_total > 1e-4 else 0.0
+            if fire_total > 0.01 or leak_total > 0.01:
+                heat_w = fire_total * 120_000.0 + leak_total * 80_000.0
+                eng.temp_k = float(eng.temp_k) + (heat_w * dt_s) / max(1.0, float(eng.heat_capacity_j_k))
+            # Prune ship once all decks are nominal and idle
+            still_active = any(
+                c.fire_level > 1e-4
+                or c.breach_rate > 1e-4
+                or c.coolant_leak > 1e-4
+                or c.vent_open
+                or c.pressurizing
+                or c.dc_team
+                or c.pressure_kpa < 101.2
+                for c in actor.compartments.compartments.values()
+            )
+            if not still_active:
+                self.active_dc_ships.discard(sid)
+
+        for sid in list(self.jammer_ships):
+            node = self.scheduler.nodes.get(sid)
+            rec = self.runtime.registry.get(sid)
+            if node is None or rec is None or node.fidelity in ("DESTROYED", "DOCKED") or not isinstance(rec.actor, ShipActor):
+                self.jammer_ships.discard(sid)
+                if rec is not None and isinstance(rec.actor, ShipActor):
+                    rec.actor.systems.jammer_enabled = False
+                continue
+            eng = node.engineering
+            draw_j = JAMMER_POWER_W * dt_s
+            eng.battery_j = max(0.0, float(eng.battery_j) - draw_j)
+            eng.temp_k = float(eng.temp_k) + (JAMMER_WASTE_HEAT_W * dt_s) / max(1.0, float(eng.heat_capacity_j_k))
+            if eng.battery_j <= 1e-3:
+                self.jammer_ships.discard(sid)
+                rec.actor.systems.jammer_enabled = False
+                self.runtime._record_event(
+                    kind="pu_jammer_depleted",
+                    priority=15,
+                    entity_id=sid,
+                    payload={"reason": "battery_depleted"},
+                )
 
     def _step_wrecks(self, dt_s: float, now_ns: int) -> None:
         """Coast orbiting WRECK records under primary body gravity cleanly."""
@@ -1047,6 +1357,8 @@ class PersistentCombatEngine:
 
         if has_hostiles:
             self._step_hostile_ai(dt_s, now_ns)
+        if self.active_dc_ships or self.jammer_ships:
+            self._step_engineering_dc(dt_s, now_ns)
         self._step_pdcs(dt_s, now_ns)
 
         # 1. Step Countermeasures
@@ -1127,8 +1439,9 @@ class PersistentCombatEngine:
                 if tgt_n.fidelity == "DESTROYED" or tgt_n.primary_body_id != body_id:
                     slv["guided"] = False
                 else:
-                    # Check countermeasure decoys near target/salvo
-                    spoof_r = float(slv.get("cm_spoof_radius_m", 240.0))
+                    # Check countermeasure decoys near target/salvo (active EW jammer expands decoy spoof & degrades guidance!)
+                    tgt_jammed = str(tid) in self.jammer_ships
+                    spoof_r = float(slv.get("cm_spoof_radius_m", 240.0)) * (1.65 if tgt_jammed else 1.0)
                     decoy_pos = None
                     for cm in self.countermeasures:
                         if cm.get("active") and cm.get("primary_body_id") == body_id:
@@ -1142,7 +1455,8 @@ class PersistentCombatEngine:
                     r_mag = norm(r_vec)
                     v_des = add(aim_v, scale(normalize(r_vec, fallback=(1.0, 0.0, 0.0)), min(float(slv.get("max_closing", 800.0)), max(80.0, r_mag * 0.85))))
                     dv_req = sub(v_des, vel)
-                    a_cmd = scale(normalize(dv_req, fallback=ZERO), min(float(slv.get("max_accel", 80.0)), norm(dv_req) / max(dt_s, 0.1)))
+                    eff_max_a = float(slv.get("max_accel", 80.0)) * (0.55 if tgt_jammed else 1.0)
+                    a_cmd = scale(normalize(dv_req, fallback=ZERO), min(eff_max_a, norm(dv_req) / max(dt_s, 0.1)))
                     acc = add(acc, a_cmd)
             vel1 = add(vel, scale(acc, dt_s))
             p1 = add(p0, scale(vel1, dt_s))
@@ -1182,6 +1496,26 @@ class PersistentCombatEngine:
         self.sensor_ping_cooldown_until_ns = {k: v for k, v in self.sensor_ping_cooldown_until_ns.items() if v > now_ns}
 
     def export_state(self) -> dict[str, Any]:
+        ship_dc_state: dict[str, Any] = {}
+        for rec in self.runtime.registry.records(kind="SHIP"):
+            if not isinstance(rec.actor, ShipActor):
+                continue
+            a: ShipActor = rec.actor
+            non_def_sub = any(float(sn.health) < 0.999 or sn.status != "NOMINAL" for sn in a.subsystems.nodes.values())
+            non_def_comp = any(
+                c.pressure_kpa < 101.2 or c.fire_level > 1e-4 or c.breach_rate > 1e-4 or c.coolant_leak > 1e-4 or c.hatch_sealed or c.vent_open or c.dc_team
+                for c in a.compartments.compartments.values()
+            )
+            non_def_j = int(a.systems.juice_doses) != int(a.systems.juice_doses_cap)
+            non_def_tgt = bool(a.target_subsystem)
+            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or rec.entity_id in self.jammer_ships:
+                ship_dc_state[rec.entity_id] = {
+                    "subsystems": {k: {"health": float(sn.health), "status": str(sn.status)} for k, sn in a.subsystems.nodes.items()},
+                    "compartments": a.compartments.export_state(),
+                    "juice_doses": int(a.systems.juice_doses),
+                    "target_subsystem": a.target_subsystem,
+                    "jammer_enabled": rec.entity_id in self.jammer_ships,
+                }
         return {
             "proj_seq": int(self.proj_seq),
             "salvo_seq": int(self.salvo_seq),
@@ -1193,6 +1527,9 @@ class PersistentCombatEngine:
             "sensor_ping_until_ns": {str(k): int(v) for k, v in self.sensor_ping_until_ns.items()},
             "sensor_ping_cooldown_until_ns": {str(k): int(v) for k, v in self.sensor_ping_cooldown_until_ns.items()},
             "last_ai_fire_ns": {str(k): int(v) for k, v in self.last_ai_fire_ns.items()},
+            "jammer_ships": sorted(self.jammer_ships),
+            "active_dc_ships": sorted(self.active_dc_ships),
+            "ship_dc_state": ship_dc_state,
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -1206,3 +1543,25 @@ class PersistentCombatEngine:
         self.sensor_ping_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_until_ns") or {}).items()}
         self.sensor_ping_cooldown_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_cooldown_until_ns") or {}).items()}
         self.last_ai_fire_ns = {str(k): int(v) for k, v in (saved.get("last_ai_fire_ns") or {}).items()}
+        self.jammer_ships = {str(s) for s in (saved.get("jammer_ships") or ())}
+        self.active_dc_ships = {str(s) for s in (saved.get("active_dc_ships") or ())}
+        ship_dc = saved.get("ship_dc_state") or {}
+        if isinstance(ship_dc, dict):
+            for sid, sd in ship_dc.items():
+                rec = self.runtime.registry.get(str(sid))
+                if rec is None or not isinstance(rec.actor, ShipActor) or not isinstance(sd, dict):
+                    continue
+                a: ShipActor = rec.actor
+                subs = sd.get("subsystems")
+                if isinstance(subs, dict):
+                    for k, v in subs.items():
+                        if k in a.subsystems.nodes and isinstance(v, dict):
+                            a.subsystems.nodes[k].health = clamp(float(v.get("health", 1.0)), 0.0, 1.0)
+                            a.subsystems.nodes[k].status = str(v.get("status", "NOMINAL"))
+                comps = sd.get("compartments")
+                if isinstance(comps, dict):
+                    a.compartments.restore_state(comps)
+                if "juice_doses" in sd:
+                    a.systems.juice_doses = max(0, int(sd["juice_doses"]))
+                a.target_subsystem = str(sd["target_subsystem"]) if sd.get("target_subsystem") else None
+                a.systems.jammer_enabled = bool(sd.get("jammer_enabled", False))

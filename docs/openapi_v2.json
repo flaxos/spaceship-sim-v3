@@ -536,6 +536,16 @@
       "post": {
         "summary": "Admin-only named online SQLite / continuous-checkpoint rollback bookmarks (create, restore, delete, list)"
       }
+    },
+    "/api/v2/ships/{ship_id}/engineering": {
+      "post": {
+        "summary": "Execute authoritative PU Engineering & 6-deck Damage Control actions (radiator_deploy, field_patch <= 0.75 cap, vent_comp, hatch_seal, dc_send, inject_juice) honoring engineering seat ownership and strict 403 RBAC"
+      }
+    },
+    "/api/v2/ships/{ship_id}/ops": {
+      "post": {
+        "summary": "Execute authoritative PU Ops fire-control & EW actions (target_subsystem called shots, 1.2 MW set_jammer, sensor_ping, fire_forward, launch_torpedo, launch_countermeasure, set_pdc_mode) honoring ops seat ownership and strict 403 RBAC"
+      }
     }
   }
 }

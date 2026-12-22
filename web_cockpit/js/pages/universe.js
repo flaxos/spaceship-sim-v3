@@ -2647,6 +2647,116 @@ function renderBridgeControls() {
     if ($("puBountyAcceptBtn")) $("puBountyAcceptBtn").disabled = !selB || selB.status !== "OFFERED";
     if ($("puBountyCancelBtn")) $("puBountyCancelBtn").disabled = !selB || selB.status !== "ACTIVE";
   }
+  const engDcEl = $("puEngDcReadout");
+  if (engDcEl) {
+    const comps = cbt.compartments || {};
+    const atmoTxt = comps.atmo_status ? `${comps.atmo_status} (${Number(comps.mean_pressure_kpa ?? 101.3).toFixed(0)} kPa)` : "PRESSURIZED";
+    const radDep = cbt.radiator_deployed !== false;
+    const jamOn = Boolean(cbt.jammer_active);
+    const jDoses = Number(cbt.juice_doses ?? 3);
+    const jCap = Number(cbt.juice_doses_cap ?? 3);
+    const jAct = Boolean(cbt.juice_active);
+    const tgtSub = cbt.target_subsystem ? String(cbt.target_subsystem).toUpperCase() : "AUTO";
+    engDcEl.textContent = `ATMO ${atmoTxt} · RAD ${radDep ? "EXT" : "RETRACTED (STEALTH)"} · IR ${Number(cbt.ir_signature_kw ?? 0).toFixed(1)} kW · JUICE ${jDoses}/${jCap}${jAct ? ` (${Number(cbt.juice_timer_s ?? 0).toFixed(0)}s)` : ""} · EW ${jamOn ? "JAM ON" : "OFF"} · SUB ${tgtSub}`;
+    const seatOwners = (latestState && latestState.seat_owners) ? latestState.seat_owners : {};
+    const myAcct = String(latestUniverse?.principal?.account_id || "");
+    const ownsSeat = (s) => {
+      const o = String(seatOwners?.[s] || "");
+      return Boolean(myAcct && o && (o === myAcct || o.startsWith(`${myAcct}:`)));
+    };
+    const engBtn = $("puClaimEngBtn");
+    if (engBtn) {
+      const heldE = ownsSeat("engineering");
+      engBtn.setAttribute("aria-pressed", heldE ? "true" : "false");
+      engBtn.textContent = heldE ? "RELEASE ENG" : (seatOwners.engineering ? "ENG OCCUPIED" : "CLAIM ENG");
+      engBtn.className = `btn ${heldE ? "green" : "teal"}`;
+    }
+    const opsBtn = $("puClaimOpsBtn");
+    if (opsBtn) {
+      const heldO = ownsSeat("ops");
+      opsBtn.setAttribute("aria-pressed", heldO ? "true" : "false");
+      opsBtn.textContent = heldO ? "RELEASE OPS" : (seatOwners.ops ? "OPS OCCUPIED" : "CLAIM OPS");
+      opsBtn.className = `btn ${heldO ? "green" : "teal"}`;
+    }
+    const radBtn = $("puRadiatorToggleBtn");
+    if (radBtn) {
+      radBtn.setAttribute("aria-pressed", radDep ? "true" : "false");
+      radBtn.textContent = radDep ? "RADIATORS: EXT" : "RADIATORS: STEALTH";
+      radBtn.className = `btn ${radDep ? "teal" : "amber"}`;
+    }
+    const jBtn = $("puJuiceBtn");
+    if (jBtn) {
+      jBtn.textContent = jAct ? `G-JUICE ACTIVE (${jDoses})` : `INJECT G-JUICE (${jDoses})`;
+      jBtn.className = `btn ${jAct ? "green" : "amber"}`;
+      jBtn.disabled = jDoses <= 0;
+    }
+    const jamBtn = $("puJammerToggleBtn");
+    if (jamBtn) {
+      jamBtn.setAttribute("aria-pressed", jamOn ? "true" : "false");
+      jamBtn.textContent = jamOn ? "EW JAMMER: ON" : "EW JAMMER: OFF";
+      jamBtn.className = `btn ${jamOn ? "danger" : "amber"}`;
+    }
+    const subSel = $("puTargetSubsysSelect");
+    if (subSel && document.activeElement !== subSel) {
+      subSel.value = cbt.target_subsystem ? String(cbt.target_subsystem).toLowerCase() : "auto";
+    }
+    const deckGrid = $("puDeckDcGrid");
+    if (deckGrid && Array.isArray(comps.decks)) {
+      const deckSig = comps.decks.map((d) => `${d.id}:${d.state}:${Math.round(Number(d.pressure_kpa ?? 101))}:${d.hatch_sealed ? 1 : 0}:${d.vent_open ? 1 : 0}:${d.dc_team ? 1 : 0}`).join("|");
+      if (deckGrid.dataset.sig !== deckSig) {
+        deckGrid.dataset.sig = deckSig;
+        deckGrid.replaceChildren();
+        for (const d of comps.decks) {
+          const cid = String(d.id || "");
+          const lbl = String(d.label || cid);
+          const card = mkEl("div", {
+            className: "mono",
+            style: "border:1px solid rgba(141,228,221,0.22);border-radius:4px;padding:6px;font-size:11px;background:rgba(10,18,28,0.65);",
+          });
+          card.append(mkEl("div", {
+            style: `font-weight:700;color:${(d.state === "FIRE" || d.state === "BREACH") ? "#fd826b" : (d.dc_team ? "#62f5a8" : "#8de4dd")};`,
+            textContent: `${lbl.toUpperCase()} · ${d.state || "NOMINAL"}${d.dc_team ? " [DC]" : ""}`,
+          }));
+          card.append(mkEl("div", {
+            style: "color:#b8d7ee;margin:2px 0 4px;",
+            textContent: `${Number(d.pressure_kpa ?? 101.3).toFixed(0)} kPa · F ${Math.round(Number(d.fire_level ?? 0) * 100)}% · B ${Math.round(Number(d.breach_rate ?? 0) * 100)}%`,
+          }));
+          const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:4px;" });
+          const sealBtn = mkEl("button", {
+            type: "button",
+            className: `btn ${d.hatch_sealed ? "amber" : "teal"}`,
+            textContent: d.hatch_sealed ? "OPEN" : "SEAL",
+          });
+          sealBtn.setAttribute("aria-label", `${d.hatch_sealed ? "Open" : "Seal"} ${lbl} hatch`);
+          sealBtn.setAttribute("aria-pressed", d.hatch_sealed ? "true" : "false");
+          sealBtn.dataset.deckAction = "hatch_seal";
+          sealBtn.dataset.deckId = cid;
+          sealBtn.dataset.deckVal = d.hatch_sealed ? "0" : "1";
+          const isVac = Boolean(d.vacuum) || Boolean(d.vent_open);
+          const ventBtn = mkEl("button", {
+            type: "button",
+            className: `btn ${isVac ? "green" : "amber"}`,
+            textContent: isVac ? "PRESS" : "VENT",
+          });
+          ventBtn.setAttribute("aria-label", `${isVac ? "Pressurize" : "Vent"} ${lbl} deck`);
+          ventBtn.dataset.deckAction = "vent_comp";
+          ventBtn.dataset.deckId = cid;
+          ventBtn.dataset.deckVal = isVac ? "0" : "1";
+          const dcBtn = mkEl("button", {
+            type: "button",
+            className: `btn ${d.dc_team ? "green" : "teal"}`,
+            textContent: d.dc_team ? "RECALL" : "DC",
+          });
+          dcBtn.setAttribute("aria-label", `${d.dc_team ? "Recall DC team from" : "Dispatch DC team to"} ${lbl}`);
+          dcBtn.dataset.deckAction = "dc_send";
+          dcBtn.dataset.deckId = d.dc_team ? "recall" : cid;
+          row.append(sealBtn, ventBtn, dcBtn);
+          card.append(row);
+          deckGrid.append(card);
+        }
+      }
+    }
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -3880,6 +3990,79 @@ if ($("puCommissionBtn")) {
       setStatusMsg(`COMMISSION DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
     }
     await refreshAll({ forceState: true });
+  });
+}
+
+async function runPuSeatAction(type, action, params, label) {
+  if (!activeShipId) return;
+  const res = await sendShipCommand({ type, action, params });
+  const ok = res.status === 200 && res.data?.status === "accepted";
+  const detail = res.data?.reason || res.data?.error || res.data?.status || res.status;
+  setStatusMsg(`${label} (${res.transport || "http"}): ${ok ? detail : `DENIED (${detail})`}`, !ok);
+  await refreshAll({ forceState: true });
+}
+
+if ($("puClaimEngBtn")) {
+  $("puClaimEngBtn").addEventListener("click", async () => {
+    const held = $("puClaimEngBtn").getAttribute("aria-pressed") === "true";
+    const res = await sendShipCommand({ type: held ? "release" : "claim", seat: "engineering" });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(`ENGINEERING SEAT: ${ok ? (held ? "RELEASED" : "CLAIMED") : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puClaimOpsBtn")) {
+  $("puClaimOpsBtn").addEventListener("click", async () => {
+    const held = $("puClaimOpsBtn").getAttribute("aria-pressed") === "true";
+    const res = await sendShipCommand({ type: held ? "release" : "claim", seat: "ops" });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(`OPS SEAT: ${ok ? (held ? "RELEASED" : "CLAIMED") : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puRadiatorToggleBtn")) {
+  $("puRadiatorToggleBtn").addEventListener("click", async () => {
+    const curExt = $("puRadiatorToggleBtn").getAttribute("aria-pressed") === "true";
+    await runPuSeatAction("engineering", "radiator_deploy", { deployed: !curExt }, "RADIATORS");
+  });
+}
+if ($("puJuiceBtn")) {
+  $("puJuiceBtn").addEventListener("click", async () => {
+    await runPuSeatAction("engineering", "inject_juice", {}, "G-JUICE");
+  });
+}
+if ($("puJammerToggleBtn")) {
+  $("puJammerToggleBtn").addEventListener("click", async () => {
+    const curOn = $("puJammerToggleBtn").getAttribute("aria-pressed") === "true";
+    await runPuSeatAction("ops", "set_jammer", { enabled: !curOn }, "EW JAMMER");
+  });
+}
+if ($("puTargetSubsysSelect")) {
+  $("puTargetSubsysSelect").addEventListener("change", async (e) => {
+    const sub = String(e.target.value || "auto").toLowerCase();
+    await runPuSeatAction("ops", "target_subsystem", { subsystem: sub }, "CALLED SHOT");
+  });
+}
+if ($("puFieldPatchBtn")) {
+  $("puFieldPatchBtn").addEventListener("click", async () => {
+    const tgt = String($("puPatchSubsysSelect")?.value || "drive_a").toLowerCase();
+    await runPuSeatAction("engineering", "field_patch", { target: tgt }, `FIELD PATCH ${tgt.toUpperCase()}`);
+  });
+}
+if ($("puDeckDcGrid")) {
+  $("puDeckDcGrid").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-deck-action]");
+    if (!btn) return;
+    const act = btn.dataset.deckAction;
+    const deckId = btn.dataset.deckId || "";
+    const val = btn.dataset.deckVal === "1";
+    if (act === "hatch_seal") {
+      await runPuSeatAction("engineering", "hatch_seal", { target: deckId, sealed: val }, `HATCH ${deckId.toUpperCase()}`);
+    } else if (act === "vent_comp") {
+      await runPuSeatAction("engineering", "vent_comp", { target: deckId, vent: val }, `DECK ${deckId.toUpperCase()}`);
+    } else if (act === "dc_send") {
+      await runPuSeatAction("engineering", "dc_send", { target: deckId }, `DC TEAM ${deckId.toUpperCase()}`);
+    }
   });
 }
 

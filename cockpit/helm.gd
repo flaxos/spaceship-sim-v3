@@ -145,10 +145,19 @@ func _ready() -> void:
 	_engineering = EngineeringPanel.new()
 	_engineering.position = Vector2(728, 102)
 	_engineering.seat_toggle_requested.connect(func(seat: String, claim: bool) -> void:
-		_send("claim" if claim else "release", {"seat": seat})
+		if _in_persistent_mode():
+			if claim:
+				_pu_client.claim_seat(seat)
+			else:
+				_pu_client.release_seat(seat)
+		else:
+			_send("claim" if claim else "release", {"seat": seat})
 	)
 	_engineering.engineering_requested.connect(func(act: String, p: Dictionary) -> void:
-		_send("engineering", {"action": act, "params": p})
+		if _in_persistent_mode():
+			_pu_client.send_engineering_action(act, p)
+		else:
+			_send("engineering", {"action": act, "params": p})
 	)
 	_engineering.standby_requested.connect(func(pol: String) -> void:
 		_send("eng_policy", {"policy": pol})
@@ -174,10 +183,19 @@ func _ready() -> void:
 	_ops = OpsPanel.new()
 	_ops.position = Vector2(728, 102)
 	_ops.seat_toggle_requested.connect(func(seat: String, claim: bool) -> void:
-		_send("claim" if claim else "release", {"seat": seat})
+		if _in_persistent_mode():
+			if claim:
+				_pu_client.claim_seat(seat)
+			else:
+				_pu_client.release_seat(seat)
+		else:
+			_send("claim" if claim else "release", {"seat": seat})
 	)
 	_ops.ops_requested.connect(func(act: String, p: Dictionary) -> void:
-		_send("ops", {"action": act, "params": p})
+		if _in_persistent_mode():
+			_pu_client.send_ops_action(act, p)
+		else:
+			_send("ops", {"action": act, "params": p})
 	)
 	_ops.target_selected.connect(func(tid: String) -> void:
 		_set_selected_target(tid)
@@ -278,7 +296,10 @@ func _ready() -> void:
 		_send("sas", {"enabled": not cur_sas}, _key_id)
 	)
 	_helm_nav.juice_requested.connect(func() -> void:
-		_send("engineering", {"action": "inject_juice", "params": {}}, _key_id)
+		if _in_persistent_mode():
+			_pu_client.send_engineering_action("inject_juice", {})
+		else:
+			_send("engineering", {"action": "inject_juice", "params": {}}, _key_id)
 	)
 	shipos_layer.add_child(_helm_nav)
 
@@ -294,7 +315,10 @@ func _ready() -> void:
 		_notify("TARGET: %s" % tid.to_upper(), 1_400_000)
 	)
 	_helm_plot.ping_requested.connect(func() -> void:
-		_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
+		if _in_persistent_mode():
+			_pu_client.trigger_sensor_ping()
+		else:
+			_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
 	)
 	_helm_plot.c2_response_requested.connect(func(oid: String, dec: String) -> void:
 		_send("c2_response", {"order_id": oid, "decision": dec}, _key_id)
@@ -423,6 +447,18 @@ func _ready() -> void:
 		if op.has_signal("standing_enroll_requested"):
 			op.standing_enroll_requested.connect(func(sid: String) -> void:
 				_pu_client.enroll_standing_contract(sid)
+			)
+		if op.has_signal("bounty_accept_requested"):
+			op.bounty_accept_requested.connect(func(bid: String) -> void:
+				_pu_client.accept_bounty(bid)
+			)
+		if op.has_signal("bounty_cancel_requested"):
+			op.bounty_cancel_requested.connect(func(bid: String) -> void:
+				_pu_client.cancel_bounty(bid)
+			)
+		if op.has_signal("commission_replacement_requested"):
+			op.commission_replacement_requested.connect(func(st_id: String) -> void:
+				_pu_client.commission_replacement(st_id)
 			)
 		if op.has_signal("trade_action_requested"):
 			op.trade_action_requested.connect(func(act: String, extra: Dictionary) -> void:
@@ -899,7 +935,7 @@ func _process(_delta: float) -> void:
 		"pu_mission_status": pu_ms,
 	})
 	if _engineering != null and _engineering.visible and not _buffer.latest.is_empty():
-		_engineering.update_state(_buffer.latest, _link.online and not _stale)
+		_engineering.update_state(_buffer.latest, link_online and not _stale)
 	if _ops != null and _ops.visible and not _buffer.latest.is_empty():
 		_ops.update_state(_buffer.latest)
 	if _command != null and _command.visible and not _buffer.latest.is_empty():
@@ -1114,11 +1150,11 @@ func _input(event: InputEvent) -> void:
 			_toggle_station_panel("comms")
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F6 and _link.version >= 2 and _engineering != null:
+		if raw_code == KEY_F6 and (_in_persistent_mode() or _link.version >= 2) and _engineering != null:
 			_toggle_station_panel("engineering")
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F7 and _link.version >= 2 and _ops != null:
+		if raw_code == KEY_F7 and (_in_persistent_mode() or _link.version >= 2) and _ops != null:
 			_toggle_station_panel("ops")
 			get_viewport().set_input_as_handled()
 			return
@@ -1126,9 +1162,15 @@ func _input(event: InputEvent) -> void:
 			_toggle_station_panel("command")
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F4 and _link.version >= 2 and _link.online:
+		if raw_code == KEY_F4 and (_in_persistent_mode() or (_link.version >= 2 and _link.online)):
 			var held_ops: Array = _buffer.latest.get("held_seats", [])
-			_send("release" if "ops" in held_ops else "claim", {"seat": "ops"}, _key_id)
+			if _in_persistent_mode():
+				if "ops" in held_ops:
+					_pu_client.release_seat("ops")
+				else:
+					_pu_client.claim_seat("ops")
+			else:
+				_send("release" if "ops" in held_ops else "claim", {"seat": "ops"}, _key_id)
 			return
 		if raw_code == KEY_F8 and _calibration != null:
 			_calibration.visible = not _calibration.visible
@@ -1143,9 +1185,15 @@ func _input(event: InputEvent) -> void:
 			_notify("Navigation panels %s" % ("on" if _cic_panels_enabled else "off"), 1_000_000)
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F3 and _link.version >= 2 and _link.online:
+		if raw_code == KEY_F3 and (_in_persistent_mode() or (_link.version >= 2 and _link.online)):
 			var held: Array = _buffer.latest.get("held_seats", [])
-			_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
+			if _in_persistent_mode():
+				if "engineering" in held:
+					_pu_client.release_seat("engineering")
+				else:
+					_pu_client.claim_seat("engineering")
+			else:
+				_send("release" if "engineering" in held else "claim", {"seat": "engineering"}, _key_id)
 			return
 		if raw_code == KEY_ESCAPE:
 			if _lobby != null and _lobby.visible and _return_lobby_to_tactical:
@@ -2731,7 +2779,8 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 	if ok_c:
 		match cmd_type:
 			"claim":
-				_notify("PU HELM CLAIMED · ENTER TO ARM", 1_800_000)
+				var c_seat := str(res.get("seat", "helm")).to_upper()
+				_notify("PU %s CLAIMED%s" % [c_seat, " · ENTER TO ARM" if c_seat == "HELM" else ""], 1_800_000)
 			"arm":
 				_pu_last_input_us = 0
 				_last_demand = {}
@@ -2745,7 +2794,11 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 			"dock":
 				_notify("DOCKED HARD LATCH", 2_200_000)
 			"release":
-				_notify("PU HELM RELEASED", 1_600_000)
+				_notify("PU %s RELEASED" % str(res.get("seat", "helm")).to_upper(), 1_600_000)
+			"engineering":
+				_notify("PU ENG: %s" % rsn, 1_800_000)
+			"ops":
+				_notify("PU OPS: %s" % rsn, 1_800_000)
 			"assist":
 				var m_lbl := str(res.get("mode", "ASSIST")).replace("_", " ").to_upper()
 				_notify("PU ASSIST · %s ENGAGED · X ABORT" % m_lbl, 2_000_000)
