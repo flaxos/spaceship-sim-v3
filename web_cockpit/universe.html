@@ -373,11 +373,17 @@
           <section class="panel accent-teal" data-pu-slot="map" style="margin-bottom:14px;">
             <div class="panel-head">
               <h2 id="puMapTitle" class="panel-title">ORBITAL TRANSFER MAP</h2>
-              <div class="pu-input-row">
+              <div class="pu-input-row" role="toolbar" aria-label="Orbital map view, moon filter and zoom controls" aria-controls="ceresCanvas">
                 <select id="puMapScaleSelect" class="pu-input" aria-label="Orbital map view scale">
                   <option value="AUTO">VIEW: AUTO</option>
                   <option value="LOCAL">VIEW: LOCAL ORBIT</option>
+                  <option value="SYSTEM">VIEW: PLANET SYSTEM</option>
                   <option value="SOL">VIEW: SOL SYSTEM</option>
+                </select>
+                <select id="puMoonFilterSelect" class="pu-input" aria-label="Moon catalogue detail filter">
+                  <option value="MAJOR">MOONS: MAJOR</option>
+                  <option value="NAMED">MOONS: NAMED</option>
+                  <option value="ALL">MOONS: ALL (+PROV)</option>
                 </select>
                 <button id="puMapZoomOutBtn" class="btn" type="button" aria-label="Zoom out orbital map" title="Zoom out 2D map">−</button>
                 <button id="puMapZoomInBtn" class="btn" type="button" aria-label="Zoom in orbital map" title="Zoom in 2D map">+</button>
@@ -393,6 +399,7 @@
               <progress id="puPhaseProgress" value="0" max="100" aria-label="Voyage transfer progress"></progress>
               <span id="puHoverReadout" class="mono" style="font-size:11px;color:#9ab6d1;">Hover map for orbital mechanics</span>
             </div>
+            <div id="puMoonInspectReadout" class="mono" role="status" aria-live="polite" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--muted);margin-top:4px;line-height:1.4;overflow-wrap:anywhere;" hidden></div>
             <div id="puContactsReadout" class="mono" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--accent-teal);margin-top:6px;line-height:1.45;overflow-wrap:anywhere;">CONTACTS (&lt;=100km): --</div>
             <details class="expanse-details" style="margin-top:10px;">
               <summary>Orbital &amp; Engineering Telemetry Detail</summary>

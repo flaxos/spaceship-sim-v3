@@ -51,6 +51,12 @@ from .ephemeris import (
     resolve_catalogue_from_config,
     solve_kepler_elliptic,
 )
+from .sol_moons_data import (
+    CORE_MOON_METADATA,
+    PLANET_EXPECTED_MOON_COUNTS,
+    build_sol_additional_moons,
+    sol_moon_catalogue_summary,
+)
 from .frames import (
     AU_M,
     SOL_ICRF,

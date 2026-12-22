@@ -193,6 +193,11 @@ class BodySpec:
     citation: str = ""
     region_id: str = ""
     reference_frame: str = ""
+    designation: str = ""
+    moon_class: str = ""
+    provenance: str = ""
+    uncertainty: str = ""
+    is_gravity_perturber: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -212,6 +217,16 @@ class BodySpec:
             out["region_id"] = str(self.region_id)
         if self.reference_frame:
             out["reference_frame"] = str(self.reference_frame)
+        if self.designation:
+            out["designation"] = str(self.designation)
+        if self.moon_class:
+            out["moon_class"] = str(self.moon_class)
+        if self.provenance:
+            out["provenance"] = str(self.provenance)
+        if self.uncertainty:
+            out["uncertainty"] = str(self.uncertainty)
+        if not self.is_gravity_perturber:
+            out["is_gravity_perturber"] = False
         return out
 
 
@@ -356,13 +371,13 @@ class CelestialCatalogue:
         return cur
 
     def _build_perturber_map(self) -> dict[str, tuple[tuple[str, float], ...]]:
-        """Precompute relevant N-body perturbers per primary (includes root star, all direct star bodies, & same-system moons)."""
+        """Precompute relevant N-body perturbers per primary (active gravity perturbers only, zero minor-moon bloat)."""
         root_star = getattr(self, "root_body_id", "sol")
         out: dict[str, tuple[tuple[str, float], ...]] = {}
         sol_specs = tuple(
             (b.body_id, float(b.gm_m3_s2))
             for b in self.bodies.values()
-            if b.parent_id in (None, root_star) or b.body_id in ("luna", "charon")
+            if b.is_gravity_perturber and (b.parent_id in (None, root_star) or b.body_id in ("luna", "charon"))
         )
         out[root_star] = sol_specs
         for prim_id in self.bodies.keys():
@@ -371,7 +386,7 @@ class CelestialCatalogue:
             prim_root = self._root_planet(prim_id)
             plist: list[tuple[str, float]] = []
             for bid, b in self.bodies.items():
-                if bid == prim_id:
+                if bid == prim_id or not b.is_gravity_perturber:
                     continue
                 if b.parent_id is None or b.parent_id == root_star or self._root_planet(bid) == prim_root:
                     plist.append((bid, float(b.gm_m3_s2)))
@@ -964,6 +979,11 @@ def coerce_body_spec(raw: BodySpec | dict[str, Any]) -> BodySpec:
         citation=str(raw.get("citation", "")),
         region_id=str(raw.get("region_id", "")),
         reference_frame=str(raw.get("reference_frame", "")),
+        designation=str(raw.get("designation", "")),
+        moon_class=str(raw.get("moon_class", "")),
+        provenance=str(raw.get("provenance", "")),
+        uncertainty=str(raw.get("uncertainty", "")),
+        is_gravity_perturber=bool(raw.get("is_gravity_perturber", True)),
     )
 
 
@@ -1015,8 +1035,11 @@ def build_sol_system_catalogue(
     validity_years: int = 100,
     extra_bodies: list[BodySpec | dict[str, Any]] | None = None,
     extra_stations: list[StationSpec | dict[str, Any]] | None = None,
+    include_minor_moons: bool = True,
 ) -> CelestialCatalogue:
-    """Build the validated PU-08 offline full Sol catalogue (32 bodies across 9 regions + configurable extras)."""
+    """Build the validated PU-08/LS-03 offline full Sol catalogue (307 bodies including 293 natural moons across all 8 planets + Pluto)."""
+    from .sol_moons_data import CORE_MOON_METADATA, build_sol_additional_moons
+
     span_ns = int(validity_years * 365.25 * 86400.0 * NS_PER_SECOND)
     bodies: list[BodySpec] = [
         # Root star
@@ -1641,6 +1664,42 @@ def build_sol_system_catalogue(
             service_rates={"refuel_main": 16.0, "refuel_rcs": 5.0, "repair_hull": 0.5},
         ),
     ]
+    # Attach versioned designation/class/provenance/uncertainty to the 18 core moons (preserving exact IDs & orbital physics)
+    enriched_bodies: list[BodySpec] = []
+    for b in bodies:
+        meta = CORE_MOON_METADATA.get(b.body_id)
+        if meta is not None:
+            enriched_bodies.append(
+                BodySpec(
+                    body_id=b.body_id,
+                    name=b.name,
+                    kind=b.kind,
+                    parent_id=b.parent_id,
+                    gm_m3_s2=b.gm_m3_s2,
+                    radius_m=b.radius_m,
+                    spin_rate_rad_s=b.spin_rate_rad_s,
+                    pole_axis_icrf=b.pole_axis_icrf,
+                    prime_meridian_rad=b.prime_meridian_rad,
+                    elements=b.elements,
+                    citation=b.citation,
+                    region_id=b.region_id,
+                    reference_frame=b.reference_frame,
+                    designation=meta["designation"],
+                    moon_class=meta["moon_class"],
+                    provenance=meta["provenance"],
+                    uncertainty=meta["uncertainty"],
+                    is_gravity_perturber=True,
+                )
+            )
+        else:
+            enriched_bodies.append(b)
+    bodies = enriched_bodies
+    if include_minor_moons:
+        existing_ids = {b.body_id for b in bodies}
+        for mb in build_sol_additional_moons():
+            if mb.body_id not in existing_ids:
+                bodies.append(mb)
+                existing_ids.add(mb.body_id)
     if extra_bodies:
         bodies.extend(coerce_body_spec(b) for b in extra_bodies)
     if extra_stations:

@@ -1384,7 +1384,7 @@ func _on_catalogue_completed(result: int, response_code: int, _headers: PackedSt
 			var sid := str(d.get("station_id", ""))
 			if not sid.is_empty():
 				_cat_tmp_stations[sid] = d
-	if bool(data.get("has_more", false)) and _cat_pending_page < 128:
+	if bool(data.get("has_more", false)) and _cat_pending_page < 256:
 		_request_catalogue_page(_cat_pending_page + 1)
 		return
 	catalogue_bodies = _cat_tmp_bodies

@@ -374,16 +374,19 @@ class HybridPropagationScheduler:
         r0_m = norm(r0)
         if r0_m <= body.radius_m:
             return 0.0
-        # Also verify non-primary child/nearby bodies cannot suffer direct surface grazing during long coasts
+        # Also verify non-primary nearby/perturber bodies cannot suffer direct surface grazing during long coasts
         if node.primary_body_id == self.catalogue.root_body_id or dt_s > 600.0:
             sv_sol = self.node_state_sol(node)
-            v_est = norm(sv_sol.velocity_mps) + 45_000.0
-            for bid, bspec in self.catalogue.bodies.items():
+            sx, sy, sz = sv_sol.position_m
+            pos_map = self.catalogue.body_positions_for_primary(node.primary_body_id, node.epoch_ns)
+            for bid, b_pos in pos_map.items():
                 if bid == node.primary_body_id:
                     continue
-                b_sol = self.catalogue.body_state_sol(bid, node.epoch_ns).position_m
-                dist0 = norm(sub(sv_sol.position_m, b_sol))
-                if dist0 <= bspec.radius_m:
+                bspec = self.catalogue.bodies[bid]
+                dx = sx - b_pos[0]
+                dy = sy - b_pos[1]
+                dz = sz - b_pos[2]
+                if dx * dx + dy * dy + dz * dz <= bspec.radius_m * bspec.radius_m:
                     self.reparent_node(node, bid, reason="surface_impact_body")
                     return 0.0
         h_mag = norm((

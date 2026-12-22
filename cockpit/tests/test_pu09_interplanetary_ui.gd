@@ -143,7 +143,7 @@ func _run_standalone_checks() -> void:
 		await process_frame
 		_check(op.selected_arrival_mode() == am, "ArrivalModeSelect switches cleanly to " + am)
 
-	# Cycle MAP view modes AUTO -> LOCAL -> SOL -> AUTO and exercise Sol & Local _draw()
+	# Cycle MAP view modes AUTO -> LOCAL -> SYSTEM -> SOL -> AUTO and exercise System, Sol & Local _draw()
 	op.set_map_view_mode("AUTO")
 	await process_frame
 	op._map_view_btn.emit_signal("pressed")
@@ -151,7 +151,13 @@ func _run_standalone_checks() -> void:
 	_check(op.get_map_view_mode() == "LOCAL", "Map toggle advances AUTO -> LOCAL")
 	op._map_view_btn.emit_signal("pressed")
 	await process_frame
-	_check(op.get_map_view_mode() == "SOL", "Map toggle advances LOCAL -> SOL")
+	_check(op.get_map_view_mode() == "SYSTEM", "Map toggle advances LOCAL -> SYSTEM")
+	if op._map_canvas != null:
+		op._map_canvas.queue_redraw()
+	await process_frame
+	op._map_view_btn.emit_signal("pressed")
+	await process_frame
+	_check(op.get_map_view_mode() == "SOL", "Map toggle advances SYSTEM -> SOL")
 	if op._map_canvas != null:
 		op._map_canvas.queue_redraw()
 	await process_frame

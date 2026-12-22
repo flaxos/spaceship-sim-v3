@@ -795,27 +795,55 @@ def navigation_primary_body(
     *,
     current_body_id: str | None = None,
 ) -> str:
-    """Select deepest dominant navigation body at `r_sol` using [0.92, 1.08] R_eff hysteresis."""
+    """Select deepest dominant navigation body at `r_sol` using [0.92, 1.08] R_eff hysteresis (hierarchical O(perturbers))."""
     sig = (len(catalogue.bodies), len(catalogue.stations))
     meta = getattr(catalogue, "_nav_body_meta", None)
     if meta is None or getattr(catalogue, "_nav_body_meta_sig", None) != sig:
         roots = [b.body_id for b in catalogue.bodies.values() if b.parent_id is None]
         root_id = roots[0] if roots else "sol"
         root_depth = len(body_ancestors(catalogue, root_id))
-        entries: list[tuple[str, int, float]] = []
+        station_parents = {st.parent_body_id for st in catalogue.stations.values()}
+        core_entries: list[tuple[str, int, float]] = []
+        minor_by_parent: dict[str, list[tuple[str, int, float]]] = {}
         for bid in sorted(catalogue.bodies.keys()):
             if bid == root_id:
                 continue
-            entries.append((bid, len(body_ancestors(catalogue, bid)), effective_navigation_radius_m(catalogue, bid)))
-        meta = (root_id, root_depth, tuple(entries))
+            bspec = catalogue.bodies[bid]
+            entry = (bid, len(body_ancestors(catalogue, bid)), effective_navigation_radius_m(catalogue, bid))
+            if bspec.is_gravity_perturber or bid in station_parents or bspec.parent_id == root_id:
+                core_entries.append(entry)
+            elif bspec.parent_id is not None:
+                minor_by_parent.setdefault(bspec.parent_id, []).append(entry)
+        # Precompute topological position specs for core navigation bodies only
+        core_ids = {root_id} | {e[0] for e in core_entries}
+        core_specs = tuple(spec for spec in catalogue._topo_pos_specs if spec[0] in core_ids)
+        meta = (
+            root_id,
+            root_depth,
+            tuple(core_entries),
+            {k: tuple(v) for k, v in minor_by_parent.items()},
+            core_specs,
+        )
         catalogue._nav_body_meta = meta          # type: ignore[attr-defined]
         catalogue._nav_body_meta_sig = sig       # type: ignore[attr-defined]
 
-    root_id, best_depth, entries = meta
+    root_id, best_depth, core_entries, minor_by_parent, core_specs = meta
+    ep = int(epoch_ns)
+    pos_map = catalogue._sol_pos_cache.get(ep)
+    if pos_map is None:
+        catalogue.check_validity_epoch(ep)
+        pos_map = {}
+        for bid, pid, _mu_b, mu_p, el in core_specs:
+            if pid is None or el is None:
+                pos_map[bid] = ZERO
+            else:
+                rx_b, ry_b, rz_b = el.r_at(ep, mu_p)
+                px_b, py_b, pz_b = pos_map[pid]
+                pos_map[bid] = (px_b + rx_b, py_b + ry_b, pz_b + rz_b)
+
     best_id = root_id
-    pos_map = catalogue.body_positions_sol(int(epoch_ns))
     rx, ry, rz = r_sol
-    for bid, d, r_eff in entries:
+    for bid, d, r_eff in core_entries:
         if d <= best_depth:
             continue
         thresh = r_eff * (1.08 if bid == current_body_id else 0.92)
@@ -826,6 +854,35 @@ def navigation_primary_body(
         if dx * dx + dy * dy + dz * dz <= thresh * thresh:
             best_depth = d
             best_id = bid
+
+    # Pass 2: If inside a planet's SOI that hosts minor/provisional moons, evaluate only that planet's minor moons
+    minor_kids = minor_by_parent.get(best_id)
+    if minor_kids:
+        p_pos = pos_map[best_id]
+        p_mu = catalogue.bodies[best_id].gm_m3_s2
+        rel_x = rx - p_pos[0]
+        rel_y = ry - p_pos[1]
+        rel_z = rz - p_pos[2]
+        r_ship_p = math.sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z)
+        for bid, d, r_eff in minor_kids:
+            if d <= best_depth:
+                continue
+            b_el = catalogue.bodies[bid].elements
+            if b_el is None:
+                continue
+            thresh = r_eff * (1.08 if bid == current_body_id else 0.92)
+            # Fast radial shell reject before solving Kepler's equation!
+            rp_m = b_el.a_m * (1.0 - b_el.e) - thresh
+            ra_m = b_el.a_m * (1.0 + b_el.e) + thresh
+            if r_ship_p < rp_m or r_ship_p > ra_m:
+                continue
+            mx, my, mz = b_el.r_at(ep, p_mu)
+            dx = rel_x - mx
+            dy = rel_y - my
+            dz = rel_z - mz
+            if dx * dx + dy * dy + dz * dz <= thresh * thresh:
+                best_depth = d
+                best_id = bid
     return best_id
 
 

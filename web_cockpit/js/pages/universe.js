@@ -133,6 +133,9 @@ let selectedCandidate = null;
 let activeTrajPlanId = "";
 let activeTrajSamples = [];
 let currentMapView = "AUTO";
+let currentMoonFilter = "MAJOR";
+let systemViewPlanetId = "";
+let inspectedMoonId = "";
 let lastPreviewHash = null;
 let pollTimer = null;
 let wsConn = null;
@@ -180,6 +183,59 @@ function bodyAncestorsHas(bid, candAnc) {
     cur = catalogueBodies[cur].parent_id || "";
   }
   return false;
+}
+
+function planetRootForBody(bid) {
+  let cur = String(bid || "");
+  for (let i = 0; i < 8 && cur && catalogueBodies[cur]; i += 1) {
+    const pid = catalogueBodies[cur].parent_id || "";
+    if (!pid || pid === "sol") return cur;
+    cur = pid;
+  }
+  return cur;
+}
+
+function moonsUnderPlanet(planetId) {
+  const pid = String(planetId || "");
+  if (!pid) return [];
+  return Object.values(catalogueBodies)
+    .filter((b) => b && b.kind === "MOON" && b.parent_id === pid)
+    .sort((a, b) => Number(a.elements?.a_m || 0) - Number(b.elements?.a_m || 0));
+}
+
+function moonMatchesFilter(bd, filterMode, activeBodyId, destBodyId, hasStation) {
+  if (!bd) return false;
+  if (bd.body_id === activeBodyId || bd.body_id === destBodyId || hasStation) return true;
+  const mf = String(filterMode || "MAJOR").toUpperCase();
+  const mc = String(bd.moon_class || "MAJOR").toUpperCase();
+  if (mf === "ALL") return true;
+  if (mf === "NAMED") return mc !== "PROVISIONAL";
+  return mc === "MAJOR";
+}
+
+function sysProjPx(rx, ry, cx, cy, radPx, maxRM) {
+  const mag = Math.hypot(rx, ry);
+  if (mag <= 1e-3 || maxRM <= 1e-3) return [cx, cy];
+  const frac = Math.pow(Math.min(maxRM, mag) / maxRM, 0.36);
+  return [cx + (rx / mag) * frac * radPx, cy - (ry / mag) * frac * radPx];
+}
+
+function formatMoonInspection(bd, simS) {
+  if (!bd) return "";
+  const parent = catalogueBodies[bd.parent_id] || null;
+  const pmu = Number(parent?.gm_m3_s2 || 0);
+  const aM = Number(bd.elements?.a_m || 0);
+  const ecc = Number(bd.elements?.e || 0);
+  const incDeg = (Number(bd.elements?.i_rad || 0) * 180) / Math.PI;
+  const periodD = (pmu > 0 && aM > 0) ? ((2 * Math.PI * Math.sqrt((aM ** 3) / pmu)) / 86400.0) : 0;
+  const [mx, my] = pmu > 0 ? stationOrbitPos2d(bd, pmu, simS) : [0, 0];
+  const distKm = Math.hypot(mx, my) / 1000.0;
+  const desig = bd.designation ? ` (${bd.designation})` : "";
+  const mcls = prettyToken(bd.moon_class || "MAJOR").toUpperCase();
+  const prov = bd.provenance || bd.citation || "JPL/IAU";
+  const unc = prettyToken(bd.uncertainty || "WELL_DETERMINED").toUpperCase();
+  const retro = incDeg > 90 ? " RETRO" : "";
+  return `MOON ${bd.name}${desig} · ${mcls}${retro} · R ${(Number(bd.radius_m || 0) / 1000).toFixed(1)} km · r ${distKm.toFixed(0)} km (e=${ecc.toFixed(3)}, i=${incDeg.toFixed(1)}°) · T ${periodD.toFixed(2)} d · Source: ${prov} · Data: ${unc}`;
 }
 
 function bodySolPos2d(bodyId, simS) {
@@ -276,7 +332,7 @@ async function ensureCatalogueLoaded(expectedHash, signal) {
   let page = 0;
   let ver = "";
   let resHash = expectedHash;
-  while (page < 128) {
+  while (page < 256) {
     const res = await api(`/api/v2/catalogue/bodies?page=${page}`, { signal });
     if (res.aborted || res.status !== 200 || !res.data) return;
     ver = String(res.data.version || ver);
@@ -1249,10 +1305,33 @@ async function selectMapTarget2d(hit) {
     setStatusMsg(hit.detail || `CONTACT: ${hit.label}`);
     return;
   }
-  if (hit.kind === "station" && hit.stationId) {
+  if (hit.kind === "moon" && hit.bodyId) {
+    inspectedMoonId = hit.bodyId;
+    const bd = catalogueBodies[hit.bodyId];
+    const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
+    const infoTxt = formatMoonInspection(bd, simS);
+    if ($("puMoonInspectReadout")) {
+      $("puMoonInspectReadout").hidden = false;
+      $("puMoonInspectReadout").textContent = infoTxt;
+    }
+    if ($("puHoverReadout")) $("puHoverReadout").textContent = infoTxt;
+    if (Array.isArray(hit.stationIds) && hit.stationIds.length) {
+      const curSid = destSel.value;
+      const curIdx = hit.stationIds.indexOf(curSid);
+      const nextIdx = curIdx >= 0 ? (curIdx + 1) % hit.stationIds.length : 0;
+      chosenSid = hit.stationIds[nextIdx];
+      const stName = catalogueStations[chosenSid]?.name || chosenSid;
+      msg = `MOON ${String(bd?.name || hit.bodyId).toUpperCase()} -> ${stName.toUpperCase()}`;
+    } else {
+      drawCeresMap();
+      setStatusMsg(infoTxt || `INSPECTED MOON: ${hit.label}`);
+      return;
+    }
+  } else if (hit.kind === "station" && hit.stationId) {
     chosenSid = hit.stationId;
     msg = `MAP SELECTED: ${hit.label}`;
   } else if (hit.kind === "body" && Array.isArray(hit.stationIds) && hit.stationIds.length) {
+    if (hit.bodyId) systemViewPlanetId = hit.bodyId;
     const curSid = destSel.value;
     const curIdx = hit.stationIds.indexOf(curSid);
     const nextIdx = curIdx >= 0 ? (curIdx + 1) % hit.stationIds.length : 0;
@@ -1294,11 +1373,23 @@ function drawCeresMap() {
   const simS = Number(latestState?.clock?.sim_time_ns || latestUniverse?.clock?.sim_time_ns || 0) / 1e9;
   const orb = latestState?.orbital_state;
   const viewMode = $("puMapScaleSelect")?.value || currentMapView || "AUTO";
+  const moonFilter = $("puMoonFilterSelect")?.value || currentMoonFilter || "MAJOR";
+  currentMoonFilter = moonFilter;
+  const srcRootPlanet = planetRootForBody(primaryBodyId);
+  const dstRootPlanet = planetRootForBody(destBodyId);
+  const samePlanetDiffMoon = Boolean(
+    srcRootPlanet && srcRootPlanet !== "sol" && srcRootPlanet === dstRootPlanet && primaryBodyId !== destBodyId
+  );
   const drawSol = (viewMode === "SOL") || (viewMode === "AUTO" && (primaryBodyId === "sol" || trajFrame === "SOL_ICRF" || (destBodyId !== primaryBodyId && trajFrame.startsWith("SOL"))));
+  const drawSystem = !drawSol && (
+    viewMode === "SYSTEM"
+    || (viewMode === "AUTO" && (samePlanetDiffMoon || (trajFrame === `BCI:${srcRootPlanet}` && primaryBodyId !== srcRootPlanet)))
+  );
 
   if (drawSol && Object.keys(catalogueBodies).length > 0) {
     const radPx = Math.min(W, H) * 0.43 * mapZoom;
     const auM = 149597870700.0;
+    const solBodyPositions = {};
     currentMapGeometry = { primaryBodyId: "sol", bodyRadiusM: 696340000, bodyGm: 1.3271244e20, bodyName: "SOL SYSTEM", scale: radPx / (42.0 * auM), cx, cy, drawSol: true };
     ctx.strokeStyle = "rgba(114, 212, 232, 0.18)";
     ctx.lineWidth = 1;
@@ -1320,6 +1411,7 @@ function drawCeresMap() {
     for (const bd of Object.values(catalogueBodies)) {
       if (bd.parent_id !== "sol") continue;
       const [bx, by] = bodySolPos2d(bd.body_id, simS);
+      solBodyPositions[bd.body_id] = [bx, by];
       const rAu = Math.hypot(bx, by) / auM;
       const ringPx = Math.pow(Math.min(42.0, rAu) / 42.0, 0.42) * radPx;
       ctx.strokeStyle = "rgba(114, 212, 232, 0.15)";
@@ -1344,7 +1436,9 @@ function drawCeresMap() {
         ctx.stroke();
       }
       const bSts = stationsUnderBody(bd.body_id);
-      if (bSts.length) {
+      const bMoons = moonsUnderPlanet(bd.body_id);
+      if (bSts.length || bMoons.length) {
+        const mTag = bMoons.length ? `${bMoons.length} MOONS · ` : "";
         hitList.push({
           kind: "body",
           id: `body:${bd.body_id}`,
@@ -1353,13 +1447,15 @@ function drawCeresMap() {
           x: px,
           y: py,
           radius: 15,
-          label: `${String(bd.name || bd.body_id).toUpperCase()} (${bSts.length} STATIONS)`,
+          label: `${String(bd.name || bd.body_id).toUpperCase()} (${mTag}${bSts.length} STATIONS)`,
         });
       }
       if (isSrc || isDst || isHov || mapZoom >= 1.6 || ["mercury", "venus", "earth", "mars", "ceres", "jupiter", "saturn", "uranus", "neptune", "pluto"].includes(bd.body_id)) {
         ctx.font = "bold 10px monospace";
         ctx.fillStyle = col;
-        const lbl = mapZoom >= 2.2 && bSts.length ? `${String(bd.name || bd.body_id).toUpperCase()} [${bSts.length}]` : String(bd.body_id).toUpperCase();
+        const lbl = mapZoom >= 2.2 && bMoons.length
+          ? `${String(bd.name || bd.body_id).toUpperCase()} (${bMoons.length}m)`
+          : (mapZoom >= 2.2 && bSts.length ? `${String(bd.name || bd.body_id).toUpperCase()} [${bSts.length}]` : String(bd.body_id).toUpperCase());
         ctx.fillText(lbl, px + 7, py + 3);
       }
     }
@@ -1474,6 +1570,8 @@ function drawCeresMap() {
     }
     mapHitTargets = hitList;
     window.__puMapState = {
+      viewMode: "SOL",
+      moonFilter,
       panX: mapPanX,
       panY: mapPanY,
       zoom: mapZoom,
@@ -1482,11 +1580,243 @@ function drawCeresMap() {
       nearbyShipsDrawn: drawnNearSol,
       outOfRangeShipsDrawn: drawnOorSol,
       nearbyShipsTruncated: truncSol,
+      bodyPositions: solBodyPositions,
     };
     ctx.fillStyle = "rgba(141, 228, 221, 0.78)";
     ctx.font = "10px monospace";
-    ctx.fillText(`2D SOL · ${mapZoom.toFixed(1)}x · CLICK SELECT · DRAG PAN · WHEEL ZOOM`, 10, H - 8);
+    ctx.fillText(`2D SOL · ${mapZoom.toFixed(1)}x · CLICK PLANET SELECT · SWITCH TO PLANET SYSTEM FOR MOONS`, 10, H - 8);
     return;
+  }
+
+  // Planet-Moon System View (moving moons orbiting parent planet on shared simulation clock!)
+  if (drawSystem && Object.keys(catalogueBodies).length > 0) {
+    let sysPlanetId = systemViewPlanetId;
+    if (!sysPlanetId || !catalogueBodies[sysPlanetId] || moonsUnderPlanet(sysPlanetId).length === 0) {
+      if (moonsUnderPlanet(dstRootPlanet).length > 0) sysPlanetId = dstRootPlanet;
+      else if (moonsUnderPlanet(srcRootPlanet).length > 0) sysPlanetId = srcRootPlanet;
+      else if (moonsUnderPlanet("saturn").length > 0) sysPlanetId = "saturn";
+      else sysPlanetId = primaryBodyId;
+    }
+    const pSpec = catalogueBodies[sysPlanetId] || body || {};
+    const pGm = Number(pSpec.gm_m3_s2 || 0);
+    const pRad = Number(pSpec.radius_m || 0);
+    const pName = String(pSpec.name || sysPlanetId).toUpperCase();
+    const allMoons = moonsUnderPlanet(sysPlanetId);
+    const shownMoons = allMoons.filter((m) =>
+      moonMatchesFilter(m, moonFilter, primaryBodyId, destBodyId, stationsUnderBody(m.body_id).length > 0)
+    );
+    let maxRM = Math.max(pRad * 4.0, 1.0e8);
+    for (const m of shownMoons) {
+      const aM = Number(m.elements?.a_m || 0);
+      const e = Number(m.elements?.e || 0);
+      maxRM = Math.max(maxRM, aM * (1 + e) * 1.08);
+    }
+    const radPx = Math.min(W, H) * 0.43 * mapZoom;
+    currentMapGeometry = { primaryBodyId: sysPlanetId, bodyRadiusM: pRad, bodyGm: pGm, bodyName: `${pName} SYSTEM`, scale: radPx / maxRM, cx, cy, drawSol: false, drawSystem: true };
+
+    // Reference radial rings
+    ctx.strokeStyle = "rgba(114, 212, 232, 0.16)";
+    ctx.lineWidth = 1;
+    const ringSteps = [0.05, 0.25, 0.60, 1.0];
+    for (const fracR of ringSteps) {
+      const distM = maxRM * fracR;
+      const rr = Math.pow(fracR, 0.36) * radPx;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(141, 228, 221, 0.50)";
+      ctx.font = "9px monospace";
+      const lblR = distM >= 1e9 ? `${(distM / 1e9).toFixed(1)}M km` : `${(distM / 1e6).toFixed(0)}k km`;
+      ctx.fillText(lblR, cx + 4, cy - rr + 10);
+    }
+
+    // Central parent planet
+    ctx.fillStyle = "#486888";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(141, 228, 221, 0.85)";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = "#eef4ff";
+    ctx.font = "bold 11px monospace";
+    ctx.fillText(pName, cx + 11, cy + 4);
+
+    const moonsDrawn = [];
+    const moonPositions = {};
+    for (const m of shownMoons) {
+      const [mx, my] = stationOrbitPos2d(m, pGm, simS);
+      moonPositions[m.body_id] = [mx, my];
+      moonsDrawn.push(m.body_id);
+      const [px, py] = sysProjPx(mx, my, cx, cy, radPx, maxRM);
+      const mSts = stationsUnderBody(m.body_id);
+      const mCls = String(m.moon_class || "MAJOR").toUpperCase();
+      const isMaj = mCls === "MAJOR" || mSts.length > 0;
+      const isProv = mCls === "PROVISIONAL";
+      const isRetro = Number(m.elements?.i_rad || 0) > Math.PI * 0.5;
+      const isSrc = m.body_id === primaryBodyId;
+      const isDst = m.body_id === destBodyId;
+      const isInsp = m.body_id === inspectedMoonId;
+      const isHov = mapHoverId === `moon:${m.body_id}`;
+
+      // Draw orbit ring for major/active/destination/inspected/hovered moons (avoid 100-line spaghetti)
+      if (isMaj || isSrc || isDst || isInsp || isHov) {
+        const orbR = Math.hypot(mx, my);
+        const rRing = Math.pow(Math.min(maxRM, orbR) / maxRM, 0.36) * radPx;
+        ctx.strokeStyle = isDst ? "rgba(255, 184, 77, 0.42)" : (isSrc ? "rgba(98, 245, 168, 0.45)" : (isProv ? "rgba(212, 158, 255, 0.35)" : "rgba(114, 212, 232, 0.20)"));
+        ctx.lineWidth = (isSrc || isDst || isInsp || isHov) ? 1.5 : 1.0;
+        ctx.setLineDash(isRetro || isProv ? [4, 4] : []);
+        ctx.beginPath();
+        ctx.arc(cx, cy, rRing, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const col = isSrc ? "#62f5a8" : (isDst ? "#ffb84d" : (isProv ? "#d49eff" : (isRetro ? "#ff9070" : (isMaj ? "#8de4dd" : "#6f98b8"))));
+      const dotR = (isSrc || isDst || isInsp || isHov) ? 5.2 : (isMaj ? 3.8 : 2.3);
+      if (isProv || isRetro) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = (isInsp || isHov) ? 1.8 : 1.1;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (isDst || isInsp || isHov) {
+        ctx.strokeStyle = isDst ? "rgba(255, 198, 92, 0.92)" : "rgba(125, 232, 255, 0.9)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR + 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      const showLbl = isMaj || isSrc || isDst || isInsp || isHov || (mapZoom >= 2.2 && !isProv) || (mapZoom >= 3.4);
+      if (showLbl) {
+        ctx.fillStyle = col;
+        ctx.font = isMaj ? "bold 10px monospace" : "9px monospace";
+        const tag = mSts.length ? `${String(m.name || m.body_id).toUpperCase()} [${mSts.length}]` : String(m.name || m.body_id).toUpperCase();
+        ctx.fillText(tag, px + dotR + 4, py + 3);
+      }
+
+      hitList.push({
+        kind: "moon",
+        id: `moon:${m.body_id}`,
+        bodyId: m.body_id,
+        stationIds: mSts,
+        x: px,
+        y: py,
+        radius: isMaj ? 14 : 10,
+        label: `${String(m.name || m.body_id).toUpperCase()} (${m.designation || mCls}${mSts.length ? ` · ${mSts.length} STN` : ""})`,
+      });
+    }
+
+    // Draw trajectory in BCI:<sysPlanetId> if present (e.g. Enceladus -> Titan -> Rhea in BCI:saturn!)
+    let flipDrawnSys = false;
+    if (samples.length > 1 && trajFrame === `BCI:${sysPlanetId}`) {
+      const hasPhases = Boolean(samples[0]?.phase);
+      let flipPtSys = null;
+      const sPts = samples.map((pt) => {
+        const [px, py] = sysProjPx(pt.r_m[0], pt.r_m[1], cx, cy, radPx, maxRM);
+        const ph = String(pt.phase || "").toUpperCase();
+        if (!flipPtSys && (ph === "FLIP" || ph === "BRAKE")) flipPtSys = [px, py];
+        return { px, py, ph };
+      });
+      if (hasPhases) {
+        for (let i = 0; i < sPts.length - 1; i += 1) {
+          const ph = sPts[i].ph;
+          ctx.strokeStyle = ph === "ACCEL" ? "#4fe3ff" : (ph === "BRAKE" ? "#ff904f" : "#7ca8c4");
+          ctx.lineWidth = 2.3;
+          ctx.beginPath();
+          ctx.moveTo(sPts[i].px, sPts[i].py);
+          ctx.lineTo(sPts[i + 1].px, sPts[i + 1].py);
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = "#62f5a8";
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        sPts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.px, p.py);
+          else ctx.lineTo(p.px, p.py);
+        });
+        ctx.stroke();
+      }
+      if (flipPtSys) {
+        const [fx, fy] = flipPtSys;
+        ctx.fillStyle = "#ffc440";
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - 6);
+        ctx.lineTo(fx + 6, fy);
+        ctx.lineTo(fx, fy + 6);
+        ctx.lineTo(fx - 6, fy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "#ffd15c";
+        ctx.font = "bold 10px monospace";
+        ctx.fillText("◆ FLIP", fx + 9, fy - 4);
+        flipDrawnSys = true;
+      }
+    }
+
+    // Draw player ship if inside this planet system
+    if (orb && Array.isArray(orb.position_m) && (primaryBodyId === sysPlanetId || bodyAncestorsHas(primaryBodyId, sysPlanetId))) {
+      let rxS = Number(orb.position_m[0] || 0);
+      let ryS = Number(orb.position_m[1] || 0);
+      if (primaryBodyId !== sysPlanetId && catalogueBodies[primaryBodyId]) {
+        const [mx, my] = stationOrbitPos2d(catalogueBodies[primaryBodyId], pGm, simS);
+        rxS += mx;
+        ryS += my;
+      }
+      const [spx, spy] = sysProjPx(rxS, ryS, cx, cy, radPx, maxRM);
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(spx, spy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#4fe3ff";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(spx, spy, 8.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "#eef4ff";
+      ctx.font = "bold 11px monospace";
+      ctx.fillText(String(orb.ship_id || activeShipId || "HESPER_01").toUpperCase(), spx + 11, spy - 6);
+    }
+
+    const inspEl = $("puMoonInspectReadout");
+    if (inspEl) {
+      inspEl.hidden = false;
+      const inspBd = inspectedMoonId && catalogueBodies[inspectedMoonId]?.parent_id === sysPlanetId ? catalogueBodies[inspectedMoonId] : null;
+      inspEl.textContent = inspBd
+        ? formatMoonInspection(inspBd, simS)
+        : `${pName} SYSTEM · Showing ${shownMoons.length} / ${allMoons.length} natural moons (${moonFilter}) · Click any moon to inspect provenance & orbital elements`;
+    }
+
+    mapHitTargets = hitList;
+    window.__puMapState = {
+      viewMode: "SYSTEM",
+      systemPlanetId: sysPlanetId,
+      moonFilter,
+      totalPlanetMoons: allMoons.length,
+      moonsDrawn,
+      moonPositions,
+      panX: mapPanX,
+      panY: mapPanY,
+      zoom: mapZoom,
+      hitTargets: hitList,
+      flipMarkerDrawn: flipDrawnSys,
+    };
+    ctx.fillStyle = "rgba(141, 228, 221, 0.82)";
+    ctx.font = "10px monospace";
+    ctx.fillText(`2D ${pName} SYSTEM · ${shownMoons.length}/${allMoons.length} MOONS (${moonFilter}) · ${mapZoom.toFixed(1)}x`, 10, H - 8);
+    return;
+  }
+
+  if ($("puMoonInspectReadout") && !inspectedMoonId) {
+    $("puMoonInspectReadout").hidden = true;
   }
 
   const localStations = Object.values(catalogueStations)
@@ -2908,9 +3238,13 @@ $("puSignOutBtn").addEventListener("click", () => {
       $("puHoverReadout").textContent = `Click to select: ${hit.label} (${mapZoom.toFixed(1)}x)`;
       return;
     }
-    const { bodyRadiusM, bodyGm, bodyName, scale, cx, cy, drawSol } = currentMapGeometry;
+    const { bodyRadiusM, bodyGm, bodyName, scale, cx, cy, drawSol, drawSystem } = currentMapGeometry;
     if (drawSol) {
       $("puHoverReadout").textContent = `2D Sol Map (${mapZoom.toFixed(1)}x) · Click planet to select destination · Drag pan · Wheel zoom`;
+      return;
+    }
+    if (drawSystem) {
+      $("puHoverReadout").textContent = `2D ${bodyName} (${mapZoom.toFixed(1)}x) · Click any moon to inspect provenance & orbit · Drag pan · Wheel zoom`;
       return;
     }
     if (!scale || !bodyGm || !bodyRadiusM) {
@@ -3000,6 +3334,12 @@ if ($("puMapScaleSelect")) {
   $("puMapScaleSelect").addEventListener("change", () => {
     currentMapView = $("puMapScaleSelect").value;
     recenterMap2d();
+  });
+}
+if ($("puMoonFilterSelect")) {
+  $("puMoonFilterSelect").addEventListener("change", () => {
+    currentMoonFilter = $("puMoonFilterSelect").value || "MAJOR";
+    drawCeresMap();
   });
 }
 if ($("puArrivalModeSelect")) {
