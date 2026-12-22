@@ -1706,8 +1706,13 @@ class ShipActor:
                 events.append(self.event(tick, "cut", session=session, seat="helm"))
             elif kind == "assist":
                 tid = self.resolve_target_id(params["mode"].upper(), params.get("target_id"), default_target_id)
-                self.assist.engage(params["mode"], tid)
-                events.append(self.event(tick, "assist_engaged", session=session, seat="helm", extra={"assist_mode": self.assist.mode, "target_id": tid}))
+                cd_s = float(params.get("countdown_s") or 0.0)
+                cur_fwd = rotate(self.motion.q, (1.0, 0.0, 0.0))
+                self.assist.engage(params["mode"], tid, countdown_s=cd_s, current_fwd_world=cur_fwd)
+                ev_ex = {"assist_mode": self.assist.mode, "target_id": tid}
+                if cd_s > 0.0 and self.assist.mode == "HARD_FLIP_BURN":
+                    ev_ex["countdown_s"] = round(cd_s, 2)
+                events.append(self.event(tick, "assist_engaged", session=session, seat="helm", extra=ev_ex))
             elif kind == "fire":
                 err = self.fire_forward_railgun(tick, session, "helm", events, world)
                 if err:
@@ -2014,6 +2019,11 @@ class ShipActor:
                     arrival_speed=arr_spd,
                     gravity_sources=world.gravity_sources,
                 )
+                if self.assist.consume_auto_juice_request():
+                    j_ok, j_code = self.systems.inject_juice()
+                    if j_ok:
+                        self.add_alert(tick, "INFO", "juice_auto_injected", f"Hard flip auto-injected G-Juice ({self.systems.juice_doses} left)")
+                        events.append(self.event(tick, "engineering_change", session=self.pilot.owner, seat="helm", extra={"action": "inject_juice", "auto": True, "code": j_code}))
                 if assist_ev:
                     events.append(self.event(tick, "assist_fault", session=self.pilot.owner, seat="helm", extra={"detail": assist_ev}))
                     self.add_alert(tick, "WARNING", f"assist_{assist_ev}", f"Assist faulted: {assist_ev}")
@@ -2062,7 +2072,9 @@ class ShipActor:
                 self.angular_rate = self.motion.omega_body
                 self.systems.step_after_forces(DT, self.delivered, rcs_actual, rcs_rot_norm=rot_actual, accel_g=accel_g, g_stress_scale=self._bal(world, "g_stress_scale"))
             else:
-                self.angular_rate = scale(req_rate, math.pi / 6.0)
+                from .assist import MAX_HARD_FLIP_RATE_RAD_S
+                k_rate_scale = MAX_HARD_FLIP_RATE_RAD_S if self.assist.mode == "HARD_FLIP_BURN" else (math.pi / 6.0)
+                self.angular_rate = scale(req_rate, k_rate_scale)
                 total_body = add(body_prop, rotate_inv(self.motion.q, tether_force_world)) if tether_force_world != ZERO else body_prop
                 self.motion.advance(DT, total_body, self.systems.mass_kg, self.angular_rate)
                 self.systems.step_after_forces(DT, self.delivered, rcs_actual, accel_g=accel_g, g_stress_scale=self._bal(world, "g_stress_scale"))
@@ -2676,6 +2688,11 @@ class ShipActor:
                     "course_leg_index": self.assist.course_leg_index,
                     "transit_stage": self.assist._transit_stage,
                     "thrust_gate_open": self.assist._thrust_gate_open,
+                    "countdown_ticks": int(self.assist.countdown_ticks),
+                    "hard_flip_fallback_dir": list(self.assist._hard_flip_fallback_dir) if self.assist._hard_flip_fallback_dir else None,
+                    "hard_flip_burned": bool(self.assist._hard_flip_burned),
+                    "hard_flip_auto_juice": bool(self.assist._hard_flip_auto_juice),
+                    "hard_flip_juice_fired": bool(self.assist._hard_flip_juice_fired),
                 },
                 "policy": {
                     "policy": self.policy.policy, "target_id": self.policy.target_id,
@@ -2863,6 +2880,12 @@ class ShipActor:
             self.assist.course_leg_index = int(a.get("course_leg_index", 0))
             self.assist._transit_stage = str(a.get("transit_stage", ""))
             self.assist._thrust_gate_open = bool(a.get("thrust_gate_open", False))
+            self.assist.countdown_ticks = max(0, int(a.get("countdown_ticks", 0)))
+            fb_dir = a.get("hard_flip_fallback_dir")
+            self.assist._hard_flip_fallback_dir = tuple(float(x) for x in fb_dir) if isinstance(fb_dir, list) and len(fb_dir) == 3 else None
+            self.assist._hard_flip_burned = bool(a.get("hard_flip_burned", False))
+            self.assist._hard_flip_auto_juice = bool(a.get("hard_flip_auto_juice", True))
+            self.assist._hard_flip_juice_fired = bool(a.get("hard_flip_juice_fired", False))
         if "policy" in data:
             p = data["policy"]
             self.policy.policy = p["policy"]

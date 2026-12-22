@@ -10,7 +10,7 @@ import uuid
 from typing import Any, Callable
 
 from ..fleet import DT, ShipActor
-from ..motion import ZERO, norm
+from ..motion import ZERO, norm, normalize, rotate, scale
 from .clock import NS_PER_SECOND, UniverseClock, boundary_ns_for_tick, default_utc_iso
 from .registry import EntityRecord, UniverseRegistry
 
@@ -35,9 +35,18 @@ PU_ALLOWED_ASSIST_MODES = frozenset({
     "HOLD_ATTITUDE",
     "KILL_VELOCITY",
     "FLIP_RETROGRADE",
+    "HARD_FLIP_BURN",
     "ALIGN_TARGET",
     "DOCK_ALIGN",
 })
+
+
+def clear_pu_assist_meta(actor: ShipActor) -> None:
+    actor.pu_assist_berth_id = None
+    actor.pu_assist_hold_q = None
+    actor.pu_assist_countdown_until_ns = None
+    actor.pu_assist_fallback_dir = None
+    actor.pu_assist_burned_once = False
 
 
 class UniverseRuntime:
@@ -390,6 +399,7 @@ class UniverseRuntime:
         actor.pilot.latch(self.clock.tick_index, reason)
         actor.delivered = 0.0
         actor.assist.abort(reason)
+        clear_pu_assist_meta(actor)
         self._manual_watchdogs.pop(rec.entity_id, None)
         if self.on_urgent_cut is not None:
             self.on_urgent_cut(rec.entity_id, principal_id, reason)
@@ -436,8 +446,7 @@ class UniverseRuntime:
             if seat == "helm":
                 actor.pilot.latch(tick, "unowned")
                 actor.assist.abort("seat_released")
-                actor.pu_assist_berth_id = None
-                actor.pu_assist_hold_q = None
+                clear_pu_assist_meta(actor)
                 self._manual_watchdogs.pop(rec.entity_id, None)
             if self.on_seat_released is not None:
                 self.on_seat_released(rec.entity_id, seat, str(principal_id))
@@ -481,8 +490,7 @@ class UniverseRuntime:
                 return denied
             actor.pilot.latch(tick, "docked_latched")
             actor.assist.abort("docked_latched")
-            actor.pu_assist_berth_id = None
-            actor.pu_assist_hold_q = None
+            clear_pu_assist_meta(actor)
             actor.delivered = 0.0
             actor.rcs_force = ZERO
             self._manual_watchdogs.pop(rec.entity_id, None)
@@ -540,8 +548,7 @@ class UniverseRuntime:
             if non_zero and actor.assist.mode != "MANUAL":
                 prev_mode = actor.assist.mode
                 actor.assist.abort("manual_takeover")
-                actor.pu_assist_berth_id = None
-                actor.pu_assist_hold_q = None
+                clear_pu_assist_meta(actor)
                 self._record_event(
                     kind="assist_aborted",
                     priority=10,
@@ -571,6 +578,17 @@ class UniverseRuntime:
             target_id = str(raw_tid).strip() if raw_tid else getattr(actor, "pu_selected_target_id", None)
             raw_bid = command.get("berth_id")
             berth_id = str(raw_bid).strip() if raw_bid else getattr(actor, "pu_selected_berth_id", None)
+            raw_cd = command.get("countdown_s")
+            countdown_s = 0.0
+            if raw_cd is not None:
+                if isinstance(raw_cd, bool):
+                    return {"status": "denied", "reason": "invalid_countdown"}
+                try:
+                    countdown_s = float(raw_cd)
+                except (TypeError, ValueError):
+                    return {"status": "denied", "reason": "invalid_countdown"}
+                if not math.isfinite(countdown_s) or countdown_s < 0.0 or countdown_s > 30.0:
+                    return {"status": "denied", "reason": "invalid_countdown"}
             if self.on_assist_engaged is not None:
                 res = self.on_assist_engaged(rec.entity_id, mode_u, target_id, berth_id, str(principal_id), session)
                 if not res.get("ok"):
@@ -580,22 +598,44 @@ class UniverseRuntime:
             actor.pilot.throttle = 0.0
             actor.pilot.translation = ZERO
             actor.pilot.rate = ZERO
-            actor.assist.engage(mode_u, target_id=target_id)
+            cur_fwd = normalize(rotate(actor.motion.q, (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+            early_mark = (
+                mode_u == "HARD_FLIP_BURN"
+                and actor.assist.mode == "HARD_FLIP_BURN"
+                and actor.assist.phase == "BRACE"
+                and countdown_s <= 0.0
+            )
+            actor.assist.engage(mode_u, target_id=target_id, countdown_s=countdown_s, current_fwd_world=cur_fwd)
             actor.pu_assist_berth_id = berth_id
             actor.pu_assist_hold_q = tuple(actor.motion.q)
+            if mode_u == "HARD_FLIP_BURN":
+                if early_mark or countdown_s <= 0.0:
+                    actor.pu_assist_countdown_until_ns = None
+                else:
+                    actor.pu_assist_countdown_until_ns = int(self.clock.sim_time_ns) + int(round(countdown_s * NS_PER_SECOND))
+                if not early_mark:
+                    actor.pu_assist_fallback_dir = scale(cur_fwd, -1.0)
+                    actor.pu_assist_burned_once = False
+            else:
+                actor.pu_assist_countdown_until_ns = None
+                actor.pu_assist_fallback_dir = None
+                actor.pu_assist_burned_once = False
             self._manual_watchdogs[rec.entity_id] = {
                 "session": session, "last_mono_ns": now_m, "last_tick": tick,
             }
             rec.revision += 1
             self.revision += 1
+            ev_payload = {"mode": mode_u, "target_id": target_id, "berth_id": berth_id, "session": session}
+            if mode_u == "HARD_FLIP_BURN" and countdown_s > 0.0:
+                ev_payload["countdown_s"] = round(countdown_s, 2)
             ev = self._record_event(
                 kind="assist_engaged",
                 priority=20,
                 entity_id=rec.entity_id,
                 principal_id=principal_id,
-                payload={"mode": mode_u, "target_id": target_id, "berth_id": berth_id, "session": session},
+                payload=ev_payload,
             )
-            return {
+            res_out = {
                 "status": "accepted",
                 "reason": "assist_engaged",
                 "mode": mode_u,
@@ -604,14 +644,16 @@ class UniverseRuntime:
                 "revision": rec.revision,
                 "event_seq": ev["event_seq"],
             }
+            if mode_u == "HARD_FLIP_BURN" and countdown_s > 0.0:
+                res_out["countdown_s"] = round(countdown_s, 2)
+            return res_out
 
         if kind == "abort_assist":
             if actor.pilot.seats.get("helm") != session:
                 return {"status": "denied", "reason": "wrong_seat"}
             prev_mode = actor.assist.mode
             actor.assist.abort("pilot_abort")
-            actor.pu_assist_berth_id = None
-            actor.pu_assist_hold_q = None
+            clear_pu_assist_meta(actor)
             actor.requested = 0.0
             actor.delivered = 0.0
             actor.rcs_force = ZERO
@@ -887,6 +929,9 @@ class UniverseRuntime:
                 "assist_phase": a.assist.phase,
                 "selected_target_id": getattr(a, "pu_selected_target_id", None),
             })
+            cd_until = getattr(a, "pu_assist_countdown_until_ns", None)
+            if cd_until is not None and int(cd_until) > int(self.clock.sim_time_ns):
+                out["hard_flip_countdown_s"] = round((int(cd_until) - int(self.clock.sim_time_ns)) / float(NS_PER_SECOND), 2)
             if a.systems.visual_model:
                 from ..scale_registry import hull_geometry
                 out["visual_model"] = a.systems.visual_model

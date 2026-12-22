@@ -29,6 +29,7 @@ ASSIST_MODES = frozenset({
     "GOTO_TARGET",
     "DOCK_ALIGN",
     "FLIP_RETROGRADE",
+    "HARD_FLIP_BURN",
     "ALIGN_PROGRADE",
     "ALIGN_TARGET",
     "ORBIT_HOLD",
@@ -36,6 +37,7 @@ ASSIST_MODES = frozenset({
     "PLOT_COURSE",
 })
 MAX_RATE_RAD_S = math.pi / 6.0
+MAX_HARD_FLIP_RATE_RAD_S = 1.35
 
 
 def _gravity_hover_cmd(motion, systems, dt, desired_v, v_rel, g_rel, align_dir, *, thrust_open=None):
@@ -60,15 +62,15 @@ def _gravity_hover_cmd(motion, systems, dt, desired_v, v_rel, g_rel, align_dir, 
     return h_thr, ZERO, h_rate
 
 
-def _rot_cmd(motion, systems, fwd_world, up_world=None, target_omega_world=None):
+def _rot_cmd(motion, systems, fwd_world, up_world=None, target_omega_world=None, *, max_rate=MAX_RATE_RAD_S):
     if getattr(systems, "physics_model", "kinematic") == "expanse_v1":
         return attitude_torque_cmd(
             motion.q, motion.omega_body, fwd_world,
-            motion.inertia_diag, systems.rcs_torque_nm, MAX_RATE_RAD_S,
+            motion.inertia_diag, systems.rcs_torque_nm, max_rate,
             target_up_world=up_world, target_omega_world=target_omega_world,
         )
     return attitude_rate_cmd(
-        motion.q, fwd_world, MAX_RATE_RAD_S,
+        motion.q, fwd_world, max_rate,
         target_up_world=up_world, target_omega_world=target_omega_world,
     )
 
@@ -105,6 +107,22 @@ class FlightAssist:
         self.course_leg_index = 0
         self._transit_stage = ""
         self._thrust_gate_open = False
+        self.countdown_ticks = 0
+        self._hard_flip_fallback_dir = None
+        self._hard_flip_burned = False
+        self._hard_flip_auto_juice = True
+        self._hard_flip_juice_fired = False
+        self._pending_auto_juice = False
+
+    @property
+    def hard_flip_countdown_s(self):
+        return max(0.0, float(self.countdown_ticks) / 60.0)
+
+    def consume_auto_juice_request(self):
+        if self._pending_auto_juice:
+            self._pending_auto_juice = False
+            return True
+        return False
 
     def _schmitt_gate(self, err, *, engage_rad=0.08, cut_rad=0.22):
         """Hysteresis gate on attitude error to prevent single-tick ALIGN/BURN chatter."""
@@ -114,24 +132,46 @@ class FlightAssist:
             self._thrust_gate_open = True
         return self._thrust_gate_open
 
-    def engage(self, mode, target_id=None, max_ticks=24_000):
+    def engage(self, mode, target_id=None, max_ticks=24_000, *, countdown_s=0.0, current_fwd_world=None, auto_juice=True):
         upper = str(mode).upper()
         if upper not in ASSIST_MODES:
             raise ValueError(f"unknown assist mode {mode}")
         if upper == "MANUAL":
             self.abort("manual_request")
             return
+        cd_s = clamp(float(countdown_s or 0.0), 0.0, 30.0)
+        # Re-engaging HARD_FLIP_BURN with countdown_s <= 0 during BRACE snaps immediately ("On My Mark!").
+        if upper == "HARD_FLIP_BURN" and self.mode == "HARD_FLIP_BURN" and self.phase == "BRACE" and cd_s <= 0.0:
+            self.countdown_ticks = 0
+            self.phase = "HARD_FLIP"
+            self.eta_s = None
+            return
         self.plan_id += 1
         self.mode = upper
-        self.phase = "SLEW" if upper == "SET_HEADING" else "ALIGN"
+        if upper == "SET_HEADING":
+            self.phase = "SLEW"
+        elif upper == "HARD_FLIP_BURN":
+            self.phase = "BRACE" if cd_s > 0.0 else "HARD_FLIP"
+        else:
+            self.phase = "ALIGN"
         self.target_id = target_id
-        self.eta_s = None
+        self.eta_s = round(cd_s, 2) if (upper == "HARD_FLIP_BURN" and cd_s > 0.0) else None
         self.est_fuel_kg = 0.0
         self.fault_reason = ""
         self.max_ticks = max_ticks
         self.active_ticks = 0
         self._transit_stage = ""
         self._thrust_gate_open = False
+        self.countdown_ticks = int(round(cd_s * 60.0)) if upper == "HARD_FLIP_BURN" else 0
+        if upper == "HARD_FLIP_BURN" and current_fwd_world is not None:
+            fwd_n = normalize(tuple(float(c) for c in current_fwd_world), fallback=(1.0, 0.0, 0.0))
+            self._hard_flip_fallback_dir = scale(fwd_n, -1.0)
+        else:
+            self._hard_flip_fallback_dir = None
+        self._hard_flip_burned = False
+        self._hard_flip_auto_juice = bool(auto_juice)
+        self._hard_flip_juice_fired = False
+        self._pending_auto_juice = False
         if upper != "SET_HEADING":
             self.commanded_heading = None
         if upper != "PLOT_COURSE":
@@ -364,6 +404,11 @@ class FlightAssist:
             self.commanded_heading = None
             self._transit_stage = ""
             self._thrust_gate_open = False
+            self.countdown_ticks = 0
+            self._hard_flip_fallback_dir = None
+            self._hard_flip_burned = False
+            self._hard_flip_juice_fired = False
+            self._pending_auto_juice = False
             if self.plotted_course is not None:
                 self.plotted_course = dict(self.plotted_course, active=False)
             return True
@@ -377,6 +422,11 @@ class FlightAssist:
         self.commanded_heading = None
         self._transit_stage = ""
         self._thrust_gate_open = False
+        self.countdown_ticks = 0
+        self._hard_flip_fallback_dir = None
+        self._hard_flip_burned = False
+        self._hard_flip_juice_fired = False
+        self._pending_auto_juice = False
         if self.plotted_course is not None:
             self.plotted_course = dict(self.plotted_course, active=False)
 
@@ -597,6 +647,106 @@ class FlightAssist:
             throttle = clamp(a_req_mag / max(0.1, systems.max_acceleration(dt)), 0.15, 1.0) if (burn_ok and (speed > 0.04 or norm(g_vec) > 0.05)) else 0.0
             self.eta_s = speed / max(0.05, systems.max_acceleration(dt))
             self.est_fuel_kg = (speed * systems.mass_kg) / systems.main_ve
+            return throttle, ZERO, rate, None
+
+        if self.mode == "HARD_FLIP_BURN":
+            cur_fwd = rotate(motion.q, (1.0, 0.0, 0.0))
+            if self.countdown_ticks > 0:
+                self.countdown_ticks -= 1
+                self.phase = "BRACE"
+                self._thrust_gate_open = False
+                rate, _ = _rot_cmd(motion, systems, cur_fwd, max_rate=MAX_RATE_RAD_S)
+                if norm(motion.omega_body) < 0.02:
+                    rate = ZERO
+                self.eta_s = round(self.countdown_ticks * dt, 2)
+                self.est_fuel_kg = 0.0
+                return 0.0, ZERO, rate, None
+
+            # Standstill 180-degree combat reversal before settling to HOLD/RCS_TRIM
+            if (
+                not self._hard_flip_burned
+                and self._hard_flip_fallback_dir is not None
+                and speed <= 0.5
+                and norm(g_vec) < 0.05
+            ):
+                rate, err = _rot_cmd(motion, systems, self._hard_flip_fallback_dir, max_rate=MAX_HARD_FLIP_RATE_RAD_S)
+                settled = err <= 0.06 and norm(motion.omega_body) <= 0.05
+                if settled:
+                    self._hard_flip_fallback_dir = None
+                    self._hard_flip_burned = True
+                    if speed <= 0.08:
+                        self.phase = "HOLD"
+                        self.eta_s = 0.0
+                        self.est_fuel_kg = 0.0
+                        return 0.0, ZERO, ZERO, None
+                else:
+                    self.phase = "HARD_FLIP"
+                    self.eta_s = max(0.0, err / max(0.1, MAX_HARD_FLIP_RATE_RAD_S))
+                    self.est_fuel_kg = 0.0
+                    return 0.0, ZERO, rate, None
+
+            if speed <= 0.08 and norm(g_vec) < 0.05:
+                self.phase = "HOLD"
+                self._thrust_gate_open = False
+                self._hard_flip_burned = True
+                rate, _ = _rot_cmd(motion, systems, cur_fwd, max_rate=MAX_HARD_FLIP_RATE_RAD_S)
+                if norm(motion.omega_body) < 0.02:
+                    rate = ZERO
+                self.eta_s = 0.0
+                self.est_fuel_kg = 0.0
+                return 0.0, ZERO, rate, None
+
+            if speed <= 1.25 and rcs_avail > 0.0 and norm(g_vec) < 0.15:
+                self.phase = "RCS_TRIM"
+                self._thrust_gate_open = False
+                self._hard_flip_burned = True
+                v_body = rotate_inv(motion.q, v_rel)
+                rcs_cmd = bounded(scale(v_body, -3.0))
+                rate, _ = _rot_cmd(motion, systems, cur_fwd, max_rate=MAX_HARD_FLIP_RATE_RAD_S)
+                if norm(motion.omega_body) < 0.02:
+                    rate = ZERO
+                a_rcs = max(0.01, (systems.rcs_max_n * rcs_avail) / systems.mass_kg)
+                self.eta_s = speed / a_rcs
+                self.est_fuel_kg = (speed * systems.mass_kg) / max(1.0, systems.rcs_ve)
+                return 0.0, rcs_cmd, rate, None
+
+            if drive_avail <= 0.0:
+                reason = "thermal_trip" if systems.thermal_trip else "power_unavailable" if systems.main_fuel_kg > 0 else "insufficient_fuel"
+                self.fault(reason)
+                return 0.0, ZERO, ZERO, reason
+            if systems.remaining_dv_mps < max(0.0, speed - 0.5):
+                self.fault("insufficient_fuel")
+                return 0.0, ZERO, ZERO, "insufficient_fuel"
+
+            a_des = sub(scale(v_rel, -1.0), g_vec) if g_vec != ZERO else scale(v_rel, -1.0)
+            brake_dir = normalize(a_des, fallback=scale(normalize(v_rel), -1.0))
+            rate, err = _rot_cmd(motion, systems, brake_dir, max_rate=MAX_HARD_FLIP_RATE_RAD_S)
+            burn_ok = self._schmitt_gate(err, engage_rad=0.175, cut_rad=0.35)
+            a_max = max(0.05, systems.max_acceleration(dt))
+            self.est_fuel_kg = (speed * systems.mass_kg) / max(1.0, systems.main_ve)
+            if not burn_ok:
+                self.phase = "HARD_FLIP"
+                self.eta_s = (err / max(0.1, MAX_HARD_FLIP_RATE_RAD_S)) + (speed / a_max)
+                return 0.0, ZERO, rate, None
+
+            self.phase = "HARD_BURN"
+            self._hard_flip_burned = True
+            if (
+                getattr(systems, "physics_model", "kinematic") == "expanse_v1"
+                and self._hard_flip_auto_juice
+                and not self._hard_flip_juice_fired
+                and getattr(systems, "juice_doses", 0) > 0
+                and getattr(systems, "juice_active_ticks", 0) <= 0
+                and getattr(systems, "stim_load", 0.0) < 0.72
+                and (a_max / 9.80665) >= 0.85 * float(getattr(systems, "max_safe_g", 1.5))
+            ):
+                self._hard_flip_juice_fired = True
+                self._pending_auto_juice = True
+
+            heat_cap = 0.35 if systems.drive_temp_k >= systems.t_trip_k - 35.0 else 1.0
+            a_req_mag = max(norm(a_des), speed / 0.45) if g_vec != ZERO else (speed / 0.45)
+            throttle = clamp(a_req_mag / a_max, min(0.25, heat_cap), heat_cap)
+            self.eta_s = speed / a_max
             return throttle, ZERO, rate, None
 
         # GOTO_TARGET / DOCK_ALIGN (Hill differential gravity g_rel when target itself orbits)
@@ -1039,7 +1189,7 @@ class FlightAssist:
         return throttle, ZERO, rate, None
 
     def snapshot_dict(self):
-        return {
+        out = {
             "assist_mode": self.mode,
             "plan_id": self.plan_id,
             "assist_phase": self.phase,
@@ -1050,3 +1200,6 @@ class FlightAssist:
             "commanded_heading": dict(self.commanded_heading) if self.commanded_heading else None,
             "plotted_course": dict(self.plotted_course) if self.plotted_course else None,
         }
+        if self.countdown_ticks > 0:
+            out["hard_flip_countdown_s"] = round(self.hard_flip_countdown_s, 2)
+        return out

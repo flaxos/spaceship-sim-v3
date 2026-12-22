@@ -24,6 +24,7 @@ from ..motion import (
     sub,
 )
 from .auth import AuthService
+from .clock import NS_PER_SECOND
 from .crew_envelope import AUTONOMY_SLEW_RATE_RAD_S, G0_MPS2
 from .ephemeris import CelestialCatalogue, StationSpec
 from .runtime import UniverseRuntime
@@ -567,6 +568,17 @@ def build_bridge_view(
     if assist_tid and assist_tid in scheduler.nodes and not auth.can_view_ship(account_id, str(assist_tid)):
         assist_tid = None
 
+    local_assist_dict = {
+        "mode": assist_mode_str,
+        "phase": assist_phase_str,
+        "target_id": assist_tid,
+        "berth_id": getattr(actor, "pu_assist_berth_id", None) if actor is not None else None,
+        "active": assist_mode_str != "MANUAL",
+    }
+    cd_until = getattr(actor, "pu_assist_countdown_until_ns", None) if actor is not None else None
+    if cd_until is not None and int(cd_until) > int(now_ns):
+        local_assist_dict["countdown_s"] = round((int(cd_until) - int(now_ns)) / float(NS_PER_SECOND), 2)
+
     return {
         "origin_frame_id": node.frame_id,
         "frame_revision": int(rec.frame_revision),
@@ -580,13 +592,7 @@ def build_bridge_view(
         "out_of_range_truncated": int(out_of_range_truncated),
         "fleet_contacts_out_of_range": fleet_contacts_out_of_range,
         "selected_target_id": valid_sel_tid,
-        "local_assist": {
-            "mode": assist_mode_str,
-            "phase": assist_phase_str,
-            "target_id": assist_tid,
-            "berth_id": getattr(actor, "pu_assist_berth_id", None) if actor is not None else None,
-            "active": assist_mode_str != "MANUAL",
-        },
+        "local_assist": local_assist_dict,
         "telemetry": {
             "heading_deg": round(hdg_deg, 2),
             "pitch_deg": round(pit_deg, 2),

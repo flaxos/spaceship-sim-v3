@@ -2567,10 +2567,19 @@ function renderBridgeControls() {
   const mode = String(la.mode || latestState?.assist_mode || "MANUAL").toUpperCase();
   const phase = String(la.phase || latestState?.assist_phase || "IDLE").toUpperCase();
   const active = mode !== "MANUAL";
+  const cdRem = Number(la.countdown_s ?? latestState?.hard_flip_countdown_s ?? 0);
+  const isHardBrace = mode === "HARD_FLIP_BURN" && phase === "BRACE";
   const dockState = String(refSt.dock_state || (latestState?.orbital_state?.docked_station_id ? "HARD_LATCH" : "FREE"));
   const corrOk = Boolean(dm.corridor_ok);
-  pill.textContent = active ? `${mode} · ${phase}` : (latestState?.armed ? "HELM ARMED" : "MANUAL");
-  pill.className = `pill mono ${corrOk ? "green" : (active ? "teal" : (latestState?.armed ? "amber" : "muted"))}`;
+  pill.textContent = isHardBrace
+    ? `HARD FLIP & BURN · BRACE ${cdRem > 0 ? `${cdRem.toFixed(1)}s` : ""}`.trim()
+    : (active ? `${mode === "HARD_FLIP_BURN" ? "HARD FLIP & BURN" : mode} · ${phase}` : (latestState?.armed ? "HELM ARMED" : "MANUAL"));
+  pill.className = `pill mono ${corrOk ? "green" : (isHardBrace ? "amber" : (active ? "teal" : (latestState?.armed ? "amber" : "muted")))}`;
+  const hardBtn = $("puAssistHardFlipBtn");
+  if (hardBtn) {
+    hardBtn.textContent = isHardBrace ? "MARK NOW! [SHF+B]" : "HARD FLIP [SHF+B]";
+    hardBtn.className = `btn ${isHardBrace ? "green" : "danger"}`;
+  }
   const rng = tel.range_m != null ? `${Number(tel.range_m).toFixed(1)} m` : "--";
   const spd = tel.speed_mps != null ? `${Number(tel.speed_mps).toFixed(2)} m/s` : "--";
   const stName = refSt.station_id ? `${refSt.station_id}/${refSt.berth_id || "berth"}` : "OPEN SPACE";
@@ -3709,6 +3718,8 @@ for (const [btnId, label, cmdFn] of [
   ["puUndockBtn", "UNDOCK", () => ({ type: "undock" })],
   ["puArmHelmBtn", "ARM HELM", () => ({ type: "arm", throttle: 0, translation: [0, 0, 0], rate: [0, 0, 0] })],
   ["puAssistKillBtn", "KILL VEL", () => ({ type: "assist", mode: "KILL_VELOCITY" })],
+  ["puAssistHardFlipBtn", "HARD FLIP & BURN", () => ({ type: "assist", mode: "HARD_FLIP_BURN" })],
+  ["puAssistHardFlipArmBtn", "ARM HARD FLIP (3s)", () => ({ type: "assist", mode: "HARD_FLIP_BURN", countdown_s: 3.0 })],
   ["puAssistDockBtn", "DOCK ALIGN", () => ({ type: "assist", mode: "DOCK_ALIGN" })],
   ["puDockLatchBtn", "DOCK LATCH", () => ({ type: "dock" })],
   ["puAssistAbortBtn", "ABORT ASSIST", () => ({ type: "abort_assist" })],

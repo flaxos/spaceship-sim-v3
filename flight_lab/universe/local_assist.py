@@ -41,6 +41,7 @@ PU_ASSIST_MODES = frozenset({
     "HOLD_ATTITUDE",
     "KILL_VELOCITY",
     "FLIP_RETROGRADE",
+    "HARD_FLIP_BURN",
     "ALIGN_TARGET",
     "DOCK_ALIGN",
 })
@@ -48,6 +49,7 @@ PU_ASSIST_MODES = frozenset({
 MAX_DOCK_ALIGN_RANGE_M = 25_000.0
 LOCAL_REF_RANGE_M = LOCAL_REF_SPEED_THRESHOLD_M
 MAX_SLEW_RATE_RAD_S = 0.70
+MAX_HARD_FLIP_SLEW_RAD_S = 1.45
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,9 @@ def compute_pu_local_assist(
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
     crew_g_band: str = DEFAULT_CREW_G_BAND,
     max_crew_g: float | None = None,
+    countdown_remaining_s: float = 0.0,
+    fallback_dir_bci: tuple[float, float, float] | None = None,
+    burned_once: bool = False,
 ) -> AssistCommand:
     """Compute physical 60 Hz actuator commands for a PU local bridge assist mode."""
     mode_u = str(mode or "MANUAL").upper()
@@ -267,6 +272,39 @@ def compute_pu_local_assist(
         retro_dir = scale(rel_v, -1.0 / v_mag)
         omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, retro_dir)
         return AssistCommand(omega_body=omega_b, phase="RETRO_LOCKED" if err_deg <= 3.0 else "SLEW")
+
+    if mode_u == "HARD_FLIP_BURN":
+        if float(countdown_remaining_s or 0.0) > 1e-3:
+            q_ref = hold_q_wxyz if hold_q_wxyz is not None else q_cur
+            omega_b, _ = _slew_to_quat_body_omega(q_cur, q_ref)
+            return AssistCommand(omega_body=omega_b, phase="BRACE")
+        if not burned_once and v_mag <= 0.5 and fallback_dir_bci is not None:
+            omega_b, err_deg = _slew_nose_to_dir_body_omega(
+                q_cur, fallback_dir_bci, k_att=3.8, max_rate=MAX_HARD_FLIP_SLEW_RAD_S
+            )
+            if err_deg <= 3.0:
+                return AssistCommand(phase="HOLD")
+            return AssistCommand(omega_body=omega_b, phase="HARD_FLIP")
+        if v_mag <= 0.08:
+            return AssistCommand(phase="HOLD")
+        if not has_rcs and not has_main:
+            return AssistCommand(phase="FAULT", abort_reason="insufficient_propellant")
+        retro_dir = scale(rel_v, -1.0 / v_mag)
+        if v_mag > 1.25 and has_main:
+            omega_b, err_deg = _slew_nose_to_dir_body_omega(
+                q_cur, retro_dir, k_att=3.8, max_rate=MAX_HARD_FLIP_SLEW_RAD_S
+            )
+            thr_max_hard = min(1.0, thr_crew_cap)
+            if err_deg > 10.0:
+                return AssistCommand(throttle=0.0, omega_body=omega_b, phase="HARD_FLIP")
+            thr = clamp((v_mag / 0.45) / a_main_max, min(0.20, thr_max_hard), thr_max_hard)
+            return AssistCommand(throttle=thr, omega_body=omega_b, phase="HARD_BURN")
+        if not has_rcs:
+            return AssistCommand(phase="FAULT", abort_reason="insufficient_rcs_propellant")
+        des_a = min(a_rcs_max, v_mag / 0.55)
+        frac = clamp(des_a / a_rcs_max, 0.0, 1.0)
+        rcs_body = rotate_inv(q_cur, scale(retro_dir, frac))
+        return AssistCommand(rcs_body=rcs_body, phase="RCS_TRIM")
 
     if mode_u == "KILL_VELOCITY":
         if v_mag <= 0.05:

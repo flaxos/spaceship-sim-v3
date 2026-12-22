@@ -164,6 +164,7 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "range_m", "speed_mps", "closing_mps", "beacon_id", "beacon_position_m",
         "beacon_velocity_mps", "berth_id", "berth_ids", "berth_position_m",
         "dock_state", "dock_metrics", "assist_mode", "assist_phase", "assist_fault",
+        "hard_flip_countdown_s",
         "commanded_heading", "plotted_course", "eta_s", "est_fuel_kg",
         "remaining_dv_mps", "dwell_ticks", "gravity_sources", "cruise_rate",
         "cruise_reason", "contracts", "active_contract_id", "completed_contracts",

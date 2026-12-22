@@ -263,7 +263,15 @@ func _ready() -> void:
 	_helm_nav.assist_preset_requested.connect(func(mode: String, tid: Variant) -> void:
 		_send_assist(mode, tid)
 	)
-	_helm_nav.abort_requested.connect(func() -> void: _send("abort_assist", {}, _key_id))
+	_helm_nav.hard_flip_requested.connect(func(countdown_s: float) -> void:
+		_trigger_hard_flip(countdown_s)
+	)
+	_helm_nav.abort_requested.connect(func() -> void:
+		if _in_persistent_mode():
+			_pu_client.abort_assist()
+		else:
+			_send("abort_assist", {}, _key_id)
+	)
 	_helm_nav.sas_toggle_requested.connect(func() -> void:
 		var cur_sas: bool = _buffer.latest.get("sas_enabled", true)
 		_send("sas", {"enabled": not cur_sas}, _key_id)
@@ -1199,7 +1207,7 @@ func _input(event: InputEvent) -> void:
 			_send("alert_ack", {"target": "all"}, _key_id)
 			_notify("ALERTS ACKNOWLEDGED", 1_000_000)
 			return
-		if raw_code == KEY_B and (event as InputEventKey).alt_pressed and _link.version >= 2 and _link.online:
+		if raw_code == KEY_B and kev.alt_pressed and not kev.shift_pressed and _link.version >= 2 and _link.online:
 			_toggle_bridge_shutter()
 			get_viewport().set_input_as_handled()
 			return
@@ -1277,9 +1285,12 @@ func _input(event: InputEvent) -> void:
 						get_viewport().set_input_as_handled()
 						return
 					KEY_B:
-						_pilot.clear_demand()
-						_last_demand = {}
-						_pu_client.engage_assist("FLIP_RETROGRADE", pu_sel, pu_berth)
+						if kev.shift_pressed:
+							_trigger_hard_flip(3.0 if kev.alt_pressed else 0.0)
+						else:
+							_pilot.clear_demand()
+							_last_demand = {}
+							_pu_client.engage_assist("FLIP_RETROGRADE", pu_sel, pu_berth)
 						get_viewport().set_input_as_handled()
 						return
 					KEY_N:
@@ -1349,7 +1360,10 @@ func _input(event: InputEvent) -> void:
 					_send_assist("KILL_VELOCITY", null)
 					return
 				KEY_B:
-					_send_assist("FLIP_RETROGRADE", null)
+					if kev.shift_pressed:
+						_trigger_hard_flip(3.0 if kev.alt_pressed else 0.0)
+					else:
+						_send_assist("FLIP_RETROGRADE", null)
 					return
 				KEY_N:
 					var tgt := _active_target(str(_buffer.latest.get("beacon_id", "")))
@@ -1413,10 +1427,34 @@ func _input(event: InputEvent) -> void:
 	_refresh(Time.get_ticks_usec(), _key_id)
 
 
-func _send_assist(mode: String, target_id: Variant) -> void:
+func _send_assist(mode: String, target_id: Variant, countdown_s: float = 0.0) -> void:
 	_pilot.clear_demand()
 	_last_demand = {}
-	_send("assist", {"mode": mode, "target_id": target_id}, _key_id)
+	if _in_persistent_mode():
+		var pu_ref_sid: String = str(_buffer.latest.get("pu_reference_station_id", ""))
+		var pu_ref_bid: String = str(_buffer.latest.get("berth_id", "")) if _buffer.latest.get("berth_id") != null else ""
+		var pu_sel: String = str(target_id) if (target_id != null and not str(target_id).is_empty()) else str(_buffer.latest.get("selected_target_id", ""))
+		if pu_sel.is_empty():
+			pu_sel = _selected_target_id
+		var pu_berth := ""
+		if not pu_ref_bid.is_empty() and pu_sel == pu_ref_bid:
+			pu_berth = pu_ref_bid
+			pu_sel = pu_ref_sid
+		_pu_client.engage_assist(mode, pu_sel, pu_berth, countdown_s)
+		return
+	var payload: Dictionary = {"mode": mode, "target_id": target_id}
+	if countdown_s > 0.0:
+		payload["countdown_s"] = countdown_s
+	_send("assist", payload, _key_id)
+
+
+func _trigger_hard_flip(countdown_s: float = 0.0) -> void:
+	var cd := clampf(countdown_s, 0.0, 30.0)
+	_send_assist("HARD_FLIP_BURN", null, cd)
+	if cd > 0.0:
+		_notify("HARD FLIP & BURN · BRACE %.0fs [SHIFT+B MARK]" % cd, 1_800_000)
+	else:
+		_notify("HARD FLIP & BURN · MARK!", 1_600_000)
 
 
 func _claim_or_arm() -> void:

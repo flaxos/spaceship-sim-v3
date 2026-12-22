@@ -1123,6 +1123,7 @@ func build_flight_snapshot() -> Dictionary:
 		"mode": "assist" if (la_active or (ap_active and not armed_flag)) else "manual",
 		"assist_mode": la_mode if la_active else ("ORBIT_PLAN" if (ap_active and not armed_flag) else "MANUAL"),
 		"assist_phase": ap_phase_disp,
+		"hard_flip_countdown_s": float(la.get("countdown_s", latest_raw_state.get("hard_flip_countdown_s", 0.0))),
 		"assist_target": la_target,
 		"assist_target_id": la_target,
 		"target_id": eff_tgt_id,
@@ -1774,12 +1775,14 @@ func dock_ship(station_id: String = "", berth_id: String = "") -> bool:
 	return send_ship_command("dock", extra, true)
 
 
-func engage_assist(mode: String, target_id: String = "", berth_id: String = "") -> bool:
+func engage_assist(mode: String, target_id: String = "", berth_id: String = "", countdown_s: float = 0.0) -> bool:
 	var extra: Dictionary = {"mode": mode.to_upper()}
 	if not target_id.is_empty():
 		extra["target_id"] = target_id
 	if not berth_id.is_empty():
 		extra["berth_id"] = berth_id
+	if countdown_s > 0.0:
+		extra["countdown_s"] = countdown_s
 	return send_ship_command("assist", extra, true)
 
 

@@ -5,6 +5,7 @@ const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal heading_requested(heading_deg: float, pitch_deg: float, roll_deg: float)
 signal assist_preset_requested(mode: String, target_id: Variant)
+signal hard_flip_requested(countdown_s: float)
 signal abort_requested
 signal sas_toggle_requested
 signal juice_requested
@@ -18,6 +19,8 @@ var _hdg_val_lbl: Label
 var _pit_val_lbl: Label
 var _sas_btn: Button
 var _juice_btn: Button
+var _hard_flip_btn: Button
+var _arm_flip_btn: Button
 var _cmd_hdg := 0.0
 var _cmd_pit := 0.0
 var _cur_hdg := 0.0
@@ -169,11 +172,34 @@ Pitch +00° · Roll +00°"
 	ab_btn.pressed.connect(func() -> void: abort_requested.emit())
 	p_row2.add_child(ab_btn)
 
+	var p_row3 := HBoxContainer.new()
+	p_row3.add_theme_constant_override("separation", 4)
+	vbox.add_child(p_row3)
+	_hard_flip_btn = _btn("FLIP & BURN")
+	_hard_flip_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hard_flip_btn.tooltip_text = "Hard Expanse flip & burn [Shift+B] — immediate combat flip and full braking burn"
+	_hard_flip_btn.add_theme_color_override("font_color", Color("ff8a5b"))
+	_hard_flip_btn.pressed.connect(func() -> void: hard_flip_requested.emit(0.0))
+	p_row3.add_child(_hard_flip_btn)
+	_arm_flip_btn = _btn("ARM 3s")
+	_arm_flip_btn.tooltip_text = "Arm 3-second crew-brace countdown [Alt+Shift+B]; press Shift+B early for Mark"
+	_arm_flip_btn.add_theme_color_override("font_color", Color("ffd166"))
+	_arm_flip_btn.pressed.connect(func() -> void: hard_flip_requested.emit(3.0))
+	p_row3.add_child(_arm_flip_btn)
+
 
 func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 	if snapshot.is_empty():
 		return
-	var sig := "%s/%s/%s|%s" % [str(snapshot.get("epoch", "")), str(snapshot.get("ship_id", "")), str(snapshot.get("revision", -1)), selected_target]
+	var sig := "%s/%s/%s|%s|%s|%s|%.1f" % [
+		str(snapshot.get("epoch", "")),
+		str(snapshot.get("ship_id", "")),
+		str(snapshot.get("revision", -1)),
+		selected_target,
+		str(snapshot.get("assist_mode", "")),
+		str(snapshot.get("assist_phase", "")),
+		float(snapshot.get("hard_flip_countdown_s", 0.0)),
+	]
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -193,6 +219,11 @@ Pitch %+03d° · Roll %+03d°" % [int(round(_cur_hdg)) % 360, int(round(_cur_pit
 		var j_act := bool(snapshot.get("juice_active", false))
 		_juice_btn.text = "Juice active" if j_act else "Juice %d" % doses
 		_juice_btn.add_theme_color_override("font_color", Color("62f5a8") if j_act else (Color("a0a9bc") if doses <= 0 else Color("ffb275")))
+	if _hard_flip_btn != null:
+		var is_brace := str(snapshot.get("assist_mode", "")).to_upper() == "HARD_FLIP_BURN" and str(snapshot.get("assist_phase", "")).to_upper() == "BRACE"
+		var cd_rem := float(snapshot.get("hard_flip_countdown_s", 0.0))
+		_hard_flip_btn.text = ("MARK NOW! (%.1fs)" % cd_rem) if (is_brace and cd_rem > 0.0) else ("MARK NOW!" if is_brace else "FLIP & BURN")
+		_hard_flip_btn.add_theme_color_override("font_color", Color("62f5a8") if is_brace else Color("ff8a5b"))
 	if navball != null:
 		navball.update_state(snapshot, selected_target)
 
