@@ -810,9 +810,10 @@ function renderTradeSummary() {
           const deadlineText = deadline >= 86400 ? `${(deadline / 86400).toFixed(1)}d` : fmtTime(deadline);
           const due = deadline > 0 ? ` · Due T+${deadlineText}` : "";
           const cType = String(c.contract_type || "FREIGHT").toUpperCase();
+          const mKind = String(c.mission_kind || "CARGO").toUpperCase();
           const typeTag = cType === "STANDING" && Number(c.standing_total_runs || 0) > 0
             ? `STANDING ${Number(c.standing_run_index || 1)}/${Number(c.standing_total_runs)}`
-            : prettyToken(cType).toUpperCase();
+            : (cType === "FREIGHT" && mKind && mKind !== "CARGO" ? prettyToken(mKind).toUpperCase() : prettyToken(cType).toUpperCase());
           const terms = `${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr${due}`;
           return mkEl("option", {
             value: c.contract_id,

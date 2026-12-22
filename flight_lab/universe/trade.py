@@ -894,7 +894,7 @@ class PhysicalTradeEngine:
                 res_in += r.quantity_minor
         return max(0, slot.capacity_minor - slot.quantity_minor - res_in)
 
-    def _station_supply_profile(self, station_id: str) -> Any | None:
+    def _ensure_station_profile_cache(self) -> None:
         chash = str(getattr(self.catalogue, "catalogue_hash", ""))
         if not self._station_profile_cache or self._station_profile_cache_hash != chash:
             from .supply_network import build_sol_supply_network
@@ -902,6 +902,17 @@ class PhysicalTradeEngine:
             net = build_sol_supply_network(self.catalogue)
             self._station_profile_cache = dict(net.stations)
             self._station_profile_cache_hash = chash
+            self._station_producer_comms: dict[str, frozenset[str]] = {}
+            self._station_recipe_inputs: dict[str, frozenset[str]] = {}
+            self._station_consumer_comms: dict[str, frozenset[str]] = {}
+            for psid, prof in net.stations.items():
+                self._station_producer_comms[psid] = frozenset(prof.produces)
+                r_ins = frozenset(c for r in prof.recipes for c in r.inputs)
+                self._station_recipe_inputs[psid] = r_ins
+                self._station_consumer_comms[psid] = frozenset(prof.consumes) | r_ins
+
+    def _station_supply_profile(self, station_id: str) -> Any | None:
+        self._ensure_station_profile_cache()
         return self._station_profile_cache.get(str(station_id))
 
     def _current_epoch_ns(self, now_ns: int | None = None) -> int:
@@ -935,27 +946,95 @@ class PhysicalTradeEngine:
     def station_has_survival_deficit(self, station_id: str, *, threshold_ratio: float = 0.40) -> tuple[bool, list[str]]:
         """Return whether a station has any active SURVIVAL commodity reserve deficit below its safety floor."""
         sid = str(station_id)
-        safety_floors_minor = {
-            "o2_kg": 200_000,
-            "potable_water_kg": 200_000,
-            "rations_kg": 200_000,
-            "medical_kg": 80_000,
-        }
         low_comms: list[str] = []
-        for cid, spec in self.commodity_specs.items():
-            if spec.demand_tier != "SURVIVAL":
+        for cid, cap_floor in (
+            ("o2_kg", 200_000),
+            ("potable_water_kg", 200_000),
+            ("rations_kg", 200_000),
+            ("medical_kg", 80_000),
+        ):
+            spec = self.commodity_specs.get(cid)
+            if spec is None or spec.demand_tier != "SURVIVAL":
                 continue
             if (sid, cid) not in self.inventory:
                 continue
             avail = self.available_stock_minor(sid, cid)
             tgt = max(1, int(spec.target_stock_minor))
-            floor_m = min(
-                int(round(tgt * float(threshold_ratio))),
-                safety_floors_minor.get(cid, int(round(tgt * float(threshold_ratio)))),
-            )
+            floor_m = min(int(round(tgt * float(threshold_ratio))), cap_floor)
             if avail < floor_m:
                 low_comms.append(cid)
         return (len(low_comms) > 0), low_comms
+
+    def _price_pair_minor_fast(
+        self,
+        station_id: str,
+        commodity_id: str,
+        *,
+        now_ns: int | None = None,
+    ) -> tuple[int, int]:
+        """Zero-allocation integer pricing path identical to `explain_station_price`."""
+        sid = str(station_id)
+        cid = str(commodity_id)
+        spec = self.commodity_specs[cid]
+        avail = self.available_stock_minor(sid, cid)
+        tgt = max(1, int(spec.target_stock_minor))
+        floor_m = max(1, tgt >> 3)
+        ratio = float(tgt) / float(avail if avail > floor_m else floor_m)
+        tier = spec.demand_tier
+        if tier == "SURVIVAL":
+            exp = 0.52 if avail < tgt else 0.38
+        elif tier == "OPTIONAL":
+            exp = 0.28 if avail < tgt else 0.24
+        else:
+            exp = 0.45 if avail < tgt else 0.36
+        mult = ratio ** exp
+
+        self._ensure_station_profile_cache()
+        is_blocked_in = cid in self._blocked_recipe_inputs.get(sid, ())
+        if cid in self._station_producer_comms.get(sid, ()) and not is_blocked_in:
+            mult *= 0.90
+        elif is_blocked_in:
+            mult *= 1.22
+        elif cid in self._station_recipe_inputs.get(sid, ()) and (100.0 * avail) < (40.0 * tgt):
+            mult *= 1.14
+        elif cid in self._station_consumer_comms.get(sid, ()):
+            mult *= 1.06
+
+        if tier == "OPTIONAL":
+            has_def, _ = self.station_has_survival_deficit(sid, threshold_ratio=0.40)
+            if has_def:
+                mult *= 0.85
+
+        hist = self.recent_arrivals.get((sid, cid))
+        if hist:
+            t_ns = self._current_epoch_ns(now_ns)
+            eff_arr = 0.0
+            win_f = float(ARRIVAL_COOLING_WINDOW_NS)
+            for arr_ns, qty_m in hist:
+                age_ns = t_ns - int(arr_ns)
+                if age_ns < 0:
+                    age_ns = 0
+                if age_ns <= ARRIVAL_COOLING_WINDOW_NS:
+                    eff_arr += float(qty_m) * (1.0 - (age_ns / win_f))
+            if eff_arr > 0.0:
+                denom = float(tgt >> 2) if (tgt >> 2) > 100_000 else 100_000.0
+                cool_frac = min(0.18, (eff_arr / denom) * 0.14)
+                if cool_frac >= 0.01:
+                    mult *= (1.0 - cool_frac)
+
+        raw = int(round(spec.base_price_minor * mult))
+        snapped = (raw // 10) * 10
+        if snapped < spec.min_price_minor:
+            snapped = spec.min_price_minor
+        elif snapped > spec.max_price_minor:
+            snapped = spec.max_price_minor
+        buy_p = 20 if snapped < 20 else snapped
+        sell_p = (int(round(buy_p * 0.88)) // 10) * 10
+        if sell_p > buy_p - 10:
+            sell_p = buy_p - 10
+        if sell_p < 10:
+            sell_p = 10
+        return buy_p, sell_p
 
     def explain_station_price(
         self,
@@ -1067,10 +1146,10 @@ class PhysicalTradeEngine:
         }
 
     def unit_price_minor(self, station_id: str, commodity_id: str, *, now_ns: int | None = None) -> int:
-        return int(self.explain_station_price(station_id, commodity_id, now_ns=now_ns)["buy_price_minor"])
+        return self._price_pair_minor_fast(station_id, commodity_id, now_ns=now_ns)[0]
 
     def sell_price_minor(self, station_id: str, commodity_id: str, *, now_ns: int | None = None) -> int:
-        return int(self.explain_station_price(station_id, commodity_id, now_ns=now_ns)["sell_price_minor"])
+        return self._price_pair_minor_fast(station_id, commodity_id, now_ns=now_ns)[1]
 
     def station_berth_queue(self, station_id: str, *, epoch_ns: int | None = None) -> dict[str, Any]:
         """Compute live berth occupancy, active reservations, and estimated queue delay at `station_id`."""

@@ -386,6 +386,7 @@ class NpcLogisticsDirector:
             self.trade._blocked_recipe_inputs = self._missing_inputs_by_station
         self._unmatched_ctr_until: dict[str, int] = {}
         self._busy_ports_cache: set[tuple[str, str]] = set()
+        self._region_by_station: dict[str, str] = {}
 
         self.last_step_ns: int = 0
         self.enabled: bool = False
@@ -449,13 +450,17 @@ class NpcLogisticsDirector:
         return self.region_metrics[rid]
 
     def _station_region(self, station_id: str) -> str:
+        cached = self._region_by_station.get(station_id)
+        if cached is not None:
+            return cached
         prof = self.network.stations.get(station_id)
         if prof is not None and prof.region_id:
-            return prof.region_id
-        st = self.catalogue.stations.get(station_id)
-        if st is not None:
-            return self.catalogue.body_region(st.parent_body_id) or "belt"
-        return "belt"
+            res = prof.region_id
+        else:
+            st = self.catalogue.stations.get(station_id)
+            res = (self.catalogue.body_region(st.parent_body_id) or "belt") if st is not None else "belt"
+        self._region_by_station[station_id] = res
+        return res
 
     def _preferred_npc_berth(self, station_id: str) -> str:
         st = self.catalogue.stations.get(station_id)
@@ -1076,9 +1081,9 @@ class NpcLogisticsDirector:
             watched: dict[str, int] = {
                 "main_fuel_kg": 2_200_000,
                 "o2_kg": 350_000,
-                "potable_water_kg": 350_000,
+                "potable_water_kg": 220_000,
                 "rations_kg": 400_000,
-                "medical_kg": 180_000,
+                "medical_kg": 100_000,
                 "repair_units": 12_000,
             }
             if prof is not None:
@@ -1143,19 +1148,14 @@ class NpcLogisticsDirector:
             leg = self._plan_leg(src_sid, dst_sid, "fusion_torch", now_ns)
             base_days = 10 if (leg and leg.same_region) else max(28, int(math.ceil((leg.tof_s * 3.4) / 86_400.0)) if leg else 35)
             deadline_ns = int(now_ns) + base_days * 86_400 * NS_PER_SECOND
-            pricing = (
-                self.trade.compute_contract_pricing(
-                    src_sid, dst_sid, comm, qty_m,
-                    now_ns=now_ns, deadline_ns=deadline_ns, contract_type=ctype,
-                )
-                if hasattr(self.trade, "compute_contract_pricing")
-                else {}
-            )
             dist_bonus = int(round((leg.dv_mps if leg else 2_000.0) * 0.25))
             goods_val = ((qty_m * spec.base_price_minor) // MINOR_PER_UNIT) // 5
             base_rew = max(2_500, min(400_000, goods_val + dist_bonus))
-            rec_rew = int(pricing.get("recommended_reward_minor", base_rew))
-            reward_minor = max(2_500, min(400_000, (base_rew + rec_rew) // 2))
+            dst_p = self.trade.unit_price_minor(dst_sid, comm, now_ns=now_ns)
+            scarcity_mult = max(1.0, min(1.85, float(dst_p) / float(max(1, spec.base_price_minor))))
+            if ctype == "SHORTAGE_RUN":
+                scarcity_mult = max(scarcity_mult, 1.25)
+            reward_minor = max(2_500, min(400_000, int(round(base_rew * scarcity_mult))))
             self._ensure_station_liquidity(dst_sid, needed_minor=reward_minor + 10_000, epoch_ns=now_ns)
             title_prefix = "SHORTAGE RUN" if ctype == "SHORTAGE_RUN" else mkind
             ctr = self.trade.create_dynamic_contract(
@@ -1172,8 +1172,6 @@ class NpcLogisticsDirector:
                 contract_type=ctype,
                 demand_tier=spec.demand_tier,
                 allow_partial=(ctype == "SHORTAGE_RUN"),
-                pricing_breakdown=pricing,
-                price_drivers=list(pricing.get("price_drivers", [])),
             )
             if ctr is not None:
                 self._record_generated_contract(ctr, dst_sid)

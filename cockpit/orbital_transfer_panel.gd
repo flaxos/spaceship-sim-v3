@@ -2252,9 +2252,12 @@ func _refresh_trade_controls() -> void:
 				var cid := str(cd.get("contract_id", ""))
 				_contract_ids.push_back(cid)
 				var ctype := str(cd.get("contract_type", "FREIGHT")).to_upper()
+				var mkind := str(cd.get("mission_kind", "CARGO")).to_upper()
 				var type_tag := _humanize_token(ctype).to_upper()
 				if ctype == "STANDING" and int(cd.get("standing_total_runs", 0)) > 0:
 					type_tag = "STANDING %d/%d" % [int(cd.get("standing_run_index", 1)), int(cd.get("standing_total_runs", 3))]
+				elif ctype == "FREIGHT" and not mkind.is_empty() and mkind != "CARGO":
+					type_tag = _humanize_token(mkind).to_upper()
 				var st_s := str(cd.get("status", "OFFERED"))
 				var qty_k := float(cd.get("mass_kg", cd.get("quantity_kg", 0.0)))
 				var rew_c := float(cd.get("reward_cr", 0.0))
