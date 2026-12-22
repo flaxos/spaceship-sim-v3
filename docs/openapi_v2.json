@@ -171,12 +171,22 @@
     },
     "/api/v2/stations/{id}/market": {
       "get": {
-        "summary": "Inspect finite station commodity stock, capacities & bounded spot buy/sell prices"
+        "summary": "Inspect finite station commodity stock, grades, demand tiers, handling profiles, berth queues, bounded spot buy/sell spreads, plain-English price drivers & Merchant Speculation risk notes"
       }
     },
     "/api/v2/contracts": {
       "get": {
-        "summary": "List public freight contracts (with unified LS-01 6-part contract cards for ?ship_id=) and principal wallet balance"
+        "summary": "List public freight contracts (with unified LS-01/LS-02 6-part contract cards, itemized pay drivers & matching return loads for ?ship_id=) and principal wallet balance"
+      }
+    },
+    "/api/v2/standing-contracts": {
+      "get": {
+        "summary": "List recurring stock-backed Standing Contract Series across Sol with run progress and reliability streak bonuses"
+      }
+    },
+    "/api/v2/standing-contracts/{id}/enroll": {
+      "post": {
+        "summary": "Enroll a controllable ship into a recurring Standing Contract Series and lock its stock-backed current run (idempotent, RBAC-enforced)"
       }
     },
     "/api/v2/contracts/{id}/accept": {
@@ -191,7 +201,7 @@
     },
     "/api/v2/ships/{id}/cargo": {
       "get": {
-        "summary": "Inspect authoritative ship cargo lots, active transfer jobs, wallet & contracts"
+        "summary": "Inspect authoritative ship cargo lots, active transfer jobs, immutable exactly-once custody receipts, wallet & contracts"
       }
     },
     "/api/v2/ships/{id}/trade": {

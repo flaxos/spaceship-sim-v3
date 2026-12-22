@@ -358,7 +358,13 @@ function renderState(s) {
   }
 }
 
+let firstStateRendered = false;
 client.addEventListener("state", () => {
+  if (!firstStateRendered) {
+    firstStateRendered = true;
+    renderState(client.state || {});
+    return;
+  }
   if (rafPending) return;
   rafPending = true;
   requestAnimationFrame(() => {

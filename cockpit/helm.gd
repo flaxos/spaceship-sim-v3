@@ -411,6 +411,10 @@ func _ready() -> void:
 			op.contract_cancel_requested.connect(func(cid: String) -> void:
 				_pu_client.cancel_contract(cid)
 			)
+		if op.has_signal("standing_enroll_requested"):
+			op.standing_enroll_requested.connect(func(sid: String) -> void:
+				_pu_client.enroll_standing_contract(sid)
+			)
 		if op.has_signal("trade_action_requested"):
 			op.trade_action_requested.connect(func(act: String, extra: Dictionary) -> void:
 				_pu_client.trade_action(act, extra)

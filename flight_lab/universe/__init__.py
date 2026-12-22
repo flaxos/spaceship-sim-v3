@@ -75,6 +75,8 @@ from .supply_network import (
     RegionalSupplyNetwork,
     StationSupplyProfile,
     SupplyLink,
+    audit_all_archetype_recipes,
+    audit_recipe_conservation,
     build_sol_supply_network,
     default_station_stocks_for_catalogue,
     validate_regional_supply_network,

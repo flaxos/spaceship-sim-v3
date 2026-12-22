@@ -103,16 +103,32 @@ _SHIP_CLASS_ROTATION = (
 _PRIORITY_COMMODITIES: dict[str, int] = {
     "main_fuel_kg": 40,
     "o2_kg": 35,
+    "potable_water_kg": 34,
     "rations_kg": 32,
     "medical_kg": 28,
     "repair_units": 26,
     "water_ice_kg": 22,
+    "filtration_spares_kg": 22,
     "volatiles_kg": 20,
     "refined_ore_kg": 18,
     "machine_parts_kg": 16,
     "rcs_fuel_kg": 15,
     "he3_kg": 12,
     "reactor_pellets_kg": 12,
+    "hab_upgrades_lot": 6,
+}
+
+_REGION_NEIGHBORS: dict[str, tuple[str, ...]] = {
+    "mercury": ("venus", "earth_luna"),
+    "venus": ("mercury", "earth_luna", "mars"),
+    "earth_luna": ("venus", "mars", "belt"),
+    "mars": ("earth_luna", "belt", "venus"),
+    "belt": ("mars", "jupiter", "earth_luna"),
+    "jupiter": ("belt", "saturn"),
+    "saturn": ("jupiter", "uranus"),
+    "uranus": ("saturn", "neptune"),
+    "neptune": ("uranus", "pluto_outer"),
+    "pluto_outer": ("neptune", "uranus"),
 }
 
 
@@ -366,8 +382,11 @@ class NpcLogisticsDirector:
         self.recipe_states: dict[tuple[str, str], StationRecipeState] = {}
         self._leg_cache: OrderedDict[tuple[str, str, str, int], CachedLeg] = OrderedDict()
         self._missing_inputs_by_station: dict[str, set[str]] = {}
+        if hasattr(self.trade, "_blocked_recipe_inputs"):
+            self.trade._blocked_recipe_inputs = self._missing_inputs_by_station
         self._unmatched_ctr_until: dict[str, int] = {}
         self._busy_ports_cache: set[tuple[str, str]] = set()
+        self._region_by_station: dict[str, str] = {}
 
         self.last_step_ns: int = 0
         self.enabled: bool = False
@@ -431,13 +450,17 @@ class NpcLogisticsDirector:
         return self.region_metrics[rid]
 
     def _station_region(self, station_id: str) -> str:
+        cached = self._region_by_station.get(station_id)
+        if cached is not None:
+            return cached
         prof = self.network.stations.get(station_id)
         if prof is not None and prof.region_id:
-            return prof.region_id
-        st = self.catalogue.stations.get(station_id)
-        if st is not None:
-            return self.catalogue.body_region(st.parent_body_id) or "belt"
-        return "belt"
+            res = prof.region_id
+        else:
+            st = self.catalogue.stations.get(station_id)
+            res = (self.catalogue.body_region(st.parent_body_id) or "belt") if st is not None else "belt"
+        self._region_by_station[station_id] = res
+        return res
 
     def _preferred_npc_berth(self, station_id: str) -> str:
         st = self.catalogue.stations.get(station_id)
@@ -929,6 +952,12 @@ class NpcLogisticsDirector:
 
     def _find_supplier_for(self, dest_station_id: str, commodity_id: str, *, min_qty_minor: int) -> str | None:
         dest_reg = self._station_region(dest_station_id)
+        dst_st = self.catalogue.stations.get(dest_station_id)
+        dst_body = dst_st.parent_body_id if dst_st is not None else ""
+        neighbors = _REGION_NEIGHBORS.get(dest_reg, ())
+        comm_specs = getattr(self.trade, "commodity_specs", COMMODITY_SPECS)
+        spec = comm_specs.get(commodity_id)
+        base_p = float(spec.base_price_minor) if spec is not None else 200.0
         best: tuple[float, str] | None = None
         for sid, st in self.catalogue.stations.items():
             if sid == dest_station_id or not st.public_visible:
@@ -937,12 +966,25 @@ class NpcLogisticsDirector:
             if avail < min_qty_minor:
                 continue
             # Keep minimum strategic buffer so fuel hubs don't sell down their own last emergency propellant
-            reserve_floor = 600_000 if commodity_id == "main_fuel_kg" else 60_000
+            reserve_floor = 600_000 if commodity_id == "main_fuel_kg" else (10_000 if commodity_id == "hab_upgrades_lot" else 60_000)
             net_avail = avail - reserve_floor
             if net_avail < min_qty_minor:
                 continue
-            reg_bonus = 2.0 if self._station_region(sid) == dest_reg else 1.0
-            score = float(net_avail) * reg_bonus
+            src_reg = self._station_region(sid)
+            # Comparative advantage: same body >> same region > neighboring region >> distant outer system
+            if dst_body and st.parent_body_id == dst_body:
+                prox_mult = 8.0
+            elif src_reg == dest_reg:
+                prox_mult = 4.0
+            elif src_reg in neighbors:
+                prox_mult = 1.6
+            else:
+                prox_mult = 0.55
+            local_p = float(self.trade.unit_price_minor(sid, commodity_id))
+            price_adv = max(0.5, min(2.0, base_p / max(10.0, local_p)))
+            prof = self.network.stations.get(sid)
+            prod_bonus = 1.25 if (prof is not None and commodity_id in prof.produces) else 1.0
+            score = math.sqrt(float(net_avail)) * prox_mult * price_adv * prod_bonus
             if best is None or score > best[0]:
                 best = (score, sid)
         return best[1] if best is not None else None
@@ -1028,52 +1070,74 @@ class NpcLogisticsDirector:
         if active_offer_count >= 90:
             return
 
-        candidates: list[tuple[int, str, str, str]] = []  # (urgency, dest_sid, comm, mission_kind)
+        candidates: list[tuple[int, str, str, str, str]] = []  # (urgency, dest_sid, comm, mission_kind, contract_type)
+        comm_specs = getattr(self.trade, "commodity_specs", COMMODITY_SPECS)
         for sid, st in sorted(self.catalogue.stations.items()):
             if not st.public_visible:
                 continue
             prof = self.network.stations.get(sid)
             missing_rec_inputs = self._missing_inputs_by_station.get(sid, set())
+            has_surv_deficit, _ = self.trade.station_has_survival_deficit(sid, threshold_ratio=0.40) if hasattr(self.trade, "station_has_survival_deficit") else (False, [])
             watched: dict[str, int] = {
                 "main_fuel_kg": 2_200_000,
                 "o2_kg": 350_000,
+                "potable_water_kg": 220_000,
                 "rations_kg": 400_000,
-                "medical_kg": 180_000,
+                "medical_kg": 100_000,
                 "repair_units": 12_000,
             }
             if prof is not None:
                 for c in prof.consumes:
-                    if c in COMMODITY_SPECS:
-                        watched[c] = max(watched.get(c, 0), 350_000 if c != "repair_units" else 15_000)
+                    if c in comm_specs:
+                        if c == "repair_units":
+                            watched[c] = max(watched.get(c, 0), 15_000)
+                        elif c == "hab_upgrades_lot":
+                            watched[c] = max(watched.get(c, 0), 12_000)
+                        else:
+                            watched[c] = max(watched.get(c, 0), 350_000)
                 for r in prof.recipes:
                     for c, qty_u in r.inputs.items():
-                        watched[c] = max(watched.get(c, 0), int(round(qty_u * MINOR_PER_UNIT * 4)))
+                        if c in comm_specs:
+                            watched[c] = max(watched.get(c, 0), int(round(qty_u * MINOR_PER_UNIT * 4)))
             for c in missing_rec_inputs:
-                watched[c] = max(watched.get(c, 0), 500_000)
+                if c in comm_specs:
+                    watched[c] = max(watched.get(c, 0), 500_000)
 
             for comm, target_m in watched.items():
+                spec_w = comm_specs[comm]
+                # Defer OPTIONAL upgrades whenever this station has an active SURVIVAL deficit (LS-02 · ADR-105)
+                if spec_w.demand_tier == "OPTIONAL" and has_surv_deficit:
+                    continue
                 if open_by_dest_comm.get((sid, comm), 0) >= 1:
                     continue
                 avail = self.trade.available_stock_minor(sid, comm)
                 cap_avail = self.trade.available_capacity_minor(sid, comm)
-                if avail >= target_m or cap_avail < 50_000:
+                min_cap = 5_000 if comm in ("repair_units", "hab_upgrades_lot") else 50_000
+                if avail >= target_m or cap_avail < min_cap:
                     continue
                 deficit_ratio = max(1, int(round(((target_m - avail) / float(max(1, target_m))) * 100.0)))
-                prio = _PRIORITY_COMMODITIES.get(comm, 10) + deficit_ratio + (50 if comm in missing_rec_inputs else 0)
-                if comm in ("rations_kg", "o2_kg", "medical_kg", "main_fuel_kg"):
+                tier_boost = 25 if spec_w.demand_tier == "SURVIVAL" else (10 if spec_w.demand_tier == "PRODUCTIVE" else 0)
+                prio = _PRIORITY_COMMODITIES.get(comm, 10) + tier_boost + deficit_ratio + (50 if comm in missing_rec_inputs else 0)
+                is_shortage = (avail < (target_m // 4)) or (comm in missing_rec_inputs)
+                ctype = "SHORTAGE_RUN" if is_shortage else "FREIGHT"
+                if comm in ("rations_kg", "o2_kg", "potable_water_kg", "medical_kg", "main_fuel_kg"):
                     mkind = "RESUPPLY"
-                elif comm == "repair_units":
+                elif comm in ("repair_units", "filtration_spares_kg"):
                     mkind = "MAINTENANCE"
                 else:
                     mkind = "CARGO"
-                candidates.append((prio, sid, comm, mkind))
+                candidates.append((prio, sid, comm, mkind, ctype))
 
         candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
         created_budget = max(0, 90 - active_offer_count)
-        comm_specs = getattr(self.trade, "commodity_specs", COMMODITY_SPECS)
-        for _prio, dst_sid, comm, mkind in candidates[: min(24, created_budget)]:
+        for _prio, dst_sid, comm, mkind, ctype in candidates[: min(24, created_budget)]:
             spec = comm_specs[comm]
-            qty_m = 5_000 if comm == "repair_units" else 400_000
+            if comm == "repair_units":
+                qty_m = 5_000
+            elif comm == "hab_upgrades_lot":
+                qty_m = 4_000
+            else:
+                qty_m = 400_000
             cap_m = self.trade.available_capacity_minor(dst_sid, comm)
             qty_m = min(qty_m, (cap_m // MINOR_PER_UNIT) * MINOR_PER_UNIT)
             if qty_m < 2_000:
@@ -1082,22 +1146,32 @@ class NpcLogisticsDirector:
             if src_sid is None:
                 continue
             leg = self._plan_leg(src_sid, dst_sid, "fusion_torch", now_ns)
+            base_days = 10 if (leg and leg.same_region) else max(28, int(math.ceil((leg.tof_s * 3.4) / 86_400.0)) if leg else 35)
+            deadline_ns = int(now_ns) + base_days * 86_400 * NS_PER_SECOND
             dist_bonus = int(round((leg.dv_mps if leg else 2_000.0) * 0.25))
             goods_val = ((qty_m * spec.base_price_minor) // MINOR_PER_UNIT) // 5
-            reward_minor = max(2_500, min(400_000, goods_val + dist_bonus))
-            base_days = 10 if (leg and leg.same_region) else max(28, int(math.ceil((leg.tof_s * 3.4) / 86_400.0)) if leg else 35)
+            base_rew = max(2_500, min(400_000, goods_val + dist_bonus))
+            dst_p = self.trade.unit_price_minor(dst_sid, comm, now_ns=now_ns)
+            scarcity_mult = max(1.0, min(1.85, float(dst_p) / float(max(1, spec.base_price_minor))))
+            if ctype == "SHORTAGE_RUN":
+                scarcity_mult = max(scarcity_mult, 1.25)
+            reward_minor = max(2_500, min(400_000, int(round(base_rew * scarcity_mult))))
             self._ensure_station_liquidity(dst_sid, needed_minor=reward_minor + 10_000, epoch_ns=now_ns)
+            title_prefix = "SHORTAGE RUN" if ctype == "SHORTAGE_RUN" else mkind
             ctr = self.trade.create_dynamic_contract(
-                title=f"{mkind}: {spec.name} ({src_sid} -> {dst_sid})",
+                title=f"{title_prefix}: {spec.name} ({src_sid} -> {dst_sid})",
                 source_station_id=src_sid,
                 dest_station_id=dst_sid,
                 commodity_id=comm,
                 quantity_minor=qty_m,
                 reward_minor=reward_minor,
-                deadline_ns=int(now_ns) + base_days * 86_400 * NS_PER_SECOND,
+                deadline_ns=deadline_ns,
                 mission_kind=mkind,
-                source="DEMAND",
+                source="RELIEF" if ctype == "SHORTAGE_RUN" else "DEMAND",
                 epoch_ns=int(now_ns),
+                contract_type=ctype,
+                demand_tier=spec.demand_tier,
+                allow_partial=(ctype == "SHORTAGE_RUN"),
             )
             if ctr is not None:
                 self._record_generated_contract(ctr, dst_sid)
@@ -1371,6 +1445,7 @@ class NpcLogisticsDirector:
         offered = [
             c for c in self.trade.contracts.values()
             if c.status == "OFFERED"
+            and c.standing_series_id is None
             and c.deadline_ns > now_ns + 7_200 * NS_PER_SECOND
             and self._unmatched_ctr_until.get(c.contract_id, 0) <= now_ns
         ]
@@ -1924,6 +1999,8 @@ class NpcLogisticsDirector:
             st = StationRecipeState.from_dict(r)
             self.recipe_states[(st.station_id, st.recipe_id)] = st
         self._init_recipes_from_network()
+        if hasattr(self.trade, "_blocked_recipe_inputs"):
+            self.trade._blocked_recipe_inputs = self._missing_inputs_by_station
         self._leg_cache = OrderedDict()
         for lc in saved.get("leg_cache", ())[:ROUTE_CACHE_MAX_ENTRIES]:
             leg = CachedLeg.from_dict(lc)

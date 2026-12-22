@@ -24,6 +24,7 @@ var latest_trajectory: Array = []
 var latest_comms: Dictionary = {}
 var latest_cargo: Dictionary = {}
 var latest_contracts: Array = []
+var latest_standing_contracts: Array = []
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
@@ -56,6 +57,7 @@ var _svc_http: HTTPRequest
 var _comms_http: HTTPRequest
 var _cargo_http: HTTPRequest
 var _contracts_http: HTTPRequest
+var _standing_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -70,6 +72,7 @@ var _traj_tmp_samples: Array = []
 var _comms_in_flight := false
 var _cargo_in_flight := false
 var _contracts_in_flight := false
+var _standing_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -136,6 +139,11 @@ func _ready() -> void:
 	_contracts_http.request_completed.connect(_on_contracts_completed)
 	add_child(_contracts_http)
 
+	_standing_http = HTTPRequest.new()
+	_standing_http.timeout = 5.0
+	_standing_http.request_completed.connect(_on_standing_contracts_completed)
+	add_child(_standing_http)
+
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
 	_market_http.request_completed.connect(_on_market_completed)
@@ -184,6 +192,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_logistics = {}
 	latest_cargo = {}
 	latest_contracts = []
+	latest_standing_contracts = []
 	market_by_id = {}
 	latest_station_stock = {}
 	station_services_by_id = {}
@@ -212,6 +221,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	_comms_in_flight = false
 	_cargo_in_flight = false
 	_contracts_in_flight = false
+	_standing_in_flight = false
 	_market_in_flight_sid = ""
 	_poll_in_flight = false
 	_poll_cycle_count = 0
@@ -232,6 +242,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 		_cat_http.cancel_request()
 	if _svc_http != null:
 		_svc_http.cancel_request()
+	if _standing_http != null:
+		_standing_http.cancel_request()
+	_standing_in_flight = false
 	if _ships_http != null:
 		_ships_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
@@ -314,6 +327,9 @@ func disconnect_from_server() -> void:
 		_cat_http.cancel_request()
 	if _svc_http != null:
 		_svc_http.cancel_request()
+	if _standing_http != null:
+		_standing_http.cancel_request()
+	_standing_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -893,6 +909,7 @@ func _emit_combined_snapshot() -> void:
 		"wallet_balance_minor": int(cargo_sum.get("wallet_balance_minor", latest_cargo.get("wallet_balance_minor", 0))),
 		"wallet_cr": float(cargo_sum.get("wallet_cr", latest_cargo.get("wallet_cr", 0.0))),
 		"contracts": latest_contracts,
+		"standing_contracts": latest_standing_contracts,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1504,6 +1521,11 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var ek := _contracts_http.request("%s/api/v2/contracts?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if ek != OK:
 			_contracts_in_flight = false
+	if _standing_http != null and not _standing_in_flight:
+		_standing_in_flight = true
+		var es := _standing_http.request("%s/api/v2/standing-contracts?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if es != OK:
+			_standing_in_flight = false
 	if _logistics_http != null and not _logistics_in_flight:
 		_logistics_in_flight = true
 		var el := _logistics_http.request("%s/api/v2/logistics/summary" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
@@ -1549,6 +1571,23 @@ func cancel_contract(contract_id: String) -> void:
 		HTTPClient.METHOD_POST,
 		body,
 		"Cancelling freight contract %s..." % cid
+	)
+
+
+func enroll_standing_contract(series_id: String) -> void:
+	var sid := series_id.strip_edges()
+	if sid.is_empty():
+		status_message.emit("Select a standing freight contract series first.", true)
+		return
+	var cmd_id := "godot-std-enroll-%s-%d" % [sid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"ship_id": ship_id, "command_id": cmd_id})
+	_enqueue_action(
+		"standing_enroll",
+		"%s/api/v2/standing-contracts/%s/enroll" % [server_url, sid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Enrolling in standing freight contract %s..." % sid
 	)
 
 
@@ -1840,6 +1879,17 @@ func _on_contracts_completed(result: int, response_code: int, _headers: PackedSt
 		_emit_combined_snapshot()
 
 
+func _on_standing_contracts_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_standing_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and (parsed as Dictionary).has("standing_contracts"):
+		latest_standing_contracts = Array((parsed as Dictionary).get("standing_contracts", []))
+		_emit_combined_snapshot()
+
+
 func _on_market_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	_market_in_flight_sid = ""
 	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
@@ -2026,7 +2076,7 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 					status_message.emit("Refueled +%.0f kg main propellant (Tank: %.0f / %.0f kg)." % [xfer_kg, ship_f, ship_c], false)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
-			if kind == "contract_accept" or kind == "contract_cancel" or kind.begins_with("trade_") or kind.begins_with("service_"):
+			if kind == "contract_accept" or kind == "contract_cancel" or kind == "standing_enroll" or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:

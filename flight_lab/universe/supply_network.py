@@ -19,6 +19,11 @@ class ProductionRecipe:
     inputs: dict[str, float]
     outputs: dict[str, float]
     cycle_hours: float = 6.0
+    power_mw: float = 8.0
+    loss_kg: float = 0.0
+    extraction_source: str = ""
+    extraction_mass_kg: float = 0.0
+    byproduct_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -26,7 +31,78 @@ class ProductionRecipe:
             "inputs": {k: float(v) for k, v in sorted(self.inputs.items())},
             "outputs": {k: float(v) for k, v in sorted(self.outputs.items())},
             "cycle_hours": float(self.cycle_hours),
+            "power_mw": float(self.power_mw),
+            "loss_kg": float(self.loss_kg),
+            "extraction_source": str(self.extraction_source),
+            "extraction_mass_kg": float(self.extraction_mass_kg),
+            "byproduct_note": str(self.byproduct_note),
         }
+
+
+def audit_recipe_conservation(
+    recipe: ProductionRecipe,
+    commodity_specs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Verify strict mass conservation: input_mass_kg + extraction_mass_kg == output_mass_kg + loss_kg (LS-02 · ADR-105)."""
+    if commodity_specs is None:
+        from .trade import COMMODITY_SPECS
+
+        specs = COMMODITY_SPECS
+    else:
+        specs = commodity_specs
+    errors: list[str] = []
+
+    def _unit_kg(cid: str) -> float:
+        sp = specs.get(cid)
+        if sp is None:
+            errors.append(f"unknown_commodity:{cid}")
+            return 1.0
+        return float(sp.kg_per_minor_unit) * 1_000.0
+
+    if not math.isfinite(recipe.cycle_hours) or recipe.cycle_hours <= 0.0:
+        errors.append("non_positive_cycle_hours")
+    if not math.isfinite(recipe.power_mw) or recipe.power_mw <= 0.0:
+        errors.append("non_positive_power_mw")
+    if not math.isfinite(recipe.loss_kg) or recipe.loss_kg < 0.0:
+        errors.append("negative_loss_kg")
+    if not math.isfinite(recipe.extraction_mass_kg) or recipe.extraction_mass_kg < 0.0:
+        errors.append("negative_extraction_mass_kg")
+    if recipe.extraction_mass_kg > 0.0:
+        if not str(recipe.extraction_source or "").strip():
+            errors.append("undeclared_extraction_source")
+        if recipe.extraction_mass_kg > 1_000.0:
+            errors.append(f"unbounded_extraction_mass:{recipe.extraction_mass_kg}")
+    elif str(recipe.extraction_source or "").strip():
+        errors.append("extraction_source_with_zero_mass")
+
+    if not recipe.inputs or any(v <= 0.0 or not math.isfinite(v) for v in recipe.inputs.values()):
+        errors.append("invalid_recipe_inputs")
+    if not recipe.outputs or any(v <= 0.0 or not math.isfinite(v) for v in recipe.outputs.values()):
+        errors.append("invalid_recipe_outputs")
+
+    input_mass_kg = sum(float(v) * _unit_kg(k) for k, v in recipe.inputs.items())
+    output_mass_kg = sum(float(v) * _unit_kg(k) for k, v in recipe.outputs.items())
+    total_in_kg = input_mass_kg + float(recipe.extraction_mass_kg)
+    total_out_kg = output_mass_kg + float(recipe.loss_kg)
+    imbalance_kg = total_in_kg - total_out_kg
+    if abs(imbalance_kg) > 1e-3:
+        errors.append(
+            f"mass_imbalance:{recipe.recipe_id}:in({total_in_kg:.3f}kg)!=out({total_out_kg:.3f}kg)"
+        )
+
+    return {
+        "ok": len(errors) == 0,
+        "recipe_id": recipe.recipe_id,
+        "input_mass_kg": round(input_mass_kg, 4),
+        "extraction_mass_kg": round(float(recipe.extraction_mass_kg), 4),
+        "extraction_source": str(recipe.extraction_source),
+        "output_mass_kg": round(output_mass_kg, 4),
+        "loss_kg": round(float(recipe.loss_kg), 4),
+        "imbalance_kg": round(imbalance_kg, 6),
+        "power_mw": float(recipe.power_mw),
+        "cycle_hours": float(recipe.cycle_hours),
+        "errors": errors,
+    }
 
 
 @dataclass(frozen=True)
@@ -110,141 +186,376 @@ _ARCHETYPE_ECONOMY: dict[str, dict[str, Any]] = {
         "produces": ("he3_kg", "machine_parts_kg", "reactor_pellets_kg"),
         "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg"),
         "recipes": (
-            ProductionRecipe("solar_forge", {"water_ice_kg": 20.0, "volatiles_kg": 15.0}, {"machine_parts_kg": 25.0, "repair_units": 2.0}, 8.0),
+            ProductionRecipe(
+                "solar_forge",
+                {"water_ice_kg": 20.0, "volatiles_kg": 15.0},
+                {"machine_parts_kg": 25.0, "repair_units": 2.0},
+                8.0,
+                power_mw=24.0,
+                loss_kg=8.0,
+                extraction_source="mercury_regolith_slurry",
+                extraction_mass_kg=18.0,
+                byproduct_note="slag & radiative cooling reject",
+            ),
         ),
-        "stock": {"main_fuel_kg": 9_000.0, "rcs_fuel_kg": 1_600.0, "repair_units": 45.0, "o2_kg": 750.0, "machine_parts_kg": 800.0},
+        "stock": {"main_fuel_kg": 9_000.0, "rcs_fuel_kg": 1_600.0, "repair_units": 45.0, "o2_kg": 750.0, "machine_parts_kg": 800.0, "potable_water_kg": 600.0},
     },
     "LOGISTICS_RELAY": {
         "produces": ("rcs_fuel_kg",),
         "consumes": ("main_fuel_kg", "rations_kg", "repair_units"),
         "recipes": (
-            ProductionRecipe("relay_blending", {"main_fuel_kg": 40.0}, {"rcs_fuel_kg": 25.0}, 6.0),
+            ProductionRecipe(
+                "relay_blending",
+                {"main_fuel_kg": 40.0},
+                {"rcs_fuel_kg": 25.0},
+                6.0,
+                power_mw=4.5,
+                loss_kg=15.0,
+                byproduct_note="boil-off & distillation tails",
+            ),
         ),
-        "stock": {"main_fuel_kg": 7_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 30.0, "o2_kg": 650.0},
+        "stock": {"main_fuel_kg": 7_500.0, "rcs_fuel_kg": 2_000.0, "repair_units": 30.0, "o2_kg": 650.0, "potable_water_kg": 550.0},
     },
     "ORBITAL_LOGISTICS": {
         "produces": ("volatiles_kg", "rcs_fuel_kg"),
         "consumes": ("machine_parts_kg", "rations_kg"),
         "recipes": (
-            ProductionRecipe("atmos_cracking", {"machine_parts_kg": 5.0}, {"volatiles_kg": 60.0, "rcs_fuel_kg": 30.0}, 6.0),
+            ProductionRecipe(
+                "atmos_cracking",
+                {"machine_parts_kg": 5.0},
+                {"volatiles_kg": 60.0, "rcs_fuel_kg": 30.0},
+                6.0,
+                power_mw=14.0,
+                loss_kg=10.0,
+                extraction_source="venus_upper_cloud_skimmer",
+                extraction_mass_kg=95.0,
+                byproduct_note="sulfuric condensate & worn skimmer seals",
+            ),
         ),
-        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_400.0, "repair_units": 40.0, "o2_kg": 900.0, "volatiles_kg": 1_200.0},
+        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_400.0, "repair_units": 40.0, "o2_kg": 900.0, "volatiles_kg": 1_200.0, "potable_water_kg": 700.0},
     },
     "PASSENGER_HUB": {
-        "produces": ("rations_kg", "medical_kg", "o2_kg"),
+        "produces": ("rations_kg", "medical_kg", "o2_kg", "potable_water_kg", "hab_upgrades_lot"),
         "consumes": ("refined_ore_kg", "volatiles_kg", "water_ice_kg"),
         "recipes": (
-            ProductionRecipe("bio_life_support", {"volatiles_kg": 20.0, "water_ice_kg": 40.0}, {"rations_kg": 50.0, "o2_kg": 45.0}, 6.0),
+            ProductionRecipe(
+                "bio_life_support",
+                {"volatiles_kg": 20.0, "water_ice_kg": 40.0},
+                {"rations_kg": 50.0, "o2_kg": 45.0, "potable_water_kg": 25.0},
+                6.0,
+                power_mw=18.0,
+                loss_kg=10.0,
+                extraction_source="earth_leo_surface_shuttle_feed",
+                extraction_mass_kg=70.0,
+                byproduct_note="greywater brine & CO2 scrub tailings",
+            ),
+            ProductionRecipe(
+                "terra_hab_outfitting",
+                {"machine_parts_kg": 35.0, "refined_ore_kg": 45.0},
+                {"hab_upgrades_lot": 3.0},
+                12.0,
+                power_mw=10.0,
+                loss_kg=5.0,
+                byproduct_note="bulkhead trim scrap",
+            ),
         ),
-        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 65.0, "o2_kg": 2_000.0, "rations_kg": 2_500.0, "medical_kg": 900.0},
+        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 65.0, "o2_kg": 2_000.0, "rations_kg": 2_500.0, "medical_kg": 900.0, "potable_water_kg": 2_000.0, "hab_upgrades_lot": 40.0, "machine_parts_kg": 500.0, "refined_ore_kg": 600.0},
     },
     "DRYDOCK_MFG": {
-        "produces": ("repair_units", "machine_parts_kg", "reactor_pellets_kg"),
+        "produces": ("repair_units", "machine_parts_kg", "reactor_pellets_kg", "filtration_spares_kg"),
         "consumes": ("refined_ore_kg", "he3_kg"),
         "recipes": (
-            ProductionRecipe("hull_fabricator", {"refined_ore_kg": 80.0}, {"repair_units": 8.0, "machine_parts_kg": 50.0}, 8.0),
+            ProductionRecipe(
+                "hull_fabricator",
+                {"refined_ore_kg": 140.0},
+                {"repair_units": 8.0, "machine_parts_kg": 50.0},
+                8.0,
+                power_mw=26.0,
+                loss_kg=10.0,
+                byproduct_note="machining swarf & weld slag",
+            ),
+            ProductionRecipe(
+                "drydock_filter_assembly",
+                {"refined_ore_kg": 30.0, "machine_parts_kg": 20.0},
+                {"filtration_spares_kg": 44.0},
+                8.0,
+                power_mw=12.0,
+                loss_kg=6.0,
+                byproduct_note="seal test rejects",
+            ),
         ),
-        "stock": {"main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_600.0, "repair_units": 120.0, "o2_kg": 1_400.0, "machine_parts_kg": 2_000.0},
+        "stock": {"main_fuel_kg": 11_000.0, "rcs_fuel_kg": 2_600.0, "repair_units": 120.0, "o2_kg": 1_400.0, "machine_parts_kg": 2_000.0, "refined_ore_kg": 1_800.0, "filtration_spares_kg": 600.0, "potable_water_kg": 900.0},
     },
     "MEDICAL_EXPORT_HUB": {
-        "produces": ("medical_kg", "rations_kg"),
-        "consumes": ("water_ice_kg", "machine_parts_kg"),
+        "produces": ("medical_kg", "rations_kg", "potable_water_kg"),
+        "consumes": ("water_ice_kg", "machine_parts_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("luna_biolab", {"water_ice_kg": 30.0, "machine_parts_kg": 4.0}, {"medical_kg": 40.0, "rations_kg": 25.0}, 6.0),
+            ProductionRecipe(
+                "luna_biolab",
+                {"water_ice_kg": 30.0, "machine_parts_kg": 4.0},
+                {"medical_kg": 40.0, "rations_kg": 25.0, "potable_water_kg": 18.0},
+                6.0,
+                power_mw=14.0,
+                loss_kg=7.0,
+                extraction_source="luna_hydroponic_regolith_media",
+                extraction_mass_kg=56.0,
+                byproduct_note="sterile culture residue",
+            ),
         ),
-        "stock": {"main_fuel_kg": 9_500.0, "rcs_fuel_kg": 2_200.0, "repair_units": 55.0, "o2_kg": 1_600.0, "medical_kg": 1_500.0},
+        "stock": {"main_fuel_kg": 9_500.0, "rcs_fuel_kg": 2_200.0, "repair_units": 55.0, "o2_kg": 1_600.0, "medical_kg": 1_500.0, "potable_water_kg": 1_400.0, "filtration_spares_kg": 220.0},
     },
     "CIVIL_MILITARY_HUB": {
         "produces": ("repair_units", "rations_kg"),
-        "consumes": ("refined_ore_kg", "main_fuel_kg", "medical_kg"),
+        "consumes": ("refined_ore_kg", "main_fuel_kg", "medical_kg", "hab_upgrades_lot"),
         "recipes": (
-            ProductionRecipe("ares_quarters", {"main_fuel_kg": 15.0}, {"repair_units": 3.0}, 6.0),
+            ProductionRecipe(
+                "ares_quarters",
+                {"refined_ore_kg": 30.0, "main_fuel_kg": 15.0},
+                {"repair_units": 3.0},
+                6.0,
+                power_mw=11.0,
+                loss_kg=15.0,
+                byproduct_note="torch exhaust & cutting scrap",
+            ),
         ),
-        "stock": {"main_fuel_kg": 13_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 85.0, "o2_kg": 1_500.0},
+        "stock": {"main_fuel_kg": 13_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 85.0, "o2_kg": 1_500.0, "refined_ore_kg": 1_000.0, "potable_water_kg": 1_100.0, "hab_upgrades_lot": 15.0},
     },
     "COMMERCIAL_HUB": {
-        "produces": ("main_fuel_kg", "o2_kg"),
-        "consumes": ("refined_ore_kg", "machine_parts_kg", "rations_kg"),
+        "produces": ("main_fuel_kg", "o2_kg", "potable_water_kg"),
+        "consumes": ("refined_ore_kg", "machine_parts_kg", "rations_kg", "filtration_spares_kg", "hab_upgrades_lot"),
         "recipes": (
-            ProductionRecipe("ceres_electrolysis", {"water_ice_kg": 100.0}, {"main_fuel_kg": 75.0, "o2_kg": 25.0}, 4.0),
+            ProductionRecipe(
+                "ceres_electrolysis",
+                {"water_ice_kg": 100.0},
+                {"main_fuel_kg": 75.0, "o2_kg": 25.0},
+                4.0,
+                power_mw=16.0,
+                loss_kg=0.0,
+                byproduct_note="stoichiometric H2O electrolysis (100 kg -> 75 kg propellant + 25 kg O2)",
+            ),
+            ProductionRecipe(
+                "ceres_potable_plant",
+                {"water_ice_kg": 40.0, "filtration_spares_kg": 2.0},
+                {"potable_water_kg": 36.0},
+                6.0,
+                power_mw=5.0,
+                loss_kg=6.0,
+                byproduct_note="mineral brine & spent filter cartridges",
+            ),
         ),
         "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_low_depot"]),
     },
     "LOGISTICS_DEPOT": {
         "produces": ("main_fuel_kg", "rcs_fuel_kg"),
-        "consumes": ("volatiles_kg", "repair_units"),
+        "consumes": ("volatiles_kg", "repair_units", "potable_water_kg", "hab_upgrades_lot"),
         "recipes": (
-            ProductionRecipe("propellant_reprocess", {"volatiles_kg": 80.0}, {"main_fuel_kg": 60.0, "rcs_fuel_kg": 20.0}, 4.0),
+            ProductionRecipe(
+                "propellant_reprocess",
+                {"volatiles_kg": 80.0},
+                {"main_fuel_kg": 60.0, "rcs_fuel_kg": 20.0},
+                4.0,
+                power_mw=12.0,
+                loss_kg=0.0,
+                byproduct_note="cryogenic fractionation (80 kg -> 60 kg main + 20 kg RCS)",
+            ),
         ),
         "stock": dict(LEGACY_CERES_STATION_STOCKS["ceres_high_depot"]),
     },
     "REFINERY": {
         "produces": ("refined_ore_kg", "machine_parts_kg"),
-        "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg"),
+        "consumes": ("water_ice_kg", "rations_kg", "volatiles_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("pallas_smelter", {"volatiles_kg": 25.0}, {"refined_ore_kg": 90.0}, 6.0),
+            ProductionRecipe(
+                "pallas_smelter",
+                {"volatiles_kg": 25.0},
+                {"refined_ore_kg": 90.0},
+                6.0,
+                power_mw=22.0,
+                loss_kg=15.0,
+                extraction_source="pallas_metallic_asteroid_ore",
+                extraction_mass_kg=80.0,
+                byproduct_note="silicate slag & smelter vent gas",
+            ),
         ),
-        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 950.0, "refined_ore_kg": 3_000.0},
+        "stock": {"main_fuel_kg": 10_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 950.0, "refined_ore_kg": 3_000.0, "potable_water_kg": 800.0},
     },
     "SALVAGE_YARD": {
         "produces": ("repair_units", "refined_ore_kg"),
         "consumes": ("main_fuel_kg", "rations_kg"),
         "recipes": (
-            ProductionRecipe("vesta_strip", {"main_fuel_kg": 20.0}, {"repair_units": 12.0, "refined_ore_kg": 60.0}, 8.0),
+            ProductionRecipe(
+                "vesta_strip",
+                {"main_fuel_kg": 20.0},
+                {"repair_units": 12.0, "refined_ore_kg": 60.0},
+                8.0,
+                power_mw=14.0,
+                loss_kg=20.0,
+                extraction_source="vesta_derelict_hulls_and_ore",
+                extraction_mass_kg=180.0,
+                byproduct_note="cutter propellant exhaust & non-recoverable composite",
+            ),
         ),
-        "stock": {"main_fuel_kg": 8_500.0, "rcs_fuel_kg": 2_100.0, "repair_units": 140.0, "o2_kg": 850.0},
+        "stock": {"main_fuel_kg": 8_500.0, "rcs_fuel_kg": 2_100.0, "repair_units": 140.0, "o2_kg": 850.0, "potable_water_kg": 750.0},
     },
     "SHIPYARD": {
-        "produces": ("machine_parts_kg", "repair_units", "reactor_pellets_kg"),
+        "produces": ("machine_parts_kg", "repair_units", "reactor_pellets_kg", "filtration_spares_kg"),
         "consumes": ("refined_ore_kg", "he3_kg", "main_fuel_kg"),
         "recipes": (
-            ProductionRecipe("tycho_assembly", {"refined_ore_kg": 100.0, "he3_kg": 10.0}, {"machine_parts_kg": 75.0, "repair_units": 10.0}, 10.0),
+            ProductionRecipe(
+                "tycho_assembly",
+                {"refined_ore_kg": 180.0, "he3_kg": 10.0},
+                {"machine_parts_kg": 75.0, "repair_units": 10.0},
+                10.0,
+                power_mw=35.0,
+                loss_kg=15.0,
+                byproduct_note="mill tailings & fusion torch test exhaust",
+            ),
+            ProductionRecipe(
+                "tycho_filter_spares",
+                {"refined_ore_kg": 25.0, "machine_parts_kg": 15.0},
+                {"filtration_spares_kg": 36.0},
+                8.0,
+                power_mw=11.0,
+                loss_kg=4.0,
+                byproduct_note="precision seal trim",
+            ),
         ),
-        "stock": {"main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_800.0, "repair_units": 160.0, "o2_kg": 1_300.0},
+        "stock": {"main_fuel_kg": 12_500.0, "rcs_fuel_kg": 2_800.0, "repair_units": 160.0, "o2_kg": 1_300.0, "refined_ore_kg": 2_200.0, "he3_kg": 320.0, "machine_parts_kg": 1_400.0, "filtration_spares_kg": 550.0, "potable_water_kg": 1_200.0},
     },
     "FUEL_HARVESTER": {
         "produces": ("he3_kg", "main_fuel_kg"),
-        "consumes": ("machine_parts_kg", "repair_units", "rations_kg"),
+        "consumes": ("machine_parts_kg", "repair_units", "rations_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("jovian_skimming", {"machine_parts_kg": 10.0}, {"he3_kg": 55.0, "main_fuel_kg": 120.0}, 6.0),
+            ProductionRecipe(
+                "jovian_skimming",
+                {"machine_parts_kg": 10.0},
+                {"he3_kg": 55.0, "main_fuel_kg": 120.0},
+                6.0,
+                power_mw=28.0,
+                loss_kg=20.0,
+                extraction_source="gas_giant_upper_atmosphere",
+                extraction_mass_kg=185.0,
+                byproduct_note="unrefined H2 vent & eroded scoop blades",
+            ),
         ),
-        "stock": {"main_fuel_kg": 18_000.0, "rcs_fuel_kg": 3_400.0, "repair_units": 45.0, "o2_kg": 1_100.0, "he3_kg": 1_500.0},
+        "stock": {"main_fuel_kg": 18_000.0, "rcs_fuel_kg": 3_400.0, "repair_units": 45.0, "o2_kg": 1_100.0, "he3_kg": 1_500.0, "potable_water_kg": 900.0},
     },
     "VOLATILE_PRODUCER": {
         "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg"),
-        "consumes": ("machine_parts_kg", "medical_kg"),
+        "consumes": ("machine_parts_kg", "medical_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("cryo_crack", {"machine_parts_kg": 6.0}, {"water_ice_kg": 140.0, "o2_kg": 40.0, "main_fuel_kg": 80.0}, 6.0),
+            ProductionRecipe(
+                "cryo_crack",
+                {"machine_parts_kg": 6.0},
+                {"water_ice_kg": 140.0, "o2_kg": 40.0, "main_fuel_kg": 80.0},
+                6.0,
+                power_mw=19.0,
+                loss_kg=20.0,
+                extraction_source="icy_moon_subsurface_crust",
+                extraction_mass_kg=274.0,
+                byproduct_note="silicate ice dust & seal wear",
+            ),
         ),
-        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 40.0, "o2_kg": 1_800.0, "water_ice_kg": 4_000.0},
+        "stock": {"main_fuel_kg": 14_000.0, "rcs_fuel_kg": 2_800.0, "repair_units": 40.0, "o2_kg": 1_800.0, "water_ice_kg": 4_000.0, "potable_water_kg": 1_100.0},
     },
     "WATER_HARVESTER": {
-        "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg"),
-        "consumes": ("machine_parts_kg", "medical_kg"),
+        "produces": ("water_ice_kg", "o2_kg", "main_fuel_kg", "potable_water_kg"),
+        "consumes": ("machine_parts_kg", "medical_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("enceladus_plume", {"machine_parts_kg": 5.0}, {"water_ice_kg": 160.0, "o2_kg": 50.0, "main_fuel_kg": 90.0}, 5.0),
+            ProductionRecipe(
+                "enceladus_plume",
+                {"machine_parts_kg": 5.0},
+                {"water_ice_kg": 160.0, "o2_kg": 50.0, "main_fuel_kg": 90.0},
+                5.0,
+                power_mw=18.0,
+                loss_kg=20.0,
+                extraction_source="enceladus_south_polar_plume",
+                extraction_mass_kg=315.0,
+                byproduct_note="plume salt/silica condensate & worn collector vanes",
+            ),
+            # Starts blocked on filtration_spares_kg until a return load arrives from Titan Industrial Ring!
+            ProductionRecipe(
+                "enceladus_potable_refine",
+                {"water_ice_kg": 30.0, "filtration_spares_kg": 2.0},
+                {"potable_water_kg": 28.0},
+                8.0,
+                power_mw=6.0,
+                loss_kg=4.0,
+                byproduct_note="plume brine rejection & spent filter cartridges",
+            ),
         ),
-        "stock": {"main_fuel_kg": 15_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 35.0, "o2_kg": 2_200.0, "water_ice_kg": 4_500.0},
+        "stock": {"main_fuel_kg": 15_000.0, "rcs_fuel_kg": 3_000.0, "repair_units": 35.0, "o2_kg": 2_200.0, "water_ice_kg": 4_500.0, "potable_water_kg": 420.0, "filtration_spares_kg": 0.0},
     },
     "INDUSTRIAL_HUB": {
-        "produces": ("volatiles_kg", "main_fuel_kg"),
-        "consumes": ("refined_ore_kg", "water_ice_kg", "rations_kg"),
+        "produces": ("volatiles_kg", "main_fuel_kg", "filtration_spares_kg"),
+        "consumes": ("refined_ore_kg", "water_ice_kg", "rations_kg", "machine_parts_kg"),
         "recipes": (
-            ProductionRecipe("titan_synth", {"water_ice_kg": 50.0, "refined_ore_kg": 40.0}, {"volatiles_kg": 45.0, "main_fuel_kg": 45.0}, 6.0),
+            ProductionRecipe(
+                "titan_synth",
+                {"water_ice_kg": 50.0, "refined_ore_kg": 40.0},
+                {"volatiles_kg": 45.0, "main_fuel_kg": 45.0},
+                6.0,
+                power_mw=24.0,
+                loss_kg=0.0,
+                byproduct_note="mass-balanced Titan synthesis (90 kg -> 45 kg volatiles + 45 kg main propellant)",
+            ),
+            # Isolated from titan_synth bins so PU-10 Titan ice->volatiles/fuel batch outputs remain exact!
+            ProductionRecipe(
+                "titan_spares_mill",
+                {"machine_parts_kg": 25.0},
+                {"filtration_spares_kg": 22.0},
+                8.0,
+                power_mw=9.0,
+                loss_kg=3.0,
+                byproduct_note="cryo-seal & pump rotor machining trim",
+            ),
         ),
-        # One batch of ore is on hand. Ice arrives as a finite shipment.
+        # One batch of ore is on hand. Ice arrives as a finite shipment; finite filter/pump spares support return loads.
         "stock": {
             "main_fuel_kg": 16_000.0, "rcs_fuel_kg": 3_200.0, "repair_units": 90.0,
             "o2_kg": 1_400.0, "volatiles_kg": 3_200.0, "refined_ore_kg": 40.0, "water_ice_kg": 0.0,
+            "filtration_spares_kg": 360.0, "machine_parts_kg": 200.0, "potable_water_kg": 900.0,
         },
     },
     "PETROCHEM_REFINERY": {
         "produces": ("rcs_fuel_kg", "volatiles_kg"),
-        "consumes": ("machine_parts_kg", "water_ice_kg"),
+        "consumes": ("machine_parts_kg", "water_ice_kg", "filtration_spares_kg"),
         "recipes": (
-            ProductionRecipe("hydrocarbon_crack", {"water_ice_kg": 30.0}, {"volatiles_kg": 90.0, "rcs_fuel_kg": 45.0}, 6.0),
+            ProductionRecipe(
+                "hydrocarbon_crack",
+                {"water_ice_kg": 30.0},
+                {"volatiles_kg": 90.0, "rcs_fuel_kg": 45.0},
+                6.0,
+                power_mw=20.0,
+                loss_kg=15.0,
+                extraction_source="titan_methane_lakes_feed",
+                extraction_mass_kg=120.0,
+                byproduct_note="heavy tholin tar residue",
+            ),
         ),
-        "stock": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 3_500.0, "repair_units": 55.0, "o2_kg": 1_000.0},
+        "stock": {"main_fuel_kg": 12_000.0, "rcs_fuel_kg": 3_500.0, "repair_units": 55.0, "o2_kg": 1_000.0, "potable_water_kg": 800.0},
+    },
+    "RESEARCH_TRADE": {
+        "produces": ("potable_water_kg", "o2_kg", "main_fuel_kg"),
+        "consumes": ("volatiles_kg", "main_fuel_kg", "filtration_spares_kg", "rations_kg", "hab_upgrades_lot"),
+        "recipes": (
+            ProductionRecipe(
+                "rhea_life_support_synth",
+                {"volatiles_kg": 40.0, "filtration_spares_kg": 2.0},
+                {"potable_water_kg": 34.0, "o2_kg": 20.0},
+                6.0,
+                power_mw=11.0,
+                loss_kg=6.0,
+                extraction_source="rhea_orbital_ice_capture",
+                extraction_mass_kg=18.0,
+                byproduct_note="spent filter media & trace silicate",
+            ),
+        ),
+        # Low initial volatiles bin so Rhea depot visibly relies on Titan Industrial Ring output.
+        "stock": {
+            "main_fuel_kg": 9_000.0, "rcs_fuel_kg": 2_000.0, "repair_units": 45.0, "o2_kg": 900.0,
+            "potable_water_kg": 450.0, "volatiles_kg": 60.0, "filtration_spares_kg": 60.0, "rations_kg": 750.0,
+        },
     },
 }
 
@@ -252,10 +563,45 @@ _DEFAULT_ECONOMY: dict[str, Any] = {
     "produces": ("main_fuel_kg", "water_ice_kg"),
     "consumes": ("rations_kg", "machine_parts_kg"),
     "recipes": (
-        ProductionRecipe("frontier_isru", {"machine_parts_kg": 4.0}, {"main_fuel_kg": 55.0, "o2_kg": 15.0}, 8.0),
+        ProductionRecipe(
+            "frontier_isru",
+            {"machine_parts_kg": 4.0},
+            {"main_fuel_kg": 55.0, "o2_kg": 15.0},
+            8.0,
+            power_mw=9.0,
+            loss_kg=10.0,
+            extraction_source="local_regolith_ice_mining",
+            extraction_mass_kg=76.0,
+            byproduct_note="tailings dust & drill bit wear",
+        ),
     ),
-    "stock": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 900.0, "water_ice_kg": 1_200.0},
+    "stock": {"main_fuel_kg": 8_000.0, "rcs_fuel_kg": 1_800.0, "repair_units": 40.0, "o2_kg": 900.0, "water_ice_kg": 1_200.0, "potable_water_kg": 650.0},
 }
+
+
+def audit_all_archetype_recipes(commodity_specs: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Audit mass conservation across every station archetype recipe in Sol (LS-02 · ADR-105)."""
+    results: list[dict[str, Any]] = []
+    violations: list[str] = []
+    for arch, econ in sorted(_ARCHETYPE_ECONOMY.items()):
+        for rec in econ.get("recipes", ()):
+            rep = audit_recipe_conservation(rec, commodity_specs=commodity_specs)
+            rep["archetype"] = arch
+            results.append(rep)
+            if not rep["ok"]:
+                violations.extend(f"{arch}:{e}" for e in rep["errors"])
+    for rec in _DEFAULT_ECONOMY.get("recipes", ()):
+        rep = audit_recipe_conservation(rec, commodity_specs=commodity_specs)
+        rep["archetype"] = "_DEFAULT"
+        results.append(rep)
+        if not rep["ok"]:
+            violations.extend(f"_DEFAULT:{e}" for e in rep["errors"])
+    return {
+        "ok": len(violations) == 0,
+        "recipe_count": len(results),
+        "violations": violations,
+        "recipes": results,
+    }
 
 
 def default_station_stocks_for_catalogue(catalogue: CelestialCatalogue) -> dict[str, dict[str, float]]:
@@ -400,6 +746,9 @@ def validate_regional_supply_network(
                 errors.append(f"empty_recipe_outputs:{sid}:{rec.recipe_id}")
             if any(v <= 0.0 for v in rec.inputs.values()):
                 errors.append(f"non_positive_recipe_inputs:{sid}:{rec.recipe_id}")
+            c_rep = audit_recipe_conservation(rec)
+            if not c_rep["ok"]:
+                errors.extend(f"recipe_conservation:{sid}:{e}" for e in c_rep["errors"])
         region_stations.setdefault(prof.region_id, []).append(st)
 
     # 2. Check all required Sol regions exist in bodies & stations

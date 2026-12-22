@@ -1391,6 +1391,135 @@ details.expanse-details::details-content {
   background: rgba(255, 178, 117, 0.10);
 }
 
+/* LS-02 (ADR-105): Freight Contract Types, Return Loads, Speculation Notice & Responsive Market Table */
+.contract-type-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-inline-end: 6px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: calc(0.72rem * var(--ui-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  border: 1px solid var(--accent-teal);
+  color: var(--accent-teal);
+  background: rgba(95, 212, 232, 0.14);
+}
+.contract-type-badge.shortage {
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+  background: rgba(255, 178, 117, 0.16);
+}
+.contract-type-badge.return {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+  background: rgba(98, 245, 168, 0.14);
+}
+.contract-type-badge.standing {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+  background: rgba(124, 232, 255, 0.16);
+}
+.contract-return-box {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, auto) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding-block-start: 6px;
+  border-block-start: 1px dashed var(--border-muted);
+  font-size: calc(0.82rem * var(--ui-scale, 1));
+}
+@media (max-width: 560px) {
+  .contract-return-box {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+.contract-return-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trade-mode-banner {
+  padding: 6px 9px;
+  margin-block-end: 8px;
+  border: 1px solid var(--accent-amber);
+  border-inline-start-width: 3px;
+  border-radius: 4px;
+  background: rgba(44, 28, 10, 0.55);
+  color: var(--ink);
+  font-size: calc(0.76rem * var(--ui-scale, 1));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.table-wrapper {
+  container-type: inline-size;
+  overflow-x: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--border-muted);
+  border-radius: 4px;
+  background: rgba(3, 8, 18, 0.92);
+}
+table.pu-market-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: calc(0.75rem * var(--ui-scale, 1));
+  color: var(--ink);
+}
+table.pu-market-table th,
+table.pu-market-table td {
+  padding: 6px 8px;
+  text-align: start;
+  vertical-align: top;
+  border-block-end: 1px solid var(--border-muted);
+  overflow-wrap: anywhere;
+}
+table.pu-market-table thead th {
+  color: var(--accent-teal);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(8, 18, 34, 0.96);
+}
+table.pu-market-table tbody th {
+  font-weight: 700;
+  color: var(--ink);
+}
+table.pu-market-table tbody tr.selected-comm {
+  background: rgba(18, 44, 56, 0.65);
+}
+@container (width < 560px) {
+  table.pu-market-table thead {
+    display: none;
+  }
+  table.pu-market-table,
+  table.pu-market-table tbody,
+  table.pu-market-table tr {
+    display: block;
+    inline-size: 100%;
+  }
+  table.pu-market-table tbody tr {
+    padding: 8px 10px;
+    border-block-end: 1px solid var(--border-muted);
+  }
+  table.pu-market-table tbody th,
+  table.pu-market-table tbody td {
+    display: grid;
+    grid-template-columns: minmax(6.2rem, auto) minmax(0, 1fr);
+    gap: 6px;
+    padding: 2px 0;
+    border: 0;
+  }
+  table.pu-market-table tbody th::before,
+  table.pu-market-table tbody td::before {
+    content: attr(data-label) ": ";
+    color: var(--muted);
+    font-weight: 700;
+  }
+}
+
 @media (prefers-contrast: more) {
   :root {
     --border-muted: #5570a0;
@@ -1408,6 +1537,8 @@ details.expanse-details::details-content {
   .pilot-action-strip,
   .pilot-cue-card,
   .contract-card-box,
+  .trade-mode-banner,
+  .table-wrapper,
   details.expanse-details {
     clip-path: none;
     border: 1px solid CanvasText;
