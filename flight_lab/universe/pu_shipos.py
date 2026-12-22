@@ -23,8 +23,9 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | pins | c2 | tether | drydock | standing",
     "  COMMS:     comms | reply <choice_id|1..4> | blackbox | decode <box_id>",
+    "  LOBBY:     crew | handoff <seat> [account|any] | accept <seat> | cancelhandoff <seat> | ready [on|off]",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
     "  HELM: claim [seat] | release [seat] | arm | cut | undock | dock",
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
@@ -118,6 +119,9 @@ def _format_pu_alerts(*, ship_id: str, world: Any) -> list[str]:
         ah = world.comms.active_hail_for_ship(ship_id)
         if ah is not None:
             alerts.append(f"[COMMS] INCOMING HAIL from {ah.sender}: `{ah.text[:80]}` — run `comms` or `reply <1..{len(ah.choices)}>`")
+    ho_s = getattr(world.runtime, "handoff_offers", {}).get(ship_id) or {}
+    for h_seat, h_info in sorted(ho_s.items()):
+        alerts.append(f"[HANDOFF] {h_seat.upper()} offered by {h_info.get('from', '?')} -> {h_info.get('to', 'ANY')} (run `accept {h_seat}`)")
     if not alerts:
         return ["ALERTS: CLEAR — all ship buses, subsystems, and 6 decks nominal."]
     return alerts
@@ -317,11 +321,23 @@ def _format_pu_blackbox(*, ship_id: str, account_id: str, world: Any) -> list[st
     return lines
 
 
+def _format_pu_crew(*, account_id: str, world: Any) -> list[str]:
+    sq = world.runtime.build_squadron_state(account_id, world.auth, scheduler=world.scheduler, combat=world.combat)
+    lines = [f"SQUADRON LOBBY · READY CREW: {sq['ready_count']} ({'YOU: READY' if sq['you_ready'] else 'YOU: NOT READY'})"]
+    for s in sq.get("ships", ()):
+        seats = s.get("seats", {})
+        st_str = " ".join(f"{k[:3].upper()}:{v}" for k, v in seats.items())
+        ho = s.get("handoff_offers") or {}
+        ho_str = (" · HOF:" + ",".join(f"{k}->{v.get('to', 'ANY')}" for k, v in ho.items())) if ho else ""
+        lines.append(f"  {s['ship_id']} ({s['hull_id']}, {s['fidelity']}) · {st_str}{ho_str}")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
         return "helm"
-    if kind in ("claim", "release"):
+    if kind in ("claim", "release", "handoff_offer", "handoff_accept", "handoff_cancel"):
         return str(cmd.get("seat", "helm")).lower()
     if kind in ("engineering", "resupply_ship"):
         return "engineering"
@@ -329,7 +345,7 @@ def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
         return "command"
     if kind in ("ops", "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping"):
         return "ops"
-    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response", "hail_reply", "decode_black_box"):
+    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response", "hail_reply", "decode_black_box", "lobby_ready"):
         return "__command_ship__"
     return None
 
@@ -368,6 +384,26 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "comms"}], None
     if cmd in ("blackbox", "blackboxes", "bbox"):
         return "read", [{"read_kind": "blackbox"}], None
+    if cmd in ("crew", "roster", "lobby", "handoffs"):
+        return "read", [{"read_kind": "crew"}], None
+    if cmd == "handoff":
+        if not args:
+            return "error", [], "usage: handoff <helm|engineering|ops|command> [target_account|any]"
+        hc: dict[str, Any] = {"type": "handoff_offer", "seat": args[0].lower()}
+        if len(args) >= 2 and args[1].lower() not in ("any", "open", "*"):
+            hc["target_account"] = args[1]
+        return "exec", [hc], None
+    if cmd == "accept":
+        if not args:
+            return "error", [], "usage: accept <helm|engineering|ops|command>"
+        return "exec", [{"type": "handoff_accept", "seat": args[0].lower()}], None
+    if cmd in ("cancelhandoff", "unhandoff"):
+        if not args:
+            return "error", [], "usage: cancelhandoff <helm|engineering|ops|command>"
+        return "exec", [{"type": "handoff_cancel", "seat": args[0].lower()}], None
+    if cmd == "ready":
+        val = True if (not args or args[0].lower() in ("on", "true", "1", "yes", "ready")) else False
+        return "exec", [{"type": "lobby_ready", "ready": val}], None
     if cmd == "reply":
         if not args:
             return "error", [], "usage: reply <choice_id_or_number> [hail_id]"
@@ -763,6 +799,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_comms(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "blackbox":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_blackbox(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "crew":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew(account_id=principal_id, world=world)}
 
     if mode == "drydock_refit":
         roles_d = world.auth.roles_for_ship(principal_id, ship_id)

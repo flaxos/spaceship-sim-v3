@@ -247,8 +247,8 @@ func _run_standalone_checks() -> void:
 			"DockingScope activates on PU 3D bridge when inside station proximity (%dx%d)" % [int(cfg["w"]), int(cfg["h"])]
 		)
 		_check(
-			helm._cic_dock != null and helm._cic_dock.visible and (helm._dock_btns["cic"] as Button).text == "ORB [M]" and (helm._dock_btns["shipos"] as Button).visible and not (helm._dock_btns["lobby"] as Button).visible,
-			"PU 3D bridge dock bar shows ORB [M] / CIC / SOS and hides legacy-only buttons (%dx%d)" % [int(cfg["w"]), int(cfg["h"])]
+			helm._cic_dock != null and helm._cic_dock.visible and (helm._dock_btns["cic"] as Button).text == "ORB [M]" and (helm._dock_btns["shipos"] as Button).visible and (helm._dock_btns["lobby"] as Button).visible and not (helm._dock_btns["tac"] as Button).visible,
+			"PU 3D bridge dock bar shows ORB [M] / CIC / SOS / LBY and hides legacy-only TAC button (%dx%d)" % [int(cfg["w"]), int(cfg["h"])]
 		)
 
 		# Verify continuous frames accumulate & frame_revision rebase clears SnapshotBuffer interpolation cleanly

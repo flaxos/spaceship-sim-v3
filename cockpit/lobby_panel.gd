@@ -8,6 +8,8 @@ signal select_ship_requested(ship_id: String)
 signal seat_toggle_requested(seat: String, claim: bool)
 signal watch_officer_requested(seat: String, enabled: bool, doctrine: String)
 signal ready_toggled(ready: bool)
+signal handoff_action_requested(action: String, seat: String, target_account: String)
+signal grant_action_requested(action: String, account_id: String, role_or_grant_id: String)
 signal closed_requested
 
 var _hdr_lbl: Label
@@ -17,8 +19,20 @@ var _token_edit: LineEdit
 var _roster_box: VBoxContainer
 var _ready_lbl: Label
 var _ready_btn: Button
+var _pu_handoff_bar: VBoxContainer
+var _pu_hof_seat_opt: OptionButton
+var _pu_hof_target_edit: LineEdit
+var _pu_hof_offer_btn: Button
+var _pu_hof_accept_btn: Button
+var _pu_hof_cancel_btn: Button
+var _pu_grants_row: HBoxContainer
+var _pu_grant_acct_edit: LineEdit
+var _pu_grant_role_opt: OptionButton
+var _pu_grant_add_btn: Button
+var _pu_grants_lbl: Label
 
 var _cur_ship := ""
+var _pu_mode := false
 var _held_seats: Array = []
 var _you_ready := false
 var _last_sig := ""
@@ -93,6 +107,71 @@ func _ready() -> void:
 	_ready_btn.pressed.connect(func() -> void: ready_toggled.emit(not _you_ready))
 	footer.add_child(_ready_btn)
 
+	# PU-32 Atomic Seat Handoff & Native Ship Access Grants bar (hidden in standalone mode)
+	_pu_handoff_bar = VBoxContainer.new()
+	_pu_handoff_bar.visible = false
+	_pu_handoff_bar.add_theme_constant_override("separation", 4)
+	vbox.add_child(_pu_handoff_bar)
+
+	var hof_row := HBoxContainer.new()
+	hof_row.add_theme_constant_override("separation", 5)
+	_pu_handoff_bar.add_child(hof_row)
+	var hof_lbl := Label.new()
+	hof_lbl.text = "HANDOFF:"
+	hof_lbl.add_theme_font_size_override("font_size", 10)
+	hof_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	hof_row.add_child(hof_lbl)
+	_pu_hof_seat_opt = OptionButton.new()
+	for sk in ["helm", "engineering", "ops", "command"]:
+		_pu_hof_seat_opt.add_item(sk.to_upper())
+		_pu_hof_seat_opt.set_item_metadata(_pu_hof_seat_opt.item_count - 1, sk)
+	_pu_hof_seat_opt.add_theme_font_size_override("font_size", 10)
+	hof_row.add_child(_pu_hof_seat_opt)
+	_pu_hof_target_edit = _edit("", "Target acct (blank=ANY)", 140)
+	hof_row.add_child(_pu_hof_target_edit)
+	_pu_hof_offer_btn = _btn("OFFER HOF", Color("ffb275"))
+	_pu_hof_offer_btn.pressed.connect(func() -> void:
+		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
+		handoff_action_requested.emit("offer", sel_s, _pu_hof_target_edit.text.strip_edges())
+	)
+	hof_row.add_child(_pu_hof_offer_btn)
+	_pu_hof_accept_btn = _btn("ACCEPT HOF", Color("62f5a8"))
+	_pu_hof_accept_btn.pressed.connect(func() -> void:
+		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
+		handoff_action_requested.emit("accept", sel_s, "")
+	)
+	hof_row.add_child(_pu_hof_accept_btn)
+	_pu_hof_cancel_btn = _btn("CANCEL HOF", Color("fd826b"))
+	_pu_hof_cancel_btn.pressed.connect(func() -> void:
+		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
+		handoff_action_requested.emit("cancel", sel_s, "")
+	)
+	hof_row.add_child(_pu_hof_cancel_btn)
+
+	_pu_grants_row = HBoxContainer.new()
+	_pu_grants_row.visible = false
+	_pu_grants_row.add_theme_constant_override("separation", 5)
+	_pu_handoff_bar.add_child(_pu_grants_row)
+	_pu_grants_lbl = Label.new()
+	_pu_grants_lbl.text = "GRANTS:"
+	_pu_grants_lbl.add_theme_font_size_override("font_size", 10)
+	_pu_grants_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_pu_grants_row.add_child(_pu_grants_lbl)
+	_pu_grant_acct_edit = _edit("", "Account ID", 128)
+	_pu_grants_row.add_child(_pu_grant_acct_edit)
+	_pu_grant_role_opt = OptionButton.new()
+	for rk in ["HELM", "ENGINEERING", "OPS", "COMMAND", "LOGISTICS", "OBSERVER", "CAPTAIN"]:
+		_pu_grant_role_opt.add_item(rk)
+		_pu_grant_role_opt.set_item_metadata(_pu_grant_role_opt.item_count - 1, rk)
+	_pu_grant_role_opt.add_theme_font_size_override("font_size", 10)
+	_pu_grants_row.add_child(_pu_grant_role_opt)
+	_pu_grant_add_btn = _btn("GRANT ROLE", Color("62f5a8"))
+	_pu_grant_add_btn.pressed.connect(func() -> void:
+		var role_s := str(_pu_grant_role_opt.get_selected_metadata())
+		grant_action_requested.emit("add", _pu_grant_acct_edit.text.strip_edges(), role_s)
+	)
+	_pu_grants_row.add_child(_pu_grant_add_btn)
+
 
 func set_connection_info(host_val: String, port_val: int, token_val: String) -> void:
 	if _host_edit != null and not host_val.is_empty():
@@ -107,7 +186,18 @@ func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty():
 		return
 	_cur_ship = str(snapshot.get("ship_id", ""))
+	_pu_mode = bool(snapshot.get("pu_mode", false))
 	_held_seats = snapshot.get("held_seats", [])
+	if _pu_handoff_bar != null:
+		_pu_handoff_bar.visible = _pu_mode
+	if _pu_grants_row != null:
+		var gr_v: Variant = snapshot.get("ship_grants", {})
+		var gr_d: Dictionary = gr_v if gr_v is Dictionary else {}
+		var can_mgr := _pu_mode and bool(gr_d.get("can_manage", false))
+		_pu_grants_row.visible = can_mgr
+		if can_mgr:
+			var glist: Array = gr_d.get("grants", []) if gr_d.get("grants") is Array else []
+			_pu_grants_lbl.text = "GRANTS (%d):" % glist.size()
 	var sq: Variant = snapshot.get("squadron_state")
 	if not sq is Dictionary:
 		return
@@ -170,7 +260,7 @@ func update_state(snapshot: Dictionary) -> void:
 			var st_short: String = {"command": "CMD", "engineering": "ENG", "tactical": "TAC"}.get(st, st.to_upper())
 			var on_this: bool = is_cur and (st in _held_seats)
 			var hof_pair: Variant = ho.get(st) if is_cur and ho.has(st) else null
-			var hof_to_me: bool = (hof_pair is Dictionary and not my_sess.is_empty() and str((hof_pair as Dictionary).get("to", "")) == my_sess)
+			var hof_to_me: bool = (hof_pair is Dictionary and not my_sess.is_empty() and (str((hof_pair as Dictionary).get("to", "")) == my_sess or str((hof_pair as Dictionary).get("to", "")) == "ANY") and str((hof_pair as Dictionary).get("from", "")) != my_sess)
 			var hof_active: bool = (hof_pair is Dictionary)
 			var col: Color = Color("62f5a8") if (on_this or hof_to_me) else (Color("ffb275") if (status_str == "AI" or hof_active) else (Color("7ce8ff") if status_str == "HUMAN" else Color("f2ecdf")))
 			var btn_tag: String = "IN" if hof_to_me else ("HOF" if hof_active else status_str.left(3))
@@ -181,10 +271,16 @@ func update_state(snapshot: Dictionary) -> void:
 				sbtn.tooltip_text = "%s handoff pending (%s -> %s)" % [st.capitalize(), str(hp.get("from", "")), str(hp.get("to", ""))]
 			else:
 				sbtn.tooltip_text = "%s watch · %s" % [st.capitalize(), status_str.capitalize()]
-			sbtn.disabled = (not is_cur) or (status_str == "HUMAN" and not on_this)
+			sbtn.disabled = (not is_cur) or (status_str == "HUMAN" and not on_this and not (_pu_mode and hof_to_me))
 			var seat_arg: String = st
 			var held_arg: bool = on_this
-			sbtn.pressed.connect(func() -> void: seat_toggle_requested.emit(seat_arg, not held_arg))
+			var accept_hof_click: bool = _pu_mode and hof_to_me and not on_this
+			sbtn.pressed.connect(func() -> void:
+				if accept_hof_click:
+					handoff_action_requested.emit("accept", seat_arg, "")
+				else:
+					seat_toggle_requested.emit(seat_arg, not held_arg)
+			)
 			row.add_child(sbtn)
 
 			if is_cur and status_str != "HUMAN":

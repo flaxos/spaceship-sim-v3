@@ -303,18 +303,46 @@ func _ready() -> void:
 		_link.connect_to(h, p)
 	)
 	_lobby.select_ship_requested.connect(func(sid: String) -> void:
-		_target_ship = sid
-		_send("select_ship", {"ship_id": sid}, _key_id)
+		if _in_persistent_mode() and _pu_client != null:
+			_pu_client.switch_ship(sid)
+		else:
+			_target_ship = sid
+			_send("select_ship", {"ship_id": sid}, _key_id)
 	)
 	_lobby.seat_toggle_requested.connect(func(st: String, claim: bool) -> void:
-		_send("claim" if claim else "release", {"seat": st}, _key_id)
+		if _in_persistent_mode() and _pu_client != null:
+			if claim:
+				_pu_client.claim_seat(st)
+			else:
+				_pu_client.release_seat(st)
+		else:
+			_send("claim" if claim else "release", {"seat": st}, _key_id)
 	)
 	_lobby.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void:
-		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
+		if _in_persistent_mode() and _pu_client != null:
+			_pu_client.send_watch_officer(st, en, doc)
+		else:
+			_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
 	)
 	_lobby.ready_toggled.connect(func(rdy: bool) -> void:
-		_send("lobby_ready", {"ready": rdy}, _key_id)
+		if _in_persistent_mode() and _pu_client != null:
+			_pu_client.set_lobby_ready(rdy)
+		else:
+			_send("lobby_ready", {"ready": rdy}, _key_id)
 	)
+	if _lobby.has_signal("handoff_action_requested"):
+		_lobby.handoff_action_requested.connect(func(act: String, st: String, tgt: String) -> void:
+			if _in_persistent_mode() and _pu_client != null:
+				_pu_client.send_handoff(act, st, tgt)
+		)
+	if _lobby.has_signal("grant_action_requested"):
+		_lobby.grant_action_requested.connect(func(act: String, acct: String, role_or_gid: String) -> void:
+			if _in_persistent_mode() and _pu_client != null:
+				if act == "add":
+					_pu_client.grant_ship_role(acct, role_or_gid)
+				elif act == "revoke":
+					_pu_client.revoke_ship_grant(role_or_gid)
+		)
 	_lobby.closed_requested.connect(_restore_tactical_after_lobby)
 	shipos_layer.add_child(_lobby)
 
@@ -1310,11 +1338,16 @@ func _input(event: InputEvent) -> void:
 		if raw_code == KEY_F9 and _link.version >= 2 and _link.online:
 			_send("sector_save", {}, _key_id)
 			return
-		if raw_code == KEY_F10 and _link.version >= 2 and _link.online:
+		if raw_code == KEY_F10 and (_in_persistent_mode() or (_link.version >= 2 and _link.online)):
 			if event.shift_pressed and _lobby != null:
 				_lobby.visible = not _lobby.visible
 				if not _lobby.visible:
 					_restore_tactical_after_lobby()
+				else:
+					if _in_persistent_mode() and _pu_client != null:
+						_pu_client.fetch_squadron()
+						_pu_client.fetch_ship_grants()
+					_sync_cic_panels()
 				get_viewport().set_input_as_handled()
 				return
 			_cycle_ship()
@@ -2356,7 +2389,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
 	if in_pu:
-		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "shipos", "hotas", "cam", "mission", "hud"]
+		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "comms", "lobby", "shipos", "hotas", "cam", "mission", "hud"]
 		for tag_k in _dock_btns.keys():
 			var db: Button = _dock_btns[tag_k]
 			var want_vis: bool = str(tag_k) in pu_keep
@@ -2505,6 +2538,9 @@ func _handle_dock_action(tag: String) -> void:
 				if not _lobby.visible:
 					_restore_tactical_after_lobby()
 				else:
+					if _in_persistent_mode() and _pu_client != null:
+						_pu_client.fetch_squadron()
+						_pu_client.fetch_ship_grants()
 					_sync_cic_panels()
 		"shipos":
 			if _shipos != null:

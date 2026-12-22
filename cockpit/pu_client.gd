@@ -27,6 +27,8 @@ var latest_contracts: Array = []
 var latest_standing_contracts: Array = []
 var latest_bounties: Array = []
 var latest_drydock: Dictionary = {}
+var latest_squadron: Dictionary = {}
+var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
@@ -62,6 +64,8 @@ var _contracts_http: HTTPRequest
 var _standing_http: HTTPRequest
 var _bounties_http: HTTPRequest
 var _drydock_http: HTTPRequest
+var _squadron_http: HTTPRequest
+var _grants_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -79,6 +83,8 @@ var _contracts_in_flight := false
 var _standing_in_flight := false
 var _bounties_in_flight := false
 var _drydock_in_flight := false
+var _squadron_in_flight := false
+var _grants_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -159,6 +165,16 @@ func _ready() -> void:
 	_drydock_http.timeout = 5.0
 	_drydock_http.request_completed.connect(_on_drydock_completed)
 	add_child(_drydock_http)
+
+	_squadron_http = HTTPRequest.new()
+	_squadron_http.timeout = 5.0
+	_squadron_http.request_completed.connect(_on_squadron_completed)
+	add_child(_squadron_http)
+
+	_grants_http = HTTPRequest.new()
+	_grants_http.timeout = 5.0
+	_grants_http.request_completed.connect(_on_grants_completed)
+	add_child(_grants_http)
 
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
@@ -753,6 +769,10 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
 			if available_ships.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_available_ships()
+			if latest_squadron.is_empty() or (_poll_cycle_count % 4) == 0:
+				fetch_squadron()
+			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
+				fetch_ship_grants()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -1452,7 +1472,34 @@ func build_flight_snapshot() -> Dictionary:
 		"reputation": _pick_comms_deck(bv).get("reputation", {"tycho_union": 0, "ceres_combine": 0, "pallas_syndicate": 0, "coalition_navy": 0}),
 		"narrative_briefing": str(_pick_comms_deck(bv).get("narrative_briefing", "Persistent Sol Comms Guard · Monitoring Wideband")),
 		"can_decode_docked": bool(_pick_comms_deck(bv).get("can_decode_docked", false)),
+		"pu_mode": true,
+		"squadron_state": _build_pu_squadron_snapshot(bv),
+		"handoff_offers": _pick_handoff_offers(bv),
+		"ship_grants": latest_grants,
 	}
+
+
+func _pick_handoff_offers(bv: Dictionary) -> Dictionary:
+	var ho: Variant = bv.get("handoff_offers", null)
+	if ho is Dictionary and not (ho as Dictionary).is_empty():
+		return ho as Dictionary
+	var ships_arr: Variant = latest_squadron.get("ships", [])
+	if ships_arr is Array:
+		for item in (ships_arr as Array):
+			if item is Dictionary and str((item as Dictionary).get("ship_id", "")) == ship_id:
+				var sho: Variant = (item as Dictionary).get("handoff_offers", {})
+				if sho is Dictionary:
+					return sho as Dictionary
+	return {}
+
+
+func _build_pu_squadron_snapshot(bv: Dictionary) -> Dictionary:
+	var out: Dictionary = latest_squadron.duplicate(true) if not latest_squadron.is_empty() else {"ships": [], "ready_count": 0, "you_ready": false}
+	var lr: Variant = bv.get("lobby_ready", null)
+	if lr is Dictionary and not (lr as Dictionary).is_empty():
+		out["you_ready"] = bool((lr as Dictionary).get("you_ready", out.get("you_ready", false)))
+		out["ready_count"] = int((lr as Dictionary).get("ready_count", out.get("ready_count", 0)))
+	return out
 
 
 func _pick_comms_deck(bv: Dictionary) -> Dictionary:
@@ -1626,6 +1673,111 @@ func decode_black_box(box_id: String) -> void:
 		HTTPClient.METHOD_POST,
 		payload,
 		"Decoding black-box flight recorder..."
+	)
+
+
+func fetch_squadron() -> void:
+	if not active or _squadron_http == null or _auth_blocked or _squadron_in_flight:
+		return
+	_squadron_in_flight = true
+	var err := _squadron_http.request(
+		"%s/api/v2/squadron" % server_url,
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_squadron_in_flight = false
+
+
+func _on_squadron_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_squadron_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_squadron = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func fetch_ship_grants() -> void:
+	if not active or _grants_http == null or _auth_blocked or _grants_in_flight or ship_id.is_empty():
+		return
+	_grants_in_flight = true
+	var err := _grants_http.request(
+		"%s/api/v2/ships/%s/grants" % [server_url, ship_id],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_grants_in_flight = false
+
+
+func _on_grants_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_grants_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_grants = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func send_handoff(action: String, seat: String, target_account: String = "") -> void:
+	var act := action.strip_edges().to_lower()
+	var st := seat.strip_edges().to_lower()
+	if act.is_empty() or st.is_empty():
+		return
+	var req := {"action": act, "seat": st, "session": session_id()}
+	if not target_account.strip_edges().is_empty():
+		req["target_account"] = target_account.strip_edges()
+	_enqueue_action(
+		"handoff_" + act,
+		"%s/api/v2/ships/%s/handoff" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Executing %s handoff (%s)..." % [st.to_upper(), act]
+	)
+
+
+func set_lobby_ready(rdy: bool) -> void:
+	_enqueue_action(
+		"lobby_ready",
+		"%s/api/v2/ships/%s/ready" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"ready": rdy, "session": session_id()}),
+		"Updating sortie readiness..."
+	)
+
+
+func grant_ship_role(account_id: String, role: String) -> void:
+	var acct := account_id.strip_edges()
+	var r := role.strip_edges().to_upper()
+	if acct.is_empty() or r.is_empty():
+		status_message.emit("Enter account ID and role to grant.", true)
+		return
+	_enqueue_action(
+		"grant_add",
+		"%s/api/v2/ships/%s/grants" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"account_id": acct, "role": r}),
+		"Granting %s role to %s..." % [r, acct]
+	)
+
+
+func revoke_ship_grant(grant_id: String) -> void:
+	var gid := grant_id.strip_edges()
+	if gid.is_empty():
+		return
+	_enqueue_action(
+		"grant_revoke",
+		"%s/api/v2/ships/%s/grants/%s" % [server_url, ship_id, gid.uri_encode()],
+		false,
+		HTTPClient.METHOD_DELETE,
+		"",
+		"Revoking crew grant..."
 	)
 
 
@@ -2676,6 +2828,13 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				], false)
 				fetch_comms(inspected_station_id)
 				fetch_trade_data(inspected_station_id)
+			elif kind.begins_with("handoff_") or kind == "lobby_ready":
+				status_message.emit("SQUADRON: %s" % _humanize_id(str(data.get("reason", kind))), false)
+				fetch_squadron()
+			elif kind == "grant_add" or kind == "grant_revoke":
+				status_message.emit("CREW GRANTS updated.", false)
+				fetch_ship_grants()
+				fetch_squadron()
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):
