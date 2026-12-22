@@ -2757,6 +2757,33 @@ function renderBridgeControls() {
       }
     }
   }
+  const shipOsLog = $("puShipOsLog");
+  if (shipOsLog && Array.isArray(bv.chat)) {
+    let lastId = Number(shipOsLog.dataset.lastChatId || "0");
+    for (const m of bv.chat) {
+      const mid = Number(m?.id || 0);
+      if (mid > lastId) {
+        lastId = mid;
+        const row = mkEl("div", {
+          style: "color:#b3a1de;",
+          textContent: `[${String(m.seat || "crew").toUpperCase()} · ${String(m.sender || "crew")}] ${String(m.text || "")}`,
+        });
+        shipOsLog.append(row);
+      }
+    }
+    shipOsLog.dataset.lastChatId = String(lastId);
+    while (shipOsLog.children.length > 48) {
+      shipOsLog.removeChild(shipOsLog.firstChild);
+    }
+    shipOsLog.scrollTop = shipOsLog.scrollHeight;
+  }
+  if (cbt.hud_bus_online === false) {
+    const det = $("puShipOsDetails");
+    if (det && !det.dataset.autoOpenedHud) {
+      det.dataset.autoOpenedHud = "1";
+      det.open = true;
+    }
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -4065,6 +4092,53 @@ if ($("puDeckDcGrid")) {
     }
   });
 }
+
+function appendShipOsLog(text, color = "#8de4dd") {
+  const log = $("puShipOsLog");
+  if (!log) return;
+  log.append(mkEl("div", { style: `color:${color};`, textContent: String(text || "") }));
+  while (log.children.length > 48) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function runPuShipOsLine(rawLine) {
+  const line = String(rawLine || "").trim();
+  if (!activeShipId || !line) return;
+  appendShipOsLog(`> ${line}`, "#f2ecdf");
+  const res = await api(`/api/v2/ships/${activeShipId}/shipos`, {
+    method: "POST",
+    body: { line, command_id: `web-sos-${Date.now()}` },
+  });
+  const ok = res.status === 200 && Boolean(res.data?.ok);
+  const lines = Array.isArray(res.data?.lines) ? res.data.lines : [res.data?.reason || res.data?.error || `HTTP ${res.status}`];
+  for (const ln of lines) {
+    appendShipOsLog(ln, ok ? "#8de4dd" : "#fd826b");
+  }
+  if (res.data?.message?.id && $("puShipOsLog")) {
+    const curMax = Number($("puShipOsLog").dataset.lastChatId || "0");
+    $("puShipOsLog").dataset.lastChatId = String(Math.max(curMax, Number(res.data.message.id)));
+  }
+  setStatusMsg(`SHIPOS: ${ok ? lines[0] : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+  await refreshAll({ forceState: true });
+}
+
+if ($("puShipOsForm")) {
+  $("puShipOsForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = $("puShipOsInput");
+    if (!inp) return;
+    const val = inp.value;
+    inp.value = "";
+    await runPuShipOsLine(val);
+  });
+}
+document.querySelectorAll("[data-shipos-cmd]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const det = $("puShipOsDetails");
+    if (det) det.open = true;
+    await runPuShipOsLine(btn.dataset.shiposCmd || "");
+  });
+});
 
 // Standing Orders form
 for (const fid of ["puMinFuelInput", "puMaxTempInput", "puOfflineExecChk"]) {

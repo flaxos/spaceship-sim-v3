@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-23",
+            "server_build": "pu-24",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -681,6 +681,8 @@ class PersistentApiGateway:
             "hull_replacement": True,
             "pu_engineering_dc": True,
             "pu_ops_ew": True,
+            "pu_shipos": True,
+            "pu_crew_chat": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1142,6 +1144,29 @@ class PersistentApiGateway:
                 cmd = dict(cmd_raw)
                 cmd["ship_id"] = ship_id
                 kind = str(cmd.get("type", "")).lower()
+                if kind in ("shipos", "chat"):
+                    raw_sess_h = str(data.get("session") or "http").strip() or "http"
+                    sess_h = raw_sess_h if (raw_sess_h == principal.account_id or raw_sess_h.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess_h}"
+                    if kind == "shipos":
+                        fn_s = getattr(self.runtime, "_shipos_handler", None)
+                        if fn_s is None:
+                            await self._send_json(writer, 501, {"status": "denied", "reason": "shipos_unavailable"})
+                            return
+                        r_s = fn_s(ship_id, principal_id=principal.account_id, session=sess_h, line=str(cmd.get("line", "")), command_id=cmd_id)
+                        out_s = {"status": "accepted" if r_s.get("ok") else "denied", **r_s}
+                        await self._send_json(writer, int(r_s.get("http_status", 200 if r_s.get("ok") else 400)), out_s)
+                        return
+                    if not self.auth.can_command_ship(principal.account_id, ship_id):
+                        await self._send_json(writer, 403, {"status": "denied", "error": "forbidden_role", "reason": "observer_read_only"})
+                        return
+                    fn_c = getattr(self.runtime, "_chat_handler", None)
+                    if fn_c is None:
+                        await self._send_json(writer, 501, {"status": "denied", "reason": "chat_unavailable"})
+                        return
+                    r_c = fn_c(ship_id, principal_id=principal.account_id, session=sess_h, text=str(cmd.get("text", "")))
+                    out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
+                    await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
+                    return
                 if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
                     if kind == "engineering":
                         seat = "engineering"
@@ -1275,6 +1300,43 @@ class PersistentApiGateway:
                 )
                 code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
                 await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["shipos"]:
+                fn = getattr(self.runtime, "_shipos_handler", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "shipos_unavailable"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or "") or None
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                res = fn(
+                    ship_id,
+                    principal_id=principal.account_id,
+                    session=sess_id,
+                    line=str(data.get("line", "")),
+                    command_id=cmd_id,
+                )
+                await self._send_json(writer, int(res.get("http_status", 200 if res.get("ok") else 400)), res)
+                return
+
+            if method == "POST" and sub == ["chat"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                fn = getattr(self.runtime, "_chat_handler", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "chat_unavailable"})
+                    return
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                res = fn(
+                    ship_id,
+                    principal_id=principal.account_id,
+                    session=sess_id,
+                    text=str(data.get("text", "")),
+                )
+                await self._send_json(writer, 200 if res.get("ok") else 400, res)
                 return
 
             if method == "POST" and sub == ["commission-replacement"]:
@@ -2038,6 +2100,36 @@ class PersistentApiGateway:
                     cmd = dict(cmd_raw)
                     cmd["ship_id"] = sid
                     kind = str(cmd.get("type", "")).lower()
+                    if kind in ("shipos", "chat"):
+                        raw_sess_sc = str(msg.get("session") or ws_id).strip() or ws_id
+                        sess_sc = raw_sess_sc if (raw_sess_sc == principal.account_id or raw_sess_sc.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess_sc}"
+                        if kind == "shipos":
+                            fn_s = getattr(self.runtime, "_shipos_handler", None)
+                            if fn_s is None:
+                                res_sc = {"status": "denied", "reason": "shipos_unavailable"}
+                            else:
+                                r_s = fn_s(
+                                    sid,
+                                    principal_id=principal.account_id,
+                                    session=sess_sc,
+                                    line=str(cmd.get("line", "")),
+                                    command_id=str(msg.get("command_id") or "") or None,
+                                )
+                                res_sc = {"status": "accepted" if r_s.get("ok") else "denied", **r_s}
+                        else:
+                            if not self.auth.can_command_ship(principal.account_id, sid):
+                                res_sc = {"status": "denied", "reason": "forbidden_role"}
+                            else:
+                                fn_c = getattr(self.runtime, "_chat_handler", None)
+                                r_c = fn_c(sid, principal_id=principal.account_id, session=sess_sc, text=str(cmd.get("text", ""))) if fn_c else {"ok": False, "reason": "chat_unavailable"}
+                                res_sc = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
+                        writer.write(_ws_encode_text({
+                            "v": 4, "type": "command_ack", "ship_id": sid,
+                            "command_id": str(msg.get("command_id", "")),
+                            "result": res_sc,
+                        }))
+                        await writer.drain()
+                        continue
                     if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
                         if kind == "engineering":
                             seat = "engineering"

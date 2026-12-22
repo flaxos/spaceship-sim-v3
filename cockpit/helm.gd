@@ -132,10 +132,23 @@ func _ready() -> void:
 	_shipos.position = Vector2(28, 102)
 	_shipos.command_submitted.connect(func(line: String) -> void:
 		_last_shipos_line = line
-		_send("shipos", {"line": line})
+		if _in_persistent_mode():
+			_pu_client.send_shipos(line)
+		else:
+			_send("shipos", {"line": line})
 	)
-	_shipos.chat_submitted.connect(func(text: String) -> void: _send("chat", {"text": text}))
-	_shipos.draft_requested.connect(func(line: String) -> void: _send("phrase_draft", {"line": line}))
+	_shipos.chat_submitted.connect(func(text: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_chat(text)
+		else:
+			_send("chat", {"text": text})
+	)
+	_shipos.draft_requested.connect(func(line: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_shipos("plan " + line)
+		else:
+			_send("phrase_draft", {"line": line})
+	)
 	_shipos.draft_confirmed.connect(func(did: Variant, accept: bool) -> void:
 		if did != null:
 			_send("phrase_confirm", {"draft_id": int(did), "accept": accept})
@@ -1134,7 +1147,11 @@ func _input(event: InputEvent) -> void:
 			_notify("INSTRUMENT INSPECTOR [?]: %s" % ("ACTIVE" if on_insp else "CLOSED"), 1_200_000)
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code in [KEY_F1, KEY_QUOTELEFT]:
+		if raw_code == KEY_QUOTELEFT:
+			_shipos.toggle_open()
+			get_viewport().set_input_as_handled()
+			return
+		if raw_code == KEY_F1:
 			if _in_persistent_mode():
 				set_pu_context("ORBITAL")
 				get_viewport().set_input_as_handled()
@@ -2262,7 +2279,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
 	if in_pu:
-		var pu_keep := ["menu", "cic", "holo", "pip", "hotas", "cam", "mission", "hud"]
+		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "shipos", "hotas", "cam", "mission", "hud"]
 		for tag_k in _dock_btns.keys():
 			var db: Button = _dock_btns[tag_k]
 			var want_vis: bool = str(tag_k) in pu_keep
@@ -2392,10 +2409,10 @@ func _handle_dock_action(tag: String) -> void:
 				_sync_cic_panels()
 				_notify("ORIENTATION GHOST PiP: %s" % pm_pip, 1_200_000)
 		"eng":
-			if _link.version >= 2 and _engineering != null:
+			if (_in_persistent_mode() or _link.version >= 2) and _engineering != null:
 				_toggle_station_panel("engineering")
 		"ops":
-			if _link.version >= 2 and _ops != null:
+			if (_in_persistent_mode() or _link.version >= 2) and _ops != null:
 				_toggle_station_panel("ops")
 		"cmd":
 			if _link.version >= 2 and _command != null:
@@ -2799,6 +2816,21 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 				_notify("PU ENG: %s" % rsn, 1_800_000)
 			"ops":
 				_notify("PU OPS: %s" % rsn, 1_800_000)
+			"shipos":
+				if _shipos != null:
+					var lines_v: Variant = res.get("lines", [])
+					if lines_v is Array and not (lines_v as Array).is_empty():
+						for ln in (lines_v as Array):
+							_shipos.append_line(str(ln), "8de4dd")
+					else:
+						_shipos.append_line("OK: %s" % rsn, "62f5a8")
+			"chat":
+				var msg_d: Variant = res.get("message")
+				if _shipos != null and msg_d is Dictionary:
+					var cid_m := int((msg_d as Dictionary).get("id", 0))
+					if cid_m > _shipos._last_chat_id:
+						_shipos._last_chat_id = cid_m
+						_shipos.append_line("[%s] %s" % [str((msg_d as Dictionary).get("seat", "crew")).to_upper(), str((msg_d as Dictionary).get("text", ""))], "b3a1de")
 			"assist":
 				var m_lbl := str(res.get("mode", "ASSIST")).replace("_", " ").to_upper()
 				_notify("PU ASSIST · %s ENGAGED · X ABORT" % m_lbl, 2_000_000)

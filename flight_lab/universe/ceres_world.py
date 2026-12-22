@@ -365,6 +365,8 @@ class CeresPersistentWorld:
         self.runtime.on_ops_action = self._on_ops_action
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
+        self.runtime._shipos_handler = self.execute_shipos
+        self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
         self.combat.scheduler = self.scheduler
         self.combat.runtime = self.runtime
@@ -742,6 +744,42 @@ class CeresPersistentWorld:
             session=session,
             now_ns=int(self.runtime.clock.sim_time_ns),
             auth=self.auth,
+        )
+
+    def execute_shipos(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        line: str,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        from .pu_shipos import execute_pu_shipos_line
+
+        return execute_pu_shipos_line(
+            self,
+            ship_id=ship_id,
+            principal_id=principal_id,
+            session=session,
+            line=line,
+            command_id=command_id,
+        )
+
+    def post_crew_chat(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        text: str,
+    ) -> dict[str, Any]:
+        return self.combat.post_crew_chat(
+            ship_id,
+            principal_id=principal_id,
+            session=session,
+            text=text,
+            now_ns=int(self.runtime.clock.sim_time_ns),
         )
 
     def _on_salvage_wreck(

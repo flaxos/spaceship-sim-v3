@@ -50,6 +50,8 @@ FIELD_PATCH_CAP = 0.75
 REPRESSURIZE_O2_KG_PER_DECK = 0.18
 JAMMER_POWER_W = 1_200_000.0
 JAMMER_WASTE_HEAT_W = 350_000.0
+HUD_BREAKER_RESET_BATTERY_J = 500_000.0
+MAX_SHIP_CHAT_MESSAGES = 24
 SALVAGE_MAX_SPEED_MPS = 2.0
 CAPACITOR_RECHARGE_MW_FRAC = 0.20  # fraction of reactor surplus recharging weapons capacitor
 
@@ -145,6 +147,8 @@ class PersistentCombatEngine:
         self.tracer_seq: int = 0
         self.jammer_ships: set[str] = set()
         self.active_dc_ships: set[str] = set()
+        self.chat_seq: int = 0
+        self.ship_chat: dict[str, list[dict[str, Any]]] = {}
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -968,7 +972,91 @@ class PersistentCombatEngine:
                 "event_seq": ev["event_seq"],
             }
 
+        if act == "breaker":
+            tgt = str(params.get("target", "")).strip().lower()
+            st = str(params.get("state", "reset")).strip().lower()
+            if tgt != "hud":
+                return {"ok": False, "reason": f"unknown_breaker:{tgt}"}
+            if st in ("reset", "on", "restore"):
+                if not bool(getattr(actor.systems, "hud_bus_online", True)):
+                    if float(eng.battery_j) < HUD_BREAKER_RESET_BATTERY_J:
+                        return {"ok": False, "reason": "insufficient_battery"}
+                    eng.battery_j = max(0.0, float(eng.battery_j) - HUD_BREAKER_RESET_BATTERY_J)
+                actor.systems.hud_bus_online = True
+                ev = self.runtime._record_event(
+                    kind="pu_breaker_reset",
+                    priority=20,
+                    entity_id=ship_id,
+                    principal_id=principal_id,
+                    payload={"target": "hud", "hud_bus_online": True, "session": session},
+                )
+                return {
+                    "ok": True,
+                    "reason": "hud_bus_restored",
+                    "hud_bus_online": True,
+                    "battery_j": round(float(eng.battery_j), 1),
+                    "event_seq": ev["event_seq"],
+                }
+            if st in ("trip", "off"):
+                actor.systems.hud_bus_online = False
+                ev = self.runtime._record_event(
+                    kind="pu_breaker_tripped",
+                    priority=20,
+                    entity_id=ship_id,
+                    principal_id=principal_id,
+                    payload={"target": "hud", "hud_bus_online": False, "session": session},
+                )
+                return {"ok": True, "reason": "hud_bus_tripped", "hud_bus_online": False, "event_seq": ev["event_seq"]}
+            return {"ok": False, "reason": f"invalid_breaker_state:{st}"}
+
         return {"ok": False, "reason": f"unsupported_engineering_action:{act}"}
+
+    def post_crew_chat(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        text: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Append a ship-private crew chat message synced live across Godot & Web clients (PU-24)."""
+        rec = self.runtime.registry.get(ship_id)
+        if rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        clean = " ".join(str(text or "").strip().split())[:240]
+        if not clean:
+            return {"ok": False, "reason": "empty_chat_message"}
+        actor: ShipActor = rec.actor
+        seat_tag = "crew"
+        for sname in ("helm", "engineering", "ops", "command", "tactical"):
+            owner = actor.pilot.seats.get(sname)
+            if owner and (owner == session or owner == principal_id or str(owner).startswith(f"{principal_id}:")):
+                seat_tag = sname
+                break
+        self.chat_seq += 1
+        msg = {
+            "id": int(self.chat_seq),
+            "sender": str(principal_id),
+            "seat": seat_tag,
+            "text": clean,
+            "tick": int(self.runtime.clock.tick_index),
+            "epoch_ns": int(now_ns),
+        }
+        buf = self.ship_chat.setdefault(str(ship_id), [])
+        buf.append(msg)
+        if len(buf) > MAX_SHIP_CHAT_MESSAGES:
+            del buf[:-MAX_SHIP_CHAT_MESSAGES]
+        rec.revision += 1
+        self.runtime.revision += 1
+        ev = self.runtime._record_event(
+            kind="pu_crew_chat",
+            priority=25,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"chat_id": msg["id"], "seat": seat_tag, "text": clean, "session": session},
+        )
+        return {"ok": True, "reason": "chat_posted", "message": msg, "event_seq": ev["event_seq"]}
 
     def handle_ops_action(
         self,
@@ -1508,13 +1596,15 @@ class PersistentCombatEngine:
             )
             non_def_j = int(a.systems.juice_doses) != int(a.systems.juice_doses_cap)
             non_def_tgt = bool(a.target_subsystem)
-            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or rec.entity_id in self.jammer_ships:
+            non_def_hud = not bool(getattr(a.systems, "hud_bus_online", True))
+            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or rec.entity_id in self.jammer_ships:
                 ship_dc_state[rec.entity_id] = {
                     "subsystems": {k: {"health": float(sn.health), "status": str(sn.status)} for k, sn in a.subsystems.nodes.items()},
                     "compartments": a.compartments.export_state(),
                     "juice_doses": int(a.systems.juice_doses),
                     "target_subsystem": a.target_subsystem,
                     "jammer_enabled": rec.entity_id in self.jammer_ships,
+                    "hud_bus_online": bool(getattr(a.systems, "hud_bus_online", True)),
                 }
         return {
             "proj_seq": int(self.proj_seq),
@@ -1530,6 +1620,8 @@ class PersistentCombatEngine:
             "jammer_ships": sorted(self.jammer_ships),
             "active_dc_ships": sorted(self.active_dc_ships),
             "ship_dc_state": ship_dc_state,
+            "chat_seq": int(self.chat_seq),
+            "ship_chat": {str(k): deepcopy(v[-MAX_SHIP_CHAT_MESSAGES:]) for k, v in self.ship_chat.items() if v},
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -1565,3 +1657,11 @@ class PersistentCombatEngine:
                     a.systems.juice_doses = max(0, int(sd["juice_doses"]))
                 a.target_subsystem = str(sd["target_subsystem"]) if sd.get("target_subsystem") else None
                 a.systems.jammer_enabled = bool(sd.get("jammer_enabled", False))
+                a.systems.hud_bus_online = bool(sd.get("hud_bus_online", True))
+        self.chat_seq = int(saved.get("chat_seq", 0))
+        raw_chat = saved.get("ship_chat") or {}
+        self.ship_chat = {}
+        if isinstance(raw_chat, dict):
+            for sid_c, msgs in raw_chat.items():
+                if isinstance(msgs, list):
+                    self.ship_chat[str(sid_c)] = [dict(m) for m in msgs[-MAX_SHIP_CHAT_MESSAGES:] if isinstance(m, dict)]

@@ -1267,7 +1267,8 @@ func build_flight_snapshot() -> Dictionary:
 		"altitude_m": float(tel.get("altitude_m", 0.0)),
 		"accel_g": float(tel.get("accel_g", 0.0)),
 		"nav_guidance": tel.get("nav_guidance", {}),
-		"hud_bus_online": true,
+		"hud_bus_online": bool(cbt.get("hud_bus_online", true)),
+		"chat_log": bv.get("chat", []) if bv.get("chat") is Array else [],
 		"sas_enabled": true,
 		"cruise_rate": maxi(1, rate_num),
 		"finished": false,
@@ -2061,6 +2062,20 @@ func send_engineering_action(action: String, params: Dictionary = {}) -> bool:
 
 func send_ops_action(action: String, params: Dictionary = {}) -> bool:
 	return send_ship_command("ops", {"action": action.strip_edges().to_lower(), "params": params}, true)
+
+
+func send_shipos(line: String) -> bool:
+	var trimmed := line.strip_edges()
+	if trimmed.is_empty():
+		return false
+	return send_ship_command("shipos", {"line": trimmed}, true)
+
+
+func send_chat(text: String) -> bool:
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty():
+		return false
+	return send_ship_command("chat", {"text": trimmed}, true)
 
 
 func active_assist_mode() -> String:

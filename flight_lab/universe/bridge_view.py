@@ -804,6 +804,7 @@ def build_bridge_view(
             "juice_timer_s": round(j_timer, 1),
             "stim_load": round(float(getattr(node.engineering, "stim_load", 0.0)), 3),
             "effective_max_safe_g": round(eff_g, 2),
+            "hud_bus_online": bool(getattr(sys_o, "hud_bus_online", True)),
         }
         if comp_snap is not None:
             combat_summary["compartments"] = comp_snap
@@ -885,4 +886,8 @@ def build_bridge_view(
         out_bv["pdc_tracers"] = tracer_out
     if fx_out:
         out_bv["combat_fx_events"] = fx_out
+    if combat is not None:
+        chat_msgs = getattr(combat, "ship_chat", {}).get(str(ship_id))
+        if chat_msgs:
+            out_bv["chat"] = list(chat_msgs[-8:])
     return out_bv
