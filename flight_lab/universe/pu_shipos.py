@@ -23,7 +23,8 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | pins | c2 | tether | drydock | standing",
+    "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
     "  COMMS:     comms | reply <choice_id|1..4> | blackbox | decode <box_id>",
     "  LOBBY:     crew | handoff <seat> [account|any] | accept <seat> | cancelhandoff <seat> | ready [on|off]",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
@@ -333,19 +334,41 @@ def _format_pu_crew(*, account_id: str, world: Any) -> list[str]:
     return lines
 
 
+def _format_pu_belt(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    info = world.get_ship_mining(ship_id, account_id=account_id)
+    if not info.get("ok"):
+        return [f"BELT SCANNER UNAVAILABLE: {info.get('reason', 'error')}"]
+    lines = [
+        f"BELT MINING SCANNER ({info['primary_body_id'].upper()}) · HOLD {info['cargo_mass_kg']:.0f}/{info['cargo_cap_kg']:.0f} kg · "
+        f"CAP {info['pd_capacitor_mj']:.1f}/{info['pd_capacitor_max_mj']:.0f} MJ · MAX PULSE {info['max_pulse_kg']:.0f} kg"
+    ]
+    deps = info.get("deposits") or []
+    if not deps:
+        lines.append("  No orbital belt deposits around this body.")
+        return lines
+    for d in deps:
+        if d.get("surveyed"):
+            comp = f"{d.get('commodity_id')} ({d.get('composition_grade')}, {float(d.get('remaining_kg') or 0.0):.0f} kg rem)"
+        else:
+            comp = "UNSURVEYED (prospect <=5km)"
+        st_tag = "EXTRACT READY" if d.get("extract_ready") else ("PROSPECT READY" if d.get("prospect_ready") else ("DEPLETED" if d.get("depleted") else ("OCCLUDED" if d.get("occluded") else "CLOSING")))
+        lines.append(f"  {d['deposit_id']} · {d['name']} · {float(d['range_m']):.0f}m · {float(d['rel_speed_mps']):.1f}m/s · {comp} · [{st_tag}]")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
         return "helm"
     if kind in ("claim", "release", "handoff_offer", "handoff_accept", "handoff_cancel"):
         return str(cmd.get("seat", "helm")).lower()
-    if kind in ("engineering", "resupply_ship"):
+    if kind in ("engineering", "resupply_ship", "extract_deposit"):
         return "engineering"
     if kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
         return "command"
     if kind in ("ops", "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping"):
         return "ops"
-    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response", "hail_reply", "decode_black_box", "lobby_ready"):
+    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response", "hail_reply", "decode_black_box", "lobby_ready", "prospect_deposit"):
         return "__command_ship__"
     return None
 
@@ -386,6 +409,26 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "blackbox"}], None
     if cmd in ("crew", "roster", "lobby", "handoffs"):
         return "read", [{"read_kind": "crew"}], None
+    if cmd in ("belt", "deposits", "mining", "asteroids"):
+        return "read", [{"read_kind": "belt"}], None
+    if cmd in ("prospect", "survey"):
+        pc: dict[str, Any] = {"type": "prospect_deposit"}
+        if args:
+            pc["deposit_id"] = args[0]
+        return "exec", [pc], None
+    if cmd in ("mine", "extract", "laser"):
+        ec: dict[str, Any] = {"type": "extract_deposit"}
+        if args:
+            try:
+                ec["amount_kg"] = float(args[0])
+            except ValueError:
+                ec["deposit_id"] = args[0]
+                if len(args) >= 2:
+                    try:
+                        ec["amount_kg"] = float(args[1])
+                    except ValueError:
+                        return "error", [], "usage: mine [deposit_id] [kg]"
+        return "exec", [ec], None
     if cmd == "handoff":
         if not args:
             return "error", [], "usage: handoff <helm|engineering|ops|command> [target_account|any]"
@@ -801,6 +844,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_blackbox(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "crew":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew(account_id=principal_id, world=world)}
+        if rk == "belt":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_belt(ship_id=ship_id, account_id=principal_id, world=world)}
 
     if mode == "drydock_refit":
         roles_d = world.auth.roles_for_ship(principal_id, ship_id)

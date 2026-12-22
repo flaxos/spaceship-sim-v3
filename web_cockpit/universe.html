@@ -973,6 +973,29 @@
                 <div id="puSquadronRoster" class="mono" style="font-size:11px;color:#c9d6ed;">Loading squadron roster...</div>
               </div>
             </details>
+            <details id="puMiningDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puMiningSummary">Belt Asteroid Prospecting &amp; Thermal Mining Laser [J / Shift+J]</summary>
+              <div class="details-body">
+                <div id="puMiningReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">BELT SCANNER: STANDBY · HOLD 0/200 kg · CAP 12.0 MJ</div>
+                <form id="puMiningForm" aria-labelledby="puMiningLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puMiningLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Prospecting Scanner &amp; Mining Laser Control</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puMiningTargetSelect" style="font-size:11px;color:#8de4dd;">DEPOSIT:</label>
+                      <select id="puMiningTargetSelect" name="deposit_id" class="pu-input mono" style="min-width:0;flex:1 1 150px;max-width:100%;">
+                        <option value="">Nearest Belt Asteroid</option>
+                      </select>
+                      <label for="puMiningAmountInput" style="font-size:11px;color:#8de4dd;">PULSE (kg):</label>
+                      <input id="puMiningAmountInput" name="amount_kg" class="pu-input mono" style="width:72px;min-width:0;max-width:100%;" type="number" min="5" max="180" step="5" value="60">
+                      <button id="puProspectBtn" class="btn amber" type="button">PROSPECT SCAN [J]</button>
+                      <button id="puExtractBtn" class="btn green" type="submit">EXTRACT LASER [SHF+J]</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">ORBITAL BELT DEPOSITS (CONSERVED FINITE MASS)</div>
+                <div id="puMiningDepositsList" class="mono" style="font-size:11px;color:#c9d6ed;">Scanning primary body belt deposits...</div>
+              </div>
+            </details>
             <form id="puStandingForm" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">

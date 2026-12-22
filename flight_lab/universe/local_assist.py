@@ -120,6 +120,7 @@ def _resolve_reference_target(
     berth_id: str | None = None,
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
     registry_records: dict[str, Any] | None = None,
+    mining: Any | None = None,
 ) -> dict[str, Any] | None:
     """Resolve authoritative BCI target pose & velocity for local bridge assist."""
     if target_id and target_id in catalogue.stations:
@@ -171,6 +172,20 @@ def _resolve_reference_target(
                     "omega_rad_s": ZERO,
                 }
 
+    if target_id and mining is not None and hasattr(mining, "get_deposit_state_bci"):
+        dep_st = mining.get_deposit_state_bci(target_id, now_ns)
+        if dep_st is not None:
+            dep_obj, d_pos, d_vel = dep_st
+            if dep_obj.parent_body_id == node.primary_body_id:
+                return {
+                    "kind": "ship",
+                    "target_id": target_id,
+                    "position_m": d_pos,
+                    "velocity_mps": d_vel,
+                    "q_wxyz": (1.0, 0.0, 0.0, 0.0),
+                    "omega_rad_s": ZERO,
+                }
+
     # Fallback: nearest public station on primary_body_id
     best_d = math.inf
     best_sid: str | None = None
@@ -216,6 +231,7 @@ def compute_pu_local_assist(
     hold_q_wxyz: tuple[float, float, float, float] | None = None,
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
     registry_records: dict[str, Any] | None = None,
+    mining: Any | None = None,
     crew_g_band: str = DEFAULT_CREW_G_BAND,
     max_crew_g: float | None = None,
     countdown_remaining_s: float = 0.0,
@@ -257,7 +273,7 @@ def compute_pu_local_assist(
     ref = _resolve_reference_target(
         node, catalogue, now_ns,
         target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
-        registry_records=registry_records,
+        registry_records=registry_records, mining=mining,
     )
 
     if mode_u == "ALIGN_TARGET":
