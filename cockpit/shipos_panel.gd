@@ -9,6 +9,8 @@ signal draft_confirmed(draft_id: Variant, accept: bool)
 signal panel_closed
 
 var _log: RichTextLabel
+var ui_font_scale := 1.0
+var palette_mode := "DEFAULT"
 var _input: LineEdit
 var _draft_box: PanelContainer
 var _draft_lbl: Label
@@ -19,13 +21,23 @@ var _last_chat_id := 0
 
 func _ready() -> void:
 	visible = false
+	clip_contents = true
 	custom_minimum_size = Vector2(560, 300)
-	theme = ExpanseTheme.build_theme()
-	ExpanseTheme.apply_glass_panel(self, "accent_amber", "DEFAULT", 10, 2)
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", palette_mode, 10, 2)
+
+	var body_scroll := ScrollContainer.new()
+	body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body_scroll.focus_mode = Control.FOCUS_NONE
+	add_child(body_scroll)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
-	add_child(vbox)
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 6)
+	body_scroll.add_child(vbox)
 
 	var header := HBoxContainer.new()
 	vbox.add_child(header)
@@ -35,8 +47,9 @@ func _ready() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
 
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 6)
+	var actions := HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation", 6)
+	actions.add_theme_constant_override("v_separation", 4)
 	vbox.add_child(actions)
 	for pair in [
 		["STATUS", "status"],
@@ -54,8 +67,9 @@ func _ready() -> void:
 		btn.pressed.connect(func() -> void: command_submitted.emit(cmd))
 		actions.add_child(btn)
 
-	var combat_actions := HBoxContainer.new()
-	combat_actions.add_theme_constant_override("separation", 6)
+	var combat_actions := HFlowContainer.new()
+	combat_actions.add_theme_constant_override("h_separation", 6)
+	combat_actions.add_theme_constant_override("v_separation", 4)
 	vbox.add_child(combat_actions)
 	var c_lbl := Label.new()
 	c_lbl.text = "COMBAT:"
@@ -107,7 +121,8 @@ func _ready() -> void:
 	drow.add_child(no_btn)
 
 	_log = RichTextLabel.new()
-	_log.custom_minimum_size = Vector2(0, 120)
+	_log.custom_minimum_size = Vector2(0, 104)
+	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log.scroll_following = true
 	_log.selection_enabled = true
 	_log.add_theme_color_override("default_color", Color("8de4dd"))
@@ -130,6 +145,24 @@ func toggle_open() -> void:
 
 func has_text_focus() -> bool:
 	return visible and _input.has_focus()
+
+
+func apply_ui_scale(scale_val: float, pmode: String = "") -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if not pmode.is_empty():
+		palette_mode = pmode
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", palette_mode, 10, 2)
+	var lbl_sz := maxi(10, int(round(11.5 * ui_font_scale)))
+	var btn_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	for node in find_children("*", "Label", true, false):
+		(node as Label).add_theme_font_size_override("font_size", lbl_sz)
+	for node in find_children("*", "Button", true, false):
+		(node as Button).add_theme_font_size_override("font_size", btn_sz)
+	if _input != null:
+		_input.add_theme_font_size_override("font_size", btn_sz)
+	if _log != null:
+		_log.add_theme_font_size_override("normal_font_size", lbl_sz)
 
 
 func append_line(text: String, color_hex: String = "8de4dd") -> void:

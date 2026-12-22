@@ -842,8 +842,242 @@ class PhysicalTradeEngine:
             self._dirty_sql = True
         return {"ok": True, "berth_reservation": br.to_dict()}
 
-    # --- Contract Lifecycle ---
-    def list_contracts(self, *, visible_ship_ids: set[str] | None = None, station_id: str | None = None) -> list[dict[str, Any]]:
+    # --- Contract Lifecycle & Unified LS-01 Contract Cards ---
+    @staticmethod
+    def _humanize_berth_label(raw: str) -> str:
+        s = str(raw or "").strip()
+        if not s:
+            return "Berth Alpha"
+        parts = [p for p in s.replace("-", "_").split("_") if p]
+        out: list[str] = []
+        for p in parts:
+            pl = p.lower()
+            if pl in ("l1", "l2", "l4", "l5", "hq", "leo", "geo"):
+                out.append(p.upper())
+            elif p.isdigit():
+                out.append(p)
+            else:
+                out.append(p[:1].upper() + p[1:].lower())
+        return " ".join(out) if out else s
+
+    def _recommend_station_berth(self, station_id: str, *, for_ship_id: str | None = None) -> tuple[str, str, bool]:
+        st = self.catalogue.stations.get(station_id)
+        if st is None or not st.ports:
+            return "berth_alpha", "Berth Alpha", True
+        busy_berths: set[str] = set()
+        for sid_n, nd in self.scheduler.nodes.items():
+            if for_ship_id and sid_n == for_ship_id:
+                continue
+            if nd.fidelity == "DOCKED" and nd.docked_station_id == station_id and nd.docked_berth_id:
+                busy_berths.add(str(nd.docked_berth_id))
+        for br in self.berth_reservations.values():
+            if br.status == "ACTIVE" and br.station_id == station_id:
+                if not (for_ship_id and br.ship_id == for_ship_id):
+                    busy_berths.add(str(br.berth_id))
+        for port in st.ports:
+            if port.berth_id not in busy_berths:
+                return port.berth_id, self._humanize_berth_label(port.berth_id), True
+        first_b = st.ports[0].berth_id
+        return first_b, self._humanize_berth_label(first_b), False
+
+    def build_contract_card(
+        self,
+        ctr: FreightContract,
+        *,
+        ship_id: str | None = None,
+        now_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative 6-part Order & Contract Card shared identically across Godot and Web (LS-01 · ADR-104)."""
+        spec = self.commodity_specs.get(ctr.commodity_id) or COMMODITY_SPECS[ctr.commodity_id]
+        node = self.scheduler.nodes.get(str(ship_id)) if ship_id else None
+        if now_ns is not None:
+            t_ns = int(now_ns)
+        elif node is not None:
+            t_ns = int(node.epoch_ns)
+        elif self.scheduler.nodes:
+            t_ns = max(int(n.epoch_ns) for n in self.scheduler.nodes.values())
+        else:
+            t_ns = 0
+
+        src_st = self.catalogue.stations.get(ctr.source_station_id)
+        dst_st = self.catalogue.stations.get(ctr.dest_station_id)
+        src_name = src_st.name if src_st else self._humanize_berth_label(ctr.source_station_id)
+        dst_name = dst_st.name if dst_st else self._humanize_berth_label(ctr.dest_station_id)
+        src_bid, src_bname, src_open = self._recommend_station_berth(ctr.source_station_id, for_ship_id=ship_id)
+        dst_bid, dst_bname, dst_open = self._recommend_station_berth(ctr.dest_station_id, for_ship_id=ship_id)
+
+        req_kg = round(ctr.quantity_minor * spec.kg_per_minor_unit, 3)
+        loaded_kg = round(ctr.loaded_minor * spec.kg_per_minor_unit, 3)
+        delivered_kg = round(ctr.delivered_minor * spec.kg_per_minor_unit, 3)
+        gross_cr = round(ctr.reward_minor / float(CURRENCY_MINOR_PER_CR), 2)
+
+        # 2. Plain in-universe reason for the job derived from live station stock / production state
+        dst_slot = self.inventory.get((ctr.dest_station_id, ctr.commodity_id))
+        dst_pct = round(100.0 * (dst_slot.quantity_minor / max(1, spec.target_stock_minor))) if dst_slot is not None else 50
+        if "titan" in ctr.dest_station_id and ctr.commodity_id == "water_ice_kg":
+            job_reason = f"Feedstock for 6h Titan Synth processing cycle ({dst_name} ice bin low)"
+        elif "return" in ctr.contract_id or (ctr.commodity_id == "rations_kg" and "ceres_low" in ctr.dest_station_id):
+            job_reason = f"Return-load crew rations for {dst_name} local life-support demand"
+        elif ctr.source == "RELIEF" or dst_pct < 30:
+            job_reason = f"Urgent shortage relief — {dst_name} {spec.name.lower()} reserve at {dst_pct}% of target"
+        elif ctr.source == "FAILURE":
+            job_reason = f"Replacement shipment after lost freight run toward {dst_name}"
+        elif ctr.source == "DEMAND":
+            job_reason = f"Regional supply replenishment — {dst_name} stock at {dst_pct}% of target"
+        else:
+            job_reason = f"Scheduled station resupply — {dst_name} {spec.name.lower()} reserve at {dst_pct}% of target"
+        custom_title = str(getattr(ctr, "title", "") or "").strip()
+        if custom_title and custom_title != ctr.contract_id:
+            job_reason = f"{custom_title} — {job_reason}"
+
+        # 4. Delivery window against authoritative simulation clock
+        rem_s = max(0.0, (int(ctr.deadline_ns) - t_ns) / float(NS_PER_SECOND))
+        if t_ns >= int(ctr.deadline_ns) or ctr.status == "EXPIRED":
+            win_status = "EXPIRED"
+        elif rem_s < 86_400.0:
+            win_status = "URGENT"
+        else:
+            win_status = "ON_TIME"
+
+        # 5. Expected costs & estimated net pay (explicitly distinguished from Actual gross payout)
+        prof_id = str(
+            getattr(getattr(node, "profile", None), "profile_id", None)
+            or getattr(node, "profile_id", None)
+            or "epstein_torch"
+        )
+        try:
+            prof = get_propulsion_profile(prof_id)
+            isp_s = float(prof.isp_s)
+        except Exception:
+            isp_s = 300_000.0
+        ve_mps = max(1_200.0, isp_s * G0_MPS2)
+
+        dist_m = 2_400_000.0
+        same_body = bool(src_st and dst_st and src_st.parent_body_id == dst_st.parent_body_id)
+        try:
+            if src_st and dst_st:
+                if same_body:
+                    p1 = self.catalogue.station_state_bci(src_st.station_id, t_ns).position_m
+                    p2 = self.catalogue.station_state_bci(dst_st.station_id, t_ns).position_m
+                else:
+                    p1 = self.catalogue.station_state_icrf(src_st.station_id, t_ns).position_m
+                    p2 = self.catalogue.station_state_icrf(dst_st.station_id, t_ns).position_m
+                dist_m = max(1_000.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]))
+        except Exception:
+            dist_m = 2_400_000.0
+
+        if isp_s >= 15_000.0:
+            # Continuous-burn torch / fusion brachistochrone 0.3G estimate
+            eff_d = min(dist_m, 9.0e11)
+            dv_est_mps = min(140_000.0, max(220.0, 2.0 * math.sqrt(0.30 * G0_MPS2 * eff_d)))
+        else:
+            # NTR / chemical Hohmann-class estimate
+            dv_est_mps = 680.0 if same_body else 8_400.0
+
+        dry_kg = float(node.engineering.dry_mass_kg) if node is not None else 1_800.0
+        cur_fuel_kg = float(node.engineering.main_fuel_kg) if node is not None else 600.0
+        fuel_cap_kg = float(node.engineering.main_fuel_cap_kg) if node is not None else 1_200.0
+        m0_kg = dry_kg + max(cur_fuel_kg, min(fuel_cap_kg, 200.0)) + req_kg
+        est_fuel_kg = round(min(fuel_cap_kg * 2.0, m0_kg * (1.0 - math.exp(-dv_est_mps / ve_mps))), 2)
+        src_rate_mult = float((src_st.service_rates or {}).get("refuel_main", 1.0)) if src_st else 1.0
+        fuel_price_cr_per_kg = (SERVICE_PRICES_MINOR["refuel_main"][1] / float(CURRENCY_MINOR_PER_CR)) * src_rate_mult
+        est_fuel_cost_cr = round(est_fuel_kg * fuel_price_cr_per_kg, 2)
+        est_handling_cr = 0.0
+        est_total_cost_cr = round(est_fuel_cost_cr + est_handling_cr, 2)
+        est_net_cr = round(gross_cr - est_total_cost_cr, 2)
+
+        # 6. Ship & cargo limits
+        if node is not None:
+            hold_cap_kg = round(float(node.engineering.cargo_cap_kg), 1)
+            free_hold_kg = round(float(self.ship_free_cargo_kg(str(ship_id))), 1)
+            already_aboard_for_this = loaded_kg if (ctr.assigned_ship_id == str(ship_id)) else 0.0
+            needed_additional_kg = max(0.0, req_kg - already_aboard_for_this)
+            fits_hold = free_hold_kg + 1e-6 >= needed_additional_kg
+        else:
+            hold_cap_kg = 2_000.0
+            free_hold_kg = 2_000.0
+            needed_additional_kg = req_kg
+            fits_hold = free_hold_kg + 1e-6 >= req_kg
+
+        limit_warnings: list[str] = []
+        if not fits_hold:
+            short_kg = round(max(0.0, needed_additional_kg - free_hold_kg), 1)
+            limit_warnings.append(f"Hold short by {short_kg} kg (need {needed_additional_kg:.0f} kg free, {free_hold_kg:.0f} kg available)")
+        if node is not None and cur_fuel_kg + 1e-6 < est_fuel_kg:
+            limit_warnings.append(f"Est. burn uses ~{est_fuel_kg:.1f} kg propellant ({cur_fuel_kg:.1f} kg aboard — refuel before departure)")
+        if not src_open:
+            limit_warnings.append(f"Pickup berths at {src_name} currently occupied — queue or wait for berth clearance")
+        if not dst_open:
+            limit_warnings.append(f"Delivery berths at {dst_name} currently occupied — berth reservation will assign on arrival")
+
+        partial_lbl = (
+            "Full lot required (all-or-nothing)"
+            if ctr.partial_policy == "ALL_OR_NOTHING"
+            else "Partial delivery allowed (paid pro-rata)"
+        )
+
+        return {
+            "cargo": {
+                "commodity_id": ctr.commodity_id,
+                "commodity_name": spec.name,
+                "quantity_kg": req_kg,
+                "unit": spec.unit,
+                "loaded_kg": loaded_kg,
+                "delivered_kg": delivered_kg,
+                "progress_pct": round(100.0 * ctr.delivered_minor / max(1, ctr.quantity_minor), 1),
+            },
+            "job_reason": job_reason,
+            "route": {
+                "source_station_id": ctr.source_station_id,
+                "source_station_name": src_name,
+                "source_berth_id": src_bid,
+                "source_berth_name": src_bname,
+                "dest_station_id": ctr.dest_station_id,
+                "dest_station_name": dst_name,
+                "dest_berth_id": dst_bid,
+                "dest_berth_name": dst_bname,
+                "same_parent_body": same_body,
+            },
+            "delivery_window": {
+                "deadline_ns": str(ctr.deadline_ns),
+                "remaining_s": round(rem_s, 1),
+                "deadline_sim_days": round(int(ctr.deadline_ns) / (86_400.0 * float(NS_PER_SECOND)), 2),
+                "window_status": win_status,
+            },
+            "financials": {
+                "gross_reward_cr": gross_cr,
+                "gross_is_actual": True,
+                "estimated_fuel_kg": est_fuel_kg,
+                "estimated_fuel_cost_cr": est_fuel_cost_cr,
+                "estimated_handling_fee_cr": est_handling_cr,
+                "estimated_total_cost_cr": est_total_cost_cr,
+                "estimated_net_pay_cr": est_net_cr,
+                "costs_are_estimates": True,
+                "drive_profile_used": prof_id,
+            },
+            "limits": {
+                "required_hold_kg": req_kg,
+                "ship_id": str(ship_id or ""),
+                "ship_hold_cap_kg": hold_cap_kg,
+                "ship_free_hold_kg": free_hold_kg,
+                "fits_ship_hold": bool(fits_hold),
+                "partial_policy": ctr.partial_policy,
+                "partial_policy_label": partial_lbl,
+                "berth_requirement": "Hard collar latch required at pickup & delivery berths",
+                "limit_warnings": limit_warnings,
+            },
+        }
+
+    def list_contracts(
+        self,
+        *,
+        visible_ship_ids: set[str] | None = None,
+        station_id: str | None = None,
+        ship_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        ref_ship = str(ship_id).strip() if ship_id else ""
+        if not ref_ship and visible_ship_ids:
+            ref_ship = sorted(visible_ship_ids)[0]
         out: list[dict[str, Any]] = []
         for ctr in sorted(self.contracts.values(), key=lambda c: c.contract_id):
             src_st = self.catalogue.stations.get(ctr.source_station_id)
@@ -856,7 +1090,9 @@ class PhysicalTradeEngine:
                 continue
             if ctr.assigned_ship_id and visible_ship_ids is not None and ctr.assigned_ship_id not in visible_ship_ids:
                 continue
-            out.append(ctr.to_dict())
+            d = ctr.to_dict()
+            d["card"] = self.build_contract_card(ctr, ship_id=(ctr.assigned_ship_id or ref_ship or None))
+            out.append(d)
         return out
 
     def accept_contract(
@@ -1853,7 +2089,12 @@ class PhysicalTradeEngine:
             if l.custodian_entity_id == str(ship_id) and (l.quantity_minor > 0 or l.status in ("HOLD", "LOST"))
         ]
         jobs = [j.to_dict() for j in sorted(self.transfer_jobs.values(), key=lambda x: x.transfer_id) if j.ship_id == str(ship_id)]
-        ctrs = [c.to_dict() for c in sorted(self.contracts.values(), key=lambda x: x.contract_id) if c.assigned_ship_id == str(ship_id)]
+        ctrs = []
+        for c in sorted(self.contracts.values(), key=lambda x: x.contract_id):
+            if c.assigned_ship_id == str(ship_id):
+                cd = c.to_dict()
+                cd["card"] = self.build_contract_card(c, ship_id=str(ship_id), now_ns=int(node.epoch_ns))
+                ctrs.append(cd)
         acct = account_id or "acc_captain"
         wid = self.account_wallet_id(acct)
         berth_res = [

@@ -18,7 +18,17 @@ const hailBox = el("div", { style: "display:grid;gap:8px;" });
 const woGrid = el("div", { style: "display:grid;gap:8px;" });
 const c2List = el("div", { className: "roster-list" });
 const pinBar = el("div", { className: "pin-bar" });
-const repLine = el("div", { className: "mono", style: "font-size:11px;color:var(--accent-teal);" }, "STANDING: NEUTRAL");
+const repLine = el("div", { className: "mono", style: "font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--accent-teal);" }, "STANDING: NEUTRAL");
+const cmdSituationBanner = el("div", { className: "pilot-action-strip", style: "margin-bottom:10px;" });
+const c2HistoryDetails = el("details", { className: "expanse-details", style: "margin-top:8px;" },
+  el("summary", { textContent: "Squadron C2 Order Log & Doctrine Notes" }),
+  el("div", { className: "details-body" },
+    el("div", { className: "mono", style: "font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--muted);margin-bottom:6px;" },
+      "DOCTRINES: CONS holds fuel/PD reserve · AGGR closes for decisive fire · STLH minimizes IR/active radar."
+    ),
+    c2List
+  )
+);
 
 let lastAnnouncedCombat = "";
 let lastPinSig = "";
@@ -61,6 +71,7 @@ const topPanel = el("section", { className: "panel accent-lavender" },
       el("button", { type: "button", className: "btn", textContent: "RELEASE", onClick: () => client.claimSeat("command", false) })
     )
   ),
+  cmdSituationBanner,
   combatStrip,
   combatAnnouncer,
   el("div", { className: "btn-row", style: "margin-bottom:10px;" },
@@ -147,7 +158,7 @@ const c2Panel = el("section", { className: "panel accent-lavender" },
       },
     })
   ),
-  c2List
+  c2HistoryDetails
 );
 
 root.append(topPanel, cicPinPanel, el("div", { className: "grid-2" }, hailPanel, woPanel), c2Panel);
@@ -176,12 +187,12 @@ function renderState(s) {
 
   const threats = Array.isArray(s.threats) ? s.threats : [];
   const minTti = threats.reduce((acc, t) => Math.min(acc, Number(t.tti_s ?? 999)), 999);
-  const thVal = threats.length ? `${threats.length} INBOUND (${minTti < 900 ? `${minTti.toFixed(1)}s` : "LIVE"})` : "CLEAR";
+  const thVal = threats.length ? `${threats.length} INBOUND (${minTti < 900 ? `~${minTti.toFixed(1)}s [EST.]` : "LIVE"})` : "CLEAR [ACTUAL]";
   const thCls = threats.length ? "danger" : "green";
 
   const pdcAmmo = Number(s.pd_ammo ?? 0);
   const pdCapMj = Number(s.pd_capacitor_mj ?? 12.0);
-  const pdcVal = `${String(s.pdc_mode || "INTERCEPT").toUpperCase()} · ${pdcAmmo} rds · ${pdCapMj.toFixed(1)} MJ`;
+  const pdcVal = `${String(s.pdc_mode || "INTERCEPT").toUpperCase()} · ${pdcAmmo} rds · ${pdCapMj.toFixed(1)} MJ [ACTUAL]`;
   const pdcCls = pdCapMj < 2.5 || pdcAmmo === 0 ? "danger" : (pdCapMj < 6.0 ? "amber" : "teal");
 
   const tempK = Math.round(Number(s.drive_temp_k || 300));
@@ -189,15 +200,33 @@ function renderState(s) {
   const atmoStr = comp.breach_count ? `BREACH (${comp.breach_count})` : (comp.fire_count ? `FIRE (${comp.fire_count})` : "SEALED");
   const engCls = (s.thermal_trip || comp.breach_count || comp.fire_count) ? "danger" : (tempK > Number(s.t_warn_k || 650) ? "amber" : "green");
 
+  const cond = String(s.alert_condition || "GREEN").toUpperCase();
+  const urgent = threats.length > 0 || Boolean(comp.breach_count || comp.fire_count || s.thermal_trip);
+  cmdSituationBanner.className = `pilot-action-strip ${urgent ? "alert" : (cond === "YELLOW" ? "warn" : "")}`.trim();
+  const sitLead = urgent
+    ? `ALERT · ${threats.length ? `${threats.length} inbound threat(s)` : atmoStr} · Condition ${cond}`
+    : `SITUATION · Condition ${cond} · Hull ${atmoStr} [ACTUAL]`;
+  const nextCmd = !heldByMe
+    ? "NEXT: Claim Command seat to set Battle Stations, Damage Control priority, or reply to hails."
+    : (s.active_hail?.id
+      ? `NEXT: Reply to incoming radio hail from ${String(s.active_hail.sender || "contact").toUpperCase()}.`
+      : (urgent && cond !== "RED"
+        ? "NEXT: Set BATTLE STATIONS RED and assign DC PRIORITY to damaged deck."
+        : "NEXT: Coordinate shared CIC pins, AI Watch-Officers, or Squadron C2 orders."));
+  cmdSituationBanner.replaceChildren(
+    el("div", { style: "font-weight:700;color:var(--ink);", textContent: sitLead }),
+    el("div", { className: "mono", style: "color:var(--accent-teal);", textContent: nextCmd })
+  );
+
   combatStrip.replaceChildren(...[
     ["FIRE-CONTROL LOCK", lockVal, lockCls],
     ["INCOMING THREATS", thVal, thCls],
     ["PDC BATTERY", pdcVal, pdcCls],
-    ["DRIVE / HULL ATMO", `${tempK} K · ${atmoStr}`, engCls],
+    ["DRIVE / HULL ATMO", `${tempK} K · ${atmoStr} [ACTUAL]`, engCls],
   ].map(([k, v, cls]) =>
     el("div", { className: "kv-card" },
       el("div", { className: "kv-label", textContent: k }),
-      el("div", { className: `kv-val ${cls}`, style: "font-size:13px;", textContent: v })
+      el("div", { className: `kv-val ${cls}`, style: "font-size:calc(0.86rem * var(--ui-scale, 1));", textContent: v })
     )
   ));
 
@@ -314,6 +343,9 @@ function renderState(s) {
   const c2Sig = JSON.stringify(orders.slice(-12));
   if (c2Sig !== lastC2Sig) {
     lastC2Sig = c2Sig;
+    if (orders.some((o) => o && o.status === "PENDING")) {
+      c2HistoryDetails.open = true;
+    }
     c2List.replaceChildren(...(orders.length ? orders.slice(-12).reverse().map((o) =>
       el("div", { className: "roster-row", style: "cursor:default;" },
         el("span", { textContent: `${o.order_id || "ORD"} -> ${contactLabel(o.target_ship || "")} · ${String(o.kind || "").replaceAll("_", " ")} (${o.status || "SENT"})` }),

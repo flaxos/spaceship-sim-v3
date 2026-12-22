@@ -1,5 +1,6 @@
 // Spaceship Sim V3 — CS-07 3D Kitbash, Hardpoint Socket Gizmos, MFD Layout Link & Audio/VFX Tweaker (/creator#suite=cs07 · ADR-102)
 // Zero-build ES module talking to /api/v2/creator/kitbash/* with interactive 1:1 multi-view socket & Mach-diamond plume schematic.
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 const bridge = () => window.__ssv3CreatorBridge;
@@ -109,7 +110,7 @@ function populateKitbashSelectors(cat) {
   if (sel) {
     const items = cat?.kitbash || {};
     const prev = sel.value;
-    sel.innerHTML = "";
+    sel.replaceChildren();
     const keys = Object.keys(items).sort();
     if (keys.length === 0) {
       const opt = document.createElement("option");
@@ -132,7 +133,7 @@ function populateKitbashSelectors(cat) {
   if (hullSel) {
     const hulls = cat?.hulls || {};
     const prevH = hullSel.value || currentRig?.target_hull_id || "";
-    hullSel.innerHTML = "";
+    hullSel.replaceChildren();
     const customKeys = Object.keys(hulls)
       .filter((k) => !hulls[k]?.is_stock)
       .sort();
@@ -319,10 +320,10 @@ function renderModulesTable() {
   if (!tbody || !currentRig) return;
   const mods = Array.isArray(currentRig.modules) ? currentRig.modules : [];
   currentRig.modules = mods;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   if (mods.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="5" style="color:var(--muted);">No external kitbash pods attached — base 1:1 hull silhouette only.</td>`;
+    setSafeMarkup(tr, `<td colspan="5" style="color:var(--muted);">No external kitbash pods attached — base 1:1 hull silhouette only.</td>`);
     tbody.appendChild(tr);
     return;
   }
@@ -330,7 +331,7 @@ function renderModulesTable() {
     const off = m.offset_m || [0, 0, 0];
     const scl = m.scale_m || [4, 2, 2];
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td>
         <input type="text" class="attr-num kb-mod-id" data-idx="${idx}" value="${escapeHtml(m.module_id)}" aria-label="Module ${idx + 1} ID" style="inline-size:128px;">
         <span class="stock-ref">${escapeHtml(m.part_kind)}</span>
@@ -355,7 +356,7 @@ function renderModulesTable() {
       <td>
         <button type="button" class="btn danger kb-mod-del" data-idx="${idx}" style="padding:3px 7px;font-size:10px;">DEL</button>
       </td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
 
@@ -398,16 +399,16 @@ function renderRailTable() {
   currentRig.sockets = currentRig.sockets || {};
   currentRig.sockets.muzzle_offsets_m = currentRig.sockets.muzzle_offsets_m || { railgun: [], pdc: [] };
   const rails = currentRig.sockets.muzzle_offsets_m.railgun || [];
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   if (rails.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="3" style="color:var(--muted);">0 railgun muzzles configured (unarmed / tug / courier rig).</td>`;
+    setSafeMarkup(tr, `<td colspan="3" style="color:var(--muted);">0 railgun muzzles configured (unarmed / tug / courier rig).</td>`);
     tbody.appendChild(tr);
     return;
   }
   rails.forEach((pt, idx) => {
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td>RAIL #${idx + 1}</td>
       <td>
         <div class="kb-vec3-inline">
@@ -417,7 +418,7 @@ function renderRailTable() {
         </div>
       </td>
       <td><button type="button" class="btn danger kb-rail-del" data-idx="${idx}" style="padding:3px 7px;font-size:10px;">DEL</button></td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll("input").forEach((inp) => {
@@ -453,17 +454,17 @@ function renderPdcTable() {
   while (norms.length < pdcs.length) norms.push([0, 0, 1]);
   currentRig.sockets.pdc_normals = norms;
 
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   if (pdcs.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="4" style="color:var(--muted);">0 PDC turrets configured.</td>`;
+    setSafeMarkup(tr, `<td colspan="4" style="color:var(--muted);">0 PDC turrets configured.</td>`);
     tbody.appendChild(tr);
     return;
   }
   pdcs.forEach((pt, idx) => {
     const n = norms[idx] || [0, 0, 1];
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td>PDC #${idx + 1}</td>
       <td>
         <div class="kb-vec3-inline">
@@ -480,7 +481,7 @@ function renderPdcTable() {
         </div>
       </td>
       <td><button type="button" class="btn danger kb-pdc-del" data-idx="${idx}" style="padding:3px 7px;font-size:10px;">DEL</button></td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll("input").forEach((inp) => {
@@ -552,7 +553,7 @@ function renderAudioTable() {
   currentRig.vfx_audio = currentRig.vfx_audio || {};
   const bindings = currentRig.vfx_audio.audio_bindings || {};
   currentRig.vfx_audio.audio_bindings = bindings;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
 
   for (const slot of AUDIO_SLOTS) {
     const entry = bindings[slot.id] || { source: slot.defaultSrc, pitch_scale: 1.0, gain_db: 0.0 };
@@ -560,7 +561,7 @@ function renderAudioTable() {
     const tr = document.createElement("tr");
     const datalistId = `kbAudioList_${slot.id}`;
     const optsHtml = STOCK_WAV_OPTIONS.map((s) => `<option value="${escapeHtml(s)}"></option>`).join("");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td>
         <strong>${escapeHtml(slot.id)}</strong>
         <span class="stock-ref">${escapeHtml(slot.label)}</span>
@@ -578,7 +579,7 @@ function renderAudioTable() {
       <td>
         <button type="button" class="btn teal kb-aud-test" data-slot="${slot.id}" style="padding:3px 8px;font-size:10px;">TEST</button>
       </td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 
@@ -611,21 +612,21 @@ function renderMfdWidgetsTable() {
   currentRig.mfd_layout = currentRig.mfd_layout || { preset_id: "combat_wall", custom_widgets: [] };
   const widgets = Array.isArray(currentRig.mfd_layout.custom_widgets) ? currentRig.mfd_layout.custom_widgets : [];
   currentRig.mfd_layout.custom_widgets = widgets;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   if (widgets.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="4" style="color:var(--muted);">Using stock preset tiles from <strong>${escapeHtml(currentRig.mfd_layout.preset_id)}</strong> — click + ADD CUSTOM MFD TILE to override.</td>`;
+    setSafeMarkup(tr, `<td colspan="4" style="color:var(--muted);">Using stock preset tiles from <strong>${escapeHtml(currentRig.mfd_layout.preset_id)}</strong> — click + ADD CUSTOM MFD TILE to override.</td>`);
     tbody.appendChild(tr);
     return;
   }
   widgets.forEach((w, idx) => {
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td><input type="text" class="attr-num kb-wgt-id" data-idx="${idx}" value="${escapeHtml(w.id)}" aria-label="Tile ${idx + 1} ID" style="inline-size:125px;"></td>
       <td>${escapeHtml(w.kind)}</td>
       <td><input type="number" min="2" max="12" step="1" class="attr-num compact kb-wgt-cols" data-idx="${idx}" value="${Number(w.cols || 6)}" aria-label="Tile ${idx + 1} columns"></td>
       <td><button type="button" class="btn danger kb-wgt-del" data-idx="${idx}" style="padding:3px 7px;font-size:10px;">DEL</button></td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
   tbody.querySelectorAll("input").forEach((inp) => {
@@ -1069,10 +1070,10 @@ async function runKbValidation() {
   banner.classList.remove("invalid");
 
   if (warns.length > 0) {
-    warnEl.innerHTML = warns.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+    setSafeMarkup(warnEl, warns.map((w) => `<li>${escapeHtml(w)}</li>`).join(""));
     warnEl.classList.remove("hidden");
   } else {
-    warnEl.innerHTML = "";
+    warnEl.replaceChildren();
     warnEl.classList.add("hidden");
   }
 

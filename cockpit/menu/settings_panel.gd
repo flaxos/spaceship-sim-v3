@@ -10,7 +10,7 @@ const DISPLAY_MODES := ["WINDOWED", "BORDERLESS", "FULLSCREEN"]
 const RESOLUTIONS := ["1280x760", "1600x900", "1920x1080", "2560x1440"]
 const GRAPHICS_TIERS := ["high", "ultra", "compat"]
 const PALETTES := ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"]
-const SCALES := [0.9, 1.0, 1.2, 1.45]
+const SCALES := [0.9, 1.0, 1.15, 1.3, 1.45]
 const INSTRUCTOR_MODES := ["VOICE+TEXT", "TEXT ONLY", "MINIMAL BEEP"]
 const AUDIO_BUSES := ["Master", "HullVibration", "CockpitAlerts", "SuitAndRadio", "MusicStems"]
 
@@ -290,8 +290,7 @@ static func _launched_in_menu_mode() -> bool:
 func _mk_btn(txt: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = txt
-	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", 11)
+	b.focus_mode = Control.FOCUS_ALL
 	b.pressed.connect(cb)
 	return b
 

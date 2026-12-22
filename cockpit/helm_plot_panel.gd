@@ -16,6 +16,9 @@ const ARRIVAL_MODES := ["RENDEZVOUS", "FLYBY", "ORBIT", "DOCK"]
 const THR_STEPS := [0.25, 0.50, 0.75, 1.0]
 
 var plot_3d: Control
+var ui_font_scale := 1.0
+var palette_mode := "DEFAULT"
+var _title_lbl: Label
 var _burn_timeline: Control
 var _dst_lbl: Label
 var _xyz_lbl: Label
@@ -45,18 +48,28 @@ var _last_sig := ""
 
 
 func _ready() -> void:
+	clip_contents = true
 	custom_minimum_size = Vector2(296, 422)
-	theme = ExpanseTheme.build_theme()
-	add_theme_stylebox_override("panel", ExpanseTheme.make_panel_style("border_muted", "DEFAULT", 1, 8, 0.92))
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	add_theme_stylebox_override("panel", ExpanseTheme.make_panel_style("border_muted", palette_mode, 1, 8, 0.92))
+
+	var body_scroll := ScrollContainer.new()
+	body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body_scroll.focus_mode = Control.FOCUS_NONE
+	add_child(body_scroll)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 5)
-	add_child(vbox)
+	body_scroll.add_child(vbox)
 
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 4)
 	vbox.add_child(top)
 	var title := Label.new()
+	_title_lbl = title
 	title.text = "CIC HOLOTABLE"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 11)
@@ -372,7 +385,7 @@ func update_state(snapshot: Dictionary, selected_target: String = "") -> void:
 		else:
 			_avoid_btn.disabled = true
 			_avoid_btn.add_theme_color_override("font_color", Color("a0a9bc"))
-			_plan_lbl.text = "%s %s -> %s%s · %.0fm · %s\ndV %.1fm/s · %.2fG · FLIP %.0fm · ETA %.0fs" % [
+			_plan_lbl.text = "%s %s -> %s%s · %.0fm · %s\ndV %.1fm/s · %.2fG · FLIP %.0fm · ETA ~%.0fs [EST.]" % [
 				st_tag,
 				ReadoutLabels.text(pc.get("arrival_mode", "")),
 				ReadoutLabels.text(tgt_name),
@@ -442,3 +455,23 @@ func _btn(caption: String) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", 10)
 	return b
+
+
+func apply_ui_scale(scale_val: float, pmode: String = "") -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if not pmode.is_empty():
+		palette_mode = pmode
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	add_theme_stylebox_override("panel", ExpanseTheme.make_panel_style("border_muted", palette_mode, 1, 8, 0.92))
+	if plot_3d != null and plot_3d.has_method("set_ui_scale"):
+		plot_3d.set_ui_scale(ui_font_scale)
+	if plot_3d != null and plot_3d.has_method("set_palette_mode"):
+		plot_3d.set_palette_mode(palette_mode)
+	var hdr_sz := maxi(11, int(round(12.0 * ui_font_scale)))
+	var lbl_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	var btn_sz := maxi(10, int(round(10.0 * minf(ui_font_scale, 1.25))))
+	for node in find_children("*", "Label", true, false):
+		var l := node as Label
+		l.add_theme_font_size_override("font_size", hdr_sz if l == _title_lbl else lbl_sz)
+	for node in find_children("*", "Button", true, false):
+		(node as Button).add_theme_font_size_override("font_size", btn_sz)

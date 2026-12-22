@@ -126,7 +126,7 @@ function fmtDuration(sec) {
 function populateSelect(sel, mapObj, selectedValue, labelFn) {
   if (!sel) return;
   const prev = selectedValue || sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   const keys = Object.keys(mapObj || {}).sort((a, b) => {
     const sa = Boolean(mapObj[a]?.is_stock);
     const sb = Boolean(mapObj[b]?.is_stock);
@@ -170,7 +170,7 @@ function refreshSelectors() {
 function renderCustomInventory() {
   const box = $("customInventoryList");
   if (!box) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const entries = [];
   for (const [catName, mapObj, idField] of [
     ["hulls", catalogue.hulls, "hull_id"],
@@ -666,7 +666,7 @@ function updateHullMetricsUI(metrics, resolved, warnings) {
   $("metricRecoilDv").textContent = `${recoilNs.toFixed(0)} N·s (${rDv} m/s)`;
 
   const wList = $("certWarnings");
-  wList.innerHTML = "";
+  wList.replaceChildren();
   if (warnings && warnings.length > 0) {
     for (const w of warnings) {
       const li = document.createElement("li");

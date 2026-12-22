@@ -166,13 +166,16 @@ const powerPanel = el("section", { className: "panel accent-amber" },
   ),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "RADIATORS & COOLANT LOOP" }),
   radRow,
-  el("div", { style: "margin:8px 0;" }, sparkline),
   el("div", { className: "kv-label", style: "margin-bottom:4px;", textContent: "REACTOR CAP & OVERDRIVE" }),
   el("div", { className: "btn-row" },
     el("button", { type: "button", className: "btn teal", textContent: "-10%", onClick: () => runEng("Reactor -10%", "reactor_cap", { fraction: Math.max(0, Math.round((curReactorCap - 0.1) * 20) / 20) }) }),
     el("button", { type: "button", className: "btn teal", textContent: "+10%", onClick: () => runEng("Reactor +10%", "reactor_cap", { fraction: Math.min(1, Math.round((curReactorCap + 0.1) * 20) / 20) }) }),
     el("button", { type: "button", className: "btn green", textContent: "100%", onClick: () => runEng("Reactor 100%", "reactor_cap", { fraction: 1.0 }) }),
     overBtn
+  ),
+  el("details", { className: "expanse-details", id: "engThermalSparkDetails" },
+    el("summary", { textContent: "Thermal & Power Trend History Detail" }),
+    el("div", { className: "details-body" }, sparkline)
   )
 );
 
@@ -303,8 +306,8 @@ function renderState(s) {
 
   kpiGrid.replaceChildren(
     ...[
-      ["HELM DRIVE CAP", `${availPct}% (Burn ${delivPct}%)${helmReason ? ` · ${helmReason.replace("_", " ")}` : ""}`, availPct <= 0 ? "danger" : (availPct <= 55 ? "amber" : "green")],
-      ["DRIVE TEMP & TREND", `${Math.round(tempK)} K · ${trendTxt}`, trip || tempK >= tWarn ? "danger" : (rateKs > 3 ? "amber" : "teal")],
+      ["HELM DRIVE CAP [ACTUAL]", `${availPct}% (Burn ${delivPct}%)${helmReason ? ` · ${helmReason.replace("_", " ")}` : ""}`, availPct <= 0 ? "danger" : (availPct <= 55 ? "amber" : "green")],
+      ["DRIVE TEMP [ACTUAL]", `${Math.round(tempK)} K · ${trendTxt}`, trip || tempK >= tWarn ? "danger" : (rateKs > 3 ? "amber" : "teal")],
       ["CIC PD CAPACITOR", `${pdCap.toFixed(1)} / 12.0 MJ (+${pdMw.toFixed(2)} MW)`, pdCap < 4.0 || pdMw < 0.4 ? "danger" : "teal"],
       ["BANKS A / B", `A:${bankA} · B:${bankB}${bankBMult > 1.1 && bankB !== "ISOLATED" ? ` (${bankBMult.toFixed(1)}×)` : ""}`, bankB === "TRIPPED" ? "danger" : (bankB !== "NOMINAL" ? "amber" : "green")],
       ["REACTOR & COOLANT", `${Math.round(curReactorCap * 100)}% (${Number(s.reactor_mw || 0).toFixed(1)} MW) · Cool ${coolMw.toFixed(1)} MW`, "teal"],

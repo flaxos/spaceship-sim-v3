@@ -1,6 +1,7 @@
 // Spaceship Sim V3 — Boss-Mode Live Director (Game Master / Live Ops Console · /creator Tab 04, CS-04 · ADR-099)
 // Strictly ADMIN-authenticated real-time Game Master console across Persistent Universe (:8770),
 // Multi-Crew Standalone (:8765), and Creation Suite Rehearsal Sandbox (:8780).
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,7 +41,7 @@ function populateCatalogueOptions(cat) {
   const hullSel = $("dirSpawnHull");
   if (hullSel && cat.hulls) {
     const prev = hullSel.value;
-    hullSel.innerHTML = "";
+    hullSel.replaceChildren();
     const keys = Object.keys(cat.hulls).sort((a, b) => {
       const sa = Boolean(cat.hulls[a]?.is_stock);
       const sb = Boolean(cat.hulls[b]?.is_stock);
@@ -61,7 +62,7 @@ function populateCatalogueOptions(cat) {
   const scenSel = $("dirRehearsalScenarioSelect");
   if (scenSel && cat.scenarios) {
     const prev = scenSel.value;
-    scenSel.innerHTML = "";
+    scenSel.replaceChildren();
     const keys = Object.keys(cat.scenarios).sort((a, b) => {
       const sa = Boolean(cat.scenarios[a]?.is_stock);
       const sb = Boolean(cat.scenarios[b]?.is_stock);
@@ -83,7 +84,7 @@ function populateCatalogueOptions(cat) {
 function syncSelectKeepValue(sel, items, includeAllPlayers = false) {
   if (!sel) return;
   const prev = sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   if (includeAllPlayers) {
     const allOpt = document.createElement("option");
     allOpt.value = "ALL_PLAYERS";
@@ -413,17 +414,17 @@ function renderDirectorUI() {
   // Omniscient Fleet & GM Contact Vitals
   const vBox = $("dirFleetVitalsList");
   if (vBox) {
-    vBox.innerHTML = "";
+    vBox.replaceChildren();
     for (const sh of directorState.player_ships || []) {
       const row = document.createElement("div");
       row.className = "inv-item";
       row.style.cursor = "pointer";
       const leakWarn = Number(sh.o2_leak_kg_s || 0) > 0 || Number(sh.breach_count || 0) > 0 ? " · BREACH!" : "";
       const hudWarn = sh.hud_bus_online === false ? " · HUD OUT!" : "";
-      row.innerHTML = `
+      setSafeMarkup(row, `
         <span><strong style="color:#62f5a8;">[PLAYER] ${sh.ship_id}</strong> (${sh.hull_id}) · ${sh.fidelity}${sh.docked_station_id ? "@" + sh.docked_station_id : ""}</span>
         <span>Fuel ${sh.main_fuel_kg}/${sh.main_fuel_cap_kg}kg · ${sh.temp_k}K · Hull ${Math.round(Number(sh.hull_integrity ?? 1) * 100)}%${leakWarn}${hudWarn}</span>
-      `;
+      `);
       row.addEventListener("click", () => {
         selectedId = sh.ship_id;
         if ($("dirFaultShip")) $("dirFaultShip").value = sh.ship_id;
@@ -438,10 +439,10 @@ function renderDirectorUI() {
       row.style.cursor = "pointer";
       const fowTag = sp.broadcast_transponder ? "PUBLIC" : "DARK FOW";
       const col = sp.hostile ? "#ff8066" : "#ffb275";
-      row.innerHTML = `
+      setSafeMarkup(row, `
         <span><strong style="color:${col};">[GM · ${fowTag}] ${sp.entity_id}</strong> (${sp.kind})</span>
         <span>${sp.order || "ACTIVE"} · ${sp.primary_body_id}</span>
-      `;
+      `);
       row.addEventListener("click", () => {
         selectedId = sp.entity_id;
         if ($("dirNpcSelect")) $("dirNpcSelect").value = sp.entity_id;
@@ -454,7 +455,7 @@ function renderDirectorUI() {
   // Bookmarks list
   const bmBox = $("dirBookmarksList");
   if (bmBox) {
-    bmBox.innerHTML = "";
+    bmBox.replaceChildren();
     const bms = directorState.bookmarks || [];
     if (!bms.length) {
       const empty = document.createElement("div");
@@ -518,7 +519,7 @@ function renderDirectorUI() {
   // Audit Journal list
   const aBox = $("dirAuditLogList");
   if (aBox) {
-    aBox.innerHTML = "";
+    aBox.replaceChildren();
     const logs = directorState.audit_log || [];
     if (!logs.length) {
       const empty = document.createElement("div");
@@ -558,8 +559,8 @@ async function refreshDirectorState() {
     banner.classList.add("invalid");
     $("dirModePill").textContent = "LOCKED";
     $("dirModePill").className = "pill danger";
-    if ($("dirFleetVitalsList")) $("dirFleetVitalsList").innerHTML = "";
-    if ($("dirAuditLogList")) $("dirAuditLogList").innerHTML = "";
+    if ($("dirFleetVitalsList")) $("dirFleetVitalsList").replaceChildren();
+    if ($("dirAuditLogList")) $("dirAuditLogList").replaceChildren();
     drawGodCanvas();
     return false;
   }

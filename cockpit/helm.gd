@@ -1923,9 +1923,13 @@ func _layout_cic_panels() -> void:
 	})
 	_last_layout = layout
 	if _helm_nav != null:
-		_helm_nav.position = (layout["helm_nav"] as Rect2).position
+		var nav_r: Rect2 = layout["helm_nav"]
+		_helm_nav.position = nav_r.position
+		_helm_nav.size = nav_r.size
 	if _helm_plot != null:
-		_helm_plot.position = (layout["helm_plot"] as Rect2).position
+		var plot_r: Rect2 = layout["helm_plot"]
+		_helm_plot.position = plot_r.position
+		_helm_plot.size = plot_r.size
 	if _dock_scope != null:
 		_dock_scope.position = (layout["dock_scope"] as Rect2).position
 	if _orientation_pip != null:
@@ -1937,7 +1941,9 @@ func _layout_cic_panels() -> void:
 		_cic_holotable.position = holo_r.position
 		_cic_holotable.size = holo_r.size
 	if _shipos != null:
-		_shipos.position = (layout["shipos"] as Rect2).position
+		var shipos_r: Rect2 = layout["shipos"]
+		_shipos.position = shipos_r.position
+		_shipos.size = shipos_r.size
 	if _station == "helm":
 		if _tactical != null:
 			var tac_layout := LayoutRails.compute_layout(vp, {"declutter_mode": declutter, "right_drawer_size": Vector2(742.0, 478.0), "cic_dock_width": maxf(460.0, dock_w)})
@@ -1948,7 +1954,9 @@ func _layout_cic_panels() -> void:
 			if dp != null:
 				var dsz := (dp as Control).get_combined_minimum_size()
 				var dlay := LayoutRails.compute_layout(vp, {"declutter_mode": declutter, "right_drawer_size": dsz, "cic_dock_width": maxf(460.0, dock_w)})
-				(dp as Control).position = (dlay["right_drawer"] as Rect2).position
+				var dr_rect: Rect2 = dlay["right_drawer"]
+				(dp as Control).position = dr_rect.position
+				(dp as Control).size = dr_rect.size
 	if _lobby != null:
 		_lobby.position = (layout["lobby"] as Rect2).position
 	if _calibration != null:
@@ -2476,6 +2484,8 @@ func _apply_ui_settings(cfg: Dictionary) -> void:
 	]:
 		if ctrl != null:
 			(ctrl as Control).theme = shared_theme
+			if ctrl.has_method("apply_ui_scale"):
+				ctrl.apply_ui_scale(fscale, pmode)
 	if _view != null:
 		_view.freelook_sensitivity = clampf(float(cfg.get("freelook_sensitivity", 0.0045)), 0.001, 0.015)
 		if _view.has_method("apply_graphics_tier"):
@@ -2739,6 +2749,9 @@ func _propagate_palette(pmode: String) -> void:
 		_command._fleet_map.set_palette_mode(pmode)
 	if _tactical != null:
 		_tactical.set_presentation(pmode, _tactical._scale)
+	for scaled_ctrl in [_engineering, _ops, _command, _helm_nav, _helm_plot, _comms, _shipos]:
+		if scaled_ctrl != null and scaled_ctrl.has_method("apply_ui_scale"):
+			scaled_ctrl.apply_ui_scale(float(scaled_ctrl.get("ui_font_scale")), pmode)
 	if _engineering != null:
 		_engineering.set_thermal_palette(pmode)
 	if _contextual_guide != null and _contextual_guide.has_method("set_palette_mode"):

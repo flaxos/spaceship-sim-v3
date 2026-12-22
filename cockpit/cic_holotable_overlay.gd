@@ -38,6 +38,9 @@ var _recenter_btn: Button
 var _contacts_toggle_btn: Button
 var _bridge_btn: Button
 var _orbital_toggle_btn: Button
+var _orb_split_btn: Button
+var _orb_planner_btn: Button
+var _orb_market_btn: Button
 var _help_btn: Button
 var _tactical_body: HBoxContainer
 var orbital_panel: PanelContainer
@@ -243,6 +246,33 @@ func _ready() -> void:
 	)
 	top.add_child(_orbital_toggle_btn)
 
+	_orb_split_btn = _pill_btn("SPLIT")
+	_orb_split_btn.visible = false
+	_orb_split_btn.tooltip_text = "Split view: Orbital Map + Route Planner & Market"
+	_orb_split_btn.pressed.connect(func() -> void:
+		if orbital_panel != null and orbital_panel.has_method("set_workspace_view_mode"):
+			orbital_panel.set_workspace_view_mode("SPLIT")
+	)
+	top.add_child(_orb_split_btn)
+
+	_orb_planner_btn = _pill_btn("PLANNER")
+	_orb_planner_btn.visible = false
+	_orb_planner_btn.tooltip_text = "Full-panel Route Planner & Orbital Map"
+	_orb_planner_btn.pressed.connect(func() -> void:
+		if orbital_panel != null and orbital_panel.has_method("set_workspace_view_mode"):
+			orbital_panel.set_workspace_view_mode("PLANNER")
+	)
+	top.add_child(_orb_planner_btn)
+
+	_orb_market_btn = _pill_btn("MARKET")
+	_orb_market_btn.visible = false
+	_orb_market_btn.tooltip_text = "Full-panel Station Services, Freight Contracts & Spot Market"
+	_orb_market_btn.pressed.connect(func() -> void:
+		if orbital_panel != null and orbital_panel.has_method("set_workspace_view_mode"):
+			orbital_panel.set_workspace_view_mode("MARKET")
+	)
+	top.add_child(_orb_market_btn)
+
 	_help_btn = _pill_btn("? CONTROLS")
 	_help_btn.tooltip_text = "Show compact CIC camera and interaction controls [H]"
 	_help_btn.pressed.connect(func() -> void:
@@ -265,6 +295,8 @@ func _ready() -> void:
 	orbital_panel.visible = false
 	orbital_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	orbital_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if orbital_panel.has_signal("workspace_view_changed"):
+		orbital_panel.workspace_view_changed.connect(func(_m: String) -> void: _sync_bar_highlights())
 	root_v.add_child(orbital_panel)
 
 	# 2A. LEFT RAIL: Contacts, Uncertain Flares, Last-Known + Embedded Tactical Lesson Card
@@ -932,8 +964,8 @@ func _apply_type_scale(force: bool = false) -> void:
 	var wide := vp_w >= 1600.0
 	var compact_bar := vp_w < 1520.0
 	var boost := 2 if wide else 0
-	var sc := clampf(ui_font_scale, 0.90, 1.38)
-	var bar_sc := clampf(ui_font_scale, 0.90, 1.15 if compact_bar else 1.30)
+	var sc := clampf(ui_font_scale, 0.90, 1.45)
+	var bar_sc := clampf(ui_font_scale, 0.90, 1.22 if compact_bar else 1.38)
 	if _left_panel != null:
 		_left_panel.custom_minimum_size = Vector2(304.0 if wide else 234.0, 0.0)
 	if _insp_panel != null:
@@ -2236,6 +2268,12 @@ func _sync_bar_highlights() -> void:
 		_contacts_toggle_btn.add_theme_color_override("font_color", act_c if _left_rail_open else mut_c)
 	if _help_btn != null and _help_card != null:
 		_help_btn.add_theme_color_override("font_color", act_c if _help_card.visible else mut_c)
+	if orbital_panel != null and orbital_panel.has_method("get_workspace_view_mode"):
+		var ovm := str(orbital_panel.get_workspace_view_mode())
+		for pair_om in [[_orb_split_btn, "SPLIT"], [_orb_planner_btn, "PLANNER"], [_orb_market_btn, "MARKET"]]:
+			var ob_btn: Button = pair_om[0]
+			if ob_btn != null:
+				ob_btn.add_theme_color_override("font_color", ExpanseTokens.color(palette_mode, "accent_green") if ovm == str(pair_om[1]) else mut_c)
 
 
 func emit_pin_for_current_target() -> void:
@@ -2301,6 +2339,9 @@ func set_orbital_view_enabled(enabled: bool) -> void:
 			orbital_panel.apply_scale(ui_font_scale)
 	if _orbital_toggle_btn != null:
 		_orbital_toggle_btn.text = "TACTICAL 3D" if enabled else "ORBITAL / SOL"
+	for ob_m in [_orb_split_btn, _orb_planner_btn, _orb_market_btn]:
+		if ob_m != null:
+			(ob_m as Control).visible = enabled
 	if _persistent_mode:
 		for ctrl in [_focus_pill, _recenter_btn, _contacts_toggle_btn, _help_btn]:
 			if ctrl != null:
