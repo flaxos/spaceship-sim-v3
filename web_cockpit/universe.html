@@ -641,6 +641,25 @@
                   <div id="puDeckDcGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px;"></div>
                 </div>
               </details>
+              <details id="puShipOsDetails" class="expanse-details" style="margin-top:8px;">
+                <summary>ShipOS Backup Terminal &amp; Synced Crew Chat [~]</summary>
+                <div class="details-body">
+                  <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                    <button class="btn teal" type="button" data-shipos-cmd="status">STATUS</button>
+                    <button class="btn amber" type="button" data-shipos-cmd="alerts">ALERTS</button>
+                    <button class="btn teal" type="button" data-shipos-cmd="targets">TARGETS</button>
+                    <button class="btn green" type="button" data-shipos-cmd="breaker hud reset">RESTORE HUD</button>
+                    <button class="btn amber" type="button" data-shipos-cmd="flipburn">FLIP &amp; BURN</button>
+                    <button class="btn danger" type="button" data-shipos-cmd="cut">CUT</button>
+                  </div>
+                  <div id="puShipOsLog" role="log" aria-live="polite" aria-label="ShipOS terminal output and crew chat" class="mono" style="min-height:84px;max-height:180px;overflow-y:auto;border:1px solid rgba(141,228,221,0.22);border-radius:4px;padding:6px;margin-bottom:6px;background:rgba(8,14,22,0.8);font-size:11px;color:#8de4dd;"></div>
+                  <form id="puShipOsForm" class="pu-input-row" style="gap:6px;" aria-label="ShipOS backup terminal command input">
+                    <label for="puShipOsInput" class="visually-hidden">ShipOS command or say crew chat</label>
+                    <input id="puShipOsInput" class="pu-input mono" style="flex:1;min-width:160px;" type="text" maxlength="240" autocomplete="off" spellcheck="false" placeholder="Type status, breaker hud reset, patch drive_a, or say <msg>...">
+                    <button id="puShipOsSubmitBtn" class="btn teal" type="submit">RUN</button>
+                  </form>
+                </div>
+              </details>
             </div>
             <div id="puCommsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;font-weight:700;">IN-WORLD COMMS RELAY (PHYSICAL c LIGHT DELAY)</div>

@@ -829,12 +829,15 @@ class PersistentLiveDirector:
             detail = f"Coolant loop leak & radiator retraction (temp={eng.temp_k:.1f} K)"
         elif fault_kind == "hud_emp_blackout":
             eng.battery_j = max(0.0, round(eng.battery_cap_j * 0.08, 1))
+            rec_emp = self.world.runtime.registry.get(sid)
+            if rec_emp is not None and hasattr(rec_emp.actor, "systems"):
+                rec_emp.actor.systems.hud_bus_online = False
             if hasattr(self.world.autonomy, "hard_cut"):
                 try:
                     self.world.autonomy.hard_cut(sid, principal_id=admin_principal_id, reason="director_emp_blackout")
                 except Exception:
                     pass
-            detail = "EMP bus transient (battery 8%, active autopilot placed in safe HOLD)"
+            detail = "EMP bus transient (HUD bus tripped, battery 8%, active autopilot placed in safe HOLD — recover via ShipOS `breaker hud reset`)"
         elif fault_kind == "fuel_leak":
             loss_kg = round(eng.main_fuel_kg * (0.15 + 0.45 * severity), 2)
             eng.main_fuel_kg = max(0.0, round(eng.main_fuel_kg - loss_kg, 3))
@@ -855,7 +858,10 @@ class PersistentLiveDirector:
             eng.reactor_power_w = float(base_specs.get("reactor_power_w", max(500_000.0, eng.reactor_power_w)))
             eng.crew_stress = 0.0
             eng.g_loc_active = False
-            detail = "Cleared all ship faults (hull 100%, O2 leak sealed, thermal 310 K, battery & reactor nominal)"
+            rec_clr = self.world.runtime.registry.get(sid)
+            if rec_clr is not None and hasattr(rec_clr.actor, "systems"):
+                rec_clr.actor.systems.hud_bus_online = True
+            detail = "Cleared all ship faults (hull 100%, HUD bus online, O2 leak sealed, thermal 310 K, battery & reactor nominal)"
 
         self.world.sync_ship_actors_from_nodes(ship_ids={sid})
         self._record_audit(

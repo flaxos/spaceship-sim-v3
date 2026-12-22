@@ -546,6 +546,16 @@
       "post": {
         "summary": "Execute authoritative PU Ops fire-control & EW actions (target_subsystem called shots, 1.2 MW set_jammer, sensor_ping, fire_forward, launch_torpedo, launch_countermeasure, set_pdc_mode) honoring ops seat ownership and strict 403 RBAC"
       }
+    },
+    "/api/v2/ships/{ship_id}/shipos": {
+      "post": {
+        "summary": "Execute Persistent Universe ShipOS backup terminal commands (read-only status/alerts/targets/help permitted for OBSERVER; mutating helm/engineering/ops/breaker/phrase commands enforce identical seat ownership & 403 RBAC)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/chat": {
+      "post": {
+        "summary": "Post a ship-private synced crew chat message streamed across Godot ShipOS and Web /universe clients (403 forbidden_role for OBSERVER; zero cross-ship leak)"
+      }
     }
   }
 }

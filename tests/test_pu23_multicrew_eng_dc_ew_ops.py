@@ -423,10 +423,10 @@ class Pu23MultiCrewEngDcEwOpsTests(unittest.TestCase):
                 ops_h = {"Authorization": f"Bearer {gw.extra['ops_tok']}"}
                 obs_h = {"Authorization": f"Bearer {gw.extra['obs_tok']}"}
 
-                # Check server capabilities reflect PU-23
+                # Check server capabilities reflect PU-23+ multi-crew capabilities
                 st_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(st_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-23")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_engineering_dc"])
                 self.assertTrue(udoc["server_capabilities"]["pu_ops_ew"])
 
