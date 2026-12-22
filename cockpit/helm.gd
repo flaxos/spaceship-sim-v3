@@ -57,6 +57,7 @@ var _main_menu: Control
 var _pu_client: Node
 var _pu_context := "ORBITAL"  # "ORBITAL" | "BRIDGE" | "TACTICAL"
 var _pu_last_input_us := 0
+var _pu_last_fx_tick := -1
 const PU_INPUT_HEARTBEAT_US := 50_000
 var _pause_menu: Control
 var _replay_theatre: Control
@@ -439,6 +440,8 @@ func _ready() -> void:
 				_pu_client.request_service("refuel_main", 10000.0)
 			elif svc == "refuel_rcs":
 				_pu_client.request_service("refuel_rcs", 30.0)
+			elif svc == "rearm_weapons":
+				_pu_client.request_service("rearm_weapons", 0.0)
 			else:
 				_pu_client.request_service(svc)
 		)
@@ -2697,6 +2700,27 @@ func _on_pu_flight_snapshot(fsnap: Dictionary) -> void:
 			_view.tone("cut")
 		if str(prev.get("dock_state", "FREE")) != "HARD_LATCH" and str(fsnap.get("dock_state", "FREE")) == "HARD_LATCH":
 			_view.tone("latch")
+	var fx_v: Variant = fsnap.get("combat_fx_events")
+	if fx_v is Array and _view != null:
+		var seen_tick := int(_pu_last_fx_tick)
+		var max_t := seen_tick
+		for fx_i in (fx_v as Array):
+			if not (fx_i is Dictionary):
+				continue
+			var fxt := int((fx_i as Dictionary).get("tick", 0))
+			var fxr := str((fx_i as Dictionary).get("reason", ""))
+			if fxt <= seen_tick or fxr.is_empty():
+				continue
+			if fxt > max_t:
+				max_t = fxt
+			if _view.sound_engine != null and _view.sound_engine.has_method("trigger_fx"):
+				_view.sound_engine.trigger_fx(fxr)
+			if _view.instruments != null and _view.instruments.has_method("trigger_hit_marker"):
+				if fxr == "target_neutralized":
+					_view.instruments.trigger_hit_marker("kill", "TARGET DESTROYED")
+				elif fxr == "target_subsystem_hit":
+					_view.instruments.trigger_hit_marker("hit", "IMPACT")
+		_pu_last_fx_tick = max_t
 
 
 func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:

@@ -118,7 +118,12 @@
     },
     "/api/v2/ships/{id}/services": {
       "post": {
-        "summary": "Request docked station service transfer (refuel_main, refuel_rcs, repair_hull, or refit_drive at 25,000 minor zero-sum)"
+        "summary": "Request docked station service transfer (refuel_main, refuel_rcs, resupply_o2, full repair_hull incl. subsystems & O2 leaks, conserved rearm_weapons, or refit_drive at 25,000 minor zero-sum)"
+      }
+    },
+    "/api/v2/ships/{id}/commission-replacement": {
+      "post": {
+        "summary": "Commission a new replacement hull (<ship_id>_mk2) at a public station after permanent DESTROYED loss using conserved credits and finite station materials while keeping the original tombstone & orbiting WRECK permanent (PU-22)"
       }
     },
     "/api/v2/ships/{id}/comms": {
@@ -177,6 +182,21 @@
     "/api/v2/stations/{id}/market": {
       "get": {
         "summary": "Inspect finite station commodity stock, grades, demand tiers, handling profiles, berth queues, bounded spot buy/sell spreads, plain-English price drivers & Merchant Speculation risk notes"
+      }
+    },
+    "/api/v2/bounties": {
+      "get": {
+        "summary": "List station-funded pirate intercept bounty contracts (FoW-safe; never leaks dark target coordinates; PU-22)"
+      }
+    },
+    "/api/v2/bounties/{id}/accept": {
+      "post": {
+        "summary": "Accept a pirate bounty contract, locking station escrow and spawning a dark A21-FoW hostile raider in patrol orbit (OBSERVER 403)"
+      }
+    },
+    "/api/v2/bounties/{id}/cancel": {
+      "post": {
+        "summary": "Cancel an active pirate bounty contract and refund unused escrow once (OBSERVER 403)"
       }
     },
     "/api/v2/contracts": {

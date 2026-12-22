@@ -134,6 +134,20 @@ class PersistentCombatEngine:
         self.sensor_ping_cooldown_until_ns: dict[str, int] = {}
         self.last_ai_fire_ns: dict[str, int] = {}
         self.recent_fx: list[dict[str, Any]] = []
+        self.recent_tracers: list[dict[str, Any]] = []
+        self.tracer_seq: int = 0
+
+    def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
+        if not ship_id or not reason:
+            return
+        self.recent_fx.append({
+            "ship_id": str(ship_id),
+            "reason": str(reason),
+            "tick": int(self.runtime.clock.tick_index),
+            "expires_ns": int(now_ns) + int(0.40 * NS_PER_SECOND),
+        })
+        if len(self.recent_fx) > 48:
+            self.recent_fx = self.recent_fx[-48:]
 
     def has_active_combat_work(self, now_ns: int) -> bool:
         """O(1) guard keeping peaceful 1,100-ship ticks fast."""
@@ -380,6 +394,7 @@ class PersistentCombatEngine:
         }
         self.projectiles.append(proj)
         self._mark_weapons_hot(ship_id, now_ns, reason="railgun_fired")
+        self._emit_fx(ship_id, "railgun_fired", now_ns)
         ev = self.runtime._record_event(
             kind="pu_railgun_fired",
             priority=10,
@@ -504,6 +519,9 @@ class PersistentCombatEngine:
         }
         self.salvos.append(salvo)
         self._mark_weapons_hot(ship_id, now_ns, reason=f"{fam}_launched")
+        self._emit_fx(ship_id, "salvo_launched", now_ns)
+        if sel_tid:
+            self._emit_fx(sel_tid, "incoming_salvo", now_ns)
         ev = self.runtime._record_event(
             kind="pu_salvo_launched",
             priority=10,
@@ -554,6 +572,7 @@ class PersistentCombatEngine:
             "active": True,
         }
         self.countermeasures.append(cm)
+        self._emit_fx(ship_id, "cm_spoof", now_ns)
         ev = self.runtime._record_event(
             kind="pu_countermeasure_launched",
             priority=15,
@@ -704,6 +723,11 @@ class PersistentCombatEngine:
         wreck_id: str | None = None
         if destroy_reason is not None:
             wreck_id = self._destroy_ship_in_combat(target_id, attacker_id=attacker_id, reason=destroy_reason, now_ns=now_ns)
+            self._emit_fx(attacker_id, "target_neutralized", now_ns)
+            self._emit_fx(target_id, "hull_impact", now_ns)
+        else:
+            self._emit_fx(attacker_id, "target_subsystem_hit", now_ns)
+            self._emit_fx(target_id, "hull_impact", now_ns)
         rec.revision += 1
         return {
             "hit": True,
@@ -916,6 +940,16 @@ class PersistentCombatEngine:
                             pdc.last_intercept_prob = round(p_hit, 3)
                             roll = _pdc_hit_roll(int(rec.rng_seed), tick, actor.policy.shots_fired + t_idx, str(slv["id"]))
                             self._mark_weapons_hot(sid, now_ns, reason="pdc_intercept")
+                            self._emit_fx(sid, "pd_intercept", now_ns)
+                            self.tracer_seq += 1
+                            aim_w = normalize(rotate(node.q_wxyz, turret.aim_body), fallback=(1.0, 0.0, 0.0))
+                            self.recent_tracers.append({
+                                "id": f"pu_pdc_{self.tracer_seq}",
+                                "primary_body_id": node.primary_body_id,
+                                "position_m": [float(c) for c in add(node.position_m, scale(aim_w, min(rng * 0.5, 180.0)))],
+                                "dir_world": [float(c) for c in aim_w],
+                                "ttl_s": 0.25,
+                            })
                             if roll < p_hit:
                                 slv["pdc_hp"] = int(slv.get("pdc_hp", 1)) - 1
                                 if slv["pdc_hp"] <= 0:
@@ -956,6 +990,16 @@ class PersistentCombatEngine:
                             turret.cooldown_ticks = 12
                             turret.last_status = "STRAFE"
                             self._mark_weapons_hot(sid, now_ns, reason="pdc_strafe")
+                            self._emit_fx(sid, "pd_intercept", now_ns)
+                            self.tracer_seq += 1
+                            aim_w = normalize(rotate(node.q_wxyz, turret.aim_body), fallback=(1.0, 0.0, 0.0))
+                            self.recent_tracers.append({
+                                "id": f"pu_pdc_{self.tracer_seq}",
+                                "primary_body_id": node.primary_body_id,
+                                "position_m": [float(c) for c in add(node.position_m, scale(aim_w, min(rng * 0.45, 180.0)))],
+                                "dir_world": [float(c) for c in aim_w],
+                                "ttl_s": 0.25,
+                            })
                             self.apply_combat_hit(
                                 other_sid,
                                 damage=float(pdc.strafe_damage),
@@ -969,6 +1013,13 @@ class PersistentCombatEngine:
         """Advance all live PU projectiles, salvos, countermeasures, PDCs, hostile AI & wrecks by `dt_s`."""
         if dt_s <= 0.0:
             return
+        # Prune expired transient FX & PDC tracers cheaply
+        if self.recent_fx:
+            self.recent_fx = [fx for fx in self.recent_fx if int(fx.get("expires_ns", 0)) > int(now_ns)]
+        if self.recent_tracers:
+            for tr in self.recent_tracers:
+                tr["ttl_s"] = float(tr.get("ttl_s", 0.0)) - dt_s
+            self.recent_tracers = [tr for tr in self.recent_tracers if float(tr.get("ttl_s", 0.0)) > 0.0]
         # Always coast any existing wrecks cleanly
         has_wrecks = any(r.kind == "WRECK" for r in self.runtime.registry._records.values())
         if has_wrecks:

@@ -160,6 +160,7 @@ let catalogueStations = {};
 let stationServicesById = {};
 let latestCargo = null;
 let latestContracts = [];
+let latestBounties = [];
 let latestStandingSeries = [];
 let latestLogistics = null;
 let stationMarketById = {};
@@ -2617,6 +2618,35 @@ function renderBridgeControls() {
     salvBtn.className = `btn ${salvReadyCount > 0 ? "green" : "teal"}`;
     salvBtn.textContent = salvReadyCount > 0 ? `SALVAGE READY (${salvReadyCount}) [T]` : "SALVAGE WRECK [T]";
   }
+  const commBtn = $("puCommissionBtn");
+  if (commBtn) {
+    const isDest = String(latestState?.orbital_state?.fidelity || latestState?.fidelity || "").toUpperCase() === "DESTROYED";
+    commBtn.hidden = !isDest;
+  }
+  const bSel = $("puBountySelect");
+  if (bSel) {
+    const prevVal = bSel.value;
+    const sig = latestBounties.map((b) => `${b.bounty_id}:${b.status}:${b.assigned_ship_id || ""}`).join("|");
+    if (bSel.dataset.sig !== sig) {
+      bSel.dataset.sig = sig;
+      bSel.replaceChildren();
+      if (!latestBounties.length) {
+        bSel.append(mkEl("option", { value: "", textContent: "No pirate bounties posted" }));
+      } else {
+        for (const b of latestBounties) {
+          const stTag = b.status === "ACTIVE" ? "[ACTIVE] " : (b.status === "SETTLED" ? "[PAID] " : "");
+          const lbl = `${stTag}${b.title} · ${Number(b.reward_cr || 0).toFixed(0)} Cr (${b.patrol_radius_km} km)`;
+          bSel.append(mkEl("option", { value: b.bounty_id, textContent: lbl }));
+        }
+        if (prevVal && latestBounties.some((b) => b.bounty_id === prevVal)) {
+          bSel.value = prevVal;
+        }
+      }
+    }
+    const selB = latestBounties.find((b) => b.bounty_id === bSel.value);
+    if ($("puBountyAcceptBtn")) $("puBountyAcceptBtn").disabled = !selB || selB.status !== "OFFERED";
+    if ($("puBountyCancelBtn")) $("puBountyCancelBtn").disabled = !selB || selB.status !== "ACTIVE";
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -3030,17 +3060,20 @@ async function _runRefreshAll(forceState, seq, signal) {
     }
     renderStationServicesSummary();
     if (!latestCargo || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ctrRes, stdRes, logRes] = await Promise.all([
+      const [crgRes, ctrRes, stdRes, logRes, btyRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
         api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
+        api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
       if (ctrRes.status === 200 && Array.isArray(ctrRes.data?.contracts)) latestContracts = ctrRes.data.contracts;
       if (stdRes.status === 200 && Array.isArray(stdRes.data?.standing_contracts)) latestStandingSeries = stdRes.data.standing_contracts;
       if (logRes.status === 200 && logRes.data?.ok) latestLogistics = logRes.data;
+      if (btyRes.status === 200 && Array.isArray(btyRes.data?.bounties)) latestBounties = btyRes.data.bounties;
+      renderBridgeControls();
     }
     renderTradeSummary();
 
@@ -3586,6 +3619,7 @@ for (const [id, service, amount] of [
   ["puRefuelFullBtn", "refuel_main", 10000],
   ["puRcsBtn", "refuel_rcs", 30],
   ["puRepairBtn", "repair_hull", 0],
+  ["puRearmBtn", "rearm_weapons", 0],
 ]) {
   const btn = $(id);
   if (!btn) continue;
@@ -3602,6 +3636,15 @@ for (const [id, service, amount] of [
             ? `MAIN TANK ALREADY FULL (${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
             : `REFUELED +${xfer.toFixed(0)} kg MAIN PROPELLANT (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
         );
+      } else if (service === "rearm_weapons") {
+        setStatusMsg(
+          res.data?.already_armed
+            ? "WEAPONS MAGAZINES ALREADY FULL"
+            : `REARMED MAGAZINES (RAIL ${res.data?.railgun_ammo ?? 0} · TORP ${res.data?.torpedo_ammo ?? 0} · CM ${res.data?.cm_ammo ?? 0} · PDC ${res.data?.pd_ammo ?? 0})`
+        );
+      } else if (service === "repair_hull") {
+        const sr = Array.isArray(res.data?.subsystems_repaired) ? res.data.subsystems_repaired.length : 0;
+        setStatusMsg(`HULL ${(Number(res.data?.hull_integrity ?? 1) * 100).toFixed(0)}% REPAIRED${sr ? ` · ${sr} SUBSYSTEMS RESTORED` : ""}`);
       } else {
         setStatusMsg(`SERVICE ${service.toUpperCase()} COMPLETED`);
       }
@@ -3792,6 +3835,50 @@ if ($("puPdcModeSelect")) {
     const ok = res.status === 200 && res.data?.status === "accepted";
     const detail = res.data?.pdc_mode || res.data?.reason || res.data?.error || res.status;
     setStatusMsg(`PDC MODE (${res.transport || "http"}): ${ok ? detail : `DENIED (${detail})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puBountySelect")) {
+  $("puBountySelect").addEventListener("change", () => renderBridgeControls());
+}
+if ($("puBountyAcceptBtn")) {
+  $("puBountyAcceptBtn").addEventListener("click", async () => {
+    const bid = $("puBountySelect")?.value;
+    if (!activeShipId || !bid) return;
+    const res = await api(`/api/v2/bounties/${encodeURIComponent(bid)}/accept`, {
+      method: "POST",
+      body: { ship_id: activeShipId, command_id: `web-bty-acc-${bid}-${Date.now()}` },
+    });
+    const ok = res.status === 200 && res.data?.ok;
+    setStatusMsg(ok ? `BOUNTY ACCEPTED: ${res.data?.bounty?.title || bid} — Use LIDAR PING [SHF+P] to hunt target!` : `BOUNTY DENIED: ${res.data?.reason || res.data?.error || res.status}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puBountyCancelBtn")) {
+  $("puBountyCancelBtn").addEventListener("click", async () => {
+    const bid = $("puBountySelect")?.value;
+    if (!bid) return;
+    const res = await api(`/api/v2/bounties/${encodeURIComponent(bid)}/cancel`, {
+      method: "POST",
+      body: { command_id: `web-bty-can-${bid}-${Date.now()}` },
+    });
+    const ok = res.status === 200 && res.data?.ok;
+    setStatusMsg(ok ? `BOUNTY CANCELLED & ESCROW REFUNDED: ${bid}` : `BOUNTY CANCEL DENIED: ${res.data?.reason || res.data?.error || res.status}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puCommissionBtn")) {
+  $("puCommissionBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/commission-replacement`, { method: "POST", body: {} });
+    const ok = res.status === 200 && res.data?.ok;
+    if (ok && res.data?.new_ship_id) {
+      activeShipId = String(res.data.new_ship_id);
+      setStatusMsg(`COMMISSIONED REPLACEMENT HULL: ${activeShipId} (docked at ${res.data.station_id})`);
+    } else {
+      setStatusMsg(`COMMISSION DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
     await refreshAll({ forceState: true });
   });
 }
