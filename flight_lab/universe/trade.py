@@ -3164,6 +3164,242 @@ class PhysicalTradeEngine:
             "remaining_alloy_kg": round(max(0.0, float(wreck_record.manifest.get("salvage_alloy_kg", 0.0)) - float(wreck_record.manifest.get("salvaged_alloy_kg", 0.0))), 2),
         }
 
+    def deliver_towed_wreck_to_station(
+        self,
+        *,
+        ship_id: str,
+        wreck_record: Any,
+        station_id: str,
+        principal_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any]:
+        """Deliver a physically towed WRECK hull into station drydock custody (PU-29, ADR-117).
+
+        Enforces strict zero-sum commodity & wallet conservation:
+          - Surviving `LOST` wreck cargo lots move out of `lost_cargo_minor` into station stock (capped by capacity).
+          - Remaining drydock hull alloy (`25%` of `dry_mass_kg` minus prior field-cut alloy) enters station
+            `refined_ore_kg` stock with matching `salvage_recovered_minor` debit so `reconcile_ledger()` stays exact.
+          - Payout transfers from `wallet_station_<station_id>` to the captain's wallet (zero-sum) and emits an
+            immutable `HULL_SALVAGE_DELIVERY` custody receipt.
+          - Marks the wreck `DELIVERED` so double-delivery is impossible.
+        """
+        self._ensure_live_indexes()
+        if wreck_record is None or getattr(wreck_record, "kind", "") != "WRECK":
+            return {"ok": False, "reason": "unknown_wreck"}
+        if wreck_record.manifest.get("delivered") or getattr(wreck_record, "lifecycle", "") == "RETIRED":
+            return {"ok": False, "reason": "wreck_already_delivered", "wreck_id": str(wreck_record.entity_id)}
+        sid = str(station_id or "").strip()
+        if sid not in self.catalogue.stations:
+            return {"ok": False, "reason": "unknown_station"}
+
+        wid = str(wreck_record.entity_id)
+        delivered_items: list[dict[str, Any]] = []
+        total_kg = 0.0
+        est_value_minor = 0
+
+        # 1. Exact zero-sum transfer of surviving LOST cargo lots directly into station bays
+        matching_lots = [
+            lot for lot in self.cargo_lots.values()
+            if lot.status == "LOST" and lot.wreck_id == wid and int(lot.quantity_minor) > 0
+        ]
+        matching_lots.sort(key=lambda l: l.lot_id)
+        for lot in matching_lots:
+            slot = self.inventory.get((sid, lot.commodity_id))
+            spec = self.commodity_specs.get(lot.commodity_id)
+            if slot is None or spec is None or float(spec.kg_per_minor_unit) <= 0.0:
+                continue
+            cap_room = max(0, int(slot.capacity_minor) - int(slot.quantity_minor))
+            take_minor = min(int(lot.quantity_minor), cap_room)
+            if take_minor <= 0:
+                continue
+            lot.quantity_minor -= take_minor
+            lot.updated_ns = int(epoch_ns)
+            if lot.quantity_minor <= 0:
+                lot.status = "SALVAGED"
+            self.lost_cargo_minor[lot.commodity_id] = max(0, int(self.lost_cargo_minor.get(lot.commodity_id, 0)) - take_minor)
+            slot.quantity_minor += take_minor
+            self._record_commodity_move(
+                movement_id=f"mv_tow_cargo_{self._next_seq()}_{lot.lot_id}",
+                commodity_id=lot.commodity_id,
+                source_entity_id=wid,
+                dest_entity_id=sid,
+                quantity_minor=take_minor,
+                reason="TOW_WRECK_CARGO_DELIVERY",
+                epoch_ns=int(epoch_ns),
+            )
+            self.record_arrival(sid, lot.commodity_id, take_minor, int(epoch_ns))
+            taken_kg = take_minor * float(spec.kg_per_minor_unit)
+            total_kg += taken_kg
+            buy_p, _ = self._price_pair_minor_fast(sid, lot.commodity_id, now_ns=int(epoch_ns))
+            lot_val = int(round(((take_minor * int(buy_p)) // MINOR_PER_UNIT) * 0.85))
+            est_value_minor += max(0, lot_val)
+            delivered_items.append({
+                "source": "wreck_cargo",
+                "commodity_id": lot.commodity_id,
+                "quantity_minor": int(take_minor),
+                "mass_kg": round(taken_kg, 2),
+                "value_minor": int(max(0, lot_val)),
+            })
+
+        # 2. Drydock hull scrapping yield (25% of dry_mass_kg minus prior field-cut alloy)
+        dry_mass = float(wreck_record.manifest.get("dry_mass_kg", 0.0))
+        if dry_mass <= 0.0:
+            dry_mass = max(900.0, float(wreck_record.manifest.get("salvage_alloy_kg", 0.0)) * 8.0)
+        alloy_done = float(wreck_record.manifest.get("salvaged_alloy_kg", 0.0))
+        hull_yield_cap_kg = max(float(wreck_record.manifest.get("salvage_alloy_kg", 0.0)), round(dry_mass * 0.25, 2))
+        rem_hull_kg = max(0.0, hull_yield_cap_kg - alloy_done)
+        ore_slot = self.inventory.get((sid, "refined_ore_kg"))
+        ore_spec = self.commodity_specs.get("refined_ore_kg")
+        if rem_hull_kg > 1e-3 and ore_slot is not None and ore_spec is not None and float(ore_spec.kg_per_minor_unit) > 0.0:
+            kg_per = float(ore_spec.kg_per_minor_unit)
+            want_minor = int(math.floor((rem_hull_kg + 1e-9) / kg_per))
+            cap_room = max(0, int(ore_slot.capacity_minor) - int(ore_slot.quantity_minor))
+            take_minor = min(want_minor, cap_room)
+            if take_minor > 0:
+                actual_kg = take_minor * kg_per
+                ore_slot.quantity_minor += take_minor
+                self.salvage_recovered_minor["refined_ore_kg"] = int(self.salvage_recovered_minor.get("refined_ore_kg", 0)) + take_minor
+                wreck_record.manifest["salvaged_alloy_kg"] = round(alloy_done + actual_kg, 2)
+                self._record_commodity_move(
+                    movement_id=f"mv_tow_hull_{self._next_seq()}_{wid}",
+                    commodity_id="refined_ore_kg",
+                    source_entity_id=wid,
+                    dest_entity_id=sid,
+                    quantity_minor=take_minor,
+                    reason="TOW_HULL_SCRAP_DELIVERY",
+                    epoch_ns=int(epoch_ns),
+                )
+                self.record_arrival(sid, "refined_ore_kg", take_minor, int(epoch_ns))
+                total_kg += actual_kg
+                buy_ore, _ = self._price_pair_minor_fast(sid, "refined_ore_kg", now_ns=int(epoch_ns))
+                hull_val = max(
+                    int(round(actual_kg * 0.045 * CURRENCY_MINOR_PER_CR)),
+                    int(round(((take_minor * int(buy_ore)) // MINOR_PER_UNIT) * 0.90)),
+                )
+                est_value_minor += max(0, hull_val)
+                delivered_items.append({
+                    "source": "hull_scrap",
+                    "commodity_id": "refined_ore_kg",
+                    "quantity_minor": int(take_minor),
+                    "mass_kg": round(actual_kg, 2),
+                    "value_minor": int(max(0, hull_val)),
+                })
+
+        # Add base harbor tow-clearance stipend (250 cr), strictly capped by station wallet balance (zero-sum)
+        tow_fee_minor = 250 * CURRENCY_MINOR_PER_CR
+        want_payout_minor = est_value_minor + tow_fee_minor
+        st_wid = f"wallet_station_{sid}"
+        self.ensure_wallet(st_wid)
+        acct_id = str(principal_id or "acc_captain")
+        payee_wid = self.account_wallet_id(acct_id)
+        self.ensure_wallet(payee_wid, owner_account_id=acct_id)
+        avail_bal = max(0, int(self.wallets[st_wid]["balance_minor"]))
+        pay_minor = min(want_payout_minor, avail_bal)
+        sref = f"tow_wreck_delivery:{self.universe_id}:{wid}:{sid}"
+        paid_minor = 0
+        if pay_minor > 0:
+            ok_p, _ = self._transfer_money(
+                debit_wallet_id=st_wid,
+                credit_wallet_id=payee_wid,
+                amount_minor=pay_minor,
+                settlement_ref=sref,
+                reason=f"tow_wreck_delivery:{wid}",
+                epoch_ns=int(epoch_ns),
+            )
+            if ok_p:
+                paid_minor = pay_minor
+
+        wreck_record.manifest["delivered"] = True
+        wreck_record.manifest["delivered_station_id"] = sid
+        wreck_record.manifest["delivered_ship_id"] = str(ship_id)
+        wreck_record.manifest["delivered_ns"] = int(epoch_ns)
+        wreck_record.lifecycle = "RETIRED"
+        wreck_record.revision += 1
+
+        rcpt_id = f"trcpt_{wid}_{self._next_seq()}"
+        receipt = {
+            "receipt_id": rcpt_id,
+            "settlement_ref": sref,
+            "kind": "HULL_SALVAGE_DELIVERY",
+            "wreck_id": wid,
+            "origin_entity_id": str(wreck_record.manifest.get("origin_entity_id", wid)),
+            "ship_id": str(ship_id),
+            "station_id": sid,
+            "account_id": acct_id,
+            "delivered_kg": round(total_kg, 2),
+            "delivered_items": delivered_items,
+            "payout_minor": int(paid_minor),
+            "payout_cr": round(paid_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "epoch_ns": int(epoch_ns),
+        }
+        self.custody_receipts[sref] = receipt
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(ship_id, True)
+        return {
+            "ok": True,
+            "reason": "wreck_delivered_to_station",
+            "wreck_id": wid,
+            "station_id": sid,
+            "delivered_items": delivered_items,
+            "delivered_kg": round(total_kg, 2),
+            "payout_minor": int(paid_minor),
+            "payout_cr": round(paid_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "receipt": receipt,
+        }
+
+    def record_tow_rescue_receipt(
+        self,
+        *,
+        tug_ship_id: str,
+        rescued_ship_id: str,
+        station_id: str,
+        berth_id: str,
+        principal_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any]:
+        """Record an immutable zero-sum port-authority receipt for towing a disabled friendly ship into berth (PU-29)."""
+        sid = str(station_id or "").strip()
+        acct_id = str(principal_id or "acc_captain")
+        st_wid = f"wallet_station_{sid}"
+        self.ensure_wallet(st_wid)
+        payee_wid = self.account_wallet_id(acct_id)
+        self.ensure_wallet(payee_wid, owner_account_id=acct_id)
+        stipend_minor = min(150 * CURRENCY_MINOR_PER_CR, max(0, int(self.wallets[st_wid]["balance_minor"])))
+        seq = self._next_seq()
+        sref = f"tow_rescue_dock:{self.universe_id}:{rescued_ship_id}:{sid}:{seq}"
+        paid_minor = 0
+        if stipend_minor > 0:
+            ok_p, _ = self._transfer_money(
+                debit_wallet_id=st_wid,
+                credit_wallet_id=payee_wid,
+                amount_minor=stipend_minor,
+                settlement_ref=sref,
+                reason=f"tow_rescue_dock:{rescued_ship_id}",
+                epoch_ns=int(epoch_ns),
+            )
+            if ok_p:
+                paid_minor = stipend_minor
+        rcpt_id = f"rrcpt_{rescued_ship_id}_{seq}"
+        receipt = {
+            "receipt_id": rcpt_id,
+            "settlement_ref": sref,
+            "kind": "TOW_RESCUE_DOCK",
+            "ship_id": str(tug_ship_id),
+            "rescued_ship_id": str(rescued_ship_id),
+            "station_id": sid,
+            "berth_id": str(berth_id),
+            "account_id": acct_id,
+            "payout_minor": int(paid_minor),
+            "payout_cr": round(paid_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "epoch_ns": int(epoch_ns),
+        }
+        self.custody_receipts[sref] = receipt
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(tug_ship_id, True)
+        return receipt
+
     def advance_to(self, target_epoch_ns: int, runtime: Any | None = None) -> list[dict[str, Any]]:
         """Advance all active docked physical transfers & expirations cleanly to `target_epoch_ns`."""
         self._ensure_live_indexes()

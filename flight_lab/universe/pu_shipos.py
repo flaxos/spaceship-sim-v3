@@ -23,10 +23,11 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | pins | c2",
+    "  READ-ONLY: help | status | alerts | targets | pins | c2 | tether",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
     "  HELM: claim [seat] | release [seat] | arm | cut | undock | dock",
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
+    "        tether <attach [tgt]|detach|reel|payout|hold|deliver [station]> | grapple [tgt] | winch <reel|payout|hold> | deliver [station]",
     "  ENG:  breaker hud reset | patch <subsys> | rad <ext|ret> | juice",
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
     "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc|probe> [amount]",
@@ -77,7 +78,7 @@ def _format_pu_status(
     ) or "OFF"
     lines = [
         f"SHIP {ship_id} ({actor.systems.hull_id}) · {dock_s} · FRAME {node.frame_id} · COND {cbt.get('alert_condition', 'GREEN')} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
-        f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'}",
+        f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'} · TETH {str((cbt.get('tether') or {}).get('state', 'FREE'))}",
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
         f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'} (PRIO {cbt.get('dc_priority_deck') or 'AUTO'})",
         f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PRB {cbt.get('probe_ammo', 0)}/{cbt.get('probe_ammo_cap', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()} · IFF {cbt.get('iff_mode', 'COALITION')}",
@@ -209,9 +210,35 @@ def _format_pu_c2(*, ship_id: str, account_id: str, world: Any) -> list[str]:
     return lines
 
 
+def _format_pu_tether(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    bv = build_bridge_view(
+        account_id=account_id,
+        ship_id=ship_id,
+        runtime=world.runtime,
+        auth=world.auth,
+        catalogue=world.catalogue,
+        scheduler=world.scheduler,
+        active_plan=world.autonomy.active_plan_for_ship(ship_id),
+        combat=world.combat,
+        trade=world.trade,
+    ) or {}
+    t = (bv.get("combat") or {}).get("tether") or {}
+    st = str(t.get("state", "FREE"))
+    if st != "ATTACHED":
+        return [
+            f"TOW TETHER: {st} (max {float(t.get('max_tension_n', 12000.0)):.0f} N) — close within grapple range & <= 1.25 m/s, then run `tether attach [target]`."
+        ]
+    deliv = f" · DELIVER READY @ {t['deliver_station_id']}" if t.get("deliver_ready") else (
+        f" · nearest station {t['deliver_station_id']} ({t['deliver_range_m']} m)" if t.get("deliver_station_id") else ""
+    )
+    return [
+        f"TOW TETHER: ATTACHED -> {t.get('target_id')} ({t.get('target_kind')}) · REST {float(t.get('rest_length_m', 0.0)):.1f} m · SPOOL {t.get('spool_mode', 'HOLD')} · TENSION {float(t.get('tension_n', 0.0)):.0f}/{float(t.get('max_tension_n', 12000.0)):.0f} N{deliv}"
+    ]
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
-    if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
+    if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
         return "helm"
     if kind in ("claim", "release"):
         return str(cmd.get("seat", "helm")).lower()
@@ -250,6 +277,8 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "pins"}], None
     if cmd in ("squadron", "allies") or (cmd == "c2" and not args):
         return "read", [{"read_kind": "c2"}], None
+    if cmd == "tether" and not args:
+        return "read", [{"read_kind": "tether"}], None
     if cmd == "say":
         body = text[3:].strip()
         if not body:
@@ -305,6 +334,40 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         if not args:
             return "error", [], "usage: target <ship_or_station_or_wreck_id>"
         return "exec", [{"type": "select_target", "target_id": args[0]}], None
+    if cmd in ("tether", "grapple", "untether", "winch", "deliver"):
+        if cmd == "grapple":
+            tp: dict[str, Any] = {}
+            if args:
+                tp["target_id"] = args[0]
+            return "exec", [{"type": "tether", "action": "attach", "params": tp}], None
+        if cmd == "untether":
+            return "exec", [{"type": "tether", "action": "detach", "params": {}}], None
+        if cmd == "winch":
+            if not args:
+                return "error", [], "usage: winch <reel|payout|hold>"
+            return "exec", [{"type": "tether", "action": "spool", "params": {"mode": args[0].upper()}}], None
+        if cmd == "deliver":
+            dp: dict[str, Any] = {}
+            if args:
+                dp["station_id"] = args[0]
+            return "exec", [{"type": "tether", "action": "deliver", "params": dp}], None
+        sub_t = args[0].lower()
+        rest_t = args[1:]
+        if sub_t == "attach":
+            tp = {"target_id": rest_t[0]} if rest_t else {}
+            return "exec", [{"type": "tether", "action": "attach", "params": tp}], None
+        if sub_t == "detach":
+            return "exec", [{"type": "tether", "action": "detach", "params": {}}], None
+        if sub_t in ("reel", "in", "payout", "out", "hold", "stop"):
+            return "exec", [{"type": "tether", "action": "spool", "params": {"mode": sub_t.upper()}}], None
+        if sub_t == "spool":
+            if not rest_t:
+                return "error", [], "usage: tether spool <reel|payout|hold>"
+            return "exec", [{"type": "tether", "action": "spool", "params": {"mode": rest_t[0].upper()}}], None
+        if sub_t == "deliver":
+            dp = {"station_id": rest_t[0]} if rest_t else {}
+            return "exec", [{"type": "tether", "action": "deliver", "params": dp}], None
+        return "error", [], "usage: tether <attach [tgt]|detach|reel|payout|hold|deliver [station]>"
 
     # Engineering & 6-Deck DC
     if cmd == "breaker":
@@ -582,6 +645,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_pins(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "tether":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_tether(ship_id=ship_id, account_id=principal_id, world=world)}
 
     if mode == "plan_preview":
         if not cmds:

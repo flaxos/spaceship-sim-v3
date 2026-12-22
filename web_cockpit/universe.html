@@ -260,6 +260,41 @@
       color: #9ab6d1;
       letter-spacing: 0.04em;
     }
+    progress.pu-tether-progress {
+      appearance: none;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: 10px;
+      border: 0 solid;
+      border-radius: 999px;
+      overflow: clip;
+      background-color: rgba(12, 22, 38, 0.92);
+      color: #62f5a8;
+    }
+    progress.pu-tether-progress::-webkit-progress-bar {
+      background-color: rgba(12, 22, 38, 0.92);
+    }
+    progress.pu-tether-progress::-webkit-progress-value {
+      background-color: #62f5a8;
+    }
+    progress.pu-tether-progress::-moz-progress-bar {
+      background-color: #62f5a8;
+    }
+    progress.pu-tether-progress.warn::-webkit-progress-value {
+      background-color: #ffb84d;
+    }
+    progress.pu-tether-progress.warn::-moz-progress-bar {
+      background-color: #ffb84d;
+    }
+    progress.pu-tether-progress.crit::-webkit-progress-value {
+      background-color: #fd826b;
+    }
+    progress.pu-tether-progress.crit::-moz-progress-bar {
+      background-color: #fd826b;
+    }
     .pu-seats-grid {
       display: flex;
       flex-wrap: wrap;
@@ -773,6 +808,33 @@
                     <label for="puResupplyAmountInput" style="font-size:11px;color:#8de4dd;">QTY:</label>
                     <input id="puResupplyAmountInput" class="pu-input mono" style="width:76px;" type="number" min="1" step="any" value="100">
                     <button id="puResupplySubmitBtn" class="btn green" type="submit">TRANSFER</button>
+                  </form>
+                </div>
+              </details>
+              <details id="puTetherDetails" class="expanse-details" style="margin-top:8px;">
+                <summary>Physical Tow Tether, Winch &amp; Grapple-to-Berth Rescue</summary>
+                <div class="details-body">
+                  <div id="puTetherReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">TETHER FREE · Match speed (&lt;=1.25 m/s) near a wreck or friendly ship to grapple.</div>
+                  <label for="puTetherTensionBar" class="mono" style="font-size:11px;color:#8de4dd;display:block;margin-bottom:3px;">CABLE TENSION</label>
+                  <progress id="puTetherTensionBar" class="pu-tether-progress" max="100" value="0"></progress>
+                  <form id="puTetherForm" aria-labelledby="puTetherLegend" style="margin-top:8px;max-width:100%;">
+                    <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                      <legend id="puTetherLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Tow Target &amp; Winch Spool</legend>
+                      <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                        <label for="puTetherTargetSelect" style="font-size:11px;color:#8de4dd;">TARGET:</label>
+                        <select id="puTetherTargetSelect" name="target_id" class="pu-input mono" style="min-width:0;flex:1 1 128px;max-width:100%;">
+                          <option value="">(no towable wreck or ship nearby)</option>
+                        </select>
+                      </div>
+                      <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                        <button id="puTetherAttachBtn" class="btn teal" type="submit">ATTACH TETHER</button>
+                        <button id="puTetherDetachBtn" class="btn danger" type="button" disabled>DETACH</button>
+                        <button id="puTetherReelBtn" class="btn amber" type="button" data-tether-spool="REEL" disabled>REEL</button>
+                        <button id="puTetherHoldBtn" class="btn" type="button" data-tether-spool="HOLD" disabled>HOLD</button>
+                        <button id="puTetherPayoutBtn" class="btn teal" type="button" data-tether-spool="PAYOUT" disabled>PAYOUT</button>
+                        <button id="puTetherDeliverBtn" class="btn green" type="button" disabled>DELIVER TO BERTH</button>
+                      </div>
+                    </fieldset>
                   </form>
                 </div>
               </details>

@@ -586,6 +586,11 @@
       "post": {
         "summary": "Cancel an active Squadron C2 fleet order issued by this ship (command seat RBAC; PU-28)"
       }
+    },
+    "/api/v2/ships/{ship_id}/tether": {
+      "post": {
+        "summary": "Operate authoritative PU physical damped tow tether (attach, detach, spool REEL/PAYOUT/HOLD, deliver towed wreck for zero-sum hull salvage custody payout or emergency-dock towed friendly ship into open station berth; helm seat RBAC; PU-29)"
+      }
     }
   }
 }

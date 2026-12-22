@@ -28,6 +28,7 @@ from ..motion import (
 )
 from ..pdc import VALID_PDC_MODES, _pdc_hit_roll, _rotate_toward
 from ..policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
+from ..scale_registry import hull_geometry, resolve_contact_bounding_radius_m, tether_attach_range_m
 from ..subsystems import SUBSYSTEM_KEYS
 from .astrodynamics import multi_body_accel_bci
 from .clock import NS_PER_SECOND
@@ -113,6 +114,16 @@ MAX_PU_C2_ORDERS = 48
 C2_LIGHT_SPEED_MPS = 299_792_458.0
 C2_RELAY_SPEED_MPS = 2_500.0
 C2_MAX_WAYPOINT_RANGE_M = 150_000.0
+PU_TETHER_MAX_SPEED_MPS = 1.25
+PU_TETHER_DEFAULT_MAX_TENSION_N = 12_000.0
+PU_TETHER_TUG_MAX_TENSION_N = 36_000.0
+PU_TETHER_K_SPRING = 450.0
+PU_TETHER_C_DAMP = 650.0
+PU_TETHER_MIN_REST_M = 18.0
+PU_TETHER_SPOOL_RATE_MPS = 2.0
+PU_TETHER_TUG_SPOOL_RATE_MPS = 3.5
+PU_TETHER_DELIVER_RANGE_M = 350.0
+PU_TETHER_DELIVER_SPEED_MPS = 3.0
 
 
 def _segment_occluded_by_sphere(
@@ -219,6 +230,7 @@ class PersistentCombatEngine:
         self.cic_pins: dict[str, list[dict[str, Any]]] = {}
         self.c2_seq: int = 0
         self.c2_orders: list[dict[str, Any]] = []
+        self.tethers: dict[str, dict[str, Any]] = {}
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -242,6 +254,18 @@ class PersistentCombatEngine:
             if o.get("status") in ("QUEUED", "ACCEPTED") and o.get("target_ship")
         }
 
+    def tether_active_ship_ids(self) -> set[str]:
+        """Return both towing and towed ship IDs for active physical tow tethers (O(1) empty when idle)."""
+        if not self.tethers:
+            return set()
+        out: set[str] = set()
+        for sid, td in self.tethers.items():
+            if td.get("state") == "ATTACHED":
+                out.add(str(sid))
+                if td.get("target_kind") == "ship" and td.get("target_id"):
+                    out.add(str(td["target_id"]))
+        return out
+
     def has_active_combat_work(self, now_ns: int) -> bool:
         """O(1) guard keeping peaceful 1,100-ship ticks fast."""
         if (
@@ -253,6 +277,8 @@ class PersistentCombatEngine:
             or self.active_dc_ships
             or self.watch_officer_ships
         ):
+            return True
+        if self.tethers and any(t.get("state") == "ATTACHED" for t in self.tethers.values()):
             return True
         if self.c2_orders and any(o.get("status") in ("QUEUED", "ACCEPTED") for o in self.c2_orders):
             return True
@@ -394,7 +420,7 @@ class PersistentCombatEngine:
             det, _ = self.is_sensor_detected_by(observer_id, target_id, now_ns)
             return det
         rec = self.runtime.registry.get(target_id)
-        if rec is not None and rec.kind == "WRECK":
+        if rec is not None and rec.kind == "WRECK" and not rec.manifest.get("delivered") and rec.lifecycle != "RETIRED":
             w_body = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
             if w_body != n_obs.primary_body_id:
                 return False
@@ -1903,9 +1929,9 @@ class PersistentCombatEngine:
             if visible:
                 return n_tgt.position_m, n_tgt.velocity_mps, "ship"
             return None
-        # 3. Wrecks within WRECK_VISIBLE_RANGE_M on same primary body (unoccluded)
+        # 3. Wrecks within WRECK_VISIBLE_RANGE_M on same primary body (unoccluded, undelivered)
         wrec = self.runtime.registry.get(tid)
-        if wrec is not None and wrec.kind == "WRECK":
+        if wrec is not None and wrec.kind == "WRECK" and not wrec.manifest.get("delivered") and wrec.lifecycle != "RETIRED":
             w_body = str(wrec.manifest.get("primary_body_id") or wrec.frame_id.replace("BCI:", ""))
             if w_body == n_obs.primary_body_id:
                 wp = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
@@ -2656,6 +2682,545 @@ class PersistentCombatEngine:
             "datalink_allies": allies,
         }
 
+    def _station_delivery_metrics(
+        self,
+        body_id: str,
+        tgt_pos: tuple[float, float, float],
+        tgt_vel: tuple[float, float, float],
+        now_ns: int,
+        *,
+        preferred_station_id: str | None = None,
+    ) -> tuple[str | None, float, float]:
+        """Return `(station_id, min_collar_dist_m, collar_rel_speed_mps)` for the closest public station on `body_id`."""
+        best_sid: str | None = None
+        best_d = math.inf
+        best_v = math.inf
+        cand_ids = (
+            [str(preferred_station_id)]
+            if (preferred_station_id and str(preferred_station_id) in self.catalogue.stations)
+            else sorted(self.catalogue.stations.keys())
+        )
+        for st_id in cand_ids:
+            st = self.catalogue.stations[st_id]
+            if not st.public_visible or st.parent_body_id != body_id:
+                continue
+            sv = self.catalogue.station_state_bci(st_id, now_ns)
+            d_center = norm(sub(tgt_pos, sv.position_m))
+            v_center = norm(sub(tgt_vel, sv.velocity_mps))
+            d_best_st = d_center
+            v_best_st = v_center
+            for p in (st.ports if st.ports else ()):
+                ps = self.catalogue.port_state_bci(st_id, p.berth_id, now_ns)
+                dp = norm(sub(tgt_pos, ps.position_m))
+                if dp < d_best_st:
+                    d_best_st = dp
+                vp = norm(sub(tgt_vel, ps.velocity_mps))
+                if vp < v_best_st:
+                    v_best_st = vp
+            if d_best_st < best_d:
+                best_d = d_best_st
+                best_v = v_best_st
+                best_sid = st_id
+        return best_sid, best_d, best_v
+
+    def get_tether_snapshot_for_ship(self, ship_id: str, now_ns: int) -> dict[str, Any]:
+        """Pure read-only projection of `ship_id`'s physical tow tether & berth delivery status (PU-29)."""
+        rec = self.runtime.registry.get(ship_id)
+        hull_id = str(rec.actor.systems.hull_id) if (rec is not None and isinstance(rec.actor, ShipActor)) else "lab_courier"
+        is_tug = (hull_id == "heavy_tug") or (rec is not None and isinstance(rec.actor, ShipActor) and str(getattr(rec.actor.systems, "role_class", "")) == "tug")
+        def_max = PU_TETHER_TUG_MAX_TENSION_N if is_tug else PU_TETHER_DEFAULT_MAX_TENSION_N
+        td = self.tethers.get(str(ship_id))
+        if not td:
+            return {
+                "state": "FREE",
+                "target_id": None,
+                "target_kind": None,
+                "rest_length_m": 0.0,
+                "min_rest_m": PU_TETHER_MIN_REST_M,
+                "max_rest_m": 160.0,
+                "spool_mode": "HOLD",
+                "tension_n": 0.0,
+                "max_tension_n": def_max,
+                "peak_tension_n": 0.0,
+                "deliver_ready": False,
+                "deliver_station_id": None,
+                "deliver_range_m": None,
+            }
+        state = str(td.get("state", "FREE"))
+        tid = td.get("target_id")
+        tkind = td.get("target_kind")
+        deliver_ready = False
+        deliver_sid: str | None = None
+        deliver_rng: float | None = None
+        if state == "ATTACHED" and tid:
+            node = self.scheduler.nodes.get(ship_id)
+            if node is not None:
+                tgt_pos: tuple[float, float, float] | None = None
+                tgt_vel: tuple[float, float, float] = ZERO
+                if tkind == "ship" and str(tid) in self.scheduler.nodes:
+                    tn = self.scheduler.nodes[str(tid)]
+                    tgt_pos, tgt_vel = tn.position_m, tn.velocity_mps
+                elif tkind == "wreck":
+                    wr = self.runtime.registry.get(str(tid))
+                    if wr is not None and wr.kind == "WRECK" and not wr.manifest.get("delivered"):
+                        tgt_pos = tuple(float(c) for c in wr.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                        tgt_vel = tuple(float(c) for c in wr.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                if tgt_pos is not None:
+                    dsid, dd, dv = self._station_delivery_metrics(node.primary_body_id, tgt_pos, tgt_vel, now_ns)
+                    if dsid is not None and math.isfinite(dd):
+                        deliver_sid = dsid
+                        deliver_rng = round(dd, 1)
+                        deliver_ready = (dd <= PU_TETHER_DELIVER_RANGE_M and dv <= PU_TETHER_DELIVER_SPEED_MPS)
+        return {
+            "state": state,
+            "target_id": tid,
+            "target_kind": tkind,
+            "rest_length_m": round(float(td.get("rest_length_m", 0.0)), 2),
+            "min_rest_m": round(float(td.get("min_rest_m", PU_TETHER_MIN_REST_M)), 2),
+            "max_rest_m": round(float(td.get("max_rest_m", 160.0)), 2),
+            "spool_mode": str(td.get("spool_mode", "HOLD")),
+            "tension_n": round(float(td.get("tension_n", 0.0)), 1),
+            "max_tension_n": round(float(td.get("max_tension_n", def_max)), 1),
+            "peak_tension_n": round(float(td.get("peak_tension_n", 0.0)), 1),
+            "deliver_ready": bool(deliver_ready),
+            "deliver_station_id": deliver_sid,
+            "deliver_range_m": deliver_rng,
+        }
+
+    def handle_tether_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+        auth: Any | None = None,
+        trade: Any | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative PU physical tow tether (`attach`, `detach`, `spool`, `deliver`) (PU-29, ADR-117)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        helm_owner = actor.pilot.seats.get("helm")
+        if helm_owner is not None and helm_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        act = str(action or "").strip().lower()
+        if act in ("reel", "in", "payout", "out", "hold", "stop"):
+            params = dict(params or {})
+            params["mode"] = act
+            act = "spool"
+
+        if act == "detach":
+            td = self.tethers.get(str(ship_id))
+            if not td or td.get("state") != "ATTACHED":
+                return {"ok": False, "reason": "tether_not_attached"}
+            old_tid = td.get("target_id")
+            self.tethers.pop(str(ship_id), None)
+            self._emit_fx(ship_id, "tether_detached", now_ns)
+            ev = self.runtime._record_event(
+                kind="pu_tether_detached",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target_id": old_tid, "session": session},
+            )
+            return {"ok": True, "reason": "tether_detached", "target_id": old_tid, "tether": self.get_tether_snapshot_for_ship(ship_id, now_ns), "event_seq": ev["event_seq"]}
+
+        if act == "spool":
+            td = self.tethers.get(str(ship_id))
+            if not td or td.get("state") != "ATTACHED":
+                return {"ok": False, "reason": "tether_not_attached"}
+            alias = {"REEL": "REEL", "IN": "REEL", "PAYOUT": "PAYOUT", "OUT": "PAYOUT", "HOLD": "HOLD", "STOP": "HOLD"}
+            resolved = alias.get(str(params.get("mode") or "").strip().upper())
+            if resolved is None:
+                return {"ok": False, "reason": "invalid_spool_mode"}
+            td["spool_mode"] = resolved
+            self._emit_fx(ship_id, f"tether_spool_{resolved.lower()}", now_ns)
+            ev = self.runtime._record_event(
+                kind="pu_tether_spool",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"target_id": td.get("target_id"), "spool_mode": resolved, "session": session},
+            )
+            return {"ok": True, "reason": f"tether_spool_{resolved.lower()}", "spool_mode": resolved, "tether": self.get_tether_snapshot_for_ship(ship_id, now_ns), "event_seq": ev["event_seq"]}
+
+        if act == "deliver":
+            td = self.tethers.get(str(ship_id))
+            if not td or td.get("state") != "ATTACHED" or not td.get("target_id"):
+                return {"ok": False, "reason": "tether_not_attached"}
+            tid = str(td["target_id"])
+            tkind = str(td.get("target_kind", "wreck"))
+            pref_sid = str(params.get("station_id") or "").strip() or None
+            if pref_sid is not None and pref_sid not in self.catalogue.stations:
+                return {"ok": False, "reason": "unknown_station"}
+            if tkind == "wreck":
+                wrec = self.runtime.registry.get(tid)
+                if wrec is None or wrec.kind != "WRECK" or wrec.manifest.get("delivered") or wrec.lifecycle == "RETIRED":
+                    self.tethers.pop(str(ship_id), None)
+                    return {"ok": False, "reason": "wreck_unavailable"}
+                t_pos = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                t_vel = tuple(float(c) for c in wrec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+            else:
+                tnode = self.scheduler.nodes.get(tid)
+                if tnode is None or tnode.fidelity in ("DESTROYED", "DOCKED") or tnode.primary_body_id != node.primary_body_id:
+                    self.tethers.pop(str(ship_id), None)
+                    return {"ok": False, "reason": "target_unavailable"}
+                t_pos, t_vel = tnode.position_m, tnode.velocity_mps
+
+            dsid, dist_m, rel_v = self._station_delivery_metrics(node.primary_body_id, t_pos, t_vel, now_ns, preferred_station_id=pref_sid)
+            if dsid is None or not math.isfinite(dist_m):
+                return {"ok": False, "reason": "no_station_on_body"}
+            if dist_m > PU_TETHER_DELIVER_RANGE_M:
+                return {"ok": False, "reason": "outside_delivery_corridor", "station_id": dsid, "distance_m": round(dist_m, 1), "max_range_m": PU_TETHER_DELIVER_RANGE_M}
+            if rel_v > PU_TETHER_DELIVER_SPEED_MPS:
+                return {"ok": False, "reason": "delivery_speed_too_high", "station_id": dsid, "rel_speed_mps": round(rel_v, 2), "max_speed_mps": PU_TETHER_DELIVER_SPEED_MPS}
+
+            if tkind == "wreck":
+                if trade is None or not hasattr(trade, "deliver_towed_wreck_to_station"):
+                    return {"ok": False, "reason": "trade_unavailable"}
+                dres = trade.deliver_towed_wreck_to_station(
+                    ship_id=ship_id,
+                    wreck_record=self.runtime.registry.get(tid),
+                    station_id=dsid,
+                    principal_id=principal_id,
+                    epoch_ns=now_ns,
+                )
+                if not dres.get("ok"):
+                    return dres
+                self.tethers.pop(str(ship_id), None)
+                self._emit_fx(ship_id, "cargo_received", now_ns)
+                ev = self.runtime._record_event(
+                    kind="pu_tether_wreck_delivered",
+                    priority=15,
+                    entity_id=ship_id,
+                    principal_id=principal_id,
+                    payload={"wreck_id": tid, "station_id": dsid, "payout_cr": dres.get("payout_cr", 0.0), "delivered_kg": dres.get("delivered_kg", 0.0)},
+                )
+                return {**dres, "tether": self.get_tether_snapshot_for_ship(ship_id, now_ns), "event_seq": ev["event_seq"]}
+
+            # Case 2: Towed friendly ship emergency rescue dock into an open berth!
+            st_spec = self.catalogue.stations[dsid]
+            occupied_berths = {
+                str(n.docked_berth_id)
+                for n in self.scheduler.nodes.values()
+                if n.docked_station_id == dsid and n.docked_berth_id and n.fidelity == "DOCKED"
+            }
+            open_berth: str | None = None
+            for p in st_spec.ports:
+                if p.berth_id in occupied_berths:
+                    continue
+                if self.scheduler.berth_reserved_by_fn is not None:
+                    res_h = self.scheduler.berth_reserved_by_fn(dsid, p.berth_id, tid, int(now_ns))
+                    if res_h is not None and res_h != tid:
+                        continue
+                open_berth = p.berth_id
+                break
+            if open_berth is None:
+                return {"ok": False, "reason": "no_open_berth", "station_id": dsid}
+            # Harbor collar transfer into the open berth prior to hard-latching via scheduler.dock_ship
+            tnode_d = self.scheduler.nodes.get(tid)
+            if tnode_d is None:
+                return {"ok": False, "reason": "target_unavailable"}
+            ps_open = self.catalogue.port_state_bci(dsid, open_berth, now_ns)
+            tnode_d.position_m = ps_open.position_m
+            tnode_d.velocity_mps = ps_open.velocity_mps
+            tnode_d.q_wxyz = ps_open.q_wxyz
+            tnode_d.omega_rad_s = ZERO
+            dock_res = self.scheduler.dock_ship(tid, dsid, open_berth, now_ns)
+            if not dock_res.get("ok"):
+                return dock_res
+            trec = self.runtime.registry.get(tid)
+            if trec is not None and isinstance(trec.actor, ShipActor):
+                trec.actor.pilot.latch(int(self.runtime.clock.tick_index), "tow_rescue_docked")
+                trec.actor.assist.abort("tow_rescue_docked")
+                trec.revision += 1
+            self.tethers.pop(str(ship_id), None)
+            rcpt = None
+            if trade is not None and hasattr(trade, "record_tow_rescue_receipt"):
+                rcpt = trade.record_tow_rescue_receipt(
+                    tug_ship_id=ship_id,
+                    rescued_ship_id=tid,
+                    station_id=dsid,
+                    berth_id=open_berth,
+                    principal_id=principal_id,
+                    epoch_ns=now_ns,
+                )
+            self._emit_fx(ship_id, "docked_latched", now_ns)
+            ev = self.runtime._record_event(
+                kind="pu_tether_ship_rescued",
+                priority=15,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"rescued_ship_id": tid, "station_id": dsid, "berth_id": open_berth, "receipt_id": rcpt.get("receipt_id") if rcpt else None},
+            )
+            return {
+                "ok": True,
+                "reason": "towed_ship_rescued_docked",
+                "rescued_ship_id": tid,
+                "station_id": dsid,
+                "berth_id": open_berth,
+                "receipt": rcpt,
+                "tether": self.get_tether_snapshot_for_ship(ship_id, now_ns),
+                "event_seq": ev["event_seq"],
+            }
+
+        if act != "attach":
+            return {"ok": False, "reason": f"invalid_tether_action:{act}"}
+
+        if node.docked_station_id is not None or node.fidelity == "DOCKED":
+            return {"ok": False, "reason": "ship_is_docked"}
+        existing = self.tethers.get(str(ship_id))
+        if existing and existing.get("state") == "ATTACHED":
+            return {"ok": False, "reason": "already_attached", "target_id": existing.get("target_id")}
+
+        own_hull = str(actor.systems.hull_id)
+        is_tug = (own_hull == "heavy_tug") or (str(getattr(actor.systems, "role_class", "")) == "tug")
+        raw_tid = str(params.get("target_id") or "").strip() or None
+        if not raw_tid:
+            sel = node.selected_target_id
+            if sel and (str(sel) in self.scheduler.nodes or (self.runtime.registry.get(str(sel)) is not None and self.runtime.registry.get(str(sel)).kind == "WRECK")):
+                raw_tid = str(sel)
+        if not raw_tid:
+            # Pick closest eligible undelivered wreck or authorized friendly undocked ship on same body
+            best_d = math.inf
+            for r_c in self.runtime.registry._records.values():
+                if r_c.kind == "WRECK" and not r_c.manifest.get("delivered") and r_c.lifecycle != "RETIRED":
+                    wb = str(r_c.manifest.get("primary_body_id") or r_c.frame_id.replace("BCI:", ""))
+                    if wb == node.primary_body_id:
+                        wp = tuple(float(c) for c in r_c.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                        d_c = norm(sub(wp, node.position_m))
+                        if d_c < best_d:
+                            best_d = d_c
+                            raw_tid = str(r_c.entity_id)
+            for sid_c, nc in self.scheduler.nodes.items():
+                if sid_c == ship_id or nc.fidelity in ("DESTROYED", "DOCKED") or nc.primary_body_id != node.primary_body_id:
+                    continue
+                if self.is_hostile_pair(ship_id, sid_c):
+                    continue
+                if auth is not None and not auth.can_view_ship(principal_id, sid_c):
+                    continue
+                d_c = norm(sub(nc.position_m, node.position_m))
+                if d_c < best_d:
+                    best_d = d_c
+                    raw_tid = str(sid_c)
+        if not raw_tid:
+            return {"ok": False, "reason": "missing_target"}
+        if raw_tid == ship_id:
+            return {"ok": False, "reason": "cannot_tether_self"}
+
+        # Ensure target is not already towed by another ship
+        for other_tug, ot in self.tethers.items():
+            if ot.get("state") == "ATTACHED" and ot.get("target_id") == raw_tid:
+                return {"ok": False, "reason": "target_already_tethered", "towed_by": other_tug}
+
+        body = self.catalogue.bodies.get(node.primary_body_id)
+        tgt_kind = ""
+        tgt_pos: tuple[float, float, float]
+        tgt_vel: tuple[float, float, float]
+        tgt_contact: dict[str, Any]
+        if raw_tid in self.scheduler.nodes:
+            tn = self.scheduler.nodes[raw_tid]
+            tr = self.runtime.registry.get(raw_tid)
+            if tn.fidelity == "DESTROYED" or tr is None or not isinstance(tr.actor, ShipActor):
+                return {"ok": False, "reason": "target_unavailable"}
+            if tn.docked_station_id is not None or tn.fidelity == "DOCKED":
+                return {"ok": False, "reason": "target_is_docked"}
+            if tn.primary_body_id != node.primary_body_id:
+                return {"ok": False, "reason": "different_primary_body"}
+            if self.is_hostile_pair(ship_id, raw_tid):
+                return {"ok": False, "reason": "hostile_target_refused"}
+            if auth is not None and not auth.can_view_ship(principal_id, raw_tid):
+                return {"ok": False, "reason": "target_not_visible"}
+            tgt_kind = "ship"
+            tgt_pos, tgt_vel = tn.position_m, tn.velocity_mps
+            tgt_contact = {"id": raw_tid, "kind": "ship", "hull_id": str(tr.actor.systems.hull_id)}
+        else:
+            wr = self.runtime.registry.get(raw_tid)
+            if wr is None or wr.kind != "WRECK" or wr.manifest.get("delivered") or wr.lifecycle == "RETIRED":
+                return {"ok": False, "reason": "unknown_target"}
+            wb = str(wr.manifest.get("primary_body_id") or wr.frame_id.replace("BCI:", ""))
+            if wb != node.primary_body_id:
+                return {"ok": False, "reason": "different_primary_body"}
+            tgt_kind = "wreck"
+            tgt_pos = tuple(float(c) for c in wr.manifest.get("position_m", [0.0, 0.0, 0.0]))
+            tgt_vel = tuple(float(c) for c in wr.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+            tgt_contact = {"id": raw_tid, "kind": "salvage", "hull_id": str(wr.manifest.get("hull_id", "wreck_hulk"))}
+
+        if body is not None and _segment_occluded_by_sphere(node.position_m, tgt_pos, ZERO, float(body.radius_m) * 1.005):
+            return {"ok": False, "reason": "target_occluded"}
+
+        max_range_m = tether_attach_range_m(own_hull, raw_tid, tgt_contact, base_range_m=140.0 if is_tug else 85.0)
+        dist_m = norm(sub(tgt_pos, node.position_m))
+        rel_spd = norm(sub(tgt_vel, node.velocity_mps))
+        if dist_m > max_range_m:
+            return {"ok": False, "reason": "out_of_tether_range", "distance_m": round(dist_m, 1), "max_range_m": max_range_m}
+        if rel_spd > PU_TETHER_MAX_SPEED_MPS:
+            return {"ok": False, "reason": "relative_speed_too_high", "rel_speed_mps": round(rel_spd, 3), "max_speed_mps": PU_TETHER_MAX_SPEED_MPS}
+
+        own_r = float(hull_geometry(own_hull).get("bounding_radius_m", 17.5))
+        tgt_r = resolve_contact_bounding_radius_m(raw_tid, tgt_contact)
+        min_rest = round(max(PU_TETHER_MIN_REST_M, own_r + tgt_r + 6.0), 1)
+        max_rest = round(max(max_range_m + 60.0, dist_m + 40.0), 1)
+        rest_len = round(max(min_rest, dist_m), 2)
+        max_tens = PU_TETHER_TUG_MAX_TENSION_N if is_tug else PU_TETHER_DEFAULT_MAX_TENSION_N
+        spool_r = PU_TETHER_TUG_SPOOL_RATE_MPS if is_tug else PU_TETHER_SPOOL_RATE_MPS
+
+        self.tethers[str(ship_id)] = {
+            "state": "ATTACHED",
+            "target_id": raw_tid,
+            "target_kind": tgt_kind,
+            "primary_body_id": str(node.primary_body_id),
+            "rest_length_m": rest_len,
+            "min_rest_m": min_rest,
+            "max_rest_m": max_rest,
+            "spool_mode": "HOLD",
+            "spool_rate_mps": spool_r,
+            "tension_n": 0.0,
+            "max_tension_n": max_tens,
+            "peak_tension_n": 0.0,
+            "attached_ns": int(now_ns),
+        }
+        self._emit_fx(ship_id, "tether_attached", now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_tether_attached",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"target_id": raw_tid, "target_kind": tgt_kind, "rest_length_m": rest_len, "max_tension_n": max_tens, "session": session},
+        )
+        return {
+            "ok": True,
+            "reason": "tether_attached",
+            "target_id": raw_tid,
+            "target_kind": tgt_kind,
+            "tether": self.get_tether_snapshot_for_ship(ship_id, now_ns),
+            "event_seq": ev["event_seq"],
+        }
+
+    def _step_tethers(self, dt_s: float, now_ns: int) -> None:
+        """Advance physical damped spring-damper tow tethers with exact Newton's 3rd law momentum conservation."""
+        if not self.tethers or dt_s <= 0.0:
+            return
+        for sid, td in list(self.tethers.items()):
+            if td.get("state") != "ATTACHED":
+                continue
+            tug_n = self.scheduler.nodes.get(sid)
+            tug_r = self.runtime.registry.get(sid)
+            if tug_n is None or tug_r is None or not isinstance(tug_r.actor, ShipActor) or tug_n.fidelity in ("DESTROYED", "DOCKED"):
+                self.tethers.pop(sid, None)
+                continue
+            tid = str(td.get("target_id") or "")
+            tkind = str(td.get("target_kind") or "wreck")
+            tgt_n: HybridShipNode | None = None
+            tgt_r: Any = None
+            if tkind == "ship":
+                tgt_n = self.scheduler.nodes.get(tid)
+                tgt_r = self.runtime.registry.get(tid)
+                if tgt_n is None or tgt_r is None or not isinstance(tgt_r.actor, ShipActor) or tgt_n.fidelity in ("DESTROYED", "DOCKED") or tgt_n.primary_body_id != tug_n.primary_body_id:
+                    self.tethers.pop(sid, None)
+                    continue
+            else:
+                tgt_r = self.runtime.registry.get(tid)
+                if tgt_r is None or tgt_r.kind != "WRECK" or tgt_r.manifest.get("delivered") or tgt_r.lifecycle == "RETIRED":
+                    self.tethers.pop(sid, None)
+                    continue
+                w_body = str(tgt_r.manifest.get("primary_body_id") or tgt_r.frame_id.replace("BCI:", ""))
+                if w_body != tug_n.primary_body_id:
+                    self.tethers.pop(sid, None)
+                    continue
+
+            tug_mass = max(100.0, float(tug_n.engineering.total_mass_kg))
+            if tkind == "ship" and tgt_n is not None:
+                tgt_mass = max(100.0, float(tgt_n.engineering.total_mass_kg))
+            else:
+                dm = float(tgt_r.manifest.get("dry_mass_kg", 0.0))
+                if dm <= 0.0:
+                    dm = max(900.0, float(tgt_r.manifest.get("salvage_alloy_kg", 0.0)) * 8.0)
+                tgt_mass = max(250.0, dm)
+
+            rem = float(dt_s)
+            min_rest = float(td.get("min_rest_m", PU_TETHER_MIN_REST_M))
+            max_rest = float(td.get("max_rest_m", 180.0))
+            spool_rate = float(td.get("spool_rate_mps", PU_TETHER_SPOOL_RATE_MPS))
+            max_tens = float(td.get("max_tension_n", PU_TETHER_DEFAULT_MAX_TENSION_N))
+
+            while rem > 1e-6 and td.get("state") == "ATTACHED":
+                h = min(rem, 0.05)
+                rem -= h
+                sm = str(td.get("spool_mode", "HOLD"))
+                if sm == "REEL":
+                    td["rest_length_m"] = max(min_rest, float(td["rest_length_m"]) - spool_rate * h)
+                    if float(td["rest_length_m"]) <= min_rest + 1e-6:
+                        td["spool_mode"] = "HOLD"
+                elif sm == "PAYOUT":
+                    td["rest_length_m"] = min(max_rest, float(td["rest_length_m"]) + spool_rate * h)
+                    if float(td["rest_length_m"]) >= max_rest - 1e-6:
+                        td["spool_mode"] = "HOLD"
+
+                tug_pos = tug_n.position_m
+                tug_vel = tug_n.velocity_mps
+                if tkind == "ship" and tgt_n is not None:
+                    tgt_pos = tgt_n.position_m
+                    tgt_vel = tgt_n.velocity_mps
+                else:
+                    tgt_pos = tuple(float(c) for c in tgt_r.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                    tgt_vel = tuple(float(c) for c in tgt_r.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+
+                r_vec = sub(tgt_pos, tug_pos)
+                dist_m = norm(r_vec)
+                rest_m = float(td["rest_length_m"])
+                if dist_m <= rest_m or dist_m < 1e-6:
+                    td["tension_n"] = 0.0
+                    continue
+
+                r_hat = normalize(r_vec)
+                sep_rate = dot(sub(tgt_vel, tug_vel), r_hat)
+                tension = PU_TETHER_K_SPRING * (dist_m - rest_m) + max(0.0, PU_TETHER_C_DAMP * sep_rate)
+                td["peak_tension_n"] = max(float(td.get("peak_tension_n", 0.0)), tension)
+                if tension > max_tens:
+                    td["state"] = "SNAPPED"
+                    td["target_id"] = None
+                    td["spool_mode"] = "HOLD"
+                    td["tension_n"] = tension
+                    self._emit_fx(sid, "tether_snapped", now_ns)
+                    self.runtime._record_event(
+                        kind="pu_tether_snapped",
+                        priority=15,
+                        entity_id=sid,
+                        payload={"target_id": tid, "tension_n": round(tension, 1), "max_tension_n": max_tens},
+                    )
+                    break
+
+                td["tension_n"] = tension
+                # Exact equal-and-opposite impulse J = T * h -> exact two-body momentum conservation!
+                imp_j = tension * h
+                dv_tug = scale(r_hat, imp_j / tug_mass)
+                dv_tgt = scale(r_hat, -imp_j / tgt_mass)
+                tug_n.velocity_mps = add(tug_vel, dv_tug)
+                tug_n.position_m = add(tug_pos, scale(dv_tug, 0.5 * h))
+                tug_r.actor.motion.velocity = tug_n.velocity_mps
+                tug_r.actor.motion.position = tug_n.position_m
+                if tkind == "ship" and tgt_n is not None and tgt_r is not None:
+                    tgt_n.velocity_mps = add(tgt_vel, dv_tgt)
+                    tgt_n.position_m = add(tgt_pos, scale(dv_tgt, 0.5 * h))
+                    tgt_r.actor.motion.velocity = tgt_n.velocity_mps
+                    tgt_r.actor.motion.position = tgt_n.position_m
+                else:
+                    new_w_vel = add(tgt_vel, dv_tgt)
+                    new_w_pos = add(tgt_pos, scale(dv_tgt, 0.5 * h))
+                    tgt_r.manifest["velocity_mps"] = [float(c) for c in new_w_vel]
+                    tgt_r.manifest["position_m"] = [float(c) for c in new_w_pos]
+                    tgt_r.manifest["epoch_ns"] = int(now_ns)
+                    tgt_r.epoch_ns = int(now_ns)
+
     def _step_cic_pins(self, dt_s: float, now_ns: int) -> None:
         """Coast free-space orbital CIC pins along local gravity so tactical marks co-orbit with the fleet."""
         if not self.cic_pins:
@@ -3321,7 +3886,7 @@ class PersistentCombatEngine:
         if dt_s <= 0.0:
             return
         for rec in self.runtime.registry._records.values():
-            if rec.kind != "WRECK":
+            if rec.kind != "WRECK" or rec.manifest.get("delivered") or rec.lifecycle == "RETIRED":
                 continue
             body_id = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
             if body_id not in self.catalogue.bodies:
@@ -3583,6 +4148,8 @@ class PersistentCombatEngine:
             self._step_probes(dt_s, now_ns)
         if self.c2_orders:
             self._step_c2_orders(dt_s, now_ns)
+        if self.tethers:
+            self._step_tethers(dt_s, now_ns)
         self._step_pdcs(dt_s, now_ns)
 
         # 1. Step Countermeasures
@@ -3791,6 +4358,7 @@ class PersistentCombatEngine:
             "cic_pins": {str(sid_p): deepcopy(plist[-MAX_PU_CIC_PINS_PER_SHIP:]) for sid_p, plist in self.cic_pins.items() if plist},
             "c2_seq": int(self.c2_seq),
             "c2_orders": deepcopy(self.c2_orders[-MAX_PU_C2_ORDERS:]),
+            "tethers": {str(sid_t): deepcopy(td) for sid_t, td in self.tethers.items() if td.get("state") in ("ATTACHED", "SNAPPED")},
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -3879,3 +4447,9 @@ class PersistentCombatEngine:
         self.c2_seq = int(saved.get("c2_seq", 0))
         raw_c2 = saved.get("c2_orders") or ()
         self.c2_orders = [dict(o) for o in raw_c2 if isinstance(o, dict)][-MAX_PU_C2_ORDERS:]
+        raw_teth = saved.get("tethers") or {}
+        self.tethers = {}
+        if isinstance(raw_teth, dict):
+            for sid_t, td in raw_teth.items():
+                if isinstance(td, dict) and td.get("state") in ("ATTACHED", "SNAPPED"):
+                    self.tethers[str(sid_t)] = dict(td)
