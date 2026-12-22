@@ -534,6 +534,10 @@ func _ready() -> void:
 			op.advance_milestone_requested.connect(func(ms: String) -> void: _pu_client.advance_to_milestone(ms))
 		if op.has_signal("drive_refit_requested"):
 			op.drive_refit_requested.connect(func(drv: String) -> void: _pu_client.refit_drive(drv))
+		if op.has_signal("loadout_refit_requested"):
+			op.loadout_refit_requested.connect(func(lid: String) -> void: _pu_client.refit_loadout(lid))
+		if op.has_signal("purchase_ship_requested"):
+			op.purchase_ship_requested.connect(func(hid: String, drv: String) -> void: _pu_client.purchase_ship(hid, drv))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())

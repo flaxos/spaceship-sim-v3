@@ -9,6 +9,16 @@ import sqlite3
 from typing import Any, Callable
 import uuid
 
+from ..hulls import (
+    LOADOUT_PRESETS,
+    apply_loadout_to_hull,
+    get_loadout_preset,
+    is_valid_hull,
+    is_valid_loadout,
+    list_all_hulls,
+    list_all_loadouts,
+    load_hull,
+)
 from ..motion import norm, sub
 from .clock import NS_PER_SECOND
 from .ephemeris import CelestialCatalogue
@@ -53,6 +63,61 @@ MERCHANT_SPECULATION_NOTE = (
     "MERCHANT SPECULATION (YOUR CAPITAL): Spot buying commits your own credits to price-spread "
     "and propellant risk; Freight Contracts haul station-owned cargo with zero capital outlay."
 )
+
+# --- PU-30 Drydock 3.0, Shipyard Hull Purchasing & Career Faction Standing (ADR-118) ---
+DRYDOCK_FACTIONS: tuple[str, ...] = ("ceres_combine", "coalition_navy", "tycho_union")
+DRYDOCK_FACTION_NAMES: dict[str, str] = {
+    "ceres_combine": "Ceres Combine",
+    "coalition_navy": "Coalition Navy",
+    "tycho_union": "Tycho Union",
+}
+# (base_cost_minor, parts_kg, repair_units, min_standing)
+DRYDOCK_LOADOUT_PRICING: dict[str, tuple[int, float, float, int]] = {
+    "standard": (5_000, 0.0, 0.0, 0),
+    "aux_fuel_tank": (32_000, 18.0, 1.0, 0),
+    "cargo_pod": (36_000, 22.0, 1.0, 0),
+    "jammer_pod": (48_000, 24.0, 2.0, 0),
+    "rocket_pod": (42_000, 20.0, 2.0, 0),
+    "guided_missile_rack": (58_000, 28.0, 2.0, 0),
+    "heavy_rail": (64_000, 32.0, 3.0, 0),
+    "torp_salvo_rack": (62_000, 30.0, 3.0, 0),
+    "smart_torp_bay": (85_000, 36.0, 3.0, 5),
+    "gimbal_rail": (96_000, 40.0, 4.0, 10),
+}
+SHIPYARD_HULL_PRICING: dict[str, tuple[int, float, float, int]] = {
+    "kestrel_recon": (120_000, 30.0, 4.0, 0),
+    "lab_courier": (150_000, 40.0, 5.0, 0),
+    "morrigan_patrol": (210_000, 55.0, 6.0, 0),
+    "heavy_tug": (240_000, 75.0, 8.0, 0),
+    "corvette_escort": (280_000, 75.0, 8.0, 5),
+    "bastion_gunship": (420_000, 110.0, 12.0, 15),
+}
+
+
+def standing_tier_and_discount(points: int) -> tuple[str, int]:
+    """Map numeric faction standing points to (tier_name, discount_pct)."""
+    pts = max(0, int(points))
+    if pts >= 50:
+        return "COMMISSIONED", 15
+    if pts >= 25:
+        return "ALLY", 10
+    if pts >= 10:
+        return "TRUSTED", 5
+    return "NEUTRAL", 0
+
+
+def station_faction_id(station_id: str, catalogue: CelestialCatalogue | None = None) -> str:
+    """Deterministically map any public station in Ceres, Sol, or CS-06 custom systems to a shipyard faction."""
+    sid = str(station_id or "").lower()
+    st = catalogue.stations.get(station_id) if (catalogue is not None and station_id) else None
+    body = str(getattr(st, "parent_body_id", "") or "").lower()
+    region = str(getattr(st, "region_id", "") or "").lower()
+    blob = f"{sid} {body} {region}"
+    if any(k in blob for k in ("earth", "luna", "mars", "phobos", "deimos", "venus", "mercury", "inner")):
+        return "coalition_navy"
+    if any(k in blob for k in ("titan", "enceladus", "rhea", "saturn", "jupiter", "ganymede", "europa", "callisto", "io", "uranus", "neptune", "outer", "tycho")):
+        return "tycho_union"
+    return "ceres_combine"
 
 
 def _canonical_json(obj: Any) -> str:
@@ -544,6 +609,8 @@ class PhysicalTradeEngine:
         self.registry: Any | None = None
         self.bounties: dict[str, dict[str, Any]] = {}
         self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+        self.faction_standing: dict[str, dict[str, int]] = {}
+        self.drydock_revision: int = 1
         self._event_seq: int = 0
         self._dirty_sql: bool = True
 
@@ -2404,6 +2471,10 @@ class PhysicalTradeEngine:
             if ok_r and err_r is None:
                 esc.refunded_minor += leftover
         esc.status = "SETTLED"
+        if ctr.assigned_account_id and amt > 0:
+            fac_c = station_faction_id(ctr.dest_station_id, self.catalogue)
+            pts_c = 5 if str(ctr.contract_type or "").upper() in ("SHORTAGE_RUN", "STANDING") else 3
+            self.award_standing(ctr.assigned_account_id, fac_c, pts_c)
         self._dirty_sql = True
 
     # --- Market & Contract Physical Loading / Unloading ---
@@ -3333,6 +3404,7 @@ class PhysicalTradeEngine:
             "epoch_ns": int(epoch_ns),
         }
         self.custody_receipts[sref] = receipt
+        self.award_standing(acct_id, station_faction_id(sid, self.catalogue), 5)
         self._dirty_sql = True
         if self.on_trade_mutated is not None:
             self.on_trade_mutated(ship_id, True)
@@ -3395,6 +3467,7 @@ class PhysicalTradeEngine:
             "epoch_ns": int(epoch_ns),
         }
         self.custody_receipts[sref] = receipt
+        self.award_standing(acct_id, station_faction_id(sid, self.catalogue), 6)
         self._dirty_sql = True
         if self.on_trade_mutated is not None:
             self.on_trade_mutated(tug_ship_id, True)
@@ -3597,6 +3670,7 @@ class PhysicalTradeEngine:
             "contracts": ctrs,
             "berth_reservations": berth_res,
             "custody_receipts": receipts,
+            "faction_standing": self.get_account_standing(acct),
             "money_ledger_tail": money_tail,
             "commodity_ledger_tail": comm_tail,
         }
@@ -4226,6 +4300,10 @@ class PhysicalTradeEngine:
             b["status"] = "SETTLED"
             b["receipt_id"] = rcpt_id
             b["settled_ns"] = int(epoch_ns)
+            b_fac = station_faction_id(str(b.get("station_id", "")), self.catalogue)
+            self.award_standing(acct_id, b_fac, 8)
+            if b_fac != "coalition_navy":
+                self.award_standing(acct_id, "coalition_navy", 3)
             self._dirty_sql = True
             settled_events.append({
                 "kind": "pu_bounty_settled",
@@ -4309,6 +4387,528 @@ class PhysicalTradeEngine:
             "machine_parts_consumed_kg": float(parts_kg),
             "repair_units_consumed": float(repair_units),
             "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+        }
+
+    # --- PU-30 Career Faction Standing, Drydock 3.0 Refit & Shipyard Hull Purchase (ADR-118) ---
+
+    def _ensure_standing_bucket(self, account_id: str) -> dict[str, int]:
+        aid = str(account_id or "acc_captain").strip() or "acc_captain"
+        bucket = self.faction_standing.get(aid)
+        if bucket is None:
+            bucket = {fid: 0 for fid in DRYDOCK_FACTIONS}
+            self.faction_standing[aid] = bucket
+        else:
+            for fid in DRYDOCK_FACTIONS:
+                bucket.setdefault(fid, 0)
+        return bucket
+
+    def award_standing(self, account_id: str, faction_id: str, delta: int) -> int:
+        """Increase/adjust an account's persistent standing with a shipyard faction."""
+        fid = str(faction_id or "ceres_combine").strip().lower()
+        if fid not in DRYDOCK_FACTIONS:
+            fid = "ceres_combine"
+        bucket = self._ensure_standing_bucket(account_id)
+        bucket[fid] = max(0, int(bucket.get(fid, 0)) + int(delta))
+        self.drydock_revision += 1
+        self._dirty_sql = True
+        return bucket[fid]
+
+    def get_account_standing(self, account_id: str) -> dict[str, dict[str, Any]]:
+        """Return pure read-only faction standing, tier, and drydock discount map for `account_id`."""
+        bucket = self._ensure_standing_bucket(account_id)
+        out: dict[str, dict[str, Any]] = {}
+        for fid in DRYDOCK_FACTIONS:
+            pts = int(bucket.get(fid, 0))
+            tier, disc = standing_tier_and_discount(pts)
+            out[fid] = {
+                "faction_id": fid,
+                "name": DRYDOCK_FACTION_NAMES.get(fid, fid),
+                "points": pts,
+                "tier": tier,
+                "discount_pct": disc,
+            }
+        return out
+
+    def _loadout_pricing(self, loadout_id: str, discount_pct: int = 0) -> tuple[int, float, float, int]:
+        base_m, parts_kg, ru, min_st = DRYDOCK_LOADOUT_PRICING.get(str(loadout_id).lower(), (50_000, 25.0, 6.0, 0))
+        eff_m = int(round(base_m * (100 - max(0, min(50, int(discount_pct)))) / 100.0))
+        return eff_m, float(parts_kg), float(ru), int(min_st)
+
+    def _hull_pricing(self, hull_id: str, hull_doc: dict[str, Any], discount_pct: int = 0) -> tuple[int, float, float, int]:
+        hid = str(hull_id).lower()
+        if hid in SHIPYARD_HULL_PRICING:
+            base_m, parts_kg, ru, min_st = SHIPYARD_HULL_PRICING[hid]
+        else:
+            dm = max(600.0, float(hull_doc.get("dry_mass_kg", 1800.0)))
+            base_cr = max(1500, int(round(dm * 1.1)))
+            base_m = base_cr * CURRENCY_MINOR_PER_CR
+            parts_kg = round(min(120.0, max(30.0, dm * 0.025)), 1)
+            ru = round(min(28.0, max(8.0, dm * 0.006)), 1)
+            min_st = 0
+        eff_m = int(round(base_m * (100 - max(0, min(50, int(discount_pct)))) / 100.0))
+        return eff_m, float(parts_kg), float(ru), int(min_st)
+
+    def drydock_catalog_for_ship(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Pure read-only Drydock 3.0 loadout & shipyard purchase catalog for `ship_id` (PU-30)."""
+        sid_ship = str(ship_id)
+        node = self.scheduler.nodes.get(sid_ship)
+        rec = self.registry.get(sid_ship) if self.registry is not None else None
+        if node is None or rec is None or getattr(rec, "actor", None) is None:
+            return {"ok": False, "reason": "unknown_ship"}
+        sys_o = rec.actor.systems
+        hull_id = str(getattr(sys_o, "hull_id", "lab_courier"))
+        cur_loadout = str(getattr(sys_o, "loadout_id", "standard")).lower()
+        hull_doc = load_hull(hull_id)
+        dock_st = str(node.docked_station_id) if (node.fidelity == "DOCKED" and node.docked_station_id) else ""
+        st_fac = station_faction_id(dock_st, self.catalogue) if dock_st else "ceres_combine"
+        standing_map = self.get_account_standing(account_id)
+        cur_fac_info = standing_map[st_fac]
+        cur_pts = int(cur_fac_info["points"])
+        disc_pct = int(cur_fac_info["discount_pct"])
+
+        acct_wid = self.account_wallet_id(account_id)
+        self.ensure_wallet(acct_wid, owner_account_id=account_id)
+        bal_m = int(self.wallets[acct_wid]["balance_minor"])
+        avail_parts_kg = round(self.available_stock_minor(dock_st, "machine_parts_kg") / float(MINOR_PER_UNIT), 2) if dock_st else 0.0
+        avail_ru = round(self.available_stock_minor(dock_st, "repair_units") / float(MINOR_PER_UNIT), 2) if dock_st else 0.0
+        cur_cargo_kg = self.recompute_ship_cargo_mass(sid_ship)
+        old_preset = get_loadout_preset(cur_loadout) or LOADOUT_PRESETS["standard"]
+
+        loadout_rows: list[dict[str, Any]] = []
+        for lid in list_all_loadouts():
+            preset = get_loadout_preset(lid)
+            if preset is None:
+                continue
+            cost_m, parts_kg, ru, min_st = self._loadout_pricing(lid, disc_pct)
+            hp = dict(hull_doc.get("hardpoints") or {})
+            req_hp = preset.get("requires_hardpoint")
+            req_min = int(preset.get("requires_min_count", 1))
+            refusal: str | None = None
+            new_cargo_cap = round(max(50.0, float(node.engineering.cargo_cap_kg) - float(old_preset["cargo_cap_delta_kg"]) + float(preset["cargo_cap_delta_kg"])), 2)
+            if lid == cur_loadout:
+                refusal = "already_equipped"
+            elif req_hp and int(hp.get(req_hp, 0)) < req_min:
+                refusal = "incompatible_hull"
+            elif not dock_st:
+                refusal = "must_be_docked"
+            elif cur_pts < min_st:
+                refusal = "reputation_required"
+            elif cur_cargo_kg > new_cargo_cap + 1e-3:
+                refusal = "cargo_exceeds_new_hold_cap"
+            elif bal_m < cost_m:
+                refusal = "insufficient_funds"
+            elif parts_kg > avail_parts_kg + 1e-6 or ru > avail_ru + 1e-6:
+                refusal = "station_insufficient_build_materials"
+            loadout_rows.append({
+                "loadout_id": lid,
+                "title": str(preset.get("title", lid)),
+                "equipped": lid == cur_loadout,
+                "eligible": refusal is None,
+                "refusal_reason": refusal,
+                "cost_minor": cost_m,
+                "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+                "parts_kg": parts_kg,
+                "repair_units": ru,
+                "min_standing": min_st,
+                "dry_mass_delta_kg": float(preset.get("dry_mass_delta_kg", 0.0)),
+                "cargo_cap_delta_kg": float(preset.get("cargo_cap_delta_kg", 0.0)),
+                "main_fuel_cap_delta_kg": float(preset.get("main_fuel_cap_delta_kg", 0.0)),
+                "weapon_mount": str(preset.get("weapon_mount", hull_doc.get("weapon_mount", "FIXED_FORWARD"))),
+                "weapon_gimbal_deg": float(preset.get("weapon_gimbal_deg", hull_doc.get("weapon_gimbal_deg", 0.0))),
+                "ordnance_family": str(preset.get("ordnance_family", hull_doc.get("ordnance_family", ""))),
+            })
+
+        open_berths = 0
+        if dock_st and dock_st in self.catalogue.stations:
+            st_spec = self.catalogue.stations[dock_st]
+            occ = {
+                str(n.docked_berth_id)
+                for n in self.scheduler.nodes.values()
+                if n.fidelity == "DOCKED" and n.docked_station_id == dock_st and n.docked_berth_id
+            }
+            for p in st_spec.ports:
+                if p.berth_id in occ:
+                    continue
+                if self.scheduler.berth_reserved_by_fn is not None:
+                    res_h = self.scheduler.berth_reserved_by_fn(dock_st, p.berth_id, "__shipyard__", int(node.epoch_ns))
+                    if res_h is not None:
+                        continue
+                open_berths += 1
+
+        hull_rows: list[dict[str, Any]] = []
+        for hid in list_all_hulls():
+            try:
+                hd = load_hull(hid)
+            except Exception:
+                continue
+            cost_m, parts_kg, ru, min_st = self._hull_pricing(hid, hd, disc_pct)
+            refusal_h: str | None = None
+            if not dock_st:
+                refusal_h = "must_be_docked"
+            elif open_berths <= 0:
+                refusal_h = "no_open_berth"
+            elif cur_pts < min_st:
+                refusal_h = "reputation_required"
+            elif bal_m < cost_m:
+                refusal_h = "insufficient_funds"
+            elif parts_kg > avail_parts_kg + 1e-6 or ru > avail_ru + 1e-6:
+                refusal_h = "station_insufficient_build_materials"
+            hull_rows.append({
+                "hull_id": hid,
+                "name": str(hd.get("name", hid)),
+                "role_class": str(hd.get("role_class", "courier")),
+                "bridge_class": str(hd.get("bridge_class", "MEDIUM_DECK")),
+                "is_custom": not bool(hd.get("is_stock", True)),
+                "dry_mass_kg": float(hd.get("dry_mass_kg", 1500.0)),
+                "cargo_cap_kg": float(hd.get("cargo_cap_kg", 500.0)),
+                "cost_minor": cost_m,
+                "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+                "parts_kg": parts_kg,
+                "repair_units": ru,
+                "min_standing": min_st,
+                "eligible": refusal_h is None,
+                "refusal_reason": refusal_h,
+            })
+
+        return {
+            "ok": True,
+            "ship_id": sid_ship,
+            "hull_id": hull_id,
+            "loadout_id": cur_loadout,
+            "drive_profile": str(node.profile.profile_id),
+            "weapon_mount": str(getattr(sys_o, "weapon_mount", "FIXED_FORWARD")),
+            "weapon_gimbal_deg": float(getattr(sys_o, "weapon_gimbal_deg", 0.0)),
+            "ordnance_family": str(getattr(sys_o, "ordnance_family", "")),
+            "docked_station_id": dock_st or None,
+            "station_faction_id": st_fac,
+            "station_faction_name": DRYDOCK_FACTION_NAMES.get(st_fac, st_fac),
+            "station_standing": cur_fac_info,
+            "account_standing": standing_map,
+            "wallet_balance_minor": bal_m,
+            "wallet_cr": round(bal_m / float(CURRENCY_MINOR_PER_CR), 2),
+            "station_parts_kg": avail_parts_kg,
+            "station_repair_units": avail_ru,
+            "open_berths": open_berths,
+            "quote_revision": int(self.drydock_revision),
+            "loadouts": loadout_rows,
+            "shipyard_hulls": hull_rows,
+        }
+
+    def refit_ship_loadout(
+        self,
+        *,
+        ship_id: str,
+        loadout_id: str,
+        principal_id: str,
+        epoch_ns: int,
+        command_id: str | None = None,
+        quote_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically refit a docked ship's Drydock 3.0 loadout preset (zero-sum credits & parts, PU-30)."""
+        lid = str(loadout_id or "").strip().lower()
+        cid_k, dig, replay = self._check_idempotent_command(
+            principal_id,
+            command_id,
+            {"op": "drydock_refit", "ship_id": str(ship_id), "loadout_id": lid},
+        )
+        if replay is not None:
+            return replay
+        sid_ship = str(ship_id)
+        node = self.scheduler.nodes.get(sid_ship)
+        rec = self.registry.get(sid_ship) if self.registry is not None else None
+        if node is None or rec is None or getattr(rec, "actor", None) is None:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "unknown_ship"})
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "ship_destroyed"})
+        if node.fidelity != "DOCKED" or not node.docked_station_id:
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "must_be_docked"})
+        if quote_revision is not None and int(quote_revision) != int(self.drydock_revision):
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False, "reason": "stale_quote", "current_quote_revision": int(self.drydock_revision),
+            })
+        if not is_valid_loadout(lid):
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": f"unknown_loadout:{lid}"})
+
+        sys_o = rec.actor.systems
+        hull_id = str(getattr(sys_o, "hull_id", "lab_courier"))
+        prev_lid = str(getattr(sys_o, "loadout_id", "standard")).lower()
+        if prev_lid == lid:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": True,
+                "reason": "already_equipped",
+                "ship_id": sid_ship,
+                "loadout_id": lid,
+                "previous_loadout_id": prev_lid,
+                "already_equipped": True,
+                "cost_minor": 0,
+            })
+
+        base_hull = load_hull(hull_id)
+        try:
+            fitted = apply_loadout_to_hull(base_hull, lid)
+        except ValueError as exc:
+            rsn = str(exc)
+            if rsn.startswith("loadout_incompatible_hull"):
+                return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "incompatible_hull", "loadout_id": lid, "hull_id": hull_id})
+            return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": rsn})
+
+        st_id = str(node.docked_station_id)
+        st_fac = station_faction_id(st_id, self.catalogue)
+        st_info = self.get_account_standing(principal_id)[st_fac]
+        cost_m, parts_kg, ru, min_st = self._loadout_pricing(lid, int(st_info["discount_pct"]))
+        if int(st_info["points"]) < min_st:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False,
+                "reason": "reputation_required",
+                "faction_id": st_fac,
+                "required_standing": min_st,
+                "current_standing": int(st_info["points"]),
+            })
+
+        old_preset = get_loadout_preset(prev_lid) or LOADOUT_PRESETS["standard"]
+        new_preset = get_loadout_preset(lid) or LOADOUT_PRESETS["standard"]
+        new_cargo_cap = round(max(50.0, float(node.engineering.cargo_cap_kg) - float(old_preset["cargo_cap_delta_kg"]) + float(new_preset["cargo_cap_delta_kg"])), 2)
+        cur_cargo_kg = self.recompute_ship_cargo_mass(sid_ship)
+        if cur_cargo_kg > new_cargo_cap + 1e-3:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False,
+                "reason": "cargo_exceeds_new_hold_cap",
+                "cargo_mass_kg": round(cur_cargo_kg, 2),
+                "new_cargo_cap_kg": new_cargo_cap,
+            })
+
+        payer_wid = self.account_wallet_id(principal_id)
+        self.ensure_wallet(payer_wid, owner_account_id=principal_id)
+        st_wid = f"wallet_station_{st_id}"
+        self.ensure_wallet(st_wid, owner_entity_id=st_id)
+        if cost_m > 0 and int(self.wallets[payer_wid]["balance_minor"]) < cost_m:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False,
+                "reason": "insufficient_funds",
+                "required_minor": cost_m,
+                "balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+            })
+        parts_m = int(round(parts_kg * MINOR_PER_UNIT))
+        ru_m = int(round(ru * MINOR_PER_UNIT))
+        if parts_m > 0 and self.available_stock_minor(st_id, "machine_parts_kg") < parts_m:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False, "reason": "station_insufficient_build_materials", "station_id": st_id, "commodity_id": "machine_parts_kg",
+            })
+        if ru_m > 0 and self.available_stock_minor(st_id, "repair_units") < ru_m:
+            return self._store_command_result(principal_id, cid_k, dig, {
+                "ok": False, "reason": "station_insufficient_build_materials", "station_id": st_id, "commodity_id": "repair_units",
+            })
+
+        seq = self._next_seq()
+        sref = f"drydock_refit:{self.universe_id}:{st_id}:{sid_ship}:{lid}:{seq}"
+        if cost_m > 0:
+            ok_m, err_m = self._transfer_money(
+                debit_wallet_id=payer_wid,
+                credit_wallet_id=st_wid,
+                amount_minor=cost_m,
+                settlement_ref=sref,
+                reason=f"drydock_refit:{lid}",
+                epoch_ns=int(epoch_ns),
+            )
+            if not ok_m:
+                return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": err_m or "payment_failed"})
+        for cid, qm in (("machine_parts_kg", parts_m), ("repair_units", ru_m)):
+            if qm <= 0:
+                continue
+            slot = self.inventory[(st_id, cid)]
+            slot.quantity_minor = max(0, slot.quantity_minor - qm)
+            self.service_consumed_minor[cid] = self.service_consumed_minor.get(cid, 0) + qm
+            self._record_commodity_move(
+                movement_id=f"ddrefit_{seq}_{cid}",
+                commodity_id=cid,
+                source_entity_id=st_id,
+                dest_entity_id=sid_ship,
+                quantity_minor=qm,
+                reason=f"drydock_refit:{lid}",
+                epoch_ns=int(epoch_ns),
+            )
+
+        node.engineering.dry_mass_kg = round(max(400.0, float(node.engineering.dry_mass_kg) - float(old_preset["dry_mass_delta_kg"]) + float(new_preset["dry_mass_delta_kg"])), 2)
+        node.engineering.main_fuel_cap_kg = round(max(100.0, float(node.engineering.main_fuel_cap_kg) - float(old_preset["main_fuel_cap_delta_kg"]) + float(new_preset["main_fuel_cap_delta_kg"])), 2)
+        node.engineering.rcs_fuel_cap_kg = round(max(20.0, float(node.engineering.rcs_fuel_cap_kg) - float(old_preset["rcs_fuel_cap_delta_kg"]) + float(new_preset["rcs_fuel_cap_delta_kg"])), 2)
+        node.engineering.cargo_cap_kg = new_cargo_cap
+        node.engineering.main_fuel_kg = round(min(node.engineering.main_fuel_kg, node.engineering.main_fuel_cap_kg), 6)
+        node.engineering.rcs_fuel_kg = round(min(node.engineering.rcs_fuel_kg, node.engineering.rcs_fuel_cap_kg), 6)
+
+        old_ord_fam = str(getattr(sys_o, "ordnance_family", "")).lower()
+        new_ord_fam = str(fitted.get("ordnance_family", "")).lower()
+        sys_o.loadout_id = lid
+        sys_o.dry_mass_kg = node.engineering.dry_mass_kg
+        sys_o.cargo_cap_kg = node.engineering.cargo_cap_kg
+        sys_o.weapon_mount = str(fitted.get("weapon_mount", "FIXED_FORWARD"))
+        sys_o.weapon_gimbal_deg = float(fitted.get("weapon_gimbal_deg", 0.0))
+        sys_o.railgun_ammo_cap = int(fitted.get("railgun_ammo_cap", 0))
+        sys_o.torpedo_ammo_cap = int(fitted.get("torpedo_ammo_cap", 0))
+        cm_cap = max(0, int((fitted.get("hardpoints") or {}).get("cm_racks", 0)))
+        if cm_cap > 0:
+            sys_o.cm_ammo_cap = cm_cap
+        sys_o.railgun_damage = float(fitted.get("railgun_damage", getattr(sys_o, "railgun_damage", 0.65)))
+        sys_o.railgun_recoil_ns = float(fitted.get("railgun_recoil_ns", getattr(sys_o, "railgun_recoil_ns", 180.0)))
+        sys_o.ordnance_family = new_ord_fam
+        sys_o.ordnance_variant = str(fitted.get("ordnance_variant", ""))
+        sys_o.ordnance_ammo_cap = int(fitted.get("ordnance_ammo_cap", 0))
+        sys_o.railgun_ammo = min(int(sys_o.railgun_ammo), int(sys_o.railgun_ammo_cap))
+        sys_o.torpedo_ammo = min(int(sys_o.torpedo_ammo), int(sys_o.torpedo_ammo_cap))
+        sys_o.cm_ammo = min(int(sys_o.cm_ammo), int(sys_o.cm_ammo_cap))
+        if new_ord_fam != old_ord_fam:
+            sys_o.ordnance_ammo = 0
+        else:
+            sys_o.ordnance_ammo = min(int(getattr(sys_o, "ordnance_ammo", 0)), int(sys_o.ordnance_ammo_cap))
+
+        ship_cfg = rec.manifest.setdefault("ship_cfg", {})
+        if isinstance(ship_cfg, dict):
+            ship_cfg["loadout"] = lid
+        rec.revision += 1
+        self.drydock_revision += 1
+
+        rcpt_id = f"ddrcpt_{sid_ship}_{seq}"
+        receipt = {
+            "receipt_id": rcpt_id,
+            "settlement_ref": sref,
+            "kind": "DRYDOCK_REFIT",
+            "ship_id": sid_ship,
+            "station_id": st_id,
+            "account_id": str(principal_id),
+            "previous_loadout_id": prev_lid,
+            "loadout_id": lid,
+            "cost_minor": cost_m,
+            "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+            "parts_kg": parts_kg,
+            "repair_units": ru,
+            "epoch_ns": int(epoch_ns),
+        }
+        self.custody_receipts[sref] = receipt
+        self._dirty_sql = True
+        if self.on_service_applied:
+            self.on_service_applied(sid_ship)
+        elif self.on_trade_mutated:
+            self.on_trade_mutated(sid_ship, True)
+        return self._store_command_result(principal_id, cid_k, dig, {
+            "ok": True,
+            "reason": "drydock_refit_complete",
+            "ship_id": sid_ship,
+            "station_id": st_id,
+            "previous_loadout_id": prev_lid,
+            "loadout_id": lid,
+            "weapon_mount": sys_o.weapon_mount,
+            "weapon_gimbal_deg": sys_o.weapon_gimbal_deg,
+            "ordnance_family": sys_o.ordnance_family,
+            "cargo_cap_kg": node.engineering.cargo_cap_kg,
+            "dry_mass_kg": node.engineering.dry_mass_kg,
+            "cost_minor": cost_m,
+            "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+            "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+            "receipt": receipt,
+        })
+
+    def charge_shipyard_purchase(
+        self,
+        *,
+        buyer_ship_id: str,
+        hull_id: str,
+        station_id: str,
+        principal_id: str,
+        epoch_ns: int,
+        new_ship_id: str,
+    ) -> dict[str, Any]:
+        """Atomically charge discounted zero-sum credits & finite station materials for a new shipyard hull (PU-30)."""
+        sid = str(station_id)
+        if sid not in self.catalogue.stations:
+            return {"ok": False, "reason": "unknown_station"}
+        if not is_valid_hull(hull_id):
+            return {"ok": False, "reason": f"unknown_hull:{hull_id}"}
+        hd = load_hull(hull_id)
+        st_fac = station_faction_id(sid, self.catalogue)
+        st_info = self.get_account_standing(principal_id)[st_fac]
+        cost_m, parts_kg, ru, min_st = self._hull_pricing(hull_id, hd, int(st_info["discount_pct"]))
+        if int(st_info["points"]) < min_st:
+            return {
+                "ok": False,
+                "reason": "reputation_required",
+                "faction_id": st_fac,
+                "required_standing": min_st,
+                "current_standing": int(st_info["points"]),
+            }
+        payer_wid = self.account_wallet_id(principal_id)
+        self.ensure_wallet(payer_wid, owner_account_id=principal_id)
+        st_wid = f"wallet_station_{sid}"
+        self.ensure_wallet(st_wid, owner_entity_id=sid)
+        if int(self.wallets[payer_wid]["balance_minor"]) < cost_m:
+            return {
+                "ok": False,
+                "reason": "insufficient_funds",
+                "required_minor": cost_m,
+                "balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+            }
+        parts_m = int(round(parts_kg * MINOR_PER_UNIT))
+        ru_m = int(round(ru * MINOR_PER_UNIT))
+        if self.available_stock_minor(sid, "machine_parts_kg") < parts_m or self.available_stock_minor(sid, "repair_units") < ru_m:
+            return {
+                "ok": False,
+                "reason": "station_insufficient_build_materials",
+                "station_id": sid,
+                "required_machine_parts_kg": parts_kg,
+                "required_repair_units": ru,
+            }
+        seq = self._next_seq()
+        sref = f"shipyard_purchase:{self.universe_id}:{sid}:{new_ship_id}:{seq}"
+        ok_m, err_m = self._transfer_money(
+            debit_wallet_id=payer_wid,
+            credit_wallet_id=st_wid,
+            amount_minor=cost_m,
+            settlement_ref=sref,
+            reason=f"shipyard_purchase:{hull_id}",
+            epoch_ns=int(epoch_ns),
+        )
+        if not ok_m:
+            return {"ok": False, "reason": err_m or "payment_failed"}
+        for cid, qm in (("machine_parts_kg", parts_m), ("repair_units", ru_m)):
+            slot = self.inventory[(sid, cid)]
+            slot.quantity_minor = max(0, slot.quantity_minor - qm)
+            self.service_consumed_minor[cid] = self.service_consumed_minor.get(cid, 0) + qm
+            self._record_commodity_move(
+                movement_id=f"sybuy_{seq}_{cid}",
+                commodity_id=cid,
+                source_entity_id=sid,
+                dest_entity_id=str(new_ship_id),
+                quantity_minor=qm,
+                reason=f"shipyard_purchase:{hull_id}",
+                epoch_ns=int(epoch_ns),
+            )
+        rcpt_id = f"syrcpt_{new_ship_id}_{seq}"
+        receipt = {
+            "receipt_id": rcpt_id,
+            "settlement_ref": sref,
+            "kind": "SHIPYARD_PURCHASE",
+            "ship_id": str(new_ship_id),
+            "buyer_ship_id": str(buyer_ship_id),
+            "hull_id": str(hull_id),
+            "station_id": sid,
+            "account_id": str(principal_id),
+            "cost_minor": cost_m,
+            "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+            "discount_pct": int(st_info["discount_pct"]),
+            "parts_kg": parts_kg,
+            "repair_units": ru,
+            "epoch_ns": int(epoch_ns),
+        }
+        self.custody_receipts[sref] = receipt
+        self.drydock_revision += 1
+        self._dirty_sql = True
+        return {
+            "ok": True,
+            "cost_minor": cost_m,
+            "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
+            "discount_pct": int(st_info["discount_pct"]),
+            "machine_parts_consumed_kg": parts_kg,
+            "repair_units_consumed": ru,
+            "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
+            "receipt": receipt,
         }
 
     @property
@@ -4722,6 +5322,11 @@ class PhysicalTradeEngine:
             "custody_receipts": {
                 k: dict(v) for k, v in sorted(self.custody_receipts.items())
             },
+            "faction_standing": {
+                str(aid): {str(fid): int(pts) for fid, pts in sorted(fmap.items())}
+                for aid, fmap in sorted(self.faction_standing.items())
+            },
+            "drydock_revision": int(self.drydock_revision),
             "recent_arrivals": {
                 f"{sid}::{cid}": [[int(ep), int(q)] for ep, q in hist[-16:]]
                 for (sid, cid), hist in sorted(self.recent_arrivals.items())
@@ -4849,6 +5454,13 @@ class PhysicalTradeEngine:
             str(k): dict(v) for k, v in (saved.get("custody_receipts") or {}).items()
             if isinstance(v, dict)
         }
+        raw_fs = saved.get("faction_standing") or {}
+        self.faction_standing = {}
+        if isinstance(raw_fs, dict):
+            for aid, fmap in raw_fs.items():
+                if isinstance(fmap, dict):
+                    self.faction_standing[str(aid)] = {fid: max(0, int(fmap.get(fid, 0))) for fid in DRYDOCK_FACTIONS}
+        self.drydock_revision = max(1, int(saved.get("drydock_revision", 1)))
         self.recent_arrivals = {}
         for k, arr_list in (saved.get("recent_arrivals") or {}).items():
             if "::" in str(k) and isinstance(arr_list, list):

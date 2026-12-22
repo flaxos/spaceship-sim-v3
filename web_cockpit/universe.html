@@ -524,6 +524,46 @@
               </select>
               <button id="puRefitDriveBtn" class="btn amber" type="button" disabled>REFIT DRIVE (250 Cr)</button>
             </div>
+            <details id="puDrydockDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary>Drydock 3.0 Loadout Refit, Shipyard Hulls &amp; Faction Standing</summary>
+              <div class="details-body">
+                <div id="puStandingReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:6px;">STANDING: syncing faction standing &amp; shipyard catalog...</div>
+                <form id="puLoadoutRefitForm" aria-labelledby="puLoadoutRefitLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puLoadoutRefitLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Drydock Loadout Outfitting (Docked)</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                      <label for="puLoadoutSelect" style="font-size:11px;color:#8de4dd;">FIT:</label>
+                      <select id="puLoadoutSelect" name="loadout_id" class="pu-input mono" style="min-width:0;flex:1 1 160px;max-width:100%;">
+                        <option value="standard">Standard Baseline Fit</option>
+                      </select>
+                    </div>
+                    <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                      <button id="puRefitLoadoutBtn" class="btn teal" type="submit" disabled>REFIT LOADOUT</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <form id="puShipyardBuyForm" aria-labelledby="puShipyardBuyLegend" style="max-width:100%;">
+                  <fieldset style="border:1px solid rgba(98,245,168,0.25);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puShipyardBuyLegend" class="mono" style="font-size:11px;color:#62f5a8;padding:0 4px;">Shipyard Hull Purchase (Credits + Station Parts)</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                      <label for="puBuyHullSelect" style="font-size:11px;color:#62f5a8;">HULL:</label>
+                      <select id="puBuyHullSelect" name="hull_id" class="pu-input mono" style="min-width:0;flex:1 1 160px;max-width:100%;">
+                        <option value="heavy_tug">Heavy Tug</option>
+                      </select>
+                      <label for="puBuyDriveSelect" style="font-size:11px;color:#62f5a8;">DRIVE:</label>
+                      <select id="puBuyDriveSelect" name="drive_profile" class="pu-input mono" style="min-width:0;max-width:100%;">
+                        <option value="epstein_torch">Epstein Torch</option>
+                        <option value="fusion_torch">D-He3 Torch</option>
+                        <option value="ceres_courier_ntr">Dawn NTR</option>
+                      </select>
+                    </div>
+                    <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                      <button id="puBuyShipBtn" class="btn green" type="submit" disabled>BUY SHIP</button>
+                    </div>
+                  </fieldset>
+                </form>
+              </div>
+            </details>
             <div id="puTradeBox" style="border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">FREIGHT CONTRACTS &amp; CARGO HOLD</span>

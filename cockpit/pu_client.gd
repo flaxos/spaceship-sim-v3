@@ -26,6 +26,7 @@ var latest_cargo: Dictionary = {}
 var latest_contracts: Array = []
 var latest_standing_contracts: Array = []
 var latest_bounties: Array = []
+var latest_drydock: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
@@ -60,6 +61,7 @@ var _cargo_http: HTTPRequest
 var _contracts_http: HTTPRequest
 var _standing_http: HTTPRequest
 var _bounties_http: HTTPRequest
+var _drydock_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -76,6 +78,7 @@ var _cargo_in_flight := false
 var _contracts_in_flight := false
 var _standing_in_flight := false
 var _bounties_in_flight := false
+var _drydock_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -151,6 +154,11 @@ func _ready() -> void:
 	_bounties_http.timeout = 5.0
 	_bounties_http.request_completed.connect(_on_bounties_completed)
 	add_child(_bounties_http)
+
+	_drydock_http = HTTPRequest.new()
+	_drydock_http.timeout = 5.0
+	_drydock_http.request_completed.connect(_on_drydock_completed)
+	add_child(_drydock_http)
 
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
@@ -256,6 +264,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _bounties_http != null:
 		_bounties_http.cancel_request()
 	_bounties_in_flight = false
+	if _drydock_http != null:
+		_drydock_http.cancel_request()
+	_drydock_in_flight = false
 	if _ships_http != null:
 		_ships_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
@@ -344,6 +355,9 @@ func disconnect_from_server() -> void:
 	if _bounties_http != null:
 		_bounties_http.cancel_request()
 	_bounties_in_flight = false
+	if _drydock_http != null:
+		_drydock_http.cancel_request()
+	_drydock_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -925,6 +939,7 @@ func _emit_combined_snapshot() -> void:
 		"contracts": latest_contracts,
 		"standing_contracts": latest_standing_contracts,
 		"bounties": latest_bounties,
+		"drydock": latest_drydock,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1365,6 +1380,7 @@ func build_flight_snapshot() -> Dictionary:
 		"sensor_health": 1.0,
 		"weapon_mount": str(cbt.get("weapon_mount", "FIXED_FORWARD")),
 		"weapon_gimbal_deg": float(cbt.get("weapon_gimbal_deg", 0.0)),
+		"loadout_id": str(cbt.get("loadout_id", latest_drydock.get("loadout_id", "standard"))),
 		"railgun_ammo": int(cbt.get("railgun_ammo", 0)),
 		"railgun_ammo_cap": int(cbt.get("railgun_ammo_cap", 0)),
 		"torpedo_ammo": int(cbt.get("torpedo_ammo", 0)),
@@ -1793,6 +1809,40 @@ func refit_drive(drive_profile: String) -> void:
 	)
 
 
+func refit_loadout(loadout_id: String) -> void:
+	var lid := loadout_id.strip_edges().to_lower()
+	if lid.is_empty():
+		return
+	var cmd_id := "godot-ddrefit-%s-%d" % [lid, Time.get_ticks_usec()]
+	var body := JSON.stringify({"loadout_id": lid, "command_id": cmd_id})
+	_enqueue_action(
+		"drydock_refit",
+		"%s/api/v2/ships/%s/drydock/refit" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		body,
+		"Refitting ship loadout -> %s..." % _humanize_id(lid)
+	)
+
+
+func purchase_ship(hull_id: String, drive_profile: String = "epstein_torch") -> void:
+	var hid := hull_id.strip_edges().to_lower()
+	if hid.is_empty():
+		return
+	var cmd_id := "godot-buyship-%s-%d" % [hid, Time.get_ticks_usec()]
+	var payload := {"hull_id": hid, "command_id": cmd_id}
+	if not drive_profile.strip_edges().is_empty():
+		payload["drive_profile"] = drive_profile.strip_edges()
+	_enqueue_action(
+		"drydock_purchase",
+		"%s/api/v2/ships/%s/drydock/purchase-ship" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Purchasing %s hull at shipyard..." % _humanize_id(hid)
+	)
+
+
 func advance_to_milestone(milestone: String = "NEXT_FLIP") -> void:
 	var ms := milestone.strip_edges().to_upper()
 	if ms.is_empty():
@@ -1831,6 +1881,11 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var eb := _bounties_http.request("%s/api/v2/bounties?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if eb != OK:
 			_bounties_in_flight = false
+	if _drydock_http != null and not _drydock_in_flight:
+		_drydock_in_flight = true
+		var edd := _drydock_http.request("%s/api/v2/ships/%s/drydock" % [server_url, ship_id], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if edd != OK:
+			_drydock_in_flight = false
 	if _logistics_http != null and not _logistics_in_flight:
 		_logistics_in_flight = true
 		var el := _logistics_http.request("%s/api/v2/logistics/summary" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
@@ -2340,6 +2395,17 @@ func _on_bounties_completed(result: int, response_code: int, _headers: PackedStr
 		_emit_combined_snapshot()
 
 
+func _on_drydock_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_drydock_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_drydock = parsed
+		_emit_combined_snapshot()
+
+
 func _on_market_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	_market_in_flight_sid = ""
 	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
@@ -2541,9 +2607,14 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			elif kind == "commission_replacement" and data.has("new_ship_id"):
 				status_message.emit("Commissioned replacement hull: %s" % str(data.get("new_ship_id", "")), false)
 				fetch_available_ships()
+			elif kind == "drydock_refit":
+				status_message.emit("Drydock loadout refitted -> %s (%.0f Cr)." % [_humanize_id(str(data.get("loadout_id", ""))), float(data.get("cost_cr", 0.0))], false)
+			elif kind == "drydock_purchase" and data.has("new_ship_id"):
+				status_message.emit("Shipyard purchased %s (%s) docked @ %s!" % [str(data.get("new_ship_id", "")), _humanize_id(str(data.get("hull_id", ""))), _humanize_id(str(data.get("berth_id", "")))], false)
+				fetch_available_ships()
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
-			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement"] or kind.begins_with("trade_") or kind.begins_with("service_"):
+			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:

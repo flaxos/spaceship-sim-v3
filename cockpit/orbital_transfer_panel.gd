@@ -33,6 +33,8 @@ signal fly_bridge_requested
 signal ship_switch_requested(ship_id: String)
 signal advance_milestone_requested(milestone: String)
 signal drive_refit_requested(drive_profile: String)
+signal loadout_refit_requested(loadout_id: String)
+signal purchase_ship_requested(hull_id: String, drive_profile: String)
 signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
@@ -116,6 +118,14 @@ var _drive_refit_opt: OptionButton
 var _refit_drive_btn: Button
 var _drive_profile_ids: Array[String] = ["epstein_torch", "fusion_torch", "ceres_courier_ntr"]
 var _last_synced_drive := ""
+var _drydock_standing_lbl: Label
+var _loadout_refit_opt: OptionButton
+var _refit_loadout_btn: Button
+var _buy_hull_opt: OptionButton
+var _buy_ship_btn: Button
+var _drydock_loadout_ids: Array[String] = []
+var _drydock_hull_ids: Array[String] = []
+var _drydock_sig := ""
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -1641,6 +1651,61 @@ func _ready() -> void:
 	)
 	refit_row.add_child(_refit_drive_btn)
 
+	_drydock_standing_lbl = Label.new()
+	_drydock_standing_lbl.name = "DrydockStandingLabel"
+	_drydock_standing_lbl.text = "DRYDOCK 3.0 & STANDING · Dock at a station to refit loadouts or buy new hulls."
+	_drydock_standing_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_drydock_standing_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_drydock_standing_lbl)
+
+	var loadout_row := HBoxContainer.new()
+	loadout_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(loadout_row)
+
+	_loadout_refit_opt = OptionButton.new()
+	_loadout_refit_opt.name = "LoadoutRefitSelect"
+	_loadout_refit_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_loadout_refit_opt.clip_text = true
+	loadout_row.add_child(_loadout_refit_opt)
+
+	_refit_loadout_btn = Button.new()
+	_refit_loadout_btn.name = "LoadoutRefitBtn"
+	_refit_loadout_btn.text = "REFIT LOADOUT"
+	_refit_loadout_btn.tooltip_text = "Install selected Drydock 3.0 loadout preset while docked (credits + station parts)"
+	_refit_loadout_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_refit_loadout_btn.disabled = true
+	_refit_loadout_btn.pressed.connect(func() -> void:
+		var lidx := _loadout_refit_opt.selected
+		if lidx >= 0 and lidx < _drydock_loadout_ids.size():
+			loadout_refit_requested.emit(_drydock_loadout_ids[lidx])
+	)
+	loadout_row.add_child(_refit_loadout_btn)
+
+	var buy_row := HBoxContainer.new()
+	buy_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(buy_row)
+
+	_buy_hull_opt = OptionButton.new()
+	_buy_hull_opt.name = "ShipyardHullSelect"
+	_buy_hull_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_buy_hull_opt.clip_text = true
+	buy_row.add_child(_buy_hull_opt)
+
+	_buy_ship_btn = Button.new()
+	_buy_ship_btn.name = "ShipyardBuyBtn"
+	_buy_ship_btn.text = "BUY SHIP"
+	_buy_ship_btn.tooltip_text = "Purchase a new hull into an open berth at the docked shipyard"
+	_buy_ship_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_buy_ship_btn.disabled = true
+	_buy_ship_btn.pressed.connect(func() -> void:
+		var hidx := _buy_hull_opt.selected
+		if hidx >= 0 and hidx < _drydock_hull_ids.size():
+			var drv_idx := _drive_refit_opt.selected if _drive_refit_opt != null else 0
+			var drv_use := _drive_profile_ids[drv_idx] if (drv_idx >= 0 and drv_idx < _drive_profile_ids.size()) else "epstein_torch"
+			purchase_ship_requested.emit(_drydock_hull_ids[hidx], drv_use)
+	)
+	buy_row.add_child(_buy_ship_btn)
+
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2760,6 +2825,64 @@ func _refresh_trade_controls() -> void:
 	if _cancel_bounty_btn != null:
 		_cancel_bounty_btn.disabled = sel_bty.is_empty() or str(sel_bty.get("status", "")) != "ACTIVE"
 
+	var dd_v: Variant = _state.get("drydock", {})
+	var dd: Dictionary = dd_v if dd_v is Dictionary else {}
+	if not dd.is_empty() and bool(dd.get("ok", false)):
+		var st_f: Dictionary = dd.get("station_standing", {}) if dd.get("station_standing") is Dictionary else {}
+		if _drydock_standing_lbl != null:
+			_drydock_standing_lbl.text = "DRYDOCK · FIT %s (%s) · %s %d pts (%s, %d%% off) · Open Berths %d" % [
+				_humanize_token(str(dd.get("loadout_id", "standard"))).to_upper(),
+				_humanize_token(str(dd.get("weapon_mount", "FIXED_FORWARD"))),
+				str(dd.get("station_faction_name", "Ceres Combine")),
+				int(st_f.get("points", 0)),
+				str(st_f.get("tier", "NEUTRAL")),
+				int(st_f.get("discount_pct", 0)),
+				int(dd.get("open_berths", 0)),
+			]
+		var dd_lo_arr: Array = Array(dd.get("loadouts", []))
+		var dd_hu_arr: Array = Array(dd.get("shipyard_hulls", []))
+		var d_sig := "%s|%d|%d|%d" % [str(dd.get("loadout_id", "")), int(dd.get("quote_revision", 0)), dd_lo_arr.size(), dd_hu_arr.size()]
+		for lv in dd_lo_arr:
+			if lv is Dictionary:
+				d_sig += "|%s:%s:%s" % [str((lv as Dictionary).get("loadout_id", "")), str((lv as Dictionary).get("eligible", false)), str((lv as Dictionary).get("refusal_reason", ""))]
+		for hv in dd_hu_arr:
+			if hv is Dictionary:
+				d_sig += "|%s:%s:%s" % [str((hv as Dictionary).get("hull_id", "")), str((hv as Dictionary).get("eligible", false)), str((hv as Dictionary).get("refusal_reason", ""))]
+		if d_sig != _drydock_sig:
+			_drydock_sig = d_sig
+			if _loadout_refit_opt != null:
+				var prev_l := _drydock_loadout_ids[_loadout_refit_opt.selected] if (_loadout_refit_opt.selected >= 0 and _loadout_refit_opt.selected < _drydock_loadout_ids.size()) else ""
+				_loadout_refit_opt.clear()
+				_drydock_loadout_ids.clear()
+				for lv in dd_lo_arr:
+					if lv is Dictionary:
+						var ld: Dictionary = lv
+						var lid_s := str(ld.get("loadout_id", ""))
+						_drydock_loadout_ids.push_back(lid_s)
+						var tag_s := " [EQUIPPED]" if bool(ld.get("equipped", false)) else ("" if bool(ld.get("eligible", false)) else (" [%s]" % _humanize_token(str(ld.get("refusal_reason", "locked"))).to_upper()))
+						_loadout_refit_opt.add_item("%s · %.0f Cr%s" % [str(ld.get("title", lid_s)), float(ld.get("cost_cr", 0.0)), tag_s])
+				var keep_l := _drydock_loadout_ids.find(prev_l)
+				if keep_l >= 0:
+					_loadout_refit_opt.select(keep_l)
+				elif not _drydock_loadout_ids.is_empty():
+					_loadout_refit_opt.select(0)
+			if _buy_hull_opt != null:
+				var prev_h := _drydock_hull_ids[_buy_hull_opt.selected] if (_buy_hull_opt.selected >= 0 and _buy_hull_opt.selected < _drydock_hull_ids.size()) else ""
+				_buy_hull_opt.clear()
+				_drydock_hull_ids.clear()
+				for hv in dd_hu_arr:
+					if hv is Dictionary:
+						var hd: Dictionary = hv
+						var hid_s := str(hd.get("hull_id", ""))
+						_drydock_hull_ids.push_back(hid_s)
+						var htag := "" if bool(hd.get("eligible", false)) else (" [%s]" % _humanize_token(str(hd.get("refusal_reason", "locked"))).to_upper())
+						_buy_hull_opt.add_item("%s · %.0f Cr%s" % [str(hd.get("name", hid_s)), float(hd.get("cost_cr", 0.0)), htag])
+				var keep_h := _drydock_hull_ids.find(prev_h)
+				if keep_h >= 0:
+					_buy_hull_opt.select(keep_h)
+				elif not _drydock_hull_ids.is_empty():
+					_buy_hull_opt.select(0)
+
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
 	var xfer_txt := ""
@@ -3088,7 +3211,7 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _ship_select]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _loadout_refit_opt, _buy_hull_opt, _ship_select]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
@@ -3098,7 +3221,7 @@ func apply_scale(font_scale: float) -> void:
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
-		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn,
+		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn, _refit_loadout_btn, _buy_ship_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_select_return_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
@@ -3297,6 +3420,10 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_commission_btn.disabled = not is_dead
 	if _refit_drive_btn != null:
 		_refit_drive_btn.disabled = dock_st.is_empty()
+	if _refit_loadout_btn != null:
+		_refit_loadout_btn.disabled = dock_st.is_empty() or _drydock_loadout_ids.is_empty()
+	if _buy_ship_btn != null:
+		_buy_ship_btn.disabled = dock_st.is_empty() or _drydock_hull_ids.is_empty()
 	if _drive_refit_opt != null:
 		var orb_d: Dictionary = _state.get("orbital_state", {}) if _state.get("orbital_state") is Dictionary else {}
 		var cur_drv := str(orb_d.get("profile_id", _state.get("drive_profile", "")))

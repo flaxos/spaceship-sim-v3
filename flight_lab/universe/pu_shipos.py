@@ -23,11 +23,12 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | pins | c2 | tether",
+    "  READ-ONLY: help | status | alerts | targets | pins | c2 | tether | drydock | standing",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
     "  HELM: claim [seat] | release [seat] | arm | cut | undock | dock",
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
     "        tether <attach [tgt]|detach|reel|payout|hold|deliver [station]> | grapple [tgt] | winch <reel|payout|hold> | deliver [station]",
+    "  DOCK: drydock | standing | refit <loadout_id> | buyship <hull_id> [drive_profile]",
     "  ENG:  breaker hud reset | patch <subsys> | rad <ext|ret> | juice",
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
     "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc|probe> [amount]",
@@ -77,7 +78,7 @@ def _format_pu_status(
         if isinstance(v, dict)
     ) or "OFF"
     lines = [
-        f"SHIP {ship_id} ({actor.systems.hull_id}) · {dock_s} · FRAME {node.frame_id} · COND {cbt.get('alert_condition', 'GREEN')} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
+        f"SHIP {ship_id} ({actor.systems.hull_id} / FIT {getattr(actor.systems, 'loadout_id', 'standard')}) · {dock_s} · FRAME {node.frame_id} · COND {cbt.get('alert_condition', 'GREEN')} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
         f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'} · TETH {str((cbt.get('tether') or {}).get('state', 'FREE'))}",
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
         f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'} (PRIO {cbt.get('dc_priority_deck') or 'AUTO'})",
@@ -236,6 +237,34 @@ def _format_pu_tether(*, ship_id: str, account_id: str, world: Any) -> list[str]
     ]
 
 
+def _format_pu_standing(*, account_id: str, world: Any) -> list[str]:
+    st_map = world.trade.get_account_standing(account_id) if hasattr(world.trade, "get_account_standing") else {}
+    if not st_map:
+        return ["STANDING: unavailable."]
+    lines = ["CAREER FACTION STANDING:"]
+    for fid, info in st_map.items():
+        lines.append(
+            f"  {info['name']} ({fid}): {info['points']} pts · {info['tier']} ({info['discount_pct']}% drydock discount)"
+        )
+    return lines
+
+
+def _format_pu_drydock(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    doc = world.get_ship_drydock(ship_id, account_id=account_id) if hasattr(world, "get_ship_drydock") else {"ok": False}
+    if not doc.get("ok"):
+        return [f"DRYDOCK: unavailable ({doc.get('reason', 'err')})"]
+    st_info = doc.get("station_standing") or {}
+    lines = [
+        f"DRYDOCK [{doc['ship_id']} · {doc['hull_id']} · FIT {doc['loadout_id']} · MOUNT {doc['weapon_mount']} ({doc['weapon_gimbal_deg']:.0f}deg)]",
+        f"  STATION {doc.get('docked_station_id') or 'UNDOCKED'} · FACTION {doc.get('station_faction_name')} ({st_info.get('points', 0)} pts {st_info.get('tier', 'NEUTRAL')}, {st_info.get('discount_pct', 0)}% off) · WALLET {doc.get('wallet_cr', 0):.0f} Cr · OPEN BERTHS {doc.get('open_berths', 0)}",
+    ]
+    elig_fits = [f"{r['loadout_id']}({r['cost_cr']:.0f}Cr)" for r in doc.get("loadouts", ()) if r.get("eligible")]
+    lines.append(f"  ELIGIBLE REFITS: {', '.join(elig_fits) if elig_fits else 'NONE (dock or check hull/standing)'}")
+    elig_hulls = [f"{h['hull_id']}({h['cost_cr']:.0f}Cr)" for h in doc.get("shipyard_hulls", ()) if h.get("eligible")]
+    lines.append(f"  SHIPYARD HULLS: {', '.join(elig_hulls) if elig_hulls else 'NONE (dock/berth/standing)'}")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -279,6 +308,18 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "c2"}], None
     if cmd == "tether" and not args:
         return "read", [{"read_kind": "tether"}], None
+    if cmd in ("drydock", "fit", "loadouts"):
+        return "read", [{"read_kind": "drydock"}], None
+    if cmd in ("standing", "rep", "reputation", "factions"):
+        return "read", [{"read_kind": "standing"}], None
+    if cmd == "refit":
+        if not args:
+            return "error", [], "usage: refit <loadout_id>"
+        return "drydock_refit", [{"loadout_id": args[0].lower()}], None
+    if cmd in ("buyship", "buyhull", "shipyard"):
+        if not args:
+            return "error", [], "usage: buyship <hull_id> [drive_profile]"
+        return "drydock_purchase", [{"hull_id": args[0].lower(), "drive_profile": args[1] if len(args) >= 2 else None}], None
     if cmd == "say":
         body = text[3:].strip()
         if not body:
@@ -647,6 +688,45 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_tether(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "standing":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_standing(account_id=principal_id, world=world)}
+        if rk == "drydock":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_drydock(ship_id=ship_id, account_id=principal_id, world=world)}
+
+    if mode == "drydock_refit":
+        roles_d = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_d & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "drydock_refit_role_required", "lines": ["DENIED: requires CAPTAIN, ENGINEERING, or LOGISTICS role."]}
+        lid = str(cmds[0]["loadout_id"])
+        res = world.refit_ship_loadout(ship_id, loadout_id=lid, principal_id=principal_id, command_id=command_id)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "refit_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (refit): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"DRYDOCK REFIT COMPLETE: {ship_id} -> {res['loadout_id']} ({res.get('cost_cr', 0):.0f} Cr)"],
+        }
+
+    if mode == "drydock_purchase":
+        roles_p = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_p & {"CAPTAIN", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "shipyard_purchase_role_required", "lines": ["DENIED: requires CAPTAIN or LOGISTICS role."]}
+        hid = str(cmds[0]["hull_id"])
+        drv = cmds[0].get("drive_profile")
+        res = world.purchase_ship_at_station(ship_id, hull_id=hid, drive_profile=drv, principal_id=principal_id, command_id=command_id)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "purchase_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (buyship): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"SHIPYARD PURCHASE COMPLETE: {res['new_ship_id']} ({res['hull_id']}) docked @ {res['station_id']}/{res['berth_id']} ({res.get('cost_cr', 0):.0f} Cr)"],
+        }
 
     if mode == "plan_preview":
         if not cmds:

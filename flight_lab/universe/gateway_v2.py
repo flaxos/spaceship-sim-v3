@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-29",
+            "server_build": "pu-30",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -690,6 +690,8 @@ class PersistentApiGateway:
             "pu_cic_pins": True,
             "pu_squadron_c2": True,
             "pu_tow_tether": True,
+            "pu_drydock": True,
+            "pu_faction_standing": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1505,6 +1507,64 @@ class PersistentApiGateway:
                     principal_id=principal.account_id,
                     hull_id=data.get("hull_id"),
                     drive_profile=data.get("drive_profile"),
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
+            if method == "GET" and sub == ["drydock"]:
+                fn = getattr(self.runtime, "_drydock_get_fn", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "drydock_unavailable"})
+                    return
+                res = fn(ship_id, account_id=principal.account_id)
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
+            if method == "POST" and sub == ["drydock", "refit"]:
+                roles_d = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_d & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "drydock_refit_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn = getattr(self.runtime, "_drydock_refit_fn", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "drydock_unavailable"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or "") or None
+                qrev = int(data["quote_revision"]) if data.get("quote_revision") is not None else None
+                res = fn(
+                    ship_id,
+                    loadout_id=str(data.get("loadout_id", "")),
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    quote_revision=qrev,
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+
+            if method == "POST" and sub == ["drydock", "purchase-ship"]:
+                roles_p = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_p & {"CAPTAIN", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "shipyard_purchase_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn = getattr(self.runtime, "_drydock_purchase_fn", None)
+                if fn is None:
+                    await self._send_json(writer, 501, {"ok": False, "error": "drydock_unavailable"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or "") or None
+                res = fn(
+                    ship_id,
+                    hull_id=str(data.get("hull_id", "")),
+                    drive_profile=data.get("drive_profile"),
+                    loadout_id=str(data.get("loadout_id", "standard") or "standard"),
+                    ship_id=data.get("ship_id"),
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
                 )
                 await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
                 return

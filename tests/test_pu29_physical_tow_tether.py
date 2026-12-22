@@ -598,7 +598,7 @@ class TestPU29PhysicalTowTether(unittest.TestCase):
                 # 1. Server capabilities
                 c_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(c_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-29")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_tow_tether"])
 
                 # 2. Strict helm RBAC: OBSERVER & OPS-only get 403 on POST /tether and mutating ShipOS
