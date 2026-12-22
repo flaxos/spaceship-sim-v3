@@ -31,8 +31,10 @@ from ..policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
 from ..subsystems import SUBSYSTEM_KEYS
 from .astrodynamics import multi_body_accel_bci
 from .clock import NS_PER_SECOND
+from .crew_envelope import G0_MPS2
+from .engineering import advance_engineering_interval
 from .ephemeris import CelestialCatalogue
-from .propulsion import starter_engineering_specs_for_drive
+from .propulsion import PROPULSION_PROFILES, get_propulsion_profile, starter_engineering_specs_for_drive
 from .runtime import UniverseRuntime
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 
@@ -100,6 +102,17 @@ PU_PROBE_MASS_KG = 18.0
 PU_PROBE_CAP_COST_MJ = 0.4
 PU_PROBE_PDC_INTERCEPT_RANGE_M = 900.0
 MAX_PU_PROBES_PER_SHIP = 6
+VALID_CIC_PIN_KINDS = ("THREAT", "WAYPOINT", "BRAKE", "RENDEZVOUS")
+MAX_PU_CIC_PINS_PER_SHIP = 6
+MAX_PU_CIC_PIN_RANGE_M = 250_000.0
+VALID_C2_KINDS = ("WAYPOINT", "HOLD_ELLIPSE", "FLANK_ARC", "TARGET_PRIORITY", "TOT_SALVO")
+VALID_C2_RESPONSES = ("ACCEPT", "OVERRIDE")
+NAV_C2_KINDS = frozenset({"WAYPOINT", "HOLD_ELLIPSE", "FLANK_ARC"})
+TAC_C2_KINDS = frozenset({"TARGET_PRIORITY", "TOT_SALVO"})
+MAX_PU_C2_ORDERS = 48
+C2_LIGHT_SPEED_MPS = 299_792_458.0
+C2_RELAY_SPEED_MPS = 2_500.0
+C2_MAX_WAYPOINT_RANGE_M = 150_000.0
 
 
 def _segment_occluded_by_sphere(
@@ -202,6 +215,10 @@ class PersistentCombatEngine:
         self._watch_last_eval_ns: dict[str, int] = {}
         self._watch_last_cm_ns: dict[str, int] = {}
         self._watch_last_fire_ns: dict[str, int] = {}
+        self.cic_pin_seq: int = 0
+        self.cic_pins: dict[str, list[dict[str, Any]]] = {}
+        self.c2_seq: int = 0
+        self.c2_orders: list[dict[str, Any]] = []
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -215,6 +232,16 @@ class PersistentCombatEngine:
         if len(self.recent_fx) > 48:
             self.recent_fx = self.recent_fx[-48:]
 
+    def c2_active_ship_ids(self) -> set[str]:
+        """Return subordinate ship IDs currently running active Squadron C2 orders (O(1) empty when idle)."""
+        if not self.c2_orders:
+            return set()
+        return {
+            str(o["target_ship"])
+            for o in self.c2_orders
+            if o.get("status") in ("QUEUED", "ACCEPTED") and o.get("target_ship")
+        }
+
     def has_active_combat_work(self, now_ns: int) -> bool:
         """O(1) guard keeping peaceful 1,100-ship ticks fast."""
         if (
@@ -226,6 +253,8 @@ class PersistentCombatEngine:
             or self.active_dc_ships
             or self.watch_officer_ships
         ):
+            return True
+        if self.c2_orders and any(o.get("status") in ("QUEUED", "ACCEPTED") for o in self.c2_orders):
             return True
         if any(ts > now_ns for ts in self.weapons_hot_until_ns.values()):
             return True
@@ -1710,15 +1739,28 @@ class PersistentCombatEngine:
         return out
 
     def on_human_seat_claimed(self, ship_id: str, seat: str) -> None:
-        """Immediately yield any drop-in AI Watch-Officer when a human claims that seat."""
+        """Immediately yield any drop-in AI Watch-Officer or autonomous C2 order when a human claims that seat."""
         sk = str(seat or "").strip().lower()
-        roster = self.watch_officers.get(str(ship_id))
-        if not roster or sk not in roster:
-            return
-        entry = roster[sk]
-        entry["active"] = False
-        if entry.get("enabled"):
-            entry["last_action"] = "yielded_to_human"
+        sid = str(ship_id)
+        roster = self.watch_officers.get(sid)
+        if roster and sk in roster:
+            entry = roster[sk]
+            entry["active"] = False
+            if entry.get("enabled"):
+                entry["last_action"] = "yielded_to_human"
+        if self.c2_orders and sk in ("helm", "ops"):
+            for o in self.c2_orders:
+                if o.get("target_ship") != sid or o.get("status") != "ACCEPTED":
+                    continue
+                if (sk == "helm" and o.get("kind") in NAV_C2_KINDS) or (sk == "ops" and o.get("kind") == "TOT_SALVO"):
+                    o["status"] = "OVERRIDDEN"
+                    o["detail"] = "human_seat_claimed"
+                    self.runtime._record_event(
+                        kind="pu_c2_order_overridden",
+                        priority=20,
+                        entity_id=sid,
+                        payload={"order_id": o["order_id"], "kind": o["kind"], "detail": "human_seat_claimed"},
+                    )
 
     def handle_command_action(
         self,
@@ -1801,7 +1843,1047 @@ class PersistentCombatEngine:
                 now_ns=now_ns,
             )
 
+        if act == "c2_order":
+            return self.issue_c2_order(
+                ship_id,
+                params,
+                principal_id=principal_id,
+                session=session,
+                now_ns=now_ns,
+            )
+
+        if act == "c2_cancel":
+            return self.cancel_c2_order(
+                ship_id,
+                order_id=str(params.get("order_id", "")),
+                principal_id=principal_id,
+                session=session,
+                now_ns=now_ns,
+            )
+
         return {"ok": False, "reason": f"unsupported_command_action:{act}"}
+
+    def _resolve_fow_target_bci(
+        self,
+        observer_id: str,
+        target_id: str,
+        *,
+        principal_id: str | None,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float], str] | None:
+        """Resolve a target's BCI `(position_m, velocity_mps, kind)` strictly respecting A21 Fog-of-War."""
+        n_obs = self.scheduler.nodes.get(observer_id)
+        if n_obs is None or not target_id:
+            return None
+        tid = str(target_id).strip()
+        # 1. Public stations on same primary body
+        st = self.catalogue.stations.get(tid)
+        if st is not None and st.public_visible and st.parent_body_id == n_obs.primary_body_id:
+            sv = self.catalogue.station_state_bci(tid, now_ns)
+            return sv.position_m, sv.velocity_mps, "station"
+        # 2. Ships on same primary body (friendly / auth-visible or FoW sensor-detected)
+        n_tgt = self.scheduler.nodes.get(tid)
+        if n_tgt is not None and tid != observer_id and n_tgt.fidelity != "DESTROYED" and n_tgt.primary_body_id == n_obs.primary_body_id:
+            r_obs = self.runtime.registry.get(observer_id)
+            r_tgt = self.runtime.registry.get(tid)
+            obs_fac = str(getattr(r_obs, "faction", "") or n_obs.faction or "").lower()
+            tgt_fac = str(getattr(r_tgt, "faction", "") or n_tgt.faction or "").lower()
+            same_fac = bool(obs_fac and tgt_fac and obs_fac == tgt_fac)
+            visible = False
+            if same_fac:
+                visible = True
+            elif auth is not None and principal_id is not None and auth.can_view_ship(principal_id, tid):
+                # Owned/granted non-hostile ships are visible; dark hostile NPCs must still pass sensor detection!
+                if not self.is_hostile_pair(observer_id, tid):
+                    visible = True
+            if not visible:
+                det, _ = self.is_sensor_detected_by(observer_id, tid, now_ns)
+                visible = det
+            if visible:
+                return n_tgt.position_m, n_tgt.velocity_mps, "ship"
+            return None
+        # 3. Wrecks within WRECK_VISIBLE_RANGE_M on same primary body (unoccluded)
+        wrec = self.runtime.registry.get(tid)
+        if wrec is not None and wrec.kind == "WRECK":
+            w_body = str(wrec.manifest.get("primary_body_id") or wrec.frame_id.replace("BCI:", ""))
+            if w_body == n_obs.primary_body_id:
+                wp = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                wv = tuple(float(c) for c in wrec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                body = self.catalogue.bodies.get(n_obs.primary_body_id)
+                if norm(sub(wp, n_obs.position_m)) <= WRECK_VISIBLE_RANGE_M:
+                    if body is None or not _segment_occluded_by_sphere(n_obs.position_m, wp, ZERO, float(body.radius_m) * 1.005):
+                        return wp, wv, "wreck"
+        return None
+
+    def handle_cic_pin(
+        self,
+        ship_id: str,
+        payload: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Manage shared multi-crew & squadron CIC tactical pins (PU-28, ADR-116; max 6/ship, A21 FoW-safe)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+
+        act = str(payload.get("action") or "add").strip().lower()
+        pins = self.cic_pins.setdefault(str(ship_id), [])
+        if act == "clear":
+            cleared = len(pins)
+            pins.clear()
+            ev = self.runtime._record_event(
+                kind="pu_cic_pin_updated",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"action": "clear", "cleared": cleared, "session": session},
+            )
+            return {"ok": True, "reason": "cic_pins_cleared", "action": "clear", "count": 0, "event_seq": ev["event_seq"]}
+
+        if act == "remove":
+            pid = str(payload.get("pin_id") or payload.get("id") or "").strip()
+            before = len(pins)
+            pins[:] = [p for p in pins if p.get("id") != pid]
+            if len(pins) == before:
+                return {"ok": False, "reason": f"unknown_pin:{pid}"}
+            ev = self.runtime._record_event(
+                kind="pu_cic_pin_updated",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"action": "remove", "pin_id": pid, "session": session},
+            )
+            return {"ok": True, "reason": "cic_pin_removed", "action": "remove", "pin_id": pid, "count": len(pins), "event_seq": ev["event_seq"]}
+
+        if act != "add":
+            return {"ok": False, "reason": f"invalid_cic_pin_action:{act}"}
+
+        kind = str(payload.get("kind") or "WAYPOINT").strip().upper()
+        if kind not in VALID_CIC_PIN_KINDS:
+            return {"ok": False, "reason": f"invalid_cic_pin_kind:{kind}"}
+
+        tid_raw = payload.get("target_id")
+        tid = str(tid_raw).strip() if tid_raw else None
+        raw_pos = payload.get("position_m")
+        coord_frame = str(payload.get("coord_frame") or "LOCAL").strip().upper()
+
+        if tid:
+            resolved = self._resolve_fow_target_bci(ship_id, tid, principal_id=principal_id, now_ns=now_ns, auth=auth)
+            if resolved is None:
+                return {"ok": False, "reason": "target_lost"}
+            pin_pos, pin_vel, _ = resolved
+        elif isinstance(raw_pos, (list, tuple)) and len(raw_pos) == 3:
+            try:
+                vec = tuple(float(c) for c in raw_pos)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "invalid_pin_position"}
+            if not all(math.isfinite(c) for c in vec):
+                return {"ok": False, "reason": "non_finite_pin_position"}
+            if coord_frame == "BCI":
+                pin_pos = vec
+                rel_d = norm(sub(pin_pos, node.position_m))
+            else:
+                rel_d = norm(vec)
+                pin_pos = add(node.position_m, vec)
+            if rel_d > MAX_PU_CIC_PIN_RANGE_M:
+                return {"ok": False, "reason": "pin_out_of_range", "max_range_m": MAX_PU_CIC_PIN_RANGE_M}
+            raw_vel = payload.get("velocity_mps")
+            if isinstance(raw_vel, (list, tuple)) and len(raw_vel) == 3 and all(isinstance(c, (int, float)) and math.isfinite(float(c)) for c in raw_vel):
+                pin_vel = tuple(float(c) for c in raw_vel)
+            else:
+                pin_vel = tuple(float(c) for c in node.velocity_mps)
+        else:
+            return {"ok": False, "reason": "pin_target_or_position_required"}
+
+        seat_lbl = str(payload.get("seat") or "").strip().lower()
+        if not seat_lbl:
+            actor: ShipActor = rec.actor
+            for sk in ("command", "ops", "helm", "engineering"):
+                if actor.pilot.seats.get(sk) == session:
+                    seat_lbl = sk
+                    break
+            if not seat_lbl:
+                seat_lbl = "cic"
+        raw_lbl = str(payload.get("label") or (tid.upper() if tid else kind)).strip()[:24]
+        self.cic_pin_seq += 1
+        pin = {
+            "id": f"pin_{self.cic_pin_seq}",
+            "kind": kind,
+            "label": raw_lbl or kind,
+            "seat": seat_lbl,
+            "owner_ship": str(ship_id),
+            "faction": str(getattr(rec, "faction", "") or node.faction or ""),
+            "primary_body_id": str(node.primary_body_id),
+            "target_id": tid,
+            "position_m": [round(float(c), 2) for c in pin_pos],
+            "velocity_mps": [round(float(c), 3) for c in pin_vel],
+            "tick": int(self.runtime.clock.tick_index),
+            "shared": bool(payload.get("shared", True)),
+        }
+        pins.append(pin)
+        if len(pins) > MAX_PU_CIC_PINS_PER_SHIP:
+            pins.pop(0)
+        self._emit_fx(ship_id, "cic_pin_added", now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_cic_pin_updated",
+            priority=25,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"action": "add", "pin_id": pin["id"], "kind": kind, "label": pin["label"], "target_id": tid, "session": session},
+        )
+        return {"ok": True, "reason": "cic_pin_added", "pin": dict(pin), "count": len(pins), "event_seq": ev["event_seq"]}
+
+    def evaluate_datalink(self, sender_id: str, receiver_id: str, now_ns: int) -> dict[str, Any]:
+        """Evaluate optical-laser, station/ally radio-relay, or planetoid-occluded datalink between two ships."""
+        n1 = self.scheduler.nodes.get(sender_id)
+        n2 = self.scheduler.nodes.get(receiver_id)
+        if n1 is None or n2 is None or n1.fidelity == "DESTROYED" or n2.fidelity == "DESTROYED":
+            return {"mode": "OCCLUDED", "relay_id": None, "delay_s": None, "occluded_by": "unavailable"}
+        if n1.primary_body_id != n2.primary_body_id:
+            return {"mode": "OCCLUDED", "relay_id": None, "delay_s": None, "occluded_by": "different_body"}
+        p1 = n1.position_m
+        p2 = n2.position_m
+        body = self.catalogue.bodies.get(n1.primary_body_id)
+        occ_r = float(body.radius_m) * 1.005 if body is not None else 0.0
+        if body is None or not _segment_occluded_by_sphere(p1, p2, ZERO, occ_r):
+            dist = norm(sub(p2, p1))
+            return {
+                "mode": "OPTICAL_LASER",
+                "relay_id": None,
+                "delay_s": round(dist / C2_LIGHT_SPEED_MPS, 4),
+                "occluded_by": None,
+            }
+
+        # Search same-faction non-destroyed ships + public stations on primary_body_id for a clear 2-hop relay
+        r1 = self.runtime.registry.get(sender_id)
+        f1 = str(getattr(r1, "faction", "") or n1.faction or "").lower()
+        candidates: list[tuple[str, tuple[float, float, float]]] = []
+        for sid_c, nc in self.scheduler.nodes.items():
+            if sid_c in (sender_id, receiver_id) or nc.fidelity == "DESTROYED" or nc.primary_body_id != n1.primary_body_id:
+                continue
+            rc = self.runtime.registry.get(sid_c)
+            fc = str(getattr(rc, "faction", "") or nc.faction or "").lower()
+            if f1 and fc == f1:
+                candidates.append((sid_c, nc.position_m))
+        for st_id, st in self.catalogue.stations.items():
+            if st.public_visible and st.parent_body_id == n1.primary_body_id:
+                sv = self.catalogue.station_state_bci(st_id, now_ns)
+                candidates.append((st_id, sv.position_m))
+
+        best_id: str | None = None
+        best_dist: float | None = None
+        for cid, cpos in candidates:
+            if _segment_occluded_by_sphere(p1, cpos, ZERO, occ_r):
+                continue
+            if _segment_occluded_by_sphere(cpos, p2, ZERO, occ_r):
+                continue
+            tot_d = norm(sub(cpos, p1)) + norm(sub(p2, cpos))
+            if best_dist is None or tot_d < best_dist:
+                best_dist = tot_d
+                best_id = cid
+        if best_id is not None and best_dist is not None:
+            delay_s = max(0.3, min(30.0, best_dist / C2_RELAY_SPEED_MPS), best_dist / C2_LIGHT_SPEED_MPS)
+            return {
+                "mode": "RADIO_RELAY",
+                "relay_id": best_id,
+                "delay_s": round(delay_s, 2),
+                "occluded_by": str(n1.primary_body_id),
+            }
+        return {
+            "mode": "OCCLUDED",
+            "relay_id": None,
+            "delay_s": None,
+            "occluded_by": str(n1.primary_body_id),
+        }
+
+    def estimate_pu_torpedo_flight_s(
+        self,
+        shooter_node: HybridShipNode,
+        target_pos: tuple[float, float, float],
+        target_vel: tuple[float, float, float],
+        now_ns: int,
+        *,
+        max_accel: float = 80.0,
+        max_closing: float = 800.0,
+    ) -> float:
+        """Forward-integrate guided PU torpedo travel time for synchronized TOT_SALVO scheduling."""
+        fwd = rotate(shooter_node.q_wxyz, (1.0, 0.0, 0.0))
+        pos = add(shooter_node.position_m, scale(fwd, max(20.0, float(shooter_node.collision_radius_m) + 12.0)))
+        vel = add(shooter_node.velocity_mps, scale(fwd, 55.0))
+        t_pos = tuple(float(c) for c in target_pos)
+        t_vel = tuple(float(c) for c in target_vel)
+        body_id = str(shooter_node.primary_body_id)
+        dt = 0.25
+        arm_s = 0.35
+        for step_i in range(1, 361):  # up to 90 s
+            acc = multi_body_accel_bci(pos, body_id, now_ns, self.catalogue)
+            arm_s = max(0.0, arm_s - dt)
+            r_vec = sub(t_pos, pos)
+            r_mag = norm(r_vec)
+            if r_mag > 1.0:
+                v_des = add(t_vel, scale(normalize(r_vec, fallback=(1.0, 0.0, 0.0)), min(max_closing, max(80.0, r_mag * 0.85))))
+                dv_req = sub(v_des, vel)
+                a_cmd = scale(normalize(dv_req, fallback=ZERO), min(max_accel, norm(dv_req) / dt))
+                acc = add(acc, a_cmd)
+            vel = add(vel, scale(acc, dt))
+            pos = add(pos, scale(vel, dt))
+            t_acc = multi_body_accel_bci(t_pos, body_id, now_ns, self.catalogue)
+            t_vel = add(t_vel, scale(t_acc, dt))
+            t_pos = add(t_pos, scale(t_vel, dt))
+            if arm_s <= 0.0 and norm(sub(t_pos, pos)) <= 60.0:
+                return round(step_i * dt, 2)
+        return 30.0
+
+    def _c2_controlling_seat(self, kind: str) -> str:
+        return "ops" if kind in TAC_C2_KINDS else "helm"
+
+    def _compute_flank_via_bci(
+        self,
+        receiver_pos: tuple[float, float, float],
+        dest_pos: tuple[float, float, float],
+        offset_m: float,
+    ) -> tuple[float, float, float]:
+        d = sub(dest_pos, receiver_pos)
+        perp = normalize((-d[1], d[0], 0.0), fallback=(0.0, 1.0, 0.0))
+        mid = scale(add(receiver_pos, dest_pos), 0.5)
+        return add(mid, scale(perp, float(offset_m)))
+
+    def issue_c2_order(
+        self,
+        ship_id: str,
+        payload: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Issue an authoritative PU Squadron C2 fleet order (PU-28, ADR-116)."""
+        sender_n = self.scheduler.nodes.get(ship_id)
+        sender_r = self.runtime.registry.get(ship_id)
+        if sender_n is None or sender_r is None or not isinstance(sender_r.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if sender_n.fidelity == "DESTROYED" or sender_r.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        sender_actor: ShipActor = sender_r.actor
+        cmd_owner = sender_actor.pilot.seats.get("command")
+        if cmd_owner is not None and cmd_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        kind = str(payload.get("kind") or "").strip().upper()
+        if kind not in VALID_C2_KINDS:
+            return {"ok": False, "reason": f"invalid_c2_kind:{kind}"}
+        target_ship_id = str(payload.get("target_ship") or payload.get("target_ship_id") or "").strip()
+        if not target_ship_id:
+            return {"ok": False, "reason": "target_ship_required"}
+        if target_ship_id == ship_id:
+            return {"ok": False, "reason": "cannot_order_self"}
+        recv_n = self.scheduler.nodes.get(target_ship_id)
+        recv_r = self.runtime.registry.get(target_ship_id)
+        if recv_n is None or recv_r is None or not isinstance(recv_r.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_target_ship"}
+        if recv_n.fidelity == "DESTROYED" or recv_r.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "target_ship_disabled"}
+        if recv_n.docked_station_id is not None or recv_n.fidelity == "DOCKED":
+            return {"ok": False, "reason": "target_ship_docked"}
+
+        # Check A21 FoW authorization on target_ship (never leak unauthorized rival ships sharing default faction string!)
+        if auth is not None and principal_id is not None and not auth.can_view_ship(principal_id, target_ship_id):
+            return {"ok": False, "reason": "unknown_target_ship"}
+        f_send = str(getattr(sender_r, "faction", "") or sender_n.faction or "").lower()
+        f_recv = str(getattr(recv_r, "faction", "") or recv_n.faction or "").lower()
+        if not f_send or f_send != f_recv or self.is_hostile_pair(ship_id, target_ship_id):
+            return {"ok": False, "reason": "cross_faction_forbidden"}
+        if recv_n.primary_body_id != sender_n.primary_body_id:
+            return {"ok": False, "reason": "different_primary_body"}
+
+        coord_frame = str(payload.get("coord_frame") or "LOCAL").strip().upper()
+        tid_raw = payload.get("target_id")
+        tid = str(tid_raw).strip() if tid_raw else None
+        raw_pos = payload.get("position_m")
+        order_pos: tuple[float, float, float] | None = None
+        order_vel: tuple[float, float, float] = tuple(float(c) for c in sender_n.velocity_mps)
+
+        body = self.catalogue.bodies.get(sender_n.primary_body_id)
+        if kind in NAV_C2_KINDS:
+            if isinstance(raw_pos, (list, tuple)) and len(raw_pos) == 3:
+                try:
+                    vec = tuple(float(c) for c in raw_pos)
+                except (TypeError, ValueError):
+                    return {"ok": False, "reason": "invalid_c2_position"}
+                if not all(math.isfinite(c) for c in vec):
+                    return {"ok": False, "reason": "non_finite_c2_position"}
+                if coord_frame == "BCI":
+                    order_pos = vec
+                    rel_d = norm(sub(order_pos, sender_n.position_m))
+                else:
+                    rel_d = norm(vec)
+                    order_pos = add(sender_n.position_m, vec)
+                if rel_d > C2_MAX_WAYPOINT_RANGE_M:
+                    return {"ok": False, "reason": "c2_waypoint_out_of_range", "max_range_m": C2_MAX_WAYPOINT_RANGE_M}
+                raw_vel = payload.get("velocity_mps")
+                if isinstance(raw_vel, (list, tuple)) and len(raw_vel) == 3 and all(isinstance(c, (int, float)) and math.isfinite(float(c)) for c in raw_vel):
+                    order_vel = tuple(float(c) for c in raw_vel)
+            elif tid:
+                resolved = self._resolve_fow_target_bci(ship_id, tid, principal_id=principal_id, now_ns=now_ns, auth=auth)
+                if resolved is None:
+                    return {"ok": False, "reason": "unknown_c2_target"}
+                order_pos, order_vel, _ = resolved
+            else:
+                return {"ok": False, "reason": "missing_c2_position"}
+            if body is not None and norm(order_pos) < float(body.radius_m) * 1.015:
+                return {"ok": False, "reason": "c2_waypoint_inside_body_hazard"}
+        else:
+            if not tid:
+                tid = sender_n.selected_target_id
+            if not tid:
+                return {"ok": False, "reason": "unknown_c2_target"}
+            resolved = self._resolve_fow_target_bci(ship_id, tid, principal_id=principal_id, now_ns=now_ns, auth=auth)
+            if resolved is None:
+                return {"ok": False, "reason": "unknown_c2_target"}
+            order_pos, order_vel, tkind = resolved
+            if tkind == "ship":
+                ok_pvp, pvp_rsn = self.is_pvp_permitted(target_ship_id, tid)
+                if not ok_pvp:
+                    return {"ok": False, "reason": pvp_rsn}
+            if kind == "TOT_SALVO":
+                if int(getattr(recv_r.actor.systems, "torpedo_ammo", 0)) <= 0:
+                    return {"ok": False, "reason": "out_of_torpedoes"}
+
+        radius_m = clamp(float(payload.get("radius_m") or (250.0 if kind == "FLANK_ARC" else 350.0)), 50.0, 25_000.0)
+        tot_ns: int | None = None
+        est_flight_s: float | None = None
+        if kind == "TOT_SALVO" and order_pos is not None:
+            est_flight_s = self.estimate_pu_torpedo_flight_s(recv_n, order_pos, order_vel, now_ns)
+            tot_s_raw = payload.get("tot_s")
+            if tot_s_raw is not None:
+                try:
+                    tot_s = float(tot_s_raw)
+                except (TypeError, ValueError):
+                    return {"ok": False, "reason": "invalid_tot_s"}
+                if not math.isfinite(tot_s) or tot_s < 1.0 or tot_s > 600.0:
+                    return {"ok": False, "reason": "invalid_tot_s"}
+                tot_ns = int(now_ns) + int(round(tot_s * NS_PER_SECOND))
+            else:
+                tot_ns = int(now_ns) + int(round((est_flight_s + 2.0) * NS_PER_SECOND))
+
+        # Supersede any prior active order of the same category (NAV vs TAC) targeting the same ship
+        same_cat = NAV_C2_KINDS if kind in NAV_C2_KINDS else TAC_C2_KINDS
+        for prev in self.c2_orders:
+            if prev.get("target_ship") == target_ship_id and prev.get("kind") in same_cat and prev.get("status") in ("QUEUED", "PROPOSED", "ACCEPTED"):
+                prev["status"] = "SUPERSEDED"
+                prev["detail"] = "superseded_by_new_order"
+
+        link = self.evaluate_datalink(ship_id, target_ship_id, now_ns)
+        delay_s = link.get("delay_s")
+        deliver_ns = None if delay_s is None else int(now_ns) + int(round(float(delay_s) * NS_PER_SECOND))
+
+        flank_via: list[float] | None = None
+        if kind == "FLANK_ARC" and order_pos is not None:
+            fv = self._compute_flank_via_bci(recv_n.position_m, order_pos, radius_m)
+            if body is None or norm(fv) >= float(body.radius_m) * 1.015:
+                flank_via = [round(float(c), 2) for c in fv]
+
+        self.c2_seq += 1
+        oid = f"c2_{self.c2_seq}"
+        order: dict[str, Any] = {
+            "order_id": oid,
+            "faction": str(getattr(sender_r, "faction", "") or sender_n.faction or ""),
+            "primary_body_id": str(sender_n.primary_body_id),
+            "issuer_ship": str(ship_id),
+            "target_ship": str(target_ship_id),
+            "kind": kind,
+            "position_m": [round(float(c), 2) for c in order_pos] if order_pos is not None else None,
+            "velocity_mps": [round(float(c), 3) for c in order_vel],
+            "flank_via_m": flank_via,
+            "stage": "VIA" if flank_via is not None else "APPROACH",
+            "target_id": tid,
+            "radius_m": round(radius_m, 1),
+            "tot_ns": tot_ns,
+            "launch_ns": None,
+            "est_flight_s": est_flight_s,
+            "link_mode": str(link["mode"]),
+            "relay_id": link.get("relay_id"),
+            "occluded_by": link.get("occluded_by"),
+            "delay_s": delay_s,
+            "deliver_ns": deliver_ns,
+            "status": "QUEUED",
+            "detail": "",
+            "issued_ns": int(now_ns),
+            "issued_tick": int(self.runtime.clock.tick_index),
+        }
+        self.c2_orders.append(order)
+        if len(self.c2_orders) > MAX_PU_C2_ORDERS:
+            active_o = [o for o in self.c2_orders if o.get("status") in ("QUEUED", "PROPOSED", "ACCEPTED")]
+            hist_o = [o for o in self.c2_orders if o.get("status") not in ("QUEUED", "PROPOSED", "ACCEPTED")][-24:]
+            self.c2_orders = hist_o + active_o
+
+        ev = self.runtime._record_event(
+            kind="pu_c2_order_issued",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "order_id": oid,
+                "target_ship": target_ship_id,
+                "kind": kind,
+                "link_mode": link["mode"],
+                "relay_id": link.get("relay_id"),
+                "delay_s": delay_s,
+            },
+        )
+        if link["mode"] == "OPTICAL_LASER" and (delay_s is None or float(delay_s) <= 0.02):
+            self._deliver_c2_order(order, now_ns)
+        return {
+            "ok": True,
+            "reason": f"c2_order_{order['status'].lower()}",
+            "order": dict(order),
+            "event_seq": ev["event_seq"],
+        }
+
+    def _deliver_c2_order(self, order: dict[str, Any], now_ns: int) -> None:
+        recv_id = str(order["target_ship"])
+        recv_r = self.runtime.registry.get(recv_id)
+        recv_n = self.scheduler.nodes.get(recv_id)
+        if recv_r is None or recv_n is None or not isinstance(recv_r.actor, ShipActor) or recv_n.fidelity == "DESTROYED":
+            order["status"] = "CANCELLED"
+            order["detail"] = "receiver_unavailable"
+            return
+        actor: ShipActor = recv_r.actor
+        ctrl_seat = self._c2_controlling_seat(str(order["kind"]))
+        human_owner = actor.pilot.seats.get(ctrl_seat)
+        # Strict non-overriding human agency (ADR-031 / ADR-116): never seize stick/weapons from an active human crew!
+        if human_owner is not None:
+            order["status"] = "PROPOSED"
+            order["detail"] = f"awaiting_{ctrl_seat}_response"
+            self.runtime._record_event(
+                kind="pu_c2_order_proposed",
+                priority=20,
+                entity_id=recv_id,
+                payload={"order_id": order["order_id"], "kind": order["kind"], "issuer_ship": order["issuer_ship"], "seat": ctrl_seat},
+            )
+            return
+        order["status"] = "ACCEPTED"
+        order["detail"] = "auto_accepted_uncrewed"
+        self.runtime._record_event(
+            kind="pu_c2_order_accepted",
+            priority=20,
+            entity_id=recv_id,
+            payload={"order_id": order["order_id"], "kind": order["kind"], "issuer_ship": order["issuer_ship"], "auto": True},
+        )
+        self._activate_c2_order(order, now_ns)
+
+    def _activate_c2_order(self, order: dict[str, Any], now_ns: int) -> None:
+        recv_id = str(order["target_ship"])
+        recv_r = self.runtime.registry.get(recv_id)
+        recv_n = self.scheduler.nodes.get(recv_id)
+        if recv_r is None or recv_n is None or not isinstance(recv_r.actor, ShipActor) or recv_n.fidelity in ("DESTROYED", "DOCKED"):
+            order["status"] = "CANCELLED"
+            order["detail"] = "receiver_unavailable"
+            return
+        kind = str(order["kind"])
+        if kind in NAV_C2_KINDS:
+            order["stage"] = "VIA" if order.get("flank_via_m") else "APPROACH"
+            order["detail"] = "nav_executing"
+            return
+        if kind == "TARGET_PRIORITY":
+            tid = order.get("target_id")
+            if tid:
+                recv_n.selected_target_id = str(tid)
+                actor: ShipActor = recv_r.actor
+                if actor.pilot.seats.get("ops") is None:
+                    roster = self._ensure_watch_roster(recv_id)
+                    roster["ops"]["enabled"] = True
+                    roster["ops"]["doctrine"] = "AGGRESSIVE"
+                    roster["ops"]["active"] = True
+                    roster["ops"]["last_action"] = f"c2_priority:{tid}"
+                    self.watch_officer_ships.add(recv_id)
+            order["status"] = "EXECUTED"
+            order["detail"] = "target_prioritized"
+            return
+        if kind == "TOT_SALVO":
+            tid = order.get("target_id")
+            tgt_n = self.scheduler.nodes.get(str(tid)) if tid else None
+            t_pos = tgt_n.position_m if tgt_n is not None else tuple(float(c) for c in (order.get("position_m") or recv_n.position_m))
+            t_vel = tgt_n.velocity_mps if tgt_n is not None else ZERO
+            est_s = self.estimate_pu_torpedo_flight_s(recv_n, t_pos, t_vel, now_ns)
+            tot_ns = int(order.get("tot_ns") or (int(now_ns) + int(round((est_s + 2.0) * NS_PER_SECOND))))
+            order["est_flight_s"] = est_s
+            order["tot_ns"] = tot_ns
+            order["launch_ns"] = max(int(now_ns) + 50_000_000, tot_ns - int(round(est_s * NS_PER_SECOND)))
+            order["detail"] = "tot_armed"
+
+    def respond_c2_order(
+        self,
+        ship_id: str,
+        *,
+        order_id: str,
+        decision: str,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Accept or override a Squadron C2 order targeting `ship_id` (preserves human crew agency)."""
+        dec = str(decision or "").strip().upper()
+        if dec in ("REJECT", "DECLINE", "CANCEL"):
+            dec = "OVERRIDE"
+        if dec not in VALID_C2_RESPONSES:
+            return {"ok": False, "reason": f"invalid_c2_response:{dec}"}
+        recv_r = self.runtime.registry.get(ship_id)
+        if recv_r is None or not isinstance(recv_r.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        order = next((o for o in self.c2_orders if o.get("order_id") == str(order_id).strip()), None)
+        if order is None or order.get("target_ship") != ship_id:
+            return {"ok": False, "reason": "unknown_c2_order"}
+        if order.get("status") not in ("PROPOSED", "ACCEPTED"):
+            return {"ok": False, "reason": "c2_order_not_pending"}
+        actor: ShipActor = recv_r.actor
+        ctrl_seat = self._c2_controlling_seat(str(order["kind"]))
+        owner = actor.pilot.seats.get(ctrl_seat)
+        cmd_owner = actor.pilot.seats.get("command")
+        if owner is not None and owner != session and cmd_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        if dec == "OVERRIDE":
+            order["status"] = "OVERRIDDEN"
+            order["detail"] = "crew_override"
+            ev = self.runtime._record_event(
+                kind="pu_c2_order_overridden",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"order_id": order["order_id"], "kind": order["kind"], "session": session},
+            )
+            return {"ok": True, "reason": "c2_order_overridden", "order": dict(order), "event_seq": ev["event_seq"]}
+
+        order["status"] = "ACCEPTED"
+        order["detail"] = "crew_accepted"
+        self._activate_c2_order(order, now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_c2_order_accepted",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"order_id": order["order_id"], "kind": order["kind"], "session": session, "auto": False},
+        )
+        return {"ok": True, "reason": "c2_order_accepted", "order": dict(order), "event_seq": ev["event_seq"]}
+
+    def cancel_c2_order(
+        self,
+        ship_id: str,
+        *,
+        order_id: str,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Cancel a Squadron C2 order issued by `ship_id` (or targeting same faction)."""
+        rec = self.runtime.registry.get(ship_id)
+        if rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        cmd_owner = rec.actor.pilot.seats.get("command")
+        if cmd_owner is not None and cmd_owner != session:
+            return {"ok": False, "reason": "occupied"}
+        order = next((o for o in self.c2_orders if o.get("order_id") == str(order_id).strip()), None)
+        if order is None:
+            return {"ok": False, "reason": "unknown_c2_order"}
+        f_req = str(getattr(rec, "faction", "") or "").lower()
+        if order.get("issuer_ship") != ship_id and (not f_req or str(order.get("faction", "")).lower() != f_req):
+            return {"ok": False, "reason": "unknown_c2_order"}
+        if order.get("status") not in ("QUEUED", "PROPOSED", "ACCEPTED"):
+            return {"ok": False, "reason": "c2_order_not_active"}
+        order["status"] = "CANCELLED"
+        order["detail"] = "cancelled_by_command"
+        ev = self.runtime._record_event(
+            kind="pu_c2_order_cancelled",
+            priority=25,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"order_id": order["order_id"], "kind": order["kind"], "session": session},
+        )
+        return {"ok": True, "reason": "c2_order_cancelled", "order": dict(order), "event_seq": ev["event_seq"]}
+
+    def snapshot_pins_and_c2_for_ship(
+        self,
+        ship_id: str,
+        now_ns: int,
+        *,
+        account_id: str | None = None,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Pure read-only projection of ship-relative CIC pins, datalink allies, and Squadron C2 orders (A21 FoW-safe)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None:
+            return {"cic_pins": [], "c2_orders": [], "c2_pending_for_me": [], "datalink_allies": {}}
+        own_body = str(node.primary_body_id)
+        own_pos = node.position_m
+        own_vel = node.velocity_mps
+        own_fac = str(getattr(rec, "faction", "") or node.faction or "").lower()
+
+        # 1. Datalink allies (strictly A21 FoW-authorized same-faction non-NPC ships on same primary body)
+        allies: dict[str, dict[str, Any]] = {}
+        ally_link_ok: set[str] = set()
+        for sid_a, na in sorted(self.scheduler.nodes.items()):
+            if sid_a == ship_id or na.fidelity == "DESTROYED" or na.primary_body_id != own_body:
+                continue
+            ra = self.runtime.registry.get(sid_a)
+            if ra is None or not isinstance(ra.actor, ShipActor):
+                continue
+            if bool(getattr(ra, "is_npc", False)):
+                continue
+            if auth is not None and account_id is not None and not auth.can_view_ship(account_id, sid_a):
+                continue
+            fa = str(getattr(ra, "faction", "") or na.faction or "").lower()
+            if not own_fac or fa != own_fac or self.is_hostile_pair(ship_id, sid_a):
+                continue
+            link = self.evaluate_datalink(ship_id, sid_a, now_ns)
+            occ = link["mode"] == "OCCLUDED"
+            if not occ:
+                ally_link_ok.add(sid_a)
+            allies[sid_a] = {
+                "ship_id": sid_a,
+                "hull_id": str(ra.actor.systems.hull_id),
+                "docked": bool(na.docked_station_id is not None or na.fidelity == "DOCKED"),
+                "mission_kill": bool(na.fidelity == "DESTROYED" or ra.actor.subsystems.mission_kill()),
+                "link_mode": str(link["mode"]),
+                "relay_id": link.get("relay_id"),
+                "delay_s": link.get("delay_s"),
+                "occluded_by": link.get("occluded_by"),
+                "rel_position_m": None if occ else [round(float(c), 2) for c in sub(na.position_m, own_pos)],
+                "rel_velocity_mps": None if occ else [round(float(c), 2) for c in sub(na.velocity_mps, own_vel)],
+                "fuel_kg": None if occ else round(float(na.engineering.main_fuel_kg), 1),
+                "torpedo_ammo": None if occ else int(getattr(ra.actor.systems, "torpedo_ammo", 0)),
+            }
+
+        # 2. Shared CIC pins (own ship's pins + unoccluded same-faction allies' shared pins on same body, max 6)
+        pins_out: list[dict[str, Any]] = []
+        seen_pid: set[str] = set()
+        for p in self.cic_pins.get(ship_id, ()):
+            if str(p.get("primary_body_id", "")) != own_body:
+                continue
+            pp = tuple(float(c) for c in p["position_m"])
+            pins_out.append({
+                "id": str(p["id"]),
+                "kind": str(p["kind"]),
+                "label": str(p["label"]),
+                "seat": str(p.get("seat", "cic")),
+                "owner_ship": str(p.get("owner_ship", ship_id)),
+                "target_id": p.get("target_id"),
+                "rel_position_m": [round(float(c), 2) for c in sub(pp, own_pos)],
+                "tick": int(p.get("tick", 0)),
+            })
+            seen_pid.add(str(p["id"]))
+        for sid_a in sorted(ally_link_ok):
+            if len(pins_out) >= MAX_PU_CIC_PINS_PER_SHIP:
+                break
+            for p in self.cic_pins.get(sid_a, ()):
+                if len(pins_out) >= MAX_PU_CIC_PINS_PER_SHIP:
+                    break
+                if not p.get("shared", True) or str(p.get("primary_body_id", "")) != own_body:
+                    continue
+                if str(p["id"]) in seen_pid:
+                    continue
+                pp = tuple(float(c) for c in p["position_m"])
+                pins_out.append({
+                    "id": str(p["id"]),
+                    "kind": str(p["kind"]),
+                    "label": str(p["label"]),
+                    "seat": str(p.get("seat", "cic")),
+                    "owner_ship": sid_a,
+                    "target_id": p.get("target_id"),
+                    "rel_position_m": [round(float(c), 2) for c in sub(pp, own_pos)],
+                    "tick": int(p.get("tick", 0)),
+                })
+                seen_pid.add(str(p["id"]))
+
+        # 3. Squadron C2 orders scoped strictly to own faction & A21 FoW-authorized ships on own primary body
+        orders_out: list[dict[str, Any]] = []
+        pending_out: list[dict[str, Any]] = []
+        for o in self.c2_orders[-16:]:
+            if str(o.get("faction", "")).lower() != own_fac or str(o.get("primary_body_id", "")) != own_body:
+                continue
+            iss_s = str(o.get("issuer_ship", ""))
+            tgt_s = str(o.get("target_ship", ""))
+            if auth is not None and account_id is not None:
+                if iss_s != ship_id and not auth.can_view_ship(account_id, iss_s):
+                    continue
+                if tgt_s != ship_id and not auth.can_view_ship(account_id, tgt_s):
+                    continue
+            op = o.get("position_m")
+            rel_op = (
+                [round(float(c), 2) for c in sub(tuple(float(x) for x in op), own_pos)]
+                if (isinstance(op, (list, tuple)) and len(op) == 3)
+                else None
+            )
+            tot_rem = None
+            if o.get("tot_ns") is not None:
+                tot_rem = round(max(0.0, (int(o["tot_ns"]) - int(now_ns)) / float(NS_PER_SECOND)), 1)
+            item = {
+                "order_id": str(o["order_id"]),
+                "issuer_ship": str(o["issuer_ship"]),
+                "target_ship": str(o["target_ship"]),
+                "kind": str(o["kind"]),
+                "status": str(o["status"]),
+                "detail": str(o.get("detail", "")),
+                "target_id": o.get("target_id"),
+                "rel_position_m": rel_op,
+                "radius_m": float(o.get("radius_m", 250.0)),
+                "link_mode": str(o.get("link_mode", "OPTICAL_LASER")),
+                "relay_id": o.get("relay_id"),
+                "occluded_by": o.get("occluded_by"),
+                "delay_s": o.get("delay_s"),
+                "tot_rem_s": tot_rem,
+                "stage": str(o.get("stage", "")),
+            }
+            orders_out.append(item)
+            if item["target_ship"] == ship_id and item["status"] == "PROPOSED":
+                pending_out.append(item)
+        if len(orders_out) > 12:
+            orders_out = orders_out[-12:]
+        return {
+            "cic_pins": pins_out,
+            "c2_orders": orders_out,
+            "c2_pending_for_me": pending_out,
+            "datalink_allies": allies,
+        }
+
+    def _step_cic_pins(self, dt_s: float, now_ns: int) -> None:
+        """Coast free-space orbital CIC pins along local gravity so tactical marks co-orbit with the fleet."""
+        if not self.cic_pins:
+            return
+        for plist in self.cic_pins.values():
+            for p in plist:
+                vel = p.get("velocity_mps")
+                if not (isinstance(vel, (list, tuple)) and len(vel) == 3):
+                    continue
+                v0 = tuple(float(c) for c in vel)
+                if norm(v0) <= 1e-6:
+                    continue
+                p0 = tuple(float(c) for c in p["position_m"])
+                body_id = str(p.get("primary_body_id", ""))
+                acc = multi_body_accel_bci(p0, body_id, now_ns, self.catalogue)
+                v1 = add(v0, scale(acc, dt_s))
+                p1 = add(p0, scale(v1, dt_s))
+                p["position_m"] = [round(float(c), 2) for c in p1]
+                p["velocity_mps"] = [round(float(c), 3) for c in v1]
+
+    def _step_c2_orders(self, dt_s: float, now_ns: int) -> None:
+        """Step Squadron C2 datalink delivery, real-physics wingman maneuvers & synchronized TOT salvos."""
+        if not self.c2_orders:
+            return
+        for o in self.c2_orders:
+            st = str(o.get("status", ""))
+            if st not in ("QUEUED", "ACCEPTED"):
+                continue
+            recv_id = str(o["target_ship"])
+            send_id = str(o["issuer_ship"])
+            recv_n = self.scheduler.nodes.get(recv_id)
+            recv_r = self.runtime.registry.get(recv_id)
+            if recv_n is None or recv_r is None or not isinstance(recv_r.actor, ShipActor) or recv_n.fidelity in ("DESTROYED", "DOCKED"):
+                o["status"] = "CANCELLED"
+                o["detail"] = "receiver_unavailable"
+                continue
+
+            # Coast co-orbital waypoint/flank coordinates in gravity field
+            if o.get("kind") in NAV_C2_KINDS and o.get("position_m") is not None:
+                p0 = tuple(float(c) for c in o["position_m"])
+                v0 = tuple(float(c) for c in (o.get("velocity_mps") or ZERO))
+                if norm(v0) > 1e-6:
+                    body_id = str(o.get("primary_body_id", recv_n.primary_body_id))
+                    acc_w = multi_body_accel_bci(p0, body_id, now_ns, self.catalogue)
+                    v1 = add(v0, scale(acc_w, dt_s))
+                    p1 = add(p0, scale(v1, dt_s))
+                    o["position_m"] = [float(c) for c in p1]
+                    o["velocity_mps"] = [float(c) for c in v1]
+                    if o.get("flank_via_m") is not None:
+                        fv0 = tuple(float(c) for c in o["flank_via_m"])
+                        o["flank_via_m"] = [float(c) for c in add(fv0, scale(v1, dt_s))]
+
+            if st == "QUEUED":
+                link = self.evaluate_datalink(send_id, recv_id, now_ns)
+                o["link_mode"] = str(link["mode"])
+                o["relay_id"] = link.get("relay_id")
+                o["occluded_by"] = link.get("occluded_by")
+                o["delay_s"] = link.get("delay_s")
+                if link["mode"] == "OPTICAL_LASER":
+                    if o.get("deliver_ns") is None:
+                        o["deliver_ns"] = int(now_ns) + int(round(float(link["delay_s"] or 0.0) * NS_PER_SECOND))
+                    else:
+                        o["deliver_ns"] = min(int(o["deliver_ns"]), int(now_ns) + int(round(float(link["delay_s"] or 0.0) * NS_PER_SECOND)))
+                elif link["mode"] == "RADIO_RELAY" and o.get("deliver_ns") is None:
+                    o["deliver_ns"] = int(now_ns) + int(round(float(link["delay_s"] or 0.3) * NS_PER_SECOND))
+                elif link["mode"] == "OCCLUDED":
+                    o["deliver_ns"] = None
+                if o.get("deliver_ns") is not None and int(now_ns) >= int(o["deliver_ns"]):
+                    self._deliver_c2_order(o, now_ns)
+                continue
+
+            # ACCEPTED execution
+            actor: ShipActor = recv_r.actor
+            kind = str(o["kind"])
+            if kind == "TOT_SALVO":
+                if actor.pilot.seats.get("ops") is not None and o.get("detail") == "auto_accepted_uncrewed":
+                    o["status"] = "OVERRIDDEN"
+                    o["detail"] = "human_seat_claimed"
+                    continue
+                lt_ns = int(o.get("launch_ns") or (int(now_ns) + 1))
+                if int(now_ns) >= lt_ns:
+                    tid = o.get("target_id")
+                    res = self.launch_ordnance(
+                        recv_id,
+                        principal_id="c2_tot",
+                        session="c2_tot",
+                        target_id=str(tid) if tid else None,
+                        ordnance_kind="torpedo",
+                        now_ns=now_ns,
+                        auth=None,
+                    )
+                    if res.get("ok"):
+                        o["status"] = "EXECUTED"
+                        o["detail"] = f"salvo_launched:{res.get('salvo_id', '')}"
+                        self.runtime._record_event(
+                            kind="pu_c2_tot_launched",
+                            priority=15,
+                            entity_id=recv_id,
+                            payload={"order_id": o["order_id"], "target_id": tid, "salvo_id": res.get("salvo_id")},
+                        )
+                    else:
+                        o["status"] = "CANCELLED"
+                        o["detail"] = str(res.get("reason", "tot_aborted"))
+                        self.runtime._record_event(
+                            kind="pu_c2_tot_aborted",
+                            priority=20,
+                            entity_id=recv_id,
+                            payload={"order_id": o["order_id"], "target_id": tid, "detail": o["detail"]},
+                        )
+                continue
+
+            if kind in NAV_C2_KINDS and o.get("position_m") is not None:
+                # Never fight an active human helm pilot
+                if actor.pilot.seats.get("helm") is not None and (actor.pilot.armed or o.get("detail") != "crew_accepted"):
+                    if actor.pilot.armed:
+                        o["status"] = "OVERRIDDEN"
+                        o["detail"] = "manual_helm"
+                        continue
+                eng = recv_n.engineering
+                if eng.main_fuel_kg <= 1e-4 and eng.rcs_fuel_kg <= 1e-4:
+                    o["status"] = "CANCELLED"
+                    o["detail"] = "out_of_fuel"
+                    continue
+                prof = get_propulsion_profile(str(getattr(recv_n, "drive_profile", "epstein_torch")))
+                if prof is None:
+                    continue
+
+                # Sub-step at <= 0.5 s for crisp braking & exact fuel/heat conservation across both 60 Hz & coarse ticks
+                rem_s = float(dt_s)
+                while rem_s > 1e-6 and o.get("status") == "ACCEPTED":
+                    h = min(rem_s, 0.5)
+                    rem_s -= h
+                    if o.get("stage") == "VIA" and o.get("flank_via_m") is not None:
+                        goal_p = tuple(float(c) for c in o["flank_via_m"])
+                        goal_v = tuple(float(c) for c in (o.get("velocity_mps") or ZERO))
+                        if norm(sub(goal_p, recv_n.position_m)) <= max(90.0, float(o.get("radius_m", 250.0)) * 0.45):
+                            o["stage"] = "APPROACH"
+                            goal_p = tuple(float(c) for c in o["position_m"])
+                    else:
+                        goal_p = tuple(float(c) for c in o["position_m"])
+                        goal_v = tuple(float(c) for c in (o.get("velocity_mps") or ZERO))
+
+                    r_err = sub(goal_p, recv_n.position_m)
+                    v_rel = sub(recv_n.velocity_mps, goal_v)
+                    dist_m = norm(r_err)
+                    spd_rel = norm(v_rel)
+
+                    if kind == "HOLD_ELLIPSE":
+                        rad = float(o.get("radius_m", 350.0))
+                        if dist_m <= rad + 45.0 and spd_rel <= 2.5:
+                            o["stage"] = "HOLDING"
+                            recv_n.last_delivered_thrust_n = 0.0
+                            break
+                    elif dist_m <= 65.0 and spd_rel <= 2.5:
+                        o["status"] = "EXECUTED"
+                        o["stage"] = "ARRIVED"
+                        o["detail"] = "waypoint_reached"
+                        recv_n.last_delivered_thrust_n = 0.0
+                        self.runtime._record_event(
+                            kind="pu_c2_order_executed",
+                            priority=20,
+                            entity_id=recv_id,
+                            payload={"order_id": o["order_id"], "kind": kind, "dist_m": round(dist_m, 1)},
+                        )
+                        break
+
+                    # Compute real crew-G-safe acceleration limit & flip-and-burn lead-compensated braking speed
+                    mass_kg = max(100.0, float(eng.total_mass_kg))
+                    g_cap_mps2 = max(0.5, float(eng.max_safe_g) * G0_MPS2)
+                    a_max_main = min(float(prof.max_thrust_n) / mass_kg, g_cap_mps2)
+                    slew_rate = 1.10
+                    t_flip_lead = math.pi / slew_rate + 0.6
+                    a_brake = max(0.4, 0.72 * a_max_main)
+                    # Exact flip-lead braking envelope: include flip lead while prograde, drop to 0 once already flipped retrograde!
+                    nose_cur = rotate(recv_n.q_wxyz, (1.0, 0.0, 0.0))
+                    r_dir = normalize(r_err, fallback=(1.0, 0.0, 0.0))
+                    eff_flip_lead = 0.0 if dot(nose_cur, r_dir) < -0.2 else t_flip_lead
+                    eff_d = max(0.0, dist_m - 15.0)
+                    v_cap = min(85.0, max(0.0, -a_brake * eff_flip_lead + math.sqrt((a_brake * eff_flip_lead) ** 2 + 2.0 * a_brake * eff_d)))
+                    v_des = add(goal_v, scale(r_dir, v_cap)) if dist_m > 4.0 else goal_v
+                    dv_vec = sub(v_des, recv_n.velocity_mps)
+                    dv_mag = norm(dv_vec)
+                    if dv_mag <= 0.12:
+                        recv_n.last_delivered_thrust_n = 0.0
+                        continue
+
+                    burn_dir = normalize(dv_vec, fallback=(1.0, 0.0, 0.0))
+                    # Use RCS fine translation only once main braking has brought relative speed <= 8 m/s inside 160 m
+                    if dist_m <= 160.0 and spd_rel <= 8.0 and dv_mag <= 8.0 and eng.rcs_fuel_kg > 1e-4:
+                        rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+                        rcs_f_max = min(float(rcs_prof.max_thrust_n), mass_kg * 1.5)
+                        f_req = min(rcs_f_max, mass_kg * (dv_mag / max(h, 0.25)))
+                        out_e = advance_engineering_interval(eng, h, rcs_thrust_n=f_req, enforce_crew_g_limit=True)
+                        imp_rcs = float(out_e.consumed_rcs_fuel_kg) * float(rcs_prof.exhaust_velocity_mps)
+                        if imp_rcs > 0.0:
+                            dv_step = scale(burn_dir, imp_rcs / max(100.0, float(eng.total_mass_kg)))
+                            recv_n.position_m = add(recv_n.position_m, scale(dv_step, 0.5 * h))
+                            recv_n.velocity_mps = add(recv_n.velocity_mps, dv_step)
+                            actor.motion.position = recv_n.position_m
+                            actor.motion.velocity = recv_n.velocity_mps
+                        continue
+
+                    # Slew nose toward burn vector at realistic rate (1.10 rad/s); zero main thrust while misaligned > 22 deg
+                    recv_n.q_wxyz = _slew_q_towards(recv_n.q_wxyz, burn_dir, slew_rate * h)
+                    actor.motion.q = recv_n.q_wxyz
+                    nose_w = rotate(recv_n.q_wxyz, (1.0, 0.0, 0.0))
+                    err_deg = math.degrees(angle_between_vectors(nose_w, burn_dir))
+                    if err_deg > 22.0 or eng.thermal_tripped or eng.main_fuel_kg <= 1e-4:
+                        recv_n.last_delivered_thrust_n = 0.0
+                        continue
+                    f_req = min(float(prof.max_thrust_n), mass_kg * a_max_main, mass_kg * (dv_mag / max(h, 0.2)))
+                    out_e = advance_engineering_interval(
+                        eng,
+                        h,
+                        requested_thrust_n=f_req,
+                        profile=prof,
+                        enforce_crew_g_limit=True,
+                    )
+                    imp_ns = float(out_e.delivered_impulse_n_s)
+                    if imp_ns > 0.0:
+                        dv_step = scale(nose_w, imp_ns / max(100.0, float(eng.total_mass_kg)))
+                        recv_n.position_m = add(recv_n.position_m, scale(dv_step, 0.5 * h))
+                        recv_n.velocity_mps = add(recv_n.velocity_mps, dv_step)
+                        recv_n.last_delivered_thrust_n = imp_ns / h
+                        actor.motion.position = recv_n.position_m
+                        actor.motion.velocity = recv_n.velocity_mps
+                    else:
+                        recv_n.last_delivered_thrust_n = 0.0
 
     def configure_watch_officer(
         self,
@@ -2464,10 +3546,12 @@ class PersistentCombatEngine:
             for tr in self.recent_tracers:
                 tr["ttl_s"] = float(tr.get("ttl_s", 0.0)) - dt_s
             self.recent_tracers = [tr for tr in self.recent_tracers if float(tr.get("ttl_s", 0.0)) > 0.0]
-        # Always coast any existing wrecks cleanly
+        # Always coast any existing wrecks & co-orbital CIC pins cleanly
         has_wrecks = any(r.kind == "WRECK" for r in self.runtime.registry._records.values())
         if has_wrecks:
             self._step_wrecks(dt_s, now_ns)
+        if self.cic_pins:
+            self._step_cic_pins(dt_s, now_ns)
 
         # Step hostile NPC AI & ship PDC/capacitor/cooldowns
         has_hostiles = any(
@@ -2497,6 +3581,8 @@ class PersistentCombatEngine:
             self._step_watch_officers(now_ns)
         if self.probes:
             self._step_probes(dt_s, now_ns)
+        if self.c2_orders:
+            self._step_c2_orders(dt_s, now_ns)
         self._step_pdcs(dt_s, now_ns)
 
         # 1. Step Countermeasures
@@ -2701,6 +3787,10 @@ class PersistentCombatEngine:
                 for sid_w, roster in self.watch_officers.items()
                 if any(bool(e.get("enabled")) or str(e.get("doctrine", "CONSERVATIVE")) != "CONSERVATIVE" for e in roster.values())
             },
+            "cic_pin_seq": int(self.cic_pin_seq),
+            "cic_pins": {str(sid_p): deepcopy(plist[-MAX_PU_CIC_PINS_PER_SHIP:]) for sid_p, plist in self.cic_pins.items() if plist},
+            "c2_seq": int(self.c2_seq),
+            "c2_orders": deepcopy(self.c2_orders[-MAX_PU_C2_ORDERS:]),
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -2779,3 +3869,13 @@ class PersistentCombatEngine:
                         }
                 if any(bool(e.get("enabled")) for e in roster.values()):
                     self.watch_officer_ships.add(str(sid_w))
+        self.cic_pin_seq = int(saved.get("cic_pin_seq", 0))
+        self.cic_pins = {}
+        raw_pins = saved.get("cic_pins") or {}
+        if isinstance(raw_pins, dict):
+            for sid_p, plist in raw_pins.items():
+                if isinstance(plist, list):
+                    self.cic_pins[str(sid_p)] = [dict(p) for p in plist[-MAX_PU_CIC_PINS_PER_SHIP:] if isinstance(p, dict)]
+        self.c2_seq = int(saved.get("c2_seq", 0))
+        raw_c2 = saved.get("c2_orders") or ()
+        self.c2_orders = [dict(o) for o in raw_c2 if isinstance(o, dict)][-MAX_PU_C2_ORDERS:]

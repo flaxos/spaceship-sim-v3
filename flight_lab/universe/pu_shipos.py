@@ -23,17 +23,19 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets",
+    "  READ-ONLY: help | status | alerts | targets | pins | c2",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
     "  HELM: claim [seat] | release [seat] | arm | cut | undock | dock",
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
     "  ENG:  breaker hud reset | patch <subsys> | rad <ext|ret> | juice",
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
-    "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc> [amount]",
+    "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc|probe> [amount]",
     "  OPS:  ping | probe [tgt] | pulseprobe [id] | fire [tgt] | torp [tgt] | chaff",
     "        pdc <hold|intercept|strafe|both> | targetsub <subsys|auto> | jam <on|off> | salvage [wreck_id]",
+    "  CIC:  pin <label> [waypoint|threat|brake|rendezvous] [tgt | x y z] | unpin <id> | clearpins",
     "  CMD:  condition <green|yellow|red> | dcprio <deck|auto> | iff <dark|merchant|coalition>",
     "        watch <eng|ops> <on|off> [conservative|aggressive|stealth]",
+    "        c2 <ally> <waypoint|flank|hold|target|tot> [tgt | x y z] [tot_s] | c2ack <id> <accept|override> | c2cancel <id>",
     "  PLAN: plan <natural phrase> (preview intent) | or type natural phrase directly",
 )
 
@@ -79,7 +81,7 @@ def _format_pu_status(
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
         f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'} (PRIO {cbt.get('dc_priority_deck') or 'AUTO'})",
         f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PRB {cbt.get('probe_ammo', 0)}/{cbt.get('probe_ammo_cap', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()} · IFF {cbt.get('iff_mode', 'COALITION')}",
-        f"CMD  WO {wo_s} · SEATS {seats_s}",
+        f"CMD  WO {wo_s} · PINS {len(bv.get('cic_pins') or ())} · C2 {len(bv.get('c2_orders') or ())} (PEND {len(bv.get('c2_pending_for_me') or ())}) · SEATS {seats_s}",
     ]
     return lines
 
@@ -142,6 +144,71 @@ def _format_pu_targets(*, ship_id: str, account_id: str, world: Any) -> list[str
     return lines
 
 
+def _format_pu_pins(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    bv = build_bridge_view(
+        account_id=account_id,
+        ship_id=ship_id,
+        runtime=world.runtime,
+        auth=world.auth,
+        catalogue=world.catalogue,
+        scheduler=world.scheduler,
+        active_plan=world.autonomy.active_plan_for_ship(ship_id),
+        combat=world.combat,
+        trade=world.trade,
+    ) or {}
+    pins = bv.get("cic_pins") or []
+    if not pins:
+        return ["CIC PINS: 0/6 active (use `pin <label> [kind] [tgt|x y z]`)."]
+    lines: list[str] = [f"CIC PINS ({len(pins)}/6):"]
+    for p in pins:
+        rp = p.get("rel_position_m") or [0.0, 0.0, 0.0]
+        dist_m = math.sqrt(float(rp[0]) ** 2 + float(rp[1]) ** 2 + float(rp[2]) ** 2)
+        lines.append(
+            f"  [{p['id']}] {p['kind']} · {p['label']} · {dist_m/1000.0:.2f} km · by {p.get('owner_ship', ship_id)}/{p.get('seat', 'cic')}"
+        )
+    return lines
+
+
+def _format_pu_c2(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    bv = build_bridge_view(
+        account_id=account_id,
+        ship_id=ship_id,
+        runtime=world.runtime,
+        auth=world.auth,
+        catalogue=world.catalogue,
+        scheduler=world.scheduler,
+        active_plan=world.autonomy.active_plan_for_ship(ship_id),
+        combat=world.combat,
+        trade=world.trade,
+    ) or {}
+    allies = bv.get("datalink_allies") or {}
+    orders = bv.get("c2_orders") or []
+    pending = bv.get("c2_pending_for_me") or []
+    lines: list[str] = []
+    if allies:
+        lines.append(f"SQUADRON DATALINK ALLIES ({len(allies)}):")
+        for aid, info in sorted(allies.items()):
+            lm = str(info.get("link_mode", "OCCLUDED"))
+            extra = f" via {info['relay_id']}" if info.get("relay_id") else (f" blocked by {info['occluded_by']}" if lm == "OCCLUDED" else "")
+            st_tag = "DOCKED" if info.get("docked") else "FREE"
+            lines.append(f"  {aid} ({info.get('hull_id', '')}, {st_tag}) · {lm}{extra}")
+    else:
+        lines.append("SQUADRON DATALINK ALLIES: none on current primary body.")
+    if pending:
+        lines.append(f"PENDING C2 PROPOSALS FOR {ship_id} ({len(pending)} — run `c2ack <id> <accept|override>`):")
+        for o in pending:
+            lines.append(f"  [{o['order_id']}] {o['kind']} from {o['issuer_ship']} ({o.get('target_id') or o.get('rel_position_m')})")
+    if orders:
+        lines.append(f"SQUADRON C2 ORDERS ({len(orders)}):")
+        for o in orders[-6:]:
+            lines.append(
+                f"  [{o['order_id']}] {o['issuer_ship']} -> {o['target_ship']} · {o['kind']} · {o['status']} ({o.get('link_mode', '')})"
+            )
+    else:
+        lines.append("SQUADRON C2 ORDERS: none active.")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
@@ -150,11 +217,11 @@ def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
         return str(cmd.get("seat", "helm")).lower()
     if kind in ("engineering", "resupply_ship"):
         return "engineering"
-    if kind in ("command", "watch_officer"):
+    if kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
         return "command"
     if kind in ("ops", "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping"):
         return "ops"
-    if kind in ("select_target", "salvage_wreck"):
+    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response"):
         return "__command_ship__"
     return None
 
@@ -179,6 +246,10 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "alerts"}], None
     if cmd in ("targets", "contacts", "scan"):
         return "read", [{"read_kind": "targets"}], None
+    if cmd in ("pins", "cicpins"):
+        return "read", [{"read_kind": "pins"}], None
+    if cmd in ("squadron", "allies") or (cmd == "c2" and not args):
+        return "read", [{"read_kind": "c2"}], None
     if cmd == "say":
         body = text[3:].strip()
         if not body:
@@ -344,6 +415,88 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             wcmd["doctrine"] = args[2].upper()
         return "exec", [wcmd], None
 
+    # Shared CIC Tactical Pins & Squadron C2 Orders (PU-28)
+    if cmd in ("clearpins", "pinsclear"):
+        return "exec", [{"type": "cic_pin", "action": "clear"}], None
+    if cmd in ("unpin", "rmpin"):
+        if not args:
+            return "error", [], "usage: unpin <pin_id>"
+        return "exec", [{"type": "cic_pin", "action": "remove", "pin_id": args[0]}], None
+    if cmd == "pin":
+        if not args:
+            return "error", [], "usage: pin <label> [waypoint|threat|brake|rendezvous] [target_id | x y z]"
+        lbl = args[0]
+        rest = args[1:]
+        pkind = "WAYPOINT"
+        if rest and rest[0].upper() in ("WAYPOINT", "THREAT", "BRAKE", "RENDEZVOUS"):
+            pkind = rest[0].upper()
+            rest = rest[1:]
+        pcmd: dict[str, Any] = {"type": "cic_pin", "action": "add", "kind": pkind, "label": lbl}
+        if len(rest) == 3:
+            try:
+                pcmd["position_m"] = [float(rest[0]), float(rest[1]), float(rest[2])]
+            except ValueError:
+                return "error", [], "usage: pin <label> [kind] <x> <y> <z>"
+        elif len(rest) == 1:
+            pcmd["target_id"] = rest[0]
+        elif not rest:
+            # Default: drop pin at own current local origin [0, 0, 0] (or if label looks like target, caller passes target)
+            pcmd["position_m"] = [0.0, 0.0, 0.0]
+        else:
+            return "error", [], "usage: pin <label> [kind] [target_id | x y z]"
+        return "exec", [pcmd], None
+    if cmd == "c2":
+        if len(args) < 2:
+            return "error", [], "usage: c2 <ally_ship> <waypoint|flank|hold|target|tot> [target_id | x y z] [tot_s]"
+        ally = args[0]
+        kmap = {
+            "waypoint": "WAYPOINT", "wpt": "WAYPOINT",
+            "flank": "FLANK_ARC", "flank_arc": "FLANK_ARC", "flnk": "FLANK_ARC",
+            "hold": "HOLD_ELLIPSE", "hold_ellipse": "HOLD_ELLIPSE",
+            "target": "TARGET_PRIORITY", "tgt": "TARGET_PRIORITY", "target_priority": "TARGET_PRIORITY",
+            "tot": "TOT_SALVO", "tot_salvo": "TOT_SALVO",
+        }
+        ckind = kmap.get(args[1].lower())
+        if not ckind:
+            return "error", [], "usage: c2 <ally_ship> <waypoint|flank|hold|target|tot> [target_id | x y z]"
+        rest = args[2:]
+        ccmd: dict[str, Any] = {"type": "c2_order", "target_ship": ally, "kind": ckind}
+        if ckind in ("WAYPOINT", "FLANK_ARC", "HOLD_ELLIPSE"):
+            if len(rest) >= 3:
+                try:
+                    ccmd["position_m"] = [float(rest[0]), float(rest[1]), float(rest[2])]
+                except ValueError:
+                    return "error", [], "usage: c2 <ally> <waypoint|flank|hold> <x> <y> <z>"
+            elif len(rest) == 1:
+                ccmd["target_id"] = rest[0]
+            else:
+                ccmd["position_m"] = [1000.0, 0.0, 0.0]
+        else:
+            if rest:
+                ccmd["target_id"] = rest[0]
+            if ckind == "TOT_SALVO" and len(rest) >= 2:
+                try:
+                    ccmd["tot_s"] = float(rest[1])
+                except ValueError:
+                    return "error", [], "usage: c2 <ally> tot <target_id> [tot_s]"
+        return "exec", [ccmd], None
+    if cmd in ("c2ack", "c2respond"):
+        if len(args) < 2:
+            return "error", [], "usage: c2ack <order_id> <accept|override>"
+        return "exec", [{"type": "c2_response", "order_id": args[0], "decision": args[1].upper()}], None
+    if cmd == "c2accept":
+        if not args:
+            return "error", [], "usage: c2accept <order_id>"
+        return "exec", [{"type": "c2_response", "order_id": args[0], "decision": "ACCEPT"}], None
+    if cmd in ("c2reject", "c2override"):
+        if not args:
+            return "error", [], "usage: c2override <order_id>"
+        return "exec", [{"type": "c2_response", "order_id": args[0], "decision": "OVERRIDE"}], None
+    if cmd == "c2cancel":
+        if not args:
+            return "error", [], "usage: c2cancel <order_id>"
+        return "exec", [{"type": "c2_cancel", "order_id": args[0]}], None
+
     # Fallback: reuse deterministic standalone ShipOS parser & natural phrase translator!
     phrase_cmds = _translate_phrase_actions(text)
     if phrase_cmds:
@@ -425,6 +578,10 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_alerts(ship_id=ship_id, world=world)}
         if rk == "targets":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_targets(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "pins":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_pins(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "c2":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
 
     if mode == "plan_preview":
         if not cmds:

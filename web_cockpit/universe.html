@@ -106,6 +106,15 @@
       height: 10px;
       accent-color: #62f5a8;
     }
+    .pu-c2-pending:not([hidden]) {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 209, 102, 0.22);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
     .pu-summary-banner {
       background: linear-gradient(90deg, rgba(16, 48, 66, 0.92), rgba(14, 26, 44, 0.92));
       border: 1px solid rgba(98, 245, 168, 0.45);
@@ -654,6 +663,55 @@
                     </select>
                     <span id="puWoOpsStatus" class="mono" style="font-size:11px;color:#9ab6d1;">OPEN</span>
                   </div>
+                  <form id="puCicPinForm" aria-labelledby="puCicPinLegend" style="margin-top:8px;max-width:100%;">
+                    <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                      <legend id="puCicPinLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Shared CIC Tactical Pins (0/6)</legend>
+                      <div id="puPinsReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#9ab6d1;margin-bottom:6px;">No active CIC pins.</div>
+                      <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                        <label for="puPinKindSelect" style="font-size:11px;color:#8de4dd;">KIND:</label>
+                        <select id="puPinKindSelect" name="kind" class="pu-input mono" style="min-width:0;max-width:100%;">
+                          <option value="WAYPOINT">WAYPOINT</option>
+                          <option value="THREAT">THREAT</option>
+                          <option value="BRAKE">BRAKE</option>
+                          <option value="RENDEZVOUS">RENDEZVOUS</option>
+                        </select>
+                        <label for="puPinLabelInput" style="font-size:11px;color:#8de4dd;">LABEL:</label>
+                        <input id="puPinLabelInput" name="label" type="text" class="pu-input mono" maxlength="24" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="e.g. RALLY 1" style="min-width:0;flex:1 1 96px;max-width:100%;">
+                      </div>
+                      <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                        <button id="puAddPinBtn" class="btn teal" type="submit">DROP PIN</button>
+                        <button id="puClearPinsBtn" class="btn" type="button">CLEAR PINS</button>
+                      </div>
+                    </fieldset>
+                  </form>
+                  <form id="puC2OrderForm" aria-labelledby="puC2Legend" style="margin-top:8px;max-width:100%;">
+                    <fieldset style="border:1px solid rgba(255,209,102,0.28);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                      <legend id="puC2Legend" class="mono" style="font-size:11px;color:#ffd166;padding:0 4px;">Squadron C2 Datalink &amp; Fleet Orders</legend>
+                      <div id="puC2Readout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">LINKS OPT:0 RLY:0 OCC:0 · ORD 0</div>
+                      <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                        <label for="puC2AllySelect" style="font-size:11px;color:#ffd166;">ALLY:</label>
+                        <select id="puC2AllySelect" name="target_ship" class="pu-input mono" style="min-width:0;max-width:100%;">
+                          <option value="">(no ally on body)</option>
+                        </select>
+                        <label for="puC2KindSelect" style="font-size:11px;color:#ffd166;">ORDER:</label>
+                        <select id="puC2KindSelect" name="kind" class="pu-input mono" style="min-width:0;max-width:100%;">
+                          <option value="WAYPOINT">WAYPOINT (+1.2 km)</option>
+                          <option value="FLANK_ARC">FLANK ARC</option>
+                          <option value="HOLD_ELLIPSE">HOLD ELLIPSE</option>
+                          <option value="TARGET_PRIORITY">TARGET PRIORITY</option>
+                          <option value="TOT_SALVO">TOT TORPEDO SALVO</option>
+                        </select>
+                      </div>
+                      <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                        <button id="puSendC2Btn" class="btn amber" type="submit">ISSUE C2 ORDER</button>
+                      </div>
+                      <div id="puC2PendingBox" class="pu-c2-pending" hidden>
+                        <span id="puC2PendingText" class="mono" style="font-size:11px;color:#ffd166;flex:1 1 160px;"></span>
+                        <button id="puC2AcceptBtn" class="btn green" type="button">ACCEPT ORDER</button>
+                        <button id="puC2OverrideBtn" class="btn danger" type="button">OVERRIDE ORDER</button>
+                      </div>
+                    </fieldset>
+                  </form>
                 </div>
               </details>
               <details id="puEngDcDetails" class="expanse-details" style="margin-top:8px;">

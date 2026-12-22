@@ -259,6 +259,9 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             if isinstance(bv.get("pdc_tracers"), list) and len(bv["pdc_tracers"]) > 4:
                 bv["pdc_tracers"] = bv["pdc_tracers"][:4]
                 bv["wire_truncated"] = True
+            if isinstance(bv.get("c2_orders"), list) and len(bv["c2_orders"]) > 4:
+                bv["c2_orders"] = bv["c2_orders"][-4:]
+                bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields & truncation counters
@@ -281,10 +284,13 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + len(bv["nearby_ships"])
                 bv["nearby_ships"] = []
                 bv["wire_truncated"] = True
-            for ck in ("nearby_wrecks", "projectiles", "salvos", "countermeasures", "probes", "pdc_tracers", "combat_fx_events", "chat"):
+            for ck in ("nearby_wrecks", "projectiles", "salvos", "countermeasures", "probes", "pdc_tracers", "combat_fx_events", "chat", "cic_pins", "c2_orders", "c2_pending_for_me"):
                 if isinstance(bv.get(ck), list) and bv[ck]:
                     bv[ck] = []
                     bv["wire_truncated"] = True
+            if isinstance(bv.get("datalink_allies"), dict) and bv["datalink_allies"]:
+                bv["datalink_allies"] = {}
+                bv["wire_truncated"] = True
             cbt = bv.get("combat")
             if isinstance(cbt, dict) and "compartments" in cbt and len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
                 cbt.pop("compartments", None)

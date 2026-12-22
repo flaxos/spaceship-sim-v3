@@ -405,7 +405,7 @@ class Pu27ReconProbesTests(unittest.TestCase):
 
                 c_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(c_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-27")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_recon_probes"])
 
                 # OBSERVER & ENGINEERING-only get strict 403 forbidden_role on /ops launch_probe & ShipOS probe!

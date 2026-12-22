@@ -12,6 +12,7 @@ signal seat_toggle_requested(seat: String, claim: bool)
 signal command_requested(action: String, params: Dictionary)
 signal watch_officer_requested(seat: String, enabled: bool, doctrine: String)
 signal c2_order_requested(payload: Dictionary)
+signal c2_response_requested(order_id: String, decision: String)
 
 var _status_lbl: Label
 var ui_font_scale := 1.0
@@ -32,6 +33,9 @@ var _fleet_map: Control
 var _c2_ally_btn: Button
 var _c2_btns: Dictionary = {}
 var _c2_lbl: Label
+var _c2_pend_row: HBoxContainer
+var _c2_pend_lbl: Label
+var _c2_pend_id := ""
 
 var _held := false
 var _alert_cond := "GREEN"
@@ -239,6 +243,26 @@ func _ready() -> void:
 	_c2_lbl = _lbl("C2 LINK STANDBY · PICK MAP OR TARGET", Color("a0a9bc"))
 	_c2_lbl.clip_text = true
 	_c2_slot.add_child(_c2_lbl)
+	_c2_pend_row = HBoxContainer.new()
+	_c2_pend_row.add_theme_constant_override("separation", 4)
+	_c2_pend_row.visible = false
+	_c2_pend_lbl = _lbl("C2 PROPOSAL", Color("ffd166"))
+	_c2_pend_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_c2_pend_lbl.clip_text = true
+	_c2_pend_row.add_child(_c2_pend_lbl)
+	var acc_btn := _btn("ACCEPT", Color("62f5a8"))
+	acc_btn.pressed.connect(func() -> void:
+		if not _c2_pend_id.is_empty():
+			c2_response_requested.emit(_c2_pend_id, "ACCEPT")
+	)
+	_c2_pend_row.add_child(acc_btn)
+	var ovr_btn := _btn("OVERRIDE", Color("fd826b"))
+	ovr_btn.pressed.connect(func() -> void:
+		if not _c2_pend_id.is_empty():
+			c2_response_requested.emit(_c2_pend_id, "OVERRIDE")
+	)
+	_c2_pend_row.add_child(ovr_btn)
+	_c2_slot.add_child(_c2_pend_row)
 
 	var hail_row := HBoxContainer.new()
 	hail_row.add_theme_constant_override("separation", 4)
@@ -446,6 +470,16 @@ func update_state(snapshot: Dictionary) -> void:
 	var ord_cnt := (ords_v as Array).size() if ords_v is Array else 0
 	if _c2_lbl != null:
 		_c2_lbl.text = "LINKS OPT:%d RLY:%d OCC:%d · ORD %d · PT %.0f,%.0f" % [opt_cnt, rly_cnt, occ_cnt, ord_cnt, _picked_pos.x, _picked_pos.y]
+	var pend_v: Variant = snapshot.get("c2_pending_for_me", [])
+	if _c2_pend_row != null:
+		if pend_v is Array and not (pend_v as Array).is_empty() and (pend_v as Array)[0] is Dictionary:
+			var p0: Dictionary = (pend_v as Array)[0]
+			_c2_pend_id = str(p0.get("order_id", ""))
+			_c2_pend_lbl.text = "INBOX: %s from %s" % [str(p0.get("kind", "ORDER")), ReadoutLabels.contact_name(str(p0.get("issuer_ship", "FLAG")))]
+			_c2_pend_row.visible = not _c2_pend_id.is_empty()
+		else:
+			_c2_pend_id = ""
+			_c2_pend_row.visible = false
 
 	_status_lbl.text = "COMMAND %s [F12] · %s · WO:%d" % [
 		"ACTIVE" if _held else "STANDBY", _alert_cond, wo_active_cnt

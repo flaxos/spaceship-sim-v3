@@ -564,7 +564,27 @@
     },
     "/api/v2/ships/{ship_id}/resupply": {
       "post": {
-        "summary": "Execute conserved ship-to-ship underway resupply umbilical transfer (main_fuel, rcs, o2, battery at 92% thermodynamic efficiency, railgun/torpedo/chaff/PDC ammo) within <= 150 m & <= 2.5 m/s honoring A21 FoW, non-hostile consent, engineering seat RBAC & 403 forbidden_role (PU-26)"
+        "summary": "Execute conserved ship-to-ship underway resupply umbilical transfer (main_fuel, rcs, o2, battery at 92% thermodynamic efficiency, railgun/torpedo/chaff/PDC/probe ammo) within <= 150 m & <= 2.5 m/s honoring A21 FoW, non-hostile consent, engineering seat RBAC & 403 forbidden_role (PU-26)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/cic-pins": {
+      "post": {
+        "summary": "Add, remove, or clear shared multi-crew & squadron CIC tactical pins (max 6/ship, co-orbital gravity coast, strict A21 FoW validation, 403 forbidden_role for OBSERVER; PU-28)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/c2/orders": {
+      "post": {
+        "summary": "Issue Squadron C2 fleet orders (WAYPOINT, FLANK_ARC, HOLD_ELLIPSE, TARGET_PRIORITY, TOT_SALVO) over optical-laser/station-relay/planetoid-occluded datalinks honoring non-overriding human agency, real fuel/heat/G-limit physics, D04 consent & command seat RBAC (PU-28)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/c2/respond": {
+      "post": {
+        "summary": "Respond ACCEPT or OVERRIDE to a proposed or active Squadron C2 order targeting this ship (preserves human Helm/Ops agency; 403 forbidden_role for OBSERVER; PU-28)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/c2/cancel": {
+      "post": {
+        "summary": "Cancel an active Squadron C2 fleet order issued by this ship (command seat RBAC; PU-28)"
       }
     }
   }
