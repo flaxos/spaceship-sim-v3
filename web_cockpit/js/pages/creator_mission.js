@@ -7,6 +7,7 @@ let missionDoc = null;
 let selectedShipIdx = 0;
 let selectedContactIdx = 0;
 let selectedGravIdx = 0;
+let selectedContractIdx = 0;
 let selectedEntity = { kind: "ship", index: 0 }; // kind: "ship" | "contact" | "grav"
 let activeMTab = "meta";
 let viewPlane = "xy"; // "xy" | "xz"
@@ -85,6 +86,9 @@ function buildSerializableDoc() {
   }
   if (Array.isArray(out.gravity_sources) && out.gravity_sources.length === 0) {
     delete out.gravity_sources;
+  }
+  if (Array.isArray(out.contracts) && out.contracts.length === 0) {
+    delete out.contracts;
   }
   return out;
 }
@@ -234,12 +238,14 @@ function applyDocToForms(cloneAsCustom = false) {
   selectedShipIdx = 0;
   selectedContactIdx = 0;
   selectedGravIdx = 0;
+  selectedContractIdx = 0;
   selectedEntity = { kind: "ship", index: 0 };
 
   refreshRosterSelectors();
   refreshContactSelectors();
   refreshGravSelectors();
   refreshObjectiveForm();
+  refreshContractSelectors();
   fitArenaView();
   scheduleMissionValidation();
 }
@@ -985,11 +991,118 @@ async function loadPreset(kind) {
 
 function switchMTab(tab) {
   activeMTab = tab;
-  for (const key of ["meta", "ships", "contacts", "objective"]) {
+  for (const key of ["meta", "ships", "contacts", "objective", "contracts"]) {
     const cap = key.charAt(0).toUpperCase() + key.slice(1);
-    $(`msnSubBtn${cap}`).classList.toggle("active", key === tab);
-    $(`msnPane${cap}`).classList.toggle("hidden", key !== tab);
+    $(`msnSubBtn${cap}`)?.classList.toggle("active", key === tab);
+    $(`msnPane${cap}`)?.classList.toggle("hidden", key !== tab);
   }
+  if (tab === "contracts") {
+    refreshContractSelectors();
+  }
+}
+
+function refreshContractSelectors() {
+  const sel = $("msnContractSelect");
+  const fields = $("msnContractFields");
+  const hint = $("msnContractHint");
+  if (!sel || !missionDoc) return;
+  const contracts = Array.isArray(missionDoc.contracts) ? missionDoc.contracts : [];
+  sel.replaceChildren();
+  const contacts = Array.isArray(missionDoc.contacts) ? missionDoc.contacts : [];
+  const berths = contacts.filter((c) => c.kind === "berth");
+
+  const tSel = $("msnCtrTarget");
+  const bSel = $("msnCtrDestBerth");
+  if (tSel) {
+    tSel.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "(None)";
+    tSel.appendChild(noneOpt);
+    for (const c of contacts) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = `${c.id} (${c.kind || "contact"})`;
+      tSel.appendChild(opt);
+    }
+  }
+  if (bSel) {
+    bSel.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "(None)";
+    bSel.appendChild(noneOpt);
+    for (const c of berths) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = `${c.id} (berth)`;
+      bSel.appendChild(opt);
+    }
+  }
+
+  if (contracts.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "(No freight contracts — click + ADD CONTRACT)";
+    sel.appendChild(opt);
+    if (fields) fields.classList.add("hidden");
+    if (hint) hint.textContent = "No contracts attached yet — click + ADD CONTRACT or load the FREIGHT CONTRACT preset.";
+    return;
+  }
+  if (fields) fields.classList.remove("hidden");
+  selectedContractIdx = Math.min(Math.max(0, selectedContractIdx), contracts.length - 1);
+  contracts.forEach((ctr, idx) => {
+    const opt = document.createElement("option");
+    opt.value = String(idx);
+    opt.textContent = `${ctr.id || `contract_${idx + 1}`} · ${ctr.reward_credits ?? 500} Cr · ${ctr.kind || "haul_salvage"}`;
+    sel.appendChild(opt);
+  });
+  sel.value = String(selectedContractIdx);
+  loadSelectedContractFields();
+}
+
+function loadSelectedContractFields() {
+  const contracts = Array.isArray(missionDoc?.contracts) ? missionDoc.contracts : [];
+  const ctr = contracts[selectedContractIdx];
+  const hint = $("msnContractHint");
+  if (!ctr) return;
+  if ($("msnCtrId")) $("msnCtrId").value = ctr.id || "";
+  if ($("msnCtrKind")) $("msnCtrKind").value = ctr.kind || "haul_salvage";
+  if ($("msnCtrTitle")) $("msnCtrTitle").value = ctr.title || "";
+  if ($("msnCtrCustomer")) $("msnCtrCustomer").value = ctr.customer || "";
+  if ($("msnCtrCargo")) $("msnCtrCargo").value = ctr.cargo_label || "";
+  if ($("msnCtrTarget")) $("msnCtrTarget").value = ctr.target_id || "";
+  if ($("msnCtrDestBerth")) $("msnCtrDestBerth").value = ctr.dest_berth || "";
+  if ($("msnCtrReward")) $("msnCtrReward").value = ctr.reward_credits ?? 500;
+  if ($("msnCtrDeadline")) $("msnCtrDeadline").value = ctr.deadline_s ?? 3600;
+  if (hint) {
+    hint.textContent = `Editing contract '${ctr.id}': ${ctr.cargo_label || ctr.target_id || "cargo"} -> ${ctr.dest_berth || "berth"} (${ctr.reward_credits ?? 0} Cr).`;
+  }
+}
+
+function syncContractFromForm() {
+  if (!missionDoc || !Array.isArray(missionDoc.contracts)) return;
+  const ctr = missionDoc.contracts[selectedContractIdx];
+  if (!ctr) return;
+  const rawId = ($("msnCtrId")?.value || "").trim().toLowerCase();
+  const rewardNum = Number($("msnCtrReward")?.value || 0);
+  const deadlineNum = Number($("msnCtrDeadline")?.value || 0);
+  ctr.id = rawId || `freight_contract_${selectedContractIdx + 1}`;
+  ctr.kind = $("msnCtrKind")?.value || "haul_salvage";
+  ctr.title = ($("msnCtrTitle")?.value || "").trim();
+  ctr.customer = ($("msnCtrCustomer")?.value || "").trim();
+  ctr.cargo_label = ($("msnCtrCargo")?.value || "").trim();
+  const targetId = $("msnCtrTarget")?.value || "";
+  const destBerth = $("msnCtrDestBerth")?.value || "";
+  if (targetId) ctr.target_id = targetId;
+  else delete ctr.target_id;
+  if (destBerth) ctr.dest_berth = destBerth;
+  else delete ctr.dest_berth;
+  ctr.reward_credits = Number.isFinite(rewardNum) ? Math.round(rewardNum) : 0;
+  ctr.deadline_s = Number.isFinite(deadlineNum) ? deadlineNum : 0;
+  if ($("msnCtrId")) $("msnCtrId").setAttribute("aria-invalid", /^[a-z][a-z0-9_]{0,63}$/.test(ctr.id) ? "false" : "true");
+  if ($("msnCtrReward")) $("msnCtrReward").setAttribute("aria-invalid", ctr.reward_credits > 0 ? "false" : "true");
+  if ($("msnCtrDeadline")) $("msnCtrDeadline").setAttribute("aria-invalid", ctr.deadline_s > 0 ? "false" : "true");
 }
 
 async function snapSelectedToCircularOrbit() {
@@ -1102,6 +1215,7 @@ function wireMissionEditorEvents() {
   $("msnPresetOrbitBtn").addEventListener("click", () => loadPreset("orbital_dock"));
   $("msnPresetRescueBtn").addEventListener("click", () => loadPreset("tether_rescue"));
   $("msnPreset2v2Btn").addEventListener("click", () => loadPreset("squadron_2v2"));
+  $("msnPresetFreightBtn")?.addEventListener("click", () => loadPreset("freight_contract"));
 
   // Toolbar actions
   $("msnAddShipBtn").addEventListener("click", () => {
@@ -1292,6 +1406,55 @@ function wireMissionEditorEvents() {
     missionDoc.objective.victory_conditions.push({ kind: "neutralize_contacts", contact_ids: [defCid] });
     renderCampaignVcRows();
     scheduleMissionValidation();
+  });
+
+  // Freight & Sector Contracts (LS-04 parity)
+  $("msnContractSelect")?.addEventListener("change", () => {
+    selectedContractIdx = Math.max(0, Number($("msnContractSelect").value || 0));
+    loadSelectedContractFields();
+  });
+  $("msnAddContractBtn")?.addEventListener("click", () => {
+    if (!missionDoc) return;
+    if (!Array.isArray(missionDoc.contracts)) missionDoc.contracts = [];
+    const contacts = Array.isArray(missionDoc.contacts) ? missionDoc.contacts : [];
+    const firstBerth = contacts.find((c) => c.kind === "berth")?.id || missionDoc.berth?.id || "";
+    const firstCargo = contacts.find((c) => c.kind === "salvage")?.id || contacts[0]?.id || "";
+    const n = missionDoc.contracts.length + 1;
+    missionDoc.contracts.push({
+      id: `freight_run_${n}`,
+      kind: firstCargo && firstBerth ? "haul_salvage" : "contested_delivery",
+      title: `Belt Freight Delivery ${n}`,
+      customer: "Tycho Union Logistics",
+      cargo_label: "Refined Ice Core (480 kg)",
+      ...(firstCargo ? { target_id: firstCargo } : {}),
+      ...(firstBerth ? { dest_berth: firstBerth } : {}),
+      reward_credits: 950,
+      deadline_s: 3600.0,
+    });
+    selectedContractIdx = missionDoc.contracts.length - 1;
+    refreshContractSelectors();
+    scheduleMissionValidation();
+  });
+  $("msnRemoveContractBtn")?.addEventListener("click", () => {
+    if (!missionDoc || !Array.isArray(missionDoc.contracts) || missionDoc.contracts.length === 0) return;
+    missionDoc.contracts.splice(selectedContractIdx, 1);
+    selectedContractIdx = Math.max(0, selectedContractIdx - 1);
+    refreshContractSelectors();
+    scheduleMissionValidation();
+  });
+  document.querySelectorAll("#msnPaneContracts input, #msnPaneContracts select").forEach((el) => {
+    if (el.id === "msnContractSelect") return;
+    const handler = () => {
+      syncContractFromForm();
+      const sel = $("msnContractSelect");
+      const ctr = missionDoc?.contracts?.[selectedContractIdx];
+      if (sel && sel.options[selectedContractIdx] && ctr) {
+        sel.options[selectedContractIdx].textContent = `${ctr.id} · ${ctr.reward_credits} Cr · ${ctr.kind}`;
+      }
+      scheduleMissionValidation();
+    };
+    el.addEventListener("input", handler);
+    el.addEventListener("change", handler);
   });
 
   // Canvas pointer interaction (select, drag entity, pan & wheel zoom)

@@ -1456,6 +1456,7 @@
           <button id="msnPresetOrbitBtn" type="button" class="btn">ORBIT DOCK</button>
           <button id="msnPresetRescueBtn" type="button" class="btn">TETHER TOW</button>
           <button id="msnPreset2v2Btn" type="button" class="btn">2V2 FLEET</button>
+          <button id="msnPresetFreightBtn" type="button" class="btn amber">FREIGHT CONTRACT</button>
         </div>
 
         <div class="msn-toolbar">
@@ -1477,6 +1478,7 @@
           <button type="button" id="msnSubBtnShips" class="sub-tab msn-sub-tab" data-mtab="ships">2. SHIPS ROSTER</button>
           <button type="button" id="msnSubBtnContacts" class="sub-tab msn-sub-tab" data-mtab="contacts">3. CONTACTS &amp; ORBITS</button>
           <button type="button" id="msnSubBtnObjective" class="sub-tab msn-sub-tab" data-mtab="objective">4. OBJECTIVE &amp; WIN/LOSS</button>
+          <button type="button" id="msnSubBtnContracts" class="sub-tab msn-sub-tab" data-mtab="contracts">5. FREIGHT CONTRACTS</button>
         </div>
 
         <!-- SUB-TAB 1: BRIEFING & RULES -->
@@ -1749,6 +1751,69 @@
             </div>
             <div id="msnVcList"></div>
           </div>
+        </div>
+
+        <!-- SUB-TAB 5: FREIGHT & SECTOR CONTRACTS (LS-04 PARITY) -->
+        <div id="msnPaneContracts" class="hidden">
+          <fieldset style="border:1px solid var(--border-muted);padding:10px;margin:0;">
+            <legend style="font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--accent-amber);padding:0 6px;">FREIGHT &amp; HAULAGE CONTRACTS</legend>
+            <div class="clone-bar" style="margin-bottom:10px;">
+              <div class="field">
+                <label for="msnContractSelect">Selected Freight Contract</label>
+                <select id="msnContractSelect"></select>
+              </div>
+              <button id="msnAddContractBtn" type="button" class="btn teal">+ ADD CONTRACT</button>
+              <button id="msnRemoveContractBtn" type="button" class="btn danger">REMOVE CONTRACT</button>
+            </div>
+            <div id="msnContractFields" class="form-grid">
+              <div class="field">
+                <label for="msnCtrId">Contract ID (snake_case)</label>
+                <input id="msnCtrId" name="contract_id" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" aria-invalid="false" value="freight_ice_core_01">
+              </div>
+              <div class="field">
+                <label for="msnCtrKind">Contract Kind</label>
+                <select id="msnCtrKind" name="contract_kind">
+                  <option value="haul_salvage">haul_salvage (Tow Pod to Berth)</option>
+                  <option value="contested_delivery">contested_delivery (Dock Cargo at Berth)</option>
+                  <option value="convoy_resupply">convoy_resupply (Dock or Umbilical Transfer)</option>
+                  <option value="stealth_blockade">stealth_blockade (Silent Berth Run)</option>
+                  <option value="distress_escort">distress_escort (Escort or Dock)</option>
+                  <option value="bounty_duel">bounty_duel (Neutralize Hostile)</option>
+                </select>
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label for="msnCtrTitle">Contract Title</label>
+                <input id="msnCtrTitle" name="contract_title" type="text" aria-invalid="false" value="Haul Refined Ice Core Pod to Tycho South Collar">
+              </div>
+              <div class="field">
+                <label for="msnCtrCustomer">Customer / Issuer</label>
+                <input id="msnCtrCustomer" name="contract_customer" type="text" aria-invalid="false" value="Tycho Union Logistics">
+              </div>
+              <div class="field">
+                <label for="msnCtrCargo">Cargo Label</label>
+                <input id="msnCtrCargo" name="contract_cargo" type="text" aria-invalid="false" value="Refined Ice Core (480 kg)">
+              </div>
+              <div class="field">
+                <label for="msnCtrTarget">Cargo / Target Contact</label>
+                <select id="msnCtrTarget" name="contract_target"></select>
+              </div>
+              <div class="field">
+                <label for="msnCtrDestBerth">Destination Berth</label>
+                <select id="msnCtrDestBerth" name="contract_dest_berth"></select>
+              </div>
+              <div class="field">
+                <label for="msnCtrReward">Reward (Cr, 1–1,000,000)</label>
+                <input id="msnCtrReward" name="contract_reward" type="number" step="50" min="1" max="1000000" aria-invalid="false" value="950">
+              </div>
+              <div class="field">
+                <label for="msnCtrDeadline">Deadline (s, 60–2,592,000)</label>
+                <input id="msnCtrDeadline" name="contract_deadline" type="number" step="60" min="60" max="2592000" aria-invalid="false" value="3600">
+              </div>
+            </div>
+            <div id="msnContractHint" role="status" aria-live="polite" class="status-toast" style="margin-top:8px;">
+              Add a freight contract or load the FREIGHT CONTRACT preset to author haulage jobs shared across Web &amp; Native Godot.
+            </div>
+          </fieldset>
         </div>
       </section>
 
