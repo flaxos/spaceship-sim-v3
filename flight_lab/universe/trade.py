@@ -4413,6 +4413,65 @@ class PhysicalTradeEngine:
         self._dirty_sql = True
         return bucket[fid]
 
+    def charge_toll_minor(
+        self,
+        *,
+        account_id: str,
+        amount_minor: int,
+        reason: str,
+        epoch_ns: int,
+        ship_id: str = "",
+        counterparty: str = "syndicate_toll",
+    ) -> dict[str, Any]:
+        """Execute an exact zero-sum credit payment (e.g., pirate transit toll) to wallet_mint_sink (PU-31)."""
+        amt = int(amount_minor)
+        if amt <= 0:
+            return {"ok": True, "amount_minor": 0, "amount_cr": 0.0}
+        wid = self.account_wallet_id(account_id)
+        if wid not in self.wallets:
+            return {"ok": False, "reason": "wallet_not_found"}
+        bal = int(self.wallets[wid]["balance_minor"])
+        if bal < amt:
+            return {
+                "ok": False,
+                "reason": "insufficient_credits",
+                "required_minor": amt,
+                "required_cr": round(amt / float(CURRENCY_MINOR_PER_CR), 2),
+                "balance_minor": bal,
+            }
+        sref = f"comms_toll:{uuid.uuid4().hex[:8]}"
+        self._transfer_money(
+            debit_wallet_id=wid,
+            credit_wallet_id="wallet_mint_sink",
+            amount_minor=amt,
+            settlement_ref=sref,
+            reason=str(reason or "comms_toll"),
+            epoch_ns=int(epoch_ns),
+        )
+        rcpt = {
+            "receipt_id": f"rcpt_{sref.replace(':', '_')}",
+            "settlement_ref": sref,
+            "kind": "COMMS_TOLL_PAID",
+            "ship_id": str(ship_id),
+            "station_id": str(counterparty),
+            "account_id": str(account_id),
+            "payout_minor": -amt,
+            "payout_cr": round(-amt / float(CURRENCY_MINOR_PER_CR), 2),
+            "summary": f"Paid {amt / float(CURRENCY_MINOR_PER_CR):.2f} Cr transit toll ({counterparty}).",
+            "epoch_ns": int(epoch_ns),
+        }
+        self.custody_receipts[sref] = rcpt
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(str(ship_id) or None, True)
+        return {
+            "ok": True,
+            "amount_minor": amt,
+            "amount_cr": round(amt / float(CURRENCY_MINOR_PER_CR), 2),
+            "wallet_balance_minor": int(self.wallets[wid]["balance_minor"]),
+            "receipt": rcpt,
+        }
+
     def get_account_standing(self, account_id: str) -> dict[str, dict[str, Any]]:
         """Return pure read-only faction standing, tier, and drydock discount map for `account_id`."""
         bucket = self._ensure_standing_bucket(account_id)

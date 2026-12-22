@@ -5,6 +5,7 @@ extends PanelContainer
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal hail_reply_requested(hail_id: String, choice_id: String)
+signal black_box_decode_requested(box_id: String)
 
 var _hdr_lbl: Label
 var ui_font_scale := 1.0
@@ -22,6 +23,9 @@ var _tab_bbox_btn: Button
 var _tab := "COMMS"
 var _log_lbl: RichTextLabel
 var _rep_lbl: Label
+var _decode_bbox_btn: Button
+var _first_undecoded_box_id := ""
+var _last_snapshot: Dictionary = {}
 
 
 func _init() -> void:
@@ -101,6 +105,13 @@ func _init() -> void:
 	_log_lbl.add_theme_color_override("default_color", Color("c9d6ed"))
 	vbox.add_child(_log_lbl)
 
+	_decode_bbox_btn = _mk_btn("DECODE BLACK BOX (+2 STANDING)", func() -> void:
+		if not _first_undecoded_box_id.is_empty():
+			black_box_decode_requested.emit(_first_undecoded_box_id)
+	)
+	_decode_bbox_btn.visible = false
+	vbox.add_child(_decode_bbox_btn)
+
 	_rep_lbl = Label.new()
 	_rep_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rep_lbl.add_theme_font_size_override("font_size", 10)
@@ -140,6 +151,8 @@ func _set_tab(t: String) -> void:
 	_tab = t
 	_tab_comms_btn.add_theme_color_override("font_color", Color("62f5a8") if _tab == "COMMS" else Color("a0a9bc"))
 	_tab_bbox_btn.add_theme_color_override("font_color", Color("62f5a8") if _tab == "BBOX" else Color("a0a9bc"))
+	if not _last_snapshot.is_empty():
+		update_state(_last_snapshot)
 
 
 func _on_choice(idx: int) -> void:
@@ -151,6 +164,7 @@ func _on_choice(idx: int) -> void:
 func update_state(snapshot: Dictionary) -> void:
 	if snapshot.is_empty():
 		return
+	_last_snapshot = snapshot
 	var brief := str(snapshot.get("narrative_briefing", ""))
 	_brief_lbl.text = brief if not brief.is_empty() else "Sector Comms Guard · Monitoring Wideband"
 
@@ -192,17 +206,32 @@ func update_state(snapshot: Dictionary) -> void:
 		_hdr_lbl.text = "COMMS [F2]"
 
 	var lines: PackedStringArray = []
+	_first_undecoded_box_id = ""
+	var can_decode_docked := bool(snapshot.get("can_decode_docked", false))
+	var boxes_all: Array = snapshot.get("black_boxes", []) if snapshot.get("black_boxes") is Array else []
+	for bv0 in boxes_all:
+		if bv0 is Dictionary and not bool((bv0 as Dictionary).get("decoded", false)):
+			var bid0 := str((bv0 as Dictionary).get("box_id", (bv0 as Dictionary).get("id", "")))
+			if not bid0.is_empty():
+				_first_undecoded_box_id = bid0
+				break
+	if _decode_bbox_btn != null:
+		_decode_bbox_btn.visible = (_tab == "BBOX") and can_decode_docked and not _first_undecoded_box_id.is_empty()
+		if _decode_bbox_btn.visible:
+			_decode_bbox_btn.text = "DECODE %s (+2 STANDING)" % _first_undecoded_box_id
 	if _tab == "BBOX":
-		var boxes: Array = snapshot.get("black_boxes", []) if snapshot.get("black_boxes") is Array else []
+		var boxes: Array = boxes_all
 		if boxes.is_empty():
 			lines.append("No black-box flight recorders recovered yet.")
 		else:
 			for bv in boxes:
 				if bv is Dictionary:
 					var bd: Dictionary = bv
-					lines.append("[%s] %s — %s" % [
+					var dec_tag := " [DECODED]" if bool(bd.get("decoded", false)) else ""
+					lines.append("[%s] %s%s — %s" % [
 						str(bd.get("method", "comms")).to_upper(),
 						str(bd.get("title", "")),
+						dec_tag,
 						str(bd.get("summary", "")),
 					])
 	else:

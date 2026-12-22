@@ -1446,7 +1446,22 @@ func build_flight_snapshot() -> Dictionary:
 		"out_of_range_ship_count": int(bv.get("out_of_range_ship_count", 0)),
 		"fleet_contacts_out_of_range": bv.get("fleet_contacts_out_of_range", []),
 		"wire_truncated": bool(bv.get("wire_truncated", false)),
+		"active_hail": _pick_comms_deck(bv).get("active_hail", null),
+		"comms_history": _pick_comms_deck(bv).get("comms_history", []),
+		"black_boxes": _pick_comms_deck(bv).get("black_boxes", []),
+		"reputation": _pick_comms_deck(bv).get("reputation", {"tycho_union": 0, "ceres_combine": 0, "pallas_syndicate": 0, "coalition_navy": 0}),
+		"narrative_briefing": str(_pick_comms_deck(bv).get("narrative_briefing", "Persistent Sol Comms Guard · Monitoring Wideband")),
+		"can_decode_docked": bool(_pick_comms_deck(bv).get("can_decode_docked", false)),
 	}
+
+
+func _pick_comms_deck(bv: Dictionary) -> Dictionary:
+	var cd: Variant = bv.get("comms_deck", null)
+	if cd is Dictionary and not (cd as Dictionary).is_empty():
+		return cd as Dictionary
+	if not latest_comms.is_empty():
+		return latest_comms
+	return {}
 
 
 func _enqueue_action(kind: String, url: String, use_admin: bool, method: int, body: String = "", start_status: String = "") -> void:
@@ -1575,6 +1590,42 @@ func send_comms(target_id: String, body_txt: String, kind: String = "HAIL") -> v
 		HTTPClient.METHOD_POST,
 		payload,
 		"Transmitting light-delayed dispatch to %s..." % _station_or_entity_display_name(tgt, {})
+	)
+
+
+func reply_hail(hail_id: String, choice_id: String) -> void:
+	var cid := choice_id.strip_edges()
+	if cid.is_empty():
+		status_message.emit("Select a comms hail choice first.", true)
+		return
+	var payload := JSON.stringify({
+		"hail_id": hail_id.strip_edges(),
+		"choice_id": cid,
+		"session": session_id(),
+	})
+	_enqueue_action(
+		"hail_reply",
+		"%s/api/v2/ships/%s/comms/reply" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		payload,
+		"Transmitting hail reply..."
+	)
+
+
+func decode_black_box(box_id: String) -> void:
+	var bid := box_id.strip_edges()
+	if bid.is_empty():
+		status_message.emit("No undecoded black box selected.", true)
+		return
+	var payload := JSON.stringify({"box_id": bid})
+	_enqueue_action(
+		"black_box_decode",
+		"%s/api/v2/ships/%s/comms/blackbox-decode" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		payload,
+		"Decoding black-box flight recorder..."
 	)
 
 
@@ -2612,6 +2663,19 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			elif kind == "drydock_purchase" and data.has("new_ship_id"):
 				status_message.emit("Shipyard purchased %s (%s) docked @ %s!" % [str(data.get("new_ship_id", "")), _humanize_id(str(data.get("hull_id", ""))), _humanize_id(str(data.get("berth_id", "")))], false)
 				fetch_available_ships()
+			elif kind == "hail_reply":
+				var note := str(data.get("outcome_note", "Hail reply acknowledged."))
+				status_message.emit("COMMS: %s" % note, not bool(data.get("iff_matched", true)))
+				fetch_comms(inspected_station_id)
+				fetch_trade_data(inspected_station_id)
+			elif kind == "black_box_decode":
+				status_message.emit("Decoded black box -> +%d %s standing (%d pts)." % [
+					int(data.get("standing_delta", 2)),
+					str(data.get("faction_name", "faction")),
+					int(data.get("standing_points", 0)),
+				], false)
+				fetch_comms(inspected_station_id)
+				fetch_trade_data(inspected_station_id)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):

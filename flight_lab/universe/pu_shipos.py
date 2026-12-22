@@ -23,7 +23,8 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | pins | c2 | tether | drydock | standing",
+    "  COMMS:     comms | reply <choice_id|1..4> | blackbox | decode <box_id>",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
     "  HELM: claim [seat] | release [seat] | arm | cut | undock | dock",
     "        hold | killvel | retro | flipburn [sec|mark] | align [tgt] | dockalign | abort | target <id>",
@@ -113,6 +114,10 @@ def _format_pu_alerts(*, ship_id: str, world: Any) -> list[str]:
             )
     if eng.main_fuel_kg <= 50.0:
         alerts.append(f"[WARN] LOW MAIN FUEL ({eng.main_fuel_kg:.1f} kg)")
+    if hasattr(world, "comms") and hasattr(world.comms, "active_hail_for_ship"):
+        ah = world.comms.active_hail_for_ship(ship_id)
+        if ah is not None:
+            alerts.append(f"[COMMS] INCOMING HAIL from {ah.sender}: `{ah.text[:80]}` — run `comms` or `reply <1..{len(ah.choices)}>`")
     if not alerts:
         return ["ALERTS: CLEAR — all ship buses, subsystems, and 6 decks nominal."]
     return alerts
@@ -265,6 +270,53 @@ def _format_pu_drydock(*, ship_id: str, account_id: str, world: Any) -> list[str
     return lines
 
 
+def _format_pu_comms(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "comms") or not hasattr(world.comms, "comms_deck_for_ship"):
+        return ["COMMS: unavailable"]
+    deck = world.comms.comms_deck_for_ship(
+        ship_id,
+        now_ns=int(world.runtime.clock.sim_time_ns),
+        account_id=account_id,
+        trade=getattr(world, "trade", None),
+    )
+    lines: list[str] = []
+    ah = deck.get("active_hail")
+    if isinstance(ah, dict):
+        lines.append(f"ACTIVE HAIL [{ah['id']}] · {ah['sender']} ({ah.get('remaining_s', 0):.0f}s left):")
+        lines.append(f"  {ah['text']}")
+        for idx, ch in enumerate(ah.get("choices") or ()):
+            extra = f" [IFF:{ch['require_iff']}]" if ch.get("require_iff") else ""
+            extra += f" [{ch['toll_cr']:.0f} Cr]" if ch.get("toll_cr") else ""
+            lines.append(f"    [{idx + 1}] {ch['id']}: {ch['label']}{extra}")
+    else:
+        lines.append("COMMS DECK: No active interactive hail.")
+    hist = deck.get("comms_history") or ()
+    if hist:
+        lines.append("RECENT HAILS:")
+        for h in hist[-4:]:
+            lines.append(f"  {h['sender']} [{h['status']}]: {h.get('outcome_note') or h.get('text', '')[:70]}")
+    return lines
+
+
+def _format_pu_blackbox(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "comms") or not hasattr(world.comms, "comms_deck_for_ship"):
+        return ["BLACK BOX: unavailable"]
+    deck = world.comms.comms_deck_for_ship(
+        ship_id,
+        now_ns=int(world.runtime.clock.sim_time_ns),
+        account_id=account_id,
+        trade=getattr(world, "trade", None),
+    )
+    boxes = deck.get("black_boxes") or ()
+    if not boxes:
+        return ["BLACK BOX RECORDERS: none recovered yet (salvage or tow-deliver a wreck)."]
+    lines = [f"BLACK BOX RECORDERS ({len(boxes)}):"]
+    for b in boxes:
+        st_tag = f"DECODED@{b.get('decoded_station_id')}" if b.get("decoded") else "UNDECODED (dock & run `decode " + b["box_id"] + "`)"
+        lines.append(f"  {b['box_id']} · {b['title']} [{str(b.get('method', '')).upper()}] · {st_tag}")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -277,7 +329,7 @@ def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
         return "command"
     if kind in ("ops", "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping"):
         return "ops"
-    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response"):
+    if kind in ("select_target", "salvage_wreck", "cic_pin", "c2_response", "hail_reply", "decode_black_box"):
         return "__command_ship__"
     return None
 
@@ -312,6 +364,21 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "drydock"}], None
     if cmd in ("standing", "rep", "reputation", "factions"):
         return "read", [{"read_kind": "standing"}], None
+    if cmd in ("comms", "hails", "hail") and not args:
+        return "read", [{"read_kind": "comms"}], None
+    if cmd in ("blackbox", "blackboxes", "bbox"):
+        return "read", [{"read_kind": "blackbox"}], None
+    if cmd == "reply":
+        if not args:
+            return "error", [], "usage: reply <choice_id_or_number> [hail_id]"
+        rc: dict[str, Any] = {"type": "hail_reply", "choice": args[0]}
+        if len(args) >= 2:
+            rc["hail_id"] = args[1]
+        return "exec", [rc], None
+    if cmd == "decode":
+        if not args:
+            return "error", [], "usage: decode <box_id>"
+        return "exec", [{"type": "decode_black_box", "box_id": args[0]}], None
     if cmd == "refit":
         if not args:
             return "error", [], "usage: refit <loadout_id>"
@@ -692,6 +759,10 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_standing(account_id=principal_id, world=world)}
         if rk == "drydock":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_drydock(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "comms":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_comms(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "blackbox":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_blackbox(ship_id=ship_id, account_id=principal_id, world=world)}
 
     if mode == "drydock_refit":
         roles_d = world.auth.roles_for_ship(principal_id, ship_id)

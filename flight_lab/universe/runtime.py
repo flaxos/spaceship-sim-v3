@@ -111,6 +111,8 @@ class UniverseRuntime:
         self.on_c2_response: Callable[[str, str, str, str, str], dict[str, Any]] | None = None
         self.on_c2_cancel: Callable[[str, str, str, str], dict[str, Any]] | None = None
         self.on_tether_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_hail_reply: Callable[[str, str | None, str, str, str], dict[str, Any]] | None = None
+        self.on_black_box_decode: Callable[[str, str, str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -912,6 +914,35 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", f"tether_{action_name}_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "hail_reply":
+            if self.on_hail_reply is None:
+                return {"status": "denied", "reason": "comms_unavailable"}
+            hid = str(command.get("hail_id") or "").strip() or None
+            cid = str(command.get("choice") or command.get("choice_id") or "").strip()
+            res = self.on_hail_reply(rec.entity_id, hid, cid, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "hail_reply_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "hail_resolved")), "revision": rec.revision})
+            return out
+
+        if kind == "decode_black_box":
+            if self.on_black_box_decode is None:
+                return {"status": "denied", "reason": "comms_unavailable"}
+            bid = str(command.get("box_id") or "").strip()
+            res = self.on_black_box_decode(rec.entity_id, bid, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "black_box_decode_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "black_box_decoded")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

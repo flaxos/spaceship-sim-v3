@@ -262,6 +262,14 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             if isinstance(bv.get("c2_orders"), list) and len(bv["c2_orders"]) > 4:
                 bv["c2_orders"] = bv["c2_orders"][-4:]
                 bv["wire_truncated"] = True
+            cd = bv.get("comms_deck")
+            if isinstance(cd, dict):
+                if isinstance(cd.get("comms_history"), list) and len(cd["comms_history"]) > 3:
+                    cd["comms_history"] = cd["comms_history"][-3:]
+                    bv["wire_truncated"] = True
+                if isinstance(cd.get("black_boxes"), list) and len(cd["black_boxes"]) > 4:
+                    cd["black_boxes"] = cd["black_boxes"][-4:]
+                    bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) <= max_bytes:
             return trimmed
         # Second pass: compact remaining verbose lists while keeping authoritative telemetry fields & truncation counters
@@ -291,6 +299,17 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
             if isinstance(bv.get("datalink_allies"), dict) and bv["datalink_allies"]:
                 bv["datalink_allies"] = {}
                 bv["wire_truncated"] = True
+            cd2 = bv.get("comms_deck")
+            if isinstance(cd2, dict):
+                if cd2.get("comms_history"):
+                    cd2["comms_history"] = []
+                    bv["wire_truncated"] = True
+                if cd2.get("black_boxes"):
+                    cd2["black_boxes"] = []
+                    bv["wire_truncated"] = True
+                if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+                    bv.pop("comms_deck", None)
+                    bv["wire_truncated"] = True
             cbt = bv.get("combat")
             if isinstance(cbt, dict) and "compartments" in cbt and len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
                 cbt.pop("compartments", None)

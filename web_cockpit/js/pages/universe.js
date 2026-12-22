@@ -128,6 +128,8 @@ let availableShips = [];
 let lastShipListSig = "";
 let latestStandingOrders = null;
 let latestComms = null;
+let lastAutoOpenedHailId = "";
+let lastCommsDeckSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2481,10 +2483,161 @@ function renderState() {
     }
   }
 
+  renderCommsDeck();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
   drawCeresMap();
+}
+
+function renderCommsDeck() {
+  const detailsEl = $("puCommsDeckDetails");
+  if (!detailsEl) return;
+  const bv = latestState?.bridge_view || {};
+  const deck = (bv.comms_deck && typeof bv.comms_deck === "object")
+    ? bv.comms_deck
+    : (latestComms && typeof latestComms === "object" ? latestComms : {});
+  const ah = deck.active_hail || null;
+  const boxes = Array.isArray(deck.black_boxes) ? deck.black_boxes : [];
+  const hist = Array.isArray(deck.comms_history) ? deck.comms_history : [];
+  const canDecode = Boolean(deck.can_decode_docked);
+
+  const sumEl = $("puCommsDeckSummary");
+  if (sumEl) {
+    if (ah && ah.id) {
+      sumEl.textContent = `Bridge Comms · INCOMING HAIL (${ah.sender || "UNKNOWN"}) [F2]`;
+    } else if (boxes.length) {
+      sumEl.textContent = `Bridge Comms & Black-Box Recorders (${boxes.length}) [F2]`;
+    } else {
+      sumEl.textContent = "Bridge Comms Hails & Black-Box Recorders [F2]";
+    }
+  }
+
+  if (ah && ah.id && ah.id !== lastAutoOpenedHailId) {
+    lastAutoOpenedHailId = ah.id;
+    detailsEl.open = true;
+  }
+
+  const ahBox = $("puActiveHailBox");
+  const ahSender = $("puActiveHailSender");
+  const ahText = $("puActiveHailText");
+  const timerBar = $("puHailTimerBar");
+  const chBox = $("puHailChoices");
+  if (ahBox && ahSender && ahText && timerBar && chBox) {
+    if (ah && ah.id) {
+      ahBox.hidden = false;
+      const remS = Number(ah.remaining_s ?? (Number(ah.ticks_left || 0) / 60));
+      const maxS = Math.max(1, Number(ah.timeout_s ?? (Number(ah.timeout_ticks || 10800) / 60)));
+      ahSender.textContent = `INCOMING HAIL · ${ah.sender || "UNKNOWN"} (${remS.toFixed(0)}s remaining)`;
+      ahText.textContent = String(ah.text || "");
+      timerBar.max = maxS;
+      timerBar.value = Math.max(0, Math.min(maxS, remS));
+      const choices = Array.isArray(ah.choices) ? ah.choices : [];
+      const chSig = `${ah.id}:${choices.map((c) => c.id).join(",")}`;
+      if (chBox.dataset.hailSig !== chSig) {
+        chBox.dataset.hailSig = chSig;
+        chBox.replaceChildren();
+        choices.forEach((ch, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = idx === 0 ? "btn amber" : "btn teal";
+          btn.dataset.hailId = String(ah.id);
+          btn.dataset.choiceId = String(ch.id || "");
+          btn.textContent = `[${idx + 1}] ${ch.label || ch.id || ""}`;
+          btn.addEventListener("click", async () => {
+            if (!activeShipId) return;
+            const res = await api(`/api/v2/ships/${activeShipId}/comms/reply`, {
+              method: "POST",
+              body: { hail_id: String(ah.id), choice_id: String(ch.id || "") },
+            });
+            if (res.status === 200 && res.data?.ok) {
+              setStatusMsg(`COMMS: ${res.data.outcome_note || "Hail resolved."}`, res.data.iff_matched === false);
+            } else {
+              setStatusMsg(`COMMS REPLY ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+            }
+            await refreshAll({ forceState: true });
+          });
+          chBox.appendChild(btn);
+        });
+      }
+    } else {
+      ahBox.hidden = true;
+      chBox.dataset.hailSig = "";
+      chBox.replaceChildren();
+    }
+  }
+
+  const deckSig = JSON.stringify({
+    canDecode,
+    boxes: boxes.map((b) => [b.box_id || b.id, b.decoded, b.decoded_station_id]),
+    hist: hist.map((h) => [h.id, h.status, h.choice]),
+  });
+  if (deckSig === lastCommsDeckSig) return;
+  lastCommsDeckSig = deckSig;
+
+  const bbEl = $("puBlackBoxList");
+  if (bbEl) {
+    bbEl.replaceChildren();
+    if (!boxes.length) {
+      const p = document.createElement("div");
+      p.textContent = "No black-box flight recorders recovered yet (salvage or tow-deliver a wreck).";
+      bbEl.appendChild(p);
+    } else {
+      boxes.forEach((b) => {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.marginBottom = "4px";
+        const info = document.createElement("span");
+        const decTag = b.decoded ? ` [DECODED @ ${stationLabel(b.decoded_station_id || "")}]` : " [UNDECODED]";
+        info.textContent = `[${String(b.method || "salvage").toUpperCase()}] ${b.title || b.box_id}${decTag} — ${b.summary || ""}`;
+        row.appendChild(info);
+        if (!b.decoded && canDecode) {
+          const dbtn = document.createElement("button");
+          dbtn.type = "button";
+          dbtn.className = "btn green";
+          dbtn.dataset.decodeBoxId = String(b.box_id || b.id || "");
+          dbtn.textContent = "DECODE (+2 REP)";
+          dbtn.addEventListener("click", async () => {
+            if (!activeShipId) return;
+            const res = await api(`/api/v2/ships/${activeShipId}/comms/blackbox-decode`, {
+              method: "POST",
+              body: { box_id: String(b.box_id || b.id || "") },
+            });
+            if (res.status === 200 && res.data?.ok) {
+              setStatusMsg(`BLACK BOX DECODED: +${res.data.standing_delta || 2} ${res.data.faction_name || "faction"} standing (${res.data.standing_points || 0} pts).`);
+            } else {
+              setStatusMsg(`DECODE ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+            }
+            await refreshAll({ forceState: true });
+          });
+          row.appendChild(dbtn);
+        }
+        bbEl.appendChild(row);
+      });
+    }
+  }
+
+  const hEl = $("puHailHistoryLog");
+  if (hEl) {
+    hEl.replaceChildren();
+    if (!hist.length) {
+      const p = document.createElement("div");
+      p.textContent = "Channel quiet. Monitoring wideband & distress channels.";
+      hEl.appendChild(p);
+    } else {
+      hist.slice().reverse().forEach((h) => {
+        const line = document.createElement("div");
+        line.style.marginBottom = "3px";
+        const tail = h.outcome_note ? ` — ${h.outcome_note}` : (h.choice ? ` -> ${h.choice}` : ` [${h.status || "OPEN"}]`);
+        line.textContent = `${h.sender || "COMMS"}: ${h.text || ""}${tail}`;
+        hEl.appendChild(line);
+      });
+    }
+  }
 }
 
 function renderCandidates() {
@@ -3536,6 +3689,8 @@ async function startSession() {
   latestStandingSeries = [];
   lastStandingSig = "";
   latestComms = null;
+  lastCommsDeckSig = "";
+  lastAutoOpenedHailId = "";
   latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
