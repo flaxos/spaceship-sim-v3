@@ -106,6 +106,10 @@ class UniverseRuntime:
         self.on_command_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_watch_officer: Callable[[str, str, bool, str | None, str, str], dict[str, Any]] | None = None
         self.on_resupply_ship: Callable[[str, str, str, float | None, str, str], dict[str, Any]] | None = None
+        self.on_cic_pin: Callable[[str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_c2_order: Callable[[str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_c2_response: Callable[[str, str, str, str, str], dict[str, Any]] | None = None
+        self.on_c2_cancel: Callable[[str, str, str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -829,6 +833,69 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", "umbilical_transfer_complete")), "revision": rec.revision})
+            return out
+
+        if kind == "cic_pin":
+            if self.on_cic_pin is None:
+                return {"status": "denied", "reason": "cic_pin_unavailable"}
+            res = self.on_cic_pin(rec.entity_id, dict(command), str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "cic_pin_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "cic_pin_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "c2_order":
+            if self.on_c2_order is None:
+                return {"status": "denied", "reason": "c2_unavailable"}
+            res = self.on_c2_order(rec.entity_id, dict(command), str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "c2_order_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "c2_order_issued")), "revision": rec.revision})
+            return out
+
+        if kind == "c2_response":
+            if self.on_c2_response is None:
+                return {"status": "denied", "reason": "c2_unavailable"}
+            res = self.on_c2_response(
+                rec.entity_id,
+                str(command.get("order_id", "")).strip(),
+                str(command.get("decision", "")).strip(),
+                str(principal_id),
+                str(session),
+            )
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "c2_response_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "c2_response_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "c2_cancel":
+            if self.on_c2_cancel is None:
+                return {"status": "denied", "reason": "c2_unavailable"}
+            res = self.on_c2_cancel(
+                rec.entity_id,
+                str(command.get("order_id", "")).strip(),
+                str(principal_id),
+                str(session),
+            )
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "c2_cancel_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "c2_order_cancelled")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

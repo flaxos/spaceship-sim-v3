@@ -950,4 +950,14 @@ def build_bridge_view(
         chat_msgs = getattr(combat, "ship_chat", {}).get(str(ship_id))
         if chat_msgs:
             out_bv["chat"] = list(chat_msgs[-8:])
+        if hasattr(combat, "snapshot_pins_and_c2_for_ship"):
+            pc2 = combat.snapshot_pins_and_c2_for_ship(ship_id, int(now_ns), account_id=account_id, auth=auth)
+            if pc2.get("cic_pins"):
+                out_bv["cic_pins"] = pc2["cic_pins"]
+            if pc2.get("c2_orders"):
+                out_bv["c2_orders"] = pc2["c2_orders"]
+            if pc2.get("c2_pending_for_me"):
+                out_bv["c2_pending_for_me"] = pc2["c2_pending_for_me"]
+            if pc2.get("datalink_allies"):
+                out_bv["datalink_allies"] = pc2["datalink_allies"]
     return out_bv

@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-27",
+            "server_build": "pu-28",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -687,6 +687,8 @@ class PersistentApiGateway:
             "pu_watch_officers": True,
             "pu_umbilical_resupply": True,
             "pu_recon_probes": True,
+            "pu_cic_pins": True,
+            "pu_squadron_c2": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1171,12 +1173,12 @@ class PersistentApiGateway:
                     out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
                     await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
                     return
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship"):
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                     if kind in ("engineering", "resupply_ship"):
                         seat = "engineering"
                     elif kind == "ops":
                         seat = "ops"
-                    elif kind in ("command", "watch_officer"):
+                    elif kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
                         seat = "command"
                     elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
                         seat = "helm"
@@ -1194,6 +1196,8 @@ class PersistentApiGateway:
                     "set_pdc_mode",
                     "sensor_ping",
                     "salvage_wreck",
+                    "cic_pin",
+                    "c2_response",
                 ):
                     if not self.auth.can_command_ship(principal.account_id, ship_id):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
@@ -1321,6 +1325,95 @@ class PersistentApiGateway:
                     "target_ship_id": str(data.get("target_ship_id") or data.get("target_ship") or "").strip(),
                     "resource": str(data.get("resource", "")).strip(),
                     "amount": data.get("amount"),
+                }
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["cic-pins"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = dict(data)
+                cmd["type"] = "cic_pin"
+                cmd["ship_id"] = ship_id
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["c2", "orders"]:
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, "command"):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "seat": "command"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = dict(data)
+                cmd["type"] = "c2_order"
+                cmd["ship_id"] = ship_id
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["c2", "respond"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = {
+                    "type": "c2_response",
+                    "ship_id": ship_id,
+                    "order_id": str(data.get("order_id", "")).strip(),
+                    "decision": str(data.get("decision", "")).strip(),
+                }
+                out = self.store.execute_durable_command(
+                    self.runtime,
+                    principal_id=principal.account_id,
+                    command_id=cmd_id,
+                    command=cmd,
+                    session=sess_id,
+                )
+                code = 409 if out.get("status") == "conflict" else (200 if out.get("status") == "accepted" else 400)
+                await self._send_json(writer, code, out)
+                return
+
+            if method == "POST" and sub == ["c2", "cancel"]:
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, "command"):
+                    await self._send_json(writer, 403, {"error": "forbidden_role", "seat": "command"})
+                    return
+                cmd_id = str(data.get("command_id") or headers.get("idempotency-key") or uuid.uuid4().hex)
+                raw_sess = str(data.get("session") or "http").strip() or "http"
+                sess_id = raw_sess if (raw_sess == principal.account_id or raw_sess.startswith(f"{principal.account_id}:")) else f"{principal.account_id}:{raw_sess}"
+                cmd = {
+                    "type": "c2_cancel",
+                    "ship_id": ship_id,
+                    "order_id": str(data.get("order_id", "")).strip(),
                 }
                 out = self.store.execute_durable_command(
                     self.runtime,
@@ -2161,12 +2254,12 @@ class PersistentApiGateway:
                         }))
                         await writer.drain()
                         continue
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship"):
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer", "resupply_ship", "c2_order", "c2_cancel"):
                         if kind in ("engineering", "resupply_ship"):
                             seat = "engineering"
                         elif kind == "ops":
                             seat = "ops"
-                        elif kind in ("command", "watch_officer"):
+                        elif kind in ("command", "watch_officer", "c2_order", "c2_cancel"):
                             seat = "command"
                         elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
                             seat = "helm"
@@ -2189,6 +2282,8 @@ class PersistentApiGateway:
                         "set_pdc_mode",
                         "sensor_ping",
                         "salvage_wreck",
+                        "cic_pin",
+                        "c2_response",
                     ):
                         if not self.auth.can_command_ship(principal.account_id, sid):
                             writer.write(_ws_encode_text({

@@ -367,6 +367,10 @@ class CeresPersistentWorld:
         self.runtime.on_command_action = self._on_command_action
         self.runtime.on_watch_officer = self._on_watch_officer
         self.runtime.on_resupply_ship = self._on_resupply_ship
+        self.runtime.on_cic_pin = self._on_cic_pin
+        self.runtime.on_c2_order = self._on_c2_order
+        self.runtime.on_c2_response = self._on_c2_response
+        self.runtime.on_c2_cancel = self._on_c2_cancel
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.runtime._shipos_handler = self.execute_shipos
@@ -811,6 +815,70 @@ class CeresPersistentWorld:
         if res.get("ok"):
             self.sync_ship_actors_from_nodes(ship_ids={donor_ship_id, target_ship_id})
         return res
+
+    def _on_cic_pin(
+        self,
+        ship_id: str,
+        payload: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.handle_cic_pin(
+            ship_id,
+            payload,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+            auth=self.auth,
+        )
+
+    def _on_c2_order(
+        self,
+        ship_id: str,
+        payload: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.issue_c2_order(
+            ship_id,
+            payload,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+            auth=self.auth,
+        )
+
+    def _on_c2_response(
+        self,
+        ship_id: str,
+        order_id: str,
+        decision: str,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.respond_c2_order(
+            ship_id,
+            order_id=order_id,
+            decision=decision,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+        )
+
+    def _on_c2_cancel(
+        self,
+        ship_id: str,
+        order_id: str,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.cancel_c2_order(
+            ship_id,
+            order_id=order_id,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+        )
 
     def execute_shipos(
         self,
@@ -1452,6 +1520,7 @@ class CeresPersistentWorld:
         if use_lazy_60hz:
             live_sids = set(manual_powered_ids)
             live_sids.update(self.runtime._manual_watchdogs.keys())
+            live_sids.update(self.combat.c2_active_ship_ids())
             for o_sid, sess_set in self.runtime._online_ship_sessions.items():
                 if sess_set:
                     live_sids.add(o_sid)
@@ -1560,7 +1629,9 @@ class CeresPersistentWorld:
             always_active = {
                 sid for sid, sess_set in self.runtime._online_ship_sessions.items() if sess_set
             }
-            touched = set()
+            c2_sids = self.combat.c2_active_ship_ids()
+            always_active.update(c2_sids)
+            touched = set(c2_sids)
         all_events.extend(
             advance_autonomy_with_scheduled_events(
                 self.runtime,

@@ -1186,6 +1186,54 @@ func build_flight_snapshot() -> Dictionary:
 						"ttl_s": float(prd.get("ttl_s", 0.0)),
 					})
 	var pu_fx: Array = bv.get("combat_fx_events", []) if bv.get("combat_fx_events") is Array else []
+	var pu_cic_pins: Array = []
+	var raw_pins: Variant = bv.get("cic_pins", [])
+	if raw_pins is Array:
+		for pv in (raw_pins as Array):
+			if pv is Dictionary:
+				var pd: Dictionary = pv
+				var prp: Variant = pd.get("rel_position_m", pd.get("position_m"))
+				if prp is Array and (prp as Array).size() == 3:
+					pu_cic_pins.push_back({
+						"id": str(pd.get("id", "")),
+						"kind": str(pd.get("kind", "WAYPOINT")),
+						"label": str(pd.get("label", "PIN")),
+						"seat": str(pd.get("seat", "cic")),
+						"owner_ship": str(pd.get("owner_ship", "")),
+						"target_id": pd.get("target_id"),
+						"position_m": prp,
+						"tick": int(pd.get("tick", tick_idx)),
+					})
+	var pu_c2_orders: Array = []
+	var raw_c2: Variant = bv.get("c2_orders", [])
+	if raw_c2 is Array:
+		for ov in (raw_c2 as Array):
+			if ov is Dictionary:
+				var od: Dictionary = (ov as Dictionary).duplicate()
+				if od.get("rel_position_m") is Array:
+					od["position_m"] = od.get("rel_position_m")
+				pu_c2_orders.push_back(od)
+	var pu_c2_pending: Array = []
+	var raw_c2p: Variant = bv.get("c2_pending_for_me", [])
+	if raw_c2p is Array:
+		for pv2 in (raw_c2p as Array):
+			if pv2 is Dictionary:
+				var pd2: Dictionary = (pv2 as Dictionary).duplicate()
+				if pd2.get("rel_position_m") is Array:
+					pd2["position_m"] = pd2.get("rel_position_m")
+				pu_c2_pending.push_back(pd2)
+	var pu_allies: Dictionary = {}
+	var raw_allies: Variant = bv.get("datalink_allies", {})
+	if raw_allies is Dictionary:
+		for aid in (raw_allies as Dictionary).keys():
+			var av: Variant = (raw_allies as Dictionary).get(aid)
+			if av is Dictionary:
+				var ad: Dictionary = (av as Dictionary).duplicate()
+				if ad.get("rel_position_m") is Array:
+					ad["position_m"] = ad.get("rel_position_m")
+				if ad.get("rel_velocity_mps") is Array:
+					ad["velocity_mps"] = ad.get("rel_velocity_mps")
+				pu_allies[str(aid)] = ad
 
 	var owners: Dictionary = latest_raw_state.get("seat_owners", {}) if latest_raw_state.get("seat_owners") is Dictionary else {}
 	var my_sess := session_id()
@@ -1314,6 +1362,10 @@ func build_flight_snapshot() -> Dictionary:
 		"probe_ammo": int(cbt.get("probe_ammo", 0)),
 		"probe_ammo_cap": int(cbt.get("probe_ammo_cap", 0)),
 		"probes": pu_probes,
+		"cic_pins": pu_cic_pins,
+		"c2_orders": pu_c2_orders,
+		"c2_pending_for_me": pu_c2_pending,
+		"datalink_allies": pu_allies,
 		"pd_capacitor_mj": float(cbt.get("pd_capacitor_mj", 0.0)),
 		"pd_capacitor_max_mj": float(cbt.get("pd_capacitor_max_mj", 12.0)),
 		"pdc_mode": str(cbt.get("pdc_mode", "HOLD")),
@@ -2123,6 +2175,37 @@ func send_chat(text: String) -> bool:
 	if trimmed.is_empty():
 		return false
 	return send_ship_command("chat", {"text": trimmed}, true)
+
+
+func send_cic_pin(payload: Dictionary) -> bool:
+	var body := payload.duplicate(true)
+	body.erase("type")
+	body.erase("ship_id")
+	if not body.has("action"):
+		body["action"] = "add"
+	return send_ship_command("cic_pin", body, true)
+
+
+func send_c2_order(payload: Dictionary) -> bool:
+	var body := payload.duplicate(true)
+	body.erase("type")
+	body.erase("ship_id")
+	return send_ship_command("c2_order", body, true)
+
+
+func send_c2_response(order_id: String, decision: String) -> bool:
+	var oid := order_id.strip_edges()
+	var dec := decision.strip_edges().to_upper()
+	if oid.is_empty() or dec.is_empty():
+		return false
+	return send_ship_command("c2_response", {"order_id": oid, "decision": dec}, true)
+
+
+func send_c2_cancel(order_id: String) -> bool:
+	var oid := order_id.strip_edges()
+	if oid.is_empty():
+		return false
+	return send_ship_command("c2_cancel", {"order_id": oid}, true)
 
 
 func active_assist_mode() -> String:

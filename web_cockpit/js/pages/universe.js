@@ -2863,6 +2863,77 @@ function renderBridgeControls() {
         }
       }
     }
+    const pinsArr = Array.isArray(bv.cic_pins) ? bv.cic_pins : [];
+    const pinLeg = $("puCicPinLegend");
+    if (pinLeg) pinLeg.textContent = `Shared CIC Tactical Pins (${pinsArr.length}/6)`;
+    const pinsRo = $("puPinsReadout");
+    if (pinsRo) {
+      if (!pinsArr.length) {
+        pinsRo.textContent = "No active CIC pins.";
+      } else {
+        pinsRo.textContent = pinsArr.slice(0, 4).map((p) => {
+          const rp = Array.isArray(p.rel_position_m) ? p.rel_position_m : [0, 0, 0];
+          const km = Math.hypot(Number(rp[0] || 0), Number(rp[1] || 0), Number(rp[2] || 0)) / 1000;
+          return `[${String(p.kind || "WPT").slice(0, 3)}] ${String(p.label || p.id)} (${km.toFixed(1)}km)`;
+        }).join(" · ");
+      }
+    }
+    const alliesMap = (bv.datalink_allies && typeof bv.datalink_allies === "object") ? bv.datalink_allies : {};
+    const allyKeys = Object.keys(alliesMap).sort();
+    let optCnt = 0, rlyCnt = 0, occCnt = 0;
+    for (const ak of allyKeys) {
+      const lm = String(alliesMap[ak]?.link_mode || "OCCLUDED").toUpperCase();
+      if (lm === "OPTICAL_LASER") optCnt += 1;
+      else if (lm === "RADIO_RELAY") rlyCnt += 1;
+      else occCnt += 1;
+    }
+    const c2Ords = Array.isArray(bv.c2_orders) ? bv.c2_orders : [];
+    const c2Ro = $("puC2Readout");
+    if (c2Ro) {
+      const lastOrd = c2Ords.length ? c2Ords[c2Ords.length - 1] : null;
+      const tail = lastOrd ? ` · LAST: ${String(lastOrd.kind || "")} -> ${prettyToken(lastOrd.target_ship || "")} [${String(lastOrd.status || "")}]` : "";
+      c2Ro.textContent = `LINKS OPT:${optCnt} RLY:${rlyCnt} OCC:${occCnt} · ORD ${c2Ords.length}${tail}`;
+    }
+    const allySel = $("puC2AllySelect");
+    if (allySel && document.activeElement !== allySel) {
+      const prevVal = allySel.value;
+      const sig = allyKeys.map((k) => `${k}:${alliesMap[k]?.link_mode || ""}:${alliesMap[k]?.docked ? 1 : 0}`).join("|");
+      if (allySel.dataset.allySig !== sig) {
+        allySel.dataset.allySig = sig;
+        allySel.replaceChildren();
+        if (!allyKeys.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "(no ally on body)";
+          allySel.appendChild(opt);
+        } else {
+          for (const ak of allyKeys) {
+            const info = alliesMap[ak] || {};
+            const opt = document.createElement("option");
+            opt.value = ak;
+            const ltag = String(info.link_mode || "OCC").replace("OPTICAL_LASER", "OPT").replace("RADIO_RELAY", "RLY").replace("OCCLUDED", "OCC");
+            opt.textContent = `${prettyToken(ak)} [${ltag}${info.docked ? " · DOCKED" : ""}]`;
+            allySel.appendChild(opt);
+          }
+          if (prevVal && allyKeys.includes(prevVal)) allySel.value = prevVal;
+        }
+      }
+    }
+    const pendArr = Array.isArray(bv.c2_pending_for_me) ? bv.c2_pending_for_me : [];
+    const pendBox = $("puC2PendingBox");
+    const pendTxt = $("puC2PendingText");
+    if (pendBox && pendTxt) {
+      if (pendArr.length) {
+        const p0 = pendArr[0];
+        pendBox.hidden = false;
+        pendBox.dataset.orderId = String(p0.order_id || "");
+        pendTxt.textContent = `PROPOSAL [${p0.order_id}]: ${p0.kind} from ${prettyToken(p0.issuer_ship || "")}`;
+      } else {
+        pendBox.hidden = true;
+        pendBox.dataset.orderId = "";
+        pendTxt.textContent = "";
+      }
+    }
   }
   const resupReadout = $("puResupplyReadout");
   const resupSel = $("puResupplyTargetSelect");
@@ -4315,6 +4386,76 @@ if ($("puPulseProbeBtn")) {
   $("puPulseProbeBtn").addEventListener("click", async () => {
     await runPuSeatAction("ops", "pulse_probe", {}, "PULSE RECON PROBE");
   });
+}
+if ($("puCicPinForm")) {
+  $("puCicPinForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeShipId) return;
+    const kind = String($("puPinKindSelect")?.value || "WAYPOINT").toUpperCase();
+    const rawLbl = String($("puPinLabelInput")?.value || "").trim();
+    const selTgt = String(latestState?.bridge_view?.selected_target_id || "").trim();
+    const body = { action: "add", kind, command_id: `web-pin-${Date.now()}` };
+    if (rawLbl) body.label = rawLbl.slice(0, 24);
+    if (selTgt) body.target_id = selTgt;
+    else body.position_m = [0.0, 0.0, 0.0];
+    const res = await api(`/api/v2/ships/${activeShipId}/cic-pins`, { method: "POST", body });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    if (ok && $("puPinLabelInput")) $("puPinLabelInput").value = "";
+    setStatusMsg(`CIC PIN: ${ok ? `DROPPED ${res.data?.pin?.label || kind}` : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puClearPinsBtn")) {
+  $("puClearPinsBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/cic-pins`, {
+      method: "POST",
+      body: { action: "clear", command_id: `web-pin-clr-${Date.now()}` },
+    });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(`CIC PINS: ${ok ? "CLEARED" : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puC2OrderForm")) {
+  $("puC2OrderForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeShipId) return;
+    const ally = String($("puC2AllySelect")?.value || "").trim();
+    const kind = String($("puC2KindSelect")?.value || "WAYPOINT").toUpperCase();
+    if (!ally) {
+      setStatusMsg("SQUADRON C2: No allied ship available on this body.", true);
+      return;
+    }
+    const selTgt = String(latestState?.bridge_view?.selected_target_id || "").trim();
+    const body = { target_ship: ally, kind, command_id: `web-c2-${Date.now()}` };
+    if (kind === "WAYPOINT" || kind === "FLANK_ARC" || kind === "HOLD_ELLIPSE") {
+      body.position_m = [1200.0, 0.0, 0.0];
+      if (kind === "FLANK_ARC") body.radius_m = 250.0;
+    } else {
+      if (selTgt) body.target_id = selTgt;
+      if (kind === "TOT_SALVO") body.tot_s = 12.0;
+    }
+    const res = await api(`/api/v2/ships/${activeShipId}/c2/orders`, { method: "POST", body });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(`SQUADRON C2 (${kind} -> ${prettyToken(ally)}): ${ok ? String(res.data?.order?.status || "ISSUED") : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+for (const [bid, dec] of [["puC2AcceptBtn", "ACCEPT"], ["puC2OverrideBtn", "OVERRIDE"]]) {
+  if ($(bid)) {
+    $(bid).addEventListener("click", async () => {
+      const oid = String($("puC2PendingBox")?.dataset.orderId || "").trim();
+      if (!activeShipId || !oid) return;
+      const res = await api(`/api/v2/ships/${activeShipId}/c2/respond`, {
+        method: "POST",
+        body: { order_id: oid, decision: dec, command_id: `web-c2r-${Date.now()}` },
+      });
+      const ok = res.status === 200 && res.data?.status === "accepted";
+      setStatusMsg(`C2 RESPONSE (${oid}): ${ok ? dec : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+      await refreshAll({ forceState: true });
+    });
+  }
 }
 if ($("puResupplyForm")) {
   $("puResupplyForm").addEventListener("submit", async (e) => {

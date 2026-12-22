@@ -249,7 +249,16 @@ func _ready() -> void:
 		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
 	)
 	_command.c2_order_requested.connect(func(payload: Dictionary) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_c2_order(payload)
+			return
 		_send("c2_order", payload, _key_id)
+	)
+	_command.c2_response_requested.connect(func(oid: String, dec: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_c2_response(oid, dec)
+			return
+		_send("c2_response", {"order_id": oid, "decision": dec}, _key_id)
 	)
 	shipos_layer.add_child(_command)
 
@@ -349,6 +358,9 @@ func _ready() -> void:
 			_send("ops", {"action": "sensor_ping", "params": {}}, _key_id)
 	)
 	_helm_plot.c2_response_requested.connect(func(oid: String, dec: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_c2_response(oid, dec)
+			return
 		_send("c2_response", {"order_id": oid, "decision": dec}, _key_id)
 	)
 	_helm_plot.expand_holotable_requested.connect(_toggle_holotable)
@@ -382,7 +394,10 @@ func _ready() -> void:
 			_send("plot_course", _helm_plot.build_payload(false), _key_id)
 	)
 	_cic_holotable.cic_pin_requested.connect(func(payload: Dictionary) -> void:
-		_send("cic_pin", payload, _key_id)
+		if _in_persistent_mode():
+			_pu_client.send_cic_pin(payload)
+		else:
+			_send("cic_pin", payload, _key_id)
 		var p_act := str(payload.get("action", "add")).to_upper()
 		_notify("CIC PIN: %s" % ("CLEARED" if p_act == "CLEAR" else str(payload.get("label", "MARK"))), 1_400_000)
 	)
