@@ -1454,6 +1454,11 @@ func _model_res_for_track_key(model_key: String) -> String:
 			return "res://assets/models/wreck_hulk.glb"
 		"wreck_hulk": return "res://assets/models/wreck_hulk.glb"
 		_:
+			if model_key.begins_with("asteroid_"):
+				var ast_path := "res://assets/models/%s.glb" % model_key
+				if FileAccess.file_exists(ast_path):
+					return ast_path
+				return "res://assets/models/asteroid_01.glb"
 			if ScaleRegistry.has_hull(model_key):
 				return "res://assets/models/%s.glb" % ScaleRegistry.visual_model_for_hull(model_key)
 			return "res://assets/models/morrigan_patrol.glb"

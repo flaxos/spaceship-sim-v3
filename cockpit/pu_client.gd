@@ -28,6 +28,7 @@ var latest_standing_contracts: Array = []
 var latest_bounties: Array = []
 var latest_drydock: Dictionary = {}
 var latest_squadron: Dictionary = {}
+var latest_mining: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
@@ -65,6 +66,7 @@ var _standing_http: HTTPRequest
 var _bounties_http: HTTPRequest
 var _drydock_http: HTTPRequest
 var _squadron_http: HTTPRequest
+var _mining_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
@@ -84,6 +86,7 @@ var _standing_in_flight := false
 var _bounties_in_flight := false
 var _drydock_in_flight := false
 var _squadron_in_flight := false
+var _mining_in_flight := false
 var _grants_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
@@ -170,6 +173,11 @@ func _ready() -> void:
 	_squadron_http.timeout = 5.0
 	_squadron_http.request_completed.connect(_on_squadron_completed)
 	add_child(_squadron_http)
+
+	_mining_http = HTTPRequest.new()
+	_mining_http.timeout = 5.0
+	_mining_http.request_completed.connect(_on_mining_completed)
+	add_child(_mining_http)
 
 	_grants_http = HTTPRequest.new()
 	_grants_http.timeout = 5.0
@@ -1137,6 +1145,41 @@ func build_flight_snapshot() -> Dictionary:
 				"hostile": false,
 				"lost": false,
 			}
+	var near_deps: Variant = bv.get("nearby_deposits", [])
+	if near_deps is Array:
+		for dep_item in (near_deps as Array):
+			if not (dep_item is Dictionary):
+				continue
+			var dd: Dictionary = dep_item
+			var dep_id := str(dd.get("deposit_id", ""))
+			if dep_id.is_empty():
+				continue
+			var dep_surv := bool(dd.get("surveyed", false))
+			var dep_name := str(dd.get("name", _humanize_id(dep_id)))
+			if dep_surv and not str(dd.get("commodity_id", "")).is_empty():
+				dep_name = "%s [%s]" % [dep_name, _humanize_id(str(dd.get("commodity_id", "")))]
+			tracks[dep_id] = {
+				"id": dep_id,
+				"name": dep_name,
+				"kind": "asteroid",
+				"model_key": str(dd.get("model_key", "asteroid_01")),
+				"radius_m": float(dd.get("radius_m", 22.0)),
+				"position_m": dd.get("rel_position_m", [0.0, 0.0, 0.0]),
+				"velocity_mps": dd.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+				"forward_world": [1.0, 0.0, 0.0],
+				"up_world": [0.0, 0.0, 1.0],
+				"range_m": float(dd.get("range_m", 0.0)),
+				"rel_speed_mps": float(dd.get("rel_speed_mps", 0.0)),
+				"surveyed": dep_surv,
+				"depleted": bool(dd.get("depleted", false)),
+				"commodity_id": str(dd.get("commodity_id", "UNKNOWN")),
+				"composition_grade": str(dd.get("composition_grade", "UNKNOWN")),
+				"remaining_kg": float(dd.get("remaining_kg", 0.0)) if dd.get("remaining_kg") != null else 0.0,
+				"prospect_ready": bool(dd.get("prospect_ready", false)),
+				"extract_ready": bool(dd.get("extract_ready", false)),
+				"hostile": false,
+				"lost": false,
+			}
 	var cbt_v: Variant = bv.get("combat")
 	var cbt: Dictionary = cbt_v if cbt_v is Dictionary else {}
 	var teth_v: Variant = cbt.get("tether")
@@ -1443,6 +1486,7 @@ func build_flight_snapshot() -> Dictionary:
 		"effective_max_safe_g": float(cbt.get("effective_max_safe_g", eng.get("max_safe_g", 1.0))),
 		"compartments": cbt.get("compartments", {}),
 		"nearby_wrecks": near_wrecks if near_wrecks is Array else [],
+		"nearby_deposits": near_deps if near_deps is Array else [],
 		"projectiles": pu_projs,
 		"projectile_kinds": pu_proj_kinds,
 		"projectile_dirs": pu_proj_dirs,
@@ -1697,6 +1741,57 @@ func _on_squadron_completed(result: int, response_code: int, _headers: PackedStr
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
 		latest_squadron = parsed as Dictionary
 		_emit_combined_snapshot()
+
+
+func fetch_mining() -> void:
+	if not active or _mining_http == null or _auth_blocked or _mining_in_flight or ship_id.is_empty():
+		return
+	_mining_in_flight = true
+	var err := _mining_http.request(
+		"%s/api/v2/ships/%s/mining" % [server_url, ship_id],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_mining_in_flight = false
+
+
+func _on_mining_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_mining_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_mining = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func send_prospect_deposit(deposit_id: String = "") -> void:
+	var req := {"session": session_id()}
+	if not deposit_id.strip_edges().is_empty():
+		req["deposit_id"] = deposit_id.strip_edges()
+	_enqueue_action(
+		"prospect_deposit",
+		"%s/api/v2/ships/%s/mining/prospect" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Running LIDAR/spectrometer prospect scan..."
+	)
+
+
+func send_extract_deposit(deposit_id: String = "", amount_kg: float = 60.0) -> void:
+	var req := {"amount_kg": amount_kg, "session": session_id()}
+	if not deposit_id.strip_edges().is_empty():
+		req["deposit_id"] = deposit_id.strip_edges()
+	_enqueue_action(
+		"extract_deposit",
+		"%s/api/v2/ships/%s/mining/extract" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Firing thermal mining laser..."
+	)
 
 
 func fetch_ship_grants() -> void:

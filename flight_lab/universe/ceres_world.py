@@ -40,6 +40,7 @@ from .ephemeris import (
     resolve_catalogue_from_config,
 )
 from .local_assist import MAX_DOCK_ALIGN_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
+from .mining import BeltMiningEngine
 from .propulsion import (
     PROPULSION_PROFILES,
     REFITTABLE_DRIVE_PROFILES,
@@ -64,6 +65,7 @@ SERVICES_CONFIG_KEY = "_pu_station_services"
 COMMS_CONFIG_KEY = "_pu_comms_state"
 LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
 COMBAT_CONFIG_KEY = "_pu_combat_state"
+MINING_CONFIG_KEY = "_pu_mining_state"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
 def _resolve_starter_station_and_berth(
@@ -316,6 +318,7 @@ class CeresPersistentWorld:
         comms: CommsRelayService | None = None,
         logistics: NpcLogisticsDirector | None = None,
         combat: PersistentCombatEngine | None = None,
+        mining: BeltMiningEngine | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -338,6 +341,12 @@ class CeresPersistentWorld:
             runtime,
             on_ship_destroyed=self._on_ship_destroyed,
             on_combat_hot=self._on_combat_hot,
+        )
+        self.mining = mining or BeltMiningEngine(
+            catalogue,
+            scheduler,
+            universe_id=runtime.universe_id,
+            on_mining_mutated=self._on_mining_mutated,
         )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -374,7 +383,13 @@ class CeresPersistentWorld:
         self.runtime.on_tether_action = self._on_tether_action
         self.runtime.on_hail_reply = self._on_hail_reply
         self.runtime.on_black_box_decode = self._on_black_box_decode
+        self.runtime.on_prospect_deposit = self._on_prospect_deposit
+        self.runtime.on_extract_deposit = self._on_extract_deposit
         self.runtime._combat_engine = self.combat
+        self.runtime._mining_engine = self.mining
+        self.runtime._mining_list_fn = self.get_ship_mining
+        self.runtime._mining_prospect_fn = self.prospect_ship_deposit
+        self.runtime._mining_extract_fn = self.extract_ship_deposit
         self.runtime._comms_service = self.comms
         self.runtime._comms_reply_fn = self.reply_ship_hail
         self.runtime._comms_blackbox_decode_fn = self.decode_ship_black_box
@@ -409,6 +424,9 @@ class CeresPersistentWorld:
         self.comms.scheduler = self.scheduler
         self.comms.auth = self.auth
         self.comms.on_comms_mutated = self._on_comms_mutated
+        self.mining.catalogue = self.catalogue
+        self.mining.scheduler = self.scheduler
+        self.mining.on_mining_mutated = self._on_mining_mutated
 
     def _in_tx_save_trade(self, conn: Any, uid: str, rt: UniverseRuntime) -> None:
         if rt is self.runtime:
@@ -439,6 +457,7 @@ class CeresPersistentWorld:
         rt.config[COMMS_CONFIG_KEY] = self.comms.export_state()
         rt.config[LOGISTICS_CONFIG_KEY] = self.logistics.export_state()
         rt.config[COMBAT_CONFIG_KEY] = self.combat.export_state()
+        rt.config[MINING_CONFIG_KEY] = self.mining.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -564,6 +583,11 @@ class CeresPersistentWorld:
             return {"ok": True, "target_id": target_id, "berth_id": None}
         if self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
             return {"ok": True, "target_id": target_id, "berth_id": None}
+        dep_st = self.mining.get_deposit_state_bci(target_id, now_ns)
+        if dep_st is not None:
+            dep_obj, d_pos, _d_vel = dep_st
+            if dep_obj.parent_body_id == node.primary_body_id and norm(sub(d_pos, node.position_m)) <= 100_000.0:
+                return {"ok": True, "target_id": dep_obj.deposit_id, "berth_id": None}
         return {"ok": False, "reason": "not_visible"}
 
     def _on_assist_engaged(
@@ -609,6 +633,13 @@ class CeresPersistentWorld:
                 if mode_u == "DOCK_ALIGN":
                     return {"ok": False, "reason": "dock_align_requires_station"}
                 resolved_tid, resolved_bid = target_id, None
+            elif self.mining.get_deposit_state_bci(target_id, now_ns) is not None:
+                dep_obj, d_pos, _d_vel = self.mining.get_deposit_state_bci(target_id, now_ns)  # type: ignore[misc]
+                if dep_obj.parent_body_id != node.primary_body_id or norm(sub(d_pos, node.position_m)) > 100_000.0:
+                    return {"ok": False, "reason": "not_visible"}
+                if mode_u == "DOCK_ALIGN":
+                    return {"ok": False, "reason": "dock_align_requires_station"}
+                resolved_tid, resolved_bid = dep_obj.deposit_id, None
             else:
                 return {"ok": False, "reason": "not_visible"}
         elif mode_u in ("DOCK_ALIGN", "ALIGN_TARGET"):
@@ -1451,6 +1482,124 @@ class CeresPersistentWorld:
             res["event_seq"] = ev["event_seq"]
         return res
 
+    def get_ship_mining(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Pure read-only PU-33 asteroid belt scanner & ship mining telemetry."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        return self.mining.list_deposits_for_ship(
+            ship_id,
+            account_id=str(account_id),
+            now_ns=now_ns,
+            runtime=self.runtime,
+            trade=self.trade,
+        )
+
+    def prospect_ship_deposit(
+        self,
+        ship_id: str,
+        *,
+        deposit_id: str | None = None,
+        principal_id: str,
+        session: str = "http",
+    ) -> dict[str, Any]:
+        """Authoritative PU-33 active LIDAR/spectrometer prospecting scan."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.mining.prospect_deposit(
+            ship_id,
+            deposit_id,
+            principal_id=str(principal_id),
+            now_ns=now_ns,
+            runtime=self.runtime,
+            trade=self.trade,
+            combat=self.combat,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_deposit_prospected",
+                priority=22,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "deposit_id": res.get("deposit_id"),
+                    "commodity_id": res.get("commodity_id"),
+                    "remaining_kg": res.get("remaining_kg"),
+                    "first_discovery": res.get("first_discovery", False),
+                    "standing_awarded": res.get("standing_awarded", 0),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+        return res
+
+    def extract_ship_deposit(
+        self,
+        ship_id: str,
+        *,
+        deposit_id: str | None = None,
+        amount_kg: float | None = None,
+        principal_id: str,
+        session: str = "http",
+    ) -> dict[str, Any]:
+        """Authoritative PU-33 thermal mining laser extraction into finite ship hold."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.mining.extract_deposit(
+            ship_id,
+            deposit_id,
+            amount_kg=amount_kg,
+            principal_id=str(principal_id),
+            session=str(session),
+            now_ns=now_ns,
+            runtime=self.runtime,
+            trade=self.trade,
+            combat=self.combat,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_deposit_extracted",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "deposit_id": res.get("deposit_id"),
+                    "commodity_id": res.get("commodity_id"),
+                    "extracted_kg": res.get("extracted_kg"),
+                    "remaining_kg": res.get("remaining_kg"),
+                    "lot_id": res.get("lot_id"),
+                    "receipt_id": res.get("receipt_id"),
+                    "temp_k": res.get("temp_k"),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+        return res
+
+    def _on_prospect_deposit(
+        self,
+        ship_id: str,
+        deposit_id: str | None,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.prospect_ship_deposit(
+            ship_id,
+            deposit_id=deposit_id,
+            principal_id=principal_id,
+            session=session,
+        )
+
+    def _on_extract_deposit(
+        self,
+        ship_id: str,
+        deposit_id: str | None,
+        amount_kg: float | None,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.extract_ship_deposit(
+            ship_id,
+            deposit_id=deposit_id,
+            amount_kg=amount_kg,
+            principal_id=principal_id,
+            session=session,
+        )
+
     def _on_hail_reply(
         self,
         ship_id: str,
@@ -1522,6 +1671,15 @@ class CeresPersistentWorld:
         if not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
+    def _on_mining_mutated(self, ship_id: str) -> None:
+        rec = self.runtime.registry.get(ship_id)
+        if rec is not None:
+            rec.revision += 1
+        self.runtime.revision += 1
+        self.sync_ship_actors_from_nodes([ship_id])
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
     def rebind_runtime(self, new_rt: UniverseRuntime) -> None:
         """Atomically rebind world subsystems after admin outage recovery commit."""
         self.runtime = new_rt
@@ -1547,6 +1705,10 @@ class CeresPersistentWorld:
             saved_cbt = new_rt.config.get(COMBAT_CONFIG_KEY)
             if isinstance(saved_cbt, dict):
                 self.combat.restore_state(saved_cbt)
+        if hasattr(self, "mining"):
+            saved_min = new_rt.config.get(MINING_CONFIG_KEY)
+            if isinstance(saved_min, dict):
+                self.mining.restore_state(saved_min)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -1761,6 +1923,7 @@ class CeresPersistentWorld:
                     hold_q_wxyz=getattr(actor, "pu_assist_hold_q", None),
                     scheduler_nodes=self.scheduler.nodes,
                     registry_records=self.runtime.registry._records,
+                    mining=self.mining,
                     crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
                     max_crew_g=ast_orders.get("max_crew_g"),
                     countdown_remaining_s=cd_rem_s,
@@ -2813,6 +2976,12 @@ class CeresPersistentWorld:
             on_ship_destroyed=self._on_ship_destroyed,
             on_combat_hot=self._on_combat_hot,
         )
+        self.mining = BeltMiningEngine(
+            cat,
+            sched,
+            universe_id=uid,
+            on_mining_mutated=self._on_mining_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -3130,7 +3299,11 @@ def open_ceres_universe(
         saved_cbt = rt.config.get(COMBAT_CONFIG_KEY)
         if isinstance(saved_cbt, dict):
             combat.restore_state(saved_cbt)
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat)
+        mining = BeltMiningEngine(cat, sched, universe_id=universe_id)
+        saved_min = rt.config.get(MINING_CONFIG_KEY)
+        if isinstance(saved_min, dict):
+            mining.restore_state(saved_min)
+        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat, mining=mining)
     except Exception:
         store.close()
         raise
@@ -3209,6 +3382,8 @@ def migrate_universe_catalogue(
         world.autonomy.catalogue = target_cat
         world.services.catalogue = target_cat
         world.comms.catalogue = target_cat
+        if hasattr(world, "mining"):
+            world.mining.merge_catalogue_deposits(target_cat)
         if hasattr(world, "logistics"):
             from .supply_network import build_sol_supply_network
             world.logistics.catalogue = target_cat

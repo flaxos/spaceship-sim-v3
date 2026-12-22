@@ -2368,6 +2368,28 @@ func _draw_target_cpa(box: Rect2, ship_pos: Vector3, ship_vel: Vector3, tracks: 
 			else:
 				line3 = "SALV [T] / TOW [Shift+T] <=120m"
 				c3 = AMBER if dist_m <= 500.0 else TEAL
+		elif bool(_snapshot.get("persistent_mode", false)) and str(tr.get("kind", "")) == "asteroid":
+			var dep_surv := bool(tr.get("surveyed", false))
+			var dep_depl := bool(tr.get("depleted", false))
+			var dep_prdy := bool(tr.get("prospect_ready", false)) or dist_m <= 5000.0
+			var dep_erdy := bool(tr.get("extract_ready", false)) or (dep_surv and not dep_depl and dist_m <= 250.0 and v_rel <= 3.0)
+			if dep_depl:
+				line3 = "ASTEROID DEPLETED"
+				c3 = MUTED
+			elif dep_erdy:
+				var dep_rem := float(tr.get("remaining_kg", 0.0))
+				line3 = "MINE LASER · [Shift+J] (%.0fkg)" % dep_rem
+				c3 = EMERALD
+			elif dep_surv:
+				var dep_rem2 := float(tr.get("remaining_kg", 0.0))
+				line3 = "CLOSE <=250m & <=3m/s [Shift+J] (%.0fkg)" % dep_rem2
+				c3 = AMBER if dist_m <= 1000.0 else TEAL
+			elif dep_prdy:
+				line3 = "PROSPECT SCAN · [J] (0.6MJ)"
+				c3 = AMBER
+			else:
+				line3 = "UNSURVEYED · PROSPECT <=5km [J]"
+				c3 = TEAL
 		elif bool(_snapshot.get("persistent_mode", false)) and not bool(tr.get("hostile", false)) and str(tr.get("kind", "")) == "ship" and dist_m <= 500.0:
 			var umb_rdy := bool(tr.get("umbilical_ready", false)) or (dist_m <= 150.0 and v_rel <= 2.5)
 			if umb_rdy:

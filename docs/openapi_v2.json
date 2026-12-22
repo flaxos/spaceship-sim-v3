@@ -631,6 +631,21 @@
       "post": {
         "summary": "Toggle account sortie readiness in the Persistent Universe Squadron Lobby (403 forbidden_role for OBSERVER; PU-32)"
       }
+    },
+    "/api/v2/ships/{ship_id}/mining": {
+      "get": {
+        "summary": "Fetch orbital belt asteroid deposits around the ship's primary body with per-ship/account survey fog-of-war, capacitor/thermal/hold capacity & exact conservation telemetry (read-only; OBSERVER allowed; PU-33)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/mining/prospect": {
+      "post": {
+        "summary": "Execute an active LIDAR/spectrometer prospect scan on an orbiting belt deposit (<= 5 km, unobstructed LOS, 0.6 MJ finite capacitor, reveals commodity & mass and awards one-time +1 faction standing; 403 forbidden_role for OBSERVER; PU-33)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/mining/extract": {
+      "post": {
+        "summary": "Fire a conserved thermal mining laser pulse from a surveyed orbiting belt deposit (<= 250 m, <= 3.0 m/s rel speed, finite capacitor & heat load, finite wet hold mass, heavy_tug/cargo_pod 180 kg industrial bonus, zero-sum ASTEROID_EXTRACTION custody receipt; engineering seat RBAC -> 403 for OBSERVER/OPS-only; PU-33)"
+      }
     }
   }
 }

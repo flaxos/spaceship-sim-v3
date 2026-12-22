@@ -228,6 +228,7 @@ def build_bridge_view(
     combat: Any | None = None,
     trade: Any | None = None,
     comms: Any | None = None,
+    mining: Any | None = None,
 ) -> dict[str, Any] | None:
     """Build a compact, server-subtracted LOCAL:<ship_id> 3D bridge projection.
 
@@ -271,6 +272,7 @@ def build_bridge_view(
     sel_ship_node: HybridShipNode | None = None
     sel_wreck_pos: tuple[float, float, float] | None = None
     sel_wreck_vel: tuple[float, float, float] | None = None
+    mining_eng = mining if mining is not None else getattr(runtime, "_mining_engine", None)
     if raw_sel_tid:
         if raw_sel_tid in catalogue.stations:
             st_chk = catalogue.stations[raw_sel_tid]
@@ -295,6 +297,14 @@ def build_bridge_view(
                         valid_sel_tid = str(raw_sel_tid)
                         sel_wreck_pos = w_p
                         sel_wreck_vel = w_v
+            elif mining_eng is not None and hasattr(mining_eng, "get_deposit_state_bci"):
+                dep_st = mining_eng.get_deposit_state_bci(str(raw_sel_tid), now_ns)
+                if dep_st is not None:
+                    dep_obj, d_p, d_v = dep_st
+                    if dep_obj.parent_body_id == node.primary_body_id and norm(sub(d_p, ship_pos)) <= 100_000.0:
+                        valid_sel_tid = str(raw_sel_tid)
+                        sel_wreck_pos = d_p
+                        sel_wreck_vel = d_v
 
     ref_st, ref_berth_id, local_candidates = _choose_reference_station(
         node, catalogue, now_ns, active_plan,
@@ -942,6 +952,14 @@ def build_bridge_view(
         out_bv["combat"] = combat_summary
     if nearby_wrecks:
         out_bv["nearby_wrecks"] = nearby_wrecks
+    if mining_eng is not None and hasattr(mining_eng, "nearby_deposits_for_bridge"):
+        near_deps = mining_eng.nearby_deposits_for_bridge(
+            ship_id=ship_id,
+            account_id=account_id,
+            now_ns=int(now_ns),
+        )
+        if near_deps:
+            out_bv["nearby_deposits"] = near_deps
     if proj_out:
         out_bv["projectiles"] = proj_out
     if salvo_out:

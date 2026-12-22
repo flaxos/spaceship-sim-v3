@@ -1521,6 +1521,18 @@ func _input(event: InputEvent) -> void:
 							_notify("TOW TETHER GRAPPLE · [T]", 1_600_000)
 						get_viewport().set_input_as_handled()
 						return
+					KEY_J:
+						var dep_tgt := pu_sel if pu_sel.begins_with("belt_") else ""
+						if kev.shift_pressed:
+							if _pu_client.has_method("send_extract_deposit"):
+								_pu_client.send_extract_deposit(dep_tgt, 60.0)
+							_notify("THERMAL MINING LASER · [Shift+J]", 1_800_000)
+						else:
+							if _pu_client.has_method("send_prospect_deposit"):
+								_pu_client.send_prospect_deposit(dep_tgt)
+							_notify("LIDAR PROSPECT SCAN · [J]", 1_600_000)
+						get_viewport().set_input_as_handled()
+						return
 		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
 			var pmode_pip: String = _orientation_pip.cycle_display_mode()
 			_layout_cic_panels()

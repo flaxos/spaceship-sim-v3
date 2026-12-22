@@ -296,7 +296,7 @@ class TestPU32SquadronLobbyAndHandoffs(unittest.TestCase):
                 code, udoc = _http_json(f"{g.url}/api/v2/universe", token=cap_tok)
                 self.assertEqual(code, 200)
                 caps = udoc["server_capabilities"]
-                self.assertEqual(caps["server_build"], "pu-32")
+                self.assertTrue(str(caps["server_build"]).startswith("pu-"))
                 self.assertTrue(caps["pu_squadron_lobby"])
                 self.assertTrue(caps["pu_atomic_handoffs"])
 

@@ -129,9 +129,11 @@ let lastShipListSig = "";
 let latestStandingOrders = null;
 let latestComms = null;
 let latestSquadron = null;
+let latestMining = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
 let lastLobbySig = "";
+let lastMiningSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2487,6 +2489,7 @@ function renderState() {
 
   renderCommsDeck();
   renderSquadronLobby();
+  renderBeltMining();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -2761,6 +2764,113 @@ function renderSquadronLobby() {
           row.appendChild(bbtn);
         }
         rosEl.appendChild(row);
+      });
+    }
+  }
+}
+
+function renderBeltMining() {
+  const detEl = $("puMiningDetails");
+  if (!detEl) return;
+  const bv = latestState?.bridge_view || {};
+  const m = latestMining || null;
+  const deposits = Array.isArray(m?.deposits)
+    ? m.deposits
+    : (Array.isArray(bv.nearby_deposits) ? bv.nearby_deposits : []);
+  const readyCount = deposits.filter((d) => Boolean(d.extract_ready)).length;
+  const survCount = deposits.filter((d) => Boolean(d.surveyed)).length;
+  const sumEl = $("puMiningSummary");
+  if (sumEl) {
+    sumEl.textContent = readyCount
+      ? `Belt Mining · ${readyCount} LASER READY · ${survCount}/${deposits.length} SURVEYED [J / Shift+J]`
+      : `Belt Asteroid Prospecting & Thermal Mining Laser (${survCount}/${deposits.length} SURVEYED) [J / Shift+J]`;
+  }
+  const rdEl = $("puMiningReadout");
+  if (rdEl) {
+    if (m && m.ok) {
+      const indTag = m.industrial_bonus ? " · INDUSTRIAL +50%" : "";
+      rdEl.textContent =
+        `BODY ${String(m.primary_body_id || "ceres").toUpperCase()} · HOLD ${Number(m.cargo_mass_kg || 0).toFixed(0)}/${Number(m.cargo_cap_kg || 0).toFixed(0)} kg · ` +
+        `CAP ${Number(m.pd_capacitor_mj || 0).toFixed(1)}/${Number(m.pd_capacitor_max_mj || 12).toFixed(0)} MJ · ` +
+        `TEMP ${Number(m.temp_k || 300).toFixed(0)} K · MAX PULSE ${Number(m.max_pulse_kg || 120).toFixed(0)} kg${indTag}`;
+    } else {
+      rdEl.textContent = `BELT SCANNER: ${deposits.length} NEARBY · PROSPECT <=5 km [J] · EXTRACT <=250 m & <=3 m/s [Shift+J]`;
+    }
+  }
+  const amtIn = $("puMiningAmountInput");
+  if (amtIn && m && m.max_pulse_kg) {
+    amtIn.max = String(Math.round(Number(m.max_pulse_kg)));
+  }
+
+  const sig = JSON.stringify({ activeShipId, deposits, docked: Boolean(m?.docked) });
+  if (sig === lastMiningSig) return;
+  lastMiningSig = sig;
+
+  const selEl = $("puMiningTargetSelect");
+  if (selEl) {
+    const prevVal = selEl.value;
+    selEl.replaceChildren();
+    const opt0 = document.createElement("option");
+    opt0.value = "";
+    opt0.textContent = "Nearest Belt Asteroid";
+    selEl.appendChild(opt0);
+    deposits.forEach((d) => {
+      const opt = document.createElement("option");
+      opt.value = String(d.deposit_id || "");
+      const compTxt = d.surveyed ? `${d.commodity_id} (${Number(d.remaining_kg || 0).toFixed(0)} kg)` : "UNSURVEYED";
+      opt.textContent = `${d.name || d.deposit_id} · ${Number(d.range_m || 0).toFixed(0)} m · ${compTxt}`;
+      selEl.appendChild(opt);
+    });
+    if (prevVal && deposits.some((d) => String(d.deposit_id) === prevVal)) {
+      selEl.value = prevVal;
+    } else if (deposits.length) {
+      selEl.value = String(deposits[0].deposit_id || "");
+    }
+  }
+
+  const listEl = $("puMiningDepositsList");
+  if (listEl) {
+    listEl.replaceChildren();
+    if (!deposits.length) {
+      const d = document.createElement("div");
+      d.textContent = "No orbital belt deposits detected around current body.";
+      listEl.appendChild(d);
+    } else {
+      deposits.forEach((dep) => {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.marginBottom = "4px";
+        const span = document.createElement("span");
+        const comp = dep.surveyed
+          ? `${dep.commodity_id} [${dep.composition_grade}] · ${Number(dep.remaining_kg || 0).toFixed(0)} kg rem`
+          : "UNSURVEYED (<=5 km LIDAR)";
+        const stTag = dep.depleted
+          ? "DEPLETED"
+          : (dep.extract_ready ? "EXTRACT READY" : (dep.prospect_ready ? "PROSPECT READY" : (dep.occluded ? "OCCLUDED" : "CLOSING")));
+        span.textContent = `${dep.deposit_id} · ${Number(dep.range_m || 0).toFixed(0)} m · ${Number(dep.rel_speed_mps || 0).toFixed(1)} m/s · ${comp} · [${stTag}]`;
+        row.appendChild(span);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn teal";
+        btn.dataset.miningSelect = String(dep.deposit_id || "");
+        btn.textContent = "LOCK TARGET";
+        btn.addEventListener("click", async () => {
+          if (!activeShipId || !dep.deposit_id) return;
+          if ($("puMiningTargetSelect")) $("puMiningTargetSelect").value = String(dep.deposit_id);
+          const res = await sendShipCommand({ type: "select_target", target_id: String(dep.deposit_id) });
+          if (res?.ok) {
+            setStatusMsg(`TARGET LOCKED: ${dep.name || dep.deposit_id}`);
+          } else {
+            setStatusMsg(`TARGET LOCK: ${res?.data?.reason || "unavailable"}`, true);
+          }
+          await refreshAll({ forceState: true });
+        });
+        row.appendChild(btn);
+        listEl.appendChild(row);
       });
     }
   }
@@ -3776,16 +3886,21 @@ async function _runRefreshAll(forceState, seq, signal) {
     }
 
     if (forceState || (pollTickCount % 4) === 0) {
-      const [gr, sqr] = await Promise.all([
+      const [gr, sqr, minr] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/grants`, { signal }),
         api("/api/v2/squadron", { signal }),
+        api(`/api/v2/ships/${activeShipId}/mining`, { signal }),
       ]);
-      if (gr.aborted || sqr.aborted || seq !== sessionSeq || !latestState) return;
+      if (gr.aborted || sqr.aborted || minr.aborted || seq !== sessionSeq || !latestState) return;
       if (gr.status === 200) renderGrants(gr.data);
       else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
       if (sqr.status === 200 && sqr.data?.ok) {
         latestSquadron = sqr.data;
         renderSquadronLobby();
+      }
+      if (minr.status === 200 && minr.data?.ok) {
+        latestMining = minr.data;
+        renderBeltMining();
       }
     }
   } else if (st.status === 404) {
@@ -3823,9 +3938,11 @@ async function startSession() {
   lastStandingSig = "";
   latestComms = null;
   latestSquadron = null;
+  latestMining = null;
   lastCommsDeckSig = "";
   lastAutoOpenedHailId = "";
   lastLobbySig = "";
+  lastMiningSig = "";
   latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
@@ -4183,6 +4300,52 @@ if ($("puHandoffForm")) {
       setStatusMsg(`HANDOFF OFFERED: ${seat.toUpperCase()} -> ${tgt || "ANY"}`);
     } else {
       setStatusMsg(`HANDOFF ERROR: ${res?.data?.reason || res?.data?.error || res?.status || "denied"}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puProspectBtn")) {
+  $("puProspectBtn").addEventListener("click", async () => {
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to run a belt prospecting scan.", true);
+      return;
+    }
+    const depId = ($("puMiningTargetSelect")?.value || "").trim();
+    const body = { session: "web" };
+    if (depId) body.deposit_id = depId;
+    const res = await api(`/api/v2/ships/${activeShipId}/mining/prospect`, {
+      method: "POST",
+      body,
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`PROSPECT SCAN: ${res.data.name || res.data.deposit_id} -> ${res.data.commodity_id} (${Number(res.data.remaining_kg || 0).toFixed(0)} kg)`);
+    } else {
+      setStatusMsg(`PROSPECT DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puMiningForm")) {
+  $("puMiningForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to fire the mining laser.", true);
+      return;
+    }
+    const depId = ($("puMiningTargetSelect")?.value || "").trim();
+    const amtKg = Number($("puMiningAmountInput")?.value || 60);
+    const body = { amount_kg: amtKg, session: "web" };
+    if (depId) body.deposit_id = depId;
+    const res = await api(`/api/v2/ships/${activeShipId}/mining/extract`, {
+      method: "POST",
+      body,
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`MINED ${Number(res.data.extracted_kg || 0).toFixed(1)} kg ${res.data.commodity_id} · HOLD ${Number(res.data.cargo_mass_kg || 0).toFixed(0)}/${Number(res.data.cargo_cap_kg || 0).toFixed(0)} kg`);
+    } else {
+      setStatusMsg(`MINING LASER DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
     }
     await refreshAll({ forceState: true });
   });

@@ -116,7 +116,10 @@ class UniverseRuntime:
         self.on_tether_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_hail_reply: Callable[[str, str | None, str, str, str], dict[str, Any]] | None = None
         self.on_black_box_decode: Callable[[str, str, str, str], dict[str, Any]] | None = None
+        self.on_prospect_deposit: Callable[[str, str | None, str, str], dict[str, Any]] | None = None
+        self.on_extract_deposit: Callable[[str, str | None, float | None, str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
+        self._mining_engine: Any | None = None
 
         self.clock = UniverseClock(
             sim_time_ns=0,
@@ -1168,6 +1171,36 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", "black_box_decoded")), "revision": rec.revision})
+            return out
+
+        if kind == "prospect_deposit":
+            if self.on_prospect_deposit is None:
+                return {"status": "denied", "reason": "mining_unavailable"}
+            did = str(command.get("deposit_id") or "").strip() or None
+            res = self.on_prospect_deposit(rec.entity_id, did, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "prospect_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "deposit_prospected")), "revision": rec.revision})
+            return out
+
+        if kind == "extract_deposit":
+            if self.on_extract_deposit is None:
+                return {"status": "denied", "reason": "mining_unavailable"}
+            did = str(command.get("deposit_id") or "").strip() or None
+            raw_amt = command.get("amount_kg")
+            amt_kg = float(raw_amt) if raw_amt is not None else None
+            res = self.on_extract_deposit(rec.entity_id, did, amt_kg, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "extract_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "asteroid_extracted")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}
