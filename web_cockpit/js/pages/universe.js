@@ -2784,6 +2784,70 @@ function renderBridgeControls() {
       det.open = true;
     }
   }
+  const cmdReadout = $("puCommandReadout");
+  if (cmdReadout) {
+    const cond = String(cbt.alert_condition || "GREEN").toUpperCase();
+    const dcPrio = cbt.dc_priority_deck ? String(cbt.dc_priority_deck) : "auto";
+    const iffMode = String(cbt.iff_mode || "COALITION").toUpperCase();
+    const wos = (cbt.watch_officers && typeof cbt.watch_officers === "object") ? cbt.watch_officers : {};
+    const engWo = wos.engineering || {};
+    const opsWo = wos.ops || {};
+    const actCnt = (engWo.active ? 1 : 0) + (opsWo.active ? 1 : 0);
+    cmdReadout.textContent = `COND ${cond} · DC ${dcPrio === "auto" ? "AUTO" : prettyToken(dcPrio).toUpperCase()} · IFF ${iffMode} · AI WATCH: ${actCnt} ACTIVE`;
+    cmdReadout.style.color = cond === "RED" ? "#fd826b" : (cond === "YELLOW" ? "#ffb275" : "#62f5a8");
+    const cmdOwner = (latestState?.seat_owners && typeof latestState.seat_owners === "object") ? latestState.seat_owners.command : null;
+    const myAcct = String(latestUniverse?.principal?.account_id || "");
+    const holdsCmd = Boolean(cmdOwner && myAcct && (cmdOwner === myAcct || String(cmdOwner).startsWith(`${myAcct}:`)));
+    const claimCmdBtn = $("puClaimCmdBtn");
+    if (claimCmdBtn) {
+      claimCmdBtn.textContent = holdsCmd ? "RELEASE CMD" : (cmdOwner ? "CMD OCCUPIED" : "CLAIM CMD");
+      claimCmdBtn.setAttribute("aria-pressed", holdsCmd ? "true" : "false");
+      claimCmdBtn.classList.toggle("green", holdsCmd);
+    }
+    for (const [bid, cval] of [["puCondGreenBtn", "GREEN"], ["puCondYellowBtn", "YELLOW"], ["puCondRedBtn", "RED"]]) {
+      const b = $(bid);
+      if (b) b.setAttribute("aria-pressed", cond === cval ? "true" : "false");
+    }
+    const dcSel = $("puDcPrioritySelect");
+    if (dcSel && document.activeElement !== dcSel) dcSel.value = dcPrio;
+    const iffSel = $("puIffSelect");
+    if (iffSel && document.activeElement !== iffSel) iffSel.value = iffMode;
+    for (const [seatKey, btnId, docId, stId, lbl] of [
+      ["engineering", "puWoEngBtn", "puWoEngDocSelect", "puWoEngStatus", "ENG AI"],
+      ["ops", "puWoOpsBtn", "puWoOpsDocSelect", "puWoOpsStatus", "OPS AI"],
+    ]) {
+      const info = wos[seatKey] || {};
+      const en = Boolean(info.enabled);
+      const act = Boolean(info.active);
+      const doc = String(info.doctrine || "CONSERVATIVE").toUpperCase();
+      const sOwner = (latestState?.seat_owners && typeof latestState.seat_owners === "object") ? latestState.seat_owners[seatKey] : null;
+      const b = $(btnId);
+      if (b) {
+        b.textContent = `${lbl}: ${en ? "ON" : "OFF"}`;
+        b.setAttribute("aria-pressed", en ? "true" : "false");
+        b.classList.toggle("green", act);
+        b.classList.toggle("amber", en && !act);
+      }
+      const ds = $(docId);
+      if (ds && document.activeElement !== ds) ds.value = doc;
+      const stEl = $(stId);
+      if (stEl) {
+        if (sOwner) {
+          stEl.textContent = "HUMAN";
+          stEl.style.color = "#8de4dd";
+        } else if (act) {
+          stEl.textContent = String(info.last_action || "ACTIVE").toUpperCase();
+          stEl.style.color = "#62f5a8";
+        } else if (en) {
+          stEl.textContent = `ARMED (${doc.slice(0, 4)})`;
+          stEl.style.color = "#ffb275";
+        } else {
+          stEl.textContent = "OPEN";
+          stEl.style.color = "#9ab6d1";
+        }
+      }
+    }
+  }
   const contactsEl = $("puContactsReadout");
   if (contactsEl) {
     const nearArr = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
@@ -4139,6 +4203,53 @@ document.querySelectorAll("[data-shipos-cmd]").forEach((btn) => {
     await runPuShipOsLine(btn.dataset.shiposCmd || "");
   });
 });
+
+if ($("puClaimCmdBtn")) {
+  $("puClaimCmdBtn").addEventListener("click", async () => {
+    const held = $("puClaimCmdBtn").getAttribute("aria-pressed") === "true";
+    const res = await sendShipCommand({ type: held ? "release" : "claim", seat: "command" });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(`COMMAND SEAT: ${ok ? (held ? "RELEASED" : "CLAIMED") : `DENIED (${res.data?.reason || res.data?.error || res.status})`}`, !ok);
+    await refreshAll({ forceState: true });
+  });
+}
+document.querySelectorAll("[data-cmd-cond]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const cond = String(btn.dataset.cmdCond || "GREEN").toUpperCase();
+    await runPuSeatAction("command", "battle_stations", { condition: cond }, `CONDITION ${cond}`);
+  });
+});
+if ($("puDcPrioritySelect")) {
+  $("puDcPrioritySelect").addEventListener("change", async (e) => {
+    const dk = String(e.target.value || "auto").toLowerCase();
+    await runPuSeatAction("command", "dc_priority", { deck: dk === "auto" ? null : dk }, `DC PRIO ${dk.toUpperCase()}`);
+  });
+}
+if ($("puIffSelect")) {
+  $("puIffSelect").addEventListener("change", async (e) => {
+    const mode = String(e.target.value || "COALITION").toUpperCase();
+    await runPuSeatAction("command", "set_iff", { mode }, `IFF ${mode}`);
+  });
+}
+for (const [seatKey, btnId, docId, lbl] of [
+  ["engineering", "puWoEngBtn", "puWoEngDocSelect", "ENG WATCH"],
+  ["ops", "puWoOpsBtn", "puWoOpsDocSelect", "OPS WATCH"],
+]) {
+  if ($(btnId)) {
+    $(btnId).addEventListener("click", async () => {
+      const curOn = $(btnId).getAttribute("aria-pressed") === "true";
+      const doc = String($(docId)?.value || "CONSERVATIVE").toUpperCase();
+      await runPuSeatAction("command", "watch_officer", { seat: seatKey, enabled: !curOn, doctrine: doc }, `${lbl} ${!curOn ? "ON" : "OFF"}`);
+    });
+  }
+  if ($(docId)) {
+    $(docId).addEventListener("change", async (e) => {
+      const curOn = $(btnId)?.getAttribute("aria-pressed") === "true";
+      const doc = String(e.target.value || "CONSERVATIVE").toUpperCase();
+      await runPuSeatAction("command", "watch_officer", { seat: seatKey, enabled: curOn, doctrine: doc }, `${lbl} ${doc}`);
+    });
+  }
+}
 
 // Standing Orders form
 for (const fid of ["puMinFuelInput", "puMaxTempInput", "puOfflineExecChk"]) {

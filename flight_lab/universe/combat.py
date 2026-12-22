@@ -54,6 +54,11 @@ HUD_BREAKER_RESET_BATTERY_J = 500_000.0
 MAX_SHIP_CHAT_MESSAGES = 24
 SALVAGE_MAX_SPEED_MPS = 2.0
 CAPACITOR_RECHARGE_MW_FRAC = 0.20  # fraction of reactor surplus recharging weapons capacitor
+VALID_ALERT_CONDITIONS = ("GREEN", "YELLOW", "RED")
+VALID_IFF_MODES = ("DARK", "MERCHANT", "COALITION", "CUSTOM")
+VALID_WATCH_SEATS = ("engineering", "ops")
+VALID_WATCH_DOCTRINES = ("CONSERVATIVE", "AGGRESSIVE", "STEALTH")
+WATCH_OFFICER_CADENCE_NS = 500_000_000  # 0.5 s bounded deterministic AI cadence
 
 
 def _segment_occluded_by_sphere(
@@ -149,6 +154,11 @@ class PersistentCombatEngine:
         self.active_dc_ships: set[str] = set()
         self.chat_seq: int = 0
         self.ship_chat: dict[str, list[dict[str, Any]]] = {}
+        self.watch_officer_ships: set[str] = set()
+        self.watch_officers: dict[str, dict[str, dict[str, Any]]] = {}
+        self._watch_last_eval_ns: dict[str, int] = {}
+        self._watch_last_cm_ns: dict[str, int] = {}
+        self._watch_last_fire_ns: dict[str, int] = {}
 
     def _emit_fx(self, ship_id: str, reason: str, now_ns: int) -> None:
         if not ship_id or not reason:
@@ -164,7 +174,14 @@ class PersistentCombatEngine:
 
     def has_active_combat_work(self, now_ns: int) -> bool:
         """O(1) guard keeping peaceful 1,100-ship ticks fast."""
-        if self.projectiles or self.salvos or self.countermeasures or self.jammer_ships or self.active_dc_ships:
+        if (
+            self.projectiles
+            or self.salvos
+            or self.countermeasures
+            or self.jammer_ships
+            or self.active_dc_ships
+            or self.watch_officer_ships
+        ):
             return True
         if any(ts > now_ns for ts in self.weapons_hot_until_ns.values()):
             return True
@@ -1134,6 +1151,505 @@ class PersistentCombatEngine:
             return self.set_pdc_mode(ship_id, mode=str(params.get("mode", "")), principal_id=principal_id, session=session)
         return {"ok": False, "reason": f"unsupported_ops_action:{act}"}
 
+    def _ensure_watch_roster(self, ship_id: str) -> dict[str, dict[str, Any]]:
+        sid = str(ship_id)
+        roster = self.watch_officers.get(sid)
+        if roster is None:
+            roster = {
+                s: {"enabled": False, "doctrine": "CONSERVATIVE", "active": False, "last_action": "", "last_tick": 0}
+                for s in VALID_WATCH_SEATS
+            }
+            self.watch_officers[sid] = roster
+        return roster
+
+    def get_watch_officers_snapshot(self, ship_id: str, actor: ShipActor | None = None) -> dict[str, dict[str, Any]]:
+        roster = self.watch_officers.get(str(ship_id))
+        out: dict[str, dict[str, Any]] = {}
+        for s in VALID_WATCH_SEATS:
+            e = (roster or {}).get(s) or {"enabled": False, "doctrine": "CONSERVATIVE", "active": False, "last_action": "", "last_tick": 0}
+            en = bool(e.get("enabled", False))
+            occupied = bool(actor is not None and actor.pilot.seats.get(s) is not None)
+            act = bool(en and not occupied and bool(e.get("active", False)))
+            out[s] = {
+                "enabled": en,
+                "doctrine": str(e.get("doctrine", "CONSERVATIVE")),
+                "active": act,
+                "last_action": "yielded_to_human" if (en and occupied) else str(e.get("last_action", "")),
+                "last_tick": int(e.get("last_tick", 0)),
+            }
+        return out
+
+    def on_human_seat_claimed(self, ship_id: str, seat: str) -> None:
+        """Immediately yield any drop-in AI Watch-Officer when a human claims that seat."""
+        sk = str(seat or "").strip().lower()
+        roster = self.watch_officers.get(str(ship_id))
+        if not roster or sk not in roster:
+            return
+        entry = roster[sk]
+        entry["active"] = False
+        if entry.get("enabled"):
+            entry["last_action"] = "yielded_to_human"
+
+    def handle_command_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Authoritative PU Command Seat actions: battle_stations, dc_priority, set_iff & watch_officer (PU-25, ADR-113)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        cmd_owner = actor.pilot.seats.get("command")
+        if cmd_owner is not None and cmd_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        act = str(action or "").strip().lower()
+        if act == "battle_stations":
+            cond = str(params.get("condition", "GREEN")).strip().upper()
+            if cond not in VALID_ALERT_CONDITIONS:
+                return {"ok": False, "reason": f"unknown_alert_condition:{cond}"}
+            actor.alert_condition = cond
+            self._emit_fx(ship_id, "battle_stations_red" if cond == "RED" else "battle_stations_changed", now_ns)
+            ev = self.runtime._record_event(
+                kind="pu_alert_condition_changed",
+                priority=15 if cond == "RED" else 25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"alert_condition": cond, "session": session},
+            )
+            return {"ok": True, "reason": f"alert_condition_{cond.lower()}", "alert_condition": cond, "event_seq": ev["event_seq"]}
+
+        if act == "dc_priority":
+            raw_dk = params.get("deck")
+            if raw_dk is None or str(raw_dk).strip().lower() in ("", "auto", "none"):
+                actor.dc_priority_deck = None
+            else:
+                dk = str(raw_dk).strip().lower()
+                if dk not in actor.compartments.compartments:
+                    return {"ok": False, "reason": f"unknown_deck:{dk}"}
+                actor.dc_priority_deck = dk
+            ev = self.runtime._record_event(
+                kind="pu_dc_priority_changed",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"deck": actor.dc_priority_deck, "session": session},
+            )
+            return {"ok": True, "reason": "dc_priority_set", "dc_priority_deck": actor.dc_priority_deck, "event_seq": ev["event_seq"]}
+
+        if act == "set_iff":
+            mode = str(params.get("mode", "COALITION")).strip().upper()
+            if mode not in VALID_IFF_MODES:
+                return {"ok": False, "reason": f"unknown_iff_mode:{mode}"}
+            actor.iff_mode = mode
+            ev = self.runtime._record_event(
+                kind="pu_iff_changed",
+                priority=25,
+                entity_id=ship_id,
+                principal_id=principal_id,
+                payload={"iff_mode": mode, "session": session},
+            )
+            return {"ok": True, "reason": "iff_changed", "iff_mode": mode, "event_seq": ev["event_seq"]}
+
+        if act == "watch_officer":
+            return self.configure_watch_officer(
+                ship_id,
+                seat=str(params.get("seat", "")),
+                enabled=bool(params.get("enabled", False)),
+                doctrine=params.get("doctrine"),
+                principal_id=principal_id,
+                session=session,
+                now_ns=now_ns,
+            )
+
+        return {"ok": False, "reason": f"unsupported_command_action:{act}"}
+
+    def configure_watch_officer(
+        self,
+        ship_id: str,
+        *,
+        seat: str,
+        enabled: bool,
+        doctrine: str | None = None,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Enable, disable, or change doctrine for an authoritative drop-in PU Watch-Officer (PU-25, ADR-113)."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        cmd_owner = actor.pilot.seats.get("command")
+        if cmd_owner is not None and cmd_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        sk = str(seat or "").strip().lower()
+        if sk not in VALID_WATCH_SEATS:
+            return {"ok": False, "reason": f"invalid_watch_seat:{sk}"}
+        roster = self._ensure_watch_roster(ship_id)
+        entry = roster[sk]
+        if doctrine is not None and str(doctrine).strip():
+            doc = str(doctrine).strip().upper()
+            if doc not in VALID_WATCH_DOCTRINES:
+                return {"ok": False, "reason": f"invalid_doctrine:{doc}"}
+            entry["doctrine"] = doc
+        entry["enabled"] = bool(enabled)
+        occupied = actor.pilot.seats.get(sk) is not None
+        if not entry["enabled"]:
+            entry["active"] = False
+            entry["last_action"] = "disabled"
+        elif occupied:
+            entry["active"] = False
+            entry["last_action"] = "yielded_to_human"
+        else:
+            entry["active"] = True
+            entry["last_action"] = f"armed:{str(entry['doctrine']).lower()}"
+
+        if any(bool(v.get("enabled")) for v in roster.values()):
+            self.watch_officer_ships.add(str(ship_id))
+        else:
+            self.watch_officer_ships.discard(str(ship_id))
+
+        ev = self.runtime._record_event(
+            kind="pu_watch_officer_updated",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "seat": sk,
+                "enabled": entry["enabled"],
+                "doctrine": entry["doctrine"],
+                "active": entry["active"],
+                "session": session,
+            },
+        )
+        return {
+            "ok": True,
+            "reason": f"watch_{sk}_{'enabled' if entry['enabled'] else 'disabled'}",
+            "seat": sk,
+            "watch_officer": dict(entry),
+            "watch_officers": self.get_watch_officers_snapshot(ship_id, actor),
+            "event_seq": ev["event_seq"],
+        }
+
+    def _step_watch_officers(self, now_ns: int) -> None:
+        """Bounded deterministic AI Watch-Officers executing solely via real finite-resource actions (O(enabled))."""
+        tick = int(self.runtime.clock.tick_index)
+        for sid in list(self.watch_officer_ships):
+            roster = self.watch_officers.get(sid)
+            node = self.scheduler.nodes.get(sid)
+            rec = self.runtime.registry.get(sid)
+            if not roster or node is None or rec is None or not isinstance(rec.actor, ShipActor):
+                self.watch_officer_ships.discard(sid)
+                continue
+            actor: ShipActor = rec.actor
+            if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED" or actor.subsystems.mission_kill():
+                for e in roster.values():
+                    e["active"] = False
+                self.watch_officer_ships.discard(sid)
+                continue
+            if not any(bool(e.get("enabled")) for e in roster.values()):
+                self.watch_officer_ships.discard(sid)
+                continue
+
+            last_eval = int(self._watch_last_eval_ns.get(sid, -WATCH_OFFICER_CADENCE_NS))
+            if (int(now_ns) - last_eval) < WATCH_OFFICER_CADENCE_NS:
+                continue
+            self._watch_last_eval_ns[sid] = int(now_ns)
+            owner_aid = str(rec.owner_account_id or "watch_officer")
+            wo_sess = "__watch_officer__"
+            mutated = False
+
+            # --- 1. Engineering Watch-Officer ---
+            eng_e = roster["engineering"]
+            if eng_e.get("enabled"):
+                if actor.pilot.seats.get("engineering") is not None:
+                    eng_e["active"] = False
+                    eng_e["last_action"] = "yielded_to_human"
+                else:
+                    eng_e["active"] = True
+                    doc = str(eng_e.get("doctrine", "CONSERVATIVE")).upper()
+                    eng = node.engineering
+                    did_eng = False
+
+                    # Priority 1: G-Juice before G-LOC
+                    if (
+                        (bool(getattr(eng, "g_loc_active", False)) or float(getattr(eng, "crew_stress", 0.0)) >= 0.65)
+                        and int(actor.systems.juice_doses) > 0
+                        and float(getattr(eng, "stim_load", 0.0)) < 0.75
+                    ):
+                        r = self.handle_engineering_action(
+                            sid, "inject_juice", {}, principal_id=owner_aid, session=wo_sess, now_ns=now_ns
+                        )
+                        if r.get("ok"):
+                            eng_e["last_action"] = "inject_juice"
+                            eng_e["last_tick"] = tick
+                            did_eng = True
+                            mutated = True
+
+                    # Priority 2: 6-Deck Fires & Hull Breaches (honoring dc_priority_deck first!)
+                    if not did_eng:
+                        prio_dk = actor.dc_priority_deck
+                        target_dk = None
+                        target_comp = None
+                        if prio_dk and prio_dk in actor.compartments.compartments:
+                            pc = actor.compartments.compartments[prio_dk]
+                            if pc.fire_level > 0.05 or pc.breach_rate > 0.05 or pc.coolant_leak > 0.05:
+                                target_dk, target_comp = prio_dk, pc
+                        if target_comp is None:
+                            worst_score = 0.05
+                            for cid, comp in actor.compartments.compartments.items():
+                                score = max(float(comp.fire_level) * 1.2, float(comp.breach_rate) * 1.4, float(comp.coolant_leak))
+                                if score > worst_score:
+                                    worst_score = score
+                                    target_dk, target_comp = cid, comp
+
+                        if target_dk is not None and target_comp is not None:
+                            if target_comp.fire_level > 0.12 and not target_comp.hatch_sealed:
+                                r = self.handle_engineering_action(
+                                    sid, "hatch_seal", {"target": target_dk, "sealed": True},
+                                    principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                                )
+                                if r.get("ok"):
+                                    eng_e["last_action"] = f"seal:{target_dk}"
+                                    eng_e["last_tick"] = tick
+                                    did_eng = True
+                                    mutated = True
+                            elif (
+                                doc != "CONSERVATIVE"
+                                and target_comp.fire_level > 0.15
+                                and target_comp.hatch_sealed
+                                and target_comp.pressure_kpa > 15.0
+                                and not target_comp.vent_open
+                            ):
+                                r = self.handle_engineering_action(
+                                    sid, "vent_comp", {"target": target_dk, "vent": True},
+                                    principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                                )
+                                if r.get("ok"):
+                                    eng_e["last_action"] = f"vent:{target_dk}"
+                                    eng_e["last_tick"] = tick
+                                    did_eng = True
+                                    mutated = True
+                            elif not target_comp.dc_team:
+                                r = self.handle_engineering_action(
+                                    sid, "dc_send", {"target": target_dk},
+                                    principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                                )
+                                if r.get("ok"):
+                                    eng_e["last_action"] = f"dc:{target_dk}"
+                                    eng_e["last_tick"] = tick
+                                    did_eng = True
+                                    mutated = True
+                        else:
+                            # Repressurize safe vented decks once fire/breach cleared
+                            for cid, comp in actor.compartments.compartments.items():
+                                if comp.vent_open and comp.fire_level < 0.02 and comp.breach_rate < 0.02 and float(eng.o2_kg) >= 0.5:
+                                    r = self.handle_engineering_action(
+                                        sid, "vent_comp", {"target": cid, "vent": False},
+                                        principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                                    )
+                                    if r.get("ok"):
+                                        eng_e["last_action"] = f"press:{cid}"
+                                        eng_e["last_tick"] = tick
+                                        did_eng = True
+                                        mutated = True
+                                    break
+
+                    # Priority 3: Thermal & Stealth Radiators
+                    if not did_eng:
+                        if (eng.thermal_tripped or float(eng.temp_k) >= float(eng.t_warn_k)) and not eng.radiator_deployed:
+                            r = self.handle_engineering_action(
+                                sid, "radiator_deploy", {"deployed": True},
+                                principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                            )
+                            if r.get("ok"):
+                                eng_e["last_action"] = "rad:ext"
+                                eng_e["last_tick"] = tick
+                                did_eng = True
+                                mutated = True
+                        elif doc == "STEALTH" and eng.radiator_deployed and float(eng.temp_k) < float(eng.t_warn_k) - 120.0:
+                            r = self.handle_engineering_action(
+                                sid, "radiator_deploy", {"deployed": False},
+                                principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                            )
+                            if r.get("ok"):
+                                eng_e["last_action"] = "rad:stealth"
+                                eng_e["last_tick"] = tick
+                                did_eng = True
+                                mutated = True
+
+                    # Priority 4: Auto-reset tripped HUD breaker when battery has safe margin
+                    if not did_eng and not bool(getattr(actor.systems, "hud_bus_online", True)):
+                        if float(eng.battery_j) >= HUD_BREAKER_RESET_BATTERY_J + 500_000.0:
+                            r = self.handle_engineering_action(
+                                sid, "breaker", {"target": "hud", "state": "reset"},
+                                principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                            )
+                            if r.get("ok"):
+                                eng_e["last_action"] = "breaker:hud"
+                                eng_e["last_tick"] = tick
+                                did_eng = True
+                                mutated = True
+
+                    # Priority 5: Underway Field Patch for non-destroyed subsystems (< 0.74)
+                    if not did_eng and float(eng.battery_j) >= FIELD_PATCH_BATTERY_J + 1_000_000.0:
+                        best_sub = None
+                        best_h = FIELD_PATCH_CAP - 0.01
+                        for sk, sn in actor.subsystems.nodes.items():
+                            if sn.status != "DESTROYED" and 0.0 < float(sn.health) < best_h:
+                                best_h = float(sn.health)
+                                best_sub = sk
+                        if best_sub is not None:
+                            r = self.handle_engineering_action(
+                                sid, "field_patch", {"target": best_sub},
+                                principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                            )
+                            if r.get("ok"):
+                                eng_e["last_action"] = f"patch:{best_sub}"
+                                eng_e["last_tick"] = tick
+                                mutated = True
+
+            # --- 2. Ops Watch-Officer (Strict A21 FoW & D04 PvP Consent) ---
+            ops_e = roster["ops"]
+            if ops_e.get("enabled"):
+                if actor.pilot.seats.get("ops") is not None:
+                    ops_e["active"] = False
+                    ops_e["last_action"] = "yielded_to_human"
+                elif node.fidelity == "DOCKED":
+                    ops_e["active"] = True
+                else:
+                    ops_e["active"] = True
+                    doc = str(ops_e.get("doctrine", "CONSERVATIVE")).upper()
+                    eng = node.engineering
+                    did_ops = False
+
+                    # Detect incoming active salvos targeting this ship within 25 km
+                    nearest_salvo_m = float("inf")
+                    for slv in self.salvos:
+                        if slv.get("active") and slv.get("target_id") == sid and slv.get("primary_body_id") == node.primary_body_id:
+                            d_s = norm(sub(tuple(float(c) for c in slv["position_m"]), node.position_m))
+                            if d_s < nearest_salvo_m:
+                                nearest_salvo_m = d_s
+
+                    # Priority 1: Incoming Torpedo Defense (PDC INTERCEPT + Chaff + EW Jammer)
+                    if nearest_salvo_m <= 25_000.0:
+                        if str(actor.pdc.mode).upper() not in ("INTERCEPT", "BOTH"):
+                            r = self.set_pdc_mode(sid, mode="INTERCEPT", principal_id=owner_aid, session=wo_sess)
+                            if r.get("ok"):
+                                ops_e["last_action"] = "pdc:intercept"
+                                ops_e["last_tick"] = tick
+                                did_ops = True
+                                mutated = True
+                        if (
+                            not did_ops
+                            and nearest_salvo_m <= 6_500.0
+                            and int(actor.systems.cm_ammo) > 0
+                            and (int(now_ns) - int(self._watch_last_cm_ns.get(sid, 0))) >= 4 * NS_PER_SECOND
+                        ):
+                            r = self.launch_countermeasure(sid, principal_id=owner_aid, session=wo_sess, now_ns=now_ns)
+                            if r.get("ok"):
+                                self._watch_last_cm_ns[sid] = int(now_ns)
+                                ops_e["last_action"] = "chaff:defend"
+                                ops_e["last_tick"] = tick
+                                did_ops = True
+                                mutated = True
+                        if (
+                            not did_ops
+                            and nearest_salvo_m <= 12_000.0
+                            and doc != "STEALTH"
+                            and sid not in self.jammer_ships
+                            and float(eng.battery_j) >= 3_000_000.0
+                        ):
+                            r = self.handle_ops_action(
+                                sid, "set_jammer", {"enabled": True},
+                                principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                            )
+                            if r.get("ok"):
+                                ops_e["last_action"] = "jam:on"
+                                ops_e["last_tick"] = tick
+                                did_ops = True
+                                mutated = True
+                    elif sid in self.jammer_ships and (doc != "AGGRESSIVE" or float(eng.battery_j) < 1_500_000.0):
+                        r = self.handle_ops_action(
+                            sid, "set_jammer", {"enabled": False},
+                            principal_id=owner_aid, session=wo_sess, now_ns=now_ns,
+                        )
+                        if r.get("ok"):
+                            ops_e["last_action"] = "jam:off"
+                            ops_e["last_tick"] = tick
+                            did_ops = True
+                            mutated = True
+
+                    # Priority 2: AGGRESSIVE Doctrine Return/Engagement Fire (ONLY on A21-detected hostiles!)
+                    if (
+                        not did_ops
+                        and doc == "AGGRESSIVE"
+                        and (str(actor.alert_condition).upper() == "RED" or int(self.weapons_hot_until_ns.get(sid, 0)) > int(now_ns))
+                        and (int(now_ns) - int(self._watch_last_fire_ns.get(sid, 0))) >= 3 * NS_PER_SECOND
+                    ):
+                        best_tid = None
+                        best_dist = 25_000.0
+                        for cand_id, cand_n in self.scheduler.nodes.items():
+                            if cand_id == sid or cand_n.fidelity in ("DESTROYED", "DOCKED") or cand_n.primary_body_id != node.primary_body_id:
+                                continue
+                            if not self.is_hostile_pair(sid, cand_id):
+                                continue
+                            if not self.is_pvp_permitted(sid, cand_id)[0]:
+                                continue
+                            det, _ = self.is_sensor_detected_by(sid, cand_id, now_ns)
+                            if not det:
+                                continue
+                            d_c = norm(sub(cand_n.position_m, node.position_m))
+                            if d_c < best_dist:
+                                best_dist = d_c
+                                best_tid = cand_id
+                        if best_tid is not None:
+                            r_rail = self.fire_railgun(
+                                sid,
+                                principal_id=owner_aid,
+                                session=wo_sess,
+                                target_id=best_tid,
+                                now_ns=now_ns,
+                                allow_off_boresight=False,
+                            )
+                            if r_rail.get("ok"):
+                                self._watch_last_fire_ns[sid] = int(now_ns)
+                                ops_e["last_action"] = f"rail:{best_tid}"
+                                ops_e["last_tick"] = tick
+                                mutated = True
+                            elif r_rail.get("reason") == "off_boresight" and int(actor.systems.torpedo_ammo) > 0:
+                                r_torp = self.launch_ordnance(
+                                    sid,
+                                    principal_id=owner_aid,
+                                    session=wo_sess,
+                                    target_id=best_tid,
+                                    ordnance_kind="torpedo",
+                                    now_ns=now_ns,
+                                )
+                                if r_torp.get("ok"):
+                                    self._watch_last_fire_ns[sid] = int(now_ns)
+                                    ops_e["last_action"] = f"torp:{best_tid}"
+                                    ops_e["last_tick"] = tick
+                                    mutated = True
+
+            if mutated:
+                rec.revision += 1
+                self.runtime.revision += 1
+
     def _step_engineering_dc(self, dt_s: float, now_ns: int) -> None:
         """Advance live 6-deck damage control, compartment O2 leaks & 1.2 MW EW jammer draw (O(active))."""
         for sid in list(self.active_dc_ships):
@@ -1447,6 +1963,8 @@ class PersistentCombatEngine:
             self._step_hostile_ai(dt_s, now_ns)
         if self.active_dc_ships or self.jammer_ships:
             self._step_engineering_dc(dt_s, now_ns)
+        if self.watch_officer_ships:
+            self._step_watch_officers(now_ns)
         self._step_pdcs(dt_s, now_ns)
 
         # 1. Step Countermeasures
@@ -1597,7 +2115,12 @@ class PersistentCombatEngine:
             non_def_j = int(a.systems.juice_doses) != int(a.systems.juice_doses_cap)
             non_def_tgt = bool(a.target_subsystem)
             non_def_hud = not bool(getattr(a.systems, "hud_bus_online", True))
-            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or rec.entity_id in self.jammer_ships:
+            non_def_cmd = (
+                str(getattr(a, "alert_condition", "GREEN")).upper() != "GREEN"
+                or bool(getattr(a, "dc_priority_deck", None))
+                or str(getattr(a, "iff_mode", "COALITION")).upper() != "COALITION"
+            )
+            if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or non_def_cmd or rec.entity_id in self.jammer_ships:
                 ship_dc_state[rec.entity_id] = {
                     "subsystems": {k: {"health": float(sn.health), "status": str(sn.status)} for k, sn in a.subsystems.nodes.items()},
                     "compartments": a.compartments.export_state(),
@@ -1605,6 +2128,9 @@ class PersistentCombatEngine:
                     "target_subsystem": a.target_subsystem,
                     "jammer_enabled": rec.entity_id in self.jammer_ships,
                     "hud_bus_online": bool(getattr(a.systems, "hud_bus_online", True)),
+                    "alert_condition": str(getattr(a, "alert_condition", "GREEN")).upper(),
+                    "dc_priority_deck": getattr(a, "dc_priority_deck", None),
+                    "iff_mode": str(getattr(a, "iff_mode", "COALITION")).upper(),
                 }
         return {
             "proj_seq": int(self.proj_seq),
@@ -1622,6 +2148,11 @@ class PersistentCombatEngine:
             "ship_dc_state": ship_dc_state,
             "chat_seq": int(self.chat_seq),
             "ship_chat": {str(k): deepcopy(v[-MAX_SHIP_CHAT_MESSAGES:]) for k, v in self.ship_chat.items() if v},
+            "watch_officers": {
+                str(sid_w): deepcopy(roster)
+                for sid_w, roster in self.watch_officers.items()
+                if any(bool(e.get("enabled")) or str(e.get("doctrine", "CONSERVATIVE")) != "CONSERVATIVE" for e in roster.values())
+            },
         }
 
     def restore_state(self, saved: dict[str, Any]) -> None:
@@ -1658,6 +2189,12 @@ class PersistentCombatEngine:
                 a.target_subsystem = str(sd["target_subsystem"]) if sd.get("target_subsystem") else None
                 a.systems.jammer_enabled = bool(sd.get("jammer_enabled", False))
                 a.systems.hud_bus_online = bool(sd.get("hud_bus_online", True))
+                ac = str(sd.get("alert_condition", "GREEN")).upper()
+                a.alert_condition = ac if ac in VALID_ALERT_CONDITIONS else "GREEN"
+                dcp = sd.get("dc_priority_deck")
+                a.dc_priority_deck = str(dcp) if (dcp and str(dcp) in a.compartments.compartments) else None
+                iff_m = str(sd.get("iff_mode", "COALITION")).upper()
+                a.iff_mode = iff_m if iff_m in VALID_IFF_MODES else "COALITION"
         self.chat_seq = int(saved.get("chat_seq", 0))
         raw_chat = saved.get("ship_chat") or {}
         self.ship_chat = {}
@@ -1665,3 +2202,24 @@ class PersistentCombatEngine:
             for sid_c, msgs in raw_chat.items():
                 if isinstance(msgs, list):
                     self.ship_chat[str(sid_c)] = [dict(m) for m in msgs[-MAX_SHIP_CHAT_MESSAGES:] if isinstance(m, dict)]
+        self.watch_officers = {}
+        self.watch_officer_ships = set()
+        raw_wo = saved.get("watch_officers") or {}
+        if isinstance(raw_wo, dict):
+            for sid_w, r_raw in raw_wo.items():
+                if not isinstance(r_raw, dict):
+                    continue
+                roster = self._ensure_watch_roster(str(sid_w))
+                for sk in VALID_WATCH_SEATS:
+                    ev_w = r_raw.get(sk)
+                    if isinstance(ev_w, dict):
+                        doc = str(ev_w.get("doctrine", "CONSERVATIVE")).upper()
+                        roster[sk] = {
+                            "enabled": bool(ev_w.get("enabled", False)),
+                            "doctrine": doc if doc in VALID_WATCH_DOCTRINES else "CONSERVATIVE",
+                            "active": bool(ev_w.get("active", False)),
+                            "last_action": str(ev_w.get("last_action", "")),
+                            "last_tick": int(ev_w.get("last_tick", 0)),
+                        }
+                if any(bool(e.get("enabled")) for e in roster.values()):
+                    self.watch_officer_ships.add(str(sid_w))

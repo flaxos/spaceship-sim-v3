@@ -805,6 +805,14 @@ def build_bridge_view(
             "stim_load": round(float(getattr(node.engineering, "stim_load", 0.0)), 3),
             "effective_max_safe_g": round(eff_g, 2),
             "hud_bus_online": bool(getattr(sys_o, "hud_bus_online", True)),
+            "alert_condition": str(getattr(actor, "alert_condition", "GREEN")).upper(),
+            "dc_priority_deck": getattr(actor, "dc_priority_deck", None),
+            "iff_mode": str(getattr(actor, "iff_mode", "COALITION")).upper(),
+            "watch_officers": (
+                combat.get_watch_officers_snapshot(ship_id, actor)
+                if (combat is not None and hasattr(combat, "get_watch_officers_snapshot"))
+                else {}
+            ),
         }
         if comp_snap is not None:
             combat_summary["compartments"] = comp_snap

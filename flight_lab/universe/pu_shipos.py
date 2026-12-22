@@ -31,6 +31,8 @@ PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
     "  OPS:  ping | fire [tgt] | torp [tgt] | chaff | pdc <hold|intercept|strafe|both>",
     "        targetsub <subsys|auto> | jam <on|off> | salvage [wreck_id]",
+    "  CMD:  condition <green|yellow|red> | dcprio <deck|auto> | iff <dark|merchant|coalition>",
+    "        watch <eng|ops> <on|off> [conservative|aggressive|stealth]",
     "  PLAN: plan <natural phrase> (preview intent) | or type natural phrase directly",
 )
 
@@ -62,15 +64,21 @@ def _format_pu_status(
     cbt = bv.get("combat") if isinstance(bv.get("combat"), dict) else {}
     comps = cbt.get("compartments") if isinstance(cbt.get("compartments"), dict) else {}
     hud_ok = bool(getattr(actor.systems, "hud_bus_online", True))
-    seats_s = " ".join(f"{k}:{v.split(':')[0] if v else 'OPEN'}" for k, v in actor.pilot.seats.items() if k in ("helm", "engineering", "ops"))
+    seats_s = " ".join(f"{k}:{v.split(':')[0] if v else 'OPEN'}" for k, v in actor.pilot.seats.items() if k in ("helm", "engineering", "ops", "command"))
     dock_s = f"DOCKED@{node.docked_station_id}/{node.docked_berth_id}" if node.docked_station_id else str(node.fidelity)
+    wos = cbt.get("watch_officers") if isinstance(cbt.get("watch_officers"), dict) else {}
+    wo_s = " ".join(
+        f"{k[:3].upper()}:{'ON/' + str(v.get('doctrine', 'CON'))[:3] if v.get('enabled') else 'OFF'}"
+        for k, v in wos.items()
+        if isinstance(v, dict)
+    ) or "OFF"
     lines = [
-        f"SHIP {ship_id} ({actor.systems.hull_id}) · {dock_s} · FRAME {node.frame_id} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
+        f"SHIP {ship_id} ({actor.systems.hull_id}) · {dock_s} · FRAME {node.frame_id} · COND {cbt.get('alert_condition', 'GREEN')} · HUD {'ONLINE' if hud_ok else 'TRIPPED [run: breaker hud reset]'}",
         f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'}",
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
-        f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'}",
-        f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()}",
-        f"SEATS {seats_s}",
+        f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'} (PRIO {cbt.get('dc_priority_deck') or 'AUTO'})",
+        f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()} · IFF {cbt.get('iff_mode', 'COALITION')}",
+        f"CMD  WO {wo_s} · SEATS {seats_s}",
     ]
     return lines
 
@@ -140,6 +148,8 @@ def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
         return str(cmd.get("seat", "helm")).lower()
     if kind == "engineering":
         return "engineering"
+    if kind in ("command", "watch_officer"):
+        return "command"
     if kind in ("ops", "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping"):
         return "ops"
     if kind in ("select_target", "salvage_wreck"):
@@ -283,6 +293,31 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         if args:
             cdict["wreck_id"] = args[0]
         return "exec", [cdict], None
+
+    # Command Seat & Drop-In AI Watch-Officers (PU-25)
+    if cmd in ("condition", "cond", "alert", "battlestations"):
+        if not args or args[0].lower() not in ("green", "yellow", "red"):
+            return "error", [], "usage: condition <green|yellow|red>"
+        return "exec", [{"type": "command", "action": "battle_stations", "params": {"condition": args[0].upper()}}], None
+    if cmd in ("dcprio", "dcpriority"):
+        dk = args[0].lower() if args else "auto"
+        return "exec", [{"type": "command", "action": "dc_priority", "params": {"deck": None if dk in ("auto", "none") else dk}}], None
+    if cmd == "iff":
+        if not args or args[0].lower() not in ("dark", "merchant", "coalition", "custom"):
+            return "error", [], "usage: iff <dark|merchant|coalition|custom>"
+        return "exec", [{"type": "command", "action": "set_iff", "params": {"mode": args[0].upper()}}], None
+    if cmd in ("watch", "wo", "watchofficer"):
+        if len(args) < 2:
+            return "error", [], "usage: watch <eng|ops> <on|off> [conservative|aggressive|stealth]"
+        raw_s = args[0].lower()
+        seat_w = "engineering" if raw_s in ("eng", "engineering") else ("ops" if raw_s == "ops" else "")
+        if not seat_w or args[1].lower() not in ("on", "off", "1", "0", "true", "false"):
+            return "error", [], "usage: watch <eng|ops> <on|off> [conservative|aggressive|stealth]"
+        en_w = args[1].lower() in ("on", "1", "true")
+        wcmd: dict[str, Any] = {"type": "watch_officer", "seat": seat_w, "enabled": en_w}
+        if len(args) >= 3:
+            wcmd["doctrine"] = args[2].upper()
+        return "exec", [wcmd], None
 
     # Fallback: reuse deterministic standalone ShipOS parser & natural phrase translator!
     phrase_cmds = _translate_phrase_actions(text)

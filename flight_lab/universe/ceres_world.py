@@ -354,6 +354,7 @@ class CeresPersistentWorld:
         self.auth.runtime = self.runtime
         self.auth.on_plan_revoke = self._on_plan_revoke
         self.runtime.on_urgent_cut = self._on_urgent_cut
+        self.runtime.on_seat_claimed = self._on_seat_claimed
         self.runtime.on_seat_released = self._on_seat_released
         self.runtime.on_undock = self._on_manual_undock
         self.runtime.on_dock = self._on_manual_dock
@@ -363,6 +364,8 @@ class CeresPersistentWorld:
         self.runtime.on_salvage_wreck = self._on_salvage_wreck
         self.runtime.on_engineering_action = self._on_engineering_action
         self.runtime.on_ops_action = self._on_ops_action
+        self.runtime.on_command_action = self._on_command_action
+        self.runtime.on_watch_officer = self._on_watch_officer
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.runtime._shipos_handler = self.execute_shipos
@@ -744,6 +747,45 @@ class CeresPersistentWorld:
             session=session,
             now_ns=int(self.runtime.clock.sim_time_ns),
             auth=self.auth,
+        )
+
+    def _on_seat_claimed(self, ship_id: str, seat: str, principal_id: str) -> None:
+        self.combat.on_human_seat_claimed(ship_id, seat)
+
+    def _on_command_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.handle_command_action(
+            ship_id,
+            action,
+            params,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+        )
+
+    def _on_watch_officer(
+        self,
+        ship_id: str,
+        seat: str,
+        enabled: bool,
+        doctrine: str | None,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.configure_watch_officer(
+            ship_id,
+            seat=seat,
+            enabled=enabled,
+            doctrine=doctrine,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
         )
 
     def execute_shipos(
