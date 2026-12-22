@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-26",
+            "server_build": "pu-27",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -686,6 +686,7 @@ class PersistentApiGateway:
             "pu_command_seat": True,
             "pu_watch_officers": True,
             "pu_umbilical_resupply": True,
+            "pu_recon_probes": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 

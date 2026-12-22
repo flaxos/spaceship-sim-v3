@@ -30,8 +30,8 @@ PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "  ENG:  breaker hud reset | patch <subsys> | rad <ext|ret> | juice",
     "        seal <deck> | open <deck> | vent <deck|all> | press <deck|all> | dc <deck|recall>",
     "        resupply <ship_id> <fuel|rcs|o2|battery|rail|torp|cm|pdc> [amount]",
-    "  OPS:  ping | fire [tgt] | torp [tgt] | chaff | pdc <hold|intercept|strafe|both>",
-    "        targetsub <subsys|auto> | jam <on|off> | salvage [wreck_id]",
+    "  OPS:  ping | probe [tgt] | pulseprobe [id] | fire [tgt] | torp [tgt] | chaff",
+    "        pdc <hold|intercept|strafe|both> | targetsub <subsys|auto> | jam <on|off> | salvage [wreck_id]",
     "  CMD:  condition <green|yellow|red> | dcprio <deck|auto> | iff <dark|merchant|coalition>",
     "        watch <eng|ops> <on|off> [conservative|aggressive|stealth]",
     "  PLAN: plan <natural phrase> (preview intent) | or type natural phrase directly",
@@ -78,7 +78,7 @@ def _format_pu_status(
         f"NAV  SPD {float(tel.get('speed_mps', 0.0)):.1f} m/s ({tel.get('velocity_frame', 'BODY_ORBIT')}) · ALT {float(tel.get('altitude_m', 0.0))/1000.0:.1f} km · ASSIST {actor.assist.mode}/{actor.assist.phase} · TGT {bv.get('selected_target_id') or 'NONE'}",
         f"ENG  FUEL {eng.main_fuel_kg:.0f}/{eng.main_fuel_cap_kg:.0f} kg · RCS {eng.rcs_fuel_kg:.0f} kg · BAT {eng.battery_j/1e6:.1f}/{eng.battery_cap_j/1e6:.0f} MJ · TEMP {eng.temp_k:.0f} K · RAD {'EXT' if eng.radiator_deployed else 'STEALTH'} · HULL {eng.hull_integrity*100.0:.0f}%",
         f"ATMO {comps.get('atmo_status', 'PRESSURIZED')} ({float(comps.get('mean_pressure_kpa', 101.3)):.0f} kPa) · O2 {eng.o2_kg:.1f} kg (LEAK {eng.o2_leak_kg_s*3600.0:.2f} kg/h) · JUICE {cbt.get('juice_doses', 3)}/{cbt.get('juice_doses_cap', 3)} · DC {comps.get('dc_deck') or 'IDLE'} (PRIO {cbt.get('dc_priority_deck') or 'AUTO'})",
-        f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()} · IFF {cbt.get('iff_mode', 'COALITION')}",
+        f"OPS  RAIL {cbt.get('railgun_ammo', 0)}/{cbt.get('railgun_ammo_cap', 0)} · TORP {cbt.get('torpedo_ammo', 0)} · CM {cbt.get('cm_ammo', 0)} · PRB {cbt.get('probe_ammo', 0)}/{cbt.get('probe_ammo_cap', 0)} · PDC {cbt.get('pd_ammo', 0)} ({cbt.get('pdc_mode', 'HOLD')}) · JAM {'ON' if cbt.get('jammer_active') else 'OFF'} · SUB {(cbt.get('target_subsystem') or 'auto').upper()} · IFF {cbt.get('iff_mode', 'COALITION')}",
         f"CMD  WO {wo_s} · SEATS {seats_s}",
     ]
     return lines
@@ -279,6 +279,16 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
     # Ops, Combat, EW & Salvage
     if cmd == "ping":
         return "exec", [{"type": "ops", "action": "sensor_ping", "params": {}}], None
+    if cmd in ("probe", "launchprobe"):
+        pp: dict[str, Any] = {}
+        if args:
+            pp["target_id"] = args[0]
+        return "exec", [{"type": "ops", "action": "launch_probe", "params": pp}], None
+    if cmd in ("pulseprobe", "probepulse"):
+        pp = {}
+        if args:
+            pp["probe_id"] = args[0]
+        return "exec", [{"type": "ops", "action": "pulse_probe", "params": pp}], None
     if cmd in ("fire", "rail", "railgun"):
         p: dict[str, Any] = {}
         if args:

@@ -387,11 +387,17 @@ func _ready() -> void:
 		_notify("CIC PIN: %s" % ("CLEARED" if p_act == "CLEAR" else str(payload.get("label", "MARK"))), 1_400_000)
 	)
 	_cic_holotable.ops_action_requested.connect(func(act: String, params: Dictionary) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_ops_action(act, params)
+			return
 		if _link.online and not _stale:
 			_send("ops", {"action": act, "params": params}, _key_id)
 	)
 	_cic_holotable.tactical_action_requested.connect(_send_tactical)
 	_cic_holotable.seat_claim_requested.connect(func(seat: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.claim_seat(seat)
+			return
 		if _link.online and not _stale:
 			_send("claim", {"seat": seat}, _key_id)
 	)

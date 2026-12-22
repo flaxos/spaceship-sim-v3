@@ -3603,7 +3603,8 @@ class PhysicalTradeEngine:
             miss_ord = max(0, int(sys_o.ordnance_ammo_cap) - int(sys_o.ordnance_ammo))
             miss_cm = max(0, int(sys_o.cm_ammo_cap) - int(sys_o.cm_ammo))
             miss_pd = max(0, int(sys_o.pd_ammo_cap) - int(sys_o.pd_ammo))
-            total_miss = miss_rail + miss_torp + miss_ord + miss_cm + miss_pd
+            miss_probes = max(0, int(getattr(sys_o, "probe_ammo_cap", 0)) - int(getattr(sys_o, "probe_ammo", 0)))
+            total_miss = miss_rail + miss_torp + miss_ord + miss_cm + miss_pd + miss_probes
             if total_miss <= 0:
                 sys_o.pd_capacitor_mj = float(sys_o.pd_capacitor_max_mj)
                 res = {
@@ -3618,9 +3619,10 @@ class PhysicalTradeEngine:
                     "torpedo_ammo": int(sys_o.torpedo_ammo),
                     "cm_ammo": int(sys_o.cm_ammo),
                     "pd_ammo": int(sys_o.pd_ammo),
+                    "probe_ammo": int(getattr(sys_o, "probe_ammo", 0)),
                 }
                 return self._store_command_result(principal_id, cid_k, dig, res)
-            req_kg = max(0.5, miss_rail * 2.5 + miss_torp * 18.0 + miss_ord * 8.0 + miss_cm * 1.0 + miss_pd * 0.4)
+            req_kg = max(0.5, miss_rail * 2.5 + miss_torp * 18.0 + miss_ord * 8.0 + miss_cm * 1.0 + miss_pd * 0.4 + miss_probes * 4.0)
             comm_used = "machine_parts_kg"
             avail_m = self.available_stock_minor(sid, "machine_parts_kg")
             req_m = int(round(req_kg * MINOR_PER_UNIT))
@@ -3667,6 +3669,8 @@ class PhysicalTradeEngine:
             sys_o.ordnance_ammo = int(sys_o.ordnance_ammo_cap)
             sys_o.cm_ammo = int(sys_o.cm_ammo_cap)
             sys_o.pd_ammo = int(sys_o.pd_ammo_cap)
+            if hasattr(sys_o, "probe_ammo_cap"):
+                sys_o.probe_ammo = int(sys_o.probe_ammo_cap)
             sys_o.pd_capacitor_mj = float(sys_o.pd_capacitor_max_mj)
             res = {
                 "ok": True,
@@ -3678,12 +3682,13 @@ class PhysicalTradeEngine:
                 "consumed_units": round(req_m / float(MINOR_PER_UNIT), 3),
                 "rearmed": {
                     "railgun": miss_rail, "torpedo": miss_torp, "ordnance": miss_ord,
-                    "countermeasure": miss_cm, "pdc": miss_pd,
+                    "countermeasure": miss_cm, "pdc": miss_pd, "probes": miss_probes,
                 },
                 "railgun_ammo": int(sys_o.railgun_ammo),
                 "torpedo_ammo": int(sys_o.torpedo_ammo),
                 "cm_ammo": int(sys_o.cm_ammo),
                 "pd_ammo": int(sys_o.pd_ammo),
+                "probe_ammo": int(getattr(sys_o, "probe_ammo", 0)),
                 "cost_minor": cost_minor,
                 "wallet_balance_minor": int(self.wallets[payer_wid]["balance_minor"]),
             }
