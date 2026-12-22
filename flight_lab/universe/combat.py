@@ -86,7 +86,20 @@ UMBILICAL_RESOURCE_SPECS: dict[str, tuple[str, float, str]] = {
     "cm_ammo": ("cm_ammo", 4.0, "flares"),
     "pdc": ("pd_ammo", 200.0, "rds"),
     "pd_ammo": ("pd_ammo", 200.0, "rds"),
+    "probe": ("probe_ammo", 1.0, "probes"),
+    "probes": ("probe_ammo", 1.0, "probes"),
+    "probe_ammo": ("probe_ammo", 1.0, "probes"),
 }
+PU_PROBE_PASSIVE_RANGE_M = 12_000.0
+PU_PROBE_PULSE_RANGE_M = 20_000.0
+PU_PROBE_PULSE_DURATION_S = 12.0
+PU_PROBE_POST_PULSE_TTL_S = 8.0
+PU_PROBE_TTL_S = 300.0
+PU_PROBE_EJECT_SPEED_MPS = 140.0
+PU_PROBE_MASS_KG = 18.0
+PU_PROBE_CAP_COST_MJ = 0.4
+PU_PROBE_PDC_INTERCEPT_RANGE_M = 900.0
+MAX_PU_PROBES_PER_SHIP = 6
 
 
 def _segment_occluded_by_sphere(
@@ -167,9 +180,11 @@ class PersistentCombatEngine:
         self.proj_seq: int = 0
         self.salvo_seq: int = 0
         self.cm_seq: int = 0
+        self.probe_seq: int = 0
         self.projectiles: list[dict[str, Any]] = []
         self.salvos: list[dict[str, Any]] = []
         self.countermeasures: list[dict[str, Any]] = []
+        self.probes: list[dict[str, Any]] = []
         # Ephemeral sensor/combat timestamps keyed by ship_id (persisted cleanly in export_state)
         self.weapons_hot_until_ns: dict[str, int] = {}
         self.sensor_ping_until_ns: dict[str, int] = {}
@@ -206,6 +221,7 @@ class PersistentCombatEngine:
             self.projectiles
             or self.salvos
             or self.countermeasures
+            or self.probes
             or self.jammer_ships
             or self.active_dc_ships
             or self.watch_officer_ships
@@ -251,6 +267,41 @@ class PersistentCombatEngine:
             return False, "friendly_fire_blocked"
         return False, "pvp_disabled_consent_required"
 
+    def is_probe_detected_by(
+        self,
+        observer_id: str,
+        target_id: str,
+    ) -> tuple[bool, str]:
+        """Evaluate friendly active Recon Sensor Probes from each probe's own 3D position (sees around occlusion!)."""
+        if not self.probes or observer_id == target_id:
+            return False, "no_probe"
+        n_obs = self.scheduler.nodes.get(observer_id)
+        n_tgt = self.scheduler.nodes.get(target_id)
+        if n_obs is None or n_tgt is None or n_tgt.fidelity == "DESTROYED":
+            return False, "unknown"
+        obs_rec = self.runtime.registry.get(observer_id)
+        obs_fac = str(getattr(obs_rec, "faction", "") or n_obs.faction or "").lower()
+        body = self.catalogue.bodies.get(n_tgt.primary_body_id)
+        for prb in self.probes:
+            if not prb.get("active", True):
+                continue
+            if str(prb.get("primary_body_id", "")) != n_tgt.primary_body_id:
+                continue
+            owner_s = str(prb.get("owner_ship", ""))
+            prb_fac = str(prb.get("faction", "")).lower()
+            if owner_s != observer_id and not (obs_fac and prb_fac and obs_fac == prb_fac):
+                continue
+            p_pos = tuple(float(c) for c in prb["position_m"])
+            d_p = norm(sub(n_tgt.position_m, p_pos))
+            prb_rng = float(prb.get("range_m", PU_PROBE_PASSIVE_RANGE_M))
+            if d_p > prb_rng:
+                continue
+            if body is not None and _segment_occluded_by_sphere(p_pos, n_tgt.position_m, ZERO, float(body.radius_m) * 1.005):
+                continue
+            pulsing = float(prb.get("pulse_rem_s", 0.0)) > 0.0
+            return True, ("RECON_PROBE_PULSE" if pulsing else "RECON_PROBE")
+        return False, "out_of_probe_range"
+
     def is_sensor_detected_by(
         self,
         observer_id: str,
@@ -266,6 +317,10 @@ class PersistentCombatEngine:
             return False, "unknown"
         if n_tgt.fidelity == "DESTROYED" or n_tgt.primary_body_id != n_obs.primary_body_id:
             return False, "different_body"
+        # Check friendly forward Recon Sensor Probes FIRST (they evaluate LOS from their own 3D position!)
+        p_det, p_src = self.is_probe_detected_by(observer_id, target_id)
+        if p_det:
+            return True, p_src
         dist_m = norm(sub(n_tgt.position_m, n_obs.position_m))
         if dist_m > SENSOR_PING_RANGE_M:
             return False, "out_of_sensor_range"
@@ -1177,7 +1232,264 @@ class PersistentCombatEngine:
             return self.launch_countermeasure(ship_id, principal_id=principal_id, session=session, now_ns=now_ns)
         if act == "set_pdc_mode":
             return self.set_pdc_mode(ship_id, mode=str(params.get("mode", "")), principal_id=principal_id, session=session)
+        if act == "launch_probe":
+            return self.launch_probe(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                dir_world=params.get("dir_world"),
+                point_m=params.get("point_m"),
+                target_id=str(params.get("target_id") or "").strip() or None,
+                now_ns=now_ns,
+                auth=auth,
+            )
+        if act == "pulse_probe":
+            return self.pulse_probe(
+                ship_id,
+                principal_id=principal_id,
+                session=session,
+                probe_id=str(params.get("probe_id") or "").strip() or None,
+                now_ns=now_ns,
+            )
         return {"ok": False, "reason": f"unsupported_ops_action:{act}"}
+
+    def launch_probe(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        dir_world: Any | None = None,
+        point_m: Any | None = None,
+        target_id: str | None = None,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Cold-gas ballistic launch of a stealth Recon Sensor Probe (PU-27, ADR-115).
+
+        Does NOT mark the launching ship weapons_hot (stealth cold-gas ejection), spends finite
+        probe_ammo & 0.4 MJ capacitor, and applies real Newton's 3rd law recoil.
+        """
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        ops_owner = actor.pilot.seats.get("ops")
+        if ops_owner is not None and ops_owner != session:
+            return {"ok": False, "reason": "occupied"}
+        sys_obj = actor.systems
+        if int(getattr(sys_obj, "probe_ammo", 0)) <= 0:
+            return {"ok": False, "reason": "out_of_probes"}
+        if float(sys_obj.pd_capacitor_mj) < PU_PROBE_CAP_COST_MJ:
+            return {"ok": False, "reason": "capacitor_low"}
+        active_mine = sum(1 for p in self.probes if p.get("active", True) and p.get("owner_ship") == ship_id)
+        if active_mine >= MAX_PU_PROBES_PER_SHIP:
+            return {"ok": False, "reason": "max_active_probes_reached"}
+
+        u_dir: tuple[float, float, float] | None = None
+        if isinstance(dir_world, (list, tuple)) and len(dir_world) == 3:
+            try:
+                v = (float(dir_world[0]), float(dir_world[1]), float(dir_world[2]))
+                if all(math.isfinite(c) for c in v) and norm(v) > 1e-6:
+                    u_dir = normalize(v)
+            except (TypeError, ValueError):
+                u_dir = None
+        if u_dir is None and isinstance(point_m, (list, tuple)) and len(point_m) == 3:
+            try:
+                # point_m from 3D CIC is ship-relative meters in server-subtracted PU bridge_view!
+                v = (float(point_m[0]), float(point_m[1]), float(point_m[2]))
+                if all(math.isfinite(c) for c in v) and norm(v) > 1e-3:
+                    u_dir = normalize(v)
+            except (TypeError, ValueError):
+                u_dir = None
+        if u_dir is None and target_id:
+            if target_id in self.scheduler.nodes and (auth is None or self.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, auth)):
+                rel = sub(self.scheduler.nodes[target_id].position_m, node.position_m)
+                if norm(rel) > 1.0:
+                    u_dir = normalize(rel)
+            elif target_id in self.catalogue.stations and self.catalogue.stations[target_id].public_visible:
+                st_sv = self.catalogue.station_state_bci(target_id, int(now_ns))
+                if st_sv.frame_id == node.frame_id:
+                    rel = sub(st_sv.position_m, node.position_m)
+                    if norm(rel) > 1.0:
+                        u_dir = normalize(rel)
+        if u_dir is None:
+            u_dir = normalize(rotate(node.q_wxyz, (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+
+        sys_obj.probe_ammo = max(0, int(sys_obj.probe_ammo) - 1)
+        sys_obj.pd_capacitor_mj = max(0.0, float(sys_obj.pd_capacitor_mj) - PU_PROBE_CAP_COST_MJ)
+        recoil_dv = (PU_PROBE_MASS_KG * PU_PROBE_EJECT_SPEED_MPS) / max(1.0, float(node.engineering.total_mass_kg))
+        node.velocity_mps = add(node.velocity_mps, scale(u_dir, -recoil_dv))
+        actor.motion.velocity = node.velocity_mps
+        if node.fidelity in ("COAST_ANALYTIC", "COAST_NUMERIC"):
+            node.fidelity = "ACTIVE"
+
+        self.probe_seq += 1
+        pid = f"pu_prb_{self.probe_seq}"
+        start_pos = add(node.position_m, scale(u_dir, max(24.0, float(node.collision_radius_m) + 6.0)))
+        start_vel = add(node.velocity_mps, scale(u_dir, PU_PROBE_EJECT_SPEED_MPS))
+        rec_s = self.runtime.registry.get(ship_id)
+        prb = {
+            "id": pid,
+            "label": f"PRB-{self.probe_seq}",
+            "owner_ship": str(ship_id),
+            "faction": str(getattr(rec_s, "faction", "") or node.faction or ""),
+            "primary_body_id": node.primary_body_id,
+            "position_m": [float(c) for c in start_pos],
+            "velocity_mps": [float(c) for c in start_vel],
+            "dir_world": [round(float(c), 5) for c in u_dir],
+            "ttl_s": PU_PROBE_TTL_S,
+            "max_ttl_s": PU_PROBE_TTL_S,
+            "pulse_rem_s": 0.0,
+            "pulse_used": False,
+            "range_m": PU_PROBE_PASSIVE_RANGE_M,
+            "active": True,
+        }
+        self.probes.append(prb)
+        self._emit_fx(ship_id, "probe_launched", now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_probe_launched",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"probe_id": pid, "probe_ammo_left": int(sys_obj.probe_ammo), "session": session},
+        )
+        return {
+            "ok": True,
+            "reason": "probe_launched",
+            "probe_id": pid,
+            "probe_ammo": int(sys_obj.probe_ammo),
+            "recoil_dv_mps": round(recoil_dv, 5),
+            "event_seq": ev["event_seq"],
+        }
+
+    def pulse_probe(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        probe_id: str | None = None,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Trigger one-shot 20 km active pulse on an active friendly Recon Probe without lighting up own ship."""
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"ok": False, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"ok": False, "reason": "ship_destroyed"}
+        actor: ShipActor = rec.actor
+        ops_owner = actor.pilot.seats.get("ops")
+        if ops_owner is not None and ops_owner != session:
+            return {"ok": False, "reason": "occupied"}
+
+        target_prb: dict[str, Any] | None = None
+        if probe_id:
+            for p in self.probes:
+                if p.get("active", True) and p.get("owner_ship") == ship_id and str(p.get("id")) == probe_id:
+                    target_prb = p
+                    break
+            if target_prb is None:
+                return {"ok": False, "reason": "unknown_probe"}
+            if bool(target_prb.get("pulse_used", False)):
+                return {"ok": False, "reason": "probe_pulse_used"}
+        else:
+            for p in reversed(self.probes):
+                if p.get("active", True) and p.get("owner_ship") == ship_id and not bool(p.get("pulse_used", False)):
+                    target_prb = p
+                    break
+            if target_prb is None:
+                has_any = any(p.get("active", True) and p.get("owner_ship") == ship_id for p in self.probes)
+                return {"ok": False, "reason": "probe_pulse_used" if has_any else "no_active_probe"}
+
+        target_prb["pulse_used"] = True
+        target_prb["pulse_rem_s"] = PU_PROBE_PULSE_DURATION_S
+        target_prb["range_m"] = PU_PROBE_PULSE_RANGE_M
+        self._emit_fx(ship_id, "probe_pulsed", now_ns)
+        ev = self.runtime._record_event(
+            kind="pu_probe_pulsed",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"probe_id": target_prb["id"], "range_m": PU_PROBE_PULSE_RANGE_M, "session": session},
+        )
+        return {
+            "ok": True,
+            "reason": "probe_pulsed",
+            "probe_id": target_prb["id"],
+            "range_m": PU_PROBE_PULSE_RANGE_M,
+            "event_seq": ev["event_seq"],
+        }
+
+    def _step_probes(self, dt_s: float, now_ns: int) -> None:
+        """Advance active Recon Probes under multi-body gravity & resolve hostile PDC intercepts."""
+        if not self.probes:
+            return
+        for prb in self.probes:
+            if not prb.get("active", True):
+                continue
+            prb["ttl_s"] = float(prb.get("ttl_s", 0.0)) - dt_s
+            if float(prb.get("pulse_rem_s", 0.0)) > 0.0:
+                prb["pulse_rem_s"] = max(0.0, float(prb["pulse_rem_s"]) - dt_s)
+                if prb["pulse_rem_s"] <= 0.0:
+                    prb["range_m"] = PU_PROBE_PASSIVE_RANGE_M
+                    prb["ttl_s"] = min(float(prb["ttl_s"]), PU_PROBE_POST_PULSE_TTL_S)
+            if prb["ttl_s"] <= 0.0:
+                prb["active"] = False
+                continue
+
+            p0 = tuple(float(c) for c in prb["position_m"])
+            vel = tuple(float(c) for c in prb["velocity_mps"])
+            body_id = str(prb.get("primary_body_id", "ceres"))
+            acc = multi_body_accel_bci(p0, body_id, int(now_ns), self.catalogue)
+            vel1 = add(vel, scale(acc, dt_s))
+            p1 = add(p0, scale(vel1, dt_s))
+            body = self.catalogue.bodies.get(body_id)
+            if body is not None and _segment_occluded_by_sphere(p0, p1, ZERO, float(body.radius_m)):
+                prb["active"] = False
+                continue
+            prb["position_m"] = [float(c) for c in p1]
+            prb["velocity_mps"] = [float(c) for c in vel1]
+
+            # Hostile PDC batteries intercept enemy probes inside 900 m spending real finite PDC ammo!
+            owner_s = str(prb.get("owner_ship", ""))
+            for sid_h, node_h in self.scheduler.nodes.items():
+                if sid_h == owner_s or node_h.fidelity in ("DESTROYED", "DOCKED") or node_h.primary_body_id != body_id:
+                    continue
+                if not self.is_hostile_pair(owner_s, sid_h):
+                    continue
+                d_h = norm(sub(p1, node_h.position_m))
+                if d_h > PU_PROBE_PDC_INTERCEPT_RANGE_M:
+                    continue
+                rec_h = self.runtime.registry.get(sid_h)
+                if rec_h is None or not isinstance(rec_h.actor, ShipActor):
+                    continue
+                a_h: ShipActor = rec_h.actor
+                pdc_m = str(getattr(a_h.pdc, "mode", "HOLD")).upper()
+                if pdc_m not in ("INTERCEPT", "BOTH") and not bool(getattr(rec_h, "is_npc", False)):
+                    continue
+                if int(a_h.systems.pd_ammo) >= 2 and float(a_h.systems.pd_capacitor_mj) >= 1.2:
+                    a_h.systems.pd_ammo = max(0, int(a_h.systems.pd_ammo) - 2)
+                    a_h.systems.pd_capacitor_mj = max(0.0, float(a_h.systems.pd_capacitor_mj) - 1.2)
+                    prb["active"] = False
+                    self.tracer_seq += 1
+                    self.recent_tracers.append({
+                        "id": f"pu_trc_{self.tracer_seq}",
+                        "primary_body_id": body_id,
+                        "owner_ship": sid_h,
+                        "start_m": [float(c) for c in node_h.position_m],
+                        "end_m": [float(c) for c in p1],
+                        "expires_ns": int(now_ns) + int(0.30 * NS_PER_SECOND),
+                    })
+                    self._emit_fx(owner_s, "probe_intercepted", now_ns)
+                    self.runtime._record_event(
+                        kind="pu_probe_intercepted",
+                        priority=20,
+                        entity_id=owner_s,
+                        payload={"probe_id": prb["id"], "interceptor_ship": sid_h, "range_m": round(d_h, 1)},
+                    )
+                    break
+        self.probes = [p for p in self.probes if p.get("active", True)]
 
     def transfer_ship_supply(
         self,
@@ -1314,6 +1626,7 @@ class PersistentCombatEngine:
                 "torpedo_ammo": "torpedo_ammo_cap",
                 "cm_ammo": "cm_ammo_cap",
                 "pd_ammo": "pd_ammo_cap",
+                "probe_ammo": "probe_ammo_cap",
             }
             cap_k = cap_map[canon_res]
             d_avail_i = max(0, int(getattr(d_actor.systems, canon_res, 0)))
@@ -2182,6 +2495,8 @@ class PersistentCombatEngine:
             self._step_engineering_dc(dt_s, now_ns)
         if self.watch_officer_ships:
             self._step_watch_officers(now_ns)
+        if self.probes:
+            self._step_probes(dt_s, now_ns)
         self._step_pdcs(dt_s, now_ns)
 
         # 1. Step Countermeasures
@@ -2342,6 +2657,7 @@ class PersistentCombatEngine:
                 or int(getattr(a.systems, "torpedo_ammo", 0)) != int(getattr(a.systems, "torpedo_ammo_cap", 0))
                 or int(getattr(a.systems, "cm_ammo", 0)) != int(getattr(a.systems, "cm_ammo_cap", 0))
                 or int(getattr(a.systems, "pd_ammo", 0)) != int(getattr(a.systems, "pd_ammo_cap", 0))
+                or int(getattr(a.systems, "probe_ammo", 0)) != int(getattr(a.systems, "probe_ammo_cap", 0))
             )
             if non_def_sub or non_def_comp or non_def_j or non_def_tgt or non_def_hud or non_def_cmd or non_def_ammo or rec.entity_id in self.jammer_ships:
                 ship_dc_state[rec.entity_id] = {
@@ -2359,15 +2675,18 @@ class PersistentCombatEngine:
                         "torpedo_ammo": int(getattr(a.systems, "torpedo_ammo", 0)),
                         "cm_ammo": int(getattr(a.systems, "cm_ammo", 0)),
                         "pd_ammo": int(getattr(a.systems, "pd_ammo", 0)),
+                        "probe_ammo": int(getattr(a.systems, "probe_ammo", 0)),
                     },
                 }
         return {
             "proj_seq": int(self.proj_seq),
             "salvo_seq": int(self.salvo_seq),
             "cm_seq": int(self.cm_seq),
+            "probe_seq": int(self.probe_seq),
             "projectiles": deepcopy(self.projectiles),
             "salvos": deepcopy(self.salvos),
             "countermeasures": deepcopy(self.countermeasures),
+            "probes": deepcopy(self.probes),
             "weapons_hot_until_ns": {str(k): int(v) for k, v in self.weapons_hot_until_ns.items()},
             "sensor_ping_until_ns": {str(k): int(v) for k, v in self.sensor_ping_until_ns.items()},
             "sensor_ping_cooldown_until_ns": {str(k): int(v) for k, v in self.sensor_ping_cooldown_until_ns.items()},
@@ -2388,9 +2707,11 @@ class PersistentCombatEngine:
         self.proj_seq = int(saved.get("proj_seq", 0))
         self.salvo_seq = int(saved.get("salvo_seq", 0))
         self.cm_seq = int(saved.get("cm_seq", 0))
+        self.probe_seq = int(saved.get("probe_seq", 0))
         self.projectiles = [dict(p) for p in saved.get("projectiles", ()) if isinstance(p, dict) and p.get("active", True)]
         self.salvos = [dict(s) for s in saved.get("salvos", ()) if isinstance(s, dict) and s.get("active", True)]
         self.countermeasures = [dict(c) for c in saved.get("countermeasures", ()) if isinstance(c, dict) and c.get("active", True)]
+        self.probes = [dict(pr) for pr in saved.get("probes", ()) if isinstance(pr, dict) and pr.get("active", True)]
         self.weapons_hot_until_ns = {str(k): int(v) for k, v in (saved.get("weapons_hot_until_ns") or {}).items()}
         self.sensor_ping_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_until_ns") or {}).items()}
         self.sensor_ping_cooldown_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_cooldown_until_ns") or {}).items()}
@@ -2426,7 +2747,7 @@ class PersistentCombatEngine:
                 a.iff_mode = iff_m if iff_m in VALID_IFF_MODES else "COALITION"
                 ammo_d = sd.get("ammo")
                 if isinstance(ammo_d, dict):
-                    for ak in ("railgun_ammo", "torpedo_ammo", "cm_ammo", "pd_ammo"):
+                    for ak in ("railgun_ammo", "torpedo_ammo", "cm_ammo", "pd_ammo", "probe_ammo"):
                         if ak in ammo_d:
                             cap_ak = int(getattr(a.systems, f"{ak}_cap", int(ammo_d[ak])))
                             setattr(a.systems, ak, max(0, min(cap_ak, int(ammo_d[ak]))))

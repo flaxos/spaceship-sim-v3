@@ -281,7 +281,7 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 bv["nearby_ships_truncated"] = int(bv.get("nearby_ships_truncated", 0)) + len(bv["nearby_ships"])
                 bv["nearby_ships"] = []
                 bv["wire_truncated"] = True
-            for ck in ("nearby_wrecks", "projectiles", "salvos", "countermeasures", "pdc_tracers", "combat_fx_events", "chat"):
+            for ck in ("nearby_wrecks", "projectiles", "salvos", "countermeasures", "probes", "pdc_tracers", "combat_fx_events", "chat"):
                 if isinstance(bv.get(ck), list) and bv[ck]:
                     bv[ck] = []
                     bv["wire_truncated"] = True

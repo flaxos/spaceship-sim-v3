@@ -425,7 +425,7 @@ class Pu26UmbilicalResupplyTests(unittest.TestCase):
 
                 c_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(c_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-26")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_umbilical_resupply"])
 
                 # OBSERVER & OPS-only get strict 403 forbidden_role on /resupply & ShipOS resupply

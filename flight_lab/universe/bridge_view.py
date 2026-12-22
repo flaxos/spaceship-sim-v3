@@ -430,6 +430,7 @@ def build_bridge_view(
                     occluded_by = f"station:{st_occ_id}"
                     break
         is_hostile = bool(combat is not None and combat.is_hostile_pair(ship_id, other_sid))
+        probe_relayed = det_src in ("RECON_PROBE", "RECON_PROBE_PULSE")
         entry: dict[str, Any] = {
             "ship_id": other_sid,
             "hull_id": hull_id,
@@ -439,8 +440,8 @@ def build_bridge_view(
             "rel_velocity_mps": _r3(rel_v, 3),
             "forward_world": _r3(o_fwd, 4),
             "up_world": _r3(o_up, 4),
-            "occluded": bool(occluded_by is not None),
-            "visibility": "OCCLUDED" if occluded_by is not None else ("SENSOR_DETECTED" if det_src is not None else "CLEAR"),
+            "occluded": bool(occluded_by is not None and not probe_relayed),
+            "visibility": "SENSOR_DETECTED" if probe_relayed else ("OCCLUDED" if occluded_by is not None else ("SENSOR_DETECTED" if det_src is not None else "CLEAR")),
         }
         if is_hostile:
             entry["hostile"] = True
@@ -688,6 +689,7 @@ def build_bridge_view(
     proj_out: list[dict[str, Any]] = []
     salvo_out: list[dict[str, Any]] = []
     cm_out: list[dict[str, Any]] = []
+    probe_out: list[dict[str, Any]] = []
     tracer_out: list[dict[str, Any]] = []
     fx_out: list[dict[str, Any]] = []
     if combat is not None:
@@ -765,6 +767,32 @@ def build_bridge_view(
                 fx_out.append({"reason": str(fx["reason"]), "tick": int(fx.get("tick", 0))})
         if len(fx_out) > 6:
             fx_out = fx_out[-6:]
+        obs_fac_b = str(getattr(rec, "faction", "") or node.faction or "").lower()
+        for prb in getattr(combat, "probes", ()):
+            if not prb.get("active", True) or str(prb.get("primary_body_id", "")) != own_body:
+                continue
+            p_own = str(prb.get("owner_ship", ""))
+            p_fac = str(prb.get("faction", "")).lower()
+            if p_own != ship_id and not (obs_fac_b and p_fac and obs_fac_b == p_fac):
+                continue
+            pp = tuple(float(c) for c in prb["position_m"])
+            pv = tuple(float(c) for c in prb["velocity_mps"])
+            max_t = max(1.0, float(prb.get("max_ttl_s", 300.0)))
+            ttl_s = max(0.0, float(prb.get("ttl_s", 0.0)))
+            probe_out.append({
+                "id": str(prb["id"]),
+                "label": str(prb.get("label", prb["id"])),
+                "owner_ship": p_own,
+                "rel_position_m": _r3(sub(pp, ship_pos), 2),
+                "rel_velocity_mps": _r3(sub(pv, ship_vel), 2),
+                "range_m": round(float(prb.get("range_m", 12_000.0)), 1),
+                "pulsing": float(prb.get("pulse_rem_s", 0.0)) > 0.0,
+                "pulse_used": bool(prb.get("pulse_used", False)),
+                "battery_pct": int(round(clamp(ttl_s / max_t, 0.0, 1.0) * 100.0)),
+                "ttl_s": round(ttl_s, 1),
+            })
+            if len(probe_out) >= 6:
+                break
 
     combat_summary: dict[str, Any] | None = None
     if actor is not None and hasattr(actor, "systems"):
@@ -801,6 +829,8 @@ def build_bridge_view(
             "ordnance_ammo": int(getattr(sys_o, "ordnance_ammo", 0)),
             "cm_ammo": int(getattr(sys_o, "cm_ammo", 0)),
             "pd_ammo": int(getattr(sys_o, "pd_ammo", 0)),
+            "probe_ammo": int(getattr(sys_o, "probe_ammo", 0)),
+            "probe_ammo_cap": int(getattr(sys_o, "probe_ammo_cap", 0)),
             "pd_capacitor_mj": round(float(getattr(sys_o, "pd_capacitor_mj", 0.0)), 2),
             "pd_capacitor_max_mj": round(float(getattr(sys_o, "pd_capacitor_max_mj", 12.0)), 2),
             "pdc_mode": str(getattr(pdc_o, "mode", "HOLD")) if pdc_o is not None else "HOLD",
@@ -910,6 +940,8 @@ def build_bridge_view(
         out_bv["salvos"] = salvo_out
     if cm_out:
         out_bv["countermeasures"] = cm_out
+    if probe_out:
+        out_bv["probes"] = probe_out
     if tracer_out:
         out_bv["pdc_tracers"] = tracer_out
     if fx_out:

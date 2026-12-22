@@ -2603,15 +2603,31 @@ function renderBridgeControls() {
     pdcSel.value = pdcMode;
   }
   const cbtEl = $("puCombatReadout");
+  const probesArr = Array.isArray(bv.probes) ? bv.probes : [];
   if (cbtEl) {
     const railTxt = `RAIL ${Number(cbt.railgun_ammo ?? 0)}/${Number(cbt.railgun_ammo_cap ?? 0)}`;
     const torpTxt = `TORP ${Number(cbt.torpedo_ammo ?? 0)}/${Number(cbt.torpedo_ammo_cap ?? 0)}`;
     const cmTxt = `CM ${Number(cbt.cm_ammo ?? 0)}`;
+    const prbTxt = `PRB ${Number(cbt.probe_ammo ?? 0)}/${Number(cbt.probe_ammo_cap ?? 0)}${probesArr.length ? ` (${probesArr.length} LIVE)` : ""}`;
     const pdTxt = `PDC ${Number(cbt.pd_ammo ?? 0)} · CAP ${Number(cbt.pd_capacitor_mj ?? 0).toFixed(1)}/${Number(cbt.pd_capacitor_max_mj ?? 12).toFixed(0)}MJ`;
     const pingTxt = cbt.ping_active ? ` · PING ${Number(cbt.ping_remaining_s ?? 0).toFixed(0)}s` : "";
     const wkTxt = wrecks.length ? ` · WRECKS ${wrecks.length}${salvReadyCount ? ` (${salvReadyCount} READY)` : ""}` : "";
     const boreTxt = cbt.boresight_err_deg != null ? ` · BORE ${Number(cbt.boresight_err_deg).toFixed(1)}deg` : "";
-    cbtEl.textContent = `${railTxt} · ${torpTxt} · ${cmTxt} · ${pdTxt}${boreTxt}${pingTxt}${wkTxt}`;
+    cbtEl.textContent = `${railTxt} · ${torpTxt} · ${cmTxt} · ${prbTxt} · ${pdTxt}${boreTxt}${pingTxt}${wkTxt}`;
+  }
+  const lpBtn = $("puLaunchProbeBtn");
+  if (lpBtn) {
+    const pa = Number(cbt.probe_ammo ?? 0);
+    const pc = Number(cbt.probe_ammo_cap ?? 0);
+    lpBtn.textContent = `PROBE (${pa}/${pc})`;
+    lpBtn.disabled = pa <= 0;
+  }
+  const ppBtn = $("puPulseProbeBtn");
+  if (ppBtn) {
+    const canPulse = probesArr.some((p) => !p.pulse_used);
+    const pulsing = probesArr.some((p) => Boolean(p.pulsing));
+    ppBtn.disabled = !canPulse;
+    ppBtn.textContent = pulsing ? "PROBE PULSING" : "PULSE PROBE";
   }
   const salvBtn = $("puSalvageWreckBtn");
   if (salvBtn) {
@@ -4290,6 +4306,16 @@ for (const [seatKey, btnId, docId, lbl] of [
   }
 }
 
+if ($("puLaunchProbeBtn")) {
+  $("puLaunchProbeBtn").addEventListener("click", async () => {
+    await runPuSeatAction("ops", "launch_probe", {}, "LAUNCH RECON PROBE");
+  });
+}
+if ($("puPulseProbeBtn")) {
+  $("puPulseProbeBtn").addEventListener("click", async () => {
+    await runPuSeatAction("ops", "pulse_probe", {}, "PULSE RECON PROBE");
+  });
+}
 if ($("puResupplyForm")) {
   $("puResupplyForm").addEventListener("submit", async (e) => {
     e.preventDefault();

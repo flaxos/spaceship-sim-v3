@@ -1166,6 +1166,25 @@ func build_flight_snapshot() -> Dictionary:
 				var crp: Variant = (cm_i as Dictionary).get("rel_position_m")
 				if crp is Array and (crp as Array).size() == 3:
 					pu_cms.push_back(crp)
+	var pu_probes: Array = []
+	if bv.get("probes") is Array:
+		for pr_i in (bv.get("probes") as Array):
+			if pr_i is Dictionary:
+				var prd: Dictionary = pr_i
+				var prp: Variant = prd.get("rel_position_m")
+				if prp is Array and (prp as Array).size() == 3:
+					pu_probes.push_back({
+						"id": str(prd.get("id", "prb")),
+						"label": str(prd.get("label", "PRB")),
+						"owner_ship": str(prd.get("owner_ship", ship_id)),
+						"position_m": prp,
+						"velocity_mps": prd.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+						"range_m": float(prd.get("range_m", 12000.0)),
+						"pulsing": bool(prd.get("pulsing", false)),
+						"pulse_used": bool(prd.get("pulse_used", false)),
+						"battery_pct": int(prd.get("battery_pct", 100)),
+						"ttl_s": float(prd.get("ttl_s", 0.0)),
+					})
 	var pu_fx: Array = bv.get("combat_fx_events", []) if bv.get("combat_fx_events") is Array else []
 
 	var owners: Dictionary = latest_raw_state.get("seat_owners", {}) if latest_raw_state.get("seat_owners") is Dictionary else {}
@@ -1292,6 +1311,9 @@ func build_flight_snapshot() -> Dictionary:
 		"ordnance_ammo": int(cbt.get("ordnance_ammo", 0)),
 		"cm_ammo": int(cbt.get("cm_ammo", 0)),
 		"pd_ammo": int(cbt.get("pd_ammo", 0)),
+		"probe_ammo": int(cbt.get("probe_ammo", 0)),
+		"probe_ammo_cap": int(cbt.get("probe_ammo_cap", 0)),
+		"probes": pu_probes,
 		"pd_capacitor_mj": float(cbt.get("pd_capacitor_mj", 0.0)),
 		"pd_capacitor_max_mj": float(cbt.get("pd_capacitor_max_mj", 12.0)),
 		"pdc_mode": str(cbt.get("pdc_mode", "HOLD")),
