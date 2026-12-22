@@ -225,12 +225,24 @@ func _ready() -> void:
 	_command = CommandPanel.new()
 	_command.position = Vector2(568, 102)
 	_command.seat_toggle_requested.connect(func(seat: String, claim: bool) -> void:
+		if _in_persistent_mode():
+			if claim:
+				_pu_client.claim_seat(seat)
+			else:
+				_pu_client.release_seat(seat)
+			return
 		_send("claim" if claim else "release", {"seat": seat})
 	)
 	_command.command_requested.connect(func(act: String, p: Dictionary) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_command_action(act, p)
+			return
 		_send("command", {"action": act, "params": p}, _key_id)
 	)
 	_command.watch_officer_requested.connect(func(st: String, en: bool, doc: String) -> void:
+		if _in_persistent_mode():
+			_pu_client.send_watch_officer(st, en, doc)
+			return
 		_send("watch_officer", {"seat": st, "enabled": en, "doctrine": doc}, _key_id)
 	)
 	_command.c2_order_requested.connect(func(payload: Dictionary) -> void:
@@ -1175,7 +1187,7 @@ func _input(event: InputEvent) -> void:
 			_toggle_station_panel("ops")
 			get_viewport().set_input_as_handled()
 			return
-		if raw_code == KEY_F12 and _link.version >= 2 and _command != null:
+		if raw_code == KEY_F12 and (_in_persistent_mode() or _link.version >= 2) and _command != null:
 			_toggle_station_panel("command")
 			get_viewport().set_input_as_handled()
 			return
@@ -2279,7 +2291,7 @@ func _sync_cic_panels(lesson: Dictionary = {}) -> void:
 	var opt_st: String = str(_buffer.latest.get("optics_status", "NOMINAL")).to_upper()
 	var dock_changed: bool = false
 	if in_pu:
-		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "shipos", "hotas", "cam", "mission", "hud"]
+		var pu_keep := ["menu", "cic", "holo", "pip", "eng", "ops", "cmd", "shipos", "hotas", "cam", "mission", "hud"]
 		for tag_k in _dock_btns.keys():
 			var db: Button = _dock_btns[tag_k]
 			var want_vis: bool = str(tag_k) in pu_keep
@@ -2415,7 +2427,7 @@ func _handle_dock_action(tag: String) -> void:
 			if (_in_persistent_mode() or _link.version >= 2) and _ops != null:
 				_toggle_station_panel("ops")
 		"cmd":
-			if _link.version >= 2 and _command != null:
+			if (_in_persistent_mode() or _link.version >= 2) and _command != null:
 				_toggle_station_panel("command")
 		"tac":
 			_toggle_station_panel("tactical")
@@ -2816,6 +2828,10 @@ func _on_pu_command_ack(cmd_type: String, res: Dictionary) -> void:
 				_notify("PU ENG: %s" % rsn, 1_800_000)
 			"ops":
 				_notify("PU OPS: %s" % rsn, 1_800_000)
+			"command":
+				_notify("PU CMD: %s" % rsn, 1_800_000)
+			"watch_officer":
+				_notify("PU WATCH: %s" % rsn, 1_800_000)
 			"shipos":
 				if _shipos != null:
 					var lines_v: Variant = res.get("lines", [])

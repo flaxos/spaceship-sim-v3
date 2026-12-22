@@ -665,7 +665,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-24",
+            "server_build": "pu-25",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -683,6 +683,8 @@ class PersistentApiGateway:
             "pu_ops_ew": True,
             "pu_shipos": True,
             "pu_crew_chat": True,
+            "pu_command_seat": True,
+            "pu_watch_officers": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1167,11 +1169,13 @@ class PersistentApiGateway:
                     out_c = {"status": "accepted" if r_c.get("ok") else "denied", **r_c}
                     await self._send_json(writer, 200 if r_c.get("ok") else 400, out_c)
                     return
-                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
+                if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer"):
                     if kind == "engineering":
                         seat = "engineering"
                     elif kind == "ops":
                         seat = "ops"
+                    elif kind in ("command", "watch_officer"):
+                        seat = "command"
                     elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
                         seat = "helm"
                     else:
@@ -1277,7 +1281,7 @@ class PersistentApiGateway:
                 await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
                 return
 
-            if method == "POST" and sub in (["engineering"], ["ops"]):
+            if method == "POST" and sub in (["engineering"], ["ops"], ["command"]):
                 seat_req = sub[0]
                 if not self.auth.can_claim_seat(principal.account_id, ship_id, seat_req):
                     await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat_req})
@@ -2130,11 +2134,13 @@ class PersistentApiGateway:
                         }))
                         await writer.drain()
                         continue
-                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops"):
+                    if kind in ("claim", "release", "arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "engineering", "ops", "command", "watch_officer"):
                         if kind == "engineering":
                             seat = "engineering"
                         elif kind == "ops":
                             seat = "ops"
+                        elif kind in ("command", "watch_officer"):
+                            seat = "command"
                         elif kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist"):
                             seat = "helm"
                         else:

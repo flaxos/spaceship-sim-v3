@@ -95,6 +95,7 @@ class UniverseRuntime:
         self.on_urgent_cut: Callable[[str, str, str], None] | None = None
         self.on_undock: Callable[[str, str, str], dict[str, Any]] | None = None
         self.on_dock: Callable[[str, str | None, str | None, str, str], dict[str, Any]] | None = None
+        self.on_seat_claimed: Callable[[str, str, str], None] | None = None
         self.on_seat_released: Callable[[str, str, str], None] | None = None
         self.on_assist_engaged: Callable[[str, str, str | None, str | None, str, str], dict[str, Any]] | None = None
         self.on_select_target: Callable[[str, str | None, str | None, str], dict[str, Any]] | None = None
@@ -102,6 +103,8 @@ class UniverseRuntime:
         self.on_salvage_wreck: Callable[[str, str | None, str, str], dict[str, Any]] | None = None
         self.on_engineering_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_ops_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_command_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_watch_officer: Callable[[str, str, bool, str | None, str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -441,6 +444,8 @@ class UniverseRuntime:
                 self._manual_watchdogs[rec.entity_id] = {
                     "session": session, "last_mono_ns": now_m, "last_tick": tick,
                 }
+            if self.on_seat_claimed is not None:
+                self.on_seat_claimed(rec.entity_id, seat, str(principal_id))
             rec.revision += 1
             self.revision += 1
             ev = self._record_event(kind="seat_claimed", priority=20, entity_id=rec.entity_id, principal_id=principal_id, payload={"seat": seat, "session": session})
@@ -776,6 +781,37 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": str(res.get("reason", f"ops_{action_name}_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "command":
+            if self.on_command_action is None:
+                return {"status": "denied", "reason": "command_unavailable"}
+            action_name = str(command.get("action", "")).strip().lower()
+            params = command.get("params") if isinstance(command.get("params"), dict) else {}
+            res = self.on_command_action(rec.entity_id, action_name, params, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "command_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", f"command_{action_name}_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "watch_officer":
+            if self.on_watch_officer is None:
+                return {"status": "denied", "reason": "watch_officer_unavailable"}
+            seat_w = str(command.get("seat", "")).strip().lower()
+            en_w = bool(command.get("enabled", False))
+            doc_w = command.get("doctrine")
+            res = self.on_watch_officer(rec.entity_id, seat_w, en_w, str(doc_w) if doc_w is not None else None, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "watch_officer_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", "watch_officer_updated")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

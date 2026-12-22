@@ -603,6 +603,57 @@
                 <button id="puBountyAcceptBtn" class="btn green" type="button" aria-label="Accept selected pirate bounty contract">ACCEPT BOUNTY</button>
                 <button id="puBountyCancelBtn" class="btn danger" type="button" aria-label="Cancel active pirate bounty contract">CANCEL BOUNTY</button>
               </div>
+              <details id="puCommandDetails" class="expanse-details" style="margin-top:8px;">
+                <summary>Command Seat, Battle Stations &amp; AI Watch-Officers [F12]</summary>
+                <div class="details-body">
+                  <div id="puCommandReadout" class="mono" style="font-size:11px;color:#62f5a8;margin-bottom:6px;">COND GREEN · DC AUTO · IFF COALITION · AI WATCH: 0 ACTIVE</div>
+                  <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
+                    <button id="puClaimCmdBtn" class="btn teal" type="button" aria-pressed="false">CLAIM CMD</button>
+                    <button id="puCondGreenBtn" class="btn green" type="button" data-cmd-cond="GREEN" aria-pressed="true">COND GREEN</button>
+                    <button id="puCondYellowBtn" class="btn amber" type="button" data-cmd-cond="YELLOW" aria-pressed="false">COND YELLOW</button>
+                    <button id="puCondRedBtn" class="btn danger" type="button" data-cmd-cond="RED" aria-pressed="false">COND RED</button>
+                  </div>
+                  <div class="pu-input-row" style="flex-wrap:wrap;margin-bottom:6px;">
+                    <label for="puDcPrioritySelect" style="font-size:11px;color:#8de4dd;">DC PRIO:</label>
+                    <select id="puDcPrioritySelect" class="pu-input mono" style="min-width:110px;">
+                      <option value="auto">AUTO</option>
+                      <option value="bridge">BRIDGE</option>
+                      <option value="ops_deck">OPS DECK</option>
+                      <option value="engineering">ENGINEERING</option>
+                      <option value="drive_bay">DRIVE BAY</option>
+                      <option value="magazine">MAGAZINE</option>
+                      <option value="cargo_bay">CARGO BAY</option>
+                    </select>
+                    <label for="puIffSelect" style="font-size:11px;color:#8de4dd;">IFF:</label>
+                    <select id="puIffSelect" class="pu-input mono" style="min-width:110px;">
+                      <option value="COALITION">COALITION</option>
+                      <option value="MERCHANT">MERCHANT</option>
+                      <option value="DARK">DARK</option>
+                      <option value="CUSTOM">CUSTOM</option>
+                    </select>
+                  </div>
+                  <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+                    <button id="puWoEngBtn" class="btn teal" type="button" aria-pressed="false">ENG AI: OFF</button>
+                    <label for="puWoEngDocSelect" class="visually-hidden">Engineering Watch-Officer doctrine</label>
+                    <select id="puWoEngDocSelect" class="pu-input mono" style="min-width:124px;">
+                      <option value="CONSERVATIVE">CONSERVATIVE</option>
+                      <option value="AGGRESSIVE">AGGRESSIVE</option>
+                      <option value="STEALTH">STEALTH</option>
+                    </select>
+                    <span id="puWoEngStatus" class="mono" style="font-size:11px;color:#9ab6d1;">OPEN</span>
+                  </div>
+                  <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                    <button id="puWoOpsBtn" class="btn teal" type="button" aria-pressed="false">OPS AI: OFF</button>
+                    <label for="puWoOpsDocSelect" class="visually-hidden">Ops Watch-Officer doctrine</label>
+                    <select id="puWoOpsDocSelect" class="pu-input mono" style="min-width:124px;">
+                      <option value="CONSERVATIVE">CONSERVATIVE</option>
+                      <option value="AGGRESSIVE">AGGRESSIVE</option>
+                      <option value="STEALTH">STEALTH</option>
+                    </select>
+                    <span id="puWoOpsStatus" class="mono" style="font-size:11px;color:#9ab6d1;">OPEN</span>
+                  </div>
+                </div>
+              </details>
               <details id="puEngDcDetails" class="expanse-details" style="margin-top:8px;">
                 <summary>Engineering, 6-Deck Damage Control, Stealth &amp; EW Ops</summary>
                 <div class="details-body">

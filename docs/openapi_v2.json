@@ -556,6 +556,11 @@
       "post": {
         "summary": "Post a ship-private synced crew chat message streamed across Godot ShipOS and Web /universe clients (403 forbidden_role for OBSERVER; zero cross-ship leak)"
       }
+    },
+    "/api/v2/ships/{ship_id}/command": {
+      "post": {
+        "summary": "Execute authoritative PU Command Seat actions (battle_stations GREEN/YELLOW/RED, dc_priority deck, set_iff, and drop-in AI watch_officer toggles/doctrines for engineering & ops with immediate human seat yield; enforces command seat RBAC & 403 forbidden_role)"
+      }
     }
   }
 }

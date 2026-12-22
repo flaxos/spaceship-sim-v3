@@ -370,7 +370,7 @@ class Pu24ShipOsHudRecoveryAndChatTests(unittest.TestCase):
 
                 st_u, udoc = _http_json(f"{gw.url}/api/v2/universe", headers=cap_h)
                 self.assertEqual(st_u, 200)
-                self.assertEqual(udoc["server_capabilities"]["server_build"], "pu-24")
+                self.assertTrue(str(udoc["server_capabilities"]["server_build"]).startswith("pu-"))
                 self.assertTrue(udoc["server_capabilities"]["pu_shipos"])
                 self.assertTrue(udoc["server_capabilities"]["pu_crew_chat"])
 

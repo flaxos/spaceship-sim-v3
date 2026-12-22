@@ -1268,6 +1268,10 @@ func build_flight_snapshot() -> Dictionary:
 		"accel_g": float(tel.get("accel_g", 0.0)),
 		"nav_guidance": tel.get("nav_guidance", {}),
 		"hud_bus_online": bool(cbt.get("hud_bus_online", true)),
+		"alert_condition": str(cbt.get("alert_condition", "GREEN")).to_upper(),
+		"dc_priority_deck": cbt.get("dc_priority_deck"),
+		"iff_mode": str(cbt.get("iff_mode", "COALITION")).to_upper(),
+		"watch_officers": cbt.get("watch_officers", {}) if cbt.get("watch_officers") is Dictionary else {},
 		"chat_log": bv.get("chat", []) if bv.get("chat") is Array else [],
 		"sas_enabled": true,
 		"cruise_rate": maxi(1, rate_num),
@@ -2062,6 +2066,14 @@ func send_engineering_action(action: String, params: Dictionary = {}) -> bool:
 
 func send_ops_action(action: String, params: Dictionary = {}) -> bool:
 	return send_ship_command("ops", {"action": action.strip_edges().to_lower(), "params": params}, true)
+
+
+func send_command_action(action: String, params: Dictionary = {}) -> bool:
+	return send_ship_command("command", {"action": action.strip_edges().to_lower(), "params": params}, true)
+
+
+func send_watch_officer(seat: String, enabled: bool, doctrine: String = "CONSERVATIVE") -> bool:
+	return send_ship_command("watch_officer", {"seat": seat.strip_edges().to_lower(), "enabled": enabled, "doctrine": doctrine.strip_edges().to_upper()}, true)
 
 
 func send_shipos(line: String) -> bool:
