@@ -7,6 +7,8 @@ const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 signal hail_reply_requested(hail_id: String, choice_id: String)
 
 var _hdr_lbl: Label
+var ui_font_scale := 1.0
+var palette_mode := "DEFAULT"
 var _brief_lbl: Label
 var _hail_box: VBoxContainer
 var _hail_sender_lbl: Label
@@ -23,14 +25,23 @@ var _rep_lbl: Label
 
 
 func _init() -> void:
+	clip_contents = true
 	custom_minimum_size = Vector2(416, 336)
 	focus_mode = Control.FOCUS_NONE
-	theme = ExpanseTheme.build_theme()
-	ExpanseTheme.apply_glass_panel(self, "border_focus", "DEFAULT", 8, 1)
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "border_focus", palette_mode, 8, 1)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(scroll)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 5)
-	add_child(vbox)
+	scroll.add_child(vbox)
 
 	var top_bar := HBoxContainer.new()
 	vbox.add_child(top_bar)
@@ -83,7 +94,7 @@ func _init() -> void:
 
 	_log_lbl = RichTextLabel.new()
 	_log_lbl.bbcode_enabled = false
-	_log_lbl.custom_minimum_size = Vector2(396, 118)
+	_log_lbl.custom_minimum_size = Vector2(0, 118)
 	_log_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_lbl.focus_mode = Control.FOCUS_NONE
 	_log_lbl.add_theme_font_size_override("normal_font_size", 10)
@@ -91,6 +102,7 @@ func _init() -> void:
 	vbox.add_child(_log_lbl)
 
 	_rep_lbl = Label.new()
+	_rep_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rep_lbl.add_theme_font_size_override("font_size", 10)
 	_rep_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_rep_lbl.text = "STANDING · Union (TU:0) · Combine (CC:0) · Syndicate (PS:0) · Navy (CN:0)"
@@ -104,6 +116,24 @@ func _mk_btn(lbl: String, cb: Callable) -> Button:
 	b.add_theme_font_size_override("font_size", 10)
 	b.pressed.connect(cb)
 	return b
+
+
+func apply_ui_scale(scale_val: float, pmode: String = "") -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if not pmode.is_empty():
+		palette_mode = pmode
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "border_focus", palette_mode, 8, 1)
+	var hdr_sz := maxi(12, int(round(13.0 * ui_font_scale)))
+	var lbl_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	var btn_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	for node in find_children("*", "Label", true, false):
+		var l := node as Label
+		l.add_theme_font_size_override("font_size", hdr_sz if l == _hdr_lbl else lbl_sz)
+	for node in find_children("*", "Button", true, false):
+		(node as Button).add_theme_font_size_override("font_size", btn_sz)
+	if _log_lbl != null:
+		_log_lbl.add_theme_font_size_override("normal_font_size", lbl_sz)
 
 
 func _set_tab(t: String) -> void:

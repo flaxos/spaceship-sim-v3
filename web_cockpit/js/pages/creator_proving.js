@@ -1,5 +1,6 @@
 // Spaceship Sim V3 — CS-08 Proving Grounds, Replay Director, Theme/HOTAS & .ssv3pack Mod Manager (/creator#suite=cs08 · ADR-103)
 // Zero-build ES module talking to /api/v2/creator/{proving,packs,themes,hotas}/*.
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 const bridge = () => window.__ssv3CreatorBridge;
@@ -86,7 +87,7 @@ function populateProvingFromCatalogue(cat) {
     const sel = $(selId);
     if (!sel) return;
     const prev = preferred || sel.value;
-    sel.innerHTML = "";
+    sel.replaceChildren();
     const keys = Object.keys(mapObj || {}).sort((a, b) => {
       const sa = Boolean(mapObj[a]?.is_stock);
       const sb = Boolean(mapObj[b]?.is_stock);
@@ -147,19 +148,19 @@ function renderPackChecklist(cat) {
     }
   }
 
-  box.innerHTML = "";
+  box.replaceChildren();
   if (items.length === 0) {
-    box.innerHTML = `<div style="color:var(--muted);font-family:var(--font-mono);font-size:11px;">No custom overlay items saved yet — create a custom ship, mission, star system, kitbash, or theme to package into a .ssv3pack!</div>`;
+    setSafeMarkup(box, `<div style="color:var(--muted);font-family:var(--font-mono);font-size:11px;">No custom overlay items saved yet — create a custom ship, mission, star system, kitbash, or theme to package into a .ssv3pack!</div>`);
     return;
   }
 
   for (const it of items) {
     const lbl = document.createElement("label");
     lbl.className = "pk-check-item";
-    lbl.innerHTML = `
+    setSafeMarkup(lbl, `
       <input type="checkbox" class="pk-item-cb" data-cat="${escapeHtml(it.catKey)}" data-id="${escapeHtml(it.itemId)}" checked>
       <span>[${escapeHtml(it.catKey.toUpperCase())}] ${escapeHtml(it.title)} (<code>${escapeHtml(it.itemId)}</code>)</span>
-    `;
+    `);
     box.appendChild(lbl);
   }
 }
@@ -269,15 +270,15 @@ function renderDuelReport(rep) {
     ["Min Flip-and-Burn Margin", `${aS.mean_min_flip_margin_m} m`, `${bS.mean_min_flip_margin_m} m`],
     ["Mean Surviving Subsystem HP", `${aS.mean_surviving_health_pct}%`, `${bS.mean_surviving_health_pct}%`],
   ];
-  compTbody.innerHTML = rows
+  setSafeMarkup(compTbody, rows
     .map(
       ([lbl, av, bv]) =>
         `<tr><th scope="row">${escapeHtml(lbl)}</th><td style="color:var(--accent-teal);">${escapeHtml(av)}</td><td style="color:var(--accent-amber);">${escapeHtml(bv)}</td></tr>`
     )
-    .join("");
+    .join(""));
 
   const seedTbody = $("pgSeedsTbody");
-  seedTbody.innerHTML = (rep.seed_results || [])
+  setSafeMarkup(seedTbody, (rep.seed_results || [])
     .map((sr) => {
       const wCol = sr.winner === "alpha" ? "var(--accent-green)" : sr.winner === "beta" ? "var(--accent-amber)" : "var(--muted)";
       const repBadge = sr.seed === rep.representative_seed ? " ★ REP" : "";
@@ -289,7 +290,7 @@ function renderDuelReport(rep) {
         <td>${sr.alpha_health_pct}% / ${sr.beta_health_pct}%</td>
       </tr>`;
     })
-    .join("");
+    .join(""));
 
   drawTelemetrySvg(rep.representative_curve);
 }
@@ -302,7 +303,7 @@ function drawTelemetrySvg(curve) {
   const aHeat = curve?.alpha_heat_k || [];
   const bHeat = curve?.beta_heat_k || [];
   if (ticks.length < 2) {
-    svg.innerHTML = `<text x="20" y="92" fill="#8aa4c2" font-family="monospace" font-size="12">Click RUN MONTE CARLO PROVING DUEL to plot 60 Hz range &amp; heatsink trajectories.</text>`;
+    setSafeMarkup(svg, `<text x="20" y="92" fill="#8aa4c2" font-family="monospace" font-size="12">Click RUN MONTE CARLO PROVING DUEL to plot 60 Hz range &amp; heatsink trajectories.</text>`);
     return;
   }
 
@@ -333,7 +334,7 @@ function drawTelemetrySvg(curve) {
   const aPts = poly(aHeat, minK, maxK);
   const bPts = poly(bHeat, minK, maxK);
 
-  svg.innerHTML = `
+  setSafeMarkup(svg, `
     <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="#050b16" stroke="#24354f"/>
     <polyline fill="none" stroke="#62f5a8" stroke-width="2" points="${rPts}"/>
     <polyline fill="none" stroke="#7ce8ff" stroke-width="1.8" stroke-dasharray="4 2" points="${aPts}"/>
@@ -343,7 +344,7 @@ function drawTelemetrySvg(curve) {
     <text x="${padL + 325}" y="14" fill="#ffb275" font-family="monospace" font-size="10">BETA HEATSINK K (max ${Math.round(maxK)} K)</text>
     <text x="${padL}" y="${H - 6}" fill="#8aa4c2" font-family="monospace" font-size="10">t = 0s</text>
     <text x="${W - padR - 58}" y="${H - 6}" fill="#8aa4c2" font-family="monospace" font-size="10">t = ${(maxT / 60).toFixed(1)}s</text>
-  `;
+  `);
 }
 
 // --- 2. Replay Director & Catmull-Rom Spline Composer ---
@@ -385,7 +386,7 @@ async function refreshSavedReplays(preferredId = "") {
   const sel = $("pgReplaySelect");
   if (!sel) return;
   const prev = preferredId || sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   if (savedReplays.length === 0) {
     const opt = document.createElement("option");
     opt.value = "";
@@ -419,14 +420,14 @@ function renderKeyframesTable() {
   const tbody = $("pgKeyframesTbody");
   if (!tbody) return;
   const kfs = currentSpline?.keyframes || [];
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   if (kfs.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">No keyframes — click AUTO-GENERATE 4-SHOT FLYBY or + ADD CAMERA KEYFRAME.</td></tr>`;
+    setSafeMarkup(tbody, `<tr><td colspan="5" style="color:var(--muted);">No keyframes — click AUTO-GENERATE 4-SHOT FLYBY or + ADD CAMERA KEYFRAME.</td></tr>`);
     return;
   }
   kfs.forEach((kf, idx) => {
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <td>
         <input type="number" min="0" step="15" class="attr-num compact pg-kf-tick" data-idx="${idx}" value="${Number(kf.tick)}" aria-label="Keyframe ${idx + 1} tick">
         <span class="stock-ref">${escapeHtml(kf.label || `KF_${idx + 1}`)}</span>
@@ -451,7 +452,7 @@ function renderKeyframesTable() {
       <td>
         <button type="button" class="btn danger pg-kf-del" data-idx="${idx}" style="padding:3px 7px;font-size:10px;">DEL</button>
       </td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
 
@@ -579,9 +580,9 @@ async function refreshPacksStatus() {
   const instTbody = $("pkInstalledTbody");
   const packs = packsStatus.installed_packs || [];
   if (packs.length === 0) {
-    instTbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">No .ssv3pack bundles installed yet.</td></tr>`;
+    setSafeMarkup(instTbody, `<tr><td colspan="5" style="color:var(--muted);">No .ssv3pack bundles installed yet.</td></tr>`);
   } else {
-    instTbody.innerHTML = packs
+    setSafeMarkup(instTbody, packs
       .map((p) => {
         const en = p.enabled !== false;
         const sha = String(p.archive_sha256 || "").slice(0, 12);
@@ -599,7 +600,7 @@ async function refreshPacksStatus() {
           </td>
         </tr>`;
       })
-      .join("");
+      .join(""));
 
     instTbody.querySelectorAll(".pk-toggle-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -656,14 +657,14 @@ async function refreshPacksStatus() {
   const qTbody = $("pkQuarantineTbody");
   const quars = packsStatus.quarantined_packs || [];
   if (quars.length === 0) {
-    qTbody.innerHTML = `<tr><td colspan="3" style="color:var(--accent-green);">0 quarantined archives — zero malicious or corrupt imports detected.</td></tr>`;
+    setSafeMarkup(qTbody, `<tr><td colspan="3" style="color:var(--accent-green);">0 quarantined archives — zero malicious or corrupt imports detected.</td></tr>`);
   } else {
-    qTbody.innerHTML = quars
+    setSafeMarkup(qTbody, quars
       .map(
         (q) =>
           `<tr><th scope="row">${escapeHtml(q.source_filename)}</th><td style="color:var(--danger);">${escapeHtml(q.reason)}</td><td>${Number(q.archive_bytes || 0)} B</td></tr>`
       )
-      .join("");
+      .join(""));
   }
 }
 
@@ -748,13 +749,13 @@ function drawHotasCurveSvg() {
     pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
   }
   const dzX = padL + dz * pW;
-  svg.innerHTML = `
+  setSafeMarkup(svg, `
     <rect x="${padL}" y="${padT}" width="${pW}" height="${pH}" fill="#050b16" stroke="#24354f"/>
     <line x1="${dzX.toFixed(1)}" y1="${padT}" x2="${dzX.toFixed(1)}" y2="${padT + pH}" stroke="#ffb275" stroke-dasharray="3 3"/>
     <polyline fill="none" stroke="#7ce8ff" stroke-width="2.2" points="${pts.join(" ")}"/>
     <text x="${padL + 6}" y="${padT + 14}" fill="#7ce8ff" font-family="monospace" font-size="10">DEADZONE ${(dz * 100).toFixed(0)}% · EXPO ${expo.toFixed(2)}</text>
     <text x="${padL}" y="${H - 5}" fill="#8aa4c2" font-family="monospace" font-size="10">STICK DEFLECTION 0% → 100%</text>
-  `;
+  `);
 }
 
 function wireColorPairSimple(pickerId, textId) {

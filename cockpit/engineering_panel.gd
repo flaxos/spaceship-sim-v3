@@ -19,6 +19,11 @@ signal service_transfer_requested(target_ship: String, resource: String)
 signal service_abort_transfer_requested
 
 var _status_lbl: Label
+var _next_action_lbl: Label
+var _detail_toggle_btn: Button
+var _details_open := false
+var ui_font_scale := 1.0
+var palette_mode := "DEFAULT"
 var _helm_lbl: Label
 var _reactor_lbl: Label
 var _temp_lbl: Label
@@ -63,13 +68,23 @@ var _winch_btns: Dictionary = {}
 
 func _ready() -> void:
 	visible = false
+	clip_contents = true
 	custom_minimum_size = Vector2(680, 412)
-	theme = ExpanseTheme.build_theme()
-	ExpanseTheme.apply_glass_panel(self, "accent_teal", "DEFAULT", 8, 2)
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_teal", palette_mode, 8, 2)
+
+	var body_scroll := ScrollContainer.new()
+	body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body_scroll.focus_mode = Control.FOCUS_NONE
+	add_child(body_scroll)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 5)
-	add_child(vbox)
+	body_scroll.add_child(vbox)
 
 	# Top bar
 	var top := HBoxContainer.new()
@@ -98,6 +113,23 @@ func _ready() -> void:
 	_claim_btn.pressed.connect(func() -> void: seat_toggle_requested.emit("engineering", not _held))
 	top.add_child(_claim_btn)
 
+	# LS-01 Lead Situation & Next Action Strip + Progressive Detail Toggle
+	var lead_row := HBoxContainer.new()
+	lead_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(lead_row)
+	_next_action_lbl = Label.new()
+	_next_action_lbl.text = "SITUATION: Nominal [ACTUAL] · NEXT: Claim Engineering to manage reactor, cooling & damage control."
+	_next_action_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_next_action_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_next_action_lbl.add_theme_font_size_override("font_size", 11)
+	_next_action_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	lead_row.add_child(_next_action_lbl)
+	_detail_toggle_btn = _btn("▸ TELEMETRY DETAIL", Color("8de4dd"))
+	_detail_toggle_btn.pressed.connect(func() -> void:
+		set_details_open(not _details_open)
+	)
+	lead_row.add_child(_detail_toggle_btn)
+
 	# Two-column Rocinante Engineering CIC body
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 8)
@@ -116,6 +148,7 @@ func _ready() -> void:
 	left_col.add_child(_meters)
 
 	_sparklines = TactileWidgets.SparklineStrip.new()
+	_sparklines.visible = false
 	left_col.add_child(_sparklines)
 
 	var reactor_row := HBoxContainer.new()
@@ -302,6 +335,7 @@ func _ready() -> void:
 
 	_patch_lbl = Label.new()
 	_patch_lbl.text = "FIELD PATCH: READY (CAP 75%)"
+	_patch_lbl.visible = false
 	_patch_lbl.add_theme_font_size_override("font_size", 10)
 	_patch_lbl.add_theme_color_override("font_color", Color("a0a9bc"))
 	_patch_lbl.clip_text = true
@@ -542,8 +576,36 @@ func _btn(caption: String, col: Color = Color("f2ecdf")) -> Button:
 
 
 func set_thermal_palette(palette: String) -> void:
+	palette_mode = palette
 	if _thermal_history != null:
 		_thermal_history.apply_palette(palette)
+
+
+func set_details_open(open_flag: bool) -> void:
+	_details_open = open_flag
+	if _sparklines != null:
+		_sparklines.visible = open_flag
+	if _patch_lbl != null:
+		_patch_lbl.visible = open_flag
+	if _detail_toggle_btn != null:
+		_detail_toggle_btn.text = ("▾ " if open_flag else "▸ ") + "TELEMETRY DETAIL"
+
+
+func apply_ui_scale(scale_val: float, pmode: String = "") -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if not pmode.is_empty():
+		palette_mode = pmode
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_teal", palette_mode, 8, 2)
+	set_thermal_palette(palette_mode)
+	var lbl_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	var hdr_sz := maxi(11, int(round(12.0 * ui_font_scale)))
+	var btn_sz := maxi(10, int(round(10.5 * ui_font_scale)))
+	for node in find_children("*", "Label", true, false):
+		var l := node as Label
+		l.add_theme_font_size_override("font_size", hdr_sz if l == _status_lbl else lbl_sz)
+	for node in find_children("*", "Button", true, false):
+		(node as Button).add_theme_font_size_override("font_size", btn_sz)
 
 
 func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
@@ -578,15 +640,31 @@ func update_state(snapshot: Dictionary, fresh: bool = true) -> void:
 	]
 	var rad_tag := "EXT" if snapshot.get("radiator_deployed", true) else "RET %.0fK" % float(snapshot.get("heatsink_temp_k", 295.0))
 	var rate_ks := float(snapshot.get("drive_temp_rate_ks", 0.0))
-	var rate_tag := (" (%+.1f/s)" % rate_ks) if absf(rate_ks) >= 0.05 else ""
-	_temp_lbl.text = "TEMP %.0f K%s (LIM %.0f%%) · %s · %s · IR %.1fkW" % [
-		snapshot.get("drive_temp_k", 300.0),
+	var rate_tag := (" (%+.1f/s [EST.])" % rate_ks) if absf(rate_ks) >= 0.05 else ""
+	var cur_temp_k := float(snapshot.get("drive_temp_k", 300.0))
+	_temp_lbl.text = "TEMP %.0f K [ACTUAL]%s (LIM %.0f%%) · %s · %s · IR %.1fkW" % [
+		cur_temp_k,
 		rate_tag,
 		snapshot.get("thermal_limit", 1.0) * 100.0,
 		str(snapshot.get("radiator_mode", "BALANCED")),
 		rad_tag,
 		float(snapshot.get("ir_signature_kw", 0.0)),
 	]
+	if _next_action_lbl != null:
+		var trip := bool(snapshot.get("thermal_trip", false))
+		var warn_k := float(snapshot.get("t_warn_k", 650.0))
+		if trip:
+			_next_action_lbl.text = "ALERT: Thermal Trip (%.0f K [ACTUAL]) · NEXT: Click PURGE + RST DRV once cooled." % cur_temp_k
+			_next_action_lbl.add_theme_color_override("font_color", Color("fd826b"))
+		elif cur_temp_k >= warn_k:
+			_next_action_lbl.text = "CAUTION: Drive Hot (%.0f K [ACTUAL]%s) · NEXT: Extend radiators or switch to COOL+PD / PURGE." % [cur_temp_k, rate_tag]
+			_next_action_lbl.add_theme_color_override("font_color", Color("ffb275"))
+		elif not _held:
+			_next_action_lbl.text = "SITUATION: %.0f K [ACTUAL] · Reactor %.0f%% · NEXT: Click CLAIM ENG to adjust power, cooling, or patches." % [cur_temp_k, _reactor_cap * 100.0]
+			_next_action_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+		else:
+			_next_action_lbl.text = "SITUATION: Nominal (%.0f K [ACTUAL] · %.1f MW) · NEXT: Monitor thermal load & subsystem health." % [cur_temp_k, float(snapshot.get("reactor_mw", 10.0))]
+			_next_action_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	var banks: Dictionary = snapshot.get("banks", {})
 	var ba: String = banks.get("a", {}).get("status", "NOMINAL")
 	var bb: String = banks.get("b", {}).get("status", "NOMINAL")

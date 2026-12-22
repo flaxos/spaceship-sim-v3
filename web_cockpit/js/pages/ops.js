@@ -90,7 +90,12 @@ const pinBar = el("div", { className: "pin-bar", style: "margin-top:8px;" });
 
 const postureTitleEl = el("div", { className: "status-banner-title", textContent: "CIC TACTICAL POSTURE · TRACK ONLY" });
 const postureDetailEl = el("div", { className: "status-banner-detail", textContent: "Claim Ops to authorize Point Defense (hold), Evade (disengage), or Weapons Free (commit)." });
-const postureBanner = el("div", { className: "status-banner", role: "status", "aria-live": "polite" }, postureTitleEl, postureDetailEl);
+const opsNextActionEl = el("div", {
+  className: "mono",
+  style: "font-size:calc(0.84rem * var(--ui-scale, 1));color:var(--ink);margin-top:4px;",
+  textContent: "NEXT: Claim Ops to manage sensors, designate weapon lock, and set engagement ROE.",
+});
+const postureBanner = el("div", { className: "status-banner", role: "status", "aria-live": "polite" }, postureTitleEl, postureDetailEl, opsNextActionEl);
 
 const opsFeedbackEl = el("div", {
   className: "term-line sys",
@@ -359,6 +364,10 @@ const pdcRow = el("div", {
 wireToolbarRoving(pdcRow);
 
 const pdcTurretRow = el("div", { className: "pdc-turrets-row" });
+const turretDetailDisclosure = el("details", { className: "expanse-details", style: "margin-top:8px;" },
+  el("summary", { textContent: "40mm PDC Turret Ring & Hit-Solution Diagnostics" }),
+  el("div", { className: "details-body" }, pdcTurretRow)
+);
 
 const fcLockLabel = el("span", { id: "fc-lock-label", style: "font-weight:700;color:var(--accent-teal);", textContent: "FIRE-CONTROL LOCK: IDLE" });
 const fcLockDetail = el("span", { role: "status", "aria-live": "polite", style: "color:var(--muted);", textContent: "Select a hostile contact and designate lock for ECCM ripple salvos." });
@@ -451,7 +460,7 @@ const rightPanel = el("div", { style: "display:grid;gap:12px;" },
     ammoGrid,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "40MM ROTARY PDC MODE & TURRET RING" }),
     pdcRow,
-    pdcTurretRow,
+    turretDetailDisclosure,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "CALLED-SHOT SUBSYSTEM TARGET" }),
     subRow,
     el("div", { className: "kv-label", style: "margin:10px 0 4px;", textContent: "GUARDED ORDNANCE & SALVAGE HANDOVER" }),
@@ -535,19 +544,25 @@ function renderState(s) {
     const isFail = ["DEFEAT", "FAILED", "FAILED_DEADLINE", "VICTORY_BETA"].includes(String(s.outcome || "").toUpperCase());
     postureBanner.className = isFail ? "status-banner danger" : "status-banner ok";
     postureTitleEl.textContent = outcomeLabel(s.outcome);
-    postureDetailEl.textContent = `Intercepts: ${s.policy_intercepts ?? 0} · Shots: ${s.policy_shots ?? 0} · ${engNote}`;
+    postureDetailEl.textContent = `Intercepts: ${s.policy_intercepts ?? 0} [ACTUAL] · Shots: ${s.policy_shots ?? 0} [ACTUAL] · ${engNote}`;
+    opsNextActionEl.textContent = "NEXT: Review sortie outcome or return to lobby.";
   } else if (threats.length && threats[0].pdc_state === "ROE_STANDBY") {
     postureBanner.className = "status-banner danger";
-    postureTitleEl.textContent = `INCOMING SALVO (${Math.round(threats[0].range_m)} m) — PDC STANDBY UNDER ${policyLabel(curPol).toUpperCase()}`;
-    postureDetailEl.textContent = `Click DEFEND PD to intercept, EVADE to jink/disengage, or COMMIT ENGAGE to return fire · ${engNote} · PD ${pdCap.toFixed(1)} MJ (+${pdMw.toFixed(1)} MW).`;
+    postureTitleEl.textContent = `INCOMING SALVO (${Math.round(threats[0].range_m)} m [ACTUAL]) — PDC STANDBY UNDER ${policyLabel(curPol).toUpperCase()}`;
+    postureDetailEl.textContent = `Click DEFEND PD to intercept, EVADE to jink/disengage, or COMMIT ENGAGE to return fire · ${engNote} · PD ${pdCap.toFixed(1)} MJ [ACTUAL] (+${pdMw.toFixed(1)} MW).`;
+    opsNextActionEl.textContent = "NEXT: Click DEFEND PD or COMMIT ENGAGE immediately so 40mm PDCs engage incoming ordnance.";
   } else if (threats.length) {
     postureBanner.className = "status-banner warn";
     postureTitleEl.textContent = `ACTIVE THREATS (${threats.length}) · ROE: ${policyLabel(curPol)}`;
-    postureDetailEl.textContent = `${engNote} · PD Cap ${pdCap.toFixed(1)}/12.0 MJ (+${pdMw.toFixed(1)} MW) · Intercepts ${s.policy_intercepts ?? 0}`;
+    postureDetailEl.textContent = `${engNote} · PD Cap ${pdCap.toFixed(1)}/12.0 MJ [ACTUAL] (+${pdMw.toFixed(1)} MW) · Intercepts ${s.policy_intercepts ?? 0}`;
+    opsNextActionEl.textContent = "NEXT: Monitor PDC ammo/capacitor or click ★ PRIORITY on the closest threat.";
   } else {
     postureBanner.className = curPol === "DEFEND_POINT" || curPol === "ENGAGE_AUTHORIZED" ? "status-banner ok" : "status-banner";
     postureTitleEl.textContent = `ROE: ${policyLabel(curPol)} · PDC ${curPdc}`;
-    postureDetailEl.textContent = `${engNote} · PD Cap ${pdCap.toFixed(1)}/12.0 MJ (+${pdMw.toFixed(1)} MW) · Helm ${s.armed ? "ARMED" : "CUT"}`;
+    postureDetailEl.textContent = `${engNote} · PD Cap ${pdCap.toFixed(1)}/12.0 MJ [ACTUAL] (+${pdMw.toFixed(1)} MW) · Helm ${s.armed ? "ARMED" : "CUT"}`;
+    opsNextActionEl.textContent = !mine
+      ? "NEXT: Click CLAIM OPS to authorize sensor sweeps, target lock, and defensive ROE."
+      : (selectedTarget ? `NEXT: Click DESIGNATE LOCK on ${contactLabel(selectedTarget)} or pulse LIDAR PING.` : "NEXT: Trigger ACTIVE LIDAR PING to resolve contacts.");
   }
 
   // Live Fire-Control Target Lock Meter & Per-Turret PDC Ring Status
@@ -591,7 +606,7 @@ function renderState(s) {
     });
     if (s.pdc_intercept_prob != null) {
       const solnPct = Math.round(Number(s.pdc_intercept_prob) * 100);
-      turretChips.push(el("span", { className: solnPct >= 65 ? "pill ok" : "pill warn", textContent: `HIT SOLN ${solnPct}%` }));
+      turretChips.push(el("span", { className: solnPct >= 65 ? "pill ok" : "pill warn", textContent: `HIT SOLN ~${solnPct}% [EST.]` }));
     }
     pdcTurretRow.replaceChildren(...turretChips);
   }
@@ -642,7 +657,7 @@ function renderState(s) {
   if (cpas.length) {
     const top = cpas[0];
     cpaBanner.className = "cpa-banner";
-    cpaBanner.textContent = `◈ CPA ${top.risk}: ${contactLabel(top.id)} · MISS ${Math.round(top.cpa_m || 0)} m IN ${Number(top.t_cpa_s || 0).toFixed(1)} s · CLOSING +${Number(top.closing_mps || 0).toFixed(1)} m/s`;
+    cpaBanner.textContent = `◈ CPA ${top.risk}: ${contactLabel(top.id)} · MISS ~${Math.round(top.cpa_m || 0)} m IN ~${Number(top.t_cpa_s || 0).toFixed(1)} s [EST.] · CLOSING +${Number(top.closing_mps || 0).toFixed(1)} m/s [ACTUAL]`;
   } else {
     cpaBanner.className = "cpa-banner nominal";
     cpaBanner.textContent = "CPA MONITOR: CLEAR — NO CONVERGING COLLISION THREATS";

@@ -236,6 +236,8 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("comms_summary", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+            box.pop("pilot_summary", None)
+        if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("cargo_summary", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("bridge_view", None)
@@ -314,7 +316,7 @@ class ScopedReplicationChannel:
                     or prev_orb.get("fidelity") != cur_orb.get("fidelity")
                 )
                 if not major_change:
-                    for low_freq_k in ("absence_summary", "station_poses", "comms_summary"):
+                    for low_freq_k in ("absence_summary", "station_poses", "comms_summary", "pilot_summary"):
                         if low_freq_k in changes and low_freq_k in prev_snap:
                             if low_freq_k == "comms_summary":
                                 pc = prev_snap.get("comms_summary") or {}

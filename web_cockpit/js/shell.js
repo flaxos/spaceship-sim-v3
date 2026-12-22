@@ -58,11 +58,17 @@ export function mountShell(client, activeStationId) {
   });
 
   const scaleSel = el("select", { className: "field", "aria-label": "Text size" },
+    el("option", { value: "0.95", textContent: "TEXT 95%" }),
     el("option", { value: "1", textContent: "TEXT 100%" }),
-    el("option", { value: "1.2", textContent: "TEXT 120%" }),
-    el("option", { value: "1.35", textContent: "TEXT 135%" })
+    el("option", { value: "1.15", textContent: "TEXT 115%" }),
+    el("option", { value: "1.3", textContent: "TEXT 130%" }),
+    el("option", { value: "1.45", textContent: "TEXT 145%" })
   );
-  scaleSel.value = getTextScale();
+  const initScale = getTextScale();
+  if (!Array.from(scaleSel.options).some((o) => o.value === initScale)) {
+    scaleSel.appendChild(el("option", { value: initScale, textContent: `TEXT ${Math.round(Number(initScale) * 100)}%` }));
+  }
+  scaleSel.value = initScale;
   scaleSel.addEventListener("change", () => setTextScale(scaleSel.value));
   window.addEventListener("ssv3-text-scale", (ev) => {
     if (ev.detail) scaleSel.value = ev.detail;

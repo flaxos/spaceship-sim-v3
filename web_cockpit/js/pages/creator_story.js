@@ -1,5 +1,6 @@
 // Spaceship Sim V3 — Story, Radio Hail & Campaign Graph Editor (/creator Tab 03, CS-03 · ADR-098)
 // Zero-build ES module for SVG hail/campaign DAG authoring, interactive IFF bluff walkthrough simulation & overlay persistence.
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -124,7 +125,7 @@ function populateStoryCatalogueDropdowns(cat) {
   const sSel = $("storyScenarioSelect");
   if (sSel) {
     const prev = sSel.value;
-    sSel.innerHTML = "";
+    sSel.replaceChildren();
     for (const sid of scKeys) {
       const m = scMap[sid];
       const opt = document.createElement("option");
@@ -140,7 +141,7 @@ function populateStoryCatalogueDropdowns(cat) {
   const cScenSel = $("campNodeScenario");
   if (cScenSel) {
     const prev = cScenSel.value;
-    cScenSel.innerHTML = "";
+    cScenSel.replaceChildren();
     const allKeys = Object.keys(scMap).sort((a, b) => {
       const sa = Boolean(scMap[a]?.is_stock);
       const sb = Boolean(scMap[b]?.is_stock);
@@ -168,7 +169,7 @@ function populateStoryCatalogueDropdowns(cat) {
   const cHullSel = $("campNodeHull");
   if (cHullSel) {
     const prev = cHullSel.value;
-    cHullSel.innerHTML = "";
+    cHullSel.replaceChildren();
     for (const hid of hullKeys) {
       const h = hullMap[hid];
       const opt = document.createElement("option");
@@ -190,7 +191,7 @@ function populateStoryCatalogueDropdowns(cat) {
   const ctSel = $("campTemplateSelect");
   if (ctSel) {
     const prev = ctSel.value;
-    ctSel.innerHTML = "";
+    ctSel.replaceChildren();
     for (const cid of campKeys) {
       const c = campMap[cid];
       const opt = document.createElement("option");
@@ -204,7 +205,7 @@ function populateStoryCatalogueDropdowns(cat) {
 
   const invBox = $("customCampaignInventoryList");
   if (invBox) {
-    invBox.innerHTML = "";
+    invBox.replaceChildren();
     const customs = campKeys.filter((k) => !campMap[k]?.is_stock);
     if (customs.length === 0) {
       const empty = document.createElement("div");
@@ -240,7 +241,7 @@ function populateStoryCatalogueDropdowns(cat) {
 function drawStoryGraphSvg() {
   const svg = $("storyGraphSvg");
   if (!svg) return;
-  svg.innerHTML = "";
+  svg.replaceChildren();
 
   if (graphMode === "campaign") {
     drawCampaignDagSvg(svg);
@@ -540,7 +541,7 @@ function refreshHailSelector() {
   const hails = storyDoc.hails || [];
   if (selectedHailIdx >= hails.length) selectedHailIdx = Math.max(0, hails.length - 1);
 
-  sel.innerHTML = "";
+  sel.replaceChildren();
   hails.forEach((h, idx) => {
     const opt = document.createElement("option");
     opt.value = String(idx);
@@ -551,7 +552,7 @@ function refreshHailSelector() {
 
   if (afterSel) {
     const curHail = hails[selectedHailIdx];
-    afterSel.innerHTML = "";
+    afterSel.replaceChildren();
     const noneOpt = document.createElement("option");
     noneOpt.value = "";
     noneOpt.textContent = "(None — Independent Root Hail)";
@@ -663,11 +664,11 @@ function renderHailChoicesEditor(hail) {
   const box = $("storyChoicesList");
   const tcSel = $("storyHailTimeoutChoice");
   if (!box || !hail) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const choices = Array.isArray(hail.choices) ? hail.choices : [];
 
   if (tcSel) {
-    tcSel.innerHTML = "";
+    tcSel.replaceChildren();
     for (const ch of choices) {
       const opt = document.createElement("option");
       opt.value = ch.id;
@@ -693,7 +694,7 @@ function renderHailChoicesEditor(hail) {
 
     const card = document.createElement("div");
     card.className = "story-choice-card";
-    card.innerHTML = `
+    setSafeMarkup(card, `
       <div class="msn-vc-row" style="margin-bottom:4px;border:none;padding:0;">
         <strong style="font-family:var(--font-mono);font-size:11px;color:var(--accent-teal);">[${cIdx + 1}]</strong>
         <input type="text" data-ch-field="id" value="${ch.id || ""}" aria-label="Choice ID" style="inline-size:135px;" placeholder="choice_id">
@@ -732,7 +733,7 @@ function renderHailChoicesEditor(hail) {
           <input type="text" data-ch-field="fail_flag" value="${failFlagKey}" style="inline-size:105px;" placeholder="bluff_caught">
         </label>
       </div>
-    `;
+    `);
 
     const syncCard = () => {
       const idIn = card.querySelector('[data-ch-field="id"]').value.trim().toLowerCase();
@@ -799,7 +800,7 @@ function loadSelectedHailFields() {
 
   const h = (storyDoc.hails || [])[selectedHailIdx];
   if (!h) {
-    $("storyChoicesList").innerHTML = "";
+    $("storyChoicesList").replaceChildren();
     return;
   }
   $("storyHailId").value = h.id || "";
@@ -847,7 +848,7 @@ function refreshBoxSelector() {
   if (!sel || !storyDoc) return;
   const boxes = storyDoc.black_boxes || [];
   if (selectedBoxIdx >= boxes.length) selectedBoxIdx = Math.max(0, boxes.length - 1);
-  sel.innerHTML = "";
+  sel.replaceChildren();
   boxes.forEach((b, idx) => {
     const opt = document.createElement("option");
     opt.value = String(idx);
@@ -921,12 +922,12 @@ async function runDialogueWalkthrough() {
 
   // 1. Reputation strip
   const repBox = $("storySimRepStrip");
-  repBox.innerHTML = "";
+  repBox.replaceChildren();
   for (const [fac, val] of Object.entries(d.reputation || {})) {
     const cell = document.createElement("div");
     cell.className = "metric-box";
     const cls = val > 0 ? "ok" : val < 0 ? "danger" : "";
-    cell.innerHTML = `<div class="metric-lbl">${fac.replace(/_/g, " ").toUpperCase()}</div><div class="metric-val ${cls}">${val >= 0 ? "+" : ""}${val}</div>`;
+    setSafeMarkup(cell, `<div class="metric-lbl">${fac.replace(/_/g, " ").toUpperCase()}</div><div class="metric-val ${cls}">${val >= 0 ? "+" : ""}${val}</div>`);
     repBox.appendChild(cell);
   }
 
@@ -941,7 +942,7 @@ async function runDialogueWalkthrough() {
 
   // 3. Active / Eligible hails
   const actBox = $("storySimActiveBox");
-  actBox.innerHTML = "";
+  actBox.replaceChildren();
   const elig = d.eligible_hails || [];
   if (elig.length === 0) {
     actBox.textContent = "No active incoming radio hails at current state — trigger a telemetry event above or reset walkthrough.";
@@ -1019,7 +1020,7 @@ function refreshCampaignNodeSelectors() {
   const entrySel = $("campEntryNode");
   const defNextSel = $("campNodeDefaultNext");
   if (nSel) {
-    nSel.innerHTML = "";
+    nSel.replaceChildren();
     missions.forEach((m, idx) => {
       const opt = document.createElement("option");
       opt.value = String(idx);
@@ -1029,7 +1030,7 @@ function refreshCampaignNodeSelectors() {
     nSel.value = String(selectedCampNodeIdx);
   }
   if (entrySel) {
-    entrySel.innerHTML = "";
+    entrySel.replaceChildren();
     missions.forEach((m) => {
       const opt = document.createElement("option");
       opt.value = m.node_id;
@@ -1040,7 +1041,7 @@ function refreshCampaignNodeSelectors() {
   }
   if (defNextSel) {
     const cur = missions[selectedCampNodeIdx];
-    defNextSel.innerHTML = "";
+    defNextSel.replaceChildren();
     const endOpt = document.createElement("option");
     endOpt.value = "";
     endOpt.textContent = "(END OF CAMPAIGN / FINALE)";
@@ -1059,7 +1060,7 @@ function refreshCampaignNodeSelectors() {
 function renderCampaignBranchRules(node) {
   const box = $("campBranchRulesList");
   if (!box || !node || !campaignDoc) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const rules = Array.isArray(node.next_mission_rules) ? node.next_mission_rules : [];
   const nodeIds = (campaignDoc.missions || []).map((m) => m.node_id).filter((id) => id !== node.node_id);
 
@@ -1085,7 +1086,7 @@ function renderCampaignBranchRules(node) {
     const nextOpts = [...nodeIds, "END"].map(
       (nid) => `<option value="${nid}" ${rule.next_node_id === nid ? "selected" : ""}>-> ${nid}</option>`
     ).join("");
-    row.innerHTML = `
+    setSafeMarkup(row, `
       <input type="text" data-br="label" value="${(rule.label || "").replace(/"/g, "&quot;")}" placeholder="Branch label" style="inline-size:140px;">
       <select data-br="kind">
         <option value="flag_set" ${condKind === "flag_set" ? "selected" : ""}>IF FLAG SET</option>
@@ -1096,7 +1097,7 @@ function renderCampaignBranchRules(node) {
       <input type="number" data-br="val" value="${Number(condVal) || 10}" style="inline-size:62px;" title="Reputation threshold">
       <select data-br="next">${nextOpts}</select>
       <button type="button" data-br-del="${rIdx}" class="btn danger" style="padding:3px 7px;font-size:10px;">DEL</button>
-    `;
+    `);
 
     const syncRule = () => {
       rule.label = row.querySelector('[data-br="label"]').value.trim() || `Branch ${rIdx + 1}`;
@@ -1129,19 +1130,19 @@ function renderCampaignBranchRules(node) {
 function renderCampaignEndings() {
   const box = $("campEndingsList");
   if (!box || !campaignDoc) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const endings = campaignDoc.endings || [];
   endings.forEach((en, eIdx) => {
     const flagKey = en.when?.flag_set ? (Object.keys(en.when.flag_set)[0] || "") : "";
     const row = document.createElement("div");
     row.className = "msn-vc-row";
-    row.innerHTML = `
+    setSafeMarkup(row, `
       <input type="text" data-en="id" value="${en.ending_id || ""}" placeholder="ENDING_ID" style="inline-size:135px;">
       <input type="text" data-en="title" value="${(en.title || "").replace(/"/g, "&quot;")}" placeholder="Ending Title" style="inline-size:145px;">
       <input type="text" data-en="flag" value="${flagKey}" placeholder="Required flag (blank=fallback)" style="inline-size:160px;">
       <input type="text" data-en="summary" value="${(en.summary || "").replace(/"/g, "&quot;")}" placeholder="Epilogue summary" style="flex:1;min-inline-size:160px;">
       <button type="button" data-en-del="${eIdx}" class="btn danger" style="padding:3px 7px;font-size:10px;">DEL</button>
-    `;
+    `);
     const syncEnd = () => {
       en.ending_id = row.querySelector('[data-en="id"]').value.trim().toUpperCase() || `ENDING_${eIdx + 1}`;
       en.title = row.querySelector('[data-en="title"]').value.trim() || en.ending_id;
@@ -1281,7 +1282,7 @@ async function runStoryAndCampaignValidation() {
     $("storyMetricDag").className = "metric-val ok";
   }
 
-  wList.innerHTML = "";
+  wList.replaceChildren();
   if (warnings.length > 0) {
     for (const w of warnings) {
       const li = document.createElement("li");

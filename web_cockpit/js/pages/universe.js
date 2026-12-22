@@ -4,6 +4,71 @@ const STORAGE_TOKEN_KEY = "pu_ceres_bearer_token";
 const STORAGE_ADMIN_KEY = "pu_ceres_admin_token";
 const STORAGE_SHIP_KEY = "pu_ceres_ship_id";
 const STORAGE_ROLES_KEY = "pu_ceres_role_accounts";
+const STORAGE_PALETTE_KEY = "ssv3_palette";
+const STORAGE_TEXT_SCALE_KEY = "ssv3_text_scale";
+const STORAGE_PU_VIEW_MODE = "pu_workspace_view_mode";
+const VALID_PALETTES = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"];
+const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
+
+function applyPuPalette(mode) {
+  const m = VALID_PALETTES.includes(String(mode || "").toUpperCase()) ? String(mode).toUpperCase() : "DEFAULT";
+  document.documentElement.dataset.palette = m;
+  try { window.localStorage.setItem(STORAGE_PALETTE_KEY, m); } catch (_e) {}
+  const sel = document.getElementById("puPaletteSelect");
+  if (sel && sel.value !== m) sel.value = m;
+  return m;
+}
+
+function applyPuTextScale(raw) {
+  let val = String(raw || "1").trim();
+  if (!VALID_TEXT_SCALES.includes(val)) {
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      if (n >= 1.40) val = "1.45";
+      else if (n >= 1.25) val = "1.3";
+      else if (n >= 1.08) val = "1.15";
+      else if (n <= 0.97) val = "0.95";
+      else val = "1";
+    } else {
+      val = "1";
+    }
+  }
+  document.documentElement.style.setProperty("--ui-scale", val);
+  document.documentElement.dataset.textScale = val;
+  try { window.localStorage.setItem(STORAGE_TEXT_SCALE_KEY, val); } catch (_e) {}
+  const sel = document.getElementById("puTextScaleSelect");
+  if (sel) {
+    if (!Array.from(sel.options).some((o) => o.value === val)) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = `TEXT ${Math.round(Number(val) * 100)}%`;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+  }
+  return val;
+}
+
+function applyPuViewMode(mode) {
+  const m = ["split", "planner", "market"].includes(mode) ? mode : "split";
+  const grid = document.getElementById("puWorkspaceGrid");
+  if (grid) grid.dataset.puView = m;
+  try { window.localStorage.setItem(STORAGE_PU_VIEW_MODE, m); } catch (_e) {}
+  const pairs = [
+    ["puModeSplitBtn", "split"],
+    ["puModePlannerBtn", "planner"],
+    ["puModeMarketBtn", "market"],
+  ];
+  for (const [btnId, key] of pairs) {
+    const btn = document.getElementById(btnId);
+    if (btn) {
+      const active = key === m;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+  return m;
+}
 
 // Support BOTH secure URL fragment (#token=...&ship=...&admin_token=...) AND legacy query (?token=...)
 const hashParams = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
@@ -33,6 +98,20 @@ const incomingShip = hashParams.get("ship") || queryParams.get("ship") || "";
 let token = incomingToken || window.localStorage.getItem(STORAGE_TOKEN_KEY) || "";
 let adminToken = incomingAdmin || window.localStorage.getItem(STORAGE_ADMIN_KEY) || "";
 let activeShipId = incomingShip || window.localStorage.getItem(STORAGE_SHIP_KEY) || "";
+const incomingPalette = hashParams.get("palette") || queryParams.get("palette") || window.localStorage.getItem(STORAGE_PALETTE_KEY) || "DEFAULT";
+const incomingScale = hashParams.get("scale") || queryParams.get("scale") || window.localStorage.getItem(STORAGE_TEXT_SCALE_KEY) || "1";
+const incomingViewMode = hashParams.get("view") || queryParams.get("view") || window.localStorage.getItem(STORAGE_PU_VIEW_MODE) || "split";
+applyPuPalette(incomingPalette);
+applyPuTextScale(incomingScale);
+applyPuViewMode(incomingViewMode);
+
+const _puPalEl = document.getElementById("puPaletteSelect");
+if (_puPalEl) _puPalEl.addEventListener("change", () => { applyPuPalette(_puPalEl.value); drawCeresMap(); });
+const _puScaleEl = document.getElementById("puTextScaleSelect");
+if (_puScaleEl) _puScaleEl.addEventListener("change", () => { applyPuTextScale(_puScaleEl.value); drawCeresMap(); });
+document.getElementById("puModeSplitBtn")?.addEventListener("click", () => { applyPuViewMode("split"); drawCeresMap(); });
+document.getElementById("puModePlannerBtn")?.addEventListener("click", () => { applyPuViewMode("planner"); drawCeresMap(); });
+document.getElementById("puModeMarketBtn")?.addEventListener("click", () => { applyPuViewMode("market"); });
 
 if (incomingToken || incomingAdmin || incomingShip) {
   if (incomingToken) saveStorage(STORAGE_TOKEN_KEY, incomingToken);
@@ -756,9 +835,12 @@ function renderTradeSummary() {
   if ($("puCtrLoadBtn")) $("puCtrLoadBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.source_station_id || loadedKg >= targetKg - 1e-6;
   if ($("puCtrDeliverBtn")) $("puCtrDeliverBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.dest_station_id || Number(selCtr?.loaded_kg || 0) <= 0;
   if ($("puCtrCancelBtn")) $("puCtrCancelBtn").disabled = !isMine;
+  if ($("puCtrPlotRouteBtn")) $("puCtrPlotRouteBtn").disabled = !selCtr;
   if ($("puSpotBuyBtn")) $("puSpotBuyBtn").disabled = !dockSt;
   if ($("puSpotSellBtn")) $("puSpotSellBtn").disabled = !dockSt || cargoKg <= 0;
   if ($("puXferStopBtn")) $("puXferStopBtn").disabled = activeXfers.length === 0;
+
+  renderContractCard(selCtr);
 
   if (mktEl) {
     const mkt = inspSt ? stationMarketById[inspSt] : null;
@@ -780,6 +862,132 @@ function renderTradeSummary() {
         `Trips ${Number(latestLogistics.trips_completed || 0)} · Recipes ${Number(latestLogistics.recipes_completed || 0)} · Phantom ${Number(latestLogistics.phantom_replenishments || 0)}`;
     } else {
       logEl.textContent = "SOL LOGISTICS: aggregate traffic idle";
+    }
+  }
+  renderPilotSummary();
+}
+
+function renderContractCard(selCtr) {
+  const box = $("puContractCard");
+  if (!box) return;
+  if (!selCtr) {
+    box.replaceChildren(
+      mkEl("div", { className: "contract-card-row" },
+        mkEl("span", { className: "contract-card-key", textContent: "Cargo & Qty" }),
+        mkEl("span", { className: "contract-card-val", textContent: "No freight contract selected." })
+      )
+    );
+    return;
+  }
+  const card = selCtr.card || {};
+  const crg = card.cargo || {};
+  const rt = card.route || {};
+  const dw = card.delivery_window || {};
+  const fin = card.financials || {};
+  const lim = card.limits || {};
+
+  const commName = crg.commodity_name || prettyToken(selCtr.commodity_id);
+  const qtyKg = Number(crg.quantity_kg ?? selCtr.mass_kg ?? selCtr.quantity_kg ?? 0);
+  const lKg = Number(crg.loaded_kg ?? selCtr.loaded_kg ?? 0);
+  const dKg = Number(crg.delivered_kg ?? selCtr.delivered_kg ?? 0);
+  const stBadge = prettyToken(selCtr.status || "OFFERED").toUpperCase();
+
+  const srcName = rt.source_station_name || stationLabel(selCtr.source_station_id);
+  const srcBerth = rt.source_berth_name || "Berth Alpha";
+  const dstName = rt.dest_station_name || stationLabel(selCtr.dest_station_id);
+  const dstBerth = rt.dest_berth_name || "Berth Alpha";
+
+  const remS = Number(dw.remaining_s ?? Math.max(0, (Number(selCtr.deadline_ns || 0) / 1e9)));
+  const remTxt = remS >= 172800 ? `${(remS / 86400).toFixed(1)}d` : fmtTime(remS);
+  const dueDays = Number(dw.deadline_sim_days ?? (Number(selCtr.deadline_ns || 0) / (86400 * 1e9)));
+  const winStatus = String(dw.window_status || "ON_TIME").replace("_", " ");
+
+  const grossCr = Number(fin.gross_reward_cr ?? selCtr.reward_cr ?? 0);
+  const estCostCr = Number(fin.estimated_total_cost_cr ?? 0);
+  const estFuelKg = Number(fin.estimated_fuel_kg ?? 0);
+  const estNetCr = Number(fin.estimated_net_pay_cr ?? (grossCr - estCostCr));
+
+  const fits = lim.fits_ship_hold !== false;
+  const freeKg = Number(lim.ship_free_hold_kg ?? latestCargo?.free_hold_kg ?? 2000);
+  const warnings = Array.isArray(lim.limit_warnings) ? lim.limit_warnings : [];
+
+  const mkRow = (key, ...valNodes) => mkEl("div", { className: "contract-card-row" },
+    mkEl("span", { className: "contract-card-key", textContent: key }),
+    mkEl("span", { className: "contract-card-val" }, ...valNodes)
+  );
+
+  box.replaceChildren(
+    mkRow("1. Cargo & Qty", `${commName} · ${qtyKg.toFixed(0)} ${crg.unit || "kg"} [${stBadge}] · Loaded ${lKg.toFixed(0)} kg / Delivered ${dKg.toFixed(0)} kg`),
+    mkRow("2. Job Reason", card.job_reason || selCtr.title || "Scheduled station resupply"),
+    mkRow("3. Route & Berth", `${srcName} (${srcBerth}) → ${dstName} (${dstBerth})`),
+    mkRow("4. Window", `Due T+${dueDays.toFixed(1)}d · ${remTxt} remaining [${winStatus}]`),
+    mkRow(
+      "5. Pay & Costs",
+      `Gross ${grossCr.toFixed(2)} Cr `,
+      mkEl("span", { className: "actual-tag", textContent: "ACTUAL" }),
+      ` · Cost ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg fuel) · Net ~${estNetCr.toFixed(2)} Cr `,
+      mkEl("span", { className: "est-tag", textContent: "EST." })
+    ),
+    mkRow(
+      "6. Ship Limits",
+      mkEl("span", {
+        style: `font-weight:700;color:${fits ? "var(--accent-green)" : "var(--danger)"};`,
+        textContent: fits ? `HOLD OK (${freeKg.toFixed(0)} kg free) · ` : `HOLD LIMIT EXCEEDED (${freeKg.toFixed(0)} kg free) · `,
+      }),
+      `${lim.partial_policy_label || "Full lot required"} · ${lim.berth_requirement || "Hard latch required"}`,
+      ...(warnings.length ? [` · ⚠ ${warnings.join(" | ")}`] : [])
+    )
+  );
+}
+
+function renderPilotSummary() {
+  const bar = $("puPilotSummaryBar");
+  if (!bar) return;
+  const ps = latestState?.pilot_summary;
+  const selCid = $("puContractSelect")?.value || "";
+  const selCtr = latestContracts.find((c) => c.contract_id === selCid) || null;
+  if (!ps) {
+    return;
+  }
+  const lvl = String(ps.attention_level || "OK").toUpperCase();
+  bar.className = `pilot-action-strip ${lvl === "ALERT" ? "alert" : (lvl === "WARN" ? "warn" : "")}`.trim();
+  const badge = $("puAttnBadge");
+  if (badge) {
+    badge.textContent = lvl === "ALERT" ? "ALERT: ACTION NEEDED" : (lvl === "WARN" ? "CAUTION: CHECK MARGINS" : "STATUS: NOMINAL");
+    badge.className = `pill ${lvl === "ALERT" ? "danger" : (lvl === "WARN" ? "warn" : "ok")}`;
+  }
+  if ($("puSitText")) $("puSitText").textContent = ps.situation || "Standing by";
+  if ($("puAttnText")) $("puAttnText").textContent = ps.attention || "";
+  if ($("puNextActText")) $("puNextActText").textContent = ps.next_action || "";
+
+  const nb = ps.next_burn || {};
+  const burnEl = $("puCueBurn");
+  if (burnEl) {
+    burnEl.replaceChildren(
+      nb.label || "No burn scheduled",
+      " ",
+      mkEl("span", { className: nb.is_estimate ? "est-tag" : "actual-tag", textContent: nb.is_estimate ? "EST." : "ACTUAL" })
+    );
+  }
+  const rb = ps.required_berth || {};
+  const berthEl = $("puCueBerth");
+  if (berthEl) {
+    if (rb.role === "NONE" && selCtr?.card?.route) {
+      const r = selCtr.card.route;
+      berthEl.textContent = `${r.source_station_name} · ${r.source_berth_name} (Selected Offer Pickup)`;
+    } else {
+      berthEl.textContent = rb.label || "Select destination station & berth";
+    }
+  }
+  const cd = ps.cargo_deadline || {};
+  const dlEl = $("puCueDeadline");
+  if (dlEl) {
+    if (!cd.has_active_contract && selCtr?.card?.delivery_window) {
+      const remS = Number(selCtr.card.delivery_window.remaining_s || 0);
+      const remTxt = remS >= 172800 ? `${(remS / 86400).toFixed(1)}d` : fmtTime(remS);
+      dlEl.textContent = `${cd.label} · Selected offer due in ${remTxt}`;
+    } else {
+      dlEl.textContent = cd.label || "No active cargo deadline";
     }
   }
 }
@@ -1611,7 +1819,7 @@ function renderGrants(data) {
           g.role === "OWNER" ? "" : mkEl("button", {
             type: "button",
             className: "btn danger",
-            style: "padding:1px 6px;font-size:10px;min-block-size:24px;",
+            style: "padding:4px 8px;min-inline-size:2.25rem;min-block-size:2.25rem;",
             "aria-label": `Revoke grant for ${g.account_id}`,
             textContent: "×",
             onClick: async () => {
@@ -1801,6 +2009,7 @@ function renderState() {
   }
 
   renderTradeSummary();
+  renderPilotSummary();
   renderCandidates();
   drawCeresMap();
 }
@@ -2302,7 +2511,7 @@ async function _runRefreshAll(forceState, seq, signal) {
     if (!latestCargo || !latestContracts.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
       const [crgRes, ctrRes, logRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
-        api("/api/v2/contracts", { signal }),
+        api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
@@ -2887,6 +3096,32 @@ if ($("puContractSelect")) {
 }
 if ($("puCommSelect")) {
   $("puCommSelect").addEventListener("change", () => renderTradeSummary());
+}
+if ($("puContractSelect")) {
+  $("puContractSelect").addEventListener("change", () => renderTradeSummary());
+}
+if ($("puCtrPlotRouteBtn")) {
+  $("puCtrPlotRouteBtn").addEventListener("click", () => {
+    const cid = $("puContractSelect")?.value;
+    const selCtr = latestContracts.find((c) => c.contract_id === cid);
+    if (!selCtr) return;
+    const dockSt = latestState?.orbital_state?.docked_station_id || "";
+    const loadedKg = Number(selCtr.loaded_kg || 0);
+    const qtyKg = Number(selCtr.mass_kg ?? selCtr.quantity_kg ?? 0);
+    const rt = selCtr.card?.route || {};
+    const needPickup = loadedKg < qtyKg - 1e-6 && dockSt !== selCtr.source_station_id;
+    const targetSid = needPickup ? selCtr.source_station_id : selCtr.dest_station_id;
+    const targetBid = needPickup ? (rt.source_berth_id || "") : (rt.dest_berth_id || "");
+    const destSel = $("puDestSelect");
+    if (destSel && catalogueStations[targetSid]) {
+      destSel.value = targetSid;
+      syncBerthOptions(targetBid);
+      updateCrossBodyNoticeAndReadout();
+      applyPuViewMode("split");
+      drawCeresMap();
+      setStatusMsg(`Route Planner set to ${stationLabel(targetSid)} (${prettyToken(targetBid || "berth_alpha")}) from contract ${cid}.`);
+    }
+  });
 }
 if ($("puCtrAcceptBtn")) {
   $("puCtrAcceptBtn").addEventListener("click", async () => {

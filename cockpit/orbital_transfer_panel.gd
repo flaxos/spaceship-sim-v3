@@ -29,9 +29,12 @@ signal fly_bridge_requested
 signal ship_switch_requested(ship_id: String)
 signal advance_milestone_requested(milestone: String)
 signal drive_refit_requested(drive_profile: String)
+signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
+var _workspace_view_mode := "SPLIT"
+var _details_expanded := false
 var _state: Dictionary = {}
 var _candidates: Array = []
 var _selected_idx := 0
@@ -134,6 +137,26 @@ var _comm_ids: Array[String] = ["water_ice_kg", "machine_parts_kg", "rations_kg"
 var _buy_spot_btn: Button
 var _sell_spot_btn: Button
 var _stop_xfer_btn: Button
+var _pilot_summary_bar: PanelContainer
+var _pilot_summary_sb: StyleBoxFlat
+var _pilot_attn_pill: Label
+var _pilot_sit_lbl: Label
+var _pilot_next_lbl: Label
+var _cue_burn_lbl: Label
+var _cue_berth_lbl: Label
+var _cue_deadline_lbl: Label
+var _mode_split_btn: Button
+var _mode_planner_btn: Button
+var _mode_market_btn: Button
+var _left_col: VBoxContainer
+var _right_scroll: ScrollContainer
+var _planner_group: VBoxContainer
+var _market_group: VBoxContainer
+var _detail_toggle_btn: Button
+var _secondary_detail_box: VBoxContainer
+var _plot_ctr_route_btn: Button
+var _contract_card_panel: PanelContainer
+var _contract_card_rows: Array[Label] = []
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -857,7 +880,7 @@ func _ready() -> void:
 	top_actions.add_child(_clock_lbl)
 	_ship_select = OptionButton.new()
 	_ship_select.name = "PuActiveShipSelect"
-	_ship_select.focus_mode = Control.FOCUS_NONE
+	_ship_select.focus_mode = Control.FOCUS_ALL
 	_ship_select.custom_minimum_size = Vector2(180, 0)
 	_ship_select.tooltip_text = "Switch between controllable player ships in this Persistent Universe"
 	_ship_select.item_selected.connect(func(idx: int) -> void:
@@ -871,23 +894,112 @@ func _ready() -> void:
 		var rv := int(r)
 		var rb := Button.new()
 		rb.text = "PAUSE" if rv == 0 else "%dx" % rv
-		rb.focus_mode = Control.FOCUS_NONE
+		rb.focus_mode = Control.FOCUS_ALL
 		rb.pressed.connect(func() -> void: clock_rate_requested.emit(rv))
 		top_actions.add_child(rb)
 		_rate_btns[rv] = rb
 	_web_btn = Button.new()
 	_web_btn.text = "WEB UI"
-	_web_btn.focus_mode = Control.FOCUS_NONE
+	_web_btn.focus_mode = Control.FOCUS_ALL
 	_web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
 	_web_btn.pressed.connect(func() -> void: open_web_requested.emit())
 	top_actions.add_child(_web_btn)
 	_menu_btn = Button.new()
 	_menu_btn.text = "MAIN MENU"
-	_menu_btn.focus_mode = Control.FOCUS_NONE
+	_menu_btn.focus_mode = Control.FOCUS_ALL
 	_menu_btn.tooltip_text = "Return to Main Menu (leaves persistent server running unattended)"
 	_menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
 	_menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
 	top_actions.add_child(_menu_btn)
+
+	# 1.5 LS-01 Pilot Situation, Next Action, Burn/Berth/Deadline Cues & Full-Panel Mode Switcher
+	_pilot_summary_bar = PanelContainer.new()
+	_pilot_summary_sb = StyleBoxFlat.new()
+	_pilot_summary_sb.bg_color = Color(0.03, 0.08, 0.14, 0.95)
+	_pilot_summary_sb.border_color = Color(0.38, 0.96, 0.66, 0.80)
+	_pilot_summary_sb.set_border_width_all(1)
+	_pilot_summary_sb.border_width_left = 4
+	_pilot_summary_sb.set_content_margin_all(7)
+	_pilot_summary_bar.add_theme_stylebox_override("panel", _pilot_summary_sb)
+	root_v.add_child(_pilot_summary_bar)
+
+	var ps_v := VBoxContainer.new()
+	ps_v.add_theme_constant_override("separation", 4)
+	_pilot_summary_bar.add_child(ps_v)
+
+	var ps_top := HFlowContainer.new()
+	ps_top.add_theme_constant_override("h_separation", 8)
+	ps_top.add_theme_constant_override("v_separation", 4)
+	ps_v.add_child(ps_top)
+
+	_pilot_attn_pill = Label.new()
+	_pilot_attn_pill.text = "[NOMINAL]"
+	_pilot_attn_pill.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_pilot_attn_pill.add_theme_color_override("font_color", Color("62f5a8"))
+	ps_top.add_child(_pilot_attn_pill)
+
+	_pilot_sit_lbl = Label.new()
+	_pilot_sit_lbl.text = "Awaiting Persistent Universe ship telemetry..."
+	_pilot_sit_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pilot_sit_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pilot_sit_lbl.add_theme_font_override("font", ExpanseTheme.display_bold())
+	_pilot_sit_lbl.add_theme_color_override("font_color", Color("eef4ff"))
+	ps_top.add_child(_pilot_sit_lbl)
+
+	var mode_btns_box := HFlowContainer.new()
+	mode_btns_box.add_theme_constant_override("h_separation", 5)
+	mode_btns_box.add_theme_constant_override("v_separation", 4)
+	ps_top.add_child(mode_btns_box)
+
+	_mode_split_btn = Button.new()
+	_mode_split_btn.text = "SPLIT BRIDGE"
+	_mode_split_btn.pressed.connect(func() -> void: set_workspace_view_mode("SPLIT"))
+	mode_btns_box.add_child(_mode_split_btn)
+
+	_mode_planner_btn = Button.new()
+	_mode_planner_btn.text = "FULL ROUTE PLANNER"
+	_mode_planner_btn.pressed.connect(func() -> void: set_workspace_view_mode("PLANNER"))
+	mode_btns_box.add_child(_mode_planner_btn)
+
+	_mode_market_btn = Button.new()
+	_mode_market_btn.text = "FULL MARKET & FREIGHT"
+	_mode_market_btn.pressed.connect(func() -> void: set_workspace_view_mode("MARKET"))
+	mode_btns_box.add_child(_mode_market_btn)
+
+	_pilot_next_lbl = Label.new()
+	_pilot_next_lbl.text = "NEXT: Select destination or accept a freight contract to plan transfer."
+	_pilot_next_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pilot_next_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	ps_v.add_child(_pilot_next_lbl)
+
+	var cues_row := HFlowContainer.new()
+	cues_row.add_theme_constant_override("h_separation", 14)
+	cues_row.add_theme_constant_override("v_separation", 4)
+	ps_v.add_child(cues_row)
+
+	_cue_burn_lbl = Label.new()
+	_cue_burn_lbl.text = "NEXT BURN: No burn scheduled [ACTUAL]"
+	_cue_burn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cue_burn_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cue_burn_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_cue_burn_lbl.add_theme_color_override("font_color", Color("d6ecff"))
+	cues_row.add_child(_cue_burn_lbl)
+
+	_cue_berth_lbl = Label.new()
+	_cue_berth_lbl.text = "REQUIRED BERTH: Select destination station & berth"
+	_cue_berth_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cue_berth_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cue_berth_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_cue_berth_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+	cues_row.add_child(_cue_berth_lbl)
+
+	_cue_deadline_lbl = Label.new()
+	_cue_deadline_lbl.text = "CARGO DEADLINE: No active cargo deadline"
+	_cue_deadline_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cue_deadline_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cue_deadline_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_cue_deadline_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	cues_row.add_child(_cue_deadline_lbl)
 
 	# 1A. Visible 401 Auth Recovery / Stale-Server Warning Bar (hidden unless needed)
 	_auth_bar = PanelContainer.new()
@@ -961,17 +1073,18 @@ func _ready() -> void:
 	root_v.add_child(split)
 
 	var left_v := VBoxContainer.new()
+	_left_col = left_v
 	left_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_v.size_flags_stretch_ratio = 1.35
-	left_v.add_theme_constant_override("separation", 6)
+	left_v.size_flags_stretch_ratio = 1.30
+	left_v.add_theme_constant_override("separation", 5)
 	split.add_child(left_v)
 
 	var canvas := CeresOrbitCanvas.new()
 	canvas.owner_panel = self
 	canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	canvas.custom_minimum_size = Vector2(360, 220)
+	canvas.custom_minimum_size = Vector2(320, 176)
 	_map_canvas = canvas
 	left_v.add_child(_map_canvas)
 
@@ -989,12 +1102,11 @@ func _ready() -> void:
 	_phase_bar.max_value = 100.0
 	_phase_bar.value = 0.0
 	_phase_bar.show_percentage = false
-	_phase_bar.custom_minimum_size = Vector2(120, 12)
+	_phase_bar.custom_minimum_size = Vector2(100, 12)
 	phase_row.add_child(_phase_bar)
 
 	_map_view_btn = Button.new()
 	_map_view_btn.text = "MAP: AUTO"
-	_map_view_btn.focus_mode = Control.FOCUS_NONE
 	_map_view_btn.tooltip_text = "Toggle Orbital Map scale: AUTO | LOCAL | SOL SYSTEM"
 	_map_view_btn.pressed.connect(func() -> void:
 		var idx := (_map_views.find(_map_view_mode) + 1) % _map_views.size()
@@ -1003,49 +1115,68 @@ func _ready() -> void:
 	phase_row.add_child(_map_view_btn)
 	_map_zoom_out_btn = Button.new()
 	_map_zoom_out_btn.text = "-"
-	_map_zoom_out_btn.focus_mode = Control.FOCUS_NONE
 	_map_zoom_out_btn.tooltip_text = "Zoom out 2D orbital map"
 	_map_zoom_out_btn.pressed.connect(func() -> void: zoom_map(1.0 / 1.35))
 	phase_row.add_child(_map_zoom_out_btn)
 	_map_zoom_in_btn = Button.new()
 	_map_zoom_in_btn.text = "+"
-	_map_zoom_in_btn.focus_mode = Control.FOCUS_NONE
 	_map_zoom_in_btn.tooltip_text = "Zoom in 2D orbital map"
 	_map_zoom_in_btn.pressed.connect(func() -> void: zoom_map(1.35))
 	phase_row.add_child(_map_zoom_in_btn)
 	_map_recenter_btn = Button.new()
 	_map_recenter_btn.text = "RECENTER"
-	_map_recenter_btn.focus_mode = Control.FOCUS_NONE
 	_map_recenter_btn.tooltip_text = "Reset 2D orbital map pan and zoom to 1.0x"
 	_map_recenter_btn.add_theme_color_override("font_color", Color("8de4dd"))
 	_map_recenter_btn.pressed.connect(func() -> void: recenter_map())
 	phase_row.add_child(_map_recenter_btn)
+
+	_detail_toggle_btn = Button.new()
+	_detail_toggle_btn.text = "▸ ORBITAL TELEMETRY, VOYAGE LOG & SOL LOGISTICS DETAIL"
+	_detail_toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_detail_toggle_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_detail_toggle_btn.pressed.connect(func() -> void:
+		set_details_expanded(not _details_expanded)
+	)
+	left_v.add_child(_detail_toggle_btn)
+
+	_secondary_detail_box = VBoxContainer.new()
+	_secondary_detail_box.visible = false
+	_secondary_detail_box.add_theme_constant_override("separation", 4)
+	left_v.add_child(_secondary_detail_box)
 
 	_status_lbl = Label.new()
 	_status_lbl.text = "FRAME: Sol Inertial · MODE: Idle · Awaiting server telemetry"
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_status_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	left_v.add_child(_status_lbl)
+	_secondary_detail_box.add_child(_status_lbl)
 
 	_events_lbl = Label.new()
 	_events_lbl.text = "VOYAGE LOG: Compute a transfer plan and click APPROVE AUTONOMOUS PLAN to depart."
 	_events_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_events_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_events_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
-	left_v.add_child(_events_lbl)
+	_secondary_detail_box.add_child(_events_lbl)
 
 	# Right: Destination + Profile picker + explicit approval + controls + station service + standing orders
 	var right_scroll := ScrollContainer.new()
+	_right_scroll = right_scroll
 	right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_scroll.size_flags_stretch_ratio = 0.95
+	right_scroll.size_flags_stretch_ratio = 1.0
+	right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(right_scroll)
 
-	var right_v := VBoxContainer.new()
-	right_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_v.add_theme_constant_override("separation", 7)
-	right_scroll.add_child(right_v)
+	var right_outer := VBoxContainer.new()
+	right_outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_outer.add_theme_constant_override("separation", 8)
+	right_scroll.add_child(right_outer)
+
+	_planner_group = VBoxContainer.new()
+	_planner_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_planner_group.add_theme_constant_override("separation", 6)
+	right_outer.add_child(_planner_group)
+	var right_v := _planner_group
 
 	_hdr_lbl = Label.new()
 	_hdr_lbl.text = "STRATEGIC TRANSFER PROFILES"
@@ -1195,16 +1326,21 @@ func _ready() -> void:
 	_skip_approach_btn.pressed.connect(func() -> void: advance_milestone_requested.emit("APPROACH_25KM"))
 	act_row.add_child(_skip_approach_btn)
 
+	_market_group = VBoxContainer.new()
+	_market_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_market_group.add_theme_constant_override("separation", 6)
+	right_outer.add_child(_market_group)
+
 	_dock_lbl = Label.new()
 	_dock_lbl.text = "STATION SERVICES: Awaiting station selection & catalogue data"
 	_dock_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dock_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
-	right_v.add_child(_dock_lbl)
+	_market_group.add_child(_dock_lbl)
 
 	var svc_row := HFlowContainer.new()
 	svc_row.add_theme_constant_override("h_separation", 6)
 	svc_row.add_theme_constant_override("v_separation", 6)
-	right_v.add_child(svc_row)
+	_market_group.add_child(svc_row)
 
 	_refuel_btn = Button.new()
 	_refuel_btn.text = "STATION REFUEL (+150 kg)"
@@ -1231,7 +1367,7 @@ func _ready() -> void:
 
 	var refit_row := HBoxContainer.new()
 	refit_row.add_theme_constant_override("separation", 6)
-	right_v.add_child(refit_row)
+	_market_group.add_child(refit_row)
 
 	_drive_refit_opt = OptionButton.new()
 	_drive_refit_opt.name = "DriveRefitSelect"
@@ -1258,25 +1394,25 @@ func _ready() -> void:
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
-	right_v.add_child(_cargo_lbl)
+	_market_group.add_child(_cargo_lbl)
 
 	_logistics_lbl = Label.new()
 	_logistics_lbl.text = "SOL LOGISTICS: syncing regional traffic..."
 	_logistics_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_logistics_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
-	right_v.add_child(_logistics_lbl)
+	_secondary_detail_box.add_child(_logistics_lbl)
 
 	_contract_opt = OptionButton.new()
 	_contract_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_contract_opt.clip_text = true
 	_contract_opt.custom_minimum_size = Vector2(180, 0)
 	_contract_opt.item_selected.connect(func(_i: int) -> void: _refresh_trade_controls())
-	right_v.add_child(_contract_opt)
+	_market_group.add_child(_contract_opt)
 
 	var ctr_row := HFlowContainer.new()
 	ctr_row.add_theme_constant_override("h_separation", 6)
 	ctr_row.add_theme_constant_override("v_separation", 6)
-	right_v.add_child(ctr_row)
+	_market_group.add_child(ctr_row)
 
 	_accept_ctr_btn = Button.new()
 	_accept_ctr_btn.text = "ACCEPT CTR"
@@ -1305,6 +1441,13 @@ func _ready() -> void:
 	)
 	ctr_row.add_child(_deliver_ctr_btn)
 
+	_plot_ctr_route_btn = Button.new()
+	_plot_ctr_route_btn.text = "SET ROUTE"
+	_plot_ctr_route_btn.tooltip_text = "Copy contract pickup or delivery station & berth into Strategic Transfer Planner"
+	_plot_ctr_route_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_plot_ctr_route_btn.pressed.connect(_apply_selected_contract_route)
+	ctr_row.add_child(_plot_ctr_route_btn)
+
 	_cancel_ctr_btn = Button.new()
 	_cancel_ctr_btn.text = "CANCEL CTR"
 	_cancel_ctr_btn.pressed.connect(func() -> void:
@@ -1314,10 +1457,31 @@ func _ready() -> void:
 	)
 	ctr_row.add_child(_cancel_ctr_btn)
 
+	# LS-01 Unified 6-Part Freight Contract Card
+	_contract_card_panel = PanelContainer.new()
+	var cc_sb := StyleBoxFlat.new()
+	cc_sb.bg_color = Color(0.024, 0.048, 0.088, 0.94)
+	cc_sb.border_color = Color(0.32, 0.72, 0.88, 0.75)
+	cc_sb.set_border_width_all(1)
+	cc_sb.set_content_margin_all(8)
+	_contract_card_panel.add_theme_stylebox_override("panel", cc_sb)
+	_market_group.add_child(_contract_card_panel)
+
+	var cc_v := VBoxContainer.new()
+	cc_v.add_theme_constant_override("separation", 3)
+	_contract_card_panel.add_child(cc_v)
+	for _ri in range(6):
+		var rl := Label.new()
+		rl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		rl.add_theme_color_override("font_color", Color("eef4ff"))
+		cc_v.add_child(rl)
+		_contract_card_rows.push_back(rl)
+	_contract_card_rows[0].text = "1. CARGO & QTY: No freight contract selected."
+
 	var mkt_row := HFlowContainer.new()
 	mkt_row.add_theme_constant_override("h_separation", 6)
 	mkt_row.add_theme_constant_override("v_separation", 6)
-	right_v.add_child(mkt_row)
+	_market_group.add_child(mkt_row)
 
 	_comm_opt = OptionButton.new()
 	_comm_opt.clip_text = true
@@ -1418,8 +1582,9 @@ func _ready() -> void:
 	_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_feedback_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_feedback_lbl.add_theme_color_override("font_color", Color("62f5a8"))
-	right_v.add_child(_feedback_lbl)
+	right_outer.add_child(_feedback_lbl)
 
+	set_workspace_view_mode(_workspace_view_mode)
 	apply_scale(ui_font_scale)
 
 
@@ -1462,6 +1627,71 @@ func set_map_view_mode(mode: String) -> void:
 
 func get_map_view_mode() -> String:
 	return _map_view_mode
+
+
+func set_workspace_view_mode(mode: String) -> void:
+	var m := mode.strip_edges().to_upper()
+	if m not in ["SPLIT", "PLANNER", "MARKET"]:
+		m = "SPLIT"
+	_workspace_view_mode = m
+	if _left_col != null:
+		_left_col.visible = (m != "MARKET")
+		_left_col.size_flags_stretch_ratio = 1.45 if m == "PLANNER" else 1.30
+	if _planner_group != null:
+		_planner_group.visible = (m != "MARKET")
+	if _market_group != null:
+		_market_group.visible = (m != "PLANNER")
+	for pair in [[_mode_split_btn, "SPLIT"], [_mode_planner_btn, "PLANNER"], [_mode_market_btn, "MARKET"]]:
+		var b: Button = pair[0]
+		if b != null:
+			b.add_theme_color_override("font_color", Color("62f5a8") if m == str(pair[1]) else Color("c8d3e6"))
+	if _map_canvas != null and _left_col != null and _left_col.visible:
+		_map_canvas.queue_redraw()
+	workspace_view_changed.emit(_workspace_view_mode)
+
+
+func get_workspace_view_mode() -> String:
+	return _workspace_view_mode
+
+
+func set_details_expanded(expanded: bool) -> void:
+	_details_expanded = expanded
+	if _secondary_detail_box != null:
+		_secondary_detail_box.visible = expanded
+	if _detail_toggle_btn != null:
+		var arrow := "▾ " if expanded else "▸ "
+		_detail_toggle_btn.text = arrow + "ORBITAL TELEMETRY, VOYAGE LOG & SOL LOGISTICS DETAIL"
+
+
+func is_details_expanded() -> bool:
+	return _details_expanded
+
+
+func _apply_selected_contract_route() -> void:
+	var sel_cid := selected_contract_id()
+	if sel_cid.is_empty():
+		return
+	var ctrs: Array = Array(_state.get("contracts", []))
+	var sel_ctr: Dictionary = {}
+	for c_var in ctrs:
+		if c_var is Dictionary and str((c_var as Dictionary).get("contract_id", "")) == sel_cid:
+			sel_ctr = c_var
+			break
+	if sel_ctr.is_empty():
+		return
+	var card: Dictionary = sel_ctr.get("card", {}) if sel_ctr.get("card") is Dictionary else {}
+	var rt: Dictionary = card.get("route", {}) if card.get("route") is Dictionary else {}
+	var my_ship := str(_state.get("ship_id", ""))
+	var assigned_ship := str(sel_ctr.get("assigned_ship_id", "") if sel_ctr.get("assigned_ship_id") != null else "")
+	var is_mine := assigned_ship == my_ship and str(sel_ctr.get("status", "")) in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]
+	var loaded_kg := float(sel_ctr.get("loaded_kg", 0.0))
+	var target_sid := str(sel_ctr.get("dest_station_id", "")) if (is_mine and loaded_kg > 0.0) else str(sel_ctr.get("source_station_id", ""))
+	var target_bid := str(rt.get("dest_berth_id", "")) if (is_mine and loaded_kg > 0.0) else str(rt.get("source_berth_id", ""))
+	if not target_sid.is_empty():
+		_select_station_and_berth(target_sid, target_bid)
+		if _workspace_view_mode == "MARKET":
+			set_workspace_view_mode("SPLIT")
+		set_feedback("Route set to %s (%s) — click COMPUTE TRANSFER PLANS." % [_pretty_station(target_sid), _humanize_token(_dest_berth_id)], false)
 
 
 func get_map_zoom() -> float:
@@ -1987,12 +2217,168 @@ func _refresh_trade_controls() -> void:
 		_deliver_ctr_btn.disabled = dock_st.is_empty() or not is_mine or dock_st != str(sel_ctr.get("dest_station_id", "")) or float(sel_ctr.get("loaded_kg", 0.0)) <= 0.0
 	if _cancel_ctr_btn != null:
 		_cancel_ctr_btn.disabled = not is_mine
+	if _plot_ctr_route_btn != null:
+		_plot_ctr_route_btn.disabled = sel_cid.is_empty()
 	if _buy_spot_btn != null:
 		_buy_spot_btn.disabled = dock_st.is_empty()
 	if _sell_spot_btn != null:
 		_sell_spot_btn.disabled = dock_st.is_empty() or cargo_kg <= 0.0
 	if _stop_xfer_btn != null:
 		_stop_xfer_btn.disabled = active_xfers == 0
+	_render_contract_card(sel_ctr, cap_kg - cargo_kg)
+	_render_pilot_summary(sel_ctr)
+
+
+func _render_contract_card(sel_ctr: Dictionary, fallback_free_kg: float) -> void:
+	if _contract_card_rows.size() < 6:
+		return
+	if sel_ctr.is_empty():
+		_contract_card_rows[0].text = "1. CARGO & QTY: No freight contract selected."
+		for idx in range(1, 6):
+			_contract_card_rows[idx].visible = false
+			_contract_card_rows[idx].text = ""
+		return
+	for idx in range(6):
+		_contract_card_rows[idx].visible = true
+	var card: Dictionary = sel_ctr.get("card", {}) if sel_ctr.get("card") is Dictionary else {}
+	var crg: Dictionary = card.get("cargo", {}) if card.get("cargo") is Dictionary else {}
+	var rt: Dictionary = card.get("route", {}) if card.get("route") is Dictionary else {}
+	var dw: Dictionary = card.get("delivery_window", {}) if card.get("delivery_window") is Dictionary else {}
+	var fin: Dictionary = card.get("financials", {}) if card.get("financials") is Dictionary else {}
+	var lim: Dictionary = card.get("limits", {}) if card.get("limits") is Dictionary else {}
+
+	var comm_name := str(crg.get("commodity_name", _humanize_token(str(sel_ctr.get("commodity_id", "cargo")))))
+	var qty_kg := float(crg.get("quantity_kg", sel_ctr.get("mass_kg", sel_ctr.get("quantity_kg", 0.0))))
+	var l_kg := float(crg.get("loaded_kg", sel_ctr.get("loaded_kg", 0.0)))
+	var d_kg := float(crg.get("delivered_kg", sel_ctr.get("delivered_kg", 0.0)))
+	var st_badge := _humanize_token(str(sel_ctr.get("status", "OFFERED"))).to_upper()
+	var unit_s := str(crg.get("unit", "kg"))
+
+	var src_name := str(rt.get("source_station_name", _pretty_station(str(sel_ctr.get("source_station_id", "")))))
+	var src_berth := str(rt.get("source_berth_name", "Berth Alpha"))
+	var dst_name := str(rt.get("dest_station_name", _pretty_station(str(sel_ctr.get("dest_station_id", "")))))
+	var dst_berth := str(rt.get("dest_berth_name", "Berth Alpha"))
+
+	var deadline_s := float(str(sel_ctr.get("deadline_ns", "0"))) / 1e9
+	var sim_s := float(_state.get("sim_time_s", 0.0))
+	var rem_s := float(dw.get("remaining_s", maxf(0.0, deadline_s - sim_s)))
+	var due_days := float(dw.get("deadline_sim_days", deadline_s / 86400.0))
+	var win_st := _humanize_token(str(dw.get("window_status", "ON_TIME"))).to_upper()
+
+	var gross_cr := float(fin.get("gross_reward_cr", sel_ctr.get("reward_cr", 0.0)))
+	var est_cost := float(fin.get("estimated_total_cost_cr", 0.0))
+	var est_fuel := float(fin.get("estimated_fuel_kg", 0.0))
+	var est_net := float(fin.get("estimated_net_pay_cr", gross_cr - est_cost))
+
+	var free_kg := float(lim.get("ship_free_hold_kg", maxf(0.0, fallback_free_kg)))
+	var rem_lot_kg := maxf(0.0, qty_kg - l_kg - d_kg)
+	var fits := bool(lim.get("fits_ship_hold", rem_lot_kg <= free_kg + 1e-6))
+	var part_lbl := str(lim.get("partial_policy_label", "Full lot required"))
+	var berth_req := str(lim.get("berth_requirement", "Hard latch required"))
+	var warns: Array = Array(lim.get("limit_warnings", []))
+	var warn_tail := ""
+	if not warns.is_empty():
+		var w_strs: Array[String] = []
+		for w_it in warns:
+			w_strs.push_back(str(w_it))
+		warn_tail = " · WARN: " + " | ".join(w_strs)
+
+	_contract_card_rows[0].text = "1. CARGO & QTY: %s · %.0f %s [%s] · Loaded %.0f kg / Delivered %.0f kg" % [comm_name, qty_kg, unit_s, st_badge, l_kg, d_kg]
+	_contract_card_rows[1].text = "2. JOB REASON: %s" % str(card.get("job_reason", sel_ctr.get("title", "Scheduled station resupply")))
+	_contract_card_rows[2].text = "3. ROUTE & BERTH: %s (%s) -> %s (%s)" % [src_name, src_berth, dst_name, dst_berth]
+	_contract_card_rows[3].text = "4. DELIVERY WINDOW: Due T+%.1fd · %s remaining [%s]" % [due_days, _fmt_duration(rem_s), win_st]
+	_contract_card_rows[4].text = "5. PAY & COSTS: Gross %.2f Cr [ACTUAL] · Cost ~%.2f Cr (~%.1f kg fuel) · Net ~%.2f Cr [EST.]" % [gross_cr, est_cost, est_fuel, est_net]
+	var hold_prefix := "HOLD OK (%.0f kg free)" % free_kg if fits else "HOLD LIMIT EXCEEDED (%.0f kg free)" % free_kg
+	_contract_card_rows[5].text = "6. SHIP LIMITS: %s · %s · %s%s" % [hold_prefix, part_lbl, berth_req, warn_tail]
+	_contract_card_rows[5].add_theme_color_override("font_color", Color("62f5a8") if fits else Color("ff8066"))
+
+
+func _render_pilot_summary(sel_ctr: Dictionary) -> void:
+	if _pilot_summary_bar == null:
+		return
+	var ps: Dictionary = _state.get("pilot_summary", {}) if _state.get("pilot_summary") is Dictionary else {}
+	var dock_st := str(_state.get("docked_station_id", ""))
+	var ap_dict: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
+	var lvl := str(ps.get("attention_level", "OK")).to_upper()
+	if ps.is_empty():
+		var fuel_kg := float(_state.get("main_fuel_kg", 600.0))
+		var temp_k := float(_state.get("temp_k", 300.0))
+		if temp_k >= 850.0 or fuel_kg < 25.0:
+			lvl = "ALERT"
+		elif temp_k >= 680.0 or fuel_kg < 80.0:
+			lvl = "WARN"
+	if _pilot_summary_sb != null:
+		var bcol := Color("ff6e5a") if lvl == "ALERT" else (Color("ffb84d") if lvl == "WARN" else Color("62f5a8"))
+		_pilot_summary_sb.border_color = Color(bcol.r, bcol.g, bcol.b, 0.85)
+	if _pilot_attn_pill != null:
+		_pilot_attn_pill.text = "[ALERT]" if lvl == "ALERT" else ("[CAUTION]" if lvl == "WARN" else "[NOMINAL]")
+		_pilot_attn_pill.add_theme_color_override("font_color", Color("ff8066") if lvl == "ALERT" else (Color("ffb84d") if lvl == "WARN" else Color("62f5a8")))
+
+	var sit_txt := str(ps.get("situation", ""))
+	if sit_txt.is_empty():
+		if not dock_st.is_empty():
+			sit_txt = "Docked at %s (%s)" % [_pretty_station(dock_st), _humanize_token(str(_state.get("docked_berth_id", "berth_alpha")))]
+		elif not ap_dict.is_empty():
+			sit_txt = "Autonomous transfer %s" % _humanize_token(str(ap_dict.get("status", "EXECUTING")))
+		else:
+			sit_txt = "In orbit (%s)" % _pretty_frame(str(_state.get("frame_id", "BCI:ceres")))
+	if _pilot_sit_lbl != null:
+		_pilot_sit_lbl.text = sit_txt
+
+	var attn_txt := str(ps.get("attention", ""))
+	var next_txt := str(ps.get("next_action", ""))
+	if next_txt.is_empty():
+		if not _candidates.is_empty():
+			next_txt = "Review candidate transfer profiles and click APPROVE AUTONOMOUS PLAN."
+		elif not dock_st.is_empty():
+			next_txt = "Load/deliver contract cargo, refuel propellant, or compute transfer plans."
+		else:
+			next_txt = "Compute transfer plans or switch to FLY 3D BRIDGE [F1] for manual helm."
+	if _pilot_next_lbl != null:
+		_pilot_next_lbl.text = ("%s · NEXT: %s" % [attn_txt, next_txt]) if not attn_txt.is_empty() else ("NEXT: " + next_txt)
+
+	var nb: Dictionary = ps.get("next_burn", {}) if ps.get("next_burn") is Dictionary else {}
+	var burn_lbl := str(nb.get("label", ""))
+	var burn_est := bool(nb.get("is_estimate", false))
+	if burn_lbl.is_empty():
+		if _selected_idx >= 0 and _selected_idx < _candidates.size():
+			var sc: Dictionary = _candidates[_selected_idx]
+			burn_lbl = "Candidate %s: dV %.1f m/s (~%.1f kg fuel)" % [_humanize_token(str(sc.get("profile_name", "BALANCED"))), float(sc.get("total_dv_mps", 0.0)), float(sc.get("estimated_propellant_kg", 0.0))]
+			burn_est = true
+		elif not ap_dict.is_empty():
+			var ap_prog: Dictionary = ap_dict.get("progress", {}) if ap_dict.get("progress") is Dictionary else {}
+			burn_lbl = "Active plan phase: %s" % _humanize_token(str(ap_prog.get("phase", ap_dict.get("status", "EXECUTING"))))
+			burn_est = false
+		else:
+			burn_lbl = "No burn scheduled"
+			burn_est = false
+	if _cue_burn_lbl != null:
+		_cue_burn_lbl.text = "NEXT BURN: %s [%s]" % [burn_lbl, "EST." if burn_est else "ACTUAL"]
+
+	var rb: Dictionary = ps.get("required_berth", {}) if ps.get("required_berth") is Dictionary else {}
+	var berth_lbl := str(rb.get("label", ""))
+	if (berth_lbl.is_empty() or str(rb.get("role", "")) == "NONE") and not sel_ctr.is_empty():
+		var card_r: Dictionary = (sel_ctr.get("card", {}) as Dictionary).get("route", {}) if sel_ctr.get("card") is Dictionary else {}
+		var my_ship := str(_state.get("ship_id", ""))
+		var is_mine := str(sel_ctr.get("assigned_ship_id", "")) == my_ship and str(sel_ctr.get("status", "")) in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]
+		if is_mine and float(sel_ctr.get("loaded_kg", 0.0)) > 0.0:
+			berth_lbl = "%s · %s (Delivery)" % [str(card_r.get("dest_station_name", _pretty_station(str(sel_ctr.get("dest_station_id", ""))))), str(card_r.get("dest_berth_name", "Berth Alpha"))]
+		else:
+			berth_lbl = "%s · %s (Pickup)" % [str(card_r.get("source_station_name", _pretty_station(str(sel_ctr.get("source_station_id", ""))))), str(card_r.get("source_berth_name", "Berth Alpha"))]
+	elif berth_lbl.is_empty() and not _dest_station_id.is_empty():
+		berth_lbl = "%s · %s" % [_pretty_station(_dest_station_id), _humanize_token(_dest_berth_id if not _dest_berth_id.is_empty() else "berth_alpha")]
+	if _cue_berth_lbl != null:
+		_cue_berth_lbl.text = "REQUIRED BERTH: %s" % (berth_lbl if not berth_lbl.is_empty() else "Select destination station & berth")
+
+	var cd: Dictionary = ps.get("cargo_deadline", {}) if ps.get("cargo_deadline") is Dictionary else {}
+	var dl_lbl := str(cd.get("label", ""))
+	if (dl_lbl.is_empty() or not bool(cd.get("has_active_contract", false))) and not sel_ctr.is_empty():
+		var dl_s := float(str(sel_ctr.get("deadline_ns", "0"))) / 1e9
+		if dl_s > 0.0:
+			var rem_dl := maxf(0.0, dl_s - float(_state.get("sim_time_s", 0.0)))
+			dl_lbl = "%s due in %s (%s)" % [_humanize_token(str(sel_ctr.get("commodity_id", "Contract"))), _fmt_duration(rem_dl), _humanize_token(str(sel_ctr.get("status", "OFFERED")))]
+	if _cue_deadline_lbl != null:
+		_cue_deadline_lbl.text = "CARGO DEADLINE: %s" % (dl_lbl if not dl_lbl.is_empty() else "No active cargo deadline")
 
 
 func set_feedback(msg: String, is_error: bool = false) -> void:
@@ -2022,29 +2408,33 @@ func apply_scale(font_scale: float) -> void:
 	var hdr_sz := int(round(15.0 * ui_font_scale))
 	var sm_sz := int(round(11.0 * ui_font_scale))
 	var btn_sz := int(round(12.0 * ui_font_scale))
-	for lbl in [_absence_title, _hdr_lbl]:
+	for lbl in [_absence_title, _hdr_lbl, _pilot_sit_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _pilot_attn_pill, _pilot_next_lbl, _cue_burn_lbl, _cue_berth_lbl, _cue_deadline_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
+	for rl in _contract_card_rows:
+		if rl != null:
+			rl.add_theme_font_size_override("font_size", sm_sz)
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _comm_opt, _drive_refit_opt]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _comm_opt, _drive_refit_opt, _ship_select]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
 		_hail_input.add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
+		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
 		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _refit_drive_btn,
-		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _cancel_ctr_btn,
+		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
-		_map_view_btn, _hail_btn,
+		_map_view_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
 	]
 	for rb in _rate_btns.values():
 		if rb is Button:

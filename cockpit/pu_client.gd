@@ -897,6 +897,7 @@ func _emit_combined_snapshot() -> void:
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
 		"absence_summary": abs_sum,
+		"pilot_summary": latest_raw_state.get("pilot_summary", {}) if latest_raw_state.get("pilot_summary") is Dictionary else {},
 		"last_preview_hash": last_preview_hash,
 		"bridge_view": latest_raw_state.get("bridge_view", {}),
 		"ws_connected": is_ws_subscribed(),
@@ -1153,6 +1154,7 @@ func build_flight_snapshot() -> Dictionary:
 		"pu_reference_station_id": ref_st_id,
 		"pu_reference_station_name": str(ref_st.get("name", "")),
 		"pu_ws_connected": is_ws_subscribed(),
+		"pilot_summary": latest_raw_state.get("pilot_summary", {}) if latest_raw_state.get("pilot_summary") is Dictionary else {},
 		"nearby_ships_range_m": float(bv.get("nearby_ships_range_m", 100_000.0)),
 		"nearby_ships_truncated": int(bv.get("nearby_ships_truncated", 0)),
 		"out_of_range_ship_count": int(bv.get("out_of_range_ship_count", 0)),
@@ -1499,7 +1501,7 @@ func fetch_trade_data(station_id: String = "") -> void:
 			_cargo_in_flight = false
 	if _contracts_http != null and not _contracts_in_flight:
 		_contracts_in_flight = true
-		var ek := _contracts_http.request("%s/api/v2/contracts" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		var ek := _contracts_http.request("%s/api/v2/contracts?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if ek != OK:
 			_contracts_in_flight = false
 	if _logistics_http != null and not _logistics_in_flight:

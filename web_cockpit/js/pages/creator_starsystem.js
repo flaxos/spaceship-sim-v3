@@ -1,5 +1,6 @@
 // Spaceship Sim V3 — CS-06 Star System & Celestial Catalogue Builder (/creator#suite=cs06 · ADR-101)
 // Zero-build ES module talking to /api/v2/creator/catalogues/* with interactive 2D Keplerian orbit canvas.
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 const bridge = () => window.__ssv3CreatorBridge;
@@ -423,7 +424,7 @@ function populateCatalogueDropdown(catSummary) {
   if (!sel) return;
   const mapObj = catSummary?.catalogues || {};
   const prev = sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   const ids = Object.keys(mapObj).sort((a, b) => {
     const sa = Boolean(mapObj[a]?.is_stock);
     const sb = Boolean(mapObj[b]?.is_stock);
@@ -449,7 +450,7 @@ function refreshFocusAndStarterSelects() {
   const focusSel = $("starCanvasFocusSelect");
   if (focusSel) {
     const prev = cam.focusBodyId || focusSel.value;
-    focusSel.innerHTML = "";
+    focusSel.replaceChildren();
     for (const b of currentCat.bodies || []) {
       const stCnt = (currentCat.stations || []).filter((s) => s.parent_body_id === b.body_id).length;
       const chCnt = (currentCat.bodies || []).filter((c) => c.parent_id === b.body_id).length;
@@ -467,7 +468,7 @@ function refreshFocusAndStarterSelects() {
   const startSel = $("starStarterStation");
   if (startSel) {
     const prevS = currentCat.starter_station_id || startSel.value;
-    startSel.innerHTML = "";
+    startSel.replaceChildren();
     for (const st of currentCat.stations || []) {
       const opt = document.createElement("option");
       opt.value = st.station_id;
@@ -490,7 +491,7 @@ function renderBodiesPane() {
   if (!currentCat) return;
   const sel = $("starBodySelect");
   if (sel) {
-    sel.innerHTML = "";
+    sel.replaceChildren();
     for (const b of currentCat.bodies || []) {
       const opt = document.createElement("option");
       opt.value = b.body_id;
@@ -521,7 +522,7 @@ function populateBodyForm(b) {
 
   const pSel = $("starBodyParent");
   if (pSel) {
-    pSel.innerHTML = "";
+    pSel.replaceChildren();
     const noneOpt = document.createElement("option");
     noneOpt.value = "";
     noneOpt.textContent = "(None — Root Star)";
@@ -568,7 +569,7 @@ function populateBodyForm(b) {
 function renderBodiesTable() {
   const tbody = $("starBodiesTbody");
   if (!tbody || !currentCat) return;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   for (const b of currentCat.bodies || []) {
     const bm = lastMetrics?.bodies?.[b.body_id] || null;
     const tr = document.createElement("tr");
@@ -578,13 +579,13 @@ function renderBodiesTable() {
     const hillTxt = bm?.hill_fraction != null
       ? `${(bm.hill_fraction * 100).toFixed(1)}% R_Hill`
       : (bm?.hill_radius_m ? `SOI ${fmtDistance(bm.hill_radius_m)}` : "STAR");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <th scope="row">${escapeHtml(b.name || b.body_id)}<div class="cell-sub">${escapeHtml(b.body_id)} · ${escapeHtml(b.kind)}</div></th>
       <td>${escapeHtml(b.parent_id || "—")}</td>
       <td>${escapeHtml(aTxt)}<span class="stock-ref">R=${fmtDistance(b.radius_m)}</span></td>
       <td>${escapeHtml(hillTxt)}</td>
       <td><button type="button" class="btn teal" style="padding:3px 7px;font-size:10px;" data-pick-body="${escapeHtml(b.body_id)}">FOCUS</button></td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
   tbody.querySelectorAll("[data-pick-body]").forEach((btn) => {
@@ -616,7 +617,7 @@ function renderStationsPane() {
   const sel = $("starStationSelect");
   const pSel = $("starStationParent");
   if (pSel) {
-    pSel.innerHTML = "";
+    pSel.replaceChildren();
     for (const b of currentCat.bodies || []) {
       const opt = document.createElement("option");
       opt.value = b.body_id;
@@ -628,7 +629,7 @@ function renderStationsPane() {
     const prev = (selectedEntity.type === "station" && findStation(selectedEntity.id))
       ? selectedEntity.id
       : sel.value;
-    sel.innerHTML = "";
+    sel.replaceChildren();
     for (const st of currentCat.stations || []) {
       const opt = document.createElement("option");
       opt.value = st.station_id;
@@ -665,12 +666,12 @@ function populateStationForm(st) {
 function renderBerthsTable(st) {
   const tbody = $("starBerthsTbody");
   if (!tbody || !st) return;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   const ports = Array.isArray(st.ports) ? st.ports : [];
   ports.forEach((p, idx) => {
     const off = Array.isArray(p.offset_m) ? p.offset_m : [140, 0, 0];
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <th scope="row"><input type="text" class="attr-num" data-berth-idx="${idx}" data-berth-field="berth_id" value="${escapeHtml(p.berth_id || `berth_${idx + 1}`)}" aria-label="Berth ID"></th>
       <td>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -682,7 +683,7 @@ function renderBerthsTable(st) {
       <td><input type="number" class="attr-num compact" min="8" max="120" step="1" data-berth-idx="${idx}" data-berth-field="capture_radius_m" value="${Number(p.capture_radius_m ?? 25)}" aria-label="Capture Radius (m)"></td>
       <td><input type="number" class="attr-num compact" min="0.2" max="10" step="0.1" data-berth-idx="${idx}" data-berth-field="max_rel_speed_mps" value="${Number(p.max_rel_speed_mps ?? 1.5)}" aria-label="Max Dock Speed (m/s)"></td>
       <td><button type="button" class="btn danger" style="padding:3px 7px;font-size:10px;" data-del-berth="${idx}" ${ports.length <= 1 ? "disabled" : ""}>DEL</button></td>
-    `;
+    `);
     tbody.appendChild(tr);
   });
 
@@ -719,11 +720,11 @@ function renderBerthsTable(st) {
 function renderTransferMatrixTable(matrix) {
   const tbody = $("starTransferTbody");
   if (!tbody) return;
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   const legs = matrix?.legs || [];
   if (legs.length === 0) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<th scope="row" colspan="5" style="color:var(--muted);">Author at least 2 public stations to compute the NTR &amp; Epstein Δv reachability matrix.</th>`;
+    setSafeMarkup(tr, `<th scope="row" colspan="5" style="color:var(--muted);">Author at least 2 public stations to compute the NTR &amp; Epstein Δv reachability matrix.</th>`);
     tbody.appendChild(tr);
     return;
   }
@@ -735,12 +736,12 @@ function renderTransferMatrixTable(matrix) {
     const epBadge = leg.epstein_reachable
       ? `<span class="tier-badge tier-allied">DIRECT</span>`
       : `<span class="tier-badge tier-hostile">UNREACHABLE</span>`;
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <th scope="row">${escapeHtml(leg.source_station_id)} → ${escapeHtml(leg.dest_station_id)}</th>
       <td>${escapeHtml(leg.regime)}</td>
       <td>${escapeHtml(fmtDv(leg.ntr_dv_mps))} · ${escapeHtml(fmtHours(leg.ntr_tof_hours))} ${ntrBadge}<span class="stock-ref">${Math.round(leg.ntr_fuel_kg)} kg fuel</span></td>
       <td>${escapeHtml(fmtDv(leg.epstein_dv_mps))} · ${escapeHtml(fmtHours(leg.epstein_tof_hours))} ${epBadge}<span class="stock-ref">${Math.round(leg.epstein_fuel_kg)} kg fuel</span></td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 }
@@ -865,7 +866,7 @@ function applyValidationResult(resData) {
   if (!resData?.valid) {
     banner.textContent = `INVALID · ${resData?.error || "Astrodynamics validation failed"}`;
     banner.classList.add("invalid");
-    warnList.innerHTML = `<li>${escapeHtml(resData?.error || "Validation error")}</li>`;
+    setSafeMarkup(warnList, `<li>${escapeHtml(resData?.error || "Validation error")}</li>`);
     warnList.classList.remove("hidden");
     return;
   }
@@ -878,10 +879,10 @@ function applyValidationResult(resData) {
 
   const warnings = resData.warnings || [];
   if (warnings.length > 0) {
-    warnList.innerHTML = warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+    setSafeMarkup(warnList, warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join(""));
     warnList.classList.remove("hidden");
   } else {
-    warnList.innerHTML = "";
+    warnList.replaceChildren();
     warnList.classList.add("hidden");
   }
 

@@ -284,6 +284,7 @@ class PersistentApiGateway:
                     "active_contracts": [
                         {
                             "contract_id": c["contract_id"],
+                            "title": c.get("title", c["contract_id"]),
                             "status": c["status"],
                             "source_station_id": c["source_station_id"],
                             "dest_station_id": c["dest_station_id"],
@@ -292,12 +293,274 @@ class PersistentApiGateway:
                             "delivered_minor": c["delivered_minor"],
                             "quantity_minor": c["quantity_minor"],
                             "reward_minor": c["reward_minor"],
+                            "deadline_ns": c.get("deadline_ns", "0"),
+                            "card": c.get("card"),
                         }
                         for c in csnap["contracts"]
                         if c.get("status") in ("ACCEPTED", "IN_PROGRESS", "RESERVED")
                     ][:4],
                 }
+        sn["pilot_summary"] = self._build_pilot_summary(ship_id, sn)
         return sn
+
+    def _build_pilot_summary(self, ship_id: str, sn: dict[str, Any]) -> dict[str, Any]:
+        """Single authoritative Situation / Attention / Next-Action / Burn / Berth / Deadline projection (LS-01 · ADR-104)."""
+        orb = sn.get("orbital_state") if isinstance(sn.get("orbital_state"), dict) else {}
+        eng = orb.get("engineering") if isinstance(orb.get("engineering"), dict) else {}
+        ap = sn.get("active_plan") if isinstance(sn.get("active_plan"), dict) else {}
+        abs_sum = sn.get("absence_summary") if isinstance(sn.get("absence_summary"), dict) else {}
+        csum = sn.get("cargo_summary") if isinstance(sn.get("cargo_summary"), dict) else {}
+        clk = sn.get("clock") if isinstance(sn.get("clock"), dict) else {}
+        sim_ns = int(str(clk.get("sim_time_ns", orb.get("epoch_ns", "0"))) or "0")
+
+        def _human_tok(raw: Any) -> str:
+            s = str(raw or "").strip()
+            if not s:
+                return ""
+            return " ".join(p.capitalize() for p in s.replace("-", "_").split("_") if p)
+
+        def _st_name(sid: str) -> str:
+            if not sid:
+                return ""
+            st_obj = self.catalogue.stations.get(sid) if self.catalogue is not None else None
+            return st_obj.name if st_obj is not None else _human_tok(sid)
+
+        def _fmt_dur(sec_val: float) -> str:
+            s = max(0.0, float(sec_val))
+            if s >= 172_800.0:
+                return f"{s / 86_400.0:.1f}d"
+            if s >= 3_600.0:
+                return f"{int(s // 3_600)}h {int((s % 3_600) // 60):02d}m"
+            if s >= 60.0:
+                return f"{int(s // 60)}m {int(round(s % 60)) % 60:02d}s"
+            return f"{int(round(s))}s"
+
+        dock_st = str(orb.get("docked_station_id") or "")
+        dock_berth = str(orb.get("docked_berth_id") or "")
+        fid = str(orb.get("fidelity") or "ACTIVE").upper()
+        plan_status = str(ap.get("status") or abs_sum.get("plan_status") or "IDLE").upper()
+        prog = ap.get("progress") if isinstance(ap.get("progress"), dict) else {}
+        plan_phase = str(prog.get("phase") or abs_sum.get("plan_phase") or "IDLE").upper()
+        has_active_plan = bool(ap) and plan_status not in ("IDLE", "COMPLETED", "ABORTED", "FAILED")
+
+        # 1. Situation
+        if dock_st:
+            b_lbl = f" · {_human_tok(dock_berth)}" if dock_berth else ""
+            situation = f"Docked at {_st_name(dock_st)}{b_lbl}"
+        elif has_active_plan:
+            dest_sid = str(ap.get("dest_station_id") or "")
+            situation = f"En route to {_st_name(dest_sid) or 'destination'} · {_human_tok(plan_phase)} ({_human_tok(plan_status)})"
+        else:
+            pbody = str(orb.get("primary_body_id") or str(orb.get("frame_id") or "BCI:ceres").split(":")[-1])
+            situation = f"In {_human_tok(pbody)} orbit · {_human_tok(fid)}"
+
+        # 2. Active contracts & transfers
+        act_ctrs = list(csum.get("active_contracts") or [])
+        act_xfers = list(csum.get("active_transfers") or [])
+        primary_ctr: dict[str, Any] | None = None
+        if act_ctrs:
+            act_ctrs_sorted = sorted(act_ctrs, key=lambda c: int(str(c.get("deadline_ns", "0")) or "0"))
+            primary_ctr = act_ctrs_sorted[0]
+
+        # 3. Next Burn (explicitly flagging Actual vs Est.)
+        bt = ap.get("brachistochrone_telemetry") if isinstance(ap.get("brachistochrone_telemetry"), dict) else {}
+        eta_s_val = abs_sum.get("eta_s")
+        next_burn: dict[str, Any]
+        if dock_st and not has_active_plan:
+            next_burn = {"label": "None scheduled — docked at berth", "in_s": None, "is_estimate": False}
+        elif has_active_plan:
+            b_phase = str(bt.get("burn_phase") or plan_phase).upper()
+            b_g = float(bt.get("accel_g", ap.get("accel_g", 0.30)) or 0.30)
+            if bt.get("flip_in_s") is not None and not bool(bt.get("flip_passed", False)):
+                fin_s = max(0.0, float(bt.get("flip_in_s") or 0.0))
+                next_burn = {
+                    "label": f"180° flip & brake burn in ~{_fmt_dur(fin_s)} (Est.) · {b_g:.1f}G",
+                    "in_s": round(fin_s, 1),
+                    "is_estimate": True,
+                }
+            elif b_phase in ("BRAKE", "INSERT", "BURN_2"):
+                rem_lbl = f" · ~{_fmt_dur(float(eta_s_val))} left (Est.)" if eta_s_val is not None else ""
+                next_burn = {
+                    "label": f"Braking burn active · {b_g:.1f}G (Actual){rem_lbl}",
+                    "in_s": 0.0,
+                    "is_estimate": False,
+                }
+            elif b_phase in ("ACCEL", "BURN_1", "DEPART", "POWERED"):
+                next_burn = {
+                    "label": f"Departure burn active · {b_g:.1f}G (Actual)",
+                    "in_s": 0.0,
+                    "is_estimate": False,
+                }
+            elif eta_s_val is not None:
+                next_burn = {
+                    "label": f"Arrival / insertion burn in ~{_fmt_dur(float(eta_s_val))} (Est.)",
+                    "in_s": round(max(0.0, float(eta_s_val)), 1),
+                    "is_estimate": True,
+                }
+            else:
+                next_burn = {"label": f"Autonomous {b_phase.lower()} phase active", "in_s": None, "is_estimate": True}
+        else:
+            next_burn = {"label": "No burn plotted — compute a transfer plan or fly manual Helm", "in_s": None, "is_estimate": False}
+
+        # 4. Required Berth (from active contract pickup/delivery, active plan destination, or current dock)
+        req_berth: dict[str, Any]
+        ctr_loaded_minor = int(primary_ctr.get("loaded_minor", 0)) if primary_ctr else 0
+        ctr_qty_minor = int(primary_ctr.get("quantity_minor", 0)) if primary_ctr else 0
+        ctr_card = primary_ctr.get("card") if (primary_ctr and isinstance(primary_ctr.get("card"), dict)) else {}
+        ctr_route = ctr_card.get("route") if isinstance(ctr_card.get("route"), dict) else {}
+        if primary_ctr and ctr_loaded_minor < ctr_qty_minor:
+            st_id = str(primary_ctr.get("source_station_id") or "")
+            b_id = str(ctr_route.get("source_berth_id") or "berth_alpha")
+            b_nm = str(ctr_route.get("source_berth_name") or _human_tok(b_id))
+            st_nm = _st_name(st_id)
+            req_berth = {
+                "station_id": st_id,
+                "station_name": st_nm,
+                "berth_id": b_id,
+                "berth_name": b_nm,
+                "role": "PICKUP",
+                "label": f"{st_nm} · {b_nm} (Cargo Pickup)",
+            }
+        elif primary_ctr:
+            st_id = str(primary_ctr.get("dest_station_id") or "")
+            b_id = str(ctr_route.get("dest_berth_id") or "berth_alpha")
+            b_nm = str(ctr_route.get("dest_berth_name") or _human_tok(b_id))
+            st_nm = _st_name(st_id)
+            req_berth = {
+                "station_id": st_id,
+                "station_name": st_nm,
+                "berth_id": b_id,
+                "berth_name": b_nm,
+                "role": "DELIVERY",
+                "label": f"{st_nm} · {b_nm} (Cargo Delivery)",
+            }
+        elif has_active_plan and ap.get("dest_station_id"):
+            st_id = str(ap.get("dest_station_id") or "")
+            b_id = str(ap.get("dest_berth_id") or "berth_alpha")
+            b_nm = _human_tok(b_id)
+            st_nm = _st_name(st_id)
+            req_berth = {
+                "station_id": st_id,
+                "station_name": st_nm,
+                "berth_id": b_id,
+                "berth_name": b_nm,
+                "role": "DESTINATION",
+                "label": f"{st_nm} · {b_nm} (Planned Arrival)",
+            }
+        elif dock_st:
+            b_id = dock_berth or "berth_alpha"
+            b_nm = _human_tok(b_id)
+            st_nm = _st_name(dock_st)
+            req_berth = {
+                "station_id": dock_st,
+                "station_name": st_nm,
+                "berth_id": b_id,
+                "berth_name": b_nm,
+                "role": "DOCKED",
+                "label": f"{st_nm} · {b_nm} (Current Berth)",
+            }
+        else:
+            req_berth = {
+                "station_id": "",
+                "station_name": "",
+                "berth_id": "",
+                "berth_name": "",
+                "role": "NONE",
+                "label": "Select destination station & berth in Route Planner",
+            }
+
+        # 5. Cargo Deadline
+        cargo_deadline: dict[str, Any]
+        if primary_ctr:
+            dl_ns = int(str(primary_ctr.get("deadline_ns", "0")) or "0")
+            rem_dl_s = max(0.0, (dl_ns - sim_ns) / 1e9) if dl_ns > 0 else 0.0
+            c_cargo = ctr_card.get("cargo") if isinstance(ctr_card.get("cargo"), dict) else {}
+            comm_nm = str(c_cargo.get("commodity_name") or _human_tok(primary_ctr.get("commodity_id", "cargo")))
+            qty_kg = float(c_cargo.get("quantity_kg", round(ctr_qty_minor / 1000.0, 1)))
+            st_flag = "EXPIRED" if (dl_ns > 0 and sim_ns >= dl_ns) else ("URGENT" if rem_dl_s < 86_400.0 else "ON_TIME")
+            cargo_deadline = {
+                "has_active_contract": True,
+                "contract_id": str(primary_ctr.get("contract_id", "")),
+                "deadline_ns": str(dl_ns),
+                "remaining_s": round(rem_dl_s, 1),
+                "status": st_flag,
+                "label": f"Due in {_fmt_dur(rem_dl_s)} ({qty_kg:.0f} kg {comm_nm} → {_st_name(str(primary_ctr.get('dest_station_id', '')))})",
+            }
+        else:
+            open_cnt = 0
+            if self.service_handler is not None and hasattr(self.service_handler, "contracts"):
+                open_cnt = sum(1 for c in self.service_handler.contracts.values() if getattr(c, "status", "") == "OFFERED")
+            cargo_deadline = {
+                "has_active_contract": False,
+                "contract_id": "",
+                "deadline_ns": "0",
+                "remaining_s": None,
+                "status": "NONE",
+                "label": f"No active cargo deadline ({open_cnt} freight offer{'s' if open_cnt != 1 else ''} available)",
+            }
+
+        # 6. Needs Attention & Next Action
+        fuel_kg = float(eng.get("main_fuel_kg", sn.get("main_fuel_kg", 600.0)) or 0.0)
+        temp_k = float(eng.get("temp_k", sn.get("drive_temp_k", 300.0)) or 300.0)
+        hull_int = float(eng.get("hull_integrity", 1.0) or 1.0)
+        attention_level = "OK"
+        attention_text = "All ship systems within normal limits"
+        if hull_int < 0.75:
+            attention_level = "ALERT"
+            attention_text = f"Hull integrity degraded ({hull_int * 100.0:.0f}%) — dock and run Hull Repair"
+        elif temp_k >= 820.0:
+            attention_level = "ALERT"
+            attention_text = f"Drive heatsink hot ({temp_k:.0f} K Actual) — allow radiator cooldown"
+        elif fuel_kg < 45.0:
+            attention_level = "WARN"
+            attention_text = f"Main propellant reserve low ({fuel_kg:.1f} kg Actual) — refuel at depot"
+        elif cargo_deadline.get("status") == "URGENT":
+            attention_level = "WARN"
+            attention_text = f"Freight deadline under 24h ({cargo_deadline['label']})"
+        elif act_xfers:
+            xf0 = act_xfers[0]
+            mv_kg = float(xf0.get("moved_minor", 0)) / 1000.0
+            tg_kg = float(xf0.get("target_minor", 0)) / 1000.0
+            attention_level = "OK"
+            attention_text = f"Berth transfer active: {_human_tok(xf0.get('direction'))} {_human_tok(xf0.get('commodity_id'))} {mv_kg:.1f}/{tg_kg:.1f} kg (Actual)"
+
+        if act_xfers:
+            next_action = "Remain latched while cargo pumps finish (or click Stop Transfer)"
+        elif primary_ctr and ctr_loaded_minor < ctr_qty_minor:
+            src_sid = str(primary_ctr.get("source_station_id") or "")
+            if dock_st == src_sid:
+                next_action = f"Click LOAD CARGO to load freight at {_st_name(src_sid)}"
+            elif has_active_plan and str(ap.get("dest_station_id") or "") == src_sid:
+                next_action = f"Continue transit to {req_berth['label']} for pickup"
+            else:
+                next_action = f"Plot & approve transfer to {req_berth['label']} to load cargo"
+        elif primary_ctr:
+            dst_sid = str(primary_ctr.get("dest_station_id") or "")
+            if dock_st == dst_sid:
+                next_action = f"Click DELIVER to unload cargo at {_st_name(dst_sid)} and settle pay"
+            elif has_active_plan and str(ap.get("dest_station_id") or "") == dst_sid:
+                next_action = f"Monitor voyage toward {req_berth['label']} for delivery"
+            else:
+                next_action = f"Plot & approve transfer to {req_berth['label']} to deliver cargo"
+        elif has_active_plan:
+            if plan_status in ("HOLDING", "PAUSED"):
+                next_action = "Click RESUME to continue voyage, or ABORT / TAKE HELM"
+            else:
+                next_action = "Monitor voyage progress (or click TAKE HELM for manual flight)"
+        elif dock_st:
+            next_action = "Accept a freight contract or select a destination and click COMPUTE TRANSFER PLANS"
+        else:
+            next_action = "Select a destination station & berth and click COMPUTE TRANSFER PLANS"
+
+        return {
+            "situation": situation,
+            "attention_level": attention_level,
+            "attention": attention_text,
+            "next_action": next_action,
+            "next_burn": next_burn,
+            "required_berth": req_berth,
+            "cargo_deadline": cargo_deadline,
+        }
 
     @staticmethod
     def _command_id(data: dict[str, Any], headers: dict[str, str]) -> str | None:
@@ -1029,7 +1292,17 @@ class PersistentApiGateway:
                 return
             vis_ships = set(self.auth.visible_ship_ids(principal.account_id))
             st_filter = (query.get("station_id") or [""])[0].strip() or None
-            ctrs = self.service_handler.list_contracts(visible_ship_ids=vis_ships, station_id=st_filter) if hasattr(self.service_handler, "list_contracts") else []
+            ship_q = (query.get("ship_id") or [""])[0].strip() or None
+            ship_for_cards = ship_q if (ship_q and ship_q in vis_ships) else None
+            ctrs = (
+                self.service_handler.list_contracts(
+                    visible_ship_ids=vis_ships,
+                    station_id=st_filter,
+                    ship_id=ship_for_cards,
+                )
+                if hasattr(self.service_handler, "list_contracts")
+                else []
+            )
             wid = self.service_handler.account_wallet_id(principal.account_id) if hasattr(self.service_handler, "account_wallet_id") else None
             wbal = int(self.service_handler.wallets.get(wid, {}).get("balance_minor", 0)) if wid and hasattr(self.service_handler, "wallets") else 0
             await self._send_json(writer, 200, {

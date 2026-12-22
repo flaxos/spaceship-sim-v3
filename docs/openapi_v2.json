@@ -176,7 +176,7 @@
     },
     "/api/v2/contracts": {
       "get": {
-        "summary": "List public freight contracts and principal wallet balance"
+        "summary": "List public freight contracts (with unified LS-01 6-part contract cards for ?ship_id=) and principal wallet balance"
       }
     },
     "/api/v2/contracts/{id}/accept": {

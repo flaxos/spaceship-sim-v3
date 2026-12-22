@@ -95,7 +95,7 @@ function populateCatalogueDropdowns(cat) {
   const tSel = $("msnTemplateSelect");
   if (tSel) {
     const prev = tSel.value;
-    tSel.innerHTML = "";
+    tSel.replaceChildren();
     const scMap = cat.scenarios || {};
     const keys = Object.keys(scMap).sort((a, b) => {
       const sa = Boolean(scMap[a]?.is_stock);
@@ -125,7 +125,7 @@ function populateCatalogueDropdowns(cat) {
   const ptHull = $("msnPlaytestHullSelect");
   if (sHull) {
     const prev = sHull.value;
-    sHull.innerHTML = "";
+    sHull.replaceChildren();
     for (const hid of hullKeys) {
       const h = cat.hulls[hid];
       const opt = document.createElement("option");
@@ -137,7 +137,7 @@ function populateCatalogueDropdowns(cat) {
   }
   if (ptHull) {
     const prev = ptHull.value;
-    ptHull.innerHTML = "";
+    ptHull.replaceChildren();
     const defOpt = document.createElement("option");
     defOpt.value = "";
     defOpt.textContent = "(Use Mission Default Hull)";
@@ -155,7 +155,7 @@ function populateCatalogueDropdowns(cat) {
   const lSel = $("msnShipLoadout");
   if (lSel) {
     const prev = lSel.value || "standard";
-    lSel.innerHTML = "";
+    lSel.replaceChildren();
     const lKeys = Object.keys(cat.loadouts || {}).sort();
     for (const lid of lKeys) {
       const l = cat.loadouts[lid];
@@ -175,7 +175,7 @@ function populateCatalogueDropdowns(cat) {
 function renderCustomMissionInventory(cat) {
   const box = $("customMissionInventoryList");
   if (!box) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const scMap = cat?.scenarios || {};
   const customs = Object.values(scMap).filter((m) => !m.is_stock);
   if (customs.length === 0) {
@@ -248,7 +248,7 @@ function refreshRosterSelectors() {
   const ships = missionDoc?._shipsBuf || [];
   const sel = $("msnShipSelect");
   if (!sel) return;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   ships.forEach((s, idx) => {
     const opt = document.createElement("option");
     opt.value = String(idx);
@@ -286,7 +286,7 @@ function refreshContactSelectors() {
   const contacts = missionDoc?.contacts || [];
   const sel = $("msnContactSelect");
   if (!sel) return;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   const berthId = missionDoc?.berth?.id || "";
   contacts.forEach((c, idx) => {
     const opt = document.createElement("option");
@@ -326,7 +326,7 @@ function refreshGravSelectors() {
   const sel = $("msnGravSelect");
   const fields = $("msnGravFields");
   if (!sel) return;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   if (gravs.length === 0) {
     const opt = document.createElement("option");
     opt.value = "-1";
@@ -360,7 +360,7 @@ function refreshObjectiveContactOptions() {
     const sel = $(selId);
     if (!sel) continue;
     const prev = sel.value;
-    sel.innerHTML = "";
+    sel.replaceChildren();
     for (const cid of ids) {
       const opt = document.createElement("option");
       opt.value = cid;
@@ -404,7 +404,7 @@ function refreshObjectiveForm() {
 function renderCampaignVcRows() {
   const box = $("msnVcList");
   if (!box || !missionDoc?.objective) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const vcs = missionDoc.objective.victory_conditions || [];
   const cIds = (missionDoc.contacts || []).map((c) => c.id);
 
@@ -863,7 +863,7 @@ function hitTestEntity(px, py, W, H) {
 function renderMissionBriefCard(brief) {
   const box = $("msnBriefPreview");
   if (!box || !brief) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const titleEl = document.createElement("div");
   titleEl.style.fontWeight = "700";
   titleEl.style.color = "var(--accent-teal)";
@@ -939,7 +939,7 @@ async function runMissionValidation(autoDeconflict = false) {
   renderMissionBriefCard(m.mission_brief);
 
   const wList = $("msnCertWarnings");
-  wList.innerHTML = "";
+  wList.replaceChildren();
   if (res.data.warnings && res.data.warnings.length > 0) {
     for (const w of res.data.warnings) {
       const li = document.createElement("li");

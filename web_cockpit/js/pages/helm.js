@@ -62,11 +62,11 @@ function arrivalTimingReadings(s, fresh) {
     const sw = [rel[0] - dir[0] * closing, rel[1] - dir[1] * closing, rel[2] - dir[2] * closing];
     const sideways = Math.hypot(sw[0], sw[1], sw[2]);
     if (closing <= 0.05) {
-      out.coast = `Closing ${closing >= 0 ? "+" : ""}${closing.toFixed(2)} m/s · no closing estimate`;
+      out.coast = `Closing ${closing >= 0 ? "+" : ""}${closing.toFixed(2)} m/s [ACTUAL] · no closing estimate`;
     } else if (sideways > Math.max(0.05, closing * 0.02)) {
-      out.coast = `Closing +${closing.toFixed(2)} m/s · sideways drift; no estimate`;
+      out.coast = `Closing +${closing.toFixed(2)} m/s [ACTUAL] · sideways drift; no estimate`;
     } else {
-      out.coast = `Coast ~${Math.round(dist / closing)}s at +${closing.toFixed(2)} m/s · no stop`;
+      out.coast = `Coast ~${Math.round(dist / closing)}s [EST.] at +${closing.toFixed(2)} m/s [ACTUAL] · no stop`;
     }
   }
   const pc = s.plotted_course;
@@ -74,12 +74,12 @@ function arrivalTimingReadings(s, fresh) {
       !pc.hazard_body && pc.feasibility_note === "NOMINAL" &&
       (!target || !pc.target_id || pc.target_id === target) &&
       Number.isFinite(Number(pc.eta_s)) && Number(pc.eta_s) > 0) {
-    out.plan = `Rendezvous plan total ~${Math.round(Number(pc.eta_s))}s · at staging`;
+    out.plan = `Rendezvous plan total ~${Math.round(Number(pc.eta_s))}s [EST.] · at staging`;
     const legs = Number(pc.leg_count ?? 1);
     const via = Array.isArray(pc.via_waypoints_m) ? pc.via_waypoints_m : [];
     const flipS = Number(pc.flip_time_s);
     if (legs === 1 && via.length === 0 && Number.isFinite(flipS) && flipS >= 0 && flipS <= Number(pc.eta_s)) {
-      out.flip = `Plan flip +${Math.round(flipS)}s (at staging) · Max-thrust estimate unavailable`;
+      out.flip = `Plan flip +${Math.round(flipS)}s [EST.] (at staging) · Max-thrust estimate unavailable`;
     }
   }
   return out;
@@ -94,17 +94,24 @@ root.append(createTacticalWatch(client, "helm", shell));
 const missionBadgeEl = el("span", { className: "pill teal", textContent: "ACTIVE" });
 const missionTitleEl = el("span", { className: "panel-title", textContent: "MISSION OBJECTIVES" });
 const missionDeadlineEl = el("span", { className: "pill amber mono", hidden: true });
-const missionStepEl = el("div", { className: "mono", style: "font-size:13px;color:var(--ink);font-weight:700;" }, "Awaiting mission telemetry...");
-const missionSitEl = el("div", { className: "mono", style: "font-size:12px;color:var(--teal);margin-top:2px;" }, "");
-const missionDetailsEl = el("div", { style: "margin-top:8px;font-size:12px;color:var(--muted);display:grid;gap:4px;", hidden: true });
+const missionStepEl = el("div", { className: "mono", style: "color:var(--ink);font-weight:700;" }, "Awaiting mission telemetry...");
+const missionSitEl = el("div", { className: "mono", style: "color:var(--accent-teal);margin-top:2px;" }, "");
+const missionDetailsEl = el("div", { className: "details-body", style: "color:var(--muted);display:grid;gap:4px;" });
+const missionDisclosureEl = el("details", { className: "expanse-details", id: "helmMissionDetails" },
+  el("summary", { textContent: "Mission Briefing, Win & Loss Conditions Detail" }),
+  missionDetailsEl
+);
 const missionToggleBtn = el("button", {
   type: "button",
   className: "btn",
   textContent: "BRIEFING / WIN-LOSS",
   onClick: () => {
-    missionDetailsEl.hidden = !missionDetailsEl.hidden;
-    missionToggleBtn.textContent = missionDetailsEl.hidden ? "BRIEFING / WIN-LOSS" : "HIDE BRIEFING";
+    missionDisclosureEl.open = !missionDisclosureEl.open;
+    missionToggleBtn.textContent = missionDisclosureEl.open ? "HIDE BRIEFING" : "BRIEFING / WIN-LOSS";
   },
+});
+missionDisclosureEl.addEventListener("toggle", () => {
+  missionToggleBtn.textContent = missionDisclosureEl.open ? "HIDE BRIEFING" : "BRIEFING / WIN-LOSS";
 });
 const missionPanel = el(
   "section",
@@ -115,7 +122,7 @@ const missionPanel = el(
   ),
   missionStepEl,
   missionSitEl,
-  missionDetailsEl
+  missionDisclosureEl
 );
 root.append(missionPanel);
 
@@ -625,9 +632,9 @@ function renderState(s) {
   seatBadge.className = !helmOwner ? "pill muted" : (s.armed ? "pill ok" : "pill warn");
 
   kpiGrid.replaceChildren(...[
-    ["RANGE", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
-    ["REL SPEED", `${Number(s.speed_mps || 0).toFixed(2)} m/s`, "teal"],
-    ["CLOSING", `${Number(s.closing_mps || 0) >= 0 ? "+" : ""}${Number(s.closing_mps || 0).toFixed(2)} m/s`, "amber"],
+    ["RANGE [ACTUAL]", `${Number(s.range_m || 0).toFixed(1)} m`, "teal"],
+    ["REL SPEED [ACTUAL]", `${Number(s.speed_mps || 0).toFixed(2)} m/s`, "teal"],
+    ["CLOSING [ACTUAL]", `${Number(s.closing_mps || 0) >= 0 ? "+" : ""}${Number(s.closing_mps || 0).toFixed(2)} m/s`, "amber"],
     ["ASSIST", `${assistLabel(s.assist_mode)}`, s.assist_mode && s.assist_mode !== "MANUAL" ? "green" : "muted"],
   ].map(([k, v, cls]) => el("div", { className: "kv-card" },
     el("div", { className: "kv-label", textContent: k }),
@@ -637,9 +644,9 @@ function renderState(s) {
   const pc = s.plotted_course;
   if (pc && pc.feasible) {
     const destName = pc.target_id ? contactLabel(pc.target_id) : "COORD";
-    plotInfo.textContent = `STAGED PLOT -> ${destName} · dV ${Math.round(pc.est_dv_mps || pc.dv_mps || 0)} m/s · FUEL ${Number(pc.est_fuel_kg || pc.fuel_kg || 0).toFixed(1)} kg`;
+    plotInfo.textContent = `STAGED PLOT -> ${destName} · dV ${Math.round(pc.est_dv_mps || pc.dv_mps || 0)} m/s [EST.] · FUEL ${Number(pc.est_fuel_kg || pc.fuel_kg || 0).toFixed(1)} kg [EST.]`;
   } else {
-    plotInfo.textContent = `REMAINING dV: ${Math.round(s.remaining_dv_mps || 0)} m/s · DRIVE CAP: ${Math.round(Number(s.available ?? 1) * 100)}%`;
+    plotInfo.textContent = `REMAINING dV [EST.]: ${Math.round(s.remaining_dv_mps || 0)} m/s · DRIVE CAP [ACTUAL]: ${Math.round(Number(s.available ?? 1) * 100)}%`;
   }
   const timing = arrivalTimingReadings(s, client.connected);
   timingCoastEl.textContent = timing.coast;

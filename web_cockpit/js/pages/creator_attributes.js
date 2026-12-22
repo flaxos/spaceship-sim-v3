@@ -1,5 +1,6 @@
 // Spaceship Sim V3 — CS-05 Attribute, AI & Economy Data Studio (/creator#suite=cs05 · ADR-100)
 // Zero-build ES module talking to /api/v2/creator/attributes/* and /api/v2/creator/economy/simulate.
+import { setSafeMarkup } from "../safe_dom.js";
 
 const $ = (id) => document.getElementById(id);
 const bridge = () => window.__ssv3CreatorBridge;
@@ -79,7 +80,7 @@ function populatePackSelector(cat) {
   if (!sel) return;
   const packs = cat?.attributes || {};
   const prev = sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   const ids = Object.keys(packs).sort((a, b) => {
     const sa = Boolean(packs[a]?.is_stock);
     const sb = Boolean(packs[b]?.is_stock);
@@ -111,12 +112,12 @@ function renderFactionsPane() {
   const factions = currentPack.factions || {};
   const fids = Object.keys(factions).sort();
 
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
   for (const fid of fids) {
     const f = factions[fid];
     const s = stockBaseline.factions?.[fid] || {};
     const tr = document.createElement("tr");
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <th scope="row">${escapeHtml(f.title || fid)}<div class="cell-sub">${escapeHtml(fid)}</div></th>
       <td>
         <input type="number" class="attr-num" data-fpath="${fid}.initial_reputation" min="-100" max="100" step="5" value="${Number(f.initial_reputation ?? 0)}" aria-label="${escapeHtml(fid)} initial reputation">
@@ -130,14 +131,14 @@ function renderFactionsPane() {
         <input type="number" class="attr-num" data-fpath="${fid}.tariff_multiplier" min="0.50" max="2.50" step="0.05" value="${Number(f.tariff_multiplier ?? 1).toFixed(2)}" aria-label="${escapeHtml(fid)} tariff multiplier">
         <span class="stock-ref">stock: ${Number(s.tariff_multiplier ?? 1).toFixed(2)}×</span>
       </td>
-    `;
+    `);
     tbody.appendChild(tr);
   }
 
   // Standing Matrix Header
-  matrixHead.innerHTML = `<tr><th scope="col">FACTION</th>${fids
+  setSafeMarkup(matrixHead, `<tr><th scope="col">FACTION</th>${fids
     .map((id) => `<th scope="col">${escapeHtml(id.replace("_", " ").toUpperCase())}</th>`)
-    .join("")}</tr>`;
+    .join("")}</tr>`);
 
   const tableEl = matrixBody.closest("table");
   if (tableEl) {
@@ -146,7 +147,7 @@ function renderFactionsPane() {
     });
   }
 
-  matrixBody.innerHTML = "";
+  matrixBody.replaceChildren();
   for (const rowId of fids) {
     const tr = document.createElement("tr");
     let cells = `<th scope="row">${escapeHtml(rowId)}</th>`;
@@ -162,7 +163,7 @@ function renderFactionsPane() {
         </td>`;
       }
     }
-    tr.innerHTML = cells;
+    setSafeMarkup(tr, cells);
     matrixBody.appendChild(tr);
   }
 
@@ -217,20 +218,20 @@ function renderBalancePane() {
       ["payout_scale", "Contract & Salvage Payout", 0.25, 3.0, 0.05, "×"],
       ["g_stress_scale", "High-G Crew Stress Rate", 0.25, 2.5, 0.05, "×"],
     ];
-    container.innerHTML = "";
+    container.replaceChildren();
     for (const [field, label, minV, maxV, stepV, unit] of specs) {
       const val = Number(dObj[field] ?? 1.0);
       const stV = Number(sObj[field] ?? 1.0);
       const id = `attrSlider_${dKey}_${field}`;
       const row = document.createElement("div");
       row.className = "slider-card";
-      row.innerHTML = `
+      setSafeMarkup(row, `
         <div class="slider-head">
           <label for="${id}">${escapeHtml(label)}</label>
           <span class="slider-readout"><strong id="${id}_val">${val.toFixed(2)}${unit}</strong> <span class="stock-ref">(stock ${stV.toFixed(2)}${unit})</span></span>
         </div>
         <input id="${id}" type="range" class="expanse-range" min="${minV}" max="${maxV}" step="${stepV}" value="${val}">
-      `;
+      `);
       container.appendChild(row);
       const sl = row.querySelector("input");
       syncRangeSliderCss(sl, `${val.toFixed(2)}${unit}`);
@@ -256,7 +257,7 @@ function renderBalancePane() {
       ["heatsink_margin_warn_k", "Heatsink Saturation Caution Margin", 10, 120, 5, " K"],
       ["spall_breach_chance_scale", "Kinetic Spall & Vac-Breach Scale", 0.25, 2.5, 0.05, "×"],
     ];
-    physBox.innerHTML = "";
+    physBox.replaceChildren();
     for (const [field, label, minV, maxV, stepV, unit] of pSpecs) {
       const val = Number(pObj[field] ?? psObj[field] ?? 1);
       const stV = Number(psObj[field] ?? 1);
@@ -265,13 +266,13 @@ function renderBalancePane() {
       const stFmt = stepV >= 1 ? `${Math.round(stV)}${unit}` : `${stV.toFixed(2)}${unit}`;
       const row = document.createElement("div");
       row.className = "slider-card";
-      row.innerHTML = `
+      setSafeMarkup(row, `
         <div class="slider-head">
           <label for="${id}">${escapeHtml(label)}</label>
           <span class="slider-readout"><strong id="${id}_val">${fmt}</strong> <span class="stock-ref">(stock ${stFmt})</span></span>
         </div>
         <input id="${id}" type="range" class="expanse-range" min="${minV}" max="${maxV}" step="${stepV}" value="${val}">
-      `;
+      `);
       physBox.appendChild(row);
       const sl = row.querySelector("input");
       syncRangeSliderCss(sl, fmt);
@@ -289,18 +290,18 @@ function renderBalancePane() {
   // Hull Dark-IR Targets
   const hullBody = $("attrHullIrTbody");
   if (hullBody) {
-    hullBody.innerHTML = "";
+    hullBody.replaceChildren();
     for (const [hid, hObj] of Object.entries(currentPack.hull_balance_targets || {})) {
       const sH = stockBaseline.hull_balance_targets?.[hid] || {};
       const tr = document.createElement("tr");
-      tr.innerHTML = `
+      setSafeMarkup(tr, `
         <th scope="row">${escapeHtml(hid)}</th>
         <td>${escapeHtml(hObj.role || sH.role || "")}</td>
         <td>
           <input type="number" class="attr-num" data-hull-ir="${hid}" min="600" max="6000" step="50" value="${Number(hObj.dark_ir_max_m ?? 1900)}" aria-label="${escapeHtml(hid)} dark IR ceiling meters">
           <span class="stock-ref">stock: ${sH.dark_ir_max_m ?? 1900} m</span>
         </td>
-      `;
+      `);
       hullBody.appendChild(tr);
     }
     hullBody.querySelectorAll("input[data-hull-ir]").forEach((inp) => {
@@ -331,7 +332,7 @@ function renderAiPane() {
       ["helm_aggressive_close_m", "Helm AGGRESSIVE Boresight Close-In", 900, 6000, 100, " m"],
       ["command_juice_stress_threshold", "Command Auto-Juice Crew Stress Gate", 0.45, 0.95, 0.02, ""],
     ];
-    woBox.innerHTML = "";
+    woBox.replaceChildren();
     for (const [field, label, minV, maxV, stepV, unit] of specs) {
       const val = Number(wo[field] ?? swo[field] ?? 0);
       const stV = Number(swo[field] ?? 0);
@@ -340,13 +341,13 @@ function renderAiPane() {
       const stFmt = stepV >= 1 ? `${Math.round(stV)}${unit}` : `${stV.toFixed(2)}${unit}`;
       const row = document.createElement("div");
       row.className = "slider-card";
-      row.innerHTML = `
+      setSafeMarkup(row, `
         <div class="slider-head">
           <label for="${id}">${escapeHtml(label)}</label>
           <span class="slider-readout"><strong id="${id}_val">${fmt}</strong> <span class="stock-ref">(stock ${stFmt})</span></span>
         </div>
         <input id="${id}" type="range" class="expanse-range" min="${minV}" max="${maxV}" step="${stepV}" value="${val}">
-      `;
+      `);
       woBox.appendChild(row);
       const sl = row.querySelector("input");
       syncRangeSliderCss(sl, fmt);
@@ -391,11 +392,11 @@ function renderEconomyPane() {
   // 2. Commodities Table
   const commBody = $("attrCommoditiesTbody");
   if (commBody) {
-    commBody.innerHTML = "";
+    commBody.replaceChildren();
     for (const [cid, cObj] of Object.entries(econ.commodities || {})) {
       const sC = secon.commodities?.[cid] || {};
       const tr = document.createElement("tr");
-      tr.innerHTML = `
+      setSafeMarkup(tr, `
         <th scope="row">${escapeHtml(cObj.name || cid)}<div class="cell-sub">${escapeHtml(cid)} (${escapeHtml(cObj.unit || "kg")})</div></th>
         <td>
           <input type="number" class="attr-num compact" data-comm="${cid}:min_price_minor" min="10" max="150000" step="10" value="${Number(cObj.min_price_minor)}" aria-label="${escapeHtml(cid)} min price minor">
@@ -412,7 +413,7 @@ function renderEconomyPane() {
         <td>
           <input type="number" class="attr-num" data-comm="${cid}:target_stock_minor" min="10000" max="50000000" step="10000" value="${Number(cObj.target_stock_minor)}" aria-label="${escapeHtml(cid)} target stock minor">
         </td>
-      `;
+      `);
       commBody.appendChild(tr);
     }
     commBody.querySelectorAll("input[data-comm]").forEach((inp) => {
@@ -429,7 +430,7 @@ function renderEconomyPane() {
   // 3. Station Archetype Recipes Table
   const recBody = $("attrRecipesTbody");
   if (recBody) {
-    recBody.innerHTML = "";
+    recBody.replaceChildren();
     for (const [arch, rObj] of Object.entries(econ.archetype_recipes || {})) {
       const sR = secon.archetype_recipes?.[arch] || {};
       const inSummary = Object.entries(rObj.inputs || {})
@@ -439,7 +440,7 @@ function renderEconomyPane() {
       const primaryOut = outKeys[0] || "";
       const primaryOutQty = primaryOut ? Number(rObj.outputs[primaryOut]) : 1;
       const tr = document.createElement("tr");
-      tr.innerHTML = `
+      setSafeMarkup(tr, `
         <th scope="row">${escapeHtml(arch)}<div class="cell-sub">${escapeHtml(rObj.recipe_id || "")}</div></th>
         <td><code class="recipe-io">${escapeHtml(inSummary)}</code></td>
         <td>
@@ -452,7 +453,7 @@ function renderEconomyPane() {
             <input type="number" class="attr-num compact" data-rec-out="${arch}:${primaryOut}" min="0.5" max="2500" step="1" value="${primaryOutQty}" aria-label="${escapeHtml(arch)} ${escapeHtml(primaryOut)} output">
           </div>
         </td>
-      `;
+      `);
       recBody.appendChild(tr);
     }
     recBody.querySelectorAll("input[data-rec-cycle]").forEach((inp) => {
@@ -502,7 +503,7 @@ function renderDiffInspector(valid, errorMsg, diffs, metrics, warnings) {
   }
   if (warnList) {
     const ws = warnings || [];
-    warnList.innerHTML = ws.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+    setSafeMarkup(warnList, ws.map((w) => `<li>${escapeHtml(w)}</li>`).join(""));
     warnList.classList.toggle("hidden", ws.length === 0);
   }
 
@@ -522,9 +523,9 @@ function renderDiffInspector(valid, errorMsg, diffs, metrics, warnings) {
 
   const diffBody = $("attrDiffTbody");
   if (!diffBody) return;
-  diffBody.innerHTML = "";
+  diffBody.replaceChildren();
   if (!diffs || diffs.length === 0) {
-    diffBody.innerHTML = `<tr><th scope="row">stock_canonical</th><td colspan="3">0 overrides — matches canonical stock baseline 100%.</td></tr>`;
+    setSafeMarkup(diffBody, `<tr><th scope="row">stock_canonical</th><td colspan="3">0 overrides — matches canonical stock baseline 100%.</td></tr>`);
     return;
   }
   for (const d of diffs.slice(0, 80)) {
@@ -533,12 +534,12 @@ function renderDiffInspector(valid, errorMsg, diffs, metrics, warnings) {
       d.delta_pct !== null && d.delta_pct !== undefined
         ? `${d.delta_pct > 0 ? "+" : ""}${d.delta_pct.toFixed(1)}%`
         : d.change || "MOD";
-    tr.innerHTML = `
+    setSafeMarkup(tr, `
       <th scope="row"><code>${escapeHtml(d.path)}</code></th>
       <td>${escapeHtml(formatVal(d.stock_value))}</td>
       <td><strong>${escapeHtml(formatVal(d.custom_value))}</strong></td>
       <td><span class="pill ${d.delta_pct > 0 ? "amber" : "teal"}">${escapeHtml(pctStr)}</span></td>
-    `;
+    `);
     diffBody.appendChild(tr);
   }
 }
@@ -675,7 +676,7 @@ function renderEconomySimulationReport(sim) {
   // Populate region dropdown once if empty
   const regSel = $("econSparkRegionSelect");
   if (regSel && regSel.options.length <= 1) {
-    regSel.innerHTML = `<option value="ALL">ALL 9 SOL REGIONS (OVERLAY)</option>`;
+    setSafeMarkup(regSel, `<option value="ALL">ALL 9 SOL REGIONS (OVERLAY)</option>`);
     for (const rid of Object.keys(sim.region_stock_curves || {}).sort()) {
       const opt = document.createElement("option");
       opt.value = rid;
@@ -691,9 +692,9 @@ function renderEconomySimulationReport(sim) {
   if (bList) {
     const warns = sim.bottleneck_warnings || [];
     if (warns.length === 0) {
-      bList.innerHTML = `<div class="inv-row"><div><div class="inv-id">ZERO BOTTLENECKS DETECTED</div><div class="inv-meta">All 9 Sol regions maintained refuelling chains and positive upkeep buffers over ${sim.days} days.</div></div><span class="pill teal">HEALTHY</span></div>`;
+      setSafeMarkup(bList, `<div class="inv-row"><div><div class="inv-id">ZERO BOTTLENECKS DETECTED</div><div class="inv-meta">All 9 Sol regions maintained refuelling chains and positive upkeep buffers over ${sim.days} days.</div></div><span class="pill teal">HEALTHY</span></div>`);
     } else {
-      bList.innerHTML = warns
+      setSafeMarkup(bList, warns
         .slice(0, 25)
         .map(
           (w) => `
@@ -705,24 +706,24 @@ function renderEconomySimulationReport(sim) {
             <span class="pill ${w.severity === "CRITICAL" || w.severity === "HIGH" ? "amber" : "muted"}">${escapeHtml(w.severity)}</span>
           </div>`
         )
-        .join("");
+        .join(""));
     }
   }
 
   // Price History Summary Table
   const pBody = $("econPricesTbody");
   if (pBody) {
-    pBody.innerHTML = "";
+    pBody.replaceChildren();
     for (const [cid, pInfo] of Object.entries(sim.price_histories || {})) {
       const tr = document.createElement("tr");
       const dPct = Number(pInfo.delta_pct || 0);
-      tr.innerHTML = `
+      setSafeMarkup(tr, `
         <th scope="row">${escapeHtml(pInfo.name || cid)}<div class="cell-sub">${escapeHtml(cid)}</div></th>
         <td>${Number(pInfo.start_cr).toFixed(2)} Cr</td>
         <td><strong>${Number(pInfo.end_cr).toFixed(2)} Cr</strong></td>
         <td>${Number(pInfo.min_cr).toFixed(2)} – ${Number(pInfo.max_cr).toFixed(2)} Cr</td>
         <td><span class="pill ${Math.abs(dPct) > 25 ? "amber" : "teal"}">${dPct > 0 ? "+" : ""}${dPct.toFixed(1)}%</span></td>
-      `;
+      `);
       pBody.appendChild(tr);
     }
   }
@@ -777,7 +778,7 @@ function renderEconomySparklines(sim) {
       legendHtml += `<text x="${lx}" y="${ly}" fill="${color}" font-size="9.5" font-family="monospace">${escapeHtml(rid.toUpperCase())}: ${Math.round(arr[arr.length - 1])}</text>`;
     });
 
-    stockSvg.innerHTML = `
+    setSafeMarkup(stockSvg, `
       <title>${sim.days}-Day Regional Stock Curves for ${escapeHtml(comm)}</title>
       <rect x="0" y="0" width="${W}" height="${H}" fill="#030711" />
       <line x1="${PAD}" y1="${H - PAD}" x2="${W - PAD}" y2="${H - PAD}" stroke="#23354d" stroke-width="1" />
@@ -787,7 +788,7 @@ function renderEconomySparklines(sim) {
       <text x="${W - PAD - 46}" y="${H - 8}" fill="#8aa4c2" font-size="10" font-family="monospace">DAY ${sim.days}</text>
       ${linesHtml}
       ${legendHtml}
-    `;
+    `);
   }
 
   // 2. Price History Sparkline SVG
@@ -822,14 +823,14 @@ function renderEconomySparklines(sim) {
       linesHtml += `<text x="${lx}" y="15" fill="${color}" font-size="9.5" font-family="monospace">${escapeHtml(sKey.replace("_cr", "").toUpperCase())}: ${arr[arr.length - 1].toFixed(2)}Cr</text>`;
       legIdx += 1;
     }
-    priceSvg.innerHTML = `
+    setSafeMarkup(priceSvg, `
       <title>${sim.days}-Day Spot Price History for ${escapeHtml(comm)}</title>
       <rect x="0" y="0" width="${W}" height="${H}" fill="#030711" />
       <line x1="${PAD}" y1="${H - PAD}" x2="${W - PAD}" y2="${H - PAD}" stroke="#23354d" stroke-width="1" />
       <line x1="${PAD}" y1="${PAD}" x2="${PAD}" y2="${H - PAD}" stroke="#23354d" stroke-width="1" />
       <text x="${PAD + 4}" y="${H - 8}" fill="#8aa4c2" font-size="10" font-family="monospace">${minP.toFixed(2)} Cr (D0) → ${maxP.toFixed(2)} Cr peak (D${sim.days})</text>
       ${linesHtml}
-    `;
+    `);
   }
 }
 

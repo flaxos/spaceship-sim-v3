@@ -14,6 +14,8 @@ signal watch_officer_requested(seat: String, enabled: bool, doctrine: String)
 signal c2_order_requested(payload: Dictionary)
 
 var _status_lbl: Label
+var ui_font_scale := 1.0
+var palette_mode := "DEFAULT"
 var _claim_btn: Button
 var _alert_lbl: Label
 var _combat_lbl: Label
@@ -45,13 +47,23 @@ var _picked_pos := Vector3(1200.0, 0.0, 0.0)
 
 func _ready() -> void:
 	visible = false
+	clip_contents = true
 	custom_minimum_size = Vector2(720, 424)
-	theme = ExpanseTheme.build_theme()
-	ExpanseTheme.apply_glass_panel(self, "accent_amber", "DEFAULT", 8, 2)
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", palette_mode, 8, 2)
+
+	var body_scroll := ScrollContainer.new()
+	body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body_scroll.focus_mode = Control.FOCUS_NONE
+	add_child(body_scroll)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 5)
-	add_child(vbox)
+	body_scroll.add_child(vbox)
 
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 6)
@@ -445,7 +457,7 @@ func update_state(snapshot: Dictionary) -> void:
 func _lbl(text: String, color: Color) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", 10)
+	l.add_theme_font_size_override("font_size", maxi(10, int(round(11.0 * ui_font_scale))))
 	l.add_theme_color_override("font_color", color)
 	return l
 
@@ -454,6 +466,28 @@ func _btn(text: String, color: Color) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", 10)
+	b.add_theme_font_size_override("font_size", maxi(10, int(round(10.5 * ui_font_scale))))
 	b.add_theme_color_override("font_color", color)
 	return b
+
+
+func apply_ui_scale(scale_val: float, pmode: String = "") -> void:
+	ui_font_scale = clampf(scale_val, 0.85, 1.45)
+	if not pmode.is_empty():
+		palette_mode = pmode
+	theme = ExpanseTheme.build_theme(palette_mode, ui_font_scale)
+	ExpanseTheme.apply_glass_panel(self, "accent_amber", palette_mode, 8, 2)
+	if _fleet_map != null and _fleet_map.has_method("set_ui_scale"):
+		_fleet_map.set_ui_scale(ui_font_scale)
+	if _fleet_map != null and _fleet_map.has_method("set_palette_mode"):
+		_fleet_map.set_palette_mode(palette_mode)
+	var lbl_sz := maxi(10, int(round(11.0 * ui_font_scale)))
+	var hdr_sz := maxi(11, int(round(12.0 * ui_font_scale)))
+	var btn_sz := maxi(10, int(round(10.5 * ui_font_scale)))
+	for node in find_children("*", "Label", true, false):
+		var l := node as Label
+		l.add_theme_font_size_override("font_size", hdr_sz if l == _status_lbl else lbl_sz)
+	for node in find_children("*", "Button", true, false):
+		(node as Button).add_theme_font_size_override("font_size", btn_sz)
+	for node in find_children("*", "LineEdit", true, false):
+		(node as LineEdit).add_theme_font_size_override("font_size", btn_sz)

@@ -1,21 +1,33 @@
 // Spaceship Sim V3 — Shared Realtime Ship API Client (ADR-047 / ADR-048)
 // Zero external dependencies; first-message WebSocket auth; sparse delta reconstruction.
 import { reasonLabel } from "./labels.js";
+export { reasonLabel };
 
 const STORAGE_TOKEN = "ssv3_api_token";
 const STORAGE_SHIP = "ssv3_active_ship";
 const STORAGE_PALETTE = "ssv3_palette";
 const STORAGE_TEXT_SCALE = "ssv3_text_scale";
-const VALID_SCALES = ["1", "1.2", "1.35"];
+const VALID_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
 
 export function setTextScale(scale) {
+  const rawStr = String(scale ?? "1").trim();
+  if (VALID_SCALES.includes(rawStr)) {
+    localStorage.setItem(STORAGE_TEXT_SCALE, rawStr);
+    document.documentElement.style.setProperty("--ui-scale", rawStr);
+    document.documentElement.dataset.textScale = rawStr;
+    window.dispatchEvent(new CustomEvent("ssv3-text-scale", { detail: rawStr }));
+    return rawStr;
+  }
   const num = Number(scale);
   let val = "1";
   if (Number.isFinite(num)) {
-    if (num >= 1.3) val = "1.35";
-    else if (num >= 1.12) val = "1.2";
+    if (num >= 1.40) val = "1.45";
+    else if (num >= 1.33) val = "1.35";
+    else if (num >= 1.25) val = "1.3";
+    else if (num >= 1.18) val = "1.2";
+    else if (num >= 1.08) val = "1.15";
+    else if (num <= 0.97) val = "0.95";
   }
-  if (!VALID_SCALES.includes(val)) val = "1";
   localStorage.setItem(STORAGE_TEXT_SCALE, val);
   document.documentElement.style.setProperty("--ui-scale", val);
   document.documentElement.dataset.textScale = val;
