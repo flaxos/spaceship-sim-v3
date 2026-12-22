@@ -100,6 +100,8 @@ class UniverseRuntime:
         self.on_select_target: Callable[[str, str | None, str | None, str], dict[str, Any]] | None = None
         self.on_combat_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self.on_salvage_wreck: Callable[[str, str | None, str, str], dict[str, Any]] | None = None
+        self.on_engineering_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_ops_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
         self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
@@ -744,6 +746,36 @@ class UniverseRuntime:
             self.revision += 1
             out = {k: v for k, v in res.items() if k != "ok"}
             out.update({"status": "accepted", "reason": "salvage_recovered", "revision": rec.revision})
+            return out
+
+        if kind == "engineering":
+            if self.on_engineering_action is None:
+                return {"status": "denied", "reason": "engineering_unavailable"}
+            action_name = str(command.get("action", "")).strip().lower()
+            params = command.get("params") if isinstance(command.get("params"), dict) else {}
+            res = self.on_engineering_action(rec.entity_id, action_name, params, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "engineering_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", f"engineering_{action_name}_ok")), "revision": rec.revision})
+            return out
+
+        if kind == "ops":
+            if self.on_ops_action is None:
+                return {"status": "denied", "reason": "ops_unavailable"}
+            action_name = str(command.get("action", "")).strip().lower()
+            params = command.get("params") if isinstance(command.get("params"), dict) else {}
+            res = self.on_ops_action(rec.entity_id, action_name, params, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "ops_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": str(res.get("reason", f"ops_{action_name}_ok")), "revision": rec.revision})
             return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}

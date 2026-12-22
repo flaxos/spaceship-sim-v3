@@ -763,6 +763,15 @@ def build_bridge_view(
         if hasattr(actor, "subsystems") and hasattr(actor.subsystems, "nodes"):
             for sk, sn in actor.subsystems.nodes.items():
                 subs_snap[sk] = {"status": sn.status, "health": round(float(sn.health), 2)}
+        jam_act = bool(combat is not None and ship_id in getattr(combat, "jammer_ships", ()))
+        rad_dep = bool(node.engineering.radiator_deployed)
+        area_ir = float(node.engineering.radiator_area_m2) * (1.0 if rad_dep else 0.08)
+        ir_kw = (2.0 * float(node.engineering.radiator_emissivity) * 5.670374419e-8 * area_ir * max(0.0, (float(node.engineering.temp_k) ** 4) - (float(node.engineering.t_ambient_k) ** 4))) / 1000.0 + (18.0 if jam_act else 0.0)
+        j_timer = float(getattr(node.engineering, "juice_timer_s", 0.0))
+        eff_g = float(node.engineering.max_safe_g) * (1.75 if j_timer > 0.0 else 1.0)
+        comp_snap: dict[str, Any] | None = None
+        if hasattr(actor, "compartments") and hasattr(actor.compartments, "snapshot_dict"):
+            comp_snap = actor.compartments.snapshot_dict()
         combat_summary = {
             "weapon_mount": str(getattr(sys_o, "weapon_mount", "FIXED_FORWARD")),
             "weapon_gimbal_deg": round(float(getattr(sys_o, "weapon_gimbal_deg", 0.0)), 1),
@@ -784,7 +793,20 @@ def build_bridge_view(
             "boresight_err_deg": bore_err,
             "boresight_aligned": bool(bore_aligned),
             "subsystems": subs_snap,
+            "radiator_deployed": rad_dep,
+            "ir_signature_kw": round(ir_kw, 1),
+            "jammer_enabled": jam_act,
+            "jammer_active": jam_act,
+            "target_subsystem": str(actor.target_subsystem) if getattr(actor, "target_subsystem", None) else None,
+            "juice_doses": int(getattr(sys_o, "juice_doses", 3)),
+            "juice_doses_cap": int(getattr(sys_o, "juice_doses_cap", 3)),
+            "juice_active": j_timer > 0.0,
+            "juice_timer_s": round(j_timer, 1),
+            "stim_load": round(float(getattr(node.engineering, "stim_load", 0.0)), 3),
+            "effective_max_safe_g": round(eff_g, 2),
         }
+        if comp_snap is not None:
+            combat_summary["compartments"] = comp_snap
 
     out_bv: dict[str, Any] = {
         "origin_frame_id": node.frame_id,

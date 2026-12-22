@@ -25,6 +25,7 @@ var latest_comms: Dictionary = {}
 var latest_cargo: Dictionary = {}
 var latest_contracts: Array = []
 var latest_standing_contracts: Array = []
+var latest_bounties: Array = []
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
@@ -58,6 +59,7 @@ var _comms_http: HTTPRequest
 var _cargo_http: HTTPRequest
 var _contracts_http: HTTPRequest
 var _standing_http: HTTPRequest
+var _bounties_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -73,6 +75,7 @@ var _comms_in_flight := false
 var _cargo_in_flight := false
 var _contracts_in_flight := false
 var _standing_in_flight := false
+var _bounties_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -143,6 +146,11 @@ func _ready() -> void:
 	_standing_http.timeout = 5.0
 	_standing_http.request_completed.connect(_on_standing_contracts_completed)
 	add_child(_standing_http)
+
+	_bounties_http = HTTPRequest.new()
+	_bounties_http.timeout = 5.0
+	_bounties_http.request_completed.connect(_on_bounties_completed)
+	add_child(_bounties_http)
 
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
@@ -245,6 +253,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _standing_http != null:
 		_standing_http.cancel_request()
 	_standing_in_flight = false
+	if _bounties_http != null:
+		_bounties_http.cancel_request()
+	_bounties_in_flight = false
 	if _ships_http != null:
 		_ships_http.cancel_request()
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
@@ -330,6 +341,9 @@ func disconnect_from_server() -> void:
 	if _standing_http != null:
 		_standing_http.cancel_request()
 	_standing_in_flight = false
+	if _bounties_http != null:
+		_bounties_http.cancel_request()
+	_bounties_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -910,6 +924,7 @@ func _emit_combined_snapshot() -> void:
 		"wallet_cr": float(cargo_sum.get("wallet_cr", latest_cargo.get("wallet_cr", 0.0))),
 		"contracts": latest_contracts,
 		"standing_contracts": latest_standing_contracts,
+		"bounties": latest_bounties,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1278,6 +1293,24 @@ func build_flight_snapshot() -> Dictionary:
 		"boresight_err_deg": cbt.get("boresight_err_deg"),
 		"boresight_aligned": bool(cbt.get("boresight_aligned", false)),
 		"subsystems": cbt.get("subsystems", {}),
+		"radiator_deployed": bool(cbt.get("radiator_deployed", eng.get("radiator_deployed", true))),
+		"heatsink_temp_k": float(eng.get("temp_k", latest_raw_state.get("drive_temp_k", 300.0))),
+		"t_warn_k": float(eng.get("t_warn_k", 780.0)),
+		"thermal_trip": bool(eng.get("thermal_tripped", false)),
+		"thermal_limit": 0.0 if bool(eng.get("thermal_tripped", false)) else 1.0,
+		"reactor_mw": float(eng.get("reactor_power_w", 500000.0)) / 1000000.0,
+		"reactor_cap": 1.0,
+		"ir_signature_kw": float(cbt.get("ir_signature_kw", 0.0)),
+		"jammer_enabled": bool(cbt.get("jammer_enabled", false)),
+		"jammer_active": bool(cbt.get("jammer_active", false)),
+		"target_subsystem": cbt.get("target_subsystem"),
+		"juice_doses": int(cbt.get("juice_doses", 3)),
+		"juice_doses_cap": int(cbt.get("juice_doses_cap", 3)),
+		"juice_active": bool(cbt.get("juice_active", false)),
+		"juice_active_ticks": int(round(float(cbt.get("juice_timer_s", 0.0)) * 60.0)),
+		"stim_load": float(cbt.get("stim_load", eng.get("stim_load", 0.0))),
+		"effective_max_safe_g": float(cbt.get("effective_max_safe_g", eng.get("max_safe_g", 1.0))),
+		"compartments": cbt.get("compartments", {}),
 		"nearby_wrecks": near_wrecks if near_wrecks is Array else [],
 		"projectiles": pu_projs,
 		"projectile_kinds": pu_proj_kinds,
@@ -1698,6 +1731,11 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var es := _standing_http.request("%s/api/v2/standing-contracts?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if es != OK:
 			_standing_in_flight = false
+	if _bounties_http != null and not _bounties_in_flight:
+		_bounties_in_flight = true
+		var eb := _bounties_http.request("%s/api/v2/bounties?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
+		if eb != OK:
+			_bounties_in_flight = false
 	if _logistics_http != null and not _logistics_in_flight:
 		_logistics_in_flight = true
 		var el := _logistics_http.request("%s/api/v2/logistics/summary" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
@@ -2003,6 +2041,28 @@ func salvage_wreck(wreck_id: String = "") -> bool:
 	return send_ship_command("salvage_wreck", extra, true)
 
 
+func claim_seat(seat: String) -> bool:
+	var s := seat.strip_edges().to_lower()
+	if s.is_empty():
+		s = "helm"
+	return send_ship_command("claim", {"seat": s}, true)
+
+
+func release_seat(seat: String) -> bool:
+	var s := seat.strip_edges().to_lower()
+	if s.is_empty():
+		s = "helm"
+	return send_ship_command("release", {"seat": s}, true)
+
+
+func send_engineering_action(action: String, params: Dictionary = {}) -> bool:
+	return send_ship_command("engineering", {"action": action.strip_edges().to_lower(), "params": params}, true)
+
+
+func send_ops_action(action: String, params: Dictionary = {}) -> bool:
+	return send_ship_command("ops", {"action": action.strip_edges().to_lower(), "params": params}, true)
+
+
 func active_assist_mode() -> String:
 	var bv_v: Variant = latest_raw_state.get("bridge_view")
 	if bv_v is Dictionary:
@@ -2096,6 +2156,17 @@ func _on_standing_contracts_completed(result: int, response_code: int, _headers:
 	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
 	if parsed is Dictionary and (parsed as Dictionary).has("standing_contracts"):
 		latest_standing_contracts = Array((parsed as Dictionary).get("standing_contracts", []))
+		_emit_combined_snapshot()
+
+
+func _on_bounties_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_bounties_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var raw_txt := body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw_txt) if not raw_txt.strip_edges().is_empty() else null
+	if parsed is Dictionary and (parsed as Dictionary).has("bounties"):
+		latest_bounties = Array((parsed as Dictionary).get("bounties", []))
 		_emit_combined_snapshot()
 
 
@@ -2299,9 +2370,10 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				], false)
 			elif kind == "commission_replacement" and data.has("new_ship_id"):
 				status_message.emit("Commissioned replacement hull: %s" % str(data.get("new_ship_id", "")), false)
+				fetch_available_ships()
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
-			if kind == "contract_accept" or kind == "contract_cancel" or kind == "standing_enroll" or kind.begins_with("trade_") or kind.begins_with("service_"):
+			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement"] or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:

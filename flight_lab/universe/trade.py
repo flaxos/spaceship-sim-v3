@@ -3517,7 +3517,7 @@ class PhysicalTradeEngine:
             used_u = min(avail_m / float(MINOR_PER_UNIT), needed_u)
             if used_u <= 0.0 and needed_u > 0.0:
                 return self._store_command_result(principal_id, cid_k, dig, {"ok": False, "reason": "station_out_of_repair_parts", "station_id": sid})
-            qty_m = min(avail_m, max(0, int(round(used_u * MINOR_PER_UNIT))))
+            qty_m = min(avail_m, max(0, int(math.ceil(used_u * MINOR_PER_UNIT - 1e-9))))
             used_u = qty_m / float(MINOR_PER_UNIT)
             price = self.unit_price_minor(sid, "repair_units")
             cost_minor = (qty_m * price) // MINOR_PER_UNIT if qty_m > 0 else 0
@@ -3531,7 +3531,7 @@ class PhysicalTradeEngine:
             slot.quantity_minor = max(0, slot.quantity_minor - qty_m)
             if qty_m > 0:
                 self.service_consumed_minor["repair_units"] = self.service_consumed_minor.get("repair_units", 0) + qty_m
-            full_rep = needed_u <= 1e-6 or (used_u >= needed_u - 1e-4)
+            full_rep = needed_u <= 1e-6 or (used_u >= needed_u - 1e-3)
             node.engineering.hull_integrity = 1.0 if full_rep else min(1.0, node.engineering.hull_integrity + used_u / 20.0)
             o2_sealed = False
             subs_repaired: list[str] = []
@@ -3549,12 +3549,20 @@ class PhysicalTradeEngine:
                                 sn.health = 1.0
                                 sn.status = "NOMINAL"
                                 subs_repaired.append(str(sk))
-                    if actor_ship is not None and hasattr(actor_ship, "compartments") and hasattr(actor_ship.compartments, "compartments"):
-                        for comp in actor_ship.compartments.compartments.values():
-                            comp.breach_rate = 0.0
-                            comp.fire_level = 0.0
-                            comp.coolant_leak = 0.0
-                            comp.pressure_kpa = max(float(comp.pressure_kpa), 101.3)
+                    if actor_ship is not None and hasattr(actor_ship, "compartments"):
+                        if hasattr(actor_ship.compartments, "repair_all"):
+                            actor_ship.compartments.repair_all()
+                        elif hasattr(actor_ship.compartments, "compartments"):
+                            for comp in actor_ship.compartments.compartments.values():
+                                comp.breach_rate = 0.0
+                                comp.fire_level = 0.0
+                                comp.coolant_leak = 0.0
+                                comp.pressure_kpa = max(float(comp.pressure_kpa), 101.3)
+                    if actor_ship is not None and hasattr(actor_ship, "systems"):
+                        actor_ship.systems.juice_doses = int(getattr(actor_ship.systems, "juice_doses_cap", 3))
+                        actor_ship.systems.juice_active_ticks = 0
+                    node.engineering.juice_timer_s = 0.0
+                    node.engineering.stim_load = 0.0
             self._record_commodity_move(
                 movement_id=f"svc_{uuid.uuid4().hex[:10]}",
                 commodity_id="repair_units",

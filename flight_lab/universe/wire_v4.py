@@ -285,6 +285,10 @@ def fit_v4_frame_budget(frame: dict[str, Any], *, max_bytes: int = MAX_WIRE_V4_F
                 if isinstance(bv.get(ck), list) and bv[ck]:
                     bv[ck] = []
                     bv["wire_truncated"] = True
+            cbt = bv.get("combat")
+            if isinstance(cbt, dict) and "compartments" in cbt and len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
+                cbt.pop("compartments", None)
+                bv["wire_truncated"] = True
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:
             box.pop("station_poses", None)
         if len(json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")) > max_bytes:

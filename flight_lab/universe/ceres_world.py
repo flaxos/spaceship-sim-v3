@@ -361,6 +361,8 @@ class CeresPersistentWorld:
         self.runtime.on_select_target = self._on_select_target
         self.runtime.on_combat_action = self._on_combat_action
         self.runtime.on_salvage_wreck = self._on_salvage_wreck
+        self.runtime.on_engineering_action = self._on_engineering_action
+        self.runtime.on_ops_action = self._on_ops_action
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
         self.combat.catalogue = self.catalogue
@@ -706,6 +708,41 @@ class CeresPersistentWorld:
                 now_ns=now_ns,
             )
         return {"ok": False, "reason": f"unsupported_combat_action:{kind}"}
+
+    def _on_engineering_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.handle_engineering_action(
+            ship_id,
+            action,
+            params,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+        )
+
+    def _on_ops_action(
+        self,
+        ship_id: str,
+        action: str,
+        params: dict[str, Any],
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        return self.combat.handle_ops_action(
+            ship_id,
+            action,
+            params,
+            principal_id=principal_id,
+            session=session,
+            now_ns=int(self.runtime.clock.sim_time_ns),
+            auth=self.auth,
+        )
 
     def _on_salvage_wreck(
         self,

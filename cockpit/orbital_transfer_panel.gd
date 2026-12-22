@@ -25,6 +25,9 @@ signal comms_send_requested(target_id: String, body: String)
 signal contract_accept_requested(contract_id: String)
 signal contract_cancel_requested(contract_id: String)
 signal standing_enroll_requested(series_id: String)
+signal bounty_accept_requested(bounty_id: String)
+signal bounty_cancel_requested(bounty_id: String)
+signal commission_replacement_requested(station_id: String)
 signal trade_action_requested(action: String, payload: Dictionary)
 signal fly_bridge_requested
 signal ship_switch_requested(ship_id: String)
@@ -108,6 +111,7 @@ var _refuel_full_btn: Button
 var _rcs_btn: Button
 var _repair_btn: Button
 var _rearm_btn: Button
+var _commission_btn: Button
 var _drive_refit_opt: OptionButton
 var _refit_drive_btn: Button
 var _drive_profile_ids: Array[String] = ["epstein_torch", "fusion_torch", "ceres_courier_ntr"]
@@ -162,6 +166,11 @@ var _standing_opt: OptionButton
 var _standing_ids: Array[String] = []
 var _standing_sig := ""
 var _enroll_standing_btn: Button
+var _bounty_opt: OptionButton
+var _bounty_ids: Array[String] = []
+var _bounties_sig := ""
+var _accept_bounty_btn: Button
+var _cancel_bounty_btn: Button
 var _contract_pay_detail_lbl: Label
 var _contract_return_row: HBoxContainer
 var _contract_return_lbl: Label
@@ -1597,6 +1606,16 @@ func _ready() -> void:
 	_rearm_btn.pressed.connect(func() -> void: station_service_requested.emit("rearm_weapons"))
 	svc_row.add_child(_rearm_btn)
 
+	_commission_btn = Button.new()
+	_commission_btn.name = "CommissionReplacementBtn"
+	_commission_btn.text = "COMMISSION MK2 (1,500 Cr)"
+	_commission_btn.tooltip_text = "Commission a replacement docked hull after permanent destruction (leaves old wreck salvageable)"
+	_commission_btn.add_theme_color_override("font_color", Color("fd826b"))
+	_commission_btn.visible = false
+	_commission_btn.disabled = true
+	_commission_btn.pressed.connect(func() -> void: commission_replacement_requested.emit(selected_station_id()))
+	svc_row.add_child(_commission_btn)
+
 	var refit_row := HBoxContainer.new()
 	refit_row.add_theme_constant_override("separation", 6)
 	_market_group.add_child(refit_row)
@@ -1759,6 +1778,43 @@ func _ready() -> void:
 			standing_enroll_requested.emit(sid)
 	)
 	std_row.add_child(_enroll_standing_btn)
+
+	# PU-22/23 Escrowed Pirate Bounty Board
+	var bty_row := HFlowContainer.new()
+	bty_row.add_theme_constant_override("h_separation", 6)
+	bty_row.add_theme_constant_override("v_separation", 6)
+	_market_group.add_child(bty_row)
+
+	_bounty_opt = OptionButton.new()
+	_bounty_opt.name = "PirateBountyOpt"
+	_bounty_opt.clip_text = true
+	_bounty_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bounty_opt.custom_minimum_size = Vector2(180, 0)
+	_bounty_opt.item_selected.connect(func(_i: int) -> void: _refresh_trade_controls())
+	bty_row.add_child(_bounty_opt)
+
+	_accept_bounty_btn = Button.new()
+	_accept_bounty_btn.name = "AcceptBountyBtn"
+	_accept_bounty_btn.text = "ACCEPT BOUNTY"
+	_accept_bounty_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_accept_bounty_btn.disabled = true
+	_accept_bounty_btn.pressed.connect(func() -> void:
+		var bid := selected_bounty_id()
+		if not bid.is_empty():
+			bounty_accept_requested.emit(bid)
+	)
+	bty_row.add_child(_accept_bounty_btn)
+
+	_cancel_bounty_btn = Button.new()
+	_cancel_bounty_btn.name = "CancelBountyBtn"
+	_cancel_bounty_btn.text = "CANCEL BTY"
+	_cancel_bounty_btn.disabled = true
+	_cancel_bounty_btn.pressed.connect(func() -> void:
+		var bid := selected_bounty_id()
+		if not bid.is_empty():
+			bounty_cancel_requested.emit(bid)
+	)
+	bty_row.add_child(_cancel_bounty_btn)
 
 	var mkt_row := HFlowContainer.new()
 	mkt_row.add_theme_constant_override("h_separation", 6)
@@ -2286,6 +2342,16 @@ func standing_series_ids() -> Array[String]:
 	return _standing_ids.duplicate()
 
 
+func selected_bounty_id() -> String:
+	if _bounty_opt == null or _bounty_opt.selected < 0 or _bounty_opt.selected >= _bounty_ids.size():
+		return ""
+	return _bounty_ids[_bounty_opt.selected]
+
+
+func bounty_ids() -> Array[String]:
+	return _bounty_ids.duplicate()
+
+
 func contract_card_text() -> String:
 	var parts: Array[String] = []
 	for rl in _contract_card_rows:
@@ -2657,6 +2723,43 @@ func _refresh_trade_controls() -> void:
 		_enroll_standing_btn.disabled = not can_enr
 		_enroll_standing_btn.text = ("ENROLLED (%d/%d)" % [int(sel_std.get("completed_runs", 0)), int(sel_std.get("total_runs", 3))]) if bool(sel_std.get("ship_enrolled", false)) else "ENROLL STANDING"
 
+	var bty_list: Array = Array(_state.get("bounties", []))
+	var bty_sig := ""
+	for bv in bty_list:
+		if bv is Dictionary:
+			var bd: Dictionary = bv
+			bty_sig += "%s:%s:%s|" % [str(bd.get("bounty_id", "")), str(bd.get("status", "")), str(bd.get("reward_cr", 0))]
+	if _bounty_opt != null and bty_sig != _bounties_sig:
+		_bounties_sig = bty_sig
+		var prev_bid := selected_bounty_id()
+		_bounty_opt.clear()
+		_bounty_ids.clear()
+		for bv in bty_list:
+			if bv is Dictionary:
+				var bd: Dictionary = bv
+				var bid_s := str(bd.get("bounty_id", ""))
+				_bounty_ids.push_back(bid_s)
+				_bounty_opt.add_item("[BOUNTY · %s] %s · %.0f Cr" % [
+					_humanize_token(str(bd.get("status", "OFFERED"))).to_upper(),
+					str(bd.get("title", bid_s)),
+					float(bd.get("reward_cr", float(bd.get("reward_minor", 0)) / 100.0)),
+				])
+		var keep_b := _bounty_ids.find(prev_bid)
+		if keep_b >= 0:
+			_bounty_opt.select(keep_b)
+		elif not _bounty_ids.is_empty():
+			_bounty_opt.select(0)
+	var sel_bid := selected_bounty_id()
+	var sel_bty: Dictionary = {}
+	for bv in bty_list:
+		if bv is Dictionary and str((bv as Dictionary).get("bounty_id", "")) == sel_bid:
+			sel_bty = bv
+			break
+	if _accept_bounty_btn != null:
+		_accept_bounty_btn.disabled = sel_bty.is_empty() or str(sel_bty.get("status", "")) != "OFFERED"
+	if _cancel_bounty_btn != null:
+		_cancel_bounty_btn.disabled = sel_bty.is_empty() or str(sel_bty.get("status", "")) != "ACTIVE"
+
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
 	var xfer_txt := ""
@@ -2985,7 +3088,7 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _comm_opt, _drive_refit_opt, _ship_select]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _ship_select]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
@@ -2995,9 +3098,9 @@ func apply_scale(font_scale: float) -> void:
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
-		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _refit_drive_btn,
+		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
-		_select_return_btn, _enroll_standing_btn,
+		_select_return_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
 		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _moon_filter_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
@@ -3188,6 +3291,10 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	_repair_btn.disabled = dock_st.is_empty()
 	if _rearm_btn != null:
 		_rearm_btn.disabled = dock_st.is_empty()
+	if _commission_btn != null:
+		var is_dead := str(_state.get("fidelity", "")).to_upper() == "DESTROYED"
+		_commission_btn.visible = is_dead
+		_commission_btn.disabled = not is_dead
 	if _refit_drive_btn != null:
 		_refit_drive_btn.disabled = dock_st.is_empty()
 	if _drive_refit_opt != null:

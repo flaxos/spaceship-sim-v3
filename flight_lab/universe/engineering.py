@@ -66,6 +66,8 @@ class ShipEngineeringState:
     crew_stress: float = 0.0
     g_loc_active: bool = False
     last_accel_g: float = 0.0
+    juice_timer_s: float = 0.0
+    stim_load: float = 0.0
 
     @property
     def total_mass_kg(self) -> float:
@@ -126,6 +128,8 @@ class ShipEngineeringState:
             "crew_stress": round(float(self.crew_stress), 6),
             "g_loc_active": bool(self.g_loc_active),
             "last_accel_g": round(float(self.last_accel_g), 4),
+            "juice_timer_s": round(float(self.juice_timer_s), 2),
+            "stim_load": round(float(self.stim_load), 4),
         }
 
     @classmethod
@@ -357,11 +361,16 @@ def advance_engineering_interval(
         if f_deliv > 0.0 and profile is not None:
             state.wear = min(1.0, state.wear + (h / max(1.0, profile.max_continuous_burn_s)) * 0.002)
 
-        # Authoritative crew acceleration stress & recovery curve (comfort <= max_safe_g ~1.0G has zero net load)
+        # Authoritative crew acceleration stress & recovery curve (G-Juice multiplies safe G by 1.75x while active)
+        eff_safe_g = float(state.max_safe_g) * (1.75 if float(state.juice_timer_s) > 0.0 else 1.0)
         accel_g_step = (f_deliv / max(1.0, state.total_mass_kg)) / G0_MPS2
         state.last_accel_g = accel_g_step
-        stress_rate = crew_stress_rate_per_s(accel_g_step, max_safe_g=state.max_safe_g)
+        stress_rate = crew_stress_rate_per_s(accel_g_step, max_safe_g=eff_safe_g)
         state.crew_stress = max(0.0, min(1.0, float(state.crew_stress) + stress_rate * h))
+        if float(state.juice_timer_s) > 0.0:
+            state.juice_timer_s = max(0.0, float(state.juice_timer_s) - h)
+        if float(state.stim_load) > 0.0:
+            state.stim_load = max(0.0, float(state.stim_load) - 0.002 * h)
         if not state.g_loc_active and state.crew_stress >= 0.99:
             state.g_loc_active = True
             events.append({"kind": "crew_g_loc", "crew_stress": round(state.crew_stress, 4), "accel_g": round(accel_g_step, 3)})
