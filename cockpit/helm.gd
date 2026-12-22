@@ -1310,6 +1310,39 @@ func _input(event: InputEvent) -> void:
 						_pu_client.abort_assist()
 						get_viewport().set_input_as_handled()
 						return
+					KEY_P:
+						if kev.shift_pressed:
+							_pu_client.trigger_sensor_ping()
+							_notify("ACTIVE LIDAR PING (30 km · 1.0 MJ)", 1_800_000)
+						else:
+							_pu_client.fire_railgun(pu_sel)
+							_notify("RAILGUN FIRE", 1_100_000)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_SLASH:
+						_pu_client.launch_torpedo(pu_sel)
+						_notify("ORDNANCE SALVO LAUNCHED", 1_400_000)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_G:
+						_pu_client.launch_countermeasure()
+						_notify("COUNTERMEASURE FLARE DEPLOYED", 1_400_000)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_Y:
+						var pdc_order := ["HOLD", "INTERCEPT", "STRAFE", "BOTH"]
+						var cur_pdc := str(_buffer.latest.get("pdc_mode", "HOLD")).to_upper()
+						var next_pdc: String = pdc_order[(pdc_order.find(cur_pdc) + 1) % pdc_order.size()]
+						_pu_client.set_pdc_mode(next_pdc)
+						_notify("PDC MODE: %s" % next_pdc, 1_500_000)
+						get_viewport().set_input_as_handled()
+						return
+					KEY_T:
+						var wk_id := pu_sel if pu_sel.begins_with("wreck_") else ""
+						_pu_client.salvage_wreck(wk_id)
+						_notify("SALVAGE GRAPPLE ENGAGED", 1_600_000)
+						get_viewport().set_input_as_handled()
+						return
 		if raw_code == KEY_APOSTROPHE and _orientation_pip != null:
 			var pmode_pip: String = _orientation_pip.cycle_display_mode()
 			_layout_cic_panels()

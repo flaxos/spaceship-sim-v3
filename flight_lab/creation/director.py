@@ -580,6 +580,7 @@ class PersistentLiveDirector:
             fidelity="POWERED" if closing_mps != 0.0 else "COAST_ANALYTIC",
             profile=get_propulsion_profile(drive_id),
             engineering=eng,
+            faction=faction,
         )
         self.world.scheduler.add_node(node)
         self.world.sync_ship_actors_from_nodes(ship_ids={raw_id})

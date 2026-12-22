@@ -225,6 +225,8 @@ def build_bridge_view(
     catalogue: CelestialCatalogue,
     scheduler: HybridPropagationScheduler,
     active_plan: Any | None = None,
+    combat: Any | None = None,
+    trade: Any | None = None,
 ) -> dict[str, Any] | None:
     """Build a compact, server-subtracted LOCAL:<ship_id> 3D bridge projection.
 
@@ -266,16 +268,32 @@ def build_bridge_view(
     raw_sel_bid = getattr(actor, "pu_selected_berth_id", None) if actor is not None else None
     valid_sel_tid: str | None = None
     sel_ship_node: HybridShipNode | None = None
+    sel_wreck_pos: tuple[float, float, float] | None = None
+    sel_wreck_vel: tuple[float, float, float] | None = None
     if raw_sel_tid:
         if raw_sel_tid in catalogue.stations:
             st_chk = catalogue.stations[raw_sel_tid]
             if st_chk.public_visible and st_chk.parent_body_id == node.primary_body_id:
                 valid_sel_tid = str(raw_sel_tid)
-        elif raw_sel_tid in scheduler.nodes and raw_sel_tid != ship_id and auth.can_view_ship(account_id, raw_sel_tid):
+        elif raw_sel_tid in scheduler.nodes and raw_sel_tid != ship_id:
             o_chk = scheduler.nodes[raw_sel_tid]
-            if o_chk.fidelity != "DESTROYED" and o_chk.primary_body_id == node.primary_body_id:
+            can_see_sel = auth.can_view_ship(account_id, raw_sel_tid)
+            if not can_see_sel and combat is not None:
+                can_see_sel, _ = combat.is_sensor_detected_by(ship_id, raw_sel_tid, now_ns)
+            if can_see_sel and o_chk.fidelity != "DESTROYED" and o_chk.primary_body_id == node.primary_body_id:
                 valid_sel_tid = str(raw_sel_tid)
                 sel_ship_node = o_chk
+        else:
+            w_chk = runtime.registry.get(str(raw_sel_tid))
+            if w_chk is not None and w_chk.kind == "WRECK":
+                w_body = str(w_chk.manifest.get("primary_body_id") or w_chk.frame_id.replace("BCI:", ""))
+                if w_body == node.primary_body_id:
+                    w_p = tuple(float(c) for c in w_chk.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                    w_v = tuple(float(c) for c in w_chk.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                    if norm(sub(w_p, ship_pos)) <= 50_000.0:
+                        valid_sel_tid = str(raw_sel_tid)
+                        sel_wreck_pos = w_p
+                        sel_wreck_vel = w_v
 
     ref_st, ref_berth_id, local_candidates = _choose_reference_station(
         node, catalogue, now_ns, active_plan,
@@ -364,7 +382,7 @@ def build_bridge_view(
         station_occluders.append((st_occ.station_id, sv_occ.position_m, occ_r))
 
     nearby_ships: list[dict[str, Any]] = []
-    visible_candidates: list[tuple[float, str, HybridShipNode]] = []
+    visible_candidates: list[tuple[float, str, HybridShipNode, str | None]] = []
     out_of_range_candidates: list[tuple[float, str, HybridShipNode]] = []
     grants_map = runtime.grants
     entities_map = runtime.registry._records
@@ -375,18 +393,26 @@ def build_bridge_view(
         o_rec = entities_map.get(other_sid)
         if o_rec is None or o_rec.kind != "SHIP":
             continue
-        if o_rec.owner_account_id != account_id and not grants_map.get(other_sid, {}).get(account_id):
-            continue
-        if not auth.can_view_ship(account_id, other_sid):
-            continue
+        auth_vis = (
+            (o_rec.owner_account_id == account_id or bool(grants_map.get(other_sid, {}).get(account_id)))
+            and auth.can_view_ship(account_id, other_sid)
+        )
+        det_src: str | None = None
+        if not auth_vis:
+            if combat is not None:
+                is_det, src_lbl = combat.is_sensor_detected_by(ship_id, other_sid, now_ns)
+                if is_det:
+                    det_src = src_lbl
+            if det_src is None:
+                continue
         d_m = norm(sub(other_node.position_m, ship_pos))
         if d_m <= MAX_NEARBY_SHIP_RANGE_M:
-            visible_candidates.append((d_m, other_sid, other_node))
-        else:
+            visible_candidates.append((d_m, other_sid, other_node, det_src))
+        elif auth_vis:
             out_of_range_candidates.append((d_m, other_sid, other_node))
     visible_candidates.sort(key=lambda item: (item[0], item[1]))
     out_of_range_candidates.sort(key=lambda item: (item[0], item[1]))
-    for d_m, other_sid, other_node in visible_candidates[:MAX_NEARBY_SHIPS]:
+    for d_m, other_sid, other_node, det_src in visible_candidates[:MAX_NEARBY_SHIPS]:
         o_rec = runtime.registry.get(other_sid)
         o_hull = getattr(getattr(o_rec, "actor", None), "systems", None)
         hull_id = str(getattr(o_hull, "hull_id", "lab_courier")) if o_hull is not None else "lab_courier"
@@ -402,6 +428,7 @@ def build_bridge_view(
                 if _segment_occluded_by_sphere(ship_pos, other_node.position_m, st_occ_pos, st_occ_r):
                     occluded_by = f"station:{st_occ_id}"
                     break
+        is_hostile = bool(combat is not None and combat.is_hostile_pair(ship_id, other_sid))
         entry: dict[str, Any] = {
             "ship_id": other_sid,
             "hull_id": hull_id,
@@ -412,8 +439,14 @@ def build_bridge_view(
             "forward_world": _r3(o_fwd, 4),
             "up_world": _r3(o_up, 4),
             "occluded": bool(occluded_by is not None),
-            "visibility": "OCCLUDED" if occluded_by is not None else "CLEAR",
+            "visibility": "OCCLUDED" if occluded_by is not None else ("SENSOR_DETECTED" if det_src is not None else "CLEAR"),
         }
+        if is_hostile:
+            entry["hostile"] = True
+            entry["hull_integrity"] = round(float(other_node.engineering.hull_integrity), 3)
+        if det_src is not None:
+            entry["detection"] = det_src
+            entry["transponder_dark"] = True
         if occluded_by is not None:
             entry["occluded_by"] = occluded_by
         if other_node.fidelity == "DOCKED" and other_node.docked_station_id:
@@ -450,6 +483,16 @@ def build_bridge_view(
             target_pos=sel_ship_node.position_m,
             target_vel=sel_ship_node.velocity_mps,
         )
+    elif sel_wreck_pos is not None and sel_wreck_vel is not None and valid_sel_tid is not None:
+        ref_rel_pos = sub(sel_wreck_pos, ship_pos)
+        ref_target_id = str(valid_sel_tid)
+        velocity_frame, ref_vel_for_hud, target_vel_true = resolve_reference_velocity_frame(
+            ship_pos=ship_pos,
+            docked=(node.fidelity == "DOCKED"),
+            target_kind="ship",
+            target_pos=sel_wreck_pos,
+            target_vel=sel_wreck_vel,
+        )
     elif ref_station_dict is not None and ref_st_pos is not None and ref_st_vel is not None:
         velocity_frame, ref_vel_for_hud, target_vel_true = resolve_reference_velocity_frame(
             ship_pos=ship_pos,
@@ -468,7 +511,7 @@ def build_bridge_view(
     orbital_speed_mps = norm(ship_vel)
     target_rel_vel = sub(ship_vel, target_vel_true)
     target_rel_speed_mps = norm(target_rel_vel)
-    has_local_ref = sel_ship_node is not None or ref_station_dict is not None
+    has_local_ref = sel_ship_node is not None or sel_wreck_pos is not None or ref_station_dict is not None
     range_m = norm(ref_rel_pos) if has_local_ref else (norm(ship_pos) if body is not None else 0.0)
     # True closing rate against the target's actual velocity at ALL ranges (never drops station velocity > 50 km!)
     closing_mps = (dot(ref_rel_pos, target_rel_vel) / range_m) if (has_local_ref and range_m > 1e-6) else 0.0
@@ -579,7 +622,140 @@ def build_bridge_view(
     if cd_until is not None and int(cd_until) > int(now_ns):
         local_assist_dict["countdown_s"] = round((int(cd_until) - int(now_ns)) / float(NS_PER_SECOND), 2)
 
-    return {
+    # PU-21: Nearby orbiting WRECK records, active ordnance/projectiles/CMs & own-ship combat status
+    nearby_wrecks: list[dict[str, Any]] = []
+    wreck_cands: list[tuple[float, str, Any]] = []
+    for wid, wrec in entities_map.items():
+        if wrec.kind != "WRECK":
+            continue
+        w_body = str(wrec.manifest.get("primary_body_id") or wrec.frame_id.replace("BCI:", ""))
+        if w_body != own_body:
+            continue
+        w_pos = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+        d_w = norm(sub(w_pos, ship_pos))
+        if d_w > 50_000.0:
+            continue
+        if body is not None and _segment_occluded_by_sphere(ship_pos, w_pos, ZERO, float(body.radius_m) * 1.005):
+            continue
+        wreck_cands.append((d_w, wid, wrec))
+    wreck_cands.sort(key=lambda item: (item[0], item[1]))
+    for d_w, wid, wrec in wreck_cands[:8]:
+        w_pos = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+        w_vel = tuple(float(c) for c in wrec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+        rel_p = sub(w_pos, ship_pos)
+        rel_v = sub(w_vel, ship_vel)
+        rel_spd = norm(rel_v)
+        alloy_rem = max(0.0, float(wrec.manifest.get("salvage_alloy_kg", 0.0)) - float(wrec.manifest.get("salvaged_alloy_kg", 0.0)))
+        cargo_rem_kg = 0.0
+        if trade is not None and hasattr(trade, "cargo_lots"):
+            cspecs = getattr(trade, "commodity_specs", {})
+            for lot in trade.cargo_lots.values():
+                if lot.status == "LOST" and lot.wreck_id == wid and int(lot.quantity_minor) > 0:
+                    sp = cspecs.get(lot.commodity_id)
+                    if sp is not None:
+                        cargo_rem_kg += float(lot.quantity_minor) * float(sp.kg_per_minor_unit)
+        nearby_wrecks.append({
+            "wreck_id": wid,
+            "origin_entity_id": str(wrec.manifest.get("origin_entity_id", wid)),
+            "hull_id": str(wrec.manifest.get("hull_id", "corvette_escort")),
+            "range_m": round(d_w, 2),
+            "rel_speed_mps": round(rel_spd, 3),
+            "rel_position_m": _r3(rel_p, 2),
+            "rel_velocity_mps": _r3(rel_v, 3),
+            "alloy_kg": round(alloy_rem, 2),
+            "cargo_kg": round(cargo_rem_kg, 2),
+            "salvage_ready": bool(d_w <= 120.0 and rel_spd <= 2.0 and (alloy_rem > 0.01 or cargo_rem_kg > 0.01)),
+        })
+
+    proj_out: list[dict[str, Any]] = []
+    salvo_out: list[dict[str, Any]] = []
+    cm_out: list[dict[str, Any]] = []
+    if combat is not None:
+        for pr in combat.projectiles[:12]:
+            if not pr.get("active") or pr.get("primary_body_id") != own_body:
+                continue
+            pp = tuple(float(c) for c in pr["position_m"])
+            if norm(sub(pp, ship_pos)) > 60_000.0:
+                continue
+            if body is not None and _segment_occluded_by_sphere(ship_pos, pp, ZERO, float(body.radius_m) * 1.005):
+                continue
+            pv = tuple(float(c) for c in pr["velocity_mps"])
+            proj_out.append({
+                "id": pr["id"],
+                "kind": pr.get("kind", "railgun"),
+                "owner": pr.get("owner_ship"),
+                "rel_position_m": _r3(sub(pp, ship_pos), 2),
+                "rel_velocity_mps": _r3(sub(pv, ship_vel), 2),
+            })
+        for slv in combat.salvos[:12]:
+            if not slv.get("active") or slv.get("primary_body_id") != own_body:
+                continue
+            sp_pos = tuple(float(c) for c in slv["position_m"])
+            if norm(sub(sp_pos, ship_pos)) > 60_000.0:
+                continue
+            if body is not None and _segment_occluded_by_sphere(ship_pos, sp_pos, ZERO, float(body.radius_m) * 1.005):
+                continue
+            sp_vel = tuple(float(c) for c in slv["velocity_mps"])
+            salvo_out.append({
+                "id": slv["id"],
+                "kind": slv.get("kind", "torpedo"),
+                "owner": slv.get("owner_ship"),
+                "target_id": slv.get("target_id"),
+                "incoming": bool(slv.get("target_id") == ship_id),
+                "rel_position_m": _r3(sub(sp_pos, ship_pos), 2),
+                "rel_velocity_mps": _r3(sub(sp_vel, ship_vel), 2),
+            })
+        for cm in combat.countermeasures[:12]:
+            if not cm.get("active") or cm.get("primary_body_id") != own_body:
+                continue
+            cp = tuple(float(c) for c in cm["position_m"])
+            if norm(sub(cp, ship_pos)) > 30_000.0:
+                continue
+            cm_out.append({
+                "id": cm["id"],
+                "owner": cm.get("owner_ship"),
+                "rel_position_m": _r3(sub(cp, ship_pos), 2),
+            })
+
+    combat_summary: dict[str, Any] | None = None
+    if actor is not None and hasattr(actor, "systems"):
+        sys_o = actor.systems
+        pdc_o = getattr(actor, "pdc", None)
+        ping_until = int(combat.sensor_ping_until_ns.get(ship_id, 0)) if combat is not None else 0
+        ping_rem_s = max(0.0, (ping_until - int(now_ns)) / float(NS_PER_SECOND)) if ping_until > int(now_ns) else 0.0
+        bore_err: float | None = None
+        bore_aligned = False
+        if combat is not None and sel_ship_node is not None:
+            muzzle_v = float(getattr(sys_o, "railgun_muzzle_mps", 6000.0))
+            _, bore_err, bore_aligned = combat._compute_boresight_dir(node, actor, sel_ship_node.ship_id, muzzle_v)
+        subs_snap: dict[str, Any] = {}
+        if hasattr(actor, "subsystems") and hasattr(actor.subsystems, "nodes"):
+            for sk, sn in actor.subsystems.nodes.items():
+                subs_snap[sk] = {"status": sn.status, "health": round(float(sn.health), 2)}
+        combat_summary = {
+            "weapon_mount": str(getattr(sys_o, "weapon_mount", "FIXED_FORWARD")),
+            "weapon_gimbal_deg": round(float(getattr(sys_o, "weapon_gimbal_deg", 0.0)), 1),
+            "railgun_ammo": int(getattr(sys_o, "railgun_ammo", 0)),
+            "railgun_ammo_cap": int(getattr(sys_o, "railgun_ammo_cap", 0)),
+            "torpedo_ammo": int(getattr(sys_o, "torpedo_ammo", 0)),
+            "torpedo_ammo_cap": int(getattr(sys_o, "torpedo_ammo_cap", 0)),
+            "ordnance_family": str(getattr(sys_o, "ordnance_family", "torpedo")),
+            "ordnance_ammo": int(getattr(sys_o, "ordnance_ammo", 0)),
+            "cm_ammo": int(getattr(sys_o, "cm_ammo", 0)),
+            "pd_ammo": int(getattr(sys_o, "pd_ammo", 0)),
+            "pd_capacitor_mj": round(float(getattr(sys_o, "pd_capacitor_mj", 0.0)), 2),
+            "pd_capacitor_max_mj": round(float(getattr(sys_o, "pd_capacitor_max_mj", 12.0)), 2),
+            "pdc_mode": str(getattr(pdc_o, "mode", "HOLD")) if pdc_o is not None else "HOLD",
+            "pdc_blind_arc": bool(getattr(pdc_o, "blind_arc_active", False)) if pdc_o is not None else False,
+            "ping_active": ping_rem_s > 0.0,
+            "ping_remaining_s": round(ping_rem_s, 1),
+            "boresight_target_id": sel_ship_node.ship_id if sel_ship_node is not None else None,
+            "boresight_err_deg": bore_err,
+            "boresight_aligned": bool(bore_aligned),
+            "subsystems": subs_snap,
+        }
+
+    out_bv: dict[str, Any] = {
         "origin_frame_id": node.frame_id,
         "frame_revision": int(rec.frame_revision),
         "primary_body": primary_body_dict,
@@ -642,3 +818,14 @@ def build_bridge_view(
             },
         },
     }
+    if combat_summary is not None:
+        out_bv["combat"] = combat_summary
+    if nearby_wrecks:
+        out_bv["nearby_wrecks"] = nearby_wrecks
+    if proj_out:
+        out_bv["projectiles"] = proj_out
+    if salvo_out:
+        out_bv["salvos"] = salvo_out
+    if cm_out:
+        out_bv["countermeasures"] = cm_out
+    return out_bv

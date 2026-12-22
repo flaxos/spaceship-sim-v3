@@ -119,6 +119,7 @@ def _resolve_reference_target(
     target_id: str | None = None,
     berth_id: str | None = None,
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
+    registry_records: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Resolve authoritative BCI target pose & velocity for local bridge assist."""
     if target_id and target_id in catalogue.stations:
@@ -153,6 +154,22 @@ def _resolve_reference_target(
                 "q_wxyz": other.q_wxyz,
                 "omega_rad_s": other.omega_rad_s,
             }
+
+    if target_id and registry_records and target_id in registry_records:
+        wrec = registry_records[target_id]
+        if getattr(wrec, "kind", "") == "WRECK":
+            w_body = str(wrec.manifest.get("primary_body_id") or wrec.frame_id.replace("BCI:", ""))
+            if w_body == node.primary_body_id:
+                w_pos = tuple(float(c) for c in wrec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+                w_vel = tuple(float(c) for c in wrec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+                return {
+                    "kind": "ship",
+                    "target_id": target_id,
+                    "position_m": w_pos,
+                    "velocity_mps": w_vel,
+                    "q_wxyz": (1.0, 0.0, 0.0, 0.0),
+                    "omega_rad_s": ZERO,
+                }
 
     # Fallback: nearest public station on primary_body_id
     best_d = math.inf
@@ -198,6 +215,7 @@ def compute_pu_local_assist(
     berth_id: str | None = None,
     hold_q_wxyz: tuple[float, float, float, float] | None = None,
     scheduler_nodes: dict[str, HybridShipNode] | None = None,
+    registry_records: dict[str, Any] | None = None,
     crew_g_band: str = DEFAULT_CREW_G_BAND,
     max_crew_g: float | None = None,
     countdown_remaining_s: float = 0.0,
@@ -239,6 +257,7 @@ def compute_pu_local_assist(
     ref = _resolve_reference_target(
         node, catalogue, now_ns,
         target_id=target_id, berth_id=berth_id, scheduler_nodes=scheduler_nodes,
+        registry_records=registry_records,
     )
 
     if mode_u == "ALIGN_TARGET":

@@ -575,6 +575,27 @@
                 <button id="puBridgeCutBtn" class="btn danger" type="button">HARD CUT</button>
               </div>
             </div>
+            <div id="puCombatBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">COMBAT, DEFENCE &amp; SALVAGE</span>
+                <span id="puPdcPill" class="pill muted mono">PDC: HOLD</span>
+              </div>
+              <div id="puCombatReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Railgun, torpedoes, PDC defence &amp; physical wreck salvage ready once undocked.</div>
+              <div class="btn-row" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button id="puSensorPingBtn" class="btn teal" type="button" aria-label="Trigger active 30 km LIDAR sensor sweep">LIDAR PING [SHF+P]</button>
+                <button id="puFireRailBtn" class="btn danger" type="button" aria-label="Fire spinal railgun">FIRE RAIL [P]</button>
+                <button id="puFireTorpBtn" class="btn amber" type="button" aria-label="Launch guided torpedo or ordnance salvo">TORPEDO [/]</button>
+                <button id="puLaunchCmBtn" class="btn" type="button" aria-label="Deploy thermal and radar countermeasure flare">CHAFF [G]</button>
+                <label for="puPdcModeSelect" class="visually-hidden">Point defence turret mode</label>
+                <select id="puPdcModeSelect" class="pu-input mono" style="width:auto;" aria-label="Point defence turret mode">
+                  <option value="HOLD">PDC: HOLD</option>
+                  <option value="INTERCEPT">PDC: INTERCEPT</option>
+                  <option value="STRAFE">PDC: STRAFE</option>
+                  <option value="BOTH">PDC: BOTH</option>
+                </select>
+                <button id="puSalvageWreckBtn" class="btn green" type="button" aria-label="Recover cargo and alloy from nearest wreck within 120 m">SALVAGE WRECK [T]</button>
+              </div>
+            </div>
             <div id="puCommsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;font-weight:700;">IN-WORLD COMMS RELAY (PHYSICAL c LIGHT DELAY)</div>
               <div id="puCommsReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Idle — select destination or body to inspect light delay.</div>

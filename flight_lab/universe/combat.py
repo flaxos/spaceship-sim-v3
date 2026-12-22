@@ -1,0 +1,1157 @@
+"""Authoritative 60 Hz Persistent Universe live combat, custom weapons/PDCs & wreck salvage (PU-21, ADR-109).
+
+Implements symmetric real-physics spinal railguns (with exact Newton's 3rd law recoil, finite ammo,
+capacitor & thermal load), guided torpedoes/missiles/rockets, countermeasure decoys, 40mm rotary
+PDC turret interception/strafe obeying hull blind arcs (supporting stock and CS-01 custom specs),
+active LIDAR sensor pings, physical subsystem/compartment mission-kills spawning orbiting wrecks,
+and D04 private co-op consent + A21 Fog-of-War isolation.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+from typing import Any, Callable
+
+from ..fleet import ShipActor
+from ..motion import (
+    ZERO,
+    add,
+    angle_between_vectors,
+    clamp,
+    dot,
+    norm,
+    normalize,
+    rotate,
+    rotate_inv,
+    scale,
+    sub,
+)
+from ..pdc import VALID_PDC_MODES, _pdc_hit_roll, _rotate_toward
+from ..policy import RAILGUN_SLUG_SPEED_MPS, ballistic_lead_position
+from .astrodynamics import multi_body_accel_bci
+from .clock import NS_PER_SECOND
+from .ephemeris import CelestialCatalogue
+from .runtime import UniverseRuntime
+from .scheduler import HybridPropagationScheduler, HybridShipNode
+
+MAX_COMBAT_PROJ_RANGE_M = 60_000.0
+SENSOR_PING_RANGE_M = 30_000.0
+SENSOR_PING_DURATION_S = 30.0
+SENSOR_PING_COOLDOWN_S = 8.0
+SENSOR_PING_CAP_COST_MJ = 1.0
+WEAPONS_HOT_REVEAL_S = 30.0
+PIRATE_ENGAGE_RANGE_M = 20_000.0
+WRECK_VISIBLE_RANGE_M = 50_000.0
+SALVAGE_MAX_RANGE_M = 120.0
+SALVAGE_MAX_SPEED_MPS = 2.0
+CAPACITOR_RECHARGE_MW_FRAC = 0.20  # fraction of reactor surplus recharging weapons capacitor
+
+
+def _segment_occluded_by_sphere(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    center: tuple[float, float, float],
+    radius: float,
+) -> bool:
+    if radius <= 0.0:
+        return False
+    d = sub(p1, p0)
+    dd = dot(d, d)
+    if dd <= 1e-9:
+        return False
+    t = clamp(dot(sub(center, p0), d) / dd, 0.0, 1.0)
+    closest = add(p0, scale(d, t))
+    return norm(sub(closest, center)) < radius
+
+
+def _segment_point_distance(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    pt: tuple[float, float, float],
+) -> tuple[float, float]:
+    """Return (min_distance_m, fraction_t) between segment [p0, p1] and point `pt`."""
+    d = sub(p1, p0)
+    dd = dot(d, d)
+    if dd <= 1e-9:
+        return norm(sub(pt, p0)), 0.0
+    t = clamp(dot(sub(pt, p0), d) / dd, 0.0, 1.0)
+    closest = add(p0, scale(d, t))
+    return norm(sub(pt, closest)), t
+
+
+def _slew_q_towards(
+    q_cur: tuple[float, float, float, float],
+    target_dir: tuple[float, float, float],
+    max_step_rad: float,
+) -> tuple[float, float, float, float]:
+    """Rotate quaternion nose (+X) cleanly toward `target_dir` by at most `max_step_rad`."""
+    from ..motion import cross, product
+
+    u_des = normalize(target_dir, fallback=(1.0, 0.0, 0.0))
+    fwd = rotate(q_cur, (1.0, 0.0, 0.0))
+    ang = angle_between_vectors(fwd, u_des)
+    if ang <= 1e-4 or max_step_rad <= 0.0:
+        return q_cur
+    step = min(ang, max_step_rad)
+    ax = cross(fwd, u_des)
+    if norm(ax) < 1e-6:
+        ax = rotate(q_cur, (0.0, 0.0, 1.0))
+    ax_body = normalize(rotate_inv(q_cur, ax), fallback=(0.0, 0.0, 1.0))
+    half = step * 0.5
+    dq = (math.cos(half), ax_body[0] * math.sin(half), ax_body[1] * math.sin(half), ax_body[2] * math.sin(half))
+    q_next = product(q_cur, dq)
+    qn = max(1e-12, math.hypot(*q_next))
+    return (q_next[0] / qn, q_next[1] / qn, q_next[2] / qn, q_next[3] / qn)
+
+
+class PersistentCombatEngine:
+    """Single-writer authoritative live combat, PDC, sensor ping & wreck propagation engine for PU-21."""
+
+    def __init__(
+        self,
+        catalogue: CelestialCatalogue,
+        scheduler: HybridPropagationScheduler,
+        runtime: UniverseRuntime,
+        *,
+        on_ship_destroyed: Callable[[str, int, str, str | None], None] | None = None,
+        on_combat_hot: Callable[[str, str, int], None] | None = None,
+    ) -> None:
+        self.catalogue = catalogue
+        self.scheduler = scheduler
+        self.runtime = runtime
+        self.on_ship_destroyed = on_ship_destroyed
+        self.on_combat_hot = on_combat_hot
+
+        self.proj_seq: int = 0
+        self.salvo_seq: int = 0
+        self.cm_seq: int = 0
+        self.projectiles: list[dict[str, Any]] = []
+        self.salvos: list[dict[str, Any]] = []
+        self.countermeasures: list[dict[str, Any]] = []
+        # Ephemeral sensor/combat timestamps keyed by ship_id (persisted cleanly in export_state)
+        self.weapons_hot_until_ns: dict[str, int] = {}
+        self.sensor_ping_until_ns: dict[str, int] = {}
+        self.sensor_ping_cooldown_until_ns: dict[str, int] = {}
+        self.last_ai_fire_ns: dict[str, int] = {}
+        self.recent_fx: list[dict[str, Any]] = []
+
+    def has_active_combat_work(self, now_ns: int) -> bool:
+        """O(1) guard keeping peaceful 1,100-ship ticks fast."""
+        if self.projectiles or self.salvos or self.countermeasures:
+            return True
+        if any(ts > now_ns for ts in self.weapons_hot_until_ns.values()):
+            return True
+        if any(ts > now_ns for ts in self.sensor_ping_until_ns.values()):
+            return True
+        return False
+
+    def is_hostile_pair(self, ship_a: str, ship_b: str) -> bool:
+        if ship_a == ship_b:
+            return False
+        na = self.scheduler.nodes.get(ship_a)
+        nb = self.scheduler.nodes.get(ship_b)
+        ra = self.runtime.registry.get(ship_a)
+        rb = self.runtime.registry.get(ship_b)
+        if na is None or nb is None or ra is None or rb is None:
+            return False
+        if ship_b in na.hostile_to or ship_a in nb.hostile_to:
+            return True
+        fa = str(ra.faction or "").lower()
+        fb = str(rb.faction or "").lower()
+        if fa and fb and fa != fb:
+            if "syndicate" in fa or "syndicate" in fb or "pirate" in fa or "pirate" in fb:
+                return True
+        return False
+
+    def is_pvp_permitted(self, attacker_id: str, target_id: str) -> tuple[bool, str]:
+        """Enforce D04 private co-op consent: NPC/hostile combat always allowed; player-vs-player requires consent/pvp."""
+        ra = self.runtime.registry.get(attacker_id)
+        rb = self.runtime.registry.get(target_id)
+        if ra is None or rb is None:
+            return False, "unknown_ship"
+        if bool(getattr(rb, "is_npc", False)) or bool(getattr(ra, "is_npc", False)):
+            return True, "npc_engagement"
+        if self.is_hostile_pair(attacker_id, target_id):
+            return True, "hostile_pair"
+        if bool(self.runtime.config.get("pvp_enabled", False)):
+            return True, "pvp_enabled"
+        if ra.owner_account_id and rb.owner_account_id and ra.owner_account_id == rb.owner_account_id:
+            return False, "friendly_fire_blocked"
+        return False, "pvp_disabled_consent_required"
+
+    def is_sensor_detected_by(
+        self,
+        observer_id: str,
+        target_id: str,
+        now_ns: int,
+    ) -> tuple[bool, str]:
+        """Strict A21 FoW combat sensor visibility for dark/transponder-off ships."""
+        if observer_id == target_id:
+            return False, "self"
+        n_obs = self.scheduler.nodes.get(observer_id)
+        n_tgt = self.scheduler.nodes.get(target_id)
+        if n_obs is None or n_tgt is None:
+            return False, "unknown"
+        if n_tgt.fidelity == "DESTROYED" or n_tgt.primary_body_id != n_obs.primary_body_id:
+            return False, "different_body"
+        dist_m = norm(sub(n_tgt.position_m, n_obs.position_m))
+        if dist_m > SENSOR_PING_RANGE_M:
+            return False, "out_of_sensor_range"
+        body = self.catalogue.bodies.get(n_obs.primary_body_id)
+        if body is not None and _segment_occluded_by_sphere(
+            n_obs.position_m, n_tgt.position_m, ZERO, float(body.radius_m) * 1.005
+        ):
+            return False, "occluded"
+        if int(self.weapons_hot_until_ns.get(target_id, 0)) > int(now_ns):
+            return True, "WEAPONS_HOT"
+        if int(self.sensor_ping_until_ns.get(observer_id, 0)) > int(now_ns):
+            return True, "LIDAR_PING"
+        # Also detect incoming salvo owner targeting observer!
+        for slv in self.salvos:
+            if slv.get("active") and slv.get("owner_ship") == target_id and slv.get("target_id") == observer_id:
+                return True, "INCOMING_SALVO"
+        return False, "dark"
+
+    def is_visible_for_targeting(
+        self,
+        observer_id: str,
+        principal_id: str,
+        target_id: str,
+        now_ns: int,
+        auth: Any,
+    ) -> bool:
+        """Check whether `observer_id` (controlled by `principal_id`) may legally target `target_id` (ship or wreck)."""
+        n_obs = self.scheduler.nodes.get(observer_id)
+        if n_obs is None:
+            return False
+        if target_id in self.scheduler.nodes:
+            if target_id == observer_id:
+                return False
+            other = self.scheduler.nodes[target_id]
+            if other.fidelity == "DESTROYED" or other.primary_body_id != n_obs.primary_body_id:
+                return False
+            if auth.can_view_ship(principal_id, target_id):
+                return True
+            det, _ = self.is_sensor_detected_by(observer_id, target_id, now_ns)
+            return det
+        rec = self.runtime.registry.get(target_id)
+        if rec is not None and rec.kind == "WRECK":
+            w_body = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
+            if w_body != n_obs.primary_body_id:
+                return False
+            w_pos = tuple(float(c) for c in rec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+            if norm(sub(w_pos, n_obs.position_m)) <= WRECK_VISIBLE_RANGE_M:
+                body = self.catalogue.bodies.get(n_obs.primary_body_id)
+                if body is None or not _segment_occluded_by_sphere(n_obs.position_m, w_pos, ZERO, float(body.radius_m) * 1.005):
+                    return True
+        return False
+
+    def _check_weapon_prereqs(self, ship_id: str) -> tuple[HybridShipNode | None, ShipActor | None, str | None]:
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return None, None, "unknown_ship"
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return None, None, "ship_destroyed"
+        if node.fidelity == "DOCKED":
+            return None, None, "docked_latched"
+        return node, rec.actor, None
+
+    def _mark_weapons_hot(self, ship_id: str, now_ns: int, reason: str = "weapons_fire") -> None:
+        self.weapons_hot_until_ns[ship_id] = int(now_ns) + int(round(WEAPONS_HOT_REVEAL_S * NS_PER_SECOND))
+        if self.on_combat_hot is not None:
+            self.on_combat_hot(ship_id, reason, int(now_ns))
+
+    def _compute_boresight_dir(
+        self,
+        node: HybridShipNode,
+        actor: ShipActor,
+        target_id: str | None,
+        muzzle_mps: float,
+    ) -> tuple[tuple[float, float, float], float | None, bool]:
+        """Compute firing vector honoring real hull weapon_gimbal_deg (0° fixed vs tracking gimbal)."""
+        fwd = normalize(rotate(node.q_wxyz, (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+        gimbal_deg = max(0.0, float(getattr(actor.systems, "weapon_gimbal_deg", 0.0)))
+        if not target_id or target_id not in self.scheduler.nodes:
+            return fwd, None, True
+        tgt = self.scheduler.nodes[target_id]
+        if tgt.fidelity == "DESTROYED" or tgt.primary_body_id != node.primary_body_id:
+            return fwd, None, True
+        lead_pos = ballistic_lead_position(
+            node.position_m, node.velocity_mps, tgt.position_m, tgt.velocity_mps, muzzle_mps
+        )
+        aim_dir = normalize(sub(lead_pos, node.position_m), fallback=fwd)
+        err_deg = math.degrees(angle_between_vectors(fwd, aim_dir))
+        tol_deg = max(2.6, gimbal_deg)
+        aligned = err_deg <= tol_deg
+        if gimbal_deg > 0.05 and err_deg <= gimbal_deg:
+            return aim_dir, round(err_deg, 2), True
+        if aligned:
+            return aim_dir if gimbal_deg > 0.05 else fwd, round(err_deg, 2), True
+        return fwd, round(err_deg, 2), False
+
+    def fire_railgun(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        target_id: str | None = None,
+        target_subsystem: str | None = None,
+        now_ns: int,
+        auth: Any | None = None,
+        allow_off_boresight: bool = True,
+    ) -> dict[str, Any]:
+        """Fire stock or CS-01 custom spinal railgun with exact momentum conservation & thermal/cap debit."""
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        sys_obj = actor.systems
+        if str(getattr(sys_obj, "weapon_mount", "FIXED_FORWARD")).upper() == "ABSENT":
+            return {"ok": False, "reason": "no_railgun_mount"}
+        if actor.subsystems.node("pd_turret").status == "DESTROYED" and int(sys_obj.railgun_ammo_cap) <= 0:
+            return {"ok": False, "reason": "weapon_destroyed"}
+        if int(sys_obj.railgun_ammo) <= 0:
+            return {"ok": False, "reason": "out_of_ammo"}
+        cap_draw = max(0.5, float(getattr(sys_obj, "railgun_cap_draw_mj", 2.0)))
+        if float(sys_obj.pd_capacitor_mj) < cap_draw:
+            return {"ok": False, "reason": "capacitor_low"}
+        if int(actor.policy.engage_cooldown_ticks) > 0:
+            return {"ok": False, "reason": "weapon_cycling"}
+
+        sel_tid = target_id or getattr(actor, "pu_selected_target_id", None)
+        if sel_tid and sel_tid in self.scheduler.nodes:
+            if auth is not None and not self.is_visible_for_targeting(ship_id, principal_id, sel_tid, now_ns, auth):
+                sel_tid = None
+            else:
+                pvp_ok, pvp_rsn = self.is_pvp_permitted(ship_id, sel_tid)
+                if not pvp_ok:
+                    return {"ok": False, "reason": pvp_rsn}
+
+        muzzle_mps = max(500.0, min(20_000.0, float(getattr(sys_obj, "railgun_muzzle_mps", RAILGUN_SLUG_SPEED_MPS))))
+        recoil_ns = max(10.0, float(getattr(sys_obj, "railgun_recoil_ns", 180.0)))
+        slug_mass_kg = recoil_ns / muzzle_mps
+        dmg = max(0.05, float(getattr(sys_obj, "railgun_damage", 0.65)))
+        raw_heat = float(getattr(sys_obj, "railgun_waste_heat_mj", 0.0))
+        heat_mj = raw_heat if raw_heat > 0.05 else max(1.5, cap_draw * 1.6)
+        raw_cd = int(getattr(sys_obj, "railgun_cooldown_ticks", 0))
+        charge_ticks = max(6, raw_cd if raw_cd > 0 else 22)
+
+        fire_dir, bore_err_deg, aligned = self._compute_boresight_dir(node, actor, sel_tid, muzzle_mps)
+        if not allow_off_boresight and sel_tid and not aligned:
+            return {"ok": False, "reason": "off_boresight", "boresight_err_deg": bore_err_deg}
+
+        # Debit finite ammo, capacitor MJ, and add exact waste heat J to ship thermal ledger
+        sys_obj.railgun_ammo = max(0, int(sys_obj.railgun_ammo) - 1)
+        sys_obj.pd_capacitor_mj = max(0.0, float(sys_obj.pd_capacitor_mj) - cap_draw)
+        actor.policy.engage_cooldown_ticks = charge_ticks
+        actor.policy.shots_fired += 1
+        d_temp_k = (heat_mj * 1_000_000.0) / max(1.0, float(node.engineering.heat_capacity_j_k))
+        node.engineering.temp_k = float(node.engineering.temp_k) + d_temp_k
+        sys_obj.drive_temp_k = node.engineering.temp_k
+
+        # Exact Newton's 3rd Law kinetic recoil on HybridShipNode velocity: dp_ship = -railgun_recoil_ns * fire_dir
+        ship_mass = max(1.0, float(node.engineering.total_mass_kg))
+        recoil_dv = recoil_ns / ship_mass
+        node.velocity_mps = add(node.velocity_mps, scale(fire_dir, -recoil_dv))
+        actor.motion.velocity = node.velocity_mps
+        if node.fidelity in ("COAST_ANALYTIC", "COAST_NUMERIC"):
+            node.fidelity = "ACTIVE"
+
+        self.proj_seq += 1
+        pid = f"pu_slug_{self.proj_seq}"
+        slug_pos = add(node.position_m, scale(fire_dir, max(12.0, float(node.collision_radius_m) + 4.0)))
+        slug_vel = add(node.velocity_mps, scale(fire_dir, muzzle_mps))
+        proj = {
+            "id": pid,
+            "kind": "railgun",
+            "owner_ship": ship_id,
+            "faction": str(self.runtime.registry.get(ship_id).faction),
+            "primary_body_id": node.primary_body_id,
+            "position_m": [float(c) for c in slug_pos],
+            "velocity_mps": [float(c) for c in slug_vel],
+            "dir_world": [float(c) for c in fire_dir],
+            "mass_kg": slug_mass_kg,
+            "damage": dmg,
+            "target_subsystem": str(target_subsystem or actor.target_subsystem or "").lower() or None,
+            "spawn_ns": int(now_ns),
+            "ttl_s": 12.0,
+            "active": True,
+        }
+        self.projectiles.append(proj)
+        self._mark_weapons_hot(ship_id, now_ns, reason="railgun_fired")
+        ev = self.runtime._record_event(
+            kind="pu_railgun_fired",
+            priority=10,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "projectile_id": pid,
+                "target_id": sel_tid,
+                "muzzle_mps": round(muzzle_mps, 1),
+                "recoil_dv_mps": round(recoil_dv, 5),
+                "railgun_ammo_left": int(sys_obj.railgun_ammo),
+                "session": session,
+            },
+        )
+        return {
+            "ok": True,
+            "projectile_id": pid,
+            "target_id": sel_tid,
+            "recoil_dv_mps": round(recoil_dv, 5),
+            "railgun_ammo": int(sys_obj.railgun_ammo),
+            "boresight_err_deg": bore_err_deg,
+            "event_seq": ev["event_seq"],
+        }
+
+    def launch_ordnance(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        target_id: str | None = None,
+        ordnance_kind: str = "auto",
+        target_subsystem: str | None = None,
+        now_ns: int,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Cold-eject guided torpedo, interceptor missile, or rocket from hull +X with real ammo/cap cost."""
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        sys_obj = actor.systems
+        req = str(ordnance_kind or "auto").lower()
+        if req == "auto":
+            if int(sys_obj.torpedo_ammo) > 0:
+                fam = "torpedo"
+            elif sys_obj.ordnance_family in ("missile", "rocket") and int(sys_obj.ordnance_ammo) > 0:
+                fam = str(sys_obj.ordnance_family)
+            else:
+                fam = "torpedo"
+        else:
+            fam = req
+
+        if fam not in ("torpedo", "missile", "rocket"):
+            return {"ok": False, "reason": f"unknown_ordnance_family:{fam}"}
+
+        if fam == "torpedo":
+            if int(sys_obj.torpedo_ammo) <= 0:
+                return {"ok": False, "reason": "out_of_torpedoes"}
+            cap_cost = 1.5
+            if float(sys_obj.pd_capacitor_mj) < cap_cost:
+                return {"ok": False, "reason": "capacitor_low"}
+            if int(actor.policy.torpedo_cooldown_ticks) > 0:
+                return {"ok": False, "reason": "weapon_cycling"}
+        else:
+            if int(sys_obj.ordnance_ammo) <= 0:
+                return {"ok": False, "reason": "out_of_ordnance"}
+            cap_cost = 1.0 if fam == "missile" else 0.8
+            if float(sys_obj.pd_capacitor_mj) < cap_cost:
+                return {"ok": False, "reason": "capacitor_low"}
+            if int(actor.policy.ordnance_cooldown_ticks) > 0:
+                return {"ok": False, "reason": "weapon_cycling"}
+
+        sel_tid = target_id or getattr(actor, "pu_selected_target_id", None)
+        if fam in ("torpedo", "missile"):
+            if not sel_tid or sel_tid not in self.scheduler.nodes:
+                return {"ok": False, "reason": "target_required"}
+            if auth is not None and not self.is_visible_for_targeting(ship_id, principal_id, sel_tid, now_ns, auth):
+                return {"ok": False, "reason": "target_lost"}
+            pvp_ok, pvp_rsn = self.is_pvp_permitted(ship_id, sel_tid)
+            if not pvp_ok:
+                return {"ok": False, "reason": pvp_rsn}
+
+        # Debit ammo & capacitor
+        if fam == "torpedo":
+            sys_obj.torpedo_ammo = max(0, int(sys_obj.torpedo_ammo) - 1)
+            actor.policy.torpedo_cooldown_ticks = 45
+        else:
+            sys_obj.ordnance_ammo = max(0, int(sys_obj.ordnance_ammo) - 1)
+            actor.policy.ordnance_cooldown_ticks = 24
+        sys_obj.pd_capacitor_mj = max(0.0, float(sys_obj.pd_capacitor_mj) - cap_cost)
+
+        fwd = normalize(rotate(node.q_wxyz, (1.0, 0.0, 0.0)), fallback=(1.0, 0.0, 0.0))
+        eject_mps = 45.0 if fam == "torpedo" else (95.0 if fam == "missile" else 420.0)
+        # Small real ejection recoil (~60 kg warhead)
+        recoil_dv = (60.0 * eject_mps) / max(1.0, float(node.engineering.total_mass_kg))
+        node.velocity_mps = add(node.velocity_mps, scale(fwd, -recoil_dv))
+        actor.motion.velocity = node.velocity_mps
+
+        self.salvo_seq += 1
+        sid = f"pu_{fam[:4]}_{self.salvo_seq}"
+        is_smart = str(getattr(sys_obj, "ordnance_variant", "guided")).lower() == "smart"
+        salvo = {
+            "id": sid,
+            "kind": fam,
+            "variant": "smart" if (fam == "torpedo" and is_smart) else ("unguided" if fam == "rocket" else "guided"),
+            "owner_ship": ship_id,
+            "faction": str(self.runtime.registry.get(ship_id).faction),
+            "target_id": sel_tid,
+            "primary_body_id": node.primary_body_id,
+            "guided": fam in ("torpedo", "missile"),
+            "arm_s": 0.20,
+            "ttl_s": 45.0 if fam == "torpedo" else (30.0 if fam == "missile" else 14.0),
+            "damage": 0.65 if fam == "torpedo" else (0.42 if fam == "missile" else 0.32),
+            "max_accel": 85.0 if fam == "torpedo" else (95.0 if fam == "missile" else 0.0),
+            "max_closing": 850.0,
+            "cm_spoof_radius_m": 150.0 if is_smart else 320.0,
+            "pdc_hp": 2 if (fam == "torpedo" and is_smart) else 1,
+            "target_subsystem": str(target_subsystem or actor.target_subsystem or "").lower() or None,
+            "position_m": [float(c) for c in add(node.position_m, scale(fwd, max(12.0, float(node.collision_radius_m) + 4.0)))],
+            "velocity_mps": [float(c) for c in add(node.velocity_mps, scale(fwd, eject_mps))],
+            "active": True,
+        }
+        self.salvos.append(salvo)
+        self._mark_weapons_hot(ship_id, now_ns, reason=f"{fam}_launched")
+        ev = self.runtime._record_event(
+            kind="pu_salvo_launched",
+            priority=10,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "salvo_id": sid,
+                "kind": fam,
+                "target_id": sel_tid,
+                "torpedo_ammo_left": int(sys_obj.torpedo_ammo),
+                "session": session,
+            },
+        )
+        return {
+            "ok": True,
+            "salvo_id": sid,
+            "kind": fam,
+            "target_id": sel_tid,
+            "torpedo_ammo": int(sys_obj.torpedo_ammo),
+            "ordnance_ammo": int(sys_obj.ordnance_ammo),
+            "event_seq": ev["event_seq"],
+        }
+
+    def launch_countermeasure(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        if int(actor.systems.cm_ammo) <= 0:
+            return {"ok": False, "reason": "out_of_countermeasures"}
+        actor.systems.cm_ammo = max(0, int(actor.systems.cm_ammo) - 1)
+        self.cm_seq += 1
+        cid = f"pu_cm_{self.cm_seq}"
+        side = normalize(rotate(node.q_wxyz, (0.0, 1.0 if (self.cm_seq % 2 == 0) else -1.0, 0.25)), fallback=(0.0, 1.0, 0.0))
+        cm = {
+            "id": cid,
+            "owner_ship": ship_id,
+            "primary_body_id": node.primary_body_id,
+            "position_m": [float(c) for c in add(node.position_m, scale(side, 10.0))],
+            "velocity_mps": [float(c) for c in add(node.velocity_mps, scale(side, 22.0))],
+            "ttl_s": 15.0,
+            "active": True,
+        }
+        self.countermeasures.append(cm)
+        ev = self.runtime._record_event(
+            kind="pu_countermeasure_launched",
+            priority=15,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"cm_id": cid, "cm_ammo_left": int(actor.systems.cm_ammo), "session": session},
+        )
+        return {"ok": True, "cm_id": cid, "cm_ammo": int(actor.systems.cm_ammo), "event_seq": ev["event_seq"]}
+
+    def set_pdc_mode(
+        self,
+        ship_id: str,
+        *,
+        mode: str,
+        principal_id: str,
+        session: str,
+    ) -> dict[str, Any]:
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        mode_u = str(mode or "").strip().upper()
+        if mode_u not in VALID_PDC_MODES:
+            return {"ok": False, "reason": f"invalid_pdc_mode:{mode_u}"}
+        actor.pdc.mode = mode_u
+        ev = self.runtime._record_event(
+            kind="pu_pdc_mode_changed",
+            priority=20,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"pdc_mode": mode_u, "session": session},
+        )
+        return {"ok": True, "pdc_mode": mode_u, "event_seq": ev["event_seq"]}
+
+    def trigger_sensor_ping(
+        self,
+        ship_id: str,
+        *,
+        principal_id: str,
+        session: str,
+        now_ns: int,
+    ) -> dict[str, Any]:
+        """Emit an active 1.0 MJ LIDAR sweep revealing unoccluded dark contacts within 30 km for 30 s."""
+        node, actor, err = self._check_weapon_prereqs(ship_id)
+        if err or node is None or actor is None:
+            return {"ok": False, "reason": err or "unknown_ship"}
+        if int(self.sensor_ping_cooldown_until_ns.get(ship_id, 0)) > int(now_ns):
+            return {"ok": False, "reason": "ping_cooling"}
+        if float(actor.systems.pd_capacitor_mj) < SENSOR_PING_CAP_COST_MJ:
+            return {"ok": False, "reason": "capacitor_low"}
+        actor.systems.pd_capacitor_mj = max(0.0, float(actor.systems.pd_capacitor_mj) - SENSOR_PING_CAP_COST_MJ)
+        self.sensor_ping_until_ns[ship_id] = int(now_ns) + int(round(SENSOR_PING_DURATION_S * NS_PER_SECOND))
+        self.sensor_ping_cooldown_until_ns[ship_id] = int(now_ns) + int(round(SENSOR_PING_COOLDOWN_S * NS_PER_SECOND))
+        # Active LIDAR sweep also briefly raises own emission visibility!
+        self._mark_weapons_hot(ship_id, now_ns, reason="lidar_ping")
+        # Count newly detected unoccluded contacts in 30 km
+        detected_ids: list[str] = []
+        for other_sid, other_n in self.scheduler.nodes.items():
+            if other_sid == ship_id or other_n.fidelity == "DESTROYED" or other_n.primary_body_id != node.primary_body_id:
+                continue
+            det, _ = self.is_sensor_detected_by(ship_id, other_sid, now_ns)
+            if det:
+                detected_ids.append(other_sid)
+        ev = self.runtime._record_event(
+            kind="pu_sensor_ping",
+            priority=15,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={"range_m": SENSOR_PING_RANGE_M, "detected_count": len(detected_ids), "session": session},
+        )
+        return {
+            "ok": True,
+            "range_m": SENSOR_PING_RANGE_M,
+            "duration_s": SENSOR_PING_DURATION_S,
+            "detected_count": len(detected_ids),
+            "event_seq": ev["event_seq"],
+        }
+
+    def apply_combat_hit(
+        self,
+        target_id: str,
+        *,
+        damage: float,
+        attacker_id: str,
+        weapon_label: str,
+        now_ns: int,
+        preferred_subsystem: str | None = None,
+    ) -> dict[str, Any]:
+        """Apply symmetric physical subsystem & compartment damage; destroy ship into orbiting WRECK on lethal kill."""
+        node = self.scheduler.nodes.get(target_id)
+        rec = self.runtime.registry.get(target_id)
+        if node is None or rec is None or not isinstance(rec.actor, ShipActor):
+            return {"hit": False, "destroyed": False}
+        if node.fidelity == "DESTROYED" or rec.lifecycle == "DESTROYED":
+            return {"hit": False, "destroyed": False}
+
+        actor: ShipActor = rec.actor
+        tick = int(self.runtime.clock.tick_index)
+        hit_key, hit_node = actor.apply_incoming_hit(
+            tick,
+            float(damage),
+            targeted=bool(preferred_subsystem),
+            preferred_subsystem=preferred_subsystem,
+            label=weapon_label,
+        )
+        # Sync physical subsystem/compartment consequences straight into HybridShipNode.engineering
+        eng = node.engineering
+        reactor_h = float(actor.subsystems.node("reactor").health)
+        radiator_h = float(actor.subsystems.node("radiators").health)
+        da_h = float(actor.subsystems.node("drive_a").health)
+        db_h = float(actor.subsystems.node("drive_b").health)
+        base_pwr = float(getattr(actor.systems, "reactor_max_mw", 50.0)) * 1_000_000.0
+        if eng.reactor_power_w > 0.0:
+            eng.reactor_power_w = max(eng.hotel_load_w * 0.5, min(eng.reactor_power_w, max(eng.reactor_power_w * max(0.25, reactor_h), base_pwr * 0.1)))
+        if hit_key == "radiators":
+            eng.radiator_area_m2 = max(2.0, float(eng.radiator_area_m2) * max(0.35, radiator_h))
+        if hit_key in ("drive_a", "drive_b"):
+            eng.wear = clamp(float(eng.wear) + float(damage) * 0.25, 0.0, 1.0)
+        # Compartment breach introduces real O2 leak (D03 vulnerability!)
+        breach_total = sum(float(getattr(c, "breach_rate", 0.0)) for c in actor.compartments.compartments.values())
+        if breach_total > 0.0:
+            eng.o2_leak_kg_s = max(float(eng.o2_leak_kg_s), min(0.008, breach_total * 0.004))
+        # Physical structural integrity drops proportionally to kinetic/warhead damage (no arbitrary HP bar; reflects real damage)
+        eng.hull_integrity = clamp(float(eng.hull_integrity) - float(damage) * 0.42, 0.0, 1.0)
+
+        # Check lethal mission-kill conditions (reactor destroyed or hull shatter)
+        destroy_reason: str | None = None
+        if actor.subsystems.node("reactor").status == "DESTROYED":
+            destroy_reason = "combat_reactor_breach"
+        elif eng.hull_integrity <= 0.0 or (
+            actor.subsystems.mission_kill() and da_h <= 0.0 and db_h <= 0.0 and eng.hull_integrity <= 0.20
+        ):
+            destroy_reason = "combat_hull_shatter"
+
+        self.runtime._record_event(
+            kind="pu_combat_hit",
+            priority=5,
+            entity_id=target_id,
+            payload={
+                "attacker_id": attacker_id,
+                "weapon": weapon_label,
+                "subsystem": hit_key,
+                "subsystem_status": hit_node["status"] if hit_node else None,
+                "damage": round(float(damage), 3),
+                "hull_integrity": round(float(eng.hull_integrity), 3),
+                "o2_leak_kg_s": round(float(eng.o2_leak_kg_s), 6),
+            },
+        )
+        wreck_id: str | None = None
+        if destroy_reason is not None:
+            wreck_id = self._destroy_ship_in_combat(target_id, attacker_id=attacker_id, reason=destroy_reason, now_ns=now_ns)
+        rec.revision += 1
+        return {
+            "hit": True,
+            "subsystem": hit_key,
+            "hull_integrity": round(float(eng.hull_integrity), 3),
+            "destroyed": destroy_reason is not None,
+            "destroy_reason": destroy_reason,
+            "wreck_id": wreck_id,
+        }
+
+    def _destroy_ship_in_combat(
+        self,
+        ship_id: str,
+        *,
+        attacker_id: str,
+        reason: str,
+        now_ns: int,
+    ) -> str | None:
+        node = self.scheduler.nodes.get(ship_id)
+        rec = self.runtime.registry.get(ship_id)
+        if node is None or rec is None:
+            return None
+        # Sync exact final kinematics onto actor before tombstone & wreck creation
+        if isinstance(rec.actor, ShipActor):
+            rec.actor.motion.position = tuple(node.position_m)
+            rec.actor.motion.velocity = tuple(node.velocity_mps)
+            rec.actor.motion.q = tuple(node.q_wxyz)
+            rec.actor.requested = 0.0
+            rec.actor.delivered = 0.0
+            rec.actor.rcs_force = ZERO
+        node.fidelity = "DESTROYED"
+        node.engineering.destroyed = True
+        node.engineering.destroy_reason = str(reason)
+        node.last_delivered_thrust_n = 0.0
+        node.thrust_controller = None
+
+        _, wreck = self.runtime.destroy_entity(ship_id, reason=reason, spawn_wreck=True)
+        wreck_id = wreck.entity_id if wreck is not None else f"wreck_{ship_id}_{int(now_ns)}"
+        if wreck is not None:
+            hull_id = str(rec.actor.systems.hull_id) if isinstance(rec.actor, ShipActor) else "corvette_escort"
+            dry_kg = float(node.engineering.dry_mass_kg)
+            wreck.manifest.update({
+                "origin_entity_id": ship_id,
+                "attacker_id": attacker_id,
+                "hull_id": hull_id,
+                "reason": str(reason),
+                "primary_body_id": str(node.primary_body_id),
+                "position_m": [float(c) for c in node.position_m],
+                "velocity_mps": [float(c) for c in node.velocity_mps],
+                "epoch_ns": int(now_ns),
+                "dry_mass_kg": round(dry_kg, 2),
+                "salvage_alloy_kg": round(max(25.0, min(800.0, dry_kg * 0.12)), 2),
+                "salvaged_alloy_kg": 0.0,
+            })
+            wreck.frame_id = f"BCI:{node.primary_body_id}"
+            wreck.epoch_ns = int(now_ns)
+            wreck.revision += 1
+
+        if self.on_ship_destroyed is not None:
+            self.on_ship_destroyed(ship_id, int(now_ns), reason, wreck_id)
+        return wreck_id
+
+    def _step_wrecks(self, dt_s: float, now_ns: int) -> None:
+        """Coast orbiting WRECK records under primary body gravity cleanly."""
+        if dt_s <= 0.0:
+            return
+        for rec in self.runtime.registry._records.values():
+            if rec.kind != "WRECK":
+                continue
+            body_id = str(rec.manifest.get("primary_body_id") or rec.frame_id.replace("BCI:", ""))
+            if body_id not in self.catalogue.bodies:
+                continue
+            pos = tuple(float(c) for c in rec.manifest.get("position_m", [0.0, 0.0, 0.0]))
+            vel = tuple(float(c) for c in rec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
+            # Semi-implicit symplectic step for lightweight debris coasting
+            acc = multi_body_accel_bci(pos, body_id, int(now_ns), self.catalogue)
+            vel_n = add(vel, scale(acc, dt_s))
+            pos_n = add(pos, scale(vel_n, dt_s))
+            rec.manifest["position_m"] = [float(c) for c in pos_n]
+            rec.manifest["velocity_mps"] = [float(c) for c in vel_n]
+            rec.manifest["epoch_ns"] = int(now_ns)
+            rec.epoch_ns = int(now_ns)
+
+    def _step_hostile_ai(self, dt_s: float, now_ns: int) -> None:
+        """Let hostile NPC ships (e.g. CS-04 pirate_ambush) engage nearby targets using identical physics rules."""
+        for sid, node in list(self.scheduler.nodes.items()):
+            if node.fidelity in ("DESTROYED", "DOCKED"):
+                continue
+            rec = self.runtime.registry.get(sid)
+            if rec is None or not bool(getattr(rec, "is_npc", False)) or not isinstance(rec.actor, ShipActor):
+                continue
+            if not node.hostile_to and "syndicate" not in str(rec.faction).lower() and "pirate" not in str(rec.faction).lower():
+                continue
+            # Find nearest live unoccluded hostile target within PIRATE_ENGAGE_RANGE_M
+            best_tid: str | None = None
+            best_d = PIRATE_ENGAGE_RANGE_M + 1.0
+            body = self.catalogue.bodies.get(node.primary_body_id)
+            for cand_id, cand_n in self.scheduler.nodes.items():
+                if cand_id == sid or cand_n.fidelity in ("DESTROYED", "DOCKED") or cand_n.primary_body_id != node.primary_body_id:
+                    continue
+                if not self.is_hostile_pair(sid, cand_id):
+                    continue
+                d_m = norm(sub(cand_n.position_m, node.position_m))
+                if d_m > PIRATE_ENGAGE_RANGE_M or d_m >= best_d:
+                    continue
+                if body is not None and _segment_occluded_by_sphere(
+                    node.position_m, cand_n.position_m, ZERO, float(body.radius_m) * 1.005
+                ):
+                    continue
+                best_d = d_m
+                best_tid = cand_id
+            if best_tid is None:
+                continue
+            tgt_n = self.scheduler.nodes[best_tid]
+            actor = rec.actor
+            # Slew nose toward ballistic lead smoothly within realistic angular rate (0.85 rad/s)
+            muzzle = max(1000.0, float(getattr(actor.systems, "railgun_muzzle_mps", RAILGUN_SLUG_SPEED_MPS)))
+            lead = ballistic_lead_position(node.position_m, node.velocity_mps, tgt_n.position_m, tgt_n.velocity_mps, muzzle)
+            aim_dir = normalize(sub(lead, node.position_m), fallback=(1.0, 0.0, 0.0))
+            node.q_wxyz = _slew_q_towards(node.q_wxyz, aim_dir, 0.85 * dt_s)
+            actor.motion.q = node.q_wxyz
+            err_deg = math.degrees(angle_between_vectors(rotate(node.q_wxyz, (1.0, 0.0, 0.0)), aim_dir))
+            last_f = int(self.last_ai_fire_ns.get(sid, 0))
+            if (int(now_ns) - last_f) >= int(2.5 * NS_PER_SECOND):
+                if err_deg <= max(3.5, float(getattr(actor.systems, "weapon_gimbal_deg", 0.0))) and int(actor.systems.railgun_ammo) > 0:
+                    res = self.fire_railgun(
+                        sid, principal_id="npc_director", session="npc_ai",
+                        target_id=best_tid, now_ns=now_ns, auth=None, allow_off_boresight=False,
+                    )
+                    if res.get("ok"):
+                        self.last_ai_fire_ns[sid] = int(now_ns)
+                elif best_d >= 1200.0 and int(actor.systems.torpedo_ammo) > 0 and err_deg <= 20.0:
+                    res = self.launch_ordnance(
+                        sid, principal_id="npc_director", session="npc_ai",
+                        target_id=best_tid, ordnance_kind="torpedo", now_ns=now_ns, auth=None,
+                    )
+                    if res.get("ok"):
+                        self.last_ai_fire_ns[sid] = int(now_ns)
+
+    def _step_pdcs(self, dt_s: float, now_ns: int) -> None:
+        """Step rotary 40mm PDC interception & close-range strafe respecting real hull turret blind arcs."""
+        tick = int(self.runtime.clock.tick_index)
+        for sid, node in list(self.scheduler.nodes.items()):
+            if node.fidelity in ("DESTROYED", "DOCKED"):
+                continue
+            rec = self.runtime.registry.get(sid)
+            if rec is None or not isinstance(rec.actor, ShipActor):
+                continue
+            actor = rec.actor
+            pdc = actor.pdc
+            sys_obj = actor.systems
+            # Recharge weapons/PDC capacitor from surplus reactor power (real physics energy budget!)
+            cap_max = float(getattr(sys_obj, "pd_capacitor_max_mj", 12.0))
+            surplus_mw = max(0.0, (float(node.engineering.reactor_power_w) - float(node.engineering.hotel_load_w)) / 1_000_000.0)
+            recharge_mj = min(cap_max - float(sys_obj.pd_capacitor_mj), max(0.25, surplus_mw * CAPACITOR_RECHARGE_MW_FRAC) * dt_s)
+            if recharge_mj > 0.0:
+                sys_obj.pd_capacitor_mj = clamp(float(sys_obj.pd_capacitor_mj) + recharge_mj, 0.0, cap_max)
+
+            # Tick cooldowns
+            if actor.policy.engage_cooldown_ticks > 0:
+                actor.policy.engage_cooldown_ticks = max(0, actor.policy.engage_cooldown_ticks - max(1, int(round(dt_s * 60.0))))
+            if actor.policy.torpedo_cooldown_ticks > 0:
+                actor.policy.torpedo_cooldown_ticks = max(0, actor.policy.torpedo_cooldown_ticks - max(1, int(round(dt_s * 60.0))))
+            if actor.policy.ordnance_cooldown_ticks > 0:
+                actor.policy.ordnance_cooldown_ticks = max(0, actor.policy.ordnance_cooldown_ticks - max(1, int(round(dt_s * 60.0))))
+
+            if not pdc.turrets or pdc.mode == "HOLD" or actor.subsystems.node("pd_turret").status == "DESTROYED":
+                continue
+            if int(sys_obj.pd_ammo) < 2 or float(sys_obj.pd_capacitor_mj) < 1.2:
+                continue
+
+            max_step_rad = math.radians(max(60.0, float(pdc.slew_rate_deg_s))) * dt_s
+            pdc.blind_arc_active = False
+
+            # 1. Intercept incoming active salvos within intercept_range_m
+            if pdc.mode in ("INTERCEPT", "BOTH"):
+                incoming = [
+                    slv for slv in self.salvos
+                    if slv.get("active")
+                    and slv.get("primary_body_id") == node.primary_body_id
+                    and slv.get("target_id") == sid
+                    and slv.get("owner_ship") != sid
+                ]
+                for slv in incoming:
+                    s_pos = tuple(float(c) for c in slv["position_m"])
+                    s_vel = tuple(float(c) for c in slv["velocity_mps"])
+                    rng = norm(sub(s_pos, node.position_m))
+                    if rng > float(pdc.intercept_range_m):
+                        continue
+                    lead = ballistic_lead_position(node.position_m, node.velocity_mps, s_pos, s_vel, float(pdc.tracer_speed_mps))
+                    des_body = normalize(rotate_inv(node.q_wxyz, sub(lead, node.position_m)), fallback=(1.0, 0.0, 0.0))
+                    any_arc = False
+                    for t_idx, turret in enumerate(pdc.turrets):
+                        if turret.cooldown_ticks > 0:
+                            turret.cooldown_ticks = max(0, turret.cooldown_ticks - 1)
+                        if dot(des_body, turret.normal_body) < float(pdc.arc_cos_limit):
+                            turret.last_status = "BLIND_ARC"
+                            continue
+                        any_arc = True
+                        new_aim, rem_deg = _rotate_toward(turret.aim_body, des_body, max_step_rad)
+                        turret.aim_body = new_aim
+                        turret.last_target_id = str(slv["id"])
+                        if rem_deg <= float(pdc.fire_cone_deg) and turret.cooldown_ticks == 0 and int(sys_obj.pd_ammo) >= 2 and float(sys_obj.pd_capacitor_mj) >= 1.2:
+                            sys_obj.pd_ammo = max(0, int(sys_obj.pd_ammo) - 2)
+                            sys_obj.pd_capacitor_mj = max(0.0, float(sys_obj.pd_capacitor_mj) - 1.2)
+                            turret.cooldown_ticks = 12
+                            turret.last_status = "FIRING"
+                            actor.policy.shots_fired += 1
+                            p_hit = clamp(0.65 - 0.25 * (rng / max(1.0, float(pdc.intercept_range_m))), 0.25, 0.72)
+                            pdc.last_intercept_prob = round(p_hit, 3)
+                            roll = _pdc_hit_roll(int(rec.rng_seed), tick, actor.policy.shots_fired + t_idx, str(slv["id"]))
+                            self._mark_weapons_hot(sid, now_ns, reason="pdc_intercept")
+                            if roll < p_hit:
+                                slv["pdc_hp"] = int(slv.get("pdc_hp", 1)) - 1
+                                if slv["pdc_hp"] <= 0:
+                                    slv["active"] = False
+                                    actor.policy.intercepts += 1
+                                    self.runtime._record_event(
+                                        kind="pu_pdc_intercept",
+                                        priority=10,
+                                        entity_id=sid,
+                                        payload={"salvo_id": slv["id"], "turret": turret.mount_id, "range_m": round(rng, 1)},
+                                    )
+                                    break
+                    if not any_arc:
+                        pdc.blind_arc_active = True
+
+            # 2. Close-range PDC strafe against hostile ships within strafe_range_m
+            if pdc.mode in ("STRAFE", "BOTH"):
+                body = self.catalogue.bodies.get(node.primary_body_id)
+                for other_sid, other_n in self.scheduler.nodes.items():
+                    if other_sid == sid or other_n.fidelity in ("DESTROYED", "DOCKED") or other_n.primary_body_id != node.primary_body_id:
+                        continue
+                    if not self.is_hostile_pair(sid, other_sid):
+                        continue
+                    rng = norm(sub(other_n.position_m, node.position_m))
+                    if rng > float(pdc.strafe_range_m):
+                        continue
+                    if body is not None and _segment_occluded_by_sphere(node.position_m, other_n.position_m, ZERO, float(body.radius_m) * 1.005):
+                        continue
+                    des_body = normalize(rotate_inv(node.q_wxyz, sub(other_n.position_m, node.position_m)), fallback=(1.0, 0.0, 0.0))
+                    for turret in pdc.turrets:
+                        if dot(des_body, turret.normal_body) < float(pdc.arc_cos_limit):
+                            continue
+                        new_aim, rem_deg = _rotate_toward(turret.aim_body, des_body, max_step_rad)
+                        turret.aim_body = new_aim
+                        if rem_deg <= float(pdc.fire_cone_deg) and turret.cooldown_ticks == 0 and int(sys_obj.pd_ammo) >= 2 and float(sys_obj.pd_capacitor_mj) >= 1.2:
+                            sys_obj.pd_ammo = max(0, int(sys_obj.pd_ammo) - 2)
+                            sys_obj.pd_capacitor_mj = max(0.0, float(sys_obj.pd_capacitor_mj) - 1.2)
+                            turret.cooldown_ticks = 12
+                            turret.last_status = "STRAFE"
+                            self._mark_weapons_hot(sid, now_ns, reason="pdc_strafe")
+                            self.apply_combat_hit(
+                                other_sid,
+                                damage=float(pdc.strafe_damage),
+                                attacker_id=sid,
+                                weapon_label="40mm PDC strafe",
+                                now_ns=now_ns,
+                            )
+                            break
+
+    def advance_step(self, dt_s: float, now_ns: int) -> None:
+        """Advance all live PU projectiles, salvos, countermeasures, PDCs, hostile AI & wrecks by `dt_s`."""
+        if dt_s <= 0.0:
+            return
+        # Always coast any existing wrecks cleanly
+        has_wrecks = any(r.kind == "WRECK" for r in self.runtime.registry._records.values())
+        if has_wrecks:
+            self._step_wrecks(dt_s, now_ns)
+
+        # Step hostile NPC AI & ship PDC/capacitor/cooldowns
+        has_hostiles = any(
+            n.fidelity not in ("DESTROYED", "DOCKED")
+            and (bool(n.hostile_to) or "syndicate" in str(n.faction).lower() or "pirate" in str(n.faction).lower())
+            for n in self.scheduler.nodes.values()
+        )
+        if not has_hostiles and not self.has_active_combat_work(now_ns):
+            # Still recharge capacitor/cooldowns lightly only when non-full
+            for sid, node in self.scheduler.nodes.items():
+                if node.fidelity == "DESTROYED":
+                    continue
+                rec = self.runtime.registry.get(sid)
+                if rec is None or not isinstance(rec.actor, ShipActor):
+                    continue
+                a = rec.actor
+                if a.policy.engage_cooldown_ticks > 0 or a.policy.torpedo_cooldown_ticks > 0 or a.policy.ordnance_cooldown_ticks > 0 or a.systems.pd_capacitor_mj < a.systems.pd_capacitor_max_mj - 1e-4:
+                    break
+            else:
+                return
+
+        if has_hostiles:
+            self._step_hostile_ai(dt_s, now_ns)
+        self._step_pdcs(dt_s, now_ns)
+
+        # 1. Step Countermeasures
+        for cm in self.countermeasures:
+            if not cm.get("active"):
+                continue
+            cm["ttl_s"] = float(cm["ttl_s"]) - dt_s
+            if cm["ttl_s"] <= 0.0:
+                cm["active"] = False
+                continue
+            pos = tuple(float(c) for c in cm["position_m"])
+            vel = tuple(float(c) for c in cm["velocity_mps"])
+            cm["position_m"] = [float(c) for c in add(pos, scale(vel, dt_s))]
+        self.countermeasures = [c for c in self.countermeasures if c.get("active")]
+
+        # 2. Step Ballistic Railgun Projectiles with swept segment-sphere hit detection & planetoid occlusion
+        for proj in self.projectiles:
+            if not proj.get("active"):
+                continue
+            proj["ttl_s"] = float(proj["ttl_s"]) - dt_s
+            if proj["ttl_s"] <= 0.0:
+                proj["active"] = False
+                continue
+            p0 = tuple(float(c) for c in proj["position_m"])
+            vel = tuple(float(c) for c in proj["velocity_mps"])
+            body_id = str(proj["primary_body_id"])
+            acc = multi_body_accel_bci(p0, body_id, int(now_ns), self.catalogue)
+            vel1 = add(vel, scale(acc, dt_s))
+            p1 = add(p0, scale(vel1, dt_s))
+            body = self.catalogue.bodies.get(body_id)
+            if body is not None and _segment_occluded_by_sphere(p0, p1, ZERO, float(body.radius_m)):
+                proj["active"] = False
+                continue
+            # Check swept hit against all live ships on same primary body
+            hit_sid: str | None = None
+            hit_t = 2.0
+            for cand_id, cand_n in self.scheduler.nodes.items():
+                if cand_id == proj["owner_ship"] or cand_n.fidelity in ("DESTROYED", "DOCKED") or cand_n.primary_body_id != body_id:
+                    continue
+                if not self.is_pvp_permitted(str(proj["owner_ship"]), cand_id)[0]:
+                    continue
+                d_min, frac = _segment_point_distance(p0, p1, cand_n.position_m)
+                hit_r = max(18.0, float(cand_n.collision_radius_m))
+                if d_min <= hit_r and frac < hit_t:
+                    hit_t = frac
+                    hit_sid = cand_id
+            if hit_sid is not None:
+                proj["active"] = False
+                self.apply_combat_hit(
+                    hit_sid,
+                    damage=float(proj["damage"]),
+                    attacker_id=str(proj["owner_ship"]),
+                    weapon_label="Railgun slug",
+                    now_ns=now_ns,
+                    preferred_subsystem=proj.get("target_subsystem"),
+                )
+                continue
+            proj["position_m"] = [float(c) for c in p1]
+            proj["velocity_mps"] = [float(c) for c in vel1]
+        self.projectiles = [p for p in self.projectiles if p.get("active")]
+
+        # 3. Step Guided Torpedoes / Missiles / Rockets (with CM spoofing & proportional guidance)
+        for slv in self.salvos:
+            if not slv.get("active"):
+                continue
+            slv["ttl_s"] = float(slv["ttl_s"]) - dt_s
+            if slv["ttl_s"] <= 0.0:
+                slv["active"] = False
+                continue
+            slv["arm_s"] = max(0.0, float(slv.get("arm_s", 0.0)) - dt_s)
+            p0 = tuple(float(c) for c in slv["position_m"])
+            vel = tuple(float(c) for c in slv["velocity_mps"])
+            body_id = str(slv["primary_body_id"])
+            acc = multi_body_accel_bci(p0, body_id, int(now_ns), self.catalogue)
+            tid = slv.get("target_id")
+            if slv.get("guided") and tid and tid in self.scheduler.nodes:
+                tgt_n = self.scheduler.nodes[tid]
+                if tgt_n.fidelity == "DESTROYED" or tgt_n.primary_body_id != body_id:
+                    slv["guided"] = False
+                else:
+                    # Check countermeasure decoys near target/salvo
+                    spoof_r = float(slv.get("cm_spoof_radius_m", 240.0))
+                    decoy_pos = None
+                    for cm in self.countermeasures:
+                        if cm.get("active") and cm.get("primary_body_id") == body_id:
+                            cm_p = tuple(float(c) for c in cm["position_m"])
+                            if norm(sub(cm_p, p0)) <= spoof_r and norm(sub(cm_p, tgt_n.position_m)) <= spoof_r * 1.5:
+                                decoy_pos = cm_p
+                                break
+                    aim_pt = decoy_pos if decoy_pos is not None else tgt_n.position_m
+                    aim_v = ZERO if decoy_pos is not None else tgt_n.velocity_mps
+                    r_vec = sub(aim_pt, p0)
+                    r_mag = norm(r_vec)
+                    v_des = add(aim_v, scale(normalize(r_vec, fallback=(1.0, 0.0, 0.0)), min(float(slv.get("max_closing", 800.0)), max(80.0, r_mag * 0.85))))
+                    dv_req = sub(v_des, vel)
+                    a_cmd = scale(normalize(dv_req, fallback=ZERO), min(float(slv.get("max_accel", 80.0)), norm(dv_req) / max(dt_s, 0.1)))
+                    acc = add(acc, a_cmd)
+            vel1 = add(vel, scale(acc, dt_s))
+            p1 = add(p0, scale(vel1, dt_s))
+            body = self.catalogue.bodies.get(body_id)
+            if body is not None and _segment_occluded_by_sphere(p0, p1, ZERO, float(body.radius_m)):
+                slv["active"] = False
+                continue
+            if float(slv["arm_s"]) <= 0.0:
+                hit_sid = None
+                for cand_id, cand_n in self.scheduler.nodes.items():
+                    if cand_id == slv["owner_ship"] or cand_n.fidelity in ("DESTROYED", "DOCKED") or cand_n.primary_body_id != body_id:
+                        continue
+                    if not self.is_pvp_permitted(str(slv["owner_ship"]), cand_id)[0]:
+                        continue
+                    d_min, _ = _segment_point_distance(p0, p1, cand_n.position_m)
+                    if d_min <= max(24.0, float(cand_n.collision_radius_m) + 6.0):
+                        hit_sid = cand_id
+                        break
+                if hit_sid is not None:
+                    slv["active"] = False
+                    self.apply_combat_hit(
+                        hit_sid,
+                        damage=float(slv["damage"]),
+                        attacker_id=str(slv["owner_ship"]),
+                        weapon_label=f"Guided {slv['kind']}",
+                        now_ns=now_ns,
+                        preferred_subsystem=slv.get("target_subsystem"),
+                    )
+                    continue
+            slv["position_m"] = [float(c) for c in p1]
+            slv["velocity_mps"] = [float(c) for c in vel1]
+        self.salvos = [s for s in self.salvos if s.get("active")]
+
+        # Prune expired timestamps
+        self.weapons_hot_until_ns = {k: v for k, v in self.weapons_hot_until_ns.items() if v > now_ns}
+        self.sensor_ping_until_ns = {k: v for k, v in self.sensor_ping_until_ns.items() if v > now_ns}
+        self.sensor_ping_cooldown_until_ns = {k: v for k, v in self.sensor_ping_cooldown_until_ns.items() if v > now_ns}
+
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "proj_seq": int(self.proj_seq),
+            "salvo_seq": int(self.salvo_seq),
+            "cm_seq": int(self.cm_seq),
+            "projectiles": deepcopy(self.projectiles),
+            "salvos": deepcopy(self.salvos),
+            "countermeasures": deepcopy(self.countermeasures),
+            "weapons_hot_until_ns": {str(k): int(v) for k, v in self.weapons_hot_until_ns.items()},
+            "sensor_ping_until_ns": {str(k): int(v) for k, v in self.sensor_ping_until_ns.items()},
+            "sensor_ping_cooldown_until_ns": {str(k): int(v) for k, v in self.sensor_ping_cooldown_until_ns.items()},
+            "last_ai_fire_ns": {str(k): int(v) for k, v in self.last_ai_fire_ns.items()},
+        }
+
+    def restore_state(self, saved: dict[str, Any]) -> None:
+        self.proj_seq = int(saved.get("proj_seq", 0))
+        self.salvo_seq = int(saved.get("salvo_seq", 0))
+        self.cm_seq = int(saved.get("cm_seq", 0))
+        self.projectiles = [dict(p) for p in saved.get("projectiles", ()) if isinstance(p, dict) and p.get("active", True)]
+        self.salvos = [dict(s) for s in saved.get("salvos", ()) if isinstance(s, dict) and s.get("active", True)]
+        self.countermeasures = [dict(c) for c in saved.get("countermeasures", ()) if isinstance(c, dict) and c.get("active", True)]
+        self.weapons_hot_until_ns = {str(k): int(v) for k, v in (saved.get("weapons_hot_until_ns") or {}).items()}
+        self.sensor_ping_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_until_ns") or {}).items()}
+        self.sensor_ping_cooldown_until_ns = {str(k): int(v) for k, v in (saved.get("sensor_ping_cooldown_until_ns") or {}).items()}
+        self.last_ai_fire_ns = {str(k): int(v) for k, v in (saved.get("last_ai_fire_ns") or {}).items()}

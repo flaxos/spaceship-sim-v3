@@ -291,9 +291,14 @@ class UniverseRegistry:
             if wid not in self._records:
                 w_manifest = {
                     "origin_entity_id": entity_id,
+                    "hull_id": str(rec.actor.systems.hull_id) if isinstance(rec.actor, ShipActor) else "corvette_escort",
                     "reason": str(reason),
+                    "primary_body_id": str(rec.frame_id.replace("BCI:", "")) if str(rec.frame_id).startswith("BCI:") else "ceres",
                     "position_m": list(rec.actor.motion.position) if isinstance(rec.actor, ShipActor) else [0.0, 0.0, 0.0],
                     "velocity_mps": list(rec.actor.motion.velocity) if isinstance(rec.actor, ShipActor) else [0.0, 0.0, 0.0],
+                    "epoch_ns": int(destroyed_ns),
+                    "salvage_alloy_kg": round(max(25.0, min(800.0, float(rec.actor.systems.dry_mass_kg) * 0.12)), 2) if isinstance(rec.actor, ShipActor) else 120.0,
+                    "salvaged_alloy_kg": 0.0,
                 }
                 wreck = self.spawn_entity(
                     wid,

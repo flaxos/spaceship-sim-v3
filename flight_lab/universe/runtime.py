@@ -98,6 +98,9 @@ class UniverseRuntime:
         self.on_seat_released: Callable[[str, str, str], None] | None = None
         self.on_assist_engaged: Callable[[str, str, str | None, str | None, str, str], dict[str, Any]] | None = None
         self.on_select_target: Callable[[str, str | None, str | None, str], dict[str, Any]] | None = None
+        self.on_combat_action: Callable[[str, str, dict[str, Any], str, str], dict[str, Any]] | None = None
+        self.on_salvage_wreck: Callable[[str, str | None, str, str], dict[str, Any]] | None = None
+        self._combat_engine: Any | None = None
 
         self.clock = UniverseClock(
             sim_time_ns=0,
@@ -292,6 +295,9 @@ class UniverseRuntime:
                 return True
             if rec.actor.salvos:
                 return True
+        ce = getattr(self, "_combat_engine", None)
+        if ce is not None and ce.has_active_combat_work(int(self.clock.sim_time_ns)):
+            return True
         return False
 
     def set_shared_rate(self, rate_num: int, rate_den: int = 1, *, principal_id: str, reason: str = "admin_rate") -> dict[str, Any]:
@@ -704,6 +710,41 @@ class UniverseRuntime:
                 "revision": rec.revision,
                 "event_seq": ev["event_seq"],
             }
+
+        if kind in (
+            "fire",
+            "launch_torpedo",
+            "launch_ordnance",
+            "launch_countermeasure",
+            "set_pdc_mode",
+            "sensor_ping",
+        ):
+            if self.on_combat_action is None:
+                return {"status": "denied", "reason": "combat_engine_unavailable"}
+            res = self.on_combat_action(rec.entity_id, kind, command, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "combat_action_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": f"{kind}_ok", "revision": rec.revision})
+            return out
+
+        if kind == "salvage_wreck":
+            if self.on_salvage_wreck is None:
+                return {"status": "denied", "reason": "salvage_unavailable"}
+            raw_wid = command.get("wreck_id")
+            wreck_id = str(raw_wid).strip() if raw_wid else None
+            res = self.on_salvage_wreck(rec.entity_id, wreck_id, str(principal_id), str(session))
+            if not res.get("ok"):
+                extra = {k: v for k, v in res.items() if k not in ("ok", "reason")}
+                return {"status": "denied", "reason": str(res.get("reason", "salvage_denied")), **extra}
+            rec.revision += 1
+            self.revision += 1
+            out = {k: v for k, v in res.items() if k != "ok"}
+            out.update({"status": "accepted", "reason": "salvage_recovered", "revision": rec.revision})
+            return out
 
         return {"status": "denied", "reason": f"unsupported_command:{kind}"}
 

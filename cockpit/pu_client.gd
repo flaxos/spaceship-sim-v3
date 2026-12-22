@@ -1052,9 +1052,64 @@ func build_flight_snapshot() -> Dictionary:
 				"occluded": bool(nsd.get("occluded", false)),
 				"occluded_by": str(nsd.get("occluded_by", "")) if nsd.get("occluded_by") != null else "",
 				"visibility": str(nsd.get("visibility", "OCCLUDED" if bool(nsd.get("occluded", false)) else "CLEAR")),
+				"hostile": bool(nsd.get("hostile", false)),
+				"hull_integrity": float(nsd.get("hull_integrity", 1.0)),
+				"detection": str(nsd.get("detection", "")),
+				"lost": false,
+			}
+	var near_wrecks: Variant = bv.get("nearby_wrecks", [])
+	if near_wrecks is Array:
+		for wk_item in (near_wrecks as Array):
+			if not (wk_item is Dictionary):
+				continue
+			var wd: Dictionary = wk_item
+			var wid := str(wd.get("wreck_id", ""))
+			if wid.is_empty():
+				continue
+			var orig_id := str(wd.get("origin_entity_id", wid))
+			tracks[wid] = {
+				"id": wid,
+				"name": "WRECK %s" % _humanize_id(orig_id),
+				"kind": "salvage",
+				"hull_id": str(wd.get("hull_id", "corvette_escort")),
+				"model_key": str(wd.get("hull_id", "corvette_escort")),
+				"position_m": wd.get("rel_position_m", [0.0, 0.0, 0.0]),
+				"velocity_mps": wd.get("rel_velocity_mps", [0.0, 0.0, 0.0]),
+				"forward_world": [1.0, 0.0, 0.0],
+				"up_world": [0.0, 0.0, 1.0],
+				"range_m": float(wd.get("range_m", 0.0)),
+				"rel_speed_mps": float(wd.get("rel_speed_mps", 0.0)),
+				"alloy_kg": float(wd.get("alloy_kg", 0.0)),
+				"cargo_kg": float(wd.get("cargo_kg", 0.0)),
+				"salvage_ready": bool(wd.get("salvage_ready", false)),
 				"hostile": false,
 				"lost": false,
 			}
+	var cbt_v: Variant = bv.get("combat")
+	var cbt: Dictionary = cbt_v if cbt_v is Dictionary else {}
+	var pu_projs: Array = []
+	if bv.get("projectiles") is Array:
+		for pr_i in (bv.get("projectiles") as Array):
+			if pr_i is Dictionary:
+				var pd: Dictionary = (pr_i as Dictionary).duplicate()
+				pd["position_m"] = pd.get("rel_position_m", [0.0, 0.0, 0.0])
+				pd["velocity_mps"] = pd.get("rel_velocity_mps", [0.0, 0.0, 0.0])
+				pu_projs.push_back(pd)
+	var pu_salvos: Array = []
+	if bv.get("salvos") is Array:
+		for sl_i in (bv.get("salvos") as Array):
+			if sl_i is Dictionary:
+				var sd2: Dictionary = (sl_i as Dictionary).duplicate()
+				sd2["position_m"] = sd2.get("rel_position_m", [0.0, 0.0, 0.0])
+				sd2["velocity_mps"] = sd2.get("rel_velocity_mps", [0.0, 0.0, 0.0])
+				pu_salvos.push_back(sd2)
+	var pu_cms: Array = []
+	if bv.get("countermeasures") is Array:
+		for cm_i in (bv.get("countermeasures") as Array):
+			if cm_i is Dictionary:
+				var cd: Dictionary = (cm_i as Dictionary).duplicate()
+				cd["position_m"] = cd.get("rel_position_m", [0.0, 0.0, 0.0])
+				pu_cms.push_back(cd)
 
 	var owners: Dictionary = latest_raw_state.get("seat_owners", {}) if latest_raw_state.get("seat_owners") is Dictionary else {}
 	var my_sess := session_id()
@@ -1161,8 +1216,31 @@ func build_flight_snapshot() -> Dictionary:
 		"cruise_rate": maxi(1, rate_num),
 		"finished": false,
 		"alerts": [],
-		"sensor_mode": "PASSIVE",
+		"sensor_mode": "ACTIVE_PING" if bool(cbt.get("ping_active", false)) else "PASSIVE",
+		"sensor_ping_ticks": int(round(float(cbt.get("ping_remaining_s", 0.0)) * 60.0)),
 		"sensor_health": 1.0,
+		"weapon_mount": str(cbt.get("weapon_mount", "FIXED_FORWARD")),
+		"weapon_gimbal_deg": float(cbt.get("weapon_gimbal_deg", 0.0)),
+		"railgun_ammo": int(cbt.get("railgun_ammo", 0)),
+		"railgun_ammo_cap": int(cbt.get("railgun_ammo_cap", 0)),
+		"torpedo_ammo": int(cbt.get("torpedo_ammo", 0)),
+		"torpedo_ammo_cap": int(cbt.get("torpedo_ammo_cap", 0)),
+		"ordnance_family": str(cbt.get("ordnance_family", "torpedo")),
+		"ordnance_ammo": int(cbt.get("ordnance_ammo", 0)),
+		"cm_ammo": int(cbt.get("cm_ammo", 0)),
+		"pd_ammo": int(cbt.get("pd_ammo", 0)),
+		"pd_capacitor_mj": float(cbt.get("pd_capacitor_mj", 0.0)),
+		"pd_capacitor_max_mj": float(cbt.get("pd_capacitor_max_mj", 12.0)),
+		"pdc_mode": str(cbt.get("pdc_mode", "HOLD")),
+		"pdc_blind_arc": bool(cbt.get("pdc_blind_arc", false)),
+		"boresight_target_id": cbt.get("boresight_target_id"),
+		"boresight_err_deg": cbt.get("boresight_err_deg"),
+		"boresight_aligned": bool(cbt.get("boresight_aligned", false)),
+		"subsystems": cbt.get("subsystems", {}),
+		"nearby_wrecks": near_wrecks if near_wrecks is Array else [],
+		"projectiles": pu_projs,
+		"salvos": pu_salvos,
+		"countermeasures": pu_cms,
 		"pu_frame_id": frame_id,
 		"pu_frame_revision": frame_rev,
 		"pu_fidelity": fid,
@@ -1795,6 +1873,41 @@ func select_target(target_id: String = "", berth_id: String = "") -> bool:
 	if not berth_id.is_empty():
 		extra["berth_id"] = berth_id
 	return send_ship_command("select_target", extra, true)
+
+
+func fire_railgun(target_id: String = "", target_subsystem: String = "") -> bool:
+	var extra: Dictionary = {}
+	if not target_id.is_empty():
+		extra["target_id"] = target_id
+	if not target_subsystem.is_empty():
+		extra["target_subsystem"] = target_subsystem
+	return send_ship_command("fire", extra, true)
+
+
+func launch_torpedo(target_id: String = "", ordnance_kind: String = "auto") -> bool:
+	var extra: Dictionary = {"ordnance_kind": ordnance_kind}
+	if not target_id.is_empty():
+		extra["target_id"] = target_id
+	return send_ship_command("launch_torpedo" if ordnance_kind == "torpedo" else "launch_ordnance", extra, true)
+
+
+func launch_countermeasure() -> bool:
+	return send_ship_command("launch_countermeasure", {}, true)
+
+
+func set_pdc_mode(mode: String) -> bool:
+	return send_ship_command("set_pdc_mode", {"mode": mode.to_upper()}, true)
+
+
+func trigger_sensor_ping() -> bool:
+	return send_ship_command("sensor_ping", {}, true)
+
+
+func salvage_wreck(wreck_id: String = "") -> bool:
+	var extra: Dictionary = {}
+	if not wreck_id.is_empty():
+		extra["wreck_id"] = wreck_id
+	return send_ship_command("salvage_wreck", extra, true)
 
 
 func active_assist_mode() -> String:

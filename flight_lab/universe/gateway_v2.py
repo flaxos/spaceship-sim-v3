@@ -104,6 +104,7 @@ class PersistentApiGateway:
         service_handler: Any | None = None,
         comms_handler: Any | None = None,
         logistics_handler: Any | None = None,
+        combat_handler: Any | None = None,
         metrics_handler: Callable[[], dict[str, Any]] | None = None,
         allowed_origins: set[str] | None = None,
         on_recovery_committed: Callable[[UniverseRuntime], None] | None = None,
@@ -130,6 +131,7 @@ class PersistentApiGateway:
         self.service_handler = service_handler
         self.comms_handler = comms_handler if comms_handler is not None else getattr(autonomy_handler, "comms_handler", None)
         self.logistics_handler = logistics_handler
+        self.combat_handler = combat_handler if combat_handler is not None else getattr(runtime, "_combat_engine", None)
         self.metrics_handler = metrics_handler
         self.allowed_origins = set(allowed_origins or ())
         self.on_recovery_committed = on_recovery_committed
@@ -193,6 +195,7 @@ class PersistentApiGateway:
         self.service_handler = world.services
         self.comms_handler = world.comms
         self.logistics_handler = world.logistics
+        self.combat_handler = getattr(world, "combat", getattr(world.runtime, "_combat_engine", None))
         self.metrics_handler = world.collect_operational_metrics
         self.advance_milestone_handler = world.advance_to_milestone
         self.on_admin_spawn_ship = world.spawn_player_ship
@@ -257,6 +260,8 @@ class PersistentApiGateway:
                     catalogue=self.catalogue,
                     scheduler=sched,
                     active_plan=ap_obj,
+                    combat=self.combat_handler or getattr(self.runtime, "_combat_engine", None),
+                    trade=self.service_handler,
                 )
                 if bv is not None:
                     sn["bridge_view"] = bv
@@ -653,7 +658,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "ls-03",
+            "server_build": "pu-21",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -662,6 +667,8 @@ class PersistentApiGateway:
             "creation_suite": True,
             "live_director": self.director_handler is not None,
             "moon_catalogue": True,
+            "combat_weapons": True,
+            "wreck_salvage": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1128,7 +1135,16 @@ class PersistentApiGateway:
                     if not self.auth.can_claim_seat(principal.account_id, ship_id, seat):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "seat": seat})
                         return
-                elif kind == "select_target":
+                elif kind in (
+                    "select_target",
+                    "fire",
+                    "launch_torpedo",
+                    "launch_ordnance",
+                    "launch_countermeasure",
+                    "set_pdc_mode",
+                    "sensor_ping",
+                    "salvage_wreck",
+                ):
                     if not self.auth.can_command_ship(principal.account_id, ship_id):
                         await self._send_json(writer, 403, {"error": "forbidden_role", "reason": "observer_read_only"})
                         return
@@ -1911,7 +1927,16 @@ class PersistentApiGateway:
                             }))
                             await writer.drain()
                             continue
-                    elif kind == "select_target":
+                    elif kind in (
+                        "select_target",
+                        "fire",
+                        "launch_torpedo",
+                        "launch_ordnance",
+                        "launch_countermeasure",
+                        "set_pdc_mode",
+                        "sensor_ping",
+                        "salvage_wreck",
+                    ):
                         if not self.auth.can_command_ship(principal.account_id, sid):
                             writer.write(_ws_encode_text({
                                 "v": 4, "type": "command_ack", "ship_id": sid,

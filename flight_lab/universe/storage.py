@@ -537,6 +537,39 @@ class UniverseStore:
                     for sid, srec in sorted(verified_ships.items()):
                         if sid not in seen_eids:
                             merged_entities.append(srec)
+                            seen_eids.add(sid)
+                    # Also reconcile persisted non-SHIP WRECK entities created since last checkpoint (PU-21)
+                    for wrow in self.conn.execute(
+                        "SELECT entity_id, kind, lifecycle, faction, created_ns, destroyed_ns, destroy_reason, revision, entity_seed, manifest_json FROM entities WHERE universe_id = ? AND kind = 'WRECK'",
+                        (str(universe_id),),
+                    ):
+                        wid = str(wrow["entity_id"])
+                        w_man = json.loads(str(wrow["manifest_json"] or "{}"))
+                        w_body = str(w_man.get("primary_body_id", "ceres"))
+                        w_rec = {
+                            "entity_id": wid,
+                            "kind": "WRECK",
+                            "lifecycle": str(wrow["lifecycle"]),
+                            "created_ns": str(wrow["created_ns"]),
+                            "destroyed_ns": str(wrow["destroyed_ns"]) if wrow["destroyed_ns"] is not None else None,
+                            "destroy_reason": wrow["destroy_reason"],
+                            "faction": str(wrow["faction"]),
+                            "owner_account_id": None,
+                            "revision": int(wrow["revision"]),
+                            "manifest": w_man,
+                            "frame_id": f"BCI:{w_body}",
+                            "frame_revision": 0,
+                            "epoch_ns": str(w_man.get("epoch_ns", wrow["created_ns"])),
+                            "fidelity": "ACTIVE",
+                            "drive_profile": "chemical_high_thrust",
+                            "is_npc": False,
+                            "rng_seed": str(wrow["entity_seed"]),
+                        }
+                        if wid in seen_eids:
+                            merged_entities = [w_rec if (isinstance(e, dict) and str(e.get("entity_id", "")) == wid) else e for e in merged_entities]
+                        else:
+                            merged_entities.append(w_rec)
+                            seen_eids.add(wid)
                     reg["entities"] = merged_entities
             except Exception:
                 pass
@@ -784,7 +817,8 @@ class UniverseStore:
         # journaled in `commands` + `outbox` above in O(1), avoiding O(N_ships) checkpoint stalls (TDD P06).
         cmd_kind = str(command.get("type", "")).lower()
         if outcome.get("status") == "accepted" and cmd_kind not in (
-            "claim", "release", "arm", "input", "assist", "abort_assist", "select_target"
+            "claim", "release", "arm", "input", "assist", "abort_assist", "select_target",
+            "fire", "launch_torpedo", "launch_ordnance", "launch_countermeasure", "set_pdc_mode", "sensor_ping",
         ):
             self.save_runtime(runtime, create_checkpoint=True)
         # Re-anchor newly armed manual watchdog AFTER SQLite commit/fsync completes so the
