@@ -591,6 +591,21 @@
       "post": {
         "summary": "Operate authoritative PU physical damped tow tether (attach, detach, spool REEL/PAYOUT/HOLD, deliver towed wreck for zero-sum hull salvage custody payout or emergency-dock towed friendly ship into open station berth; helm seat RBAC; PU-29)"
       }
+    },
+    "/api/v2/ships/{ship_id}/drydock": {
+      "get": {
+        "summary": "Inspect docked Drydock 3.0 loadout refit catalog, shipyard purchasable hulls (stock + CS-01 custom), versioned quote_revision, and career faction standing/discounts (read-only, A21 FoW-safe; PU-30)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/drydock/refit": {
+      "post": {
+        "summary": "Refit a docked ship's Drydock 3.0 loadout preset (weapon mounts, ordnance bays, EW/cargo/fuel modules) enforcing hull hardpoints, faction standing, hold safety, zero-sum credits & finite station materials (CAPTAIN/ENGINEERING/LOGISTICS RBAC; PU-30)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/drydock/purchase-ship": {
+      "post": {
+        "summary": "Purchase a brand-new player ship hull (stock or CS-01 custom) at the docked shipyard into an open berth with zero-sum credits, finite station materials, faction standing/discounts & immutable SHIPYARD_PURCHASE receipt (CAPTAIN/LOGISTICS RBAC; PU-30)"
+      }
     }
   }
 }

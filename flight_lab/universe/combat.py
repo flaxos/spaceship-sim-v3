@@ -4308,6 +4308,7 @@ class PersistentCombatEngine:
             non_def_ammo = (
                 int(getattr(a.systems, "railgun_ammo", 0)) != int(getattr(a.systems, "railgun_ammo_cap", 0))
                 or int(getattr(a.systems, "torpedo_ammo", 0)) != int(getattr(a.systems, "torpedo_ammo_cap", 0))
+                or int(getattr(a.systems, "ordnance_ammo", 0)) != int(getattr(a.systems, "ordnance_ammo_cap", 0))
                 or int(getattr(a.systems, "cm_ammo", 0)) != int(getattr(a.systems, "cm_ammo_cap", 0))
                 or int(getattr(a.systems, "pd_ammo", 0)) != int(getattr(a.systems, "pd_ammo_cap", 0))
                 or int(getattr(a.systems, "probe_ammo", 0)) != int(getattr(a.systems, "probe_ammo_cap", 0))
@@ -4326,6 +4327,7 @@ class PersistentCombatEngine:
                     "ammo": {
                         "railgun_ammo": int(getattr(a.systems, "railgun_ammo", 0)),
                         "torpedo_ammo": int(getattr(a.systems, "torpedo_ammo", 0)),
+                        "ordnance_ammo": int(getattr(a.systems, "ordnance_ammo", 0)),
                         "cm_ammo": int(getattr(a.systems, "cm_ammo", 0)),
                         "pd_ammo": int(getattr(a.systems, "pd_ammo", 0)),
                         "probe_ammo": int(getattr(a.systems, "probe_ammo", 0)),
@@ -4405,7 +4407,7 @@ class PersistentCombatEngine:
                 a.iff_mode = iff_m if iff_m in VALID_IFF_MODES else "COALITION"
                 ammo_d = sd.get("ammo")
                 if isinstance(ammo_d, dict):
-                    for ak in ("railgun_ammo", "torpedo_ammo", "cm_ammo", "pd_ammo", "probe_ammo"):
+                    for ak in ("railgun_ammo", "torpedo_ammo", "ordnance_ammo", "cm_ammo", "pd_ammo", "probe_ammo"):
                         if ak in ammo_d:
                             cap_ak = int(getattr(a.systems, f"{ak}_cap", int(ammo_d[ak])))
                             setattr(a.systems, ak, max(0, min(cap_ak, int(ammo_d[ak]))))

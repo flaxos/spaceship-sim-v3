@@ -374,6 +374,9 @@ class CeresPersistentWorld:
         self.runtime.on_tether_action = self._on_tether_action
         self.runtime._combat_engine = self.combat
         self.runtime._commission_replacement_fn = self.commission_replacement_ship
+        self.runtime._drydock_get_fn = self.get_ship_drydock
+        self.runtime._drydock_refit_fn = self.refit_ship_loadout
+        self.runtime._drydock_purchase_fn = self.purchase_ship_at_station
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -1137,6 +1140,190 @@ class CeresPersistentWorld:
             "repair_units_consumed": charge["repair_units_consumed"],
             "wallet_balance_minor": charge["wallet_balance_minor"],
         }
+
+    def get_ship_drydock(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Pure read-only Drydock 3.0 loadout & shipyard purchase catalog for `ship_id` (PU-30)."""
+        if not hasattr(self.trade, "drydock_catalog_for_ship"):
+            return {"ok": False, "reason": "drydock_unavailable", "http_status": 501}
+        res = self.trade.drydock_catalog_for_ship(str(ship_id), account_id=str(account_id))
+        if not res.get("ok"):
+            res.setdefault("http_status", 404 if res.get("reason") == "unknown_ship" else 400)
+        return res
+
+    def refit_ship_loadout(
+        self,
+        ship_id: str,
+        *,
+        loadout_id: str,
+        principal_id: str,
+        command_id: str | None = None,
+        quote_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Execute docked Drydock 3.0 loadout refit & persist to SQLite (PU-30, ADR-118)."""
+        if not hasattr(self.trade, "refit_ship_loadout"):
+            return {"ok": False, "reason": "drydock_unavailable", "http_status": 501}
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.trade.refit_ship_loadout(
+            ship_id=str(ship_id),
+            loadout_id=str(loadout_id),
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+            command_id=command_id,
+            quote_revision=quote_revision,
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "refit_denied"))
+            res.setdefault("http_status", 409 if rsn in ("stale_quote", "cargo_exceeds_new_hold_cap") else (404 if rsn == "unknown_ship" else 400))
+            return res
+        self.sync_ship_actors_from_nodes(ship_ids={str(ship_id)})
+        self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def purchase_ship_at_station(
+        self,
+        buyer_ship_id: str,
+        *,
+        hull_id: str,
+        drive_profile: str | None = None,
+        loadout_id: str = "standard",
+        ship_id: str | None = None,
+        principal_id: str,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Purchase a brand-new player ship hull at a docked station shipyard with zero-sum conservation (PU-30)."""
+        if self.store.read_only:
+            return {"ok": False, "http_status": 403, "reason": "store_is_read_only"}
+        cid_k, dig, replay = self.trade._check_idempotent_command(
+            str(principal_id),
+            command_id,
+            {
+                "op": "shipyard_purchase",
+                "buyer_ship_id": str(buyer_ship_id),
+                "hull_id": str(hull_id).strip().lower(),
+                "drive_profile": str(drive_profile or "").strip(),
+                "loadout_id": str(loadout_id or "standard").strip().lower(),
+                "ship_id": str(ship_id or "").strip(),
+            },
+        )
+        if replay is not None:
+            return replay
+
+        b_sid = str(buyer_ship_id)
+        b_node = self.scheduler.nodes.get(b_sid)
+        b_rec = self.runtime.registry.get(b_sid)
+        if b_node is None or b_rec is None:
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 404, "reason": "unknown_ship"})
+        if b_node.fidelity != "DOCKED" or not b_node.docked_station_id:
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": "must_be_docked"})
+        st_id = str(b_node.docked_station_id)
+        st_spec = self.catalogue.stations.get(st_id)
+        if st_spec is None or not st_spec.public_visible:
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": "unknown_station"})
+
+        use_hull = str(hull_id or "").strip().lower()
+        if not is_valid_hull(use_hull):
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": f"unknown_hull:{use_hull}"})
+        hull_doc = load_hull(use_hull)
+        use_drive = str(drive_profile or hull_doc.get("engine_profile_id") or "epstein_torch").strip()
+        if not is_valid_propulsion_profile(use_drive):
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": f"unknown_propulsion_profile:{use_drive}"})
+        use_loadout = str(loadout_id or "standard").strip().lower()
+        if use_loadout != "standard":
+            from ..hulls import apply_loadout_to_hull
+            try:
+                apply_loadout_to_hull(hull_doc, use_loadout)
+            except ValueError as exc:
+                rsn = "incompatible_hull" if str(exc).startswith("loadout_incompatible_hull") else str(exc)
+                return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": rsn})
+
+        # Verify open, unreserved berth BEFORE debiting any credits or materials!
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        occupied = {
+            str(n.docked_berth_id)
+            for n in self.scheduler.nodes.values()
+            if n.fidelity == "DOCKED" and n.docked_station_id == st_id and n.docked_berth_id
+        }
+        open_berth: str | None = None
+        for p in st_spec.ports:
+            if p.berth_id in occupied:
+                continue
+            if self.scheduler.berth_reserved_by_fn is not None:
+                res_h = self.scheduler.berth_reserved_by_fn(st_id, p.berth_id, "__shipyard__", now_ns)
+                if res_h is not None:
+                    continue
+            open_berth = p.berth_id
+            break
+        if open_berth is None:
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {
+                "ok": False, "http_status": 409, "reason": "no_open_berth", "station_id": st_id,
+            })
+
+        # Pre-generate deterministic unique ship_id
+        raw_sid = str(ship_id or "").strip()
+        if not raw_sid:
+            prefix = {
+                "lab_courier": "hesper",
+                "corvette_escort": "meridian",
+                "kestrel_recon": "kestrel",
+                "morrigan_patrol": "morrigan",
+                "heavy_tug": "tug",
+                "bastion_gunship": "bastion",
+            }.get(use_hull, use_hull[:18])
+            idx = 2
+            while f"{prefix}_{idx:02d}" in self.scheduler.nodes or self.runtime.registry.get(f"{prefix}_{idx:02d}") is not None:
+                idx += 1
+            raw_sid = f"{prefix}_{idx:02d}"
+        if raw_sid in self.scheduler.nodes or self.runtime.registry.get(raw_sid) is not None:
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 409, "reason": f"ship_already_exists:{raw_sid}"})
+        if raw_sid.startswith("npc_"):
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {"ok": False, "http_status": 400, "reason": "player_ship_id_cannot_start_with_npc"})
+
+        charge = self.trade.charge_shipyard_purchase(
+            buyer_ship_id=b_sid,
+            hull_id=use_hull,
+            station_id=st_id,
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+            new_ship_id=raw_sid,
+        )
+        if not charge.get("ok"):
+            charge.setdefault("http_status", 400)
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, charge)
+
+        sp = self.spawn_player_ship(
+            ship_id=raw_sid,
+            hull_id=use_hull,
+            station_id=st_id,
+            berth_id=open_berth,
+            drive_profile=use_drive,
+            loadout_id=use_loadout,
+            owner_account_id=str(principal_id),
+            admin_principal_id=str(principal_id),
+            persist_now=True,
+        )
+        if not sp.get("ok"):
+            return self.trade._store_command_result(str(principal_id), cid_k, dig, {
+                "ok": False, "http_status": 400, "reason": str(sp.get("reason", "spawn_failed")),
+            })
+        out = {
+            "ok": True,
+            "reason": "ship_purchased",
+            "buyer_ship_id": b_sid,
+            "new_ship_id": raw_sid,
+            "hull_id": use_hull,
+            "drive_profile": use_drive,
+            "loadout_id": use_loadout,
+            "station_id": st_id,
+            "berth_id": open_berth,
+            "cost_minor": charge["cost_minor"],
+            "cost_cr": charge["cost_cr"],
+            "discount_pct": charge["discount_pct"],
+            "machine_parts_consumed_kg": charge["machine_parts_consumed_kg"],
+            "repair_units_consumed": charge["repair_units_consumed"],
+            "wallet_balance_minor": charge["wallet_balance_minor"],
+            "receipt": charge["receipt"],
+        }
+        return self.trade._store_command_result(str(principal_id), cid_k, dig, out)
 
     def _on_ship_destroyed(
         self,
@@ -2057,6 +2244,7 @@ class CeresPersistentWorld:
         station_id: str = "ceres_low_depot",
         berth_id: str | None = None,
         drive_profile: str | None = None,
+        loadout_id: str = "standard",
         owner_account_id: str = "acc_captain",
         grant_accounts: list[str] | None = None,
         admin_principal_id: str = "acc_admin",
@@ -2134,6 +2322,7 @@ class CeresPersistentWorld:
             position_m=list(port_st.position_m),
             velocity_mps=list(port_st.velocity_mps),
             frame_id=frame_id,
+            loadout_id=str(loadout_id or "standard").strip().lower(),
             drive_profile=use_drive,
         )
         # Ensure ship row exists in SQLite BEFORE creating crew grants (FK safety)

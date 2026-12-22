@@ -159,6 +159,7 @@ let catalogueBodies = {};
 let catalogueStations = {};
 let stationServicesById = {};
 let latestCargo = null;
+let latestDrydock = null;
 let latestContracts = [];
 let latestBounties = [];
 let latestStandingSeries = [];
@@ -3459,13 +3460,14 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (signal.aborted || seq !== sessionSeq) return;
     }
     renderStationServicesSummary();
-    if (!latestCargo || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ctrRes, stdRes, logRes, btyRes] = await Promise.all([
+    if (!latestCargo || !latestDrydock || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
+      const [crgRes, ctrRes, stdRes, logRes, btyRes, ddRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
         api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
         api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
+        api(`/api/v2/ships/${activeShipId}/drydock`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
@@ -3473,6 +3475,8 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (stdRes.status === 200 && Array.isArray(stdRes.data?.standing_contracts)) latestStandingSeries = stdRes.data.standing_contracts;
       if (logRes.status === 200 && logRes.data?.ok) latestLogistics = logRes.data;
       if (btyRes.status === 200 && Array.isArray(btyRes.data?.bounties)) latestBounties = btyRes.data.bounties;
+      if (ddRes.status === 200 && ddRes.data?.ok) latestDrydock = ddRes.data;
+      renderDrydock();
       renderBridgeControls();
     }
     renderTradeSummary();
@@ -4009,6 +4013,104 @@ if ($("puRefitDriveBtn")) {
       } else {
         setStatusMsg(`DRIVE REFIT DENIED: ${rsn}`, true);
       }
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+function renderDrydock() {
+  const ro = $("puStandingReadout");
+  const loSel = $("puLoadoutSelect");
+  const huSel = $("puBuyHullSelect");
+  const loBtn = $("puRefitLoadoutBtn");
+  const huBtn = $("puBuyShipBtn");
+  if (!ro || !loSel || !huSel) return;
+  const dd = latestDrydock;
+  if (!dd || !dd.ok) {
+    ro.textContent = "STANDING: dock at a station to inspect Drydock 3.0 refits & shipyard hulls.";
+    if (loBtn) loBtn.disabled = true;
+    if (huBtn) huBtn.disabled = true;
+    return;
+  }
+  const stF = dd.station_standing || {};
+  const accMap = dd.account_standing || {};
+  const facParts = Object.values(accMap).map((f) => `${String(f.name || f.faction_id)}: ${Number(f.points || 0)} (${String(f.tier || "NEUTRAL")})`);
+  const dockTag = dd.docked_station_id ? `DOCKED @ ${stationLabel(dd.docked_station_id)} (${dd.open_berths} open berth${dd.open_berths === 1 ? "" : "s"})` : "UNDOCKED";
+  ro.textContent = `FIT ${prettyToken(dd.loadout_id || "standard").toUpperCase()} (${prettyToken(dd.weapon_mount || "FIXED_FORWARD")}) · ${dockTag} · ${Number(stF.discount_pct || 0)}% OFF · ${facParts.join(" · ")}`;
+  ro.style.color = dd.docked_station_id ? "#8de4dd" : "#ffb275";
+
+  const loadouts = Array.isArray(dd.loadouts) ? dd.loadouts : [];
+  const loSig = `${dd.ship_id}|${dd.loadout_id}|${dd.quote_revision}|${loadouts.map((r) => `${r.loadout_id}:${r.eligible ? 1 : 0}:${r.refusal_reason || ""}`).join(",")}`;
+  if (loSel.dataset.sig !== loSig && document.activeElement !== loSel) {
+    const prevL = loSel.value;
+    loSel.dataset.sig = loSig;
+    loSel.replaceChildren(...loadouts.map((r) => {
+      const tag = r.equipped ? " [EQUIPPED]" : (r.eligible ? "" : ` [${prettyToken(r.refusal_reason || "locked").toUpperCase()}]`);
+      return mkEl("option", { value: String(r.loadout_id), textContent: `${String(r.title || r.loadout_id)} · ${Number(r.cost_cr || 0).toFixed(0)} Cr${tag}` });
+    }));
+    if (prevL && loadouts.some((r) => r.loadout_id === prevL)) {
+      loSel.value = prevL;
+    } else {
+      const firstElig = loadouts.find((r) => r.eligible);
+      if (firstElig) loSel.value = String(firstElig.loadout_id);
+    }
+  }
+  const hulls = Array.isArray(dd.shipyard_hulls) ? dd.shipyard_hulls : [];
+  const huSig = `${dd.ship_id}|${dd.docked_station_id || ""}|${dd.quote_revision}|${hulls.map((h) => `${h.hull_id}:${h.eligible ? 1 : 0}:${h.refusal_reason || ""}`).join(",")}`;
+  if (huSel.dataset.sig !== huSig && document.activeElement !== huSel) {
+    const prevH = huSel.value;
+    huSel.dataset.sig = huSig;
+    huSel.replaceChildren(...hulls.map((h) => {
+      const tag = h.eligible ? "" : ` [${prettyToken(h.refusal_reason || "locked").toUpperCase()}]`;
+      return mkEl("option", { value: String(h.hull_id), textContent: `${String(h.name || h.hull_id)} · ${Number(h.cost_cr || 0).toFixed(0)} Cr${tag}` });
+    }));
+    if (prevH && hulls.some((h) => h.hull_id === prevH)) {
+      huSel.value = prevH;
+    } else {
+      const firstH = hulls.find((h) => h.eligible);
+      if (firstH) huSel.value = String(firstH.hull_id);
+    }
+  }
+  const docked = Boolean(dd.docked_station_id);
+  if (loBtn) loBtn.disabled = !docked || !loadouts.length;
+  if (huBtn) huBtn.disabled = !docked || !hulls.length;
+}
+
+if ($("puLoadoutRefitForm")) {
+  $("puLoadoutRefitForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeShipId) return;
+    const lid = String($("puLoadoutSelect")?.value || "").trim().toLowerCase();
+    if (!lid) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/drydock/refit`, {
+      method: "POST",
+      body: { loadout_id: lid, command_id: `web-ddrefit-${lid}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`DRYDOCK REFIT: ${prettyToken(activeShipId).toUpperCase()} -> ${prettyToken(res.data.loadout_id).toUpperCase()} (-${Number(res.data.cost_cr || 0).toFixed(0)} Cr)`);
+    } else {
+      setStatusMsg(`DRYDOCK REFIT DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puShipyardBuyForm")) {
+  $("puShipyardBuyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeShipId) return;
+    const hid = String($("puBuyHullSelect")?.value || "").trim().toLowerCase();
+    const drv = String($("puBuyDriveSelect")?.value || "epstein_torch").trim();
+    if (!hid) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/drydock/purchase-ship`, {
+      method: "POST",
+      body: { hull_id: hid, drive_profile: drv, command_id: `web-buyship-${hid}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      lastShipListSig = "";
+      setStatusMsg(`SHIPYARD PURCHASED ${prettyToken(res.data.new_ship_id).toUpperCase()} (${prettyToken(res.data.hull_id)}) DOCKED @ ${stationLabel(res.data.station_id)} (${prettyToken(res.data.berth_id)}) · -${Number(res.data.cost_cr || 0).toFixed(0)} Cr!`);
+    } else {
+      setStatusMsg(`SHIPYARD PURCHASE DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
     }
     await refreshAll({ forceState: true });
   });
@@ -4816,6 +4918,7 @@ if ($("puShipSelect")) {
     latestRev = -1;
     latestState = null;
     latestCargo = null;
+    latestDrydock = null;
     latestStandingOrders = null;
     candidates = [];
     selectedCandidate = null;

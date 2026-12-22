@@ -820,6 +820,7 @@ def build_bridge_view(
         if hasattr(actor, "compartments") and hasattr(actor.compartments, "snapshot_dict"):
             comp_snap = actor.compartments.snapshot_dict()
         combat_summary = {
+            "loadout_id": str(getattr(sys_o, "loadout_id", "standard")),
             "weapon_mount": str(getattr(sys_o, "weapon_mount", "FIXED_FORWARD")),
             "weapon_gimbal_deg": round(float(getattr(sys_o, "weapon_gimbal_deg", 0.0)), 1),
             "railgun_ammo": int(getattr(sys_o, "railgun_ammo", 0)),
