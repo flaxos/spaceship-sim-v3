@@ -23,7 +23,8 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | career | charter | pins | c2 | tether | drydock | standing",
+    "  CAREER:    career | pay <account_id> <cr> [memo] | charter [dest_st] [commodity] [shuttle|trade] [runs] | stopcharter",
     "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
     "  HANGAR:    hangar | stash <commodity> [kg] | unstash <commodity> [kg] | pump <main_fuel_kg|rcs_fuel_kg|o2_kg> [kg]",
     "  REFINERY:  refine <recipe_id> [batches] | cancelrefine <job_id>",
@@ -380,6 +381,35 @@ def _format_pu_hangar(*, ship_id: str, account_id: str, world: Any) -> list[str]
     return lines
 
 
+def _format_pu_career(*, account_id: str, world: Any) -> list[str]:
+    info = world.get_account_career(account_id)
+    if not info.get("ok"):
+        return ["CAREER LOGBOOK UNAVAILABLE"]
+    st = info.get("stats") or {}
+    lines = [
+        f"CAREER LOGBOOK · {info['display_name']} ({info['rank']} · Score {info['career_score']}/{info['next_rank_score']})",
+        f"  WALLET: {info['wallet_cr']:.0f} Cr · EARNED {info['total_earned_cr']:.0f} Cr · SPENT {info['total_spent_cr']:.0f} Cr · NET {info['net_profit_cr']:+.0f} Cr",
+        f"  OPS: {st.get('contracts_completed', 0)} contracts · {st.get('bounties_claimed', 0)} bounties · "
+        f"{float(st.get('asteroids_mined_kg', 0)):.0f}kg mined · {st.get('refinery_batches_completed', 0)} refinery · "
+        f"{st.get('charter_runs_completed', 0)} charters · {st.get('owned_ship_count', 0)} ships · {float(st.get('hangar_total_kg', 0)):.0f}kg stored",
+    ]
+    for r in (info.get("recent_receipts") or [])[:4]:
+        lines.append(f"  RCPT {r.get('receipt_id', '')} · {r.get('kind', '')}")
+    return lines
+
+
+def _format_pu_charter(*, ship_id: str, world: Any) -> list[str]:
+    info = world.get_ship_charter(ship_id)
+    ch = info.get("charter")
+    if not ch:
+        return [f"FLEET CHARTER ({ship_id}): NONE ACTIVE (use `charter <dest_station> <commodity> [shuttle|trade] [runs]`)"]
+    pr = f" · REASON: {ch['pause_reason']}" if ch.get("pause_reason") else ""
+    return [
+        f"FLEET CHARTER ({ship_id}): {ch['status']} [{ch['mode']}] · {ch['source_station_id']} <-> {ch['dest_station_id']} · "
+        f"{ch['commodity_id']} · RUNS {ch['runs_completed']}/{ch['max_runs']} ({float(ch['total_moved_kg']):.0f} kg){pr}"
+    ]
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -437,6 +467,37 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "belt"}], None
     if cmd in ("hangar", "locker", "warehouse", "refinery"):
         return "read", [{"read_kind": "hangar"}], None
+    if cmd in ("career", "ledger", "logbook", "receipts"):
+        return "read", [{"read_kind": "career"}], None
+    if cmd == "charter" and not args:
+        return "read", [{"read_kind": "charter"}], None
+    if cmd == "charter":
+        if len(args) < 2:
+            return "error", [], "usage: charter <dest_station> <commodity_id> [shuttle|trade] [runs]"
+        mode_raw = args[2].lower() if len(args) >= 3 else "shuttle"
+        mode_c = "SPOT_TRADE" if mode_raw in ("trade", "spot", "spot_trade") else "HANGAR_SHUTTLE"
+        runs_c = 5
+        if len(args) >= 4:
+            try:
+                runs_c = int(args[3])
+            except ValueError:
+                return "error", [], "usage: charter <dest_station> <commodity_id> [shuttle|trade] [runs]"
+        return "charter_manage", [{"action": "start", "dest_station_id": args[0], "commodity_id": args[1], "mode": mode_c, "max_runs": runs_c}], None
+    if cmd in ("stopcharter", "cancelcharter"):
+        return "charter_manage", [{"action": "cancel"}], None
+    if cmd == "pausecharter":
+        return "charter_manage", [{"action": "pause"}], None
+    if cmd == "resumecharter":
+        return "charter_manage", [{"action": "resume"}], None
+    if cmd == "pay":
+        if len(args) < 2:
+            return "error", [], "usage: pay <account_id> <credits> [memo]"
+        try:
+            amt_cr = float(args[1])
+        except ValueError:
+            return "error", [], "usage: pay <account_id> <credits> [memo]"
+        memo_p = " ".join(args[2:]) if len(args) >= 3 else ""
+        return "wallet_pay", [{"to_account_id": args[0], "amount_cr": amt_cr, "memo": memo_p}], None
     if cmd in ("stash", "unstash", "pump"):
         if not args:
             return "error", [], f"usage: {cmd} <commodity_id> [kg]"
@@ -899,6 +960,47 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_belt(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "hangar":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_hangar(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "career":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_career(account_id=principal_id, world=world)}
+        if rk == "charter":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_charter(ship_id=ship_id, world=world)}
+
+    if mode == "wallet_pay":
+        p = cmds[0]
+        res = world.transfer_credits(
+            from_account_id=principal_id,
+            to_account_id=str(p["to_account_id"]),
+            amount_cr=float(p["amount_cr"]),
+            memo=str(p.get("memo") or ""),
+            command_id=command_id,
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "payment_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (pay): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"CREW PAYMENT SENT: {res['amount_cr']:.0f} Cr -> {res['to_account_id']} (bal {res['sender_wallet_cr']:.0f} Cr, {res['receipt_id']})"],
+        }
+
+    if mode == "charter_manage":
+        roles_ch = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_ch & {"CAPTAIN", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "charter_role_required", "lines": ["DENIED: requires CAPTAIN or LOGISTICS role."]}
+        res = world.manage_ship_charter(ship_id, payload=cmds[0], principal_id=principal_id)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "charter_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (charter): {rsn}"]}
+        ch = res.get("charter") or {}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"FLEET CHARTER {ch.get('status')}: {ship_id} [{ch.get('mode')}] {ch.get('source_station_id')} <-> {ch.get('dest_station_id')} ({ch.get('commodity_id')})"],
+        }
 
     if mode == "hangar_transfer":
         roles_ht = world.auth.roles_for_ship(principal_id, ship_id)

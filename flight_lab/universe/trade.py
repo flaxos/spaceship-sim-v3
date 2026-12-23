@@ -4391,6 +4391,97 @@ class PhysicalTradeEngine:
             "hangar_used_kg": round(self._hangar_used_kg(job.station_id, job.owner_account_id), 2),
         }
 
+    def transfer_account_credits(
+        self,
+        *,
+        from_account_id: str,
+        to_account_id: str,
+        amount_cr: float,
+        memo: str = "",
+        epoch_ns: int,
+        command_id: str | None = None,
+        auth: Any | None = None,
+    ) -> dict[str, Any]:
+        """Zero-sum idempotent player-to-player / crew credit transfer with immutable CREW_PAYMENT receipt (PU-35)."""
+        src = str(from_account_id or "").strip()
+        dst = str(to_account_id or "").strip()
+        if not src or not dst:
+            return {"ok": False, "reason": "missing_account_id", "http_status": 400}
+        if src == dst:
+            return {"ok": False, "reason": "cannot_pay_self", "http_status": 400}
+        if auth is not None and auth.get_account(dst) is None:
+            return {"ok": False, "reason": "unknown_recipient", "http_status": 404}
+        try:
+            amt_f = float(amount_cr)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_amount", "http_status": 400}
+        if not math.isfinite(amt_f) or amt_f < 1.0:
+            return {"ok": False, "reason": "non_positive_amount", "http_status": 400}
+        amt_minor = int(round(amt_f * float(CURRENCY_MINOR_PER_CR)))
+        clean_memo = str(memo or "").strip()[:120]
+
+        cid_k, dig, replay = self._check_idempotent_command(
+            src,
+            command_id,
+            {"op": "crew_payment", "from": src, "to": dst, "amount_minor": amt_minor, "memo": clean_memo},
+        )
+        if replay is not None:
+            return replay
+
+        src_wid = self.account_wallet_id(src)
+        dst_wid = self.account_wallet_id(dst)
+        avail_minor = int(self.wallets[src_wid]["balance_minor"])
+        if avail_minor < amt_minor:
+            return {
+                "ok": False,
+                "reason": "insufficient_funds",
+                "required_cr": round(amt_minor / float(CURRENCY_MINOR_PER_CR), 2),
+                "available_cr": round(avail_minor / float(CURRENCY_MINOR_PER_CR), 2),
+                "http_status": 400,
+            }
+
+        seq = self._next_seq()
+        sref = f"pay_{seq}_{uuid.uuid4().hex[:6]}"
+        ok_m, err_m = self._transfer_money(
+            debit_wallet_id=src_wid,
+            credit_wallet_id=dst_wid,
+            amount_minor=amt_minor,
+            settlement_ref=sref,
+            reason="CREW_PAYMENT",
+            epoch_ns=int(epoch_ns),
+        )
+        if not ok_m:
+            return {"ok": False, "reason": str(err_m or "transfer_failed"), "http_status": 400}
+
+        rcpt_id = f"rcpt_pay_{seq}_{uuid.uuid4().hex[:6]}"
+        self.custody_receipts[rcpt_id] = {
+            "receipt_id": rcpt_id,
+            "kind": "CREW_PAYMENT",
+            "from_account_id": src,
+            "to_account_id": dst,
+            "owner_account_id": src,
+            "amount_minor": amt_minor,
+            "amount_cr": round(amt_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "memo": clean_memo,
+            "settlement_ref": sref,
+            "epoch_ns": int(epoch_ns),
+        }
+        self._dirty_sql = True
+        out = {
+            "ok": True,
+            "receipt_id": rcpt_id,
+            "settlement_ref": sref,
+            "from_account_id": src,
+            "to_account_id": dst,
+            "amount_minor": amt_minor,
+            "amount_cr": round(amt_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "memo": clean_memo,
+            "sender_wallet_cr": round(int(self.wallets[src_wid]["balance_minor"]) / float(CURRENCY_MINOR_PER_CR), 2),
+            "recipient_wallet_cr": round(int(self.wallets[dst_wid]["balance_minor"]) / float(CURRENCY_MINOR_PER_CR), 2),
+        }
+        self._store_command_result(src, cid_k, dig, out)
+        return out
+
     # --- Backward-Compatible StationServiceLedger API (PU-07/PU-08) ---
     def station_services(self, station_id: str) -> dict[str, Any]:
         sid = str(station_id)

@@ -1045,6 +1045,58 @@
                 <div id="puRefineryJobsList" class="mono" style="font-size:11px;color:#c9d6ed;">No refinery work orders at this station.</div>
               </div>
             </details>
+            <details id="puCareerDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puCareerSummary">Career Logbook, Crew Credit Transfers &amp; Autonomous Fleet Charters</summary>
+              <div class="details-body">
+                <div id="puCareerReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">CAREER: CADET COURIER · NET +0 Cr · CHARTER: IDLE</div>
+                <form id="puPayCrewForm" aria-labelledby="puPayCrewLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puPayCrewLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Zero-Sum Crew / Player Credit Transfer</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puPayTargetInput" style="font-size:11px;color:#8de4dd;">TO ACCOUNT:</label>
+                      <input id="puPayTargetInput" name="to_account_id" class="pu-input mono" style="min-width:0;flex:1 1 110px;max-width:100%;" type="text" maxlength="64" placeholder="acc_crew">
+                      <label for="puPayAmountInput" style="font-size:11px;color:#8de4dd;">CR:</label>
+                      <input id="puPayAmountInput" name="amount_cr" class="pu-input mono" style="width:76px;min-width:0;max-width:100%;" type="number" min="1" max="1000000" step="1" value="250">
+                      <label for="puPayMemoInput" style="font-size:11px;color:#8de4dd;">MEMO:</label>
+                      <input id="puPayMemoInput" name="memo" class="pu-input mono" style="min-width:0;flex:1 1 100px;max-width:100%;" type="text" maxlength="120" placeholder="Crew share">
+                      <button id="puPayCrewBtn" class="btn teal" type="submit">SEND CREDITS</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <form id="puCharterForm" aria-labelledby="puCharterLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puCharterLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Autonomous Multi-Leg Fleet Charter (Auto-Haul / Trade)</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puCharterModeSelect" style="font-size:11px;color:#8de4dd;">MODE:</label>
+                      <select id="puCharterModeSelect" name="mode" class="pu-input mono" style="min-width:0;max-width:100%;">
+                        <option value="HANGAR_SHUTTLE">HANGAR SHUTTLE</option>
+                        <option value="SPOT_TRADE">SPOT TRADE</option>
+                      </select>
+                      <label for="puCharterDestSelect" style="font-size:11px;color:#8de4dd;">DEST:</label>
+                      <select id="puCharterDestSelect" name="dest_station_id" class="pu-input mono" style="min-width:0;flex:1 1 130px;max-width:100%;">
+                        <option value="ceres_high_depot">Ceres High Depot</option>
+                        <option value="ceres_low_depot">Ceres Low Depot</option>
+                      </select>
+                      <label for="puCharterCommSelect" style="font-size:11px;color:#8de4dd;">CARGO:</label>
+                      <select id="puCharterCommSelect" name="commodity_id" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
+                        <option value="water_ice_kg">Raw Water Ice</option>
+                        <option value="main_fuel_kg">Main Reaction Propellant</option>
+                        <option value="refined_ore_kg">Refined Structural Alloy</option>
+                        <option value="volatiles_kg">Industrial Volatiles</option>
+                        <option value="machine_parts_kg">Precision Drive Spares</option>
+                      </select>
+                      <label for="puCharterRunsInput" style="font-size:11px;color:#8de4dd;">RUNS:</label>
+                      <input id="puCharterRunsInput" name="max_runs" class="pu-input mono" style="width:56px;min-width:0;max-width:100%;" type="number" min="1" max="20" step="1" value="5">
+                      <button id="puCharterStartBtn" class="btn green" type="submit">START CHARTER</button>
+                      <button id="puCharterStopBtn" class="btn danger" type="button">STOP CHARTER</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div id="puCharterStatus" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:8px;">No active fleet charter on this ship.</div>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">RECENT IMMUTABLE CUSTODY RECEIPTS</div>
+                <div id="puCareerReceiptsList" class="mono" style="font-size:11px;color:#c9d6ed;">No career custody receipts yet.</div>
+              </div>
+            </details>
             <form id="puStandingForm" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
