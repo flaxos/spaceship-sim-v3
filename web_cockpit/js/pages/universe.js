@@ -130,10 +130,12 @@ let latestStandingOrders = null;
 let latestComms = null;
 let latestSquadron = null;
 let latestMining = null;
+let latestHangar = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
 let lastLobbySig = "";
 let lastMiningSig = "";
+let lastHangarSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2490,6 +2492,7 @@ function renderState() {
   renderCommsDeck();
   renderSquadronLobby();
   renderBeltMining();
+  renderHangarRefinery();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -2871,6 +2874,136 @@ function renderBeltMining() {
         });
         row.appendChild(btn);
         listEl.appendChild(row);
+      });
+    }
+  }
+}
+
+function renderHangarRefinery() {
+  const detEl = $("puHangarDetails");
+  if (!detEl) return;
+  const h = latestHangar || null;
+  const items = Array.isArray(h?.items) ? h.items : [];
+  const jobs = Array.isArray(h?.jobs) ? h.jobs : [];
+  const recipes = Array.isArray(h?.recipes) ? h.recipes : [];
+  const activeCount = Number(h?.active_job_count || 0);
+
+  const sumEl = $("puHangarSummary");
+  if (sumEl) {
+    if (h && h.ok) {
+      sumEl.textContent = activeCount > 0
+        ? `Station Hangar · ${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg · ${activeCount} REFINING`
+        : `Station Hangar Warehouse & Refinery (${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg)`;
+    } else {
+      sumEl.textContent = "Station Hangar Warehouse & Conserved Player Refinery";
+    }
+  }
+
+  const rdEl = $("puHangarReadout");
+  if (rdEl) {
+    if (h && h.ok) {
+      rdEl.textContent =
+        `${h.station_name || h.station_id} (${h.docked ? "DOCKED" : "REMOTE"}) · ` +
+        `LOCKER ${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg · ` +
+        `SHIP HOLD ${Number(h.ship_cargo_mass_kg || 0).toFixed(0)}/${Number(h.ship_cargo_cap_kg || 0).toFixed(0)} kg · ` +
+        `FEE DISC -${Number(h.discount_pct || 0)}%`;
+    } else {
+      rdEl.textContent = "HANGAR LOCKER: 0/5000 kg · REFINERY IDLE";
+    }
+  }
+
+  const sig = JSON.stringify({ activeShipId, rev: h?.revision || 0, docked: Boolean(h?.docked), items, jobs, recipes });
+  if (sig === lastHangarSig) return;
+  lastHangarSig = sig;
+
+  const itemsEl = $("puHangarItemsList");
+  if (itemsEl) {
+    itemsEl.replaceChildren();
+    if (!items.length) {
+      const d = document.createElement("div");
+      d.textContent = "Personal station locker empty. Deposit mined ice/ore or start a refinery batch.";
+      itemsEl.appendChild(d);
+    } else {
+      items.forEach((it) => {
+        const row = document.createElement("div");
+        row.textContent = `${it.name || it.commodity_id}: ${Number(it.mass_kg || 0).toFixed(1)} kg${it.pumpable ? " [PUMPABLE TO TANKS]" : ""}`;
+        itemsEl.appendChild(row);
+      });
+    }
+  }
+
+  const recSel = $("puRefineryRecipeSelect");
+  if (recSel && recipes.length) {
+    const prevR = recSel.value;
+    recSel.replaceChildren();
+    recipes.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = String(r.recipe_id || "");
+      const inTxt = Object.entries(r.inputs || {}).map(([k, v]) => `${v} ${k.replace(/_kg$/, "kg")}`).join("+");
+      const outTxt = Object.entries(r.outputs || {}).map(([k, v]) => `${v} ${k.replace(/_kg$/, "kg")}`).join("+");
+      opt.textContent = `${r.title} (${inTxt} -> ${outTxt} · ${Number(r.fee_cr || 0).toFixed(0)} Cr · ${Number(r.duration_s || 0).toFixed(0)}s)`;
+      recSel.appendChild(opt);
+    });
+    if (prevR && recipes.some((r) => String(r.recipe_id) === prevR)) {
+      recSel.value = prevR;
+    }
+  }
+
+  const jobsEl = $("puRefineryJobsList");
+  if (jobsEl) {
+    jobsEl.replaceChildren();
+    if (!jobs.length) {
+      const d = document.createElement("div");
+      d.textContent = "No refinery work orders at this station.";
+      jobsEl.appendChild(d);
+    } else {
+      jobs.forEach((j) => {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.marginBottom = "6px";
+        const left = document.createElement("div");
+        left.style.flex = "1 1 180px";
+        left.style.minWidth = "0";
+        const lbl = document.createElement("div");
+        lbl.textContent = `${j.title || j.recipe_id} x${j.batches} · ${j.status}${j.status === "IN_PROGRESS" ? ` (${Number(j.remaining_s || 0).toFixed(0)}s rem)` : ""}`;
+        left.appendChild(lbl);
+        if (j.status === "IN_PROGRESS") {
+          const prog = document.createElement("progress");
+          prog.max = 100;
+          prog.value = Math.round(Number(j.progress || 0) * 100);
+          prog.setAttribute("aria-label", `${j.title || j.recipe_id} refinery batch progress`);
+          prog.style.width = "100%";
+          prog.style.height = "8px";
+          left.appendChild(prog);
+        }
+        row.appendChild(left);
+        if (j.status === "IN_PROGRESS") {
+          const cbtn = document.createElement("button");
+          cbtn.type = "button";
+          cbtn.className = "btn danger";
+          cbtn.dataset.cancelRefineryJob = String(j.job_id || "");
+          cbtn.setAttribute("aria-label", `Cancel refinery job ${j.job_id}`);
+          cbtn.textContent = "CANCEL";
+          cbtn.addEventListener("click", async () => {
+            if (!activeShipId || !j.job_id) return;
+            const res = await api(`/api/v2/ships/${activeShipId}/refinery/cancel`, {
+              method: "POST",
+              body: { job_id: String(j.job_id) },
+            });
+            if (res.status === 200 && res.data?.ok) {
+              setStatusMsg(`REFINERY CANCELLED: ${j.job_id} inputs returned to hangar.`);
+            } else {
+              setStatusMsg(`REFINERY CANCEL ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+            }
+            await refreshAll({ forceState: true });
+          });
+          row.appendChild(cbtn);
+        }
+        jobsEl.appendChild(row);
       });
     }
   }
@@ -3886,12 +4019,13 @@ async function _runRefreshAll(forceState, seq, signal) {
     }
 
     if (forceState || (pollTickCount % 4) === 0) {
-      const [gr, sqr, minr] = await Promise.all([
+      const [gr, sqr, minr, hgr] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/grants`, { signal }),
         api("/api/v2/squadron", { signal }),
         api(`/api/v2/ships/${activeShipId}/mining`, { signal }),
+        api(`/api/v2/ships/${activeShipId}/hangar`, { signal }),
       ]);
-      if (gr.aborted || sqr.aborted || minr.aborted || seq !== sessionSeq || !latestState) return;
+      if (gr.aborted || sqr.aborted || minr.aborted || hgr.aborted || seq !== sessionSeq || !latestState) return;
       if (gr.status === 200) renderGrants(gr.data);
       else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
       if (sqr.status === 200 && sqr.data?.ok) {
@@ -3901,6 +4035,10 @@ async function _runRefreshAll(forceState, seq, signal) {
       if (minr.status === 200 && minr.data?.ok) {
         latestMining = minr.data;
         renderBeltMining();
+      }
+      if (hgr.status === 200 && hgr.data?.ok) {
+        latestHangar = hgr.data;
+        renderHangarRefinery();
       }
     }
   } else if (st.status === 404) {
@@ -3939,10 +4077,12 @@ async function startSession() {
   latestComms = null;
   latestSquadron = null;
   latestMining = null;
+  latestHangar = null;
   lastCommsDeckSig = "";
   lastAutoOpenedHailId = "";
   lastLobbySig = "";
   lastMiningSig = "";
+  lastHangarSig = "";
   latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
@@ -4346,6 +4486,58 @@ if ($("puMiningForm")) {
       setStatusMsg(`MINED ${Number(res.data.extracted_kg || 0).toFixed(1)} kg ${res.data.commodity_id} · HOLD ${Number(res.data.cargo_mass_kg || 0).toFixed(0)}/${Number(res.data.cargo_cap_kg || 0).toFixed(0)} kg`);
     } else {
       setStatusMsg(`MINING LASER DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+async function runHangarTransferAction(action) {
+  if (!activeShipId) {
+    setStatusMsg("Sign in first to transfer station hangar cargo.", true);
+    return;
+  }
+  const cid = ($("puHangarCommoditySelect")?.value || "water_ice_kg").trim();
+  const amt = Number($("puHangarAmountInput")?.value || 100);
+  const res = await api(`/api/v2/ships/${activeShipId}/hangar/transfer`, {
+    method: "POST",
+    body: { action, commodity_id: cid, amount_kg: amt, command_id: `web-hg-${action}-${Date.now()}` },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    setStatusMsg(`HANGAR ${action.toUpperCase()}: ${Number(res.data.moved_kg || 0).toFixed(1)} kg ${cid}`);
+  } else {
+    setStatusMsg(`HANGAR ERROR: ${res.data?.reason || res.data?.error || res.status}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
+if ($("puHangarDepositBtn")) {
+  $("puHangarDepositBtn").addEventListener("click", () => runHangarTransferAction("deposit"));
+}
+if ($("puHangarWithdrawBtn")) {
+  $("puHangarWithdrawBtn").addEventListener("click", () => runHangarTransferAction("withdraw"));
+}
+if ($("puHangarPumpBtn")) {
+  $("puHangarPumpBtn").addEventListener("click", () => runHangarTransferAction("pump"));
+}
+
+if ($("puRefineryForm")) {
+  $("puRefineryForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to start a refinery batch.", true);
+      return;
+    }
+    const rid = ($("puRefineryRecipeSelect")?.value || "ice_electrolysis").trim();
+    const batches = Math.max(1, Math.min(10, Number($("puRefineryBatchesInput")?.value || 1)));
+    const res = await api(`/api/v2/ships/${activeShipId}/refinery/start`, {
+      method: "POST",
+      body: { recipe_id: rid, batches, command_id: `web-ref-${rid}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      const job = res.data.job || {};
+      setStatusMsg(`REFINERY STARTED: ${job.title || rid} x${batches} (${Number(res.data.fee_cr || 0).toFixed(0)} Cr)`);
+    } else {
+      setStatusMsg(`REFINERY DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
     }
     await refreshAll({ forceState: true });
   });

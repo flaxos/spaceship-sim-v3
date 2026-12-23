@@ -23,8 +23,10 @@ from .bridge_view import build_bridge_view
 
 PU_SHIPOS_HELP_LINES: tuple[str, ...] = (
     "PU SHIPOS COMMANDS (identical seat RBAC & physics rules as 3D Bridge):",
-    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | pins | c2 | tether | drydock | standing",
+    "  READ-ONLY: help | status | alerts | targets | comms | blackbox | crew | belt | hangar | pins | c2 | tether | drydock | standing",
     "  MINING:    belt | prospect [deposit_id] | mine [deposit_id] [kg]",
+    "  HANGAR:    hangar | stash <commodity> [kg] | unstash <commodity> [kg] | pump <main_fuel_kg|rcs_fuel_kg|o2_kg> [kg]",
+    "  REFINERY:  refine <recipe_id> [batches] | cancelrefine <job_id>",
     "  COMMS:     comms | reply <choice_id|1..4> | blackbox | decode <box_id>",
     "  LOBBY:     crew | handoff <seat> [account|any] | accept <seat> | cancelhandoff <seat> | ready [on|off]",
     "  CREW CHAT: say <message> (synced across ship crew in Godot & Web)",
@@ -356,6 +358,28 @@ def _format_pu_belt(*, ship_id: str, account_id: str, world: Any) -> list[str]:
     return lines
 
 
+def _format_pu_hangar(*, ship_id: str, account_id: str, world: Any) -> list[str]:
+    info = world.get_ship_hangar(ship_id, account_id=account_id)
+    if not info.get("ok"):
+        return [f"STATION HANGAR UNAVAILABLE: {info.get('reason', 'error')}"]
+    lines = [
+        f"STATION HANGAR · {info['station_name']} ({'DOCKED' if info['docked'] else 'REMOTE VIEW'}) · "
+        f"LOCKER {info['used_kg']:.0f}/{info['capacity_kg']:.0f} kg · WALLET {info['wallet_cr']:.0f} Cr (-{info['discount_pct']}%)"
+    ]
+    items = info.get("items") or []
+    if items:
+        lines.append("  STORED: " + ", ".join(f"{it['commodity_id']}={it['mass_kg']:.0f}kg" for it in items))
+    else:
+        lines.append("  STORED: (empty locker)")
+    jobs = info.get("jobs") or []
+    if jobs:
+        for j in jobs[:4]:
+            lines.append(f"  JOB {j['job_id']} · {j['recipe_id']} x{j['batches']} · {j['status']} ({int(round(float(j['progress']) * 100))}%, {float(j['remaining_s']):.0f}s rem)")
+    else:
+        lines.append("  REFINERY: idle (recipes: " + ", ".join(r["recipe_id"] for r in (info.get("recipes") or [])) + ")")
+    return lines
+
+
 def _required_seat_for_pu_cmd(cmd: dict[str, Any]) -> str | None:
     kind = str(cmd.get("type", "")).lower()
     if kind in ("arm", "input", "cut", "undock", "dock", "assist", "abort_assist", "tether"):
@@ -411,6 +435,33 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "crew"}], None
     if cmd in ("belt", "deposits", "mining", "asteroids"):
         return "read", [{"read_kind": "belt"}], None
+    if cmd in ("hangar", "locker", "warehouse", "refinery"):
+        return "read", [{"read_kind": "hangar"}], None
+    if cmd in ("stash", "unstash", "pump"):
+        if not args:
+            return "error", [], f"usage: {cmd} <commodity_id> [kg]"
+        act_m = "deposit" if cmd == "stash" else ("withdraw" if cmd == "unstash" else "pump")
+        amt_v: float | None = None
+        if len(args) >= 2:
+            try:
+                amt_v = float(args[1])
+            except ValueError:
+                return "error", [], f"usage: {cmd} <commodity_id> [kg]"
+        return "hangar_transfer", [{"action": act_m, "commodity_id": args[0], "amount_kg": amt_v}], None
+    if cmd in ("refine", "smelt", "fab"):
+        if not args:
+            return "error", [], "usage: refine <recipe_id> [batches]"
+        b_n = 1
+        if len(args) >= 2:
+            try:
+                b_n = int(args[1])
+            except ValueError:
+                return "error", [], "usage: refine <recipe_id> [batches]"
+        return "refinery_start", [{"recipe_id": args[0].lower(), "batches": b_n}], None
+    if cmd in ("cancelrefine", "abortrefine"):
+        if not args:
+            return "error", [], "usage: cancelrefine <job_id>"
+        return "refinery_cancel", [{"job_id": args[0]}], None
     if cmd in ("prospect", "survey"):
         pc: dict[str, Any] = {"type": "prospect_deposit"}
         if args:
@@ -846,6 +897,72 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew(account_id=principal_id, world=world)}
         if rk == "belt":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_belt(ship_id=ship_id, account_id=principal_id, world=world)}
+        if rk == "hangar":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_hangar(ship_id=ship_id, account_id=principal_id, world=world)}
+
+    if mode == "hangar_transfer":
+        roles_ht = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_ht & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "hangar_role_required", "lines": ["DENIED: requires CAPTAIN, ENGINEERING, or LOGISTICS role."]}
+        p = cmds[0]
+        res = world.transfer_ship_hangar(
+            ship_id,
+            action=str(p["action"]),
+            commodity_id=str(p["commodity_id"]),
+            amount_kg=p.get("amount_kg"),
+            principal_id=principal_id,
+            command_id=command_id,
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "hangar_transfer_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED ({p['action']}): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"HANGAR {str(res['action']).upper()}: {res['moved_kg']:.1f} kg {res['commodity_id']} @ {res['station_id']} (locker {res['hangar_used_kg']:.0f} kg)"],
+        }
+
+    if mode == "refinery_start":
+        roles_rs = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_rs & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "refinery_role_required", "lines": ["DENIED: requires CAPTAIN, ENGINEERING, or LOGISTICS role."]}
+        p = cmds[0]
+        res = world.start_ship_refinery(
+            ship_id,
+            recipe_id=str(p["recipe_id"]),
+            batches=int(p["batches"]),
+            principal_id=principal_id,
+            command_id=command_id,
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "refinery_start_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (refine): {rsn}"]}
+        job = res.get("job") or {}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"REFINERY STARTED: {job.get('job_id')} · {job.get('recipe_id')} x{job.get('batches')} ({res.get('fee_cr', 0):.0f} Cr, {float(job.get('remaining_s', 0)):.0f}s)"],
+        }
+
+    if mode == "refinery_cancel":
+        roles_rc = world.auth.roles_for_ship(principal_id, ship_id)
+        if not (roles_rc & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "refinery_role_required", "lines": ["DENIED: requires CAPTAIN, ENGINEERING, or LOGISTICS role."]}
+        res = world.cancel_ship_refinery(ship_id, job_id=str(cmds[0]["job_id"]), principal_id=principal_id)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "refinery_cancel_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (cancelrefine): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"REFINERY CANCELLED: {res['job_id']} · inputs returned to station hangar ({res['hangar_used_kg']:.0f} kg used)."],
+        }
 
     if mode == "drydock_refit":
         roles_d = world.auth.roles_for_ship(principal_id, ship_id)

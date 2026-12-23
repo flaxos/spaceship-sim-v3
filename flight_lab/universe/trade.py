@@ -32,6 +32,15 @@ from .propulsion import (
     starter_engineering_specs_for_drive,
 )
 from .scheduler import HybridPropagationScheduler
+from .refinery import (
+    HANGAR_CAPACITY_KG,
+    MAX_REFINERY_BATCHES,
+    PLAYER_REFINERY_RECIPES,
+    PUMPABLE_TANK_COMMODITIES,
+    REFINERY_MAX_STANDING_PER_JOB,
+    REFINERY_STANDING_PER_BATCH,
+    RefineryJob,
+)
 
 
 MINOR_PER_UNIT = 1_000       # 1 unit = 1,000 minor units (gram resolution for kg commodities)
@@ -612,6 +621,9 @@ class PhysicalTradeEngine:
         self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
         self.faction_standing: dict[str, dict[str, int]] = {}
         self.drydock_revision: int = 1
+        self.hangar_storage: dict[tuple[str, str, str], int] = {}
+        self.refinery_jobs: dict[str, RefineryJob] = {}
+        self.hangar_revision: int = 1
         self._event_seq: int = 0
         self._dirty_sql: bool = True
 
@@ -902,6 +914,9 @@ class PhysicalTradeEngine:
         }
         self._live_jobs = {k: v for k, v in self.transfer_jobs.items() if v.status == "ACTIVE"}
         self._live_lots = {k: v for k, v in self.cargo_lots.items() if v.status in ("HOLD", "RESERVED", "TRANSIT")}
+        self._live_refinery_jobs: dict[str, RefineryJob] = {
+            k: v for k, v in self.refinery_jobs.items() if v.status == "IN_PROGRESS"
+        }
         self._next_expire_due_ns = 0
         self._live_ready = True
 
@@ -3641,8 +3656,740 @@ class PhysicalTradeEngine:
             else:
                 job.last_epoch_ns = t_ns
 
+        evs.extend(self.advance_refinery_jobs(t_ns))
         evs.extend(self._expire_records(t_ns))
         return evs
+
+    # --- PU-34 Station Hangar Warehouses & Conserved Player Refinery Work Orders (ADR-122) ---
+    def _ship_owner_account(self, ship_id: str, fallback: str = "acc_captain") -> str:
+        if self.registry is not None:
+            rec = self.registry.get(str(ship_id))
+            if rec is not None and getattr(rec, "owner_account_id", None):
+                return str(rec.owner_account_id)
+        return str(fallback or "acc_captain")
+
+    def _hangar_used_kg(self, station_id: str, owner_account_id: str) -> float:
+        sid = str(station_id)
+        own = str(owner_account_id)
+        total = 0.0
+        for (s_id, o_id, cid), qty in self.hangar_storage.items():
+            if s_id == sid and o_id == own and int(qty) > 0:
+                sp = self.commodity_specs.get(cid)
+                if sp is not None:
+                    total += float(qty) * float(sp.kg_per_minor_unit)
+        return total
+
+    def _ship_free_hold_minor_by_cid(self, ship_id: str) -> dict[str, int]:
+        self._ensure_live_indexes()
+        out: dict[str, int] = {}
+        sid = str(ship_id)
+        for lot in self._live_lots.values():
+            if lot.custodian_entity_id == sid and lot.status == "HOLD" and lot.contract_id is None and int(lot.quantity_minor) > 0:
+                out[lot.commodity_id] = out.get(lot.commodity_id, 0) + int(lot.quantity_minor)
+        return out
+
+    def _consume_ship_free_hold_minor(self, ship_id: str, commodity_id: str, needed_minor: int, epoch_ns: int) -> int:
+        self._ensure_live_indexes()
+        rem = max(0, int(needed_minor))
+        taken_total = 0
+        sid = str(ship_id)
+        cid = str(commodity_id)
+        matching = sorted(
+            [
+                lot for lot in self._live_lots.values()
+                if lot.custodian_entity_id == sid and lot.status == "HOLD" and lot.contract_id is None
+                and lot.commodity_id == cid and int(lot.quantity_minor) > 0
+            ],
+            key=lambda l: (int(l.created_ns), l.lot_id),
+        )
+        for lot in matching:
+            if rem <= 0:
+                break
+            take = min(rem, int(lot.quantity_minor))
+            lot.quantity_minor -= take
+            lot.updated_ns = int(epoch_ns)
+            if lot.quantity_minor <= 0:
+                lot.status = "RELEASED"
+                self._live_lots.pop(lot.lot_id, None)
+            rem -= take
+            taken_total += take
+        if taken_total > 0:
+            self.recompute_ship_cargo_mass(sid)
+        return taken_total
+
+    def advance_refinery_jobs(self, target_epoch_ns: int) -> list[dict[str, Any]]:
+        """Complete due player refinery work orders in O(1) idle time with exact mass conservation."""
+        self._ensure_live_indexes()
+        if not self._live_refinery_jobs:
+            return []
+        t_ns = int(target_epoch_ns)
+        evs: list[dict[str, Any]] = []
+        for job in sorted(list(self._live_refinery_jobs.values()), key=lambda j: j.job_id):
+            if job.status != "IN_PROGRESS":
+                self._live_refinery_jobs.pop(job.job_id, None)
+                continue
+            if t_ns < int(job.complete_ns):
+                continue
+            for cid, qty in sorted(job.inputs_minor.items()):
+                self.recipe_consumed_minor[cid] = int(self.recipe_consumed_minor.get(cid, 0)) + int(qty)
+                self._record_commodity_move(
+                    movement_id=f"mv_refin_{job.job_id}_{cid}_{self._next_seq()}",
+                    commodity_id=cid,
+                    source_entity_id=job.station_id,
+                    dest_entity_id=None,
+                    quantity_minor=int(qty),
+                    reason=f"REFINERY_INPUT:{job.recipe_id}",
+                    epoch_ns=t_ns,
+                )
+            for cid, qty in sorted(job.outputs_minor.items()):
+                self.recipe_produced_minor[cid] = int(self.recipe_produced_minor.get(cid, 0)) + int(qty)
+                hkey = (job.station_id, job.owner_account_id, cid)
+                self.hangar_storage[hkey] = int(self.hangar_storage.get(hkey, 0)) + int(qty)
+                self._record_commodity_move(
+                    movement_id=f"mv_refout_{job.job_id}_{cid}_{self._next_seq()}",
+                    commodity_id=cid,
+                    source_entity_id=None,
+                    dest_entity_id=job.station_id,
+                    quantity_minor=int(qty),
+                    reason=f"REFINERY_OUTPUT:{job.recipe_id}",
+                    epoch_ns=t_ns,
+                )
+            rcpt_id = f"rcpt_ref_{self._next_seq()}_{uuid.uuid4().hex[:6]}"
+            self.custody_receipts[rcpt_id] = {
+                "receipt_id": rcpt_id,
+                "kind": "REFINERY_OUTPUT",
+                "job_id": job.job_id,
+                "station_id": job.station_id,
+                "owner_account_id": job.owner_account_id,
+                "recipe_id": job.recipe_id,
+                "batches": int(job.batches),
+                "inputs_minor": dict(job.inputs_minor),
+                "outputs_minor": dict(job.outputs_minor),
+                "fee_minor": int(job.fee_minor),
+                "epoch_ns": t_ns,
+            }
+            st_fac = station_faction_id(job.station_id, self.catalogue)
+            stand_pts = min(REFINERY_MAX_STANDING_PER_JOB, int(job.batches) * REFINERY_STANDING_PER_BATCH)
+            self.award_standing(job.owner_account_id, st_fac, stand_pts)
+            job.status = "COMPLETED"
+            job.completed_ns = t_ns
+            job.receipt_id = rcpt_id
+            self._live_refinery_jobs.pop(job.job_id, None)
+            self.hangar_revision += 1
+            self._dirty_sql = True
+            evs.append({
+                "kind": "pu_refinery_completed",
+                "ship_id": job.ship_id,
+                "station_id": job.station_id,
+                "owner_account_id": job.owner_account_id,
+                "job_id": job.job_id,
+                "recipe_id": job.recipe_id,
+                "batches": int(job.batches),
+                "outputs_minor": dict(job.outputs_minor),
+                "receipt_id": rcpt_id,
+                "standing_faction": st_fac,
+                "standing_awarded": stand_pts,
+                "epoch_ns": t_ns,
+            })
+        if evs and self.on_trade_mutated is not None:
+            for e in evs:
+                if e.get("ship_id"):
+                    self.on_trade_mutated(str(e["ship_id"]), True)
+        return evs
+
+    def hangar_state_for_ship(
+        self,
+        ship_id: str,
+        *,
+        account_id: str,
+        station_id: str | None = None,
+        now_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Read-only Station Hangar Locker & Player Refinery status for `ship_id` (PU-34)."""
+        self._ensure_live_indexes()
+        sid = str(ship_id)
+        node = self.scheduler.nodes.get(sid)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship", "http_status": 404}
+        t_ns = self._current_epoch_ns(now_ns)
+        self.advance_refinery_jobs(t_ns)
+
+        docked = bool(node.fidelity == "DOCKED" and node.docked_station_id)
+        req_st = str(station_id or "").strip()
+        if req_st:
+            if req_st not in self.catalogue.stations or not self.catalogue.stations[req_st].public_visible:
+                return {"ok": False, "reason": "unknown_station", "http_status": 404}
+            st_id = req_st
+        elif docked and node.docked_station_id:
+            st_id = str(node.docked_station_id)
+        else:
+            # Default to nearest public station on primary_body_id (or first public station)
+            st_id = ""
+            best_d = math.inf
+            for cand_sid in sorted(self.catalogue.stations.keys()):
+                st_obj = self.catalogue.stations[cand_sid]
+                if not st_obj.public_visible or st_obj.parent_body_id != node.primary_body_id:
+                    continue
+                sv = self.catalogue.station_state_bci(cand_sid, t_ns)
+                d_m = norm(sub(sv.position_m, node.position_m))
+                if d_m < best_d:
+                    best_d = d_m
+                    st_id = cand_sid
+            if not st_id and self.catalogue.stations:
+                st_id = sorted(self.catalogue.stations.keys())[0]
+
+        owner_id = self._ship_owner_account(sid, fallback=str(account_id))
+        st_spec = self.catalogue.stations.get(st_id)
+        st_fac = station_faction_id(st_id, self.catalogue)
+        stand_info = self.get_account_standing(owner_id).get(st_fac, {"points": 0, "tier": "NEUTRAL", "discount_pct": 0})
+        disc_pct = int(stand_info.get("discount_pct", 0))
+
+        hangar_by_cid: dict[str, int] = {}
+        items: list[dict[str, Any]] = []
+        for (s_k, o_k, cid), qty in sorted(self.hangar_storage.items()):
+            if s_k == st_id and o_k == owner_id and int(qty) > 0:
+                sp = self.commodity_specs.get(cid)
+                if sp is None:
+                    continue
+                hangar_by_cid[cid] = int(qty)
+                items.append({
+                    "commodity_id": cid,
+                    "name": sp.name,
+                    "unit": sp.unit,
+                    "quantity_minor": int(qty),
+                    "units": round(int(qty) / float(MINOR_PER_UNIT), 3),
+                    "mass_kg": round(int(qty) * float(sp.kg_per_minor_unit), 2),
+                    "pumpable": cid in PUMPABLE_TANK_COMMODITIES,
+                })
+
+        hold_by_cid = self._ship_free_hold_minor_by_cid(sid)
+        ship_hold_items: list[dict[str, Any]] = []
+        for cid, qty in sorted(hold_by_cid.items()):
+            sp = self.commodity_specs.get(cid)
+            if sp is not None and qty > 0:
+                ship_hold_items.append({
+                    "commodity_id": cid,
+                    "name": sp.name,
+                    "unit": sp.unit,
+                    "quantity_minor": int(qty),
+                    "units": round(int(qty) / float(MINOR_PER_UNIT), 3),
+                    "mass_kg": round(int(qty) * float(sp.kg_per_minor_unit), 2),
+                })
+
+        used_kg = self._hangar_used_kg(st_id, owner_id)
+        wal_id = self.account_wallet_id(owner_id)
+        wal_minor = int(self.wallets[wal_id]["balance_minor"])
+
+        recipes_out: list[dict[str, Any]] = []
+        for rid, rspec in sorted(PLAYER_REFINERY_RECIPES.items()):
+            rd = rspec.to_dict(discount_pct=disc_pct)
+            has_inputs = True
+            missing: dict[str, float] = {}
+            for in_cid, in_u in rspec.inputs.items():
+                req_m = int(round(float(in_u) * MINOR_PER_UNIT))
+                avail_m = hangar_by_cid.get(in_cid, 0) + (hold_by_cid.get(in_cid, 0) if (docked and node.docked_station_id == st_id) else 0)
+                if avail_m < req_m:
+                    has_inputs = False
+                    missing[in_cid] = round((req_m - avail_m) / float(MINOR_PER_UNIT), 2)
+            rd["can_start"] = bool(docked and node.docked_station_id == st_id and has_inputs and wal_minor >= int(rd["fee_minor"]))
+            rd["missing_inputs"] = missing
+            recipes_out.append(rd)
+
+        jobs_matching = [
+            j for j in self.refinery_jobs.values()
+            if j.station_id == st_id and j.owner_account_id == owner_id
+        ]
+        jobs_matching.sort(key=lambda j: (0 if j.status == "IN_PROGRESS" else 1, -int(j.started_ns), j.job_id))
+        jobs_out = [j.to_dict(now_ns=t_ns) for j in jobs_matching[:10]]
+        active_job_count = sum(1 for j in jobs_matching if j.status == "IN_PROGRESS")
+
+        return {
+            "ok": True,
+            "ship_id": sid,
+            "owner_account_id": owner_id,
+            "station_id": st_id,
+            "station_name": st_spec.name if st_spec is not None else st_id,
+            "docked": docked and (node.docked_station_id == st_id),
+            "station_faction_id": st_fac,
+            "station_faction_name": DRYDOCK_FACTION_NAMES.get(st_fac, st_fac),
+            "discount_pct": disc_pct,
+            "wallet_cr": round(wal_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "used_kg": round(used_kg, 2),
+            "capacity_kg": round(HANGAR_CAPACITY_KG, 2),
+            "free_kg": round(max(0.0, HANGAR_CAPACITY_KG - used_kg), 2),
+            "ship_cargo_mass_kg": round(float(node.engineering.cargo_mass_kg), 2),
+            "ship_cargo_cap_kg": round(float(node.engineering.cargo_cap_kg), 2),
+            "items": items,
+            "ship_hold_items": ship_hold_items,
+            "recipes": recipes_out,
+            "jobs": jobs_out,
+            "active_job_count": active_job_count,
+            "revision": int(self.hangar_revision),
+        }
+
+    def hangar_transfer(
+        self,
+        *,
+        ship_id: str,
+        action: str,
+        commodity_id: str,
+        amount_kg: float | None = None,
+        principal_id: str,
+        epoch_ns: int,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Transfer cargo between docked ship hold/tanks and Personal Station Hangar with exact conservation (PU-34)."""
+        self._ensure_live_indexes()
+        sid = str(ship_id)
+        act = str(action or "").strip().lower()
+        cid = str(commodity_id or "").strip()
+        if act not in ("deposit", "withdraw", "pump"):
+            return {"ok": False, "reason": f"invalid_hangar_action:{act}", "http_status": 400}
+        if cid not in self.commodity_specs:
+            return {"ok": False, "reason": f"unknown_commodity:{cid}", "http_status": 400}
+
+        cid_k, dig, replay = self._check_idempotent_command(
+            str(principal_id),
+            command_id,
+            {"op": "hangar_transfer", "ship_id": sid, "action": act, "commodity_id": cid, "amount_kg": amount_kg},
+        )
+        if replay is not None:
+            return replay
+
+        node = self.scheduler.nodes.get(sid)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship", "http_status": 404}
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            return {"ok": False, "reason": "ship_destroyed", "http_status": 400}
+        if node.fidelity != "DOCKED" or not node.docked_station_id:
+            return {"ok": False, "reason": "must_be_docked", "http_status": 400}
+
+        st_id = str(node.docked_station_id)
+        owner_id = self._ship_owner_account(sid, fallback=str(principal_id))
+        spec = self.commodity_specs[cid]
+        kg_per = float(spec.kg_per_minor_unit)
+        hkey = (st_id, owner_id, cid)
+
+        if act == "deposit":
+            avail_m = self._ship_free_hold_minor_by_cid(sid).get(cid, 0)
+            if avail_m <= 0:
+                return {"ok": False, "reason": "no_free_hold_cargo", "commodity_id": cid, "http_status": 400}
+            free_locker_kg = max(0.0, HANGAR_CAPACITY_KG - self._hangar_used_kg(st_id, owner_id))
+            max_fit_m = int(math.floor((free_locker_kg + 1e-9) / kg_per))
+            if max_fit_m <= 0:
+                return {"ok": False, "reason": "hangar_full", "http_status": 400}
+            req_m = avail_m if amount_kg is None else max(0, int(math.floor((float(amount_kg) + 1e-9) / kg_per)))
+            take_m = min(avail_m, max_fit_m, req_m)
+            if take_m <= 0:
+                return {"ok": False, "reason": "non_positive_amount", "http_status": 400}
+            taken = self._consume_ship_free_hold_minor(sid, cid, take_m, int(epoch_ns))
+            self.hangar_storage[hkey] = int(self.hangar_storage.get(hkey, 0)) + taken
+            moved_kg = float(taken) * kg_per
+            mv_seq = self._next_seq()
+            self._record_commodity_move(
+                movement_id=f"mv_hdep_{mv_seq}_{uuid.uuid4().hex[:6]}",
+                commodity_id=cid,
+                source_entity_id=sid,
+                dest_entity_id=st_id,
+                quantity_minor=taken,
+                reason="HANGAR_DEPOSIT",
+                epoch_ns=int(epoch_ns),
+            )
+            rcpt_id = f"rcpt_hdep_{mv_seq}_{uuid.uuid4().hex[:6]}"
+            self.custody_receipts[rcpt_id] = {
+                "receipt_id": rcpt_id,
+                "kind": "HANGAR_DEPOSIT",
+                "ship_id": sid,
+                "station_id": st_id,
+                "owner_account_id": owner_id,
+                "commodity_id": cid,
+                "quantity_minor": taken,
+                "mass_kg": round(moved_kg, 2),
+                "epoch_ns": int(epoch_ns),
+            }
+            self.hangar_revision += 1
+            self._dirty_sql = True
+            if self.on_trade_mutated is not None:
+                self.on_trade_mutated(sid, True)
+            out = {
+                "ok": True,
+                "action": "deposit",
+                "ship_id": sid,
+                "station_id": st_id,
+                "commodity_id": cid,
+                "quantity_minor": taken,
+                "moved_kg": round(moved_kg, 2),
+                "hangar_used_kg": round(self._hangar_used_kg(st_id, owner_id), 2),
+                "ship_cargo_mass_kg": round(float(node.engineering.cargo_mass_kg), 2),
+                "receipt_id": rcpt_id,
+            }
+            self._store_command_result(str(principal_id), cid_k, dig, out)
+            return out
+
+        if act == "withdraw":
+            stored_m = int(self.hangar_storage.get(hkey, 0))
+            if stored_m <= 0:
+                return {"ok": False, "reason": "not_in_hangar", "commodity_id": cid, "http_status": 400}
+            cur_mass = self.recompute_ship_cargo_mass(sid)
+            free_hold_kg = max(0.0, float(node.engineering.cargo_cap_kg) - cur_mass)
+            max_fit_m = int(math.floor((free_hold_kg + 1e-9) / kg_per))
+            if max_fit_m <= 0:
+                return {"ok": False, "reason": "cargo_hold_full", "http_status": 400}
+            req_m = stored_m if amount_kg is None else max(0, int(math.floor((float(amount_kg) + 1e-9) / kg_per)))
+            take_m = min(stored_m, max_fit_m, req_m)
+            if take_m <= 0:
+                return {"ok": False, "reason": "non_positive_amount", "http_status": 400}
+            new_stored = stored_m - take_m
+            if new_stored > 0:
+                self.hangar_storage[hkey] = new_stored
+            else:
+                self.hangar_storage.pop(hkey, None)
+            target_lot: CargoLot | None = None
+            for lot in self._live_lots.values():
+                if (
+                    lot.status == "HOLD"
+                    and lot.custodian_entity_id == sid
+                    and lot.commodity_id == cid
+                    and lot.owner_account_id == owner_id
+                    and lot.contract_id is None
+                ):
+                    target_lot = lot
+                    break
+            if target_lot is not None:
+                target_lot.quantity_minor += take_m
+                target_lot.updated_ns = int(epoch_ns)
+                lot_id = target_lot.lot_id
+            else:
+                lot_id = f"lot_hwd_{self._next_seq()}_{uuid.uuid4().hex[:6]}"
+                new_lot = CargoLot(
+                    lot_id=lot_id,
+                    commodity_id=cid,
+                    quantity_minor=take_m,
+                    custodian_entity_id=sid,
+                    owner_account_id=owner_id,
+                    contract_id=None,
+                    status="HOLD",
+                    wreck_id=None,
+                    created_ns=int(epoch_ns),
+                    updated_ns=int(epoch_ns),
+                )
+                self.cargo_lots[lot_id] = new_lot
+                self._live_lots[lot_id] = new_lot
+            moved_kg = float(take_m) * kg_per
+            new_mass = self.recompute_ship_cargo_mass(sid)
+            mv_seq = self._next_seq()
+            self._record_commodity_move(
+                movement_id=f"mv_hwd_{mv_seq}_{uuid.uuid4().hex[:6]}",
+                commodity_id=cid,
+                source_entity_id=st_id,
+                dest_entity_id=sid,
+                quantity_minor=take_m,
+                reason="HANGAR_WITHDRAW",
+                epoch_ns=int(epoch_ns),
+            )
+            rcpt_id = f"rcpt_hwd_{mv_seq}_{uuid.uuid4().hex[:6]}"
+            self.custody_receipts[rcpt_id] = {
+                "receipt_id": rcpt_id,
+                "kind": "HANGAR_WITHDRAW",
+                "ship_id": sid,
+                "station_id": st_id,
+                "owner_account_id": owner_id,
+                "commodity_id": cid,
+                "quantity_minor": take_m,
+                "mass_kg": round(moved_kg, 2),
+                "lot_id": lot_id,
+                "epoch_ns": int(epoch_ns),
+            }
+            self.hangar_revision += 1
+            self._dirty_sql = True
+            if self.on_trade_mutated is not None:
+                self.on_trade_mutated(sid, True)
+            out = {
+                "ok": True,
+                "action": "withdraw",
+                "ship_id": sid,
+                "station_id": st_id,
+                "commodity_id": cid,
+                "quantity_minor": take_m,
+                "moved_kg": round(moved_kg, 2),
+                "lot_id": lot_id,
+                "hangar_used_kg": round(self._hangar_used_kg(st_id, owner_id), 2),
+                "ship_cargo_mass_kg": round(new_mass, 2),
+                "receipt_id": rcpt_id,
+            }
+            self._store_command_result(str(principal_id), cid_k, dig, out)
+            return out
+
+        # act == "pump": pump self-refined propellant/O2 from personal hangar directly into docked ship tanks (0 Cr!)
+        if cid not in PUMPABLE_TANK_COMMODITIES:
+            return {"ok": False, "reason": "commodity_not_pumpable", "commodity_id": cid, "http_status": 400}
+        stored_m = int(self.hangar_storage.get(hkey, 0))
+        if stored_m <= 0:
+            return {"ok": False, "reason": "not_in_hangar", "commodity_id": cid, "http_status": 400}
+        if cid == "main_fuel_kg":
+            cur_val, cap_val = float(node.engineering.main_fuel_kg), float(node.engineering.main_fuel_cap_kg)
+        elif cid == "rcs_fuel_kg":
+            cur_val, cap_val = float(node.engineering.rcs_fuel_kg), float(node.engineering.rcs_fuel_cap_kg)
+        else:
+            cur_val, cap_val = float(node.engineering.o2_kg), float(node.engineering.o2_cap_kg)
+        headroom_kg = max(0.0, cap_val - cur_val)
+        if headroom_kg <= 1e-3:
+            return {"ok": False, "reason": "tank_full", "commodity_id": cid, "http_status": 400}
+        max_tank_m = int(math.floor((headroom_kg + 1e-9) / kg_per))
+        req_m = stored_m if amount_kg is None else max(0, int(math.floor((float(amount_kg) + 1e-9) / kg_per)))
+        take_m = min(stored_m, max_tank_m, req_m)
+        if take_m <= 0:
+            return {"ok": False, "reason": "non_positive_amount", "http_status": 400}
+        new_stored = stored_m - take_m
+        if new_stored > 0:
+            self.hangar_storage[hkey] = new_stored
+        else:
+            self.hangar_storage.pop(hkey, None)
+        moved_kg = float(take_m) * kg_per
+        if cid == "main_fuel_kg":
+            node.engineering.main_fuel_kg = min(cap_val, cur_val + moved_kg)
+        elif cid == "rcs_fuel_kg":
+            node.engineering.rcs_fuel_kg = min(cap_val, cur_val + moved_kg)
+        else:
+            node.engineering.o2_kg = min(cap_val, cur_val + moved_kg)
+            node.engineering.life_support_depleted = False
+        self.service_consumed_minor[cid] = int(self.service_consumed_minor.get(cid, 0)) + take_m
+        mv_seq = self._next_seq()
+        self._record_commodity_move(
+            movement_id=f"mv_hpump_{mv_seq}_{uuid.uuid4().hex[:6]}",
+            commodity_id=cid,
+            source_entity_id=st_id,
+            dest_entity_id=sid,
+            quantity_minor=take_m,
+            reason="HANGAR_TANK_PUMP",
+            epoch_ns=int(epoch_ns),
+        )
+        rcpt_id = f"rcpt_hpump_{mv_seq}_{uuid.uuid4().hex[:6]}"
+        self.custody_receipts[rcpt_id] = {
+            "receipt_id": rcpt_id,
+            "kind": "HANGAR_TANK_PUMP",
+            "ship_id": sid,
+            "station_id": st_id,
+            "owner_account_id": owner_id,
+            "commodity_id": cid,
+            "quantity_minor": take_m,
+            "mass_kg": round(moved_kg, 2),
+            "epoch_ns": int(epoch_ns),
+        }
+        self.hangar_revision += 1
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(sid, True)
+        out = {
+            "ok": True,
+            "action": "pump",
+            "ship_id": sid,
+            "station_id": st_id,
+            "commodity_id": cid,
+            "quantity_minor": take_m,
+            "moved_kg": round(moved_kg, 2),
+            "hangar_used_kg": round(self._hangar_used_kg(st_id, owner_id), 2),
+            "main_fuel_kg": round(float(node.engineering.main_fuel_kg), 2),
+            "rcs_fuel_kg": round(float(node.engineering.rcs_fuel_kg), 2),
+            "o2_kg": round(float(node.engineering.o2_kg), 2),
+            "receipt_id": rcpt_id,
+        }
+        self._store_command_result(str(principal_id), cid_k, dig, out)
+        return out
+
+    def start_refinery_job(
+        self,
+        *,
+        ship_id: str,
+        recipe_id: str,
+        batches: int = 1,
+        principal_id: str,
+        epoch_ns: int,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit a conserved player refinery work order at a docked station (PU-34, ADR-122)."""
+        self._ensure_live_indexes()
+        sid = str(ship_id)
+        rid = str(recipe_id or "").strip().lower()
+        if rid not in PLAYER_REFINERY_RECIPES:
+            return {"ok": False, "reason": f"unknown_recipe:{rid}", "http_status": 400}
+        try:
+            n_batches = int(batches)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_batches", "http_status": 400}
+        if n_batches < 1 or n_batches > MAX_REFINERY_BATCHES:
+            return {"ok": False, "reason": "invalid_batches", "max_batches": MAX_REFINERY_BATCHES, "http_status": 400}
+
+        cid_k, dig, replay = self._check_idempotent_command(
+            str(principal_id),
+            command_id,
+            {"op": "refinery_start", "ship_id": sid, "recipe_id": rid, "batches": n_batches},
+        )
+        if replay is not None:
+            return replay
+
+        node = self.scheduler.nodes.get(sid)
+        if node is None:
+            return {"ok": False, "reason": "unknown_ship", "http_status": 404}
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            return {"ok": False, "reason": "ship_destroyed", "http_status": 400}
+        if node.fidelity != "DOCKED" or not node.docked_station_id:
+            return {"ok": False, "reason": "must_be_docked", "http_status": 400}
+
+        st_id = str(node.docked_station_id)
+        owner_id = self._ship_owner_account(sid, fallback=str(principal_id))
+        rspec = PLAYER_REFINERY_RECIPES[rid]
+        st_fac = station_faction_id(st_id, self.catalogue)
+        stand_info = self.get_account_standing(owner_id).get(st_fac, {"discount_pct": 0})
+        disc_pct = int(stand_info.get("discount_pct", 0))
+        fee_minor = int(round(rspec.base_fee_minor * n_batches * (100 - disc_pct) / 100.0))
+
+        # Verify feedstocks across Personal Hangar + free docked ship HOLD
+        hold_by_cid = self._ship_free_hold_minor_by_cid(sid)
+        inputs_minor: dict[str, int] = {}
+        from_hangar_plan: dict[str, int] = {}
+        from_ship_plan: dict[str, int] = {}
+        missing: dict[str, float] = {}
+        for in_cid, in_u in sorted(rspec.inputs.items()):
+            req_m = int(round(float(in_u) * n_batches * MINOR_PER_UNIT))
+            inputs_minor[in_cid] = req_m
+            h_avail = int(self.hangar_storage.get((st_id, owner_id, in_cid), 0))
+            s_avail = int(hold_by_cid.get(in_cid, 0))
+            if h_avail + s_avail < req_m:
+                missing[in_cid] = round((req_m - (h_avail + s_avail)) / float(MINOR_PER_UNIT), 2)
+            else:
+                take_h = min(h_avail, req_m)
+                from_hangar_plan[in_cid] = take_h
+                from_ship_plan[in_cid] = req_m - take_h
+        if missing:
+            return {"ok": False, "reason": "insufficient_feedstock", "missing": missing, "http_status": 400}
+
+        outputs_minor: dict[str, int] = {
+            out_cid: int(round(float(out_u) * n_batches * MINOR_PER_UNIT))
+            for out_cid, out_u in sorted(rspec.outputs.items())
+        }
+        out_mass_kg = sum(
+            float(qty) * float(self.commodity_specs[c].kg_per_minor_unit)
+            for c, qty in outputs_minor.items()
+        )
+        hangar_in_mass_kg = sum(
+            float(qty) * float(self.commodity_specs[c].kg_per_minor_unit)
+            for c, qty in from_hangar_plan.items()
+        )
+        projected_hangar_kg = self._hangar_used_kg(st_id, owner_id) - hangar_in_mass_kg + out_mass_kg
+        if projected_hangar_kg > HANGAR_CAPACITY_KG + 1e-6:
+            return {
+                "ok": False,
+                "reason": "hangar_full",
+                "projected_kg": round(projected_hangar_kg, 2),
+                "capacity_kg": HANGAR_CAPACITY_KG,
+                "http_status": 400,
+            }
+
+        buyer_wid = self.account_wallet_id(owner_id)
+        st_wid = f"wallet_station_{st_id}"
+        self.ensure_wallet(st_wid, owner_entity_id=st_id, initial_minor=50_000_000)
+        if int(self.wallets[buyer_wid]["balance_minor"]) < fee_minor:
+            return {
+                "ok": False,
+                "reason": "insufficient_funds",
+                "required_cr": round(fee_minor / 100.0, 2),
+                "available_cr": round(int(self.wallets[buyer_wid]["balance_minor"]) / 100.0, 2),
+                "http_status": 400,
+            }
+
+        # Atomically settle zero-sum fee and lock feedstocks into IN_PROGRESS RefineryJob
+        job_id = f"ref_{self._next_seq()}_{uuid.uuid4().hex[:6]}"
+        if fee_minor > 0:
+            self._transfer_money(
+                settlement_ref=f"ref_fee_{job_id}",
+                debit_wallet_id=buyer_wid,
+                credit_wallet_id=st_wid,
+                amount_minor=fee_minor,
+                reason=f"REFINERY_PROCESSING_FEE:{rid}",
+                epoch_ns=int(epoch_ns),
+            )
+        for in_cid, take_h in from_hangar_plan.items():
+            if take_h > 0:
+                hkey = (st_id, owner_id, in_cid)
+                rem_h = int(self.hangar_storage.get(hkey, 0)) - take_h
+                if rem_h > 0:
+                    self.hangar_storage[hkey] = rem_h
+                else:
+                    self.hangar_storage.pop(hkey, None)
+        for in_cid, take_s in from_ship_plan.items():
+            if take_s > 0:
+                self._consume_ship_free_hold_minor(sid, in_cid, take_s, int(epoch_ns))
+
+        dur_ns = int(round(float(rspec.duration_s) * n_batches * NS_PER_SECOND))
+        job = RefineryJob(
+            job_id=job_id,
+            station_id=st_id,
+            owner_account_id=owner_id,
+            submitted_by=str(principal_id),
+            ship_id=sid,
+            recipe_id=rid,
+            batches=n_batches,
+            inputs_minor=inputs_minor,
+            outputs_minor=outputs_minor,
+            fee_minor=fee_minor,
+            started_ns=int(epoch_ns),
+            complete_ns=int(epoch_ns) + dur_ns,
+            status="IN_PROGRESS",
+            command_id=command_id,
+        )
+        self.refinery_jobs[job_id] = job
+        self._live_refinery_jobs[job_id] = job
+        self.hangar_revision += 1
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(sid, True)
+        out = {
+            "ok": True,
+            "job": job.to_dict(now_ns=int(epoch_ns)),
+            "fee_cr": round(fee_minor / 100.0, 2),
+            "discount_pct": disc_pct,
+            "wallet_cr": round(int(self.wallets[buyer_wid]["balance_minor"]) / 100.0, 2),
+            "ship_cargo_mass_kg": round(float(node.engineering.cargo_mass_kg), 2),
+        }
+        self._store_command_result(str(principal_id), cid_k, dig, out)
+        return out
+
+    def cancel_refinery_job(
+        self,
+        *,
+        ship_id: str,
+        job_id: str,
+        principal_id: str,
+        epoch_ns: int,
+    ) -> dict[str, Any]:
+        """Cancel an IN_PROGRESS refinery work order and return 100% of inputs to the station hangar (PU-34)."""
+        self._ensure_live_indexes()
+        jid = str(job_id or "").strip()
+        job = self.refinery_jobs.get(jid)
+        if job is None:
+            return {"ok": False, "reason": "unknown_refinery_job", "http_status": 404}
+        owner_id = self._ship_owner_account(str(ship_id), fallback=str(principal_id))
+        if job.owner_account_id != owner_id:
+            return {"ok": False, "reason": "forbidden_job_owner", "http_status": 403}
+        if job.status != "IN_PROGRESS":
+            return {"ok": False, "reason": "job_not_in_progress", "status": job.status, "http_status": 409}
+        for cid, qty in sorted(job.inputs_minor.items()):
+            hkey = (job.station_id, job.owner_account_id, cid)
+            self.hangar_storage[hkey] = int(self.hangar_storage.get(hkey, 0)) + int(qty)
+        job.status = "CANCELLED"
+        self._live_refinery_jobs.pop(jid, None)
+        self.hangar_revision += 1
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(str(ship_id), True)
+        return {
+            "ok": True,
+            "job_id": jid,
+            "status": "CANCELLED",
+            "returned_inputs_minor": dict(job.inputs_minor),
+            "hangar_used_kg": round(self._hangar_used_kg(job.station_id, job.owner_account_id), 2),
+        }
 
     # --- Backward-Compatible StationServiceLedger API (PU-07/PU-08) ---
     def station_services(self, station_id: str) -> dict[str, Any]:
@@ -5249,10 +5996,21 @@ class PhysicalTradeEngine:
                 l.quantity_minor for l in self.cargo_lots.values()
                 if l.commodity_id == cid and l.status in ("HOLD", "RESERVED", "TRANSIT")
             )
-            diff = (inv_now + ship_now) - expected_m
+            hangar_now = sum(
+                int(qty) for (_sid, _aid, c), qty in self.hangar_storage.items() if c == cid
+            )
+            refining_now = sum(
+                int(qty)
+                for job in self.refinery_jobs.values()
+                if job.status == "IN_PROGRESS"
+                for c, qty in job.inputs_minor.items()
+                if c == cid
+            )
+            diff = (inv_now + ship_now + hangar_now + refining_now) - expected_m
             if diff != 0:
                 comm_deltas[cid] = diff
-        comm_ok = (len(comm_deltas) == 0) and (self.phantom_replenishments == 0)
+        neg_hangar = [k for k, v in self.hangar_storage.items() if int(v) < 0]
+        comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (self.phantom_replenishments == 0)
         return {
             "ok": (not neg_inv and not neg_wallets and locked_escrow == escrow_bal and seed_bal_ok and comm_ok),
             "total_wallet_minor": total_wallet_minor,
@@ -5490,6 +6248,15 @@ class PhysicalTradeEngine:
                 for aid, fmap in sorted(self.faction_standing.items())
             },
             "drydock_revision": int(self.drydock_revision),
+            "hangar_revision": int(self.hangar_revision),
+            "hangar_storage": [
+                {"station_id": s_id, "owner_account_id": o_id, "commodity_id": cid, "quantity_minor": int(qty)}
+                for (s_id, o_id, cid), qty in sorted(self.hangar_storage.items())
+                if int(qty) > 0
+            ],
+            "refinery_jobs": [
+                j.to_dict() for _, j in sorted(self.refinery_jobs.items())
+            ],
             "recent_arrivals": {
                 f"{sid}::{cid}": [[int(ep), int(q)] for ep, q in hist[-16:]]
                 for (sid, cid), hist in sorted(self.recent_arrivals.items())
@@ -5625,6 +6392,16 @@ class PhysicalTradeEngine:
                 if isinstance(fmap, dict):
                     self.faction_standing[str(aid)] = {fid: max(0, int(fmap.get(fid, 0))) for fid in DRYDOCK_FACTIONS}
         self.drydock_revision = max(1, int(saved.get("drydock_revision", 1)))
+        self.hangar_revision = max(1, int(saved.get("hangar_revision", 1)))
+        self.hangar_storage = {}
+        for hitem in saved.get("hangar_storage", ()):
+            if isinstance(hitem, dict) and int(hitem.get("quantity_minor", 0)) > 0:
+                self.hangar_storage[(str(hitem["station_id"]), str(hitem["owner_account_id"]), str(hitem["commodity_id"]))] = int(hitem["quantity_minor"])
+        self.refinery_jobs = {
+            str(rj["job_id"]): RefineryJob.from_dict(rj)
+            for rj in saved.get("refinery_jobs", ())
+            if isinstance(rj, dict) and rj.get("job_id")
+        }
         self.recent_arrivals = {}
         for k, arr_list in (saved.get("recent_arrivals") or {}).items():
             if "::" in str(k) and isinstance(arr_list, list):

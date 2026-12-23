@@ -574,6 +574,12 @@ func _ready() -> void:
 			op.loadout_refit_requested.connect(func(lid: String) -> void: _pu_client.refit_loadout(lid))
 		if op.has_signal("purchase_ship_requested"):
 			op.purchase_ship_requested.connect(func(hid: String, drv: String) -> void: _pu_client.purchase_ship(hid, drv))
+		if op.has_signal("hangar_transfer_requested"):
+			op.hangar_transfer_requested.connect(func(act: String, cid: String, amt: float) -> void: _pu_client.hangar_transfer(act, cid, amt))
+		if op.has_signal("refinery_start_requested"):
+			op.refinery_start_requested.connect(func(rid: String, b_cnt: int) -> void: _pu_client.start_refinery_job(rid, b_cnt))
+		if op.has_signal("refinery_cancel_requested"):
+			op.refinery_cancel_requested.connect(func(jid: String) -> void: _pu_client.cancel_refinery_job(jid))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())

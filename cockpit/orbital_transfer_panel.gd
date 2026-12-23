@@ -35,6 +35,9 @@ signal advance_milestone_requested(milestone: String)
 signal drive_refit_requested(drive_profile: String)
 signal loadout_refit_requested(loadout_id: String)
 signal purchase_ship_requested(hull_id: String, drive_profile: String)
+signal hangar_transfer_requested(action: String, commodity_id: String, amount_kg: float)
+signal refinery_start_requested(recipe_id: String, batches: int)
+signal refinery_cancel_requested(job_id: String)
 signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
@@ -126,6 +129,17 @@ var _buy_ship_btn: Button
 var _drydock_loadout_ids: Array[String] = []
 var _drydock_hull_ids: Array[String] = []
 var _drydock_sig := ""
+var _hangar_lbl: Label
+var _hangar_comm_opt: OptionButton
+var _hangar_deposit_btn: Button
+var _hangar_withdraw_btn: Button
+var _hangar_pump_btn: Button
+var _refinery_recipe_opt: OptionButton
+var _refinery_start_btn: Button
+var _refinery_cancel_btn: Button
+var _refinery_recipe_ids: Array[String] = []
+var _active_refinery_job_id := ""
+var _hangar_sig := ""
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -1706,6 +1720,95 @@ func _ready() -> void:
 	)
 	buy_row.add_child(_buy_ship_btn)
 
+	_hangar_lbl = Label.new()
+	_hangar_lbl.name = "HangarRefineryLabel"
+	_hangar_lbl.text = "STATION HANGAR & REFINERY · Locker: 0/5000 kg · Refinery: Idle"
+	_hangar_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hangar_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_hangar_lbl)
+
+	var hangar_row := HBoxContainer.new()
+	hangar_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(hangar_row)
+
+	_hangar_comm_opt = OptionButton.new()
+	_hangar_comm_opt.name = "HangarCommoditySelect"
+	_hangar_comm_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hangar_comm_opt.clip_text = true
+	for h_cid in ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]:
+		_hangar_comm_opt.add_item(_humanize_token(h_cid))
+	hangar_row.add_child(_hangar_comm_opt)
+
+	_hangar_deposit_btn = Button.new()
+	_hangar_deposit_btn.name = "HangarDepositBtn"
+	_hangar_deposit_btn.text = "STASH 100kg"
+	_hangar_deposit_btn.disabled = true
+	_hangar_deposit_btn.pressed.connect(func() -> void:
+		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
+		var hi := _hangar_comm_opt.selected
+		if hi >= 0 and hi < hcids.size():
+			hangar_transfer_requested.emit("deposit", hcids[hi], 100.0)
+	)
+	hangar_row.add_child(_hangar_deposit_btn)
+
+	_hangar_withdraw_btn = Button.new()
+	_hangar_withdraw_btn.name = "HangarWithdrawBtn"
+	_hangar_withdraw_btn.text = "PULL 100kg"
+	_hangar_withdraw_btn.disabled = true
+	_hangar_withdraw_btn.pressed.connect(func() -> void:
+		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
+		var hi := _hangar_comm_opt.selected
+		if hi >= 0 and hi < hcids.size():
+			hangar_transfer_requested.emit("withdraw", hcids[hi], 100.0)
+	)
+	hangar_row.add_child(_hangar_withdraw_btn)
+
+	_hangar_pump_btn = Button.new()
+	_hangar_pump_btn.name = "HangarPumpBtn"
+	_hangar_pump_btn.text = "PUMP TANK"
+	_hangar_pump_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_hangar_pump_btn.disabled = true
+	_hangar_pump_btn.pressed.connect(func() -> void:
+		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
+		var hi := _hangar_comm_opt.selected
+		if hi >= 0 and hi < hcids.size():
+			hangar_transfer_requested.emit("pump", hcids[hi], 100.0)
+	)
+	hangar_row.add_child(_hangar_pump_btn)
+
+	var ref_row := HBoxContainer.new()
+	ref_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(ref_row)
+
+	_refinery_recipe_opt = OptionButton.new()
+	_refinery_recipe_opt.name = "RefineryRecipeSelect"
+	_refinery_recipe_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_refinery_recipe_opt.clip_text = true
+	ref_row.add_child(_refinery_recipe_opt)
+
+	_refinery_start_btn = Button.new()
+	_refinery_start_btn.name = "RefineryStartBtn"
+	_refinery_start_btn.text = "REFINE x1"
+	_refinery_start_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_refinery_start_btn.disabled = true
+	_refinery_start_btn.pressed.connect(func() -> void:
+		var ri := _refinery_recipe_opt.selected
+		if ri >= 0 and ri < _refinery_recipe_ids.size():
+			refinery_start_requested.emit(_refinery_recipe_ids[ri], 1)
+	)
+	ref_row.add_child(_refinery_start_btn)
+
+	_refinery_cancel_btn = Button.new()
+	_refinery_cancel_btn.name = "RefineryCancelBtn"
+	_refinery_cancel_btn.text = "CANCEL JOB"
+	_refinery_cancel_btn.add_theme_color_override("font_color", Color("ff8066"))
+	_refinery_cancel_btn.disabled = true
+	_refinery_cancel_btn.pressed.connect(func() -> void:
+		if not _active_refinery_job_id.is_empty():
+			refinery_cancel_requested.emit(_active_refinery_job_id)
+	)
+	ref_row.add_child(_refinery_cancel_btn)
+
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2883,6 +2986,61 @@ func _refresh_trade_controls() -> void:
 				elif not _drydock_hull_ids.is_empty():
 					_buy_hull_opt.select(0)
 
+	var hg_v: Variant = _state.get("hangar", {})
+	if hg_v is Dictionary and bool((hg_v as Dictionary).get("ok", false)):
+		var hg: Dictionary = hg_v
+		var hg_items: Array = Array(hg.get("items", []))
+		var hg_jobs: Array = Array(hg.get("jobs", []))
+		var hg_recs: Array = Array(hg.get("recipes", []))
+		var item_parts: PackedStringArray = PackedStringArray()
+		for it_v in hg_items:
+			if it_v is Dictionary:
+				var itd: Dictionary = it_v
+				item_parts.append("%s %.0fkg" % [_humanize_token(str(itd.get("commodity_id", ""))), float(itd.get("mass_kg", 0.0))])
+		_active_refinery_job_id = ""
+		var active_txt := "Idle"
+		for j_v in hg_jobs:
+			if j_v is Dictionary and str((j_v as Dictionary).get("status", "")) == "IN_PROGRESS":
+				var jd: Dictionary = j_v
+				_active_refinery_job_id = str(jd.get("job_id", ""))
+				active_txt = "%s x%d (%.0f%% · %.0fs)" % [
+					str(jd.get("title", jd.get("recipe_id", ""))),
+					int(jd.get("batches", 1)),
+					float(jd.get("progress", 0.0)) * 100.0,
+					float(jd.get("remaining_s", 0.0)),
+				]
+				break
+		if _hangar_lbl != null:
+			var stock_txt := ", ".join(item_parts) if not item_parts.is_empty() else "Empty"
+			_hangar_lbl.text = "HANGAR (%s) · %.0f/%.0f kg [%s] · REFINERY: %s" % [
+				str(hg.get("station_name", hg.get("station_id", ""))),
+				float(hg.get("used_kg", 0.0)),
+				float(hg.get("capacity_kg", 5000.0)),
+				stock_txt,
+				active_txt,
+			]
+		var h_sig := "%d|%d" % [int(hg.get("revision", 0)), hg_recs.size()]
+		for rv in hg_recs:
+			if rv is Dictionary:
+				h_sig += "|%s:%s" % [str((rv as Dictionary).get("recipe_id", "")), str((rv as Dictionary).get("can_start", false))]
+		if h_sig != _hangar_sig and _refinery_recipe_opt != null:
+			_hangar_sig = h_sig
+			var prev_r := _refinery_recipe_ids[_refinery_recipe_opt.selected] if (_refinery_recipe_opt.selected >= 0 and _refinery_recipe_opt.selected < _refinery_recipe_ids.size()) else ""
+			_refinery_recipe_opt.clear()
+			_refinery_recipe_ids.clear()
+			for rv in hg_recs:
+				if rv is Dictionary:
+					var rd: Dictionary = rv
+					var rid_s := str(rd.get("recipe_id", ""))
+					_refinery_recipe_ids.push_back(rid_s)
+					var rtag := " [READY]" if bool(rd.get("can_start", false)) else ""
+					_refinery_recipe_opt.add_item("%s · %.0f Cr%s" % [str(rd.get("title", rid_s)), float(rd.get("fee_cr", 0.0)), rtag])
+			var keep_r := _refinery_recipe_ids.find(prev_r)
+			if keep_r >= 0:
+				_refinery_recipe_opt.select(keep_r)
+			elif not _refinery_recipe_ids.is_empty():
+				_refinery_recipe_opt.select(0)
+
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
 	var xfer_txt := ""
@@ -3424,6 +3582,16 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_refit_loadout_btn.disabled = dock_st.is_empty() or _drydock_loadout_ids.is_empty()
 	if _buy_ship_btn != null:
 		_buy_ship_btn.disabled = dock_st.is_empty() or _drydock_hull_ids.is_empty()
+	if _hangar_deposit_btn != null:
+		_hangar_deposit_btn.disabled = dock_st.is_empty()
+	if _hangar_withdraw_btn != null:
+		_hangar_withdraw_btn.disabled = dock_st.is_empty()
+	if _hangar_pump_btn != null:
+		_hangar_pump_btn.disabled = dock_st.is_empty()
+	if _refinery_start_btn != null:
+		_refinery_start_btn.disabled = dock_st.is_empty() or _refinery_recipe_ids.is_empty()
+	if _refinery_cancel_btn != null:
+		_refinery_cancel_btn.disabled = _active_refinery_job_id.is_empty()
 	if _drive_refit_opt != null:
 		var orb_d: Dictionary = _state.get("orbital_state", {}) if _state.get("orbital_state") is Dictionary else {}
 		var cur_drv := str(orb_d.get("profile_id", _state.get("drive_profile", "")))
