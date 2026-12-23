@@ -580,6 +580,10 @@ func _ready() -> void:
 			op.refinery_start_requested.connect(func(rid: String, b_cnt: int) -> void: _pu_client.start_refinery_job(rid, b_cnt))
 		if op.has_signal("refinery_cancel_requested"):
 			op.refinery_cancel_requested.connect(func(jid: String) -> void: _pu_client.cancel_refinery_job(jid))
+		if op.has_signal("charter_action_requested"):
+			op.charter_action_requested.connect(func(p: Dictionary) -> void: _pu_client.manage_charter(p))
+		if op.has_signal("wallet_transfer_requested"):
+			op.wallet_transfer_requested.connect(func(dst: String, cr: float, memo: String) -> void: _pu_client.transfer_credits(dst, cr, memo))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())

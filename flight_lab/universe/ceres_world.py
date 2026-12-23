@@ -40,6 +40,7 @@ from .ephemeris import (
     resolve_catalogue_from_config,
 )
 from .local_assist import MAX_DOCK_ALIGN_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
+from .charter import FleetCharterDirector, build_career_logbook
 from .mining import BeltMiningEngine
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -66,6 +67,7 @@ COMMS_CONFIG_KEY = "_pu_comms_state"
 LOGISTICS_CONFIG_KEY = "_pu_npc_logistics"
 COMBAT_CONFIG_KEY = "_pu_combat_state"
 MINING_CONFIG_KEY = "_pu_mining_state"
+CHARTER_CONFIG_KEY = "_pu_fleet_charters"
 CATALOGUE_PARAMS_KEY = "_pu_catalogue_params"
 
 def _resolve_starter_station_and_berth(
@@ -319,6 +321,7 @@ class CeresPersistentWorld:
         logistics: NpcLogisticsDirector | None = None,
         combat: PersistentCombatEngine | None = None,
         mining: BeltMiningEngine | None = None,
+        charters: FleetCharterDirector | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -347,6 +350,14 @@ class CeresPersistentWorld:
             scheduler,
             universe_id=runtime.universe_id,
             on_mining_mutated=self._on_mining_mutated,
+        )
+        self.charters = charters or FleetCharterDirector(
+            catalogue,
+            scheduler,
+            autonomy,
+            self.trade,
+            runtime,
+            on_charter_mutated=self._on_charter_mutated,
         )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -401,6 +412,10 @@ class CeresPersistentWorld:
         self.runtime._hangar_transfer_fn = self.transfer_ship_hangar
         self.runtime._refinery_start_fn = self.start_ship_refinery
         self.runtime._refinery_cancel_fn = self.cancel_ship_refinery
+        self.runtime._career_get_fn = self.get_account_career
+        self.runtime._wallet_transfer_fn = self.transfer_credits
+        self.runtime._charter_get_fn = self.get_ship_charter
+        self.runtime._charter_action_fn = self.manage_ship_charter
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -431,6 +446,12 @@ class CeresPersistentWorld:
         self.mining.catalogue = self.catalogue
         self.mining.scheduler = self.scheduler
         self.mining.on_mining_mutated = self._on_mining_mutated
+        self.charters.catalogue = self.catalogue
+        self.charters.scheduler = self.scheduler
+        self.charters.autonomy = self.autonomy
+        self.charters.trade = self.trade
+        self.charters.runtime = self.runtime
+        self.charters.on_charter_mutated = self._on_charter_mutated
 
     def _in_tx_save_trade(self, conn: Any, uid: str, rt: UniverseRuntime) -> None:
         if rt is self.runtime:
@@ -462,12 +483,17 @@ class CeresPersistentWorld:
         rt.config[LOGISTICS_CONFIG_KEY] = self.logistics.export_state()
         rt.config[COMBAT_CONFIG_KEY] = self.combat.export_state()
         rt.config[MINING_CONFIG_KEY] = self.mining.export_state()
+        rt.config[CHARTER_CONFIG_KEY] = self.charters.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
+        if hasattr(self, "charters"):
+            self.charters.pause_ship_charter(ship_id, reason="grant_revoked", now_ns=int(self.runtime.clock.sim_time_ns))
 
     def _on_urgent_cut(self, ship_id: str, principal_id: str, reason: str) -> None:
         self.autonomy.hard_cut(ship_id, principal_id, reason=reason)
+        if hasattr(self, "charters"):
+            self.charters.pause_ship_charter(ship_id, reason=f"hard_cut:{reason}", now_ns=int(self.runtime.clock.sim_time_ns))
 
     def _on_seat_released(self, ship_id: str, _seat: str, _principal_id: str) -> None:
         self.autonomy.enforce_offline_permissions(ship_id)
@@ -802,6 +828,8 @@ class CeresPersistentWorld:
 
     def _on_seat_claimed(self, ship_id: str, seat: str, principal_id: str) -> None:
         self.combat.on_human_seat_claimed(ship_id, seat)
+        if str(seat).lower() == "helm" and hasattr(self, "charters"):
+            self.charters.pause_ship_charter(ship_id, reason="human_helm_control", now_ns=int(self.runtime.clock.sim_time_ns))
 
     def _on_command_action(
         self,
@@ -1332,6 +1360,98 @@ class CeresPersistentWorld:
                 self.persist(clean_shutdown=False, create_checkpoint=False)
         return res
 
+    def get_account_career(self, account_id: str) -> dict[str, Any]:
+        """Strictly owner-scoped Career Logbook, net worth & receipt audit (PU-35, ADR-123)."""
+        return build_career_logbook(
+            account_id=str(account_id),
+            trade=self.trade,
+            runtime=self.runtime,
+            scheduler=self.scheduler,
+            auth=self.auth,
+            charters=self.charters,
+        )
+
+    def transfer_credits(
+        self,
+        *,
+        from_account_id: str,
+        to_account_id: str,
+        amount_cr: float,
+        memo: str = "",
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Zero-sum player-to-player / crew credit transfer persisted to SQLite (PU-35)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.trade.transfer_account_credits(
+            from_account_id=str(from_account_id),
+            to_account_id=str(to_account_id),
+            amount_cr=amount_cr,
+            memo=memo,
+            epoch_ns=now_ns,
+            command_id=command_id,
+            auth=self.auth,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_crew_payment",
+                priority=22,
+                entity_id=None,
+                principal_id=str(from_account_id),
+                payload={
+                    "to_account_id": res.get("to_account_id"),
+                    "amount_cr": res.get("amount_cr"),
+                    "receipt_id": res.get("receipt_id"),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def get_ship_charter(self, ship_id: str) -> dict[str, Any]:
+        """Pure read-only Fleet Charter status for `ship_id` (PU-35)."""
+        return self.charters.get_charter_for_ship(str(ship_id))
+
+    def manage_ship_charter(
+        self,
+        ship_id: str,
+        *,
+        payload: dict[str, Any],
+        principal_id: str,
+    ) -> dict[str, Any]:
+        """Start, pause, resume, or cancel an autonomous Fleet Charter (PU-35, ADR-123)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        act = str(payload.get("action") or "start").strip().lower()
+        if act == "start":
+            raw_amt = payload.get("amount_kg")
+            amt_kg = float(raw_amt) if raw_amt is not None else None
+            res = self.charters.start_charter(
+                str(ship_id),
+                mode=str(payload.get("mode") or "HANGAR_SHUTTLE"),
+                source_station_id=str(payload.get("source_station_id") or "").strip() or None,
+                dest_station_id=str(payload.get("dest_station_id") or "").strip(),
+                commodity_id=str(payload.get("commodity_id") or "").strip(),
+                amount_kg=amt_kg,
+                max_runs=int(payload.get("max_runs", 5)),
+                principal_id=str(principal_id),
+                now_ns=now_ns,
+            )
+        else:
+            res = self.charters.control_charter(str(ship_id), action=act, now_ns=now_ns)
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind=f"pu_charter_{act}",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={"charter": res.get("charter")},
+            )
+            res["event_seq"] = ev["event_seq"]
+            self.sync_ship_actors_from_nodes(ship_ids={str(ship_id)})
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
     def refit_ship_loadout(
         self,
         ship_id: str,
@@ -1809,6 +1929,12 @@ class CeresPersistentWorld:
         if not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
+    def _on_charter_mutated(self, ship_id: str) -> None:
+        rec = self.runtime.registry.get(ship_id)
+        if rec is not None:
+            rec.revision += 1
+        self.runtime.revision += 1
+
     def rebind_runtime(self, new_rt: UniverseRuntime) -> None:
         """Atomically rebind world subsystems after admin outage recovery commit."""
         self.runtime = new_rt
@@ -1838,6 +1964,11 @@ class CeresPersistentWorld:
             saved_min = new_rt.config.get(MINING_CONFIG_KEY)
             if isinstance(saved_min, dict):
                 self.mining.restore_state(saved_min)
+        if hasattr(self, "charters"):
+            self.charters.runtime = new_rt
+            saved_ch = new_rt.config.get(CHARTER_CONFIG_KEY)
+            if isinstance(saved_ch, dict):
+                self.charters.restore_state(saved_ch)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -2234,6 +2365,14 @@ class CeresPersistentWorld:
             emitted.append(self.runtime._record_event(
                 kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
             ))
+        if hasattr(self, "charters"):
+            for che in self.charters.advance_to(now_ns):
+                emitted.append(self.runtime._record_event(
+                    kind=str(che.get("kind", "pu_charter_event")),
+                    priority=20,
+                    entity_id=che.get("ship_id"),
+                    payload=che,
+                ))
 
         if sync_actors:
             for sid in self.scheduler.nodes:
@@ -2333,6 +2472,14 @@ class CeresPersistentWorld:
             all_events.append(self.runtime._record_event(
                 kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
             ))
+        if hasattr(self, "charters"):
+            for che in self.charters.advance_to(commit_ns):
+                all_events.append(self.runtime._record_event(
+                    kind=str(che.get("kind", "pu_charter_event")),
+                    priority=20,
+                    entity_id=che.get("ship_id"),
+                    payload=che,
+                ))
         clk.advance_to_tick(commit_tick)
         now_ns = int(clk.sim_time_ns)
         if commit_ns > prev_ns:
@@ -3111,6 +3258,14 @@ class CeresPersistentWorld:
             universe_id=uid,
             on_mining_mutated=self._on_mining_mutated,
         )
+        self.charters = FleetCharterDirector(
+            cat,
+            sched,
+            autonomy,
+            services,
+            rt,
+            on_charter_mutated=self._on_charter_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -3432,7 +3587,11 @@ def open_ceres_universe(
         saved_min = rt.config.get(MINING_CONFIG_KEY)
         if isinstance(saved_min, dict):
             mining.restore_state(saved_min)
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat, mining=mining)
+        charters = FleetCharterDirector(cat, sched, autonomy, services, rt)
+        saved_ch = rt.config.get(CHARTER_CONFIG_KEY)
+        if isinstance(saved_ch, dict):
+            charters.restore_state(saved_ch)
+        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat, mining=mining, charters=charters)
     except Exception:
         store.close()
         raise
@@ -3513,6 +3672,8 @@ def migrate_universe_catalogue(
         world.comms.catalogue = target_cat
         if hasattr(world, "mining"):
             world.mining.merge_catalogue_deposits(target_cat)
+        if hasattr(world, "charters"):
+            world.charters.catalogue = target_cat
         if hasattr(world, "logistics"):
             from .supply_network import build_sol_supply_network
             world.logistics.catalogue = target_cat

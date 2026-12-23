@@ -131,11 +131,14 @@ let latestComms = null;
 let latestSquadron = null;
 let latestMining = null;
 let latestHangar = null;
+let latestCareer = null;
+let latestCharter = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
 let lastLobbySig = "";
 let lastMiningSig = "";
 let lastHangarSig = "";
+let lastCareerSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2306,7 +2309,7 @@ function renderGrants(data) {
             onClick: async () => {
               const res = await api(`/api/v2/ships/${activeShipId}/grants/${encodeURIComponent(g.grant_id)}`, { method: "DELETE" });
               setStatusMsg(res.status === 200 ? `Revoked ${g.account_id}` : `Revoke failed (${res.status})`, res.status !== 200);
-              await refreshAll({ forceState: true });
+              await refreshAll({ forceState: true, includeSecondary: true });
             },
           })
         ))
@@ -2493,6 +2496,7 @@ function renderState() {
   renderSquadronLobby();
   renderBeltMining();
   renderHangarRefinery();
+  renderCareerAndCharter();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -3004,6 +3008,89 @@ function renderHangarRefinery() {
           row.appendChild(cbtn);
         }
         jobsEl.appendChild(row);
+      });
+    }
+  }
+}
+
+function renderCareerAndCharter() {
+  const detEl = $("puCareerDetails");
+  if (!detEl) return;
+  const car = latestCareer || null;
+  const chWrap = latestCharter || null;
+  const ch = chWrap?.charter || null;
+
+  const sumEl = $("puCareerSummary");
+  if (sumEl) {
+    if (car && car.ok) {
+      sumEl.textContent = ch && ch.status === "ACTIVE"
+        ? `Career · ${car.rank} · CHARTER ACTIVE (${ch.runs_completed}/${ch.max_runs})`
+        : `Career Logbook · ${car.rank} (${Number(car.wallet_cr || 0).toFixed(0)} Cr) & Fleet Charters`;
+    } else {
+      sumEl.textContent = "Career Logbook, Crew Credit Transfers & Autonomous Fleet Charters";
+    }
+  }
+
+  const rdEl = $("puCareerReadout");
+  if (rdEl) {
+    if (car && car.ok) {
+      const st = car.stats || {};
+      rdEl.textContent =
+        `${car.rank} (Score ${car.career_score}/${car.next_rank_score}) · WALLET ${Number(car.wallet_cr || 0).toFixed(0)} Cr · ` +
+        `NET ${Number(car.net_profit_cr || 0) >= 0 ? "+" : ""}${Number(car.net_profit_cr || 0).toFixed(0)} Cr · ` +
+        `MINED ${Number(st.asteroids_mined_kg || 0).toFixed(0)} kg · REFINERY ${st.refinery_batches_completed || 0} · ` +
+        `SHIPS ${st.owned_ship_count || 0} · HANGARS ${Number(st.hangar_total_kg || 0).toFixed(0)} kg`;
+    } else {
+      rdEl.textContent = "CAREER: CADET COURIER · NET +0 Cr · CHARTER: IDLE";
+    }
+  }
+
+  const chEl = $("puCharterStatus");
+  if (chEl) {
+    if (ch) {
+      const pr = ch.pause_reason ? ` · REASON: ${ch.pause_reason}` : "";
+      chEl.textContent = `CHARTER ${ch.status} [${ch.mode}] · ${ch.source_station_id} <-> ${ch.dest_station_id} · ${ch.commodity_id} · RUNS ${ch.runs_completed}/${ch.max_runs} (${Number(ch.total_moved_kg || 0).toFixed(0)} kg)${pr}`;
+    } else {
+      chEl.textContent = "No active fleet charter on this ship.";
+    }
+  }
+
+  const sig = JSON.stringify({ activeShipId, carScore: car?.career_score, wal: car?.wallet_cr, rcpts: (car?.recent_receipts || []).length, ch });
+  if (sig === lastCareerSig) return;
+  lastCareerSig = sig;
+
+  const dstSel = $("puCharterDestSelect");
+  if (dstSel && Object.keys(catalogueStations).length > 0) {
+    const prevD = dstSel.value;
+    dstSel.replaceChildren();
+    Object.values(catalogueStations)
+      .filter((s) => s && s.public_visible !== false)
+      .sort((a, b) => String(a.station_id).localeCompare(String(b.station_id)))
+      .forEach((s) => {
+        const opt = document.createElement("option");
+        opt.value = String(s.station_id);
+        opt.textContent = s.name || s.station_id;
+        dstSel.appendChild(opt);
+      });
+    if (prevD && catalogueStations[prevD]) dstSel.value = prevD;
+  }
+
+  const rList = $("puCareerReceiptsList");
+  if (rList) {
+    rList.replaceChildren();
+    const rcpts = Array.isArray(car?.recent_receipts) ? car.recent_receipts : [];
+    if (!rcpts.length) {
+      const d = document.createElement("div");
+      d.textContent = "No career custody receipts recorded yet.";
+      rList.appendChild(d);
+    } else {
+      rcpts.slice(0, 8).forEach((r) => {
+        const row = document.createElement("div");
+        const detail = r.amount_cr != null
+          ? `${Number(r.amount_cr).toFixed(0)} Cr (${r.from_account_id || ""} -> ${r.to_account_id || ""})`
+          : (r.mass_kg != null ? `${Number(r.mass_kg).toFixed(0)} kg ${r.commodity_id || ""}` : (r.recipe_id || r.hull_id || r.station_id || ""));
+        row.textContent = `${r.receipt_id || ""} · ${r.kind || "RECEIPT"}${detail ? ` · ${detail}` : ""}`;
+        rList.appendChild(row);
       });
     }
   }
@@ -3782,7 +3869,7 @@ async function syncStandingOrders() {
   }
 }
 
-async function refreshAll({ forceState = true } = {}) {
+async function refreshAll({ forceState = true, includeSecondary = false } = {}) {
   pollTickCount += 1;
   if (!forceState && refreshController && !refreshController.signal.aborted) {
     return;
@@ -3798,7 +3885,7 @@ async function refreshAll({ forceState = true } = {}) {
   refreshController = myCtrl;
   const signal = myCtrl.signal;
   try {
-    await _runRefreshAll(forceState, seq, signal);
+    await _runRefreshAll(forceState, seq, signal, includeSecondary);
   } finally {
     if (refreshController === myCtrl) {
       refreshController = null;
@@ -3806,10 +3893,37 @@ async function refreshAll({ forceState = true } = {}) {
   }
 }
 
-async function _runRefreshAll(forceState, seq, signal) {
+async function _runRefreshAll(forceState, seq, signal, includeSecondary = false) {
+  const canFastPath = Boolean(token && !authRejected);
+  const shouldFetchState = Boolean(activeShipId) && (forceState || !wsLive || !latestState || (pollTickCount % 4) === 0);
+  const needShipsList = canFastPath && (!activeShipId || !availableShips.length || !lastShipListSig || includeSecondary || (pollTickCount % 6) === 0);
 
-  const ready = await api("/ready", { signal });
-  if (ready.aborted || seq !== sessionSeq) return;
+  // Wave 1 (strictly <= 3 parallel HTTP/1.1 sockets): fetch /ready, /universe, and /state (or /ships) in 1 round trip!
+  let ready;
+  let uni = null;
+  let prefetchedState = null;
+  let prefetchedShips = null;
+  if (!canFastPath) {
+    ready = await api("/ready", { signal });
+  } else if (shouldFetchState) {
+    [ready, uni, prefetchedState] = await Promise.all([
+      api("/ready", { signal }),
+      api("/api/v2/universe", { signal }),
+      api(`/api/v2/ships/${activeShipId}/state`, { signal }),
+    ]);
+  } else if (needShipsList) {
+    [ready, uni, prefetchedShips] = await Promise.all([
+      api("/ready", { signal }),
+      api("/api/v2/universe", { signal }),
+      api("/api/v2/ships", { signal }),
+    ]);
+  } else {
+    [ready, uni] = await Promise.all([
+      api("/ready", { signal }),
+      api("/api/v2/universe", { signal }),
+    ]);
+  }
+  if (ready.aborted || uni?.aborted || prefetchedState?.aborted || prefetchedShips?.aborted || seq !== sessionSeq) return;
   if (ready.status === 0) {
     $("puReadyPill").textContent = "SERVER OFFLINE";
     $("puReadyPill").className = "pill danger";
@@ -3857,9 +3971,11 @@ async function _runRefreshAll(forceState, seq, signal) {
     return;
   }
 
-  // 1. Always verify principal & live universe metadata first (works for Captain, Crew AND Admin!)
-  const uni = await api("/api/v2/universe", { signal });
-  if (uni.aborted || seq !== sessionSeq) return;
+  // 1. Verify principal & live universe metadata (already fetched in Wave 1!)
+  if (!uni) {
+    uni = await api("/api/v2/universe", { signal });
+    if (uni.aborted || seq !== sessionSeq) return;
+  }
   if (uni.status === 401) {
     authRejected = true;
     closeWs();
@@ -3893,20 +4009,11 @@ async function _runRefreshAll(forceState, seq, signal) {
     refreshAdminCapPill();
     await ensureCatalogueLoaded(uni.data.catalogue_hash, signal);
     if (signal.aborted || seq !== sessionSeq) return;
-    if (forceState || (pollTickCount % 3) === 0) {
-      if (adminToken || latestUniverse?.principal?.role === "ADMIN") {
-        const mRes = await api("/api/v2/admin/metrics", { useAdmin: true, signal });
-        if (mRes.aborted || seq !== sessionSeq) return;
-        if (mRes.status === 200) renderAdminMetrics(mRes.data);
-      } else {
-        renderAdminMetrics(null);
-      }
-    }
   }
 
-  // 2. Discover visible & controllable ships for this account and populate #puShipSelect dropdown
-  if (forceState || !activeShipId || !availableShips.length || (pollTickCount % 6) === 0) {
-    const sh = await api("/api/v2/ships", { signal });
+  // 2. Discover visible & controllable ships when needed (using Wave 1 prefetch if available)
+  if (needShipsList) {
+    const sh = prefetchedShips || await api("/api/v2/ships", { signal });
     if (sh.aborted || seq !== sessionSeq) return;
     if (sh.status === 200 && Array.isArray(sh.data?.ships)) {
       availableShips = sh.data.ships;
@@ -3919,6 +4026,7 @@ async function _runRefreshAll(forceState, seq, signal) {
           activeShipId = pick.ship_id;
           saveStorage(STORAGE_SHIP_KEY, activeShipId);
           renderShipSelect();
+          prefetchedState = null;
         }
       }
     }
@@ -3941,14 +4049,17 @@ async function _runRefreshAll(forceState, seq, signal) {
         { isError: false, visible: true }
       );
     }
+    if (uni.status === 200 && (adminToken || latestUniverse?.principal?.role === "ADMIN")) {
+      const mRes = await api("/api/v2/admin/metrics", { useAdmin: true, signal });
+      if (!mRes.aborted && seq === sessionSeq && mRes.status === 200) renderAdminMetrics(mRes.data);
+    }
     drawCeresMap();
     return;
   }
 
-  // 3. Fetch live ship state & enrichments (skip full /state when WS is healthy unless periodic or forced)
-  const shouldFetchState = forceState || !wsLive || !latestState || (pollTickCount % 4) === 0;
-  let st = { status: latestState ? 200 : 0, data: latestState };
-  if (shouldFetchState) {
+  // 3. Apply live ship state immediately (prefetched in Wave 1 whenever activeShipId was known!)
+  let st = prefetchedState || { status: latestState ? 200 : 0, data: latestState };
+  if (!prefetchedState && (forceState || !wsLive || !latestState || (pollTickCount % 4) === 0)) {
     st = await api(`/api/v2/ships/${activeShipId}/state`, { signal });
     if (st.aborted || seq !== sessionSeq) return;
   }
@@ -3969,27 +4080,87 @@ async function _runRefreshAll(forceState, seq, signal) {
     renderState();
     connectWs(activeShipId);
 
+    // Wave 2 (Active/Unloaded Drawers FIRST — <= 3 concurrent sockets, sub-40ms drawer updates!)
+    const wantBatchA =
+      !latestSquadron
+      || !latestMining
+      || includeSecondary
+      || (pollTickCount % 4) === 0
+      || (forceState && Boolean($("puLobbyDetails")?.open || $("puMiningDetails")?.open));
+    if (wantBatchA) {
+      const [gr, sqr, minr] = await Promise.all([
+        api(`/api/v2/ships/${activeShipId}/grants`, { signal }),
+        api("/api/v2/squadron", { signal }),
+        api(`/api/v2/ships/${activeShipId}/mining`, { signal }),
+      ]);
+      if (gr.aborted || sqr.aborted || minr.aborted || seq !== sessionSeq || !latestState) return;
+      if (gr.status === 200) renderGrants(gr.data);
+      else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
+      if (sqr.status === 200 && sqr.data?.ok) {
+        latestSquadron = sqr.data;
+        renderSquadronLobby();
+      }
+      if (minr.status === 200 && minr.data?.ok) {
+        latestMining = minr.data;
+        renderBeltMining();
+      }
+    }
+
+    const wantBatchB =
+      !latestHangar
+      || !latestCareer
+      || !latestCharter
+      || includeSecondary
+      || (pollTickCount % 4) === 0
+      || (forceState && Boolean($("puHangarDetails")?.open || $("puCareerDetails")?.open));
+    if (wantBatchB) {
+      const [hgr, carr, chr] = await Promise.all([
+        api(`/api/v2/ships/${activeShipId}/hangar`, { signal }),
+        api("/api/v2/career", { signal }),
+        api(`/api/v2/ships/${activeShipId}/charter`, { signal }),
+      ]);
+      if (hgr.aborted || carr.aborted || chr.aborted || seq !== sessionSeq || !latestState) return;
+      if (hgr.status === 200 && hgr.data?.ok) {
+        latestHangar = hgr.data;
+        renderHangarRefinery();
+      }
+      if (carr.status === 200 && carr.data?.ok) {
+        latestCareer = carr.data;
+      }
+      if (chr.status === 200 && chr.data?.ok) {
+        latestCharter = chr.data;
+      }
+      renderCareerAndCharter();
+    }
+
+    // Wave 3 (Station markets, cargo, drydock, contracts, comms, admin metrics — <= 3 concurrent sockets)
     const dockSt = latestState?.orbital_state?.docked_station_id;
     const selDest = $("puDestSelect")?.value || "";
+    const stTasks = [];
     if (dockSt) {
-      await fetchServicesForStation(dockSt, signal);
-      await fetchMarketForStation(dockSt, signal);
-      if (signal.aborted || seq !== sessionSeq) return;
+      stTasks.push(() => fetchServicesForStation(dockSt, signal));
+      stTasks.push(() => fetchMarketForStation(dockSt, signal));
     }
     if (selDest && selDest !== dockSt) {
-      await fetchServicesForStation(selDest, signal);
-      await fetchMarketForStation(selDest, signal);
-      if (signal.aborted || seq !== sessionSeq) return;
+      stTasks.push(() => fetchServicesForStation(selDest, signal));
+      stTasks.push(() => fetchMarketForStation(selDest, signal));
+    }
+    for (let i = 0; i < stTasks.length; i += 2) {
+      await Promise.all(stTasks.slice(i, i + 2).map((fn) => fn()));
+      if (signal.aborted || seq !== sessionSeq || !latestState) return;
     }
     renderStationServicesSummary();
     if (!latestCargo || !latestDrydock || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ctrRes, stdRes, logRes, btyRes, ddRes] = await Promise.all([
+      const [crgRes, ddRes, ctrRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
+        api(`/api/v2/ships/${activeShipId}/drydock`, { signal }),
         api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
+      ]);
+      if (signal.aborted || seq !== sessionSeq || !latestState) return;
+      const [stdRes, logRes, btyRes] = await Promise.all([
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
         api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
-        api(`/api/v2/ships/${activeShipId}/drydock`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
@@ -4006,40 +4177,35 @@ async function _runRefreshAll(forceState, seq, signal) {
     const apId = latestState?.active_plan?.plan_id;
     if (apId) await ensureActiveTrajectory(apId);
     if (signal.aborted || seq !== sessionSeq || !latestState) return;
-    if (!latestStandingOrders || (pollTickCount % 4) === 0 || forceState) await syncStandingOrders();
-    if (signal.aborted || seq !== sessionSeq || !latestState) return;
+    const tailTasks = [];
+    if (!latestStandingOrders || (pollTickCount % 4) === 0 || forceState) {
+      tailTasks.push(syncStandingOrders());
+    }
     if (!latestComms || (pollTickCount % 3) === 0 || forceState) {
       const qTgt = selDest ? `?target_id=${encodeURIComponent(selDest)}` : "";
-      const cm = await api(`/api/v2/ships/${activeShipId}/comms${qTgt}`, { signal });
-      if (cm.aborted || seq !== sessionSeq || !latestState) return;
-      if (cm.status === 200 && cm.data?.ok) {
-        latestComms = cm.data;
-        renderState();
+      tailTasks.push(
+        api(`/api/v2/ships/${activeShipId}/comms${qTgt}`, { signal }).then((cm) => {
+          if (!cm.aborted && seq === sessionSeq && latestState && cm.status === 200 && cm.data?.ok) {
+            latestComms = cm.data;
+            renderState();
+          }
+        })
+      );
+    }
+    if (uni.status === 200 && (forceState || (pollTickCount % 3) === 0)) {
+      if (adminToken || latestUniverse?.principal?.role === "ADMIN") {
+        tailTasks.push(
+          api("/api/v2/admin/metrics", { useAdmin: true, signal }).then((mRes) => {
+            if (!mRes.aborted && seq === sessionSeq && mRes.status === 200) renderAdminMetrics(mRes.data);
+          })
+        );
+      } else {
+        renderAdminMetrics(null);
       }
     }
-
-    if (forceState || (pollTickCount % 4) === 0) {
-      const [gr, sqr, minr, hgr] = await Promise.all([
-        api(`/api/v2/ships/${activeShipId}/grants`, { signal }),
-        api("/api/v2/squadron", { signal }),
-        api(`/api/v2/ships/${activeShipId}/mining`, { signal }),
-        api(`/api/v2/ships/${activeShipId}/hangar`, { signal }),
-      ]);
-      if (gr.aborted || sqr.aborted || minr.aborted || hgr.aborted || seq !== sessionSeq || !latestState) return;
-      if (gr.status === 200) renderGrants(gr.data);
-      else if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
-      if (sqr.status === 200 && sqr.data?.ok) {
-        latestSquadron = sqr.data;
-        renderSquadronLobby();
-      }
-      if (minr.status === 200 && minr.data?.ok) {
-        latestMining = minr.data;
-        renderBeltMining();
-      }
-      if (hgr.status === 200 && hgr.data?.ok) {
-        latestHangar = hgr.data;
-        renderHangarRefinery();
-      }
+    if (tailTasks.length) {
+      await Promise.all(tailTasks);
+      if (signal.aborted || seq !== sessionSeq || !latestState) return;
     }
   } else if (st.status === 404) {
     if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
@@ -4078,11 +4244,14 @@ async function startSession() {
   latestSquadron = null;
   latestMining = null;
   latestHangar = null;
+  latestCareer = null;
+  latestCharter = null;
   lastCommsDeckSig = "";
   lastAutoOpenedHailId = "";
   lastLobbySig = "";
   lastMiningSig = "";
   lastHangarSig = "";
+  lastCareerSig = "";
   latestLogistics = null;
   latestRev = -1;
   lastEventSig = "";
@@ -4543,6 +4712,70 @@ if ($("puRefineryForm")) {
   });
 }
 
+if ($("puPayCrewForm")) {
+  $("puPayCrewForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const toAcct = ($("puPayTargetInput")?.value || "").trim();
+    const amtCr = Number($("puPayAmountInput")?.value || 0);
+    const memo = ($("puPayMemoInput")?.value || "").trim();
+    if (!toAcct || amtCr < 1) {
+      setStatusMsg("Enter a valid recipient account and credit amount (>= 1 Cr).", true);
+      return;
+    }
+    const res = await api("/api/v2/wallet/transfer", {
+      method: "POST",
+      body: { to_account_id: toAcct, amount_cr: amtCr, memo, command_id: `web-pay-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`CREW PAYMENT SENT: ${Number(res.data.amount_cr || 0).toFixed(0)} Cr -> ${res.data.to_account_id}`);
+    } else {
+      setStatusMsg(`PAYMENT DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puCharterForm")) {
+  $("puCharterForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!activeShipId) {
+      setStatusMsg("Sign in first to start a fleet charter.", true);
+      return;
+    }
+    const mode = ($("puCharterModeSelect")?.value || "HANGAR_SHUTTLE").toUpperCase();
+    const dest = ($("puCharterDestSelect")?.value || "").trim();
+    const comm = ($("puCharterCommSelect")?.value || "water_ice_kg").trim();
+    const runs = Math.max(1, Math.min(20, Number($("puCharterRunsInput")?.value || 5)));
+    const res = await api(`/api/v2/ships/${activeShipId}/charter`, {
+      method: "POST",
+      body: { action: "start", mode, dest_station_id: dest, commodity_id: comm, max_runs: runs },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      const ch = res.data.charter || {};
+      setStatusMsg(`CHARTER ${ch.status}: ${activeShipId} [${ch.mode}] -> ${ch.dest_station_id}`);
+    } else {
+      setStatusMsg(`CHARTER DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puCharterStopBtn")) {
+  $("puCharterStopBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/charter`, {
+      method: "POST",
+      body: { action: "cancel" },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`CHARTER CANCELLED on ${activeShipId}.`);
+    } else {
+      setStatusMsg(`CHARTER STOP: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+
 $("puPlanBtn").addEventListener("click", async () => {
   if (!activeShipId) {
     setStatusMsg("Sign in as Captain or Crew first to compute transfer plans.", true);
@@ -4640,7 +4873,7 @@ if ($("puGrantAddBtn")) {
       body: { account_id, role },
     });
     setStatusMsg(res.status === 200 ? `Granted ${role} access to ${account_id}` : `Grant denied: ${res.data.reason || res.status}`, res.status !== 200);
-    await refreshAll({ forceState: true });
+    await refreshAll({ forceState: true, includeSecondary: true });
   });
 }
 
@@ -4795,7 +5028,7 @@ if ($("puShipyardBuyForm")) {
     } else {
       setStatusMsg(`SHIPYARD PURCHASE DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
     }
-    await refreshAll({ forceState: true });
+    await refreshAll({ forceState: true, includeSecondary: true });
   });
 }
 
@@ -5515,7 +5748,7 @@ if ($("puSpawnShipBtn")) {
       setStatusMsg(
         `SPAWNED ${prettyToken(res.data.ship_id).toUpperCase()} (${prettyToken(res.data.hull_id)}) DOCKED @ ${stationLabel(res.data.station_id)} (${prettyToken(res.data.berth_id)}) · Fuel ${Number(res.data.main_fuel_kg || 0).toFixed(0)} kg!`
       );
-      await refreshAll({ forceState: true });
+      await refreshAll({ forceState: true, includeSecondary: true });
     } else if (res.status === 403) {
       setStatusMsg("Spawn ship denied: ADMIN privileges required.", true);
     } else if (res.status === 404) {
@@ -5603,6 +5836,11 @@ if ($("puShipSelect")) {
     latestCargo = null;
     latestDrydock = null;
     latestStandingOrders = null;
+    latestSquadron = null;
+    latestMining = null;
+    latestHangar = null;
+    latestCareer = null;
+    latestCharter = null;
     candidates = [];
     selectedCandidate = null;
     activeTrajPlanId = "";

@@ -666,7 +666,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-34",
+            "server_build": "pu-35",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -700,6 +700,8 @@ class PersistentApiGateway:
             "pu_belt_mining": True,
             "pu_station_hangar": True,
             "pu_player_refinery": True,
+            "pu_career_logbook": True,
+            "pu_fleet_charters": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1923,6 +1925,32 @@ class PersistentApiGateway:
                 await self._send_json(writer, code, res)
                 return
 
+            if method == "GET" and sub == ["charter"]:
+                fn_cg = getattr(self.runtime, "_charter_get_fn", None)
+                if fn_cg is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "charter_unavailable"})
+                    return
+                res = fn_cg(ship_id)
+                await self._send_json(writer, 200 if res.get("ok") else 400, res)
+                return
+
+            if method == "POST" and sub == ["charter"]:
+                roles_ch = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_ch & {"CAPTAIN", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "charter_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_ca = getattr(self.runtime, "_charter_action_fn", None)
+                if fn_ca is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "charter_unavailable"})
+                    return
+                res = fn_ca(ship_id, payload=dict(data), principal_id=principal.account_id)
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "v2" and parts[2] == "plans" and self.autonomy_handler is not None:
             plan_id = parts[3]
@@ -1990,6 +2018,44 @@ class PersistentApiGateway:
             cbt = self.combat_handler or getattr(self.runtime, "_combat_engine", None)
             res = self.runtime.build_squadron_state(principal.account_id, self.auth, scheduler=sched, combat=cbt)
             await self._send_json(writer, 200, res)
+            return
+
+        if parts == ["api", "v2", "career"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_car = getattr(self.runtime, "_career_get_fn", None)
+            if fn_car is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "career_unavailable"})
+                return
+            res = fn_car(principal.account_id)
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
+            return
+
+        if parts == ["api", "v2", "wallet", "transfer"]:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            fn_wt = getattr(self.runtime, "_wallet_transfer_fn", None)
+            if fn_wt is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "wallet_transfer_unavailable"})
+                return
+            amt_w, amt_err = self._parse_float(data.get("amount_cr"), field="amount_cr")
+            if amt_err is not None or amt_w is None:
+                await self._send_json(writer, 400, {"ok": False, "error": amt_err or "invalid_amount_cr"})
+                return
+            res = fn_wt(
+                from_account_id=principal.account_id,
+                to_account_id=str(data.get("to_account_id") or data.get("to") or "").strip(),
+                amount_cr=amt_w,
+                memo=str(data.get("memo") or "").strip(),
+                command_id=str(data.get("command_id") or "").strip() or None,
+            )
+            code = 200 if res.get("ok") else int(res.get("http_status", 400))
+            await self._send_json(writer, code, res)
             return
 
         if parts == ["api", "v2", "standing-contracts"] and self.service_handler is not None:

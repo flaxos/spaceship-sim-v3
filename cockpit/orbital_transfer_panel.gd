@@ -38,6 +38,8 @@ signal purchase_ship_requested(hull_id: String, drive_profile: String)
 signal hangar_transfer_requested(action: String, commodity_id: String, amount_kg: float)
 signal refinery_start_requested(recipe_id: String, batches: int)
 signal refinery_cancel_requested(job_id: String)
+signal charter_action_requested(payload: Dictionary)
+signal wallet_transfer_requested(to_account_id: String, amount_cr: float, memo: String)
 signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
@@ -140,6 +142,11 @@ var _refinery_cancel_btn: Button
 var _refinery_recipe_ids: Array[String] = []
 var _active_refinery_job_id := ""
 var _hangar_sig := ""
+var _career_lbl: Label
+var _charter_mode_opt: OptionButton
+var _charter_start_btn: Button
+var _charter_stop_btn: Button
+var _has_active_charter := false
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -1809,6 +1816,55 @@ func _ready() -> void:
 	)
 	ref_row.add_child(_refinery_cancel_btn)
 
+	_career_lbl = Label.new()
+	_career_lbl.name = "CareerLogbookLabel"
+	_career_lbl.text = "CAREER LOGBOOK · Rank: CADET COURIER · Fleet Charter: Idle"
+	_career_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_career_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_career_lbl)
+
+	var ch_row := HBoxContainer.new()
+	ch_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(ch_row)
+
+	_charter_mode_opt = OptionButton.new()
+	_charter_mode_opt.name = "CharterModeSelect"
+	_charter_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_charter_mode_opt.clip_text = true
+	_charter_mode_opt.add_item("HANGAR SHUTTLE (Auto-Haul Locker)")
+	_charter_mode_opt.add_item("SPOT TRADE (Auto-Buy/Sell Route)")
+	ch_row.add_child(_charter_mode_opt)
+
+	_charter_start_btn = Button.new()
+	_charter_start_btn.name = "CharterStartBtn"
+	_charter_start_btn.text = "START CHARTER"
+	_charter_start_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_charter_start_btn.pressed.connect(func() -> void:
+		var m_str := "SPOT_TRADE" if _charter_mode_opt.selected == 1 else "HANGAR_SHUTTLE"
+		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
+		var hi: int = _hangar_comm_opt.selected if _hangar_comm_opt != null else 0
+		var cid_use: String = str(hcids[hi]) if (hi >= 0 and hi < hcids.size()) else "water_ice_kg"
+		var dst_use := _dest_station_id if not _dest_station_id.is_empty() else "ceres_high_depot"
+		charter_action_requested.emit({
+			"action": "start",
+			"mode": m_str,
+			"dest_station_id": dst_use,
+			"commodity_id": cid_use,
+			"max_runs": 5,
+		})
+	)
+	ch_row.add_child(_charter_start_btn)
+
+	_charter_stop_btn = Button.new()
+	_charter_stop_btn.name = "CharterStopBtn"
+	_charter_stop_btn.text = "STOP CHARTER"
+	_charter_stop_btn.add_theme_color_override("font_color", Color("ff8066"))
+	_charter_stop_btn.disabled = true
+	_charter_stop_btn.pressed.connect(func() -> void:
+		charter_action_requested.emit({"action": "cancel"})
+	)
+	ch_row.add_child(_charter_stop_btn)
+
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3041,6 +3097,36 @@ func _refresh_trade_controls() -> void:
 			elif not _refinery_recipe_ids.is_empty():
 				_refinery_recipe_opt.select(0)
 
+	var car_v: Variant = _state.get("career", {})
+	var ch_v: Variant = _state.get("charter", {})
+	var ch_obj: Dictionary = {}
+	if ch_v is Dictionary and (ch_v as Dictionary).get("charter") is Dictionary:
+		ch_obj = (ch_v as Dictionary).get("charter") as Dictionary
+	_has_active_charter = not ch_obj.is_empty() and str(ch_obj.get("status", "")) in ["ACTIVE", "PAUSED"]
+	if _career_lbl != null:
+		var rank_s := "CADET COURIER"
+		var score_i := 0
+		var net_cr := 0.0
+		var mined_kg := 0.0
+		if car_v is Dictionary and bool((car_v as Dictionary).get("ok", false)):
+			var cd: Dictionary = car_v
+			rank_s = str(cd.get("rank", "CADET COURIER"))
+			score_i = int(cd.get("career_score", 0))
+			net_cr = float(cd.get("net_profit_cr", 0.0))
+			var st_d: Dictionary = cd.get("stats", {}) if cd.get("stats") is Dictionary else {}
+			mined_kg = float(st_d.get("asteroids_mined_kg", 0.0))
+		var ch_txt := "Idle"
+		if not ch_obj.is_empty():
+			ch_txt = "%s [%s] %s->%s (%d/%d)" % [
+				str(ch_obj.get("status", "")),
+				str(ch_obj.get("mode", "")),
+				str(ch_obj.get("source_station_id", "")),
+				str(ch_obj.get("dest_station_id", "")),
+				int(ch_obj.get("runs_completed", 0)),
+				int(ch_obj.get("max_runs", 5)),
+			]
+		_career_lbl.text = "CAREER · %s (Score %d · Net %+.0f Cr · Mined %.0fkg) · CHARTER: %s" % [rank_s, score_i, net_cr, mined_kg, ch_txt]
+
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
 	var xfer_txt := ""
@@ -3592,6 +3678,8 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		_refinery_start_btn.disabled = dock_st.is_empty() or _refinery_recipe_ids.is_empty()
 	if _refinery_cancel_btn != null:
 		_refinery_cancel_btn.disabled = _active_refinery_job_id.is_empty()
+	if _charter_stop_btn != null:
+		_charter_stop_btn.disabled = not _has_active_charter
 	if _drive_refit_opt != null:
 		var orb_d: Dictionary = _state.get("orbital_state", {}) if _state.get("orbital_state") is Dictionary else {}
 		var cur_drv := str(orb_d.get("profile_id", _state.get("drive_profile", "")))

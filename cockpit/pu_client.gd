@@ -30,6 +30,8 @@ var latest_drydock: Dictionary = {}
 var latest_squadron: Dictionary = {}
 var latest_mining: Dictionary = {}
 var latest_hangar: Dictionary = {}
+var latest_career: Dictionary = {}
+var latest_charter: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
@@ -69,6 +71,8 @@ var _drydock_http: HTTPRequest
 var _squadron_http: HTTPRequest
 var _mining_http: HTTPRequest
 var _hangar_http: HTTPRequest
+var _career_http: HTTPRequest
+var _charter_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
@@ -90,6 +94,8 @@ var _drydock_in_flight := false
 var _squadron_in_flight := false
 var _mining_in_flight := false
 var _hangar_in_flight := false
+var _career_in_flight := false
+var _charter_in_flight := false
 var _grants_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
@@ -186,6 +192,16 @@ func _ready() -> void:
 	_hangar_http.timeout = 5.0
 	_hangar_http.request_completed.connect(_on_hangar_completed)
 	add_child(_hangar_http)
+
+	_career_http = HTTPRequest.new()
+	_career_http.timeout = 5.0
+	_career_http.request_completed.connect(_on_career_completed)
+	add_child(_career_http)
+
+	_charter_http = HTTPRequest.new()
+	_charter_http.timeout = 5.0
+	_charter_http.request_completed.connect(_on_charter_completed)
+	add_child(_charter_http)
 
 	_grants_http = HTTPRequest.new()
 	_grants_http.timeout = 5.0
@@ -789,6 +805,10 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_squadron()
 			if latest_hangar.is_empty() or (_poll_cycle_count % 4) == 0:
 				fetch_hangar()
+			if latest_career.is_empty() or (_poll_cycle_count % 5) == 0:
+				fetch_career()
+			if latest_charter.is_empty() or (_poll_cycle_count % 4) == 0:
+				fetch_charter()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ship_grants()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
@@ -979,6 +999,8 @@ func _emit_combined_snapshot() -> void:
 		"bounties": latest_bounties,
 		"drydock": latest_drydock,
 		"hangar": latest_hangar,
+		"career": latest_career,
+		"charter": latest_charter,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1881,6 +1903,86 @@ func cancel_refinery_job(job_id: String) -> void:
 		HTTPClient.METHOD_POST,
 		JSON.stringify({"job_id": jid}),
 		"Cancelling refinery work order..."
+	)
+
+
+func fetch_career() -> void:
+	if not active or _career_http == null or _auth_blocked or _career_in_flight:
+		return
+	_career_in_flight = true
+	var err := _career_http.request(
+		"%s/api/v2/career" % server_url,
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_career_in_flight = false
+
+
+func _on_career_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_career_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_career = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func fetch_charter() -> void:
+	if not active or _charter_http == null or _auth_blocked or _charter_in_flight or ship_id.is_empty():
+		return
+	_charter_in_flight = true
+	var err := _charter_http.request(
+		"%s/api/v2/ships/%s/charter" % [server_url, ship_id],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_charter_in_flight = false
+
+
+func _on_charter_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_charter_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_charter = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func transfer_credits(to_account_id: String, amount_cr: float, memo: String = "") -> void:
+	var dst := to_account_id.strip_edges()
+	if dst.is_empty() or amount_cr < 1.0:
+		return
+	var req := {
+		"to_account_id": dst,
+		"amount_cr": amount_cr,
+		"memo": memo.strip_edges(),
+		"command_id": "godot-pay-%s-%d" % [dst, Time.get_ticks_usec()],
+	}
+	_enqueue_action(
+		"wallet_transfer",
+		"%s/api/v2/wallet/transfer" % server_url,
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Sending %.0f Cr to %s..." % [amount_cr, dst]
+	)
+
+
+func manage_charter(payload: Dictionary) -> void:
+	if ship_id.is_empty():
+		return
+	var act := str(payload.get("action", "start")).strip_edges().to_lower()
+	_enqueue_action(
+		"charter_" + act,
+		"%s/api/v2/ships/%s/charter" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Updating fleet charter (%s)..." % act
 	)
 
 
