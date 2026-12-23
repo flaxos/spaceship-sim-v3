@@ -666,7 +666,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-33",
+            "server_build": "pu-34",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -698,6 +698,8 @@ class PersistentApiGateway:
             "pu_squadron_lobby": True,
             "pu_atomic_handoffs": True,
             "pu_belt_mining": True,
+            "pu_station_hangar": True,
+            "pu_player_refinery": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1828,6 +1830,95 @@ class PersistentApiGateway:
                         await self._send_json(writer, 400, {"ok": False, "error": amt_err})
                         return
                 res = fn_me(ship_id, deposit_id=did_e, amount_kg=amt_e, principal_id=principal.account_id, session=sess_id)
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
+            if method == "GET" and sub == ["hangar"]:
+                fn_hg = getattr(self.runtime, "_hangar_get_fn", None)
+                if fn_hg is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "hangar_unavailable"})
+                    return
+                st_q = (query.get("station_id") or [""])[0].strip() or None
+                res = fn_hg(ship_id, account_id=principal.account_id, station_id=st_q)
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
+            if method == "POST" and sub == ["hangar", "transfer"]:
+                roles_h = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_h & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "hangar_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_ht = getattr(self.runtime, "_hangar_transfer_fn", None)
+                if fn_ht is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "hangar_unavailable"})
+                    return
+                amt_h: float | None = None
+                if data.get("amount_kg") is not None:
+                    amt_h, amt_err = self._parse_float(data.get("amount_kg"), field="amount_kg")
+                    if amt_err is not None:
+                        await self._send_json(writer, 400, {"ok": False, "error": amt_err})
+                        return
+                res = fn_ht(
+                    ship_id,
+                    action=str(data.get("action") or "").strip().lower(),
+                    commodity_id=str(data.get("commodity_id") or "").strip(),
+                    amount_kg=amt_h,
+                    principal_id=principal.account_id,
+                    command_id=str(data.get("command_id") or "").strip() or None,
+                )
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
+            if method == "POST" and sub == ["refinery", "start"]:
+                roles_r = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_r & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "refinery_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_rs = getattr(self.runtime, "_refinery_start_fn", None)
+                if fn_rs is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "refinery_unavailable"})
+                    return
+                batches_r, b_err = self._parse_int(data.get("batches", 1), field="batches")
+                if b_err is not None or batches_r is None:
+                    await self._send_json(writer, 400, {"ok": False, "error": b_err or "invalid_batches"})
+                    return
+                res = fn_rs(
+                    ship_id,
+                    recipe_id=str(data.get("recipe_id") or "").strip().lower(),
+                    batches=batches_r,
+                    principal_id=principal.account_id,
+                    command_id=str(data.get("command_id") or "").strip() or None,
+                )
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
+            if method == "POST" and sub == ["refinery", "cancel"]:
+                roles_rc = self.auth.roles_for_ship(principal.account_id, ship_id)
+                if not (roles_rc & {"CAPTAIN", "ENGINEERING", "LOGISTICS"}):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "refinery_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_rc = getattr(self.runtime, "_refinery_cancel_fn", None)
+                if fn_rc is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "refinery_unavailable"})
+                    return
+                res = fn_rc(
+                    ship_id,
+                    job_id=str(data.get("job_id") or "").strip(),
+                    principal_id=principal.account_id,
+                )
                 code = 200 if res.get("ok") else int(res.get("http_status", 400))
                 await self._send_json(writer, code, res)
                 return

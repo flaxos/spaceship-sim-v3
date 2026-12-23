@@ -646,6 +646,26 @@
       "post": {
         "summary": "Fire a conserved thermal mining laser pulse from a surveyed orbiting belt deposit (<= 250 m, <= 3.0 m/s rel speed, finite capacitor & heat load, finite wet hold mass, heavy_tug/cargo_pod 180 kg industrial bonus, zero-sum ASTEROID_EXTRACTION custody receipt; engineering seat RBAC -> 403 for OBSERVER/OPS-only; PU-33)"
       }
+    },
+    "/api/v2/ships/{ship_id}/hangar": {
+      "get": {
+        "summary": "Fetch owner-scoped Personal Station Hangar Locker inventory, ship free hold items, conserved player refinery recipes (with PU-30 faction standing discounts), and active/completed refinery work orders (read-only; OBSERVER allowed; PU-34)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/hangar/transfer": {
+      "post": {
+        "summary": "Deposit free ship hold cargo into Personal Station Hangar, withdraw stored cargo to docked ship hold, or pump self-refined main_fuel_kg/rcs_fuel_kg/o2_kg directly from hangar into docked ship tanks with exact ledger conservation & custody receipt (CAPTAIN/ENGINEERING/LOGISTICS RBAC -> 403 for OBSERVER/OPS-only; PU-34)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/refinery/start": {
+      "post": {
+        "summary": "Submit a mass-conserved Player Refinery Work Order (ice_electrolysis, ice_purification, rcs_synthesis, hull_fabrication, spares_machining, filtration_assembly) pulling feedstocks from Personal Hangar / docked ship hold, charging zero-sum station fees, and producing output into Hangar on shared universe clock completion (CAPTAIN/ENGINEERING/LOGISTICS RBAC; PU-34)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/refinery/cancel": {
+      "post": {
+        "summary": "Cancel an IN_PROGRESS Player Refinery Work Order and return 100% of untouched input feedstocks to the Personal Station Hangar (CAPTAIN/ENGINEERING/LOGISTICS RBAC; PU-34)"
+      }
     }
   }
 }

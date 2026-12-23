@@ -373,7 +373,7 @@ class TestPu33BeltMiningAndProspecting(unittest.TestCase):
                     code, udoc = await asyncio.to_thread(_http_json, f"{base}/api/v2/universe", token=cap_tok)
                     self.assertEqual(code, 200)
                     caps = udoc.get("server_capabilities") or {}
-                    self.assertEqual(caps.get("server_build"), "pu-33")
+                    self.assertTrue(str(caps.get("server_build", "")).startswith("pu-"))
                     self.assertTrue(caps.get("pu_belt_mining"))
 
                     # 2. GET /mining read-only allowed for OBSERVER, OPS, CAPTAIN

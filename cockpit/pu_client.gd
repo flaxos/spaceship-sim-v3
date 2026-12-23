@@ -29,6 +29,7 @@ var latest_bounties: Array = []
 var latest_drydock: Dictionary = {}
 var latest_squadron: Dictionary = {}
 var latest_mining: Dictionary = {}
+var latest_hangar: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
@@ -67,6 +68,7 @@ var _bounties_http: HTTPRequest
 var _drydock_http: HTTPRequest
 var _squadron_http: HTTPRequest
 var _mining_http: HTTPRequest
+var _hangar_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
@@ -87,6 +89,7 @@ var _bounties_in_flight := false
 var _drydock_in_flight := false
 var _squadron_in_flight := false
 var _mining_in_flight := false
+var _hangar_in_flight := false
 var _grants_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
@@ -178,6 +181,11 @@ func _ready() -> void:
 	_mining_http.timeout = 5.0
 	_mining_http.request_completed.connect(_on_mining_completed)
 	add_child(_mining_http)
+
+	_hangar_http = HTTPRequest.new()
+	_hangar_http.timeout = 5.0
+	_hangar_http.request_completed.connect(_on_hangar_completed)
+	add_child(_hangar_http)
 
 	_grants_http = HTTPRequest.new()
 	_grants_http.timeout = 5.0
@@ -779,6 +787,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_available_ships()
 			if latest_squadron.is_empty() or (_poll_cycle_count % 4) == 0:
 				fetch_squadron()
+			if latest_hangar.is_empty() or (_poll_cycle_count % 4) == 0:
+				fetch_hangar()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ship_grants()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
@@ -968,6 +978,7 @@ func _emit_combined_snapshot() -> void:
 		"standing_contracts": latest_standing_contracts,
 		"bounties": latest_bounties,
 		"drydock": latest_drydock,
+		"hangar": latest_hangar,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1791,6 +1802,85 @@ func send_extract_deposit(deposit_id: String = "", amount_kg: float = 60.0) -> v
 		HTTPClient.METHOD_POST,
 		JSON.stringify(req),
 		"Firing thermal mining laser..."
+	)
+
+
+func fetch_hangar(station_id: String = "") -> void:
+	if not active or _hangar_http == null or _auth_blocked or _hangar_in_flight or ship_id.is_empty():
+		return
+	_hangar_in_flight = true
+	var q := ("?station_id=%s" % station_id.uri_encode()) if not station_id.strip_edges().is_empty() else ""
+	var err := _hangar_http.request(
+		"%s/api/v2/ships/%s/hangar%s" % [server_url, ship_id, q],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_hangar_in_flight = false
+
+
+func _on_hangar_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_hangar_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_hangar = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func hangar_transfer(action: String, commodity_id: String, amount_kg: float = -1.0) -> void:
+	var act := action.strip_edges().to_lower()
+	var cid := commodity_id.strip_edges()
+	if act.is_empty() or cid.is_empty():
+		return
+	var req := {
+		"action": act,
+		"commodity_id": cid,
+		"command_id": "godot-hangar-%s-%s-%d" % [act, cid, Time.get_ticks_usec()],
+	}
+	if amount_kg > 0.0:
+		req["amount_kg"] = amount_kg
+	_enqueue_action(
+		"hangar_" + act,
+		"%s/api/v2/ships/%s/hangar/transfer" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Executing station hangar %s (%s)..." % [act, _humanize_id(cid)]
+	)
+
+
+func start_refinery_job(recipe_id: String, batches: int = 1) -> void:
+	var rid := recipe_id.strip_edges().to_lower()
+	if rid.is_empty():
+		return
+	var req := {
+		"recipe_id": rid,
+		"batches": maxi(1, batches),
+		"command_id": "godot-refine-%s-%d" % [rid, Time.get_ticks_usec()],
+	}
+	_enqueue_action(
+		"refinery_start",
+		"%s/api/v2/ships/%s/refinery/start" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(req),
+		"Starting conserved refinery batch (%s x%d)..." % [_humanize_id(rid), maxi(1, batches)]
+	)
+
+
+func cancel_refinery_job(job_id: String) -> void:
+	var jid := job_id.strip_edges()
+	if jid.is_empty():
+		return
+	_enqueue_action(
+		"refinery_cancel",
+		"%s/api/v2/ships/%s/refinery/cancel" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"job_id": jid}),
+		"Cancelling refinery work order..."
 	)
 
 

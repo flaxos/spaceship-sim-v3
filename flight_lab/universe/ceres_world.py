@@ -397,6 +397,10 @@ class CeresPersistentWorld:
         self.runtime._drydock_get_fn = self.get_ship_drydock
         self.runtime._drydock_refit_fn = self.refit_ship_loadout
         self.runtime._drydock_purchase_fn = self.purchase_ship_at_station
+        self.runtime._hangar_get_fn = self.get_ship_hangar
+        self.runtime._hangar_transfer_fn = self.transfer_ship_hangar
+        self.runtime._refinery_start_fn = self.start_ship_refinery
+        self.runtime._refinery_cancel_fn = self.cancel_ship_refinery
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -1201,6 +1205,131 @@ class CeresPersistentWorld:
         res = self.trade.drydock_catalog_for_ship(str(ship_id), account_id=str(account_id))
         if not res.get("ok"):
             res.setdefault("http_status", 404 if res.get("reason") == "unknown_ship" else 400)
+        return res
+
+    def get_ship_hangar(
+        self,
+        ship_id: str,
+        *,
+        account_id: str,
+        station_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only Station Hangar Locker & Conserved Player Refinery status for `ship_id` (PU-34)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        return self.trade.hangar_state_for_ship(
+            str(ship_id),
+            account_id=str(account_id),
+            station_id=station_id,
+            now_ns=now_ns,
+        )
+
+    def transfer_ship_hangar(
+        self,
+        ship_id: str,
+        *,
+        action: str,
+        commodity_id: str,
+        amount_kg: float | None = None,
+        principal_id: str,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute docked ship <-> station hangar cargo/tank transfer & persist (PU-34, ADR-122)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.trade.hangar_transfer(
+            ship_id=str(ship_id),
+            action=str(action),
+            commodity_id=str(commodity_id),
+            amount_kg=amount_kg,
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+            command_id=command_id,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_hangar_transfer",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "action": res.get("action"),
+                    "station_id": res.get("station_id"),
+                    "commodity_id": res.get("commodity_id"),
+                    "moved_kg": res.get("moved_kg"),
+                    "receipt_id": res.get("receipt_id"),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+            self.sync_ship_actors_from_nodes(ship_ids={str(ship_id)})
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def start_ship_refinery(
+        self,
+        ship_id: str,
+        *,
+        recipe_id: str,
+        batches: int = 1,
+        principal_id: str,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Start a conserved player refinery work order at the docked station & persist (PU-34, ADR-122)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.trade.start_refinery_job(
+            ship_id=str(ship_id),
+            recipe_id=str(recipe_id),
+            batches=int(batches),
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+            command_id=command_id,
+        )
+        if res.get("ok"):
+            job = res.get("job") or {}
+            ev = self.runtime._record_event(
+                kind="pu_refinery_started",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={
+                    "job_id": job.get("job_id"),
+                    "station_id": job.get("station_id"),
+                    "recipe_id": job.get("recipe_id"),
+                    "batches": job.get("batches"),
+                    "fee_cr": res.get("fee_cr"),
+                },
+            )
+            res["event_seq"] = ev["event_seq"]
+            self.sync_ship_actors_from_nodes(ship_ids={str(ship_id)})
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def cancel_ship_refinery(
+        self,
+        ship_id: str,
+        *,
+        job_id: str,
+        principal_id: str,
+    ) -> dict[str, Any]:
+        """Cancel an IN_PROGRESS refinery work order & return 100% of inputs to station hangar (PU-34)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.trade.cancel_refinery_job(
+            ship_id=str(ship_id),
+            job_id=str(job_id),
+            principal_id=str(principal_id),
+            epoch_ns=now_ns,
+        )
+        if res.get("ok"):
+            ev = self.runtime._record_event(
+                kind="pu_refinery_cancelled",
+                priority=20,
+                entity_id=str(ship_id),
+                principal_id=str(principal_id),
+                payload={"job_id": res.get("job_id")},
+            )
+            res["event_seq"] = ev["event_seq"]
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
         return res
 
     def refit_ship_loadout(

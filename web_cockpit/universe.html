@@ -996,6 +996,55 @@
                 <div id="puMiningDepositsList" class="mono" style="font-size:11px;color:#c9d6ed;">Scanning primary body belt deposits...</div>
               </div>
             </details>
+            <details id="puHangarDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puHangarSummary">Station Hangar Warehouse &amp; Conserved Player Refinery</summary>
+              <div class="details-body">
+                <div id="puHangarReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">HANGAR LOCKER: 0/5000 kg · REFINERY IDLE</div>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">PERSONAL STATION LOCKER STOCK</div>
+                <div id="puHangarItemsList" class="mono" style="font-size:11px;color:#c9d6ed;margin-bottom:8px;">Locker empty. Dock to deposit mined ice/ore or refine fuel.</div>
+                <form id="puHangarTransferForm" aria-labelledby="puHangarTransferLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puHangarTransferLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Ship ↔ Station Hangar Transfer &amp; Tank Pump</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puHangarCommoditySelect" style="font-size:11px;color:#8de4dd;">ITEM:</label>
+                      <select id="puHangarCommoditySelect" name="commodity_id" class="pu-input mono" style="min-width:0;flex:1 1 140px;max-width:100%;">
+                        <option value="water_ice_kg">Raw Water Ice</option>
+                        <option value="refined_ore_kg">Refined Structural Alloy</option>
+                        <option value="volatiles_kg">Industrial Volatiles</option>
+                        <option value="main_fuel_kg">Main Reaction Propellant</option>
+                        <option value="rcs_fuel_kg">RCS Monopropellant</option>
+                        <option value="o2_kg">Breathable Oxygen</option>
+                        <option value="potable_water_kg">Potable Life-Support Water</option>
+                        <option value="repair_units">Structural Repair Modules</option>
+                        <option value="machine_parts_kg">Precision Drive Spares</option>
+                        <option value="filtration_spares_kg">Filtration &amp; Pump Spares</option>
+                      </select>
+                      <label for="puHangarAmountInput" style="font-size:11px;color:#8de4dd;">KG:</label>
+                      <input id="puHangarAmountInput" name="amount_kg" class="pu-input mono" style="width:72px;min-width:0;max-width:100%;" type="number" min="1" max="5000" step="10" value="100">
+                      <button id="puHangarDepositBtn" class="btn teal" type="button">DEPOSIT</button>
+                      <button id="puHangarWithdrawBtn" class="btn amber" type="button">WITHDRAW</button>
+                      <button id="puHangarPumpBtn" class="btn green" type="button">PUMP TO TANKS</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <form id="puRefineryForm" aria-labelledby="puRefineryLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puRefineryLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Conserved Player Refinery Work Orders</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puRefineryRecipeSelect" style="font-size:11px;color:#8de4dd;">RECIPE:</label>
+                      <select id="puRefineryRecipeSelect" name="recipe_id" class="pu-input mono" style="min-width:0;flex:1 1 160px;max-width:100%;">
+                        <option value="ice_electrolysis">Cryo-Ice Electrolysis (100kg Ice -> 60kg Fuel + 35kg O2)</option>
+                      </select>
+                      <label for="puRefineryBatchesInput" style="font-size:11px;color:#8de4dd;">BATCHES:</label>
+                      <input id="puRefineryBatchesInput" name="batches" class="pu-input mono" style="width:58px;min-width:0;max-width:100%;" type="number" min="1" max="10" step="1" value="1">
+                      <button id="puRefineryStartBtn" class="btn green" type="submit">START REFINERY</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">REFINERY WORK ORDERS</div>
+                <div id="puRefineryJobsList" class="mono" style="font-size:11px;color:#c9d6ed;">No refinery work orders at this station.</div>
+              </div>
+            </details>
             <form id="puStandingForm" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
