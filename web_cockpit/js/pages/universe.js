@@ -133,12 +133,14 @@ let latestMining = null;
 let latestHangar = null;
 let latestCareer = null;
 let latestCharter = null;
+let latestAmbientEvents = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
 let lastLobbySig = "";
 let lastMiningSig = "";
 let lastHangarSig = "";
 let lastCareerSig = "";
+let lastEventsSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2497,6 +2499,7 @@ function renderState() {
   renderBeltMining();
   renderHangarRefinery();
   renderCareerAndCharter();
+  renderAmbientEvents();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -2877,6 +2880,14 @@ function renderBeltMining() {
           await refreshAll({ forceState: true });
         });
         row.appendChild(btn);
+        const rvBtn = document.createElement("button");
+        rvBtn.type = "button";
+        rvBtn.className = "btn green";
+        rvBtn.dataset.miningRendezvous = String(dep.deposit_id || "");
+        rvBtn.textContent = "FLY TO";
+        rvBtn.setAttribute("aria-label", `Autopilot rendezvous to ${dep.name || dep.deposit_id}`);
+        rvBtn.addEventListener("click", () => runShipRendezvous(String(dep.deposit_id || ""), { advance: true }));
+        row.appendChild(rvBtn);
         listEl.appendChild(row);
       });
     }
@@ -3091,6 +3102,69 @@ function renderCareerAndCharter() {
           : (r.mass_kg != null ? `${Number(r.mass_kg).toFixed(0)} kg ${r.commodity_id || ""}` : (r.recipe_id || r.hull_id || r.station_id || ""));
         row.textContent = `${r.receipt_id || ""} · ${r.kind || "RECEIPT"}${detail ? ` · ${detail}` : ""}`;
         rList.appendChild(row);
+      });
+    }
+  }
+}
+
+function renderAmbientEvents() {
+  const detEl = $("puEventsDetails");
+  if (!detEl) return;
+  const ev = latestAmbientEvents || null;
+  const sumEl = $("puEventsSummary");
+  const rdEl = $("puEventsReadout");
+  const togBtn = $("puEventsToggleBtn");
+  const cadSel = $("puEventsCadenceSelect");
+  const listEl = $("puEventsLogList");
+  const isEn = ev ? Boolean(ev.enabled) : true;
+  const cadS = Number(ev?.cadence_s || 900);
+  const etaTxt = ev && ev.next_event_eta_s != null ? `NEXT IN ${Math.round(Number(ev.next_event_eta_s))}s` : "PAUSED";
+  const totN = Number(ev?.total_triggered || 0);
+  if (sumEl) {
+    sumEl.textContent = isEn
+      ? `Sol Ambient Events · ACTIVE (${totN} triggered)`
+      : `Sol Ambient Events · PAUSED (${totN} triggered)`;
+  }
+  if (rdEl) {
+    rdEl.textContent = `AMBIENT EVENTS: ${isEn ? "ACTIVE" : "PAUSED"} · CADENCE ${Math.round(cadS)}s · ${etaTxt} · TOTAL ${totN}`;
+  }
+  if (togBtn) {
+    togBtn.setAttribute("aria-pressed", isEn ? "true" : "false");
+    togBtn.textContent = isEn ? "PAUSE EVENTS" : "RESUME EVENTS";
+  }
+  if (cadSel && document.activeElement !== cadSel) {
+    const valStr = String(Math.round(cadS));
+    if ([...cadSel.options].some((o) => o.value === valStr)) {
+      cadSel.value = valStr;
+    }
+  }
+  const rvSkip = $("puSkipRendezvousBtn");
+  if (rvSkip) {
+    const am = String(latestState?.bridge_view?.assist?.mode || latestState?.assist_mode || "MANUAL").toUpperCase();
+    rvSkip.hidden = am !== "RENDEZVOUS_TARGET";
+  }
+  const btyRv = $("puBountyRendezvousBtn");
+  if (btyRv) {
+    const actB = (latestBounties || []).find((b) => b && b.status === "ACTIVE" && b.owned_by_ship && b.target_ship_id);
+    btyRv.disabled = !actB;
+    btyRv.dataset.bountyTarget = actB ? String(actB.target_ship_id) : "";
+  }
+  const sig = JSON.stringify({ isEn, cadS, rev: ev?.revision || 0, n: (ev?.events || []).length });
+  if (sig === lastEventsSig) return;
+  lastEventsSig = sig;
+  if (listEl) {
+    listEl.replaceChildren();
+    const rows = Array.isArray(ev?.events) ? ev.events : [];
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.textContent = "No ambient events triggered yet.";
+      listEl.appendChild(d);
+    } else {
+      rows.slice(0, 8).forEach((item) => {
+        const d = document.createElement("div");
+        d.style.marginBottom = "3px";
+        d.textContent = `[${item.kind || "EVENT"}] ${item.title || ""} — ${item.summary || ""}`;
+        listEl.appendChild(d);
       });
     }
   }
@@ -4207,6 +4281,19 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       await Promise.all(tailTasks);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
     }
+    const wantEvents =
+      !latestAmbientEvents
+      || includeSecondary
+      || (pollTickCount % 6) === 0
+      || (forceState && Boolean($("puEventsDetails")?.open));
+    if (wantEvents) {
+      const evr = await api("/api/v2/events", { signal });
+      if (evr.aborted || seq !== sessionSeq || !latestState) return;
+      if (evr.status === 200 && evr.data?.ok) {
+        latestAmbientEvents = evr.data;
+        renderAmbientEvents();
+      }
+    }
   } else if (st.status === 404) {
     if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
     if (latestUniverse?.principal?.role === "ADMIN") {
@@ -4611,6 +4698,115 @@ if ($("puHandoffForm")) {
       setStatusMsg(`HANDOFF ERROR: ${res?.data?.reason || res?.data?.error || res?.status || "denied"}`, true);
     }
     await refreshAll({ forceState: true });
+  });
+}
+
+async function runShipRendezvous(targetId, { advance = true } = {}) {
+  if (!activeShipId || !targetId) {
+    setStatusMsg("Select a valid target to engage orbital rendezvous.", true);
+    return;
+  }
+  setStatusMsg(`Engaging orbital rendezvous to ${targetId}…`);
+  const res = await api(`/api/v2/ships/${activeShipId}/rendezvous`, {
+    method: "POST",
+    body: { target_id: String(targetId), auto_undock: true, advance: Boolean(advance) },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    const adv = res.data.advance_result || {};
+    const rng = adv.range_m != null ? ` (${Number(adv.range_m).toFixed(0)} m)` : "";
+    setStatusMsg(`RENDEZVOUS ${res.data.assist_phase || "ENGAGED"} -> ${res.data.target_id}${rng}`);
+  } else {
+    setStatusMsg(`RENDEZVOUS DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+  }
+  await refreshAll({ forceState: true, includeSecondary: true });
+}
+
+if ($("puMiningRendezvousBtn")) {
+  $("puMiningRendezvousBtn").addEventListener("click", async () => {
+    const depId = ($("puMiningTargetSelect")?.value || "").trim()
+      || String((latestMining?.deposits || [])[0]?.deposit_id || "");
+    await runShipRendezvous(depId, { advance: true });
+  });
+}
+
+if ($("puBountyRendezvousBtn")) {
+  $("puBountyRendezvousBtn").addEventListener("click", async () => {
+    const tid = String($("puBountyRendezvousBtn").dataset.bountyTarget || "").trim();
+    if (!tid) {
+      setStatusMsg("Accept a pirate bounty first to intercept its target.", true);
+      return;
+    }
+    await runShipRendezvous(tid, { advance: true });
+  });
+}
+
+if ($("puSkipRendezvousBtn")) {
+  $("puSkipRendezvousBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    setStatusMsg("Advancing orbital rendezvous to ON_STATION…");
+    const res = await api(`/api/v2/ships/${activeShipId}/plans/advance-to-milestone`, {
+      method: "POST",
+      body: { milestone: "RENDEZVOUS" },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`RENDEZVOUS ${res.data.assist_phase || "ADVANCED"} (${Number(res.data.range_m || 0).toFixed(0)} m)`);
+    } else {
+      setStatusMsg(`SKIP RENDEZVOUS: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true, includeSecondary: true });
+  });
+}
+
+if ($("puEventsToggleBtn")) {
+  $("puEventsToggleBtn").addEventListener("click", async () => {
+    const curEn = $("puEventsToggleBtn").getAttribute("aria-pressed") === "true";
+    const cad = Number($("puEventsCadenceSelect")?.value || 900);
+    const res = await api("/api/v2/events/config", {
+      method: "POST",
+      body: { enabled: !curEn, cadence_s: cad },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      latestAmbientEvents = res.data;
+      renderAmbientEvents();
+      setStatusMsg(`AMBIENT EVENTS ${res.data.enabled ? "ACTIVE" : "PAUSED"} (${Math.round(res.data.cadence_s || cad)}s)`);
+    } else {
+      setStatusMsg(`EVENTS CONFIG DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+  });
+}
+
+if ($("puEventsCadenceSelect")) {
+  $("puEventsCadenceSelect").addEventListener("change", async () => {
+    const cad = Number($("puEventsCadenceSelect").value || 900);
+    const res = await api("/api/v2/events/config", {
+      method: "POST",
+      body: { cadence_s: cad },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      latestAmbientEvents = res.data;
+      renderAmbientEvents();
+      setStatusMsg(`AMBIENT EVENT CADENCE SET TO ${Math.round(cad)}s`);
+    }
+  });
+}
+
+if ($("puEventsForm")) {
+  $("puEventsForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const cad = Number($("puEventsCadenceSelect")?.value || 900);
+    const res = await api("/api/v2/events/config", {
+      method: "POST",
+      body: { cadence_s: cad, trigger_now: true, ship_id: activeShipId || "" },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      latestAmbientEvents = res.data;
+      renderAmbientEvents();
+      const te = res.data.triggered_event || {};
+      setStatusMsg(`AMBIENT EVENT: ${te.title || te.kind || "TRIGGERED"}`);
+    } else {
+      setStatusMsg(`EVENT TRIGGER DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true, includeSecondary: true });
   });
 }
 
@@ -5025,6 +5221,11 @@ if ($("puShipyardBuyForm")) {
     if (res.status === 200 && res.data?.ok) {
       lastShipListSig = "";
       setStatusMsg(`SHIPYARD PURCHASED ${prettyToken(res.data.new_ship_id).toUpperCase()} (${prettyToken(res.data.hull_id)}) DOCKED @ ${stationLabel(res.data.station_id)} (${prettyToken(res.data.berth_id)}) · -${Number(res.data.cost_cr || 0).toFixed(0)} Cr!`);
+      const shNow = await api("/api/v2/ships");
+      if (shNow.status === 200 && Array.isArray(shNow.data?.ships)) {
+        availableShips = shNow.data.ships;
+        renderShipSelect();
+      }
     } else {
       setStatusMsg(`SHIPYARD PURCHASE DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
     }

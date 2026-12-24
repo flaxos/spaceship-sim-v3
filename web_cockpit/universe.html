@@ -655,6 +655,7 @@
                 <button id="puAssistHardFlipBtn" class="btn danger" type="button" aria-label="Execute immediate hard Expanse flip and burn">HARD FLIP [SHF+B]</button>
                 <button id="puAssistHardFlipArmBtn" class="btn amber" type="button" aria-label="Arm 3 second crew brace countdown for hard flip and burn">ARM FLIP 3s</button>
                 <button id="puAssistDockBtn" class="btn green" type="button">DOCK ALIGN [I]</button>
+                <button id="puSkipRendezvousBtn" class="btn teal" type="button" hidden>SKIP TO RENDEZVOUS</button>
                 <button id="puDockLatchBtn" class="btn amber" type="button">DOCK LATCH [L]</button>
                 <button id="puAssistAbortBtn" class="btn" type="button">ABORT ASSIST</button>
                 <button id="puBridgeCutBtn" class="btn danger" type="button">HARD CUT</button>
@@ -687,6 +688,7 @@
                 <label for="puBountySelect" class="visually-hidden">Station pirate bounty contract</label>
                 <select id="puBountySelect" class="pu-input mono" style="flex:1;min-width:160px;" aria-label="Station pirate bounty contract"></select>
                 <button id="puBountyAcceptBtn" class="btn green" type="button" aria-label="Accept selected pirate bounty contract">ACCEPT BOUNTY</button>
+                <button id="puBountyRendezvousBtn" class="btn teal" type="button" aria-label="Autopilot rendezvous to active pirate bounty target" disabled>INTERCEPT BOUNTY</button>
                 <button id="puBountyCancelBtn" class="btn danger" type="button" aria-label="Cancel active pirate bounty contract">CANCEL BOUNTY</button>
               </div>
               <details id="puCommandDetails" class="expanse-details" style="margin-top:8px;">
@@ -987,6 +989,7 @@
                       </select>
                       <label for="puMiningAmountInput" style="font-size:11px;color:#8de4dd;">PULSE (kg):</label>
                       <input id="puMiningAmountInput" name="amount_kg" class="pu-input mono" style="width:72px;min-width:0;max-width:100%;" type="number" min="5" max="180" step="5" value="60">
+                      <button id="puMiningRendezvousBtn" class="btn teal" type="button">FLY TO ASTEROID</button>
                       <button id="puProspectBtn" class="btn amber" type="button">PROSPECT SCAN [J]</button>
                       <button id="puExtractBtn" class="btn green" type="submit">EXTRACT LASER [SHF+J]</button>
                     </div>
@@ -1095,6 +1098,30 @@
                 <div id="puCharterStatus" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:8px;">No active fleet charter on this ship.</div>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">RECENT IMMUTABLE CUSTODY RECEIPTS</div>
                 <div id="puCareerReceiptsList" class="mono" style="font-size:11px;color:#c9d6ed;">No career custody receipts yet.</div>
+              </div>
+            </details>
+            <details id="puEventsDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puEventsSummary">Autonomous Sol Ambient Event Director (Organic Encounters)</summary>
+              <div class="details-body">
+                <div id="puEventsReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">AMBIENT EVENTS: ACTIVE · CADENCE 900s</div>
+                <form id="puEventsForm" aria-labelledby="puEventsLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puEventsLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Ambient World Event Pacing &amp; Dispatch</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puEventsCadenceSelect" style="font-size:11px;color:#8de4dd;">CADENCE:</label>
+                      <select id="puEventsCadenceSelect" name="cadence_s" class="pu-input mono" style="min-width:0;max-width:100%;">
+                        <option value="300">Fast (5 min)</option>
+                        <option value="900" selected>Standard (15 min)</option>
+                        <option value="1800">Relaxed (30 min)</option>
+                        <option value="3600">Long-Haul (60 min)</option>
+                      </select>
+                      <button id="puEventsToggleBtn" class="btn amber" type="button" aria-pressed="true">PAUSE EVENTS</button>
+                      <button id="puEventsTriggerBtn" class="btn green" type="submit">TRIGGER EVENT NOW</button>
+                    </div>
+                  </fieldset>
+                </form>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">RECENT ORGANIC SOL EVENTS</div>
+                <div id="puEventsLogList" class="mono" style="font-size:11px;color:#c9d6ed;">No ambient events triggered yet.</div>
               </div>
             </details>
             <form id="puStandingForm" aria-label="Ship standing orders">

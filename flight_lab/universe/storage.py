@@ -417,7 +417,8 @@ class UniverseStore:
                 cnt_row = self.conn.execute(
                     "SELECT COUNT(*) FROM checkpoints WHERE universe_id = ?", (uid,)
                 ).fetchone()
-                if cnt_row is not None and int(cnt_row[0]) > 64:
+                max_ck = max(4, int(getattr(self, "max_checkpoints", 8)))
+                if cnt_row is not None and int(cnt_row[0]) > (max_ck + 4):
                     self.conn.execute(
                         """
                         DELETE FROM checkpoints
@@ -425,12 +426,19 @@ class UniverseStore:
                           AND checkpoint_id NOT IN (
                             SELECT checkpoint_id FROM checkpoints
                             WHERE universe_id = ?
-                            ORDER BY rowid DESC LIMIT 48
+                            ORDER BY rowid DESC LIMIT ?
                           )
                         """,
-                        (uid, uid),
+                        (uid, uid, max_ck),
                     )
             self.conn.execute("COMMIT")
+            if create_checkpoint:
+                self._ckpt_write_count = int(getattr(self, "_ckpt_write_count", 0)) + 1
+                if (self._ckpt_write_count % 8) == 0:
+                    try:
+                        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except sqlite3.Error:
+                        pass
             self._persisted_event_ids.update(new_applied)
             self._save_latencies_ms.append(round((time.perf_counter() - t0_save) * 1000.0, 3))
             self.last_save_monotonic_s = time.monotonic()
@@ -832,6 +840,55 @@ class UniverseStore:
         outcome_copy = dict(outcome)
         outcome_copy["replayed"] = False
         return outcome_copy
+
+    def compact_database(self, universe_id: str | None = None, *, keep_checkpoints: int = 4, vacuum: bool = True) -> dict[str, Any]:
+        """Truncate WAL, prune excess checkpoints, and optionally VACUUM to reclaim disk space safely (PU-36)."""
+        if self.read_only:
+            raise PermissionError("cannot_compact_read_only_store")
+        before_db = self.db_path.stat().st_size if self.db_path.exists() else 0
+        wal_p = Path(f"{self.db_path}-wal")
+        before_wal = wal_p.stat().st_size if wal_p.exists() else 0
+        pruned_ckpts = 0
+        if universe_id:
+            keep_n = max(1, int(keep_checkpoints))
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self.conn.execute(
+                    """
+                    DELETE FROM checkpoints
+                    WHERE universe_id = ?
+                      AND checkpoint_id NOT IN (
+                        SELECT checkpoint_id FROM checkpoints
+                        WHERE universe_id = ?
+                        ORDER BY rowid DESC LIMIT ?
+                      )
+                    """,
+                    (str(universe_id), str(universe_id), keep_n),
+                )
+                pruned_ckpts = int(cur.rowcount or 0)
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        if vacuum:
+            self.conn.execute("VACUUM")
+            try:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+        after_db = self.db_path.stat().st_size if self.db_path.exists() else 0
+        after_wal = wal_p.stat().st_size if wal_p.exists() else 0
+        return {
+            "ok": True,
+            "pruned_checkpoints": pruned_ckpts,
+            "before_bytes": int(before_db + before_wal),
+            "after_bytes": int(after_db + after_wal),
+            "reclaimed_bytes": max(0, int((before_db + before_wal) - (after_db + after_wal))),
+        }
 
     def backup_to(self, dest_path: str | Path) -> dict[str, Any]:
         """Create a consistent SQLite online backup using SQLite's native Backup API."""

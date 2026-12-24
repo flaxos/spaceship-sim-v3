@@ -6255,8 +6255,174 @@ class PhysicalTradeEngine:
                 (uid, esc.contract_id, esc.holder_wallet_id, esc.issuer_wallet_id, int(esc.amount_minor), int(esc.released_minor), int(esc.refunded_minor), esc.status),
             )
         self._dirty_sql = False
+        self._prune_terminal_sql(conn, uid)
+
+    def _prune_terminal_sql(self, conn: sqlite3.Connection, uid: str) -> None:
+        """Delete compacted terminal NPC commerce rows from SQLite so long-running DBs stay O(1) bounded (PU-36)."""
+        if not getattr(self, "_pruned_contract_ids", None) and not getattr(self, "_pruned_job_ids", None):
+            return
+        for cid in getattr(self, "_pruned_contract_ids", ()):
+            conn.execute("DELETE FROM escrow_holds WHERE universe_id=? AND contract_id=? AND status!='LOCKED'", (uid, cid))
+            conn.execute("DELETE FROM contracts WHERE universe_id=? AND contract_id=? AND status IN ('COMPLETED','EXPIRED','CANCELLED','FAILED','DEFAULTED')", (uid, cid))
+        for jid in getattr(self, "_pruned_job_ids", ()):
+            conn.execute("DELETE FROM transfer_jobs WHERE universe_id=? AND transfer_id=? AND status IN ('COMPLETED','CANCELLED','FAILED','EXPIRED')", (uid, jid))
+        for rid in getattr(self, "_pruned_reservation_ids", ()):
+            conn.execute("DELETE FROM reservations WHERE universe_id=? AND reservation_id=? AND status NOT IN ('ACTIVE','OPEN','LOCKED')", (uid, rid))
+        for lid in getattr(self, "_pruned_lot_ids", ()):
+            conn.execute("DELETE FROM cargo_lots WHERE universe_id=? AND lot_id=? AND status NOT IN ('HOLD','RESERVED','TRANSIT')", (uid, lid))
+        self._pruned_contract_ids = []
+        self._pruned_job_ids = []
+        self._pruned_reservation_ids = []
+        self._pruned_lot_ids = []
+
+    def compact_terminal_history(self, *, max_keep_terminal_npc: int = 32) -> dict[str, int]:
+        """Prune closed historical NPC commerce records while preserving 100% of active, player & conservation invariants (PU-36)."""
+        def _is_player_acct(acct: str | None) -> bool:
+            return bool(acct) and not str(acct).startswith("npc_")
+
+        def _is_player_ship(sid: str | None) -> bool:
+            return bool(sid) and not str(sid).startswith("npc_")
+
+        keep_n = max(8, int(max_keep_terminal_npc))
+        pruned = {"contracts": 0, "transfer_jobs": 0, "reservations": 0, "berth_reservations": 0, "cargo_lots": 0, "escrows": 0}
+
+        # 1. Contracts: keep all active/offered, all player contracts, and newest `keep_n` terminal NPC contracts
+        term_ctr_status = {"COMPLETED", "EXPIRED", "CANCELLED", "FAILED", "DEFAULTED"}
+        npc_term_ctrs: list[tuple[int, str]] = []
+        for cid, c in self.contracts.items():
+            if c.status in term_ctr_status and not _is_player_acct(c.assigned_account_id) and not _is_player_ship(c.assigned_ship_id):
+                npc_term_ctrs.append((int(c.deadline_ns), cid))
+        if len(npc_term_ctrs) > keep_n:
+            npc_term_ctrs.sort()
+            drop_cids = [cid for _, cid in npc_term_ctrs[:-keep_n]]
+            for cid in drop_cids:
+                self.contracts.pop(cid, None)
+            self._pruned_contract_ids = list(getattr(self, "_pruned_contract_ids", ())) + drop_cids
+            pruned["contracts"] = len(drop_cids)
+        kept_cids = set(self.contracts.keys())
+
+        # 2. Transfer jobs: keep all active, newest 64 player terminal, newest `keep_n` NPC terminal
+        term_job_status = {"COMPLETED", "CANCELLED", "FAILED", "EXPIRED"}
+        npc_term_jobs: list[tuple[int, str]] = []
+        pl_term_jobs: list[tuple[int, str]] = []
+        for jid, j in self.transfer_jobs.items():
+            if j.status in term_job_status:
+                if _is_player_ship(j.ship_id):
+                    pl_term_jobs.append((int(j.last_epoch_ns), jid))
+                else:
+                    npc_term_jobs.append((int(j.last_epoch_ns), jid))
+        drop_jids: list[str] = []
+        if len(npc_term_jobs) > keep_n:
+            npc_term_jobs.sort()
+            drop_jids.extend(jid for _, jid in npc_term_jobs[:-keep_n])
+        if len(pl_term_jobs) > 64:
+            pl_term_jobs.sort()
+            drop_jids.extend(jid for _, jid in pl_term_jobs[:-64])
+        if drop_jids:
+            for jid in drop_jids:
+                self.transfer_jobs.pop(jid, None)
+            self._pruned_job_ids = list(getattr(self, "_pruned_job_ids", ())) + drop_jids
+            pruned["transfer_jobs"] = len(drop_jids)
+
+        # 3. Inventory reservations: keep active + those linked to kept contracts + newest `keep_n` terminal
+        term_res: list[tuple[int, str]] = []
+        for rid, r in self.reservations.items():
+            if r.status not in ("ACTIVE", "OPEN", "LOCKED") and (not r.contract_id or r.contract_id not in kept_cids):
+                term_res.append((int(r.expires_ns), rid))
+        if len(term_res) > keep_n:
+            term_res.sort()
+            drop_rids = [rid for _, rid in term_res[:-keep_n]]
+            for rid in drop_rids:
+                self.reservations.pop(rid, None)
+            self._pruned_reservation_ids = list(getattr(self, "_pruned_reservation_ids", ())) + drop_rids
+            pruned["reservations"] = len(drop_rids)
+
+        # 4. Berth reservations: keep active + newest `keep_n` terminal
+        term_brs: list[tuple[int, str]] = []
+        for bid, b in self.berth_reservations.items():
+            if b.status != "ACTIVE":
+                term_brs.append((int(b.expires_ns), bid))
+        if len(term_brs) > keep_n:
+            term_brs.sort()
+            for _, bid in term_brs[:-keep_n]:
+                self.berth_reservations.pop(bid, None)
+            pruned["berth_reservations"] = len(term_brs) - keep_n
+
+        # 5. Cargo lots: ALWAYS keep HOLD/RESERVED/TRANSIT (conservation!), kept contracts, newest 128 player terminal, newest `keep_n` NPC terminal
+        npc_term_lots: list[tuple[int, str]] = []
+        pl_term_lots: list[tuple[int, str]] = []
+        for lid, l in self.cargo_lots.items():
+            if l.status in ("HOLD", "RESERVED", "TRANSIT"):
+                continue
+            if l.contract_id and l.contract_id in kept_cids:
+                continue
+            if _is_player_acct(l.owner_account_id):
+                pl_term_lots.append((int(l.updated_ns), lid))
+            else:
+                npc_term_lots.append((int(l.updated_ns), lid))
+        drop_lids: list[str] = []
+        if len(npc_term_lots) > keep_n:
+            npc_term_lots.sort()
+            drop_lids.extend(lid for _, lid in npc_term_lots[:-keep_n])
+        if len(pl_term_lots) > 128:
+            pl_term_lots.sort()
+            drop_lids.extend(lid for _, lid in pl_term_lots[:-128])
+        if drop_lids:
+            for lid in drop_lids:
+                self.cargo_lots.pop(lid, None)
+            self._pruned_lot_ids = list(getattr(self, "_pruned_lot_ids", ())) + drop_lids
+            pruned["cargo_lots"] = len(drop_lids)
+
+        # 6. Escrows: ALWAYS keep LOCKED (conservation!) + kept contracts + newest `keep_n` settled/refunded
+        term_escs = [
+            cid for cid, e in self.escrows.items()
+            if e.status != "LOCKED" and cid not in kept_cids
+        ]
+        if len(term_escs) > keep_n:
+            term_escs.sort()
+            for cid in term_escs[:-keep_n]:
+                self.escrows.pop(cid, None)
+            pruned["escrows"] = len(term_escs) - keep_n
+
+        # 7. Bound in-memory ledgers & refs while preserving ALL player account wallet transactions (up to 512)
+        if len(self.money_ledger) > 1024:
+            pl_tx = [
+                m for m in self.money_ledger
+                if (str(m.get("debit_wallet", "")).startswith("wallet_acct_") and not str(m.get("debit_wallet", "")).startswith("wallet_acct_npc_"))
+                or (str(m.get("credit_wallet", "")).startswith("wallet_acct_") and not str(m.get("credit_wallet", "")).startswith("wallet_acct_npc_"))
+            ][-512:]
+            recent_tx = self.money_ledger[-256:]
+            seen_sids: set[str] = set()
+            merged_tx: list[dict[str, Any]] = []
+            for row in sorted(pl_tx + recent_tx, key=lambda r: int(r.get("event_seq", 0))):
+                sid_k = str(row.get("settlement_id", ""))
+                if sid_k not in seen_sids:
+                    seen_sids.add(sid_k)
+                    merged_tx.append(row)
+            self.money_ledger = merged_tx
+        if len(self.commodity_ledger) > 2048:
+            self.commodity_ledger = self.commodity_ledger[-1024:]
+        if len(self.settled_refs) > 2048:
+            non_npc = [r for r in self.settled_refs if "npc_" not in str(r)]
+            npc_only = sorted(r for r in self.settled_refs if "npc_" in str(r))[-512:]
+            self.settled_refs = set(non_npc[-1536:]) | set(npc_only)
+        if len(self.command_cache) > 640:
+            pl_cmds = [(k, v) for k, v in self.command_cache.items() if not str(k[0]).startswith("npc_")]
+            npc_cmds = [(k, v) for k, v in self.command_cache.items() if str(k[0]).startswith("npc_")]
+            self.command_cache = dict(pl_cmds[-512:] + npc_cmds[-128:])
+
+        return pruned
 
     def export_state(self) -> dict[str, Any]:
+        if (
+            len(self.contracts) > 128
+            or len(self.transfer_jobs) > 128
+            or len(self.reservations) > 128
+            or len(self.cargo_lots) > 192
+            or len(self.berth_reservations) > 128
+            or len(self.escrows) > 128
+        ):
+            self.compact_terminal_history(max_keep_terminal_npc=32)
         return {
             "universe_id": self.universe_id,
             "event_seq": int(self._event_seq),

@@ -264,7 +264,7 @@ class TestPu35CareerLedgerAndFleetCharters(unittest.TestCase):
                     c_u, udoc = await asyncio.to_thread(_http_json, f"{base}/api/v2/universe", token=cap_tok)
                     self.assertEqual(c_u, 200)
                     caps = udoc.get("server_capabilities") or {}
-                    self.assertEqual(caps.get("server_build"), "pu-35")
+                    self.assertTrue(str(caps.get("server_build", "")).startswith("pu-"))
                     self.assertTrue(caps.get("pu_career_logbook"))
                     self.assertTrue(caps.get("pu_fleet_charters"))
 

@@ -534,6 +534,14 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             gw.on_admin_spawn_ship = world.spawn_player_ship
         return res
 
+    allowed_origins: set[str] = set()
+    for raw_o in (getattr(args, "allowed_origin", None) or ()):
+        s_o = str(raw_o).strip().rstrip("/")
+        if s_o:
+            allowed_origins.add(s_o)
+    if str(args.bind) not in ("0.0.0.0", "::", ""):
+        allowed_origins.add(f"http://{args.bind}:{int(args.port)}")
+
     gw = PersistentApiGateway(
         world.runtime,
         world.store,
@@ -541,6 +549,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         world.catalogue,
         bind_host=args.bind,
         port=int(args.port),
+        allowed_origins=allowed_origins,
         recovery_mgr=world.recovery,
         planner_handler=world.autonomy.request_transfer_plans,
         autonomy_handler=world.autonomy,
@@ -634,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_serve.add_argument("--bind", default="127.0.0.1", help="Bind address (default 127.0.0.1 loopback only)")
     p_serve.add_argument("--port", type=int, default=8770)
+    p_serve.add_argument("--allowed-origin", action="append", default=[], help="Additional trusted browser Origin URL (repeatable, e.g. http://192.168.193.11:8770)")
     p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8, 16, 64, 256))
     p_serve.add_argument("--auto-recover", choices=("freeze", "advance"), default="")
     p_serve.add_argument("--recover-duration-s", type=float, default=None)
@@ -654,6 +664,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bak.add_argument("--dest", required=True)
     p_bak.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_bak.add_argument("--verify", action="store_true")
+
+    p_cmp = sub.add_parser("compact", help="Compact terminal NPC history, prune excess checkpoints & VACUUM SQLite DB (PU-36)")
+    p_cmp.add_argument("--db", required=True)
+    p_cmp.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_cmp.add_argument("--keep-checkpoints", type=int, default=4)
 
     p_imp = sub.add_parser("import", help="Read-only import of a legacy v1/v2 scenario checkpoint")
     p_imp.add_argument("--db", required=True)
@@ -1010,6 +1025,25 @@ def main(argv: list[str] | None = None) -> int:
             if args.verify:
                 b["verified"] = UniverseStore.verify_backup(args.dest, args.universe_id)
             print(json.dumps(b, indent=2))
+        return 0
+
+    if args.cmd == "compact":
+        world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+        if world is None:
+            return 2
+        try:
+            pruned_mem = world.trade.compact_terminal_history(max_keep_terminal_npc=32)
+            world.persist(clean_shutdown=True, create_checkpoint=True)
+            rep = world.store.compact_database(
+                universe_id=args.universe_id,
+                keep_checkpoints=max(1, int(args.keep_checkpoints)),
+                vacuum=True,
+            )
+            rep["pruned_trade"] = pruned_mem
+            rep["reconcile_ok"] = bool(world.trade.reconcile_ledger().get("ok"))
+            print(json.dumps(rep, indent=2))
+        finally:
+            world.store.close()
         return 0
 
     if args.cmd == "import":

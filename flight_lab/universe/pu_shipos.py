@@ -469,6 +469,23 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
         return "read", [{"read_kind": "hangar"}], None
     if cmd in ("career", "ledger", "logbook", "receipts"):
         return "read", [{"read_kind": "career"}], None
+    if cmd in ("events", "worldevents") and not args:
+        return "read", [{"read_kind": "events"}], None
+    if cmd in ("events", "worldevents") and args:
+        sub_ev = args[0].lower()
+        if sub_ev in ("on", "enable"):
+            return "events_config", [{"enabled": True}], None
+        if sub_ev in ("off", "disable"):
+            return "events_config", [{"enabled": False}], None
+        if sub_ev in ("trigger", "now", "fire"):
+            ev_kind = args[1].upper() if len(args) >= 2 else None
+            return "events_config", [{"trigger_now": True, "kind": ev_kind}], None
+        return "error", [], "usage: events [on|off|trigger [kind]]"
+    if cmd in ("rendezvous", "approach", "rv"):
+        if not args:
+            return "error", [], "usage: rendezvous <target_id> [skip]"
+        do_adv = len(args) >= 2 and args[1].lower() in ("skip", "now", "fast", "advance")
+        return "rendezvous", [{"target_id": args[0], "advance": do_adv}], None
     if cmd == "charter" and not args:
         return "read", [{"read_kind": "charter"}], None
     if cmd == "charter":
@@ -964,6 +981,60 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_career(account_id=principal_id, world=world)}
         if rk == "charter":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_charter(ship_id=ship_id, world=world)}
+        if rk == "events":
+            ev_st = world.get_ambient_events()
+            st_lbl = "ACTIVE" if ev_st.get("enabled") else "PAUSED"
+            eta_txt = f"next in {ev_st['next_event_eta_s']:.0f}s" if ev_st.get("next_event_eta_s") is not None else "paused"
+            out_l = [f"AMBIENT EVENT DIRECTOR [{st_lbl}] · cadence {ev_st.get('cadence_s', 900):.0f}s · {eta_txt} · total {ev_st.get('total_triggered', 0)}"]
+            for e in (ev_st.get("events") or [])[:5]:
+                out_l.append(f"  [{e.get('kind')}] {e.get('title')} — {e.get('summary')}")
+            if not ev_st.get("events"):
+                out_l.append("  No ambient sector events triggered yet.")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+
+    if mode == "events_config":
+        roles_ev = world.auth.roles_for_ship(principal_id, ship_id)
+        acct_m = world.auth.get_account(principal_id) or {}
+        if not ("CAPTAIN" in roles_ev or str(acct_m.get("role", "")) == "ADMIN"):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "captain_or_admin_required", "lines": ["DENIED: requires CAPTAIN or ADMIN role."]}
+        p = cmds[0]
+        res = world.configure_ambient_events(
+            enabled=p.get("enabled"),
+            trigger_now=bool(p.get("trigger_now", False)),
+            kind=p.get("kind"),
+            ship_id=ship_id,
+            principal_id=principal_id,
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "events_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (events): {rsn}"]}
+        if res.get("triggered_event"):
+            te = res["triggered_event"]
+            return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [f"EVENT TRIGGERED [{te['kind']}]: {te['title']} — {te['summary']}"]}
+        return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [f"AMBIENT EVENTS {'ENABLED' if res.get('enabled') else 'PAUSED'} (cadence {res.get('cadence_s', 900):.0f}s)"]}
+
+    if mode == "rendezvous":
+        if not world.auth.can_claim_seat(principal_id, ship_id, "helm"):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "helm_role_required", "lines": ["DENIED: requires CAPTAIN or HELM role."]}
+        p = cmds[0]
+        res = world.start_ship_rendezvous(
+            ship_id,
+            target_id=str(p["target_id"]),
+            principal_id=principal_id,
+            session=session,
+            auto_undock=True,
+            advance=bool(p.get("advance", False)),
+        )
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "rendezvous_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (rendezvous): {rsn}"]}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"RENDEZVOUS ENGAGED: {ship_id} -> {res['target_id']} ({res.get('assist_phase', 'ACTIVE')})"],
+        }
 
     if mode == "wallet_pay":
         p = cmds[0]

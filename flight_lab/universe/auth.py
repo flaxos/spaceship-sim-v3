@@ -309,8 +309,13 @@ class AuthService:
         if mem is None:
             return {"ok": False, "reason": "target_not_member"}
 
-        # Ensure ship row exists in SQLite before inserting FK crew_grant
-        self.store.save_runtime(self.runtime, create_checkpoint=False)
+        # Ensure ship row exists in SQLite before inserting FK crew_grant (only save if missing!)
+        ship_row = self.store.conn.execute(
+            "SELECT 1 FROM ships WHERE universe_id=? AND ship_id=?",
+            (self.runtime.universe_id, str(ship_id)),
+        ).fetchone()
+        if ship_row is None:
+            self.store.save_runtime(self.runtime, create_checkpoint=False)
         grant_id = f"gr_{uuid.uuid4().hex[:10]}"
         now_ns = int(self.runtime.clock.sim_time_ns)
         self.store.conn.execute("BEGIN IMMEDIATE")

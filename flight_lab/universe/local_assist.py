@@ -44,9 +44,11 @@ PU_ASSIST_MODES = frozenset({
     "HARD_FLIP_BURN",
     "ALIGN_TARGET",
     "DOCK_ALIGN",
+    "RENDEZVOUS_TARGET",
 })
 
 MAX_DOCK_ALIGN_RANGE_M = 25_000.0
+MAX_RENDEZVOUS_RANGE_M = 2_500_000.0
 LOCAL_REF_RANGE_M = LOCAL_REF_SPEED_THRESHOLD_M
 MAX_SLEW_RATE_RAD_S = 0.70
 MAX_HARD_FLIP_SLEW_RAD_S = 1.45
@@ -165,6 +167,7 @@ def _resolve_reference_target(
                 w_vel = tuple(float(c) for c in wrec.manifest.get("velocity_mps", [0.0, 0.0, 0.0]))
                 return {
                     "kind": "ship",
+                    "entity_kind": "wreck",
                     "target_id": target_id,
                     "position_m": w_pos,
                     "velocity_mps": w_vel,
@@ -179,6 +182,7 @@ def _resolve_reference_target(
             if dep_obj.parent_body_id == node.primary_body_id:
                 return {
                     "kind": "ship",
+                    "entity_kind": "deposit",
                     "target_id": target_id,
                     "position_m": d_pos,
                     "velocity_mps": d_vel,
@@ -365,6 +369,84 @@ def compute_pu_local_assist(
         rcs_bci = scale(retro_dir, frac)
         rcs_body = rotate_inv(q_cur, rcs_bci)
         return AssistCommand(rcs_body=rcs_body, phase="RCS_BRAKE")
+
+    if mode_u == "RENDEZVOUS_TARGET":
+        if ref is None or not target_id or str(ref.get("target_id", "")) != str(target_id):
+            return AssistCommand(phase="FAULT", abort_reason="no_rendezvous_target")
+        tgt_pos = tuple(ref["position_m"])
+        tgt_vel = tuple(ref["velocity_mps"])
+        rel_p = sub(tgt_pos, node.position_m)
+        dist_m = norm(rel_p)
+        if dist_m > MAX_RENDEZVOUS_RANGE_M:
+            return AssistCommand(phase="FAULT", abort_reason="target_too_far_for_rendezvous")
+        if not has_rcs and not has_main:
+            return AssistCommand(phase="FAULT", abort_reason="insufficient_propellant")
+
+        # Determine safe mission-appropriate standoff distance by target type
+        ent_kind = str(ref.get("entity_kind") or ref.get("kind") or "ship")
+        standoff_m = 150.0
+        if ent_kind == "deposit":
+            standoff_m = 120.0  # Inside <= 250 m mining laser & <= 5 km prospect envelope
+        elif ent_kind == "wreck":
+            standoff_m = 80.0   # Inside <= 150 m grapple & salvage envelope
+        elif ent_kind == "station":
+            standoff_m = 250.0  # Safe approach point ready for DOCK_ALIGN
+        else:
+            rec_t = registry_records.get(str(target_id)) if registry_records else None
+            if rec_t is not None and str(getattr(rec_t, "faction", "")).lower() == "pallas_syndicate":
+                standoff_m = 2_500.0  # Inside railgun & torpedo weapon envelope without collision
+
+        rel_v_t = sub(node.velocity_mps, tgt_vel)
+        v_rel_mag = norm(rel_v_t)
+        u_to_tgt = normalize(rel_p, fallback=(1.0, 0.0, 0.0))
+        # Desired hover point at `standoff_m` along the line from target back toward our ship
+        wp_pos = sub(tgt_pos, scale(u_to_tgt, standoff_m))
+        err_p = sub(wp_pos, node.position_m)
+        err_d = norm(err_p)
+
+        # Already safely on station!
+        if abs(dist_m - standoff_m) <= max(45.0, 0.15 * standoff_m) and v_rel_mag <= 1.2:
+            omega_b, _ = _slew_nose_to_dir_body_omega(q_cur, u_to_tgt)
+            if v_rel_mag <= 0.18 and err_d <= 20.0:
+                return AssistCommand(omega_body=omega_b, phase="ON_STATION")
+            if has_rcs:
+                v_des = scale(normalize(err_p, fallback=u_to_tgt), clamp(0.18 * err_d, 0.0, 1.2)) if err_d > 2.0 else ZERO
+                a_cmd = scale(sub(v_des, rel_v_t), 1.0)
+                a_m = norm(a_cmd)
+                rcs_b = rotate_inv(q_cur, scale(a_cmd, clamp(a_m / a_rcs_max, 0.0, 1.0) / max(1e-9, a_m))) if a_m > 1e-4 else ZERO
+                return AssistCommand(rcs_body=rcs_b, omega_body=omega_b, phase="ON_STATION")
+            return AssistCommand(omega_body=omega_b, phase="ON_STATION")
+
+        # Newtonian flip-and-burn closing speed profile with safe crew-G braking margin
+        a_brake = max(0.15, 0.35 * a_crew_max)
+        v_max_close = min(650.0, max(12.0, 0.30 * err_d))
+        v_cap = clamp(math.sqrt(max(0.0, 2.0 * a_brake * err_d)), 0.0, v_max_close)
+        v_des_rel = scale(normalize(err_p, fallback=u_to_tgt), v_cap) if err_d > 1.0 else ZERO
+        dv_vec = sub(v_des_rel, rel_v_t)
+        dv_mag = norm(dv_vec)
+
+        if dv_mag > 1.1 and has_main:
+            burn_dir = scale(dv_vec, 1.0 / dv_mag)
+            omega_b, err_deg = _slew_nose_to_dir_body_omega(q_cur, burn_dir, k_att=2.6, max_rate=MAX_SLEW_RATE_RAD_S)
+            thr_max_rv = min(0.95, thr_crew_cap)
+            if err_deg > 14.0:
+                return AssistCommand(throttle=0.0, omega_body=omega_b, phase="RENDEZVOUS_SLEW")
+            a_req = min(dv_mag / 1.2, a_crew_max)
+            thr = clamp(a_req / a_main_max, min(0.08, thr_max_rv), thr_max_rv)
+            is_braking = dot(burn_dir, u_to_tgt) < 0.0
+            return AssistCommand(
+                throttle=thr,
+                omega_body=omega_b,
+                phase="RENDEZVOUS_BRAKE" if is_braking else "RENDEZVOUS_BURN",
+            )
+
+        omega_b, _ = _slew_nose_to_dir_body_omega(q_cur, u_to_tgt)
+        if has_rcs and dv_mag > 0.05:
+            a_cmd = min(a_rcs_max, dv_mag / 0.9)
+            frac = clamp(a_cmd / a_rcs_max, 0.0, 1.0)
+            rcs_body = rotate_inv(q_cur, scale(dv_vec, frac / dv_mag))
+            return AssistCommand(rcs_body=rcs_body, omega_body=omega_b, phase="RENDEZVOUS_RCS")
+        return AssistCommand(omega_body=omega_b, phase="ON_STATION")
 
     # DOCK_ALIGN: station-center-relative predictive intercept + rotating-port corridor alignment
     if ref is None or ref.get("kind") != "station":

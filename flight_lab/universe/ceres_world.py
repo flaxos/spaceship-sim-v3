@@ -39,8 +39,9 @@ from .ephemeris import (
     build_sol_ceres_catalogue,
     resolve_catalogue_from_config,
 )
-from .local_assist import MAX_DOCK_ALIGN_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
+from .local_assist import MAX_DOCK_ALIGN_RANGE_M, MAX_RENDEZVOUS_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
 from .charter import FleetCharterDirector, build_career_logbook
+from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -322,6 +323,7 @@ class CeresPersistentWorld:
         combat: PersistentCombatEngine | None = None,
         mining: BeltMiningEngine | None = None,
         charters: FleetCharterDirector | None = None,
+        ambient_events: AmbientEventDirector | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -359,6 +361,12 @@ class CeresPersistentWorld:
             runtime,
             on_charter_mutated=self._on_charter_mutated,
         )
+        self.ambient_events = ambient_events or AmbientEventDirector(
+            self,
+            on_mutated=self._on_ambient_events_mutated,
+        )
+        self.ambient_events.world = self
+        self.ambient_events.on_mutated = self._on_ambient_events_mutated
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -416,6 +424,9 @@ class CeresPersistentWorld:
         self.runtime._wallet_transfer_fn = self.transfer_credits
         self.runtime._charter_get_fn = self.get_ship_charter
         self.runtime._charter_action_fn = self.manage_ship_charter
+        self.runtime._rendezvous_fn = self.start_ship_rendezvous
+        self.runtime._events_get_fn = self.get_ambient_events
+        self.runtime._events_config_fn = self.configure_ambient_events
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -484,6 +495,8 @@ class CeresPersistentWorld:
         rt.config[COMBAT_CONFIG_KEY] = self.combat.export_state()
         rt.config[MINING_CONFIG_KEY] = self.mining.export_state()
         rt.config[CHARTER_CONFIG_KEY] = self.charters.export_state()
+        if hasattr(self, "ambient_events"):
+            rt.config[EVENTS_CONFIG_KEY] = self.ambient_events.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -608,7 +621,13 @@ class CeresPersistentWorld:
             other = self.scheduler.nodes[target_id]
             if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
                 return {"ok": False, "reason": "not_visible"}
-            if not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
+            is_my_bounty = any(
+                str(b.get("status", "")) == "ACTIVE"
+                and str(b.get("assigned_ship_id", "")) == ship_id
+                and str(b.get("target_ship_id", "")) == target_id
+                for b in self.trade.bounties.values()
+            )
+            if not is_my_bounty and not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
                 return {"ok": False, "reason": "not_visible"}
             return {"ok": True, "target_id": target_id, "berth_id": None}
         if self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
@@ -616,7 +635,7 @@ class CeresPersistentWorld:
         dep_st = self.mining.get_deposit_state_bci(target_id, now_ns)
         if dep_st is not None:
             dep_obj, d_pos, _d_vel = dep_st
-            if dep_obj.parent_body_id == node.primary_body_id and norm(sub(d_pos, node.position_m)) <= 100_000.0:
+            if dep_obj.parent_body_id == node.primary_body_id and norm(sub(d_pos, node.position_m)) <= MAX_RENDEZVOUS_RANGE_M:
                 return {"ok": True, "target_id": dep_obj.deposit_id, "berth_id": None}
         return {"ok": False, "reason": "not_visible"}
 
@@ -651,7 +670,13 @@ class CeresPersistentWorld:
                     return {"ok": False, "reason": "not_visible"}
                 resolved_tid, resolved_bid = st_id, b_id
             elif target_id in self.scheduler.nodes:
-                if target_id == ship_id or not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth):
+                is_my_bounty = any(
+                    str(b.get("status", "")) == "ACTIVE"
+                    and str(b.get("assigned_ship_id", "")) == ship_id
+                    and str(b.get("target_ship_id", "")) == target_id
+                    for b in self.trade.bounties.values()
+                )
+                if target_id == ship_id or (not is_my_bounty and not self.combat.is_visible_for_targeting(ship_id, principal_id, target_id, now_ns, self.auth)):
                     return {"ok": False, "reason": "not_visible"}
                 other = self.scheduler.nodes[target_id]
                 if other.fidelity == "DESTROYED" or other.primary_body_id != node.primary_body_id:
@@ -665,7 +690,8 @@ class CeresPersistentWorld:
                 resolved_tid, resolved_bid = target_id, None
             elif self.mining.get_deposit_state_bci(target_id, now_ns) is not None:
                 dep_obj, d_pos, _d_vel = self.mining.get_deposit_state_bci(target_id, now_ns)  # type: ignore[misc]
-                if dep_obj.parent_body_id != node.primary_body_id or norm(sub(d_pos, node.position_m)) > 100_000.0:
+                max_dep_rng = MAX_RENDEZVOUS_RANGE_M if mode_u == "RENDEZVOUS_TARGET" else 100_000.0
+                if dep_obj.parent_body_id != node.primary_body_id or norm(sub(d_pos, node.position_m)) > max_dep_rng:
                     return {"ok": False, "reason": "not_visible"}
                 if mode_u == "DOCK_ALIGN":
                     return {"ok": False, "reason": "dock_align_requires_station"}
@@ -1360,6 +1386,140 @@ class CeresPersistentWorld:
                 self.persist(clean_shutdown=False, create_checkpoint=False)
         return res
 
+    def _on_ambient_events_mutated(self) -> None:
+        self.runtime.revision += 1
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
+    def get_ambient_events(self) -> dict[str, Any]:
+        """Read-only PU Ambient Event Director state & recent organic events (PU-36)."""
+        return self.ambient_events.get_state(int(self.runtime.clock.sim_time_ns))
+
+    def configure_ambient_events(
+        self,
+        *,
+        enabled: bool | None = None,
+        cadence_s: float | None = None,
+        trigger_now: bool = False,
+        kind: str | None = None,
+        ship_id: str | None = None,
+        principal_id: str = "system",
+    ) -> dict[str, Any]:
+        """Configure or trigger the PU Ambient Event Director (PU-36, ADR-124)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.ambient_events.configure(
+            enabled=enabled,
+            cadence_s=cadence_s,
+            trigger_now=trigger_now,
+            kind=kind,
+            ship_id=ship_id,
+            now_ns=now_ns,
+        )
+        if res.get("ok"):
+            self.runtime._record_event(
+                kind="pu_ambient_events_updated",
+                priority=20,
+                entity_id=ship_id,
+                principal_id=str(principal_id),
+                payload={
+                    "enabled": res.get("enabled"),
+                    "cadence_s": res.get("cadence_s"),
+                    "triggered": bool(res.get("triggered_event")),
+                },
+            )
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def start_ship_rendezvous(
+        self,
+        ship_id: str,
+        *,
+        target_id: str,
+        principal_id: str,
+        session: str,
+        auto_undock: bool = True,
+        advance: bool = False,
+    ) -> dict[str, Any]:
+        """Engage Newtonian RENDEZVOUS_TARGET autopilot to an asteroid, bounty, wreck, ship, or station (PU-36)."""
+        sid = str(ship_id)
+        tid = str(target_id or "").strip()
+        if not tid:
+            return {"ok": False, "http_status": 400, "reason": "target_id_required"}
+        node = self.scheduler.nodes.get(sid)
+        rec = self.runtime.registry.get(sid)
+        if node is None or rec is None or rec.actor is None:
+            return {"ok": False, "http_status": 404, "reason": "unknown_ship"}
+        if node.fidelity == "DESTROYED" or node.engineering.destroyed:
+            return {"ok": False, "http_status": 400, "reason": "ship_destroyed"}
+
+        actor = rec.actor
+        helm_owner = actor.pilot.owner
+        if helm_owner is not None and helm_owner != str(session) and not str(helm_owner).startswith(f"{principal_id}:"):
+            return {"ok": False, "http_status": 409, "reason": "seat_occupied_by_other", "owner": helm_owner}
+        if helm_owner is None:
+            cl = self.runtime.dispatch({
+                "type": "claim",
+                "seat": "helm",
+                "ship_id": sid,
+                "principal_id": str(principal_id),
+                "session": str(session),
+            })
+            if cl.get("status") != "accepted":
+                return {"ok": False, "http_status": 403, "reason": str(cl.get("reason", "helm_claim_denied"))}
+
+        if node.fidelity == "DOCKED":
+            if not auto_undock:
+                return {"ok": False, "http_status": 400, "reason": "ship_is_docked"}
+            ud = self.scheduler.undock_ship(sid, int(self.runtime.clock.sim_time_ns), push_off_mps=0.2)
+            if not ud.get("ok"):
+                return {"ok": False, "http_status": 400, "reason": str(ud.get("reason", "undock_failed"))}
+            self.sync_ship_actors_from_nodes()
+
+        eng = self._on_assist_engaged(sid, "RENDEZVOUS_TARGET", tid, None, str(principal_id), str(session))
+        if not eng.get("ok"):
+            rsn = str(eng.get("reason", "rendezvous_denied"))
+            return {"ok": False, "http_status": 404 if rsn == "not_visible" else 400, "reason": rsn}
+
+        resolved_tid = str(eng["target_id"])
+        actor.selected_target_id = resolved_tid
+        actor.pilot.armed = False
+        actor.pilot.throttle = 0.0
+        actor.pilot.translation = (0.0, 0.0, 0.0)
+        actor.pilot.rate = (0.0, 0.0, 0.0)
+        actor.assist.engage("RENDEZVOUS_TARGET", target_id=resolved_tid)
+        actor.assist.phase = "RENDEZVOUS_SLEW"
+        if hasattr(self, "charters"):
+            self.charters.pause_ship_charter(sid, reason="human_helm_control", now_ns=int(self.runtime.clock.sim_time_ns))
+
+        ev = self.runtime._record_event(
+            kind="pu_rendezvous_engaged",
+            priority=15,
+            entity_id=sid,
+            principal_id=str(principal_id),
+            payload={"target_id": resolved_tid, "auto_undock": bool(auto_undock)},
+        )
+        out: dict[str, Any] = {
+            "ok": True,
+            "ship_id": sid,
+            "target_id": resolved_tid,
+            "assist_mode": "RENDEZVOUS_TARGET",
+            "assist_phase": actor.assist.phase,
+            "event_seq": ev["event_seq"],
+        }
+        if advance:
+            ms_res = self.advance_to_milestone(
+                ship_id=sid,
+                principal_id=str(principal_id),
+                milestone="RENDEZVOUS",
+            )
+            out["advance_result"] = ms_res
+            out["assist_phase"] = actor.assist.phase
+            out["reached"] = bool(ms_res.get("reached"))
+        elif not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+        return out
+
     def get_account_career(self, account_id: str) -> dict[str, Any]:
         """Strictly owner-scoped Career Logbook, net worth & receipt audit (PU-35, ADR-123)."""
         return build_career_logbook(
@@ -1969,6 +2129,11 @@ class CeresPersistentWorld:
             saved_ch = new_rt.config.get(CHARTER_CONFIG_KEY)
             if isinstance(saved_ch, dict):
                 self.charters.restore_state(saved_ch)
+        if hasattr(self, "ambient_events"):
+            self.ambient_events.world = self
+            saved_ev = new_rt.config.get(EVENTS_CONFIG_KEY)
+            if isinstance(saved_ev, dict):
+                self.ambient_events.restore_state(saved_ev)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -2373,6 +2538,14 @@ class CeresPersistentWorld:
                     entity_id=che.get("ship_id"),
                     payload=che,
                 ))
+        if hasattr(self, "ambient_events"):
+            for aev in self.ambient_events.advance_to(now_ns):
+                emitted.append(self.runtime._record_event(
+                    kind=str(aev.get("kind", "pu_ambient_event")),
+                    priority=22,
+                    entity_id=aev.get("ship_id"),
+                    payload=aev,
+                ))
 
         if sync_actors:
             for sid in self.scheduler.nodes:
@@ -2480,6 +2653,14 @@ class CeresPersistentWorld:
                     entity_id=che.get("ship_id"),
                     payload=che,
                 ))
+        if hasattr(self, "ambient_events"):
+            for aev in self.ambient_events.advance_to(commit_ns):
+                all_events.append(self.runtime._record_event(
+                    kind=str(aev.get("kind", "pu_ambient_event")),
+                    priority=22,
+                    entity_id=aev.get("ship_id"),
+                    payload=aev,
+                ))
         clk.advance_to_tick(commit_tick)
         now_ns = int(clk.sim_time_ns)
         if commit_ns > prev_ns:
@@ -2551,6 +2732,219 @@ class CeresPersistentWorld:
                         )
                         return
 
+    def _advance_rendezvous_milestone(
+        self,
+        *,
+        ship_id: str,
+        principal_id: str,
+        max_wall_s: float = 12.0,
+    ) -> dict[str, Any]:
+        """Deterministically advance real Newtonian RENDEZVOUS_TARGET flight to ON_STATION (PU-36, ZERO teleportation!)."""
+        node = self.scheduler.nodes.get(str(ship_id))
+        rec = self.runtime.registry.get(str(ship_id))
+        if node is None or rec is None or rec.actor is None:
+            return {"ok": False, "http_status": 404, "reason": "unknown_ship"}
+        actor = rec.actor
+        if actor.assist.mode != "RENDEZVOUS_TARGET" or not actor.assist.target_id:
+            return {"ok": False, "http_status": 400, "reason": "no_active_rendezvous"}
+        target_id = str(actor.assist.target_id)
+        if self.runtime.lifecycle in ("READY", "PAUSED"):
+            self.runtime.lifecycle = "RUNNING"
+
+        t_wall0 = time.perf_counter()
+        t_sim_start_ns = int(self.runtime.clock.sim_time_ns)
+        max_sim_s = 7_200.0
+        sim_cap_ns = t_sim_start_ns + int(round(max_sim_s * NS_PER_SECOND))
+        rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+        ast_orders = self.autonomy.get_standing_orders(ship_id)
+
+        reached = False
+        stopped_early = False
+        stop_reason = "completed"
+        last_dist_m = math.inf
+        last_vrel = 0.0
+        step_counter = 0
+
+        from .local_assist import _resolve_reference_target
+
+        while int(self.runtime.clock.sim_time_ns) < sim_cap_ns:
+            if (time.perf_counter() - t_wall0) >= float(max_wall_s):
+                stopped_early = True
+                stop_reason = "wall_budget_reached"
+                break
+            now_ns = int(self.runtime.clock.sim_time_ns)
+            node.epoch_ns = now_ns
+            ref = _resolve_reference_target(
+                node,
+                self.catalogue,
+                now_ns,
+                target_id=target_id,
+                scheduler_nodes=self.scheduler.nodes,
+                registry_records=self.runtime.registry._records,
+                mining=self.mining,
+            )
+            if ref is None or str(ref.get("target_id", "")) != target_id:
+                actor.assist.abort("no_rendezvous_target")
+                stopped_early = True
+                stop_reason = "no_rendezvous_target"
+                break
+            last_dist_m = norm(sub(ref["position_m"], node.position_m))
+            last_vrel = norm(sub(node.velocity_mps, ref["velocity_mps"]))
+
+            ast_cmd = compute_pu_local_assist(
+                mode="RENDEZVOUS_TARGET",
+                node=node,
+                catalogue=self.catalogue,
+                now_ns=now_ns,
+                target_id=target_id,
+                scheduler_nodes=self.scheduler.nodes,
+                registry_records=self.runtime.registry._records,
+                mining=self.mining,
+                crew_g_band=str(ast_orders.get("crew_g_band", "COMFORT")),
+                max_crew_g=ast_orders.get("max_crew_g"),
+            )
+            if ast_cmd.abort_reason:
+                actor.assist.abort(ast_cmd.abort_reason)
+                stopped_early = True
+                stop_reason = str(ast_cmd.abort_reason)
+                break
+            actor.assist.phase = ast_cmd.phase
+            if ast_cmd.phase == "ON_STATION":
+                reached = True
+                stop_reason = "rendezvous_on_station"
+                break
+
+            # Adaptive physical step size: 1.0 s far out, 0.25 s mid-range, exact 1/60 s close-in
+            if last_dist_m > 12_000.0 and ast_cmd.phase in ("RENDEZVOUS_BURN", "RENDEZVOUS_BRAKE", "RENDEZVOUS_SLEW"):
+                dt_ticks = 60 if last_dist_m > 25_000.0 else 30
+            elif last_dist_m > 1_500.0:
+                dt_ticks = 15
+            else:
+                dt_ticks = 2
+            dt_s = dt_ticks * DT
+
+            # Apply physical attitude slew across dt_s
+            wx, wy, wz = ast_cmd.omega_body
+            rot_speed = math.hypot(wx, wy, wz)
+            if rot_speed > 0.0:
+                # Clamp single-step rotation angle to avoid overshoot during coarse steps
+                ang_step = min(rot_speed * dt_s, 0.35)
+                half_angle = ang_step * 0.5
+                dq = (math.cos(half_angle), *scale((wx, wy, wz), math.sin(half_angle) / rot_speed))
+                q_next = product(actor.motion.q, dq)
+                actor.motion.q = scale(q_next, 1.0 / max(1e-12, math.hypot(*q_next)))
+                node.q_wxyz = tuple(actor.motion.q)
+
+            thr_in = clamp(float(ast_cmd.throttle), 0.0, 1.0)
+            tr_vec = (float(ast_cmd.rcs_body[0]), float(ast_cmd.rcs_body[1]), float(ast_cmd.rcs_body[2]))
+            has_main = thr_in > 1e-6
+            has_rcs = any(abs(c) > 1e-6 for c in tr_vec)
+
+            f_max = node.profile.max_available_thrust_n(
+                available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+                mass_kg=node.engineering.total_mass_kg,
+                thermal_derate=node.engineering.thermal_derate(),
+            )
+            req_main_f = (thr_in * f_max) if has_main else 0.0
+            rcs_mag = clamp(math.hypot(*tr_vec), 0.0, 1.0) if has_rcs else 0.0
+            req_rcs_f = rcs_mag * rcs_prof.max_thrust_n
+            main_dir_bci = rotate(actor.motion.q, (1.0, 0.0, 0.0))
+            rcs_dir_bci = rotate(actor.motion.q, normalize(tr_vec, fallback=(1.0, 0.0, 0.0)))
+
+            m0 = node.engineering.total_mass_kg
+            eng_out = advance_engineering_interval(
+                node.engineering,
+                dt_s,
+                requested_thrust_n=req_main_f,
+                profile=node.profile,
+                rcs_thrust_n=req_rcs_f,
+                external_heat_w=node.external_heat_w,
+                enforce_crew_g_limit=True,
+            )
+            f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+            f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)
+            f_vec_bci = add(scale(main_dir_bci, f_main_eff), scale(rcs_dir_bci, f_rcs_eff))
+            f_tot_eff = norm(f_vec_bci)
+            u_tot_dir = normalize(f_vec_bci, fallback=main_dir_bci)
+            mdot_tot = (eng_out.consumed_main_fuel_kg + eng_out.consumed_rcs_fuel_kg) / max(1e-12, dt_s)
+
+            def _rv_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                ag = multi_body_accel_bci(r, node.primary_body_id, now_ns + int(round(t * NS_PER_SECOND)), self.catalogue)
+                if f_tot_eff <= 0.0:
+                    return ag
+                m_t = max(node.engineering.dry_mass_kg, m0 - mdot_tot * t)
+                return add(ag, scale(u_tot_dir, f_tot_eff / max(1.0, m_t)))
+
+            rk = propagate_numeric_adaptive(
+                node.position_m, node.velocity_mps, 0.0, dt_s, _rv_acc,
+                rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7,
+            )
+            if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                stopped_early = True
+                stop_reason = "integrator_guard"
+                break
+            node.position_m = rk.r
+            node.velocity_mps = rk.v
+            next_tick = int(self.runtime.clock.tick_index) + dt_ticks
+            self.runtime.clock.advance_to_tick(next_tick)
+            next_ns = int(self.runtime.clock.sim_time_ns)
+            node.epoch_ns = next_ns
+            node.fidelity = "COAST_NUMERIC"
+            node.last_delivered_thrust_n = f_main_eff
+            step_counter += 1
+
+            # Keep combat, comms & ambient events synchronized periodically during transit
+            if (step_counter % 15) == 0:
+                self.combat.advance_step(dt_s, next_ns)
+                self.comms.advance_to(next_ns)
+                if hasattr(self, "ambient_events"):
+                    self.ambient_events.advance_to(next_ns)
+                if node.engineering.thermal_tripped:
+                    stopped_early = True
+                    stop_reason = "thermal_tripped"
+                    break
+
+        # Re-anchor clock cleanly to 1x and materialize all remaining world entities to final epoch
+        if self.runtime.clock.rate_num > self.runtime.clock.rate_den:
+            self.runtime.clock.set_rate(1, 1, reason="advance_milestone:rendezvous", update_requested=False)
+        self.runtime.clock.reanchor_now()
+        final_ns = int(self.runtime.clock.sim_time_ns)
+        self.materialize_all_nodes(final_ns)
+        self.sync_ship_actors_from_nodes()
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
+        sim_adv_s = (final_ns - t_sim_start_ns) / float(NS_PER_SECOND)
+        self.runtime._record_event(
+            kind="milestone_advance_completed",
+            priority=10,
+            entity_id=ship_id,
+            principal_id=principal_id,
+            payload={
+                "milestone": "RENDEZVOUS",
+                "target_id": target_id,
+                "reached": reached,
+                "stopped_early": stopped_early,
+                "stop_reason": stop_reason,
+                "sim_advanced_s": round(sim_adv_s, 2),
+                "range_m": round(last_dist_m, 2) if math.isfinite(last_dist_m) else None,
+            },
+        )
+        return {
+            "ok": True,
+            "milestone": "RENDEZVOUS",
+            "ship_id": ship_id,
+            "target_id": target_id,
+            "reached": reached,
+            "stopped_early": stopped_early,
+            "stop_reason": stop_reason,
+            "sim_advanced_s": round(sim_adv_s, 2),
+            "range_m": round(last_dist_m, 2) if math.isfinite(last_dist_m) else None,
+            "rel_speed_mps": round(last_vrel, 2),
+            "assist_phase": actor.assist.phase,
+            "clock": self.runtime.clock.snapshot_dict(),
+        }
+
     def advance_to_milestone(
         self,
         *,
@@ -2565,7 +2959,7 @@ class CeresPersistentWorld:
         rejects with HTTP 409 if any manual helm is armed, and halts early on any encounter, hold, hail, or fault.
         """
         ms = str(milestone or "NEXT_FLIP").strip().upper()
-        if ms not in ("NEXT_FLIP", "SOI_ENTRY", "APPROACH_25KM"):
+        if ms not in ("NEXT_FLIP", "SOI_ENTRY", "APPROACH_25KM", "RENDEZVOUS"):
             return {"ok": False, "http_status": 400, "reason": f"invalid_milestone:{ms}"}
         node = self.scheduler.nodes.get(str(ship_id))
         if node is None:
@@ -2584,6 +2978,13 @@ class CeresPersistentWorld:
                     "active_ship_id": w_sid,
                     "active_session": wd.get("session"),
                 }
+
+        if ms == "RENDEZVOUS":
+            return self._advance_rendezvous_milestone(
+                ship_id=str(ship_id),
+                principal_id=str(principal_id),
+                max_wall_s=float(max_wall_s),
+            )
 
         mp = self.autonomy.active_plan_for_ship(ship_id)
         if mp is None or mp.status not in ("APPROVED", "QUEUED", "EXECUTING"):
@@ -3266,6 +3667,10 @@ class CeresPersistentWorld:
             rt,
             on_charter_mutated=self._on_charter_mutated,
         )
+        self.ambient_events = AmbientEventDirector(
+            self,
+            on_mutated=self._on_ambient_events_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -3591,7 +3996,11 @@ def open_ceres_universe(
         saved_ch = rt.config.get(CHARTER_CONFIG_KEY)
         if isinstance(saved_ch, dict):
             charters.restore_state(saved_ch)
-        return CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat, mining=mining, charters=charters)
+        world = CeresPersistentWorld(store, rt, cat, auth, sched, autonomy, services, comms=comms, logistics=logistics, combat=combat, mining=mining, charters=charters)
+        saved_ev = rt.config.get(EVENTS_CONFIG_KEY)
+        if isinstance(saved_ev, dict):
+            world.ambient_events.restore_state(saved_ev)
+        return world
     except Exception:
         store.close()
         raise
