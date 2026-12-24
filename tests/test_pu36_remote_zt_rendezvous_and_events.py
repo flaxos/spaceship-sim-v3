@@ -303,7 +303,7 @@ class TestPu36RemoteZtRendezvousAndEvents(unittest.TestCase):
                     c_u, r_u = await asyncio.to_thread(_http_json, f"{base}/api/v2/universe", token=cap_tok)
                     self.assertEqual(c_u, 200)
                     caps = r_u.get("server_capabilities") or {}
-                    self.assertEqual(caps.get("server_build"), "pu-36")
+                    self.assertTrue(str(caps.get("server_build", "")).startswith("pu-"), caps)
                     self.assertTrue(caps.get("pu_rendezvous_autopilot"))
                     self.assertTrue(caps.get("pu_ambient_events"))
                     self.assertTrue(caps.get("remote_origin_bind"))

@@ -42,6 +42,7 @@ signal charter_action_requested(payload: Dictionary)
 signal wallet_transfer_requested(to_account_id: String, amount_cr: float, memo: String)
 signal rendezvous_requested(target_id: String, advance: bool)
 signal ambient_events_action_requested(payload: Dictionary)
+signal crisis_trigger_requested(kind: String)
 signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
@@ -151,6 +152,9 @@ var _charter_stop_btn: Button
 var _has_active_charter := false
 var _ambient_events_lbl: Label
 var _ambient_events_trigger_btn: Button
+var _sector_crisis_lbl: Label
+var _sector_crisis_trigger_btn: Button
+var _sol_arbitrage_lbl: Label
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -1837,6 +1841,7 @@ func _ready() -> void:
 	_charter_mode_opt.clip_text = true
 	_charter_mode_opt.add_item("HANGAR SHUTTLE (Auto-Haul Locker)")
 	_charter_mode_opt.add_item("SPOT TRADE (Auto-Buy/Sell Route)")
+	_charter_mode_opt.add_item("BELT MINING (Auto-Mine -> Hangar)")
 	ch_row.add_child(_charter_mode_opt)
 
 	_charter_start_btn = Button.new()
@@ -1844,7 +1849,11 @@ func _ready() -> void:
 	_charter_start_btn.text = "START CHARTER"
 	_charter_start_btn.add_theme_color_override("font_color", Color("62f5a8"))
 	_charter_start_btn.pressed.connect(func() -> void:
-		var m_str := "SPOT_TRADE" if _charter_mode_opt.selected == 1 else "HANGAR_SHUTTLE"
+		var m_str := "HANGAR_SHUTTLE"
+		if _charter_mode_opt.selected == 1:
+			m_str = "SPOT_TRADE"
+		elif _charter_mode_opt.selected == 2:
+			m_str = "BELT_MINING"
 		var hcids := ["water_ice_kg", "refined_ore_kg", "volatiles_kg", "main_fuel_kg", "rcs_fuel_kg", "o2_kg", "potable_water_kg", "repair_units", "machine_parts_kg", "filtration_spares_kg"]
 		var hi: int = _hangar_comm_opt.selected if _hangar_comm_opt != null else 0
 		var cid_use: String = str(hcids[hi]) if (hi >= 0 and hi < hcids.size()) else "water_ice_kg"
@@ -1889,6 +1898,34 @@ func _ready() -> void:
 		ambient_events_action_requested.emit({"trigger_now": true})
 	)
 	ev_row.add_child(_ambient_events_trigger_btn)
+
+	var cr_row := HBoxContainer.new()
+	cr_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(cr_row)
+
+	_sector_crisis_lbl = Label.new()
+	_sector_crisis_lbl.name = "SectorCrisisLabel"
+	_sector_crisis_lbl.text = "SOL CRISES · 0 ACTIVE · Monitoring regional goals"
+	_sector_crisis_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sector_crisis_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sector_crisis_lbl.add_theme_color_override("font_color", Color("ffb275"))
+	cr_row.add_child(_sector_crisis_lbl)
+
+	_sector_crisis_trigger_btn = Button.new()
+	_sector_crisis_trigger_btn.name = "TriggerCrisisBtn"
+	_sector_crisis_trigger_btn.text = "LAUNCH CRISIS"
+	_sector_crisis_trigger_btn.add_theme_color_override("font_color", Color("ffd166"))
+	_sector_crisis_trigger_btn.pressed.connect(func() -> void:
+		crisis_trigger_requested.emit("")
+	)
+	cr_row.add_child(_sector_crisis_trigger_btn)
+
+	_sol_arbitrage_lbl = Label.new()
+	_sol_arbitrage_lbl.name = "SolArbitrageLabel"
+	_sol_arbitrage_lbl.text = "SOL ARBITRAGE · Syncing public station market board..."
+	_sol_arbitrage_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sol_arbitrage_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_sol_arbitrage_lbl)
 
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
@@ -3163,6 +3200,42 @@ func _refresh_trade_controls() -> void:
 			_ambient_events_lbl.text = "SOL EVENTS · %s (%d) · Latest: %s" % [a_en, a_tot, latest_t]
 		else:
 			_ambient_events_lbl.text = "SOL EVENTS · ACTIVE · Syncing ambient event director..."
+
+	var cr_v: Variant = _state.get("crises", {})
+	if _sector_crisis_lbl != null:
+		if cr_v is Dictionary and bool((cr_v as Dictionary).get("ok", false)):
+			var crd: Dictionary = cr_v
+			var act_cr: Array = Array(crd.get("active_crises", []))
+			if act_cr.size() > 0 and act_cr[0] is Dictionary:
+				var c0: Dictionary = act_cr[0]
+				_sector_crisis_lbl.text = "SOL CRISIS · %s (%.0f%% · %.0f Cr)" % [
+					str(c0.get("title", "Active Crisis")),
+					float(c0.get("progress_pct", 0.0)),
+					float(c0.get("reward_cr", 0.0)),
+				]
+			else:
+				_sector_crisis_lbl.text = "SOL CRISES · 0 ACTIVE (%d historical)" % Array(crd.get("history", [])).size()
+		else:
+			_sector_crisis_lbl.text = "SOL CRISES · Monitoring regional goals..."
+
+	var sm_v: Variant = _state.get("sol_markets", {})
+	if _sol_arbitrage_lbl != null:
+		if sm_v is Dictionary and bool((sm_v as Dictionary).get("ok", false)):
+			var smd: Dictionary = sm_v
+			var rts: Array = Array(smd.get("arbitrage_routes", []))
+			if rts.size() > 0 and rts[0] is Dictionary:
+				var r0: Dictionary = rts[0]
+				_sol_arbitrage_lbl.text = "SOL ARBITRAGE (%d routes) · Top: %s %s->%s (+%.0f Cr/100kg)" % [
+					rts.size(),
+					str(r0.get("commodity_name", r0.get("commodity_id", ""))),
+					str(r0.get("source_station_id", "")),
+					str(r0.get("dest_station_id", "")),
+					float(r0.get("est_100kg_profit_cr", 0.0)),
+				]
+			else:
+				_sol_arbitrage_lbl.text = "SOL ARBITRAGE · %d stations scanned" % int(smd.get("stations_scanned", 0))
+		else:
+			_sol_arbitrage_lbl.text = "SOL ARBITRAGE · Syncing public station market board..."
 
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0

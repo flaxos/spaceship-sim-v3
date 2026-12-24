@@ -134,6 +134,8 @@ let latestHangar = null;
 let latestCareer = null;
 let latestCharter = null;
 let latestAmbientEvents = null;
+let latestCrises = null;
+let latestSolMarkets = null;
 let lastAutoOpenedHailId = "";
 let lastCommsDeckSig = "";
 let lastLobbySig = "";
@@ -141,6 +143,8 @@ let lastMiningSig = "";
 let lastHangarSig = "";
 let lastCareerSig = "";
 let lastEventsSig = "";
+let lastCrisesSig = "";
+let lastSolMarketsSig = "";
 let candidates = [];
 let selectedCandidate = null;
 let activeTrajPlanId = "";
@@ -2500,6 +2504,8 @@ function renderState() {
   renderHangarRefinery();
   renderCareerAndCharter();
   renderAmbientEvents();
+  renderSectorCrises();
+  renderSolArbitrage();
   renderTradeSummary();
   renderPilotSummary();
   renderCandidates();
@@ -3165,6 +3171,209 @@ function renderAmbientEvents() {
         d.style.marginBottom = "3px";
         d.textContent = `[${item.kind || "EVENT"}] ${item.title || ""} — ${item.summary || ""}`;
         listEl.appendChild(d);
+      });
+    }
+  }
+}
+
+function syncCharterDepositVisibility() {
+  const modeSel = $("puCharterModeSelect");
+  const depSel = $("puCharterDepositSelect");
+  const depLbl = $("puCharterDepositLabel");
+  if (!modeSel || !depSel) return;
+  const isMine = String(modeSel.value || "").toUpperCase() === "BELT_MINING";
+  depSel.hidden = !isMine;
+  if (depLbl) depLbl.hidden = !isMine;
+  const deps = Array.isArray(latestMining?.deposits) ? latestMining.deposits : [];
+  if (deps.length && document.activeElement !== depSel) {
+    const prev = depSel.value;
+    depSel.replaceChildren();
+    deps.forEach((d) => {
+      const opt = document.createElement("option");
+      opt.value = String(d.deposit_id || "");
+      opt.textContent = `${d.name || d.deposit_id} (${Number(d.remaining_kg || 0).toFixed(0)} kg)`;
+      depSel.appendChild(opt);
+    });
+    if (prev && [...depSel.options].some((o) => o.value === prev)) depSel.value = prev;
+  }
+}
+
+function renderSectorCrises() {
+  syncCharterDepositVisibility();
+  const detEl = $("puCrisesDetails");
+  if (!detEl) return;
+  const cr = latestCrises || null;
+  const active = Array.isArray(cr?.active_crises) ? cr.active_crises : [];
+  const sumEl = $("puCrisesSummary");
+  const rdEl = $("puCrisisReadout");
+  const barEl = $("puCrisisProgressBar");
+  const listEl = $("puCrisesActiveList");
+  if (sumEl) {
+    sumEl.textContent = active.length
+      ? `Living Sol Sector Crises · ${active.length} ACTIVE`
+      : "Living Sol Sector Crises & Regional Treasury Goals";
+  }
+  const primary = active[0] || null;
+  if (barEl) {
+    barEl.value = primary ? Math.max(0, Math.min(100, Number(primary.progress_pct || 0))) : 0;
+  }
+  if (rdEl) {
+    if (primary) {
+      const remMin = primary.remaining_s != null ? `${Math.max(1, Math.round(Number(primary.remaining_s) / 60))}m left` : "";
+      rdEl.textContent = `ACTIVE: ${primary.title} · ${Number(primary.progress_pct || 0).toFixed(0)}% · ${Number(primary.reward_cr || 0).toFixed(0)} Cr ESCROW ${remMin}`;
+    } else {
+      const histN = Array.isArray(cr?.history) ? cr.history.length : 0;
+      rdEl.textContent = `SOL CRISES: 0 ACTIVE · ${histN} historical · Launch one below or await next Sol dispatch.`;
+    }
+  }
+  const sig = JSON.stringify({ rev: cr?.revision || 0, n: active.length, p: active.map((x) => [x.crisis_id, x.progress_kg, x.status]) });
+  if (sig === lastCrisesSig) return;
+  lastCrisesSig = sig;
+  if (listEl) {
+    listEl.replaceChildren();
+    if (!active.length) {
+      const d = document.createElement("div");
+      d.textContent = "No active Sol sector crises.";
+      listEl.appendChild(d);
+    } else {
+      active.forEach((item) => {
+        const card = document.createElement("div");
+        card.style.border = "1px solid rgba(255,178,117,0.34)";
+        card.style.borderRadius = "6px";
+        card.style.padding = "6px 8px";
+        card.style.marginBottom = "6px";
+        card.style.background = "rgba(32,20,12,0.52)";
+
+        const head = document.createElement("div");
+        head.style.fontWeight = "700";
+        head.style.color = "#ffd166";
+        head.textContent = `[${item.kind}] ${item.title} · ${Number(item.reward_cr || 0).toFixed(0)} Cr (+${Number(item.standing_bonus || 0)} rep)`;
+        card.appendChild(head);
+
+        const body = document.createElement("div");
+        body.style.color = "#d6ecff";
+        body.style.margin = "3px 0 5px";
+        body.textContent = `${item.summary || ""} (${Number(item.progress_kg || 0).toFixed(0)} / ${Number(item.goal_kg || 0).toFixed(0)})`;
+        card.appendChild(body);
+
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.flexWrap = "wrap";
+        actions.style.gap = "6px";
+        if (item.target_entity_id && (item.kind === "BELT_MINERAL_RUSH" || item.kind === "SOL_RESCUE_EXPEDITION" || item.kind === "PIRATE_BLOCKADE")) {
+          const flyBtn = document.createElement("button");
+          flyBtn.type = "button";
+          flyBtn.className = "btn green";
+          flyBtn.textContent = item.kind === "PIRATE_BLOCKADE" ? "INTERCEPT RAIDER" : "FLY TO SITE";
+          flyBtn.setAttribute("aria-label", `Autopilot rendezvous to ${item.target_entity_id}`);
+          flyBtn.addEventListener("click", () => runShipRendezvous(String(item.target_entity_id), { advance: true }));
+          actions.appendChild(flyBtn);
+        }
+        if (item.station_id) {
+          const dstBtn = document.createElement("button");
+          dstBtn.type = "button";
+          dstBtn.className = "btn teal";
+          dstBtn.textContent = "SET RELIEF DEST";
+          dstBtn.addEventListener("click", () => {
+            const dSel = $("puDestSelect");
+            if (dSel && [...dSel.options].some((o) => o.value === item.station_id)) {
+              dSel.value = item.station_id;
+              dSel.dispatchEvent(new Event("change"));
+            }
+            setStatusMsg(`DESTINATION SET TO CRISIS HUB: ${item.station_id}`);
+          });
+          actions.appendChild(dstBtn);
+        }
+        card.appendChild(actions);
+        listEl.appendChild(card);
+      });
+    }
+  }
+}
+
+function renderSolArbitrage() {
+  const detEl = $("puArbitrageDetails");
+  if (!detEl) return;
+  const mi = latestSolMarkets || null;
+  const routes = Array.isArray(mi?.arbitrage_routes) ? mi.arbitrage_routes : [];
+  const shorts = Array.isArray(mi?.shortages) ? mi.shortages : [];
+  const sumEl = $("puArbitrageSummary");
+  const rdEl = $("puArbReadout");
+  const tbody = $("puArbTableBody");
+  if (sumEl) {
+    sumEl.textContent = mi
+      ? `Sol Market Ticker & Arbitrage (${routes.length} routes · ${shorts.length} shortages)`
+      : "Sol Market Ticker & Conserved Arbitrage Board";
+  }
+  if (rdEl) {
+    rdEl.textContent = mi
+      ? `SCANNED ${Number(mi.stations_scanned || 0)} PUBLIC STATIONS · ${shorts.length} SHORTAGES · ${routes.length} CONSERVED ARBITRAGE ROUTES`
+      : "Scanning Sol public station markets…";
+  }
+  const sig = JSON.stringify(routes.slice(0, 10).map((r) => [r.source_station_id, r.dest_station_id, r.commodity_id, r.est_100kg_profit_cr, r.crisis_boost]));
+  if (sig === lastSolMarketsSig) return;
+  lastSolMarketsSig = sig;
+  if (tbody) {
+    tbody.replaceChildren();
+    if (!routes.length) {
+      const tr = document.createElement("tr");
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = "—";
+      const td1 = document.createElement("td");
+      td1.textContent = "No positive-margin routes matched filter.";
+      const td2 = document.createElement("td");
+      td2.textContent = "—";
+      const td3 = document.createElement("td");
+      td3.textContent = "—";
+      tr.append(th, td1, td2, td3);
+      tbody.appendChild(tr);
+    } else {
+      routes.slice(0, 10).forEach((r) => {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.scope = "row";
+        th.textContent = `${r.commodity_name || r.commodity_id}${r.crisis_boost ? " [CRISIS]" : ""}`;
+
+        const tdRoute = document.createElement("td");
+        tdRoute.textContent = `${r.source_name || r.source_station_id} (${Number(r.buy_cr_per_unit || 0).toFixed(2)}) -> ${r.dest_name || r.dest_station_id} (${Number(r.sell_cr_per_unit || 0).toFixed(2)})`;
+
+        const tdProf = document.createElement("td");
+        tdProf.style.color = "#62f5a8";
+        tdProf.textContent = `+${Number(r.est_100kg_profit_cr || 0).toFixed(0)} Cr`;
+
+        const tdAct = document.createElement("td");
+        const chBtn = document.createElement("button");
+        chBtn.type = "button";
+        chBtn.className = "btn teal";
+        chBtn.textContent = "CHARTER";
+        chBtn.setAttribute("aria-label", `Configure SPOT_TRADE charter for ${r.commodity_id} to ${r.dest_station_id}`);
+        chBtn.addEventListener("click", () => {
+          const cDet = $("puCareerDetails");
+          if (cDet) cDet.open = true;
+          const mSel = $("puCharterModeSelect");
+          const dSel = $("puCharterDestSelect");
+          const cSel = $("puCharterCommSelect");
+          if (mSel) mSel.value = "SPOT_TRADE";
+          if (dSel) {
+            if (![...dSel.options].some((o) => o.value === r.dest_station_id)) {
+              const opt = document.createElement("option");
+              opt.value = String(r.dest_station_id);
+              opt.textContent = String(r.dest_name || r.dest_station_id);
+              dSel.appendChild(opt);
+            }
+            dSel.value = String(r.dest_station_id);
+          }
+          if (cSel && [...cSel.options].some((o) => o.value === r.commodity_id)) {
+            cSel.value = String(r.commodity_id);
+          }
+          syncCharterDepositVisibility();
+          setStatusMsg(`CHARTER PREFILLED: SPOT_TRADE ${r.commodity_id} -> ${r.dest_station_id}`);
+        });
+        tdAct.appendChild(chBtn);
+
+        tr.append(th, tdRoute, tdProf, tdAct);
+        tbody.appendChild(tr);
       });
     }
   }
@@ -4286,13 +4495,52 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       || includeSecondary
       || (pollTickCount % 6) === 0
       || (forceState && Boolean($("puEventsDetails")?.open));
+    const wantCrises =
+      !latestCrises
+      || includeSecondary
+      || (pollTickCount % 6) === 0
+      || (forceState && Boolean($("puCrisesDetails")?.open));
+    const wantSolMarkets =
+      !latestSolMarkets
+      || includeSecondary
+      || (pollTickCount % 8) === 0
+      || (forceState && Boolean($("puArbitrageDetails")?.open));
+    const worldTail = [];
     if (wantEvents) {
-      const evr = await api("/api/v2/events", { signal });
-      if (evr.aborted || seq !== sessionSeq || !latestState) return;
-      if (evr.status === 200 && evr.data?.ok) {
-        latestAmbientEvents = evr.data;
-        renderAmbientEvents();
-      }
+      worldTail.push(
+        api("/api/v2/events", { signal }).then((evr) => {
+          if (!evr.aborted && seq === sessionSeq && latestState && evr.status === 200 && evr.data?.ok) {
+            latestAmbientEvents = evr.data;
+            renderAmbientEvents();
+          }
+        })
+      );
+    }
+    if (wantCrises) {
+      worldTail.push(
+        api("/api/v2/crises", { signal }).then((crr) => {
+          if (!crr.aborted && seq === sessionSeq && latestState && crr.status === 200 && crr.data?.ok) {
+            latestCrises = crr.data;
+            renderSectorCrises();
+          }
+        })
+      );
+    }
+    if (wantSolMarkets) {
+      const commQ = ($("puArbCommoditySelect")?.value || "").trim();
+      const qStr = commQ ? `?commodity_id=${encodeURIComponent(commQ)}` : "";
+      worldTail.push(
+        api(`/api/v2/markets/sol${qStr}`, { signal }).then((smr) => {
+          if (!smr.aborted && seq === sessionSeq && latestState && smr.status === 200 && smr.data?.ok) {
+            latestSolMarkets = smr.data;
+            renderSolArbitrage();
+          }
+        })
+      );
+    }
+    if (worldTail.length) {
+      await Promise.all(worldTail);
+      if (signal.aborted || seq !== sessionSeq || !latestState) return;
     }
   } else if (st.status === 404) {
     if ($("puGrantsBox")) $("puGrantsBox").hidden = true;
@@ -4810,6 +5058,45 @@ if ($("puEventsForm")) {
   });
 }
 
+if ($("puCrisisTriggerForm")) {
+  $("puCrisisTriggerForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const kind = ($("puCrisisKindSelect")?.value || "STATION_SHORTAGE_CRISIS").trim();
+    const res = await api("/api/v2/crises/trigger", {
+      method: "POST",
+      body: { kind },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      const cr = res.data.crisis || {};
+      setStatusMsg(`CRISIS LAUNCHED: ${cr.title || cr.kind} (${Number(cr.reward_cr || 0).toFixed(0)} Cr Escrow)`);
+    } else {
+      setStatusMsg(`CRISIS LAUNCH DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
+    }
+    await refreshAll({ forceState: true, includeSecondary: true });
+  });
+}
+
+async function fetchSolArbitrageNow() {
+  const commQ = ($("puArbCommoditySelect")?.value || "").trim();
+  const qStr = commQ ? `?commodity_id=${encodeURIComponent(commQ)}` : "";
+  const smr = await api(`/api/v2/markets/sol${qStr}`);
+  if (smr.status === 200 && smr.data?.ok) {
+    latestSolMarkets = smr.data;
+    lastSolMarketsSig = "";
+    renderSolArbitrage();
+  }
+}
+
+if ($("puArbRefreshBtn")) {
+  $("puArbRefreshBtn").addEventListener("click", fetchSolArbitrageNow);
+}
+if ($("puArbCommoditySelect")) {
+  $("puArbCommoditySelect").addEventListener("change", fetchSolArbitrageNow);
+}
+if ($("puCharterModeSelect")) {
+  $("puCharterModeSelect").addEventListener("change", syncCharterDepositVisibility);
+}
+
 if ($("puProspectBtn")) {
   $("puProspectBtn").addEventListener("click", async () => {
     if (!activeShipId) {
@@ -4941,10 +5228,13 @@ if ($("puCharterForm")) {
     const mode = ($("puCharterModeSelect")?.value || "HANGAR_SHUTTLE").toUpperCase();
     const dest = ($("puCharterDestSelect")?.value || "").trim();
     const comm = ($("puCharterCommSelect")?.value || "water_ice_kg").trim();
+    const depId = ($("puCharterDepositSelect")?.value || "").trim();
     const runs = Math.max(1, Math.min(20, Number($("puCharterRunsInput")?.value || 5)));
+    const body = { action: "start", mode, dest_station_id: dest, commodity_id: comm, max_runs: runs };
+    if (mode === "BELT_MINING" && depId) body.deposit_id = depId;
     const res = await api(`/api/v2/ships/${activeShipId}/charter`, {
       method: "POST",
-      body: { action: "start", mode, dest_station_id: dest, commodity_id: comm, max_runs: runs },
+      body,
     });
     if (res.status === 200 && res.data?.ok) {
       const ch = res.data.charter || {};

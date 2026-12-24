@@ -106,6 +106,98 @@
       height: 10px;
       accent-color: #62f5a8;
     }
+    .pu-table-wrap {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(320px, 60vh);
+      container-type: inline-size;
+      border: 1px solid rgba(141, 228, 221, 0.22);
+      border-radius: 6px;
+      background: rgba(8, 14, 24, 0.72);
+    }
+    .pu-arb-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 11px;
+      color: #d6ecff;
+      --label-2: "Route";
+      --label-3: "Profit / 100kg";
+      --label-4: "Action";
+    }
+    .pu-arb-table caption {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 11px;
+      color: #8de4dd;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .pu-arb-table thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: #0d1b2d;
+    }
+    .pu-arb-table th,
+    .pu-arb-table td {
+      padding: 5px 7px;
+      border-bottom: 1px solid rgba(141, 228, 221, 0.14);
+      text-align: left;
+      vertical-align: middle;
+    }
+    .pu-arb-table tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      background: #0c1726;
+      color: #8de4dd;
+      font-weight: 700;
+    }
+    @container (width < 520px) {
+      .pu-arb-table,
+      .pu-arb-table thead,
+      .pu-arb-table tbody,
+      .pu-arb-table tr,
+      .pu-arb-table th,
+      .pu-arb-table td {
+        display: block;
+      }
+      .pu-arb-table thead {
+        display: none;
+      }
+      .pu-arb-table tr {
+        margin: 6px;
+        border: 1px solid rgba(141, 228, 221, 0.24);
+        border-radius: 6px;
+        padding: 4px 6px;
+        background: rgba(12, 22, 38, 0.85);
+      }
+      .pu-arb-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        border-bottom: 1px solid rgba(141, 228, 221, 0.22);
+      }
+      .pu-arb-table td {
+        border-bottom: 0;
+        padding: 3px 4px;
+      }
+      .pu-arb-table td:nth-child(2)::before {
+        content: var(--label-2) ": ";
+        color: #9ab6d1;
+        font-weight: 700;
+      }
+      .pu-arb-table td:nth-child(3)::before {
+        content: var(--label-3) ": ";
+        color: #9ab6d1;
+        font-weight: 700;
+      }
+      .pu-arb-table td:nth-child(4)::before {
+        content: var(--label-4) ": ";
+        color: #9ab6d1;
+        font-weight: 700;
+      }
+    }
     .pu-c2-pending:not([hidden]) {
       margin-top: 6px;
       padding-top: 6px;
@@ -1074,6 +1166,11 @@
                       <select id="puCharterModeSelect" name="mode" class="pu-input mono" style="min-width:0;max-width:100%;">
                         <option value="HANGAR_SHUTTLE">HANGAR SHUTTLE</option>
                         <option value="SPOT_TRADE">SPOT TRADE</option>
+                        <option value="BELT_MINING">BELT MINING (Mine -&gt; Hangar)</option>
+                      </select>
+                      <label id="puCharterDepositLabel" for="puCharterDepositSelect" style="font-size:11px;color:#8de4dd;" hidden>DEPOSIT:</label>
+                      <select id="puCharterDepositSelect" name="deposit_id" class="pu-input mono" style="min-width:0;flex:1 1 130px;max-width:100%;" hidden>
+                        <option value="belt_ceres_ice_01">Occator Cryo-Fragment C-01</option>
                       </select>
                       <label for="puCharterDestSelect" style="font-size:11px;color:#8de4dd;">DEST:</label>
                       <select id="puCharterDestSelect" name="dest_station_id" class="pu-input mono" style="min-width:0;flex:1 1 130px;max-width:100%;">
@@ -1122,6 +1219,65 @@
                 </form>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">RECENT ORGANIC SOL EVENTS</div>
                 <div id="puEventsLogList" class="mono" style="font-size:11px;color:#c9d6ed;">No ambient events triggered yet.</div>
+              </div>
+            </details>
+            <details id="puCrisesDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puCrisesSummary">Living Sol Sector Crises &amp; Regional Treasury Goals</summary>
+              <div class="details-body">
+                <div id="puCrisisReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#ffb275;margin-bottom:6px;">SOL CRISES: 0 ACTIVE · Monitoring Sol regional dispatches…</div>
+                <label for="puCrisisProgressBar" class="mono" style="font-size:10px;color:#8de4dd;display:block;margin-bottom:2px;">PRIMARY CRISIS GOAL PROGRESS</label>
+                <progress id="puCrisisProgressBar" max="100" value="0" style="width:100%;height:10px;accent-color:#62f5a8;margin-bottom:8px;"></progress>
+                <div id="puCrisesActiveList" class="mono" style="font-size:11px;color:#d6ecff;margin-bottom:8px;">No active Sol sector crises.</div>
+                <form id="puCrisisTriggerForm" aria-labelledby="puCrisisTriggerLegend" style="margin-bottom:8px;max-width:100%;">
+                  <fieldset style="border:1px solid rgba(141,228,221,0.22);border-radius:6px;padding:6px 8px;margin:0;min-inline-size:0;max-width:100%;box-sizing:border-box;">
+                    <legend id="puCrisisTriggerLegend" class="mono" style="font-size:11px;color:#8de4dd;padding:0 4px;">Launch Conserved Sol Crisis (Captain / Admin)</legend>
+                    <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                      <label for="puCrisisKindSelect" style="font-size:11px;color:#8de4dd;">CRISIS:</label>
+                      <select id="puCrisisKindSelect" name="kind" class="pu-input mono" style="min-width:0;flex:1 1 150px;max-width:100%;">
+                        <option value="STATION_SHORTAGE_CRISIS">Station Shortage Relief (3,000 Cr)</option>
+                        <option value="PIRATE_BLOCKADE">Syndicate Pirate Blockade (4,000 Cr)</option>
+                        <option value="BELT_MINERAL_RUSH">Belt Mineral Rush Vein (2,000 Cr)</option>
+                        <option value="SOL_RESCUE_EXPEDITION">Adrift Vessel Rescue (3,500 Cr)</option>
+                      </select>
+                      <button id="puCrisisTriggerBtn" class="btn amber" type="submit">LAUNCH CRISIS</button>
+                    </div>
+                  </fieldset>
+                </form>
+              </div>
+            </details>
+            <details id="puArbitrageDetails" class="expanse-details" style="margin-bottom:10px;">
+              <summary id="puArbitrageSummary">Sol Market Ticker &amp; Conserved Arbitrage Board</summary>
+              <div class="details-body">
+                <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                  <label for="puArbCommoditySelect" style="font-size:11px;color:#8de4dd;">CARGO:</label>
+                  <select id="puArbCommoditySelect" class="pu-input mono" style="min-width:0;flex:1 1 120px;max-width:100%;">
+                    <option value="">ALL COMMODITIES</option>
+                    <option value="water_ice_kg">Raw Water Ice</option>
+                    <option value="refined_ore_kg">Refined Structural Alloy</option>
+                    <option value="main_fuel_kg">Main Reaction Propellant</option>
+                    <option value="rations_kg">Crew Rations</option>
+                    <option value="volatiles_kg">Industrial Volatiles</option>
+                    <option value="machine_parts_kg">Precision Drive Spares</option>
+                  </select>
+                  <button id="puArbRefreshBtn" class="btn teal" type="button">REFRESH BOARD</button>
+                </div>
+                <div id="puArbReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:6px;">Scanning Sol public station markets…</div>
+                <div tabindex="0" role="region" aria-labelledby="puArbTableCaption" class="pu-table-wrap">
+                  <table class="pu-arb-table mono">
+                    <caption id="puArbTableCaption">Top Conserved Sol Arbitrage Routes</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Commodity</th>
+                        <th scope="col">Route</th>
+                        <th scope="col">Profit / 100kg</th>
+                        <th scope="col">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="puArbTableBody">
+                      <tr><th scope="row">—</th><td>Scanning…</td><td>—</td><td>—</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </details>
             <form id="puStandingForm" aria-label="Ship standing orders">

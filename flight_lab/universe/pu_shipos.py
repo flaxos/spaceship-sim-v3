@@ -481,6 +481,26 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             ev_kind = args[1].upper() if len(args) >= 2 else None
             return "events_config", [{"trigger_now": True, "kind": ev_kind}], None
         return "error", [], "usage: events [on|off|trigger [kind]]"
+    if cmd in ("crises", "crisis") and not args:
+        return "read", [{"read_kind": "crises"}], None
+    if cmd in ("crises", "crisis") and args:
+        sub_cr = args[0].lower()
+        if sub_cr in ("trigger", "start", "now"):
+            alias_map = {
+                "shortage": "STATION_SHORTAGE_CRISIS",
+                "blockade": "PIRATE_BLOCKADE",
+                "pirate": "PIRATE_BLOCKADE",
+                "rush": "BELT_MINERAL_RUSH",
+                "mining": "BELT_MINERAL_RUSH",
+                "rescue": "SOL_RESCUE_EXPEDITION",
+            }
+            raw_k = args[1].lower() if len(args) >= 2 else ""
+            cr_kind = alias_map.get(raw_k, raw_k.upper() if raw_k else None)
+            return "crisis_trigger", [{"kind": cr_kind}], None
+        return "error", [], "usage: crises | crisis trigger [shortage|blockade|rush|rescue]"
+    if cmd in ("arbitrage", "arb", "markets", "solmarkets"):
+        q_filt = args[0].strip() if args else ""
+        return "read", [{"read_kind": "arbitrage", "filter": q_filt}], None
     if cmd in ("rendezvous", "approach", "rv"):
         if not args:
             return "error", [], "usage: rendezvous <target_id> [skip]"
@@ -489,8 +509,25 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
     if cmd == "charter" and not args:
         return "read", [{"read_kind": "charter"}], None
     if cmd == "charter":
+        if args[0].lower() in ("mine", "mining", "belt", "belt_mining"):
+            if len(args) < 2:
+                return "error", [], "usage: charter mine <deposit_id> [home_station] [runs]"
+            dep_c = args[1]
+            st_c = None
+            runs_c = 5
+            if len(args) >= 3:
+                try:
+                    runs_c = int(args[2])
+                except ValueError:
+                    st_c = args[2]
+                    if len(args) >= 4:
+                        try:
+                            runs_c = int(args[3])
+                        except ValueError:
+                            return "error", [], "usage: charter mine <deposit_id> [home_station] [runs]"
+            return "charter_manage", [{"action": "start", "mode": "BELT_MINING", "deposit_id": dep_c, "source_station_id": st_c, "max_runs": runs_c}], None
         if len(args) < 2:
-            return "error", [], "usage: charter <dest_station> <commodity_id> [shuttle|trade] [runs]"
+            return "error", [], "usage: charter <dest_station> <commodity_id> [shuttle|trade] [runs] | charter mine <deposit_id> [station] [runs]"
         mode_raw = args[2].lower() if len(args) >= 3 else "shuttle"
         mode_c = "SPOT_TRADE" if mode_raw in ("trade", "spot", "spot_trade") else "HANGAR_SHUTTLE"
         runs_c = 5
@@ -991,6 +1028,53 @@ def execute_pu_shipos_line(
             if not ev_st.get("events"):
                 out_l.append("  No ambient sector events triggered yet.")
             return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+        if rk == "crises":
+            cr_st = world.get_sector_crises()
+            act_l = cr_st.get("active_crises") or []
+            out_l = [f"SOL SECTOR CRISES · ACTIVE {len(act_l)} · RESOLVED/HIST {len(cr_st.get('history') or [])}"]
+            for cr in act_l:
+                out_l.append(
+                    f"  [{cr.get('kind')}] {cr.get('title')} · {cr.get('progress_pct', 0):.0f}% "
+                    f"({cr.get('progress_kg', 0):.0f}/{cr.get('goal_kg', 0):.0f}) · {cr.get('reward_cr', 0):.0f} Cr"
+                )
+            if not act_l:
+                out_l.append("  No active Sol sector crises (use 'crisis trigger [shortage|blockade|rush|rescue]').")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+        if rk == "arbitrage":
+            filt = str(cmds[0].get("filter") or "").strip()
+            comm_f = filt if filt in world.trade.commodity_specs else None
+            body_f = filt.lower() if (filt and comm_f is None) else None
+            mi = world.get_sol_market_intelligence(body_id=body_f, commodity_id=comm_f, max_routes=8)
+            routes = mi.get("arbitrage_routes") or []
+            out_l = [f"SOL ARBITRAGE BOARD ({mi.get('stations_scanned', 0)} stations scanned, {len(mi.get('shortages') or [])} shortages)"]
+            for r in routes[:6]:
+                c_tag = " [CRISIS]" if r.get("crisis_boost") else ""
+                out_l.append(
+                    f"  {r['commodity_id']}: {r['source_station_id']} ({r['buy_cr_per_unit']:.2f}) -> "
+                    f"{r['dest_station_id']} ({r['sell_cr_per_unit']:.2f}) · +{r['est_100kg_profit_cr']:.0f} Cr/100kg{c_tag}"
+                )
+            if not routes:
+                out_l.append("  No positive-margin routes matched current filter.")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+
+    if mode == "crisis_trigger":
+        roles_cr = world.auth.roles_for_ship(principal_id, ship_id)
+        acct_m = world.auth.get_account(principal_id) or {}
+        if not ("CAPTAIN" in roles_cr or str(acct_m.get("role", "")) == "ADMIN"):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "captain_or_admin_required", "lines": ["DENIED: requires CAPTAIN or ADMIN role."]}
+        p = cmds[0]
+        res = world.trigger_sector_crisis(kind=p.get("kind"), principal_id=principal_id)
+        if not res.get("ok"):
+            rsn = str(res.get("reason", "crisis_trigger_denied"))
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": rsn, "lines": [f"DENIED (crisis): {rsn}"]}
+        cr = res.get("crisis") or {}
+        return {
+            "ok": True,
+            "http_status": 200,
+            "mode": "exec",
+            "result": res,
+            "lines": [f"CRISIS LAUNCHED [{cr.get('kind')}]: {cr.get('title')} ({cr.get('reward_cr', 0):.0f} Cr Treasury Escrow)"],
+        }
 
     if mode == "events_config":
         roles_ev = world.auth.roles_for_ship(principal_id, ship_id)

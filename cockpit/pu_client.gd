@@ -33,6 +33,8 @@ var latest_hangar: Dictionary = {}
 var latest_career: Dictionary = {}
 var latest_charter: Dictionary = {}
 var latest_ambient_events: Dictionary = {}
+var latest_crises: Dictionary = {}
+var latest_sol_markets: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var market_by_id: Dictionary = {}
@@ -75,6 +77,8 @@ var _hangar_http: HTTPRequest
 var _career_http: HTTPRequest
 var _charter_http: HTTPRequest
 var _events_http: HTTPRequest
+var _crises_http: HTTPRequest
+var _sol_markets_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
@@ -99,6 +103,8 @@ var _hangar_in_flight := false
 var _career_in_flight := false
 var _charter_in_flight := false
 var _events_in_flight := false
+var _crises_in_flight := false
+var _sol_markets_in_flight := false
 var _grants_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
@@ -210,6 +216,16 @@ func _ready() -> void:
 	_events_http.timeout = 5.0
 	_events_http.request_completed.connect(_on_events_completed)
 	add_child(_events_http)
+
+	_crises_http = HTTPRequest.new()
+	_crises_http.timeout = 5.0
+	_crises_http.request_completed.connect(_on_crises_completed)
+	add_child(_crises_http)
+
+	_sol_markets_http = HTTPRequest.new()
+	_sol_markets_http.timeout = 5.0
+	_sol_markets_http.request_completed.connect(_on_sol_markets_completed)
+	add_child(_sol_markets_http)
 
 	_grants_http = HTTPRequest.new()
 	_grants_http.timeout = 5.0
@@ -819,6 +835,10 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_charter()
 			if latest_ambient_events.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ambient_events()
+			if latest_crises.is_empty() or (_poll_cycle_count % 6) == 0:
+				fetch_crises()
+			if latest_sol_markets.is_empty() or (_poll_cycle_count % 8) == 0:
+				fetch_sol_markets()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ship_grants()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
@@ -1012,6 +1032,8 @@ func _emit_combined_snapshot() -> void:
 		"career": latest_career,
 		"charter": latest_charter,
 		"ambient_events": latest_ambient_events,
+		"crises": latest_crises,
+		"sol_markets": latest_sol_markets,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -2043,6 +2065,69 @@ func configure_ambient_events(payload: Dictionary) -> void:
 		JSON.stringify(payload),
 		"Updating ambient Sol event director..."
 	)
+
+
+func fetch_crises() -> void:
+	if not active or _crises_http == null or _auth_blocked or _crises_in_flight:
+		return
+	_crises_in_flight = true
+	var err := _crises_http.request(
+		"%s/api/v2/crises" % server_url,
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_crises_in_flight = false
+
+
+func _on_crises_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_crises_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_crises = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func trigger_crisis(kind: String = "") -> void:
+	var body_d: Dictionary = {}
+	if not kind.strip_edges().is_empty():
+		body_d["kind"] = kind.strip_edges().to_upper()
+	_enqueue_action(
+		"crisis_trigger",
+		"%s/api/v2/crises/trigger" % server_url,
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(body_d),
+		"Launching Sol sector crisis..."
+	)
+
+
+func fetch_sol_markets(commodity_id: String = "") -> void:
+	if not active or _sol_markets_http == null or _auth_blocked or _sol_markets_in_flight:
+		return
+	_sol_markets_in_flight = true
+	var q := ""
+	if not commodity_id.strip_edges().is_empty():
+		q = "?commodity_id=" + commodity_id.strip_edges().uri_encode()
+	var err := _sol_markets_http.request(
+		"%s/api/v2/markets/sol%s" % [server_url, q],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_sol_markets_in_flight = false
+
+
+func _on_sol_markets_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_sol_markets_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_sol_markets = parsed as Dictionary
+		_emit_combined_snapshot()
 
 
 func fetch_ship_grants() -> void:

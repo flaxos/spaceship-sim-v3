@@ -619,6 +619,7 @@ class PhysicalTradeEngine:
         self.registry: Any | None = None
         self.bounties: dict[str, dict[str, Any]] = {}
         self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+        self.on_station_delivery: Callable[[str, str, float, str, int], None] | None = None
         self.faction_standing: dict[str, dict[str, int]] = {}
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
@@ -2959,6 +2960,19 @@ class PhysicalTradeEngine:
                     if rid and rid in self.reservations and self.reservations[rid].status == "ACTIVE":
                         self.reservations[rid].status = "RELEASED"
                 self._advance_standing_series(ctr, epoch_ns)
+        if (
+            self.on_station_delivery is not None
+            and job.direction == "UNLOAD"
+            and job.commodity_id
+            and int(job.moved_minor) > 0
+            and not str(job.ship_id).startswith("npc_")
+            and not str(job.principal_id or "").startswith("npc_")
+        ):
+            spec_d = COMMODITY_SPECS.get(str(job.commodity_id))
+            if spec_d is not None:
+                deliv_kg = float(job.moved_minor) * float(spec_d.kg_per_minor_unit)
+                acct_d = str(job.principal_id or "acc_captain")
+                self.on_station_delivery(str(job.station_id), str(job.commodity_id), deliv_kg, acct_d, int(epoch_ns))
         self._dirty_sql = True
 
     def cancel_active_transfers(self, *, ship_id: str, principal_id: str = "", reason: str = "cancelled", command_id: str | None = None) -> dict[str, Any]:
@@ -4558,6 +4572,141 @@ class PhysicalTradeEngine:
             "berth_queue": berth_q,
             "trade_mode_note": MERCHANT_SPECULATION_NOTE,
             "commodities": rows,
+        }
+
+    def build_sol_market_intelligence(
+        self,
+        *,
+        body_id: str | None = None,
+        commodity_id: str | None = None,
+        max_routes: int = 16,
+        active_crises: list[dict[str, Any]] | None = None,
+        now_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Authoritative read-only Sol Market Ticker & Conserved Arbitrage Board (PU-37, A21 public-station safe)."""
+        t_ns = self._current_epoch_ns(now_ns)
+        filt_body = str(body_id or "").strip().lower()
+        filt_comm = str(commodity_id or "").strip()
+        lim = max(1, min(40, int(max_routes)))
+
+        crisis_targets: set[tuple[str, str]] = set()
+        for cr in (active_crises or ()):
+            if isinstance(cr, dict) and str(cr.get("status", "")).upper() == "ACTIVE":
+                st_c = str(cr.get("station_id") or "")
+                cm_c = str(cr.get("commodity_id") or "")
+                if st_c and cm_c:
+                    crisis_targets.add((st_c, cm_c))
+
+        pub_stations = sorted(
+            (st for st in self.catalogue.stations.values() if st.public_visible),
+            key=lambda s: str(s.station_id),
+        )
+        comm_keys = [filt_comm] if (filt_comm and filt_comm in self.commodity_specs) else sorted(self.commodity_specs.keys())
+
+        # Collect live prices, stocks & shortages across public stations
+        quotes_by_comm: dict[str, list[dict[str, Any]]] = {cid: [] for cid in comm_keys}
+        shortages: list[dict[str, Any]] = []
+        for st in pub_stations:
+            sid = str(st.station_id)
+            p_body = str(st.parent_body_id)
+            has_def, def_comms = self.station_has_survival_deficit(sid)
+            st_wal_m = int(self.wallets.get(f"wallet_station_{sid}", {}).get("balance_minor", 0))
+            for cid in comm_keys:
+                spec = self.commodity_specs[cid]
+                slot = self.inventory.get((sid, cid))
+                qty_m = int(slot.quantity_minor) if slot is not None else 0
+                cap_m = int(slot.capacity_minor) if slot is not None else int(spec.default_station_cap_minor)
+                avail_m = int(self.available_stock_minor(sid, cid))
+                free_cap_m = int(self.available_capacity_minor(sid, cid))
+                buy_m, sell_m = self._price_pair_minor_fast(sid, cid, now_ns=t_ns)
+                is_crisis = (sid, cid) in crisis_targets
+                ratio = float(qty_m) / float(max(1, cap_m))
+                entry = {
+                    "station_id": sid,
+                    "station_name": str(st.name),
+                    "body_id": p_body,
+                    "commodity_id": cid,
+                    "commodity_name": str(spec.name),
+                    "available_kg": round(avail_m * float(spec.kg_per_minor_unit), 1),
+                    "free_cap_kg": round(free_cap_m * float(spec.kg_per_minor_unit), 1),
+                    "stock_pct": round(ratio * 100.0, 1),
+                    "buy_price_minor": int(buy_m),
+                    "sell_price_minor": int(sell_m),
+                    "station_wallet_minor": st_wal_m,
+                    "crisis_demand": is_crisis,
+                }
+                quotes_by_comm[cid].append(entry)
+                if (is_crisis or (has_def and cid in def_comms) or ratio < 0.18) and free_cap_m >= 10 * MINOR_PER_UNIT:
+                    if not filt_body or p_body.lower() == filt_body:
+                        shortages.append({
+                            "station_id": sid,
+                            "station_name": str(st.name),
+                            "body_id": p_body,
+                            "commodity_id": cid,
+                            "commodity_name": str(spec.name),
+                            "stock_pct": round(ratio * 100.0, 1),
+                            "sell_cr_per_unit": round(sell_m / float(CURRENCY_MINOR_PER_CR), 2),
+                            "free_cap_kg": round(free_cap_m * float(spec.kg_per_minor_unit), 1),
+                            "crisis_active": is_crisis,
+                            "survival_deficit": bool(has_def and cid in def_comms),
+                        })
+
+        routes: list[dict[str, Any]] = []
+        for cid, qlist in quotes_by_comm.items():
+            # Pick top cheapest sellers & top highest buyers per commodity to keep scan O(S log S)
+            sellers = [q for q in qlist if q["available_kg"] >= 10.0 and q["buy_price_minor"] > 0]
+            buyers = [q for q in qlist if q["free_cap_kg"] >= 10.0 and q["station_wallet_minor"] >= 10_000]
+            if not sellers or not buyers:
+                continue
+            sellers.sort(key=lambda x: (x["buy_price_minor"], x["station_id"]))
+            buyers.sort(key=lambda x: (-1 if x["crisis_demand"] else 0, -x["sell_price_minor"], x["station_id"]))
+            for src in sellers[:10]:
+                for dst in buyers[:10]:
+                    if src["station_id"] == dst["station_id"]:
+                        continue
+                    if filt_body and src["body_id"].lower() != filt_body and dst["body_id"].lower() != filt_body:
+                        continue
+                    margin_m = int(dst["sell_price_minor"]) - int(src["buy_price_minor"])
+                    if margin_m <= 0 and not dst["crisis_demand"]:
+                        continue
+                    lot_kg = min(100.0, float(src["available_kg"]), float(dst["free_cap_kg"]))
+                    est_profit_cr = round((margin_m * (lot_kg / max(1e-6, float(self.commodity_specs[cid].kg_per_minor_unit) * MINOR_PER_UNIT))) / float(CURRENCY_MINOR_PER_CR), 2)
+                    routes.append({
+                        "source_station_id": src["station_id"],
+                        "source_name": src["station_name"],
+                        "source_body_id": src["body_id"],
+                        "dest_station_id": dst["station_id"],
+                        "dest_name": dst["station_name"],
+                        "dest_body_id": dst["body_id"],
+                        "same_body": bool(src["body_id"] == dst["body_id"]),
+                        "commodity_id": cid,
+                        "commodity_name": src["commodity_name"],
+                        "available_kg": src["available_kg"],
+                        "dest_free_cap_kg": dst["free_cap_kg"],
+                        "buy_cr_per_unit": round(src["buy_price_minor"] / float(CURRENCY_MINOR_PER_CR), 2),
+                        "sell_cr_per_unit": round(dst["sell_price_minor"] / float(CURRENCY_MINOR_PER_CR), 2),
+                        "margin_cr_per_unit": round(margin_m / float(CURRENCY_MINOR_PER_CR), 2),
+                        "est_100kg_profit_cr": est_profit_cr,
+                        "crisis_boost": bool(dst["crisis_demand"]),
+                    })
+
+        routes.sort(
+            key=lambda r: (
+                -1 if r["crisis_boost"] else 0,
+                -float(r["est_100kg_profit_cr"]),
+                -1 if r["same_body"] else 0,
+                r["source_station_id"],
+                r["dest_station_id"],
+            )
+        )
+        shortages.sort(key=lambda s: (-1 if s["crisis_active"] else 0, -1 if s["survival_deficit"] else 0, s["stock_pct"], s["station_id"]))
+        return {
+            "ok": True,
+            "stations_scanned": len(pub_stations),
+            "body_filter": filt_body or None,
+            "commodity_filter": filt_comm or None,
+            "shortages": shortages[:12],
+            "arbitrage_routes": routes[:lim],
         }
 
     def ship_cargo_snapshot(self, ship_id: str, account_id: str | None = None) -> dict[str, Any]:

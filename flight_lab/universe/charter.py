@@ -17,7 +17,7 @@ import uuid
 
 from .trade import COMMODITY_SPECS, CURRENCY_MINOR_PER_CR
 
-VALID_CHARTER_MODES = ("HANGAR_SHUTTLE", "SPOT_TRADE")
+VALID_CHARTER_MODES = ("HANGAR_SHUTTLE", "SPOT_TRADE", "BELT_MINING")
 MAX_CHARTER_RUNS = 20
 
 
@@ -58,11 +58,12 @@ class FleetCharter:
     ship_id: str
     owner_account_id: str
     authorized_by: str
-    mode: str  # HANGAR_SHUTTLE | SPOT_TRADE
+    mode: str  # HANGAR_SHUTTLE | SPOT_TRADE | BELT_MINING
     source_station_id: str
     dest_station_id: str
     commodity_id: str
     amount_kg: float
+    deposit_id: str | None = None
     max_runs: int = 5
     runs_completed: int = 0
     total_moved_kg: float = 0.0
@@ -85,6 +86,7 @@ class FleetCharter:
             "source_station_id": self.source_station_id,
             "dest_station_id": self.dest_station_id,
             "commodity_id": self.commodity_id,
+            "deposit_id": self.deposit_id,
             "amount_kg": round(float(self.amount_kg), 2),
             "max_runs": int(self.max_runs),
             "runs_completed": int(self.runs_completed),
@@ -111,6 +113,7 @@ class FleetCharter:
             source_station_id=str(raw["source_station_id"]),
             dest_station_id=str(raw["dest_station_id"]),
             commodity_id=str(raw["commodity_id"]),
+            deposit_id=str(raw["deposit_id"]) if raw.get("deposit_id") else None,
             amount_kg=float(raw.get("amount_kg", 100.0)),
             max_runs=max(1, min(MAX_CHARTER_RUNS, int(raw.get("max_runs", 5)))),
             runs_completed=max(0, int(raw.get("runs_completed", 0))),
@@ -137,6 +140,8 @@ class FleetCharterDirector:
         trade: Any,
         runtime: Any,
         *,
+        mining: Any | None = None,
+        world: Any | None = None,
         on_charter_mutated: Callable[[str], None] | None = None,
     ) -> None:
         self.catalogue = catalogue
@@ -144,6 +149,8 @@ class FleetCharterDirector:
         self.autonomy = autonomy
         self.trade = trade
         self.runtime = runtime
+        self.mining = mining
+        self.world = world
         self.on_charter_mutated = on_charter_mutated
         self.charters: dict[str, FleetCharter] = {}  # keyed by ship_id (at most 1 current charter per ship)
         self.completed_charter_runs_by_account: dict[str, int] = {}
@@ -175,8 +182,9 @@ class FleetCharterDirector:
         *,
         mode: str = "HANGAR_SHUTTLE",
         source_station_id: str | None = None,
-        dest_station_id: str,
-        commodity_id: str,
+        dest_station_id: str = "",
+        commodity_id: str = "",
+        deposit_id: str | None = None,
         amount_kg: float | None = None,
         max_runs: int = 5,
         principal_id: str,
@@ -194,28 +202,65 @@ class FleetCharterDirector:
         if mode_u not in VALID_CHARTER_MODES:
             return {"ok": False, "reason": f"invalid_charter_mode:{mode_u}", "http_status": 400}
 
-        cid = str(commodity_id or "").strip()
-        if cid not in COMMODITY_SPECS:
-            return {"ok": False, "reason": f"unknown_commodity:{cid}", "http_status": 400}
-
-        dst_st = str(dest_station_id or "").strip()
-        if dst_st not in self.catalogue.stations or not self.catalogue.stations[dst_st].public_visible:
-            return {"ok": False, "reason": f"unknown_dest_station:{dst_st}", "http_status": 400}
-
-        src_st = str(source_station_id or "").strip()
-        if not src_st:
-            if node.docked_station_id and node.docked_station_id in self.catalogue.stations:
-                src_st = str(node.docked_station_id)
-            else:
-                for cand_sid in sorted(self.catalogue.stations.keys()):
-                    st_o = self.catalogue.stations[cand_sid]
-                    if st_o.public_visible and st_o.parent_body_id == node.primary_body_id and cand_sid != dst_st:
-                        src_st = cand_sid
+        dep_id_clean: str | None = None
+        if mode_u == "BELT_MINING":
+            if self.mining is None:
+                return {"ok": False, "reason": "mining_unavailable", "http_status": 400}
+            dep_id_clean = str(deposit_id or "").strip()
+            if not dep_id_clean:
+                # Default to first non-depleted deposit on the ship's current body
+                for did_c, d_obj in sorted(self.mining.deposits.items()):
+                    if d_obj.parent_body_id == node.primary_body_id and d_obj.remaining_minor > 0:
+                        dep_id_clean = did_c
                         break
-        if src_st not in self.catalogue.stations or not self.catalogue.stations[src_st].public_visible:
-            return {"ok": False, "reason": f"unknown_source_station:{src_st}", "http_status": 400}
-        if src_st == dst_st:
-            return {"ok": False, "reason": "identical_source_and_dest", "http_status": 400}
+            dep_obj = self.mining.deposits.get(dep_id_clean)
+            if dep_obj is None:
+                return {"ok": False, "reason": f"unknown_deposit:{dep_id_clean}", "http_status": 404}
+            if int(dep_obj.remaining_minor) <= 0:
+                return {"ok": False, "reason": "deposit_depleted", "http_status": 400}
+            cid = str(dep_obj.commodity_id)
+            src_st = str(source_station_id or "").strip()
+            if not src_st:
+                if (
+                    node.docked_station_id
+                    and node.docked_station_id in self.catalogue.stations
+                    and self.catalogue.stations[node.docked_station_id].parent_body_id == dep_obj.parent_body_id
+                ):
+                    src_st = str(node.docked_station_id)
+                else:
+                    for cand_sid in sorted(self.catalogue.stations.keys()):
+                        st_o = self.catalogue.stations[cand_sid]
+                        if st_o.public_visible and st_o.parent_body_id == dep_obj.parent_body_id:
+                            src_st = cand_sid
+                            break
+            if src_st not in self.catalogue.stations or not self.catalogue.stations[src_st].public_visible:
+                return {"ok": False, "reason": f"unknown_source_station:{src_st}", "http_status": 400}
+            if self.catalogue.stations[src_st].parent_body_id != dep_obj.parent_body_id:
+                return {"ok": False, "reason": "deposit_different_body", "http_status": 400}
+            dst_st = src_st
+        else:
+            cid = str(commodity_id or "").strip()
+            if cid not in COMMODITY_SPECS:
+                return {"ok": False, "reason": f"unknown_commodity:{cid}", "http_status": 400}
+
+            dst_st = str(dest_station_id or "").strip()
+            if dst_st not in self.catalogue.stations or not self.catalogue.stations[dst_st].public_visible:
+                return {"ok": False, "reason": f"unknown_dest_station:{dst_st}", "http_status": 400}
+
+            src_st = str(source_station_id or "").strip()
+            if not src_st:
+                if node.docked_station_id and node.docked_station_id in self.catalogue.stations:
+                    src_st = str(node.docked_station_id)
+                else:
+                    for cand_sid in sorted(self.catalogue.stations.keys()):
+                        st_o = self.catalogue.stations[cand_sid]
+                        if st_o.public_visible and st_o.parent_body_id == node.primary_body_id and cand_sid != dst_st:
+                            src_st = cand_sid
+                            break
+            if src_st not in self.catalogue.stations or not self.catalogue.stations[src_st].public_visible:
+                return {"ok": False, "reason": f"unknown_source_station:{src_st}", "http_status": 400}
+            if src_st == dst_st:
+                return {"ok": False, "reason": "identical_source_and_dest", "http_status": 400}
 
         try:
             runs_i = int(max_runs)
@@ -237,6 +282,7 @@ class FleetCharterDirector:
             source_station_id=src_st,
             dest_station_id=dst_st,
             commodity_id=cid,
+            deposit_id=dep_id_clean,
             amount_kg=amt_kg,
             max_runs=runs_i,
             status="ACTIVE",
@@ -372,6 +418,9 @@ class FleetCharterDirector:
                 return []
             if prev_mp.status == "COMPLETED":
                 ch.active_plan_id = None
+
+        if ch.mode == "BELT_MINING":
+            return self._step_mining_charter(ch, node, int(now_ns))
 
         if node.fidelity != "DOCKED" or not node.docked_station_id:
             # In free flight with no active plan -> plot to source or dest depending on cargo
@@ -536,6 +585,200 @@ class FleetCharterDirector:
         self.revision += 1
         return evs
 
+    def _step_mining_charter(self, ch: FleetCharter, node: Any, now_ns: int) -> list[dict[str, Any]]:
+        """Real Newtonian BELT_MINING charter: undock -> RK4 rendezvous -> prospect & laser extract -> return & hangar deposit (PU-37)."""
+        evs: list[dict[str, Any]] = []
+        if self.mining is None or self.world is None or not ch.deposit_id:
+            ch.status = "PAUSED"
+            ch.pause_reason = "mining_unavailable"
+            ch.updated_ns = int(now_ns)
+            self.revision += 1
+            return evs
+
+        dep = self.mining.deposits.get(ch.deposit_id)
+        hold_m = self.trade._ship_free_hold_minor_by_cid(ch.ship_id).get(ch.commodity_id, 0)
+
+        # Case 1: Docked at home station -> stash/sell mined ore, then launch next run
+        if node.fidelity == "DOCKED" and node.docked_station_id:
+            cur_st = str(node.docked_station_id)
+            if cur_st != ch.source_station_id:
+                self._auto_refuel_if_needed(ch, node)
+                ok_p, err_p = self._dispatch_flight(ch, ch.source_station_id, now_ns)
+                if not ok_p:
+                    ch.status = "PAUSED"
+                    ch.pause_reason = err_p
+                else:
+                    ch.phase = "MINING_RETURN"
+                self.revision += 1
+                return evs
+
+            if hold_m > 0 and ch.phase in ("MINING_RETURN", "IDLE_AT_SOURCE"):
+                moved_kg = 0.0
+                dep_r = self.trade.hangar_transfer(
+                    ship_id=ch.ship_id,
+                    action="deposit",
+                    commodity_id=ch.commodity_id,
+                    amount_kg=None,
+                    principal_id=ch.owner_account_id,
+                    epoch_ns=int(now_ns),
+                )
+                if dep_r.get("ok"):
+                    moved_kg = float(dep_r.get("moved_kg", 0.0))
+                else:
+                    # Graceful overflow fallback: sell directly on home station spot market (zero-sum)
+                    wal_id = self.trade.account_wallet_id(ch.owner_account_id)
+                    wal_pre = int(self.trade.wallets.get(wal_id, {}).get("balance_minor", 0))
+                    kg_amt = float(hold_m) * float(COMMODITY_SPECS[ch.commodity_id].kg_per_minor_unit)
+                    sell_r = self.trade.execute_trade(
+                        ship_id=ch.ship_id,
+                        principal_id=ch.owner_account_id,
+                        action="sell",
+                        commodity_id=ch.commodity_id,
+                        amount_kg=kg_amt,
+                        immediate=True,
+                    )
+                    if not sell_r.get("ok"):
+                        ch.status = "PAUSED"
+                        ch.pause_reason = f"mining_unload_blocked:{sell_r.get('reason', 'error')}"
+                        ch.updated_ns = int(now_ns)
+                        self.revision += 1
+                        return evs
+                    wal_post = int(self.trade.wallets.get(wal_id, {}).get("balance_minor", 0))
+                    ch.total_net_profit_minor += max(0, wal_post - wal_pre)
+                    moved_kg = kg_amt
+
+                ch.runs_completed += 1
+                ch.total_moved_kg += moved_kg
+                self.completed_charter_runs_by_account[ch.owner_account_id] = (
+                    self.completed_charter_runs_by_account.get(ch.owner_account_id, 0) + 1
+                )
+                ch.updated_ns = int(now_ns)
+                evs.append({
+                    "kind": "pu_charter_leg_completed",
+                    "ship_id": ch.ship_id,
+                    "charter_id": ch.charter_id,
+                    "mode": "BELT_MINING",
+                    "deposit_id": ch.deposit_id,
+                    "runs_completed": ch.runs_completed,
+                    "max_runs": ch.max_runs,
+                    "moved_kg": round(moved_kg, 2),
+                    "dest_station_id": ch.source_station_id,
+                })
+
+            if ch.runs_completed >= ch.max_runs:
+                ch.status = "COMPLETED"
+                ch.phase = "COMPLETED"
+                self.revision += 1
+                evs.append({
+                    "kind": "pu_charter_completed",
+                    "ship_id": ch.ship_id,
+                    "charter_id": ch.charter_id,
+                    "mode": "BELT_MINING",
+                    "runs_completed": ch.runs_completed,
+                    "total_moved_kg": round(ch.total_moved_kg, 2),
+                })
+                return evs
+
+            if dep is None or int(dep.remaining_minor) <= 0:
+                ch.status = "COMPLETED"
+                ch.phase = "COMPLETED"
+                ch.pause_reason = "deposit_depleted"
+                self.revision += 1
+                return evs
+
+            self._auto_refuel_if_needed(ch, node)
+            ud = self.scheduler.undock_ship(ch.ship_id, int(now_ns), push_off_mps=0.2)
+            if not ud.get("ok"):
+                ch.status = "PAUSED"
+                ch.pause_reason = f"undock_failed:{ud.get('reason', 'error')}"
+                ch.updated_ns = int(now_ns)
+                self.revision += 1
+                return evs
+            self.world.sync_ship_actors_from_nodes(ship_ids={ch.ship_id})
+            ch.phase = "MINING_TRANSIT_OUT"
+            ch.updated_ns = int(now_ns)
+            self.revision += 1
+            return evs
+
+        # Case 2: Undocked & carrying ore (or deposit gone) -> fly real AutonomyController return to home depot
+        if ch.phase == "MINING_RETURN" or hold_m > 0 or dep is None or int(dep.remaining_minor) <= 0:
+            ok_ret, err_ret = self._dispatch_flight(ch, ch.source_station_id, now_ns)
+            if not ok_ret:
+                ch.status = "PAUSED"
+                ch.pause_reason = err_ret
+            else:
+                ch.phase = "MINING_RETURN"
+            ch.updated_ns = int(now_ns)
+            self.revision += 1
+            return evs
+
+        # Case 3: Undocked & transiting toward asteroid deposit via real RK4 RENDEZVOUS_TARGET (zero teleport!)
+        dt_budget_s = max(0.0, (int(now_ns) - int(ch.updated_ns)) / 1_000_000_000.0)
+        if dt_budget_s <= 1e-6:
+            return evs
+        rv_step = self.world._step_charter_rendezvous_to_deposit(
+            ch.ship_id,
+            ch.deposit_id,
+            max_sim_s=min(900.0, dt_budget_s),
+            target_epoch_ns=int(now_ns),
+        )
+        ch.updated_ns = int(now_ns)
+        if not rv_step.get("ok"):
+            ch.status = "PAUSED"
+            ch.pause_reason = f"mining_rendezvous_failed:{rv_step.get('reason', 'error')}"
+            self.revision += 1
+            return evs
+        if not rv_step.get("reached"):
+            # Still flying physically along orbital rendezvous trajectory
+            ch.phase = "MINING_TRANSIT_OUT"
+            return evs
+
+        # Reached ON_STATION (<= 250m, <= 3.0 m/s): prospect if needed & run real conserved laser extraction!
+        if not dep.is_surveyed(account_id=ch.owner_account_id, ship_id=ch.ship_id):
+            pr = self.world.prospect_ship_deposit(
+                ch.ship_id,
+                deposit_id=ch.deposit_id,
+                principal_id=ch.owner_account_id,
+                session=f"{ch.owner_account_id}:charter",
+                epoch_ns=int(now_ns),
+            )
+            if not pr.get("ok"):
+                ch.status = "PAUSED"
+                ch.pause_reason = f"mining_prospect_failed:{pr.get('reason', 'error')}"
+                self.revision += 1
+                return evs
+
+        free_kg = self.trade.ship_free_cargo_kg(ch.ship_id)
+        want_kg = min(float(ch.amount_kg), free_kg, 120.0)
+        if want_kg >= 1.0:
+            ex = self.world.extract_ship_deposit(
+                ch.ship_id,
+                deposit_id=ch.deposit_id,
+                amount_kg=want_kg,
+                principal_id=ch.owner_account_id,
+                session=f"{ch.owner_account_id}:charter",
+                epoch_ns=int(now_ns),
+            )
+            if not ex.get("ok"):
+                # Recharge / cool down next step if capacitor or thermal limit hit
+                rsn = str(ex.get("reason", "extract_failed"))
+                if rsn in ("capacitor_low", "thermal_tripped"):
+                    return evs
+                ch.status = "PAUSED"
+                ch.pause_reason = f"mining_extract_failed:{rsn}"
+                self.revision += 1
+                return evs
+
+        # Ore loaded in hold -> dispatch real AutonomyController return to home depot!
+        ok_ret, err_ret = self._dispatch_flight(ch, ch.source_station_id, now_ns)
+        if not ok_ret:
+            ch.status = "PAUSED"
+            ch.pause_reason = err_ret
+        else:
+            ch.phase = "MINING_RETURN"
+        self.revision += 1
+        return evs
+
     def advance_to(self, now_ns: int) -> list[dict[str, Any]]:
         """O(1) idle fast-path step advancing active Fleet Charters."""
         if not self.charters:
@@ -630,6 +873,7 @@ def build_career_logbook(
     refinery_batches = 0
     wrecks_salvaged = 0
     hulls_purchased = 0
+    crises_resolved = 0
     crew_sent_cr = 0.0
     crew_recv_cr = 0.0
     for rcpt in trade.custody_receipts.values():
@@ -645,6 +889,8 @@ def build_career_logbook(
             wrecks_salvaged += 1
         elif rk == "SHIPYARD_PURCHASE":
             hulls_purchased += 1
+        elif rk == "CRISIS_RESOLVED":
+            crises_resolved += 1
         elif rk == "CREW_PAYMENT":
             if str(rcpt.get("from_account_id", "")) == aid:
                 crew_sent_cr += float(rcpt.get("amount_cr", 0.0))
@@ -708,6 +954,7 @@ def build_career_logbook(
         + 2 * refinery_batches
         + 2 * charter_runs
         + 2 * wrecks_salvaged
+        + 5 * crises_resolved
         + int(asteroids_mined_kg // 100.0)
     )
     rank_title, next_rank_score = career_rank_for_score(career_score)
@@ -731,6 +978,7 @@ def build_career_logbook(
             "charter_runs_completed": int(charter_runs),
             "wrecks_salvaged": int(wrecks_salvaged),
             "hulls_purchased": int(hulls_purchased),
+            "crises_resolved": int(crises_resolved),
             "crew_payments_sent_cr": round(crew_sent_cr, 2),
             "crew_payments_received_cr": round(crew_recv_cr, 2),
             "hangar_total_kg": round(hangar_total_kg, 2),

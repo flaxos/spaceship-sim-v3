@@ -682,7 +682,7 @@
         "summary": "Read current Fleet Charter status & progress for a visible ship (read-only; OBSERVER allowed; PU-35)"
       },
       "post": {
-        "summary": "Start, pause, resume, or cancel an autonomous multi-leg Fleet Charter (HANGAR_SHUTTLE or SPOT_TRADE) using real AutonomyController transfers & conserved PhysicalTradeEngine cargo with immediate human Helm yield (CAPTAIN/LOGISTICS RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-35)"
+        "summary": "Start, pause, resume, or cancel an autonomous multi-leg Fleet Charter (HANGAR_SHUTTLE, SPOT_TRADE, or BELT_MINING with deposit_id) using real AutonomyController / RENDEZVOUS_TARGET flights & conserved PhysicalTradeEngine cargo with immediate human Helm yield (CAPTAIN/LOGISTICS RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-35/PU-37)"
       }
     },
     "/api/v2/ships/{ship_id}/rendezvous": {
@@ -698,6 +698,21 @@
     "/api/v2/events/config": {
       "post": {
         "summary": "Configure Ambient Event Director enabled/cadence_s or trigger an immediate conserved ambient sector event (CAPTAIN or ADMIN RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-36)"
+      }
+    },
+    "/api/v2/crises": {
+      "get": {
+        "summary": "Read active Living Sol Sector Crises (STATION_SHORTAGE_CRISIS, PIRATE_BLOCKADE, BELT_MINERAL_RUSH, SOL_RESCUE_EXPEDITION), escrowed Treasury rewards, conserved progress, and recent history (read-only; OBSERVER allowed; PU-37)"
+      }
+    },
+    "/api/v2/crises/trigger": {
+      "post": {
+        "summary": "Launch a conserved Sol Sector Crisis funded via zero-sum Sol Treasury escrow (CAPTAIN or ADMIN RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-37)"
+      }
+    },
+    "/api/v2/markets/sol": {
+      "get": {
+        "summary": "Read public-station Sol Market Ticker, survival/stock shortages, and ranked conserved Arbitrage Trade Routes with optional body_id, commodity_id, and limit query filters (read-only; OBSERVER allowed; PU-37)"
       }
     }
   }
