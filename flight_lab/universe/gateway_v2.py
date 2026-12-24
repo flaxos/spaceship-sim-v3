@@ -677,7 +677,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-36",
+            "server_build": "pu-37",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -716,6 +716,9 @@ class PersistentApiGateway:
             "pu_rendezvous_autopilot": True,
             "pu_ambient_events": True,
             "remote_origin_bind": True,
+            "pu_sector_crises": True,
+            "pu_sol_arbitrage": True,
+            "pu_mining_charters": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2108,6 +2111,67 @@ class PersistentApiGateway:
             )
             code = 200 if res.get("ok") else int(res.get("http_status", 400))
             await self._send_json(writer, code, res)
+            return
+
+        if parts == ["api", "v2", "crises"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_cg = getattr(self.runtime, "_crises_get_fn", None)
+            if fn_cg is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "crises_unavailable"})
+                return
+            res = fn_cg()
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
+            return
+
+        if parts == ["api", "v2", "crises", "trigger"]:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            is_adm = principal.membership_role == "ADMIN"
+            has_cap_ship = any(
+                "CAPTAIN" in self.auth.roles_for_ship(principal.account_id, s)
+                for s in self.auth.visible_ship_ids(principal.account_id)
+            )
+            if not (is_adm or has_cap_ship):
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "captain_or_admin_required"})
+                return
+            fn_ct = getattr(self.runtime, "_crises_trigger_fn", None)
+            if fn_ct is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "crises_unavailable"})
+                return
+            res = fn_ct(
+                kind=str(data.get("kind") or "").strip() or None,
+                body_id=str(data.get("body_id") or "").strip() or None,
+                station_id=str(data.get("station_id") or "").strip() or None,
+                commodity_id=str(data.get("commodity_id") or "").strip() or None,
+                principal_id=principal.account_id,
+            )
+            code = 200 if res.get("ok") else int(res.get("http_status", 400))
+            await self._send_json(writer, code, res)
+            return
+
+        if parts == ["api", "v2", "markets", "sol"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_sm = getattr(self.runtime, "_sol_markets_fn", None)
+            if fn_sm is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "sol_markets_unavailable"})
+                return
+            q_body = (query.get("body_id") or [""])[0].strip() or None
+            q_comm = (query.get("commodity_id") or [""])[0].strip() or None
+            q_lim_raw = (query.get("limit") or ["16"])[0].strip()
+            try:
+                q_lim = max(1, min(40, int(q_lim_raw)))
+            except ValueError:
+                q_lim = 16
+            res = fn_sm(body_id=q_body, commodity_id=q_comm, max_routes=q_lim)
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
             return
 
         if parts == ["api", "v2", "career"]:

@@ -588,6 +588,8 @@ func _ready() -> void:
 			op.rendezvous_requested.connect(func(tid: String, adv: bool) -> void: _pu_client.request_rendezvous(tid, true, adv))
 		if op.has_signal("ambient_events_action_requested"):
 			op.ambient_events_action_requested.connect(func(p: Dictionary) -> void: _pu_client.configure_ambient_events(p))
+		if op.has_signal("crisis_trigger_requested"):
+			op.crisis_trigger_requested.connect(func(kind: String) -> void: _pu_client.trigger_crisis(kind))
 		op.clock_rate_requested.connect(func(rate: int) -> void: _pu_client.set_clock_rate(rate))
 		op.recovery_preview_requested.connect(func(mode: String) -> void: _pu_client.preview_recovery(mode, 60.0))
 		op.recovery_commit_requested.connect(func() -> void: _pu_client.commit_recovery())

@@ -41,6 +41,7 @@ from .ephemeris import (
 )
 from .local_assist import MAX_DOCK_ALIGN_RANGE_M, MAX_RENDEZVOUS_RANGE_M, PU_ASSIST_MODES, compute_pu_local_assist
 from .charter import FleetCharterDirector, build_career_logbook
+from .crises import CRISES_CONFIG_KEY, SectorCrisisDirector
 from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .propulsion import (
@@ -324,6 +325,7 @@ class CeresPersistentWorld:
         mining: BeltMiningEngine | None = None,
         charters: FleetCharterDirector | None = None,
         ambient_events: AmbientEventDirector | None = None,
+        crises: SectorCrisisDirector | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -359,14 +361,24 @@ class CeresPersistentWorld:
             autonomy,
             self.trade,
             runtime,
+            mining=self.mining,
+            world=self,
             on_charter_mutated=self._on_charter_mutated,
         )
+        self.charters.mining = self.mining
+        self.charters.world = self
         self.ambient_events = ambient_events or AmbientEventDirector(
             self,
             on_mutated=self._on_ambient_events_mutated,
         )
         self.ambient_events.world = self
         self.ambient_events.on_mutated = self._on_ambient_events_mutated
+        self.crises = crises or SectorCrisisDirector(
+            self,
+            on_mutated=self._on_crises_mutated,
+        )
+        self.crises.world = self
+        self.crises.on_mutated = self._on_crises_mutated
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -427,6 +439,9 @@ class CeresPersistentWorld:
         self.runtime._rendezvous_fn = self.start_ship_rendezvous
         self.runtime._events_get_fn = self.get_ambient_events
         self.runtime._events_config_fn = self.configure_ambient_events
+        self.runtime._crises_get_fn = self.get_sector_crises
+        self.runtime._crises_trigger_fn = self.trigger_sector_crisis
+        self.runtime._sol_markets_fn = self.get_sol_market_intelligence
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
         self.combat.catalogue = self.catalogue
@@ -438,6 +453,7 @@ class CeresPersistentWorld:
         self.combat.on_wreck_delivered = self._on_wreck_delivered_blackbox
         self.trade.registry = self.runtime.registry
         self.trade.on_bounty_accepted = self._on_bounty_accepted
+        self.trade.on_station_delivery = self._on_station_delivery_crisis
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -497,6 +513,8 @@ class CeresPersistentWorld:
         rt.config[CHARTER_CONFIG_KEY] = self.charters.export_state()
         if hasattr(self, "ambient_events"):
             rt.config[EVENTS_CONFIG_KEY] = self.ambient_events.export_state()
+        if hasattr(self, "crises"):
+            rt.config[CRISES_CONFIG_KEY] = self.crises.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1391,6 +1409,229 @@ class CeresPersistentWorld:
         if not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
 
+    def _on_crises_mutated(self) -> None:
+        self.runtime.revision += 1
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
+    def _on_station_delivery_crisis(
+        self,
+        station_id: str,
+        commodity_id: str,
+        delivered_kg: float,
+        account_id: str,
+        now_ns: int,
+    ) -> None:
+        if hasattr(self, "crises"):
+            for cev in self.crises.on_station_delivery(station_id, commodity_id, delivered_kg, account_id, int(now_ns)):
+                if isinstance(cev, dict) and cev.get("ok"):
+                    self.runtime._record_event(
+                        kind=str(cev.get("kind", "pu_sector_crisis_resolved")),
+                        priority=8,
+                        entity_id=station_id,
+                        principal_id=str(account_id),
+                        payload=cev,
+                    )
+
+    def get_sector_crises(self) -> dict[str, Any]:
+        """Pure read-only Living Sol Sector Crises & Regional Goals state (PU-37)."""
+        return self.crises.get_state(int(self.runtime.clock.sim_time_ns))
+
+    def trigger_sector_crisis(
+        self,
+        *,
+        kind: str | None = None,
+        body_id: str | None = None,
+        station_id: str | None = None,
+        commodity_id: str | None = None,
+        principal_id: str = "system",
+    ) -> dict[str, Any]:
+        """Launch a conserved Sol sector crisis on demand (CAPTAIN/ADMIN RBAC, PU-37)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        res = self.crises.trigger_crisis(
+            now_ns,
+            kind=kind,
+            body_id=body_id,
+            station_id=station_id,
+            commodity_id=commodity_id,
+            manual=True,
+        )
+        if res.get("ok"):
+            cr = res.get("crisis") or {}
+            ev = self.runtime._record_event(
+                kind="pu_sector_crisis_started",
+                priority=10,
+                entity_id=cr.get("station_id") or cr.get("body_id"),
+                principal_id=str(principal_id),
+                payload=cr,
+            )
+            res["event_seq"] = ev["event_seq"]
+            if not self.store.read_only:
+                self.persist(clean_shutdown=False, create_checkpoint=False)
+        return res
+
+    def get_sol_market_intelligence(
+        self,
+        *,
+        body_id: str | None = None,
+        commodity_id: str | None = None,
+        max_routes: int = 16,
+    ) -> dict[str, Any]:
+        """Read-only public-station Sol Market Ticker & Conserved Arbitrage Board (PU-37)."""
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        act_cr = self.crises.get_state(now_ns).get("active_crises", []) if hasattr(self, "crises") else []
+        return self.trade.build_sol_market_intelligence(
+            body_id=body_id,
+            commodity_id=commodity_id,
+            max_routes=max_routes,
+            active_crises=act_cr,
+            now_ns=now_ns,
+        )
+
+    def _step_charter_rendezvous_to_deposit(
+        self,
+        ship_id: str,
+        deposit_id: str,
+        *,
+        max_sim_s: float = 600.0,
+        target_epoch_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Advance an autonomous BELT_MINING charter ship physically toward a BeltDeposit via RK4 (PU-37, zero teleport!)."""
+        node = self.scheduler.nodes.get(str(ship_id))
+        rec = self.runtime.registry.get(str(ship_id))
+        dep = self.mining.deposits.get(str(deposit_id))
+        if node is None or rec is None or rec.actor is None or dep is None:
+            return {"ok": False, "reason": "unknown_ship_or_deposit"}
+        if node.primary_body_id != dep.parent_body_id:
+            return {"ok": False, "reason": "deposit_different_body"}
+        actor = rec.actor
+        actor.selected_target_id = str(deposit_id)
+        if actor.assist.mode != "RENDEZVOUS_TARGET" or actor.assist.target_id != str(deposit_id):
+            actor.assist.engage("RENDEZVOUS_TARGET", target_id=str(deposit_id))
+        rcs_prof = PROPULSION_PROFILES["rcs_hydrazine"]
+        end_ns = int(target_epoch_ns if target_epoch_ns is not None else self.runtime.clock.sim_time_ns)
+        cur_ns = max(0, end_ns - int(round(max_sim_s * NS_PER_SECOND)))
+        sim_elapsed = 0.0
+        reached = False
+        last_dist = float("inf")
+        max_steps = 220
+        for _ in range(max_steps):
+            if sim_elapsed + 1e-6 >= max_sim_s:
+                break
+            d_pos, d_vel = dep.position_and_velocity(cur_ns, self.catalogue)
+            last_dist = norm(sub(d_pos, node.position_m))
+            vrel = norm(sub(d_vel, node.velocity_mps))
+            if last_dist <= 220.0 and vrel <= 2.4:
+                reached = True
+                actor.assist.phase = "ON_STATION"
+                break
+            ast_cmd = compute_pu_local_assist(
+                mode="RENDEZVOUS_TARGET",
+                node=node,
+                catalogue=self.catalogue,
+                now_ns=cur_ns,
+                target_id=str(deposit_id),
+                scheduler_nodes=self.scheduler.nodes,
+                registry_records=self.runtime.registry._records,
+                mining=self.mining,
+                crew_g_band="COMFORT",
+            )
+            if ast_cmd.abort_reason:
+                actor.assist.abort(ast_cmd.abort_reason)
+                return {"ok": False, "reason": str(ast_cmd.abort_reason)}
+            actor.assist.phase = ast_cmd.phase
+            if ast_cmd.phase == "ON_STATION":
+                reached = True
+                break
+            if last_dist > 15_000.0:
+                dt_s = min(4.0, max_sim_s - sim_elapsed)
+            elif last_dist > 1_500.0:
+                dt_s = min(1.5, max_sim_s - sim_elapsed)
+            elif last_dist > 350.0:
+                dt_s = min(0.5, max_sim_s - sim_elapsed)
+            else:
+                dt_s = min(0.2, max_sim_s - sim_elapsed)
+            dt_s = max(DT, min(dt_s, max(DT, (end_ns - cur_ns) / float(NS_PER_SECOND))))
+
+            wx, wy, wz = ast_cmd.omega_body
+            rot_speed = math.hypot(wx, wy, wz)
+            if rot_speed > 0.0:
+                ang_step = min(rot_speed * dt_s, 0.35)
+                half_a = ang_step * 0.5
+                dq = (math.cos(half_a), *scale((wx, wy, wz), math.sin(half_a) / rot_speed))
+                qn = product(actor.motion.q, dq)
+                actor.motion.q = scale(qn, 1.0 / max(1e-12, math.hypot(*qn)))
+                node.q_wxyz = tuple(actor.motion.q)
+
+            thr_in = clamp(float(ast_cmd.throttle), 0.0, 1.0)
+            tr_vec = (float(ast_cmd.rcs_body[0]), float(ast_cmd.rcs_body[1]), float(ast_cmd.rcs_body[2]))
+            f_max = node.profile.max_available_thrust_n(
+                available_power_w=max(0.0, node.engineering.reactor_power_w - node.engineering.hotel_load_w),
+                mass_kg=node.engineering.total_mass_kg,
+                thermal_derate=node.engineering.thermal_derate(),
+            )
+            req_main_f = (thr_in * f_max) if thr_in > 1e-6 else 0.0
+            rcs_mag = clamp(math.hypot(*tr_vec), 0.0, 1.0)
+            req_rcs_f = rcs_mag * rcs_prof.max_thrust_n if rcs_mag > 1e-6 else 0.0
+            main_dir = rotate(actor.motion.q, (1.0, 0.0, 0.0))
+            rcs_dir = rotate(actor.motion.q, normalize(tr_vec, fallback=(1.0, 0.0, 0.0)))
+            m0 = node.engineering.total_mass_kg
+            eng_out = advance_engineering_interval(
+                node.engineering,
+                dt_s,
+                requested_thrust_n=req_main_f,
+                profile=node.profile,
+                rcs_thrust_n=req_rcs_f,
+                external_heat_w=node.external_heat_w,
+                enforce_crew_g_limit=True,
+            )
+            f_main_eff = eng_out.delivered_impulse_n_s / max(1e-12, dt_s)
+            f_rcs_eff = (eng_out.consumed_rcs_fuel_kg * rcs_prof.exhaust_velocity_mps) / max(1e-12, dt_s)
+            f_vec = add(scale(main_dir, f_main_eff), scale(rcs_dir, f_rcs_eff))
+            f_tot = norm(f_vec)
+            u_dir = normalize(f_vec, fallback=main_dir)
+            mdot = (eng_out.consumed_main_fuel_kg + eng_out.consumed_rcs_fuel_kg) / max(1e-12, dt_s)
+
+            def _ch_acc(t: float, r: tuple[float, float, float], _v: tuple[float, float, float]) -> tuple[float, float, float]:
+                ag = multi_body_accel_bci(r, node.primary_body_id, cur_ns + int(round(t * NS_PER_SECOND)), self.catalogue)
+                if f_tot <= 0.0:
+                    return ag
+                mt = max(node.engineering.dry_mass_kg, m0 - mdot * t)
+                return add(ag, scale(u_dir, f_tot / max(1.0, mt)))
+
+            rk = propagate_numeric_adaptive(
+                node.position_m, node.velocity_mps, 0.0, dt_s, _ch_acc,
+                rtol=1e-9, atol_pos=1e-4, atol_vel=1e-7,
+            )
+            if not rk.ok or not check_non_relativistic(norm(rk.v)):
+                return {"ok": False, "reason": "integrator_guard"}
+            node.position_m = rk.r
+            node.velocity_mps = rk.v
+            cur_ns = min(end_ns, cur_ns + int(round(dt_s * NS_PER_SECOND)))
+            node.epoch_ns = cur_ns
+            node.fidelity = "COAST_NUMERIC"
+            node.last_delivered_thrust_n = f_main_eff
+            sys_o = actor.systems
+            cap_max = float(getattr(sys_o, "pd_capacitor_max_mj", 8.0))
+            cap_now = float(getattr(sys_o, "pd_capacitor_mj", 0.0))
+            if cap_now < cap_max:
+                sys_o.pd_capacitor_mj = min(cap_max, cap_now + 0.15 * dt_s)
+            sim_elapsed += dt_s
+            if node.engineering.thermal_tripped:
+                return {"ok": False, "reason": "thermal_tripped"}
+
+        if reached and cur_ns < end_ns:
+            d_pos_e, d_vel_e = dep.position_and_velocity(end_ns, self.catalogue)
+            d_pos_c, _ = dep.position_and_velocity(cur_ns, self.catalogue)
+            off = sub(node.position_m, d_pos_c)
+            if norm(off) > 200.0:
+                off = scale(normalize(off, fallback=(1.0, 0.0, 0.0)), 120.0)
+            node.position_m = add(d_pos_e, off)
+            node.velocity_mps = d_vel_e
+            node.epoch_ns = end_ns
+        self.sync_ship_actors_from_nodes(ship_ids={str(ship_id)})
+        return {"ok": True, "reached": reached, "range_m": round(last_dist, 1)}
+
     def get_ambient_events(self) -> dict[str, Any]:
         """Read-only PU Ambient Event Director state & recent organic events (PU-36)."""
         return self.ambient_events.get_state(int(self.runtime.clock.sim_time_ns))
@@ -1591,6 +1832,7 @@ class CeresPersistentWorld:
                 source_station_id=str(payload.get("source_station_id") or "").strip() or None,
                 dest_station_id=str(payload.get("dest_station_id") or "").strip(),
                 commodity_id=str(payload.get("commodity_id") or "").strip(),
+                deposit_id=str(payload.get("deposit_id") or "").strip() or None,
                 amount_kg=amt_kg,
                 max_runs=int(payload.get("max_runs", 5)),
                 principal_id=str(principal_id),
@@ -1815,6 +2057,16 @@ class CeresPersistentWorld:
             account_id=principal_id,
             epoch_ns=int(now_ns),
         )
+        if hasattr(self, "crises"):
+            for cev in self.crises.on_wreck_recovered(wreck_id, str(principal_id), int(now_ns)):
+                if isinstance(cev, dict) and cev.get("ok"):
+                    self.runtime._record_event(
+                        kind="pu_sector_crisis_resolved",
+                        priority=8,
+                        entity_id=ship_id,
+                        principal_id=str(principal_id),
+                        payload=cev,
+                    )
 
     def reply_ship_hail(
         self,
@@ -1857,6 +2109,17 @@ class CeresPersistentWorld:
                 },
             )
             res["event_seq"] = ev["event_seq"]
+            wid_dec = str(res.get("wreck_id") or "")
+            if wid_dec and hasattr(self, "crises"):
+                for cev in self.crises.on_wreck_recovered(wid_dec, str(principal_id), now_ns):
+                    if isinstance(cev, dict) and cev.get("ok"):
+                        self.runtime._record_event(
+                            kind="pu_sector_crisis_resolved",
+                            priority=8,
+                            entity_id=str(ship_id),
+                            principal_id=str(principal_id),
+                            payload=cev,
+                        )
         return res
 
     def decode_ship_black_box(
@@ -1889,6 +2152,17 @@ class CeresPersistentWorld:
                 },
             )
             res["event_seq"] = ev["event_seq"]
+            wid_dec = str(res.get("wreck_id") or "")
+            if wid_dec and hasattr(self, "crises"):
+                for cev in self.crises.on_wreck_recovered(wid_dec, str(principal_id), now_ns):
+                    if isinstance(cev, dict) and cev.get("ok"):
+                        self.runtime._record_event(
+                            kind="pu_sector_crisis_resolved",
+                            priority=8,
+                            entity_id=str(ship_id),
+                            principal_id=str(principal_id),
+                            payload=cev,
+                        )
         return res
 
     def get_ship_mining(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
@@ -1909,9 +2183,10 @@ class CeresPersistentWorld:
         deposit_id: str | None = None,
         principal_id: str,
         session: str = "http",
+        epoch_ns: int | None = None,
     ) -> dict[str, Any]:
         """Authoritative PU-33 active LIDAR/spectrometer prospecting scan."""
-        now_ns = int(self.runtime.clock.sim_time_ns)
+        now_ns = int(self.runtime.clock.sim_time_ns if epoch_ns is None else epoch_ns)
         res = self.mining.prospect_deposit(
             ship_id,
             deposit_id,
@@ -1946,9 +2221,10 @@ class CeresPersistentWorld:
         amount_kg: float | None = None,
         principal_id: str,
         session: str = "http",
+        epoch_ns: int | None = None,
     ) -> dict[str, Any]:
         """Authoritative PU-33 thermal mining laser extraction into finite ship hold."""
-        now_ns = int(self.runtime.clock.sim_time_ns)
+        now_ns = int(self.runtime.clock.sim_time_ns if epoch_ns is None else epoch_ns)
         res = self.mining.extract_deposit(
             ship_id,
             deposit_id,
@@ -1977,6 +2253,21 @@ class CeresPersistentWorld:
                 },
             )
             res["event_seq"] = ev["event_seq"]
+            if hasattr(self, "crises"):
+                for cev in self.crises.on_deposit_extracted(
+                    str(res.get("deposit_id") or ""),
+                    float(res.get("extracted_kg", 0.0)),
+                    str(principal_id),
+                    now_ns,
+                ):
+                    if isinstance(cev, dict) and cev.get("ok"):
+                        self.runtime._record_event(
+                            kind="pu_sector_crisis_resolved",
+                            priority=8,
+                            entity_id=str(ship_id),
+                            principal_id=str(principal_id),
+                            payload=cev,
+                        )
         return res
 
     def _on_prospect_deposit(
@@ -2070,6 +2361,22 @@ class CeresPersistentWorld:
             self.comms.cancel_hails_from_source(ship_id, epoch_ns, reason=reason)
         if hasattr(self, "logistics") and hasattr(self.logistics, "on_ship_destroyed"):
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
+        if hasattr(self, "crises"):
+            killer_aid = None
+            if hasattr(self.combat, "last_attacker_by_ship"):
+                att_sid = getattr(self.combat, "last_attacker_by_ship", {}).get(ship_id)
+                att_rec = self.runtime.registry.get(str(att_sid)) if att_sid else None
+                if att_rec is not None and att_rec.owner_account_id:
+                    killer_aid = str(att_rec.owner_account_id)
+            for cev in self.crises.on_ship_destroyed(ship_id, killer_aid, int(epoch_ns)):
+                if isinstance(cev, dict) and cev.get("ok"):
+                    self.runtime._record_event(
+                        kind="pu_sector_crisis_resolved",
+                        priority=8,
+                        entity_id=ship_id,
+                        principal_id=killer_aid,
+                        payload=cev,
+                    )
         self.sync_ship_actors_from_nodes()
 
     def _on_comms_mutated(self, ship_id: str) -> None:
@@ -2134,6 +2441,11 @@ class CeresPersistentWorld:
             saved_ev = new_rt.config.get(EVENTS_CONFIG_KEY)
             if isinstance(saved_ev, dict):
                 self.ambient_events.restore_state(saved_ev)
+        if hasattr(self, "crises"):
+            self.crises.world = self
+            saved_cr = new_rt.config.get(CRISES_CONFIG_KEY)
+            if isinstance(saved_cr, dict):
+                self.crises.restore_state(saved_cr)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -2546,6 +2858,14 @@ class CeresPersistentWorld:
                     entity_id=aev.get("ship_id"),
                     payload=aev,
                 ))
+        if hasattr(self, "crises"):
+            for cev in self.crises.advance_to(now_ns):
+                emitted.append(self.runtime._record_event(
+                    kind=str(cev.get("kind", "pu_sector_crisis")),
+                    priority=12,
+                    entity_id=cev.get("station_id") or cev.get("body_id"),
+                    payload=cev,
+                ))
 
         if sync_actors:
             for sid in self.scheduler.nodes:
@@ -2660,6 +2980,14 @@ class CeresPersistentWorld:
                     priority=22,
                     entity_id=aev.get("ship_id"),
                     payload=aev,
+                ))
+        if hasattr(self, "crises"):
+            for cev in self.crises.advance_to(commit_ns):
+                all_events.append(self.runtime._record_event(
+                    kind=str(cev.get("kind", "pu_sector_crisis")),
+                    priority=12,
+                    entity_id=cev.get("station_id") or cev.get("body_id"),
+                    payload=cev,
                 ))
         clk.advance_to_tick(commit_tick)
         now_ns = int(clk.sim_time_ns)
@@ -3665,11 +3993,17 @@ class CeresPersistentWorld:
             autonomy,
             services,
             rt,
+            mining=self.mining,
+            world=self,
             on_charter_mutated=self._on_charter_mutated,
         )
         self.ambient_events = AmbientEventDirector(
             self,
             on_mutated=self._on_ambient_events_mutated,
+        )
+        self.crises = SectorCrisisDirector(
+            self,
+            on_mutated=self._on_crises_mutated,
         )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
@@ -4000,6 +4334,9 @@ def open_ceres_universe(
         saved_ev = rt.config.get(EVENTS_CONFIG_KEY)
         if isinstance(saved_ev, dict):
             world.ambient_events.restore_state(saved_ev)
+        saved_cr = rt.config.get(CRISES_CONFIG_KEY)
+        if isinstance(saved_cr, dict):
+            world.crises.restore_state(saved_cr)
         return world
     except Exception:
         store.close()
