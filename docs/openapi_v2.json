@@ -85,7 +85,7 @@
     },
     "/api/v2/ships/{id}/plans/advance-to-milestone": {
       "post": {
-        "summary": "Deterministically advance the shared universe to NEXT_FLIP, destination-only Laplace SOI_ENTRY, or APPROACH_25KM (zero teleportation; 409 if any manual helm armed; halts early on encounters/hazards/hails/holds; resets clock to 1x)"
+        "summary": "Deterministically advance the shared universe to NEXT_FLIP, destination-only Laplace SOI_ENTRY, APPROACH_25KM, or RENDEZVOUS (zero teleportation; 409 if any manual helm armed; halts early on encounters/hazards/hails/holds; resets clock to 1x)"
       }
     },
     "/api/v2/plans/{id}/trajectory": {
@@ -683,6 +683,21 @@
       },
       "post": {
         "summary": "Start, pause, resume, or cancel an autonomous multi-leg Fleet Charter (HANGAR_SHUTTLE or SPOT_TRADE) using real AutonomyController transfers & conserved PhysicalTradeEngine cargo with immediate human Helm yield (CAPTAIN/LOGISTICS RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-35)"
+      }
+    },
+    "/api/v2/ships/{ship_id}/rendezvous": {
+      "post": {
+        "summary": "Engage Newtonian RENDEZVOUS_TARGET autopilot (optional auto_undock & deterministic advance-to-station) to close range to a same-body belt asteroid deposit (120 m), salvage wreck (80 m), assigned bounty raider (2.5 km), visible ship (150 m), or station (250 m) under strict A21 FoW & Helm RBAC (PU-36)"
+      }
+    },
+    "/api/v2/events": {
+      "get": {
+        "summary": "Read Autonomous PU Ambient Event Director state, next scheduled event ETA, and recent organic Sol events (read-only; OBSERVER allowed; PU-36)"
+      }
+    },
+    "/api/v2/events/config": {
+      "post": {
+        "summary": "Configure Ambient Event Director enabled/cadence_s or trigger an immediate conserved ambient sector event (CAPTAIN or ADMIN RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-36)"
       }
     }
   }

@@ -232,13 +232,24 @@ class PersistentApiGateway:
                 pass
             self._server = None
 
-    def _origin_allowed(self, origin: str | None) -> bool:
+    def _origin_allowed(self, origin: str | None, host_header: str | None = None) -> bool:
         if not origin:
             return True  # Non-browser native/CLI clients send no Origin
         if origin in self.allowed_origins:
             return True
         parsed = urlparse(origin)
-        return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+            return True
+        # Same-origin remote bind allowance (e.g. ZeroTier IP 192.168.193.11:8770):
+        # strictly requires Origin host to match bound address or explicit request Host (blocks cross-site CSWSH!)
+        if self.bind_host not in ("127.0.0.1", "localhost", "::1"):
+            if parsed.hostname == self.bind_host:
+                return True
+            if host_header:
+                req_host = host_header.split(":", 1)[0].strip().lower()
+                if parsed.hostname and parsed.hostname.lower() == req_host:
+                    return True
+        return False
 
     def _bearer_principal(self, headers: dict[str, str]) -> Principal | None:
         auth_h = headers.get("authorization", "")
@@ -666,7 +677,7 @@ class PersistentApiGateway:
 
     def _server_capabilities_dict(self) -> dict[str, Any]:
         return {
-            "server_build": "pu-35",
+            "server_build": "pu-36",
             "epstein_torch": True,
             "refit_drive": True,
             "advance_milestone": self.advance_milestone_handler is not None,
@@ -702,6 +713,9 @@ class PersistentApiGateway:
             "pu_player_refinery": True,
             "pu_career_logbook": True,
             "pu_fleet_charters": True,
+            "pu_rendezvous_autopilot": True,
+            "pu_ambient_events": True,
+            "remote_origin_bind": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -1951,6 +1965,30 @@ class PersistentApiGateway:
                 await self._send_json(writer, code, res)
                 return
 
+            if method == "POST" and sub == ["rendezvous"]:
+                if not self.auth.can_claim_seat(principal.account_id, ship_id, "helm"):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "helm_role_required"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_rv = getattr(self.runtime, "_rendezvous_fn", None)
+                if fn_rv is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "rendezvous_unavailable"})
+                    return
+                sess_rv = str(data.get("session") or f"{principal.account_id}:http")
+                res = fn_rv(
+                    ship_id,
+                    target_id=str(data.get("target_id") or "").strip(),
+                    principal_id=principal.account_id,
+                    session=sess_rv,
+                    auto_undock=bool(data.get("auto_undock", True)),
+                    advance=bool(data.get("advance", False)),
+                )
+                code = 200 if res.get("ok") else int(res.get("http_status", 400))
+                await self._send_json(writer, code, res)
+                return
+
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "v2" and parts[2] == "plans" and self.autonomy_handler is not None:
             plan_id = parts[3]
@@ -2018,6 +2056,58 @@ class PersistentApiGateway:
             cbt = self.combat_handler or getattr(self.runtime, "_combat_engine", None)
             res = self.runtime.build_squadron_state(principal.account_id, self.auth, scheduler=sched, combat=cbt)
             await self._send_json(writer, 200, res)
+            return
+
+        if parts == ["api", "v2", "events"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_eg = getattr(self.runtime, "_events_get_fn", None)
+            if fn_eg is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "events_unavailable"})
+                return
+            res = fn_eg()
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
+            return
+
+        if parts == ["api", "v2", "events", "config"]:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            is_adm = principal.membership_role == "ADMIN"
+            has_cap_ship = any(
+                "CAPTAIN" in self.auth.roles_for_ship(principal.account_id, s)
+                for s in self.auth.visible_ship_ids(principal.account_id)
+            )
+            if not (is_adm or has_cap_ship):
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "captain_or_admin_required"})
+                return
+            fn_ec = getattr(self.runtime, "_events_config_fn", None)
+            if fn_ec is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "events_unavailable"})
+                return
+            cad_val = None
+            if data.get("cadence_s") is not None:
+                cad_val, cad_err = self._parse_float(data.get("cadence_s"), field="cadence_s")
+                if cad_err is not None:
+                    await self._send_json(writer, 400, {"ok": False, "error": cad_err})
+                    return
+            en_val = None
+            if "enabled" in data and data.get("enabled") is not None:
+                en_val = bool(data.get("enabled"))
+            res = fn_ec(
+                enabled=en_val,
+                cadence_s=cad_val,
+                trigger_now=bool(data.get("trigger_now", False)),
+                kind=str(data.get("kind") or "").strip() or None,
+                ship_id=str(data.get("ship_id") or "").strip() or None,
+                principal_id=principal.account_id,
+            )
+            code = 200 if res.get("ok") else int(res.get("http_status", 400))
+            await self._send_json(writer, code, res)
             return
 
         if parts == ["api", "v2", "career"]:
@@ -2508,7 +2598,7 @@ class PersistentApiGateway:
         await self._send_http(writer, 200, "OK", target.read_bytes(), content_type=ctype)
 
     async def _handle_ws(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: dict[str, str]) -> None:
-        if not self._origin_allowed(headers.get("origin")):
+        if not self._origin_allowed(headers.get("origin"), headers.get("host")):
             await self._send_json(writer, 403, {"error": "origin_forbidden"}, "Forbidden")
             writer.close()
             return

@@ -40,6 +40,8 @@ signal refinery_start_requested(recipe_id: String, batches: int)
 signal refinery_cancel_requested(job_id: String)
 signal charter_action_requested(payload: Dictionary)
 signal wallet_transfer_requested(to_account_id: String, amount_cr: float, memo: String)
+signal rendezvous_requested(target_id: String, advance: bool)
+signal ambient_events_action_requested(payload: Dictionary)
 signal workspace_view_changed(mode: String)
 
 var palette_mode := "DEFAULT"
@@ -147,6 +149,8 @@ var _charter_mode_opt: OptionButton
 var _charter_start_btn: Button
 var _charter_stop_btn: Button
 var _has_active_charter := false
+var _ambient_events_lbl: Label
+var _ambient_events_trigger_btn: Button
 var _dock_lbl: Label
 var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
@@ -1865,6 +1869,27 @@ func _ready() -> void:
 	)
 	ch_row.add_child(_charter_stop_btn)
 
+	var ev_row := HBoxContainer.new()
+	ev_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(ev_row)
+
+	_ambient_events_lbl = Label.new()
+	_ambient_events_lbl.name = "AmbientEventsLabel"
+	_ambient_events_lbl.text = "SOL EVENTS · ACTIVE · Waiting for next dispatch"
+	_ambient_events_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ambient_events_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ambient_events_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	ev_row.add_child(_ambient_events_lbl)
+
+	_ambient_events_trigger_btn = Button.new()
+	_ambient_events_trigger_btn.name = "TriggerAmbientEventBtn"
+	_ambient_events_trigger_btn.text = "TRIGGER EVENT"
+	_ambient_events_trigger_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_ambient_events_trigger_btn.pressed.connect(func() -> void:
+		ambient_events_action_requested.emit({"trigger_now": true})
+	)
+	ev_row.add_child(_ambient_events_trigger_btn)
+
 	_cargo_lbl = Label.new()
 	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3126,6 +3151,18 @@ func _refresh_trade_controls() -> void:
 				int(ch_obj.get("max_runs", 5)),
 			]
 		_career_lbl.text = "CAREER · %s (Score %d · Net %+.0f Cr · Mined %.0fkg) · CHARTER: %s" % [rank_s, score_i, net_cr, mined_kg, ch_txt]
+
+	var aev_v: Variant = _state.get("ambient_events", {})
+	if _ambient_events_lbl != null:
+		if aev_v is Dictionary and bool((aev_v as Dictionary).get("ok", false)):
+			var ad: Dictionary = aev_v
+			var a_en := "ACTIVE" if bool(ad.get("enabled", true)) else "PAUSED"
+			var a_tot := int(ad.get("total_triggered", 0))
+			var a_list: Array = Array(ad.get("events", []))
+			var latest_t := str((a_list[0] as Dictionary).get("title", "None")) if (a_list.size() > 0 and a_list[0] is Dictionary) else "Waiting"
+			_ambient_events_lbl.text = "SOL EVENTS · %s (%d) · Latest: %s" % [a_en, a_tot, latest_t]
+		else:
+			_ambient_events_lbl.text = "SOL EVENTS · ACTIVE · Syncing ambient event director..."
 
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0

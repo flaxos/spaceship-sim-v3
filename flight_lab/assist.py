@@ -35,6 +35,7 @@ ASSIST_MODES = frozenset({
     "ORBIT_HOLD",
     "SET_HEADING",
     "PLOT_COURSE",
+    "RENDEZVOUS_TARGET",
 })
 MAX_RATE_RAD_S = math.pi / 6.0
 MAX_HARD_FLIP_RATE_RAD_S = 1.35
