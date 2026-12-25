@@ -1790,6 +1790,8 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		_draw_salvage_job_card(bx, py, bw, dashboard_y, ship_pos, ship_vel, boost)
 		var sub_y: float = ((hud_rects["salvage_job_card"] as Rect2).end.y + 4.0) if hud_rects.has("salvage_job_card") else py
 		_draw_target_subsystems_card(bx, sub_y, bw, dashboard_y, boost)
+		var fs_y: float = ((hud_rects["target_subs_card"] as Rect2).end.y + 4.0) if hud_rects.has("target_subs_card") else sub_y
+		_draw_fire_solution_strip(bx, fs_y, bw, dashboard_y)
 
 
 func _fmt_mission_clock(sec_total: int) -> String:
@@ -2125,6 +2127,58 @@ func _draw_target_subsystems_card(bx: float, py: float, bw: float, dashboard_y: 
 		if hp > 0.005:
 			draw_rect(Rect2(bar_r.position, Vector2(bar_r.size.x * hp, bar_r.size.y)), _remap_color(scol), true)
 	hud_rects["target_subs_card"] = card_rect
+
+
+func _draw_fire_solution_strip(bx: float, py: float, bw: float, dashboard_y: float) -> void:
+	if not _snapshot.get("hud_bus_online", true):
+		return
+	var inc_cnt := 0
+	var near_tti := 999.0
+	var threats_v: Variant = _snapshot.get("threats", [])
+	if threats_v is Array and not (threats_v as Array).is_empty():
+		for th_v in (threats_v as Array):
+			if th_v is Dictionary:
+				inc_cnt += 1
+				if (th_v as Dictionary).get("tti_s") != null:
+					near_tti = minf(near_tti, float((th_v as Dictionary).get("tti_s", 999.0)))
+	else:
+		var salvos_v: Variant = _snapshot.get("salvos", [])
+		if salvos_v is Array:
+			for sl_v in (salvos_v as Array):
+				if sl_v is Dictionary and bool((sl_v as Dictionary).get("incoming", false)):
+					inc_cnt += 1
+					if (sl_v as Dictionary).get("tti_s") != null:
+						near_tti = minf(near_tti, float((sl_v as Dictionary).get("tti_s", 999.0)))
+	var fs_v: Variant = _snapshot.get("fire_solution", null)
+	if inc_cnt == 0 and (not (fs_v is Dictionary) or (fs_v as Dictionary).is_empty()):
+		return
+	if declutter_mode == "MINIMAL" and inc_cnt == 0:
+		if not (fs_v is Dictionary) or not bool((fs_v as Dictionary).get("locked", false)):
+			return
+	var txt := ""
+	var col := TEAL
+	if inc_cnt > 0:
+		var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
+		txt = "INCOMING (%d · TTI %s) — PDC INTERCEPT + CHAFF [M]" % [inc_cnt, tti_s_txt]
+		col = WARNING
+	else:
+		var fs: Dictionary = fs_v
+		var locked := bool(fs.get("locked", false))
+		var aligned := bool(fs.get("boresight_aligned", false)) and bool(fs.get("rail_in_range", false))
+		txt = "FIRE SOL · %s" % str(fs.get("advice", "Tracking"))
+		col = EMERALD if (locked and aligned) else (AMBER if locked else TEAL)
+	var fsz := _fit_size(_mono, txt, 9, bw - 14.0, 8)
+	var fm := _measure(_mono, txt, fsz)
+	var card_h := ceilf(maxf(20.0, float(fm.height) + 8.0))
+	var max_y := (dashboard_y - 12.0) if dashboard_y > 0.0 else (get_viewport_rect().size.y - 230.0)
+	if py + card_h > max_y:
+		return
+	var rect := Rect2(bx, py, bw, card_h)
+	_round_panel(rect, PANEL, 6)
+	var brd_c := _remap_color(col)
+	draw_rect(rect, Color(brd_c.r, brd_c.g, brd_c.b, 0.58), false, 1.1)
+	_draw_exact(_mono, txt, Vector2(bx + 7.0, _baseline_in_rect(rect, fm)), fsz, col, bw - 14.0)
+	hud_rects["fire_solution_strip"] = rect
 
 
 func _salvage_contract_info() -> Dictionary:

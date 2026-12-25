@@ -1899,6 +1899,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | --- | --- | --- |
 | Live Drydock HTTP Schema Contract & Headless Godot UI Suites | `python3 -m unittest tests.test_pu49_godot_visual_shipyard_parity -v` + `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu49_godot_visual_shipyard_ui.gd`, `test_pu48_godot_fleet_overview_ui.gd`, `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu30_drydock_and_standing_ui.gd` | **PASS** (`PU-49 Py 1/1` in `1.153 s`; `PU-49 Godot 16/16`; `PU-48 14/14`; `PU-47 21/21`; `PU-41 454/454`; `PU-30` PASS; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
 
+### PU-50 · Native Godot Interactive Story Arcs & `fire_solution` Tactical HUD (`antigravity/pu-50-godot-story-arcs-and-fire-solution`, `ADR-147`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-50-godot-story-arcs-and-fire-solution`) | Observed Result |
+| --- | --- | --- |
+| Live `/api/v2/story-arcs` REST, FoW `fire_solution` Parity & Chrome Web Check | `python3 -m unittest tests.test_pu50_godot_story_and_combat_parity tests.test_pu45_pu_story_arcs tests.test_cb02_combat_fire_solution -v` | **PASS** (`6/6` OK in `7.645 s`). |
+| Headless Godot UI & Regression Suites | `timeout 30 godot --headless --path cockpit --script <suite>` across `tests/test_pu50_godot_story_arcs_and_fire_solution_ui.gd`, `tests/test_pu49_godot_visual_shipyard_ui.gd`, `tests/test_pu48_godot_fleet_overview_ui.gd`, `tests/test_pu47_godot_burn_timeline_audio_ui.gd`, `tests/test_pu41_cockpit_parity_ui.gd`, `tests/test_ls01_readable_bridge_and_trade_ui.gd`, `tests/test_ls02_freight_economy_ui.gd`, `tests/test_cockpit.gd` | **PASS** (`PU-50 Godot 27/27`; `PU-49 16/16`; `PU-48 14/14`; `PU-47 21/21`; `PU-41 468/468`; `LS-01 65/65`; `LS-02 17/17`; `test_cockpit` PASS; `min_sz 741x20 <= 1280x760 @ 1.45x`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

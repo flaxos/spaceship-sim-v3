@@ -46,6 +46,9 @@ signal crisis_trigger_requested(kind: String)
 signal workspace_view_changed(mode: String)
 signal pu_audio_toggled(enabled: bool)
 signal pu_audio_cue_requested(cue_kind: String)
+signal story_arc_start_requested(arc_id: String)
+signal story_arc_choice_requested(arc_id: String, choice_id: String)
+signal story_arc_claim_requested(arc_id: String, choice_id: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -299,6 +302,17 @@ var _range_profile_ids: Array[String] = []
 var _range_drive_sig: String = ""
 var _visual_shipyard_sig: String = ""
 var _story_arc_lbl: Label
+# PU-50 Godot Parity: Interactive Faction Story Arcs & Fire Solution HUD
+var _fire_sol_banner_lbl: Label
+var _story_arcs_toggle_btn: Button
+var _story_arcs_box: VBoxContainer
+var _story_arcs_readout_lbl: Label
+var _story_arc_cards_grid: VBoxContainer
+var _story_arc_choice_by_id: Dictionary = {}
+var _story_arc_srv_choice_by_id: Dictionary = {}
+var _story_arcs_sig: String = ""
+var _mission_story_arc_id: String = ""
+var _mission_story_choice_id: String = ""
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -1355,6 +1369,15 @@ func _ready() -> void:
 	_cue_deadline_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	cues_row.add_child(_cue_deadline_lbl)
 
+	_fire_sol_banner_lbl = Label.new()
+	_fire_sol_banner_lbl.name = "PuFireSolutionBanner"
+	_fire_sol_banner_lbl.visible = false
+	_fire_sol_banner_lbl.text = "FIRE SOLUTION · Tracking..."
+	_fire_sol_banner_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fire_sol_banner_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_fire_sol_banner_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	ps_v.add_child(_fire_sol_banner_lbl)
+
 	# 1.6 PU-41 Pinned Active Mission Card (always visible, plain English)
 	_mission_card_panel = PanelContainer.new()
 	_mission_card_panel.name = "PuActiveMissionCard"
@@ -2207,6 +2230,40 @@ func _ready() -> void:
 	_story_arc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_story_arc_lbl.add_theme_color_override("font_color", Color("ffd166"))
 	_market_group.add_child(_story_arc_lbl)
+
+	_story_arcs_toggle_btn = Button.new()
+	_story_arcs_toggle_btn.name = "PuStoryArcsToggleBtn"
+	_story_arcs_toggle_btn.text = "FACTION STORY ARCS (0 arcs) [+]"
+	_story_arcs_toggle_btn.toggle_mode = true
+	_story_arcs_toggle_btn.button_pressed = false
+	_story_arcs_toggle_btn.add_theme_color_override("font_color", Color("ffd166"))
+	_story_arcs_toggle_btn.pressed.connect(func() -> void:
+		if _story_arcs_box != null:
+			var open := not _story_arcs_box.visible
+			_story_arcs_box.visible = open
+			_story_arcs_toggle_btn.button_pressed = open
+			_sync_story_arcs_toggle_label(_story_arc_cards_grid.get_child_count() if _story_arc_cards_grid != null else 0, open)
+	)
+	_market_group.add_child(_story_arcs_toggle_btn)
+
+	_story_arcs_box = VBoxContainer.new()
+	_story_arcs_box.name = "PuStoryArcsBox"
+	_story_arcs_box.visible = false
+	_story_arcs_box.add_theme_constant_override("separation", 6)
+	_market_group.add_child(_story_arcs_box)
+
+	_story_arcs_readout_lbl = Label.new()
+	_story_arcs_readout_lbl.name = "PuStoryArcsReadoutLabel"
+	_story_arcs_readout_lbl.text = "Sign in to view multi-chapter faction story arcs, choices & payouts."
+	_story_arcs_readout_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_story_arcs_readout_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_story_arcs_readout_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	_story_arcs_box.add_child(_story_arcs_readout_lbl)
+
+	_story_arc_cards_grid = VBoxContainer.new()
+	_story_arc_cards_grid.name = "PuStoryArcCardsGrid"
+	_story_arc_cards_grid.add_theme_constant_override("separation", 6)
+	_story_arcs_box.add_child(_story_arc_cards_grid)
 
 	var ch_row := HBoxContainer.new()
 	ch_row.add_theme_constant_override("separation", 6)
@@ -3132,6 +3189,15 @@ func _on_mission_primary_pressed() -> void:
 	elif _mission_action in ["plot_pickup", "plot_dropoff"] and not _mission_contract_id.is_empty():
 		select_contract(_mission_contract_id)
 		_apply_selected_contract_route()
+	elif _mission_action == "claim_story" and not _mission_story_arc_id.is_empty():
+		story_arc_claim_requested.emit(_mission_story_arc_id, _mission_story_choice_id)
+	elif _mission_action == "open_story":
+		set_workspace_view_mode("MARKET")
+		if _story_arcs_box != null:
+			_story_arcs_box.visible = true
+		if _story_arcs_toggle_btn != null:
+			_story_arcs_toggle_btn.button_pressed = true
+			_sync_story_arcs_toggle_label(_story_arc_cards_grid.get_child_count() if _story_arc_cards_grid != null else 0, true)
 	else:
 		set_contract_scope("local")
 		set_workspace_view_mode("MARKET")
@@ -3150,12 +3216,45 @@ func _refresh_active_mission_card() -> void:
 			active_ctr = c_var
 			break
 	if active_ctr.is_empty():
-		_mission_action = "browse_jobs"
 		_mission_contract_id = ""
+		var sa_v: Variant = _state.get("story_arcs", {})
+		var act_v: Variant = (sa_v as Dictionary).get("active_arc", {}) if sa_v is Dictionary else {}
+		if act_v is Dictionary and not (act_v as Dictionary).is_empty():
+			var act_d: Dictionary = act_v
+			var ch_v: Variant = act_d.get("current_chapter", {})
+			if ch_v is Dictionary and not (ch_v as Dictionary).is_empty():
+				var ch_d: Dictionary = ch_v
+				var arc_id := str(act_d.get("arc_id", ""))
+				var met := bool(ch_d.get("objective_met", false))
+				var ch_idx := int(act_d.get("chapter_index", 0))
+				var ch_tot := maxi(1, int(act_d.get("total_chapters", 3)))
+				var ch_opts: Array = Array(ch_d.get("choices", []))
+				var sel_c := _resolve_story_arc_choice(act_d, ch_opts)
+				_mission_story_arc_id = arc_id
+				_mission_story_choice_id = sel_c
+				_mission_action = "claim_story" if met else "open_story"
+				_mission_card_sb.border_color = Color(0.38, 0.96, 0.66, 0.85) if met else Color(1.0, 0.82, 0.40, 0.85)
+				_mission_badge_lbl.text = "STORY ARC · %s (%d/%d)" % [str(act_d.get("faction_name", "Faction")).to_upper(), ch_idx + 1, ch_tot]
+				_mission_badge_lbl.add_theme_color_override("font_color", Color("62f5a8") if met else Color("ffd166"))
+				_mission_cost_lbl.visible = true
+				_mission_cost_lbl.text = "OBJECTIVE READY TO CLAIM" if met else "STORY OBJECTIVE"
+				_mission_cost_lbl.add_theme_color_override("font_color", Color("62f5a8") if met else Color("ffd166"))
+				_mission_warn_lbl.visible = false
+				_mission_steps_box.visible = false
+				_mission_cancel_btn.visible = false
+				_mission_title_lbl.text = "%s — %s: %s" % [str(act_d.get("title", "")), str(ch_d.get("title", "")), str(ch_d.get("objective_hint", ""))]
+				_mission_primary_btn.text = "CLAIM CHAPTER REWARD" if met else "OPEN STORY ARCS"
+				_mission_primary_btn.disabled = false
+				return
+		_mission_story_arc_id = ""
+		_mission_story_choice_id = ""
+		_mission_action = "browse_jobs"
 		_mission_card_sb.border_color = Color(0.45, 0.85, 0.88, 0.72)
 		_mission_badge_lbl.text = "NO ACTIVE MISSION"
 		_mission_badge_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 		_mission_cost_lbl.visible = false
+		_mission_cost_lbl.text = "CARGO PROVIDED ($0 — DO NOT BUY)"
+		_mission_cost_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 		_mission_warn_lbl.visible = false
 		_mission_steps_box.visible = false
 		_mission_cancel_btn.visible = false
@@ -3163,6 +3262,8 @@ func _refresh_active_mission_card() -> void:
 		_mission_primary_btn.text = "BROWSE LOCAL JOBS"
 		_mission_primary_btn.disabled = false
 		return
+	_mission_story_arc_id = ""
+	_mission_story_choice_id = ""
 
 	var cid := str(active_ctr.get("contract_id", ""))
 	_mission_contract_id = cid
@@ -3187,6 +3288,8 @@ func _refresh_active_mission_card() -> void:
 	_mission_badge_lbl.text = "ACTIVE MISSION · FREIGHT CONTRACT"
 	_mission_badge_lbl.add_theme_color_override("font_color", Color("ffb84d") if is_remote else Color("62f5a8"))
 	_mission_cost_lbl.visible = true
+	_mission_cost_lbl.text = "CARGO PROVIDED ($0 — DO NOT BUY)"
+	_mission_cost_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	_mission_title_lbl.text = "Haul %.0f kg %s: %s → %s · +%.0f Cr" % [qty_kg, comm_nm, src_nm, dst_nm, reward_cr]
 	if is_remote:
 		_mission_warn_lbl.visible = true
@@ -3828,6 +3931,7 @@ func _refresh_trade_controls() -> void:
 				_story_arc_lbl.text = "STORY ARC · %s (%s): %s" % [str(ad.get("title", "")), str(ad.get("faction_name", "")), ch_t]
 			else:
 				_story_arc_lbl.text = "FACTION STORY ARCS · Ready to start (%d arcs)" % Array((sa_v as Dictionary).get("arcs", [])).size()
+	_refresh_story_arcs()
 
 	# Sync LS-02 Standing Contracts dropdown & enroll button
 	var std_list: Array = Array(_state.get("standing_contracts", []))
@@ -4437,6 +4541,7 @@ func _render_pilot_summary(sel_ctr: Dictionary) -> void:
 			dl_lbl = "%s due in %s (%s)" % [_humanize_token(str(sel_ctr.get("commodity_id", "Contract"))), _fmt_duration(rem_dl), _humanize_token(str(sel_ctr.get("status", "OFFERED")))]
 	if _cue_deadline_lbl != null:
 		_cue_deadline_lbl.text = "CARGO DEADLINE: %s" % (dl_lbl if not dl_lbl.is_empty() else "No active cargo deadline")
+	_refresh_fire_solution_banner()
 
 
 func set_feedback(msg: String, is_error: bool = false) -> void:
@@ -4469,13 +4574,13 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl, _pilot_sit_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _pilot_attn_pill, _pilot_next_lbl, _cue_burn_lbl, _cue_berth_lbl, _cue_deadline_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _pilot_attn_pill, _pilot_next_lbl, _cue_burn_lbl, _cue_berth_lbl, _cue_deadline_lbl, _fire_sol_banner_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for rl in _contract_card_rows:
 		if rl != null:
 			rl.add_theme_font_size_override("font_size", sm_sz)
-	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl, _burn_eta_lbl, _cargo_progress_lbl, _refinery_progress_lbl, _fleet_readout_lbl, _range_readout_lbl]:
+	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl, _burn_eta_lbl, _cargo_progress_lbl, _refinery_progress_lbl, _fleet_readout_lbl, _range_readout_lbl, _story_arcs_readout_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
 	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _loadout_refit_opt, _buy_hull_opt, _range_drive_opt, _ship_select]:
@@ -4492,7 +4597,7 @@ func apply_scale(font_scale: float) -> void:
 		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn, _refit_loadout_btn, _buy_ship_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_select_return_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
-		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _fleet_toggle_btn, _shipyard_toggle_btn, _range_refit_btn,
+		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _fleet_toggle_btn, _shipyard_toggle_btn, _range_refit_btn, _story_arcs_toggle_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _moon_filter_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
 	]
@@ -4507,10 +4612,12 @@ func apply_scale(font_scale: float) -> void:
 			b.add_theme_font_size_override("font_size", btn_sz)
 	_fleet_cards_sig = ""
 	_visual_shipyard_sig = ""
+	_story_arcs_sig = ""
 	if not _state.is_empty():
 		_sync_ship_selector()
 		var dd_s: Variant = _state.get("drydock", {})
 		_refresh_visual_shipyard_and_range(dd_s if dd_s is Dictionary else {})
+		_refresh_story_arcs()
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
@@ -5160,3 +5267,276 @@ func _refresh_visual_shipyard_and_range(dd: Dictionary) -> void:
 		var use_drv := sel_prof_id if not sel_prof_id.is_empty() else "epstein_torch"
 		buy_b.pressed.connect(func() -> void: purchase_ship_requested.emit(hid, use_drv))
 		sv.add_child(buy_b)
+
+
+func _sync_story_arcs_toggle_label(arc_cnt: int, is_open: bool) -> void:
+	if _story_arcs_toggle_btn == null:
+		return
+	var act_tag := ""
+	var sa_v: Variant = _state.get("story_arcs", {})
+	if sa_v is Dictionary:
+		var act_v: Variant = (sa_v as Dictionary).get("active_arc", {})
+		if act_v is Dictionary and not (act_v as Dictionary).is_empty():
+			var act_d: Dictionary = act_v
+			act_tag = " · %s %d/%d" % [
+				str(act_d.get("title", "")),
+				int(act_d.get("chapter_index", 0)) + 1,
+				maxi(1, int(act_d.get("total_chapters", 3))),
+			]
+	_story_arcs_toggle_btn.text = "FACTION STORY ARCS (%d arcs%s) [%s]" % [
+		arc_cnt,
+		act_tag,
+		"-" if is_open else "+",
+	]
+
+
+func _resolve_story_arc_choice(arc_d: Dictionary, ch_opts: Array) -> String:
+	var aid := str(arc_d.get("arc_id", ""))
+	var srv_raw: Variant = arc_d.get("selected_choice_id", "")
+	var srv_c := str(srv_raw) if srv_raw != null else ""
+	var prev_srv := str(_story_arc_srv_choice_by_id.get(aid, ""))
+	if not srv_c.is_empty() and srv_c != prev_srv:
+		_story_arc_srv_choice_by_id[aid] = srv_c
+		_story_arc_choice_by_id[aid] = srv_c
+	var cur := str(_story_arc_choice_by_id.get(aid, ""))
+	if cur.is_empty() and not srv_c.is_empty():
+		cur = srv_c
+	if cur.is_empty() and not ch_opts.is_empty() and ch_opts[0] is Dictionary:
+		cur = str((ch_opts[0] as Dictionary).get("choice_id", ""))
+	if not aid.is_empty() and not cur.is_empty():
+		_story_arc_choice_by_id[aid] = cur
+	return cur
+
+
+func _refresh_story_arcs() -> void:
+	if _story_arcs_readout_lbl == null or _story_arc_cards_grid == null:
+		return
+	var sa_v: Variant = _state.get("story_arcs", {})
+	var sa: Dictionary = sa_v if sa_v is Dictionary else {}
+	var arcs: Array = Array(sa.get("arcs", [])) if sa.get("arcs") is Array else []
+	if sa.is_empty() or arcs.is_empty():
+		if not _story_arcs_sig.is_empty() or _story_arc_cards_grid.get_child_count() > 0:
+			_story_arcs_sig = ""
+			for c in _story_arc_cards_grid.get_children():
+				_story_arc_cards_grid.remove_child(c)
+				c.queue_free()
+		_story_arcs_readout_lbl.text = "Sign in to view multi-chapter faction story arcs, choices & payouts."
+		_sync_story_arcs_toggle_label(0, _story_arcs_box.visible if _story_arcs_box != null else false)
+		return
+
+	var done_cnt := 0
+	var sig_parts := PackedStringArray()
+	sig_parts.push_back(str(sa.get("revision", 0)))
+	sig_parts.push_back(str(sa.get("ship_id", _state.get("ship_id", ""))))
+	for av in arcs:
+		if not (av is Dictionary):
+			continue
+		var ad: Dictionary = av
+		var aid := str(ad.get("arc_id", ""))
+		var ast := str(ad.get("status", "AVAILABLE")).to_upper()
+		if ast == "COMPLETED":
+			done_cnt += 1
+		var ch_v: Variant = ad.get("current_chapter", {})
+		var ch_d: Dictionary = ch_v if ch_v is Dictionary else {}
+		var ch_opts: Array = Array(ch_d.get("choices", [])) if ch_d.get("choices") is Array else []
+		var sel_c := _resolve_story_arc_choice(ad, ch_opts)
+		var comp_arr: Array = Array(ad.get("completed_chapters", [])) if ad.get("completed_chapters") is Array else []
+		sig_parts.push_back("%s:%s:%s:%d:%s:%s:%s" % [
+			aid,
+			ast,
+			str(ad.get("chapter_index", 0)),
+			comp_arr.size(),
+			sel_c,
+			str(ch_d.get("objective_met", false)),
+			str(ch_d.get("objective_status", "")),
+		])
+
+	var act_v: Variant = sa.get("active_arc", {})
+	if act_v is Dictionary and not (act_v as Dictionary).is_empty():
+		var act_d: Dictionary = act_v
+		_story_arcs_readout_lbl.text = "Active: %s (%s) — Chapter %d/%d" % [
+			str(act_d.get("title", "")),
+			str(act_d.get("faction_name", "")),
+			int(act_d.get("chapter_index", 0)) + 1,
+			maxi(1, int(act_d.get("total_chapters", 3))),
+		]
+	else:
+		_story_arcs_readout_lbl.text = "%d Story Arcs (%d completed) — start an arc to unlock multi-chapter objectives & payouts." % [arcs.size(), done_cnt]
+	_sync_story_arcs_toggle_label(arcs.size(), _story_arcs_box.visible if _story_arcs_box != null else false)
+
+	var new_sig := ";".join(sig_parts)
+	if new_sig == _story_arcs_sig and _story_arc_cards_grid.get_child_count() == arcs.size():
+		return
+	_story_arcs_sig = new_sig
+	for c in _story_arc_cards_grid.get_children():
+		_story_arc_cards_grid.remove_child(c)
+		c.queue_free()
+
+	var hdr_sz := int(round(13.0 * ui_font_scale))
+	var sm_sz := int(round(11.0 * ui_font_scale))
+	var btn_sz := int(round(12.0 * ui_font_scale))
+	for av in arcs:
+		if not (av is Dictionary):
+			continue
+		var ad: Dictionary = av
+		var aid := str(ad.get("arc_id", ""))
+		var ast := str(ad.get("status", "AVAILABLE")).to_upper()
+		var ch_v: Variant = ad.get("current_chapter", {})
+		var ch_d: Dictionary = ch_v if ch_v is Dictionary else {}
+		var is_act := (ast == "ACTIVE" and not ch_d.is_empty())
+		var comp_arr: Array = Array(ad.get("completed_chapters", [])) if ad.get("completed_chapters") is Array else []
+		var tot_ch := maxi(1, int(ad.get("total_chapters", 3)))
+
+		var card := PanelContainer.new()
+		card.name = "PuStoryArcCard_%s" % aid
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color(0.03, 0.08, 0.14, 0.94) if is_act else Color(0.02, 0.05, 0.10, 0.92)
+		if is_act:
+			csb.border_color = Color(0.38, 0.96, 0.66, 0.85)
+		elif ast == "COMPLETED":
+			csb.border_color = Color(0.42, 0.88, 0.62, 0.72)
+		else:
+			csb.border_color = Color(1.0, 0.82, 0.40, 0.48)
+		csb.set_border_width_all(1)
+		csb.border_width_left = 4
+		csb.set_content_margin_all(7)
+		card.add_theme_stylebox_override("panel", csb)
+		_story_arc_cards_grid.add_child(card)
+
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 4)
+		card.add_child(cv)
+
+		var top_r := HFlowContainer.new()
+		top_r.add_theme_constant_override("h_separation", 8)
+		top_r.add_theme_constant_override("v_separation", 2)
+		cv.add_child(top_r)
+
+		var title_l := Label.new()
+		title_l.text = "%s (%s)" % [str(ad.get("title", aid)), str(ad.get("faction_name", ""))]
+		title_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		title_l.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		title_l.add_theme_font_size_override("font_size", hdr_sz)
+		title_l.add_theme_color_override("font_color", Color("eef4ff"))
+		top_r.add_child(title_l)
+
+		var st_l := Label.new()
+		st_l.text = "%s %d/%d" % [ast, comp_arr.size(), tot_ch]
+		st_l.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		st_l.add_theme_font_size_override("font_size", sm_sz)
+		st_l.add_theme_color_override("font_color", Color("62f5a8") if ast == "COMPLETED" else (Color("8de4dd") if is_act else Color("9ab6d1")))
+		top_r.add_child(st_l)
+
+		var sum_l := Label.new()
+		sum_l.text = str(ad.get("summary", ""))
+		sum_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sum_l.add_theme_font_size_override("font_size", sm_sz)
+		sum_l.add_theme_color_override("font_color", Color("b8d7ee"))
+		cv.add_child(sum_l)
+
+		if is_act:
+			var obj_met := bool(ch_d.get("objective_met", false))
+			var obj_l := Label.new()
+			obj_l.text = "%s: %s" % [str(ch_d.get("title", "")), str(ch_d.get("objective_hint", ""))]
+			obj_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			obj_l.add_theme_font_override("font", ExpanseTheme.mono_bold())
+			obj_l.add_theme_font_size_override("font_size", sm_sz)
+			obj_l.add_theme_color_override("font_color", Color("62f5a8"))
+			cv.add_child(obj_l)
+
+			var ost_txt := str(ch_d.get("objective_status", "") if ch_d.get("objective_status") != null else "")
+			if not ost_txt.is_empty():
+				var ost_l := Label.new()
+				ost_l.text = ost_txt
+				ost_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				ost_l.add_theme_font_override("font", ExpanseTheme.mono_font())
+				ost_l.add_theme_font_size_override("font_size", sm_sz)
+				ost_l.add_theme_color_override("font_color", Color("62f5a8") if obj_met else Color("ffb84d"))
+				cv.add_child(ost_l)
+
+			var ch_opts: Array = Array(ch_d.get("choices", [])) if ch_d.get("choices") is Array else []
+			var active_cid := _resolve_story_arc_choice(ad, ch_opts)
+			if not ch_opts.is_empty():
+				var opt_row := HFlowContainer.new()
+				opt_row.add_theme_constant_override("h_separation", 6)
+				opt_row.add_theme_constant_override("v_separation", 4)
+				cv.add_child(opt_row)
+				for ov in ch_opts:
+					if not (ov is Dictionary):
+						continue
+					var od: Dictionary = ov
+					var opt_cid := str(od.get("choice_id", ""))
+					var picked := (opt_cid == active_cid)
+					var ob := Button.new()
+					ob.name = "StoryChoiceBtn_%s_%s" % [aid, opt_cid]
+					ob.toggle_mode = true
+					ob.button_pressed = picked
+					ob.text = str(od.get("label", opt_cid))
+					ob.add_theme_font_size_override("font_size", btn_sz)
+					ob.add_theme_color_override("font_color", Color("62f5a8") if picked else Color("b8d7ee"))
+					ob.pressed.connect(func() -> void:
+						_story_arc_choice_by_id[aid] = opt_cid
+						_story_arcs_sig = ""
+						story_arc_choice_requested.emit(aid, opt_cid)
+						_refresh_story_arcs()
+						_refresh_active_mission_card()
+					)
+					opt_row.add_child(ob)
+
+			var claim_b := Button.new()
+			claim_b.name = "StoryClaimBtn_%s" % aid
+			claim_b.text = "CLAIM CHAPTER REWARD" if obj_met else "OBJECTIVE INCOMPLETE"
+			claim_b.disabled = not obj_met
+			claim_b.add_theme_font_size_override("font_size", btn_sz)
+			claim_b.add_theme_color_override("font_color", Color("62f5a8") if obj_met else Color("9ab6d1"))
+			claim_b.pressed.connect(func() -> void:
+				var cid_send := str(_story_arc_choice_by_id.get(aid, active_cid))
+				story_arc_claim_requested.emit(aid, cid_send)
+			)
+			cv.add_child(claim_b)
+		elif ast != "COMPLETED":
+			var start_b := Button.new()
+			start_b.name = "StoryStartBtn_%s" % aid
+			start_b.text = "START STORY ARC"
+			start_b.add_theme_font_size_override("font_size", btn_sz)
+			start_b.add_theme_color_override("font_color", Color("62f5a8"))
+			start_b.pressed.connect(func() -> void: story_arc_start_requested.emit(aid))
+			cv.add_child(start_b)
+
+
+func _refresh_fire_solution_banner() -> void:
+	if _fire_sol_banner_lbl == null:
+		return
+	var bv: Dictionary = _state.get("bridge_view", {}) if _state.get("bridge_view") is Dictionary else {}
+	var cbt: Dictionary = bv.get("combat", {}) if bv.get("combat") is Dictionary else {}
+	var salvos_v: Variant = bv.get("salvos", _state.get("salvos", []))
+	var inc_cnt := 0
+	var near_tti := 999.0
+	if salvos_v is Array:
+		for sl_v in (salvos_v as Array):
+			if sl_v is Dictionary and bool((sl_v as Dictionary).get("incoming", false)):
+				inc_cnt += 1
+				if (sl_v as Dictionary).get("tti_s") != null:
+					near_tti = minf(near_tti, float((sl_v as Dictionary).get("tti_s", 999.0)))
+	var fs_v: Variant = cbt.get("fire_solution", _state.get("fire_solution", null))
+	if inc_cnt > 0:
+		var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
+		_fire_sol_banner_lbl.text = "INCOMING TORPEDO (%d · TTI %s) — Set PDC: INTERCEPT & deploy CHAFF!" % [inc_cnt, tti_s_txt]
+		_fire_sol_banner_lbl.add_theme_color_override("font_color", Color("ff8066"))
+		_fire_sol_banner_lbl.visible = true
+	elif fs_v is Dictionary and not (fs_v as Dictionary).is_empty():
+		var fs: Dictionary = fs_v
+		var locked := bool(fs.get("locked", false))
+		var aligned := bool(fs.get("boresight_aligned", false)) and bool(fs.get("rail_in_range", false))
+		_fire_sol_banner_lbl.text = "FIRE SOLUTION · %s %s · %.1f km · Closing %.0f m/s — %s" % [
+			"LOCKED" if locked else "CONTACT",
+			str(fs.get("target_id", "")).to_upper(),
+			float(fs.get("range_km", 0.0)),
+			float(fs.get("closing_mps", 0.0)),
+			str(fs.get("advice", "Ready")),
+		]
+		_fire_sol_banner_lbl.add_theme_color_override("font_color", Color("62f5a8") if (locked and aligned) else (Color("ffb275") if locked else Color("8de4dd")))
+		_fire_sol_banner_lbl.visible = true
+	else:
+		_fire_sol_banner_lbl.visible = false

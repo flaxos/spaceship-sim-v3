@@ -125,6 +125,7 @@ var ui_font_scale := 1.0
 var palette_mode := "DEFAULT"
 var _sensor_lbl: Label
 var _policy_lbl: Label
+var _fire_sol_lbl: Label
 var _tracks_lbl: Label
 var _sector_lbl: Label
 var _map: Control
@@ -229,6 +230,15 @@ func _ready() -> void:
 	_policy_lbl.add_theme_color_override("font_color", Color("ffb275"))
 	_policy_lbl.clip_text = true
 	vbox.add_child(_policy_lbl)
+
+	_fire_sol_lbl = Label.new()
+	_fire_sol_lbl.name = "OpsFireSolutionBanner"
+	_fire_sol_lbl.visible = false
+	_fire_sol_lbl.text = "FIRE SOLUTION: Tracking..."
+	_fire_sol_lbl.add_theme_font_size_override("font_size", 10)
+	_fire_sol_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_fire_sol_lbl.clip_text = true
+	vbox.add_child(_fire_sol_lbl)
 
 	# Two-column Rocinante Tactical CIC body
 	var cols := HBoxContainer.new()
@@ -692,6 +702,44 @@ func update_state(snapshot: Dictionary) -> void:
 		int(snapshot.get("cm_ammo", 0)),
 		th_suffix,
 	]
+	if _fire_sol_lbl != null:
+		var inc_cnt := 0
+		var near_tti := 999.0
+		if inc_threats is Array and not (inc_threats as Array).is_empty():
+			for th_v in (inc_threats as Array):
+				if th_v is Dictionary:
+					inc_cnt += 1
+					if (th_v as Dictionary).get("tti_s") != null:
+						near_tti = minf(near_tti, float((th_v as Dictionary).get("tti_s", 999.0)))
+		else:
+			var salvos_v: Variant = snapshot.get("salvos", [])
+			if salvos_v is Array:
+				for sl_v in (salvos_v as Array):
+					if sl_v is Dictionary and bool((sl_v as Dictionary).get("incoming", false)):
+						inc_cnt += 1
+						if (sl_v as Dictionary).get("tti_s") != null:
+							near_tti = minf(near_tti, float((sl_v as Dictionary).get("tti_s", 999.0)))
+		var fs_v: Variant = snapshot.get("fire_solution", null)
+		if inc_cnt > 0:
+			var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
+			_fire_sol_lbl.text = "INCOMING TORPEDO (%d · TTI %s) — Set PDC: INTERCEPT & deploy CM!" % [inc_cnt, tti_s_txt]
+			_fire_sol_lbl.add_theme_color_override("font_color", Color("ff8066"))
+			_fire_sol_lbl.visible = true
+		elif fs_v is Dictionary and not (fs_v as Dictionary).is_empty():
+			var fs: Dictionary = fs_v
+			var locked := bool(fs.get("locked", false))
+			var aligned := bool(fs.get("boresight_aligned", false)) and bool(fs.get("rail_in_range", false))
+			_fire_sol_lbl.text = "%s %s · %.1f km · Closing %.0f m/s — %s" % [
+				"LOCKED" if locked else "CONTACT",
+				str(fs.get("target_id", "")).to_upper(),
+				float(fs.get("range_km", 0.0)),
+				float(fs.get("closing_mps", 0.0)),
+				str(fs.get("advice", "Ready")),
+			]
+			_fire_sol_lbl.add_theme_color_override("font_color", Color("62f5a8") if (locked and aligned) else (Color("ffb275") if locked else Color("8de4dd")))
+			_fire_sol_lbl.visible = true
+		else:
+			_fire_sol_lbl.visible = false
 	for pname in _pol_btns:
 		var pb: Button = _pol_btns[pname]
 		pb.add_theme_color_override("font_color", Color("62f5a8") if pname == cur_pol else Color("f2ecdf"))
