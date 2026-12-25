@@ -20,6 +20,7 @@ var _roster_box: VBoxContainer
 var _ready_lbl: Label
 var _ready_btn: Button
 var _pu_handoff_bar: VBoxContainer
+var _pu_lobby_hint_lbl: Label
 var _pu_hof_seat_opt: OptionButton
 var _pu_hof_target_edit: LineEdit
 var _pu_hof_offer_btn: Button
@@ -113,6 +114,12 @@ func _ready() -> void:
 	_pu_handoff_bar.add_theme_constant_override("separation", 4)
 	vbox.add_child(_pu_handoff_bar)
 
+	_pu_lobby_hint_lbl = Label.new()
+	_pu_lobby_hint_lbl.text = "Click an OPEN seat above to claim watch, or Offer / Accept a clean Seat Handoff below:"
+	_pu_lobby_hint_lbl.add_theme_font_size_override("font_size", 10)
+	_pu_lobby_hint_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_pu_handoff_bar.add_child(_pu_lobby_hint_lbl)
+
 	var hof_row := HBoxContainer.new()
 	hof_row.add_theme_constant_override("separation", 5)
 	_pu_handoff_bar.add_child(hof_row)
@@ -127,21 +134,24 @@ func _ready() -> void:
 		_pu_hof_seat_opt.set_item_metadata(_pu_hof_seat_opt.item_count - 1, sk)
 	_pu_hof_seat_opt.add_theme_font_size_override("font_size", 10)
 	hof_row.add_child(_pu_hof_seat_opt)
-	_pu_hof_target_edit = _edit("", "Target acct (blank=ANY)", 140)
+	_pu_hof_target_edit = _edit("", "Crew acct (blank=ANY)", 140)
 	hof_row.add_child(_pu_hof_target_edit)
-	_pu_hof_offer_btn = _btn("OFFER HOF", Color("ffb275"))
+	_pu_hof_offer_btn = _btn("OFFER HANDOFF", Color("ffb275"))
+	_pu_hof_offer_btn.tooltip_text = "Offer your currently held seat cleanly to a crewmate"
 	_pu_hof_offer_btn.pressed.connect(func() -> void:
 		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
 		handoff_action_requested.emit("offer", sel_s, _pu_hof_target_edit.text.strip_edges())
 	)
 	hof_row.add_child(_pu_hof_offer_btn)
-	_pu_hof_accept_btn = _btn("ACCEPT HOF", Color("62f5a8"))
+	_pu_hof_accept_btn = _btn("ACCEPT HANDOFF", Color("62f5a8"))
+	_pu_hof_accept_btn.tooltip_text = "Accept a pending seat handoff addressed to you or ANY"
 	_pu_hof_accept_btn.pressed.connect(func() -> void:
 		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
 		handoff_action_requested.emit("accept", sel_s, "")
 	)
 	hof_row.add_child(_pu_hof_accept_btn)
-	_pu_hof_cancel_btn = _btn("CANCEL HOF", Color("fd826b"))
+	_pu_hof_cancel_btn = _btn("CANCEL HANDOFF", Color("fd826b"))
+	_pu_hof_cancel_btn.tooltip_text = "Withdraw your pending outgoing seat handoff"
 	_pu_hof_cancel_btn.pressed.connect(func() -> void:
 		var sel_s := str(_pu_hof_seat_opt.get_selected_metadata())
 		handoff_action_requested.emit("cancel", sel_s, "")

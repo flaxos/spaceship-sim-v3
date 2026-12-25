@@ -1860,6 +1860,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Fast Unit, JS & Godot Syntax Checks | `python3 -m unittest tests.test_cb03_tow_salvage_and_blockades && node --check web_cockpit/js/pages/universe.js && timeout 20 godot --headless --path cockpit --check-only --script orbital_transfer_panel.gd` | **PASS** (`1/1` in `0.002 s`; heavy tether/crisis E2E queued for Track C end per Flax). |
 
+### CB-04 · Multi-Crew Co-op Lobby & Seat Handoff Polish (`antigravity/cb-04-coop-lobby-and-handoff`, `ADR-142`)
+
+| Verification layer | Command / Scenario (`antigravity/cb-04-coop-lobby-and-handoff`) | Observed Result |
+| --- | --- | --- |
+| Fast Unit, JS & Godot Syntax Checks | `python3 -m unittest tests.test_cb04_coop_lobby_and_handoff_polish && node --check web_cockpit/js/pages/universe.js && timeout 20 godot --headless --path cockpit --check-only --script lobby_panel.gd` | **PASS** (`1/1` in `0.002 s`; proceeding now to FULL Track A+B+C verification sweep!). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

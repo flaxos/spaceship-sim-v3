@@ -3265,10 +3265,29 @@ function renderSquadronLobby() {
 
   const rdyLbl = $("puLobbyReadyStatus");
   const rdyBtn = $("puLobbyReadyBtn");
+  const guideEl = $("puLobbyGuideBanner");
   if (rdyLbl) rdyLbl.textContent = `READY CREW: ${readyCount} · STATUS: ${youReady ? "READY" : "NOT READY"}`;
   if (rdyBtn) {
     rdyBtn.setAttribute("aria-pressed", youReady ? "true" : "false");
     rdyBtn.textContent = youReady ? "CLEAR READY" : "MARK READY";
+  }
+  if (guideEl) {
+    const incomingOffers = offerKeys.filter((seat) => {
+      const info = curOffers[seat] || {};
+      const fromAcct = String(info.from_account || "");
+      const fromSess = String(info.from || "");
+      return !(myAcct && (fromAcct === myAcct || fromSess.startsWith(`${myAcct}:`)));
+    });
+    if (incomingOffers.length > 0) {
+      guideEl.textContent = `INCOMING HANDOFF OFFER (${incomingOffers.map((s) => s.toUpperCase()).join(", ")}): Click ACCEPT below to take the seat cleanly.`;
+      guideEl.style.color = "#62f5a8";
+    } else if (offerKeys.length > 0) {
+      guideEl.textContent = `OUTGOING HANDOFF (${offerKeys.map((s) => s.toUpperCase()).join(", ")}): Waiting for crewmate to accept (or click CANCEL).`;
+      guideEl.style.color = "#ffb275";
+    } else {
+      guideEl.textContent = "Co-op Crew Watch: Mark READY below when manned, or offer an atomic Seat Handoff to pass HELM/ENG/OPS/CMD without dropping control.";
+      guideEl.style.color = "#8de4dd";
+    }
   }
 
   const sig = JSON.stringify({ activeShipId, myAcct, youReady, readyCount, curOffers, ships: sq.ships || [] });
@@ -3350,13 +3369,7 @@ function renderSquadronLobby() {
           bbtn.type = "button";
           bbtn.className = "btn teal";
           bbtn.textContent = `BOARD ${s.ship_id}`;
-          bbtn.addEventListener("click", async () => {
-            activeShipId = s.ship_id;
-            saveStorage(STORAGE_SHIP_KEY, activeShipId);
-            lastShipListSig = "";
-            lastLobbySig = "";
-            await refreshAll({ forceState: true });
-          });
+          bbtn.addEventListener("click", () => switchActiveShip(s.ship_id));
           row.appendChild(bbtn);
         }
         rosEl.appendChild(row);
