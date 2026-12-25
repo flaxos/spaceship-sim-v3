@@ -103,6 +103,7 @@ class _VkbSchematic extends Control:
 var _pilot_ref: RefCounted
 var _schematic: _VkbSchematic
 var _device_lbl: Label
+var _axis_preview_lbl: Label
 var _dz_lbl: Label
 var _curve_lbl: Label
 var _filter_edit: LineEdit
@@ -177,6 +178,13 @@ func _ready() -> void:
 	_device_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	vbox.add_child(_device_lbl)
 
+	_axis_preview_lbl = Label.new()
+	_axis_preview_lbl.text = "Axis Preview · Stick (0.00, 0.00) · Twist 0.00 · Thr 0% · Mid-Deflection Gain 0.47"
+	_axis_preview_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_axis_preview_lbl.add_theme_font_size_override("font_size", 10)
+	_axis_preview_lbl.add_theme_color_override("font_color", Color("d8e4f5"))
+	vbox.add_child(_axis_preview_lbl)
+
 	_schematic = _VkbSchematic.new()
 	vbox.add_child(_schematic)
 
@@ -195,6 +203,7 @@ func _ready() -> void:
 			_pilot_ref.swap_roles()
 			refresh()
 	))
+	btn_row.add_child(_mk_btn("QUICK SWAP L <-> R", func() -> void: quick_swap_hands()))
 	btn_row.add_child(_mk_btn("CONFIRM ROLES", func() -> void:
 		if _pilot_ref != null:
 			_pilot_ref.confirm_roles()
@@ -236,6 +245,7 @@ func _ready() -> void:
 			_curve = clampf(_curve + cc, 0.60, 2.40)
 			_apply_tuning()
 		))
+	tune_row.add_child(_mk_btn("RESET CURVE", func() -> void: reset_tuning()))
 
 	# Live filterable keybind table
 	var filt_row := HBoxContainer.new()
@@ -303,6 +313,31 @@ func _apply_tuning() -> void:
 	refresh()
 
 
+func evaluate_curve_response(raw_mag: float) -> float:
+	var mag := clampf(absf(raw_mag), 0.0, 1.0)
+	if mag <= _deadzone:
+		return 0.0
+	return clampf(pow((mag - _deadzone) / maxf(0.01, 1.0 - _deadzone), _curve), 0.0, 1.0)
+
+
+func quick_swap_hands() -> void:
+	if _pilot_ref != null:
+		_pilot_ref.swap_roles()
+		_pilot_ref.confirm_roles()
+	refresh()
+	if _device_lbl != null and _pilot_ref != null:
+		var roles: Dictionary = _pilot_ref.role_assignments
+		_device_lbl.text = "Swapped L <-> R & confirmed | Stick: %s | Throttle: %s" % [
+			str(roles.get("flight_stick", -1)), str(roles.get("throttle", -1))
+		]
+
+
+func reset_tuning() -> void:
+	_deadzone = 0.05
+	_curve = 1.00
+	_apply_tuning()
+
+
 func refresh() -> void:
 	if _dz_lbl != null:
 		_dz_lbl.text = "DEADZONE: %.2f" % _deadzone
@@ -325,12 +360,21 @@ func refresh() -> void:
 					if bst.has(bk):
 						_schematic.active_buttons[bk] = bool(bst[bk])
 		_schematic.queue_redraw()
+	if _axis_preview_lbl != null:
+		var mid_gain := evaluate_curve_response(0.50)
+		var sx := _schematic.stick_xy.x if _schematic != null else 0.0
+		var sy := _schematic.stick_xy.y if _schematic != null else 0.0
+		var tw := _schematic.stick_twist if _schematic != null else 0.0
+		var th := (_schematic.thr_lever * 100.0) if _schematic != null else 0.0
+		_axis_preview_lbl.text = "Axis Preview · Stick (%.2f, %.2f) · Twist %.2f · Thr %.0f%% · 50%% Deflection Gain %.2f (DZ %.2f / EXP %.2f)" % [
+			sx, sy, tw, th, mid_gain, _deadzone, _curve
+		]
 	if _device_lbl != null:
 		if _pilot_ref == null:
-			_device_lbl.text = "Devices: 0 detected (Keyboard active fallback)"
+			_device_lbl.text = "Devices: 0 USB controllers detected — Keyboard & Mouse active fallback (plug in sticks and press DUAL-VKB PRESET)"
 		else:
 			var devs: Array = _pilot_ref.connected_devices()
 			var roles: Dictionary = _pilot_ref.role_assignments
-			_device_lbl.text = "Detected USB Controllers: %d  |  Flight Stick: %s  |  Throttle: %s" % [
+			_device_lbl.text = "Detected USB Controllers: %d  |  Flight Stick: %s  |  Throttle: %s  |  Use QUICK SWAP L <-> R if hands are mirrored" % [
 				devs.size(), str(roles.get("flight_stick", -1)), str(roles.get("throttle", -1))
 			]

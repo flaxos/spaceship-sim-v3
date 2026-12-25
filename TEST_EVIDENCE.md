@@ -1842,6 +1842,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Fast Unit & Static Syntax Checks | `python3 -m unittest tests.test_cs12_creator_universe_bridge && node --check web_cockpit/js/pages/creator_shipyard.js && node --check web_cockpit/js/pages/creator_proving.js && python3 -m py_compile flight_lab/creation/pack_manager.py flight_lab/creation/studio_server.py` | **PASS** (`2/2` unit checks in `0.007 s`; Track B complete; heavy regression queued for end of Track C per Flax). |
 
+### CB-01 · Dual-VKB HOTAS Polish & Calibration Clarity (`antigravity/cb-01-hotas-polish`, `ADR-139`)
+
+| Verification layer | Command / Scenario (`antigravity/cb-01-hotas-polish`) | Observed Result |
+| --- | --- | --- |
+| Headless Godot SceneTree Check | `timeout 20 godot --headless --path cockpit --script tests/test_cb01_hotas_polish.gd` | **PASS** (`8/8` checks passed, `0` failed; physical Dual-VKB USB hardware check pending Flax; heavy `test_cockpit.gd` queued for Track C end). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
