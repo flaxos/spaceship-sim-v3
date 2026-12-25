@@ -913,7 +913,8 @@
         <span id="writeAccessBadge" class="pill muted">CHECKING</span>
         <input id="creatorTokenInput" type="password" placeholder="Admin / Bearer Token (PU)" aria-label="Bearer token">
         <button id="creatorTokenBtn" type="button" class="btn teal">AUTH</button>
-        <a href="/universe" class="btn">PU CONSOLE</a>
+        <a id="creatorPlayUniverseBtn" href="/universe" class="btn green">PLAY IN UNIVERSE</a>
+        <a id="creatorPuNavLink" href="/universe" class="btn">PU CONSOLE</a>
         <a href="/" class="btn">WEB HUB</a>
       </div>
     </header>
@@ -1489,6 +1490,7 @@
         </div>
         <div class="btn-row" style="margin-top:8px;">
           <button id="spawnPuBtn" type="button" class="btn amber">SPAWN DOCKED SHIP IN PU</button>
+          <a id="spawnPuPlayLink" href="/universe" class="btn green">OPEN SHIP IN UNIVERSE →</a>
         </div>
 
         <div id="actionStatusToast" class="status-toast">Ready — stock manifests remain read-only; custom assets save to user overlay.</div>

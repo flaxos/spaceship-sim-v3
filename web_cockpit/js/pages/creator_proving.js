@@ -688,7 +688,7 @@ async function buildCurrentPack() {
   };
   const res = await bridge().apiCall("POST", "/api/v2/creator/packs/build", { pack: spec });
   if (!res.ok) {
-    setPgToast(`Pack build rejected: ${res.data?.error || res.status}`, true);
+    setPgToast(`Pack build rejected: ${res.data?.error_friendly || res.data?.error || res.status}`, true);
     return;
   }
   await bridge().reloadCatalogue();
@@ -713,7 +713,7 @@ async function installUploadedPack() {
   });
   await refreshPacksStatus();
   if (!res.ok) {
-    setPgToast(`QUARANTINED '${file.name}': ${res.data?.error || res.status}`, true);
+    setPgToast(`QUARANTINED '${file.name}': ${res.data?.error_friendly || res.data?.error || res.status}`, true);
     return;
   }
   await bridge().reloadCatalogue();

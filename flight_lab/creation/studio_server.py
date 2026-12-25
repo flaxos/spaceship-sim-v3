@@ -1003,7 +1003,7 @@ def dispatch_creator_api(
             return 400, {"ok": False, "error": str(exc)}
 
     if method == "POST" and path == "/api/v2/creator/packs/build":
-        from .pack_manager import build_ssv3pack
+        from .pack_manager import build_ssv3pack, explain_pack_error
 
         spec = data.get("pack") if isinstance(data.get("pack"), dict) else data
         try:
@@ -1019,27 +1019,27 @@ def dispatch_creator_api(
                 "content_hash": reg.content_hash,
             }
         except Exception as exc:
-            return 400, {"ok": False, "error": str(exc)}
+            return 400, {"ok": False, "error": str(exc), "error_friendly": explain_pack_error(exc)}
 
     if method == "POST" and path == "/api/v2/creator/packs/install":
-        from .pack_manager import PackQuarantineError, install_ssv3pack
+        from .pack_manager import PackQuarantineError, explain_pack_error, install_ssv3pack
 
         b64 = data.get("content_b64")
         fname = str(data.get("filename") or "uploaded.ssv3pack").strip()
         if not isinstance(b64, str) or not b64:
-            return 400, {"ok": False, "error": "content_b64_required"}
+            return 400, {"ok": False, "error": "content_b64_required", "error_friendly": "Select a valid .ssv3pack file first."}
         try:
             raw_b = base64.b64decode(b64, validate=True)
         except Exception:
-            return 400, {"ok": False, "error": "invalid_base64_payload"}
+            return 400, {"ok": False, "error": "invalid_base64_payload", "error_friendly": "Could not decode the uploaded .ssv3pack file."}
         try:
             res = install_ssv3pack(raw_b, content_dir=reg.content_dir, source_filename=fname, record_quarantine=True)
             reg.reload(force=True)
             return 200, res
         except PackQuarantineError as exc:
-            return 400, {"ok": False, "quarantined": True, "error": str(exc)}
+            return 400, {"ok": False, "quarantined": True, "error": str(exc), "error_friendly": explain_pack_error(exc)}
         except Exception as exc:
-            return 400, {"ok": False, "error": str(exc)}
+            return 400, {"ok": False, "error": str(exc), "error_friendly": explain_pack_error(exc)}
 
     if method == "POST" and path == "/api/v2/creator/packs/toggle":
         from .pack_manager import set_pack_enabled
