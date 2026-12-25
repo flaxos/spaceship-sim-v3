@@ -49,6 +49,7 @@ signal pu_audio_cue_requested(cue_kind: String)
 signal story_arc_start_requested(arc_id: String)
 signal story_arc_choice_requested(arc_id: String, choice_id: String)
 signal story_arc_claim_requested(arc_id: String, choice_id: String)
+signal uat_feedback_requested()
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -165,6 +166,7 @@ var _clock_lbl: Label
 var _rate_btns: Dictionary = {}
 var _web_btn: Button
 var _menu_btn: Button
+var _feedback_btn: Button
 var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
@@ -1239,6 +1241,14 @@ func _ready() -> void:
 	_web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
 	_web_btn.pressed.connect(func() -> void: open_web_requested.emit())
 	top_actions.add_child(_web_btn)
+	_feedback_btn = Button.new()
+	_feedback_btn.name = "PuFeedbackBtn"
+	_feedback_btn.text = "BUG / PIN"
+	_feedback_btn.focus_mode = Control.FOCUS_ALL
+	_feedback_btn.tooltip_text = "Click any UI element to pin UAT feedback (Alt+F12 / Ctrl+Shift+F)"
+	_feedback_btn.add_theme_color_override("font_color", Color("ffd166"))
+	_feedback_btn.pressed.connect(func() -> void: uat_feedback_requested.emit())
+	top_actions.add_child(_feedback_btn)
 	_menu_btn = Button.new()
 	_menu_btn.text = "MAIN MENU"
 	_menu_btn.focus_mode = Control.FOCUS_ALL
@@ -4589,7 +4599,7 @@ func apply_scale(font_scale: float) -> void:
 	if _hail_input != null:
 		_hail_input.add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
-		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
+		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _feedback_btn, _menu_btn,
 		_ui_simple_btn, _ui_advanced_btn, _sound_toggle_btn,
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,

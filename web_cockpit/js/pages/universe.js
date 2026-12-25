@@ -7544,6 +7544,18 @@ if ($("puOpenDirectorBtn")) {
 
 window.addEventListener("resize", () => drawCeresMap());
 
+if (window.__ssv3UatFeedback) {
+  window.__ssv3UatFeedback.setTokenProvider(() => String(token || adminToken || "").trim());
+  window.__ssv3UatFeedback.setContextProvider(() => ({
+    surface: "web_universe",
+    ship_id: activeShipId || "",
+    ui_mode: document.documentElement.dataset.puUiMode || "simple",
+    frame_id: latestState?.orbital_state?.frame_id || latestState?.frame?.id || "",
+    docked_station_id: latestState?.docked_station_id || "",
+    sim_time_s: latestState?.sim_time_s ?? null,
+  }));
+}
+
 renderCandidates();
 drawCeresMap();
 refreshAll({ forceState: true });

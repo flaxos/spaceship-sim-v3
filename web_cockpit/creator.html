@@ -913,6 +913,7 @@
         <span id="writeAccessBadge" class="pill muted">CHECKING</span>
         <input id="creatorTokenInput" type="password" placeholder="Admin / Bearer Token (PU)" aria-label="Bearer token">
         <button id="creatorTokenBtn" type="button" class="btn teal">AUTH</button>
+        <button id="uatFeedbackBtn" class="btn amber" type="button" title="Click any UI element to pin UAT feedback (Alt+F12 / Ctrl+Shift+F)">BUG / PIN</button>
         <a id="creatorPlayUniverseBtn" href="/universe" class="btn green">PLAY IN UNIVERSE</a>
         <a id="creatorPuNavLink" href="/universe" class="btn">PU CONSOLE</a>
         <a href="/" class="btn">WEB HUB</a>
@@ -4267,6 +4268,20 @@
     <textarea id="jsonModalText" readonly></textarea>
   </dialog>
 
+  <script type="module" src="/js/uat_feedback.js"></script>
+  <script type="module">
+    window.__ssv3UatFeedback?.setContextProvider(() => ({ surface: "web_creator" }));
+    window.__ssv3UatFeedback?.setTokenProvider(() => {
+      const inp = document.getElementById("creatorTokenInput");
+      const v = inp && inp.value ? String(inp.value).trim() : "";
+      if (v) return v;
+      try {
+        return String(localStorage.getItem("ssv3_pu_admin_token") || localStorage.getItem("ssv3_pu_token") || "").trim();
+      } catch (_e) {
+        return "";
+      }
+    });
+  </script>
   <script type="module" src="/js/pages/creator_shipyard.js"></script>
   <script type="module" src="/js/pages/creator_mission.js"></script>
   <script type="module" src="/js/pages/creator_story.js"></script>

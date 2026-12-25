@@ -24,6 +24,7 @@ const ReadoutLabels = preload("res://readout_labels.gd")
 const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const PuClient = preload("res://pu_client.gd")
+const UatFeedbackOverlay = preload("res://uat_feedback_overlay.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
@@ -53,6 +54,7 @@ var _orientation_pip: Control
 var _cic_holotable: Control
 var _contextual_guide: Control
 var _instrument_inspector: Control
+var _uat_feedback: CanvasLayer
 var _main_menu: Control
 var _pu_client: Node
 var _pu_context := "ORBITAL"  # "ORBITAL" | "BRIDGE" | "TACTICAL"
@@ -632,6 +634,32 @@ func _ready() -> void:
 			op.story_arc_choice_requested.connect(func(aid: String, cid: String) -> void: _pu_client.choose_story_arc_option(aid, cid))
 		if op.has_signal("story_arc_claim_requested"):
 			op.story_arc_claim_requested.connect(func(aid: String, cid: String) -> void: _pu_client.claim_story_arc_reward(aid, cid))
+		if op.has_signal("uat_feedback_requested"):
+			op.uat_feedback_requested.connect(func() -> void:
+				if _uat_feedback != null:
+					_uat_feedback.enter_pick_mode()
+			)
+
+	_uat_feedback = UatFeedbackOverlay.new()
+	_uat_feedback.set_context_provider(func() -> Dictionary:
+		var st_d: Dictionary = _pu_client.latest_raw_state if _pu_client != null else {}
+		var orb_d: Dictionary = st_d.get("orbital_state", {}) if st_d.get("orbital_state") is Dictionary else {}
+		return {
+			"surface": "godot_pu" if _in_persistent_mode() else "godot_standalone",
+			"ship_id": _pu_client.ship_id if (_pu_client != null and _in_persistent_mode()) else str(_buffer.latest.get("ship_id", "")),
+			"frame_id": str(orb_d.get("frame_id", st_d.get("frame_id", ""))),
+			"docked_station_id": str(st_d.get("docked_station_id", "")),
+			"ui_mode": "persistent" if _in_persistent_mode() else "flight",
+			"sim_time_s": float(st_d.get("sim_time_s", _buffer.latest.get("sim_time_s", 0.0))),
+		}
+	)
+	_uat_feedback.set_pu_submitter(func(payload: Dictionary) -> bool:
+		if _pu_client != null and _in_persistent_mode() and _pu_client.active:
+			_pu_client.submit_uat_feedback(payload)
+			return true
+		return false
+	)
+	add_child(_uat_feedback)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
@@ -1109,6 +1137,16 @@ func _process(_delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if _view == null:
 		return
+	if event is InputEventKey and event.pressed and not event.echo and _uat_feedback != null:
+		var uat_kev := event as InputEventKey
+		var uat_code := Pilot.event_key(uat_kev)
+		if (uat_code == KEY_F12 and uat_kev.alt_pressed) or (uat_code == KEY_F and uat_kev.ctrl_pressed and uat_kev.shift_pressed):
+			if _uat_feedback.is_pick_mode():
+				_uat_feedback.cancel_pick_mode()
+			else:
+				_uat_feedback.enter_pick_mode()
+			get_viewport().set_input_as_handled()
+			return
 	if _main_menu != null and _main_menu.visible:
 		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
 			if _main_menu.has_open_subpanel():
