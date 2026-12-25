@@ -44,6 +44,7 @@ from .charter import FleetCharterDirector, build_career_logbook
 from .crises import CRISES_CONFIG_KEY, SectorCrisisDirector
 from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
+from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
@@ -392,6 +393,7 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_career_opener_mutated,
         )
+        self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -466,6 +468,8 @@ class CeresPersistentWorld:
         self.runtime._story_arcs_claim_fn = self.claim_story_arc_chapter
         self.runtime._career_opener_get_fn = self.get_career_opener
         self.runtime._career_opener_action_fn = self.career_opener_action
+        self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
+        self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
         self.runtime._sol_markets_fn = self.get_sol_market_intelligence
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
@@ -614,6 +618,22 @@ class CeresPersistentWorld:
         if res.get("ok"):
             self.autonomy.hard_cut(ship_id, principal_id, reason="manual_dock")
             self.sync_ship_actors_from_nodes()
+            if hasattr(self, "atmosphere"):
+                eng = getattr(node, "engineering", None)
+                fuel_kg = float(getattr(eng, "main_fuel_kg", 0.0) or 0.0)
+                st_label = str(st.name if getattr(st, "name", "") else st_id).replace("_", " ").title()
+                b_label = str(b_id).replace("_", " ").title()
+                self.atmosphere.emit_payoff(
+                    ship_id,
+                    kind="ARRIVAL",
+                    title=f"Docked · {st_label}",
+                    subtitle=f"Hard latch confirmed on {b_label}. Umbilicals standing by.",
+                    metrics=[
+                        {"label": "BERTH", "value": b_label},
+                        {"label": "FUEL", "value": f"{fuel_kg:.0f} kg"},
+                    ],
+                    accent="teal",
+                )
         return res
 
     def _nearest_public_station_berth(
@@ -1509,9 +1529,61 @@ class CeresPersistentWorld:
         """Read-only First-15-Minutes Career Opener state (Track G · F-01)."""
         return self.career_opener.get_state(account_id=str(account_id), ship_id=str(ship_id))
 
+    def get_ship_atmosphere(self, ship_id: str) -> dict[str, Any]:
+        """Read-only bridge radio chatter, Watch-Officer callouts & payoff cards (Track G · F-02)."""
+        return self.atmosphere.snapshot_for_ship(str(ship_id), int(self.runtime.clock.sim_time_ns))
+
+    def _emit_atmosphere_for_events(self, events: list[dict[str, Any]]) -> None:
+        if not hasattr(self, "atmosphere"):
+            return
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            sid = str(ev.get("ship_id") or "")
+            if not sid or sid.startswith("npc_"):
+                continue
+            kind = str(ev.get("kind") or "").lower()
+            if kind in ("contract_settled", "contract_completed", "contract_delivered"):
+                rew_cr = float(ev.get("reward_cr") or (float(ev.get("reward_minor", 0) or 0) / 100.0))
+                self.atmosphere.emit_payoff(
+                    sid,
+                    kind="PAYDAY",
+                    title="Freight Delivery Settled",
+                    subtitle=f"Contract {str(ev.get('contract_id', ''))} cleared by port control.",
+                    metrics=[{"label": "PAYOUT", "value": f"+{rew_cr:.0f} Cr"}] if rew_cr > 0 else [],
+                    accent="green",
+                )
+            elif kind in ("docked", "transfer_completed", "plan_completed"):
+                st_id = str(ev.get("station_id") or ev.get("dest_station_id") or "")
+                st_lbl = st_id.replace("_", " ").title() if st_id else "Destination"
+                self.atmosphere.emit_payoff(
+                    sid,
+                    kind="ARRIVAL",
+                    title=f"Arrived · {st_lbl}",
+                    subtitle="Orbital burn complete and ship secured.",
+                    metrics=[{"label": "PORT", "value": st_lbl}],
+                    accent="teal",
+                )
+
+    def ack_ship_payoff(self, ship_id: str, card_id: str) -> dict[str, Any]:
+        return self.atmosphere.ack_payoff(str(ship_id), str(card_id))
+
     def career_opener_action(self, action: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
         """Handle First-15-Minutes Career Opener dismiss/resume/claim_bonus (Track G · F-01)."""
-        return self.career_opener.handle_action(str(action), account_id=str(account_id), ship_id=str(ship_id))
+        res = self.career_opener.handle_action(str(action), account_id=str(account_id), ship_id=str(ship_id))
+        if res.get("ok") and str(action).strip().lower() == "claim_bonus" and hasattr(self, "atmosphere"):
+            self.atmosphere.emit_payoff(
+                ship_id,
+                kind="PAYDAY",
+                title="Career Opener Complete",
+                subtitle="Ceres Combine released your starter graduation bonus.",
+                metrics=[
+                    {"label": "PAYOUT", "value": f"+{float(res.get('paid_cr', 0.0)):.0f} Cr"},
+                    {"label": "STANDING", "value": f"+{int(res.get('standing_pts', 0))}"},
+                ],
+                accent="green",
+            )
+        return res
 
     def get_story_arcs(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
         """Read-only PU Faction Story Arcs & Chapter Objectives state (PU-45)."""
@@ -1531,7 +1603,21 @@ class CeresPersistentWorld:
         ship_id: str,
         choice_id: str | None = None,
     ) -> dict[str, Any]:
-        return self.story_arcs.claim_chapter(str(arc_id), account_id=str(account_id), ship_id=str(ship_id), choice_id=choice_id)
+        res = self.story_arcs.claim_chapter(str(arc_id), account_id=str(account_id), ship_id=str(ship_id), choice_id=choice_id)
+        if res.get("ok") and hasattr(self, "atmosphere"):
+            done_arc = bool(res.get("arc_completed", False))
+            self.atmosphere.emit_payoff(
+                ship_id,
+                kind="PAYDAY",
+                title="Story Arc Complete" if done_arc else "Chapter Settled",
+                subtitle=f"Faction chapter payout credited ({arc_id.replace('_', ' ').title()}).",
+                metrics=[
+                    {"label": "PAYOUT", "value": f"+{float(res.get('paid_cr', 0.0)):.0f} Cr"},
+                    {"label": "STANDING", "value": f"+{int(res.get('standing_pts', 0))}"},
+                ],
+                accent="green",
+            )
+        return res
 
     def _on_station_delivery_crisis(
         self,
@@ -2482,11 +2568,24 @@ class CeresPersistentWorld:
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
         if hasattr(self, "crises"):
             killer_aid = None
+            att_sid = None
             if hasattr(self.combat, "last_attacker_by_ship"):
                 att_sid = getattr(self.combat, "last_attacker_by_ship", {}).get(ship_id)
                 att_rec = self.runtime.registry.get(str(att_sid)) if att_sid else None
                 if att_rec is not None and att_rec.owner_account_id:
                     killer_aid = str(att_rec.owner_account_id)
+            if att_sid and hasattr(self, "atmosphere"):
+                self.atmosphere.emit_payoff(
+                    str(att_sid),
+                    kind="COMBAT_DEBRIEF",
+                    title=f"Target Destroyed · {str(ship_id).replace('_', '-').title()}",
+                    subtitle=f"Kill confirmed ({reason}). Wreckage & salvage window open.",
+                    metrics=[
+                        {"label": "TARGET", "value": str(ship_id).replace("_", "-")},
+                        {"label": "CAUSE", "value": str(reason).replace("_", " ").upper()},
+                    ],
+                    accent="amber",
+                )
             for cev in self.crises.on_ship_destroyed(ship_id, killer_aid, int(epoch_ns)):
                 if isinstance(cev, dict) and cev.get("ok"):
                     self.runtime._record_event(
@@ -3092,6 +3191,7 @@ class CeresPersistentWorld:
                     entity_id=te.get("ship_id") or te.get("contract_id"),
                     payload=te,
                 ))
+            self._emit_atmosphere_for_events(all_events)
             if not use_lazy or ((commit_tick % 60) == 0):
                 self._batch_logistics_step = True
                 try:
@@ -4239,6 +4339,10 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_career_opener_mutated,
         )
+        if hasattr(self, "atmosphere"):
+            self.atmosphere.reset()
+        else:
+            self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )

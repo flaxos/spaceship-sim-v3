@@ -39,6 +39,7 @@ var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var latest_story_arcs: Dictionary = {}
 var latest_career_opener: Dictionary = {}
+var latest_atmosphere: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -84,6 +85,7 @@ var _sol_markets_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _story_arcs_http: HTTPRequest
 var _career_opener_http: HTTPRequest
+var _atmosphere_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -112,6 +114,7 @@ var _sol_markets_in_flight := false
 var _grants_in_flight := false
 var _story_arcs_in_flight := false
 var _career_opener_in_flight := false
+var _atmosphere_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -247,6 +250,11 @@ func _ready() -> void:
 	_career_opener_http.timeout = 5.0
 	_career_opener_http.request_completed.connect(_on_career_opener_completed)
 	add_child(_career_opener_http)
+
+	_atmosphere_http = HTTPRequest.new()
+	_atmosphere_http.timeout = 5.0
+	_atmosphere_http.request_completed.connect(_on_atmosphere_completed)
+	add_child(_atmosphere_http)
 
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
@@ -388,6 +396,10 @@ func switch_ship(new_ship_id: String) -> void:
 	_career_opener_in_flight = false
 	if _career_opener_http != null:
 		_career_opener_http.cancel_request()
+	latest_atmosphere = {}
+	_atmosphere_in_flight = false
+	if _atmosphere_http != null:
+		_atmosphere_http.cancel_request()
 	_selected_plan_id = ""
 	_traj_plan_id = ""
 	_last_flight_rev = 0
@@ -882,6 +894,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_story_arcs()
 			if latest_career_opener.is_empty() or (_poll_cycle_count % 5) == 0:
 				fetch_career_opener()
+			if latest_atmosphere.is_empty() or (_poll_cycle_count % 4) == 0:
+				fetch_atmosphere()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -1077,6 +1091,7 @@ func _emit_combined_snapshot() -> void:
 		"sol_markets": latest_sol_markets,
 		"story_arcs": latest_story_arcs,
 		"career_opener": latest_career_opener,
+		"atmosphere": latest_atmosphere,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -2254,6 +2269,43 @@ func career_opener_action(action: String) -> void:
 		HTTPClient.METHOD_POST,
 		JSON.stringify({"action": act, "ship_id": ship_id}),
 		"Updating career opener..."
+	)
+
+
+func fetch_atmosphere() -> void:
+	if not active or _atmosphere_http == null or _auth_blocked or _atmosphere_in_flight or ship_id.is_empty():
+		return
+	_atmosphere_in_flight = true
+	var err := _atmosphere_http.request(
+		"%s/api/v2/ships/%s/atmosphere" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_atmosphere_in_flight = false
+
+
+func _on_atmosphere_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_atmosphere_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_atmosphere = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func ack_atmosphere_payoff(card_id: String) -> void:
+	var cid := card_id.strip_edges()
+	if cid.is_empty() or ship_id.is_empty():
+		return
+	_enqueue_action(
+		"atmosphere_ack",
+		"%s/api/v2/ships/%s/atmosphere/ack" % [server_url, ship_id.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"card_id": cid}),
+		""
 	)
 
 

@@ -282,6 +282,39 @@
     .pu-opener-beat[data-done="true"] { border-color: rgba(98, 245, 168, 0.6); color: #62f5a8; background: rgba(16, 48, 38, 0.75); }
     .pu-opener-beat[data-active="true"] { border-color: rgba(255, 209, 102, 0.75); color: #ffd166; font-weight: 700; }
     .pu-opener-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pu-radio-ticker {
+      margin-bottom: 10px;
+      padding: 6px 12px;
+      border-radius: 5px;
+      border: 1px solid rgba(141, 228, 221, 0.24);
+      background: rgba(6, 15, 26, 0.85);
+      color: #a9cbe4;
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pu-payoff-card {
+      position: fixed;
+      right: 16px;
+      bottom: 64px;
+      z-index: 860;
+      width: min(360px, calc(100vw - 32px));
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(98, 245, 168, 0.55);
+      border-inline-start: 4px solid #62f5a8;
+      background: rgba(7, 18, 28, 0.96);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+      display: grid;
+      gap: 6px;
+      box-sizing: border-box;
+    }
+    .pu-payoff-card[hidden] { display: none; }
+    .pu-payoff-card[data-accent="teal"] { border-color: rgba(141, 228, 221, 0.55); border-inline-start-color: #8de4dd; }
+    .pu-payoff-card[data-accent="amber"] { border-color: rgba(255, 184, 77, 0.65); border-inline-start-color: #ffb84d; }
+    .pu-payoff-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
     .pu-mission-head {
       display: flex;
       flex-wrap: wrap;
@@ -1076,6 +1109,8 @@
           <button id="puOpenerSkipBtn" class="btn" type="button">SKIP</button>
         </div>
       </section>
+
+      <div id="puRadioTicker" class="pu-radio-ticker mono" role="status" aria-live="polite">BRIDGE RADIO: Standing by on local traffic band.</div>
 
       <section id="puAbsenceBanner" class="pu-summary-banner" data-pu-tier="advanced">
         <div>
@@ -2041,6 +2076,15 @@
       <button id="puMobTabFleet" class="btn green" type="button" data-pu-deck-btn="fleet" aria-pressed="false">FLEET</button>
     </nav>
   </div>
+  <aside id="puPayoffCard" class="pu-payoff-card" hidden data-accent="green" aria-live="polite" aria-label="Mission payoff and debrief">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span id="puPayoffKind" class="pill ok">PAYDAY</span>
+      <button id="puPayoffDismissBtn" class="btn" type="button" style="min-height:30px;padding:3px 9px;">DISMISS</button>
+    </div>
+    <div id="puPayoffTitle" style="font-size:14px;font-weight:700;color:#eef4ff;"></div>
+    <div id="puPayoffSubtitle" style="font-size:12px;color:#b8d7ee;"></div>
+    <div id="puPayoffMetrics" class="pu-payoff-metrics"></div>
+  </aside>
   <dialog id="puConfirmDialog" class="panel accent-amber pu-confirm-dialog" aria-labelledby="puConfirmTitle">
     <h1 id="puConfirmTitle">Confirm Action</h1>
     <p id="puConfirmMsg">Proceed with this destructive ship action?</p>
