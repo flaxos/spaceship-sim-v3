@@ -500,7 +500,7 @@ class PU09InterplanetaryCareersTests(unittest.TestCase):
                     if chrome_bin:
                         async with cdp_chrome(chrome_bin, tmp_p, "pu09-web") as browser:
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
-                            await browser.navigate(f"{base}/universe#token={cap_tok}&ship=torch_01")
+                            await browser.navigate(f"{base}/universe#token={cap_tok}&ship=torch_01&ui=advanced")
                             await browser.wait(
                                 "document.querySelector('#puDestSelect option[value=\"mars_ares_hub\"]') !== null",
                                 "Sol mars_ares_hub option loaded",
