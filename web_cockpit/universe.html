@@ -474,6 +474,32 @@
         background: rgba(24, 72, 62, 0.82);
       }
     }
+    /* PU-43 Fleet Overview Cards */
+    .pu-fleet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr));
+      gap: 8px;
+      margin-top: 6px;
+      min-width: 0;
+    }
+    .pu-fleet-card {
+      padding: 8px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(141, 228, 221, 0.28);
+      background: rgba(8, 16, 28, 0.86);
+      display: grid;
+      gap: 5px;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+    .pu-fleet-card.active-ship {
+      border-color: #62f5a8;
+      background: rgba(16, 44, 40, 0.82);
+    }
+    .pu-fleet-card .btn {
+      min-height: 36px;
+      font-size: 11px;
+    }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
     }
@@ -1645,6 +1671,16 @@
                 </form>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">REFINERY WORK ORDERS</div>
                 <div id="puRefineryJobsList" class="mono" style="font-size:11px;color:#c9d6ed;">No refinery work orders at this station.</div>
+              </div>
+            </details>
+            <details id="puFleetOverviewDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
+              <summary id="puFleetSummary">My Fleet Overview</summary>
+              <div class="details-body">
+                <div class="pu-input-row" style="justify-content:space-between;margin-bottom:6px;">
+                  <div id="puFleetReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;">Syncing fleet roster…</div>
+                  <button id="puFleetRefreshBtn" class="btn teal" type="button" style="min-height:36px;">REFRESH FLEET</button>
+                </div>
+                <div id="puFleetCardsGrid" class="pu-fleet-grid"></div>
               </div>
             </details>
             <details id="puCareerDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">

@@ -258,6 +258,7 @@ var _mission_action: String = "browse_jobs"
 var _mission_contract_id: String = ""
 var _spot_toggle_btn: Button
 var _spot_trade_box: VBoxContainer
+var _fleet_summary_lbl: Label
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -1961,6 +1962,13 @@ func _ready() -> void:
 	_career_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_career_lbl)
 
+	_fleet_summary_lbl = Label.new()
+	_fleet_summary_lbl.name = "PuFleetSummaryLabel"
+	_fleet_summary_lbl.text = "MY FLEET · Connecting..."
+	_fleet_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fleet_summary_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_fleet_summary_lbl)
+
 	var ch_row := HBoxContainer.new()
 	ch_row.add_theme_constant_override("separation", 6)
 	_market_group.add_child(ch_row)
@@ -3008,6 +3016,22 @@ func _sync_ship_selector() -> void:
 		for item in (raw_ships as Array):
 			if item is Dictionary and bool((item as Dictionary).get("controllable", true)):
 				rows.push_back(item as Dictionary)
+	if _fleet_summary_lbl != null:
+		var fleet_parts: Array[String] = []
+		for r_f in rows:
+			var rfd: Dictionary = r_f
+			if bool(rfd.get("is_npc", false)):
+				continue
+			var r_sid := str(rfd.get("ship_id", ""))
+			var loc_s := _pretty_station(str(rfd.get("docked_station_id", ""))) if not str(rfd.get("docked_station_id", "")).is_empty() else "In Orbit"
+			var fuel_k := float(rfd.get("main_fuel_kg", 0.0))
+			fleet_parts.push_back("%s%s (%s, %.0f kg fuel)" % [
+				"*" if r_sid == cur_sid else "",
+				str(rfd.get("display_name", _humanize_token(r_sid))),
+				loc_s,
+				fuel_k,
+			])
+		_fleet_summary_lbl.text = "MY FLEET (%d): %s" % [fleet_parts.size(), " | ".join(fleet_parts)] if not fleet_parts.is_empty() else "MY FLEET: 1 active ship"
 	if rows.is_empty() and not cur_sid.is_empty() and bool(_state.get("ship_visible", false)):
 		rows.push_back({
 			"ship_id": cur_sid,

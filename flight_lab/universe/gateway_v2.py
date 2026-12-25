@@ -1117,18 +1117,99 @@ class PersistentApiGateway:
                 drive_profile = ""
                 fidelity = str(sn.get("entity_lifecycle") or "ACTIVE")
                 docked_station_id = sn.get("docked_station_id")
+                primary_body_id = str(sn.get("primary_body_id") or "")
+                if not primary_body_id:
+                    f_raw = sn.get("frame")
+                    f_id = str(f_raw.get("id") if isinstance(f_raw, dict) else (sn.get("frame_id") or "BCI:ceres"))
+                    primary_body_id = f_id.split(":", 1)[-1] if ":" in f_id else f_id
                 if node is not None:
                     if getattr(node, "profile", None) is not None:
                         drive_profile = str(node.profile.profile_id)
                     fidelity = str(getattr(node, "fidelity", fidelity))
                     docked_station_id = getattr(node, "docked_station_id", docked_station_id)
+                    if getattr(node, "primary_body_id", ""):
+                        primary_body_id = str(node.primary_body_id)
+
+                docked_station_name = ""
+                if docked_station_id and self.catalogue is not None:
+                    st_obj = self.catalogue.stations.get(str(docked_station_id))
+                    docked_station_name = st_obj.name if st_obj is not None else humanize_id(str(docked_station_id))
+
+                eng_d = sn.get("engineering") if isinstance(sn.get("engineering"), dict) else {}
+                main_fuel_kg = float(eng_d.get("main_fuel_kg", sn.get("main_fuel_kg", 0.0)) or 0.0)
+                main_fuel_cap_kg = float(eng_d.get("main_fuel_cap_kg", sn.get("main_fuel_cap_kg", 600.0)) or 600.0)
+                hull_integrity = float(eng_d.get("hull_integrity", 1.0) or 1.0)
+                temp_k = float(eng_d.get("temp_k", sn.get("drive_temp_k", 300.0)) or 300.0)
+
+                cargo_mass_kg = 0.0
+                cargo_cap_kg = 2000.0
+                active_contract_id = ""
+                active_contract_title = ""
+                if self.service_handler is not None and hasattr(self.service_handler, "ship_cargo_snapshot"):
+                    csnap = self.service_handler.ship_cargo_snapshot(sid, account_id=principal.account_id)
+                    if csnap.get("ok"):
+                        cargo_mass_kg = float(csnap.get("cargo_mass_kg", 0.0) or 0.0)
+                        cargo_cap_kg = float(csnap.get("cargo_cap_kg", 2000.0) or 2000.0)
+                        for c_row in csnap.get("contracts") or []:
+                            if c_row.get("assigned_ship_id") == sid and c_row.get("status") in ("ACCEPTED", "IN_PROGRESS", "RESERVED"):
+                                active_contract_id = str(c_row.get("contract_id") or "")
+                                active_contract_title = str(c_row.get("title") or active_contract_id)
+                                break
+
+                active_plan_status = "IDLE"
+                active_plan_dest_id = ""
+                active_plan_dest_name = ""
+                if self.autonomy_handler is not None and hasattr(self.autonomy_handler, "active_plan_for_ship"):
+                    ap_obj = self.autonomy_handler.active_plan_for_ship(sid)
+                    if ap_obj is not None:
+                        active_plan_status = str(getattr(ap_obj, "status", "IDLE") or "IDLE").upper()
+                        active_plan_dest_id = str(getattr(ap_obj, "dest_station_id", "") or "")
+                        if active_plan_dest_id and self.catalogue is not None:
+                            d_obj = self.catalogue.stations.get(active_plan_dest_id)
+                            active_plan_dest_name = d_obj.name if d_obj is not None else humanize_id(active_plan_dest_id)
+
+                active_charter_status = "IDLE"
+                active_charter_mode = ""
+                fn_cg = getattr(self.runtime, "_charter_get_fn", None)
+                if callable(fn_cg) and not is_npc:
+                    try:
+                        ch_res = fn_cg(sid)
+                        ch_d = (ch_res or {}).get("charter") or {}
+                        if isinstance(ch_d, dict) and ch_d.get("status"):
+                            active_charter_status = str(ch_d.get("status") or "IDLE").upper()
+                            active_charter_mode = str(ch_d.get("mode") or "")
+                    except Exception:
+                        pass
+
+                attn_lvl = "OK"
+                if hull_integrity < 0.75 or temp_k >= 820.0:
+                    attn_lvl = "ALERT"
+                elif main_fuel_kg < 45.0:
+                    attn_lvl = "WARN"
+
                 row_out: dict[str, Any] = {
                     "ship_id": sid,
                     "display_name": humanize_id(sid),
                     "hull_id": sn.get("hull_id"),
                     "drive_profile": drive_profile,
                     "fidelity": fidelity,
+                    "primary_body_id": primary_body_id,
                     "docked_station_id": docked_station_id,
+                    "docked_station_name": docked_station_name,
+                    "main_fuel_kg": round(main_fuel_kg, 2),
+                    "main_fuel_cap_kg": round(main_fuel_cap_kg, 2),
+                    "hull_integrity": round(hull_integrity, 4),
+                    "temp_k": round(temp_k, 1),
+                    "cargo_mass_kg": round(cargo_mass_kg, 2),
+                    "cargo_cap_kg": round(cargo_cap_kg, 2),
+                    "active_contract_id": active_contract_id,
+                    "active_contract_title": active_contract_title,
+                    "active_plan_status": active_plan_status,
+                    "active_plan_dest_id": active_plan_dest_id,
+                    "active_plan_dest_name": active_plan_dest_name,
+                    "active_charter_status": active_charter_status,
+                    "active_charter_mode": active_charter_mode,
+                    "attention_level": attn_lvl,
                     "lifecycle": sn.get("entity_lifecycle"),
                     "frame": sn.get("frame"),
                     "roles": roles,

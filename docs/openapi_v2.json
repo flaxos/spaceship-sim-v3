@@ -38,7 +38,7 @@
     },
     "/api/v2/ships": {
       "get": {
-        "summary": "List ships visible to authenticated principal only",
+        "summary": "List ships visible to authenticated principal only (with additive fleet overview fields: fuel, cargo, hull, active plan/contract/charter, attention_level)",
         "parameters": [
           {
             "name": "controllable",

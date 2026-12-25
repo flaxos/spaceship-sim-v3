@@ -337,7 +337,7 @@ function applyPuDeckFilter(deck) {
   const autoOpenMap = {
     industry: ["puMiningDetails", "puHangarDetails", "puArbitrageDetails"],
     combat: ["puCommsDeckDetails", "puEngDcDetails"],
-    fleet: ["puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
+    fleet: ["puFleetOverviewDetails", "puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
   };
   const openIds = autoOpenMap[d] || [];
   for (const id of openIds) {
@@ -7001,6 +7001,7 @@ function renderShipSelect() {
   if (!sel) return;
   const ctrl = (availableShips || []).filter((s) => s && s.controllable !== false);
   const rows = ctrl.length ? ctrl : (availableShips || []);
+  renderFleetOverview(rows);
   if (!rows.length) {
     sel.hidden = true;
     lastShipListSig = "";
@@ -7028,11 +7029,11 @@ function renderShipSelect() {
   }
 }
 
-if ($("puShipSelect")) {
-  $("puShipSelect").addEventListener("change", async () => {
-    const nextId = String($("puShipSelect").value || "").trim();
-    if (!nextId || nextId === activeShipId) return;
-    activeShipId = nextId;
+async function switchActiveShip(nextId, { openCharter = false } = {}) {
+  const cleanId = String(nextId || "").trim();
+  if (!cleanId) return;
+  if (cleanId !== activeShipId) {
+    activeShipId = cleanId;
     saveStorage(STORAGE_SHIP_KEY, activeShipId);
     closeWs();
     latestRev = -1;
@@ -7049,8 +7050,107 @@ if ($("puShipSelect")) {
     selectedCandidate = null;
     activeTrajPlanId = "";
     activeTrajSamples = [];
+    const sel = $("puShipSelect");
+    if (sel && [...sel.options].some((o) => o.value === activeShipId)) sel.value = activeShipId;
     setStatusMsg(`Switched active ship to ${prettyToken(activeShipId)}…`);
     await refreshAll({ forceState: true });
+  }
+  if (openCharter) {
+    const carDet = $("puCareerDetails");
+    if (carDet) {
+      carDet.open = true;
+      const chForm = $("puCharterForm");
+      if (chForm) chForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+}
+
+function renderFleetOverview(shipRows) {
+  const grid = $("puFleetCardsGrid");
+  const sumEl = $("puFleetSummary");
+  const rdEl = $("puFleetReadout");
+  if (!grid) return;
+  const rows = Array.isArray(shipRows) ? shipRows.filter((s) => s && !s.is_npc) : [];
+  if (sumEl) {
+    sumEl.textContent = rows.length ? `My Fleet Overview (${rows.length} ship${rows.length === 1 ? "" : "s"})` : "My Fleet Overview";
+  }
+  if (rdEl) {
+    const activeCh = rows.filter((s) => s.active_charter_status === "ACTIVE").length;
+    const alertCnt = rows.filter((s) => s.attention_level && s.attention_level !== "OK").length;
+    rdEl.textContent = rows.length
+      ? `${rows.length} controllable ship${rows.length === 1 ? "" : "s"} · ${activeCh} charter active${alertCnt ? ` · ${alertCnt} need attention` : ""}`
+      : "Sign in to view your ships.";
+  }
+  grid.replaceChildren(...rows.map((s) => {
+    const isCur = s.ship_id === activeShipId;
+    const fuelKg = Number(s.main_fuel_kg || 0);
+    const fuelCap = Math.max(1, Number(s.main_fuel_cap_kg || 600));
+    const fuelPct = Math.max(0, Math.min(100, Math.round((fuelKg / fuelCap) * 100)));
+    const hullPct = Math.round(Number(s.hull_integrity ?? 1) * 100);
+    const cargoKg = Number(s.cargo_mass_kg || 0);
+    const cargoCap = Number(s.cargo_cap_kg || 2000);
+    const loc = s.docked_station_name
+      ? `Docked @ ${s.docked_station_name}`
+      : (s.active_plan_dest_name && s.active_plan_status && s.active_plan_status !== "IDLE"
+        ? `En route → ${s.active_plan_dest_name}`
+        : `Orbiting ${prettyToken(s.primary_body_id || "ceres")}`);
+    const jobTxt = s.active_contract_title
+      ? `Job: ${s.active_contract_title}`
+      : (s.active_charter_status === "ACTIVE" ? `Charter: ${prettyToken(s.active_charter_mode || "ACTIVE")}` : "Idle — no active job");
+    const card = mkEl("div", { className: `pu-fleet-card${isCur ? " active-ship" : ""}` },
+      mkEl("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;" },
+        mkEl("strong", { textContent: `${s.display_name || prettyToken(s.ship_id)} · ${prettyToken(s.hull_id || "ship")}`, style: "font-size:12px;color:#eef4ff;" }),
+        mkEl("span", {
+          className: `pill ${isCur ? "ok" : (s.attention_level === "ALERT" ? "danger" : (s.attention_level === "WARN" ? "warn" : "muted"))}`,
+          textContent: isCur ? "ACTIVE BRIDGE" : (s.attention_level || "OK"),
+        })
+      ),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#8de4dd;", textContent: loc }),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#b8d7ee;", textContent: `Fuel ${fuelKg.toFixed(0)}/${fuelCap.toFixed(0)} kg (${fuelPct}%) · Cargo ${cargoKg.toFixed(0)}/${cargoCap.toFixed(0)} kg · Hull ${hullPct}%` }),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#9ab6d1;", textContent: jobTxt }),
+      mkEl("div", { className: "pu-input-row", style: "gap:6px;margin-top:2px;" },
+        mkEl("button", {
+          className: `btn ${isCur ? "teal" : "green"}`,
+          type: "button",
+          textContent: isCur ? "ON BRIDGE" : "TAKE BRIDGE",
+          disabled: isCur,
+          onClick: () => switchActiveShip(s.ship_id),
+        }),
+        mkEl("button", {
+          className: "btn amber",
+          type: "button",
+          textContent: "CHARTER",
+          onClick: () => switchActiveShip(s.ship_id, { openCharter: true }),
+        })
+      )
+    );
+    return card;
+  }));
+}
+
+async function refreshFleetShipsList() {
+  if (!token) return;
+  const sh = await api("/api/v2/ships");
+  if (sh.status === 200 && Array.isArray(sh.data?.ships)) {
+    availableShips = sh.data.ships;
+    renderShipSelect();
+  }
+}
+
+if ($("puFleetRefreshBtn")) {
+  $("puFleetRefreshBtn").addEventListener("click", refreshFleetShipsList);
+}
+if ($("puFleetOverviewDetails")) {
+  $("puFleetOverviewDetails").addEventListener("toggle", () => {
+    if ($("puFleetOverviewDetails").open) refreshFleetShipsList();
+  });
+}
+
+if ($("puShipSelect")) {
+  $("puShipSelect").addEventListener("change", async () => {
+    const nextId = String($("puShipSelect").value || "").trim();
+    if (!nextId || nextId === activeShipId) return;
+    await switchActiveShip(nextId);
   });
 }
 
