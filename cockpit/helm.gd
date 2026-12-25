@@ -616,6 +616,16 @@ func _ready() -> void:
 				if _in_persistent_mode():
 					set_pu_context("BRIDGE")
 			)
+		if op.has_signal("pu_audio_toggled"):
+			op.pu_audio_toggled.connect(func(enabled: bool) -> void:
+				if _view != null and _view.sound_engine != null and _view.sound_engine.has_method("set_pu_audio_enabled"):
+					_view.sound_engine.set_pu_audio_enabled(enabled)
+			)
+		if op.has_signal("pu_audio_cue_requested"):
+			op.pu_audio_cue_requested.connect(func(cue_kind: String) -> void:
+				if _view != null and _view.sound_engine != null and _view.sound_engine.has_method("play_pu_cue"):
+					_view.sound_engine.play_pu_cue(cue_kind)
+			)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)

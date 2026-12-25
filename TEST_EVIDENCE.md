@@ -1881,6 +1881,12 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Earlier Pre-Stabilization Batch Coverage | `test_cs01..08` (`34` tests), `test_ls01..02` (`11` tests), `test_pu08`, `test_pu13..19`, `test_pu21..28`, `test_pu30..37` (`55+` tests) | **PASS** (ran cleanly prior to final UI/panel edits; `test_pu11` 90-day soak was left running past 25 min and superseded by final targeted post-edit runs above). |
 | Human UAT & Physical Hardware | Human ZeroTier playtest, real phone touch pass, Dual-VKB physical USB stick verification, real 7-day wall-clock soak, independent Astra review | **PENDING / NOT RUN IN THIS AUTOMATED PASS** (physical Dual-VKB calibration flagged two expected `get_joy_guid` warnings in headless mode with no sticks attached). |
 
+### PU-47 · Native Godot Burn Timeline, Cargo/Refinery Progress & Bridge Audio (`antigravity/pu-47-godot-burn-timeline-audio`, `ADR-144`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-47-godot-burn-timeline-audio`) | Observed Result |
+| --- | --- | --- |
+| Headless Godot UI & Regression Suites | `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu19_epstein_orbital_ui.gd`, `test_pu34_hangar_and_refinery_ui.gd`, `test_ls01_readable_bridge_and_trade_ui.gd`, `test_ls02_freight_economy_ui.gd` | **PASS** (`PU-47 21/21`; `PU-41 440/440`; `PU-19` & `PU-34` PASS; `LS-01 65/65`; `LS-02 17/17`; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
