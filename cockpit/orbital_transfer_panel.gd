@@ -287,6 +287,17 @@ var _fleet_overview_box: VBoxContainer
 var _fleet_readout_lbl: Label
 var _fleet_cards_grid: VBoxContainer
 var _fleet_cards_sig: String = ""
+# PU-49 Godot Parity: Visual Shipyard & Interplanetary Range Calculator
+var _shipyard_toggle_btn: Button
+var _shipyard_visual_box: VBoxContainer
+var _range_readout_lbl: Label
+var _range_drive_opt: OptionButton
+var _range_refit_btn: Button
+var _range_calc_grid: HFlowContainer
+var _shipyard_cards_grid: VBoxContainer
+var _range_profile_ids: Array[String] = []
+var _range_drive_sig: String = ""
+var _visual_shipyard_sig: String = ""
 var _story_arc_lbl: Label
 
 
@@ -1962,6 +1973,74 @@ func _ready() -> void:
 	)
 	buy_row.add_child(_buy_ship_btn)
 
+	_shipyard_toggle_btn = Button.new()
+	_shipyard_toggle_btn.name = "PuShipyardToggleBtn"
+	_shipyard_toggle_btn.text = "SHIPYARD, UPGRADES & RANGE CALCULATOR [+]"
+	_shipyard_toggle_btn.toggle_mode = true
+	_shipyard_toggle_btn.button_pressed = false
+	_shipyard_toggle_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_shipyard_toggle_btn.pressed.connect(func() -> void:
+		if _shipyard_visual_box != null:
+			var open := not _shipyard_visual_box.visible
+			_shipyard_visual_box.visible = open
+			_shipyard_toggle_btn.button_pressed = open
+			_shipyard_toggle_btn.text = "SHIPYARD, UPGRADES & RANGE CALCULATOR [%s]" % ("-" if open else "+")
+	)
+	_market_group.add_child(_shipyard_toggle_btn)
+
+	_shipyard_visual_box = VBoxContainer.new()
+	_shipyard_visual_box.name = "PuShipyardVisualBox"
+	_shipyard_visual_box.visible = false
+	_shipyard_visual_box.add_theme_constant_override("separation", 6)
+	_market_group.add_child(_shipyard_visual_box)
+
+	_range_readout_lbl = Label.new()
+	_range_readout_lbl.name = "PuRangeReadoutLabel"
+	_range_readout_lbl.text = "Sign in and select a ship to calculate Sol range & compare hulls."
+	_range_readout_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_range_readout_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_range_readout_lbl.add_theme_color_override("font_color", Color("d6ecff"))
+	_shipyard_visual_box.add_child(_range_readout_lbl)
+
+	var rng_row := HFlowContainer.new()
+	rng_row.add_theme_constant_override("h_separation", 6)
+	rng_row.add_theme_constant_override("v_separation", 4)
+	_shipyard_visual_box.add_child(rng_row)
+
+	_range_drive_opt = OptionButton.new()
+	_range_drive_opt.name = "PuRangeDrivePreviewSelect"
+	_range_drive_opt.clip_text = true
+	_range_drive_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_range_drive_opt.custom_minimum_size = Vector2(200, 0)
+	_range_drive_opt.item_selected.connect(func(_i: int) -> void:
+		_visual_shipyard_sig = ""
+		_refresh_visual_shipyard_and_range(_state.get("drydock", {}) if _state.get("drydock") is Dictionary else {})
+	)
+	rng_row.add_child(_range_drive_opt)
+
+	_range_refit_btn = Button.new()
+	_range_refit_btn.name = "PuRangeRefitBtn"
+	_range_refit_btn.text = "REFIT DRIVE"
+	_range_refit_btn.disabled = true
+	_range_refit_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_range_refit_btn.pressed.connect(func() -> void:
+		var idx := _range_drive_opt.selected if _range_drive_opt != null else -1
+		if idx >= 0 and idx < _range_profile_ids.size():
+			drive_refit_requested.emit(_range_profile_ids[idx])
+	)
+	rng_row.add_child(_range_refit_btn)
+
+	_range_calc_grid = HFlowContainer.new()
+	_range_calc_grid.name = "PuRangeCalcGrid"
+	_range_calc_grid.add_theme_constant_override("h_separation", 6)
+	_range_calc_grid.add_theme_constant_override("v_separation", 6)
+	_shipyard_visual_box.add_child(_range_calc_grid)
+
+	_shipyard_cards_grid = VBoxContainer.new()
+	_shipyard_cards_grid.name = "PuShipyardCardsGrid"
+	_shipyard_cards_grid.add_theme_constant_override("separation", 6)
+	_shipyard_visual_box.add_child(_shipyard_cards_grid)
+
 	_hangar_lbl = Label.new()
 	_hangar_lbl.name = "HangarRefineryLabel"
 	_hangar_lbl.text = "STATION HANGAR & REFINERY · Locker: 0/5000 kg · Refinery: Idle"
@@ -3326,6 +3405,7 @@ func _sync_fleet_overview_cards(rows: Array, cur_sid: String) -> void:
 		return
 	_fleet_cards_sig = new_csig
 	for child in _fleet_cards_grid.get_children():
+		_fleet_cards_grid.remove_child(child)
 		child.queue_free()
 	var hdr_sz := int(round(13.0 * ui_font_scale))
 	var sm_sz := int(round(11.0 * ui_font_scale))
@@ -3888,6 +3968,9 @@ func _refresh_trade_controls() -> void:
 					_buy_hull_opt.select(keep_h)
 				elif not _drydock_hull_ids.is_empty():
 					_buy_hull_opt.select(0)
+		_refresh_visual_shipyard_and_range(dd)
+	else:
+		_refresh_visual_shipyard_and_range({})
 
 	var hg_v: Variant = _state.get("hangar", {})
 	if hg_v is Dictionary and bool((hg_v as Dictionary).get("ok", false)):
@@ -4392,10 +4475,10 @@ func apply_scale(font_scale: float) -> void:
 	for rl in _contract_card_rows:
 		if rl != null:
 			rl.add_theme_font_size_override("font_size", sm_sz)
-	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl, _burn_eta_lbl, _cargo_progress_lbl, _refinery_progress_lbl, _fleet_readout_lbl]:
+	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl, _burn_eta_lbl, _cargo_progress_lbl, _refinery_progress_lbl, _fleet_readout_lbl, _range_readout_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
-	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _loadout_refit_opt, _buy_hull_opt, _ship_select]:
+	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _loadout_refit_opt, _buy_hull_opt, _range_drive_opt, _ship_select]:
 		if opt != null:
 			(opt as OptionButton).add_theme_font_size_override("font_size", btn_sz)
 	if _hail_input != null:
@@ -4409,7 +4492,7 @@ func apply_scale(font_scale: float) -> void:
 		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn, _refit_loadout_btn, _buy_ship_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_select_return_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
-		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _fleet_toggle_btn,
+		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _fleet_toggle_btn, _shipyard_toggle_btn, _range_refit_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _moon_filter_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
 	]
@@ -4423,8 +4506,11 @@ func apply_scale(font_scale: float) -> void:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_sz)
 	_fleet_cards_sig = ""
+	_visual_shipyard_sig = ""
 	if not _state.is_empty():
 		_sync_ship_selector()
+		var dd_s: Variant = _state.get("drydock", {})
+		_refresh_visual_shipyard_and_range(dd_s if dd_s is Dictionary else {})
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
@@ -4874,3 +4960,203 @@ func _observe_pu_audio_transitions(dock_st: String, xfer_count: int) -> void:
 	_audio_last_xfer_cnt = xfer_count
 	_audio_last_hail = hail_id
 	_audio_last_attn = attn
+
+
+func _refresh_visual_shipyard_and_range(dd: Dictionary) -> void:
+	if _range_readout_lbl == null or _range_calc_grid == null or _shipyard_cards_grid == null:
+		return
+	var rc_v: Variant = dd.get("range_calculator")
+	var rc: Dictionary = rc_v if rc_v is Dictionary else {}
+	if dd.is_empty() or not bool(dd.get("ok", false)) or rc.is_empty():
+		if not _visual_shipyard_sig.is_empty() or _range_calc_grid.get_child_count() > 0 or _shipyard_cards_grid.get_child_count() > 0:
+			_visual_shipyard_sig = ""
+			_range_drive_sig = ""
+			for c1 in _range_calc_grid.get_children():
+				_range_calc_grid.remove_child(c1)
+				c1.queue_free()
+			for c2 in _shipyard_cards_grid.get_children():
+				_shipyard_cards_grid.remove_child(c2)
+				c2.queue_free()
+		_range_readout_lbl.text = "Sign in and select a ship to calculate Sol range & compare hulls."
+		if _range_refit_btn != null:
+			_range_refit_btn.disabled = true
+			_range_refit_btn.text = "REFIT DRIVE"
+		return
+
+	var dps: Array = Array(rc.get("drive_profiles", []))
+	var dp_sig_p := PackedStringArray()
+	for d_v in dps:
+		if d_v is Dictionary:
+			var dp: Dictionary = d_v
+			dp_sig_p.push_back("%s:%s:%.2f" % [str(dp.get("profile_id", "")), str(dp.get("equipped", false)), float(dp.get("current_dv_km_s", 0.0))])
+	var next_dp_sig := "|".join(dp_sig_p)
+	if _range_drive_opt != null and next_dp_sig != _range_drive_sig:
+		_range_drive_sig = next_dp_sig
+		var keep_id := _range_profile_ids[_range_drive_opt.selected] if (_range_drive_opt.selected >= 0 and _range_drive_opt.selected < _range_profile_ids.size()) else ""
+		_range_drive_opt.clear()
+		_range_profile_ids.clear()
+		for d_v in dps:
+			if d_v is Dictionary:
+				var dp: Dictionary = d_v
+				var pid_s := str(dp.get("profile_id", ""))
+				_range_profile_ids.push_back(pid_s)
+				var eq := bool(dp.get("equipped", false))
+				var tag := " [INSTALLED]" if eq else (" (%.0f Cr)" % float(dp.get("cost_cr", 250.0)))
+				_range_drive_opt.add_item("%s%s · %.1f km/s max" % [str(dp.get("name", pid_s)), tag, float(dp.get("full_tank_dv_km_s", 0.0))])
+		var sel_i := _range_profile_ids.find(keep_id)
+		if sel_i < 0:
+			sel_i = _range_profile_ids.find(str(rc.get("current_drive_profile", "")))
+		if sel_i >= 0:
+			_range_drive_opt.select(sel_i)
+		elif not _range_profile_ids.is_empty():
+			_range_drive_opt.select(0)
+
+	var sel_idx := _range_drive_opt.selected if _range_drive_opt != null else -1
+	var sel_prof_id := _range_profile_ids[sel_idx] if (sel_idx >= 0 and sel_idx < _range_profile_ids.size()) else str(rc.get("current_drive_profile", ""))
+	var sel_prof: Dictionary = {}
+	for d_v in dps:
+		if d_v is Dictionary and str((d_v as Dictionary).get("profile_id", "")) == sel_prof_id:
+			sel_prof = d_v
+			break
+
+	var cur_dv := float(sel_prof.get("current_dv_km_s", rc.get("current_dv_km_s", 0.0)))
+	var full_dv := float(sel_prof.get("full_tank_dv_km_s", rc.get("full_tank_dv_km_s", 0.0)))
+	_range_readout_lbl.text = "Current tank: %.0f/%.0f kg -> %.1f km/s dv (%.1f km/s at full tank)" % [
+		float(rc.get("main_fuel_kg", 0.0)),
+		float(rc.get("main_fuel_cap_kg", 0.0)),
+		cur_dv,
+		full_dv,
+	]
+	var dock_st := str(dd.get("docked_station_id", "") if dd.get("docked_station_id") != null else "")
+	var is_equipped := bool(sel_prof.get("equipped", false)) if not sel_prof.is_empty() else false
+	if _range_refit_btn != null:
+		_range_refit_btn.disabled = dock_st.is_empty() or sel_prof.is_empty() or is_equipped
+		_range_refit_btn.text = "DRIVE INSTALLED" if is_equipped else ("REFIT DRIVE (%.0f Cr)" % float(sel_prof.get("cost_cr", 250.0)))
+
+	var hulls: Array = Array(dd.get("shipyard_hulls", []))
+	var reach_v: Variant = sel_prof.get("reachability", rc.get("reachability", {}))
+	var reach_d: Dictionary = reach_v if reach_v is Dictionary else {}
+	var full_sig := "%s|%s|%d|%s|%d|%.2f" % [
+		sel_prof_id, dock_st, int(dd.get("quote_revision", 0)), str(cur_dv), hulls.size(), ui_font_scale
+	]
+	if full_sig == _visual_shipyard_sig:
+		return
+	_visual_shipyard_sig = full_sig
+
+	for c1 in _range_calc_grid.get_children():
+		_range_calc_grid.remove_child(c1)
+		c1.queue_free()
+	var sm_sz := int(round(11.0 * ui_font_scale))
+	var hdr_sz := int(round(13.0 * ui_font_scale))
+	var btn_sz := int(round(12.0 * ui_font_scale))
+	for r_key in reach_d.keys():
+		var rv_i: Variant = reach_d[r_key]
+		if not (rv_i is Dictionary):
+			continue
+		var info: Dictionary = rv_i
+		var ok_r := bool(info.get("reachable", false))
+		var chip := PanelContainer.new()
+		chip.name = "PuRangeChip_%s" % str(r_key)
+		var ch_sb := StyleBoxFlat.new()
+		ch_sb.bg_color = Color(0.03, 0.12, 0.08, 0.92) if ok_r else Color(0.14, 0.07, 0.05, 0.92)
+		ch_sb.border_color = Color(0.38, 0.96, 0.66, 0.72) if ok_r else Color(1.0, 0.56, 0.38, 0.68)
+		ch_sb.set_border_width_all(1)
+		ch_sb.set_content_margin_all(6)
+		chip.add_theme_stylebox_override("panel", ch_sb)
+		_range_calc_grid.add_child(chip)
+
+		var ch_v := VBoxContainer.new()
+		ch_v.add_theme_constant_override("separation", 2)
+		chip.add_child(ch_v)
+		var ch_t := Label.new()
+		ch_t.text = "%s %s" % ["REACHABLE" if ok_r else "MULTI-HOP", str(info.get("label", str(r_key)))]
+		ch_t.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		ch_t.add_theme_font_size_override("font_size", sm_sz)
+		ch_t.add_theme_color_override("font_color", Color("62f5a8") if ok_r else Color("ffb84d"))
+		ch_v.add_child(ch_t)
+		var ch_n := Label.new()
+		ch_n.text = str(info.get("note", ""))
+		ch_n.add_theme_font_size_override("font_size", sm_sz)
+		ch_n.add_theme_color_override("font_color", Color("eef4ff"))
+		ch_v.add_child(ch_n)
+
+	for c2 in _shipyard_cards_grid.get_children():
+		_shipyard_cards_grid.remove_child(c2)
+		c2.queue_free()
+	for hv in hulls:
+		if not (hv is Dictionary):
+			continue
+		var hd: Dictionary = hv
+		var hid := str(hd.get("hull_id", ""))
+		var hname := str(hd.get("name", _humanize_token(hid)))
+		var elig := bool(hd.get("eligible", false))
+		var ref_r := str(hd.get("refusal_reason", "") if hd.get("refusal_reason") != null else "")
+		var lock_txt := _humanize_token(ref_r)
+		var scard := PanelContainer.new()
+		scard.name = "PuShipyardCard_%s" % hid
+		var ss_sb := StyleBoxFlat.new()
+		ss_sb.bg_color = Color(0.024, 0.056, 0.11, 0.94)
+		ss_sb.border_color = Color(0.38, 0.96, 0.66, 0.68) if elig else Color(0.45, 0.56, 0.68, 0.42)
+		ss_sb.set_border_width_all(1)
+		ss_sb.border_width_left = 4
+		ss_sb.set_content_margin_all(7)
+		scard.add_theme_stylebox_override("panel", ss_sb)
+		_shipyard_cards_grid.add_child(scard)
+
+		var sv := VBoxContainer.new()
+		sv.add_theme_constant_override("separation", 3)
+		scard.add_child(sv)
+
+		var st_r := HFlowContainer.new()
+		st_r.add_theme_constant_override("h_separation", 8)
+		st_r.add_theme_constant_override("v_separation", 2)
+		sv.add_child(st_r)
+		var sh_n := Label.new()
+		sh_n.text = hname
+		sh_n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sh_n.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		sh_n.add_theme_font_size_override("font_size", hdr_sz)
+		sh_n.add_theme_color_override("font_color", Color("eef4ff"))
+		st_r.add_child(sh_n)
+		var sh_c := Label.new()
+		sh_c.text = "%.0f Cr" % float(hd.get("cost_cr", 0.0))
+		sh_c.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		sh_c.add_theme_font_size_override("font_size", sm_sz)
+		sh_c.add_theme_color_override("font_color", Color("62f5a8") if elig else Color("9ab6d1"))
+		st_r.add_child(sh_c)
+
+		var sh_role := Label.new()
+		sh_role.text = str(hd.get("recommended_role", _humanize_token(str(hd.get("role_class", "hull")))))
+		sh_role.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sh_role.add_theme_font_size_override("font_size", sm_sz)
+		sh_role.add_theme_color_override("font_color", Color("8de4dd"))
+		sv.add_child(sh_role)
+
+		var sh_spec := Label.new()
+		sh_spec.text = "Cargo %.0f kg · Fuel %.0f kg · Mass %.0f kg" % [
+			float(hd.get("cargo_cap_kg", 0.0)),
+			float(hd.get("fuel_cap_kg", 0.0)),
+			float(hd.get("dry_mass_kg", 0.0)),
+		]
+		sh_spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sh_spec.add_theme_font_override("font", ExpanseTheme.mono_font())
+		sh_spec.add_theme_font_size_override("font_size", sm_sz)
+		sh_spec.add_theme_color_override("font_color", Color("b8d7ee"))
+		sv.add_child(sh_spec)
+
+		var sh_wep := Label.new()
+		sh_wep.text = "Weapons: %s" % str(hd.get("weapons_summary", "Standard"))
+		sh_wep.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sh_wep.add_theme_font_size_override("font_size", sm_sz)
+		sh_wep.add_theme_color_override("font_color", Color("9ab6d1"))
+		sv.add_child(sh_wep)
+
+		var buy_b := Button.new()
+		buy_b.name = "VisualBuyHullBtn_%s" % hid
+		buy_b.text = ("BUY %s" % hname.to_upper()) if elig else ("LOCKED (%s)" % (lock_txt if not lock_txt.is_empty() else "Unavailable"))
+		buy_b.disabled = not elig
+		buy_b.add_theme_font_size_override("font_size", btn_sz)
+		buy_b.add_theme_color_override("font_color", Color("62f5a8") if elig else Color("9ab6d1"))
+		var use_drv := sel_prof_id if not sel_prof_id.is_empty() else "epstein_torch"
+		buy_b.pressed.connect(func() -> void: purchase_ship_requested.emit(hid, use_drv))
+		sv.add_child(buy_b)

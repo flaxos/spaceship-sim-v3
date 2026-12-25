@@ -1893,6 +1893,12 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | --- | --- | --- |
 | Headless Godot UI & Regression Suites | `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu48_godot_fleet_overview_ui.gd`, `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu35_career_and_charter_ui.gd`, `test_pu10_trade_ui.gd` | **PASS** (`PU-48 14/14`; `PU-47 21/21`; `PU-41 447/447`; `PU-35` PASS; `PU-10 10/10`; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
 
+### PU-49 · Native Godot Visual Shipyard & Sol Range Calculator (`antigravity/pu-49-godot-visual-shipyard`, `ADR-146`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-49-godot-visual-shipyard`) | Observed Result |
+| --- | --- | --- |
+| Live Drydock HTTP Schema Contract & Headless Godot UI Suites | `python3 -m unittest tests.test_pu49_godot_visual_shipyard_parity -v` + `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu49_godot_visual_shipyard_ui.gd`, `test_pu48_godot_fleet_overview_ui.gd`, `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu30_drydock_and_standing_ui.gd` | **PASS** (`PU-49 Py 1/1` in `1.153 s`; `PU-49 Godot 16/16`; `PU-48 14/14`; `PU-47 21/21`; `PU-41 454/454`; `PU-30` PASS; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
