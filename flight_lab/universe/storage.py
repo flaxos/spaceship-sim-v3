@@ -1009,6 +1009,56 @@ class UniverseStore:
         self.last_backup_info = dict(info)
         return info
 
+    def rotate_backups(
+        self,
+        backup_dir: str | Path,
+        *,
+        universe_id: str,
+        keep: int = 7,
+        expected_catalogue_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a verified online SQLite backup and prune oldest backups exceeding `keep`."""
+        bdir = Path(backup_dir)
+        bdir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        dst = bdir / f"{universe_id}_{stamp}_{uuid.uuid4().hex[:6]}.sqlite"
+        b_info = self.backup_to(dst)
+        try:
+            ver = UniverseStore.verify_backup(
+                dst,
+                universe_id,
+                expected_catalogue_hash=expected_catalogue_hash,
+            )
+            if not ver.get("ok"):
+                raise RuntimeError(f"backup_verification_failed:{ver}")
+        except Exception:
+            if dst.exists():
+                try:
+                    dst.unlink()
+                except OSError:
+                    pass
+            raise
+
+        keep_n = max(1, int(keep))
+        candidates = sorted(
+            (p for p in bdir.glob(f"{universe_id}_*.sqlite") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+        )
+        pruned: list[str] = []
+        while len(candidates) > keep_n:
+            old = candidates.pop(0)
+            old.unlink()
+            pruned.append(str(old))
+        return {
+            "ok": True,
+            "created": str(dst),
+            "size_bytes": b_info["size_bytes"],
+            "sha256": b_info["sha256"],
+            "verified": ver,
+            "kept": [str(p) for p in candidates],
+            "pruned": pruned,
+        }
+
     def storage_telemetry(self) -> dict[str, Any]:
         """Collect bounded SQLite DB/WAL size, free headroom, schema version, and save latencies."""
         db_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0

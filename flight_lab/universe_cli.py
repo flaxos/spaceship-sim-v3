@@ -18,6 +18,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -583,6 +584,15 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             pass
 
     last_ckpt_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
+    daily_bak_enabled = bool(getattr(args, "daily_backups", False) or getattr(args, "backup_dir", ""))
+    bak_dir = (
+        Path(args.backup_dir)
+        if getattr(args, "backup_dir", "")
+        else (Path(args.db).resolve().parent / "backups")
+    )
+    bak_interval_s = max(60.0, float(getattr(args, "backup_interval_hours", 24.0)) * 3600.0)
+    bak_keep = max(1, int(getattr(args, "backup_keep", 7)))
+    last_bak_s = last_ckpt_s
     try:
         while not stop_ev.is_set():
             clk = world.runtime.clock
@@ -619,6 +629,18 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             elif not has_manual and not has_ws and not has_assist and ckpt_elapsed >= 60.0:
                 world.persist(clean_shutdown=False, create_checkpoint=True)
                 last_ckpt_s = now_s
+            if daily_bak_enabled and not has_manual and (now_s - last_bak_s) >= bak_interval_s:
+                try:
+                    rot = world.store.rotate_backups(
+                        bak_dir,
+                        universe_id=world.runtime.universe_id,
+                        keep=bak_keep,
+                        expected_catalogue_hash=world.catalogue.catalogue_hash,
+                    )
+                    print(f"[PU] Daily backup verified: {rot['created']} (kept={len(rot['kept'])}, pruned={len(rot['pruned'])})", flush=True)
+                except Exception as exc:
+                    print(f"[PU] WARNING: daily backup failed (existing backups preserved): {exc}", file=sys.stderr, flush=True)
+                last_bak_s = now_s
     finally:
         await gw.close()
         clean = world.runtime.lifecycle not in ("RECOVERY_REQUIRED", "PREVIEW", "RECOVERING", "QUARANTINED")
@@ -650,6 +672,10 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--rate", type=int, default=None, choices=(1, 4, 8, 16, 64, 256))
     p_serve.add_argument("--auto-recover", choices=("freeze", "advance"), default="")
     p_serve.add_argument("--recover-duration-s", type=float, default=None)
+    p_serve.add_argument("--daily-backups", action="store_true", help="Enable periodic verified SQLite backup rotation")
+    p_serve.add_argument("--backup-dir", default="", help="Directory for rotated backups (defaults to <db_dir>/backups when --daily-backups set)")
+    p_serve.add_argument("--backup-interval-hours", type=float, default=24.0, help="Hours between automatic backups")
+    p_serve.add_argument("--backup-keep", type=int, default=7, help="Maximum rotated backups to retain")
 
     p_status = sub.add_parser("status", help="Inspect persisted universe metadata & outage status")
     p_status.add_argument("--db", required=True)
@@ -667,6 +693,16 @@ def main(argv: list[str] | None = None) -> int:
     p_bak.add_argument("--dest", required=True)
     p_bak.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
     p_bak.add_argument("--verify", action="store_true")
+
+    p_brot = sub.add_parser("backup-rotate", help="Create a verified timestamped backup and prune oldest beyond --keep")
+    p_brot.add_argument("--db", required=True)
+    p_brot.add_argument("--backup-dir", required=True)
+    p_brot.add_argument("--keep", type=int, default=7)
+    p_brot.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+
+    p_upchk = sub.add_parser("upgrade-check", help="Dry-run migrations, verify backup & reconcile ledger on an isolated temp copy")
+    p_upchk.add_argument("--db", required=True)
+    p_upchk.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
 
     p_cmp = sub.add_parser("compact", help="Compact terminal NPC history, prune excess checkpoints & VACUUM SQLite DB (PU-36)")
     p_cmp.add_argument("--db", required=True)
@@ -1029,6 +1065,47 @@ def main(argv: list[str] | None = None) -> int:
                 b["verified"] = UniverseStore.verify_backup(args.dest, args.universe_id)
             print(json.dumps(b, indent=2))
         return 0
+
+    if args.cmd == "backup-rotate":
+        with UniverseStore(args.db, read_only=True) as store:
+            rot = store.rotate_backups(args.backup_dir, universe_id=args.universe_id, keep=max(1, int(args.keep)))
+            print(json.dumps(rot, indent=2))
+        return 0 if rot.get("ok") else 1
+
+    if args.cmd == "upgrade-check":
+        src_db = Path(args.db)
+        if not src_db.is_file():
+            print(json.dumps({"ok": False, "error": "missing_db", "source_db": str(src_db)}, indent=2), file=sys.stderr)
+            return 2
+        with tempfile.TemporaryDirectory(prefix="ssv3_upgrade_chk_") as td:
+            tmp_db = Path(td) / "copy.sqlite"
+            with UniverseStore(src_db, read_only=True) as src_store:
+                src_store.backup_to(tmp_db)
+            import sqlite3 as _sqlite3
+            from .universe.migrations import apply_migrations, configure_connection
+            with _sqlite3.connect(str(tmp_db), isolation_level=None) as conn:
+                configure_connection(conn)
+                mig_res = apply_migrations(conn)
+            ver = UniverseStore.verify_backup(tmp_db, args.universe_id)
+            world = open_ceres_universe(tmp_db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            try:
+                rec_ok = bool(world.trade.reconcile_ledger().get("ok"))
+                report = {
+                    "ok": bool(ver.get("ok") and rec_ok),
+                    "source_db": str(src_db),
+                    "schema_version": mig_res.get("schema_version"),
+                    "applied_migrations": mig_res.get("applied_now", []),
+                    "catalogue_version": world.catalogue.version,
+                    "catalogue_hash": world.catalogue.catalogue_hash,
+                    "lifecycle": world.runtime.lifecycle,
+                    "entity_count": len(world.runtime.registry),
+                    "ledger_ok": rec_ok,
+                    "state_hash": ver.get("state_hash"),
+                }
+            finally:
+                world.store.close()
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
 
     if args.cmd == "compact":
         world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)

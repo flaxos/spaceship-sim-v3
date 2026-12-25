@@ -890,7 +890,7 @@
         <span id="puClockPill" class="pill teal mono">T+0m 00s · 1x</span>
         <span id="puStreamPill" class="pill muted mono">REST</span>
         <select id="puShipSelect" class="pu-input mono" style="max-width:240px;" aria-label="Controllable player ship" hidden></select>
-        <span id="puPrincipalPill" class="pill muted mono" hidden>SIGNED OUT</span>
+        <span id="puPrincipalPill" class="pill muted mono" tabindex="0" role="button" style="cursor:pointer;" title="Open session, reconnect &amp; account manager" hidden>SIGNED OUT</span>
       </div>
 
       <div class="pu-header-actions">
@@ -960,6 +960,7 @@
           <input id="puTokenFile" type="file" accept=".json,application/json" class="visually-hidden">
           <button id="puLoadFileBtn" class="btn amber" type="button" title="Load local ceres_tokens.json to enable 1-click Captain/Crew/Admin roles" style="min-height:36px;">LOAD TOKENS</button>
           <button id="puSignOutBtn" class="btn" type="button" style="min-height:36px;" hidden>SIGN OUT</button>
+          <button id="puOpenAuthModalBtn" class="btn teal" type="button" style="min-height:36px;">ACCOUNT &amp; RECONNECT…</button>
         </form>
       </div>
     </div>
@@ -971,6 +972,7 @@
           <div id="puAuthAlertText" style="font-size:13px;margin-top:2px;">Click OPEN WEB UI in Godot, click LOAD TOKENS to pick ceres_tokens.json, or paste your Account Bearer Token above.</div>
         </div>
         <div class="pu-input-row">
+          <button id="puBannerSignInBtn" class="btn teal" type="button">SIGN IN / INVITE CODE</button>
           <button id="puBannerLoadFileBtn" class="btn green" type="button">LOAD ceres_tokens.json</button>
         </div>
       </section>
@@ -2013,6 +2015,39 @@
       <button type="submit" value="cancel" class="btn" autofocus>CANCEL</button>
       <button id="puConfirmOkBtn" type="submit" value="confirm" class="btn danger">CONFIRM</button>
     </form>
+  </dialog>
+  <dialog id="puAuthModal" closedby="any" class="panel accent-teal pu-confirm-dialog" style="max-width:520px;width:calc(100vw - 24px);" aria-labelledby="puAuthModalTitle">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+      <h2 id="puAuthModalTitle" class="panel-title" style="margin:0;">SESSION, SIGN-IN &amp; RECONNECT</h2>
+      <button id="puAuthModalCloseBtn" type="button" class="btn">CLOSE</button>
+    </div>
+    <div id="puModalSessionStatus" class="mono" style="font-size:12px;color:#8de4dd;margin-bottom:10px;line-height:1.45;">Signed out — paste a bearer token, load ceres_tokens.json, or redeem an invite code.</div>
+    <div id="puModalRoleBar" class="pu-role-bar" style="margin-bottom:8px;" hidden></div>
+    <div class="pu-popover-section" style="margin-bottom:10px;">
+      <div class="pu-popover-label">BEARER TOKEN SIGN-IN</div>
+      <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+        <label for="puModalTokenInput" class="visually-hidden">Account Bearer Token</label>
+        <input id="puModalTokenInput" type="password" class="pu-input" style="flex:1 1 200px;min-width:0;" autocomplete="current-password" spellcheck="false" placeholder="Account Bearer Token">
+        <button id="puModalToggleTokBtn" class="btn" type="button" aria-pressed="false">SHOW</button>
+        <button id="puModalConnectBtn" class="btn teal" type="button">SIGN IN</button>
+        <button id="puModalLoadFileBtn" class="btn amber" type="button">LOAD TOKENS</button>
+      </div>
+    </div>
+    <div class="pu-popover-section" style="margin-bottom:10px;">
+      <div class="pu-popover-label">REDEEM SINGLE-USE INVITE CODE</div>
+      <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+        <label for="puInviteCodeInput" class="visually-hidden">Invite Code</label>
+        <input id="puInviteCodeInput" type="text" class="pu-input" style="flex:1 1 180px;min-width:0;" autocomplete="off" spellcheck="false" placeholder="INV-...">
+        <label for="puInviteNameInput" class="visually-hidden">Pilot Display Name</label>
+        <input id="puInviteNameInput" type="text" class="pu-input" style="flex:1 1 130px;min-width:0;" autocomplete="off" placeholder="Callsign / Name">
+        <button id="puRedeemInviteBtn" class="btn green" type="button">REDEEM INVITE</button>
+      </div>
+      <div id="puInviteStatusMsg" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#9fb6d0;margin-top:4px;"></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button id="puModalReconnectBtn" class="btn teal" type="button">RECONNECT STREAM</button>
+      <button id="puModalSignOutBtn" class="btn danger" type="button">SIGN OUT &amp; CLEAR URL</button>
+    </div>
   </dialog>
   <script type="module" src="/js/uat_feedback.js"></script>
   <script type="module" src="/js/uat_checklist.js"></script>

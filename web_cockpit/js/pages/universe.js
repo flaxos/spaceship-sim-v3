@@ -783,21 +783,67 @@ if (token) {
 renderRoleButtons();
 refreshAdminCapPill();
 
-async function api(path, { method = "GET", body = null, useAdmin = false, signal = undefined } = {}) {
+async function api(path, { method = "GET", body = null, useAdmin = false, signal = undefined, timeoutMs = 8000 } = {}) {
   const headers = {};
   const tok = useAdmin && adminToken ? adminToken : token;
   if (tok) headers["Authorization"] = `Bearer ${tok}`;
   if (body !== null) headers["Content-Type"] = "application/json";
+  let timerId = null;
+  let internalCtrl = null;
+  let useSignal = signal;
+  let timedOut = false;
+  if (!signal && timeoutMs > 0) {
+    internalCtrl = new AbortController();
+    useSignal = internalCtrl.signal;
+    timerId = setTimeout(() => {
+      timedOut = true;
+      try { internalCtrl.abort("timeout"); } catch (_e) {}
+    }, timeoutMs);
+  }
   try {
-    const resp = await fetch(path, { method, headers, signal, body: body !== null ? JSON.stringify(body) : undefined });
+    const resp = await fetch(path, { method, headers, signal: useSignal, body: body !== null ? JSON.stringify(body) : undefined });
     const data = await resp.json().catch(() => ({}));
     return { status: resp.status, data };
   } catch (err) {
+    if (timedOut) {
+      return { status: 0, timeout: true, data: { error: "network_timeout", message: "Request timed out — check ZeroTier/network link." } };
+    }
     if (err?.name === "AbortError") {
       return { status: 0, aborted: true, data: {} };
     }
     return { status: 0, data: { error: "network_error", message: String(err?.message || err) } };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
+}
+
+async function runGuardedBtn(btn, fn) {
+  if (!btn) return await fn();
+  if (btn.dataset.puBusy === "1") return undefined;
+  btn.disabled = true;
+  btn.dataset.puBusy = "1";
+  btn.dataset.puBusySince = String(Date.now());
+  try {
+    return await fn();
+  } finally {
+    delete btn.dataset.puBusy;
+    delete btn.dataset.puBusySince;
+    btn.disabled = false;
+    try { renderState(); } catch (_e) {}
+    try { renderBridgeControls(); } catch (_e) {}
+  }
+}
+
+function sweepStaleBusyButtons() {
+  const now = Date.now();
+  document.querySelectorAll("[data-pu-busy='1']").forEach((el) => {
+    const since = Number(el.dataset.puBusySince || 0);
+    if (since > 0 && (now - since) > 10000) {
+      delete el.dataset.puBusy;
+      delete el.dataset.puBusySince;
+      el.disabled = false;
+    }
+  });
 }
 
 function fmtTime(s) {
@@ -4884,7 +4930,41 @@ async function sendShipCommand(command, { preferWs = true } = {}) {
   return { status: res.status, data: res.data || {}, transport: "rest" };
 }
 
-function closeWs() {
+let wsReconnectTimer = null;
+let wsRetryAttempt = 0;
+let wsRecovering = false;
+let wsIntentionalClose = false;
+
+function scheduleWsReconnect(shipId) {
+  if (wsReconnectTimer || wsIntentionalClose || !token || !shipId || authRejected) return;
+  const delays = [1000, 2000, 4000, 8000];
+  const delayMs = delays[Math.min(wsRetryAttempt, delays.length - 1)];
+  wsRetryAttempt += 1;
+  wsRecovering = true;
+  const sp = $("puStreamPill");
+  if (sp) {
+    sp.textContent = "RECONNECTING…";
+    sp.className = "pill amber mono";
+  }
+  syncAuthModalStatus();
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    if (!wsIntentionalClose && token && activeShipId && !authRejected) {
+      connectWs(activeShipId);
+    }
+  }, delayMs);
+}
+
+function closeWs({ resetRetry = true } = {}) {
+  if (resetRetry) {
+    wsIntentionalClose = true;
+    wsRetryAttempt = 0;
+    wsRecovering = false;
+  }
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
   for (const [, fn] of pendingWsCmds.entries()) {
     try { fn(null); } catch (_e) {}
   }
@@ -4900,10 +4980,16 @@ function closeWs() {
   wsLive = false;
   $("puStreamPill").textContent = "REST";
   $("puStreamPill").className = "pill muted mono";
+  syncAuthModalStatus();
 }
 
 function connectWs(shipId) {
   if (!token || !shipId || wsConn) return;
+  wsIntentionalClose = false;
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
   const seq = sessionSeq;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   try {
@@ -4921,13 +5007,20 @@ function connectWs(shipId) {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "auth_ok") {
+          const recovered = wsRecovering;
           wsLive = true;
+          wsRetryAttempt = 0;
+          wsRecovering = false;
           $("puStreamPill").textContent = "WS v4 LIVE";
           $("puStreamPill").className = "pill green mono";
+          syncAuthModalStatus();
           ws.send(JSON.stringify({ type: "subscribe", ship_id: shipId }));
           wsPollTimer = setInterval(() => {
             if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "poll" }));
           }, 1200);
+          if (recovered) {
+            refreshAll({ forceState: true });
+          }
         } else if (msg.type === "keyframe" && msg.state) {
           const msgRev = Number(msg.revision ?? msg.state.entity_revision ?? msg.state.revision ?? -1);
           if (msgRev >= 0 && msgRev < latestRev) return;
@@ -4957,7 +5050,7 @@ function connectWs(shipId) {
           }
         } else if (msg.type === "auth_error" || msg.type === "session_revoked" || msg.type === "subscription_revoked") {
           setStatusMsg(`Stream disconnected (${msg.reason || msg.error || msg.type})`, true);
-          closeWs();
+          closeWs({ resetRetry: true });
           refreshAll({ forceState: true });
         }
       } catch (_e) {}
@@ -4969,14 +5062,21 @@ function connectWs(shipId) {
         wsPollTimer = null;
       }
       wsLive = false;
-      $("puStreamPill").textContent = "REST";
-      $("puStreamPill").className = "pill muted mono";
+      if (!wsIntentionalClose && token && activeShipId && !authRejected) {
+        scheduleWsReconnect(activeShipId);
+      } else {
+        $("puStreamPill").textContent = "REST";
+        $("puStreamPill").className = "pill muted mono";
+        syncAuthModalStatus();
+      }
     });
     ws.addEventListener("error", () => {
-      closeWs();
+      if (wsConn === ws) {
+        try { ws.close(); } catch (_e) {}
+      }
     });
   } catch (_e) {
-    closeWs();
+    scheduleWsReconnect(shipId);
   }
 }
 
@@ -5035,6 +5135,7 @@ async function refreshAll({ forceState = true, includeSecondary = false } = {}) 
 }
 
 async function _runRefreshAll(forceState, seq, signal, includeSecondary = false) {
+  sweepStaleBusyButtons();
   const canFastPath = Boolean(token && !authRejected);
   const shouldFetchState = Boolean(activeShipId) && (forceState || !wsLive || !latestState || (pollTickCount % 4) === 0);
   const needShipsList = canFastPath && (!activeShipId || !availableShips.length || !lastShipListSig || includeSecondary || (pollTickCount % 6) === 0);
@@ -5554,8 +5655,108 @@ $("puTokenFile").addEventListener("change", async (e) => {
   }
 });
 
-$("puSignOutBtn").addEventListener("click", () => {
-  closeWs();
+function scrubAuthTokensFromUrl() {
+  try {
+    const u = new URL(window.location.href);
+    let changed = false;
+    for (const k of ["token", "admin_token"]) {
+      if (u.searchParams.has(k)) {
+        u.searchParams.delete(k);
+        changed = true;
+      }
+    }
+    if (u.hash && u.hash.length > 1) {
+      const hp = new URLSearchParams(u.hash.slice(1));
+      let hashChanged = false;
+      for (const k of ["token", "admin_token"]) {
+        if (hp.has(k)) {
+          hp.delete(k);
+          hashChanged = true;
+        }
+      }
+      if (hashChanged) {
+        const nextHash = hp.toString();
+        u.hash = nextHash ? `#${nextHash}` : "";
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
+    }
+  } catch (_e) {}
+}
+
+function syncAuthModalStatus() {
+  const stEl = $("puModalSessionStatus");
+  if (!stEl) return;
+  const p = latestUniverse?.principal;
+  const streamTxt = $("puStreamPill")?.textContent || (wsLive ? "WS v4 LIVE" : "REST");
+  if (token && !authRejected && p) {
+    stEl.textContent = `Signed in as ${String(p.display_name || p.account_id || "USER").toUpperCase()} (${p.role || "MEMBER"}) · Ship: ${activeShipId || "none"} · Stream: ${streamTxt}`;
+    stEl.style.color = wsLive ? "#62f5a8" : "#ffb84d";
+  } else if (authRejected) {
+    stEl.textContent = "Authentication rejected (401) — sign in with a valid token, load ceres_tokens.json, or redeem an invite code.";
+    stEl.style.color = "#ff8066";
+  } else if (token) {
+    stEl.textContent = `Token loaded · Connecting… · Stream: ${streamTxt}`;
+    stEl.style.color = "#8de4dd";
+  } else {
+    stEl.textContent = "Signed out — paste a bearer token, load ceres_tokens.json, or redeem a single-use invite code.";
+    stEl.style.color = "#9fb6d0";
+  }
+  const mBar = $("puModalRoleBar");
+  if (mBar) {
+    const keys = Object.keys(savedRoles || {});
+    if (!keys.length) {
+      mBar.hidden = true;
+      mBar.replaceChildren();
+    } else {
+      mBar.hidden = false;
+      mBar.replaceChildren(...keys.map((roleKey) => {
+        const acc = savedRoles[roleKey];
+        const isActive = token && acc.token === token;
+        return mkEl("button", {
+          type: "button",
+          className: `btn ${isActive ? "active-rate" : ""}`,
+          textContent: roleKey.toUpperCase(),
+          onClick: async () => {
+            token = acc.token;
+            adminToken = roleKey === "admin" ? acc.token : "";
+            activeShipId = "";
+            authRejected = false;
+            saveStorage(STORAGE_TOKEN_KEY, token);
+            saveStorage(STORAGE_ADMIN_KEY, adminToken);
+            $("puTokenInput").value = token;
+            $("puModalTokenInput").value = token;
+            $("puSignOutBtn").hidden = false;
+            renderRoleButtons();
+            refreshAdminCapPill();
+            syncAuthModalStatus();
+            await startSession();
+          },
+        });
+      }));
+    }
+  }
+}
+
+function openAuthModal() {
+  const dlg = $("puAuthModal");
+  if (!dlg) return;
+  const pop = $("puSettingsPopover");
+  if (pop && typeof pop.hidePopover === "function") {
+    try { pop.hidePopover(); } catch (_e) {}
+  }
+  if ($("puModalTokenInput")) $("puModalTokenInput").value = token || "";
+  if ($("puInviteStatusMsg")) $("puInviteStatusMsg").textContent = "";
+  syncAuthModalStatus();
+  if (!dlg.open && typeof dlg.showModal === "function") {
+    dlg.showModal();
+  }
+}
+
+function performSignOut() {
+  closeWs({ resetRetry: true });
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -5576,15 +5777,18 @@ $("puSignOutBtn").addEventListener("click", () => {
   saveStorage(STORAGE_ADMIN_KEY, "");
   saveStorage(STORAGE_SHIP_KEY, "");
   saveStorage(STORAGE_ROLES_KEY, "");
+  scrubAuthTokensFromUrl();
   $("puTokenInput").value = "";
+  if ($("puModalTokenInput")) $("puModalTokenInput").value = "";
   $("puSignOutBtn").hidden = true;
   $("puPrincipalPill").hidden = true;
   renderRoleButtons();
   refreshAdminCapPill();
   renderAdminMetrics(null);
+  syncAuthModalStatus();
   showAuthBanner(
     "SIGNED OUT",
-    "Credentials cleared from browser storage. Click LOAD ceres_tokens.json or reopen via OPEN WEB UI from Godot.",
+    "Credentials cleared from browser storage and URL. Sign in with a token, invite code, or ceres_tokens.json.",
     { isError: false, visible: true }
   );
   $("puAbsenceHeadline").textContent = "Signed out. Connect above to resume viewing your persistent ship.";
@@ -5592,7 +5796,101 @@ $("puSignOutBtn").addEventListener("click", () => {
   renderCandidates();
   renderTradeSummary();
   drawCeresMap();
+}
+
+$("puSignOutBtn").addEventListener("click", performSignOut);
+$("puModalSignOutBtn")?.addEventListener("click", () => {
+  performSignOut();
+  $("puAuthModal")?.close();
 });
+$("puOpenAuthModalBtn")?.addEventListener("click", openAuthModal);
+$("puBannerSignInBtn")?.addEventListener("click", openAuthModal);
+$("puAuthModalCloseBtn")?.addEventListener("click", () => $("puAuthModal")?.close());
+$("puPrincipalPill")?.addEventListener("click", openAuthModal);
+$("puPrincipalPill")?.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    openAuthModal();
+  }
+});
+$("puModalLoadFileBtn")?.addEventListener("click", triggerTokenFilePicker);
+$("puModalToggleTokBtn")?.addEventListener("click", () => {
+  const inp = $("puModalTokenInput");
+  const btn = $("puModalToggleTokBtn");
+  if (!inp || !btn) return;
+  const showing = inp.type === "text";
+  inp.type = showing ? "password" : "text";
+  btn.setAttribute("aria-pressed", String(!showing));
+  btn.textContent = showing ? "SHOW" : "HIDE";
+});
+$("puModalConnectBtn")?.addEventListener("click", () => runGuardedBtn($("puModalConnectBtn"), async () => {
+  const v = String($("puModalTokenInput")?.value || "").trim();
+  if (!v) {
+    $("puModalSessionStatus").textContent = "Paste a bearer token first, or click LOAD TOKENS.";
+    $("puModalSessionStatus").style.color = "#ff8066";
+    return;
+  }
+  token = v;
+  activeShipId = "";
+  authRejected = false;
+  saveStorage(STORAGE_TOKEN_KEY, token);
+  $("puTokenInput").value = token;
+  $("puSignOutBtn").hidden = false;
+  renderRoleButtons();
+  await startSession();
+  syncAuthModalStatus();
+  if (!authRejected) $("puAuthModal")?.close();
+}));
+$("puModalReconnectBtn")?.addEventListener("click", () => runGuardedBtn($("puModalReconnectBtn"), async () => {
+  closeWs({ resetRetry: true });
+  await refreshAll({ forceState: true });
+  if (token && activeShipId && !authRejected) {
+    connectWs(activeShipId);
+  }
+  syncAuthModalStatus();
+}));
+$("puRedeemInviteBtn")?.addEventListener("click", () => runGuardedBtn($("puRedeemInviteBtn"), async () => {
+  const code = String($("puInviteCodeInput")?.value || "").trim();
+  const displayName = String($("puInviteNameInput")?.value || "").trim() || "Visiting Pilot";
+  const msgEl = $("puInviteStatusMsg");
+  if (!code) {
+    if (msgEl) {
+      msgEl.textContent = "Enter an invite code (INV-...).";
+      msgEl.style.color = "#ff8066";
+    }
+    return;
+  }
+  if (msgEl) {
+    msgEl.textContent = "Redeeming invite code…";
+    msgEl.style.color = "#8de4dd";
+  }
+  const res = await api("/api/v2/auth/redeem-invite", {
+    method: "POST",
+    body: { invite_code: code, display_name: displayName },
+  });
+  if (res.status === 200 && res.data?.token) {
+    token = String(res.data.token);
+    activeShipId = String(res.data.ship_id || "");
+    authRejected = false;
+    saveStorage(STORAGE_TOKEN_KEY, token);
+    if (activeShipId) saveStorage(STORAGE_SHIP_KEY, activeShipId);
+    $("puTokenInput").value = token;
+    if ($("puModalTokenInput")) $("puModalTokenInput").value = token;
+    $("puSignOutBtn").hidden = false;
+    if ($("puInviteCodeInput")) $("puInviteCodeInput").value = "";
+    if (msgEl) {
+      msgEl.textContent = `Invite accepted — signed in as ${res.data.display_name || displayName}.`;
+      msgEl.style.color = "#62f5a8";
+    }
+    await startSession();
+    syncAuthModalStatus();
+    $("puAuthModal")?.close();
+  } else if (msgEl) {
+    const errTxt = res.data?.message || res.data?.reason || res.data?.error || `HTTP ${res.status}`;
+    msgEl.textContent = `Invite rejected: ${errTxt}`;
+    msgEl.style.color = "#ff8066";
+  }
+}));
 
 // Interactive pure-2D orbital map: click select, pointer drag pan, wheel zoom & double-click recenter
 (() => {
@@ -6168,7 +6466,7 @@ $("puPlanBtn").addEventListener("click", async () => {
   }
 });
 
-$("puApproveBtn").addEventListener("click", async () => {
+$("puApproveBtn").addEventListener("click", () => runGuardedBtn($("puApproveBtn"), async () => {
   if (!selectedCandidate) return;
   const res = await api(`/api/v2/plans/${selectedCandidate.plan_id}/approve`, {
     method: "POST",
@@ -6189,7 +6487,7 @@ $("puApproveBtn").addEventListener("click", async () => {
     setStatusMsg(`APPROVE FAILED: ${res.data.reason || res.data.error || res.status}`, true);
   }
   await refreshAll({ forceState: true });
-});
+}));
 
 for (const [id, action, needConfirm] of [
   ["puHoldBtn", "hold", false],
