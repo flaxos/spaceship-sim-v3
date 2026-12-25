@@ -1193,7 +1193,8 @@ class CreatorStudioServer:
                 "/api/v2/creator/kitbash/upload-asset",
                 "/api/v2/creator/packs/install",
             )
-            max_clen = 48_000_000 if is_large_upload else 2_000_000
+            is_uat_feedback = method == "POST" and path == "/api/v2/uat/feedback"
+            max_clen = 48_000_000 if is_large_upload else (4_000_000 if is_uat_feedback else 2_000_000)
             if clen < 0 or clen > max_clen:
                 await self._send_json(writer, 400, {"ok": False, "error": "payload_too_large"})
                 return
@@ -1206,6 +1207,35 @@ class CreatorStudioServer:
             if method == "GET" and path == "/api/v1/theme/tokens.json" and THEME_TOKENS_PATH.exists():
                 await self._send_http(writer, 200, "OK", THEME_TOKENS_PATH.read_bytes())
                 return
+
+            if path == "/api/v2/uat/feedback":
+                from ..uat_feedback import list_feedback_entries, save_feedback_entry
+
+                if method == "GET":
+                    all_entries = list_feedback_entries(limit=0)
+                    open_cnt = sum(1 for e in all_entries if str(e.get("status", "OPEN")).upper() == "OPEN")
+                    await self._send_json(writer, 200, {"ok": True, "entries": all_entries[:100], "open_count": open_cnt})
+                    return
+                if method == "POST":
+                    data_fb: dict[str, Any] = {}
+                    if body:
+                        try:
+                            parsed_fb = json.loads(body.decode("utf-8"))
+                            if not isinstance(parsed_fb, dict):
+                                await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"})
+                                return
+                            data_fb = parsed_fb
+                        except Exception:
+                            await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                            return
+                    res_fb = save_feedback_entry(
+                        data_fb,
+                        principal_id="local_creator",
+                        principal_role="CREATOR",
+                        server_build="creator_studio",
+                    )
+                    await self._send_json(writer, 200 if res_fb.get("ok") else int(res_fb.get("http_status", 400)), res_fb)
+                    return
 
             if path.startswith("/api/v2/admin/director/"):
                 from .director import dispatch_director_api

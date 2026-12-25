@@ -115,6 +115,7 @@ class PersistentApiGateway:
         advance_milestone_handler: Callable[..., dict[str, Any]] | None = None,
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
+        uat_feedback_dir: Path | None = None,
     ) -> None:
         self.runtime = runtime
         self.store = store
@@ -146,6 +147,7 @@ class PersistentApiGateway:
         self.director_handler = director_handler
         self.advance_milestone_handler = advance_milestone_handler
         self.before_clock_change = before_clock_change
+        self.uat_feedback_dir = uat_feedback_dir
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
         self._ws_sessions: dict[str, dict[str, Any]] = {}
@@ -831,6 +833,9 @@ class PersistentApiGateway:
             p_check = self._bearer_principal(headers)
             if p_check is not None and p_check.membership_role == "ADMIN":
                 max_body_bytes = 48 * 1024 * 1024
+        elif method.upper() == "POST" and path == "/api/v2/uat/feedback":
+            if self._bearer_principal(headers) is not None:
+                max_body_bytes = 4 * 1024 * 1024
         if content_len > max_body_bytes:
             await self._send_json(writer, 413, {"error": "payload_too_large"})
             writer.close()
@@ -2287,6 +2292,52 @@ class PersistentApiGateway:
             else:
                 fn = getattr(self.runtime, "_story_arcs_claim_fn", None)
                 res = fn(arc_id, account_id=principal.account_id, ship_id=q_sid, choice_id=(str(data.get("choice_id") or "").strip() or None)) if fn else {"ok": False, "error": "story_arcs_unavailable", "http_status": 404}
+            await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+            return
+
+        if parts == ["api", "v2", "uat", "feedback"]:
+            from ..uat_feedback import list_feedback_entries, save_feedback_entry
+
+            if method == "GET":
+                st_f = str((query.get("status") or [""])[0]).strip() or None
+                cat_f = str((query.get("category") or [""])[0]).strip() or None
+                all_entries = list_feedback_entries(self.uat_feedback_dir, limit=0)
+                entries = list_feedback_entries(self.uat_feedback_dir, status=st_f, category=cat_f, limit=100)
+                open_cnt = sum(1 for e in all_entries if str(e.get("status", "OPEN")).upper() == "OPEN")
+                await self._send_json(writer, 200, {"ok": True, "entries": entries, "open_count": open_cnt})
+                return
+            if method == "POST":
+                res = save_feedback_entry(
+                    data,
+                    base_dir=self.uat_feedback_dir,
+                    principal_id=principal.account_id,
+                    principal_role=principal.membership_role,
+                    server_build=str(self._server_capabilities_dict().get("server_build", "")),
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+            await self._send_json(writer, 405, {"error": "method_not_allowed"})
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "uat"] and parts[3] == "feedback" and parts[4] == "status":
+            await self._send_json(writer, 400, {"ok": False, "error": "entry_id_required"})
+            return
+
+        if len(parts) == 6 and parts[:4] == ["api", "v2", "uat", "feedback"] and parts[5] == "status":
+            from ..uat_feedback import update_feedback_status
+
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            if principal.membership_role != "ADMIN":
+                await self._send_json(writer, 403, {"ok": False, "error": "admin_required"}, "Forbidden")
+                return
+            res = update_feedback_status(
+                str(parts[4]),
+                str(data.get("status") or ""),
+                resolution_note=str(data.get("resolution_note") or ""),
+                base_dir=self.uat_feedback_dir,
+            )
             await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
             return
 

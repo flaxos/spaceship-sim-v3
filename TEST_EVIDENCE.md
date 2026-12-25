@@ -1916,6 +1916,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | All 15 Track D & Flagship Headless Godot UI Suites | `timeout 30 godot --headless --path cockpit --script <suite>` across `test_pu50`, `test_pu49`, `test_pu48`, `test_pu47`, `test_pu41`, `test_pu35`, `test_pu34`, `test_pu30`, `test_pu19`, `test_pu10`, `test_ls01`, `test_ls02`, `test_ls04`, `test_cb01`, `test_cockpit.gd` | **PASS** (`PU-50 27/27`; `PU-49 16/16`; `PU-48 14/14`; `PU-47 21/21`; `PU-41 468/468`; `PU-35`/`PU-34`/`PU-30`/`PU-19`/`LS-04`/`test_cockpit` PASS; `PU-10 10/10`; `LS-01 65/65`; `LS-02 17/17`; `CB-01 8/8` with expected no-stick `get_joy_guid` warnings). |
 | Human UAT & Physical Hardware | Human ZeroTier playtest, real phone touch pass, Dual-VKB physical USB stick verification, real 7-day wall-clock soak, independent Astra review | **PENDING / NOT RUN IN THIS AUTOMATED PASS** (live `spaceship-pu-zt.service` updated cleanly onto `main` after merge preserving `ceres_pu.db`). |
 
+### UAT-01 · Click-to-Pin In-Game Feedback Overlay & Agent Inbox (`antigravity/uat-01-click-to-pin-feedback-and-roadmap`, `ADR-149`)
+
+| Verification layer | Command / Scenario (`antigravity/uat-01-click-to-pin-feedback-and-roadmap`) | Observed Result |
+| --- | --- | --- |
+| Python Store, PNG Validation, RBAC, Creator Studio & Live Chrome CDP | `python3 -m unittest tests.test_uat01_click_to_pin_feedback tests.test_pu39_simple_vs_advanced_ui tests.test_pu40_plain_english_bridge_and_mission_card tests.test_pu50_godot_story_and_combat_parity tests.test_cs09_plain_english_creator -v` | **PASS** (`10/10` OK in `27.443 s`; `[PU-39] simple=104 vs advanced=235 (44.3%)`). |
+| Headless Godot Overlay, `Alt+F12` Routing & Regression Suites | `timeout 30 godot --headless --path cockpit --script <suite>` across `tests/test_uat01_godot_feedback_overlay_ui.gd`, `tests/test_pu50_godot_story_arcs_and_fire_solution_ui.gd`, `tests/test_pu41_cockpit_parity_ui.gd`, `tests/test_ls01_readable_bridge_and_trade_ui.gd`, `tests/test_cockpit.gd` + `make uat-inbox` | **PASS** (`UAT-01 Godot 15/15`, `min_sz 1039x20 <= 1280x760 @ 1.45x`; `PU-50 27/27`; `PU-41 468/468`; `LS-01 65/65`; `test_cockpit` PASS; `make uat-inbox` exit `0`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

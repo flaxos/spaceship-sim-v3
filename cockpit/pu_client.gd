@@ -2245,6 +2245,17 @@ func claim_story_arc_reward(arc_id: String, choice_id: String = "") -> void:
 	)
 
 
+func submit_uat_feedback(payload: Dictionary) -> void:
+	_enqueue_action(
+		"uat_feedback",
+		"%s/api/v2/uat/feedback" % server_url,
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Sending UAT feedback..."
+	)
+
+
 func send_handoff(action: String, seat: String, target_account: String = "") -> void:
 	var act := action.strip_edges().to_lower()
 	var st := seat.strip_edges().to_lower()
@@ -3372,6 +3383,9 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 					status_message.emit("Faction story arc updated.", false)
 				fetch_story_arcs()
 				fetch_trade_data(inspected_station_id)
+			elif kind == "uat_feedback":
+				var fb_e: Dictionary = data.get("entry", {}) if data.get("entry") is Dictionary else {}
+				status_message.emit("Saved UAT feedback %s" % str(fb_e.get("id", "")), false)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):
