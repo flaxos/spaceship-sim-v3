@@ -3270,6 +3270,10 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):
 				fetch_trade_data(inspected_station_id)
+			if kind.begins_with("charter_") or kind.begins_with("contract_") or kind.begins_with("drydock_") or kind == "service_refit_drive":
+				fetch_available_ships()
+			if kind.begins_with("charter_"):
+				fetch_charter()
 			_start_poll_cycle()
 		else:
 			status_message.emit(format_action_error(kind, response_code, data), true)
