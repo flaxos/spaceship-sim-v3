@@ -90,7 +90,7 @@ func _run() -> void:
 	cic.orbital_panel.apply_scale(1.45)
 	await process_frame
 
-	_check("RETURN-AFTER-ABSENCE" in cic.orbital_panel._absence_title.text,
+	_check("WHILE YOU WERE AWAY" in cic.orbital_panel._absence_title.text,
 		"OrbitalTransferPanel renders Return-After-Absence Bridge Summary header")
 	_check(cic.orbital_panel._cand_btns.size() == 2 and not cic.orbital_panel._approve_btn.disabled,
 		"OrbitalTransferPanel populates multi-profile candidate cards & enables explicit APPROVE button")

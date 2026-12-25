@@ -1781,6 +1781,13 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | Physical devices | Dual-VKB HOTAS & physical phone/tablet touch verification over live ZeroTier (`192.168.193.11:8770`) | **NOT RUN** — Ready for Flax's remote ZeroTier session. |
 | Human play & Remote Plain-English UAT | Interactive human playtest on `http://192.168.193.11:8770/universe` reviewing Active Mission Card, Local-First Job Board, separated Spot Market, and remote-system warning on `hesper_01`'s active Saturn job | **NOT RUN / PENDING** — Ready on live `spaceship-pu-zt.service` after PR merge & restart. |
 
+### PU-41 · Native Godot Cockpit Parity (`antigravity/pu-41-godot-cockpit-parity`, `ADR-129`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-41-godot-cockpit-parity`) | Observed Result |
+| --- | --- | --- |
+| Automated PU-41 Headless Godot UI Parity Suite | `godot --headless --path cockpit --script tests/test_pu41_cockpit_parity_ui.gd` | **PASS (`384/384` checks, `0 failed`)** — Verifies Simple/Advanced toggle, zero leaked ADR jargon across labels, closed-by-default Spot Market drawer, Local-First Job Filter (`LOCAL JOBS (1)` vs `ALL SOL (2)`), Active Mission Card (`CARGO PROVIDED ($0 — DO NOT BUY)` + 1-click `LOAD 450 KG CARGO` → `PLOT COURSE TO DROPOFF`), and amber `SATURN`/`CERES` remote-system warning. |
+| Full Godot & Cross-Track Regression Sweep | Deferred until completion of Track A (`PU-41..46`), Track B (`CS-09..12`), and Track C (`CB-01..04`) per Flax's instruction | **DEFERRED TO TRACK END** |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

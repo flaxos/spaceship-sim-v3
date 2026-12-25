@@ -235,6 +235,29 @@ var _secondary_detail_box: VBoxContainer
 var _plot_ctr_route_btn: Button
 var _contract_card_panel: PanelContainer
 var _contract_card_rows: Array[Label] = []
+# PU-41 Godot Cockpit Parity: Simple/Advanced Mode, Active Mission Card, Local-First Jobs & Spot Drawer
+var _ui_mode: String = "simple"
+var _ui_simple_btn: Button
+var _ui_advanced_btn: Button
+var _advanced_nodes: Array[Control] = []
+var _contract_scope: String = "local"
+var _ctr_scope_local_btn: Button
+var _ctr_scope_all_btn: Button
+var _ctr_scope_note_lbl: Label
+var _mission_card_panel: PanelContainer
+var _mission_card_sb: StyleBoxFlat
+var _mission_badge_lbl: Label
+var _mission_cost_lbl: Label
+var _mission_title_lbl: Label
+var _mission_warn_lbl: Label
+var _mission_steps_box: VBoxContainer
+var _mission_step_lbls: Array[Label] = []
+var _mission_primary_btn: Button
+var _mission_cancel_btn: Button
+var _mission_action: String = "browse_jobs"
+var _mission_contract_id: String = ""
+var _spot_toggle_btn: Button
+var _spot_trade_box: VBoxContainer
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -1107,7 +1130,7 @@ func _ready() -> void:
 	ab_v.add_theme_constant_override("separation", 2)
 	ab_row.add_child(ab_v)
 	_absence_title = Label.new()
-	_absence_title.text = "RETURN-AFTER-ABSENCE BRIDGE SUMMARY · PERSISTENT SECTOR"
+	_absence_title.text = "WHILE YOU WERE AWAY · PERSISTENT SECTOR"
 	_absence_title.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_absence_title.add_theme_color_override("font_color", Color("62f5a8"))
 	ab_v.add_child(_absence_title)
@@ -1162,6 +1185,24 @@ func _ready() -> void:
 	_menu_btn.add_theme_color_override("font_color", Color("ffb84d"))
 	_menu_btn.pressed.connect(func() -> void: return_to_menu_requested.emit())
 	top_actions.add_child(_menu_btn)
+
+	_ui_simple_btn = Button.new()
+	_ui_simple_btn.name = "PuUiModeSimpleBtn"
+	_ui_simple_btn.text = "SIMPLE"
+	_ui_simple_btn.toggle_mode = true
+	_ui_simple_btn.button_pressed = true
+	_ui_simple_btn.focus_mode = Control.FOCUS_ALL
+	_ui_simple_btn.pressed.connect(func() -> void: set_ui_mode("simple"))
+	top_actions.add_child(_ui_simple_btn)
+
+	_ui_advanced_btn = Button.new()
+	_ui_advanced_btn.name = "PuUiModeAdvancedBtn"
+	_ui_advanced_btn.text = "ADVANCED"
+	_ui_advanced_btn.toggle_mode = true
+	_ui_advanced_btn.button_pressed = false
+	_ui_advanced_btn.focus_mode = Control.FOCUS_ALL
+	_ui_advanced_btn.pressed.connect(func() -> void: set_ui_mode("advanced"))
+	top_actions.add_child(_ui_advanced_btn)
 
 	# 1.5 LS-01 Pilot Situation, Next Action, Burn/Berth/Deadline Cues & Full-Panel Mode Switcher
 	_pilot_summary_bar = PanelContainer.new()
@@ -1251,6 +1292,95 @@ func _ready() -> void:
 	_cue_deadline_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
 	_cue_deadline_lbl.add_theme_color_override("font_color", Color("62f5a8"))
 	cues_row.add_child(_cue_deadline_lbl)
+
+	# 1.6 PU-41 Pinned Active Mission Card (always visible, plain English)
+	_mission_card_panel = PanelContainer.new()
+	_mission_card_panel.name = "PuActiveMissionCard"
+	_mission_card_sb = StyleBoxFlat.new()
+	_mission_card_sb.bg_color = Color(0.03, 0.09, 0.15, 0.96)
+	_mission_card_sb.border_color = Color(0.45, 0.85, 0.88, 0.72)
+	_mission_card_sb.set_border_width_all(1)
+	_mission_card_sb.border_width_left = 4
+	_mission_card_sb.set_content_margin_all(8)
+	_mission_card_panel.add_theme_stylebox_override("panel", _mission_card_sb)
+	root_v.add_child(_mission_card_panel)
+
+	var mc_v := VBoxContainer.new()
+	mc_v.add_theme_constant_override("separation", 4)
+	_mission_card_panel.add_child(mc_v)
+
+	var mc_head := HFlowContainer.new()
+	mc_head.add_theme_constant_override("h_separation", 10)
+	mc_head.add_theme_constant_override("v_separation", 4)
+	mc_v.add_child(mc_head)
+
+	_mission_badge_lbl = Label.new()
+	_mission_badge_lbl.name = "PuMissionBadge"
+	_mission_badge_lbl.text = "NO ACTIVE MISSION"
+	_mission_badge_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_mission_badge_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	mc_head.add_child(_mission_badge_lbl)
+
+	_mission_cost_lbl = Label.new()
+	_mission_cost_lbl.name = "PuMissionCostLbl"
+	_mission_cost_lbl.text = "CARGO PROVIDED ($0 — DO NOT BUY)"
+	_mission_cost_lbl.visible = false
+	_mission_cost_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_mission_cost_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	mc_head.add_child(_mission_cost_lbl)
+
+	_mission_title_lbl = Label.new()
+	_mission_title_lbl.name = "PuMissionTitle"
+	_mission_title_lbl.text = "Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy/sell with your own credits."
+	_mission_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mission_title_lbl.add_theme_color_override("font_color", Color("eef4ff"))
+	mc_v.add_child(_mission_title_lbl)
+
+	_mission_warn_lbl = Label.new()
+	_mission_warn_lbl.name = "PuMissionRemoteWarn"
+	_mission_warn_lbl.visible = false
+	_mission_warn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mission_warn_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	_mission_warn_lbl.add_theme_color_override("font_color", Color("ffb84d"))
+	mc_v.add_child(_mission_warn_lbl)
+
+	_mission_steps_box = VBoxContainer.new()
+	_mission_steps_box.name = "PuMissionSteps"
+	_mission_steps_box.visible = false
+	_mission_steps_box.add_theme_constant_override("separation", 2)
+	mc_v.add_child(_mission_steps_box)
+	_mission_step_lbls.clear()
+	for si in range(4):
+		var sl := Label.new()
+		sl.name = "PuMissionStep%d" % (si + 1)
+		sl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sl.add_theme_font_override("font", ExpanseTheme.mono_font())
+		sl.add_theme_color_override("font_color", Color("9ab6d1"))
+		_mission_steps_box.add_child(sl)
+		_mission_step_lbls.push_back(sl)
+
+	var mc_btns := HFlowContainer.new()
+	mc_btns.add_theme_constant_override("h_separation", 8)
+	mc_btns.add_theme_constant_override("v_separation", 4)
+	mc_v.add_child(mc_btns)
+
+	_mission_primary_btn = Button.new()
+	_mission_primary_btn.name = "PuMissionPrimaryBtn"
+	_mission_primary_btn.text = "BROWSE LOCAL JOBS"
+	_mission_primary_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_mission_primary_btn.pressed.connect(_on_mission_primary_pressed)
+	mc_btns.add_child(_mission_primary_btn)
+
+	_mission_cancel_btn = Button.new()
+	_mission_cancel_btn.name = "PuMissionCancelBtn"
+	_mission_cancel_btn.text = "CANCEL JOB"
+	_mission_cancel_btn.visible = false
+	_mission_cancel_btn.add_theme_color_override("font_color", Color("ff6e5a"))
+	_mission_cancel_btn.pressed.connect(func() -> void:
+		if not _mission_contract_id.is_empty():
+			contract_cancel_requested.emit(_mission_contract_id)
+	)
+	mc_btns.add_child(_mission_cancel_btn)
 
 	# 1A. Visible 401 Auth Recovery / Stale-Server Warning Bar (hidden unless needed)
 	_auth_bar = PanelContainer.new()
@@ -1826,7 +1956,7 @@ func _ready() -> void:
 
 	_career_lbl = Label.new()
 	_career_lbl.name = "CareerLogbookLabel"
-	_career_lbl.text = "CAREER LOGBOOK · Rank: CADET COURIER · Fleet Charter: Idle"
+	_career_lbl.text = "CAREER & FLEET CHARTERS · Rank: CADET COURIER · Charter: Idle"
 	_career_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_career_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_career_lbl)
@@ -1913,7 +2043,7 @@ func _ready() -> void:
 
 	_sector_crisis_trigger_btn = Button.new()
 	_sector_crisis_trigger_btn.name = "TriggerCrisisBtn"
-	_sector_crisis_trigger_btn.text = "LAUNCH CRISIS"
+	_sector_crisis_trigger_btn.text = "LAUNCH EVENT"
 	_sector_crisis_trigger_btn.add_theme_color_override("font_color", Color("ffd166"))
 	_sector_crisis_trigger_btn.pressed.connect(func() -> void:
 		crisis_trigger_requested.emit("")
@@ -1922,22 +2052,49 @@ func _ready() -> void:
 
 	_sol_arbitrage_lbl = Label.new()
 	_sol_arbitrage_lbl.name = "SolArbitrageLabel"
-	_sol_arbitrage_lbl.text = "SOL ARBITRAGE · Syncing public station market board..."
+	_sol_arbitrage_lbl.text = "PROFITABLE TRADE ROUTES · Syncing station prices..."
 	_sol_arbitrage_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_sol_arbitrage_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_sol_arbitrage_lbl)
 
 	_cargo_lbl = Label.new()
-	_cargo_lbl.text = "CARGO HOLD & CONTRACTS · Wallet: -- Cr · Hold: 0 / 2000 kg"
+	_cargo_lbl.text = "FREIGHT JOBS — CARGO PROVIDED ($0 COST) · Wallet: -- Cr · Hold: 0 / 2000 kg"
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
 	_market_group.add_child(_cargo_lbl)
 
 	_logistics_lbl = Label.new()
-	_logistics_lbl.text = "SOL LOGISTICS: syncing regional traffic..."
+	_logistics_lbl.text = "SOL TRAFFIC: syncing..."
 	_logistics_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_logistics_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
 	_secondary_detail_box.add_child(_logistics_lbl)
+
+	var scope_row := HFlowContainer.new()
+	scope_row.name = "PuContractScopeBar"
+	scope_row.add_theme_constant_override("h_separation", 6)
+	scope_row.add_theme_constant_override("v_separation", 4)
+	_market_group.add_child(scope_row)
+
+	_ctr_scope_local_btn = Button.new()
+	_ctr_scope_local_btn.name = "PuContractScopeLocalBtn"
+	_ctr_scope_local_btn.text = "LOCAL JOBS"
+	_ctr_scope_local_btn.toggle_mode = true
+	_ctr_scope_local_btn.button_pressed = true
+	_ctr_scope_local_btn.pressed.connect(func() -> void: set_contract_scope("local"))
+	scope_row.add_child(_ctr_scope_local_btn)
+
+	_ctr_scope_all_btn = Button.new()
+	_ctr_scope_all_btn.name = "PuContractScopeAllBtn"
+	_ctr_scope_all_btn.text = "ALL SOL"
+	_ctr_scope_all_btn.toggle_mode = true
+	_ctr_scope_all_btn.button_pressed = false
+	_ctr_scope_all_btn.pressed.connect(func() -> void: set_contract_scope("all"))
+	scope_row.add_child(_ctr_scope_all_btn)
+
+	_ctr_scope_note_lbl = Label.new()
+	_ctr_scope_note_lbl.text = "Showing local jobs"
+	_ctr_scope_note_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	scope_row.add_child(_ctr_scope_note_lbl)
 
 	_contract_opt = OptionButton.new()
 	_contract_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2102,10 +2259,36 @@ func _ready() -> void:
 	)
 	bty_row.add_child(_cancel_bounty_btn)
 
+	_spot_toggle_btn = Button.new()
+	_spot_toggle_btn.name = "PuSpotTradeToggleBtn"
+	_spot_toggle_btn.text = "SPOT MARKET — Buy & Sell With Your Credits [+]"
+	_spot_toggle_btn.toggle_mode = true
+	_spot_toggle_btn.button_pressed = false
+	_spot_toggle_btn.add_theme_color_override("font_color", Color("ffb84d"))
+	_market_group.add_child(_spot_toggle_btn)
+
+	_spot_trade_box = VBoxContainer.new()
+	_spot_trade_box.name = "PuSpotTradeBox"
+	_spot_trade_box.visible = false
+	_spot_trade_box.add_theme_constant_override("separation", 4)
+	_market_group.add_child(_spot_trade_box)
+	_spot_toggle_btn.pressed.connect(func() -> void:
+		var open := not _spot_trade_box.visible
+		_spot_trade_box.visible = open
+		_spot_toggle_btn.button_pressed = open
+		_spot_toggle_btn.text = "SPOT MARKET — Buy & Sell With Your Credits [%s]" % ("-" if open else "+")
+	)
+
+	var spot_hint := Label.new()
+	spot_hint.text = "Buy and sell commodities using your own credits (separate from free freight jobs)."
+	spot_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	spot_hint.add_theme_color_override("font_color", Color("9ab6d1"))
+	_spot_trade_box.add_child(spot_hint)
+
 	var mkt_row := HFlowContainer.new()
 	mkt_row.add_theme_constant_override("h_separation", 6)
 	mkt_row.add_theme_constant_override("v_separation", 6)
-	_market_group.add_child(mkt_row)
+	_spot_trade_box.add_child(mkt_row)
 
 	_comm_opt = OptionButton.new()
 	_comm_opt.clip_text = true
@@ -2140,13 +2323,17 @@ func _ready() -> void:
 	_market_detail_lbl.text = "SPOT MARKET (MERCHANT SPECULATION — YOUR CAPITAL): Select or dock at a station for grades & price drivers."
 	_market_detail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_market_detail_lbl.add_theme_color_override("font_color", Color("8de4dd"))
-	_market_group.add_child(_market_detail_lbl)
+	_spot_trade_box.add_child(_market_detail_lbl)
 
 	# Standing orders & Helm seat authority strip
 	var so_row := HFlowContainer.new()
+	so_row.name = "PuStandingOrdersRow"
 	so_row.add_theme_constant_override("h_separation", 6)
 	so_row.add_theme_constant_override("v_separation", 6)
 	right_v.add_child(so_row)
+	_advanced_nodes.push_back(so_row)
+	_advanced_nodes.push_back(_logistics_lbl)
+	set_ui_mode("simple")
 
 	_offline_auto_btn = Button.new()
 	_offline_auto_btn.text = "AUTO-DOCK: ON"
@@ -2607,8 +2794,153 @@ func selected_commodity_id() -> String:
 	return _comm_ids[_comm_opt.selected]
 
 
+func set_ui_mode(mode: String) -> void:
+	_ui_mode = "advanced" if mode.to_lower() == "advanced" else "simple"
+	var is_adv := _ui_mode == "advanced"
+	if _ui_simple_btn != null:
+		_ui_simple_btn.button_pressed = not is_adv
+	if _ui_advanced_btn != null:
+		_ui_advanced_btn.button_pressed = is_adv
+	for ctrl in _advanced_nodes:
+		if ctrl != null and is_instance_valid(ctrl):
+			ctrl.visible = is_adv
+
+
+func get_ui_mode() -> String:
+	return _ui_mode
+
+
+func set_contract_scope(scope: String) -> void:
+	_contract_scope = "all" if scope.to_lower() == "all" else "local"
+	if _ctr_scope_local_btn != null:
+		_ctr_scope_local_btn.button_pressed = (_contract_scope == "local")
+	if _ctr_scope_all_btn != null:
+		_ctr_scope_all_btn.button_pressed = (_contract_scope == "all")
+	_contracts_sig = ""
+	_refresh_trade_controls()
+
+
+func _station_parent_body(station_id: String) -> String:
+	var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+	var st_col: Variant = cat.get("stations", {})
+	if st_col is Dictionary:
+		var st_v: Variant = (st_col as Dictionary).get(station_id, {})
+		if st_v is Dictionary:
+			return str((st_v as Dictionary).get("parent_body_id", "")).to_lower()
+	elif st_col is Array:
+		for item in (st_col as Array):
+			if item is Dictionary and str((item as Dictionary).get("station_id", "")) == station_id:
+				return str((item as Dictionary).get("parent_body_id", "")).to_lower()
+	return ""
+
+
+func _is_contract_mine(cd: Dictionary, my_ship: String) -> bool:
+	if my_ship.is_empty():
+		return false
+	var st := str(cd.get("status", "")).to_upper()
+	return str(cd.get("assigned_ship_id", "")) == my_ship and st in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]
+
+
+func _on_mission_primary_pressed() -> void:
+	if _mission_action == "load" and not _mission_contract_id.is_empty():
+		trade_action_requested.emit("load_contract", {"contract_id": _mission_contract_id})
+	elif _mission_action == "deliver" and not _mission_contract_id.is_empty():
+		trade_action_requested.emit("deliver_contract", {"contract_id": _mission_contract_id})
+	elif _mission_action in ["plot_pickup", "plot_dropoff"] and not _mission_contract_id.is_empty():
+		select_contract(_mission_contract_id)
+		_apply_selected_contract_route()
+	else:
+		set_contract_scope("local")
+		set_workspace_view_mode("MARKET")
+
+
+func _refresh_active_mission_card() -> void:
+	if _mission_card_panel == null:
+		return
+	var dock_st := str(_state.get("docked_station_id", ""))
+	var ship_body := _frame_primary_body(str(_state.get("frame_id", "BCI:ceres"))).to_lower()
+	var my_ship := str(_state.get("ship_id", ""))
+	var ctrs: Array = Array(_state.get("contracts", []))
+	var active_ctr: Dictionary = {}
+	for c_var in ctrs:
+		if c_var is Dictionary and _is_contract_mine(c_var, my_ship):
+			active_ctr = c_var
+			break
+	if active_ctr.is_empty():
+		_mission_action = "browse_jobs"
+		_mission_contract_id = ""
+		_mission_card_sb.border_color = Color(0.45, 0.85, 0.88, 0.72)
+		_mission_badge_lbl.text = "NO ACTIVE MISSION"
+		_mission_badge_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+		_mission_cost_lbl.visible = false
+		_mission_warn_lbl.visible = false
+		_mission_steps_box.visible = false
+		_mission_cancel_btn.visible = false
+		_mission_title_lbl.text = "Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy/sell with your own credits."
+		_mission_primary_btn.text = "BROWSE LOCAL JOBS"
+		_mission_primary_btn.disabled = false
+		return
+
+	var cid := str(active_ctr.get("contract_id", ""))
+	_mission_contract_id = cid
+	var card: Dictionary = active_ctr.get("card", {}) if active_ctr.get("card") is Dictionary else {}
+	var crg: Dictionary = card.get("cargo", {}) if card.get("cargo") is Dictionary else {}
+	var src_sid := str(active_ctr.get("source_station_id", ""))
+	var dst_sid := str(active_ctr.get("dest_station_id", ""))
+	var src_nm := _pretty_station(src_sid)
+	var dst_nm := _pretty_station(dst_sid)
+	var comm_nm := str(crg.get("commodity_name", _humanize_token(str(active_ctr.get("commodity_id", "cargo")))))
+	var qty_kg := float(crg.get("quantity_kg", active_ctr.get("mass_kg", active_ctr.get("quantity_kg", 0.0))))
+	var loaded_kg := float(active_ctr.get("loaded_kg", crg.get("loaded_kg", 0.0)))
+	var reward_cr := float(active_ctr.get("reward_cr", 0.0))
+	var loaded := loaded_kg >= qty_kg - 0.001
+	var at_pickup := (not dock_st.is_empty() and dock_st == src_sid)
+	var at_dropoff := (not dock_st.is_empty() and dock_st == dst_sid)
+	var next_sid := dst_sid if loaded else src_sid
+	var next_body := _station_parent_body(next_sid)
+	var is_remote := (not next_body.is_empty() and not ship_body.is_empty() and next_body != ship_body)
+
+	_mission_card_sb.border_color = Color(1.0, 0.72, 0.30, 0.90) if is_remote else Color(0.38, 0.96, 0.66, 0.85)
+	_mission_badge_lbl.text = "ACTIVE MISSION · FREIGHT CONTRACT"
+	_mission_badge_lbl.add_theme_color_override("font_color", Color("ffb84d") if is_remote else Color("62f5a8"))
+	_mission_cost_lbl.visible = true
+	_mission_title_lbl.text = "Haul %.0f kg %s: %s → %s · +%.0f Cr" % [qty_kg, comm_nm, src_nm, dst_nm, reward_cr]
+	if is_remote:
+		_mission_warn_lbl.visible = true
+		_mission_warn_lbl.text = "Different system: Next stop (%s) is in %s — you are at %s. Cancel to pick a local %s job." % [
+			_pretty_station(next_sid), next_body.to_upper(), ship_body.to_upper(), ship_body.to_upper()
+		]
+	else:
+		_mission_warn_lbl.visible = false
+	_mission_steps_box.visible = true
+	if _mission_step_lbls.size() == 4:
+		var s2_done := loaded or at_pickup
+		var s3_done := loaded
+		_mission_step_lbls[0].text = "[DONE] 1. Job accepted"
+		_mission_step_lbls[1].text = "%s 2. Dock at %s" % ["[DONE]" if s2_done else "[NEXT]", src_nm]
+		_mission_step_lbls[2].text = "%s 3. Load %.0f kg %s ($0)" % ["[DONE]" if s3_done else ("[NEXT]" if at_pickup else "[    ]"), qty_kg, comm_nm]
+		_mission_step_lbls[3].text = "%s 4. Deliver at %s (+%.0f Cr)" % ["[NEXT]" if loaded else "[    ]", dst_nm, reward_cr]
+	_mission_cancel_btn.visible = true
+	_mission_primary_btn.disabled = false
+	if not loaded and at_pickup:
+		_mission_action = "load"
+		_mission_primary_btn.text = "LOAD %.0f KG CARGO" % qty_kg
+	elif not loaded:
+		_mission_action = "plot_pickup"
+		_mission_primary_btn.text = "PLOT COURSE TO PICKUP"
+	elif at_dropoff:
+		_mission_action = "deliver"
+		_mission_primary_btn.text = "DELIVER CARGO (+%.0f Cr)" % reward_cr
+	else:
+		_mission_action = "plot_dropoff"
+		_mission_primary_btn.text = "PLOT COURSE TO DROPOFF"
+
+
 func select_contract(contract_id: String) -> void:
 	var idx := _contract_ids.find(contract_id)
+	if idx < 0 and _contract_scope == "local":
+		set_contract_scope("all")
+		idx = _contract_ids.find(contract_id)
 	if idx >= 0 and _contract_opt != null:
 		_contract_opt.select(idx)
 		_refresh_trade_controls()
@@ -2917,8 +3249,34 @@ func _refresh_trade_controls() -> void:
 	var wallet_cr := float(cargo_d.get("wallet_cr", c_sum.get("wallet_cr", _state.get("wallet_cr", 0.0))))
 
 	var ctrs: Array = Array(_state.get("contracts", []))
-	var sig_parts: Array[String] = []
+	var ship_body := _frame_primary_body(str(_state.get("frame_id", "BCI:ceres"))).to_lower()
+	var my_ship := str(_state.get("ship_id", ""))
+	var local_ctrs: Array = []
 	for c_var in ctrs:
+		if c_var is Dictionary:
+			var cd_l: Dictionary = c_var
+			var src_b := _station_parent_body(str(cd_l.get("source_station_id", "")))
+			var dst_b := _station_parent_body(str(cd_l.get("dest_station_id", "")))
+			if _is_contract_mine(cd_l, my_ship) or (src_b.is_empty() and dst_b.is_empty()) or src_b == ship_body or dst_b == ship_body:
+				local_ctrs.push_back(cd_l)
+	var use_all := (_contract_scope == "all") or local_ctrs.is_empty()
+	var vis_ctrs: Array = ctrs if use_all else local_ctrs
+	if _ctr_scope_local_btn != null:
+		_ctr_scope_local_btn.text = "LOCAL JOBS (%d)" % local_ctrs.size()
+		_ctr_scope_local_btn.button_pressed = (_contract_scope == "local")
+	if _ctr_scope_all_btn != null:
+		_ctr_scope_all_btn.text = "ALL SOL (%d)" % ctrs.size()
+		_ctr_scope_all_btn.button_pressed = (_contract_scope == "all")
+	if _ctr_scope_note_lbl != null:
+		if _contract_scope == "local" and local_ctrs.is_empty() and not ctrs.is_empty():
+			_ctr_scope_note_lbl.text = "No %s jobs — showing all Sol" % _humanize_token(ship_body)
+		elif _contract_scope == "local":
+			_ctr_scope_note_lbl.text = "Showing %s jobs" % _humanize_token(ship_body)
+		else:
+			_ctr_scope_note_lbl.text = "Showing all Sol jobs"
+
+	var sig_parts: Array[String] = [_contract_scope, ship_body, dock_st]
+	for c_var in vis_ctrs:
 		if c_var is Dictionary:
 			var cd: Dictionary = c_var
 			sig_parts.push_back("%s:%s:%s:%s:%s:%s:%s" % [
@@ -2932,7 +3290,7 @@ func _refresh_trade_controls() -> void:
 		var prev_cid := selected_contract_id()
 		_contract_opt.clear()
 		_contract_ids.clear()
-		for c_var in ctrs:
+		for c_var in vis_ctrs:
 			if c_var is Dictionary:
 				var cd: Dictionary = c_var
 				var cid := str(cd.get("contract_id", ""))
@@ -2963,6 +3321,7 @@ func _refresh_trade_controls() -> void:
 			_contract_opt.select(keep_i)
 		elif not _contract_ids.is_empty():
 			_contract_opt.select(0)
+	_refresh_active_mission_card()
 
 	# Sync LS-02 Standing Contracts dropdown & enroll button
 	var std_list: Array = Array(_state.get("standing_contracts", []))
@@ -3225,7 +3584,7 @@ func _refresh_trade_controls() -> void:
 			var rts: Array = Array(smd.get("arbitrage_routes", []))
 			if rts.size() > 0 and rts[0] is Dictionary:
 				var r0: Dictionary = rts[0]
-				_sol_arbitrage_lbl.text = "SOL ARBITRAGE (%d routes) · Top: %s %s->%s (+%.0f Cr/100kg)" % [
+				_sol_arbitrage_lbl.text = "PROFITABLE TRADE ROUTES (%d) · Top: %s %s->%s (+%.0f Cr/100kg)" % [
 					rts.size(),
 					str(r0.get("commodity_name", r0.get("commodity_id", ""))),
 					str(r0.get("source_station_id", "")),
@@ -3233,9 +3592,9 @@ func _refresh_trade_controls() -> void:
 					float(r0.get("est_100kg_profit_cr", 0.0)),
 				]
 			else:
-				_sol_arbitrage_lbl.text = "SOL ARBITRAGE · %d stations scanned" % int(smd.get("stations_scanned", 0))
+				_sol_arbitrage_lbl.text = "PROFITABLE TRADE ROUTES · %d stations scanned" % int(smd.get("stations_scanned", 0))
 		else:
-			_sol_arbitrage_lbl.text = "SOL ARBITRAGE · Syncing public station market board..."
+			_sol_arbitrage_lbl.text = "PROFITABLE TRADE ROUTES · Syncing station prices..."
 
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
@@ -3257,7 +3616,6 @@ func _refresh_trade_controls() -> void:
 			sel_ctr = c_var
 			break
 	var ctr_st := str(sel_ctr.get("status", ""))
-	var my_ship := str(_state.get("ship_id", ""))
 	var assigned_ship := str(sel_ctr.get("assigned_ship_id", "") if sel_ctr.get("assigned_ship_id") != null else "")
 	var is_mine := assigned_ship == my_ship and ctr_st in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]
 	var target_kg := float(sel_ctr.get("mass_kg", sel_ctr.get("quantity_kg", 0.0)))
@@ -3671,7 +4029,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 	var plan_status := str(abs_sum.get("plan_status", ap_dict.get("status", "IDLE"))).to_upper()
 	var plan_phase := str(abs_sum.get("plan_phase", ap_prog.get("phase", "IDLE"))).to_upper()
 	if not abs_sum.is_empty():
-		_absence_title.text = "RETURN-AFTER-ABSENCE · %s · %s" % [_humanize_token(plan_status).to_upper(), _humanize_token(plan_phase).to_upper()]
+		_absence_title.text = "WHILE YOU WERE AWAY · %s · %s" % [_humanize_token(plan_status).to_upper(), _humanize_token(plan_phase).to_upper()]
 		var eta_txt := ""
 		if abs_sum.get("eta_s") != null:
 			eta_txt = _fmt_eta_with_rate(float(abs_sum.get("eta_s", 0.0)), eff_rate, is_paused, plan_status)
