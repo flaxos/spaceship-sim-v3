@@ -906,8 +906,8 @@
   <div class="creator-shell">
     <header class="creator-header">
       <div class="creator-title-group">
-        <h1 class="creator-title">SPACESHIP SIM V3 · CREATION SUITE &amp; SHIPYARD STUDIO</h1>
-        <div id="overlayMeta" class="creator-sub">Overlay Registry: connecting...</div>
+        <h1 class="creator-title">CREATION STUDIO · SHIPS, MISSIONS &amp; WORLDS</h1>
+        <div id="overlayMeta" class="creator-sub">Connecting to studio workspace…</div>
       </div>
       <div class="creator-auth-bar">
         <span id="writeAccessBadge" class="pill muted">CHECKING</span>
@@ -919,19 +919,19 @@
     </header>
 
     <nav class="suite-tabs" aria-label="Creation Suite Modules">
-      <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPYARD <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSION EDITOR <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGN <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · LIVE DIRECTOR <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · ATTRIBUTE TUNER <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs06" class="suite-tab" data-suite="cs06">06 · STAR SYSTEM <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs07" class="suite-tab" data-suite="cs07">07 · KITBASH &amp; FX <span class="badge">LIVE</span></button>
-      <button type="button" id="suiteTabCs08" class="suite-tab" data-suite="cs08">08 · PROVING &amp; PACKS <span class="badge">LIVE</span></button>
+      <button type="button" class="suite-tab active" data-suite="cs01">01 · SHIPS &amp; HULLS</button>
+      <button type="button" id="suiteTabCs02" class="suite-tab" data-suite="cs02">02 · MISSIONS</button>
+      <button type="button" id="suiteTabCs03" class="suite-tab" data-suite="cs03">03 · STORY &amp; CAMPAIGNS</button>
+      <button type="button" id="suiteTabCs04" class="suite-tab" data-suite="cs04">04 · GAME MASTER</button>
+      <button type="button" id="suiteTabCs05" class="suite-tab" data-suite="cs05">05 · GAME BALANCE</button>
+      <button type="button" id="suiteTabCs06" class="suite-tab" data-suite="cs06">06 · STAR SYSTEMS</button>
+      <button type="button" id="suiteTabCs07" class="suite-tab" data-suite="cs07">07 · 3D &amp; EFFECTS</button>
+      <button type="button" id="suiteTabCs08" class="suite-tab" data-suite="cs08">08 · PLAYTEST &amp; PACKS</button>
     </nav>
 
     <section id="roadmapPreviewPanel" class="panel accent-amber hidden">
       <div class="panel-head">
-        <h2 id="roadmapPreviewTitle" class="panel-title">CREATION SUITE ROADMAP MODULE</h2>
+        <h2 id="roadmapPreviewTitle" class="panel-title">CREATION STUDIO WORKSPACE</h2>
         <button id="roadmapBackBtn" type="button" class="btn teal">RETURN TO SHIPYARD (CS-01)</button>
       </div>
       <p id="roadmapPreviewDesc" style="margin:0;font-size:13px;color:var(--ink);line-height:1.5;"></p>
@@ -1340,11 +1340,11 @@
       <!-- RIGHT COLUMN: LIVE CERTIFICATION TELEMETRY, SPAWN/PLAYTEST & OVERLAY CATALOGUE -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">LIVE ENGINEERING &amp; COMBAT CERTIFICATION</h2>
+          <h2 class="panel-title">SHIP VALIDATION &amp; STATS CHECK</h2>
           <span id="activeCategoryPill" class="pill amber">HULLS</span>
         </div>
 
-        <div id="certBanner" class="cert-banner">CERTIFIED · CONSERVATION LAWS SATISFIED</div>
+        <div id="certBanner" class="cert-banner">READY · ALL SHIP CHECKS PASSED</div>
         <ul id="certWarnings" class="warn-list hidden"></ul>
 
         <div class="metrics-grid">
@@ -1390,14 +1390,14 @@
           </div>
         </div>
 
-        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="section-divider">SAVE &amp; EXPORT</div>
         <div class="btn-row">
-          <button id="saveHullBtn" type="button" class="btn teal">SAVE HULL TO OVERLAY</button>
+          <button id="saveHullBtn" type="button" class="btn teal">SAVE HULL</button>
           <button id="deleteHullBtn" type="button" class="btn danger">DELETE HULL</button>
           <button id="exportJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
         </div>
 
-        <div class="section-divider">1-CLICK PLAYTEST &amp; PERSISTENT UNIVERSE SPAWN</div>
+        <div class="section-divider">1-CLICK PLAYTEST &amp; UNIVERSE SPAWN</div>
         <div class="form-grid">
           <div class="field">
             <label for="playtestScenarioSelect">Standalone Arena</label>
@@ -1437,7 +1437,7 @@
 
         <div id="actionStatusToast" class="status-toast">Ready — stock manifests remain read-only; custom assets save to user overlay.</div>
 
-        <div class="section-divider">USER OVERLAY INVENTORY (`SSV3_CONTENT_DIR`)</div>
+        <div class="section-divider">SAVED CUSTOM SHIPS</div>
         <div id="customInventoryList" class="inventory-list"></div>
       </aside>
     </main>
@@ -1820,11 +1820,11 @@
       <!-- RIGHT COLUMN: 10-TICK SIMULATION AUDIT, WIRE BUDGET & 1-CLICK PLAYTEST -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">LIVE 10-TICK SIMULATION &amp; LINTER AUDIT</h2>
+          <h2 class="panel-title">MISSION DRY-RUN CHECK</h2>
           <span class="pill amber">CS-02</span>
         </div>
 
-        <div id="msnCertBanner" class="cert-banner">CERTIFIED · 10-TICK DRY-RUN &amp; STRICT LINTER OK</div>
+        <div id="msnCertBanner" class="cert-banner">READY · MISSION CHECKS PASSED</div>
         <ul id="msnCertWarnings" class="warn-list hidden"></ul>
 
         <div class="metrics-grid">
@@ -1857,14 +1857,14 @@
         <div class="section-divider">PLAYER MISSION BRIEFING CARD PREVIEW</div>
         <div id="msnBriefPreview" class="msn-brief-card">Loading mission preview...</div>
 
-        <div class="section-divider">OVERLAY PERSISTENCE &amp; EXPORT</div>
+        <div class="section-divider">SAVE &amp; EXPORT</div>
         <div class="btn-row">
-          <button id="saveMissionBtn" type="button" class="btn teal">SAVE MISSION TO OVERLAY</button>
+          <button id="saveMissionBtn" type="button" class="btn teal">SAVE MISSION</button>
           <button id="deleteMissionBtn" type="button" class="btn danger">DELETE MISSION</button>
           <button id="exportMissionJsonBtn" type="button" class="btn amber">VIEW / EXPORT JSON</button>
         </div>
 
-        <div class="section-divider">1-CLICK PLAYTEST IN GODOT 3D</div>
+        <div class="section-divider">1-CLICK PLAYTEST IN 3D COCKPIT</div>
         <div class="form-grid">
           <div class="field">
             <label for="msnPlaytestHullSelect">Optional Hull Override</label>
@@ -1878,7 +1878,7 @@
 
         <div id="msnStatusToast" class="status-toast">Ready — drag entities on the 2D arena canvas or clone any of the 50 stock missions.</div>
 
-        <div class="section-divider">CUSTOM MISSIONS OVERLAY (`SSV3_CONTENT_DIR/scenarios`)</div>
+        <div class="section-divider">SAVED CUSTOM MISSIONS</div>
         <div id="customMissionInventoryList" class="inventory-list"></div>
       </aside>
     </main>
@@ -2201,14 +2201,14 @@
         </div>
       </section>
 
-      <!-- RIGHT COLUMN: LIVE DAG LINTER AUDIT, SCENARIO STORY ATTACH & CAMPAIGN OVERLAY SAVE -->
+      <!-- RIGHT COLUMN: STORY FLOW CHECK, SCENARIO STORY ATTACH & CAMPAIGN SAVE -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">STORY &amp; CAMPAIGN DAG LINTER AUDIT</h2>
+          <h2 class="panel-title">STORY FLOW CHECK</h2>
           <span class="pill amber">CS-03</span>
         </div>
 
-        <div id="storyCertBanner" class="cert-banner">CERTIFIED · HAIL &amp; CAMPAIGN DAG LINTER OK</div>
+        <div id="storyCertBanner" class="cert-banner">READY · STORY FLOW VALID</div>
         <ul id="storyCertWarnings" class="warn-list hidden"></ul>
 
         <div class="metrics-grid">
@@ -2272,7 +2272,7 @@
       <!-- LEFT COLUMN: FOW-FREE 2D GOD-VIEW TACTICAL / SOL MAP & 4 GM SWITCHBOARDS -->
       <section class="panel accent-teal">
         <div class="panel-head">
-          <h2 class="panel-title">BOSS-MODE LIVE DIRECTOR · OMNISCIENT GOD-VIEW &amp; GM CONTROLS</h2>
+          <h2 class="panel-title">GAME MASTER · LIVE UNIVERSE CONTROLS</h2>
           <span id="dirModePill" class="pill amber">CONNECTING</span>
         </div>
 
@@ -2421,7 +2421,7 @@
             <button id="dirSendHailBtn" type="button" class="btn teal">TRANSMIT LIVE RADIO HAIL</button>
           </div>
 
-          <div class="section-divider" style="margin-top:14px;">PRIORITY FREIGHT / EMERGENCY CONTRACT INJECTOR (CONSERVED TREASURY ESCROW)</div>
+          <div class="section-divider" style="margin-top:14px;">URGENT FREIGHT / EMERGENCY JOB SPAWNER</div>
           <div class="form-grid">
             <div class="field">
               <label for="dirCtrTitle">Contract Title</label>
@@ -2483,7 +2483,7 @@
             <button type="button" id="dirClearFaultsBtn" class="btn teal" data-ship-fault="clear_all_faults">CLEAR / RESTORE ALL SHIP FAULTS</button>
           </div>
 
-          <div class="section-divider" style="margin-top:14px;">STATION SUPPLY SHORTAGE &amp; RESUPPLY DRILL (CONSERVED BASELINE)</div>
+          <div class="section-divider" style="margin-top:14px;">STATION SUPPLY SHORTAGE EVENT</div>
           <div class="form-grid">
             <div class="field">
               <label for="dirFaultStation">Target Station</label>
@@ -2555,7 +2555,7 @@
       <!-- RIGHT COLUMN: OMNISCIENT FLEET INSPECTOR & AUDIT JOURNAL -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">OMNISCIENT VITALS &amp; DIRECTOR AUDIT JOURNAL</h2>
+          <h2 class="panel-title">LIVE SHIP READOUTS &amp; ADMIN LOG</h2>
           <span class="pill amber">CS-04 · ADMIN</span>
         </div>
 
@@ -2865,7 +2865,7 @@
       <!-- RIGHT COLUMN: STOCK-VS-MODIFIED DIFF TABLE & CONSERVATION INSPECTOR -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">STOCK-VS-MODIFIED DIFF &amp; CONSERVATION</h2>
+          <h2 class="panel-title">MODIFIED CHANGES VS STOCK</h2>
           <span class="pill amber">CS-05 · LIVE</span>
         </div>
 
@@ -3248,7 +3248,7 @@
       <!-- RIGHT COLUMN: ASTRODYNAMICS CERTIFICATION & OVERLAY PERSISTENCE -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">ASTRODYNAMICS &amp; REFUEL CERTIFICATION</h2>
+          <h2 class="panel-title">ORBIT STABILITY &amp; REFUEL CHECK</h2>
           <span class="pill amber">CS-06 · LIVE</span>
         </div>
 
@@ -3299,7 +3299,7 @@
       <!-- LEFT COLUMN: 1:1 MULTI-VIEW SOCKET & PLUME SCHEMATIC + 4 AUTHORING SUB-TABS -->
       <section class="panel accent-teal">
         <div class="panel-head">
-          <h2 class="panel-title">CS-07 · 3D KITBASH, HARDPOINT SOCKET GIZMOS, MFD LINK &amp; AUDIO/VFX</h2>
+          <h2 class="panel-title">3D HARDPOINTS, LAYOUTS &amp; EFFECTS</h2>
           <span class="pill teal">ADR-102 · 1:1 METER SCALE</span>
         </div>
 
@@ -3741,7 +3741,7 @@
       <!-- RIGHT COLUMN: 1:1 CLEARANCE & FX CERTIFICATION + OVERLAY PERSISTENCE -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">1:1 CLEARANCE &amp; FX CERTIFICATION</h2>
+          <h2 class="panel-title">SHIP CLEARANCE &amp; EFFECTS CHECK</h2>
           <span class="pill amber">CS-07 · LIVE</span>
         </div>
 
@@ -3792,7 +3792,7 @@
       <!-- LEFT COLUMN: 4 WORKSPACES -->
       <section class="panel accent-teal">
         <div class="panel-head">
-          <h2 class="panel-title">CS-08 · PROVING GROUNDS, REPLAY DIRECTOR &amp; `.SSV3PACK` MOD MANAGER</h2>
+          <h2 class="panel-title">PLAYTEST BENCHMARK &amp; MOD PACK MANAGER</h2>
           <span class="pill teal">ADR-103 · ALL 8 MODULES LIVE</span>
         </div>
 
@@ -4155,7 +4155,7 @@
       <!-- RIGHT COLUMN: PROVING GROUNDS SUMMARY & MULTIPLAYER PACK PARITY -->
       <aside class="panel accent-amber">
         <div class="panel-head">
-          <h2 class="panel-title">PROVING TELEMETRY &amp; PACK PARITY</h2>
+          <h2 class="panel-title">PLAYTEST RESULTS &amp; PACK CHECK</h2>
           <span class="pill amber">CS-08 · LIVE</span>
         </div>
 

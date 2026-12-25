@@ -1818,6 +1818,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Static Syntax Checks | `python3 -m py_compile tests/test_pu20_uat_tether_refit_clock_multiship.py tests/test_pu12_acceptance.py` | **PASS** (full Track A+B+C regression & soak benchmark deferred until Track B & C completion per Flax). |
 
+### CS-09 · Creation Studio Plain-English UX Copy Pass (`antigravity/cs-09-plain-english-ux-pass`, `ADR-135`)
+
+| Verification layer | Command / Scenario (`antigravity/cs-09-plain-english-ux-pass`) | Observed Result |
+| --- | --- | --- |
+| Fast Unit & Godot Syntax Check | `python3 -m unittest tests/test_cs09_plain_english_creator.py -v && godot --headless --path cockpit --check-only --script res://menu/creation_suite_workspace.gd` | **PASS** (deferred CDP E2E regression queued for end of Track A + B + C per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

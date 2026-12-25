@@ -23,14 +23,14 @@ const KitbashTabScript = preload("res://menu/creator/kitbash_tab.gd")
 const ProvingPacksTabScript = preload("res://menu/creator/proving_packs_tab.gd")
 
 const SUITE_TABS := [
-	["cs01", "01 · SHIPYARD"],
+	["cs01", "01 · SHIPS & HULLS"],
 	["cs02", "02 · MISSIONS & FREIGHT"],
 	["cs03", "03 · STORY & CAMPAIGNS"],
-	["cs04", "04 · LIVE DIRECTOR"],
-	["cs05", "05 · DATA & ECONOMY"],
+	["cs04", "04 · GAME MASTER"],
+	["cs05", "05 · GAME BALANCE"],
 	["cs06", "06 · STAR SYSTEMS"],
-	["cs07", "07 · 3D KITBASH & FX"],
-	["cs08", "08 · PROVING & PACKS"],
+	["cs07", "07 · 3D & EFFECTS"],
+	["cs08", "08 · PLAYTEST & PACKS"],
 ]
 
 var api: Node
@@ -114,7 +114,7 @@ func _build_ui() -> void:
 	hdr_v.add_child(top_row)
 
 	var ttl := Label.new()
-	ttl.text = "CREATION SUITE · NATIVE GODOT WORKSPACE (LS-04)"
+	ttl.text = "CREATION STUDIO · SHIPS, MISSIONS & WORLDS"
 	ttl.add_theme_font_override("font", ExpanseTheme.display_bold())
 	ttl.add_theme_font_size_override("font_size", 15)
 	ttl.add_theme_color_override("font_color", Color("7ce8ff"))
@@ -142,7 +142,7 @@ func _build_ui() -> void:
 	top_row.add_child(UI.mk_btn("BACK TO MENU", func() -> void: back_requested.emit(), "ff8070"))
 
 	_status_lbl = Label.new()
-	_status_lbl.text = "Disconnected — click CONNECT / REFRESH to connect to Python Creator API"
+	_status_lbl.text = "Disconnected — click CONNECT / REFRESH to load your custom ships & missions"
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_lbl.add_theme_font_size_override("font_size", 11)
 	_status_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
