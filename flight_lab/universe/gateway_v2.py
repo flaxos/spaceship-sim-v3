@@ -801,6 +801,7 @@ class PersistentApiGateway:
             "pu_sol_arbitrage": True,
             "pu_mining_charters": True,
             "pu_story_arcs": True,
+            "pu_career_opener": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2507,6 +2508,54 @@ class PersistentApiGateway:
             else:
                 fn = getattr(self.runtime, "_story_arcs_claim_fn", None)
                 res = fn(arc_id, account_id=principal.account_id, ship_id=q_sid, choice_id=(str(data.get("choice_id") or "").strip() or None)) if fn else {"ok": False, "error": "story_arcs_unavailable", "http_status": 404}
+            await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+            return
+
+        if parts == ["api", "v2", "career-opener"]:
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_co = getattr(self.runtime, "_career_opener_get_fn", None)
+            if fn_co is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "career_opener_unavailable"})
+                return
+            q_sid = str((query.get("ship_id") or [""])[0]).strip()
+            if not q_sid:
+                vis = [s for s in self.auth.visible_ship_ids(principal.account_id) if not str(s).startswith("npc_")]
+                q_sid = vis[0] if vis else "hesper_01"
+            elif not self.auth.can_view_ship(principal.account_id, q_sid):
+                await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                return
+            res = fn_co(q_sid, account_id=principal.account_id)
+            await self._send_json(writer, 200 if res.get("ok") else 400, res)
+            return
+
+        if parts == ["api", "v2", "career-opener", "action"]:
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                return
+            act_co = str(data.get("action") or "").strip().lower()
+            q_sid = str(data.get("ship_id") or "").strip()
+            if not q_sid:
+                vis = [s for s in self.auth.visible_ship_ids(principal.account_id) if not str(s).startswith("npc_")]
+                q_sid = vis[0] if vis else ""
+            if not q_sid or not self.auth.can_view_ship(principal.account_id, q_sid):
+                if q_sid:
+                    await self._send_json(writer, 404, {"error": "not_visible"}, "Not Found")
+                    return
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "ship_access_required"})
+                return
+            if act_co == "claim_bonus" and not self.auth.can_command_ship(principal.account_id, q_sid):
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                return
+            fn_ca = getattr(self.runtime, "_career_opener_action_fn", None)
+            if fn_ca is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "career_opener_unavailable"})
+                return
+            res = fn_ca(act_co, account_id=principal.account_id, ship_id=q_sid)
             await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
             return
 

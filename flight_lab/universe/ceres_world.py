@@ -44,6 +44,7 @@ from .charter import FleetCharterDirector, build_career_logbook
 from .crises import CRISES_CONFIG_KEY, SectorCrisisDirector
 from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
+from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -387,6 +388,10 @@ class CeresPersistentWorld:
         )
         self.story_arcs.world = self
         self.story_arcs.on_mutated = self._on_story_arcs_mutated
+        self.career_opener = CareerOpenerTracker(
+            self,
+            on_mutated=self._on_career_opener_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -459,6 +464,8 @@ class CeresPersistentWorld:
         self.runtime._story_arcs_start_fn = self.start_story_arc
         self.runtime._story_arcs_choose_fn = self.choose_story_arc_option
         self.runtime._story_arcs_claim_fn = self.claim_story_arc_chapter
+        self.runtime._career_opener_get_fn = self.get_career_opener
+        self.runtime._career_opener_action_fn = self.career_opener_action
         self.runtime._sol_markets_fn = self.get_sol_market_intelligence
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
@@ -543,6 +550,8 @@ class CeresPersistentWorld:
             rt.config[CRISES_CONFIG_KEY] = self.crises.export_state()
         if hasattr(self, "story_arcs"):
             rt.config[STORY_ARCS_CONFIG_KEY] = self.story_arcs.export_state()
+        if hasattr(self, "career_opener"):
+            rt.config[CAREER_OPENER_CONFIG_KEY] = self.career_opener.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1491,6 +1500,18 @@ class CeresPersistentWorld:
     def _on_story_arcs_mutated(self) -> None:
         self.runtime.revision += 1
         self._persist_or_defer()
+
+    def _on_career_opener_mutated(self) -> None:
+        self.runtime.revision += 1
+        self._persist_or_defer()
+
+    def get_career_opener(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Read-only First-15-Minutes Career Opener state (Track G · F-01)."""
+        return self.career_opener.get_state(account_id=str(account_id), ship_id=str(ship_id))
+
+    def career_opener_action(self, action: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
+        """Handle First-15-Minutes Career Opener dismiss/resume/claim_bonus (Track G · F-01)."""
+        return self.career_opener.handle_action(str(action), account_id=str(account_id), ship_id=str(ship_id))
 
     def get_story_arcs(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
         """Read-only PU Faction Story Arcs & Chapter Objectives state (PU-45)."""
@@ -2547,6 +2568,11 @@ class CeresPersistentWorld:
             saved_sa = new_rt.config.get(STORY_ARCS_CONFIG_KEY)
             if isinstance(saved_sa, dict):
                 self.story_arcs.restore_state(saved_sa)
+        if hasattr(self, "career_opener"):
+            self.career_opener.world = self
+            saved_co = new_rt.config.get(CAREER_OPENER_CONFIG_KEY)
+            if isinstance(saved_co, dict):
+                self.career_opener.restore_state(saved_co)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -4209,6 +4235,10 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_story_arcs_mutated,
         )
+        self.career_opener = CareerOpenerTracker(
+            self,
+            on_mutated=self._on_career_opener_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -4544,6 +4574,9 @@ def open_ceres_universe(
         saved_sa = rt.config.get(STORY_ARCS_CONFIG_KEY)
         if isinstance(saved_sa, dict):
             world.story_arcs.restore_state(saved_sa)
+        saved_co = rt.config.get(CAREER_OPENER_CONFIG_KEY)
+        if isinstance(saved_co, dict):
+            world.career_opener.restore_state(saved_co)
         return world
     except Exception:
         store.close()

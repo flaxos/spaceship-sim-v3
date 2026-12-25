@@ -1972,6 +1972,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | `v1.0.0` Clean-Room Release Kit | `python3 -m tools.package_release --verify-clean-room` (post-audit, post-fix) | **PASS** (`402` files bundled incl. `docs/LORE_AND_COPY_GUIDE.md` & `docs/TRACK_F_HARDENING_AUDIT.md`; `clean_room_verified: true`, `wire_version: 3`, `pu_clean_room_verified: true`, `pu_web_universe_ok: true`, `pu_npc_ships: 105`; `/` free headroom `3.6G`). `spaceship-sim-v3-1.0.0-linux-x86_64.tar.gz` (`19,659,945` B, SHA-256 `58bc80fa35753a411c88348f8a63c0072b66e1c886fb5e358902a14da3054a33`); `spaceship-sim-v3-1.0.0-windows-x86_64.zip` (`19,833,343` B, SHA-256 `7523b4c121fa878faa138965984d154981729dff38614199c343edf5c22ef2df`). |
 | Independent Automated Audit & Human/External Gates | Read-only subagent audit (`docs/TRACK_F_HARDENING_AUDIT.md`) | **AUTOMATED AUDIT COMPLETE** (3 HIGH, 6 MEDIUM, 7 LOW findings remediated & documented; **NOT** human UAT play, physical joystick verification, or external GPT-6.2 Astra sign-off). |
 
+### F-01 · First-15-Minutes PU Career Opener (`antigravity/f-01-career-opener`, `ADR-156`)
+
+| Verification layer | Command / Scenario (`antigravity/f-01-career-opener`) | Observed Result |
+| --- | --- | --- |
+| 5-Beat Tracker, Zero-Sum Bonus, RBAC & Live Chrome CDP | `tools.lint_lore_copy` + `tools.audit_scenarios --strict` + `tests.test_f01_career_opener` + `tests.test_pu39_simple_vs_advanced_ui` + `tests.test_pu40_plain_english_bridge_and_mission_card` + `tests.test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; `50/50` strict audit `14911 B <= 15000 B`; `test_f01 2/2 OK` in `3.346 s` — sticky 5-beat progression, `409` incomplete/double-claim, zero-sum `500 Cr` bonus, SQLite reload persistence, `403` observer RBAC, `#puCareerOpenerBar` skip/resume CDP; `test_pu39 2/2 OK` `simple=106 vs advanced=237 (44.7%)`; `test_pu40 2/2 OK`; `test_h01 1/1 OK`). |
+| Native Godot UI Parity | `timeout 30 godot --headless --path cockpit --script res://tests/test_pu41_cockpit_parity_ui.gd` | **PASS** (`PU-41 Godot UI: 479/479 checks passed (0 failed)`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

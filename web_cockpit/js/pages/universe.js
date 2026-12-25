@@ -395,6 +395,8 @@ let lastEventsSig = "";
 let lastCrisesSig = "";
 let lastStoryArcsSig = "";
 let latestStoryArcs = null;
+let latestCareerOpener = null;
+let lastCareerOpenerSig = "";
 let lastSolMarketsSig = "";
 let candidates = [];
 let selectedCandidate = null;
@@ -3863,6 +3865,65 @@ function syncCharterDepositVisibility() {
   }
 }
 
+function renderCareerOpener() {
+  const bar = $("puCareerOpenerBar");
+  const resumeBtn = $("puResumeOpenerBtn");
+  const co = latestCareerOpener;
+  if (!bar) return;
+  if (!co || !co.ok || !Array.isArray(co.steps)) {
+    bar.hidden = true;
+    if (resumeBtn) resumeBtn.hidden = true;
+    return;
+  }
+  const doneClaimed = Boolean(co.completed && co.bonus_claimed);
+  if (resumeBtn) resumeBtn.hidden = !(co.dismissed && !doneClaimed);
+  if (co.dismissed || doneClaimed) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const sig = JSON.stringify({ r: co.revision || 0, c: co.completed_count, b: co.bonus_claimed, s: co.ship_id || "" });
+  if (sig === lastCareerOpenerSig && $("puOpenerBeats")?.children.length) return;
+  lastCareerOpenerSig = sig;
+  const badge = $("puOpenerBadge");
+  if (badge) {
+    badge.textContent = co.completed
+      ? `OPENER COMPLETE · ${co.completed_count}/${co.total_steps}`
+      : `FIRST-15-MIN OPENER · ${co.completed_count}/${co.total_steps}`;
+    badge.className = co.completed ? "pill ok" : "pill teal";
+  }
+  const rew = $("puOpenerRewardPill");
+  if (rew) {
+    rew.textContent = `GRADUATION: +${Number(co.graduation_reward_cr || 500).toFixed(0)} Cr · +${co.graduation_standing_pts || 5} STANDING`;
+  }
+  const beatsEl = $("puOpenerBeats");
+  if (beatsEl) {
+    beatsEl.replaceChildren(...co.steps.map((st) => mkEl("span", {
+      className: "pu-opener-beat",
+      "data-done": st.done ? "true" : "false",
+      "data-active": st.active ? "true" : "false",
+      textContent: `${st.done ? "✓" : (st.active ? "▶" : "○")} ${st.index}. ${st.title}`,
+    })));
+  }
+  const promptEl = $("puOpenerPrompt");
+  const actBtn = $("puOpenerActionBtn");
+  if (co.completed && !co.bonus_claimed) {
+    if (promptEl) promptEl.textContent = "All 5 flight beats complete — claim your starter graduation bonus from Ceres Combine.";
+    if (actBtn) {
+      actBtn.disabled = false;
+      actBtn.dataset.openerAction = "claim_bonus";
+      actBtn.textContent = `CLAIM +${Number(co.graduation_reward_cr || 500).toFixed(0)} Cr BONUS`;
+    }
+  } else if (co.current_step) {
+    if (promptEl) promptEl.textContent = `${co.current_step.index}. ${co.current_step.title}: ${co.current_step.prompt}`;
+    if (actBtn) {
+      actBtn.disabled = false;
+      actBtn.dataset.openerAction = co.current_step.action_id || "plot_first_hop";
+      actBtn.textContent = co.current_step.action_label || "NEXT STEP";
+    }
+  }
+}
+
 function renderStoryArcs() {
   const sumEl = $("puStoryArcsSummary");
   const rdEl = $("puStoryArcsReadout");
@@ -5469,7 +5530,21 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       || includeSecondary
       || (pollTickCount % 8) === 0
       || (forceState && Boolean($("puArbitrageDetails")?.open));
+    const wantCareerOpener =
+      !latestCareerOpener
+      || includeSecondary
+      || (pollTickCount % 4) === 0;
     const worldTail = [];
+    if (wantCareerOpener && activeShipId) {
+      worldTail.push(
+        api(`/api/v2/career-opener?ship_id=${encodeURIComponent(activeShipId)}`, { signal }).then((cor) => {
+          if (!cor.aborted && seq === sessionSeq && latestState && cor.status === 200 && cor.data?.ok) {
+            latestCareerOpener = cor.data;
+            renderCareerOpener();
+          }
+        })
+      );
+    }
     if (wantStoryArcs && activeShipId) {
       worldTail.push(
         api(`/api/v2/story-arcs?ship_id=${encodeURIComponent(activeShipId)}`, { signal }).then((sar) => {
@@ -5547,6 +5622,9 @@ async function startSession() {
   authRejected = false;
   latestUniverse = null;
   latestState = null;
+  latestStoryArcs = null;
+  latestCareerOpener = null;
+  lastCareerOpenerSig = "";
   latestStandingOrders = null;
   latestStandingSeries = [];
   lastStandingSig = "";
@@ -5766,6 +5844,9 @@ function performSignOut() {
   activeShipId = "";
   latestState = null;
   latestUniverse = null;
+  latestStoryArcs = null;
+  latestCareerOpener = null;
+  lastCareerOpenerSig = "";
   latestStandingOrders = null;
   candidates = [];
   selectedCandidate = null;
@@ -6881,6 +6962,81 @@ if ($("puContractScopeAllBtn")) {
     renderTradeSummary();
   });
 }
+if ($("puOpenerSkipBtn")) {
+  $("puOpenerSkipBtn").addEventListener("click", () => runGuardedBtn($("puOpenerSkipBtn"), async () => {
+    if (!activeShipId) return;
+    const res = await api("/api/v2/career-opener/action", {
+      method: "POST",
+      body: { action: "dismiss", ship_id: activeShipId },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      latestCareerOpener = res.data;
+      lastCareerOpenerSig = "";
+      renderCareerOpener();
+      setStatusMsg("Career opener hidden — resume anytime from ⚙ MENU.");
+    }
+  }));
+}
+if ($("puResumeOpenerBtn")) {
+  $("puResumeOpenerBtn").addEventListener("click", () => runGuardedBtn($("puResumeOpenerBtn"), async () => {
+    if (!activeShipId) return;
+    const res = await api("/api/v2/career-opener/action", {
+      method: "POST",
+      body: { action: "resume", ship_id: activeShipId },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      latestCareerOpener = res.data;
+      lastCareerOpenerSig = "";
+      renderCareerOpener();
+    }
+  }));
+}
+if ($("puOpenerActionBtn")) {
+  $("puOpenerActionBtn").addEventListener("click", () => runGuardedBtn($("puOpenerActionBtn"), async () => {
+    const act = $("puOpenerActionBtn")?.dataset.openerAction || "plot_first_hop";
+    const dockSt = latestState?.orbital_state?.docked_station_id || "";
+    if (act === "claim_bonus") {
+      if (!activeShipId) return;
+      const res = await api("/api/v2/career-opener/action", {
+        method: "POST",
+        body: { action: "claim_bonus", ship_id: activeShipId },
+      });
+      if (res.status === 200 && res.data?.ok) {
+        latestCareerOpener = res.data;
+        lastCareerOpenerSig = "";
+        renderCareerOpener();
+        setStatusMsg(`Career opener complete! +${Number(res.data.paid_cr || 0).toFixed(0)} Cr, +${res.data.standing_pts || 0} Ceres Combine standing.`);
+        await refreshAll({ forceState: true, includeSecondary: true });
+      } else {
+        setStatusMsg(`Opener bonus blocked: ${res.data?.detail || res.data?.reason || res.status}`, true);
+      }
+      return;
+    }
+    if (act === "plot_first_hop" || act === "plot_flip_burn") {
+      const targetSt = dockSt === "ceres_high_depot" ? "ceres_low_depot" : "ceres_high_depot";
+      plotCourseToStation(targetSt, "berth_alpha", `Course set to ${stationLabel(targetSt)} for your first flip-and-burn.`);
+      return;
+    }
+    if (act === "browse_jobs") {
+      setContractScope("local");
+      renderTradeSummary();
+      $("puTradeBox")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    if (act === "refuel_ship") {
+      if (!dockSt) {
+        setStatusMsg("Dock at any station berth first to refuel main propellant.", true);
+        return;
+      }
+      await submitTradeAction("refuel", { station_id: dockSt });
+      return;
+    }
+    if (act === "open_mining") {
+      const det = $("puMiningDetails");
+      if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+    }
+  }));
+}
 if ($("puMissionPrimaryBtn")) {
   $("puMissionPrimaryBtn").addEventListener("click", async () => {
     const btn = $("puMissionPrimaryBtn");
@@ -7737,7 +7893,10 @@ async function switchActiveShip(nextId, { openCharter = false } = {}) {
     latestState = null;
     latestCargo = null;
     latestDrydock = null;
-    latestStandingOrders = null;
+    latestStoryArcs = null;
+  latestCareerOpener = null;
+  lastCareerOpenerSig = "";
+  latestStandingOrders = null;
     latestSquadron = null;
     latestMining = null;
     latestHangar = null;
