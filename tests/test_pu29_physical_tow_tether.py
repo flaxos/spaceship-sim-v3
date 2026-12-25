@@ -675,7 +675,7 @@ class TestPU29PhysicalTowTether(unittest.TestCase):
                     tok = gw.creds["accounts"]["captain"]["token"]
                     _cdp_cmd(ws_url, "Runtime.enable")
                     _cdp_cmd(ws_url, "Page.enable")
-                    _cdp_cmd(ws_url, "Page.navigate", {"url": f"{gw.url}/universe?token={tok}&ship={sid}"})
+                    _cdp_cmd(ws_url, "Page.navigate", {"url": f"{gw.url}/universe?token={tok}&ship={sid}&ui=advanced"})
                     time.sleep(1.5)
 
                     res_eval = _cdp_cmd(ws_url, "Runtime.evaluate", {

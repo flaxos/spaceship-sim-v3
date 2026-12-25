@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-pu-ui-mode="simple">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -90,15 +90,156 @@
     .pu-deck-bar .btn {
       font-size: 11px;
       padding: 5px 9px;
-      min-height: 32px;
+      min-height: 36px;
+      position: relative;
+      box-sizing: border-box;
     }
     .pu-deck-bar .btn.active {
       border-color: #62f5a8;
       color: #62f5a8;
       background: rgba(24, 72, 62, 0.72);
     }
+    .pu-deck-bar .btn[aria-pressed="true"]::after,
+    .pu-mode-switch .btn[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid #62f5a8;
+    }
     @media (max-width: 640px) {
-      .pu-deck-bar .btn { min-height: 36px; flex: 1 1 auto; }
+      .pu-deck-bar {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+      }
+      .pu-deck-bar .btn {
+        min-height: 36px;
+        width: 100%;
+      }
+    }
+    /* PU-39 Simple vs Advanced Mode */
+    html[data-pu-ui-mode="simple"] [data-pu-tier="advanced"] {
+      display: none !important;
+    }
+    html[data-pu-ui-mode="simple"] [data-pu-tier="advanced"].pu-urgent-visible,
+    html[data-pu-ui-mode="simple"] #puWorkspaceGrid[data-pu-deck-filter="combat"] #puCombatBox,
+    html[data-pu-ui-mode="simple"] #puWorkspaceGrid[data-pu-deck-filter="combat"] #puCommsBox {
+      display: block !important;
+    }
+    html[data-pu-ui-mode="advanced"] [data-pu-tier="simple-only"] {
+      display: none !important;
+    }
+    .pu-header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      max-width: 100%;
+    }
+    .pu-mode-switch {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+      padding: 2px;
+      border: 1px solid rgba(141, 228, 221, 0.28);
+      border-radius: 6px;
+      background: rgba(6, 12, 22, 0.72);
+    }
+    .pu-mode-switch .btn {
+      position: relative;
+      min-height: 36px;
+      padding: 4px 10px;
+      font-size: 11px;
+      box-sizing: border-box;
+    }
+    .pu-mode-switch .btn[aria-pressed="true"] {
+      border-color: #62f5a8;
+      color: #62f5a8;
+      background: rgba(24, 72, 62, 0.72);
+    }
+    #puSettingsBtn {
+      min-height: 36px;
+      font-size: 11px;
+      padding: 5px 10px;
+      box-sizing: border-box;
+    }
+    #puSettingsPopover {
+      inline-size: min(480px, 94dvw);
+      max-block-size: 86dvh;
+      overflow: auto;
+      margin: auto;
+      padding: 14px 16px;
+      border: 1px solid rgba(141, 228, 221, 0.42);
+      border-radius: 8px;
+      background: #0a1424;
+      color: var(--ink);
+      box-sizing: border-box;
+    }
+    #puSettingsPopover::backdrop {
+      background: rgba(2, 6, 14, 0.65);
+    }
+    #puSettingsPopover:is(:popover-open, .\:popover-open) {
+      display: block;
+    }
+    @supports not selector(:popover-open) {
+      #puSettingsPopover:not(.\:popover-open) {
+        display: none;
+      }
+      #puSettingsPopover.\:popover-open {
+        position: fixed;
+        inset: 50% auto auto 50%;
+        transform: translate(-50%, -50%);
+        z-index: 900;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72);
+      }
+    }
+    .pu-popover-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid rgba(141, 228, 221, 0.22);
+    }
+    .pu-popover-head h2 {
+      margin: 0;
+      font-size: 13px;
+      letter-spacing: 0.06em;
+      color: var(--accent-teal);
+    }
+    .pu-popover-section {
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid rgba(141, 228, 221, 0.14);
+    }
+    .pu-popover-section:last-child {
+      padding-bottom: 0;
+      margin-bottom: 0;
+      border-bottom: 0;
+    }
+    .pu-popover-label {
+      font-size: 11px;
+      color: #8de4dd;
+      letter-spacing: 0.06em;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    #puSimpleAdvancedFooter {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border: 1px solid rgba(141, 228, 221, 0.24);
+      border-radius: 8px;
+      background: rgba(10, 20, 36, 0.78);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: #b8d7ee;
+    }
+    #puSimpleAdvancedFooter .btn {
+      min-height: 36px;
     }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
@@ -439,50 +580,81 @@
   <div class="app-shell">
     <header class="topbar pu-topbar">
       <div class="pu-brand-row">
-        <h1 class="pu-brand-title">PERSISTENT UNIVERSE · CERES SECTOR</h1>
+        <h1 class="pu-brand-title">PU · CERES</h1>
         <span id="puReadyPill" class="pill muted">CHECKING…</span>
         <span id="puClockPill" class="pill teal mono">T+0m 00s · 1x</span>
         <span id="puStreamPill" class="pill muted mono">REST</span>
         <select id="puShipSelect" class="pu-input mono" style="max-width:240px;" aria-label="Controllable player ship" hidden></select>
         <span id="puPrincipalPill" class="pill muted mono" hidden>SIGNED OUT</span>
-        <select id="puPaletteSelect" class="pu-input mono" aria-label="Color palette">
-          <option value="DEFAULT">PALETTE: DEFAULT</option>
-          <option value="HIGH_CONTRAST">PALETTE: HIGH CONTRAST</option>
-          <option value="TRITANOPIA">PALETTE: TRITANOPIA</option>
-        </select>
-        <select id="puTextScaleSelect" class="pu-input mono" aria-label="Text scale">
-          <option value="0.95">TEXT 95%</option>
-          <option value="1" selected>TEXT 100%</option>
-          <option value="1.15">TEXT 115%</option>
-          <option value="1.3">TEXT 130%</option>
-          <option value="1.45">TEXT 145%</option>
-        </select>
       </div>
 
-      <form id="puAuthForm" class="pu-input-row" aria-label="Persistent Universe authentication">
-        <div id="puRoleBar" class="pu-role-bar" hidden></div>
-        <label for="puTokenInput" class="visually-hidden">Account Bearer Token</label>
-        <input
-          id="puTokenInput"
-          name="token"
-          class="pu-input"
-          style="width:215px;"
-          type="password"
-          autocomplete="current-password"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          placeholder="Account Bearer Token"
-          aria-describedby="puAuthAlertText"
-        >
-        <button id="puToggleTokBtn" class="btn" type="button" aria-pressed="false" title="Show or hide bearer token">SHOW</button>
-        <button id="puConnectBtn" class="btn teal" type="submit">CONNECT</button>
-        <label for="puTokenFile" class="visually-hidden">Load ceres_tokens.json file</label>
-        <input id="puTokenFile" type="file" accept=".json,application/json" class="visually-hidden">
-        <button id="puLoadFileBtn" class="btn amber" type="button" title="Load local ceres_tokens.json to enable 1-click Captain/Crew/Admin roles">LOAD TOKENS</button>
-        <button id="puSignOutBtn" class="btn" type="button" hidden>SIGN OUT</button>
-      </form>
+      <div class="pu-header-actions">
+        <div id="puUiModeSwitch" class="pu-mode-switch" role="group" aria-label="Interface complexity mode">
+          <button id="puUiSimpleBtn" class="btn teal active" type="button" data-pu-ui-btn="simple" aria-pressed="true">SIMPLE</button>
+          <button id="puUiAdvancedBtn" class="btn amber" type="button" data-pu-ui-btn="advanced" aria-pressed="false">ADVANCED</button>
+        </div>
+        <button id="puSettingsBtn" class="btn" type="button" popovertarget="puSettingsPopover" aria-label="Settings, Display and Authentication">⚙ MENU</button>
+      </div>
     </header>
+
+    <div id="puSettingsPopover" popover="auto" aria-label="Display, Sim Speed, and Authentication">
+      <div class="pu-popover-head">
+        <h2>DISPLAY, SPEED &amp; AUTH</h2>
+        <button id="puSettingsCloseBtn" class="btn" type="button" popovertarget="puSettingsPopover" popovertargetaction="hide" style="min-height:36px;">CLOSE</button>
+      </div>
+      <div class="pu-popover-section">
+        <div class="pu-popover-label">DISPLAY</div>
+        <div class="pu-input-row" style="flex-wrap:wrap;gap:8px;">
+          <select id="puPaletteSelect" class="pu-input mono" aria-label="Color palette">
+            <option value="DEFAULT">PALETTE: DEFAULT</option>
+            <option value="HIGH_CONTRAST">PALETTE: HIGH CONTRAST</option>
+            <option value="TRITANOPIA">PALETTE: TRITANOPIA</option>
+          </select>
+          <select id="puTextScaleSelect" class="pu-input mono" aria-label="Text scale">
+            <option value="0.95">TEXT 95%</option>
+            <option value="1" selected>TEXT 100%</option>
+            <option value="1.15">TEXT 115%</option>
+            <option value="1.3">TEXT 130%</option>
+            <option value="1.45">TEXT 145%</option>
+          </select>
+        </div>
+      </div>
+      <div id="puSimpleClockRow" class="pu-popover-section" hidden>
+        <div class="pu-popover-label">ADMIN SPEED</div>
+        <div class="btn-row" style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn teal" type="button" data-simple-rate="1" style="min-height:36px;">1x</button>
+          <button class="btn teal" type="button" data-simple-rate="4" style="min-height:36px;">4x</button>
+          <button class="btn amber" type="button" data-simple-rate="8" style="min-height:36px;">8x</button>
+          <button class="btn amber" type="button" data-simple-rate="16" style="min-height:36px;">16x</button>
+        </div>
+      </div>
+      <div class="pu-popover-section">
+        <div class="pu-popover-label">ACCOUNT &amp; AUTH</div>
+        <form id="puAuthForm" class="pu-input-row" style="flex-wrap:wrap;gap:6px;" aria-label="Persistent Universe authentication">
+          <div id="puRoleBar" class="pu-role-bar" hidden></div>
+          <label for="puTokenInput" class="visually-hidden">Account Bearer Token</label>
+          <input
+            id="puTokenInput"
+            name="token"
+            class="pu-input"
+            style="flex:1 1 200px;min-width:0;"
+            type="password"
+            autocomplete="current-password"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="Account Bearer Token"
+            aria-describedby="puAuthAlertText"
+          >
+          <button id="puToggleTokBtn" class="btn" type="button" aria-pressed="false" title="Show or hide bearer token" style="min-height:36px;">SHOW</button>
+          <button id="puConnectBtn" class="btn teal" type="submit" style="min-height:36px;">CONNECT</button>
+          <label for="puTokenFile" class="visually-hidden">Load ceres_tokens.json file</label>
+          <input id="puTokenFile" type="file" accept=".json,application/json" class="visually-hidden">
+          <button id="puLoadFileBtn" class="btn amber" type="button" title="Load local ceres_tokens.json to enable 1-click Captain/Crew/Admin roles" style="min-height:36px;">LOAD TOKENS</button>
+          <button id="puSignOutBtn" class="btn" type="button" style="min-height:36px;" hidden>SIGN OUT</button>
+        </form>
+      </div>
+    </div>
 
     <main class="workspace" style="padding:14px 16px;">
       <section id="puAuthAlert" class="pu-auth-alert info" role="alert" aria-live="assertive">
@@ -532,11 +704,11 @@
           <button id="puDeckIndustryBtn" class="btn amber" type="button" data-pu-deck-btn="industry" aria-pressed="false">TRADE &amp; IND</button>
           <button id="puDeckCombatBtn" class="btn danger" type="button" data-pu-deck-btn="combat" aria-pressed="false">COMBAT &amp; OPS</button>
           <button id="puDeckFleetBtn" class="btn green" type="button" data-pu-deck-btn="fleet" aria-pressed="false">CRISES &amp; FLEET</button>
-          <button id="puDeckAdminBtn" class="btn" type="button" data-pu-deck-btn="admin" aria-pressed="false">ADMIN</button>
+          <button id="puDeckAdminBtn" class="btn" type="button" data-pu-deck-btn="admin" data-pu-tier="advanced" aria-pressed="false">ADMIN</button>
         </div>
       </section>
 
-      <section id="puAbsenceBanner" class="pu-summary-banner">
+      <section id="puAbsenceBanner" class="pu-summary-banner" data-pu-tier="advanced">
         <div>
           <div style="font-size:calc(0.75rem * var(--ui-scale, 1));letter-spacing:0.1em;color:var(--accent-green);font-weight:700;">RETURN-AFTER-ABSENCE BRIDGE SUMMARY</div>
           <div id="puAbsenceHeadline" style="font-size:calc(0.9rem * var(--ui-scale, 1));color:var(--ink);margin-top:2px;">Sign in above to view your persistent ship, live orbital map, and committed voyage log.</div>
@@ -556,7 +728,7 @@
                   <option value="SYSTEM">VIEW: PLANET SYSTEM</option>
                   <option value="SOL">VIEW: SOL SYSTEM</option>
                 </select>
-                <select id="puMoonFilterSelect" class="pu-input" aria-label="Moon catalogue detail filter">
+                <select id="puMoonFilterSelect" class="pu-input" data-pu-tier="advanced" aria-label="Moon catalogue detail filter">
                   <option value="MAJOR">MOONS: MAJOR</option>
                   <option value="NAMED">MOONS: NAMED</option>
                   <option value="ALL">MOONS: ALL (+PROV)</option>
@@ -576,8 +748,8 @@
               <span id="puHoverReadout" class="mono" style="font-size:11px;color:#9ab6d1;">Hover map for orbital mechanics</span>
             </div>
             <div id="puMoonInspectReadout" class="mono" role="status" aria-live="polite" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--muted);margin-top:4px;line-height:1.4;overflow-wrap:anywhere;" hidden></div>
-            <div id="puContactsReadout" class="mono" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--accent-teal);margin-top:6px;line-height:1.45;overflow-wrap:anywhere;">CONTACTS (&lt;=100km): --</div>
-            <details class="expanse-details" style="margin-top:10px;">
+            <div id="puContactsReadout" class="mono" data-pu-tier="advanced" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--accent-teal);margin-top:6px;line-height:1.45;overflow-wrap:anywhere;">CONTACTS (&lt;=100km): --</div>
+            <details class="expanse-details" data-pu-tier="advanced" style="margin-top:10px;">
               <summary>Orbital &amp; Engineering Telemetry Detail</summary>
               <div class="details-body">
                 <div id="puTelemetryGrid" class="kv-grid"></div>
@@ -585,7 +757,7 @@
             </details>
           </section>
 
-          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin">
+          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin" data-pu-tier="advanced">
             <div class="panel-head">
               <h2 class="panel-title">COMMITTED VOYAGE &amp; EVENT LOG</h2>
               <span id="puEventCount" class="pill muted">0 EVENTS</span>
@@ -625,12 +797,12 @@
             <div id="puCandMeta" class="mono" style="font-size:11px;color:#8de4dd;margin-top:6px;" hidden></div>
             <div class="btn-row" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;">
               <button id="puApproveBtn" class="btn green" type="button" disabled>APPROVE AUTONOMOUS PLAN</button>
-              <button id="puHoldBtn" class="btn amber" type="button">HOLD</button>
-              <button id="puResumeBtn" class="btn teal" type="button">RESUME</button>
+              <button id="puHoldBtn" class="btn amber" type="button" data-pu-tier="advanced">HOLD</button>
+              <button id="puResumeBtn" class="btn teal" type="button" data-pu-tier="advanced">RESUME</button>
               <button id="puSkipFlipBtn" class="btn amber" type="button" disabled>SKIP TO FLIP</button>
               <button id="puSkipApproachBtn" class="btn teal" type="button" disabled>SKIP TO APPROACH</button>
               <button id="puCutBtn" class="btn danger" type="button">HARD CUT / TAKE HELM</button>
-              <button id="puAbortBtn" class="btn danger" type="button">ABORT</button>
+              <button id="puAbortBtn" class="btn danger" type="button" data-pu-tier="advanced">ABORT</button>
             </div>
           </section>
 
@@ -641,13 +813,13 @@
             </div>
             <div id="puStationStock" class="mono" style="font-size:12px;color:#b8d7ee;margin-bottom:8px;min-height:3.6em;">Select a station from the catalogue to inspect finite service stocks; dock to transfer propellant or repair hull.</div>
             <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-              <button id="puRefuelBtn" class="btn teal" type="button">REFUEL MAIN (+150 kg)</button>
+              <button id="puRefuelBtn" class="btn teal" type="button" data-pu-tier="advanced">REFUEL MAIN (+150 kg)</button>
               <button id="puRefuelFullBtn" class="btn green" type="button" title="Top up main propellant tank to 100% capacity" disabled>FILL TANK (FULL)</button>
-              <button id="puRcsBtn" class="btn teal" type="button">REFUEL RCS (+30 kg)</button>
-              <button id="puRepairBtn" class="btn amber" type="button" aria-label="Repair hull, subsystems, and O2 leaks while docked">REPAIR HULL &amp; SYS</button>
-              <button id="puRearmBtn" class="btn amber" type="button" aria-label="Rearm railgun, torpedo, countermeasure, and PDC magazines while docked">REARM AMMO</button>
+              <button id="puRcsBtn" class="btn teal" type="button" data-pu-tier="advanced">REFUEL RCS (+30 kg)</button>
+              <button id="puRepairBtn" class="btn amber" type="button" data-pu-tier="advanced" aria-label="Repair hull, subsystems, and O2 leaks while docked">REPAIR HULL &amp; SYS</button>
+              <button id="puRearmBtn" class="btn amber" type="button" data-pu-tier="advanced" aria-label="Rearm railgun, torpedo, countermeasure, and PDC magazines while docked">REARM AMMO</button>
             </div>
-            <div class="pu-input-row" style="margin-bottom:10px;flex-wrap:wrap;">
+            <div class="pu-input-row" data-pu-tier="advanced" style="margin-bottom:10px;flex-wrap:wrap;">
               <label for="puDriveRefitSelect" style="font-size:11px;color:#8de4dd;font-weight:700;">DRYDOCK DRIVE REFIT:</label>
               <select id="puDriveRefitSelect" class="pu-input" aria-label="Drydock drive profile to install">
                 <option value="epstein_torch">Epstein Torch (0.3-2.5G · 300k s)</option>
@@ -656,7 +828,7 @@
               </select>
               <button id="puRefitDriveBtn" class="btn amber" type="button" disabled>REFIT DRIVE (250 Cr)</button>
             </div>
-            <details id="puDrydockDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puDrydockDetails" class="expanse-details" data-pu-tier="advanced" style="margin-bottom:10px;">
               <summary>Drydock 3.0 Loadout Refit, Shipyard Hulls &amp; Faction Standing</summary>
               <div class="details-body">
                 <div id="puStandingReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:6px;">STANDING: syncing faction standing &amp; shipyard catalog...</div>
@@ -712,12 +884,12 @@
                 <button id="puCtrCancelBtn" class="btn danger" type="button">CANCEL</button>
               </div>
               <div id="puContractCard" class="contract-card-box" aria-live="polite"></div>
-              <div id="puStandingRow" class="pu-input-row" style="margin-bottom:8px;">
+              <div id="puStandingRow" class="pu-input-row" data-pu-tier="advanced" style="margin-bottom:8px;">
                 <label for="puStandingSelect" class="visually-hidden">Standing Contract Series</label>
                 <select id="puStandingSelect" class="pu-input" style="flex:1;min-width:170px;" aria-label="Recurring standing freight contract series"></select>
                 <button id="puStandingEnrollBtn" class="btn green" type="button" disabled>ENROLL STANDING</button>
               </div>
-              <div class="pu-input-row">
+              <div class="pu-input-row" data-pu-tier="advanced">
                 <label for="puCommSelect" class="visually-hidden">Commodity</label>
                 <select id="puCommSelect" class="pu-input" style="min-width:130px;">
                   <option value="water_ice_kg">Raw Water Ice (kg)</option>
@@ -738,7 +910,7 @@
                 <button id="puXferStopBtn" class="btn danger" type="button">STOP XFER</button>
               </div>
               <div id="puMarketReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-top:6px;"></div>
-              <details id="puMarketDetails" class="expanse-details">
+              <details id="puMarketDetails" class="expanse-details" data-pu-tier="advanced">
                 <summary>Station Market Grades, Price Drivers &amp; Speculation Risk</summary>
                 <div class="details-body">
                   <div id="puTradeModeNote" class="trade-mode-banner mono"></div>
@@ -760,7 +932,7 @@
                   </div>
                 </div>
               </details>
-              <div id="puLogisticsReadout" class="mono" style="font-size:11px;color:#9ab6d1;margin-top:4px;">SOL LOGISTICS: syncing regional network...</div>
+              <div id="puLogisticsReadout" class="mono" data-pu-tier="advanced" style="font-size:11px;color:#9ab6d1;margin-top:4px;">SOL LOGISTICS: syncing regional network...</div>
             </div>
           </section>
 
@@ -769,8 +941,8 @@
               <h2 class="panel-title">BRIDGE SEATS &amp; STANDING ORDERS</h2>
               <span id="puShipPill" class="pill teal mono">HESPER_01</span>
             </div>
-            <div id="puSeatsRow" class="pu-seats-grid" data-pu-decks="flight combat"></div>
-            <div class="btn-row" data-pu-decks="flight combat" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div id="puSeatsRow" class="pu-seats-grid" data-pu-decks="flight combat" data-pu-tier="advanced"></div>
+            <div class="btn-row" data-pu-decks="flight combat" data-pu-tier="advanced" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <button id="puClaimHelmBtn" class="btn teal" type="button">CLAIM HELM SEAT</button>
               <button id="puReleaseHelmBtn" class="btn" type="button">RELEASE HELM</button>
             </div>
@@ -782,19 +954,19 @@
               <div id="puBridgeReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Claim Helm to fly proximity assists or undock/latch live via WS v4.</div>
               <div class="btn-row" style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button id="puUndockBtn" class="btn teal" type="button">UNDOCK</button>
-                <button id="puArmHelmBtn" class="btn teal" type="button">ARM</button>
-                <button id="puAssistKillBtn" class="btn teal" type="button">KILL VEL [K]</button>
+                <button id="puArmHelmBtn" class="btn teal" type="button" data-pu-tier="advanced">ARM</button>
+                <button id="puAssistKillBtn" class="btn teal" type="button" data-pu-tier="advanced">KILL VEL [K]</button>
                 <button id="puAssistAlignBtn" class="btn teal" type="button" aria-label="Slew ship nose onto locked target for railgun boresight">ALIGN TGT [N]</button>
-                <button id="puAssistHardFlipBtn" class="btn danger" type="button" aria-label="Execute immediate hard Expanse flip and burn">HARD FLIP [SHF+B]</button>
-                <button id="puAssistHardFlipArmBtn" class="btn amber" type="button" aria-label="Arm 3 second crew brace countdown for hard flip and burn">ARM FLIP 3s</button>
+                <button id="puAssistHardFlipBtn" class="btn danger" type="button" data-pu-tier="advanced" aria-label="Execute immediate hard Expanse flip and burn">HARD FLIP [SHF+B]</button>
+                <button id="puAssistHardFlipArmBtn" class="btn amber" type="button" data-pu-tier="advanced" aria-label="Arm 3 second crew brace countdown for hard flip and burn">ARM FLIP 3s</button>
                 <button id="puAssistDockBtn" class="btn green" type="button">DOCK ALIGN [I]</button>
                 <button id="puSkipRendezvousBtn" class="btn teal" type="button" hidden>SKIP TO RENDEZVOUS</button>
                 <button id="puDockLatchBtn" class="btn amber" type="button">DOCK LATCH [L]</button>
-                <button id="puAssistAbortBtn" class="btn" type="button">ABORT ASSIST</button>
+                <button id="puAssistAbortBtn" class="btn" type="button" data-pu-tier="advanced">ABORT ASSIST</button>
                 <button id="puBridgeCutBtn" class="btn danger" type="button">HARD CUT</button>
               </div>
             </div>
-            <div id="puCombatBox" data-pu-decks="combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+            <div id="puCombatBox" data-pu-decks="combat" data-pu-tier="advanced" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">COMBAT, DEFENCE &amp; SALVAGE</span>
                 <span id="puPdcPill" class="pill muted mono">PDC: HOLD</span>
@@ -831,7 +1003,7 @@
                 <button id="puBountyRendezvousBtn" class="btn teal" type="button" aria-label="Autopilot rendezvous to active pirate bounty target" disabled>INTERCEPT BOUNTY</button>
                 <button id="puBountyCancelBtn" class="btn danger" type="button" aria-label="Cancel active pirate bounty contract">CANCEL BOUNTY</button>
               </div>
-              <details id="puCommandDetails" class="expanse-details" style="margin-top:8px;">
+              <details id="puCommandDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>Command Seat, Battle Stations &amp; AI Watch-Officers [F12]</summary>
                 <div class="details-body">
                   <div id="puCommandReadout" class="mono" style="font-size:11px;color:#62f5a8;margin-bottom:6px;">COND GREEN · DC AUTO · IFF COALITION · AI WATCH: 0 ACTIVE</div>
@@ -931,7 +1103,7 @@
                   </form>
                 </div>
               </details>
-              <details id="puEngDcDetails" class="expanse-details" style="margin-top:8px;">
+              <details id="puEngDcDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>Engineering, 6-Deck Damage Control, Stealth &amp; EW Ops</summary>
                 <div class="details-body">
                   <div id="puEngDcReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">ATMO PRESSURIZED · RAD EXT · JUICE 3/3 · EW JAMMER OFF · SUB AUTO</div>
@@ -969,7 +1141,7 @@
                   <div id="puDeckDcGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px;"></div>
                 </div>
               </details>
-              <details id="puResupplyDetails" class="expanse-details" style="margin-top:8px;">
+              <details id="puResupplyDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>Ship-to-Ship Underway Resupply Umbilical (&lt;=150 m)</summary>
                 <div class="details-body">
                   <div id="puResupplyReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Close within 150 m &amp; &lt;= 2.5 m/s of a friendly undocked ship to transfer fuel, RCS, O2, battery, or ammo.</div>
@@ -993,7 +1165,7 @@
                   </form>
                 </div>
               </details>
-              <details id="puTetherDetails" class="expanse-details" style="margin-top:8px;">
+              <details id="puTetherDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>Physical Tow Tether, Winch &amp; Grapple-to-Berth Rescue</summary>
                 <div class="details-body">
                   <div id="puTetherReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">TETHER FREE · Match speed (&lt;=1.25 m/s) near a wreck or friendly ship to grapple.</div>
@@ -1020,7 +1192,7 @@
                   </form>
                 </div>
               </details>
-              <details id="puShipOsDetails" class="expanse-details" style="margin-top:8px;">
+              <details id="puShipOsDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>ShipOS Backup Terminal &amp; Synced Crew Chat [~]</summary>
                 <div class="details-body">
                   <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
@@ -1040,7 +1212,7 @@
                 </div>
               </details>
             </div>
-            <div id="puCommsBox" data-pu-decks="combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+            <div id="puCommsBox" data-pu-decks="combat" data-pu-tier="advanced" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;font-weight:700;">IN-WORLD COMMS RELAY (PHYSICAL c LIGHT DELAY)</div>
               <div id="puCommsReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Idle — select destination or body to inspect light delay.</div>
               <div class="pu-input-row">
@@ -1065,7 +1237,7 @@
                 </div>
               </details>
             </div>
-            <div id="puGrantsBox" data-pu-decks="fleet combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;" hidden>
+            <div id="puGrantsBox" data-pu-decks="fleet combat" data-pu-tier="advanced" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;" hidden>
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:6px;font-weight:700;">CREW ACCESS GRANTS</div>
               <div id="puGrantsList" class="pu-seats-grid" style="margin-bottom:6px;"></div>
               <div class="pu-input-row">
@@ -1085,7 +1257,7 @@
                 <button id="puGrantAddBtn" class="btn teal" type="button">GRANT</button>
               </div>
             </div>
-            <details id="puLobbyDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
+            <details id="puLobbyDetails" class="expanse-details" data-pu-decks="fleet" data-pu-tier="advanced" style="margin-bottom:10px;">
               <summary id="puLobbySummary">Squadron Lobby, Atomic Seat Handoffs &amp; Readiness [Shift+F10]</summary>
               <div class="details-body">
                 <div class="pu-input-row" style="justify-content:space-between;margin-bottom:8px;">
@@ -1245,7 +1417,7 @@
                 <div id="puCareerReceiptsList" class="mono" style="font-size:11px;color:#c9d6ed;">No career custody receipts yet.</div>
               </div>
             </details>
-            <details id="puEventsDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
+            <details id="puEventsDetails" class="expanse-details" data-pu-decks="fleet" data-pu-tier="advanced" style="margin-bottom:10px;">
               <summary id="puEventsSummary">Autonomous Sol Ambient Event Director (Organic Encounters)</summary>
               <div class="details-body">
                 <div id="puEventsReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">AMBIENT EVENTS: ACTIVE · CADENCE 900s</div>
@@ -1328,7 +1500,7 @@
                 </div>
               </div>
             </details>
-            <form id="puStandingForm" data-pu-decks="flight" aria-label="Ship standing orders">
+            <form id="puStandingForm" data-pu-decks="flight" data-pu-tier="advanced" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
                   <label for="puMinFuelInput">MIN FUEL RESERVE (kg)</label>
@@ -1349,7 +1521,7 @@
             </form>
           </section>
 
-          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin">
+          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin" data-pu-tier="advanced">
             <div class="panel-head">
               <h2 class="panel-title">HOST CLOCK &amp; OUTAGE RECOVERY (ADMIN)</h2>
               <span id="puAdminCapPill" class="pill muted mono">NO ADMIN KEY</span>
@@ -1425,6 +1597,11 @@
           </section>
         </div>
       </div>
+
+      <section id="puSimpleAdvancedFooter" data-pu-tier="simple-only" aria-label="Switch to Advanced Mode">
+        <span><strong>Simple Bridge Mode</strong> — showing Flight, Contracts, Mining, Refinery, Crises, Arbitrage &amp; Fleet Charters. Need 6-Deck Damage Control, Drydock 3.0, ShipOS, Tow Tether, Squadron C2, or Admin tools?</span>
+        <button id="puFooterAdvancedBtn" class="btn amber" type="button">SWITCH TO ADVANCED MODE</button>
+      </section>
     </main>
   </div>
   <dialog id="puConfirmDialog" class="panel accent-amber pu-confirm-dialog" aria-labelledby="puConfirmTitle">

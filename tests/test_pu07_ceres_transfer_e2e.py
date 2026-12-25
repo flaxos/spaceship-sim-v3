@@ -400,7 +400,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
 
                         # 2. Navigate with verified Captain + Admin URL fragment -> zero 401, clean URL scrub, WS v4 LIVE!
                         browser.errors.clear()
-                        await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}")
+                        await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01&admin_token={adm_tok}&ui=advanced")
                         await browser.text("#puPrincipalPill", "CAPTAIN")
                         await browser.text("#puAbsenceHeadline", "HESPER 01")
                         await browser.text("#puStreamPill", "WS v4 LIVE")
@@ -415,6 +415,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                         await browser.button("APPROVE AUTONOMOUS PLAN")
                         await browser.text("#puAdminMsg", "APPROVED")
 
+                        await browser.button("ADVANCED")
                         await browser.button("8x")
                         await browser.text("#puClockPill", "8x")
                         self.assertEqual(world.runtime.clock.rate_num, 8)
@@ -434,6 +435,7 @@ class PU07CeresTransferE2ETests(unittest.TestCase):
                         await browser.button("SAVE ORDERS")
                         await browser.text("#puAdminMsg", "Standing orders saved")
 
+                        await browser.button("⚙ MENU")
                         await browser.button("SIGN OUT")
                         await browser.text("#puAuthAlertTitle", "SIGNED OUT")
 

@@ -7,6 +7,7 @@ const STORAGE_ROLES_KEY = "pu_ceres_role_accounts";
 const STORAGE_PALETTE_KEY = "ssv3_palette";
 const STORAGE_TEXT_SCALE_KEY = "ssv3_text_scale";
 const STORAGE_PU_VIEW_MODE = "pu_workspace_view_mode";
+const STORAGE_PU_UI_MODE = "pu_ceres_ui_mode";
 const VALID_PALETTES = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"];
 const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
 
@@ -52,7 +53,15 @@ function applyPuTextScale(raw) {
 function applyPuViewMode(mode) {
   const m = ["split", "planner", "market"].includes(mode) ? mode : "split";
   const grid = document.getElementById("puWorkspaceGrid");
-  if (grid) grid.dataset.puView = m;
+  if (grid) {
+    grid.dataset.puView = m;
+    grid.dataset.puDeckFilter = "all";
+  }
+  document.querySelectorAll("[data-pu-deck-btn]").forEach((btn) => {
+    const active = btn.dataset.puDeckBtn === "all";
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
   try { window.localStorage.setItem(STORAGE_PU_VIEW_MODE, m); } catch (_e) {}
   const pairs = [
     ["puModeSplitBtn", "split"],
@@ -67,6 +76,25 @@ function applyPuViewMode(mode) {
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
   }
+  return m;
+}
+
+function applyPuUiMode(mode) {
+  const m = ["simple", "advanced"].includes(String(mode || "").toLowerCase())
+    ? String(mode).toLowerCase()
+    : "simple";
+  document.documentElement.dataset.puUiMode = m;
+  try { window.localStorage.setItem(STORAGE_PU_UI_MODE, m); } catch (_e) {}
+  document.querySelectorAll("[data-pu-ui-btn]").forEach((btn) => {
+    const active = btn.dataset.puUiBtn === m;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  const grid = document.getElementById("puWorkspaceGrid");
+  if (m === "simple" && grid && grid.dataset.puDeckFilter === "admin") {
+    applyPuDeckFilter("all");
+  }
+  try { if (typeof drawCeresMap === "function") drawCeresMap(); } catch (_e) {}
   return m;
 }
 
@@ -101,9 +129,46 @@ let activeShipId = incomingShip || window.localStorage.getItem(STORAGE_SHIP_KEY)
 const incomingPalette = hashParams.get("palette") || queryParams.get("palette") || window.localStorage.getItem(STORAGE_PALETTE_KEY) || "DEFAULT";
 const incomingScale = hashParams.get("scale") || queryParams.get("scale") || window.localStorage.getItem(STORAGE_TEXT_SCALE_KEY) || "1";
 const incomingViewMode = hashParams.get("view") || queryParams.get("view") || window.localStorage.getItem(STORAGE_PU_VIEW_MODE) || "split";
+const incomingUiMode = hashParams.get("ui") || queryParams.get("ui") || window.localStorage.getItem(STORAGE_PU_UI_MODE) || "simple";
 applyPuPalette(incomingPalette);
 applyPuTextScale(incomingScale);
 applyPuViewMode(incomingViewMode);
+applyPuUiMode(incomingUiMode);
+const _simpleClkRowInit = document.getElementById("puSimpleClockRow");
+if (_simpleClkRowInit) _simpleClkRowInit.hidden = !Boolean(adminToken);
+
+document.querySelectorAll("[data-pu-ui-btn]").forEach((btn) => {
+  btn.addEventListener("click", () => applyPuUiMode(btn.dataset.puUiBtn || "simple"));
+});
+document.getElementById("puFooterAdvancedBtn")?.addEventListener("click", () => {
+  applyPuUiMode("advanced");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+// Zero-dependency fallback for browsers without native Popover API
+if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
+  const _pop = document.getElementById("puSettingsPopover");
+  const _openBtn = document.getElementById("puSettingsBtn");
+  const _closeBtn = document.getElementById("puSettingsCloseBtn");
+  const _setOpen = (open) => {
+    if (!_pop) return;
+    _pop.classList.toggle(":popover-open", open);
+    _openBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  _openBtn?.addEventListener("click", () => _setOpen(!_pop?.classList.contains(":popover-open")));
+  _closeBtn?.addEventListener("click", () => { _setOpen(false); _openBtn?.focus(); });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && _pop?.classList.contains(":popover-open")) {
+      _setOpen(false);
+      _openBtn?.focus();
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    if (_pop?.classList.contains(":popover-open") && !_pop.contains(ev.target) && ev.target !== _openBtn) {
+      _setOpen(false);
+    }
+  });
+}
 
 const _puPalEl = document.getElementById("puPaletteSelect");
 if (_puPalEl) _puPalEl.addEventListener("change", () => { applyPuPalette(_puPalEl.value); drawCeresMap(); });
@@ -2297,6 +2362,12 @@ function updateClockUi(clk) {
     const r = Number(btn.dataset.rate);
     btn.classList.toggle("active-rate", r === rateNum);
   });
+  document.querySelectorAll("[data-simple-rate]").forEach((btn) => {
+    const r = Number(btn.dataset.simpleRate);
+    btn.classList.toggle("active-rate", r === rateNum);
+  });
+  const sClkRow = $("puSimpleClockRow");
+  if (sClkRow) sClkRow.hidden = !Boolean(adminToken);
 }
 
 function renderSeats(seatOwners) {
@@ -2572,6 +2643,11 @@ function renderCommsDeck() {
   }
 
   const ahBox = $("puActiveHailBox");
+  const commsBoxEl = $("puCommsBox");
+  const undecodedCount = boxes.filter((b) => !b.decoded).length;
+  if (commsBoxEl) {
+    commsBoxEl.classList.toggle("pu-urgent-visible", Boolean(ah && ah.id) || undecodedCount > 0);
+  }
   const combatDeckBtn = $("puDeckCombatBtn");
   if (combatDeckBtn) {
     combatDeckBtn.textContent = ah ? "COMBAT & OPS (HAIL)" : "COMBAT & OPS";
@@ -6246,33 +6322,38 @@ $("puStandingForm").addEventListener("submit", async (e) => {
 });
 
 // Host Clock & Outage Recovery (automatically uses adminToken when loaded!)
-document.querySelectorAll("[data-rate]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const r = Number(btn.dataset.rate);
-    const body = r === 0 ? { action: "pause" } : { action: "resume", rate_num: r, rate_den: 1 };
-    const res = await api("/api/v2/admin/clock", { method: "POST", body, useAdmin: true });
-    if (res.status === 200) {
-      if (res.data?.clock) {
-        if (latestState) latestState.clock = res.data.clock;
-        if (latestUniverse) latestUniverse.clock = res.data.clock;
-        updateClockUi(res.data.clock);
-        renderState();
-      }
-      setStatusMsg(`SHARED CLOCK SET TO ${r === 0 ? "PAUSED (0x)" : `${r}x`}`);
-    } else if (res.status === 403) {
-      setStatusMsg("Host Clock requires Admin token — load ceres_tokens.json or open via Godot OPEN WEB UI.", true);
-    } else {
-      const rsn = String(res.data?.reason || res.data?.error || res.status);
-      if (rsn === "rate_not_qualified") {
-        setStatusMsg(`CLOCK ${r}x REJECTED (rate_not_qualified) — Your PU server predates 16x/64x/256x. Restart it (Ctrl+C -> make universe-serve).`, true);
-      } else if (rsn === "unsafe_rate_manual_or_hazard_active") {
-        setStatusMsg(`CLOCK ${r}x BLOCKED: Disarm manual helm (HARD CUT) or clear proximity hazard before exceeding 4x.`, true);
-      } else {
-        setStatusMsg(`CLOCK ${r}x FAILED: ${rsn}`, true);
-      }
+async function setAdminClockRate(r) {
+  const body = r === 0 ? { action: "pause" } : { action: "resume", rate_num: r, rate_den: 1 };
+  const res = await api("/api/v2/admin/clock", { method: "POST", body, useAdmin: true });
+  if (res.status === 200) {
+    if (res.data?.clock) {
+      if (latestState) latestState.clock = res.data.clock;
+      if (latestUniverse) latestUniverse.clock = res.data.clock;
+      updateClockUi(res.data.clock);
+      renderState();
     }
-    await refreshAll({ forceState: true });
-  });
+    setStatusMsg(`SHARED CLOCK SET TO ${r === 0 ? "PAUSED (0x)" : `${r}x`}`);
+  } else if (res.status === 403) {
+    setStatusMsg("Host Clock requires Admin token — load ceres_tokens.json or open via Godot OPEN WEB UI.", true);
+  } else {
+    const rsn = String(res.data?.reason || res.data?.error || res.status);
+    if (rsn === "rate_not_qualified") {
+      setStatusMsg(`CLOCK ${r}x REJECTED (rate_not_qualified) — Your PU server predates 16x/64x/256x. Restart it (Ctrl+C -> make universe-serve).`, true);
+    } else if (rsn === "unsafe_rate_manual_or_hazard_active") {
+      setStatusMsg(`CLOCK ${r}x BLOCKED: Disarm manual helm (HARD CUT) or clear proximity hazard before exceeding 4x.`, true);
+    } else {
+      setStatusMsg(`CLOCK ${r}x FAILED: ${rsn}`, true);
+    }
+  }
+  await refreshAll({ forceState: true });
+}
+
+document.querySelectorAll("[data-simple-rate]").forEach((btn) => {
+  btn.addEventListener("click", () => setAdminClockRate(Number(btn.dataset.simpleRate)));
+});
+
+document.querySelectorAll("[data-rate]").forEach((btn) => {
+  btn.addEventListener("click", () => setAdminClockRate(Number(btn.dataset.rate)));
 });
 
 $("puPrevFreezeBtn").addEventListener("click", async () => {
