@@ -151,3 +151,53 @@ Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU
 | `UAT-PU20-01`: Mission 1 (`campaign_m01`) `~86.5 m` Exterior Tether Grapple & Tow | — | **PENDING** | — |
 | `UAT-PU20-02`: Ceres High Depot Refit, `FILL TANK (FULL)` -> Earth LEO & `16x`/`64x`/`256x` | — | **PENDING** | — |
 | `UAT-PU20-03`: 3-Ship Multi-Client Co-Op (`CAPTAIN`/`CREW`/`PILOT2`) & Live Admin Ship Spawn | — | **PENDING** | — |
+
+---
+
+## 12. Living Sol, Freight Economy, Moons & Hard Flip-and-Burn UAT (`LS-01..LS-03`, `FB-01`)
+
+1. **`UAT-LS01-01` (Readable Bridge, Scaling & Workspace Modes):** Test `M` Orbital in Godot and `/universe` at both `1920x1080@1.0x` and `1280x760@1.45x` (`HIGH_CONTRAST`). Toggle `SPLIT BRIDGE`, `FULL ROUTE PLANNER`, and `FULL MARKET & FREIGHT`; verify Pilot Situation header (`NEXT BURN`, `REQUIRED BERTH`, `CARGO DEADLINE`), explicit `[ACTUAL]` vs `[EST.]` tags, and 6-row Contract Cards with zero clipped text.
+2. **`UAT-LS02-01` (Freight Economy, Return Loads & Standing Contracts):** Confirm freight jobs show zero-outlay provided cargo vs Spot Market speculation risk, itemized pay breakdowns, 1-click **`SELECT RETURN LOAD`**, and stock-backed recurring Standing Contracts (`/api/v2/standing-contracts`).
+3. **`UAT-LS03-01` (Moving Sol Moon Catalogue & Saturn Loop):** Switch the Sol map to `SYSTEM` view, toggle `MAJOR` / `NAMED` / `ALL` moon filters (`293` natural moons / `307` total bodies), inspect provenance tags, and confirm planets/moons advance cleanly on the shared clock across time acceleration and reconnect (Saturn `Enceladus -> Titan -> Rhea` loop).
+4. **`UAT-FB01-01` (Hard Flip & Burn — "On My Mark!"):** During a transit or combat approach, test **`Shift+B`** (immediate `HARD_FLIP_BURN`) and **`Alt+Shift+B` / `ARM 3s`** (crew-brace countdown, early "Mark!" snap). Verify zero main thrust during the high-rate flip slew, automatic 100% braking ignition inside `<= 10°` retrograde lock, G-Juice/thermal limit compliance, crisp `RCS_TRIM` stop, and instant takeover on manual input or `Space`.
+
+| Living Sol / FB-01 UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-LS01-01`: Readable Bridge, `1280x760@1.45x` Scaling & Workspace Modes | — | **PENDING** | — |
+| `UAT-LS02-01`: Zero-Outlay Freight, Return Loads & Standing Contracts | — | **PENDING** | — |
+| `UAT-LS03-01`: Moving Sol Moon Catalogue (`MAJOR`/`NAMED`/`ALL`) & Saturn Loop | — | **PENDING** | — |
+| `UAT-FB01-01`: Hard Flip & Burn (`Shift+B` / `Alt+Shift+B` Brace) & Instant Takeover | — | **PENDING** | — |
+
+---
+
+## 13. Persistent Universe Combat, Crew Stations, Recon, Tow & Industrial Career UAT (`PU-21..PU-37`)
+
+1. **`UAT-PU21..22` (Live Combat, Salvage, Bounties & Replacement Hull):** Take a pirate bounty contract (`/api/v2/bounties`), fire an active LIDAR ping (`1.0 MJ`), engage with railgun/torpedoes/PDC/chaff, verify automatic `1x` clock step-down, salvage a resulting wreck (`<= 120 m`, `<= 2.0 m/s`), and test docked **`REARM`** / **`REPAIR`** and **`COMMISSION MK2`** replacement flow (if destroyed).
+2. **`UAT-PU23..26` (`F6` Engineering, `F7` Ops, `~` PU ShipOS, `F12` Command & Umbilical):** In live PU 3D Bridge, test radiator deploy/retract, `field_patch`, 6-deck venting/DC teams, EW jammer & subsystem aim (`F6`/`F7`); verify `~` PU ShipOS & `breaker hud reset` recovery after `hud_emp_blackout`; toggle `battle_stations` (`GREEN`/`YELLOW`/`RED`) & drop-in AI Watch-Officers yielding on human seat claim (`F12`); and run a cooperative ship-to-ship umbilical transfer (`<= 150 m`, `<= 2.5 m/s`).
+3. **`UAT-PU27..32` (Recon Probes, CIC Pins/C2, Tow Tether, Drydock 3.0, Comms & Lobby):** Launch/pulse a cold-gas Recon Probe behind occlusion (`PU-27`), share CIC pins & `TOT_SALVO` C2 orders (`PU-28`), attach/winch a physical tow tether and deliver a wreck or friendly rescue (`PU-29`), check faction standing discounts & loadout/hull drydock purchases (`PU-30`), answer an interactive radio hail + decode a black box in `F2` (`PU-31`), and run an atomic seat handoff in `Shift+F10` Squadron Lobby (`PU-32`).
+4. **`UAT-PU33..37` (Belt Mining, Hangar/Refinery, Fleet Charters, Remote ZT Rendezvous & Crises):** Prospect & laser-extract a belt asteroid (`PU-33`), deposit/pump/refine in Station Hangar (`PU-34`), verify Career Logbook, crew credit transfer & autonomous `HANGAR_SHUTTLE`/`SPOT_TRADE`/`BELT_MINING` charters yielding on human Helm claim (`PU-35`), test browser orbital `RENDEZVOUS` / `SKIP TO RENDEZVOUS` + ambient events (`PU-36`), and inspect/contribute to a Sector Crisis & Sol Arbitrage ticker (`PU-37`).
+
+| PU-21..37 UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-PU21..22`: PU Combat, PDCs, Salvage, Bounties & Rearm/Repair | — | **PENDING** | — |
+| `UAT-PU23..26`: `F6` Eng/DC, `F7` Ops/EW, `~` ShipOS, `F12` Cmd & Umbilical | — | **PENDING** | — |
+| `UAT-PU27..32`: Recon Probes, CIC Pins/C2, Tow, Drydock 3.0, `F2` Comms & Lobby | — | **PENDING** | — |
+| `UAT-PU33..37`: Belt Mining, Hangar/Refinery, Charters, Rendezvous & Sector Crises | — | **PENDING** | — |
+
+---
+
+## 14. Modern UX, Native Godot Parity, Creation Suite & Combat/Co-op Polish UAT (`Tracks A–D`: `PU-38..PU-51`, `CS-01..CS-12`, `LS-04`, `CB-01..CB-04`)
+
+1. **`UAT-UX-01` (Simple vs Advanced Mode, Plain-English Copy & Active Mission Card · `PU-39..41`, `PU-50`):** Toggle `SIMPLE` vs `ADVANCED` on both Web `/universe` and Native Godot `M` Orbital (`1280x760@1.45x` & `390x844` mobile). Confirm default Simple Mode hides raw telemetry clutter, Local-First Job Board filters local jobs cleanly, and the pinned **Active Mission Card** shows plain-English Freight steps (`$0` cargo badge) or active **Story Arc** fallback (`OPEN STORY ARCS` / `CLAIM CHAPTER REWARD`).
+2. **`UAT-UX-02` (Burn Timeline, Bridge Audio, Mobile Tab Bar & My Fleet Overview · `PU-42..43`, `PU-47..48`):** During a Ceres transfer, cargo transfer, or refinery job, verify the 3-stage Burn Timeline (`ACCEL -> FLIP -> BRAKE`), live progress bars, rate-scaled wall ETA, procedural PU bridge audio cues + `SOUND: ON/OFF` mute toggle, phone bottom tab bar (`390x844`), and collapsible **My Fleet Overview** cards with 1-click **`TAKE BRIDGE`** / **`CHARTER`** switching on both Web and Native Godot.
+3. **`UAT-UX-03` (Visual Shipyard, Range Calculator & Interactive Faction Story Arcs · `PU-44..45`, `PU-49..50`):** Open **Shipyard, Upgrades & Range Calculator** on Web and Native Godot; compare drive profiles (`Epstein Torch` vs `Courier NTR`), confirm `REACHABLE`/`MULTI-HOP` chips update live, check locked vs eligible hull cards, then open **Faction Story Arcs** (`3` arcs), start an arc, pick a branch choice, confirm incomplete chapter claim is blocked (`OBJECTIVE INCOMPLETE`), and claim Chapter 1 once docked at Ceres Low Depot.
+4. **`UAT-CS-01` (Creation Suite & Native Godot Parity · `CS-01..12`, `LS-04`):** Open `/creator` (and Native Godot Creation Suite workspace) across all 8 tools; test the plain-English **Quick-Start Custom Ship & Mission Wizards** (`CS-09..10`), install/inspect the `outer_frontier_pack` **Starter Content Pack** (`CS-11`), verify token-safe `/creator` -> `/universe` launch links and plain-English `.ssv3pack` quarantine messages (`CS-12`), and confirm non-admin Live Director requests return `403`.
+5. **`UAT-CB-01` (HOTAS Polish, `fire_solution`, Tow/Blockade & Lobby Callouts · `CB-01..04`, `PU-50`):** In `F8` HOTAS Wizard check live curve preview, `QUICK SWAP L <-> R`, and `RESET CURVE` (`CB-01`; physical stick test tracked separately). In combat against a visible hostile (and under incoming torpedo fire), verify FoW-safe `fire_solution` lock/advice & incoming TTI alerts across Web `/universe`, Godot `OrbitalTransferPanel`, `OpsPanel`, and HUD strip (`CB-02`, `PU-50`). Check 3-step Tow Tether guidance + Sector Blockade quick actions (`CB-03`) and clear `OFFER HANDOFF` / `ACCEPT HANDOFF` / `CANCEL HANDOFF` Lobby callouts (`CB-04`).
+
+| Tracks A–D UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-UX-01`: Simple/Advanced Mode, Plain-English Copy & Pinned Mission Card | — | **PENDING** | — |
+| `UAT-UX-02`: Burn Timeline, Progress Meters, Bridge Audio, Mobile Tabs & My Fleet Cards | — | **PENDING** | — |
+| `UAT-UX-03`: Visual Shipyard, Range Calc & Interactive Faction Story Arcs (Web + Godot) | — | **PENDING** | — |
+| `UAT-CS-01`: Creation Suite Wizards, `outer_frontier_pack`, Bridge & `.ssv3pack` Errors | — | **PENDING** | — |
+| `UAT-CB-01`: HOTAS Curve/Swap, `fire_solution` HUD, Tow/Blockade & Lobby Handoff Polish | — | **PENDING** | — |
