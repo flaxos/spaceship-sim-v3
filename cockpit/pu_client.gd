@@ -37,6 +37,7 @@ var latest_crises: Dictionary = {}
 var latest_sol_markets: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
+var latest_story_arcs: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -80,6 +81,7 @@ var _events_http: HTTPRequest
 var _crises_http: HTTPRequest
 var _sol_markets_http: HTTPRequest
 var _grants_http: HTTPRequest
+var _story_arcs_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -106,6 +108,7 @@ var _events_in_flight := false
 var _crises_in_flight := false
 var _sol_markets_in_flight := false
 var _grants_in_flight := false
+var _story_arcs_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -232,6 +235,11 @@ func _ready() -> void:
 	_grants_http.request_completed.connect(_on_grants_completed)
 	add_child(_grants_http)
 
+	_story_arcs_http = HTTPRequest.new()
+	_story_arcs_http.timeout = 5.0
+	_story_arcs_http.request_completed.connect(_on_story_arcs_completed)
+	add_child(_story_arcs_http)
+
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
 	_market_http.request_completed.connect(_on_market_completed)
@@ -278,6 +286,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_trajectory = []
 	latest_comms = {}
 	latest_logistics = {}
+	latest_story_arcs = {}
 	latest_cargo = {}
 	latest_contracts = []
 	latest_standing_contracts = []
@@ -341,6 +350,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	_drydock_in_flight = false
 	if _ships_http != null:
 		_ships_http.cancel_request()
+	if _story_arcs_http != null:
+		_story_arcs_http.cancel_request()
+	_story_arcs_in_flight = false
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
@@ -357,6 +369,10 @@ func switch_ship(new_ship_id: String) -> void:
 	latest_trajectory = []
 	latest_cargo = {}
 	latest_standing_orders = {}
+	latest_story_arcs = {}
+	_story_arcs_in_flight = false
+	if _story_arcs_http != null:
+		_story_arcs_http.cancel_request()
 	_selected_plan_id = ""
 	_traj_plan_id = ""
 	_last_flight_rev = 0
@@ -430,6 +446,9 @@ func disconnect_from_server() -> void:
 	if _drydock_http != null:
 		_drydock_http.cancel_request()
 	_drydock_in_flight = false
+	if _story_arcs_http != null:
+		_story_arcs_http.cancel_request()
+	_story_arcs_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -841,6 +860,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_sol_markets()
 			if latest_grants.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_ship_grants()
+			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
+				fetch_story_arcs()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -1034,6 +1055,7 @@ func _emit_combined_snapshot() -> void:
 		"ambient_events": latest_ambient_events,
 		"crises": latest_crises,
 		"sol_markets": latest_sol_markets,
+		"story_arcs": latest_story_arcs,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -1532,6 +1554,7 @@ func build_flight_snapshot() -> Dictionary:
 		"boresight_target_id": cbt.get("boresight_target_id"),
 		"boresight_err_deg": cbt.get("boresight_err_deg"),
 		"boresight_aligned": bool(cbt.get("boresight_aligned", false)),
+		"fire_solution": cbt.get("fire_solution", null),
 		"subsystems": cbt.get("subsystems", {}),
 		"radiator_deployed": bool(cbt.get("radiator_deployed", eng.get("radiator_deployed", true))),
 		"heatsink_temp_k": float(eng.get("temp_k", latest_raw_state.get("drive_temp_k", 300.0))),
@@ -2151,6 +2174,75 @@ func _on_grants_completed(result: int, response_code: int, _headers: PackedStrin
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
 		latest_grants = parsed as Dictionary
 		_emit_combined_snapshot()
+
+
+func fetch_story_arcs() -> void:
+	if not active or _story_arcs_http == null or _auth_blocked or _story_arcs_in_flight or ship_id.is_empty():
+		return
+	_story_arcs_in_flight = true
+	var err := _story_arcs_http.request(
+		"%s/api/v2/story-arcs?ship_id=%s" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_story_arcs_in_flight = false
+
+
+func _on_story_arcs_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_story_arcs_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_story_arcs = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func start_story_arc(arc_id: String) -> void:
+	var aid := arc_id.strip_edges()
+	if aid.is_empty():
+		return
+	_enqueue_action(
+		"story_arc_start",
+		"%s/api/v2/story-arcs/%s/start" % [server_url, aid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"ship_id": ship_id}),
+		"Starting faction story arc..."
+	)
+
+
+func choose_story_arc_option(arc_id: String, choice_id: String) -> void:
+	var aid := arc_id.strip_edges()
+	var cid := choice_id.strip_edges()
+	if aid.is_empty() or cid.is_empty():
+		return
+	_enqueue_action(
+		"story_arc_choose",
+		"%s/api/v2/story-arcs/%s/choose" % [server_url, aid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"ship_id": ship_id, "choice_id": cid}),
+		"Recording story choice..."
+	)
+
+
+func claim_story_arc_reward(arc_id: String, choice_id: String = "") -> void:
+	var aid := arc_id.strip_edges()
+	if aid.is_empty():
+		return
+	var payload: Dictionary = {"ship_id": ship_id}
+	if not choice_id.strip_edges().is_empty():
+		payload["choice_id"] = choice_id.strip_edges()
+	_enqueue_action(
+		"story_arc_claim",
+		"%s/api/v2/story-arcs/%s/claim" % [server_url, aid.uri_encode()],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Claiming story chapter reward..."
+	)
 
 
 func send_handoff(action: String, seat: String, target_account: String = "") -> void:
@@ -3271,6 +3363,15 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				status_message.emit("CREW GRANTS updated.", false)
 				fetch_ship_grants()
 				fetch_squadron()
+			elif kind.begins_with("story_arc_"):
+				if data.has("arcs"):
+					latest_story_arcs = data
+				if kind == "story_arc_claim":
+					status_message.emit("Story chapter claimed! +%.0f Cr, +%d standing." % [float(data.get("paid_cr", 0.0)), int(data.get("standing_pts", 0))], false)
+				else:
+					status_message.emit("Faction story arc updated.", false)
+				fetch_story_arcs()
+				fetch_trade_data(inspected_station_id)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):

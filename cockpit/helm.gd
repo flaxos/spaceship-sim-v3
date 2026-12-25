@@ -626,6 +626,12 @@ func _ready() -> void:
 				if _view != null and _view.sound_engine != null and _view.sound_engine.has_method("play_pu_cue"):
 					_view.sound_engine.play_pu_cue(cue_kind)
 			)
+		if op.has_signal("story_arc_start_requested"):
+			op.story_arc_start_requested.connect(func(aid: String) -> void: _pu_client.start_story_arc(aid))
+		if op.has_signal("story_arc_choice_requested"):
+			op.story_arc_choice_requested.connect(func(aid: String, cid: String) -> void: _pu_client.choose_story_arc_option(aid, cid))
+		if op.has_signal("story_arc_claim_requested"):
+			op.story_arc_claim_requested.connect(func(aid: String, cid: String) -> void: _pu_client.claim_story_arc_reward(aid, cid))
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
