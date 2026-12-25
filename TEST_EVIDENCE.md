@@ -1854,6 +1854,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Fast FoW Sim & Static Checks | `python3 -m unittest tests.test_cb02_combat_fire_solution && node --check web_cockpit/js/pages/universe.js && python3 -m py_compile flight_lab/universe/bridge_view.py` | **PASS** (`2/2` checks in `1.137 s`; heavy combat/CDP suite queued for Track C end per Flax). |
 
+### CB-03 · Tow Tether, Wreck Salvage & Blockade Polish (`antigravity/cb-03-tow-salvage-and-blockades`, `ADR-141`)
+
+| Verification layer | Command / Scenario (`antigravity/cb-03-tow-salvage-and-blockades`) | Observed Result |
+| --- | --- | --- |
+| Fast Unit, JS & Godot Syntax Checks | `python3 -m unittest tests.test_cb03_tow_salvage_and_blockades && node --check web_cockpit/js/pages/universe.js && timeout 20 godot --headless --path cockpit --check-only --script orbital_transfer_panel.gd` | **PASS** (`1/1` in `0.002 s`; heavy tether/crisis E2E queued for Track C end per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

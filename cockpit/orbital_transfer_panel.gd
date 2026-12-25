@@ -3610,10 +3610,21 @@ func _refresh_trade_controls() -> void:
 			var act_cr: Array = Array(crd.get("active_crises", []))
 			if act_cr.size() > 0 and act_cr[0] is Dictionary:
 				var c0: Dictionary = act_cr[0]
-				_sector_crisis_lbl.text = "SOL CRISIS · %s (%.0f%% · %.0f Cr)" % [
+				var ckind := str(c0.get("kind", "")).to_upper()
+				var hint := "Contribute to active goal"
+				if ckind == "PIRATE_BLOCKADE":
+					hint = "Lock & neutralize blockade raider"
+				elif ckind == "SOL_RESCUE_EXPEDITION":
+					hint = "Close <=120m & <=1.25 m/s, attach tow & deliver to berth"
+				elif ckind == "STATION_SHORTAGE_CRISIS":
+					hint = "Deliver needed cargo to affected station"
+				elif ckind == "BELT_MINERAL_RUSH":
+					hint = "Prospect & extract belt deposit"
+				_sector_crisis_lbl.text = "SOL CRISIS · %s (%.0f%% · %.0f Cr) — %s" % [
 					str(c0.get("title", "Active Crisis")),
 					float(c0.get("progress_pct", 0.0)),
 					float(c0.get("reward_cr", 0.0)),
+					hint,
 				]
 			else:
 				_sector_crisis_lbl.text = "SOL CRISES · 0 ACTIVE (%d historical)" % Array(crd.get("history", [])).size()
