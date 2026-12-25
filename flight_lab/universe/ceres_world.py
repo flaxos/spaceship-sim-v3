@@ -382,7 +382,9 @@ class CeresPersistentWorld:
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
+        self._clock_clear_since_ns: int | None = None
         self._bind_callbacks()
+        self.logistics.heal_restored_staging(int(self.runtime.clock.sim_time_ns))
         from ..creation.director import PersistentLiveDirector
 
         self.director = PersistentLiveDirector(self)
@@ -716,10 +718,50 @@ class CeresPersistentWorld:
                 resolved_tid, resolved_bid = dep_obj.deposit_id, None
             else:
                 return {"ok": False, "reason": "not_visible"}
-        elif mode_u in ("DOCK_ALIGN", "ALIGN_TARGET"):
+        elif mode_u == "ALIGN_TARGET":
+            # Smart ALIGN_TARGET fallback: active bounty target -> nearest visible hostile within 100 km -> nearest station
+            chosen_tid: str | None = None
+            for b in self.trade.bounties.values():
+                if (
+                    str(b.get("status", "")) == "ACTIVE"
+                    and str(b.get("assigned_ship_id", "")) == ship_id
+                    and b.get("target_ship_id")
+                ):
+                    bt = str(b["target_ship_id"])
+                    bn = self.scheduler.nodes.get(bt)
+                    if bn is not None and bn.fidelity != "DESTROYED" and bn.primary_body_id == node.primary_body_id:
+                        chosen_tid = bt
+                        break
+            if chosen_tid is None:
+                best_d = 100_000.0 + 1e-6
+                for other_id, other in sorted(self.scheduler.nodes.items()):
+                    if other_id == ship_id or other.fidelity in ("DESTROYED", "DOCKED") or other.primary_body_id != node.primary_body_id:
+                        continue
+                    is_hostile = (
+                        other.faction == "pallas_syndicate"
+                        or other.faction in node.hostile_to
+                        or node.faction in other.hostile_to
+                        or ship_id in other.hostile_to
+                    )
+                    if not is_hostile:
+                        continue
+                    if not self.combat.is_visible_for_targeting(ship_id, principal_id, other_id, now_ns, self.auth):
+                        continue
+                    d_o = norm(sub(other.position_m, node.position_m))
+                    if d_o < best_d:
+                        best_d = d_o
+                        chosen_tid = other_id
+            if chosen_tid is not None:
+                resolved_tid, resolved_bid = chosen_tid, None
+            else:
+                st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=None, berth_id=berth_id)
+                if not st_id:
+                    return {"ok": False, "reason": "no_target"}
+                resolved_tid, resolved_bid = st_id, b_id
+        elif mode_u == "DOCK_ALIGN":
             st_id, b_id = self._nearest_public_station_berth(node, now_ns, station_id=None, berth_id=berth_id)
             if not st_id:
-                return {"ok": False, "reason": "no_nearby_station" if mode_u == "DOCK_ALIGN" else "no_target"}
+                return {"ok": False, "reason": "no_nearby_station"}
             resolved_tid, resolved_bid = st_id, b_id
 
         if mode_u == "DOCK_ALIGN":
@@ -765,7 +807,7 @@ class CeresPersistentWorld:
         near_player = bool(ship_id and not ship_id.startswith("npc_"))
         if not near_player and src is not None:
             for sid, n in self.scheduler.nodes.items():
-                if sid.startswith("npc_") or n.fidelity == "DESTROYED" or n.primary_body_id != src.primary_body_id:
+                if sid.startswith("npc_") or n.fidelity in ("DESTROYED", "DOCKED") or n.primary_body_id != src.primary_body_id:
                     continue
                 if norm(sub(n.position_m, src.position_m)) <= 35_000.0:
                     near_player = True
@@ -2914,6 +2956,7 @@ class CeresPersistentWorld:
                         rec.revision += 1
                 self.sync_ship_actors_from_nodes()
             clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
+            self._clock_clear_since_ns = None
             return {"ok": True, "sim_time_ns": now_ns, "steps": steps, "events": all_events}
 
         target_tick = (target_ns * 60) // NS_PER_SECOND
@@ -3008,6 +3051,7 @@ class CeresPersistentWorld:
                 if rec is not None:
                     rec.revision += 1
         self._maybe_auto_stepdown_clock(all_events)
+        self._check_clock_auto_restore(now_ns)
         self.runtime.revision += 1
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
 
@@ -3059,6 +3103,84 @@ class CeresPersistentWorld:
                             payload={"to_rate": "1/1", "reason": "approach_25km"},
                         )
                         return
+
+    def _check_clock_auto_restore(self, now_ns: int) -> None:
+        """Auto-restore shared clock to requested_rate after 30 sim-s clear of auto-stepdown hazards (PU-38)."""
+        clk = self.runtime.clock
+        if (
+            clk.rate_num <= 0
+            or clk.requested_rate_num <= clk.requested_rate_den
+            or clk.effective_rate >= clk.requested_rate
+        ):
+            self._clock_clear_since_ns = None
+            return
+        last_reason = str(clk.rate_history[-1].get("reason", "")) if clk.rate_history else ""
+        if not (last_reason.startswith("auto_stepdown") or last_reason.startswith("auto_downgrade")):
+            self._clock_clear_since_ns = None
+            return
+        if self.runtime._manual_watchdogs:
+            self._clock_clear_since_ns = None
+            return
+        undocked_players: list[HybridShipNode] = []
+        for sid, node in self.scheduler.nodes.items():
+            if sid.startswith("npc_") or node.fidelity == "DESTROYED":
+                continue
+            rec = self.runtime.registry.get(sid)
+            actor = rec.actor if rec is not None else None
+            if actor is not None:
+                if actor.pilot.armed or actor.assist.mode != "MANUAL":
+                    self._clock_clear_since_ns = None
+                    return
+                if actor.pilot.seats.get("helm") is not None and node.fidelity != "DOCKED":
+                    self._clock_clear_since_ns = None
+                    return
+            if node.fidelity != "DOCKED":
+                undocked_players.append(node)
+                mp = self.autonomy.active_plan_for_ship(sid)
+                if mp is not None and mp.status == "EXECUTING":
+                    seq = int(mp.progress.sequence)
+                    if seq < len(mp.candidate.stages):
+                        st = mp.candidate.stages[seq]
+                        st_mode = str(st.params.get("mode", "")) if st.params else ""
+                        if "flip" in st_mode.lower() and clk.requested_rate >= 64.0:
+                            self._clock_clear_since_ns = None
+                            return
+                        if st_mode in ("brachistochrone_brake", "brachistochrone_rendezvous") and st.target_station_id in self.catalogue.stations:
+                            st_spec = self.catalogue.stations[str(st.target_station_id)]
+                            if st_spec.parent_body_id == node.primary_body_id:
+                                sv_t = self.catalogue.station_state_bci(str(st.target_station_id), int(node.epoch_ns))
+                                if norm(sub(node.position_m, sv_t.position_m)) <= 25_000.0:
+                                    self._clock_clear_since_ns = None
+                                    return
+        if undocked_players and self.combat.has_active_combat_work(now_ns):
+            self._clock_clear_since_ns = None
+            return
+        if undocked_players:
+            for pnode in undocked_players:
+                for oid, other in self.scheduler.nodes.items():
+                    if oid == pnode.ship_id or other.fidelity in ("DESTROYED", "DOCKED") or other.primary_body_id != pnode.primary_body_id:
+                        continue
+                    is_hostile = (
+                        other.faction == "pallas_syndicate"
+                        or other.faction in pnode.hostile_to
+                        or pnode.faction in other.hostile_to
+                        or pnode.ship_id in other.hostile_to
+                    )
+                    if is_hostile and norm(sub(other.position_m, pnode.position_m)) <= 35_000.0:
+                        self._clock_clear_since_ns = None
+                        return
+        if self._clock_clear_since_ns is None:
+            self._clock_clear_since_ns = int(now_ns)
+            return
+        if int(now_ns) - self._clock_clear_since_ns >= 30 * NS_PER_SECOND:
+            clk.set_rate(clk.requested_rate_num, clk.requested_rate_den, reason="auto_restore_clear", update_requested=False)
+            self.runtime._record_event(
+                kind="clock_auto_restored",
+                priority=10,
+                entity_id=None,
+                payload={"to_rate": f"{clk.rate_num}/{clk.rate_den}", "from_reason": last_reason},
+            )
+            self._clock_clear_since_ns = None
 
     def _advance_rendezvous_milestone(
         self,

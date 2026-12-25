@@ -23,6 +23,18 @@ from .trade import COMMODITY_SPECS, MINOR_PER_UNIT, PhysicalTradeEngine
 LOGISTICS_VERSION = "pu11-npc-logistics-v1"
 DEFAULT_SOL_NPC_COUNT = 105
 MAX_NPC_POPULATION = 160
+REFUEL_CACHE_TTL_NS = 60 * NS_PER_SECOND
+
+
+def _deterministic_staging_slot(ship_id: str) -> int:
+    """Return a stable deterministic orbital staging slot in [1, 1000] per ship ID."""
+    digest = hashlib.sha256(str(ship_id).encode("utf-8")).digest()
+    return (int.from_bytes(digest[:4], "big") % 1000) + 1
+
+
+def _deterministic_staging_offset_rad(ship_id: str) -> float:
+    """Return a unique deterministic orbital phase offset around a parent body (~1.2–4.3 km separation)."""
+    return 0.035 + float(_deterministic_staging_slot(ship_id)) * 0.00618
 
 UPKEEP_INTERVAL_NS = 6 * 3_600 * NS_PER_SECOND
 DEMAND_SCAN_INTERVAL_NS = 2 * 3_600 * NS_PER_SECOND
@@ -408,6 +420,8 @@ class NpcLogisticsDirector:
         self.ships_retired: int = 0
         self.ships_lost: int = 0
         self.region_metrics: dict[str, dict[str, Any]] = {}
+        self._refuel_cache_epoch_ns: int = -1
+        self._refuel_cache_result: dict[str, Any] | None = None
         self._init_recipes_from_network()
 
     def enable_economy(self, enabled: bool = True) -> None:
@@ -479,8 +493,16 @@ class NpcLogisticsDirector:
         return ids
 
     # --- Refuelling Chain Verification & Orbital Leg Solver ---
-    def verify_regional_refuelling_chains(self) -> dict[str, Any]:
-        """Verify each active region has refuelling stock and valid supply linkage."""
+    def verify_regional_refuelling_chains(self, *, force: bool = False) -> dict[str, Any]:
+        """Verify each active region has refuelling stock and valid supply linkage (cached 60 sim-s)."""
+        now_ns = int(self.last_step_ns)
+        if (
+            not force
+            and self._refuel_cache_result is not None
+            and self._refuel_cache_epoch_ns >= 0
+            and abs(now_ns - self._refuel_cache_epoch_ns) < REFUEL_CACHE_TTL_NS
+        ):
+            return self._refuel_cache_result
         present_regions = sorted({self._station_region(sid) for sid in self.catalogue.stations if self.catalogue.stations[sid].public_visible})
         expected = [r for r in SOL_REQUIRED_REGIONS if r in present_regions] if set(SOL_REQUIRED_REGIONS).issubset(present_regions) else present_regions
         regions_report: dict[str, Any] = {}
@@ -509,13 +531,16 @@ class NpcLogisticsDirector:
             }
             if not ok_reg:
                 missing_regions.append(rid)
-        return {
+        result = {
             "ok": len(missing_regions) == 0 and len(regions_report) == len(expected),
             "regions_verified": len(regions_report) - len(missing_regions),
             "expected_regions": list(expected),
             "missing_regions": missing_regions,
             "regions": regions_report,
         }
+        self._refuel_cache_epoch_ns = now_ns
+        self._refuel_cache_result = result
+        return result
 
     def _plan_leg(
         self,
@@ -675,7 +700,7 @@ class NpcLogisticsDirector:
 
         st_sv = self.catalogue.station_state_bci(home_station_id, int(epoch_ns))
         idx_num = len(self.npc_ships) + 1
-        offset_rad = 0.045 + 0.017 * float(idx_num % 48)
+        offset_rad = _deterministic_staging_offset_rad(ship_id)
         principal_id = f"npc_op_{ship_id}"
         wid = f"wallet_acct_{principal_id}"
 
@@ -740,6 +765,12 @@ class NpcLogisticsDirector:
             external_heat_w=0.0,
         )
         self.scheduler.add_node(node)
+        self._place_station_keeping_pose(node, home_station_id, int(epoch_ns))
+        if self.registry is not None and ship_id in self.registry._records:
+            reg_actor = self.registry._records[ship_id].actor
+            if reg_actor is not None:
+                reg_actor.motion.position = list(node.position_m)
+                reg_actor.motion.velocity = list(node.velocity_mps)
         rec = NpcShipRecord(
             ship_id=ship_id,
             home_station_id=home_station_id,
@@ -1286,7 +1317,9 @@ class NpcLogisticsDirector:
         if st is None:
             return
         st_sv = self.catalogue.station_state_bci(station_id, int(now_ns))
-        phi = float(node.station_keeping_offset_rad or 0.05)
+        if abs(float(node.station_keeping_offset_rad)) <= 1e-9:
+            node.station_keeping_offset_rad = _deterministic_staging_offset_rad(node.ship_id)
+        phi = float(node.station_keeping_offset_rad)
         c, s = math.cos(phi), math.sin(phi)
         rx, ry, rz = st_sv.position_m
         vx, vy, vz = st_sv.velocity_mps
@@ -1306,9 +1339,51 @@ class NpcLogisticsDirector:
             return
         if node.fidelity == "DOCKED":
             self.scheduler.undock_ship(rec.ship_id, now_ns, push_off_mps=0.1)
-        if node.station_keeping_offset_rad <= 0.0:
-            node.station_keeping_offset_rad = 0.05
+        if abs(float(node.station_keeping_offset_rad)) <= 1e-9:
+            node.station_keeping_offset_rad = _deterministic_staging_offset_rad(rec.ship_id)
         self._place_station_keeping_pose(node, station_id, now_ns)
+
+    def heal_restored_staging(self, now_ns: int) -> int:
+        """Heal legacy DB NPC nodes missing station-keeping offsets or overlapping on reload (PU-38)."""
+        healed = 0
+        for rec in sorted(self.npc_ships.values(), key=lambda x: x.ship_id):
+            if rec.status not in ("IDLE", "WAIT_LOAD_BERTH", "WAIT_UNLOAD_BERTH"):
+                continue
+            node = self.scheduler.nodes.get(rec.ship_id)
+            if node is None or node.fidelity != "COAST_ANALYTIC" or node.engineering.destroyed:
+                continue
+            if (
+                not node.station_keeping_station_id
+                or abs(float(node.station_keeping_offset_rad)) <= 1e-9
+                or abs(float(node.station_keeping_offset_rad) - 0.05) < 1e-6
+            ):
+                node.station_keeping_offset_rad = _deterministic_staging_offset_rad(rec.ship_id)
+                self._place_station_keeping_pose(node, rec.current_station_id, int(now_ns))
+                healed += 1
+        # De-overlap any pair of active EN_ROUTE / REPOSITIONING NPCs on the same body within < 150 m
+        transit_by_body: dict[str, list[HybridShipNode]] = {}
+        for rec in sorted(self.npc_ships.values(), key=lambda x: x.ship_id):
+            if rec.status not in ("EN_ROUTE", "REPOSITIONING"):
+                continue
+            node = self.scheduler.nodes.get(rec.ship_id)
+            if node is None or node.fidelity != "COAST_ANALYTIC" or node.engineering.destroyed:
+                continue
+            transit_by_body.setdefault(node.primary_body_id, []).append(node)
+        for _bid, nodes in transit_by_body.items():
+            for i in range(len(nodes)):
+                a = nodes[i]
+                for j in range(i + 1, len(nodes)):
+                    b = nodes[j]
+                    if norm(sub(a.position_m, b.position_m)) < 150.0:
+                        slot = _deterministic_staging_slot(b.ship_id)
+                        phi = 0.00618 * float((slot % 97) + 1)
+                        c, s = math.cos(phi), math.sin(phi)
+                        px, py, pz = b.position_m
+                        vx, vy, vz = b.velocity_mps
+                        b.position_m = (px * c - py * s, px * s + py * c, pz)
+                        b.velocity_mps = (vx * c - vy * s, vx * s + vy * c, vz)
+                        healed += 1
+        return healed
 
     def _top_up_ship_services(self, rec: NpcShipRecord) -> None:
         node = self.scheduler.nodes.get(rec.ship_id)
@@ -1324,6 +1399,11 @@ class NpcLogisticsDirector:
         o2_need = eng.o2_cap_kg * 0.90 - eng.o2_kg
         if o2_need > 5.0:
             self.trade.request_service(ship_id=rec.ship_id, principal_id=rec.principal_id, request={"service": "resupply_o2", "amount_kg": o2_need})
+        if eng.hull_integrity < 0.90:
+            self.trade.request_service(ship_id=rec.ship_id, principal_id=rec.principal_id, request={"service": "repair_hull"})
+        if eng.thermal_tripped or eng.temp_k > 320.0:
+            eng.temp_k = min(float(eng.temp_k), 320.0)
+            eng.thermal_tripped = False
 
     def _abort_active_contract(self, rec: NpcShipRecord, *, epoch_ns: int, reason: str) -> None:
         cid = rec.assigned_contract_id
@@ -1399,9 +1479,16 @@ class NpcLogisticsDirector:
         if leg.same_body:
             parent_id = src_st.parent_body_id
             src_sv = self.catalogue.station_state_bci(leg.source_station_id, now_ns)
+            slot = _deterministic_staging_slot(rec.ship_id)
+            phi = _deterministic_staging_offset_rad(rec.ship_id)
+            r_scale = 1.0 + 0.0005 * float((slot % 17) + 1)
+            v_scale = 1.02 / math.sqrt(r_scale)
+            c, s = math.cos(phi), math.sin(phi)
+            rx, ry, rz = src_sv.position_m
+            vx, vy, vz = src_sv.velocity_mps
             node.primary_body_id = parent_id
-            node.position_m = src_sv.position_m
-            node.velocity_mps = scale(src_sv.velocity_mps, 1.02)
+            node.position_m = ((rx * c - ry * s) * r_scale, (rx * s + ry * c) * r_scale, rz * r_scale)
+            node.velocity_mps = ((vx * c - vy * s) * v_scale, (vx * s + vy * c) * v_scale, vz * v_scale)
         else:
             parent_id = self.catalogue.root_body_id
             root_id = _station_root_body(self.catalogue, src_st.parent_body_id)
@@ -1472,7 +1559,13 @@ class NpcLogisticsDirector:
         eligible_idle: list[tuple[NpcShipRecord, HybridShipNode, float]] = []
         for r in idle_ships:
             n = self.scheduler.nodes.get(r.ship_id)
-            if n is not None and n.fidelity != "DESTROYED":
+            if (
+                n is not None
+                and n.fidelity != "DESTROYED"
+                and not n.engineering.destroyed
+                and not n.engineering.thermal_tripped
+                and n.engineering.hull_integrity >= 0.45
+            ):
                 eligible_idle.append((r, n, float(n.engineering.total_mass_kg)))
         if not eligible_idle:
             return
@@ -1615,6 +1708,15 @@ class NpcLogisticsDirector:
                 continue
             if node.fidelity == "DESTROYED" or node.engineering.destroyed:
                 self.on_ship_destroyed(sid, now_ns, node.engineering.destroy_reason or "destroyed")
+                continue
+
+            if rec.status == "IDLE" and (node.engineering.hull_integrity < 0.45 or node.engineering.thermal_tripped):
+                if rec.next_action_ns <= now_ns:
+                    ok_dock, _ = self._try_dock_station_berth(rec, rec.current_station_id, now_ns)
+                    if ok_dock:
+                        self._top_up_ship_services(rec)
+                        self._safe_undock_to_staging(rec, rec.current_station_id, now_ns)
+                    rec.next_action_ns = now_ns + 900 * NS_PER_SECOND
                 continue
 
             if rec.status == "REPOSITIONING":
@@ -2034,68 +2136,72 @@ class NpcLogisticsDirector:
             "REPOSITIONING": "EN_ROUTE",
         }
         role_valid = {"HAULER", "REFUELLER", "SALVAGE", "PATROL"}
-        for r in sorted(self.npc_ships.values(), key=lambda x: x.ship_id):
-            sql_role = r.role if r.role in role_valid else "HAULER"
-            sql_status = status_sql_map.get(r.status, r.status)
-            conn.execute(
+        npc_rows = [
+            (
+                uid, r.ship_id, r.home_station_id, r.region_id, r.faction, r.drive_profile,
+                r.role if r.role in role_valid else "HAULER",
+                status_sql_map.get(r.status, r.status),
+                r.assigned_contract_id, r.origin_station_id, r.dest_station_id, r.cargo_commodity_id,
+                int(r.depart_ns), int(r.eta_ns), int(r.wait_started_ns), int(r.total_wait_ns),
+                int(r.trips_completed), int(r.trips_failed), _canonical_json(r.route_summary),
+            )
+            for r in sorted(self.npc_ships.values(), key=lambda x: x.ship_id)
+        ]
+        if npc_rows:
+            conn.executemany(
                 """INSERT INTO npc_ships(
                     universe_id, ship_id, home_station_id, region_id, faction, drive_profile, role,
                     status, assigned_contract_id, origin_station_id, dest_station_id, cargo_commodity_id,
                     depart_ns, eta_ns, wait_started_ns, total_wait_ns, trips_completed, trips_failed, route_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    uid, r.ship_id, r.home_station_id, r.region_id, r.faction, r.drive_profile, sql_role,
-                    sql_status, r.assigned_contract_id, r.origin_station_id, r.dest_station_id, r.cargo_commodity_id,
-                    int(r.depart_ns), int(r.eta_ns), int(r.wait_started_ns), int(r.total_wait_ns),
-                    int(r.trips_completed), int(r.trips_failed), _canonical_json(r.route_summary),
-                ),
+                npc_rows,
             )
-        for rs in sorted(self.recipe_states.values(), key=lambda x: (x.station_id, x.recipe_id)):
-            conn.execute(
+        recipe_rows = [
+            (
+                uid, rs.station_id, rs.recipe_id, int(rs.cycle_ns), int(rs.next_run_ns),
+                int(rs.runs_completed), int(rs.runs_blocked_input), int(rs.runs_blocked_cap), rs.last_status,
+            )
+            for rs in sorted(self.recipe_states.values(), key=lambda x: (x.station_id, x.recipe_id))
+        ]
+        if recipe_rows:
+            conn.executemany(
                 """INSERT INTO station_recipes(
                     universe_id, station_id, recipe_id, cycle_ns, next_run_ns,
                     runs_completed, runs_blocked_input, runs_blocked_cap, last_status
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    uid, rs.station_id, rs.recipe_id, int(rs.cycle_ns), int(rs.next_run_ns),
-                    int(rs.runs_completed), int(rs.runs_blocked_input), int(rs.runs_blocked_cap), rs.last_status,
-                ),
+                recipe_rows,
             )
         summary = self.public_summary()
         summary_json = _canonical_json(summary)
-        conn.execute(
-            """INSERT INTO logistics_metrics(
-                universe_id, metric_epoch_ns, region_id, stockouts_count, contracts_generated,
-                contracts_completed, contracts_failed, npc_dispatches, route_revalidations_failed,
-                total_wait_s, phantom_replenishments, report_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        metric_rows = [
             (
                 uid, int(self.last_step_ns), "ALL",
                 int(self.stockouts_count), int(self.contracts_generated), int(self.contracts_completed),
                 int(self.contracts_failed), int(self.npc_dispatches), int(self.route_revalidations_failed),
                 float(self.total_wait_s), int(self.trade.phantom_replenishments), summary_json,
-            ),
-        )
+            )
+        ]
         for reg_row in summary.get("regions", ()):
             rid = str(reg_row.get("region_id", ""))
             if not rid or rid == "ALL":
                 continue
-            conn.execute(
-                """INSERT INTO logistics_metrics(
-                    universe_id, metric_epoch_ns, region_id, stockouts_count, contracts_generated,
-                    contracts_completed, contracts_failed, npc_dispatches, route_revalidations_failed,
-                    total_wait_s, phantom_replenishments, report_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    uid, int(self.last_step_ns), rid,
-                    int(reg_row.get("stockouts_count", 0)),
-                    int(reg_row.get("contracts_generated", 0)),
-                    int(reg_row.get("contracts_completed", 0)),
-                    int(reg_row.get("contracts_failed", 0)),
-                    int(reg_row.get("npc_dispatches", 0)),
-                    int(reg_row.get("route_revalidations_failed", 0)),
-                    float(reg_row.get("total_wait_s", 0.0)),
-                    int(self.trade.phantom_replenishments),
-                    _canonical_json(reg_row),
-                ),
-            )
+            metric_rows.append((
+                uid, int(self.last_step_ns), rid,
+                int(reg_row.get("stockouts_count", 0)),
+                int(reg_row.get("contracts_generated", 0)),
+                int(reg_row.get("contracts_completed", 0)),
+                int(reg_row.get("contracts_failed", 0)),
+                int(reg_row.get("npc_dispatches", 0)),
+                int(reg_row.get("route_revalidations_failed", 0)),
+                float(reg_row.get("total_wait_s", 0.0)),
+                int(self.trade.phantom_replenishments),
+                _canonical_json(reg_row),
+            ))
+        conn.executemany(
+            """INSERT INTO logistics_metrics(
+                universe_id, metric_epoch_ns, region_id, stockouts_count, contracts_generated,
+                contracts_completed, contracts_failed, npc_dispatches, route_revalidations_failed,
+                total_wait_s, phantom_replenishments, report_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            metric_rows,
+        )

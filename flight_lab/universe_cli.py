@@ -599,7 +599,7 @@ async def _serve_loop(args: argparse.Namespace) -> int:
             elif has_ws:
                 poll_s = 0.05
             else:
-                poll_s = 0.25
+                poll_s = 0.5
             await asyncio.sleep(poll_s)
             # While a pilot holds armed manual control, cap per-yield step chunks to 2 ticks (~1-4 ms)
             # so asyncio ALWAYS drains incoming WS input heartbeats well within the 250 ms watchdog!
@@ -609,12 +609,15 @@ async def _serve_loop(args: argparse.Namespace) -> int:
                 await asyncio.sleep(0)
             now_s = world.runtime.clock.monotonic_ns_fn() / float(NS_PER_SECOND)
             ckpt_elapsed = now_s - last_ckpt_s
-            if not has_manual and ckpt_elapsed >= 10.0:
-                world.persist(clean_shutdown=False, create_checkpoint=True)
-                last_ckpt_s = now_s
-            elif has_manual and ckpt_elapsed >= 60.0:
+            if has_manual and ckpt_elapsed >= 60.0:
                 # Durable commands already commit immediately; avoid 500ms checkpoint stall mid-manual burn.
                 world.persist(clean_shutdown=False, create_checkpoint=False)
+                last_ckpt_s = now_s
+            elif (has_ws or has_assist) and ckpt_elapsed >= 30.0:
+                world.persist(clean_shutdown=False, create_checkpoint=True)
+                last_ckpt_s = now_s
+            elif not has_manual and not has_ws and not has_assist and ckpt_elapsed >= 60.0:
+                world.persist(clean_shutdown=False, create_checkpoint=True)
                 last_ckpt_s = now_s
     finally:
         await gw.close()

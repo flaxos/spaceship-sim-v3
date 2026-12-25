@@ -6268,112 +6268,164 @@ class PhysicalTradeEngine:
 
     # --- Serialization & SQLite Table Synchronization ---
     def sync_to_sqlite(self, conn: sqlite3.Connection, universe_id: str) -> None:
-        """Persist authoritative commerce tables into SQLite STRICT tables inside active transaction."""
+        """Persist authoritative commerce tables into SQLite STRICT tables inside active transaction (batched)."""
         uid = str(universe_id)
-        for cid, spec in COMMODITY_SPECS.items():
-            conn.execute(
-                """
-                INSERT INTO commodities(universe_id, commodity_id, name, unit, kg_per_minor_unit)
-                VALUES(?,?,?,?,?)
-                ON CONFLICT(universe_id, commodity_id) DO UPDATE SET name=excluded.name, unit=excluded.unit, kg_per_minor_unit=excluded.kg_per_minor_unit
-                """,
-                (uid, cid, spec.name, spec.unit, spec.kg_per_minor_unit),
-            )
+        conn.executemany(
+            """
+            INSERT INTO commodities(universe_id, commodity_id, name, unit, kg_per_minor_unit)
+            VALUES(?,?,?,?,?)
+            ON CONFLICT(universe_id, commodity_id) DO UPDATE SET name=excluded.name, unit=excluded.unit, kg_per_minor_unit=excluded.kg_per_minor_unit
+            """,
+            [(uid, cid, spec.name, spec.unit, spec.kg_per_minor_unit) for cid, spec in COMMODITY_SPECS.items()],
+        )
         # Ensure station entities exist in `entities` so inventory FK holds cleanly
-        for sid, st in self.catalogue.stations.items():
-            conn.execute(
-                """
-                INSERT INTO entities(universe_id, entity_id, kind, lifecycle, faction, created_ns, manifest_json)
-                VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, entity_id) DO NOTHING
-                """,
-                (uid, sid, "STATION", "ACTIVE", st.faction or None, 0, json.dumps({"station_id": sid})),
-            )
+        conn.executemany(
+            """
+            INSERT INTO entities(universe_id, entity_id, kind, lifecycle, faction, created_ns, manifest_json)
+            VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(universe_id, entity_id) DO NOTHING
+            """,
+            [
+                (uid, sid, "STATION", "ACTIVE", st.faction or None, 0, json.dumps({"station_id": sid}))
+                for sid, st in self.catalogue.stations.items()
+            ],
+        )
+        # Single lookup of known entities replaces 500+ per-row SELECT 1 queries
+        known_entities = {
+            str(row[0]) for row in conn.execute("SELECT entity_id FROM entities WHERE universe_id=?", (uid,)).fetchall()
+        }
+        inv_rows: list[tuple[Any, ...]] = []
+        synced_inv: set[tuple[str, str]] = set()
         for (eid, cid), slot in self.inventory.items():
-            has_ent = conn.execute("SELECT 1 FROM entities WHERE universe_id=? AND entity_id=?", (uid, eid)).fetchone() is not None
-            if not has_ent:
+            if eid not in known_entities:
                 continue
-            conn.execute(
+            inv_rows.append((uid, eid, cid, int(slot.quantity_minor), int(slot.capacity_minor)))
+            synced_inv.add((eid, cid))
+        if inv_rows:
+            conn.executemany(
                 """
                 INSERT INTO inventory(universe_id, entity_id, commodity_id, quantity_minor, capacity_minor)
                 VALUES(?,?,?,?,?)
                 ON CONFLICT(universe_id, entity_id, commodity_id) DO UPDATE SET
                   quantity_minor=excluded.quantity_minor, capacity_minor=excluded.capacity_minor
                 """,
-                (uid, eid, cid, int(slot.quantity_minor), int(slot.capacity_minor)),
+                inv_rows,
             )
+        res_rows: list[tuple[Any, ...]] = []
         for res in self.reservations.values():
-            has_inv = conn.execute("SELECT 1 FROM inventory WHERE universe_id=? AND entity_id=? AND commodity_id=?", (uid, res.entity_id, res.commodity_id)).fetchone() is not None
-            if not has_inv:
+            if (res.entity_id, res.commodity_id) not in synced_inv:
                 continue
             q_sql = int(res.quantity_minor) if int(res.quantity_minor) > 0 else 1
-            conn.execute(
+            res_rows.append((uid, res.reservation_id, res.entity_id, res.commodity_id, res.direction, q_sql, int(res.expires_ns), res.status))
+        if res_rows:
+            conn.executemany(
                 """
                 INSERT INTO reservations(universe_id, reservation_id, entity_id, commodity_id, direction, quantity_minor, expires_ns, status)
                 VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(universe_id, reservation_id) DO UPDATE SET quantity_minor=excluded.quantity_minor, status=excluded.status
                 """,
-                (uid, res.reservation_id, res.entity_id, res.commodity_id, res.direction, q_sql, int(res.expires_ns), res.status),
+                res_rows,
             )
-        for wid, w in self.wallets.items():
-            conn.execute(
+        if self.wallets:
+            conn.executemany(
                 """
                 INSERT INTO wallets(universe_id, wallet_id, owner_account_id, owner_entity_id, balance_minor)
                 VALUES(?,?,?,?,?)
                 ON CONFLICT(universe_id, wallet_id) DO UPDATE SET balance_minor=excluded.balance_minor
                 """,
-                (uid, wid, w.get("owner_account_id"), w.get("owner_entity_id"), int(w["balance_minor"])),
+                [
+                    (uid, wid, w.get("owner_account_id"), w.get("owner_entity_id"), int(w["balance_minor"]))
+                    for wid, w in self.wallets.items()
+                ],
             )
+        hwm_map: dict[tuple[int, str], tuple[int, int]] = getattr(self, "_sql_ledger_hwm", None)
+        if hwm_map is None:
+            hwm_map = {}
+            self._sql_ledger_hwm = hwm_map
+        hwm_key = (id(conn), uid)
+        m_hwm, c_hwm = hwm_map.get(hwm_key, (-1, -1))
+        if m_hwm >= 0 and conn.execute("SELECT 1 FROM money_ledger WHERE universe_id=? LIMIT 1", (uid,)).fetchone() is None:
+            m_hwm = -1
+        if c_hwm >= 0 and conn.execute("SELECT 1 FROM commodity_ledger WHERE universe_id=? LIMIT 1", (uid,)).fetchone() is None:
+            c_hwm = -1
+        new_m_hwm = m_hwm
+        m_rows: list[tuple[Any, ...]] = []
         for m in self.money_ledger[-1024:]:
-            conn.execute(
+            seq_i = int(m["event_seq"])
+            if seq_i <= m_hwm:
+                continue
+            if seq_i > new_m_hwm:
+                new_m_hwm = seq_i
+            m_rows.append((uid, m["settlement_id"], m["settlement_ref"], seq_i, m["debit_wallet"], m["credit_wallet"], int(m["amount_minor"]), m["reason"]))
+        if m_rows:
+            conn.executemany(
                 """
                 INSERT INTO money_ledger(universe_id, settlement_id, settlement_ref, event_seq, debit_wallet, credit_wallet, amount_minor, reason)
                 VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT DO NOTHING
                 """,
-                (uid, m["settlement_id"], m["settlement_ref"], int(m["event_seq"]), m["debit_wallet"], m["credit_wallet"], int(m["amount_minor"]), m["reason"]),
+                m_rows,
             )
+        new_c_hwm = c_hwm
+        c_rows: list[tuple[Any, ...]] = []
         for cm in self.commodity_ledger[-2048:]:
-            conn.execute(
+            seq_i = int(cm["event_seq"])
+            if seq_i <= c_hwm:
+                continue
+            if seq_i > new_c_hwm:
+                new_c_hwm = seq_i
+            c_rows.append((uid, cm["movement_id"], seq_i, cm["commodity_id"], cm["source_entity_id"], cm["dest_entity_id"], int(cm["quantity_minor"]), cm["reason"]))
+        if c_rows:
+            conn.executemany(
                 """
                 INSERT INTO commodity_ledger(universe_id, movement_id, event_seq, commodity_id, source_entity_id, dest_entity_id, quantity_minor, reason)
                 VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT DO NOTHING
                 """,
-                (uid, cm["movement_id"], int(cm["event_seq"]), cm["commodity_id"], cm["source_entity_id"], cm["dest_entity_id"], int(cm["quantity_minor"]), cm["reason"]),
+                c_rows,
             )
-        for ctr in self.contracts.values():
-            conn.execute(
+        hwm_map[hwm_key] = (new_m_hwm, new_c_hwm)
+        if self.contracts:
+            conn.executemany(
                 """
                 INSERT INTO contracts(universe_id, contract_id, source_station_id, dest_station_id, assigned_ship_id, status, deadline_ns, reward_minor, revision, objective_json)
                 VALUES(?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(universe_id, contract_id) DO UPDATE SET
                   assigned_ship_id=excluded.assigned_ship_id, status=excluded.status, revision=excluded.revision, objective_json=excluded.objective_json
                 """,
-                (uid, ctr.contract_id, ctr.source_station_id, ctr.dest_station_id, ctr.assigned_ship_id, ctr.status, int(ctr.deadline_ns), int(ctr.reward_minor), int(ctr.revision), _canonical_json(ctr.to_dict())),
+                [
+                    (uid, ctr.contract_id, ctr.source_station_id, ctr.dest_station_id, ctr.assigned_ship_id, ctr.status, int(ctr.deadline_ns), int(ctr.reward_minor), int(ctr.revision), _canonical_json(ctr.to_dict()))
+                    for ctr in self.contracts.values()
+                ],
             )
-        for lot in self.cargo_lots.values():
-            conn.execute(
+        if self.cargo_lots:
+            conn.executemany(
                 """
                 INSERT INTO cargo_lots(universe_id, lot_id, commodity_id, contract_id, owner_account_id, custodian_entity_id, quantity_minor, status, wreck_id, created_ns, updated_ns)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(universe_id, lot_id) DO UPDATE SET
                   custodian_entity_id=excluded.custodian_entity_id, quantity_minor=excluded.quantity_minor, status=excluded.status, wreck_id=excluded.wreck_id, updated_ns=excluded.updated_ns
                 """,
-                (uid, lot.lot_id, lot.commodity_id, lot.contract_id, lot.owner_account_id, lot.custodian_entity_id, int(lot.quantity_minor), lot.status, lot.wreck_id, int(lot.created_ns), int(lot.updated_ns)),
+                [
+                    (uid, lot.lot_id, lot.commodity_id, lot.contract_id, lot.owner_account_id, lot.custodian_entity_id, int(lot.quantity_minor), lot.status, lot.wreck_id, int(lot.created_ns), int(lot.updated_ns))
+                    for lot in self.cargo_lots.values()
+                ],
             )
         # Clear inactive/expired rows before updating berth reservations so partial unique index updates cleanly
         conn.execute("DELETE FROM berth_reservations WHERE universe_id=?", (uid,))
-        for br in self.berth_reservations.values():
-            conn.execute(
+        if self.berth_reservations:
+            conn.executemany(
                 """
                 INSERT INTO berth_reservations(universe_id, berth_res_id, station_id, berth_id, ship_id, account_id, purpose, expires_ns, status, created_ns)
                 VALUES(?,?,?,?,?,?,?,?,?,?)
                 """,
-                (uid, br.berth_res_id, br.station_id, br.berth_id, br.ship_id, br.account_id, br.purpose, int(br.expires_ns), br.status, int(br.created_ns)),
+                [
+                    (uid, br.berth_res_id, br.station_id, br.berth_id, br.ship_id, br.account_id, br.purpose, int(br.expires_ns), br.status, int(br.created_ns))
+                    for br in self.berth_reservations.values()
+                ],
             )
-        for job in self.transfer_jobs.values():
-            conn.execute(
+        if self.transfer_jobs:
+            conn.executemany(
                 """
                 INSERT INTO transfer_jobs(
                   universe_id, transfer_id, ship_id, station_id, berth_id, direction, commodity_id,
@@ -6385,23 +6437,29 @@ class PhysicalTradeEngine:
                   moved_minor=excluded.moved_minor, status=excluded.status, remainder_minor=excluded.remainder_minor,
                   last_epoch_ns=excluded.last_epoch_ns, movement_seq=excluded.movement_seq
                 """,
-                (
-                    uid, job.transfer_id, job.ship_id, job.station_id, job.berth_id, job.direction,
-                    job.commodity_id, job.service_kind, int(job.target_minor), int(job.moved_minor),
-                    int(job.unit_price_minor), float(job.rate_minor_s), job.contract_id, job.lot_id,
-                    job.reservation_id, job.command_id, job.status, float(job.remainder_minor),
-                    int(job.last_epoch_ns), int(job.movement_seq), job.settlement_ref,
-                ),
+                [
+                    (
+                        uid, job.transfer_id, job.ship_id, job.station_id, job.berth_id, job.direction,
+                        job.commodity_id, job.service_kind, int(job.target_minor), int(job.moved_minor),
+                        int(job.unit_price_minor), float(job.rate_minor_s), job.contract_id, job.lot_id,
+                        job.reservation_id, job.command_id, job.status, float(job.remainder_minor),
+                        int(job.last_epoch_ns), int(job.movement_seq), job.settlement_ref,
+                    )
+                    for job in self.transfer_jobs.values()
+                ],
             )
-        for esc in self.escrows.values():
-            conn.execute(
+        if self.escrows:
+            conn.executemany(
                 """
                 INSERT INTO escrow_holds(universe_id, contract_id, holder_wallet_id, issuer_wallet_id, amount_minor, released_minor, refunded_minor, status)
                 VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(universe_id, contract_id) DO UPDATE SET
                   released_minor=excluded.released_minor, refunded_minor=excluded.refunded_minor, status=excluded.status
                 """,
-                (uid, esc.contract_id, esc.holder_wallet_id, esc.issuer_wallet_id, int(esc.amount_minor), int(esc.released_minor), int(esc.refunded_minor), esc.status),
+                [
+                    (uid, esc.contract_id, esc.holder_wallet_id, esc.issuer_wallet_id, int(esc.amount_minor), int(esc.released_minor), int(esc.refunded_minor), esc.status)
+                    for esc in self.escrows.values()
+                ],
             )
         self._dirty_sql = False
         self._prune_terminal_sql(conn, uid)
