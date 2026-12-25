@@ -25,6 +25,7 @@ const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const PuClient = preload("res://pu_client.gd")
 const UatFeedbackOverlay = preload("res://uat_feedback_overlay.gd")
+const UatChecklistDrawer = preload("res://uat_checklist_drawer.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
@@ -55,6 +56,7 @@ var _cic_holotable: Control
 var _contextual_guide: Control
 var _instrument_inspector: Control
 var _uat_feedback: CanvasLayer
+var _uat_checklist: CanvasLayer
 var _main_menu: Control
 var _pu_client: Node
 var _pu_context := "ORBITAL"  # "ORBITAL" | "BRIDGE" | "TACTICAL"
@@ -639,6 +641,11 @@ func _ready() -> void:
 				if _uat_feedback != null:
 					_uat_feedback.enter_pick_mode()
 			)
+		if op.has_signal("uat_checklist_requested"):
+			op.uat_checklist_requested.connect(func() -> void:
+				if _uat_checklist != null:
+					_uat_checklist.toggle_open()
+			)
 
 	_uat_feedback = UatFeedbackOverlay.new()
 	_uat_feedback.set_context_provider(func() -> Dictionary:
@@ -659,7 +666,55 @@ func _ready() -> void:
 			return true
 		return false
 	)
+	_uat_feedback.feedback_submitted.connect(func(payload: Dictionary) -> void:
+		if _uat_checklist != null:
+			_uat_checklist.mark_pin_submitted(str(payload.get("uat_step_id", "")))
+	)
 	add_child(_uat_feedback)
+
+	_uat_checklist = UatChecklistDrawer.new()
+	_uat_checklist.set_context_provider(func() -> Dictionary:
+		var st_d: Dictionary = _pu_client.latest_raw_state if _pu_client != null else {}
+		var op_d: Control = _cic_holotable.orbital_panel if (_cic_holotable != null and _cic_holotable.orbital_panel != null) else null
+		var ap_d: Dictionary = st_d.get("active_plan", {}) if st_d.get("active_plan") is Dictionary else {}
+		var sa_d: Dictionary = _pu_client.latest_story_arcs if (_pu_client != null and _pu_client.latest_story_arcs is Dictionary) else {}
+		var act_sa: Variant = sa_d.get("active_arc")
+		var ctrs: Array = _pu_client.latest_contracts if (_pu_client != null and _pu_client.latest_contracts is Array) else []
+		var my_sid: String = str(_pu_client.ship_id) if _pu_client != null else ""
+		var has_my_ctr := false
+		for cv in ctrs:
+			if cv is Dictionary and str((cv as Dictionary).get("assigned_ship_id", "")) == my_sid and str((cv as Dictionary).get("status", "")) in ["RESERVED", "ACCEPTED", "IN_PROGRESS"]:
+				has_my_ctr = true
+				break
+		var sy_box: Control = op_d.find_child("PuShipyardVisualBox", true, false) as Control if op_d != null else null
+		var fl_box: Control = op_d.find_child("PuFleetOverviewBox", true, false) as Control if op_d != null else null
+		return {
+			"signed_in": _pu_client != null and _pu_client.active and not _pu_client.account_token.is_empty(),
+			"ship_id": my_sid,
+			"pu_ui_mode": str(op_d._ui_mode) if op_d != null else "simple",
+			"has_candidates": _pu_client != null and not _pu_client.latest_candidates.is_empty(),
+			"has_active_plan": not ap_d.is_empty() and not (str(ap_d.get("status", "IDLE")).to_upper() in ["IDLE", "COMPLETED", "ABORTED"]),
+			"has_active_contract": has_my_ctr,
+			"has_active_story": act_sa is Dictionary and not (act_sa as Dictionary).is_empty(),
+			"fleet_count": _pu_client.available_ships.size() if _pu_client != null else 0,
+			"shipyard_open": sy_box != null and sy_box.visible,
+			"fleet_open": fl_box != null and fl_box.visible,
+		}
+	)
+	_uat_checklist.set_session_submitter(func(payload: Dictionary) -> bool:
+		if _pu_client != null and _in_persistent_mode() and _pu_client.active:
+			_pu_client.submit_uat_session(payload)
+			return true
+		return false
+	)
+	_uat_checklist.flag_step_requested.connect(func(step_id: String) -> void:
+		if _uat_feedback != null:
+			_uat_feedback.enter_pick_mode(step_id)
+	)
+	add_child(_uat_checklist)
+	var cmd_args := OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	if "--uat" in cmd_args:
+		_uat_checklist.set_open(true)
 
 	_replay_theatre = ReplayTheatre.new()
 	_replay_theatre.bind_view(_view)
@@ -1145,6 +1200,10 @@ func _input(event: InputEvent) -> void:
 				_uat_feedback.cancel_pick_mode()
 			else:
 				_uat_feedback.enter_pick_mode()
+			get_viewport().set_input_as_handled()
+			return
+		if uat_code == KEY_F11 and uat_kev.alt_pressed and _uat_checklist != null:
+			_uat_checklist.toggle_open()
 			get_viewport().set_input_as_handled()
 			return
 	if _main_menu != null and _main_menu.visible:

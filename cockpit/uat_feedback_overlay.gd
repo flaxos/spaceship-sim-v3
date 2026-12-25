@@ -232,8 +232,10 @@ func is_dialog_open() -> bool:
 	return _dialog_panel != null and _dialog_panel.visible
 
 
-func enter_pick_mode() -> void:
+func enter_pick_mode(prefill_step_id: String = "") -> void:
 	close_dialog()
+	if not prefill_step_id.strip_edges().is_empty() and _step_input != null:
+		_step_input.text = prefill_step_id.strip_edges()
 	_pick_mode = true
 	_hovered_ctrl = null
 	_pick_overlay.visible = true

@@ -1923,6 +1923,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Python Store, PNG Validation, RBAC, Creator Studio & Live Chrome CDP | `python3 -m unittest tests.test_uat01_click_to_pin_feedback tests.test_pu39_simple_vs_advanced_ui tests.test_pu40_plain_english_bridge_and_mission_card tests.test_pu50_godot_story_and_combat_parity tests.test_cs09_plain_english_creator -v` | **PASS** (`10/10` OK in `27.443 s`; `[PU-39] simple=104 vs advanced=235 (44.3%)`). |
 | Headless Godot Overlay, `Alt+F12` Routing & Regression Suites | `timeout 30 godot --headless --path cockpit --script <suite>` across `tests/test_uat01_godot_feedback_overlay_ui.gd`, `tests/test_pu50_godot_story_arcs_and_fire_solution_ui.gd`, `tests/test_pu41_cockpit_parity_ui.gd`, `tests/test_ls01_readable_bridge_and_trade_ui.gd`, `tests/test_cockpit.gd` + `make uat-inbox` | **PASS** (`UAT-01 Godot 15/15`, `min_sz 1039x20 <= 1280x760 @ 1.45x`; `PU-50 27/27`; `PU-41 468/468`; `LS-01 65/65`; `test_cockpit` PASS; `make uat-inbox` exit `0`). |
 
+### UAT-02 · Guided UAT Checklist Runner Drawer & Session Reports (`antigravity/uat-02-guided-uat-checklist-runner`, `ADR-150`)
+
+| Verification layer | Command / Scenario (`antigravity/uat-02-guided-uat-checklist-runner`) | Observed Result |
+| --- | --- | --- |
+| Python Session Reports, CLI `sessions`, REST & Live Chrome CDP `?uat=1` | `python3 -m unittest tests.test_uat02_guided_uat_checklist tests.test_uat01_click_to_pin_feedback tests.test_pu39_simple_vs_advanced_ui tests.test_pu40_plain_english_bridge_and_mission_card -v` | **PASS** (`9/9` OK in `27.542 s`; `[PU-39] simple=104 vs advanced=235 (44.3%)`). |
+| Headless Godot Drawer, `Alt+F11`, Auto-Detect & Regression Suites | `timeout 30 godot --headless --path cockpit --script <suite>` across `tests/test_uat02_godot_checklist_drawer_ui.gd`, `tests/test_uat01_godot_feedback_overlay_ui.gd`, `tests/test_pu50_godot_story_arcs_and_fire_solution_ui.gd`, `tests/test_pu41_cockpit_parity_ui.gd`, `tests/test_ls01_readable_bridge_and_trade_ui.gd`, `tests/test_cockpit.gd` | **PASS** (`UAT-02 Godot 11/11`, `min_sz 1039x20 <= 1280x760 @ 1.45x`; `UAT-01 15/15`; `PU-50 27/27`; `PU-41 468/468`; `LS-01 65/65`; `test_cockpit` PASS). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

@@ -354,7 +354,8 @@
     openDialog(info);
   }
 
-  function enterPickMode() {
+  function enterPickMode(prefillStepId = "") {
+    if (prefillStepId) stepInput.value = String(prefillStepId).trim();
     if (dialog.open) dialog.close("repick");
     pickMode = true;
     banner.hidden = false;
@@ -476,6 +477,8 @@
     enterPickMode,
     exitPickMode,
     openDialog,
+    getContext() { return typeof contextProvider === "function" ? (contextProvider() || {}) : {}; },
+    getToken() { return typeof tokenProvider === "function" ? String(tokenProvider() || "") : ""; },
     setContextProvider(fn) { if (typeof fn === "function") contextProvider = fn; },
     setTokenProvider(fn) { if (typeof fn === "function") tokenProvider = fn; },
   };

@@ -2256,6 +2256,17 @@ func submit_uat_feedback(payload: Dictionary) -> void:
 	)
 
 
+func submit_uat_session(payload: Dictionary) -> void:
+	_enqueue_action(
+		"uat_session",
+		"%s/api/v2/uat/sessions" % server_url,
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload),
+		"Exporting UAT session report..."
+	)
+
+
 func send_handoff(action: String, seat: String, target_account: String = "") -> void:
 	var act := action.strip_edges().to_lower()
 	var st := seat.strip_edges().to_lower()
@@ -3386,6 +3397,8 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 			elif kind == "uat_feedback":
 				var fb_e: Dictionary = data.get("entry", {}) if data.get("entry") is Dictionary else {}
 				status_message.emit("Saved UAT feedback %s" % str(fb_e.get("id", "")), false)
+			elif kind == "uat_session":
+				status_message.emit("Exported UAT session %s" % str(data.get("session_id", "")), false)
 			else:
 				status_message.emit("%s: OK" % _humanize_id(kind), false)
 			if kind in ["contract_accept", "contract_cancel", "standing_enroll", "bounty_accept", "bounty_cancel", "commission_replacement", "drydock_refit", "drydock_purchase"] or kind.begins_with("trade_") or kind.begins_with("service_"):
