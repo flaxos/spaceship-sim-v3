@@ -52,6 +52,7 @@ class HybridShipNode:
     docked_berth_id: str | None = None
     station_keeping_station_id: str | None = None
     station_keeping_offset_rad: float = 0.0
+    is_background_logistics: bool = False
     cumulative_analytic_err_m: float = 0.0
     # Optional thrust callback: (t_s_rel, r_bci, v_bci, eng) -> (thrust_n, unit_dir_bci)
     thrust_controller: Callable[[float, tuple[float, float, float], tuple[float, float, float], ShipEngineeringState], tuple[float, tuple[float, float, float]]] | None = None
@@ -364,11 +365,11 @@ class HybridPropagationScheduler:
             return False, math.inf
         a_pert = norm(third_body_perturbation_bci(node.position_m, node.primary_body_id, node.epoch_ns, self.catalogue))
         err_est = 0.5 * a_pert * (dt_s * dt_s)
-        # Heliocentric background NPC transits use a relaxed 50 km conic budget (3e-7 relative @ 1 AU)
+        # Heliocentric background logistics freighters use a relaxed 50 km conic budget (3e-7 relative @ 1 AU)
         # while preserving full Hill-sphere reparenting, surface grazing, and swept-pair checks.
         budget_m = (
             max(self.analytic_pos_budget_m, 50_000.0)
-            if (node.ship_id.startswith("npc_") and node.primary_body_id == self.catalogue.root_body_id)
+            if (node.is_background_logistics and node.primary_body_id == self.catalogue.root_body_id)
             else self.analytic_pos_budget_m
         )
         return (node.cumulative_analytic_err_m + err_est) <= budget_m, err_est

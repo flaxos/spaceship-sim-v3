@@ -403,6 +403,8 @@ class CeresPersistentWorld:
         if not self.store.read_only:
             self.store._before_save_hook = self._sync_config_into
             self.store._in_tx_save_hook = self._in_tx_save_trade
+            self.store._post_commit_save_hook = self._post_commit_save_trade
+            self.store._rollback_save_hook = self._rollback_save_trade
         self.auth.runtime = self.runtime
         self.auth.on_plan_revoke = self._on_plan_revoke
         self.runtime.on_urgent_cut = self._on_urgent_cut
@@ -499,7 +501,7 @@ class CeresPersistentWorld:
     def _in_tx_save_trade(self, conn: Any, uid: str, rt: UniverseRuntime) -> None:
         if rt is self.runtime:
             if hasattr(self.trade, "sync_to_sqlite"):
-                self.trade.sync_to_sqlite(conn, uid)
+                self.trade.sync_to_sqlite(conn, uid, defer_cache_commit=True)
             if hasattr(self, "logistics") and hasattr(self.logistics, "sync_to_sqlite"):
                 self.logistics.sync_to_sqlite(conn, uid)
             return
@@ -507,6 +509,14 @@ class CeresPersistentWorld:
         if isinstance(saved, dict):
             eng = PhysicalTradeEngine.from_saved(self.catalogue, self.scheduler, universe_id=uid, saved=saved)
             eng.sync_to_sqlite(conn, uid)
+
+    def _post_commit_save_trade(self, rt: UniverseRuntime) -> None:
+        if rt is self.runtime and hasattr(self.trade, "finalize_sqlite_commit"):
+            self.trade.finalize_sqlite_commit()
+
+    def _rollback_save_trade(self, rt: UniverseRuntime) -> None:
+        if rt is self.runtime and hasattr(self.trade, "discard_sqlite_commit"):
+            self.trade.discard_sqlite_commit()
             saved_log = rt.config.get(LOGISTICS_CONFIG_KEY)
             if isinstance(saved_log, dict):
                 log_dir = NpcLogisticsDirector.from_saved(
@@ -3027,6 +3037,7 @@ class CeresPersistentWorld:
         always_active: set[str] | None = None
         touched: set[str] | None = None
         self._defer_persist_depth += 1
+        step_succeeded = False
         try:
             if use_lazy:
                 always_active = {
@@ -3111,12 +3122,13 @@ class CeresPersistentWorld:
             self._maybe_auto_stepdown_clock(all_events)
             self._check_clock_auto_restore(now_ns)
             self.runtime.revision += 1
+            step_succeeded = True
         finally:
             self._defer_persist_depth -= 1
-            if self._defer_persist_depth == 0 and self._deferred_persist_dirty:
-                self._deferred_persist_dirty = False
+            if step_succeeded and self._defer_persist_depth == 0 and self._deferred_persist_dirty:
                 if not self.store.read_only:
                     self.persist(clean_shutdown=False, create_checkpoint=False)
+                self._deferred_persist_dirty = False
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
 
     def _maybe_auto_stepdown_clock(self, step_events: list[dict[str, Any]]) -> None:
@@ -4042,6 +4054,8 @@ class CeresPersistentWorld:
         # Clear hooks briefly while saving clean skeleton runtime before restoring memberships/grants
         self.store._before_save_hook = None
         self.store._in_tx_save_hook = None
+        self.store._post_commit_save_hook = None
+        self.store._rollback_save_hook = None
         self.store.save_runtime(rt, create_checkpoint=False, generation=1, clean_shutdown=False)
 
         auth = AuthService(self.store, rt)

@@ -115,3 +115,80 @@ The command verifies the backup before mutating, checks all docked/in-flight shi
 | `DatabaseQuarantineError` | Failed `PRAGMA integrity_check`, migration SHA-256 tamper check, `payload_hash` check, or `catalogue_hash` mismatch | Do NOT bypass quarantine. Preserve failing DB for forensics and restore from the latest `--verify` backup. |
 | `LEDGER_MISMATCH` in `/api/v2/admin/metrics` | Conservation / escrow invariant check reported mismatch | Pause universe (`POST /api/v2/admin/clock` `action="pause"`), inspect `trade.reconcile_ledger()`, retain backup & DB logs before resuming. |
 | HTTP `401` / WS close `4401` | Token expired, rotated, or mismatched against DB | Reload freshly exported `ceres_tokens.json` in Godot/Web **LOAD TOKENS** or ask Admin to re-issue/rotate credential. |
+| HTTP `429` (`rate_limited`) | Per-IP sliding-window cap hit under `--public-hardening` | Respect `Retry-After` header; verify `--trusted-proxy` matches your reverse proxy IP so all players do not share one bucket. |
+
+## 8. Opt-In Public Hardening, Invite Codes & Automated Backups (`H-03` / `H-04`)
+
+By default, `flight_lab.universe_cli serve` binds strictly to `127.0.0.1` with zero public listener and `public_hardening=False`. To expose the server behind an HTTPS/WSS reverse proxy for invited friends:
+
+```sh
+python3 -m flight_lab.universe_cli serve \
+  --db ./sol_pu.db \
+  --bind 127.0.0.1 --port 8770 \
+  --allowed-origin https://sim.example.com \
+  --public-hardening \
+  --trusted-proxy 127.0.0.1 \
+  --daily-backups --backup-keep 7
+```
+
+What `--public-hardening` enables (stdlib-only, zero extra deps):
+- Per-IP sliding 60 s rate limiting (`10/min` on invite redemption, HTTP `401` failures, and WS `auth` failures -> `429`/`4429` + `Retry-After`; `240/min` general HTTP -> `429` + `Retry-After`).
+- Per-IP concurrent WebSocket cap (`8` active `/ws/v2/stream` sessions per IP -> `429`, guarded against handshake-failure leaks).
+- `X-Forwarded-For` honored **only** when the TCP peer IP is in `--trusted-proxy`, walking **right-to-left** to the first untrusted valid IP (never trust leftmost client-supplied hops).
+- `X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, strict explicit `--allowed-origin` matching on browser `Origin`, `Transfer-Encoding` rejection (`400`), strict ASCII `Content-Length`, and `16 KiB` unauthenticated `POST` body cap (`413`).
+
+### Single-Use Invite Codes
+Create a single-use code (never stored in plaintext) and optionally attach a ship & crew roles:
+```sh
+python3 -m flight_lab.universe_cli create-invite --db ./sol_pu.db --ship hesper_01 --role HELM,ENGINEERING,OPS
+# Or against a running server:
+python3 -m flight_lab.universe_cli create-invite --url http://127.0.0.1:8770 --admin-token "$ADMIN_TOKEN" --ship hesper_01 --role HELM,OPS
+```
+Players redeem the `INV-...` code directly in Web `/universe` -> **SIGN IN / INVITE CODE** (`POST /api/v2/auth/redeem-invite`), receiving a unique bearer token once.
+
+### Pre-Upgrade Dry-Run & Backup Rotation
+```sh
+python3 -m flight_lab.universe_cli backup-rotate --db ./sol_pu.db --backup-dir ./backups --keep 7
+python3 -m flight_lab.universe_cli upgrade-check --db ./sol_pu.db
+```
+*(Note: `upgrade-check` opens the source DB with SQLite `mode=ro` and runs migrations strictly on a temp copy, leaving the source `.db` SHA-256 untouched; on WAL databases, SQLite `mode=ro` still needs directory access for `-shm` coordination.)*
+
+### Reverse-Proxy Examples (HTTPS + WSS)
+
+**Caddyfile**
+```caddy
+sim.example.com {
+  reverse_proxy 127.0.0.1:8770 {
+    header_up X-Forwarded-For {remote_host}
+  }
+}
+```
+
+**Nginx**
+```nginx
+server {
+  listen 443 ssl http2;
+  server_name sim.example.com;
+
+  ssl_certificate     /etc/letsencrypt/live/sim.example.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/sim.example.com/privkey.pem;
+
+  location / {
+    proxy_pass http://127.0.0.1:8770;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  location /ws/v2/stream {
+    proxy_pass http://127.0.0.1:8770;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 120s;
+  }
+}
+```

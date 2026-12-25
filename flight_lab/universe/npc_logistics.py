@@ -760,6 +760,7 @@ class NpcLogisticsDirector:
             fidelity="COAST_ANALYTIC",
             station_keeping_station_id=home_station_id,
             station_keeping_offset_rad=offset_rad,
+            is_background_logistics=True,
             profile=get_propulsion_profile(drive_profile),
             engineering=eng,
             external_heat_w=0.0,
@@ -2100,6 +2101,10 @@ class NpcLogisticsDirector:
         self.ships_lost = int(saved.get("ships_lost", 0))
         self.region_metrics = {str(k): dict(v) for k, v in (saved.get("region_metrics") or {}).items()}
         self.npc_ships = {str(s["ship_id"]): NpcShipRecord.from_dict(s) for s in saved.get("npc_ships", ())}
+        for sid_bg in self.npc_ships:
+            bg_node = self.scheduler.nodes.get(sid_bg)
+            if bg_node is not None:
+                bg_node.is_background_logistics = True
         self.recipe_states = {}
         for r in saved.get("recipe_states", ()):
             st = StationRecipeState.from_dict(r)

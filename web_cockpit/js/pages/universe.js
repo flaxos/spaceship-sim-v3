@@ -5780,6 +5780,9 @@ function performSignOut() {
   scrubAuthTokensFromUrl();
   $("puTokenInput").value = "";
   if ($("puModalTokenInput")) $("puModalTokenInput").value = "";
+  if ($("puInviteCodeInput")) $("puInviteCodeInput").value = "";
+  if ($("puInviteNameInput")) $("puInviteNameInput").value = "";
+  if ($("puInviteStatusMsg")) $("puInviteStatusMsg").textContent = "";
   $("puSignOutBtn").hidden = true;
   $("puPrincipalPill").hidden = true;
   renderRoleButtons();
@@ -5831,11 +5834,14 @@ $("puModalConnectBtn")?.addEventListener("click", () => runGuardedBtn($("puModal
     return;
   }
   token = v;
+  adminToken = "";
   activeShipId = "";
   authRejected = false;
   saveStorage(STORAGE_TOKEN_KEY, token);
+  saveStorage(STORAGE_ADMIN_KEY, "");
   $("puTokenInput").value = token;
   $("puSignOutBtn").hidden = false;
+  refreshAdminCapPill();
   renderRoleButtons();
   await startSession();
   syncAuthModalStatus();
@@ -5870,21 +5876,26 @@ $("puRedeemInviteBtn")?.addEventListener("click", () => runGuardedBtn($("puRedee
   });
   if (res.status === 200 && res.data?.token) {
     token = String(res.data.token);
+    adminToken = "";
+    savedRoles = {};
     activeShipId = String(res.data.ship_id || "");
     authRejected = false;
     saveStorage(STORAGE_TOKEN_KEY, token);
+    saveStorage(STORAGE_ADMIN_KEY, "");
+    saveStorage(STORAGE_ROLES_KEY, "");
     if (activeShipId) saveStorage(STORAGE_SHIP_KEY, activeShipId);
     $("puTokenInput").value = token;
     if ($("puModalTokenInput")) $("puModalTokenInput").value = token;
     $("puSignOutBtn").hidden = false;
     if ($("puInviteCodeInput")) $("puInviteCodeInput").value = "";
+    refreshAdminCapPill();
     if (msgEl) {
       msgEl.textContent = `Invite accepted — signed in as ${res.data.display_name || displayName}.`;
       msgEl.style.color = "#62f5a8";
     }
     await startSession();
     syncAuthModalStatus();
-    $("puAuthModal")?.close();
+    if (!authRejected) $("puAuthModal")?.close();
   } else if (msgEl) {
     const errTxt = res.data?.message || res.data?.reason || res.data?.error || `HTTP ${res.status}`;
     msgEl.textContent = `Invite rejected: ${errTxt}`;

@@ -45,6 +45,8 @@ def _iter_dist_files():
         "docs/asyncapi_v1.json",
         "docs/openapi_v2.json",
         "docs/asyncapi_v2.json",
+        "docs/LORE_AND_COPY_GUIDE.md",
+        "docs/TRACK_F_HARDENING_AUDIT.md",
         "docs/persistent/PU_OPERATIONS_RUNBOOK.md",
     ):
         p = ROOT / doc

@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from .universe.auth import VALID_CREW_ROLES
 from .universe.ceres_world import (
     CeresPersistentWorld,
     DEFAULT_UNIVERSE_ID,
@@ -543,6 +544,15 @@ async def _serve_loop(args: argparse.Namespace) -> int:
     if str(args.bind) not in ("0.0.0.0", "::", ""):
         allowed_origins.add(f"http://{args.bind}:{int(args.port)}")
 
+    pub_hard = bool(getattr(args, "public_hardening", False))
+    trusted_px: set[str] = set()
+    for raw_px in (getattr(args, "trusted_proxy", None) or ()):
+        sp = str(raw_px).strip()
+        if sp:
+            trusted_px.add(sp)
+    if pub_hard and not trusted_px:
+        trusted_px = {"127.0.0.1", "::1"}
+
     gw = PersistentApiGateway(
         world.runtime,
         world.store,
@@ -551,6 +561,8 @@ async def _serve_loop(args: argparse.Namespace) -> int:
         bind_host=args.bind,
         port=int(args.port),
         allowed_origins=allowed_origins,
+        public_hardening=pub_hard,
+        trusted_proxies=trusted_px,
         recovery_mgr=world.recovery,
         planner_handler=world.autonomy.request_transfer_plans,
         autonomy_handler=world.autonomy,
@@ -676,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--backup-dir", default="", help="Directory for rotated backups (defaults to <db_dir>/backups when --daily-backups set)")
     p_serve.add_argument("--backup-interval-hours", type=float, default=24.0, help="Hours between automatic backups")
     p_serve.add_argument("--backup-keep", type=int, default=7, help="Maximum rotated backups to retain")
+    p_serve.add_argument("--public-hardening", action="store_true", help="Enable opt-in per-IP rate limiting, strict origin checks, DENY framing & 16 KiB unauth body caps")
+    p_serve.add_argument("--trusted-proxy", action="append", default=[], help="Reverse-proxy IP permitted to supply X-Forwarded-For under --public-hardening (repeatable)")
 
     p_status = sub.add_parser("status", help="Inspect persisted universe metadata & outage status")
     p_status.add_argument("--db", required=True)
@@ -779,6 +793,15 @@ def main(argv: list[str] | None = None) -> int:
     p_spawn.add_argument("--drive", default="epstein_torch", choices=("epstein_torch", "fusion_torch", "ceres_courier_ntr"))
     p_spawn.add_argument("--owner", default="acc_captain")
     p_spawn.add_argument("--ensure-starter-fleet", action="store_true", help="Offline --db: ensure meridian_02, kestrel_03 & acc_pilot2 exist without wiping")
+
+    p_inv = sub.add_parser("create-invite", help="Admin-only: generate a single-use invite code that mints a player token")
+    p_inv.add_argument("--db", default="", help="Offline SQLite database path (when server is stopped)")
+    p_inv.add_argument("--universe-id", default=DEFAULT_UNIVERSE_ID)
+    p_inv.add_argument("--url", default="", help="Live PU server base URL")
+    p_inv.add_argument("--admin-token", default="", help="Admin bearer token when using --url")
+    p_inv.add_argument("--ship", default="", help="Optional ship_id to grant crew roles on redemption")
+    p_inv.add_argument("--role", default="HELM,ENGINEERING,OPS", help="Comma-separated crew roles when --ship is provided")
+    p_inv.add_argument("--target-role", choices=("MEMBER", "ADMIN"), default="MEMBER")
 
     args = ap.parse_args(argv)
 
@@ -1125,6 +1148,57 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             world.store.close()
         return 0
+
+    if args.cmd == "create-invite":
+        roles_list = [r.strip().upper() for r in str(args.role or "").split(",") if r.strip()]
+        if args.url:
+            payload = {"target_role": str(args.target_role)}
+            if args.ship:
+                payload["ship_id"] = str(args.ship)
+                payload["crew_roles"] = roles_list or ["HELM", "ENGINEERING", "OPS"]
+            req = Request(
+                f"{args.url.rstrip('/')}/api/v2/admin/invites",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Authorization": f"Bearer {args.admin_token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urlopen(req, timeout=8.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+            except HTTPError as err:
+                body = err.read().decode("utf-8", errors="replace")
+                print(body or json.dumps({"ok": False, "http_status": err.code}), file=sys.stderr)
+                return 1
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        if args.db:
+            world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)
+            if world is None:
+                return 2
+            try:
+                eff_roles = roles_list or ["HELM", "ENGINEERING", "OPS"]
+                if args.ship:
+                    rec_g = world.runtime.registry.get(str(args.ship))
+                    if rec_g is None or rec_g.kind != "SHIP":
+                        print(json.dumps({"ok": False, "error": "unknown_ship", "ship_id": str(args.ship)}), file=sys.stderr)
+                        return 1
+                    bad_roles = [r for r in eff_roles if r not in VALID_CREW_ROLES]
+                    if bad_roles:
+                        print(json.dumps({"ok": False, "error": "invalid_crew_roles", "roles": bad_roles}), file=sys.stderr)
+                        return 1
+                res = world.auth.create_invitation("acc_admin", target_role=str(args.target_role))
+                if res.get("ok") and args.ship:
+                    gmap = world.runtime.config.setdefault("pu_invite_grants", {})
+                    gmap[str(res["invite_id"])] = {"ship_id": str(args.ship), "crew_roles": eff_roles}
+                    res["ship_id"] = str(args.ship)
+                    res["crew_roles"] = eff_roles
+                world.persist(clean_shutdown=True, create_checkpoint=False)
+            finally:
+                world.store.close()
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+        print(json.dumps({"ok": False, "error": "either_db_or_url_required"}), file=sys.stderr)
+        return 2
 
     if args.cmd == "import":
         world = _open_world_or_exit(args.db, universe_id=args.universe_id, require_recovery_if_unclean=False)

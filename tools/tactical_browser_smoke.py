@@ -128,7 +128,7 @@ async def chrome(executable, out_dir, name):
             client = None
             try:
                 port_file = Path(profile) / "DevToolsActivePort"
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(30):
                     while not port_file.exists() and process.returncode is None:
                         await asyncio.sleep(0.05)
                 if not port_file.is_file():

@@ -5,17 +5,19 @@ from collections import deque
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
 from pathlib import Path
+import re
 import struct
 import time
 import uuid
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .auth import AuthService, Principal
+from .auth import AuthService, Principal, VALID_CREW_ROLES
 from .bridge_view import build_bridge_view
 from .ephemeris import CelestialCatalogue
 from .recovery import OutageRecoveryManager
@@ -116,6 +118,11 @@ class PersistentApiGateway:
         before_clock_change: Callable[[], Any] | None = None,
         catalogue_page_bytes: int = 14_000,
         uat_feedback_dir: Path | None = None,
+        public_hardening: bool = False,
+        trusted_proxies: set[str] | None = None,
+        auth_rate_limit_per_min: int = 10,
+        http_rate_limit_per_min: int = 240,
+        max_ws_per_ip: int = 8,
     ) -> None:
         self.runtime = runtime
         self.store = store
@@ -148,6 +155,18 @@ class PersistentApiGateway:
         self.advance_milestone_handler = advance_milestone_handler
         self.before_clock_change = before_clock_change
         self.uat_feedback_dir = uat_feedback_dir
+        self.public_hardening = bool(public_hardening)
+        self.trusted_proxies: set[str] = (
+            set(trusted_proxies)
+            if trusted_proxies is not None
+            else ({"127.0.0.1", "::1"} if self.public_hardening else set())
+        )
+        self.auth_rate_limit_per_min = max(1, int(auth_rate_limit_per_min))
+        self.http_rate_limit_per_min = max(1, int(http_rate_limit_per_min))
+        self.max_ws_per_ip = max(1, int(max_ws_per_ip))
+        self._http_hits: dict[str, deque[float]] = {}
+        self._auth_hits: dict[str, deque[float]] = {}
+        self._ws_ip_counts: dict[str, int] = {}
         self._server: asyncio.AbstractServer | None = None
         # Active WS subscriptions: ws_id -> {"writer", "account_id", "channels": {ship_id: ScopedReplicationChannel}}
         self._ws_sessions: dict[str, dict[str, Any]] = {}
@@ -234,12 +253,58 @@ class PersistentApiGateway:
                 pass
             self._server = None
 
+    def _client_ip(self, writer: asyncio.StreamWriter, headers: dict[str, str]) -> str:
+        peer = writer.get_extra_info("peername")
+        peer_ip = str(peer[0]) if isinstance(peer, (tuple, list)) and peer else "unknown"
+        if peer_ip in self.trusted_proxies:
+            xff = headers.get("x-forwarded-for", "")
+            if xff:
+                # Walk right-to-left skipping trusted proxies so spoofed leftmost hops cannot bypass limits.
+                for raw_hop in reversed(xff.split(",")):
+                    hop = raw_hop.strip()
+                    if not hop:
+                        continue
+                    try:
+                        ipaddress.ip_address(hop)
+                    except ValueError:
+                        continue
+                    if hop not in self.trusted_proxies:
+                        return hop
+        return peer_ip
+
+    def _check_rate_limit(self, bucket: dict[str, deque[float]], ip: str, limit_per_min: int, *, record: bool = True) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        dq = bucket.get(ip)
+        if dq is None:
+            if not record:
+                return True, 0
+            dq = deque()
+            bucket[ip] = dq
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= limit_per_min:
+            retry_s = max(1, int(math.ceil(60.0 - (now - dq[0]))))
+            return False, retry_s
+        if record:
+            dq.append(now)
+        if len(bucket) > 4096:
+            stale_ips = [k for k, v in bucket.items() if not v or v[-1] <= cutoff]
+            for sk in stale_ips:
+                bucket.pop(sk, None)
+        return True, 0
+
     def _origin_allowed(self, origin: str | None, host_header: str | None = None) -> bool:
         if not origin:
             return True  # Non-browser native/CLI clients send no Origin
         if origin in self.allowed_origins:
             return True
         parsed = urlparse(origin)
+        if self.public_hardening:
+            # Under --public-hardening require explicit allowed_origins (loopback only when bound to loopback).
+            if self.bind_host in ("127.0.0.1", "localhost", "::1") and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+                return True
+            return False
         if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
             return True
         # Same-origin remote bind allowance (e.g. ZeroTier IP 192.168.193.11:8770):
@@ -614,18 +679,23 @@ class PersistentApiGateway:
         body: bytes,
         *,
         content_type: str = "application/json; charset=utf-8",
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
+        xfo = "DENY" if self.public_hardening else "SAMEORIGIN"
+        frame_anc = "'none'" if self.public_hardening else "'self'"
+        extra_str = "".join(f"{k}: {v}\r\n" for k, v in (extra_headers or {}).items())
         hdr = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {content_type}\r\n"
             "X-Content-Type-Options: nosniff\r\n"
-            "X-Frame-Options: SAMEORIGIN\r\n"
+            f"X-Frame-Options: {xfo}\r\n"
             "Referrer-Policy: no-referrer\r\n"
             "Cross-Origin-Resource-Policy: same-origin\r\n"
             "Permissions-Policy: camera=(), geolocation=(), microphone=()\r\n"
             "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "connect-src 'self' ws: wss:; img-src 'self' data:; font-src 'self'; "
-            "object-src 'none'; base-uri 'none'; frame-ancestors 'self'\r\n"
+            f"object-src 'none'; base-uri 'none'; frame-ancestors {frame_anc}\r\n"
+            f"{extra_str}"
             f"Content-Length: {len(body)}\r\n"
             f"Cache-Control: no-store\r\n"
             f"Connection: close\r\n\r\n"
@@ -645,16 +715,25 @@ class PersistentApiGateway:
             408: "Request Timeout",
             409: "Conflict",
             413: "Payload Too Large",
+            429: "Too Many Requests",
             500: "Internal Server Error",
             503: "Service Unavailable",
         }.get(int(status), default)
 
-    async def _send_json(self, writer: asyncio.StreamWriter, status: int, payload: Any, reason: str | None = None) -> None:
+    async def _send_json(
+        self,
+        writer: asyncio.StreamWriter,
+        status: int,
+        payload: Any,
+        reason: str | None = None,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         if int(status) >= 400:
             key = str(int(status))
             self._denial_counts[key] = self._denial_counts.get(key, 0) + 1
         raw = json.dumps(payload, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
-        await self._send_http(writer, status, reason or self._status_reason(status), raw)
+        await self._send_http(writer, status, reason or self._status_reason(status), raw, extra_headers=extra_headers)
 
     @staticmethod
     def _parse_int(val: Any, *, field: str = "value") -> tuple[int | None, str | None]:
@@ -808,34 +887,82 @@ class PersistentApiGateway:
             return
         method, raw_target = lines[0].split(" ")[:2]
         headers: dict[str, str] = {}
+        cl_values: list[str] = []
         for ln in lines[1:]:
             if ":" in ln:
                 k, v = ln.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+                kl = k.strip().lower()
+                vs = v.strip()
+                if kl == "content-length":
+                    cl_values.append(vs)
+                headers[kl] = vs
+        if len(cl_values) > 1 and len(set(cl_values)) > 1:
+            await self._send_json(writer, 400, {"error": "conflicting_content_length"})
+            writer.close()
+            return
 
         parsed = urlparse(raw_target)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
+
+        client_ip = self._client_ip(writer, headers)
+        if self.public_hardening:
+            allowed_http, retry_s = self._check_rate_limit(self._http_hits, client_ip, self.http_rate_limit_per_min)
+            if not allowed_http:
+                await self._send_json(
+                    writer, 429,
+                    {"error": "rate_limited", "retry_after_s": retry_s},
+                    extra_headers={"Retry-After": str(retry_s)},
+                )
+                writer.close()
+                return
+            if headers.get("origin") and not self._origin_allowed(headers.get("origin"), headers.get("host")):
+                await self._send_json(writer, 403, {"error": "origin_forbidden"}, "Forbidden")
+                writer.close()
+                return
 
         # WebSocket upgrade check for /ws/v2/stream
         if method == "GET" and path == "/ws/v2/stream" and headers.get("upgrade", "").lower() == "websocket":
             await self._handle_ws(reader, writer, headers)
             return
 
+        if "transfer-encoding" in headers:
+            await self._send_json(writer, 400, {"error": "unsupported_transfer_encoding"})
+            writer.close()
+            return
         content_len_raw = headers.get("content-length", "0") or "0"
-        content_len, cl_err = self._parse_int(content_len_raw, field="content_length")
-        if cl_err or content_len is None or content_len < 0:
+        if not re.fullmatch(r"[0-9]+", content_len_raw):
             await self._send_json(writer, 400, {"error": "invalid_content_length"})
             writer.close()
             return
+        content_len = int(content_len_raw)
         max_body_bytes = MAX_HTTP_BODY_BYTES
-        if method.upper() == "POST" and path in ("/api/v2/creator/kitbash/upload-asset", "/api/v2/creator/packs/install"):
-            p_check = self._bearer_principal(headers)
-            if p_check is not None and p_check.membership_role == "ADMIN":
-                max_body_bytes = 48 * 1024 * 1024
-        elif method.upper() == "POST" and path == "/api/v2/uat/feedback":
-            if self._bearer_principal(headers) is not None:
-                max_body_bytes = 4 * 1024 * 1024
+        pre_authed: tuple[bool, Principal | None] = (False, None)
+        if method.upper() == "POST":
+            if path == "/api/v2/auth/redeem-invite":
+                max_body_bytes = 16 * 1024
+            else:
+                # Peek auth rate limiter before PBKDF2 so already-capped IPs cannot force CPU work.
+                p_check: Principal | None = None
+                if path in ("/api/v2/creator/kitbash/upload-asset", "/api/v2/creator/packs/install", "/api/v2/uat/feedback") or self.public_hardening:
+                    if headers.get("authorization") and self.public_hardening:
+                        ok_peek, retry_p = self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min, record=False)
+                        if not ok_peek:
+                            await self._send_json(
+                                writer, 429,
+                                {"error": "rate_limited", "retry_after_s": retry_p},
+                                extra_headers={"Retry-After": str(retry_p)},
+                            )
+                            writer.close()
+                            return
+                    p_check = self._bearer_principal(headers)
+                    pre_authed = (True, p_check)
+                if path in ("/api/v2/creator/kitbash/upload-asset", "/api/v2/creator/packs/install") and p_check is not None and p_check.membership_role == "ADMIN":
+                    max_body_bytes = 48 * 1024 * 1024
+                elif path == "/api/v2/uat/feedback" and p_check is not None:
+                    max_body_bytes = 4 * 1024 * 1024
+                elif self.public_hardening and p_check is None:
+                    max_body_bytes = 16 * 1024
         if content_len > max_body_bytes:
             await self._send_json(writer, 413, {"error": "payload_too_large"})
             writer.close()
@@ -852,7 +979,7 @@ class PersistentApiGateway:
             return
 
         try:
-            await self._dispatch_http(writer, method.upper(), path, query, headers, body)
+            await self._dispatch_http(writer, method.upper(), path, query, headers, body, pre_authed=pre_authed)
         except Exception as exc:
             try:
                 await self._send_json(writer, 500, {"error": "internal_server_error", "detail": str(exc)})
@@ -873,6 +1000,8 @@ class PersistentApiGateway:
         query: dict[str, list[str]],
         headers: dict[str, str],
         body: bytes,
+        *,
+        pre_authed: tuple[bool, Principal | None] = (False, None),
     ) -> None:
         # 1. Public health, readiness & schema discovery (ZERO private world/ship leaks!)
         if method == "GET" and path in ("/health", "/api/v2/health"):
@@ -925,13 +1054,99 @@ class PersistentApiGateway:
             await self._send_http(writer, 200, "OK", THEME_TOKENS_PATH.read_bytes())
             return
 
+        if method == "POST" and path == "/api/v2/auth/redeem-invite":
+            client_ip = self._client_ip(writer, headers)
+            if self.public_hardening:
+                ok_auth, retry_s = self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min)
+                if not ok_auth:
+                    await self._send_json(
+                        writer, 429,
+                        {"ok": False, "error": "rate_limited", "retry_after_s": retry_s},
+                        extra_headers={"Retry-After": str(retry_s)},
+                    )
+                    return
+            try:
+                inv_data = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                return
+            if not isinstance(inv_data, dict):
+                await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                return
+            raw_code = inv_data.get("invite_code")
+            raw_name = inv_data.get("display_name")
+            if raw_code is not None and not isinstance(raw_code, str):
+                await self._send_json(writer, 400, {"ok": False, "error": "invalid_invite_code"})
+                return
+            if raw_name is not None and not isinstance(raw_name, str):
+                await self._send_json(writer, 400, {"ok": False, "error": "invalid_display_name"})
+                return
+            inv_code = (raw_code or "").strip()
+            disp_name = (raw_name or "").strip() or "Visiting Pilot"
+            if not inv_code:
+                await self._send_json(writer, 400, {"ok": False, "error": "invite_code_required"})
+                return
+            new_aid = f"acc_inv_{uuid.uuid4().hex[:8]}"
+            res_inv = self.auth.redeem_invitation(inv_code, account_id=new_aid, display_name=disp_name[:48])
+            if not res_inv.get("ok"):
+                rsn = str(res_inv.get("reason", "invalid_invite_code"))
+                code_st = 409 if rsn in ("invite_already_redeemed", "invite_revoked") else 400
+                await self._send_json(writer, code_st, res_inv)
+                return
+            gmap = self.runtime.config.get("pu_invite_grants")
+            inv_id_str = str(res_inv.get("invite_id", ""))
+            grant_meta = gmap.pop(inv_id_str, None) if isinstance(gmap, dict) else None
+            granted_ship_id = ""
+            applied_roles: list[str] = []
+            if isinstance(grant_meta, dict) and grant_meta.get("ship_id"):
+                granted_ship_id = str(grant_meta["ship_id"])
+                for r_name in (grant_meta.get("crew_roles") or ["HELM", "ENGINEERING", "OPS"]):
+                    g_res = self.auth.apply_invite_ship_grant(res_inv["account_id"], granted_ship_id, str(r_name))
+                    if g_res.get("ok"):
+                        applied_roles.append(str(r_name).upper())
+            if hasattr(self.store, "save_runtime") and not self.store.read_only:
+                self.store.save_runtime(self.runtime, create_checkpoint=False)
+            await self._send_json(writer, 200, {
+                "ok": True,
+                "account_id": res_inv["account_id"],
+                "display_name": res_inv["display_name"],
+                "role": res_inv["role"],
+                "token": res_inv["token"],
+                "ship_id": (granted_ship_id if applied_roles else None),
+                "crew_roles": applied_roles,
+            })
+            return
+
         if method == "GET" and not path.startswith("/api/"):
             await self._serve_static(writer, path)
             return
 
         # 2. Authenticate bearer principal for all remaining /api/v2/* routes
-        principal = self._bearer_principal(headers)
+        if pre_authed[0]:
+            principal = pre_authed[1]
+        else:
+            if self.public_hardening:
+                client_ip = self._client_ip(writer, headers)
+                ok_peek, retry_p = self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min, record=False)
+                if not ok_peek:
+                    await self._send_json(
+                        writer, 429,
+                        {"error": "rate_limited", "retry_after_s": retry_p},
+                        extra_headers={"Retry-After": str(retry_p)},
+                    )
+                    return
+            principal = self._bearer_principal(headers)
         if principal is None:
+            if self.public_hardening:
+                client_ip = self._client_ip(writer, headers)
+                ok_auth, retry_s = self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min)
+                if not ok_auth:
+                    await self._send_json(
+                        writer, 429,
+                        {"error": "rate_limited", "retry_after_s": retry_s},
+                        extra_headers={"Retry-After": str(retry_s)},
+                    )
+                    return
             await self._send_json(writer, 401, {"error": "unauthorized"}, "Unauthorized")
             return
 
@@ -2816,6 +3031,68 @@ class PersistentApiGateway:
                     "ws_disconnected": True,
                 })
                 return
+            if method == "GET" and path == "/api/v2/admin/invites":
+                grant_map = self.runtime.config.get("pu_invite_grants") or {}
+                items = []
+                for inv in self.auth.list_invitations():
+                    inv["grant"] = grant_map.get(str(inv.get("invite_id", "")))
+                    items.append(inv)
+                await self._send_json(writer, 200, {"ok": True, "invites": items})
+                return
+            if method == "POST" and path == "/api/v2/admin/invites":
+                t_role = str(data.get("target_role") or "MEMBER").upper()
+                ship_id_g = str(data.get("ship_id") or "").strip()
+                raw_roles = data.get("crew_roles")
+                crew_roles: list[str] = []
+                if ship_id_g:
+                    rec_g = self.runtime.registry.get(ship_id_g)
+                    if rec_g is None or rec_g.kind != "SHIP":
+                        await self._send_json(writer, 400, {"ok": False, "error": "unknown_ship", "ship_id": ship_id_g})
+                        return
+                    if isinstance(raw_roles, list) and raw_roles:
+                        crew_roles = [str(r).strip().upper() for r in raw_roles if str(r).strip()]
+                    else:
+                        crew_roles = ["HELM", "ENGINEERING", "OPS"]
+                    bad_roles = [r for r in crew_roles if r not in VALID_CREW_ROLES]
+                    if bad_roles:
+                        await self._send_json(writer, 400, {"ok": False, "error": "invalid_crew_roles", "roles": bad_roles})
+                        return
+                inv_res = self.auth.create_invitation(principal.account_id, target_role=t_role)
+                if not inv_res.get("ok"):
+                    await self._send_json(writer, 400, inv_res)
+                    return
+                if ship_id_g:
+                    gmap = self.runtime.config.setdefault("pu_invite_grants", {})
+                    inv_id_k = str(inv_res["invite_id"])
+                    gmap[inv_id_k] = {"ship_id": ship_id_g, "crew_roles": crew_roles}
+                    if hasattr(self.store, "save_runtime") and not self.store.read_only:
+                        try:
+                            self.store.save_runtime(self.runtime, create_checkpoint=False)
+                        except Exception:
+                            gmap.pop(inv_id_k, None)
+                            raise
+                await self._send_json(writer, 200, {
+                    "ok": True,
+                    "invite_id": inv_res["invite_id"],
+                    "invite_code": inv_res["invite_code"],
+                    "target_role": inv_res["target_role"],
+                    "ship_id": ship_id_g or None,
+                    "crew_roles": crew_roles,
+                })
+                return
+            if method == "POST" and path.startswith("/api/v2/admin/invites/") and path.endswith("/revoke"):
+                iid = path[len("/api/v2/admin/invites/"):-len("/revoke")].strip("/")
+                if not iid or "/" in iid:
+                    await self._send_json(writer, 400, {"ok": False, "error": "invalid_invite_id"})
+                    return
+                rv = self.auth.revoke_invitation(principal.account_id, iid)
+                if not rv.get("ok"):
+                    rsn = str(rv.get("reason", "revoke_failed"))
+                    st_rv = 404 if rsn == "invite_not_found" else (409 if rsn == "invite_already_redeemed" else 400)
+                    await self._send_json(writer, st_rv, rv)
+                    return
+                await self._send_json(writer, 200, rv)
+                return
             if path.startswith("/api/v2/admin/director/"):
                 from ..creation.director import dispatch_director_api
 
@@ -2880,36 +3157,45 @@ class PersistentApiGateway:
             await self._send_json(writer, 403, {"error": "origin_forbidden"}, "Forbidden")
             writer.close()
             return
-        ws_key = headers.get("sec-websocket-key", "")
-        if not ws_key:
-            await self._send_json(writer, 400, {"error": "missing_ws_key"}, "Bad Request")
+        client_ip = self._client_ip(writer, headers)
+        if self.public_hardening and self._ws_ip_counts.get(client_ip, 0) >= self.max_ws_per_ip:
+            await self._send_json(
+                writer, 429,
+                {"error": "too_many_ws_connections"},
+                extra_headers={"Retry-After": "10"},
+            )
             writer.close()
             return
-        accept = base64.b64encode(hashlib.sha1((ws_key + WS_MAGIC_GUID).encode("ascii")).digest()).decode("ascii")
-        resp = (
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-        ).encode("ascii")
-        writer.write(resp)
-        await writer.drain()
-
-        # Send minimal Wire v=4 hello (ZERO ship/account leaks!)
-        writer.write(_ws_encode_text(build_minimal_hello(
-            universe_id=self.runtime.universe_id,
-            epoch=self.runtime.epoch,
-            catalogue_hash=self.catalogue.catalogue_hash,
-            lifecycle=self.runtime.lifecycle,
-        )))
-        await writer.drain()
-
+        self._ws_ip_counts[client_ip] = self._ws_ip_counts.get(client_ip, 0) + 1
         ws_id = f"ws_{uuid.uuid4().hex[:8]}"
         principal: Principal | None = None
         channels: dict[str, ScopedReplicationChannel] = {}
         ws_claimed_sessions: set[str] = set()
         ping_sent = False
         try:
+            ws_key = headers.get("sec-websocket-key", "")
+            if not ws_key or not ws_key.isascii():
+                await self._send_json(writer, 400, {"error": "missing_ws_key" if not ws_key else "invalid_ws_key"}, "Bad Request")
+                return
+            accept = base64.b64encode(hashlib.sha1((ws_key + WS_MAGIC_GUID).encode("ascii")).digest()).decode("ascii")
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+            writer.write(resp)
+            await writer.drain()
+
+            # Send minimal Wire v=4 hello (ZERO ship/account leaks!)
+            writer.write(_ws_encode_text(build_minimal_hello(
+                universe_id=self.runtime.universe_id,
+                epoch=self.runtime.epoch,
+                catalogue_hash=self.catalogue.catalogue_hash,
+                lifecycle=self.runtime.lifecycle,
+            )))
+            await writer.drain()
+
             while True:
                 try:
                     frame = await asyncio.wait_for(_ws_read_frame(reader), timeout=15.0)
@@ -2951,8 +3237,18 @@ class PersistentApiGateway:
                     continue
                 mtype = str(msg.get("type", "")).lower()
                 if mtype == "auth":
+                    if self.public_hardening:
+                        ok_peek, retry_p = self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min, record=False)
+                        if not ok_peek:
+                            self._denial_counts["ws_429"] = self._denial_counts.get("ws_429", 0) + 1
+                            writer.write(_ws_encode_text({"v": 4, "type": "auth_error", "reason": "rate_limited", "retry_after_s": retry_p}))
+                            writer.write(_ws_close_frame(4429, "rate_limited"))
+                            await writer.drain()
+                            break
                     principal = self.auth.authenticate_token(msg.get("token"))
                     if principal is None:
+                        if self.public_hardening:
+                            self._check_rate_limit(self._auth_hits, client_ip, self.auth_rate_limit_per_min)
                         self._denial_counts["ws_401"] = self._denial_counts.get("ws_401", 0) + 1
                         writer.write(_ws_encode_text({"v": 4, "type": "auth_error", "reason": "unauthorized"}))
                         writer.write(_ws_close_frame(4401, "unauthorized"))
@@ -3152,6 +3448,11 @@ class PersistentApiGateway:
             for claimed_sess in list(ws_claimed_sessions):
                 self.runtime.notify_disconnect(claimed_sess)
             self._ws_sessions.pop(ws_id, None)
+            rem_ip = self._ws_ip_counts.get(client_ip, 1) - 1
+            if rem_ip <= 0:
+                self._ws_ip_counts.pop(client_ip, None)
+            else:
+                self._ws_ip_counts[client_ip] = rem_ip
             try:
                 writer.close()
             except Exception:

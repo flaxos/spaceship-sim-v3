@@ -195,30 +195,159 @@ class AuthService:
 
     def redeem_invitation(self, invite_code: str, *, account_id: str, display_name: str) -> dict[str, Any]:
         """Atomically redeem a single-use invite code and issue an account bearer token."""
+        self._ensure_universe_row()
+        aid = str(account_id).strip()
+        if not aid:
+            return {"ok": False, "reason": "invalid_account_id"}
         code_h = hash_invite_code(invite_code)
-        row = self.store.conn.execute(
-            "SELECT * FROM invitations WHERE universe_id=? AND code_hash=?",
+        pre = self.store.conn.execute(
+            "SELECT invite_id, target_role, redeemed_by, revoked_utc FROM invitations WHERE universe_id=? AND code_hash=?",
             (self.runtime.universe_id, code_h),
         ).fetchone()
-        if row is None:
+        if pre is None:
             return {"ok": False, "reason": "invalid_invite_code"}
-        if row["revoked_utc"] is not None:
+        if pre["revoked_utc"] is not None:
             return {"ok": False, "reason": "invite_revoked"}
-        if row["redeemed_by"] is not None:
+        if pre["redeemed_by"] is not None:
             return {"ok": False, "reason": "invite_already_redeemed"}
 
-        acc = self.create_account(account_id, display_name, role=str(row["target_role"]))
+        role_u = str(pre["target_role"]).upper()
+        if role_u not in ("MEMBER", "ADMIN"):
+            return {"ok": False, "reason": "invalid_role"}
+        raw_secret = f"pu_{aid}_{secrets.token_urlsafe(24)}"
+        cred_hash = hash_secret(raw_secret)
+        now_utc = default_utc_iso()
+        invite_id = str(pre["invite_id"])
+
         self.store.conn.execute("BEGIN IMMEDIATE")
         try:
             self.store.conn.execute(
-                "UPDATE invitations SET redeemed_by=?, redeemed_utc=? WHERE universe_id=? AND invite_id=?",
-                (acc["account_id"], default_utc_iso(), self.runtime.universe_id, str(row["invite_id"])),
+                """
+                INSERT INTO accounts(account_id, display_name, credential_hash, created_utc, rotation_seq)
+                VALUES(?,?,?,?,0)
+                """,
+                (aid, str(display_name), cred_hash, now_utc),
+            )
+            self.store.conn.execute(
+                """
+                INSERT INTO membership(universe_id, account_id, role)
+                VALUES(?,?,?)
+                """,
+                (self.runtime.universe_id, aid, role_u),
+            )
+            cur = self.store.conn.execute(
+                "UPDATE invitations SET redeemed_by=?, redeemed_utc=? WHERE universe_id=? AND invite_id=? AND redeemed_by IS NULL AND revoked_utc IS NULL",
+                (aid, now_utc, self.runtime.universe_id, invite_id),
+            )
+            if cur.rowcount != 1:
+                self.store.conn.execute("ROLLBACK")
+                after = self.store.conn.execute(
+                    "SELECT revoked_utc FROM invitations WHERE universe_id=? AND invite_id=?",
+                    (self.runtime.universe_id, invite_id),
+                ).fetchone()
+                rsn = "invite_revoked" if (after is not None and after["revoked_utc"] is not None) else "invite_already_redeemed"
+                return {"ok": False, "reason": rsn}
+            self.store.conn.execute("COMMIT")
+        except Exception:
+            if self.store.conn.in_transaction:
+                self.store.conn.execute("ROLLBACK")
+            raise
+        if role_u == "ADMIN":
+            self.runtime.admins.add(aid)
+        return {
+            "ok": True,
+            "invite_id": invite_id,
+            "account_id": aid,
+            "display_name": str(display_name),
+            "role": role_u,
+            "token": f"{aid}.{raw_secret}",
+        }
+
+    def list_invitations(self) -> list[dict[str, Any]]:
+        """List invitation metadata (NEVER exposes raw codes or code hashes)."""
+        rows = self.store.conn.execute(
+            """
+            SELECT invite_id, issued_by, target_role, created_utc, redeemed_by, redeemed_utc, revoked_utc
+            FROM invitations
+            WHERE universe_id=?
+            ORDER BY created_utc DESC, invite_id DESC
+            """,
+            (self.runtime.universe_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_invitation(self, admin_account_id: str, invite_id: str) -> dict[str, Any]:
+        """Admin revokes an unredeemed invitation code."""
+        if not self.is_admin(admin_account_id):
+            return {"ok": False, "reason": "admin_required"}
+        iid = str(invite_id).strip()
+        row = self.store.conn.execute(
+            "SELECT redeemed_by, revoked_utc FROM invitations WHERE universe_id=? AND invite_id=?",
+            (self.runtime.universe_id, iid),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "reason": "invite_not_found"}
+        if row["redeemed_by"] is not None:
+            return {"ok": False, "reason": "invite_already_redeemed"}
+        if row["revoked_utc"] is not None:
+            return {"ok": True, "invite_id": iid, "revoked_utc": str(row["revoked_utc"])}
+        now_utc = default_utc_iso()
+        self.store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = self.store.conn.execute(
+                "UPDATE invitations SET revoked_utc=? WHERE universe_id=? AND invite_id=? AND redeemed_by IS NULL AND revoked_utc IS NULL",
+                (now_utc, self.runtime.universe_id, iid),
+            )
+            if cur.rowcount != 1:
+                self.store.conn.execute("ROLLBACK")
+                after = self.store.conn.execute(
+                    "SELECT redeemed_by, revoked_utc FROM invitations WHERE universe_id=? AND invite_id=?",
+                    (self.runtime.universe_id, iid),
+                ).fetchone()
+                if after is None:
+                    return {"ok": False, "reason": "invite_not_found"}
+                if after["redeemed_by"] is not None:
+                    return {"ok": False, "reason": "invite_already_redeemed"}
+                return {"ok": True, "invite_id": iid, "revoked_utc": str(after["revoked_utc"] or now_utc)}
+            self.store.conn.execute("COMMIT")
+        except Exception:
+            if self.store.conn.in_transaction:
+                self.store.conn.execute("ROLLBACK")
+            raise
+        return {"ok": True, "invite_id": iid, "revoked_utc": now_utc}
+
+    def apply_invite_ship_grant(self, account_id: str, ship_id: str, role: str) -> dict[str, Any]:
+        """Grant a ship crew role authorized by a redeemed admin-issued invitation."""
+        role_u = str(role).upper()
+        if role_u not in VALID_CREW_ROLES:
+            return {"ok": False, "reason": f"invalid_role:{role}"}
+        rec = self.runtime.registry.get(str(ship_id))
+        if rec is None or rec.kind != "SHIP":
+            return {"ok": False, "reason": "unknown_ship"}
+        ship_row = self.store.conn.execute(
+            "SELECT 1 FROM ships WHERE universe_id=? AND ship_id=?",
+            (self.runtime.universe_id, str(ship_id)),
+        ).fetchone()
+        if ship_row is None:
+            self.store.save_runtime(self.runtime, create_checkpoint=False)
+        grant_id = f"gr_{uuid.uuid4().hex[:10]}"
+        now_ns = int(self.runtime.clock.sim_time_ns)
+        self.store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.store.conn.execute(
+                """
+                INSERT INTO crew_grants(
+                  universe_id, grant_id, ship_id, account_id, role, capability_revision, granted_ns
+                ) VALUES(?,?,?,?,?,1,?)
+                """,
+                (self.runtime.universe_id, grant_id, str(ship_id), str(account_id), role_u, now_ns),
             )
             self.store.conn.execute("COMMIT")
         except Exception:
             self.store.conn.execute("ROLLBACK")
             raise
-        return {"ok": True, **acc}
+        self.sync_grants_to_runtime()
+        return {"ok": True, "grant_id": grant_id, "ship_id": str(ship_id), "account_id": str(account_id), "role": role_u}
 
     def authenticate_token(self, bearer_token: str | None) -> Principal | None:
         if not bearer_token or "." not in str(bearer_token):
