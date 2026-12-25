@@ -5702,14 +5702,37 @@ class PhysicalTradeEngine:
                 refusal_h = "insufficient_funds"
             elif parts_kg > avail_parts_kg + 1e-6 or ru > avail_ru + 1e-6:
                 refusal_h = "station_insufficient_build_materials"
+            hp_h = dict(hd.get("hardpoints") or {})
+            geom_h = dict(hd.get("geometry") or {})
+            role_raw = str(hd.get("role_class", "courier"))
+            wep_parts: list[str] = []
+            if int(hp_h.get("railguns", 0)) > 0:
+                wep_parts.append(f"{int(hp_h['railguns'])}x Railgun")
+            if int(hp_h.get("torpedo_tubes", 0)) > 0:
+                wep_parts.append(f"{int(hp_h['torpedo_tubes'])}x Torp")
+            if int(hp_h.get("pd_turrets", 0)) > 0:
+                wep_parts.append(f"{int(hp_h['pd_turrets'])}x PDC")
+            if int(hp_h.get("tether_winch", 0)) > 0:
+                wep_parts.append("Tow Winch")
+            wep_sum = ", ".join(wep_parts) if wep_parts else "Utility / Unarmed"
+            role_hints = {
+                "courier": "Fast light courier & urgent freight",
+                "recon": "Stealth scout & fast sensor runs",
+                "escort": "Armed convoy escort & piracy patrol",
+                "tug": "Heavy salvage towing & bulk freight",
+                "gunship": "Heavy warship & fleet flagship",
+            }
             hull_rows.append({
                 "hull_id": hid,
-                "name": str(hd.get("name", hid)),
-                "role_class": str(hd.get("role_class", "courier")),
-                "bridge_class": str(hd.get("bridge_class", "MEDIUM_DECK")),
+                "name": str(hd.get("title") or hd.get("name") or hid),
+                "role_class": role_raw,
+                "recommended_role": role_hints.get(role_raw.lower(), role_raw.replace("_", " ").title()),
+                "bridge_class": str(geom_h.get("bridge_class") or hd.get("bridge_class", "MEDIUM_DECK")),
                 "is_custom": not bool(hd.get("is_stock", True)),
                 "dry_mass_kg": float(hd.get("dry_mass_kg", 1500.0)),
+                "fuel_cap_kg": float(hd.get("main_fuel_cap_kg", 450.0)),
                 "cargo_cap_kg": float(hd.get("cargo_cap_kg", 500.0)),
+                "weapons_summary": wep_sum,
                 "cost_minor": cost_m,
                 "cost_cr": round(cost_m / float(CURRENCY_MINOR_PER_CR), 2),
                 "parts_kg": parts_kg,
@@ -5718,6 +5741,71 @@ class PhysicalTradeEngine:
                 "eligible": refusal_h is None,
                 "refusal_reason": refusal_h,
             })
+
+        dry_mass_now = max(100.0, float(hull_doc.get("dry_mass_kg", 1200.0)) + float(cur_cargo_kg))
+        fuel_now = max(0.0, float(node.engineering.main_fuel_kg))
+        fuel_cap_now = max(1.0, float(node.engineering.main_fuel_cap_kg))
+
+        def _dv_km_s(isp_s: float, m_fuel: float) -> float:
+            if isp_s <= 0.0 or m_fuel <= 0.0:
+                return 0.0
+            return round((float(isp_s) * G0_MPS2 * math.log((dry_mass_now + m_fuel) / dry_mass_now)) / 1000.0, 2)
+
+        _RANGE_GATES: tuple[tuple[str, str, float], ...] = (
+            ("local_orbit", "Local Orbit", 2.0),
+            ("mars", "Mars", 16.0),
+            ("earth", "Earth / Luna", 24.0),
+            ("jupiter", "Jupiter Belt", 42.0),
+            ("saturn", "Saturn Rings", 60.0),
+        )
+
+        def _reach_map(dv_km_s: float) -> dict[str, dict[str, Any]]:
+            out_r: dict[str, dict[str, Any]] = {}
+            for rk, rlabel, req_dv in _RANGE_GATES:
+                ok_r = dv_km_s >= req_dv
+                est_pct = round(min(100.0, (req_dv / max(0.1, dv_km_s)) * 100.0), 1) if dv_km_s > 0.0 else 100.0
+                out_r[rk] = {
+                    "label": rlabel,
+                    "required_dv_km_s": req_dv,
+                    "reachable": ok_r,
+                    "est_fuel_pct": est_pct if ok_r else 100.0,
+                    "note": f"~{est_pct:.0f}% tank needed" if ok_r else f"Need {req_dv:.0f} km/s dv",
+                }
+            return out_r
+
+        cur_isp = float(getattr(node.profile, "isp_s", 900.0) or 900.0)
+        refit_cost_cr = round(DRIVE_REFIT_COST_MINOR / float(CURRENCY_MINOR_PER_CR), 2)
+        drive_profiles_out: list[dict[str, Any]] = []
+        for dp_id in list_refittable_drive_profiles():
+            dp = get_propulsion_profile(dp_id)
+            if dp is None:
+                continue
+            full_dv = _dv_km_s(float(dp.isp_s), fuel_cap_now)
+            cur_fuel_dv = _dv_km_s(float(dp.isp_s), fuel_now)
+            drive_profiles_out.append({
+                "profile_id": str(dp.profile_id),
+                "name": str(dp.name),
+                "isp_s": float(dp.isp_s),
+                "max_accel_g": float(dp.max_accel_g),
+                "cost_cr": 0.0 if dp.profile_id == str(node.profile.profile_id) else refit_cost_cr,
+                "equipped": dp.profile_id == str(node.profile.profile_id),
+                "current_dv_km_s": cur_fuel_dv,
+                "full_tank_dv_km_s": full_dv,
+                "reachability": _reach_map(cur_fuel_dv),
+                "full_tank_reachability": _reach_map(full_dv),
+            })
+
+        range_calc = {
+            "current_drive_profile": str(node.profile.profile_id),
+            "current_drive_name": str(node.profile.name),
+            "main_fuel_kg": round(fuel_now, 1),
+            "main_fuel_cap_kg": round(fuel_cap_now, 1),
+            "dry_mass_with_cargo_kg": round(dry_mass_now, 1),
+            "current_dv_km_s": _dv_km_s(cur_isp, fuel_now),
+            "full_tank_dv_km_s": _dv_km_s(cur_isp, fuel_cap_now),
+            "reachability": _reach_map(_dv_km_s(cur_isp, fuel_now)),
+            "drive_profiles": drive_profiles_out,
+        }
 
         return {
             "ok": True,
@@ -5741,6 +5829,7 @@ class PhysicalTradeEngine:
             "quote_revision": int(self.drydock_revision),
             "loadouts": loadout_rows,
             "shipyard_hulls": hull_rows,
+            "range_calculator": range_calc,
         }
 
     def refit_ship_loadout(
