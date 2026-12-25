@@ -279,6 +279,7 @@ let latestStandingSeries = [];
 let latestLogistics = null;
 let stationMarketById = {};
 let lastContractsSig = "";
+let contractScope = "local";
 let lastStandingSig = "";
 let lastDestListSig = "";
 let currentMapGeometry = { primaryBodyId: "ceres", bodyRadiusM: 0, bodyGm: 0, bodyName: "CERES", scale: 0.0001, cx: 380, cy: 215, drawSol: false };
@@ -955,6 +956,236 @@ async function fetchMarketForStation(stationId, signal) {
   }
 }
 
+function stationParentBody(stationId) {
+  return String(catalogueStations[stationId]?.parent_body_id || "").toLowerCase();
+}
+
+function setContractScope(scope) {
+  contractScope = scope === "all" ? "all" : "local";
+  const localBtn = $("puContractScopeLocalBtn");
+  const allBtn = $("puContractScopeAllBtn");
+  if (localBtn) {
+    const active = contractScope === "local";
+    localBtn.classList.toggle("active", active);
+    localBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (allBtn) {
+    const active = contractScope === "all";
+    allBtn.classList.toggle("active", active);
+    allBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  lastContractsSig = "";
+}
+
+function isContractMine(c, myShip) {
+  return Boolean(c && myShip && c.assigned_ship_id === myShip && ["RESERVED", "ACCEPTED", "IN_PROGRESS"].includes(c.status));
+}
+
+function isContractLocalToBody(c, shipBody) {
+  if (!c || !shipBody) return true;
+  const srcBody = stationParentBody(c.source_station_id);
+  const dstBody = stationParentBody(c.dest_station_id);
+  if (!srcBody && !dstBody) return true;
+  return srcBody === shipBody || dstBody === shipBody;
+}
+
+function filterAndSortContracts(contracts, { myShip, shipBody, dockSt }) {
+  const list = Array.isArray(contracts) ? contracts.slice() : [];
+  const localMatches = list.filter((c) => isContractMine(c, myShip) || isContractLocalToBody(c, shipBody));
+  const useAll = contractScope === "all" || localMatches.length === 0;
+  const visible = useAll ? list : localMatches;
+  const rank = (c) => {
+    if (isContractMine(c, myShip)) return 0;
+    if (dockSt && c.source_station_id === dockSt) return 1;
+    if (stationParentBody(c.source_station_id) === shipBody) return 2;
+    if (stationParentBody(c.dest_station_id) === shipBody) return 3;
+    return 4;
+  };
+  visible.sort((a, b) => rank(a) - rank(b));
+  return { visible, localCount: localMatches.length, totalCount: list.length, showingFallbackAll: contractScope === "local" && localMatches.length === 0 && list.length > 0 };
+}
+
+function plotCourseToStation(stationId, berthId, noteText) {
+  const destSel = $("puDestSelect");
+  if (!destSel || !stationId || !catalogueStations[stationId]) {
+    setStatusMsg("Destination station is not available in the current map catalogue.", true);
+    return false;
+  }
+  destSel.value = stationId;
+  syncBerthOptions(berthId || "");
+  updateCrossBodyNoticeAndReadout();
+  applyPuViewMode("split");
+  drawCeresMap();
+  setStatusMsg(noteText || `Course set to ${stationLabel(stationId)} (${prettyToken(berthId || "berth_alpha")}).`);
+  destSel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return true;
+}
+
+function renderActiveMissionCard() {
+  const cardEl = $("puActiveMissionCard");
+  if (!cardEl) return;
+  const badgeEl = $("puMissionBadge");
+  const costPill = $("puMissionCostPill");
+  const payPill = $("puMissionPayPill");
+  const titleEl = $("puMissionTitle");
+  const warnEl = $("puMissionRemoteWarn");
+  const stepsEl = $("puMissionSteps");
+  const primaryBtn = $("puMissionPrimaryBtn");
+  const cancelBtn = $("puMissionCancelBtn");
+  const crisisHint = $("puMissionCrisisHint");
+  const crisisText = $("puMissionCrisisText");
+
+  const dockSt = latestState?.orbital_state?.docked_station_id || "";
+  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres").toLowerCase();
+  const myShip = latestState?.ship_id || activeShipId || "";
+  const activeCtr = latestContracts
+    .filter((c) => isContractMine(c, myShip))
+    .sort((a, b) => Number(a.deadline_ns || 0) - Number(b.deadline_ns || 0))[0] || null;
+
+  const activeCrises = Array.isArray(latestCrises?.active_crises) ? latestCrises.active_crises : [];
+  const topCrisis = activeCrises[0] || null;
+  if (crisisHint && crisisText) {
+    if (!activeCtr && topCrisis) {
+      const cRew = Number(topCrisis.reward_cr || 0).toFixed(0);
+      crisisText.textContent = `Nearby event: ${topCrisis.title || "Sector Event"} · ${cRew} Cr reward`;
+      crisisHint.hidden = false;
+    } else {
+      crisisHint.hidden = true;
+    }
+  }
+
+  if (!activeCtr) {
+    cardEl.dataset.missionState = "idle";
+    if (badgeEl) { badgeEl.textContent = "NO ACTIVE MISSION"; badgeEl.className = "pill muted"; }
+    if (costPill) costPill.hidden = true;
+    if (payPill) payPill.hidden = true;
+    if (warnEl) warnEl.hidden = true;
+    if (stepsEl) stepsEl.hidden = true;
+    if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+    if (titleEl) {
+      titleEl.textContent = "Pick a local freight job below (cargo is free — never buy contract cargo), or open Spot Market to buy and sell with your own credits.";
+    }
+    if (primaryBtn) {
+      primaryBtn.disabled = false;
+      primaryBtn.dataset.missionAction = "browse_jobs";
+      primaryBtn.dataset.contractId = "";
+      primaryBtn.textContent = "BROWSE LOCAL JOBS";
+    }
+    return;
+  }
+
+  const card = activeCtr.card || {};
+  const crg = card.cargo || {};
+  const rt = card.route || {};
+  const dw = card.delivery_window || {};
+  const srcSid = activeCtr.source_station_id || "";
+  const dstSid = activeCtr.dest_station_id || "";
+  const srcName = rt.source_station_name || stationLabel(srcSid);
+  const dstName = rt.dest_station_name || stationLabel(dstSid);
+  const commName = crg.commodity_name || prettyToken(activeCtr.commodity_id);
+  const qtyKg = Number(crg.quantity_kg ?? activeCtr.mass_kg ?? activeCtr.quantity_kg ?? 0);
+  const loadedKg = Number(activeCtr.loaded_kg || crg.loaded_kg || 0);
+  const loaded = loadedKg >= qtyKg - 1e-6;
+  const atPickup = Boolean(dockSt && dockSt === srcSid);
+  const atDropoff = Boolean(dockSt && dockSt === dstSid);
+  const rewardCr = Number(card.financials?.gross_reward_cr ?? activeCtr.reward_cr ?? 0);
+  const remS = Number(dw.remaining_s ?? Math.max(0, Number(activeCtr.deadline_ns || 0) / 1e9));
+  const remTxt = remS >= 172800 ? `${(remS / 86400).toFixed(1)}d` : fmtTime(remS);
+
+  const nextSid = loaded ? dstSid : srcSid;
+  const nextBody = stationParentBody(nextSid);
+  const isRemote = Boolean(nextBody && shipBody && nextBody !== shipBody);
+
+  cardEl.dataset.missionState = isRemote ? "warn" : "active";
+  if (badgeEl) {
+    badgeEl.textContent = "ACTIVE MISSION · FREIGHT CONTRACT";
+    badgeEl.className = isRemote ? "pill warn" : "pill ok";
+  }
+  if (costPill) {
+    costPill.textContent = "CARGO PROVIDED ($0 — DO NOT BUY)";
+    costPill.hidden = false;
+  }
+  if (payPill) {
+    payPill.textContent = `+${rewardCr.toFixed(0)} Cr · Due in ${remTxt}`;
+    payPill.hidden = false;
+  }
+  if (titleEl) {
+    titleEl.textContent = `Haul ${qtyKg.toFixed(0)} kg ${commName}: ${srcName} → ${dstName}`;
+  }
+  if (warnEl) {
+    if (isRemote) {
+      warnEl.textContent = `⚠ Different system: Next stop (${stationLabel(nextSid)}) is in ${nextBody.toUpperCase()} — you are currently at ${shipBody.toUpperCase()}. Cancel this job to pick a local ${shipBody.toUpperCase()} job instead.`;
+      warnEl.hidden = false;
+    } else {
+      warnEl.hidden = true;
+    }
+  }
+
+  const ap = latestState?.active_plan || {};
+  const apStatus = String(ap.status || "IDLE").toUpperCase();
+  const apActiveTo = (sid) => Boolean(ap.dest_station_id === sid && !["IDLE", "COMPLETED", "ABORTED", "FAILED"].includes(apStatus));
+  const xfers = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (latestState?.cargo_summary?.active_transfers || []);
+  const activeXfer = xfers.some((t) => (t.status || "ACTIVE") === "ACTIVE");
+
+  const s1State = "done";
+  const s2State = (loaded || atPickup) ? "done" : "active";
+  const s3State = loaded ? "done" : (atPickup ? "active" : "todo");
+  const s4State = loaded ? "active" : "todo";
+  const stepText = (state, num, text) => `${state === "done" ? "✓" : (state === "active" ? "▶" : "○")} ${num}. ${text}`;
+  if (stepsEl) {
+    stepsEl.hidden = false;
+    const setStep = (id, state, num, text) => {
+      const li = $(id);
+      if (!li) return;
+      li.dataset.stepState = state;
+      li.textContent = stepText(state, num, text);
+    };
+    setStep("puMissionStep1", s1State, 1, "Job accepted");
+    setStep("puMissionStep2", s2State, 2, `Dock at ${srcName}`);
+    setStep("puMissionStep3", s3State, 3, `Load ${qtyKg.toFixed(0)} kg ${commName} ($0)`);
+    setStep("puMissionStep4", s4State, 4, `Deliver at ${dstName} (+${rewardCr.toFixed(0)} Cr)`);
+  }
+
+  if (cancelBtn) {
+    cancelBtn.hidden = false;
+    cancelBtn.dataset.contractId = activeCtr.contract_id;
+    cancelBtn.disabled = false;
+  }
+
+  if (primaryBtn) {
+    primaryBtn.dataset.contractId = activeCtr.contract_id;
+    if (activeXfer) {
+      primaryBtn.dataset.missionAction = "none";
+      primaryBtn.textContent = "CARGO TRANSFER IN PROGRESS";
+      primaryBtn.disabled = true;
+    } else if (!loaded && atPickup) {
+      primaryBtn.dataset.missionAction = "load";
+      primaryBtn.textContent = `LOAD ${qtyKg.toFixed(0)} KG CARGO`;
+      primaryBtn.disabled = false;
+    } else if (!loaded && apActiveTo(srcSid)) {
+      primaryBtn.dataset.missionAction = "none";
+      primaryBtn.textContent = "EN ROUTE TO PICKUP";
+      primaryBtn.disabled = true;
+    } else if (!loaded) {
+      primaryBtn.dataset.missionAction = "plot_pickup";
+      primaryBtn.textContent = "PLOT COURSE TO PICKUP";
+      primaryBtn.disabled = false;
+    } else if (atDropoff) {
+      primaryBtn.dataset.missionAction = "deliver";
+      primaryBtn.textContent = `DELIVER CARGO (+${rewardCr.toFixed(0)} Cr)`;
+      primaryBtn.disabled = false;
+    } else if (apActiveTo(dstSid)) {
+      primaryBtn.dataset.missionAction = "none";
+      primaryBtn.textContent = "EN ROUTE TO DROPOFF";
+      primaryBtn.disabled = true;
+    } else {
+      primaryBtn.dataset.missionAction = "plot_dropoff";
+      primaryBtn.textContent = "PLOT COURSE TO DROPOFF";
+      primaryBtn.disabled = false;
+    }
+  }
+}
+
 function renderTradeSummary() {
   const pill = $("puCargoPill");
   const statusEl = $("puCargoStatus");
@@ -963,6 +1194,8 @@ function renderTradeSummary() {
   if (!pill || !statusEl || !ctrSel) return;
 
   const dockSt = latestState?.orbital_state?.docked_station_id || "";
+  const shipBody = framePrimaryBodyId(latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres").toLowerCase();
+  const myShip = latestState?.ship_id || activeShipId || "";
   const selDest = $("puDestSelect")?.value || "";
   const inspSt = dockSt || selDest;
   const csum = latestState?.cargo_summary || {};
@@ -971,29 +1204,65 @@ function renderTradeSummary() {
   const walletCr = Number(latestCargo?.wallet_cr ?? csum.wallet_cr ?? 0);
   pill.textContent = `${cargoKg.toFixed(1)} / ${capKg.toFixed(0)} kg · ${walletCr.toFixed(2)} Cr`;
 
-  const sig = latestContracts.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}:${c.deadline_ns}:${c.contract_type || ""}:${c.standing_run_index || 0}`).join("|");
+  const scoped = filterAndSortContracts(latestContracts, { myShip, shipBody, dockSt });
+  const localBtn = $("puContractScopeLocalBtn");
+  const allBtn = $("puContractScopeAllBtn");
+  const scopeNote = $("puContractScopeNote");
+  if (localBtn) {
+    localBtn.textContent = `LOCAL JOBS (${scoped.localCount})`;
+    const active = contractScope === "local";
+    localBtn.classList.toggle("active", active);
+    localBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (allBtn) {
+    allBtn.textContent = `ALL SOL (${scoped.totalCount})`;
+    const active = contractScope === "all";
+    allBtn.classList.toggle("active", active);
+    allBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (scopeNote) {
+    const bodyLabel = shipBody ? prettyToken(shipBody) : "local";
+    scopeNote.textContent = scoped.showingFallbackAll
+      ? `No ${bodyLabel} jobs — showing all Sol`
+      : (contractScope === "local" ? `Showing ${bodyLabel} jobs` : "Showing all Sol jobs");
+  }
+
+  const sig = `${contractScope}|${shipBody}|${dockSt}|${scoped.visible.map((c) => `${c.contract_id}:${c.status}:${c.loaded_kg}:${c.delivered_kg}:${c.deadline_ns}:${c.contract_type || ""}:${c.standing_run_index || 0}`).join("|")}`;
   if (sig !== lastContractsSig) {
     lastContractsSig = sig;
     const prev = ctrSel.value;
-    ctrSel.replaceChildren(...(latestContracts.length
-      ? latestContracts.map((c) => {
+    ctrSel.replaceChildren(...(scoped.visible.length
+      ? scoped.visible.map((c) => {
           const deadline = Number(c.deadline_ns || 0) / 1e9;
           const deadlineText = deadline >= 86400 ? `${(deadline / 86400).toFixed(1)}d` : fmtTime(deadline);
-          const due = deadline > 0 ? ` · Due T+${deadlineText}` : "";
+          const due = deadline > 0 ? ` · Due ${deadlineText}` : "";
           const cType = String(c.contract_type || "FREIGHT").toUpperCase();
-          const mKind = String(c.mission_kind || "CARGO").toUpperCase();
+          const mine = isContractMine(c, myShip);
+          const srcBody = stationParentBody(c.source_station_id);
+          const locTag = mine
+            ? "ACTIVE"
+            : (dockSt && c.source_station_id === dockSt
+              ? "HERE"
+              : (srcBody === shipBody ? "LOCAL" : (srcBody ? srcBody.toUpperCase() : "SOL")));
           const typeTag = cType === "STANDING" && Number(c.standing_total_runs || 0) > 0
             ? `STANDING ${Number(c.standing_run_index || 1)}/${Number(c.standing_total_runs)}`
-            : (cType === "FREIGHT" && mKind && mKind !== "CARGO" ? prettyToken(mKind).toUpperCase() : prettyToken(cType).toUpperCase());
-          const terms = `${Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0)} kg · ${Number(c.reward_cr || 0).toFixed(0)} Cr${due}`;
+            : (cType === "SHORTAGE_RUN" ? "SHORTAGE" : (cType === "RETURN_LOAD" ? "RETURN" : locTag));
+          const commName = c.card?.cargo?.commodity_name || prettyToken(c.commodity_id);
+          const qty = Number(c.mass_kg ?? c.quantity_kg ?? 0).toFixed(0);
+          const rew = Number(c.reward_cr || 0).toFixed(0);
           return mkEl("option", {
             value: c.contract_id,
-            textContent: `[${typeTag} · ${prettyToken(c.status).toUpperCase()}] ${terms} · ${stationLabel(c.source_station_id)} → ${stationLabel(c.dest_station_id)}`,
+            textContent: `[${typeTag}] ${qty} kg ${commName} · ${stationLabel(c.source_station_id)} → ${stationLabel(c.dest_station_id)} · +${rew} Cr${due}`,
           });
         })
-      : [mkEl("option", { value: "", textContent: "No freight contracts available" })]
+      : [mkEl("option", { value: "", textContent: "No freight jobs available" })]
     ));
-    if (prev && latestContracts.some((c) => c.contract_id === prev)) ctrSel.value = prev;
+    if (prev && scoped.visible.some((c) => c.contract_id === prev)) {
+      ctrSel.value = prev;
+    } else if (scoped.visible.length) {
+      const mineFirst = scoped.visible.find((c) => isContractMine(c, myShip));
+      ctrSel.value = (mineFirst || scoped.visible[0]).contract_id;
+    }
   }
 
   const stdSel = $("puStandingSelect");
@@ -1028,15 +1297,16 @@ function renderTradeSummary() {
 
   const selCid = ctrSel.value;
   const selCtr = latestContracts.find((c) => c.contract_id === selCid) || null;
-  const myShip = latestState?.ship_id || activeShipId || "";
-  const isMine = Boolean(selCtr && selCtr.assigned_ship_id === myShip && ["RESERVED", "ACCEPTED", "IN_PROGRESS"].includes(selCtr.status));
+  const isMine = isContractMine(selCtr, myShip);
   const targetKg = Number(selCtr?.mass_kg ?? selCtr?.quantity_kg ?? 0);
   const loadedKg = Number(selCtr?.loaded_kg || 0);
   const xfers = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (csum.active_transfers || []);
   const activeXfers = xfers.filter((t) => (t.status || "ACTIVE") === "ACTIVE");
   const xferMsg = activeXfers.length
     ? `Active transfer: ${prettyToken(activeXfers[0].direction)} ${prettyToken(activeXfers[0].commodity_id)} ${(Number(activeXfers[0].moved_minor || 0) / 1000).toFixed(1)}/${(Number(activeXfers[0].target_minor || 0) / 1000).toFixed(1)} kg`
-    : (selCtr ? `Contract ${stationLabel(selCtr.source_station_id)} -> ${stationLabel(selCtr.dest_station_id)} (${prettyToken(selCtr.status).toUpperCase()}): Loaded ${loadedKg.toFixed(1)}/${targetKg.toFixed(1)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(1)} kg` : "Hold ready for freight or spot trades.");
+    : (selCtr
+      ? `${stationLabel(selCtr.source_station_id)} → ${stationLabel(selCtr.dest_station_id)} (${prettyToken(selCtr.status).toUpperCase()}): Loaded ${loadedKg.toFixed(0)}/${targetKg.toFixed(0)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(0)} kg`
+      : "Contract cargo is provided free at pickup — select a job below or open Spot Market to buy/sell.");
   statusEl.textContent = xferMsg;
 
   if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
@@ -1104,12 +1374,13 @@ function renderTradeSummary() {
       const regCnt = Array.isArray(latestLogistics.regions) ? latestLogistics.regions.length : 0;
       const rfOk = latestLogistics.refuelling_chains_ok !== false ? "REFUEL OK" : "REFUEL GAP";
       logEl.textContent =
-        `SOL LOGISTICS (${regCnt} regions · ${rfOk}): Active NPC ${Number(latestLogistics.active_npc_vessels || 0)}/${Number(latestLogistics.total_npc_vessels || 0)} · ` +
-        `Trips ${Number(latestLogistics.trips_completed || 0)} · Recipes ${Number(latestLogistics.recipes_completed || 0)} · Phantom ${Number(latestLogistics.phantom_replenishments || 0)}`;
+        `SOL TRAFFIC (${regCnt} regions · ${rfOk}): Active NPC ships ${Number(latestLogistics.active_npc_vessels || 0)}/${Number(latestLogistics.total_npc_vessels || 0)} · ` +
+        `Trips ${Number(latestLogistics.trips_completed || 0)}`;
     } else {
-      logEl.textContent = "SOL LOGISTICS: aggregate traffic idle";
+      logEl.textContent = "SOL TRAFFIC: idle";
     }
   }
+  renderActiveMissionCard();
   renderPilotSummary();
 }
 
@@ -1194,7 +1465,7 @@ function renderContractCard(selCtr) {
       "1. Cargo & Qty",
       mkEl("span", { className: `contract-type-badge ${cTypeCls}`.trim(), textContent: cTypeLabel }),
       " ",
-      `${commName} [${commGrade} · ${commTier} · ${commHandling}] · ${qtyKg.toFixed(0)} ${crg.unit || "kg"} [${stBadge}] · Loaded ${lKg.toFixed(0)} kg / Delivered ${dKg.toFixed(0)} kg`
+      `${commName} · ${qtyKg.toFixed(0)} ${crg.unit || "kg"} · Grade: ${commGrade} · Status: ${stBadge} · Loaded ${lKg.toFixed(0)}/${qtyKg.toFixed(0)} kg${dKg > 0 ? ` · Delivered ${dKg.toFixed(0)} kg` : ""}`
     ),
     mkRow("2. Job Reason", card.job_reason || selCtr.title || "Scheduled station resupply"),
     mkRow("3. Route & Berth", `${srcName} (${srcBerth}) → ${dstName} (${dstBerth})`),
@@ -1203,9 +1474,9 @@ function renderContractCard(selCtr) {
       "5. Pay & Costs",
       `Gross ${grossCr.toFixed(2)} Cr `,
       mkEl("span", { className: "actual-tag", textContent: "ACTUAL" }),
-      ` · Cost ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg fuel${loadDeltaKg > 0.01 ? `, +${loadDeltaKg.toFixed(2)} kg load` : ""}) · Net ~${estNetCr.toFixed(2)} Cr `,
+      ` · Est. fuel ~${estCostCr.toFixed(2)} Cr (~${estFuelKg.toFixed(1)} kg${loadDeltaKg > 0.01 ? `, +${loadDeltaKg.toFixed(2)} kg loaded` : ""}) · Net ~${estNetCr.toFixed(2)} Cr `,
       mkEl("span", { className: "est-tag", textContent: "EST." }),
-      " · FREIGHT CONTRACT (ZERO OUTLAY)",
+      " · FREIGHT CONTRACT (ZERO OUTLAY) — cargo provided free, do not buy",
       payDetails
     ),
     mkRow(
@@ -1238,6 +1509,10 @@ function renderContractCard(selCtr) {
             onClick: () => {
               const sel = $("puContractSelect");
               if (sel && latestContracts.some((c) => c.contract_id === topRet.contract_id)) {
+                if (!Array.from(sel.options).some((o) => o.value === topRet.contract_id)) {
+                  setContractScope("all");
+                  renderTradeSummary();
+                }
                 sel.value = topRet.contract_id;
                 renderTradeSummary();
                 setStatusMsg(`Selected matching return load: ${topRet.commodity_name} → ${topRet.dest_station_name} (${Number(topRet.reward_cr || 0).toFixed(0)} Cr).`);
@@ -1302,6 +1577,7 @@ function renderPilotSummary() {
       dlEl.textContent = cd.label || "No active cargo deadline";
     }
   }
+  renderActiveMissionCard();
 }
 
 function syncDestinationSelectors() {
@@ -2629,11 +2905,11 @@ function renderCommsDeck() {
   const sumEl = $("puCommsDeckSummary");
   if (sumEl) {
     if (ah && ah.id) {
-      sumEl.textContent = `Bridge Comms · INCOMING HAIL (${ah.sender || "UNKNOWN"}) [F2]`;
+      sumEl.textContent = `Incoming Hails · ${ah.sender || "UNKNOWN"} [F2]`;
     } else if (boxes.length) {
-      sumEl.textContent = `Bridge Comms & Black-Box Recorders (${boxes.length}) [F2]`;
+      sumEl.textContent = `Incoming Hails & Black Boxes (${boxes.length}) [F2]`;
     } else {
-      sumEl.textContent = "Bridge Comms Hails & Black-Box Recorders [F2]";
+      sumEl.textContent = "Incoming Hails & Black Boxes [F2]";
     }
   }
 
@@ -2791,7 +3067,7 @@ function renderSquadronLobby() {
   if (sumEl) {
     sumEl.textContent = offerKeys.length
       ? `Squadron Lobby · ${offerKeys.length} PENDING HANDOFF · READY ${readyCount} [Shift+F10]`
-      : `Squadron Lobby, Atomic Seat Handoffs & Readiness (READY ${readyCount}) [Shift+F10]`;
+      : `Squadron Lobby & Seat Handoffs (READY ${readyCount}) [Shift+F10]`;
   }
 
   const rdyLbl = $("puLobbyReadyStatus");
@@ -2909,8 +3185,8 @@ function renderBeltMining() {
   const sumEl = $("puMiningSummary");
   if (sumEl) {
     sumEl.textContent = readyCount
-      ? `Belt Mining · ${readyCount} LASER READY · ${survCount}/${deposits.length} SURVEYED [J / Shift+J]`
-      : `Belt Asteroid Prospecting & Thermal Mining Laser (${survCount}/${deposits.length} SURVEYED) [J / Shift+J]`;
+      ? `Asteroid Mining · ${readyCount} READY · ${survCount}/${deposits.length} SURVEYED [J / Shift+J]`
+      : `Asteroid Mining (${survCount}/${deposits.length} SURVEYED) [J / Shift+J]`;
   }
   const rdEl = $("puMiningReadout");
   if (rdEl) {
@@ -3024,10 +3300,10 @@ function renderHangarRefinery() {
   if (sumEl) {
     if (h && h.ok) {
       sumEl.textContent = activeCount > 0
-        ? `Station Hangar · ${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg · ${activeCount} REFINING`
-        : `Station Hangar Warehouse & Refinery (${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg)`;
+        ? `Station Storage & Refinery · ${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg · ${activeCount} REFINING`
+        : `Station Storage & Refinery (${Number(h.used_kg || 0).toFixed(0)}/${Number(h.capacity_kg || 5000).toFixed(0)} kg)`;
     } else {
-      sumEl.textContent = "Station Hangar Warehouse & Conserved Player Refinery";
+      sumEl.textContent = "Station Storage & Refinery";
     }
   }
 
@@ -3153,9 +3429,9 @@ function renderCareerAndCharter() {
     if (car && car.ok) {
       sumEl.textContent = ch && ch.status === "ACTIVE"
         ? `Career · ${car.rank} · CHARTER ACTIVE (${ch.runs_completed}/${ch.max_runs})`
-        : `Career Logbook · ${car.rank} (${Number(car.wallet_cr || 0).toFixed(0)} Cr) & Fleet Charters`;
+        : `Career & Fleet Charters · ${car.rank} (${Number(car.wallet_cr || 0).toFixed(0)} Cr)`;
     } else {
-      sumEl.textContent = "Career Logbook, Crew Credit Transfers & Autonomous Fleet Charters";
+      sumEl.textContent = "Career, Crew Pay & Fleet Charters";
     }
   }
 
@@ -3239,11 +3515,11 @@ function renderAmbientEvents() {
   const totN = Number(ev?.total_triggered || 0);
   if (sumEl) {
     sumEl.textContent = isEn
-      ? `Sol Ambient Events · ACTIVE (${totN} triggered)`
-      : `Sol Ambient Events · PAUSED (${totN} triggered)`;
+      ? `World Events · ACTIVE (${totN})`
+      : `World Events · PAUSED (${totN})`;
   }
   if (rdEl) {
-    rdEl.textContent = `AMBIENT EVENTS: ${isEn ? "ACTIVE" : "PAUSED"} · CADENCE ${Math.round(cadS)}s · ${etaTxt} · TOTAL ${totN}`;
+    rdEl.textContent = `WORLD EVENTS: ${isEn ? "ACTIVE" : "PAUSED"} · CADENCE ${Math.round(cadS)}s · ${etaTxt} · TOTAL ${totN}`;
   }
   if (togBtn) {
     togBtn.setAttribute("aria-pressed", isEn ? "true" : "false");
@@ -3274,7 +3550,7 @@ function renderAmbientEvents() {
     const rows = Array.isArray(ev?.events) ? ev.events : [];
     if (!rows.length) {
       const d = document.createElement("div");
-      d.textContent = "No ambient events triggered yet.";
+      d.textContent = "No world events yet.";
       listEl.appendChild(d);
     } else {
       rows.slice(0, 8).forEach((item) => {
@@ -3321,8 +3597,8 @@ function renderSectorCrises() {
   const listEl = $("puCrisesActiveList");
   if (sumEl) {
     sumEl.textContent = active.length
-      ? `Living Sol Sector Crises · ${active.length} ACTIVE`
-      : "Living Sol Sector Crises & Regional Treasury Goals";
+      ? `Sector Events · ${active.length} ACTIVE`
+      : "Sector Events & Bounties";
   }
   const fleetDeckBtn = $("puDeckFleetBtn");
   if (fleetDeckBtn) {
@@ -3338,9 +3614,10 @@ function renderSectorCrises() {
       rdEl.textContent = `ACTIVE: ${primary.title} · ${Number(primary.progress_pct || 0).toFixed(0)}% · ${Number(primary.reward_cr || 0).toFixed(0)} Cr ESCROW ${remMin}`;
     } else {
       const histN = Array.isArray(cr?.history) ? cr.history.length : 0;
-      rdEl.textContent = `SOL CRISES: 0 ACTIVE · ${histN} historical · Launch one below or await next Sol dispatch.`;
+      rdEl.textContent = `SECTOR EVENTS: 0 ACTIVE · ${histN} past · Trigger one below or wait for the next dispatch.`;
     }
   }
+  renderActiveMissionCard();
   const sig = JSON.stringify({ rev: cr?.revision || 0, n: active.length, p: active.map((x) => [x.crisis_id, x.progress_kg, x.status]) });
   if (sig === lastCrisesSig) return;
   lastCrisesSig = sig;
@@ -3348,7 +3625,7 @@ function renderSectorCrises() {
     listEl.replaceChildren();
     if (!active.length) {
       const d = document.createElement("div");
-      d.textContent = "No active Sol sector crises.";
+      d.textContent = "No active sector events.";
       listEl.appendChild(d);
     } else {
       active.forEach((item) => {
@@ -3417,13 +3694,13 @@ function renderSolArbitrage() {
   const tbody = $("puArbTableBody");
   if (sumEl) {
     sumEl.textContent = mi
-      ? `Sol Market Ticker & Arbitrage (${routes.length} routes · ${shorts.length} shortages)`
-      : "Sol Market Ticker & Conserved Arbitrage Board";
+      ? `Profitable Trade Routes (${routes.length} routes · ${shorts.length} shortages)`
+      : "Profitable Trade Routes";
   }
   if (rdEl) {
     rdEl.textContent = mi
-      ? `SCANNED ${Number(mi.stations_scanned || 0)} PUBLIC STATIONS · ${shorts.length} SHORTAGES · ${routes.length} CONSERVED ARBITRAGE ROUTES`
-      : "Scanning Sol public station markets…";
+      ? `Scanned ${Number(mi.stations_scanned || 0)} stations · ${shorts.length} shortages · ${routes.length} profitable trade routes`
+      : "Scanning Sol station markets…";
   }
   const sig = JSON.stringify(routes.slice(0, 10).map((r) => [r.source_station_id, r.dest_station_id, r.commodity_id, r.est_100kg_profit_cr, r.crisis_boost]));
   if (sig === lastSolMarketsSig) return;
@@ -5034,7 +5311,7 @@ if ($("puBerthSelect")) {
   });
 }
 
-// Strategic Transfer Planner & Map View Controls
+// Navigation & Map View Controls
 if ($("puMapScaleSelect")) {
   $("puMapScaleSelect").addEventListener("change", () => {
     currentMapView = $("puMapScaleSelect").value;
@@ -5183,7 +5460,7 @@ if ($("puEventsToggleBtn")) {
     if (res.status === 200 && res.data?.ok) {
       latestAmbientEvents = res.data;
       renderAmbientEvents();
-      setStatusMsg(`AMBIENT EVENTS ${res.data.enabled ? "ACTIVE" : "PAUSED"} (${Math.round(res.data.cadence_s || cad)}s)`);
+      setStatusMsg(`WORLD EVENTS ${res.data.enabled ? "ACTIVE" : "PAUSED"} (${Math.round(res.data.cadence_s || cad)}s)`);
     } else {
       setStatusMsg(`EVENTS CONFIG DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
     }
@@ -5200,7 +5477,7 @@ if ($("puEventsCadenceSelect")) {
     if (res.status === 200 && res.data?.ok) {
       latestAmbientEvents = res.data;
       renderAmbientEvents();
-      setStatusMsg(`AMBIENT EVENT CADENCE SET TO ${Math.round(cad)}s`);
+      setStatusMsg(`WORLD EVENT CADENCE SET TO ${Math.round(cad)}s`);
     }
   });
 }
@@ -5217,7 +5494,7 @@ if ($("puEventsForm")) {
       latestAmbientEvents = res.data;
       renderAmbientEvents();
       const te = res.data.triggered_event || {};
-      setStatusMsg(`AMBIENT EVENT: ${te.title || te.kind || "TRIGGERED"}`);
+      setStatusMsg(`WORLD EVENT: ${te.title || te.kind || "TRIGGERED"}`);
     } else {
       setStatusMsg(`EVENT TRIGGER DENIED: ${res.data?.reason || res.data?.error || res.status}`, true);
     }
@@ -5745,6 +6022,69 @@ async function submitTradeAction(action, extra = {}) {
   await refreshAll({ forceState: true });
 }
 
+if ($("puContractScopeLocalBtn")) {
+  $("puContractScopeLocalBtn").addEventListener("click", () => {
+    setContractScope("local");
+    renderTradeSummary();
+  });
+}
+if ($("puContractScopeAllBtn")) {
+  $("puContractScopeAllBtn").addEventListener("click", () => {
+    setContractScope("all");
+    renderTradeSummary();
+  });
+}
+if ($("puMissionPrimaryBtn")) {
+  $("puMissionPrimaryBtn").addEventListener("click", async () => {
+    const btn = $("puMissionPrimaryBtn");
+    const action = btn.dataset.missionAction || "browse_jobs";
+    const cid = btn.dataset.contractId || "";
+    if (action === "browse_jobs") {
+      setContractScope("local");
+      renderTradeSummary();
+      const box = $("puTradeBox");
+      if (box) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if ($("puContractSelect")) $("puContractSelect").focus({ preventScroll: true });
+      return;
+    }
+    const selCtr = latestContracts.find((c) => c.contract_id === cid);
+    if (!selCtr) return;
+    const rt = selCtr.card?.route || {};
+    if (action === "load") {
+      await submitTradeAction("load_contract", { contract_id: cid });
+    } else if (action === "deliver") {
+      await submitTradeAction("deliver_contract", { contract_id: cid });
+    } else if (action === "plot_pickup") {
+      plotCourseToStation(selCtr.source_station_id, rt.source_berth_id, `Course set to pickup: ${stationLabel(selCtr.source_station_id)}.`);
+    } else if (action === "plot_dropoff") {
+      plotCourseToStation(selCtr.dest_station_id, rt.dest_berth_id, `Course set to dropoff: ${stationLabel(selCtr.dest_station_id)}.`);
+    }
+  });
+}
+if ($("puMissionCancelBtn")) {
+  $("puMissionCancelBtn").addEventListener("click", async () => {
+    const cid = $("puMissionCancelBtn").dataset.contractId || "";
+    if (!activeShipId || !cid) return;
+    const res = await api(`/api/v2/contracts/${encodeURIComponent(cid)}/cancel`, {
+      method: "POST",
+      body: { ship_id: activeShipId, command_id: `web-mission-can-${cid}-${Date.now()}` },
+    });
+    setStatusMsg(
+      res.status === 200 ? `JOB ${cid} CANCELLED` : `CANCEL DENIED: ${res.data.reason || res.data.error || res.status}`,
+      res.status !== 200
+    );
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puMissionViewCrisisBtn")) {
+  $("puMissionViewCrisisBtn").addEventListener("click", () => {
+    const det = $("puCrisesDetails");
+    if (det) {
+      det.open = true;
+      det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+}
 if ($("puContractSelect")) {
   $("puContractSelect").addEventListener("change", () => renderTradeSummary());
 }
@@ -5767,6 +6107,10 @@ if ($("puStandingEnrollBtn")) {
       setStatusMsg(`STANDING CONTRACT ENROLLED: ${res.data?.series?.title || sid} (Run 1/${res.data?.series?.total_runs || 3} issued)`);
       await refreshAll({ forceState: true });
       if (issuedCid && $("puContractSelect") && latestContracts.some((c) => c.contract_id === issuedCid)) {
+        if (!Array.from($("puContractSelect").options).some((o) => o.value === issuedCid)) {
+          setContractScope("all");
+          renderTradeSummary();
+        }
         $("puContractSelect").value = issuedCid;
         renderTradeSummary();
       }
@@ -5788,15 +6132,7 @@ if ($("puCtrPlotRouteBtn")) {
     const needPickup = loadedKg < qtyKg - 1e-6 && dockSt !== selCtr.source_station_id;
     const targetSid = needPickup ? selCtr.source_station_id : selCtr.dest_station_id;
     const targetBid = needPickup ? (rt.source_berth_id || "") : (rt.dest_berth_id || "");
-    const destSel = $("puDestSelect");
-    if (destSel && catalogueStations[targetSid]) {
-      destSel.value = targetSid;
-      syncBerthOptions(targetBid);
-      updateCrossBodyNoticeAndReadout();
-      applyPuViewMode("split");
-      drawCeresMap();
-      setStatusMsg(`Route Planner set to ${stationLabel(targetSid)} (${prettyToken(targetBid || "berth_alpha")}) from contract ${cid}.`);
-    }
+    plotCourseToStation(targetSid, targetBid, `Navigation set to ${stationLabel(targetSid)} (${prettyToken(targetBid || "berth_alpha")}) from job ${cid}.`);
   });
 }
 if ($("puCtrAcceptBtn")) {
