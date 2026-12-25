@@ -1093,8 +1093,9 @@ def get_content_registry(content_dir: str | Path | None = None) -> ContentRegist
     global _DEFAULT_REGISTRY
     if content_dir is not None:
         return ContentRegistry(content_dir)
-    if _DEFAULT_REGISTRY is None:
-        _DEFAULT_REGISTRY = ContentRegistry()
+    resolved = resolve_content_dir(None)
+    if _DEFAULT_REGISTRY is None or _DEFAULT_REGISTRY.content_dir != resolved:
+        _DEFAULT_REGISTRY = ContentRegistry(resolved)
     else:
         _DEFAULT_REGISTRY.refresh_if_changed()
     return _DEFAULT_REGISTRY

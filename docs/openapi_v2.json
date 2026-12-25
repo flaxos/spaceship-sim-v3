@@ -467,6 +467,16 @@
         "summary": "List installed .ssv3pack content bundles, enabled state, SHA-256 digests, and quarantined pack reports"
       }
     },
+    "/api/v2/creator/starter-pack": {
+      "get": {
+        "summary": "Inspect bundled Outer Frontier Starter Content Pack metadata and overlay installation state"
+      }
+    },
+    "/api/v2/creator/starter-pack/install": {
+      "post": {
+        "summary": "Install the validated Outer Frontier Starter Content Pack (2 custom hulls, 2 custom missions, and outer_frontier_pack.ssv3pack; Admin-only on PU)"
+      }
+    },
     "/api/v2/creator/packs/sync-manifest": {
       "get": {
         "summary": "Fetch lightweight server-to-client content_hash & active .ssv3pack digest manifest for multiplayer mod parity"
