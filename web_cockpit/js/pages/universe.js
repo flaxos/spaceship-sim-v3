@@ -3972,6 +3972,39 @@ function renderSectorCrises() {
           flyBtn.setAttribute("aria-label", `Autopilot rendezvous to ${item.target_entity_id}`);
           flyBtn.addEventListener("click", () => runShipRendezvous(String(item.target_entity_id), { advance: true }));
           actions.appendChild(flyBtn);
+          if (item.kind === "PIRATE_BLOCKADE") {
+            const lockBtn = document.createElement("button");
+            lockBtn.type = "button";
+            lockBtn.className = "btn amber";
+            lockBtn.textContent = "LOCK RAIDER";
+            lockBtn.addEventListener("click", async () => {
+              const tid = String(item.target_entity_id);
+              const sel = $("puCombatTargetSelect");
+              if (sel) {
+                if (!Array.from(sel.options).some((o) => o.value === tid)) {
+                  sel.append(mkEl("option", { value: tid, textContent: tid.toUpperCase() }));
+                }
+                sel.value = tid;
+              }
+              await sendShipCommand({ type: "select_target", target_id: tid });
+              applyPuDeckFilter("combat");
+              await refreshAll({ forceState: true });
+            });
+            actions.appendChild(lockBtn);
+          }
+        } else if (item.kind === "STATION_SHORTAGE_CRISIS" && item.station_id) {
+          const plotBtn = document.createElement("button");
+          plotBtn.type = "button";
+          plotBtn.className = "btn teal";
+          plotBtn.textContent = `PLOT TO ${stationLabel(item.station_id)}`;
+          plotBtn.addEventListener("click", () => {
+            const dstSel = $("puDestSelect");
+            if (dstSel && Array.from(dstSel.options).some((o) => o.value === item.station_id)) {
+              dstSel.value = item.station_id;
+            }
+            applyPuDeckFilter("flight");
+          });
+          actions.appendChild(plotBtn);
         }
         if (item.station_id) {
           const dstBtn = document.createElement("button");
@@ -4663,6 +4696,28 @@ function renderBridgeControls() {
         if (prevT && towCandidates.some((c) => c.id === prevT)) {
           tethSel.value = prevT;
         }
+      }
+    }
+    const rvWreckBtn = $("puTetherRendezvousBtn");
+    if (rvWreckBtn) rvWreckBtn.disabled = isAtt || !tethSel.value;
+    const stepsEl = $("puTetherStepsBanner");
+    if (stepsEl) {
+      const selWreck = wrecks.find((w) => w && w.wreck_id === tethSel.value) || wrecks[0] || null;
+      if (isAtt && teth.deliver_ready) {
+        stepsEl.textContent = `Step 3 READY · Click DELIVER TO BERTH (${stationLabel(teth.deliver_station_id || "")}) to collect salvage payout!`;
+        stepsEl.style.color = "#62f5a8";
+      } else if (isAtt) {
+        stepsEl.textContent = "Step 3 · Keep tension under limit (HOLD or REEL), fly within delivery range of a station, then click DELIVER TO BERTH.";
+        stepsEl.style.color = "#ffb275";
+      } else if (selWreck && selWreck.grapple_ready) {
+        stepsEl.textContent = "Step 1 OK · Inside grapple envelope! Step 2: Click ATTACH TETHER now -> Step 3: Tow to station & DELIVER TO BERTH.";
+        stepsEl.style.color = "#62f5a8";
+      } else if (selWreck) {
+        stepsEl.textContent = `Step 1 · Click FLY TO WRECK or close to <=120m & <=1.25 m/s (now ${Number(selWreck.range_m || 0).toFixed(0)}m @ ${Number(selWreck.rel_speed_mps || 0).toFixed(2)} m/s) -> Step 2: ATTACH TETHER.`;
+        stepsEl.style.color = "#8de4dd";
+      } else {
+        stepsEl.textContent = "Step 1: Approach <= 120 m & <= 1.25 m/s -> Step 2: ATTACH TETHER -> Step 3: Tow to station & DELIVER TO BERTH";
+        stepsEl.style.color = "#8de4dd";
       }
     }
   }
@@ -7108,6 +7163,16 @@ document.querySelectorAll("[data-tether-spool]").forEach((btn) => {
 if ($("puTetherDeliverBtn")) {
   $("puTetherDeliverBtn").addEventListener("click", async () => {
     await runPuTetherAction("deliver");
+  });
+}
+if ($("puTetherRendezvousBtn")) {
+  $("puTetherRendezvousBtn").addEventListener("click", async () => {
+    const tid = String($("puTetherTargetSelect")?.value || "").trim();
+    if (!tid) {
+      setStatusMsg("Select a wreck or ship target to fly to.", true);
+      return;
+    }
+    await runShipRendezvous(tid, { advance: true });
   });
 }
 

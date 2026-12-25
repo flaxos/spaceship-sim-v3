@@ -1524,6 +1524,7 @@
               <details id="puTetherDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
                 <summary>Tow Cable &amp; Wreck Rescue</summary>
                 <div class="details-body">
+                  <div id="puTetherStepsBanner" class="mono" style="font-size:11px;padding:5px 8px;border-radius:5px;border:1px solid rgba(141,228,221,0.22);background:rgba(12,24,38,0.65);color:#8de4dd;margin-bottom:6px;">Step 1: Approach &lt;= 120 m &amp; &lt;= 1.25 m/s → Step 2: ATTACH TETHER → Step 3: Tow to station &amp; DELIVER TO BERTH</div>
                   <div id="puTetherReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">TETHER FREE · Match speed (&lt;=1.25 m/s) near a wreck or friendly ship to grapple.</div>
                   <label for="puTetherTensionBar" class="mono" style="font-size:11px;color:#8de4dd;display:block;margin-bottom:3px;">CABLE TENSION</label>
                   <progress id="puTetherTensionBar" class="pu-tether-progress" max="100" value="0"></progress>
@@ -1537,6 +1538,7 @@
                         </select>
                       </div>
                       <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                        <button id="puTetherRendezvousBtn" class="btn green" type="button" disabled>FLY TO WRECK</button>
                         <button id="puTetherAttachBtn" class="btn teal" type="submit">ATTACH TETHER</button>
                         <button id="puTetherDetachBtn" class="btn danger" type="button" disabled>DETACH</button>
                         <button id="puTetherReelBtn" class="btn amber" type="button" data-tether-spool="REEL" disabled>REEL</button>
