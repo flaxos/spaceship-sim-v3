@@ -1824,6 +1824,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Fast Unit & Godot Syntax Check | `python3 -m unittest tests/test_cs09_plain_english_creator.py -v && godot --headless --path cockpit --check-only --script res://menu/creation_suite_workspace.gd` | **PASS** (deferred CDP E2E regression queued for end of Track A + B + C per Flax). |
 
+### CS-10 · Guided Custom Ship & Mission Quick-Start Wizards (`antigravity/cs-10-guided-creation-wizards`, `ADR-136`)
+
+| Verification layer | Command / Scenario (`antigravity/cs-10-guided-creation-wizards`) | Observed Result |
+| --- | --- | --- |
+| Static Syntax & Godot Check | `node --check web_cockpit/js/pages/creator_shipyard.js && node --check web_cockpit/js/pages/creator_mission.js && python3 -m py_compile tests/test_cs10_guided_creation_wizards.py && godot --headless --path cockpit --check-only --script res://menu/creation_suite_workspace.gd` | **PASS** (deferred CDP E2E `test_cs10` queued for end of Track A + B + C per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

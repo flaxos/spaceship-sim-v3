@@ -987,6 +987,45 @@ function wireEvents() {
     }
     setToast(`Spawned '${res.data.ship_id}' (${res.data.hull_id} · ${res.data.drive_profile}) docked at ${res.data.station_id} (${res.data.berth_id})!`);
   });
+
+  if ($("csWizShipCreateBtn")) {
+    $("csWizShipCreateBtn").addEventListener("click", async () => {
+      document.querySelector('.suite-tab[data-suite="cs01"]')?.click();
+      document.getElementById("tabBtnHull")?.click();
+      const rawName = ($("csWizShipName")?.value || "Pioneer Fast Courier").trim();
+      const role = $("csWizShipRole")?.value || "courier";
+      const drv = $("csWizShipDrive")?.value || "epstein_torch";
+      const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "custom_pioneer";
+      const hid = slug.startsWith("custom_") ? slug : `custom_${slug}`;
+      const presets = {
+        courier: { len: 34, wid: 9, dm: 1200, fuel: 600, cargo: 2000, thrust: 28000, rg: 0, tp: 0, pdc: 1 },
+        escort: { len: 46, wid: 12, dm: 1650, fuel: 420, cargo: 700, thrust: 36000, rg: 1, tp: 2, pdc: 2 },
+        tug: { len: 58, wid: 20, dm: 2400, fuel: 700, cargo: 3500, thrust: 32000, rg: 0, tp: 0, pdc: 1 },
+        gunship: { len: 68, wid: 18, dm: 3200, fuel: 800, cargo: 900, thrust: 52000, rg: 2, tp: 4, pdc: 4 },
+      };
+      const p = presets[role] || presets.courier;
+      if ($("hullId")) $("hullId").value = hid;
+      if ($("hullTitle")) $("hullTitle").value = rawName;
+      if ($("hullRole")) $("hullRole").value = role;
+      if ($("hullLen")) $("hullLen").value = String(p.len);
+      if ($("hullWid")) $("hullWid").value = String(p.wid);
+      if ($("hullDryMass")) $("hullDryMass").value = String(p.dm);
+      if ($("hullMainFuel")) $("hullMainFuel").value = String(p.fuel);
+      if ($("hullCargoCap")) $("hullCargoCap").value = String(p.cargo);
+      if ($("hullThrust")) $("hullThrust").value = String(p.thrust);
+      if ($("hullHpRail")) $("hullHpRail").value = String(p.rg);
+      if ($("hullHpTorp")) $("hullHpTorp").value = String(p.tp);
+      if ($("hullHpPdc")) $("hullHpPdc").value = String(p.pdc);
+      if ($("hullEngineSelect") && [...$("hullEngineSelect").options].some((o) => o.value === drv)) {
+        $("hullEngineSelect").value = drv;
+      }
+      await runLiveValidation();
+      const saved = await saveCategoryItem("hull", collectHullPayload());
+      if (saved) {
+        setToast(`Wizard created '${hid}' (${rawName})! Next: click PLAYTEST or SPAWN IN PU.`);
+      }
+    });
+  }
 }
 
 window.__ssv3CreatorBridge = {

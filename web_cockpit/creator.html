@@ -929,6 +929,62 @@
       <button type="button" id="suiteTabCs08" class="suite-tab" data-suite="cs08">08 · PLAYTEST &amp; PACKS</button>
     </nav>
 
+    <details id="csQuickWizardBanner" class="panel" style="padding:10px 14px;">
+      <summary id="csQuickWizardSummary" style="cursor:pointer;font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--accent-green);letter-spacing:0.05em;">QUICK-START WIZARDS · Build Your First Custom Ship or Mission in 3 Clicks</summary>
+      <div class="shipyard-layout" style="margin-top:10px;">
+        <div class="panel accent-teal" style="padding:10px;">
+          <div class="section-divider" style="margin-top:0;">1. GUIDED CUSTOM SHIP WIZARD</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="csWizShipName">Ship Name</label>
+              <input id="csWizShipName" type="text" value="Pioneer Fast Courier">
+            </div>
+            <div class="field">
+              <label for="csWizShipRole">Role</label>
+              <select id="csWizShipRole">
+                <option value="courier">Courier (Cargo &amp; Fast Runs)</option>
+                <option value="escort">Escort (Railgun &amp; PDCs)</option>
+                <option value="tug">Heavy Tug (Tow &amp; Salvage)</option>
+                <option value="gunship">Gunship (Heavy Flagship)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="csWizShipDrive">Drive Profile</label>
+              <select id="csWizShipDrive">
+                <option value="epstein_torch">Epstein Torch</option>
+                <option value="fusion_torch">D-He3 Fusion Torch</option>
+                <option value="ceres_courier_ntr">Dawn NTR</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="csWizShipCreateBtn" type="button" class="btn green">CREATE CUSTOM SHIP</button>
+          </div>
+        </div>
+
+        <div class="panel accent-amber" style="padding:10px;">
+          <div class="section-divider" style="margin-top:0;">2. GUIDED CUSTOM MISSION WIZARD</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="csWizMissionName">Mission Title</label>
+              <input id="csWizMissionName" type="text" value="Ceres Express Contract">
+            </div>
+            <div class="field">
+              <label for="csWizMissionKind">Mission Type</label>
+              <select id="csWizMissionKind">
+                <option value="freight_contract">Freight Contract Run</option>
+                <option value="combat_duel">Orbital Combat Skirmish</option>
+                <option value="tether_rescue">Wreck Rescue &amp; Tow</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="csWizMissionCreateBtn" type="button" class="btn amber">CREATE CUSTOM MISSION</button>
+          </div>
+        </div>
+      </div>
+    </details>
+
     <section id="roadmapPreviewPanel" class="panel accent-amber hidden">
       <div class="panel-head">
         <h2 id="roadmapPreviewTitle" class="panel-title">CREATION STUDIO WORKSPACE</h2>

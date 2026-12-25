@@ -1540,6 +1540,25 @@ function wireMissionEditorEvents() {
     bridge()?.openJsonModal(buildSerializableDoc());
   });
   $("playtestMissionBtn").addEventListener("click", playtestMission);
+
+  if ($("csWizMissionCreateBtn")) {
+    $("csWizMissionCreateBtn").addEventListener("click", async () => {
+      $("suiteTabCs02")?.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const rawTitle = ($("csWizMissionName")?.value || "Ceres Express Contract").trim();
+      const kind = $("csWizMissionKind")?.value || "freight_contract";
+      const slug = rawTitle.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "custom_mission";
+      const sid = slug.startsWith("custom_") ? slug : `custom_${slug}`;
+      await loadPreset(kind);
+      if (missionDoc) {
+        missionDoc.scenario_id = sid;
+        missionDoc.title = rawTitle;
+        applyDocToForms(false);
+        await saveMission();
+        setMsnToast(`Wizard created '${sid}' (${rawTitle})! Click TEST IN SIM or PLAYTEST IN 3D.`);
+      }
+    });
+  }
 }
 
 window.__ssv3MissionEditor = {
