@@ -594,7 +594,7 @@
     },
     "/api/v2/ships/{ship_id}/drydock": {
       "get": {
-        "summary": "Inspect docked Drydock 3.0 loadout refit catalog, shipyard purchasable hulls (stock + CS-01 custom), versioned quote_revision, and career faction standing/discounts (read-only, A21 FoW-safe; PU-30)"
+        "summary": "Inspect docked Drydock 3.0 loadout refit catalog, shipyard purchasable hulls with comparison stats, Tsiolkovsky interplanetary range_calculator, versioned quote_revision, and faction standing (read-only, A21 FoW-safe; PU-30/PU-44)"
       }
     },
     "/api/v2/ships/{ship_id}/drydock/refit": {

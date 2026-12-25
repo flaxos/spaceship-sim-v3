@@ -1800,6 +1800,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Static Syntax, Godot Check & JSON Checks | `python3 -m py_compile flight_lab/universe/gateway_v2.py tests/test_pu43_fleet_overview_and_multi_ship_ops.py && node --check web_cockpit/js/pages/universe.js && godot --headless --path cockpit --check-only --script res://orbital_transfer_panel.gd && python3 -c "import json; json.load(open('docs/openapi_v2.json'))"` | **PASS** (deferred REST + CDP E2E `test_pu43` queued for end of Track A + B + C per Flax). |
 
+### PU-44 · Visual Shipyard, Upgrades & Interplanetary Range Calculator (`antigravity/pu-44-visual-shipyard-range-calc`, `ADR-132`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-44-visual-shipyard-range-calc`) | Observed Result |
+| --- | --- | --- |
+| Static Syntax & JSON Checks | `python3 -m py_compile flight_lab/universe/trade.py tests/test_pu44_visual_shipyard_and_range_calc.py && node --check web_cockpit/js/pages/universe.js && python3 -c "import json; json.load(open('docs/openapi_v2.json'))"` | **PASS** (deferred API + CDP E2E `test_pu44` queued for end of Track A + B + C per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

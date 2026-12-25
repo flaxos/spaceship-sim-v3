@@ -335,7 +335,7 @@ function applyPuDeckFilter(deck) {
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
   const autoOpenMap = {
-    industry: ["puMiningDetails", "puHangarDetails", "puArbitrageDetails"],
+    industry: ["puMiningDetails", "puShipyardVisualDetails", "puHangarDetails", "puArbitrageDetails"],
     combat: ["puCommsDeckDetails", "puEngDcDetails"],
     fleet: ["puFleetOverviewDetails", "puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
   };
@@ -6100,6 +6100,114 @@ function renderDrydock() {
   const docked = Boolean(dd.docked_station_id);
   if (loBtn) loBtn.disabled = !docked || !loadouts.length;
   if (huBtn) huBtn.disabled = !docked || !hulls.length;
+  renderVisualShipyardAndRange(dd);
+}
+
+function renderVisualShipyardAndRange(dd) {
+  const rdEl = $("puRangeReadout");
+  const prevSel = $("puRangeDrivePreviewSelect");
+  const refitBtn = $("puRangeRefitBtn");
+  const rangeGrid = $("puRangeCalcGrid");
+  const shipGrid = $("puShipyardCardsGrid");
+  if (!rdEl || !rangeGrid || !shipGrid) return;
+  const rc = dd?.range_calculator;
+  if (!dd || !dd.ok || !rc) {
+    rdEl.textContent = "Sign in and select a ship to calculate Sol range & compare hulls.";
+    if (refitBtn) refitBtn.disabled = true;
+    rangeGrid.replaceChildren();
+    shipGrid.replaceChildren();
+    return;
+  }
+  const dps = Array.isArray(rc.drive_profiles) ? rc.drive_profiles : [];
+  if (prevSel && dps.length) {
+    const dpSig = dps.map((d) => `${d.profile_id}:${d.equipped ? 1 : 0}:${d.current_dv_km_s}`).join("|");
+    if (prevSel.dataset.sig !== dpSig && document.activeElement !== prevSel) {
+      const keep = prevSel.value;
+      prevSel.dataset.sig = dpSig;
+      prevSel.replaceChildren(...dps.map((d) => mkEl("option", {
+        value: String(d.profile_id),
+        textContent: `${d.name}${d.equipped ? " [INSTALLED]" : ` (${Number(d.cost_cr || 0).toFixed(0)} Cr)`} · ${Number(d.full_tank_dv_km_s || 0).toFixed(1)} km/s max`,
+      })));
+      prevSel.value = (keep && dps.some((d) => d.profile_id === keep))
+        ? keep
+        : String(rc.current_drive_profile || dps[0].profile_id);
+    }
+  }
+  const selProfId = prevSel?.value || rc.current_drive_profile;
+  const selProf = dps.find((d) => d.profile_id === selProfId) || null;
+  const curDv = Number(selProf?.current_dv_km_s ?? rc.current_dv_km_s ?? 0);
+  const fullDv = Number(selProf?.full_tank_dv_km_s ?? rc.full_tank_dv_km_s ?? 0);
+  rdEl.textContent = `Current tank: ${Number(rc.main_fuel_kg || 0).toFixed(0)}/${Number(rc.main_fuel_cap_kg || 0).toFixed(0)} kg -> ${curDv.toFixed(1)} km/s dv (${fullDv.toFixed(1)} km/s at full tank)`;
+  const docked = Boolean(dd.docked_station_id);
+  if (refitBtn) {
+    refitBtn.disabled = !docked || !selProf || Boolean(selProf.equipped);
+    refitBtn.textContent = selProf?.equipped
+      ? "DRIVE INSTALLED"
+      : `REFIT DRIVE (${Number(selProf?.cost_cr || 250).toFixed(0)} Cr)`;
+  }
+  const reachMap = selProf?.reachability || rc.reachability || {};
+  rangeGrid.replaceChildren(...Object.entries(reachMap).map(([_k, info]) => mkEl("div", {
+    className: `pu-range-chip ${info.reachable ? "ok" : "no"}`,
+  },
+    mkEl("div", { style: "font-weight:700;", textContent: `${info.reachable ? "✓" : "✕"} ${info.label}` }),
+    mkEl("div", { textContent: String(info.note || "") })
+  )));
+
+  const hulls = Array.isArray(dd.shipyard_hulls) ? dd.shipyard_hulls : [];
+  shipGrid.replaceChildren(...hulls.map((h) => {
+    const elig = Boolean(h.eligible);
+    const lockTxt = h.refusal_reason ? prettyToken(h.refusal_reason) : "";
+    return mkEl("div", { className: "pu-shipyard-card" },
+      mkEl("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:6px;" },
+        mkEl("strong", { textContent: String(h.name || h.hull_id), style: "font-size:12px;color:#eef4ff;" }),
+        mkEl("span", { className: `pill ${elig ? "ok" : "muted"}`, textContent: `${Number(h.cost_cr || 0).toFixed(0)} Cr` })
+      ),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#8de4dd;", textContent: String(h.recommended_role || prettyToken(h.role_class)) }),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#b8d7ee;", textContent: `Cargo ${Number(h.cargo_cap_kg || 0).toFixed(0)} kg · Fuel ${Number(h.fuel_cap_kg || 0).toFixed(0)} kg · Mass ${Number(h.dry_mass_kg || 0).toFixed(0)} kg` }),
+      mkEl("div", { className: "mono", style: "font-size:11px;color:#9ab6d1;", textContent: `Weapons: ${h.weapons_summary || "Standard"}` }),
+      mkEl("button", {
+        className: "btn green",
+        type: "button",
+        disabled: !elig,
+        textContent: elig ? `BUY ${String(h.name || h.hull_id).toUpperCase()}` : `LOCKED (${lockTxt})`,
+        onClick: async () => {
+          if (!activeShipId) return;
+          const drv = $("puBuyDriveSelect")?.value || selProfId || "epstein_torch";
+          const res = await api(`/api/v2/ships/${activeShipId}/drydock/purchase-ship`, {
+            method: "POST",
+            body: { hull_id: String(h.hull_id), drive_profile: String(drv), command_id: `web-visbuy-${h.hull_id}-${Date.now()}` },
+          });
+          if (res.status === 200 && res.data?.ok) {
+            setStatusMsg(`Purchased ${prettyToken(res.data.new_ship_id)} docked at ${stationLabel(res.data.station_id)}!`);
+            await refreshFleetShipsList();
+          } else {
+            setStatusMsg(`Purchase failed: ${prettyToken(res.data?.reason || res.status)}`, true);
+          }
+          await refreshAll({ forceState: true });
+        },
+      })
+    );
+  }));
+}
+
+if ($("puRangeDrivePreviewSelect")) {
+  $("puRangeDrivePreviewSelect").addEventListener("change", () => renderVisualShipyardAndRange(latestDrydock));
+}
+if ($("puRangeRefitBtn")) {
+  $("puRangeRefitBtn").addEventListener("click", async () => {
+    const prof = $("puRangeDrivePreviewSelect")?.value;
+    if (!activeShipId || !prof) return;
+    const res = await api(`/api/v2/ships/${activeShipId}/services`, {
+      method: "POST",
+      body: { action: "refit_drive", drive_profile: prof, command_id: `web-rangerefit-${prof}-${Date.now()}` },
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`Drive refitted to ${prettyToken(prof)} (-${Number(res.data.cost_cr || 250).toFixed(0)} Cr).`);
+    } else {
+      setStatusMsg(`Drive refit denied: ${prettyToken(res.data?.reason || res.status)}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
 }
 
 if ($("puLoadoutRefitForm")) {

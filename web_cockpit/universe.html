@@ -500,6 +500,52 @@
       min-height: 36px;
       font-size: 11px;
     }
+    /* PU-44 Visual Shipyard & Range Calculator */
+    .pu-range-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .pu-range-chip {
+      padding: 6px 8px;
+      border-radius: 5px;
+      border: 1px solid rgba(141, 228, 221, 0.28);
+      background: rgba(8, 16, 28, 0.86);
+      font-family: var(--font-mono);
+      font-size: calc(0.75rem * var(--ui-scale, 1));
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .pu-range-chip.ok {
+      border-color: rgba(98, 245, 168, 0.55);
+      background: rgba(14, 46, 36, 0.65);
+      color: #c9ffe2;
+    }
+    .pu-range-chip.no {
+      border-color: rgba(255, 110, 90, 0.45);
+      background: rgba(54, 18, 20, 0.55);
+      color: #ffd0cc;
+    }
+    .pu-shipyard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .pu-shipyard-card {
+      padding: 8px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(141, 228, 221, 0.28);
+      background: rgba(8, 16, 28, 0.86);
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+    .pu-shipyard-card .btn {
+      min-height: 36px;
+      font-size: 11px;
+    }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
     }
@@ -1618,6 +1664,20 @@
                 </form>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">NEARBY ASTEROIDS</div>
                 <div id="puMiningDepositsList" class="mono" style="font-size:11px;color:#c9d6ed;">Scanning primary body belt deposits...</div>
+              </div>
+            </details>
+            <details id="puShipyardVisualDetails" class="expanse-details" data-pu-decks="industry" style="margin-bottom:10px;">
+              <summary id="puShipyardVisualSummary">Shipyard, Upgrades &amp; Range Calculator</summary>
+              <div class="details-body">
+                <div id="puRangeReadout" class="mono" style="font-size:11px;color:#8de4dd;margin-bottom:6px;">Range Calculator: syncing propellant &amp; drive stats…</div>
+                <div class="pu-input-row" style="margin-bottom:6px;flex-wrap:wrap;">
+                  <label for="puRangeDrivePreviewSelect" style="font-size:11px;color:#8de4dd;">COMPARE DRIVE:</label>
+                  <select id="puRangeDrivePreviewSelect" class="pu-input mono" style="flex:1 1 180px;"></select>
+                  <button id="puRangeRefitBtn" class="btn amber" type="button" disabled style="min-height:36px;">REFIT THIS DRIVE</button>
+                </div>
+                <div id="puRangeCalcGrid" class="pu-range-grid"></div>
+                <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin:8px 0 4px;font-weight:700;">SHIPYARD HULLS FOR SALE</div>
+                <div id="puShipyardCardsGrid" class="pu-shipyard-grid"></div>
               </div>
             </details>
             <details id="puHangarDetails" class="expanse-details" data-pu-decks="industry" style="margin-bottom:10px;">
