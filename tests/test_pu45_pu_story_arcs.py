@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe  # noqa: E402
-from flight_lab.universe.pu_shipos import execute_shipos_command  # noqa: E402
+from flight_lab.universe.pu_shipos import execute_pu_shipos_line  # noqa: E402
 from tests.test_pu37_sector_crises_arbitrage_and_mining_charters import (  # noqa: E402
     _LiveGwThread,
     _cdp_cmd,
@@ -52,9 +52,9 @@ class TestPu45PuStoryArcs(unittest.TestCase):
             self.assertEqual(blocked["reason"], "objective_incomplete")
 
             # 4. ShipOS parity ('story') + close/reopen SQLite persistence check
-            sh_r = execute_shipos_command(world, "hesper_01", cap_id, "story")
+            sh_r = execute_pu_shipos_line(world, ship_id="hesper_01", principal_id=cap_id, session="shipos", line="story")
             self.assertTrue(sh_r["ok"], sh_r)
-            self.assertTrue(any("arc_ceres_water_compact" in l for l in sh_r["lines"]))
+            self.assertTrue(any("arc_ceres_water_compact" in l for l in sh_r["lines"]), sh_r["lines"])
             world.persist(clean_shutdown=True)
             world.close(clean_shutdown=True)
 
@@ -81,15 +81,15 @@ class TestPu45PuStoryArcs(unittest.TestCase):
             proc, ws_url = _open_chrome(chrome, prof_dir, dbg_port, 1440, 960)
             try:
                 tok = gw.creds["accounts"]["captain"]["token"]
-                obs_tok = gw.extra.get("obs_token", "")
-                if obs_tok:
-                    st_f, _ = _http_json(
-                        f"{gw.url}/api/v2/story-arcs/arc_ceres_water_compact/start",
-                        method="POST",
-                        headers={"Authorization": f"Bearer {obs_tok}"},
-                        body={"ship_id": "hesper_01"},
-                    )
-                    self.assertIn(st_f, (403, 404))
+                obs_tok = gw.extra.get("obs_tok") or gw.extra.get("obs_token", "")
+                self.assertTrue(obs_tok)
+                st_f, _ = _http_json(
+                    f"{gw.url}/api/v2/story-arcs/arc_ceres_water_compact/start",
+                    method="POST",
+                    headers={"Authorization": f"Bearer {obs_tok}"},
+                    body={"ship_id": "hesper_01"},
+                )
+                self.assertEqual(st_f, 403)
 
                 _cdp_cmd(ws_url, "Runtime.enable")
                 _cdp_cmd(ws_url, "Page.enable")

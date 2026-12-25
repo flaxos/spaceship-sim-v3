@@ -1107,11 +1107,17 @@ func _ready() -> void:
 	bg.set_content_margin_all(10)
 	add_theme_stylebox_override("panel", bg)
 
+	var outer_scroll := ScrollContainer.new()
+	outer_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(outer_scroll)
+
 	var root_v := VBoxContainer.new()
 	root_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root_v.add_theme_constant_override("separation", 8)
-	add_child(root_v)
+	outer_scroll.add_child(root_v)
 
 	# 1. Return-After-Absence Bridge Summary Banner + Live Clock & Menu Controls
 	_absence_banner = PanelContainer.new()

@@ -552,6 +552,7 @@ class PU12AcceptanceTests(unittest.TestCase):
                         await mbr.text("#puCargoPill", "100.0")
                         m_layout = await mbr.evaluate("({w: innerWidth, sw: document.documentElement.scrollWidth})")
                         self.assertLessEqual(m_layout["sw"], 390, f"Mobile 390px horizontal overflow: {m_layout}")
+                        await mbr.button("SHIP")
                         await mbr.button("HAIL TARGET")
                         await mbr.text("#puAdminMsg", "COMMS QUEUED")
                         await mbr.screenshot(proof_dir / "pu12_web_mobile_390x844.png")
