@@ -1945,6 +1945,18 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | PR & Worktree Hygiene | `gh pr close 61`, `git worktree remove` review worktrees, remove `spaceship-sim-v3-backups` (`60d44bf` ancestor) & empty `spaceship-sim` | **PASS** (`git worktree list` reports only `/home/flax/games/spaceship-sim-v3`; `0` open PRs; `/` `3.8G` free). |
 | Local CI Workflow Parity | `python3 -m tools.lint_lore_copy && python3 -m tools.audit_scenarios --strict && python3 -m unittest <24 CI modules> -v` | **PASS** (`LORE COPY LINT OK`; `Scenario audit: 50/50 passed`, max raw snapshot `14911 B <= 15000 B`; `86/86` OK in `55.984 s`). |
 
+### H-02 · Soak & Save Optimization + Full Post-Stabilization Regression Sweep (`antigravity/h-02-soak-save-and-regression-sweep`, `ADR-153`)
+
+| Verification layer | Command / Scenario (`antigravity/h-02-soak-save-and-regression-sweep`) | Observed Result |
+| --- | --- | --- |
+| 105-NPC Save Latency & Parity | `tests.test_h02_save_and_economy_perf` (`4/4`) + `tests.test_pu38_soak_hardening_and_remote_ux` (`4/4`, strict `< 80.0 ms` threshold) | **PASS** (`median = 65.6 ms`, samples `[61.3, 65.6, 95.0] ms` vs `199.3 ms` baseline; bit-exact `state_hash` & checkpoint blob parity; transient `weapons_hot` exits 60 Hz immediately). |
+| 90-Day Sol Economy (`PU-11`) | `tests.test_pu11_npc_logistics` (`30d` & `90d`, destruction recovery, `v3->v4` migration, FoW, live Chrome + Godot E2E) | **PASS** (`4/4` — first 3 tests `86.097 s` total after day-35 60 Hz loop exit fix; standalone E2E `ok` after aligning `#puLogisticsReadout` with `PU-40` `SOL TRAFFIC` copy). |
+| Batch 1 · Creation Suite (`CS-01..CS-12`) | `tests.test_cs01_shipyard_studio` .. `tests.test_cs12_creator_universe_bridge` + CSP re-run `test_cs04` + `test_uat01` | **PASS** (`38/39` initial; fixed real inline-script CSP violation in `creator.html` via `uat_feedback_creator_init.js`; re-run `4/4 OK` in `13.412 s`). |
+| Batch 2 · Living Sol & `PU-08` | `tests.test_ls01..04` + `tests.test_pu08_solar_system` | **PASS** (`23/23 OK` in `98.975 s`). |
+| Batch 3 · `PU-13..19` & `PU-21..28` | `tests.test_pu13..19` + `tests.test_pu21..28` + standalone `test_pu23` | **PASS** (`50/51` initial under parallel `test_pu11` CPU load; standalone `test_pu23` `3/3 OK` on clean CPU). |
+| Batch 4 · `PU-30..37` | `tests.test_pu30_drydock_and_faction_standing` .. `tests.test_pu37_sector_crises_arbitrage_and_mining_charters` | **PASS** (`24/24 OK` in `70.690 s`). |
+| Batch 5 · Tracks A–E, `H-01`, Lint & Audit | `lint_lore_copy`, `audit_scenarios --strict`, `test_pu39..45`, `test_pu49..50`, `test_cb02..04`, `test_uat01..03`, `test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; `50/50` strict audit, `14911 B <= 15000 B`; `[PU-39] 104/235 = 44.3%`; `27/27 OK` in `82.739 s`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

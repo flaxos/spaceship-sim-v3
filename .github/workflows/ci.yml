@@ -39,6 +39,7 @@ jobs:
           mkdir -p "$SSV3_UAT_FEEDBACK_DIR"
           python3 -m unittest \
             tests.test_h01_ci_workflow \
+            tests.test_h02_save_and_economy_perf \
             tests.test_flight \
             tests.test_inertia \
             tests.test_systems \

@@ -4269,19 +4269,7 @@
   </dialog>
 
   <script type="module" src="/js/uat_feedback.js"></script>
-  <script type="module">
-    window.__ssv3UatFeedback?.setContextProvider(() => ({ surface: "web_creator" }));
-    window.__ssv3UatFeedback?.setTokenProvider(() => {
-      const inp = document.getElementById("creatorTokenInput");
-      const v = inp && inp.value ? String(inp.value).trim() : "";
-      if (v) return v;
-      try {
-        return String(localStorage.getItem("ssv3_pu_admin_token") || localStorage.getItem("ssv3_pu_token") || "").trim();
-      } catch (_e) {
-        return "";
-      }
-    });
-  </script>
+  <script type="module" src="/js/uat_feedback_creator_init.js"></script>
   <script type="module" src="/js/pages/creator_shipyard.js"></script>
   <script type="module" src="/js/pages/creator_mission.js"></script>
   <script type="module" src="/js/pages/creator_story.js"></script>

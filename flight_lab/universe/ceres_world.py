@@ -391,6 +391,8 @@ class CeresPersistentWorld:
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
         self._clock_clear_since_ns: int | None = None
+        self._defer_persist_depth: int = 0
+        self._deferred_persist_dirty: bool = False
         self._bind_callbacks()
         self.logistics.heal_restored_staging(int(self.runtime.clock.sim_time_ns))
         from ..creation.director import PersistentLiveDirector
@@ -794,8 +796,8 @@ class CeresPersistentWorld:
             if rec is not None:
                 rec.revision += 1
         self.runtime.revision += 1
-        if persist and not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        if persist:
+            self._persist_or_defer()
 
     def _on_service_applied(self, ship_id: str) -> None:
         self._on_trade_mutated(ship_id, persist=True)
@@ -809,8 +811,8 @@ class CeresPersistentWorld:
             if rec is not None:
                 rec.revision += 1
         self.runtime.revision += 1
-        if persist and not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        if persist:
+            self._persist_or_defer()
 
     def _on_combat_hot(self, ship_id: str, reason: str, _now_ns: int) -> None:
         """Auto-step shared clock back to 1x when live combat or active LIDAR sweeps engage near a player ship."""
@@ -1460,20 +1462,25 @@ class CeresPersistentWorld:
                 self.persist(clean_shutdown=False, create_checkpoint=False)
         return res
 
+    def _persist_or_defer(self) -> None:
+        if self.store.read_only:
+            return
+        if self._defer_persist_depth > 0:
+            self._deferred_persist_dirty = True
+        else:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
     def _on_ambient_events_mutated(self) -> None:
         self.runtime.revision += 1
-        if not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        self._persist_or_defer()
 
     def _on_crises_mutated(self) -> None:
         self.runtime.revision += 1
-        if not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        self._persist_or_defer()
 
     def _on_story_arcs_mutated(self) -> None:
         self.runtime.revision += 1
-        if not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        self._persist_or_defer()
 
     def get_story_arcs(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
         """Read-only PU Faction Story Arcs & Chapter Objectives state (PU-45)."""
@@ -2465,8 +2472,7 @@ class CeresPersistentWorld:
         if rec is not None:
             rec.revision += 1
         self.runtime.revision += 1
-        if not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        self._persist_or_defer()
 
     def _on_mining_mutated(self, ship_id: str) -> None:
         rec = self.runtime.registry.get(ship_id)
@@ -2474,8 +2480,7 @@ class CeresPersistentWorld:
             rec.revision += 1
         self.runtime.revision += 1
         self.sync_ship_actors_from_nodes([ship_id])
-        if not self.store.read_only:
-            self.persist(clean_shutdown=False, create_checkpoint=False)
+        self._persist_or_defer()
 
     def _on_charter_mutated(self, ship_id: str) -> None:
         rec = self.runtime.registry.get(ship_id)
@@ -2588,7 +2593,8 @@ class CeresPersistentWorld:
                     rec.actor.docking.state = "HARD_LATCH" if node.fidelity == "DOCKED" else "FREE"
 
     def persist(self, *, clean_shutdown: bool = False, create_checkpoint: bool = True) -> dict[str, Any]:
-        self._sync_config_into(self.runtime)
+        if self.store._before_save_hook is None:
+            self._sync_config_into(self.runtime)
         return self.store.save_runtime(
             self.runtime,
             create_checkpoint=create_checkpoint,
@@ -2976,7 +2982,11 @@ class CeresPersistentWorld:
         all_events: list[dict[str, Any]] = []
         if self._has_live_60hz_work(target_ns):
             steps = 0
-            while clk.next_tick_boundary_ns() <= target_ns and steps < max_60hz_steps:
+            while (
+                clk.next_tick_boundary_ns() <= target_ns
+                and steps < max_60hz_steps
+                and self._has_live_60hz_work(target_ns)
+            ):
                 all_events.extend(self._step_60hz_boundary_overlay(sync_actors=False, step_logistics=False))
                 steps += 1
             now_ns = int(clk.sim_time_ns)
@@ -2999,9 +3009,11 @@ class CeresPersistentWorld:
                     if rec is not None:
                         rec.revision += 1
                 self.sync_ship_actors_from_nodes()
-            clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
-            self._clock_clear_since_ns = None
-            return {"ok": True, "sim_time_ns": now_ns, "steps": steps, "events": all_events}
+            if self._has_live_60hz_work(target_ns) or clk.next_tick_boundary_ns() > target_ns or steps >= max_60hz_steps:
+                clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
+                self._clock_clear_since_ns = None
+                return {"ok": True, "sim_time_ns": now_ns, "steps": steps, "events": all_events}
+            # Transient 60 Hz work (e.g. weapons_hot window) ended cleanly mid-interval; resume hybrid conic for the remainder.
 
         target_tick = (target_ns * 60) // NS_PER_SECOND
         commit_tick = max(clk.tick_index, target_tick)
@@ -3014,89 +3026,97 @@ class CeresPersistentWorld:
         use_lazy = (commit_ns - prev_ns) <= 100_000_000 and len(self.scheduler.nodes) > 16
         always_active: set[str] | None = None
         touched: set[str] | None = None
-        if use_lazy:
-            always_active = {
-                sid for sid, sess_set in self.runtime._online_ship_sessions.items() if sess_set
-            }
-            c2_sids = self.combat.c2_active_ship_ids()
-            teth_sids = self.combat.tether_active_ship_ids()
-            always_active.update(c2_sids)
-            always_active.update(teth_sids)
-            touched = set(c2_sids) | set(teth_sids)
-        all_events.extend(
-            advance_autonomy_with_scheduled_events(
-                self.runtime,
-                self.autonomy,
-                commit_ns,
-                lazy_live_step=use_lazy,
-                always_active_sids=always_active,
-                touched_out=touched,
+        self._defer_persist_depth += 1
+        try:
+            if use_lazy:
+                always_active = {
+                    sid for sid, sess_set in self.runtime._online_ship_sessions.items() if sess_set
+                }
+                c2_sids = self.combat.c2_active_ship_ids()
+                teth_sids = self.combat.tether_active_ship_ids()
+                always_active.update(c2_sids)
+                always_active.update(teth_sids)
+                touched = set(c2_sids) | set(teth_sids)
+            all_events.extend(
+                advance_autonomy_with_scheduled_events(
+                    self.runtime,
+                    self.autonomy,
+                    commit_ns,
+                    lazy_live_step=use_lazy,
+                    always_active_sids=always_active,
+                    touched_out=touched,
+                )
             )
-        )
-        trade_evs = self.trade.advance_to(commit_ns, runtime=self.runtime)
-        for te in trade_evs:
-            all_events.append(self.runtime._record_event(
-                kind=str(te.get("kind", "trade_event")),
-                priority=15,
-                entity_id=te.get("ship_id") or te.get("contract_id"),
-                payload=te,
-            ))
-        if not use_lazy or ((commit_tick % 60) == 0):
-            self._batch_logistics_step = True
-            try:
-                self.logistics.advance_to(commit_ns, runtime=self.runtime, sync_all_nodes=(not use_lazy))
-            finally:
-                self._batch_logistics_step = False
-        comms_evs = self.comms.advance_to(commit_ns)
-        for ce in comms_evs:
-            all_events.append(self.runtime._record_event(
-                kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
-            ))
-        if hasattr(self, "charters"):
-            for che in self.charters.advance_to(commit_ns):
+            trade_evs = self.trade.advance_to(commit_ns, runtime=self.runtime)
+            for te in trade_evs:
                 all_events.append(self.runtime._record_event(
-                    kind=str(che.get("kind", "pu_charter_event")),
-                    priority=20,
-                    entity_id=che.get("ship_id"),
-                    payload=che,
+                    kind=str(te.get("kind", "trade_event")),
+                    priority=15,
+                    entity_id=te.get("ship_id") or te.get("contract_id"),
+                    payload=te,
                 ))
-        if hasattr(self, "ambient_events"):
-            for aev in self.ambient_events.advance_to(commit_ns):
+            if not use_lazy or ((commit_tick % 60) == 0):
+                self._batch_logistics_step = True
+                try:
+                    self.logistics.advance_to(commit_ns, runtime=self.runtime, sync_all_nodes=(not use_lazy))
+                finally:
+                    self._batch_logistics_step = False
+            comms_evs = self.comms.advance_to(commit_ns)
+            for ce in comms_evs:
                 all_events.append(self.runtime._record_event(
-                    kind=str(aev.get("kind", "pu_ambient_event")),
-                    priority=22,
-                    entity_id=aev.get("ship_id"),
-                    payload=aev,
+                    kind="comms_delivered", priority=20, entity_id=ce.get("ship_id"), payload=ce
                 ))
-        if hasattr(self, "crises"):
-            for cev in self.crises.advance_to(commit_ns):
-                all_events.append(self.runtime._record_event(
-                    kind=str(cev.get("kind", "pu_sector_crisis")),
-                    priority=12,
-                    entity_id=cev.get("station_id") or cev.get("body_id"),
-                    payload=cev,
-                ))
-        clk.advance_to_tick(commit_tick)
-        now_ns = int(clk.sim_time_ns)
-        if commit_ns > prev_ns:
-            self.combat.advance_step((commit_ns - prev_ns) / float(NS_PER_SECOND), commit_ns)
-        clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
+            if hasattr(self, "charters"):
+                for che in self.charters.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(che.get("kind", "pu_charter_event")),
+                        priority=20,
+                        entity_id=che.get("ship_id"),
+                        payload=che,
+                    ))
+            if hasattr(self, "ambient_events"):
+                for aev in self.ambient_events.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(aev.get("kind", "pu_ambient_event")),
+                        priority=22,
+                        entity_id=aev.get("ship_id"),
+                        payload=aev,
+                    ))
+            if hasattr(self, "crises"):
+                for cev in self.crises.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(cev.get("kind", "pu_sector_crisis")),
+                        priority=12,
+                        entity_id=cev.get("station_id") or cev.get("body_id"),
+                        payload=cev,
+                    ))
+            clk.advance_to_tick(commit_tick)
+            now_ns = int(clk.sim_time_ns)
+            if commit_ns > prev_ns:
+                self.combat.advance_step((commit_ns - prev_ns) / float(NS_PER_SECOND), commit_ns)
+            clk.subtick_rem_ns = (target_ns - now_ns) if (target_ns > now_ns and target_ns < clk.next_tick_boundary_ns()) else 0
 
-        if touched is not None:
-            self.sync_ship_actors_from_nodes(ship_ids=touched)
-            for sid in touched:
-                rec = self.runtime.registry.get(sid)
-                if rec is not None:
-                    rec.revision += 1
-        else:
-            self.sync_ship_actors_from_nodes()
-            for sid in self.scheduler.nodes:
-                rec = self.runtime.registry.get(sid)
-                if rec is not None:
-                    rec.revision += 1
-        self._maybe_auto_stepdown_clock(all_events)
-        self._check_clock_auto_restore(now_ns)
-        self.runtime.revision += 1
+            if touched is not None:
+                self.sync_ship_actors_from_nodes(ship_ids=touched)
+                for sid in touched:
+                    rec = self.runtime.registry.get(sid)
+                    if rec is not None:
+                        rec.revision += 1
+            else:
+                self.sync_ship_actors_from_nodes()
+                for sid in self.scheduler.nodes:
+                    rec = self.runtime.registry.get(sid)
+                    if rec is not None:
+                        rec.revision += 1
+            self._maybe_auto_stepdown_clock(all_events)
+            self._check_clock_auto_restore(now_ns)
+            self.runtime.revision += 1
+        finally:
+            self._defer_persist_depth -= 1
+            if self._defer_persist_depth == 0 and self._deferred_persist_dirty:
+                self._deferred_persist_dirty = False
+                if not self.store.read_only:
+                    self.persist(clean_shutdown=False, create_checkpoint=False)
         return {"ok": True, "sim_time_ns": now_ns, "events": all_events}
 
     def _maybe_auto_stepdown_clock(self, step_events: list[dict[str, Any]]) -> None:

@@ -82,7 +82,7 @@ class EntityRecord:
         if self.destroyed_ns is not None and self.destroyed_ns < self.created_ns:
             raise ValueError("destroyed_before_created")
 
-    def export_record(self, *, continuous: bool = True) -> dict[str, Any]:
+    def export_record(self, *, continuous: bool = True, copy_data: bool = True) -> dict[str, Any]:
         out: dict[str, Any] = {
             "entity_id": self.entity_id,
             "kind": self.kind,
@@ -93,7 +93,7 @@ class EntityRecord:
             "destroyed_ns": int(self.destroyed_ns) if self.destroyed_ns is not None else None,
             "destroy_reason": self.destroy_reason,
             "revision": int(self.revision),
-            "manifest": deepcopy(self.manifest),
+            "manifest": deepcopy(self.manifest) if copy_data else self.manifest,
             "frame_id": self.frame_id,
             "frame_revision": int(self.frame_revision),
             "epoch_ns": int(self.epoch_ns),
@@ -312,10 +312,13 @@ class UniverseRegistry:
                 )
         return rec, wreck
 
-    def export_state(self, *, continuous: bool = True) -> dict[str, Any]:
+    def export_state(self, *, continuous: bool = True, copy_data: bool = True) -> dict[str, Any]:
         return {
             "universe_seed": int(self.universe_seed),
-            "entities": [self._records[eid].export_record(continuous=continuous) for eid in sorted(self._records.keys())],
+            "entities": [
+                self._records[eid].export_record(continuous=continuous, copy_data=copy_data)
+                for eid in sorted(self._records.keys())
+            ],
         }
 
     @classmethod

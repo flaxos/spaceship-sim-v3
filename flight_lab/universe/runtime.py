@@ -1442,7 +1442,7 @@ class UniverseRuntime:
                 out["bridge_class"] = a.systems.bridge_class()
         return out
 
-    def export_snapshot_bundle(self) -> dict[str, Any]:
+    def export_snapshot_bundle(self, *, copy_data: bool = True) -> dict[str, Any]:
         return {
             "format_version": 1,
             "universe_id": self.universe_id,
@@ -1454,11 +1454,11 @@ class UniverseRuntime:
             "revision": int(self.revision),
             "event_seq": int(self.event_seq),
             "clean_shutdown": bool(self.clean_shutdown),
-            "config": deepcopy(self.config),
+            "config": deepcopy(self.config) if copy_data else self.config,
             "clock": self.clock.export_state(),
-            "registry": self.registry.export_state(continuous=True),
+            "registry": self.registry.export_state(continuous=True, copy_data=copy_data),
             "consumed_event_ids": sorted(self.consumed_event_ids),
-            "scheduled_events": deepcopy(self.scheduled_events),
+            "scheduled_events": deepcopy(self.scheduled_events) if copy_data else self.scheduled_events,
             "grants": {
                 sid: {acc: sorted(roles) for acc, roles in sorted(accs.items())}
                 for sid, accs in sorted(self.grants.items())

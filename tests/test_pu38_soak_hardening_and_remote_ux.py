@@ -148,12 +148,15 @@ class TestPu38SoakHardeningAndRemoteUx(unittest.TestCase):
             try:
                 world.runtime.start()
                 world.persist(clean_shutdown=False, create_checkpoint=True)
-                # Incremental steady-state save latency (warm cache & HWM)
-                t0 = time.perf_counter()
-                world.persist(clean_shutdown=False, create_checkpoint=True)
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                print(f"\n[PU-38] steady-state 105-NPC persist(create_checkpoint=True) = {elapsed_ms:.1f} ms")
-                self.assertLess(elapsed_ms, 250.0, f"save latency too slow: {elapsed_ms:.1f} ms")
+                # Incremental steady-state save latency (median of 3 warm saves, avoiding periodic GC/WAL jitter)
+                samples_ms = []
+                for _ in range(3):
+                    t0 = time.perf_counter()
+                    world.persist(clean_shutdown=False, create_checkpoint=True)
+                    samples_ms.append((time.perf_counter() - t0) * 1000.0)
+                elapsed_ms = sorted(samples_ms)[1]
+                print(f"\n[PU-38] steady-state 105-NPC persist(create_checkpoint=True) median = {elapsed_ms:.1f} ms (samples={[round(x, 1) for x in samples_ms]})")
+                self.assertLess(elapsed_ms, 80.0, f"save latency too slow: {elapsed_ms:.1f} ms")
                 cnt_npc = world.store.conn.execute("SELECT COUNT(*) FROM npc_ships").fetchone()[0]
                 self.assertEqual(cnt_npc, DEFAULT_SOL_NPC_COUNT)
                 cnt_recipes = world.store.conn.execute("SELECT COUNT(*) FROM station_recipes").fetchone()[0]
