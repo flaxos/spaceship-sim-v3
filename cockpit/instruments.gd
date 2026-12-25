@@ -1622,11 +1622,11 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 				"PDC HOLD (CIC)" if th_pdc == "PDC_HOLD" else (
 				"PDC SILENT (CIC)" if th_pdc == "SILENT_HOLD" else (
 				"PDC LOW CAP (ENG)" if th_pdc == "LOW_CAP" else (
-				"PDC BLIND · ROLL" if th_pdc == "BLIND_ARC" else (
+				"PDC Blind Arc · Roll" if th_pdc == "BLIND_ARC" else (
 				"PDC DRY" if th_pdc == "DRY" else "TRACKING"
 			))))))
 			var th_cnt := (inc_threats as Array).size()
-			var th_cap := "INCOMING %s%s · %.0fm · TTI %.1fs · %s" % [
+			var th_cap := "INCOMING %s%s · %.0fm · Impact %.1fs · %s" % [
 				th_kind,
 				(" x%d" % th_cnt) if th_cnt > 1 else "",
 				th_rng,
@@ -1719,8 +1719,8 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		# automatically expands immediately on any fault, vacuum, fire, high stim, or wide 1080p viewport.
 		var py := by
 		if view.x < 1500.0 and all_subs_nominal and all_atmo_nominal:
-			var c_left := "SYS NOMINAL · ATMO OK"
-			var c_right := "JCE %d" % doses
+			var c_left := "Systems OK · Air OK"
+			var c_right := "Juice %d" % doses
 			var c_sz := _fit_size(_mono, c_left + "  " + c_right, 10, bw - 16.0, 9)
 			var cl_m := _measure(_mono, c_left, c_sz)
 			var cr_m := _measure(_mono, c_right, c_sz)
@@ -1749,7 +1749,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 			if has_comps:
 				var acol := WARNING if (fcnt > 0 or bcnt > 0) else (Color("7ce8ff") if vcnt > 0 else TEAL)
 				var atxt := "ATMO %s" % astatus if astatus in ["PRESSURIZED", "VACUUM"] else "%s (%dV/%dF)" % [astatus, vcnt, fcnt]
-				var jtxt := "JCE %.1fG*" % eff_g if j_act else ("STIM %.0f%%" % [stim * 100.0] if stim >= 0.45 else "JCE %d" % doses)
+				var jtxt := "Juice %.1fG*" % eff_g if j_act else ("Stim %.0f%%" % [stim * 100.0] if stim >= 0.45 else "Juice %d" % doses)
 				var jcol := WARNING if stim >= 0.72 else (Color("62f5a8") if j_act else AMBER)
 				var atmo_sz := _fit_size(_mono, atxt + "  " + jtxt, 10 + (boost / 2), bw - 16.0, 9)
 				var atmo_m := _measure(_mono, atxt, atmo_sz)
@@ -1769,7 +1769,7 @@ func _draw_alert_and_subs_hud(view: Vector2, ship_pos: Vector3, ship_vel: Vector
 		if blind or jam_on or iff_m in ["MERCHANT", "DARK", "CUSTOM"] or q_cnt > 0:
 			var ew_parts := PackedStringArray()
 			if blind:
-				ew_parts.push_back("PDC BLIND·ROLL")
+				ew_parts.push_back("PDC Blind Arc · Roll")
 			if jam_on:
 				ew_parts.push_back("JAM ON")
 			if iff_m in ["MERCHANT", "DARK", "CUSTOM"]:
@@ -2159,7 +2159,7 @@ func _draw_fire_solution_strip(bx: float, py: float, bw: float, dashboard_y: flo
 	var col := TEAL
 	if inc_cnt > 0:
 		var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
-		txt = "INCOMING (%d · TTI %s) — PDC INTERCEPT + CHAFF [M]" % [inc_cnt, tti_s_txt]
+		txt = "INCOMING (%d · Impact %s) — PDC INTERCEPT + CHAFF [M]" % [inc_cnt, tti_s_txt]
 		col = WARNING
 	else:
 		var fs: Dictionary = fs_v

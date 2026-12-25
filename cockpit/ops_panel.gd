@@ -689,7 +689,7 @@ func update_state(snapshot: Dictionary) -> void:
 		var th0: Dictionary = (inc_threats as Array)[0]
 		var tpdc := str(th0.get("pdc_state", "TRACKING"))
 		var pdc_s := "PDC INTERCEPTING" if tpdc == "ENGAGING" else ("PDC STANDBY (DEF PD/ENGAGE)" if tpdc == "ROE_STANDBY" else tpdc)
-		th_suffix = " · INCOMING %d (TTI ~%.1fs [EST.] · %s)" % [(inc_threats as Array).size(), float(th0.get("tti_s", 0.0)), pdc_s]
+		th_suffix = " · INCOMING %d (Impact ~%.1fs [EST.] · %s)" % [(inc_threats as Array).size(), float(th0.get("tti_s", 0.0)), pdc_s]
 	_policy_lbl.text = "POLICY: %s (%s) · RAIL(%d, %.0f°GMB) %s · TRP %d%s · PD %.1fMJ · CM %d%s" % [
 		cur_pol,
 		str(snapshot.get("policy_status", "")),
@@ -722,7 +722,7 @@ func update_state(snapshot: Dictionary) -> void:
 		var fs_v: Variant = snapshot.get("fire_solution", null)
 		if inc_cnt > 0:
 			var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
-			_fire_sol_lbl.text = "INCOMING TORPEDO (%d · TTI %s) — Set PDC: INTERCEPT & deploy CM!" % [inc_cnt, tti_s_txt]
+			_fire_sol_lbl.text = "INCOMING TORPEDO (%d · Impact in %s) — Set PDC: INTERCEPT & deploy CM!" % [inc_cnt, tti_s_txt]
 			_fire_sol_lbl.add_theme_color_override("font_color", Color("ff8066"))
 			_fire_sol_lbl.visible = true
 		elif fs_v is Dictionary and not (fs_v as Dictionary).is_empty():

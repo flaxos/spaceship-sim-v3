@@ -151,5 +151,15 @@ func _run() -> void:
 	_check(op._mission_warn_lbl.visible, "Remote warning visible for Saturn job at Ceres")
 	_check("SATURN" in op._mission_warn_lbl.text and "CERES" in op._mission_warn_lbl.text, "Remote warning names SATURN and CERES")
 
+	# UAT-03: Primary situation & mission labels never expose raw BCI: or SOL_ICRF frame IDs
+	var st_orbit := base_state.duplicate(true)
+	st_orbit["docked_station_id"] = ""
+	st_orbit["frame_id"] = "BCI:ceres"
+	op.set_orbital_snapshot(st_orbit)
+	await process_frame
+	_check("Ceres Local Orbit" in op._pilot_sit_lbl.text, "Orbit situation uses plain frame label: " + op._pilot_sit_lbl.text)
+	for lbl_check in [op._pilot_sit_lbl.text, op._mission_title_lbl.text, op._mission_badge_lbl.text]:
+		_check("BCI:" not in lbl_check and "SOL_ICRF" not in lbl_check, "Primary label free of raw frame ID: " + lbl_check)
+
 	print("PU-41 Godot UI: %d/%d checks passed (%d failed)" % [_checks - _fails, _checks, _fails])
 	quit(0 if _fails == 0 else 1)
