@@ -4200,6 +4200,28 @@ function renderBridgeControls() {
     pdcSel.value = pdcMode;
   }
   const cbtEl = $("puCombatReadout");
+  const solEl = $("puFireSolutionBanner");
+  const salvosArr = Array.isArray(bv.salvos) ? bv.salvos : [];
+  const incomingSalvos = salvosArr.filter((s) => Boolean(s.incoming));
+  if (solEl) {
+    const fs = cbt.fire_solution;
+    if (incomingSalvos.length > 0) {
+      const nearestTti = incomingSalvos
+        .map((s) => (s.tti_s != null ? Number(s.tti_s) : 999))
+        .sort((a, b) => a - b)[0];
+      solEl.textContent = `INCOMING TORPEDO (${incomingSalvos.length} · TTI ${nearestTti < 900 ? `${nearestTti.toFixed(1)}s` : "?"}) — Set PDC: INTERCEPT & deploy CHAFF [G]!`;
+      solEl.style.color = "#ff8066";
+      solEl.style.borderColor = "rgba(255,128,102,0.55)";
+    } else if (fs && typeof fs === "object") {
+      solEl.textContent = `${fs.locked ? "LOCKED" : "CONTACT"} ${String(fs.target_id || "").toUpperCase()} · ${Number(fs.range_km ?? 0).toFixed(1)} km · Closing ${Number(fs.closing_mps ?? 0).toFixed(0)} m/s — ${fs.advice || "Ready"}`;
+      solEl.style.color = (fs.locked && fs.boresight_aligned && fs.rail_in_range) ? "#62f5a8" : (fs.locked ? "#ffb275" : "#8de4dd");
+      solEl.style.borderColor = (fs.locked && fs.boresight_aligned && fs.rail_in_range) ? "rgba(98,245,168,0.45)" : "rgba(141,228,221,0.28)";
+    } else {
+      solEl.textContent = "No active tactical target — use LIDAR PING or pick a target below.";
+      solEl.style.color = "#9fb6d0";
+      solEl.style.borderColor = "rgba(141,228,221,0.22)";
+    }
+  }
   const probesArr = Array.isArray(bv.probes) ? bv.probes : [];
   if (cbtEl) {
     const railTxt = `RAIL ${Number(cbt.railgun_ammo ?? 0)}/${Number(cbt.railgun_ammo_cap ?? 0)}`;

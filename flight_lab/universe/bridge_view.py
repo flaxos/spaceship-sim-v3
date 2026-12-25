@@ -812,10 +812,10 @@ def build_bridge_view(
         pdc_o = getattr(actor, "pdc", None)
         ping_until = int(combat.sensor_ping_until_ns.get(ship_id, 0)) if combat is not None else 0
         ping_rem_s = max(0.0, (ping_until - int(now_ns)) / float(NS_PER_SECOND)) if ping_until > int(now_ns) else 0.0
+        muzzle_v = float(getattr(sys_o, "railgun_muzzle_mps", 6000.0))
         bore_err: float | None = None
         bore_aligned = False
         if combat is not None and sel_ship_node is not None:
-            muzzle_v = float(getattr(sys_o, "railgun_muzzle_mps", 6000.0))
             _, bore_err, bore_aligned = combat._compute_boresight_dir(node, actor, sel_ship_node.ship_id, muzzle_v)
         subs_snap: dict[str, Any] = {}
         if hasattr(actor, "subsystems") and hasattr(actor.subsystems, "nodes"):
@@ -884,6 +884,54 @@ def build_bridge_view(
             combat_summary["transfer_manifold"] = umbilical_partner
         if comp_snap is not None:
             combat_summary["compartments"] = comp_snap
+
+        sol_node = sel_ship_node
+        if sol_node is None and combat is not None:
+            for _d_c, _sid_c, _n_c, _det_c in visible_candidates:
+                if combat.is_hostile_pair(ship_id, _sid_c):
+                    sol_node = _n_c
+                    break
+        if sol_node is not None:
+            sol_rel_p = sub(sol_node.position_m, ship_pos)
+            sol_d_m = norm(sol_rel_p)
+            sol_rel_v = sub(ship_vel, sol_node.velocity_mps)
+            sol_cls_mps = (dot(sol_rel_p, sol_rel_v) / sol_d_m) if sol_d_m > 1e-6 else 0.0
+            sol_locked = bool(sel_ship_node is not None and sel_ship_node.ship_id == sol_node.ship_id)
+            sol_hostile = bool(combat is not None and combat.is_hostile_pair(ship_id, sol_node.ship_id))
+            sol_bore_err = bore_err
+            sol_bore_aligned = bore_aligned
+            if not sol_locked and combat is not None:
+                _, sol_bore_err, sol_bore_aligned = combat._compute_boresight_dir(node, actor, sol_node.ship_id, muzzle_v)
+            lead_s = round(sol_d_m / max(500.0, muzzle_v), 2)
+            rail_ammo = int(getattr(sys_o, "railgun_ammo", 0))
+            torp_ammo = int(getattr(sys_o, "torpedo_ammo", 0))
+            rail_in_range = bool(sol_d_m <= 60_000.0 and rail_ammo > 0)
+            torp_in_range = bool(sol_d_m <= 120_000.0 and torp_ammo > 0)
+            if node.fidelity == "DOCKED":
+                sol_advice = "Undock before engaging weapons."
+            elif not sol_locked:
+                sol_advice = f"Click LOCK TGT on {sol_node.ship_id} ({sol_d_m / 1000.0:.1f} km) to arm boresight lead."
+            elif sol_bore_aligned and rail_in_range:
+                sol_advice = f"RAIL SOLUTION LOCKED ({sol_d_m / 1000.0:.1f} km · lead {lead_s:.2f}s) — FIRE RAIL [P]"
+            elif not sol_bore_aligned and sol_bore_err is not None:
+                sol_advice = f"Slew nose to target ({sol_bore_err:.1f} deg off) — click ALIGN TGT [N]"
+            elif torp_in_range:
+                sol_advice = f"Torpedo solution ready ({sol_d_m / 1000.0:.1f} km) — TORPEDO [/]"
+            else:
+                sol_advice = f"Tracking {sol_node.ship_id} at {sol_d_m / 1000.0:.1f} km (closing {sol_cls_mps:+.0f} m/s)"
+            combat_summary["fire_solution"] = {
+                "target_id": str(sol_node.ship_id),
+                "locked": sol_locked,
+                "hostile": sol_hostile,
+                "range_km": round(sol_d_m / 1000.0, 2),
+                "closing_mps": round(sol_cls_mps, 1),
+                "lead_time_s": lead_s,
+                "boresight_err_deg": sol_bore_err,
+                "boresight_aligned": bool(sol_bore_aligned),
+                "rail_in_range": rail_in_range,
+                "torp_in_range": torp_in_range,
+                "advice": sol_advice,
+            }
 
     out_bv: dict[str, Any] = {
         "origin_frame_id": node.frame_id,

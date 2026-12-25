@@ -1848,6 +1848,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Headless Godot SceneTree Check | `timeout 20 godot --headless --path cockpit --script tests/test_cb01_hotas_polish.gd` | **PASS** (`8/8` checks passed, `0` failed; physical Dual-VKB USB hardware check pending Flax; heavy `test_cockpit.gd` queued for Track C end). |
 
+### CB-02 · Combat Feel & `fire_solution` Tactical Lock Guidance (`antigravity/cb-02-combat-fire-solution`, `ADR-140`)
+
+| Verification layer | Command / Scenario (`antigravity/cb-02-combat-fire-solution`) | Observed Result |
+| --- | --- | --- |
+| Fast FoW Sim & Static Checks | `python3 -m unittest tests.test_cb02_combat_fire_solution && node --check web_cockpit/js/pages/universe.js && python3 -m py_compile flight_lab/universe/bridge_view.py` | **PASS** (`2/2` checks in `1.137 s`; heavy combat/CDP suite queued for Track C end per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
