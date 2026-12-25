@@ -1938,6 +1938,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Python Track E + Regression & Live Chrome CDP Simple/Advanced Frame Pill | `python3 -m unittest tests.test_uat01_click_to_pin_feedback tests.test_uat02_guided_uat_checklist tests.test_uat03_lore_copy_lint tests.test_pu39_simple_vs_advanced_ui tests.test_pu40_plain_english_bridge_and_mission_card tests.test_pu44_visual_shipyard_and_range_calc tests.test_pu45_pu_story_arcs tests.test_pu49_godot_visual_shipyard_parity tests.test_pu50_godot_story_and_combat_parity tests.test_cb02_combat_fire_solution tests.test_cs09_plain_english_creator -v` + standalone `tests.test_uat03_lore_copy_lint -v` | **PASS** (`21/22` in batch — `[PU-39] simple=104 vs advanced=235 (44.3%)` — followed by updated assertion for real Sol catalogue name `'1 Ceres Local Orbit'` / `'1 Ceres Orbit (BCI:ceres)'` passing `3/3` OK in `3.643 s`). |
 | Headless Godot Track E & Regression Suites (12/12) | `timeout 30 godot --headless --path cockpit --script <suite>` across `test_uat01`, `test_uat02`, `test_pu50`, `test_pu49`, `test_pu48`, `test_pu47`, `test_pu41`, `test_pu08`, `test_ls01`, `test_ls02`, `test_s70_bridge_readability.gd`, `test_cockpit.gd` | **PASS** (`UAT-01 15/15`, `UAT-02 11/11`, `PU-50 27/27`, `PU-49 16/16`, `PU-48 14/14`, `PU-47 21/21`, `PU-41 472/472`, `PU-08 7/7`, `LS-01 65/65`, `LS-02 17/17`, `test_s70_bridge_readability` PASS, `test_cockpit` PASS). |
 
+### H-01 · Repo Hygiene & GitHub Actions CI (`antigravity/h-01-repo-hygiene-and-ci`, `ADR-152`)
+
+| Verification layer | Command / Scenario (`antigravity/h-01-repo-hygiene-and-ci`) | Observed Result |
+| --- | --- | --- |
+| PR & Worktree Hygiene | `gh pr close 61`, `git worktree remove` review worktrees, remove `spaceship-sim-v3-backups` (`60d44bf` ancestor) & empty `spaceship-sim` | **PASS** (`git worktree list` reports only `/home/flax/games/spaceship-sim-v3`; `0` open PRs; `/` `3.8G` free). |
+| Local CI Workflow Parity | `python3 -m tools.lint_lore_copy && python3 -m tools.audit_scenarios --strict && python3 -m unittest <24 CI modules> -v` | **PASS** (`LORE COPY LINT OK`; `Scenario audit: 50/50 passed`, max raw snapshot `14911 B <= 15000 B`; `86/86` OK in `55.984 s`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

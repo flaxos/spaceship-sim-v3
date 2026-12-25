@@ -1,0 +1,65 @@
+name: Spaceship Sim V3 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  python-and-lint:
+    name: Lore lint, scenario audit & Python suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run UAT-03 Lore & Copy Linter
+        run: python3 -m tools.lint_lore_copy
+
+      - name: Run strict 50-scenario audit
+        run: python3 -m tools.audit_scenarios --strict
+
+      - name: Run stdlib Python unit, physics, wire & parity suites
+        env:
+          SSV3_UAT_FEEDBACK_DIR: ${{ runner.temp }}/ssv3_uat_fb
+        run: |
+          mkdir -p "$SSV3_UAT_FEEDBACK_DIR"
+          python3 -m unittest \
+            tests.test_h01_ci_workflow \
+            tests.test_flight \
+            tests.test_inertia \
+            tests.test_systems \
+            tests.test_subsystems \
+            tests.test_assist \
+            tests.test_docking \
+            tests.test_gravity \
+            tests.test_orbital_and_lead \
+            tests.test_occlusion_and_torpedoes \
+            tests.test_fleet \
+            tests.test_wire \
+            tests.test_wire_v3 \
+            tests.test_replay \
+            tests.test_scenarios \
+            tests.test_pu01_runtime_and_clock \
+            tests.test_pu02_frames_and_astrodynamics \
+            tests.test_pu03_durable_world \
+            tests.test_pu05_hybrid_propagation_and_drives \
+            tests.test_pu08_solar_system \
+            tests.test_pu49_godot_visual_shipyard_parity \
+            tests.test_pu50_godot_story_and_combat_parity \
+            tests.test_cb02_combat_fire_solution \
+            tests.test_cs09_plain_english_creator \
+            -v
