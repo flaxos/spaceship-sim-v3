@@ -1887,6 +1887,12 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | --- | --- | --- |
 | Headless Godot UI & Regression Suites | `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu19_epstein_orbital_ui.gd`, `test_pu34_hangar_and_refinery_ui.gd`, `test_ls01_readable_bridge_and_trade_ui.gd`, `test_ls02_freight_economy_ui.gd` | **PASS** (`PU-47 21/21`; `PU-41 440/440`; `PU-19` & `PU-34` PASS; `LS-01 65/65`; `LS-02 17/17`; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
 
+### PU-48 · Native Godot Interactive My Fleet Overview (`antigravity/pu-48-godot-fleet-cards`, `ADR-145`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-48-godot-fleet-cards`) | Observed Result |
+| --- | --- | --- |
+| Headless Godot UI & Regression Suites | `timeout 30 godot --headless --path cockpit --script tests/<suite>` across `test_pu48_godot_fleet_overview_ui.gd`, `test_pu47_godot_burn_timeline_audio_ui.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu35_career_and_charter_ui.gd`, `test_pu10_trade_ui.gd` | **PASS** (`PU-48 14/14`; `PU-47 21/21`; `PU-41 447/447`; `PU-35` PASS; `PU-10 10/10`; `min_sz 1039x20 <= 1280x760 @ 1.45x`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

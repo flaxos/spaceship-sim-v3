@@ -282,6 +282,11 @@ var _refinery_progress_wrap: VBoxContainer
 var _refinery_progress_lbl: Label
 var _refinery_progress_bar: ProgressBar
 var _fleet_summary_lbl: Label
+var _fleet_toggle_btn: Button
+var _fleet_overview_box: VBoxContainer
+var _fleet_readout_lbl: Label
+var _fleet_cards_grid: VBoxContainer
+var _fleet_cards_sig: String = ""
 var _story_arc_lbl: Label
 
 
@@ -2083,6 +2088,40 @@ func _ready() -> void:
 	_fleet_summary_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_fleet_summary_lbl)
 
+	_fleet_toggle_btn = Button.new()
+	_fleet_toggle_btn.name = "PuFleetOverviewToggleBtn"
+	_fleet_toggle_btn.text = "MY FLEET OVERVIEW (0 ships) [+]"
+	_fleet_toggle_btn.toggle_mode = true
+	_fleet_toggle_btn.button_pressed = false
+	_fleet_toggle_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_fleet_toggle_btn.pressed.connect(func() -> void:
+		if _fleet_overview_box != null:
+			var open := not _fleet_overview_box.visible
+			_fleet_overview_box.visible = open
+			_fleet_toggle_btn.button_pressed = open
+			_sync_fleet_toggle_label(_fleet_cards_grid.get_child_count() if _fleet_cards_grid != null else 0, open)
+	)
+	_market_group.add_child(_fleet_toggle_btn)
+
+	_fleet_overview_box = VBoxContainer.new()
+	_fleet_overview_box.name = "PuFleetOverviewBox"
+	_fleet_overview_box.visible = false
+	_fleet_overview_box.add_theme_constant_override("separation", 6)
+	_market_group.add_child(_fleet_overview_box)
+
+	_fleet_readout_lbl = Label.new()
+	_fleet_readout_lbl.name = "PuFleetReadoutLabel"
+	_fleet_readout_lbl.text = "Sign in to view controllable ships, fuel reserves, active jobs & charters."
+	_fleet_readout_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fleet_readout_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_fleet_readout_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	_fleet_overview_box.add_child(_fleet_readout_lbl)
+
+	_fleet_cards_grid = VBoxContainer.new()
+	_fleet_cards_grid.name = "PuFleetCardsGrid"
+	_fleet_cards_grid.add_theme_constant_override("separation", 6)
+	_fleet_overview_box.add_child(_fleet_cards_grid)
+
 	_story_arc_lbl = Label.new()
 	_story_arc_lbl.name = "PuStoryArcLabel"
 	_story_arc_lbl.text = "FACTION STORY ARCS · 3 Career Arcs Available"
@@ -3189,6 +3228,7 @@ func _sync_ship_selector() -> void:
 				fuel_k,
 			])
 		_fleet_summary_lbl.text = "MY FLEET (%d): %s" % [fleet_parts.size(), " | ".join(fleet_parts)] if not fleet_parts.is_empty() else "MY FLEET: 1 active ship"
+	_sync_fleet_overview_cards(rows, cur_sid)
 	if rows.is_empty() and not cur_sid.is_empty() and bool(_state.get("ship_visible", false)):
 		rows.push_back({
 			"ship_id": cur_sid,
@@ -3225,6 +3265,200 @@ func _sync_ship_selector() -> void:
 	var sel_i := _ship_ids.find(cur_sid)
 	if sel_i >= 0 and _ship_select.selected != sel_i:
 		_ship_select.select(sel_i)
+
+
+func _sync_fleet_toggle_label(ship_count: int, is_open: bool) -> void:
+	if _fleet_toggle_btn == null:
+		return
+	if ship_count > 0:
+		_fleet_toggle_btn.text = "MY FLEET OVERVIEW (%d ship%s) [%s]" % [ship_count, "" if ship_count == 1 else "s", "-" if is_open else "+"]
+	else:
+		_fleet_toggle_btn.text = "MY FLEET OVERVIEW [%s]" % ("-" if is_open else "+")
+
+
+func _sync_fleet_overview_cards(rows: Array, cur_sid: String) -> void:
+	if _fleet_cards_grid == null:
+		return
+	var player_rows: Array[Dictionary] = []
+	for item in rows:
+		if item is Dictionary:
+			var rfd: Dictionary = item
+			if bool(rfd.get("is_npc", false)):
+				continue
+			player_rows.push_back(rfd)
+	var is_open := _fleet_overview_box != null and _fleet_overview_box.visible
+	_sync_fleet_toggle_label(player_rows.size(), is_open)
+	if _fleet_readout_lbl != null:
+		if player_rows.is_empty():
+			_fleet_readout_lbl.text = "Sign in to view controllable ships, fuel reserves, active jobs & charters."
+		else:
+			var active_ch := 0
+			var alert_cnt := 0
+			for pr in player_rows:
+				if str(pr.get("active_charter_status", "") if pr.get("active_charter_status") != null else "") == "ACTIVE":
+					active_ch += 1
+				var att := str(pr.get("attention_level", "OK") if pr.get("attention_level") != null else "OK").to_upper()
+				if att != "OK" and not att.is_empty():
+					alert_cnt += 1
+			var alert_suffix := (" · %d need attention" % alert_cnt) if alert_cnt > 0 else ""
+			_fleet_readout_lbl.text = "%d controllable ship%s · %d charter active%s" % [
+				player_rows.size(),
+				"" if player_rows.size() == 1 else "s",
+				active_ch,
+				alert_suffix,
+			]
+	var sig_p := PackedStringArray([cur_sid, "%.2f" % ui_font_scale])
+	for pr in player_rows:
+		sig_p.push_back("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+			str(pr.get("ship_id", "")),
+			str(pr.get("hull_id", "") if pr.get("hull_id") != null else ""),
+			str(pr.get("docked_station_id", "") if pr.get("docked_station_id") != null else ""),
+			str(pr.get("active_plan_status", "") if pr.get("active_plan_status") != null else ""),
+			str(pr.get("active_charter_status", "") if pr.get("active_charter_status") != null else ""),
+			str(pr.get("active_contract_id", "") if pr.get("active_contract_id") != null else ""),
+			str(roundi(float(pr.get("main_fuel_kg", 0.0)))),
+			str(roundi(float(pr.get("cargo_mass_kg", 0.0)))),
+			str(roundi(float(pr.get("hull_integrity", 1.0)) * 100.0)),
+			str(pr.get("attention_level", "OK") if pr.get("attention_level") != null else "OK"),
+		])
+	var new_csig := ";".join(sig_p)
+	if new_csig == _fleet_cards_sig and _fleet_cards_grid.get_child_count() == player_rows.size():
+		return
+	_fleet_cards_sig = new_csig
+	for child in _fleet_cards_grid.get_children():
+		child.queue_free()
+	var hdr_sz := int(round(13.0 * ui_font_scale))
+	var sm_sz := int(round(11.0 * ui_font_scale))
+	var btn_sz := int(round(12.0 * ui_font_scale))
+	for pr in player_rows:
+		var sid := str(pr.get("ship_id", ""))
+		var is_cur := sid == cur_sid
+		var disp := str(pr.get("display_name", _humanize_token(sid)))
+		var hull_s := _humanize_token(str(pr.get("hull_id", "") if pr.get("hull_id") != null else "ship"))
+		var attn := str(pr.get("attention_level", "OK") if pr.get("attention_level") != null else "OK").to_upper()
+		if attn.is_empty():
+			attn = "OK"
+		var card := PanelContainer.new()
+		card.name = "PuFleetCard_%s" % sid
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color(0.03, 0.08, 0.14, 0.94) if is_cur else Color(0.02, 0.05, 0.10, 0.92)
+		if is_cur:
+			csb.border_color = Color(0.38, 0.96, 0.66, 0.85)
+		elif attn == "ALERT":
+			csb.border_color = Color(1.0, 0.45, 0.38, 0.88)
+		elif attn == "WARN":
+			csb.border_color = Color(1.0, 0.72, 0.30, 0.85)
+		else:
+			csb.border_color = Color(0.32, 0.72, 0.88, 0.45)
+		csb.set_border_width_all(1)
+		csb.border_width_left = 4
+		csb.set_content_margin_all(7)
+		card.add_theme_stylebox_override("panel", csb)
+		_fleet_cards_grid.add_child(card)
+
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 3)
+		card.add_child(cv)
+
+		var top_r := HFlowContainer.new()
+		top_r.add_theme_constant_override("h_separation", 8)
+		top_r.add_theme_constant_override("v_separation", 2)
+		cv.add_child(top_r)
+
+		var title_l := Label.new()
+		title_l.text = "%s · %s" % [disp, hull_s if not hull_s.is_empty() else "Ship"]
+		title_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_l.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		title_l.add_theme_font_size_override("font_size", hdr_sz)
+		title_l.add_theme_color_override("font_color", Color("eef4ff"))
+		top_r.add_child(title_l)
+
+		var badge_l := Label.new()
+		badge_l.text = "[ACTIVE BRIDGE]" if is_cur else ("[%s]" % attn)
+		badge_l.add_theme_font_override("font", ExpanseTheme.mono_bold())
+		badge_l.add_theme_font_size_override("font_size", sm_sz)
+		var b_col := Color("62f5a8") if is_cur else (Color("ff8066") if attn == "ALERT" else (Color("ffb84d") if attn == "WARN" else Color("8de4dd")))
+		badge_l.add_theme_color_override("font_color", b_col)
+		top_r.add_child(badge_l)
+
+		var dock_id := str(pr.get("docked_station_id", "") if pr.get("docked_station_id") != null else "")
+		var dock_nm := str(pr.get("docked_station_name", "") if pr.get("docked_station_name") != null else "")
+		var plan_st := str(pr.get("active_plan_status", "IDLE") if pr.get("active_plan_status") != null else "IDLE").to_upper()
+		var plan_dst := str(pr.get("active_plan_dest_name", "") if pr.get("active_plan_dest_name") != null else "")
+		var pbody := str(pr.get("primary_body_id", "ceres") if pr.get("primary_body_id") != null else "ceres")
+		var loc_txt := ""
+		if not dock_id.is_empty():
+			loc_txt = "Docked @ %s" % (dock_nm if not dock_nm.is_empty() else _pretty_station(dock_id))
+		elif not plan_dst.is_empty() and plan_st != "IDLE":
+			loc_txt = "En route -> %s" % plan_dst
+		else:
+			loc_txt = "Orbiting %s" % _humanize_token(pbody)
+		var loc_l := Label.new()
+		loc_l.text = loc_txt
+		loc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		loc_l.add_theme_font_size_override("font_size", sm_sz)
+		loc_l.add_theme_color_override("font_color", Color("8de4dd"))
+		cv.add_child(loc_l)
+
+		var fuel_kg := float(pr.get("main_fuel_kg", 0.0))
+		var fuel_cap := maxf(1.0, float(pr.get("main_fuel_cap_kg", 600.0)))
+		var fuel_pct := clampi(int(round((fuel_kg / fuel_cap) * 100.0)), 0, 100)
+		var cargo_kg := float(pr.get("cargo_mass_kg", 0.0))
+		var cargo_cap := float(pr.get("cargo_cap_kg", 2000.0))
+		var hull_pct := clampi(int(round(float(pr.get("hull_integrity", 1.0)) * 100.0)), 0, 100)
+		var vit_l := Label.new()
+		vit_l.text = "Fuel %.0f/%.0f kg (%d%%) · Cargo %.0f/%.0f kg · Hull %d%%" % [fuel_kg, fuel_cap, fuel_pct, cargo_kg, cargo_cap, hull_pct]
+		vit_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vit_l.add_theme_font_override("font", ExpanseTheme.mono_font())
+		vit_l.add_theme_font_size_override("font_size", sm_sz)
+		vit_l.add_theme_color_override("font_color", Color("b8d7ee"))
+		cv.add_child(vit_l)
+
+		var ctr_title := str(pr.get("active_contract_title", "") if pr.get("active_contract_title") != null else "")
+		var ch_st := str(pr.get("active_charter_status", "") if pr.get("active_charter_status") != null else "").to_upper()
+		var ch_md := str(pr.get("active_charter_mode", "") if pr.get("active_charter_mode") != null else "")
+		var job_txt := "Idle — no active job"
+		if not ctr_title.is_empty():
+			job_txt = "Job: %s" % ctr_title
+		elif ch_st == "ACTIVE":
+			job_txt = "Charter: %s" % _humanize_token(ch_md if not ch_md.is_empty() else "ACTIVE")
+		var job_l := Label.new()
+		job_l.text = job_txt
+		job_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		job_l.add_theme_font_size_override("font_size", sm_sz)
+		job_l.add_theme_color_override("font_color", Color("9ab6d1"))
+		cv.add_child(job_l)
+
+		var act_r := HFlowContainer.new()
+		act_r.add_theme_constant_override("h_separation", 6)
+		act_r.add_theme_constant_override("v_separation", 4)
+		cv.add_child(act_r)
+
+		var sw_btn := Button.new()
+		sw_btn.name = "TakeBridgeBtn_%s" % sid
+		sw_btn.text = "ON BRIDGE" if is_cur else "TAKE BRIDGE"
+		sw_btn.disabled = is_cur
+		sw_btn.add_theme_font_size_override("font_size", btn_sz)
+		sw_btn.add_theme_color_override("font_color", Color("8de4dd") if is_cur else Color("62f5a8"))
+		sw_btn.pressed.connect(func() -> void: ship_switch_requested.emit(sid))
+		act_r.add_child(sw_btn)
+
+		var ch_btn := Button.new()
+		ch_btn.name = "CharterShipBtn_%s" % sid
+		ch_btn.text = "CHARTER"
+		ch_btn.tooltip_text = "Switch bridge to %s and prepare Fleet Charter assignment below" % disp
+		ch_btn.add_theme_font_size_override("font_size", btn_sz)
+		ch_btn.add_theme_color_override("font_color", Color("ffb84d"))
+		ch_btn.pressed.connect(func() -> void:
+			if sid != str(_state.get("ship_id", "")):
+				ship_switch_requested.emit(sid)
+			if _workspace_view_mode == "PLANNER":
+				set_workspace_view_mode("SPLIT")
+			if _charter_mode_opt != null:
+				_charter_mode_opt.grab_focus()
+			set_feedback("Charter controls focused for %s — pick mode & click START CHARTER." % disp, false)
+		)
+		act_r.add_child(ch_btn)
 
 
 func selected_station_pose_m() -> Vector2:
@@ -4158,7 +4392,7 @@ func apply_scale(font_scale: float) -> void:
 	for rl in _contract_card_rows:
 		if rl != null:
 			rl.add_theme_font_size_override("font_size", sm_sz)
-	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl]:
+	for lbl in [_phase_lbl, _events_lbl, _clock_lbl, _contract_pay_detail_lbl, _contract_return_lbl, _market_detail_lbl, _moon_info_lbl, _burn_eta_lbl, _cargo_progress_lbl, _refinery_progress_lbl, _fleet_readout_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", sm_sz)
 	for opt in [_dest_select, _berth_select, _arrival_mode_opt, _contract_opt, _standing_opt, _bounty_opt, _comm_opt, _drive_refit_opt, _loadout_refit_opt, _buy_hull_opt, _ship_select]:
@@ -4168,13 +4402,14 @@ func apply_scale(font_scale: float) -> void:
 		_hail_input.add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
 		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _menu_btn,
+		_ui_simple_btn, _ui_advanced_btn, _sound_toggle_btn,
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,
 		_resume_btn, _take_helm_btn, _abort_btn, _fly_bridge_btn, _skip_flip_btn, _skip_approach_btn,
 		_refuel_btn, _refuel_full_btn, _rcs_btn, _repair_btn, _rearm_btn, _commission_btn, _refit_drive_btn, _refit_loadout_btn, _buy_ship_btn,
 		_accept_ctr_btn, _load_ctr_btn, _deliver_ctr_btn, _plot_ctr_route_btn, _cancel_ctr_btn,
 		_select_return_btn, _enroll_standing_btn, _accept_bounty_btn, _cancel_bounty_btn,
-		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn,
+		_buy_spot_btn, _sell_spot_btn, _stop_xfer_btn, _fleet_toggle_btn,
 		_offline_auto_btn, _reserve_btn, _helm_seat_btn,
 		_map_view_btn, _moon_filter_btn, _map_zoom_out_btn, _map_zoom_in_btn, _map_recenter_btn, _hail_btn,
 	]
@@ -4187,6 +4422,9 @@ func apply_scale(font_scale: float) -> void:
 	for b in all_btns:
 		if b != null:
 			b.add_theme_font_size_override("font_size", btn_sz)
+	_fleet_cards_sig = ""
+	if not _state.is_empty():
+		_sync_ship_selector()
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
