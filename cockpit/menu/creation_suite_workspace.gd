@@ -136,6 +136,8 @@ func _build_ui() -> void:
 	top_row.add_child(_tok_edit)
 
 	top_row.add_child(UI.mk_btn("CONNECT / REFRESH", func() -> void: connect_and_refresh(true), "62f5a8"))
+	top_row.add_child(UI.mk_btn("NEW CUSTOM SHIP", func() -> void: quick_start_ship_wizard(), "7ce8ff"))
+	top_row.add_child(UI.mk_btn("NEW CUSTOM MISSION", func() -> void: quick_start_mission_wizard(), "ffd166"))
 	top_row.add_child(UI.mk_btn("UNDO", func() -> void: perform_undo()))
 	top_row.add_child(UI.mk_btn("REDO", func() -> void: perform_redo()))
 	top_row.add_child(UI.mk_btn("OPEN WEB /CREATOR", func() -> void: open_web_requested.emit(active_suite), "ffb275"))
@@ -276,6 +278,20 @@ func connect_and_refresh(auto_boot_local: bool = false) -> Dictionary:
 	var is_pu: bool = bool(api.get("is_pu_server")) or not tok.is_empty() or url.ends_with(":8770")
 	api.configure(url, tok, str(api.get("admin_token")) if tok.is_empty() else "", is_pu)
 	return await api.fetch_catalogue(auto_boot_local)
+
+
+func quick_start_ship_wizard() -> void:
+	switch_suite("cs01")
+	if shipyard_tab != null and shipyard_tab.has_method("load_selected_template"):
+		shipyard_tab.call("load_selected_template", true)
+		_show_toast("Quick-Start Ship Wizard loaded custom hull template — adjust stats & Save.", false)
+
+
+func quick_start_mission_wizard() -> void:
+	switch_suite("cs02")
+	if mission_tab != null and mission_tab.has_method("load_preset"):
+		mission_tab.call("load_preset", "freight_contract")
+		_show_toast("Quick-Start Mission Wizard loaded Freight Contract preset — adjust & Save.", false)
 
 
 func switch_suite(suite_id: String) -> void:
