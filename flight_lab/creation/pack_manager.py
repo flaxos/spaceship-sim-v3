@@ -939,3 +939,26 @@ def build_pack_sync_manifest(content_dir: str | Path | None = None) -> dict[str,
         "active_pack_count": len(active_packs),
         "active_packs": active_packs,
     }
+
+
+def explain_pack_error(raw_error: Any) -> str:
+    """Translate strict `.ssv3pack` quarantine/validation codes into plain-English creator messages."""
+    msg = str(raw_error or "").strip()
+    low = msg.lower()
+    if "pack_empty" in low:
+        return "Nothing selected — tick at least one custom ship, mission, or item before building a pack."
+    if "invalid_pack_semver" in low or "invalid_semver" in low:
+        return "Version must use three numbers separated by dots (for example, 1.0.0)."
+    if "corrupt_zip_header" in low:
+        return "Not a valid .ssv3pack ZIP archive — make sure the file isn't corrupted or renamed."
+    if "zip_bomb" in low or "too_large" in low or "exceeds_byte_budget" in low:
+        return "Archive rejected by safety size limits (exceeds safe uncompressed size or compression ratio)."
+    if "symlink_entry_forbidden" in low:
+        return "Archive rejected by security gate: symbolic links inside packs are not allowed."
+    if "executable_or_forbidden_file" in low:
+        return "Archive rejected by security gate: unexpected or executable files are blocked inside .ssv3pack bundles."
+    if "sha256_mismatch" in low or "size_mismatch" in low:
+        return "Archive integrity check failed — a file inside the pack does not match the manifest checksum."
+    if "missing_pack_manifest_json" in low:
+        return "Invalid pack — missing required pack_manifest.json at the archive root."
+    return msg or "Pack operation rejected by validator."

@@ -1836,6 +1836,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | --- | --- | --- |
 | Fast Unit, Static Syntax & Godot Check | `python3 -m unittest tests.test_cs11_starter_content_pack && node --check web_cockpit/js/pages/creator_proving.js && python3 -m py_compile flight_lab/creation/starter_pack.py flight_lab/creation/studio_server.py flight_lab/creation/registry.py flight_lab/creation/mission_editor.py && timeout 20 godot --headless --path cockpit --check-only --script menu/creator/proving_packs_tab.gd && python3 -c "import json; json.load(open('docs/openapi_v2.json'))"` | **PASS** (`2/2` unit checks in `0.220 s`; heavy regression queued for end of Track A + B + C per Flax). |
 
+### CS-12 · Creation Studio -> Universe Bridge & Pack Validation Hygiene (`antigravity/cs-12-creator-universe-bridge`, `ADR-138`)
+
+| Verification layer | Command / Scenario (`antigravity/cs-12-creator-universe-bridge`) | Observed Result |
+| --- | --- | --- |
+| Fast Unit & Static Syntax Checks | `python3 -m unittest tests.test_cs12_creator_universe_bridge && node --check web_cockpit/js/pages/creator_shipyard.js && node --check web_cockpit/js/pages/creator_proving.js && python3 -m py_compile flight_lab/creation/pack_manager.py flight_lab/creation/studio_server.py` | **PASS** (`2/2` unit checks in `0.007 s`; Track B complete; heavy regression queued for end of Track C per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

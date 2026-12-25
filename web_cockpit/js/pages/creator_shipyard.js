@@ -67,6 +67,7 @@ function resolveInitialToken() {
 }
 
 let bearerToken = resolveInitialToken();
+let lastSpawnedPuShip = "";
 let catalogue = {
   hulls: {},
   engines: {},
@@ -83,6 +84,27 @@ let lastResolvedHull = null;
 let validateTimer = null;
 
 const $ = (id) => document.getElementById(id);
+
+function buildUniverseHref(shipId = "") {
+  const frag = new URLSearchParams();
+  const tok = bearerToken || hashParams.get("token") || queryParams.get("token") || "";
+  const adm = hashParams.get("admin_token") || queryParams.get("admin_token") || "";
+  if (adm) frag.set("admin_token", adm);
+  else if (tok) frag.set("token", tok);
+  const sid = String(shipId || lastSpawnedPuShip || "").trim().toLowerCase();
+  if (sid) frag.set("ship", sid);
+  const qs = frag.toString();
+  return qs ? `/universe#${qs}` : "/universe";
+}
+
+function syncUniverseBridgeLinks(shipId = "") {
+  if (shipId) lastSpawnedPuShip = String(shipId).trim().toLowerCase();
+  const href = buildUniverseHref(shipId);
+  for (const id of ["creatorPlayUniverseBtn", "creatorPuNavLink", "spawnPuPlayLink"]) {
+    const el = $(id);
+    if (el) el.setAttribute("href", href);
+  }
+}
 
 function setToast(msg, isError = false) {
   const el = $("actionStatusToast");
@@ -801,6 +823,7 @@ function wireEvents() {
   }
   $("creatorTokenBtn").addEventListener("click", async () => {
     bearerToken = $("creatorTokenInput").value.trim();
+    syncUniverseBridgeLinks();
     try {
       if (bearerToken) window.localStorage.setItem(STORAGE_CREATOR_TOKEN, bearerToken);
       else window.localStorage.removeItem(STORAGE_CREATOR_TOKEN);
@@ -985,7 +1008,8 @@ function wireEvents() {
       setToast(`PU spawn failed: ${res.data?.error || res.data?.reason || res.status}`, true);
       return;
     }
-    setToast(`Spawned '${res.data.ship_id}' (${res.data.hull_id} · ${res.data.drive_profile}) docked at ${res.data.station_id} (${res.data.berth_id})!`);
+    setToast(`Spawned '${res.data.ship_id}' (${res.data.hull_id} · ${res.data.drive_profile}) docked at ${res.data.station_id} (${res.data.berth_id}) — click OPEN SHIP IN UNIVERSE → to fly!`);
+    syncUniverseBridgeLinks(res.data.ship_id);
   });
 
   if ($("csWizShipCreateBtn")) {
@@ -1032,6 +1056,8 @@ window.__ssv3CreatorBridge = {
   apiCall,
   getCatalogue: () => catalogue,
   reloadCatalogue: loadCatalogue,
+  buildUniverseHref,
+  syncUniverseBridgeLinks,
   openJsonModal: (obj) => {
     $("jsonModalText").value = JSON.stringify(obj, null, 2);
     $("jsonModal").showModal();
@@ -1040,6 +1066,7 @@ window.__ssv3CreatorBridge = {
 
 (async function init() {
   wireEvents();
+  syncUniverseBridgeLinks();
   const ok = await loadCatalogue();
   if (ok) {
     syncRailgunConservation();
