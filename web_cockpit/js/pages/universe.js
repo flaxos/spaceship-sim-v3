@@ -95,6 +95,13 @@ function applyPuUiMode(mode) {
   if (m === "simple" && grid && grid.dataset.puDeckFilter === "admin") {
     applyPuDeckFilter("all");
   }
+  try {
+    const fp = document.getElementById("puFramePill");
+    if (fp && typeof frameLabel === "function") {
+      const rawFrame = latestState?.orbital_state?.frame_id || latestState?.frame?.id || "BCI:ceres";
+      fp.textContent = frameLabel(rawFrame, m === "advanced");
+    }
+  } catch (_e) {}
   try { if (typeof drawCeresMap === "function") drawCeresMap(); } catch (_e) {}
   return m;
 }
@@ -954,14 +961,14 @@ function stationLabel(stationId) {
   return prettyToken(sid);
 }
 
-function frameLabel(frameId) {
+function frameLabel(frameId, includeTech = false) {
   const f = String(frameId || "").trim();
   if (!f) return "Local Orbit";
-  if (f.toUpperCase() === "SOL_ICRF") return "Sol Inertial";
+  if (f.toUpperCase() === "SOL_ICRF") return includeTech ? "Sol Inertial (SOL_ICRF)" : "Deep Sol Transit";
   if (f.startsWith("BCI:")) {
     const bid = f.slice(4);
     const bname = catalogueBodies[bid]?.name || prettyToken(bid);
-    return `${bname} Orbit (BCI:${bid})`;
+    return includeTech ? `${bname} Orbit (BCI:${bid})` : `${bname} Local Orbit`;
   }
   return prettyToken(f);
 }
@@ -2910,7 +2917,8 @@ function renderGrants(data) {
 function renderState() {
   if (!latestState) return;
   updateClockUi(latestState.clock);
-  $("puFramePill").textContent = frameLabel(latestState.orbital_state?.frame_id || latestState.frame?.id || "BCI:ceres");
+  const isAdvUi = document.documentElement.dataset.puUiMode === "advanced";
+  $("puFramePill").textContent = frameLabel(latestState.orbital_state?.frame_id || latestState.frame?.id || "BCI:ceres", isAdvUi);
   $("puShipPill").textContent = prettyToken(latestState.ship_id || activeShipId || "hesper_01").toUpperCase();
 
   const orb = latestState.orbital_state || {};
@@ -4198,7 +4206,7 @@ function renderCandidates() {
       flipNote = ` · ${Number(sel.accel_g || 0.3).toFixed(2)}G · Flip T+${fmtTime(flDt)}`;
     }
     metaEl.hidden = false;
-    metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${flipNote}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
+    metaEl.textContent = `Frame: ${frameLabel(sel?.trajectory_frame || "", document.documentElement.dataset.puUiMode === "advanced")} · Drive: ${prettyToken(sel?.drive_profile_id || "?")}${flipNote}${alts.length ? ` · Alternates: ${alts.join(", ")}` : ""}`;
   }
   $("puApproveBtn").disabled = !selectedCandidate;
 }
@@ -4259,7 +4267,7 @@ function renderBridgeControls() {
       const nearestTti = incomingSalvos
         .map((s) => (s.tti_s != null ? Number(s.tti_s) : 999))
         .sort((a, b) => a - b)[0];
-      solEl.textContent = `INCOMING TORPEDO (${incomingSalvos.length} · TTI ${nearestTti < 900 ? `${nearestTti.toFixed(1)}s` : "?"}) — Set PDC: INTERCEPT & deploy CHAFF [G]!`;
+      solEl.textContent = `INCOMING TORPEDO (${incomingSalvos.length} · Impact in ${nearestTti < 900 ? `${nearestTti.toFixed(1)}s` : "?"}) — Set PDC: INTERCEPT & deploy CHAFF [G]!`;
       solEl.style.color = "#ff8066";
       solEl.style.borderColor = "rgba(255,128,102,0.55)";
     } else if (fs && typeof fs === "object") {
@@ -6379,7 +6387,7 @@ function renderVisualShipyardAndRange(dd) {
   const selProf = dps.find((d) => d.profile_id === selProfId) || null;
   const curDv = Number(selProf?.current_dv_km_s ?? rc.current_dv_km_s ?? 0);
   const fullDv = Number(selProf?.full_tank_dv_km_s ?? rc.full_tank_dv_km_s ?? 0);
-  rdEl.textContent = `Current tank: ${Number(rc.main_fuel_kg || 0).toFixed(0)}/${Number(rc.main_fuel_cap_kg || 0).toFixed(0)} kg -> ${curDv.toFixed(1)} km/s dv (${fullDv.toFixed(1)} km/s at full tank)`;
+  rdEl.textContent = `Fuel tank: ${Number(rc.main_fuel_kg || 0).toFixed(0)}/${Number(rc.main_fuel_cap_kg || 0).toFixed(0)} kg · Reach: ${curDv.toFixed(1)} km/s (${fullDv.toFixed(1)} km/s full tank)`;
   const docked = Boolean(dd.docked_station_id);
   if (refitBtn) {
     refitBtn.disabled = !docked || !selProf || Boolean(selProf.equipped);

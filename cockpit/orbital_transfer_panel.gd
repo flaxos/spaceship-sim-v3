@@ -387,6 +387,21 @@ func _pretty_station(station_id: String) -> String:
 	return _humanize_token(sid)
 
 
+func _pretty_frame_plain(frame_id: String) -> String:
+	var f := frame_id.strip_edges()
+	if f.is_empty():
+		return "Local Orbit"
+	if f.to_upper() == "SOL_ICRF":
+		return "Deep Sol Transit"
+	if f.begins_with("BCI:"):
+		var bid := f.substr(4)
+		var cat: Dictionary = _state.get("catalogue", {}) if _state.get("catalogue") is Dictionary else {}
+		var bodies: Dictionary = cat.get("bodies", {}) if cat.get("bodies") is Dictionary else {}
+		var bname := str((bodies.get(bid, {}) as Dictionary).get("name", _humanize_token(bid))) if bodies.get(bid) is Dictionary else _humanize_token(bid)
+		return "%s Local Orbit" % bname
+	return _humanize_token(f)
+
+
 func _pretty_frame(frame_id: String) -> String:
 	var f := frame_id.strip_edges()
 	if f.is_empty():
@@ -4503,7 +4518,7 @@ func _render_pilot_summary(sel_ctr: Dictionary) -> void:
 		elif not ap_dict.is_empty():
 			sit_txt = "Autonomous transfer %s" % _humanize_token(str(ap_dict.get("status", "EXECUTING")))
 		else:
-			sit_txt = "In orbit (%s)" % _pretty_frame(str(_state.get("frame_id", "BCI:ceres")))
+			sit_txt = "In orbit (%s)" % _pretty_frame_plain(str(_state.get("frame_id", "BCI:ceres")))
 	if _pilot_sit_lbl != null:
 		_pilot_sit_lbl.text = sit_txt
 
@@ -5148,7 +5163,7 @@ func _refresh_visual_shipyard_and_range(dd: Dictionary) -> void:
 
 	var cur_dv := float(sel_prof.get("current_dv_km_s", rc.get("current_dv_km_s", 0.0)))
 	var full_dv := float(sel_prof.get("full_tank_dv_km_s", rc.get("full_tank_dv_km_s", 0.0)))
-	_range_readout_lbl.text = "Current tank: %.0f/%.0f kg -> %.1f km/s dv (%.1f km/s at full tank)" % [
+	_range_readout_lbl.text = "Fuel %.0f/%.0f kg · Reach: %.1f km/s (%.1f km/s full tank)" % [
 		float(rc.get("main_fuel_kg", 0.0)),
 		float(rc.get("main_fuel_cap_kg", 0.0)),
 		cur_dv,
@@ -5542,7 +5557,7 @@ func _refresh_fire_solution_banner() -> void:
 	var fs_v: Variant = cbt.get("fire_solution", _state.get("fire_solution", null))
 	if inc_cnt > 0:
 		var tti_s_txt := ("%.1fs" % near_tti) if near_tti < 900.0 else "?"
-		_fire_sol_banner_lbl.text = "INCOMING TORPEDO (%d · TTI %s) — Set PDC: INTERCEPT & deploy CHAFF!" % [inc_cnt, tti_s_txt]
+		_fire_sol_banner_lbl.text = "INCOMING TORPEDO (%d · Impact in %s) — Set PDC: INTERCEPT & deploy CHAFF!" % [inc_cnt, tti_s_txt]
 		_fire_sol_banner_lbl.add_theme_color_override("font_color", Color("ff8066"))
 		_fire_sol_banner_lbl.visible = true
 	elif fs_v is Dictionary and not (fs_v as Dictionary).is_empty():

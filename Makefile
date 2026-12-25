@@ -68,7 +68,7 @@ universe-wipe:
 universe-spawn:
 	$(PYTHON) -m flight_lab.universe_cli spawn-ship $(ARGS)
 
-.PHONY: creator creator-serve creator-stop creator-list uat-inbox
+.PHONY: creator creator-serve creator-stop creator-list uat-inbox copy-lint
 creator:
 	$(PYTHON) -m flight_lab.creation_cli quickstart $(ARGS)
 
@@ -83,3 +83,6 @@ creator-list:
 
 uat-inbox:
 	$(PYTHON) -m flight_lab.uat_feedback list $(ARGS)
+
+copy-lint:
+	$(PYTHON) -m tools.lint_lore_copy $(ARGS)
