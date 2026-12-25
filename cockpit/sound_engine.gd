@@ -18,6 +18,8 @@ var rwr_active := false
 var rwr_interval_ms := 900
 var instructor_audio_mode := "VOICE+TEXT"  # VOICE+TEXT | TEXT ONLY | MINIMAL BEEP
 var last_instructor_cue := ""
+var pu_audio_enabled := true
+var last_pu_cue := ""
 var active_audio_kitbash_hull := ""
 var applied_audio_binding_count := 0
 
@@ -84,6 +86,12 @@ func _ready() -> void:
 		"hit_confirm": _synth_radio_cue([540.0, 820.0], 0.036, false),
 		"precision_hit": _synth_radio_cue([760.0, 1180.0, 1520.0], 0.042, false),
 		"ship_detonation": _synth_detonation_cue(),
+		"pu_dock": _synth_radio_cue([196.0, 330.0], 0.095, false),
+		"pu_undock": _synth_radio_cue([330.0, 220.0], 0.085, false),
+		"pu_burn": _synth_radio_cue([523.25, 659.25], 0.090, false),
+		"pu_cargo": _synth_radio_cue([440.0, 554.37], 0.075, false),
+		"pu_hail": _synth_radio_cue([660.0, 880.0], 0.095, true),
+		"pu_alert": _synth_radio_cue([280.0, 240.0], 0.120, false),
 	}
 
 
@@ -314,6 +322,31 @@ func set_instructor_audio_mode(mode: String) -> void:
 	var m := mode.to_upper()
 	if m in ["VOICE+TEXT", "TEXT ONLY", "MINIMAL BEEP"]:
 		instructor_audio_mode = m
+
+
+func set_pu_audio_enabled(enabled: bool) -> void:
+	pu_audio_enabled = enabled
+
+
+func is_pu_audio_enabled() -> bool:
+	return pu_audio_enabled
+
+
+func play_pu_cue(cue_kind: String) -> String:
+	var k := cue_kind.strip_edges().to_lower()
+	if not pu_audio_enabled or k.is_empty():
+		return ""
+	var stream_key := k if k.begins_with("pu_") else ("pu_" + k)
+	if not _radio_streams.has(stream_key):
+		return ""
+	last_pu_cue = stream_key
+	if DisplayServer.get_name() == "headless" or _radio_player == null:
+		return stream_key
+	var st: AudioStreamWAV = _radio_streams.get(stream_key)
+	if st != null:
+		_radio_player.stream = st
+		_radio_player.play()
+	return stream_key
 
 
 func play_instructor_cue(cue_kind: String) -> void:

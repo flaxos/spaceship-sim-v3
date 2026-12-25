@@ -44,6 +44,8 @@ signal rendezvous_requested(target_id: String, advance: bool)
 signal ambient_events_action_requested(payload: Dictionary)
 signal crisis_trigger_requested(kind: String)
 signal workspace_view_changed(mode: String)
+signal pu_audio_toggled(enabled: bool)
+signal pu_audio_cue_requested(cue_kind: String)
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -258,6 +260,27 @@ var _mission_action: String = "browse_jobs"
 var _mission_contract_id: String = ""
 var _spot_toggle_btn: Button
 var _spot_trade_box: VBoxContainer
+# PU-47 Godot Parity: Burn Timeline, Cargo/Refinery Progress Bars & Audio Bridge Cues
+var _sound_toggle_btn: Button
+var _pu_audio_enabled: bool = true
+var _audio_seeded: bool = false
+var _audio_ship_id: String = ""
+var _audio_last_dock: String = ""
+var _audio_last_plan: String = ""
+var _audio_last_xfer_cnt: int = 0
+var _audio_last_hail: String = ""
+var _audio_last_attn: String = "OK"
+var _burn_timeline_card: PanelContainer
+var _burn_seg_accel: Label
+var _burn_seg_flip: Label
+var _burn_seg_brake: Label
+var _burn_eta_lbl: Label
+var _cargo_progress_wrap: VBoxContainer
+var _cargo_progress_lbl: Label
+var _cargo_progress_bar: ProgressBar
+var _refinery_progress_wrap: VBoxContainer
+var _refinery_progress_lbl: Label
+var _refinery_progress_bar: ProgressBar
 var _fleet_summary_lbl: Label
 var _story_arc_lbl: Label
 
@@ -1212,6 +1235,21 @@ func _ready() -> void:
 	_ui_advanced_btn.pressed.connect(func() -> void: set_ui_mode("advanced"))
 	top_actions.add_child(_ui_advanced_btn)
 
+	_sound_toggle_btn = Button.new()
+	_sound_toggle_btn.name = "PuSoundToggleBtn"
+	_sound_toggle_btn.text = "SOUND: ON"
+	_sound_toggle_btn.toggle_mode = true
+	_sound_toggle_btn.button_pressed = true
+	_sound_toggle_btn.focus_mode = Control.FOCUS_ALL
+	_sound_toggle_btn.tooltip_text = "Toggle subtle Persistent Universe bridge transition audio cues"
+	_sound_toggle_btn.add_theme_color_override("font_color", Color("8de4dd"))
+	_sound_toggle_btn.pressed.connect(func() -> void:
+		set_pu_audio_enabled(not _pu_audio_enabled)
+		if _pu_audio_enabled:
+			pu_audio_cue_requested.emit("cargo")
+	)
+	top_actions.add_child(_sound_toggle_btn)
+
 	# 1.5 LS-01 Pilot Situation, Next Action, Burn/Berth/Deadline Cues & Full-Panel Mode Switcher
 	_pilot_summary_bar = PanelContainer.new()
 	_pilot_summary_sb = StyleBoxFlat.new()
@@ -1493,6 +1531,52 @@ func _ready() -> void:
 	_phase_bar.show_percentage = false
 	_phase_bar.custom_minimum_size = Vector2(100, 12)
 	phase_row.add_child(_phase_bar)
+
+	_burn_timeline_card = PanelContainer.new()
+	_burn_timeline_card.name = "PuBurnTimelineCard"
+	_burn_timeline_card.visible = false
+	var bt_sb := StyleBoxFlat.new()
+	bt_sb.bg_color = Color(0.025, 0.06, 0.11, 0.94)
+	bt_sb.border_color = Color(0.32, 0.72, 0.88, 0.55)
+	bt_sb.set_border_width_all(1)
+	bt_sb.set_content_margin_all(6)
+	_burn_timeline_card.add_theme_stylebox_override("panel", bt_sb)
+	left_v.add_child(_burn_timeline_card)
+
+	var bt_v := VBoxContainer.new()
+	bt_v.add_theme_constant_override("separation", 4)
+	_burn_timeline_card.add_child(bt_v)
+
+	var bt_segs := HFlowContainer.new()
+	bt_segs.add_theme_constant_override("h_separation", 10)
+	bt_segs.add_theme_constant_override("v_separation", 2)
+	bt_v.add_child(bt_segs)
+
+	_burn_seg_accel = Label.new()
+	_burn_seg_accel.name = "PuBurnSegAccel"
+	_burn_seg_accel.text = "1. ACCEL BURN"
+	_burn_seg_accel.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	bt_segs.add_child(_burn_seg_accel)
+
+	_burn_seg_flip = Label.new()
+	_burn_seg_flip.name = "PuBurnSegFlip"
+	_burn_seg_flip.text = "2. 180° FLIP"
+	_burn_seg_flip.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	bt_segs.add_child(_burn_seg_flip)
+
+	_burn_seg_brake = Label.new()
+	_burn_seg_brake.name = "PuBurnSegBrake"
+	_burn_seg_brake.text = "3. BRAKE & DOCK"
+	_burn_seg_brake.add_theme_font_override("font", ExpanseTheme.mono_bold())
+	bt_segs.add_child(_burn_seg_brake)
+
+	_burn_eta_lbl = Label.new()
+	_burn_eta_lbl.name = "PuBurnEtaReadout"
+	_burn_eta_lbl.text = "Drive --G · Sim ETA -- · Real-world wait --"
+	_burn_eta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_burn_eta_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_burn_eta_lbl.add_theme_color_override("font_color", Color("d6ecff"))
+	bt_v.add_child(_burn_eta_lbl)
 
 	var map_ctrl_row := HFlowContainer.new()
 	map_ctrl_row.add_theme_constant_override("h_separation", 5)
@@ -1880,6 +1964,29 @@ func _ready() -> void:
 	_hangar_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_hangar_lbl)
 
+	_refinery_progress_wrap = VBoxContainer.new()
+	_refinery_progress_wrap.name = "PuRefineryProgressWrap"
+	_refinery_progress_wrap.visible = false
+	_refinery_progress_wrap.add_theme_constant_override("separation", 2)
+	_market_group.add_child(_refinery_progress_wrap)
+
+	_refinery_progress_lbl = Label.new()
+	_refinery_progress_lbl.name = "PuRefineryProgressLabel"
+	_refinery_progress_lbl.text = "Refining batch..."
+	_refinery_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_refinery_progress_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_refinery_progress_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	_refinery_progress_wrap.add_child(_refinery_progress_lbl)
+
+	_refinery_progress_bar = ProgressBar.new()
+	_refinery_progress_bar.name = "PuRefineryProgressBar"
+	_refinery_progress_bar.min_value = 0.0
+	_refinery_progress_bar.max_value = 100.0
+	_refinery_progress_bar.value = 0.0
+	_refinery_progress_bar.show_percentage = false
+	_refinery_progress_bar.custom_minimum_size = Vector2(0, 10)
+	_refinery_progress_wrap.add_child(_refinery_progress_bar)
+
 	var hangar_row := HBoxContainer.new()
 	hangar_row.add_theme_constant_override("separation", 6)
 	_market_group.add_child(hangar_row)
@@ -2084,6 +2191,29 @@ func _ready() -> void:
 	_cargo_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
 	_market_group.add_child(_cargo_lbl)
+
+	_cargo_progress_wrap = VBoxContainer.new()
+	_cargo_progress_wrap.name = "PuCargoTransferWrap"
+	_cargo_progress_wrap.visible = false
+	_cargo_progress_wrap.add_theme_constant_override("separation", 2)
+	_market_group.add_child(_cargo_progress_wrap)
+
+	_cargo_progress_lbl = Label.new()
+	_cargo_progress_lbl.name = "PuCargoTransferLabel"
+	_cargo_progress_lbl.text = "Transferring cargo..."
+	_cargo_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cargo_progress_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_cargo_progress_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_cargo_progress_wrap.add_child(_cargo_progress_lbl)
+
+	_cargo_progress_bar = ProgressBar.new()
+	_cargo_progress_bar.name = "PuCargoTransferBar"
+	_cargo_progress_bar.min_value = 0.0
+	_cargo_progress_bar.max_value = 100.0
+	_cargo_progress_bar.value = 0.0
+	_cargo_progress_bar.show_percentage = false
+	_cargo_progress_bar.custom_minimum_size = Vector2(0, 10)
+	_cargo_progress_wrap.add_child(_cargo_progress_bar)
 
 	_logistics_lbl = Label.new()
 	_logistics_lbl.text = "SOL TRAFFIC: syncing..."
@@ -2832,6 +2962,19 @@ func get_ui_mode() -> String:
 	return _ui_mode
 
 
+func set_pu_audio_enabled(enabled: bool) -> void:
+	_pu_audio_enabled = enabled
+	if _sound_toggle_btn != null:
+		_sound_toggle_btn.button_pressed = enabled
+		_sound_toggle_btn.text = "SOUND: ON" if enabled else "SOUND: OFF"
+		_sound_toggle_btn.add_theme_color_override("font_color", Color("8de4dd") if enabled else Color("9ab6d1"))
+	pu_audio_toggled.emit(enabled)
+
+
+func is_pu_audio_enabled() -> bool:
+	return _pu_audio_enabled
+
+
 func set_contract_scope(scope: String) -> void:
 	_contract_scope = "all" if scope.to_lower() == "all" else "local"
 	if _ctr_scope_local_btn != null:
@@ -3525,9 +3668,11 @@ func _refresh_trade_controls() -> void:
 				item_parts.append("%s %.0fkg" % [_humanize_token(str(itd.get("commodity_id", ""))), float(itd.get("mass_kg", 0.0))])
 		_active_refinery_job_id = ""
 		var active_txt := "Idle"
+		var active_ref_job: Dictionary = {}
 		for j_v in hg_jobs:
 			if j_v is Dictionary and str((j_v as Dictionary).get("status", "")) == "IN_PROGRESS":
 				var jd: Dictionary = j_v
+				active_ref_job = jd
 				_active_refinery_job_id = str(jd.get("job_id", ""))
 				active_txt = "%s x%d (%.0f%% · %.0fs)" % [
 					str(jd.get("title", jd.get("recipe_id", ""))),
@@ -3536,6 +3681,19 @@ func _refresh_trade_controls() -> void:
 					float(jd.get("remaining_s", 0.0)),
 				]
 				break
+		if _refinery_progress_wrap != null and _refinery_progress_lbl != null and _refinery_progress_bar != null:
+			if not active_ref_job.is_empty():
+				var r_pct := clampi(int(round(float(active_ref_job.get("progress", 0.0)) * 100.0)), 0, 100)
+				_refinery_progress_bar.value = float(r_pct)
+				_refinery_progress_lbl.text = "Refining %s x%d: %d%% (%.0fs left)" % [
+					str(active_ref_job.get("title", active_ref_job.get("recipe_id", ""))),
+					maxi(1, int(active_ref_job.get("batches", 1))),
+					r_pct,
+					maxf(0.0, float(active_ref_job.get("remaining_s", 0.0))),
+				]
+				_refinery_progress_wrap.visible = true
+			else:
+				_refinery_progress_wrap.visible = false
 		if _hangar_lbl != null:
 			var stock_txt := ", ".join(item_parts) if not item_parts.is_empty() else "Empty"
 			_hangar_lbl.text = "HANGAR (%s) · %.0f/%.0f kg [%s] · REFINERY: %s" % [
@@ -3658,16 +3816,36 @@ func _refresh_trade_controls() -> void:
 
 	var xfers: Array = Array(cargo_d.get("transfers", c_sum.get("active_transfers", [])))
 	var active_xfers := 0
+	var first_active_xfer: Dictionary = {}
 	var xfer_txt := ""
 	for x_var in xfers:
 		if x_var is Dictionary and str((x_var as Dictionary).get("status", "ACTIVE")) == "ACTIVE":
 			active_xfers += 1
 			var xd: Dictionary = x_var
+			if first_active_xfer.is_empty():
+				first_active_xfer = xd
 			xfer_txt = " · XFER %s %.1f/%.1f kg" % [
 				_humanize_token(str(xd.get("commodity_id", ""))),
 				float(xd.get("moved_minor", 0)) / 1000.0,
 				float(xd.get("target_minor", 0)) / 1000.0,
 			]
+	if _cargo_progress_wrap != null and _cargo_progress_lbl != null and _cargo_progress_bar != null:
+		if not first_active_xfer.is_empty():
+			var mv_kg := float(first_active_xfer.get("moved_minor", 0)) / 1000.0
+			var tg_kg := maxf(0.1, float(first_active_xfer.get("target_minor", 0)) / 1000.0)
+			var xp_pct := clampi(int(round((mv_kg / tg_kg) * 100.0)), 0, 100)
+			_cargo_progress_bar.value = float(xp_pct)
+			_cargo_progress_lbl.text = "%s %s: %.1f / %.1f kg (%d%%)" % [
+				_humanize_token(str(first_active_xfer.get("direction", "TRANSFER"))).capitalize(),
+				_humanize_token(str(first_active_xfer.get("commodity_id", "cargo"))),
+				mv_kg,
+				tg_kg,
+				xp_pct,
+			]
+			_cargo_progress_wrap.visible = true
+		else:
+			_cargo_progress_wrap.visible = false
+	_observe_pu_audio_transitions(dock_st, active_xfers)
 
 	var sel_cid := selected_contract_id()
 	var sel_ctr: Dictionary = {}
@@ -4134,6 +4312,7 @@ func set_orbital_snapshot(snapshot: Dictionary) -> void:
 		else:
 			_phase_lbl.text = "VOYAGE PHASE: %s (%s)" % [_humanize_token(plan_phase), _humanize_token(plan_status)]
 		_phase_bar.value = _phase_progress_pct(plan_phase, plan_status)
+		_refresh_burn_timeline_card(ap_dict, abs_sum, plan_status, plan_phase, bt, eff_rate, cur_rate, is_paused)
 
 	var frame_str := str(_state.get("frame_id", "BCI:ceres"))
 	var pbody_id := _frame_primary_body(frame_str)
@@ -4357,3 +4536,103 @@ func _refresh_candidate_highlights() -> void:
 		else:
 			_cand_meta_lbl.visible = false
 			_cand_meta_lbl.text = ""
+
+
+func _refresh_burn_timeline_card(
+	ap_dict: Dictionary,
+	abs_sum: Dictionary,
+	plan_status: String,
+	plan_phase: String,
+	bt: Dictionary,
+	eff_rate: float,
+	cur_rate: int,
+	is_paused: bool
+) -> void:
+	if _burn_timeline_card == null:
+		return
+	var has_active := not ap_dict.is_empty() and not (plan_status in ["IDLE", "COMPLETED", "ABORTED", "FAILED"])
+	_burn_timeline_card.visible = has_active
+	if not has_active:
+		return
+	var ph := str(bt.get("burn_phase", plan_phase if not plan_phase.is_empty() else "ACCEL")).to_upper()
+	var flip_done := bool(bt.get("flip_passed", false)) or ph in ["BRAKE", "APPROACH", "DOCKING", "HOLD", "ARRIVED"]
+	var s_accel := "done" if (ph == "FLIP" or flip_done) else "active"
+	var s_flip := "active" if ph == "FLIP" else ("done" if flip_done else "todo")
+	var s_brake := "active" if flip_done else "todo"
+	_apply_burn_seg_style(_burn_seg_accel, "1. ACCEL BURN", s_accel)
+	_apply_burn_seg_style(_burn_seg_flip, "2. 180° FLIP", s_flip)
+	_apply_burn_seg_style(_burn_seg_brake, "3. BRAKE & DOCK", s_brake)
+	if _burn_eta_lbl != null:
+		var eta_val: Variant = abs_sum.get("eta_s", ap_dict.get("eta_s"))
+		var sim_txt := "--"
+		var wall_txt := "--"
+		if eta_val != null:
+			var eta_s := maxf(0.0, float(eta_val))
+			sim_txt = _fmt_duration(eta_s)
+			if is_paused or eff_rate <= 0.0:
+				wall_txt = "PAUSED"
+			elif absf(eff_rate - 1.0) < 0.01:
+				wall_txt = sim_txt
+			else:
+				wall_txt = "%s (at %dx)" % [_fmt_duration(eta_s / eff_rate), cur_rate]
+		var g_val := float(bt.get("accel_g", ap_dict.get("accel_g", 0.3)))
+		var flip_in := ""
+		if bt.get("flip_in_s") != null and not flip_done:
+			flip_in = " · Flip in %s" % _fmt_duration(maxf(0.0, float(bt.get("flip_in_s", 0.0))))
+		_burn_eta_lbl.text = "Drive %.2fG%s · Sim ETA %s · Real-world wait %s" % [g_val, flip_in, sim_txt, wall_txt]
+
+
+func _apply_burn_seg_style(lbl: Label, base_title: String, state: String) -> void:
+	if lbl == null:
+		return
+	if state == "done":
+		lbl.text = "[DONE] " + base_title
+		lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	elif state == "active":
+		lbl.text = "[ACTIVE] " + base_title
+		lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	else:
+		lbl.text = "[NEXT] " + base_title
+		lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+
+
+func _observe_pu_audio_transitions(dock_st: String, xfer_count: int) -> void:
+	var cur_ship := str(_state.get("ship_id", ""))
+	if cur_ship != _audio_ship_id:
+		_audio_ship_id = cur_ship
+		_audio_seeded = false
+	var ap_d: Dictionary = _state.get("active_plan", {}) if _state.get("active_plan") is Dictionary else {}
+	var abs_d: Dictionary = _state.get("absence_summary", {}) if _state.get("absence_summary") is Dictionary else {}
+	var plan_st := str(abs_d.get("plan_status", ap_d.get("status", "IDLE"))).to_upper()
+	var bv: Dictionary = _state.get("bridge_view", {}) if _state.get("bridge_view") is Dictionary else {}
+	var cd: Dictionary = bv.get("comms_deck", {}) if bv.get("comms_deck") is Dictionary else {}
+	var ah: Variant = cd.get("active_hail")
+	var hail_id := str((ah as Dictionary).get("id", (ah as Dictionary).get("hail_id", ""))) if ah is Dictionary else ""
+	var ps: Dictionary = _state.get("pilot_summary", {}) if _state.get("pilot_summary") is Dictionary else {}
+	var attn := str(ps.get("attention_level", "OK")).to_upper()
+	if not _audio_seeded:
+		_audio_seeded = true
+		_audio_last_dock = dock_st
+		_audio_last_plan = plan_st
+		_audio_last_xfer_cnt = xfer_count
+		_audio_last_hail = hail_id
+		_audio_last_attn = attn
+		return
+	if _pu_audio_enabled:
+		if not dock_st.is_empty() and _audio_last_dock.is_empty():
+			pu_audio_cue_requested.emit("dock")
+		elif dock_st.is_empty() and not _audio_last_dock.is_empty():
+			pu_audio_cue_requested.emit("undock")
+		if plan_st == "EXECUTING" and _audio_last_plan != "EXECUTING":
+			pu_audio_cue_requested.emit("burn")
+		if _audio_last_xfer_cnt > 0 and xfer_count == 0:
+			pu_audio_cue_requested.emit("cargo")
+		if not hail_id.is_empty() and hail_id != _audio_last_hail:
+			pu_audio_cue_requested.emit("hail")
+		if attn == "ALERT" and _audio_last_attn != "ALERT":
+			pu_audio_cue_requested.emit("alert")
+	_audio_last_dock = dock_st
+	_audio_last_plan = plan_st
+	_audio_last_xfer_cnt = xfer_count
+	_audio_last_hail = hail_id
+	_audio_last_attn = attn
