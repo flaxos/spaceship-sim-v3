@@ -2515,11 +2515,7 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var eb := _bounties_http.request("%s/api/v2/bounties?ship_id=%s" % [server_url, ship_id.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if eb != OK:
 			_bounties_in_flight = false
-	if _drydock_http != null and not _drydock_in_flight:
-		_drydock_in_flight = true
-		var edd := _drydock_http.request("%s/api/v2/ships/%s/drydock" % [server_url, ship_id], _auth_headers(false, false), HTTPClient.METHOD_GET)
-		if edd != OK:
-			_drydock_in_flight = false
+	fetch_drydock()
 	if _logistics_http != null and not _logistics_in_flight:
 		_logistics_in_flight = true
 		var el := _logistics_http.request("%s/api/v2/logistics/summary" % [server_url], _auth_headers(false, false), HTTPClient.METHOD_GET)
@@ -2533,6 +2529,15 @@ func fetch_trade_data(station_id: String = "") -> void:
 		var em := _market_http.request("%s/api/v2/stations/%s/market" % [server_url, sid.uri_encode()], _auth_headers(false, false), HTTPClient.METHOD_GET)
 		if em != OK:
 			_market_in_flight_sid = ""
+
+
+func fetch_drydock() -> void:
+	if not active or _auth_blocked or _drydock_http == null or _drydock_in_flight:
+		return
+	_drydock_in_flight = true
+	var edd := _drydock_http.request("%s/api/v2/ships/%s/drydock" % [server_url, ship_id], _auth_headers(false, false), HTTPClient.METHOD_GET)
+	if edd != OK:
+		_drydock_in_flight = false
 
 
 func accept_contract(contract_id: String, partial_policy: String = "ALL_OR_NOTHING") -> void:
