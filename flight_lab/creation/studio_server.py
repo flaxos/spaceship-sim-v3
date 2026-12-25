@@ -152,6 +152,11 @@ def dispatch_creator_api(
 
         return 200, list_packs_status(reg.content_dir)
 
+    if method == "GET" and path == "/api/v2/creator/starter-pack":
+        from .starter_pack import describe_outer_frontier_starter_pack
+
+        return 200, describe_outer_frontier_starter_pack(content_dir=reg.content_dir)
+
     if method == "GET" and path == "/api/v2/creator/packs/sync-manifest":
         from .pack_manager import build_pack_sync_manifest
 
@@ -984,6 +989,18 @@ def dispatch_creator_api(
             start_new_session=True,
         )
         return 200, {"ok": True, "launched_pid": proc.pid, "replay_id": rid, "trace_path": str(trace_p)}
+
+    if method == "POST" and path == "/api/v2/creator/starter-pack/install":
+        from .starter_pack import install_outer_frontier_starter_pack
+
+        overwrite = bool(data.get("overwrite", True)) if isinstance(data, dict) else True
+        try:
+            res = install_outer_frontier_starter_pack(content_dir=reg.content_dir, overwrite=overwrite)
+            reg.reload(force=True)
+            res["content_hash"] = reg.content_hash
+            return 200, res
+        except Exception as exc:
+            return 400, {"ok": False, "error": str(exc)}
 
     if method == "POST" and path == "/api/v2/creator/packs/build":
         from .pack_manager import build_ssv3pack

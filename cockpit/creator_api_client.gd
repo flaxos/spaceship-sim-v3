@@ -397,6 +397,14 @@ func packs_list() -> Dictionary:
 	return await request_json("GET", "/api/v2/creator/packs/list")
 
 
+func starter_pack_status() -> Dictionary:
+	return await request_json("GET", "/api/v2/creator/starter-pack")
+
+
+func starter_pack_install(overwrite: bool = true) -> Dictionary:
+	return await request_json("POST", "/api/v2/creator/starter-pack/install", {"overwrite": overwrite}, true, 30.0)
+
+
 func packs_build(pack_spec: Dictionary) -> Dictionary:
 	return await request_json("POST", "/api/v2/creator/packs/build", {"pack": pack_spec}, true, 30.0)
 

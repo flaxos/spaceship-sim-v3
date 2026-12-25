@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import json
 import math
+import os
 from typing import Any
 
 from ..ai import VALID_AI_PROFILES
@@ -510,6 +512,27 @@ def build_preset_mission(preset_kind: str, scenario_id: str = "custom_mission_01
     }
 
 
+@contextmanager
+def _scoped_registry_env(registry: Any | None):
+    if registry is None:
+        yield
+        return
+    from .registry import resolve_content_dir
+
+    prev_cdir = os.environ.get("SSV3_CONTENT_DIR")
+    need_swap = bool(getattr(registry, "content_dir", None) and registry.content_dir != resolve_content_dir(None))
+    if need_swap:
+        os.environ["SSV3_CONTENT_DIR"] = str(registry.content_dir)
+    try:
+        yield
+    finally:
+        if need_swap:
+            if prev_cdir is None:
+                os.environ.pop("SSV3_CONTENT_DIR", None)
+            else:
+                os.environ["SSV3_CONTENT_DIR"] = prev_cdir
+
+
 def evaluate_mission_design(
     scenario_input: dict[str, Any],
     *,
@@ -520,6 +543,22 @@ def evaluate_mission_design(
     """Validate, lint, and dry-run a scenario manifest (enforcing all schema, 1:1 clearance & 15 KB wire gates)."""
     if not isinstance(scenario_input, dict):
         raise ValueError("scenario_manifest_must_be_object")
+    with _scoped_registry_env(registry):
+        return _evaluate_mission_design_impl(
+            scenario_input,
+            registry=registry,
+            run_10_tick_sim=run_10_tick_sim,
+            auto_deconflict=auto_deconflict,
+        )
+
+
+def _evaluate_mission_design_impl(
+    scenario_input: dict[str, Any],
+    *,
+    registry: Any | None = None,
+    run_10_tick_sim: bool = True,
+    auto_deconflict: bool = False,
+) -> dict[str, Any]:
 
     data = copy.deepcopy(scenario_input)
     sid = validate_identifier(data.get("scenario_id"), "scenario_id")

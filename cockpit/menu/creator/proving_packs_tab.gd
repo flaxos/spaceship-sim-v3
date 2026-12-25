@@ -111,6 +111,9 @@ func _build_ui() -> void:
 	var bld_btn := UI.mk_btn("BUILD & EXPORT .SSV3PACK", func() -> void: build_and_export_pack(), "62f5a8")
 	bld_btn.size_flags_vertical = Control.SIZE_SHRINK_END
 	exp_row.add_child(bld_btn)
+	var starter_btn := UI.mk_btn("INSTALL STARTER PACK", func() -> void: install_starter_pack(), "7ce8ff")
+	starter_btn.size_flags_vertical = Control.SIZE_SHRINK_END
+	exp_row.add_child(starter_btn)
 
 	var imp_row := HBoxContainer.new()
 	imp_row.add_theme_constant_override("separation", 6)
@@ -337,6 +340,23 @@ func build_and_export_pack(explicit_includes: Dictionary = {}, export_path_overr
 				exported_bytes = raw.size()
 	UI.set_banner_state(_pk_status_banner, "PACK BUILT '%s' (%d B, sha256=%s)" % [pid, int(data.get("archive_bytes", exported_bytes)), str(data.get("archive_sha256", "")).left(14)], false)
 	toast_requested.emit("Built .ssv3pack '%s'!" % pid, false)
+	await refresh_packs_list()
+	catalogue_reload_requested.emit()
+	return res
+
+
+func install_starter_pack() -> Dictionary:
+	if api == null:
+		return {"ok": false, "error": "api_not_connected"}
+	var res: Dictionary = await api.starter_pack_install(true)
+	var data: Dictionary = res.get("data", {}) if res.get("data") is Dictionary else {}
+	if not res.get("ok", false):
+		UI.set_banner_state(_pk_status_banner, "STARTER PACK FAILED · %s" % str(data.get("error", res.get("error", ""))), true)
+		return res
+	var hulls_n: int = (data.get("installed_hulls", []) as Array).size()
+	var scens_n: int = (data.get("installed_scenarios", []) as Array).size()
+	UI.set_banner_state(_pk_status_banner, "INSTALLED OUTER FRONTIER PACK · %d hulls, %d missions" % [hulls_n, scens_n], false)
+	toast_requested.emit("Installed Outer Frontier Starter Pack!", false)
 	await refresh_packs_list()
 	catalogue_reload_requested.emit()
 	return res

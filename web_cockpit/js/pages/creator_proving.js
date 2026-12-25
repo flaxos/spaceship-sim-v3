@@ -720,6 +720,20 @@ async function installUploadedPack() {
   setPgToast(`Verified & installed '${res.data.pack_id}' v${res.data.version} (${res.data.file_count} files · HASH ${res.data.content_hash})!`);
 }
 
+async function installStarterPack() {
+  if (!bridge()) return;
+  const res = await bridge().apiCall("POST", "/api/v2/creator/starter-pack/install", { overwrite: true });
+  if (!res.ok) {
+    setPgToast(`Starter pack install failed: ${res.data?.error || res.status}`, true);
+    return;
+  }
+  await bridge().reloadCatalogue();
+  await refreshPacksStatus();
+  const hulls = (res.data.installed_hulls || []).length;
+  const scens = (res.data.installed_scenarios || []).length;
+  setPgToast(`Installed Outer Frontier Starter Pack (${hulls} hulls, ${scens} missions · HASH ${res.data.content_hash})!`);
+}
+
 // --- 4. Theme & HOTAS Curve Studio ---
 
 function drawHotasCurveSvg() {
@@ -868,6 +882,7 @@ function wireProvingEvents() {
   });
   $("pkBuildBtn")?.addEventListener("click", buildCurrentPack);
   $("pkInstallBtn")?.addEventListener("click", installUploadedPack);
+  $("pkInstallStarterBtn")?.addEventListener("click", installStarterPack);
 
   // Theme & HOTAS Studio events
   wireColorPairSimple("thBgPanelPicker", "thBgPanelHex");
