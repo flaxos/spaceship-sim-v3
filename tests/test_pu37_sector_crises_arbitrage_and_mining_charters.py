@@ -103,7 +103,10 @@ class _LiveGwThread:
             service_handler=world.services,
             comms_handler=world.comms,
             combat_handler=world.combat,
+            logistics_handler=world.logistics,
+            metrics_handler=world.collect_operational_metrics,
             advance_milestone_handler=world.advance_to_milestone,
+            on_admin_spawn_ship=world.spawn_player_ship,
         )
         host, port = await gw.start()
         self.url = f"http://{host}:{port}"

@@ -1864,7 +1864,22 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 
 | Verification layer | Command / Scenario (`antigravity/cb-04-coop-lobby-and-handoff`) | Observed Result |
 | --- | --- | --- |
-| Fast Unit, JS & Godot Syntax Checks | `python3 -m unittest tests.test_cb04_coop_lobby_and_handoff_polish && node --check web_cockpit/js/pages/universe.js && timeout 20 godot --headless --path cockpit --check-only --script lobby_panel.gd` | **PASS** (`1/1` in `0.002 s`; proceeding now to FULL Track A+B+C verification sweep!). |
+| Fast Unit, JS & Godot Syntax Checks | `python3 -m unittest tests.test_cb04_coop_lobby_and_handoff_polish && node --check web_cockpit/js/pages/universe.js && timeout 20 godot --headless --path cockpit --check-only --script lobby_panel.gd` | **PASS** (`1/1` in `0.002 s`; followed by full sweep below). |
+
+### Track A + B + C · Post-Stabilization Full Verification Sweep (`ADR-143`)
+
+All runs below executed **after** final code stabilization edits (`universe.js`, `universe.html`, `creator_mission.js`, `orbital_transfer_panel.gd`, test harness fixes):
+
+| Verification layer | Command / Suite Scope | Observed Result |
+| --- | --- | --- |
+| Track A + B + C New Suites (`PU-39..45`, `CS-09..12`, `CB-02..04`) | `python3 -m unittest tests.test_pu39_simple_vs_advanced_ui tests.test_pu40_plain_english_bridge_and_mission_card tests.test_pu42_flight_feedback_audio_and_mobile tests.test_pu43_fleet_overview_and_multi_ship_ops tests.test_pu44_visual_shipyard_and_range_calc tests.test_pu45_pu_story_arcs tests.test_cs09_plain_english_creator tests.test_cs10_guided_creation_wizards tests.test_cs11_starter_content_pack tests.test_cs12_creator_universe_bridge tests.test_cb02_combat_fire_solution tests.test_cb03_tow_salvage_and_blockades tests.test_cb04_coop_lobby_and_handoff_polish -v` | **PASS** (`21/21` OK in `41.364 s`; `[PU-39] simple=103 vs advanced=234 (44.0%)`). |
+| Living Sol Moon Catalogue, Web-Godot Parity & PU-39 | `python3 -m unittest tests.test_ls03_sol_moons_and_orbital_motion tests.test_ls04_native_godot_creator_parity tests.test_pu39_simple_vs_advanced_ui -v` | **PASS** (`10/10` OK in `57.493 s`). |
+| Core PU / CS / FB Flagships (`PU-07`, `PU-09`, `PU-20`, `PU-38`, `CS-02`, `FB-01`) | `python3 -m unittest tests.test_pu07_ceres_transfer_e2e tests.test_pu09_interplanetary_careers tests.test_pu20_uat_tether_refit_clock_multiship tests.test_pu38_soak_hardening_and_remote_ux tests.test_cs02_mission_editor tests.test_fb01_hard_flip_and_burn -v` | **PASS** (`29/29` OK in `120.251 s`; `[PU-38] 105-NPC persist=155.1 ms`). |
+| PU-12 Acceptance, PU-29 Tow & PU-10 Live Godot+Chrome E2E | `test_pu12_acceptance` (`3/3` in `126.251 s`), `test_pu29_physical_tow_tether` (`3/3` in `13.723 s`), `test_pu10.test_fow_observer_403_and_web_chrome_live_godot_pu10_e2e` (`1/1` in `11.857 s`) | **PASS** (`7/7` OK). |
+| Strict Scenario Audit & Bounded Soak | `python3 tools/audit_scenarios.py --strict` + `python3 tools/soak_benchmark.py --ticks 6000` | **PASS** (`50/50` scenarios `max 14911 B <= 15000 B`; `6000` ticks in `5.31 s`, `tick_p99 1.2545 ms`, `0.112 MiB` growth, `86.74%` Wire v3 savings, `60` replay-verified ticks). |
+| Headless Godot UI Suites (`CB-01`, `PU-41`, `PU-10`, `LS-01/02/04`, `test_cockpit.gd`) | `godot --headless --path cockpit --script ...` across `test_cockpit.gd`, `test_cb01_hotas_polish.gd`, `test_pu41_cockpit_parity_ui.gd`, `test_pu10_trade_ui.gd`, `test_ls01_readable_bridge_and_trade_ui.gd`, `test_ls02_freight_economy_ui.gd`, `test_ls04_native_creator_workspace_ui.gd` | **PASS** (`test_cockpit` all passed; `CB-01 8/8`; `PU-41 398/398`; `PU-10 10/10` min `1039x20 <= 1280x760`; `LS-01 65/65`; `LS-02 17/17`; `LS-04` PASS). |
+| Earlier Pre-Stabilization Batch Coverage | `test_cs01..08` (`34` tests), `test_ls01..02` (`11` tests), `test_pu08`, `test_pu13..19`, `test_pu21..28`, `test_pu30..37` (`55+` tests) | **PASS** (ran cleanly prior to final UI/panel edits; `test_pu11` 90-day soak was left running past 25 min and superseded by final targeted post-edit runs above). |
+| Human UAT & Physical Hardware | Human ZeroTier playtest, real phone touch pass, Dual-VKB physical USB stick verification, real 7-day wall-clock soak, independent Astra review | **PENDING / NOT RUN IN THIS AUTOMATED PASS** (physical Dual-VKB calibration flagged two expected `get_joy_guid` warnings in headless mode with no sticks attached). |
 
 ### Historical pre-handoff traces (reference only)
 

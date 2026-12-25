@@ -629,6 +629,10 @@ function mkEl(tag, attrs = {}, ...children) {
     else if (k === "textContent") node.textContent = v;
     else if (k === "style") node.setAttribute("style", v);
     else if (k === "onClick") node.addEventListener("click", v);
+    else if (typeof v === "boolean") {
+      if (k in node) node[k] = v;
+      else if (v) node.setAttribute(k, "");
+    }
     else node.setAttribute(k, v);
   }
   for (const ch of children) {
@@ -2958,7 +2962,7 @@ function renderState() {
   renderBurnTimeline(ap, abs, planStatus, planPhase, bt);
   const xfersNow = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (latestState?.cargo_summary?.active_transfers || []);
   const activeXfNow = xfersNow.filter((t) => (t.status || "ACTIVE") === "ACTIVE").length;
-  PuBridgeAudio.observeState(latestState, activeXfNow, latestCommsDeck?.active_hail?.id || "");
+  PuBridgeAudio.observeState(latestState, activeXfNow, latestState?.bridge_view?.comms_deck?.active_hail?.id || "");
 
   $("puPlanStatusPill").textContent = `${prettyToken(planStatus).toUpperCase()} · ${prettyToken(planPhase).toUpperCase()}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;

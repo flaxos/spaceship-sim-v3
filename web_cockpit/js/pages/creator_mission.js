@@ -17,6 +17,7 @@ let dragMode = null; // null | "pan" | "entity"
 let dragLastPx = { x: 0, y: 0 };
 let validateTimer = null;
 let initializedOnce = false;
+let missionLoadSeq = 0;
 
 function bridge() {
   return window.__ssv3CreatorBridge;
@@ -967,7 +968,9 @@ function scheduleMissionValidation() {
 
 async function loadScenarioById(scenId, cloneAsCustom = true) {
   if (!bridge()) return;
+  const seq = ++missionLoadSeq;
   const res = await bridge().apiCall("GET", `/api/v2/creator/missions/${encodeURIComponent(scenId)}`);
+  if (seq !== missionLoadSeq) return;
   if (!res.ok || !res.data?.scenario) {
     setMsnToast(`Failed to load scenario '${scenId}': ${res.data?.error || res.status}`, true);
     return;
@@ -979,7 +982,9 @@ async function loadScenarioById(scenId, cloneAsCustom = true) {
 
 async function loadPreset(kind) {
   if (!bridge()) return;
+  const seq = ++missionLoadSeq;
   const res = await bridge().apiCall("GET", `/api/v2/creator/missions/preset/${encodeURIComponent(kind)}`);
+  if (seq !== missionLoadSeq) return;
   if (!res.ok || !res.data?.scenario) {
     setMsnToast(`Failed to load preset '${kind}'`, true);
     return;
@@ -1570,7 +1575,9 @@ window.__ssv3MissionEditor = {
     if (cat) populateCatalogueDropdowns(cat);
     if (!initializedOnce) {
       initializedOnce = true;
-      await loadPreset("combat_duel");
+      if (!missionDoc && missionLoadSeq === 0) {
+        await loadPreset("combat_duel");
+      }
     } else {
       drawArenaCanvas();
       scheduleMissionValidation();
