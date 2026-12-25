@@ -1788,6 +1788,12 @@ Addresses Flax's live remote UAT feedback that `/universe` leaked internal engin
 | Automated PU-41 Headless Godot UI Parity Suite | `godot --headless --path cockpit --script tests/test_pu41_cockpit_parity_ui.gd` | **PASS (`384/384` checks, `0 failed`)** — Verifies Simple/Advanced toggle, zero leaked ADR jargon across labels, closed-by-default Spot Market drawer, Local-First Job Filter (`LOCAL JOBS (1)` vs `ALL SOL (2)`), Active Mission Card (`CARGO PROVIDED ($0 — DO NOT BUY)` + 1-click `LOAD 450 KG CARGO` → `PLOT COURSE TO DROPOFF`), and amber `SATURN`/`CERES` remote-system warning. |
 | Full Godot & Cross-Track Regression Sweep | Deferred until completion of Track A (`PU-41..46`), Track B (`CS-09..12`), and Track C (`CB-01..04`) per Flax's instruction | **DEFERRED TO TRACK END** |
 
+### PU-42 · Flight Feedback, Burn Timeline, Web Audio & Mobile Bridge Polish (`antigravity/pu-42-flight-feedback-audio-mobile`, `ADR-130`)
+
+| Verification layer | Command / Scenario (`antigravity/pu-42-flight-feedback-audio-mobile`) | Observed Result |
+| --- | --- | --- |
+| Static Syntax Checks | `node --check web_cockpit/js/pages/universe.js && python3 -m py_compile tests/test_pu42_flight_feedback_audio_and_mobile.py` | **PASS** (deferred CDP E2E & regression sweep queued for end of Track A + B + C per Flax). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

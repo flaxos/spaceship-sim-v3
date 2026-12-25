@@ -8,6 +8,7 @@ const STORAGE_PALETTE_KEY = "ssv3_palette";
 const STORAGE_TEXT_SCALE_KEY = "ssv3_text_scale";
 const STORAGE_PU_VIEW_MODE = "pu_workspace_view_mode";
 const STORAGE_PU_UI_MODE = "pu_ceres_ui_mode";
+const STORAGE_SOUND_KEY = "pu_sound_enabled";
 const VALID_PALETTES = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"];
 const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
 
@@ -98,6 +99,146 @@ function applyPuUiMode(mode) {
   return m;
 }
 
+const PuBridgeAudio = (() => {
+  let ctx = null;
+  let enabled = true;
+  let seeded = false;
+  let lastDock = "";
+  let lastPlan = "";
+  let lastXferCnt = 0;
+  let lastHail = "";
+  let lastAttn = "OK";
+  try {
+    const saved = window.localStorage.getItem(STORAGE_SOUND_KEY);
+    if (saved === "off" || saved === "false") enabled = false;
+  } catch (_e) {}
+
+  function ensureCtx() {
+    if (!enabled) return null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!ctx) ctx = new AC();
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      return ctx;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function tone(freq, dur, type = "sine", vol = 0.04, delay = 0) {
+    const ac = ensureCtx();
+    if (!ac) return;
+    try {
+      const t0 = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    } catch (_e) {}
+  }
+
+  function playCue(kind) {
+    if (!enabled) return;
+    if (kind === "dock") { tone(196, 0.12, "triangle", 0.05, 0); tone(330, 0.18, "sine", 0.045, 0.09); }
+    else if (kind === "undock") { tone(330, 0.10, "sine", 0.04, 0); tone(220, 0.14, "triangle", 0.04, 0.08); }
+    else if (kind === "burn") { tone(523.25, 0.10, "sine", 0.04, 0); tone(659.25, 0.14, "sine", 0.045, 0.09); }
+    else if (kind === "cargo") { tone(440, 0.08, "sine", 0.035, 0); tone(554.37, 0.12, "sine", 0.04, 0.07); }
+    else if (kind === "hail") { tone(660, 0.10, "sine", 0.045, 0); tone(880, 0.12, "sine", 0.045, 0.12); }
+    else if (kind === "alert") { tone(280, 0.14, "sawtooth", 0.03, 0); tone(240, 0.16, "sawtooth", 0.03, 0.15); }
+  }
+
+  function syncUi() {
+    const btn = document.getElementById("puSoundToggleBtn");
+    if (btn) {
+      btn.textContent = enabled ? "SOUND: ON" : "SOUND: OFF";
+      btn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      btn.classList.toggle("teal", enabled);
+    }
+  }
+
+  function setEnabled(v) {
+    enabled = Boolean(v);
+    try { window.localStorage.setItem(STORAGE_SOUND_KEY, enabled ? "on" : "off"); } catch (_e) {}
+    syncUi();
+    if (enabled) playCue("cargo");
+    return enabled;
+  }
+
+  function observeState(st, xferCount, hailId) {
+    const dockId = String(st?.orbital_state?.docked_station_id || "");
+    const planSt = String(st?.active_plan?.status || "IDLE").toUpperCase();
+    const attn = String(st?.pilot_summary?.attention_level || "OK").toUpperCase();
+    if (!seeded) {
+      seeded = true;
+      lastDock = dockId;
+      lastPlan = planSt;
+      lastXferCnt = xferCount;
+      lastHail = hailId || "";
+      lastAttn = attn;
+      return;
+    }
+    if (dockId && !lastDock) playCue("dock");
+    else if (!dockId && lastDock) playCue("undock");
+    if (planSt === "EXECUTING" && lastPlan !== "EXECUTING") playCue("burn");
+    if (lastXferCnt > 0 && xferCount === 0) playCue("cargo");
+    if (hailId && hailId !== lastHail) playCue("hail");
+    if (attn === "ALERT" && lastAttn !== "ALERT") playCue("alert");
+    lastDock = dockId;
+    lastPlan = planSt;
+    lastXferCnt = xferCount;
+    lastHail = hailId || "";
+    lastAttn = attn;
+  }
+
+  return { playCue, setEnabled, isEnabled: () => enabled, syncUi, observeState };
+})();
+
+function renderBurnTimeline(ap, abs, planStatus, planPhase, bt) {
+  const card = $("puBurnTimelineCard");
+  if (!card) return;
+  const hasActive = Boolean(ap && !["IDLE", "COMPLETED", "ABORTED", "FAILED"].includes(planStatus));
+  card.hidden = !hasActive;
+  if (!hasActive) return;
+
+  const ph = String(bt?.burn_phase || planPhase || "ACCEL").toUpperCase();
+  const flipDone = Boolean(bt?.flip_passed) || ["BRAKE", "APPROACH", "DOCKING", "HOLD", "ARRIVED"].includes(ph);
+  const segA = $("puBurnSegAccel");
+  const segF = $("puBurnSegFlip");
+  const segB = $("puBurnSegBrake");
+  const setSeg = (el, s) => { if (el) el.dataset.segState = s; };
+  if (ph === "FLIP") {
+    setSeg(segA, "done"); setSeg(segF, "active"); setSeg(segB, "todo");
+  } else if (flipDone) {
+    setSeg(segA, "done"); setSeg(segF, "done"); setSeg(segB, "active");
+  } else {
+    setSeg(segA, "active"); setSeg(segF, "todo"); setSeg(segB, "todo");
+  }
+
+  const etaEl = $("puBurnEtaReadout");
+  if (etaEl) {
+    const clk = latestState?.clock || latestUniverse?.clock;
+    const { paused, rateNum, effRate } = effectiveClockRate(clk);
+    const etaS = abs?.eta_s != null ? Math.max(0, Number(abs.eta_s)) : null;
+    const simTxt = etaS != null ? fmtTime(etaS) : "--";
+    const wallTxt = etaS == null
+      ? "--"
+      : (paused || effRate <= 0
+        ? "PAUSED"
+        : (Math.abs(effRate - 1) < 0.01 ? simTxt : `${fmtTime(etaS / effRate)} (at ${rateNum}x)`));
+    const gTxt = `${Number(bt?.accel_g ?? ap?.accel_g ?? 0.3).toFixed(2)}G`;
+    const flipIn = (bt?.flip_in_s != null && !flipDone) ? ` · Flip in ${fmtTime(Math.max(0, Number(bt.flip_in_s)))}` : "";
+    etaEl.textContent = `Drive ${gTxt}${flipIn} · Sim ETA ${simTxt} · Real-world wait ${wallTxt}`;
+  }
+}
+
 // Support BOTH secure URL fragment (#token=...&ship=...&admin_token=...) AND legacy query (?token=...)
 const hashParams = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
 const queryParams = new URLSearchParams(window.location.search);
@@ -174,6 +315,11 @@ const _puPalEl = document.getElementById("puPaletteSelect");
 if (_puPalEl) _puPalEl.addEventListener("change", () => { applyPuPalette(_puPalEl.value); drawCeresMap(); });
 const _puScaleEl = document.getElementById("puTextScaleSelect");
 if (_puScaleEl) _puScaleEl.addEventListener("change", () => { applyPuTextScale(_puScaleEl.value); drawCeresMap(); });
+const _puSoundBtn = document.getElementById("puSoundToggleBtn");
+if (_puSoundBtn) {
+  PuBridgeAudio.syncUi();
+  _puSoundBtn.addEventListener("click", () => { PuBridgeAudio.setEnabled(!PuBridgeAudio.isEnabled()); });
+}
 document.getElementById("puModeSplitBtn")?.addEventListener("click", () => { applyPuViewMode("split"); drawCeresMap(); });
 document.getElementById("puModePlannerBtn")?.addEventListener("click", () => { applyPuViewMode("planner"); drawCeresMap(); });
 document.getElementById("puModeMarketBtn")?.addEventListener("click", () => { applyPuViewMode("market"); });
@@ -1308,6 +1454,22 @@ function renderTradeSummary() {
       ? `${stationLabel(selCtr.source_station_id)} → ${stationLabel(selCtr.dest_station_id)} (${prettyToken(selCtr.status).toUpperCase()}): Loaded ${loadedKg.toFixed(0)}/${targetKg.toFixed(0)} kg · Delivered ${Number(selCtr.delivered_kg || 0).toFixed(0)} kg`
       : "Contract cargo is provided free at pickup — select a job below or open Spot Market to buy/sell.");
   statusEl.textContent = xferMsg;
+  const xWrap = $("puCargoTransferWrap");
+  const xBar = $("puCargoTransferBar");
+  const xLbl = $("puCargoTransferLabel");
+  if (xWrap && xBar && xLbl) {
+    if (activeXfers.length > 0) {
+      const xf = activeXfers[0];
+      const mvKg = Number(xf.moved_minor || 0) / 1000;
+      const tgKg = Math.max(0.1, Number(xf.target_minor || 0) / 1000);
+      const pct = Math.max(0, Math.min(100, Math.round((mvKg / tgKg) * 100)));
+      xBar.value = pct;
+      xLbl.textContent = `${prettyToken(xf.direction)} ${prettyToken(xf.commodity_id)}: ${mvKg.toFixed(1)} / ${tgKg.toFixed(1)} kg (${pct}%)`;
+      xWrap.hidden = false;
+    } else {
+      xWrap.hidden = true;
+    }
+  }
 
   if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
   if ($("puCtrLoadBtn")) $("puCtrLoadBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.source_station_id || loadedKg >= targetKg - 1e-6;
@@ -2766,6 +2928,10 @@ function renderState() {
     $("puPhaseLabel").textContent = `PHASE: ${prettyToken(planPhase)} (${prettyToken(planStatus)})`;
   }
   $("puPhaseProgress").value = phaseProgressPct(planPhase, planStatus, ap?.progress?.pct ?? null);
+  renderBurnTimeline(ap, abs, planStatus, planPhase, bt);
+  const xfersNow = Array.isArray(latestCargo?.transfers) ? latestCargo.transfers : (latestState?.cargo_summary?.active_transfers || []);
+  const activeXfNow = xfersNow.filter((t) => (t.status || "ACTIVE") === "ACTIVE").length;
+  PuBridgeAudio.observeState(latestState, activeXfNow, latestCommsDeck?.active_hail?.id || "");
 
   $("puPlanStatusPill").textContent = `${prettyToken(planStatus).toUpperCase()} · ${prettyToken(planPhase).toUpperCase()}`;
   $("puPlanStatusPill").className = `pill ${planStatus === "EXECUTING" ? "green" : (planStatus === "HOLDING" ? "amber" : "muted")}`;
@@ -3317,6 +3483,20 @@ function renderHangarRefinery() {
         `FEE DISC -${Number(h.discount_pct || 0)}%`;
     } else {
       rdEl.textContent = "HANGAR LOCKER: 0/5000 kg · REFINERY IDLE";
+    }
+  }
+  const refWrap = $("puRefineryProgressWrap");
+  const refBar = $("puRefineryProgressBar");
+  const refLbl = $("puRefineryProgressLabel");
+  if (refWrap && refBar && refLbl) {
+    const activeJob = jobs.find((j) => j.status === "IN_PROGRESS") || null;
+    if (activeJob) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(activeJob.progress || 0) * 100)));
+      refBar.value = pct;
+      refLbl.textContent = `Refining ${activeJob.title || activeJob.recipe_id} x${activeJob.batches}: ${pct}% (${Number(activeJob.remaining_s || 0).toFixed(0)}s left)`;
+      refWrap.hidden = false;
+    } else {
+      refWrap.hidden = true;
     }
   }
 

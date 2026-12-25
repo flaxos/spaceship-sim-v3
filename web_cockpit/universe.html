@@ -388,6 +388,91 @@
     @media (max-width: 640px) {
       .pu-mission-card { padding: 10px; }
       .pu-mission-actions .btn { flex: 1 1 140px; }
+      main.workspace { padding-bottom: 72px !important; }
+    }
+    /* PU-42 Burn Timeline, Transfer Bars & Thumb-Friendly Mobile Nav */
+    .pu-burn-card {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(141, 228, 221, 0.25);
+      background: rgba(6, 14, 24, 0.78);
+      display: grid;
+      gap: 6px;
+      min-width: 0;
+    }
+    .pu-burn-stages {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      min-width: 0;
+    }
+    .pu-burn-seg {
+      padding: 4px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(141, 228, 221, 0.2);
+      background: rgba(10, 20, 34, 0.8);
+      color: #9ab6d1;
+      font-family: var(--font-mono);
+      font-size: calc(0.72rem * var(--ui-scale, 1));
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    .pu-burn-seg[data-seg-state="done"] {
+      border-color: rgba(98, 245, 168, 0.45);
+      color: #9ff5c8;
+      background: rgba(16, 48, 38, 0.55);
+    }
+    .pu-burn-seg[data-seg-state="active"] {
+      border-color: #62f5a8;
+      color: #f4fff9;
+      background: rgba(20, 68, 56, 0.88);
+      font-weight: 700;
+    }
+    .pu-live-bar-wrap {
+      margin: 6px 0;
+      padding: 6px 8px;
+      border-radius: 4px;
+      border: 1px solid rgba(98, 245, 168, 0.34);
+      background: rgba(10, 26, 36, 0.75);
+      display: grid;
+      gap: 4px;
+    }
+    .pu-live-bar-wrap[hidden] { display: none; }
+    .pu-live-bar-wrap progress {
+      width: 100%;
+      height: 8px;
+      accent-color: #62f5a8;
+    }
+    #puMobileTabBar {
+      display: none;
+    }
+    @media (max-width: 640px) {
+      #puMobileTabBar {
+        position: fixed;
+        inset: auto 0 0 0;
+        z-index: 650;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+        background: rgba(6, 12, 22, 0.96);
+        border-top: 1px solid rgba(98, 245, 168, 0.42);
+        box-sizing: border-box;
+        width: 100%;
+      }
+      #puMobileTabBar .btn {
+        min-height: 44px;
+        padding: 6px 4px;
+        font-size: 11px;
+        width: 100%;
+        min-width: 0;
+      }
+      #puMobileTabBar .btn[aria-pressed="true"] {
+        border-color: #62f5a8;
+        color: #62f5a8;
+        background: rgba(24, 72, 62, 0.82);
+      }
     }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
@@ -765,6 +850,7 @@
             <option value="1.3">TEXT 130%</option>
             <option value="1.45">TEXT 145%</option>
           </select>
+          <button id="puSoundToggleBtn" class="btn teal" type="button" aria-pressed="true" style="min-height:36px;">SOUND: ON</button>
         </div>
       </div>
       <div id="puSimpleClockRow" class="pu-popover-section" hidden>
@@ -921,6 +1007,14 @@
               <progress id="puPhaseProgress" value="0" max="100" aria-label="Voyage transfer progress"></progress>
               <span id="puHoverReadout" class="mono" style="font-size:11px;color:#9ab6d1;">Hover map to inspect orbits · Click a station to select</span>
             </div>
+            <div id="puBurnTimelineCard" class="pu-burn-card" hidden>
+              <div class="pu-burn-stages">
+                <span id="puBurnSegAccel" class="pu-burn-seg" data-seg-state="todo">1. ACCEL BURN</span>
+                <span id="puBurnSegFlip" class="pu-burn-seg" data-seg-state="todo">2. 180° FLIP</span>
+                <span id="puBurnSegBrake" class="pu-burn-seg" data-seg-state="todo">3. BRAKE &amp; DOCK</span>
+              </div>
+              <div id="puBurnEtaReadout" class="mono" style="font-size:11px;color:#8de4dd;">Ready — plot a course to view burn &amp; real-time ETA.</div>
+            </div>
             <div id="puMoonInspectReadout" class="mono" role="status" aria-live="polite" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--muted);margin-top:4px;line-height:1.4;overflow-wrap:anywhere;" hidden></div>
             <div id="puContactsReadout" class="mono" data-pu-tier="advanced" style="font-size:calc(0.78rem * var(--ui-scale, 1));color:var(--accent-teal);margin-top:6px;line-height:1.45;overflow-wrap:anywhere;">CONTACTS (&lt;=100km): --</div>
             <details class="expanse-details" data-pu-tier="advanced" style="margin-top:10px;">
@@ -1048,6 +1142,10 @@
                 <span id="puCargoPill" class="pill teal mono">0.0 / 2000 kg · 0.00 Cr</span>
               </div>
               <div id="puCargoStatus" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Contract cargo is provided free at the pickup station — do not buy it.</div>
+              <div id="puCargoTransferWrap" class="pu-live-bar-wrap" hidden>
+                <span id="puCargoTransferLabel" class="mono" style="font-size:11px;color:#62f5a8;">Pumping cargo…</span>
+                <progress id="puCargoTransferBar" value="0" max="100" aria-label="Cargo loading progress"></progress>
+              </div>
               <div id="puContractScopeBar" class="pu-scope-bar" role="group" aria-label="Filter freight jobs by location">
                 <button id="puContractScopeLocalBtn" class="btn teal active" type="button" aria-pressed="true">LOCAL JOBS</button>
                 <button id="puContractScopeAllBtn" class="btn" type="button" aria-pressed="false">ALL SOL</button>
@@ -1500,6 +1598,10 @@
               <summary id="puHangarSummary">Station Storage &amp; Refinery</summary>
               <div class="details-body">
                 <div id="puHangarReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">HANGAR LOCKER: 0/5000 kg · REFINERY IDLE</div>
+                <div id="puRefineryProgressWrap" class="pu-live-bar-wrap" hidden>
+                  <span id="puRefineryProgressLabel" class="mono" style="font-size:11px;color:#62f5a8;">Refining…</span>
+                  <progress id="puRefineryProgressBar" value="0" max="100" aria-label="Refinery job progress"></progress>
+                </div>
                 <div style="font-size:11px;color:#8de4dd;letter-spacing:0.04em;margin-bottom:4px;font-weight:700;">PERSONAL STATION LOCKER STOCK</div>
                 <div id="puHangarItemsList" class="mono" style="font-size:11px;color:#c9d6ed;margin-bottom:8px;">Locker empty. Dock to deposit mined ice/ore or refine fuel.</div>
                 <form id="puHangarTransferForm" aria-labelledby="puHangarTransferLegend" style="margin-bottom:8px;max-width:100%;">
@@ -1788,6 +1890,12 @@
         <button id="puFooterAdvancedBtn" class="btn amber" type="button">SWITCH TO ADVANCED MODE</button>
       </section>
     </main>
+    <nav id="puMobileTabBar" aria-label="Mobile quick deck navigation">
+      <button id="puMobTabFlight" class="btn teal" type="button" data-pu-deck-btn="flight" aria-pressed="false">FLIGHT</button>
+      <button id="puMobTabJobs" class="btn amber" type="button" data-pu-deck-btn="industry" aria-pressed="false">JOBS</button>
+      <button id="puMobTabShip" class="btn danger" type="button" data-pu-deck-btn="combat" aria-pressed="false">SHIP</button>
+      <button id="puMobTabFleet" class="btn green" type="button" data-pu-deck-btn="fleet" aria-pressed="false">FLEET</button>
+    </nav>
   </div>
   <dialog id="puConfirmDialog" class="panel accent-amber pu-confirm-dialog" aria-labelledby="puConfirmTitle">
     <h1 id="puConfirmTitle">Confirm Action</h1>
