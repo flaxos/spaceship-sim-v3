@@ -38,6 +38,7 @@ var latest_sol_markets: Dictionary = {}
 var latest_grants: Dictionary = {}
 var latest_logistics: Dictionary = {}
 var latest_story_arcs: Dictionary = {}
+var latest_career_opener: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -82,6 +83,7 @@ var _crises_http: HTTPRequest
 var _sol_markets_http: HTTPRequest
 var _grants_http: HTTPRequest
 var _story_arcs_http: HTTPRequest
+var _career_opener_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -109,6 +111,7 @@ var _crises_in_flight := false
 var _sol_markets_in_flight := false
 var _grants_in_flight := false
 var _story_arcs_in_flight := false
+var _career_opener_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -240,6 +243,11 @@ func _ready() -> void:
 	_story_arcs_http.request_completed.connect(_on_story_arcs_completed)
 	add_child(_story_arcs_http)
 
+	_career_opener_http = HTTPRequest.new()
+	_career_opener_http.timeout = 5.0
+	_career_opener_http.request_completed.connect(_on_career_opener_completed)
+	add_child(_career_opener_http)
+
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
 	_market_http.request_completed.connect(_on_market_completed)
@@ -353,6 +361,9 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _story_arcs_http != null:
 		_story_arcs_http.cancel_request()
 	_story_arcs_in_flight = false
+	if _career_opener_http != null:
+		_career_opener_http.cancel_request()
+	_career_opener_in_flight = false
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
@@ -373,6 +384,10 @@ func switch_ship(new_ship_id: String) -> void:
 	_story_arcs_in_flight = false
 	if _story_arcs_http != null:
 		_story_arcs_http.cancel_request()
+	latest_career_opener = {}
+	_career_opener_in_flight = false
+	if _career_opener_http != null:
+		_career_opener_http.cancel_request()
 	_selected_plan_id = ""
 	_traj_plan_id = ""
 	_last_flight_rev = 0
@@ -449,6 +464,9 @@ func disconnect_from_server() -> void:
 	if _story_arcs_http != null:
 		_story_arcs_http.cancel_request()
 	_story_arcs_in_flight = false
+	if _career_opener_http != null:
+		_career_opener_http.cancel_request()
+	_career_opener_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -862,6 +880,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_ship_grants()
 			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
 				fetch_story_arcs()
+			if latest_career_opener.is_empty() or (_poll_cycle_count % 5) == 0:
+				fetch_career_opener()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:
 				_poll_stage = 4
 				var err_so := _poll_http.request(
@@ -1056,6 +1076,7 @@ func _emit_combined_snapshot() -> void:
 		"crises": latest_crises,
 		"sol_markets": latest_sol_markets,
 		"story_arcs": latest_story_arcs,
+		"career_opener": latest_career_opener,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -2197,6 +2218,43 @@ func _on_story_arcs_completed(result: int, response_code: int, _headers: PackedS
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
 		latest_story_arcs = parsed as Dictionary
 		_emit_combined_snapshot()
+
+
+func fetch_career_opener() -> void:
+	if not active or _career_opener_http == null or _auth_blocked or _career_opener_in_flight or ship_id.is_empty():
+		return
+	_career_opener_in_flight = true
+	var err := _career_opener_http.request(
+		"%s/api/v2/career-opener?ship_id=%s" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_career_opener_in_flight = false
+
+
+func _on_career_opener_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_career_opener_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_career_opener = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func career_opener_action(action: String) -> void:
+	var act := action.strip_edges().to_lower()
+	if act.is_empty():
+		return
+	_enqueue_action(
+		"career_opener_%s" % act,
+		"%s/api/v2/career-opener/action" % server_url,
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"action": act, "ship_id": ship_id}),
+		"Updating career opener..."
+	)
 
 
 func start_story_arc(arc_id: String) -> void:
@@ -3393,6 +3451,13 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				else:
 					status_message.emit("Faction story arc updated.", false)
 				fetch_story_arcs()
+				fetch_trade_data(inspected_station_id)
+			elif kind.begins_with("career_opener_"):
+				if data.has("steps"):
+					latest_career_opener = data
+				if kind == "career_opener_claim_bonus":
+					status_message.emit("Opener graduation claimed! +%.0f Cr, +%d standing." % [float(data.get("paid_cr", 0.0)), int(data.get("standing_pts", 0))], false)
+				fetch_career_opener()
 				fetch_trade_data(inspected_station_id)
 			elif kind == "uat_feedback":
 				var fb_e: Dictionary = data.get("entry", {}) if data.get("entry") is Dictionary else {}

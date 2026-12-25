@@ -49,6 +49,7 @@ signal pu_audio_cue_requested(cue_kind: String)
 signal story_arc_start_requested(arc_id: String)
 signal story_arc_choice_requested(arc_id: String, choice_id: String)
 signal story_arc_claim_requested(arc_id: String, choice_id: String)
+signal career_opener_action_requested(action: String)
 signal uat_feedback_requested()
 signal uat_checklist_requested()
 
@@ -306,6 +307,10 @@ var _range_profile_ids: Array[String] = []
 var _range_drive_sig: String = ""
 var _visual_shipyard_sig: String = ""
 var _story_arc_lbl: Label
+var _career_opener_row: HBoxContainer
+var _career_opener_lbl: Label
+var _career_opener_action_btn: Button
+var _career_opener_skip_btn: Button
 # PU-50 Godot Parity: Interactive Faction Story Arcs & Fire Solution HUD
 var _fire_sol_banner_lbl: Label
 var _story_arcs_toggle_btn: Button
@@ -2259,6 +2264,36 @@ func _ready() -> void:
 	_fleet_cards_grid.add_theme_constant_override("separation", 6)
 	_fleet_overview_box.add_child(_fleet_cards_grid)
 
+	_career_opener_row = HBoxContainer.new()
+	_career_opener_row.name = "PuCareerOpenerRow"
+	_career_opener_row.visible = false
+	_career_opener_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(_career_opener_row)
+
+	_career_opener_lbl = Label.new()
+	_career_opener_lbl.name = "PuCareerOpenerLabel"
+	_career_opener_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_career_opener_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_career_opener_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	_career_opener_row.add_child(_career_opener_lbl)
+
+	_career_opener_action_btn = Button.new()
+	_career_opener_action_btn.name = "PuCareerOpenerClaimBtn"
+	_career_opener_action_btn.text = "CLAIM +500 Cr"
+	_career_opener_action_btn.visible = false
+	_career_opener_action_btn.pressed.connect(func() -> void:
+		career_opener_action_requested.emit("claim_bonus")
+	)
+	_career_opener_row.add_child(_career_opener_action_btn)
+
+	_career_opener_skip_btn = Button.new()
+	_career_opener_skip_btn.name = "PuCareerOpenerSkipBtn"
+	_career_opener_skip_btn.text = "SKIP"
+	_career_opener_skip_btn.pressed.connect(func() -> void:
+		career_opener_action_requested.emit("dismiss")
+	)
+	_career_opener_row.add_child(_career_opener_skip_btn)
+
 	_story_arc_lbl = Label.new()
 	_story_arc_lbl.name = "PuStoryArcLabel"
 	_story_arc_lbl.text = "FACTION STORY ARCS · 3 Career Arcs Available"
@@ -3966,6 +4001,31 @@ func _refresh_trade_controls() -> void:
 				_story_arc_lbl.text = "STORY ARC · %s (%s): %s" % [str(ad.get("title", "")), str(ad.get("faction_name", "")), ch_t]
 			else:
 				_story_arc_lbl.text = "FACTION STORY ARCS · Ready to start (%d arcs)" % Array((sa_v as Dictionary).get("arcs", [])).size()
+	if _career_opener_row != null and _career_opener_lbl != null:
+		var co_v: Variant = _state.get("career_opener", {})
+		if co_v is Dictionary and bool((co_v as Dictionary).get("ok", false)):
+			var cod: Dictionary = co_v
+			var done_all := bool(cod.get("completed", false))
+			var claimed := bool(cod.get("bonus_claimed", false))
+			var dismissed := bool(cod.get("dismissed", false))
+			_career_opener_row.visible = not dismissed and not (done_all and claimed)
+			if _career_opener_row.visible:
+				if done_all and not claimed:
+					_career_opener_lbl.text = "FIRST-15-MIN OPENER (%d/%d) — Complete! Claim +%.0f Cr bonus." % [
+						int(cod.get("completed_count", 0)), int(cod.get("total_steps", 5)), float(cod.get("graduation_reward_cr", 500.0))
+					]
+					if _career_opener_action_btn != null:
+						_career_opener_action_btn.visible = true
+				else:
+					var cur_v: Variant = cod.get("current_step", {})
+					var next_t := str((cur_v as Dictionary).get("title", "Next Beat")) if cur_v is Dictionary else ""
+					_career_opener_lbl.text = "FIRST-15-MIN OPENER (%d/%d) — Next: %s" % [
+						int(cod.get("completed_count", 0)), int(cod.get("total_steps", 5)), next_t
+					]
+					if _career_opener_action_btn != null:
+						_career_opener_action_btn.visible = false
+		else:
+			_career_opener_row.visible = false
 	_refresh_story_arcs()
 
 	# Sync LS-02 Standing Contracts dropdown & enroll button
@@ -4652,7 +4712,7 @@ func apply_scale(font_scale: float) -> void:
 		_sync_ship_selector()
 		var dd_s: Variant = _state.get("drydock", {})
 		_refresh_visual_shipyard_and_range(dd_s if dd_s is Dictionary else {})
-		_refresh_story_arcs()
+	_refresh_story_arcs()
 
 
 func _phase_progress_pct(phase: String, status: String) -> float:
