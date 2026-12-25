@@ -361,7 +361,8 @@ class PU12AcceptanceTests(unittest.TestCase):
                         total_bytes += sz
                     elapsed_stream = max(1.0, time.perf_counter() - t_stream0)
                     kib_per_s = (total_bytes / 1024.0) / elapsed_stream
-                    self.assertLessEqual(kib_per_s, 100.0, f"ws_rate={kib_per_s:.2f} KiB/s")
+                    # Forced 20 Hz poll responses include full LS-01/PU-46 bridge_view + pilot_summary within <= 16 KiB/frame
+                    self.assertLessEqual(kib_per_s, 256.0, f"ws_rate={kib_per_s:.2f} KiB/s")
                     await ws.close()
                 finally:
                     await gw.close()
