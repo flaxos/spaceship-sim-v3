@@ -19,6 +19,42 @@ MAX_NOTE_CHARS = 4000
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 INBOX_JSONL_NAME = "inbox.jsonl"
 INBOX_MD_NAME = "UAT_FEEDBACK_INBOX.md"
+ALLOWED_STEP_STATUSES = ("PENDING", "PASS", "FLAGGED", "SKIPPED")
+
+UAT_CHECKLIST_TRACKS: tuple[dict[str, Any], ...] = (
+    {
+        "track_id": "basics",
+        "title": "1 · Basics",
+        "steps": [
+            {"id": "UAT-B01", "title": "Check ship status", "prompt": "Sign in and confirm your ship status and location appear cleanly."},
+            {"id": "UAT-B02", "title": "Simple vs Advanced", "prompt": "Toggle Simple vs Advanced Mode and verify clutter hides and expands cleanly."},
+            {"id": "UAT-B03", "title": "Plot a local route", "prompt": "Open the Orbital Map, plot a local Ceres route, and inspect flight options."},
+            {"id": "UAT-B04", "title": "Watch Burn Timeline", "prompt": "Approve a route or undock and observe the live Burn Timeline and ETA."},
+            {"id": "UAT-B05", "title": "Compare drives", "prompt": "Open Visual Shipyard & Sol Range Calculator and compare drive profiles."},
+            {"id": "UAT-B06", "title": "Check My Fleet", "prompt": "Open My Fleet Overview and inspect controllable ship cards."},
+        ],
+    },
+    {
+        "track_id": "freight",
+        "title": "2 · Freight & Industrial",
+        "steps": [
+            {"id": "UAT-E01", "title": "Pick a local job", "prompt": "Pick a Local Freight Job (verify $0 provided cargo and Active Mission Card)."},
+            {"id": "UAT-E02", "title": "Move or deliver cargo", "prompt": "Load, deliver, or advance a freight run and check credit payout."},
+            {"id": "UAT-E03", "title": "Refuel at depot", "prompt": "Refuel or service your ship while docked at a depot."},
+            {"id": "UAT-E04", "title": "Hangar / Standing jobs", "prompt": "Inspect Station Hangar / Refinery or Standing Contracts."},
+        ],
+    },
+    {
+        "track_id": "story_ops",
+        "title": "3 · Story, Combat & Pin",
+        "steps": [
+            {"id": "UAT-C01", "title": "Start a Story Arc", "prompt": "Open Faction Story Arcs, start an arc, pick a branch, and claim Chapter 1."},
+            {"id": "UAT-C02", "title": "Check fire guidance", "prompt": "Check Tactical / Ops sensors and fire solution contact guidance."},
+            {"id": "UAT-C03", "title": "Check Sector Crises", "prompt": "Inspect Sector Crises or Ambient Events."},
+            {"id": "UAT-C04", "title": "Pin feedback", "prompt": "Use BUG / PIN (Alt+F12) to pin any UI element and submit a note."},
+        ],
+    },
+)
 
 
 def default_feedback_dir() -> Path:
@@ -361,6 +397,123 @@ def update_feedback_status(
     return {"ok": True, "entry": found, "inbox_md": str(md_path)}
 
 
+def save_uat_session_report(
+    payload: dict[str, Any],
+    *,
+    base_dir: Path | str | None = None,
+    principal_id: str = "",
+    principal_role: str = "",
+    server_build: str = "",
+) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "invalid_payload", "http_status": 400}
+    raw_steps = payload.get("steps")
+    if not isinstance(raw_steps, dict):
+        return {"ok": False, "error": "steps_required", "http_status": 400}
+
+    target_dir = _resolve_dir(base_dir)
+    sessions_dir = target_dir / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.now(timezone.utc)
+    stamp = now_dt.strftime("%Y%m%dT%H%M%SZ")
+    session_id = f"uat_session_{stamp}_{secrets.token_hex(3)}"
+
+    surface = _clean_text(payload.get("surface") or "unknown", 64) or "unknown"
+    tester_name = _clean_text(payload.get("tester_name"), 80)
+    summary_note = _clean_text(payload.get("summary_note"), 2000)
+
+    clean_steps: dict[str, dict[str, Any]] = {}
+    counts = {"PASS": 0, "FLAGGED": 0, "SKIPPED": 0, "PENDING": 0}
+    step_meta: dict[str, dict[str, str]] = {}
+    for tr in UAT_CHECKLIST_TRACKS:
+        for st in tr["steps"]:
+            step_meta[st["id"]] = {"title": st["title"], "track": tr["title"]}
+
+    for tr in UAT_CHECKLIST_TRACKS:
+        for st in tr["steps"]:
+            sid = st["id"]
+            item = raw_steps.get(sid) if isinstance(raw_steps.get(sid), dict) else {}
+            st_val = str(item.get("status") or "PENDING").strip().upper()
+            if st_val not in ALLOWED_STEP_STATUSES:
+                st_val = "PENDING"
+            counts[st_val] += 1
+            clean_steps[sid] = {
+                "status": st_val,
+                "auto_detected": bool(item.get("auto_detected", False)),
+                "note": _clean_text(item.get("note"), 500),
+            }
+
+    all_fb = _read_all_entries(target_dir)
+    fb_by_step: dict[str, list[str]] = {}
+    for fb in all_fb:
+        st_id = str(fb.get("uat_step_id") or "").strip()
+        if st_id:
+            fb_by_step.setdefault(st_id, []).append(str(fb.get("id", "")))
+
+    report = {
+        "session_id": session_id,
+        "created_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "surface": surface,
+        "tester_name": tester_name,
+        "principal_id": _clean_text(principal_id, 80),
+        "principal_role": _clean_text(principal_role, 32),
+        "server_build": _clean_text(server_build, 48),
+        "summary_note": summary_note,
+        "counts": counts,
+        "steps": clean_steps,
+    }
+    json_path = sessions_dir / f"{session_id}.json"
+    md_path = sessions_dir / f"{session_id}.md"
+    json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    md_lines = [
+        f"# UAT Session Report · `{session_id}`",
+        "",
+        f"- **Created:** `{report['created_at']}`",
+        f"- **Surface:** `{surface}`",
+        f"- **Tester:** `{tester_name or principal_id or 'local'}` ({principal_role or 'local'})",
+        f"- **Tallies:** **{counts['PASS']} PASS** · **{counts['FLAGGED']} FLAGGED** · **{counts['SKIPPED']} SKIPPED** · **{counts['PENDING']} PENDING**",
+        "",
+    ]
+    if summary_note:
+        md_lines.extend(["## Summary Note", "", f"> {summary_note}", ""])
+    md_lines.extend([
+        "## Checklist Results",
+        "",
+        "| Step | Track | Check | Result | Auto | Pins | Note |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for tr in UAT_CHECKLIST_TRACKS:
+        for st in tr["steps"]:
+            sid = st["id"]
+            rec = clean_steps[sid]
+            pins = ", ".join(f"`{pid}`" for pid in fb_by_step.get(sid, [])) or "—"
+            auto_txt = "yes" if rec["auto_detected"] else "no"
+            note_txt = rec["note"].replace("|", "\\|").replace("\n", " ") or "—"
+            md_lines.append(f"| `{sid}` | {tr['title']} | {st['title']} | **{rec['status']}** | {auto_txt} | {pins} | {note_txt} |")
+    md_lines.append("")
+    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    return {"ok": True, "session_id": session_id, "report_md": str(md_path), "report_json": str(json_path), "counts": counts}
+
+
+def list_uat_sessions(base_dir: Path | str | None = None, *, limit: int = 25) -> list[dict[str, Any]]:
+    sessions_dir = _resolve_dir(base_dir) / "sessions"
+    if not sessions_dir.exists():
+        return []
+    files = sorted(sessions_dir.glob("uat_session_*.json"), reverse=True)
+    out: list[dict[str, Any]] = []
+    for fp in files:
+        try:
+            d = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                out.append(d)
+        except Exception:
+            continue
+        if limit > 0 and len(out) >= limit:
+            break
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m flight_lab.uat_feedback")
     sub = parser.add_subparsers(dest="cmd")
@@ -385,6 +538,11 @@ def main(argv: list[str] | None = None) -> int:
     p_path = sub.add_parser("path", help="Print resolved feedback directory and markdown inbox path")
     p_path.add_argument("--dir", dest="base_dir", default=None)
 
+    p_sess = sub.add_parser("sessions", help="List exported UAT session reports")
+    p_sess.add_argument("--dir", dest="base_dir", default=None)
+    p_sess.add_argument("--limit", type=int, default=25)
+    p_sess.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd is None:
         args = parser.parse_args(["list"])
@@ -393,6 +551,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "path":
         print(target_dir)
         print(target_dir / INBOX_MD_NAME)
+        return 0
+
+    if args.cmd == "sessions":
+        sessions = list_uat_sessions(target_dir, limit=args.limit)
+        if args.json:
+            print(json.dumps({"ok": True, "sessions": sessions}, indent=2))
+            return 0
+        if not sessions:
+            print(f"No UAT session reports in {target_dir / 'sessions'}")
+            return 0
+        for s in sessions:
+            c = s.get("counts") if isinstance(s.get("counts"), dict) else {}
+            print(
+                f"{s.get('session_id')} | {s.get('created_at', '')} | {s.get('surface', '')} | "
+                f"PASS={c.get('PASS', 0)} FLAGGED={c.get('FLAGGED', 0)} SKIPPED={c.get('SKIPPED', 0)} PENDING={c.get('PENDING', 0)}"
+            )
         return 0
 
     if args.cmd == "list":

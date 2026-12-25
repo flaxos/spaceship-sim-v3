@@ -2341,6 +2341,34 @@ class PersistentApiGateway:
             await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
             return
 
+        if parts == ["api", "v2", "uat", "checklist"]:
+            from ..uat_feedback import UAT_CHECKLIST_TRACKS
+
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            await self._send_json(writer, 200, {"ok": True, "tracks": list(UAT_CHECKLIST_TRACKS)})
+            return
+
+        if parts == ["api", "v2", "uat", "sessions"]:
+            from ..uat_feedback import list_uat_sessions, save_uat_session_report
+
+            if method == "GET":
+                await self._send_json(writer, 200, {"ok": True, "sessions": list_uat_sessions(self.uat_feedback_dir)})
+                return
+            if method == "POST":
+                res = save_uat_session_report(
+                    data,
+                    base_dir=self.uat_feedback_dir,
+                    principal_id=principal.account_id,
+                    principal_role=principal.membership_role,
+                    server_build=str(self._server_capabilities_dict().get("server_build", "")),
+                )
+                await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+                return
+            await self._send_json(writer, 405, {"error": "method_not_allowed"})
+            return
+
         if parts == ["api", "v2", "markets", "sol"]:
             if method != "GET":
                 await self._send_json(writer, 405, {"error": "method_not_allowed"})

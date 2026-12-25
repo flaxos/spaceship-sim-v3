@@ -1237,6 +1237,35 @@ class CreatorStudioServer:
                     await self._send_json(writer, 200 if res_fb.get("ok") else int(res_fb.get("http_status", 400)), res_fb)
                     return
 
+            if path == "/api/v2/uat/checklist" and method == "GET":
+                from ..uat_feedback import UAT_CHECKLIST_TRACKS
+
+                await self._send_json(writer, 200, {"ok": True, "tracks": list(UAT_CHECKLIST_TRACKS)})
+                return
+
+            if path == "/api/v2/uat/sessions" and method == "POST":
+                from ..uat_feedback import save_uat_session_report
+
+                data_s: dict[str, Any] = {}
+                if body:
+                    try:
+                        parsed_s = json.loads(body.decode("utf-8"))
+                        if not isinstance(parsed_s, dict):
+                            await self._send_json(writer, 400, {"ok": False, "error": "json_object_required"})
+                            return
+                        data_s = parsed_s
+                    except Exception:
+                        await self._send_json(writer, 400, {"ok": False, "error": "invalid_json"})
+                        return
+                res_s = save_uat_session_report(
+                    data_s,
+                    principal_id="local_creator",
+                    principal_role="CREATOR",
+                    server_build="creator_studio",
+                )
+                await self._send_json(writer, 200 if res_s.get("ok") else int(res_s.get("http_status", 400)), res_s)
+                return
+
             if path.startswith("/api/v2/admin/director/"):
                 from .director import dispatch_director_api
 

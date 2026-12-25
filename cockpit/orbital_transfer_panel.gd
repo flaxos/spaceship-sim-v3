@@ -50,6 +50,7 @@ signal story_arc_start_requested(arc_id: String)
 signal story_arc_choice_requested(arc_id: String, choice_id: String)
 signal story_arc_claim_requested(arc_id: String, choice_id: String)
 signal uat_feedback_requested()
+signal uat_checklist_requested()
 
 var palette_mode := "DEFAULT"
 var ui_font_scale := 1.0
@@ -167,6 +168,7 @@ var _rate_btns: Dictionary = {}
 var _web_btn: Button
 var _menu_btn: Button
 var _feedback_btn: Button
+var _uat_checklist_btn: Button
 var _offline_auto_btn: Button
 var _reserve_btn: Button
 var _helm_seat_btn: Button
@@ -1241,6 +1243,14 @@ func _ready() -> void:
 	_web_btn.tooltip_text = "Open this Persistent Universe ship in your browser (/universe)"
 	_web_btn.pressed.connect(func() -> void: open_web_requested.emit())
 	top_actions.add_child(_web_btn)
+	_uat_checklist_btn = Button.new()
+	_uat_checklist_btn.name = "PuUatChecklistBtn"
+	_uat_checklist_btn.text = "UAT"
+	_uat_checklist_btn.focus_mode = Control.FOCUS_ALL
+	_uat_checklist_btn.tooltip_text = "Toggle Guided UAT Checklist Drawer (Alt+F11)"
+	_uat_checklist_btn.add_theme_color_override("font_color", Color("62f5a8"))
+	_uat_checklist_btn.pressed.connect(func() -> void: uat_checklist_requested.emit())
+	top_actions.add_child(_uat_checklist_btn)
 	_feedback_btn = Button.new()
 	_feedback_btn.name = "PuFeedbackBtn"
 	_feedback_btn.text = "BUG / PIN"
@@ -4599,7 +4609,7 @@ func apply_scale(font_scale: float) -> void:
 	if _hail_input != null:
 		_hail_input.add_theme_font_size_override("font_size", btn_sz)
 	var all_btns: Array[Button] = [
-		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _feedback_btn, _menu_btn,
+		_resync_btn, _pf_btn, _pa_btn, _commit_rec_btn, _web_btn, _uat_checklist_btn, _feedback_btn, _menu_btn,
 		_ui_simple_btn, _ui_advanced_btn, _sound_toggle_btn,
 		_mode_split_btn, _mode_planner_btn, _mode_market_btn, _detail_toggle_btn,
 		_plot_btn, _approve_btn, _hold_btn,

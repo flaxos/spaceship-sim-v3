@@ -7548,11 +7548,20 @@ if (window.__ssv3UatFeedback) {
   window.__ssv3UatFeedback.setTokenProvider(() => String(token || adminToken || "").trim());
   window.__ssv3UatFeedback.setContextProvider(() => ({
     surface: "web_universe",
+    signed_in: Boolean(token),
     ship_id: activeShipId || "",
     ui_mode: document.documentElement.dataset.puUiMode || "simple",
     frame_id: latestState?.orbital_state?.frame_id || latestState?.frame?.id || "",
     docked_station_id: latestState?.docked_station_id || "",
     sim_time_s: latestState?.sim_time_s ?? null,
+    has_candidates: Array.isArray(candidates) && candidates.length > 0,
+    has_active_plan: Boolean(latestState?.active_plan && !["IDLE", "COMPLETED", "ABORTED"].includes(String(latestState.active_plan.status || "").toUpperCase())),
+    has_active_contract: Array.isArray(latestContracts) && latestContracts.some((c) => c.assigned_ship_id === activeShipId && ["RESERVED", "ACCEPTED", "IN_PROGRESS"].includes(String(c.status || ""))),
+    has_active_story: Boolean(latestStoryArcs?.active_arc),
+    fleet_count: Array.isArray(availableShips) ? availableShips.filter((s) => !String(s.ship_id || "").startsWith("npc_")).length : 0,
+    shipyard_open: Boolean(document.getElementById("puVisualShipyardDetails")?.open || document.getElementById("puDrydockDetails")?.open),
+    fleet_open: Boolean(document.getElementById("puFleetOverviewDetails")?.open),
+    crises_open: Boolean(document.getElementById("puCrisesDetails")?.open),
   }));
 }
 
