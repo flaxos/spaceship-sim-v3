@@ -160,6 +160,9 @@ const PuBridgeAudio = (() => {
     else if (kind === "cargo") { tone(440, 0.08, "sine", 0.035, 0); tone(554.37, 0.12, "sine", 0.04, 0.07); }
     else if (kind === "hail") { tone(660, 0.10, "sine", 0.045, 0); tone(880, 0.12, "sine", 0.045, 0.12); }
     else if (kind === "alert") { tone(280, 0.14, "sawtooth", 0.03, 0); tone(240, 0.16, "sawtooth", 0.03, 0.15); }
+    else if (kind === "payday") { tone(523.25, 0.09, "sine", 0.045, 0); tone(659.25, 0.09, "sine", 0.045, 0.08); tone(783.99, 0.11, "sine", 0.045, 0.16); tone(1046.5, 0.18, "triangle", 0.05, 0.24); }
+    else if (kind === "chatter") { tone(740, 0.045, "sine", 0.025, 0); tone(920, 0.05, "sine", 0.022, 0.055); }
+    else if (kind === "debrief") { tone(392, 0.08, "triangle", 0.045, 0); tone(523.25, 0.10, "sine", 0.045, 0.09); tone(659.25, 0.15, "sine", 0.045, 0.18); }
   }
 
   function syncUi() {
@@ -397,6 +400,9 @@ let lastStoryArcsSig = "";
 let latestStoryArcs = null;
 let latestCareerOpener = null;
 let lastCareerOpenerSig = "";
+let latestAtmosphere = null;
+let lastSeenChatterId = "";
+let lastSeenPayoffId = "";
 let lastSolMarketsSig = "";
 let candidates = [];
 let selectedCandidate = null;
@@ -3865,6 +3871,48 @@ function syncCharterDepositVisibility() {
   }
 }
 
+function renderAtmosphere() {
+  const ticker = $("puRadioTicker");
+  const card = $("puPayoffCard");
+  const at = latestAtmosphere;
+  if (!at || !at.ok) return;
+  if (ticker && at.ticker) {
+    ticker.textContent = at.ticker;
+  }
+  const latestCh = Array.isArray(at.chatter) && at.chatter.length ? at.chatter[0] : null;
+  if (latestCh && latestCh.id && latestCh.id !== lastSeenChatterId) {
+    if (lastSeenChatterId) puSound.playCue("chatter");
+    lastSeenChatterId = latestCh.id;
+  }
+  const pf = at.latest_payoff || null;
+  if (!card) return;
+  if (!pf || !pf.card_id) {
+    card.hidden = true;
+    card.dataset.cardId = "";
+    return;
+  }
+  card.hidden = false;
+  card.dataset.accent = pf.accent || "green";
+  card.dataset.cardId = pf.card_id;
+  const kEl = $("puPayoffKind");
+  if (kEl) {
+    kEl.textContent = String(pf.kind || "PAYDAY").replace("_", " ");
+    kEl.className = `pill ${pf.accent === "amber" ? "warn" : (pf.accent === "teal" ? "teal" : "ok")}`;
+  }
+  if ($("puPayoffTitle")) $("puPayoffTitle").textContent = pf.title || "";
+  if ($("puPayoffSubtitle")) $("puPayoffSubtitle").textContent = pf.subtitle || "";
+  const mEl = $("puPayoffMetrics");
+  if (mEl) {
+    mEl.replaceChildren(...(Array.isArray(pf.metrics) ? pf.metrics : []).map((m) =>
+      mkEl("span", { className: "pill muted mono", textContent: `${m.label}: ${m.value}` })
+    ));
+  }
+  if (pf.card_id !== lastSeenPayoffId) {
+    lastSeenPayoffId = pf.card_id;
+    puSound.playCue(pf.kind === "COMBAT_DEBRIEF" ? "debrief" : (pf.kind === "ARRIVAL" ? "dock" : "payday"));
+  }
+}
+
 function renderCareerOpener() {
   const bar = $("puCareerOpenerBar");
   const resumeBtn = $("puResumeOpenerBtn");
@@ -5545,6 +5593,16 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
         })
       );
     }
+    if (activeShipId && (!latestAtmosphere || includeSecondary || (pollTickCount % 3) === 0)) {
+      worldTail.push(
+        api(`/api/v2/ships/${encodeURIComponent(activeShipId)}/atmosphere`, { signal }).then((atr) => {
+          if (!atr.aborted && seq === sessionSeq && latestState && atr.status === 200 && atr.data?.ok) {
+            latestAtmosphere = atr.data;
+            renderAtmosphere();
+          }
+        })
+      );
+    }
     if (wantStoryArcs && activeShipId) {
       worldTail.push(
         api(`/api/v2/story-arcs?ship_id=${encodeURIComponent(activeShipId)}`, { signal }).then((sar) => {
@@ -5625,6 +5683,11 @@ async function startSession() {
   latestStoryArcs = null;
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
+  latestAtmosphere = null;
+  lastSeenChatterId = "";
+  lastSeenPayoffId = "";
+  if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
+  if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;
   latestStandingSeries = [];
   lastStandingSig = "";
@@ -5847,6 +5910,11 @@ function performSignOut() {
   latestStoryArcs = null;
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
+  latestAtmosphere = null;
+  lastSeenChatterId = "";
+  lastSeenPayoffId = "";
+  if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
+  if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;
   candidates = [];
   selectedCandidate = null;
@@ -6962,6 +7030,21 @@ if ($("puContractScopeAllBtn")) {
     renderTradeSummary();
   });
 }
+if ($("puPayoffDismissBtn")) {
+  $("puPayoffDismissBtn").addEventListener("click", () => runGuardedBtn($("puPayoffDismissBtn"), async () => {
+    const cid = $("puPayoffCard")?.dataset.cardId || "";
+    if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
+    if (!activeShipId || !cid) return;
+    const res = await api(`/api/v2/ships/${encodeURIComponent(activeShipId)}/atmosphere/ack`, {
+      method: "POST",
+      body: { card_id: cid },
+    });
+    if (res.status === 200 && latestAtmosphere) {
+      latestAtmosphere.latest_payoff = null;
+      latestAtmosphere.payoff_cards = (latestAtmosphere.payoff_cards || []).filter((c) => c.card_id !== cid);
+    }
+  }));
+}
 if ($("puOpenerSkipBtn")) {
   $("puOpenerSkipBtn").addEventListener("click", () => runGuardedBtn($("puOpenerSkipBtn"), async () => {
     if (!activeShipId) return;
@@ -7896,6 +7979,11 @@ async function switchActiveShip(nextId, { openCharter = false } = {}) {
     latestStoryArcs = null;
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
+  latestAtmosphere = null;
+  lastSeenChatterId = "";
+  lastSeenPayoffId = "";
+  if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
+  if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;
     latestSquadron = null;
     latestMining = null;

@@ -529,7 +529,7 @@ class TestH04PublicHardeningAndInvites(unittest.TestCase):
                                 document.getElementById('puInviteNameInput').value = 'Ceres Guest';
                                 document.getElementById('puRedeemInviteBtn').click();
                                 for (let i = 0; i < 60; i++) {{
-                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE') break;
+                                    if ((document.getElementById('puStreamPill')?.textContent || '') === 'WS v4 LIVE' && !Boolean(document.getElementById('puAuthModal')?.open)) break;
                                     await new Promise(r => setTimeout(r, 150));
                                 }}
                                 return {{

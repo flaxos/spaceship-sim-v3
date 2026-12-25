@@ -50,6 +50,7 @@ signal story_arc_start_requested(arc_id: String)
 signal story_arc_choice_requested(arc_id: String, choice_id: String)
 signal story_arc_claim_requested(arc_id: String, choice_id: String)
 signal career_opener_action_requested(action: String)
+signal payoff_ack_requested(card_id: String)
 signal uat_feedback_requested()
 signal uat_checklist_requested()
 
@@ -311,6 +312,11 @@ var _career_opener_row: HBoxContainer
 var _career_opener_lbl: Label
 var _career_opener_action_btn: Button
 var _career_opener_skip_btn: Button
+var _radio_ticker_lbl: Label
+var _payoff_row: HBoxContainer
+var _payoff_lbl: Label
+var _payoff_dismiss_btn: Button
+var _active_payoff_card_id: String = ""
 # PU-50 Godot Parity: Interactive Faction Story Arcs & Fire Solution HUD
 var _fire_sol_banner_lbl: Label
 var _story_arcs_toggle_btn: Button
@@ -2294,6 +2300,39 @@ func _ready() -> void:
 	)
 	_career_opener_row.add_child(_career_opener_skip_btn)
 
+	_radio_ticker_lbl = Label.new()
+	_radio_ticker_lbl.name = "PuRadioTickerLabel"
+	_radio_ticker_lbl.text = "BRIDGE RADIO: Standing by on local traffic band."
+	_radio_ticker_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_radio_ticker_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_radio_ticker_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
+	_market_group.add_child(_radio_ticker_lbl)
+
+	_payoff_row = HBoxContainer.new()
+	_payoff_row.name = "PuPayoffRow"
+	_payoff_row.visible = false
+	_payoff_row.add_theme_constant_override("separation", 6)
+	_market_group.add_child(_payoff_row)
+
+	_payoff_lbl = Label.new()
+	_payoff_lbl.name = "PuPayoffLabel"
+	_payoff_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_payoff_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_payoff_lbl.add_theme_color_override("font_color", Color("62f5a8"))
+	_payoff_row.add_child(_payoff_lbl)
+
+	_payoff_dismiss_btn = Button.new()
+	_payoff_dismiss_btn.name = "PuPayoffDismissBtn"
+	_payoff_dismiss_btn.text = "DISMISS"
+	_payoff_dismiss_btn.pressed.connect(func() -> void:
+		if not _active_payoff_card_id.is_empty():
+			payoff_ack_requested.emit(_active_payoff_card_id)
+		_active_payoff_card_id = ""
+		if _payoff_row != null:
+			_payoff_row.visible = false
+	)
+	_payoff_row.add_child(_payoff_dismiss_btn)
+
 	_story_arc_lbl = Label.new()
 	_story_arc_lbl.name = "PuStoryArcLabel"
 	_story_arc_lbl.text = "FACTION STORY ARCS · 3 Career Arcs Available"
@@ -4026,6 +4065,27 @@ func _refresh_trade_controls() -> void:
 						_career_opener_action_btn.visible = false
 		else:
 			_career_opener_row.visible = false
+	if _radio_ticker_lbl != null:
+		var at_v: Variant = _state.get("atmosphere", {})
+		if at_v is Dictionary and bool((at_v as Dictionary).get("ok", false)):
+			var atd: Dictionary = at_v
+			var tk := str(atd.get("ticker", ""))
+			if not tk.is_empty():
+				_radio_ticker_lbl.text = tk
+			if _payoff_row != null and _payoff_lbl != null:
+				var pf_v: Variant = atd.get("latest_payoff", null)
+				if pf_v is Dictionary and not (pf_v as Dictionary).is_empty():
+					var pfd: Dictionary = pf_v
+					_active_payoff_card_id = str(pfd.get("card_id", ""))
+					_payoff_lbl.text = "%s · %s — %s" % [
+						str(pfd.get("kind", "PAYDAY")).replace("_", " "),
+						str(pfd.get("title", "")),
+						str(pfd.get("subtitle", "")),
+					]
+					_payoff_row.visible = not _active_payoff_card_id.is_empty()
+				else:
+					_active_payoff_card_id = ""
+					_payoff_row.visible = false
 	_refresh_story_arcs()
 
 	# Sync LS-02 Standing Contracts dropdown & enroll button

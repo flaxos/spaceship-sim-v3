@@ -638,6 +638,8 @@ func _ready() -> void:
 			op.story_arc_claim_requested.connect(func(aid: String, cid: String) -> void: _pu_client.claim_story_arc_reward(aid, cid))
 		if op.has_signal("career_opener_action_requested"):
 			op.career_opener_action_requested.connect(func(act: String) -> void: _pu_client.career_opener_action(act))
+		if op.has_signal("payoff_ack_requested"):
+			op.payoff_ack_requested.connect(func(cid: String) -> void: _pu_client.ack_atmosphere_payoff(cid))
 		if op.has_signal("uat_feedback_requested"):
 			op.uat_feedback_requested.connect(func() -> void:
 				if _uat_feedback != null:

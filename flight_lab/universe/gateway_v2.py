@@ -802,6 +802,7 @@ class PersistentApiGateway:
             "pu_mining_charters": True,
             "pu_story_arcs": True,
             "pu_career_opener": True,
+            "pu_atmosphere": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2293,6 +2294,21 @@ class PersistentApiGateway:
                 )
                 code = 200 if res.get("ok") else int(res.get("http_status", 400))
                 await self._send_json(writer, code, res)
+                return
+            if method == "GET" and sub == ["atmosphere"]:
+                fn_at = getattr(self.runtime, "_atmosphere_get_fn", None)
+                if fn_at is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "atmosphere_unavailable"})
+                    return
+                await self._send_json(writer, 200, fn_at(ship_id))
+                return
+            if method == "POST" and sub == ["atmosphere", "ack"]:
+                fn_ack = getattr(self.runtime, "_atmosphere_ack_fn", None)
+                if fn_ack is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "atmosphere_unavailable"})
+                    return
+                res_ack = fn_ack(ship_id, str(data.get("card_id") or ""))
+                await self._send_json(writer, 200 if res_ack.get("ok") else int(res_ack.get("http_status", 400)), res_ack)
                 return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
