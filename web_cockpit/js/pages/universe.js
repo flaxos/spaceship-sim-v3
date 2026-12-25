@@ -113,6 +113,37 @@ document.getElementById("puModeSplitBtn")?.addEventListener("click", () => { app
 document.getElementById("puModePlannerBtn")?.addEventListener("click", () => { applyPuViewMode("planner"); drawCeresMap(); });
 document.getElementById("puModeMarketBtn")?.addEventListener("click", () => { applyPuViewMode("market"); });
 
+function applyPuDeckFilter(deck) {
+  const allowed = ["all", "flight", "industry", "combat", "fleet", "admin"];
+  const d = allowed.includes(deck) ? deck : "all";
+  const grid = document.getElementById("puWorkspaceGrid");
+  if (grid) grid.dataset.puDeckFilter = d;
+  document.querySelectorAll("[data-pu-deck-btn]").forEach((btn) => {
+    const active = btn.dataset.puDeckBtn === d;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  const autoOpenMap = {
+    industry: ["puMiningDetails", "puHangarDetails", "puArbitrageDetails"],
+    combat: ["puCommsDeckDetails", "puEngDcDetails"],
+    fleet: ["puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
+  };
+  const openIds = autoOpenMap[d] || [];
+  for (const id of openIds) {
+    const el = document.getElementById(id);
+    if (el && el.tagName === "DETAILS") el.open = true;
+  }
+  if (d === "flight" || d === "all") {
+    try { drawCeresMap(); } catch (_e) {}
+  }
+}
+
+document.querySelectorAll("[data-pu-deck-btn]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    applyPuDeckFilter(btn.dataset.puDeckBtn || "all");
+  });
+});
+
 if (incomingToken || incomingAdmin || incomingShip) {
   if (incomingToken) saveStorage(STORAGE_TOKEN_KEY, incomingToken);
   if (incomingAdmin) saveStorage(STORAGE_ADMIN_KEY, incomingAdmin);
@@ -2541,6 +2572,10 @@ function renderCommsDeck() {
   }
 
   const ahBox = $("puActiveHailBox");
+  const combatDeckBtn = $("puDeckCombatBtn");
+  if (combatDeckBtn) {
+    combatDeckBtn.textContent = ah ? "COMBAT & OPS (HAIL)" : "COMBAT & OPS";
+  }
   const ahSender = $("puActiveHailSender");
   const ahText = $("puActiveHailText");
   const timerBar = $("puHailTimerBar");
@@ -3212,6 +3247,10 @@ function renderSectorCrises() {
     sumEl.textContent = active.length
       ? `Living Sol Sector Crises · ${active.length} ACTIVE`
       : "Living Sol Sector Crises & Regional Treasury Goals";
+  }
+  const fleetDeckBtn = $("puDeckFleetBtn");
+  if (fleetDeckBtn) {
+    fleetDeckBtn.textContent = active.length ? `CRISES & FLEET (${active.length})` : "CRISES & FLEET";
   }
   const primary = active[0] || null;
   if (barEl) {
@@ -3985,6 +4024,58 @@ function renderBridgeControls() {
     }
     contactsEl.textContent = parts.join(" · ");
     contactsEl.style.color = (truncN > 0 || nearArr.some((s) => s.occluded)) ? "#ffb84d" : "#8de4dd";
+  }
+  const cbtSel = $("puCombatTargetSelect");
+  if (cbtSel) {
+    const cbtOpts = [];
+    const seenTgt = new Set();
+    const pushTgt = (id, label) => {
+      const tid = String(id || "").trim();
+      if (!tid || seenTgt.has(tid)) return;
+      seenTgt.add(tid);
+      cbtOpts.push({ id: tid, label });
+    };
+    const selNow = String(bv.selected_target_id || "").trim();
+    for (const b of (latestBounties || [])) {
+      if (b && b.status === "ACTIVE" && b.owned_by_ship && b.target_ship_id) {
+        pushTgt(b.target_ship_id, `BOUNTY ${prettyToken(String(b.target_ship_id)).toUpperCase()}${selNow === b.target_ship_id ? " [LOCKED]" : ""}`);
+      }
+    }
+    const nearAll = Array.isArray(bv.nearby_ships) ? bv.nearby_ships : [];
+    for (const s of nearAll) {
+      if (!s || !s.ship_id) continue;
+      const rm = Number(s.range_m || 0);
+      const rTxt = rm >= 1000 ? `${(rm / 1000).toFixed(1)}km` : `${rm.toFixed(0)}m`;
+      const tag = s.hostile ? "HOSTILE" : "CONTACT";
+      pushTgt(s.ship_id, `${tag} ${prettyToken(String(s.ship_id)).toUpperCase()} (${rTxt})${selNow === s.ship_id ? " [LOCKED]" : ""}`);
+    }
+    for (const w of wrecks) {
+      if (!w || !w.wreck_id) continue;
+      const rm = Number(w.range_m || 0);
+      const rTxt = rm >= 1000 ? `${(rm / 1000).toFixed(1)}km` : `${rm.toFixed(0)}m`;
+      pushTgt(w.wreck_id, `WRECK ${prettyToken(String(w.origin_entity_id || w.wreck_id)).toUpperCase()} (${rTxt})${selNow === w.wreck_id ? " [LOCKED]" : ""}`);
+    }
+    const activeCr = Array.isArray(latestCrises?.active_crises) ? latestCrises.active_crises : [];
+    for (const cr of activeCr) {
+      if (cr && cr.target_entity_id) {
+        pushTgt(cr.target_entity_id, `CRISIS ${prettyToken(String(cr.target_entity_id)).toUpperCase()}${selNow === cr.target_entity_id ? " [LOCKED]" : ""}`);
+      }
+    }
+    const cbtKey = `${selNow}|${cbtOpts.map((c) => `${c.id}:${c.label}`).join("|")}`;
+    if (cbtSel.dataset.optKey !== cbtKey && document.activeElement !== cbtSel) {
+      const prevC = cbtSel.value;
+      cbtSel.dataset.optKey = cbtKey;
+      cbtSel.replaceChildren();
+      cbtSel.append(mkEl("option", { value: "", textContent: "(auto / nearest contact)" }));
+      for (const opt of cbtOpts) {
+        cbtSel.append(mkEl("option", { value: opt.id, textContent: opt.label }));
+      }
+      if (prevC && cbtOpts.some((c) => c.id === prevC)) {
+        cbtSel.value = prevC;
+      } else if (selNow && cbtOpts.some((c) => c.id === selNow)) {
+        cbtSel.value = selNow;
+      }
+    }
   }
 }
 
@@ -5711,6 +5802,10 @@ for (const [btnId, label, cmdFn] of [
   ["puUndockBtn", "UNDOCK", () => ({ type: "undock" })],
   ["puArmHelmBtn", "ARM HELM", () => ({ type: "arm", throttle: 0, translation: [0, 0, 0], rate: [0, 0, 0] })],
   ["puAssistKillBtn", "KILL VEL", () => ({ type: "assist", mode: "KILL_VELOCITY" })],
+  ["puAssistAlignBtn", "ALIGN TARGET", () => {
+    const tid = String($("puCombatTargetSelect")?.value || "").trim();
+    return tid ? { type: "assist", mode: "ALIGN_TARGET", target_id: tid } : { type: "assist", mode: "ALIGN_TARGET" };
+  }],
   ["puAssistHardFlipBtn", "HARD FLIP & BURN", () => ({ type: "assist", mode: "HARD_FLIP_BURN" })],
   ["puAssistHardFlipArmBtn", "ARM HARD FLIP (3s)", () => ({ type: "assist", mode: "HARD_FLIP_BURN", countdown_s: 3.0 })],
   ["puAssistDockBtn", "DOCK ALIGN", () => ({ type: "assist", mode: "DOCK_ALIGN" })],
@@ -5718,8 +5813,14 @@ for (const [btnId, label, cmdFn] of [
   ["puAssistAbortBtn", "ABORT ASSIST", () => ({ type: "abort_assist" })],
   ["puBridgeCutBtn", "HARD CUT", () => ({ type: "cut" })],
   ["puSensorPingBtn", "LIDAR PING", () => ({ type: "sensor_ping" })],
-  ["puFireRailBtn", "FIRE RAILGUN", () => ({ type: "fire" })],
-  ["puFireTorpBtn", "LAUNCH TORPEDO", () => ({ type: "launch_ordnance", ordnance_kind: "auto" })],
+  ["puFireRailBtn", "FIRE RAILGUN", () => {
+    const tid = String($("puCombatTargetSelect")?.value || "").trim();
+    return tid ? { type: "fire", target_id: tid } : { type: "fire" };
+  }],
+  ["puFireTorpBtn", "LAUNCH TORPEDO", () => {
+    const tid = String($("puCombatTargetSelect")?.value || "").trim();
+    return tid ? { type: "launch_ordnance", ordnance_kind: "auto", target_id: tid } : { type: "launch_ordnance", ordnance_kind: "auto" };
+  }],
   ["puLaunchCmBtn", "LAUNCH CHAFF", () => ({ type: "launch_countermeasure" })],
   ["puSalvageWreckBtn", "SALVAGE WRECK", () => ({ type: "salvage_wreck" })],
 ]) {
@@ -5734,6 +5835,21 @@ for (const [btnId, label, cmdFn] of [
       await refreshAll({ forceState: true });
     });
   }
+}
+
+if ($("puCombatLockBtn")) {
+  $("puCombatLockBtn").addEventListener("click", async () => {
+    if (!activeShipId) return;
+    const tid = String($("puCombatTargetSelect")?.value || "").trim();
+    if (!tid) {
+      setStatusMsg("Select a contact, bounty, wreck, or crisis target to lock.", true);
+      return;
+    }
+    const res = await sendShipCommand({ type: "select_target", target_id: tid });
+    const ok = res.status === 200 && res.data?.status === "accepted";
+    setStatusMsg(ok ? `TARGET LOCKED: ${tid}` : `TARGET LOCK DENIED: ${res.data?.reason || res.data?.error || res.status}`, !ok);
+    await refreshAll({ forceState: true });
+  });
 }
 
 if ($("puPdcModeSelect")) {

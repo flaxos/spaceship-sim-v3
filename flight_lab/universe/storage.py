@@ -60,6 +60,7 @@ class UniverseStore:
         self._before_save_hook: Callable[[UniverseRuntime], None] | None = None
         self._in_tx_save_hook: Callable[[sqlite3.Connection, str, UniverseRuntime], None] | None = None
         self._persisted_event_ids: set[str] = set()
+        self._persisted_event_seq_hwm: dict[str, int] = {}
         self.generation = 1
         self.last_save_monotonic_s: float = time.monotonic()
         self._save_latencies_ms: deque[float] = deque(maxlen=128)
@@ -233,9 +234,54 @@ class UniverseStore:
                 ),
             )
 
-            # Persist all entities, ships, kinematics & full ship_state with SHA-256 payload hashes
+            # Persist all entities, ships, kinematics & full ship_state with SHA-256 payload hashes (batched executemany)
+            entity_rows: list[tuple[Any, ...]] = []
+            ship_rows: list[tuple[Any, ...]] = []
+            kin_rows: list[tuple[Any, ...]] = []
+            state_rows: list[tuple[Any, ...]] = []
             for rec in runtime.registry.all_records():
-                self.conn.execute(
+                entity_rows.append((
+                    uid,
+                    rec.entity_id,
+                    rec.kind,
+                    rec.lifecycle,
+                    rec.faction,
+                    int(rec.created_ns),
+                    int(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
+                    rec.destroy_reason,
+                    int(rec.revision),
+                    str(rec.rng_seed),
+                    _canonical_json(rec.manifest),
+                ))
+                if rec.kind == "SHIP" and isinstance(rec.actor, ShipActor):
+                    a = rec.actor
+                    ship_rows.append((
+                        uid,
+                        rec.entity_id,
+                        rec.owner_account_id,
+                        a.systems.hull_id,
+                        a.systems.loadout_id,
+                        str(rec.manifest.get("drive_profile", "chemical_high_thrust")),
+                    ))
+                    pos = a.motion.position
+                    vel = a.motion.velocity
+                    q = a.motion.q
+                    w = a.motion.omega_body
+                    kin_rows.append((
+                        uid, rec.entity_id, int(rec.epoch_ns), rec.frame_id, int(rec.frame_revision),
+                        float(pos[0]), float(pos[1]), float(pos[2]),
+                        float(vel[0]), float(vel[1]), float(vel[2]),
+                        float(q[0]), float(q[1]), float(q[2]), float(q[3]),
+                        float(w[0]), float(w[1]), float(w[2]),
+                        rec.fidelity,
+                        _canonical_json({"mode": rec.fidelity}),
+                    ))
+                    st_json = _canonical_json(rec.export_record(continuous=True))
+                    st_hash = _sha256_bytes(st_json.encode("utf-8"))
+                    state_rows.append((uid, rec.entity_id, int(rec.epoch_ns), 1, st_json, st_hash))
+
+            if entity_rows:
+                self.conn.executemany(
                     """
                     INSERT INTO entities(
                       universe_id, entity_id, kind, lifecycle, faction, created_ns,
@@ -249,119 +295,102 @@ class UniverseStore:
                       revision=excluded.revision,
                       manifest_json=excluded.manifest_json
                     """,
-                    (
-                        uid,
-                        rec.entity_id,
-                        rec.kind,
-                        rec.lifecycle,
-                        rec.faction,
-                        int(rec.created_ns),
-                        int(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
-                        rec.destroy_reason,
-                        int(rec.revision),
-                        str(rec.rng_seed),
-                        _canonical_json(rec.manifest),
-                    ),
+                    entity_rows,
                 )
-                if rec.kind == "SHIP" and isinstance(rec.actor, ShipActor):
-                    a = rec.actor
-                    self.conn.execute(
-                        """
-                        INSERT INTO ships(universe_id, ship_id, owner_account_id, hull_id, loadout_id, drive_profile)
-                        VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(universe_id, ship_id) DO UPDATE SET
-                          owner_account_id=excluded.owner_account_id,
-                          hull_id=excluded.hull_id,
-                          loadout_id=excluded.loadout_id,
-                          drive_profile=excluded.drive_profile
-                        """,
-                        (
-                            uid,
-                            rec.entity_id,
-                            rec.owner_account_id,
-                            a.systems.hull_id,
-                            a.systems.loadout_id,
-                            str(rec.manifest.get("drive_profile", "chemical_high_thrust")),
-                        ),
-                    )
-                    pos = a.motion.position
-                    vel = a.motion.velocity
-                    q = a.motion.q
-                    w = a.motion.omega_body
-                    self.conn.execute(
-                        """
-                        INSERT INTO kinematics(
-                          universe_id, entity_id, epoch_ns, frame_id, frame_revision,
-                          rx_m, ry_m, rz_m, vx_mps, vy_mps, vz_mps,
-                          qw, qx, qy, qz, wx_rad_s, wy_rad_s, wz_rad_s, fidelity, propagator_json
-                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(universe_id, entity_id) DO UPDATE SET
-                          epoch_ns=excluded.epoch_ns,
-                          frame_id=excluded.frame_id,
-                          frame_revision=excluded.frame_revision,
-                          rx_m=excluded.rx_m, ry_m=excluded.ry_m, rz_m=excluded.rz_m,
-                          vx_mps=excluded.vx_mps, vy_mps=excluded.vy_mps, vz_mps=excluded.vz_mps,
-                          qw=excluded.qw, qx=excluded.qx, qy=excluded.qy, qz=excluded.qz,
-                          wx_rad_s=excluded.wx_rad_s, wy_rad_s=excluded.wy_rad_s, wz_rad_s=excluded.wz_rad_s,
-                          fidelity=excluded.fidelity,
-                          propagator_json=excluded.propagator_json
-                        """,
-                        (
-                            uid, rec.entity_id, int(rec.epoch_ns), rec.frame_id, int(rec.frame_revision),
-                            float(pos[0]), float(pos[1]), float(pos[2]),
-                            float(vel[0]), float(vel[1]), float(vel[2]),
-                            float(q[0]), float(q[1]), float(q[2]), float(q[3]),
-                            float(w[0]), float(w[1]), float(w[2]),
-                            rec.fidelity,
-                            _canonical_json({"mode": rec.fidelity}),
-                        ),
-                    )
-                    st_json = _canonical_json(rec.export_record(continuous=True))
-                    st_hash = _sha256_bytes(st_json.encode("utf-8"))
-                    self.conn.execute(
-                        """
-                        INSERT INTO ship_state(universe_id, ship_id, epoch_ns, format_version, payload_json, payload_hash)
-                        VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(universe_id, ship_id) DO UPDATE SET
-                          epoch_ns=excluded.epoch_ns,
-                          format_version=excluded.format_version,
-                          payload_json=excluded.payload_json,
-                          payload_hash=excluded.payload_hash
-                        """,
-                        (uid, rec.entity_id, int(rec.epoch_ns), 1, st_json, st_hash),
-                    )
+            if ship_rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO ships(universe_id, ship_id, owner_account_id, hull_id, loadout_id, drive_profile)
+                    VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, ship_id) DO UPDATE SET
+                      owner_account_id=excluded.owner_account_id,
+                      hull_id=excluded.hull_id,
+                      loadout_id=excluded.loadout_id,
+                      drive_profile=excluded.drive_profile
+                    """,
+                    ship_rows,
+                )
+            if kin_rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO kinematics(
+                      universe_id, entity_id, epoch_ns, frame_id, frame_revision,
+                      rx_m, ry_m, rz_m, vx_mps, vy_mps, vz_mps,
+                      qw, qx, qy, qz, wx_rad_s, wy_rad_s, wz_rad_s, fidelity, propagator_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, entity_id) DO UPDATE SET
+                      epoch_ns=excluded.epoch_ns,
+                      frame_id=excluded.frame_id,
+                      frame_revision=excluded.frame_revision,
+                      rx_m=excluded.rx_m, ry_m=excluded.ry_m, rz_m=excluded.rz_m,
+                      vx_mps=excluded.vx_mps, vy_mps=excluded.vy_mps, vz_mps=excluded.vz_mps,
+                      qw=excluded.qw, qx=excluded.qx, qy=excluded.qy, qz=excluded.qz,
+                      wx_rad_s=excluded.wx_rad_s, wy_rad_s=excluded.wy_rad_s, wz_rad_s=excluded.wz_rad_s,
+                      fidelity=excluded.fidelity,
+                      propagator_json=excluded.propagator_json
+                    """,
+                    kin_rows,
+                )
+            if state_rows:
+                self.conn.executemany(
+                    """
+                    INSERT INTO ship_state(universe_id, ship_id, epoch_ns, format_version, payload_json, payload_hash)
+                    VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, ship_id) DO UPDATE SET
+                      epoch_ns=excluded.epoch_ns,
+                      format_version=excluded.format_version,
+                      payload_json=excluded.payload_json,
+                      payload_hash=excluded.payload_hash
+                    """,
+                    state_rows,
+                )
 
-            # Persist applied/consumed event IDs & recent events
+            # Persist applied/consumed event IDs & recent events using high-water mark batching
             new_applied = sorted(set(runtime.consumed_event_ids) - self._persisted_event_ids)
-            for eid in new_applied:
-                self.conn.execute(
+            if new_applied:
+                sim_ns_now = int(runtime.clock.sim_time_ns)
+                self.conn.executemany(
                     "INSERT OR IGNORE INTO applied_events(universe_id, event_id, applied_ns) VALUES(?,?,?)",
-                    (uid, eid, int(runtime.clock.sim_time_ns)),
+                    [(uid, eid, sim_ns_now) for eid in new_applied],
                 )
+            prev_ev_hwm = self._persisted_event_seq_hwm.get(uid, -1)
+            if prev_ev_hwm >= 0 and runtime.events_log:
+                max_seen = max(int(ev["event_seq"]) for ev in runtime.events_log)
+                if max_seen < prev_ev_hwm:
+                    prev_ev_hwm = -1
+            ev_rows: list[tuple[Any, ...]] = []
+            new_ev_hwm = prev_ev_hwm
             for ev in runtime.events_log:
-                self.conn.execute(
+                seq_i = int(ev["event_seq"])
+                if seq_i <= prev_ev_hwm:
+                    continue
+                if seq_i > new_ev_hwm:
+                    new_ev_hwm = seq_i
+                ev_rows.append((
+                    uid,
+                    seq_i,
+                    str(ev["event_id"]),
+                    gen,
+                    int(ev["effective_ns"]),
+                    int(ev["priority"]),
+                    ev.get("entity_id"),
+                    ev.get("principal_id"),
+                    ev.get("command_id"),
+                    str(ev["kind"]),
+                    _canonical_json(ev.get("payload", {})),
+                ))
+            if ev_rows:
+                self.conn.executemany(
                     """
                     INSERT OR IGNORE INTO events(
                       universe_id, event_seq, event_id, generation, effective_ns,
                       priority, entity_id, principal_id, command_id, kind, payload_json
                     ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
                     """,
-                    (
-                        uid,
-                        int(ev["event_seq"]),
-                        str(ev["event_id"]),
-                        gen,
-                        int(ev["effective_ns"]),
-                        int(ev["priority"]),
-                        ev.get("entity_id"),
-                        ev.get("principal_id"),
-                        ev.get("command_id"),
-                        str(ev["kind"]),
-                        _canonical_json(ev.get("payload", {})),
-                    ),
+                    ev_rows,
                 )
-            for sev in runtime.scheduled_events:
-                self.conn.execute(
+            if runtime.scheduled_events:
+                self.conn.executemany(
                     """
                     INSERT INTO scheduled_events(
                       universe_id, event_id, due_ns, priority, entity_id, kind, status, payload_json
@@ -370,16 +399,19 @@ class UniverseStore:
                       status=excluded.status,
                       payload_json=excluded.payload_json
                     """,
-                    (
-                        uid,
-                        str(sev["event_id"]),
-                        int(sev["due_ns"]),
-                        int(sev["priority"]),
-                        sev.get("entity_id"),
-                        str(sev["kind"]),
-                        str(sev["status"]),
-                        _canonical_json(sev.get("payload", {})),
-                    ),
+                    [
+                        (
+                            uid,
+                            str(sev["event_id"]),
+                            int(sev["due_ns"]),
+                            int(sev["priority"]),
+                            sev.get("entity_id"),
+                            str(sev["kind"]),
+                            str(sev["status"]),
+                            _canonical_json(sev.get("payload", {})),
+                        )
+                        for sev in runtime.scheduled_events
+                    ],
                 )
 
             if self._in_tx_save_hook is not None:
@@ -440,6 +472,8 @@ class UniverseStore:
                     except sqlite3.Error:
                         pass
             self._persisted_event_ids.update(new_applied)
+            if new_ev_hwm > prev_ev_hwm:
+                self._persisted_event_seq_hwm[uid] = new_ev_hwm
             self._save_latencies_ms.append(round((time.perf_counter() - t0_save) * 1000.0, 3))
             self.last_save_monotonic_s = time.monotonic()
             return {

@@ -68,6 +68,38 @@
     #puWorkspaceGrid[data-pu-view="market"] [data-pu-slot="secondary"] {
       display: none !important;
     }
+    #puWorkspaceGrid[data-pu-deck-filter]:not([data-pu-deck-filter="all"]) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #puWorkspaceGrid[data-pu-deck-filter="flight"] [data-pu-decks]:not([data-pu-decks~="flight"]),
+    #puWorkspaceGrid[data-pu-deck-filter="industry"] [data-pu-decks]:not([data-pu-decks~="industry"]),
+    #puWorkspaceGrid[data-pu-deck-filter="combat"] [data-pu-decks]:not([data-pu-decks~="combat"]),
+    #puWorkspaceGrid[data-pu-deck-filter="fleet"] [data-pu-decks]:not([data-pu-decks~="fleet"]),
+    #puWorkspaceGrid[data-pu-deck-filter="admin"] [data-pu-decks]:not([data-pu-decks~="admin"]) {
+      display: none !important;
+    }
+    .pu-deck-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(141, 228, 221, 0.16);
+    }
+    .pu-deck-bar .btn {
+      font-size: 11px;
+      padding: 5px 9px;
+      min-height: 32px;
+    }
+    .pu-deck-bar .btn.active {
+      border-color: #62f5a8;
+      color: #62f5a8;
+      background: rgba(24, 72, 62, 0.72);
+    }
+    @media (max-width: 640px) {
+      .pu-deck-bar .btn { min-height: 36px; flex: 1 1 auto; }
+    }
     @media (max-width: 1080px) {
       .pu-grid { grid-template-columns: 1fr; }
     }
@@ -494,6 +526,14 @@
             <div id="puCueDeadline" class="pilot-cue-val">No active cargo deadline</div>
           </div>
         </div>
+        <div id="puDeckFilterBar" class="pu-deck-bar" role="group" aria-label="Filter operations drawers by deck">
+          <button id="puDeckAllBtn" class="btn teal active" type="button" data-pu-deck-btn="all" aria-pressed="true">ALL DECKS</button>
+          <button id="puDeckFlightBtn" class="btn teal" type="button" data-pu-deck-btn="flight" aria-pressed="false">FLIGHT</button>
+          <button id="puDeckIndustryBtn" class="btn amber" type="button" data-pu-deck-btn="industry" aria-pressed="false">TRADE &amp; IND</button>
+          <button id="puDeckCombatBtn" class="btn danger" type="button" data-pu-deck-btn="combat" aria-pressed="false">COMBAT &amp; OPS</button>
+          <button id="puDeckFleetBtn" class="btn green" type="button" data-pu-deck-btn="fleet" aria-pressed="false">CRISES &amp; FLEET</button>
+          <button id="puDeckAdminBtn" class="btn" type="button" data-pu-deck-btn="admin" aria-pressed="false">ADMIN</button>
+        </div>
       </section>
 
       <section id="puAbsenceBanner" class="pu-summary-banner">
@@ -504,9 +544,9 @@
         <div id="puAbsenceStats" class="mono" style="font-size:calc(0.8rem * var(--ui-scale, 1));color:var(--muted);"></div>
       </section>
 
-      <div id="puWorkspaceGrid" class="pu-grid" data-pu-view="split">
+      <div id="puWorkspaceGrid" class="pu-grid" data-pu-view="split" data-pu-deck-filter="all">
         <div>
-          <section class="panel accent-teal" data-pu-slot="map" style="margin-bottom:14px;">
+          <section class="panel accent-teal" data-pu-slot="map" data-pu-decks="flight" style="margin-bottom:14px;">
             <div class="panel-head">
               <h2 id="puMapTitle" class="panel-title">ORBITAL TRANSFER MAP</h2>
               <div class="pu-input-row" role="toolbar" aria-label="Orbital map view, moon filter and zoom controls" aria-controls="ceresCanvas">
@@ -545,7 +585,7 @@
             </details>
           </section>
 
-          <section class="panel" data-pu-slot="secondary">
+          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin">
             <div class="panel-head">
               <h2 class="panel-title">COMMITTED VOYAGE &amp; EVENT LOG</h2>
               <span id="puEventCount" class="pill muted">0 EVENTS</span>
@@ -560,7 +600,7 @@
         </div>
 
         <div>
-          <section class="panel accent-amber" data-pu-slot="planner" style="margin-bottom:14px;">
+          <section class="panel accent-amber" data-pu-slot="planner" data-pu-decks="flight" style="margin-bottom:14px;">
             <div class="panel-head">
               <h2 class="panel-title">STRATEGIC TRANSFER PLANNER &amp; AUTONOMY</h2>
               <span id="puPlanStatusPill" class="pill muted">IDLE</span>
@@ -594,7 +634,7 @@
             </div>
           </section>
 
-          <section class="panel accent-teal" data-pu-slot="market" style="margin-bottom:14px;">
+          <section class="panel accent-teal" data-pu-slot="market" data-pu-decks="industry" style="margin-bottom:14px;">
             <div class="panel-head">
               <h2 class="panel-title">STATION SERVICES &amp; PHYSICAL TRADE</h2>
               <span id="puDockPill" class="pill muted">UNDOCKED</span>
@@ -724,17 +764,17 @@
             </div>
           </section>
 
-          <section class="panel" data-pu-slot="secondary" style="margin-bottom:14px;">
+          <section class="panel" data-pu-slot="secondary" data-pu-decks="flight industry combat fleet" style="margin-bottom:14px;">
             <div class="panel-head">
               <h2 class="panel-title">BRIDGE SEATS &amp; STANDING ORDERS</h2>
               <span id="puShipPill" class="pill teal mono">HESPER_01</span>
             </div>
-            <div id="puSeatsRow" class="pu-seats-grid"></div>
-            <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div id="puSeatsRow" class="pu-seats-grid" data-pu-decks="flight combat"></div>
+            <div class="btn-row" data-pu-decks="flight combat" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <button id="puClaimHelmBtn" class="btn teal" type="button">CLAIM HELM SEAT</button>
               <button id="puReleaseHelmBtn" class="btn" type="button">RELEASE HELM</button>
             </div>
-            <div id="puBridgeBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+            <div id="puBridgeBox" data-pu-decks="flight combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">BRIDGE HELM &amp; PROXIMITY ASSISTS</span>
                 <span id="puAssistPill" class="pill muted mono">MANUAL</span>
@@ -744,6 +784,7 @@
                 <button id="puUndockBtn" class="btn teal" type="button">UNDOCK</button>
                 <button id="puArmHelmBtn" class="btn teal" type="button">ARM</button>
                 <button id="puAssistKillBtn" class="btn teal" type="button">KILL VEL [K]</button>
+                <button id="puAssistAlignBtn" class="btn teal" type="button" aria-label="Slew ship nose onto locked target for railgun boresight">ALIGN TGT [N]</button>
                 <button id="puAssistHardFlipBtn" class="btn danger" type="button" aria-label="Execute immediate hard Expanse flip and burn">HARD FLIP [SHF+B]</button>
                 <button id="puAssistHardFlipArmBtn" class="btn amber" type="button" aria-label="Arm 3 second crew brace countdown for hard flip and burn">ARM FLIP 3s</button>
                 <button id="puAssistDockBtn" class="btn green" type="button">DOCK ALIGN [I]</button>
@@ -753,12 +794,19 @@
                 <button id="puBridgeCutBtn" class="btn danger" type="button">HARD CUT</button>
               </div>
             </div>
-            <div id="puCombatBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+            <div id="puCombatBox" data-pu-decks="combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">COMBAT, DEFENCE &amp; SALVAGE</span>
                 <span id="puPdcPill" class="pill muted mono">PDC: HOLD</span>
               </div>
               <div id="puCombatReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Railgun, torpedoes, PDC defence &amp; physical wreck salvage ready once undocked.</div>
+              <div class="pu-input-row" style="margin-bottom:6px;flex-wrap:wrap;">
+                <label for="puCombatTargetSelect" style="font-size:11px;color:#8de4dd;">TARGET:</label>
+                <select id="puCombatTargetSelect" class="pu-input mono" style="flex:1;min-width:140px;" aria-label="Combat and alignment target selector">
+                  <option value="">(auto / nearest contact)</option>
+                </select>
+                <button id="puCombatLockBtn" class="btn teal" type="button" aria-label="Lock selected target for boresight and weapons">LOCK TGT</button>
+              </div>
               <div class="btn-row" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                 <button id="puSensorPingBtn" class="btn teal" type="button" aria-label="Trigger active 30 km LIDAR sensor sweep">LIDAR PING [SHF+P]</button>
                 <button id="puLaunchProbeBtn" class="btn teal" type="button" aria-label="Launch stealth cold-gas ballistic recon sensor probe">LAUNCH PROBE</button>
@@ -992,7 +1040,7 @@
                 </div>
               </details>
             </div>
-            <div id="puCommsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
+            <div id="puCommsBox" data-pu-decks="combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;font-weight:700;">IN-WORLD COMMS RELAY (PHYSICAL c LIGHT DELAY)</div>
               <div id="puCommsReadout" class="mono" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">Idle — select destination or body to inspect light delay.</div>
               <div class="pu-input-row">
@@ -1017,7 +1065,7 @@
                 </div>
               </details>
             </div>
-            <div id="puGrantsBox" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;" hidden>
+            <div id="puGrantsBox" data-pu-decks="fleet combat" style="margin-bottom:10px;border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;" hidden>
               <div style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:6px;font-weight:700;">CREW ACCESS GRANTS</div>
               <div id="puGrantsList" class="pu-seats-grid" style="margin-bottom:6px;"></div>
               <div class="pu-input-row">
@@ -1037,7 +1085,7 @@
                 <button id="puGrantAddBtn" class="btn teal" type="button">GRANT</button>
               </div>
             </div>
-            <details id="puLobbyDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puLobbyDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
               <summary id="puLobbySummary">Squadron Lobby, Atomic Seat Handoffs &amp; Readiness [Shift+F10]</summary>
               <div class="details-body">
                 <div class="pu-input-row" style="justify-content:space-between;margin-bottom:8px;">
@@ -1067,7 +1115,7 @@
                 <div id="puSquadronRoster" class="mono" style="font-size:11px;color:#c9d6ed;">Loading squadron roster...</div>
               </div>
             </details>
-            <details id="puMiningDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puMiningDetails" class="expanse-details" data-pu-decks="industry" style="margin-bottom:10px;">
               <summary id="puMiningSummary">Belt Asteroid Prospecting &amp; Thermal Mining Laser [J / Shift+J]</summary>
               <div class="details-body">
                 <div id="puMiningReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">BELT SCANNER: STANDBY · HOLD 0/200 kg · CAP 12.0 MJ</div>
@@ -1091,7 +1139,7 @@
                 <div id="puMiningDepositsList" class="mono" style="font-size:11px;color:#c9d6ed;">Scanning primary body belt deposits...</div>
               </div>
             </details>
-            <details id="puHangarDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puHangarDetails" class="expanse-details" data-pu-decks="industry" style="margin-bottom:10px;">
               <summary id="puHangarSummary">Station Hangar Warehouse &amp; Conserved Player Refinery</summary>
               <div class="details-body">
                 <div id="puHangarReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">HANGAR LOCKER: 0/5000 kg · REFINERY IDLE</div>
@@ -1140,7 +1188,7 @@
                 <div id="puRefineryJobsList" class="mono" style="font-size:11px;color:#c9d6ed;">No refinery work orders at this station.</div>
               </div>
             </details>
-            <details id="puCareerDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puCareerDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
               <summary id="puCareerSummary">Career Logbook, Crew Credit Transfers &amp; Autonomous Fleet Charters</summary>
               <div class="details-body">
                 <div id="puCareerReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">CAREER: CADET COURIER · NET +0 Cr · CHARTER: IDLE</div>
@@ -1197,7 +1245,7 @@
                 <div id="puCareerReceiptsList" class="mono" style="font-size:11px;color:#c9d6ed;">No career custody receipts yet.</div>
               </div>
             </details>
-            <details id="puEventsDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puEventsDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
               <summary id="puEventsSummary">Autonomous Sol Ambient Event Director (Organic Encounters)</summary>
               <div class="details-body">
                 <div id="puEventsReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#8de4dd;margin-bottom:8px;">AMBIENT EVENTS: ACTIVE · CADENCE 900s</div>
@@ -1221,7 +1269,7 @@
                 <div id="puEventsLogList" class="mono" style="font-size:11px;color:#c9d6ed;">No ambient events triggered yet.</div>
               </div>
             </details>
-            <details id="puCrisesDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puCrisesDetails" class="expanse-details" data-pu-decks="fleet" style="margin-bottom:10px;">
               <summary id="puCrisesSummary">Living Sol Sector Crises &amp; Regional Treasury Goals</summary>
               <div class="details-body">
                 <div id="puCrisisReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#ffb275;margin-bottom:6px;">SOL CRISES: 0 ACTIVE · Monitoring Sol regional dispatches…</div>
@@ -1245,7 +1293,7 @@
                 </form>
               </div>
             </details>
-            <details id="puArbitrageDetails" class="expanse-details" style="margin-bottom:10px;">
+            <details id="puArbitrageDetails" class="expanse-details" data-pu-decks="fleet industry" style="margin-bottom:10px;">
               <summary id="puArbitrageSummary">Sol Market Ticker &amp; Conserved Arbitrage Board</summary>
               <div class="details-body">
                 <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
@@ -1280,7 +1328,7 @@
                 </div>
               </div>
             </details>
-            <form id="puStandingForm" aria-label="Ship standing orders">
+            <form id="puStandingForm" data-pu-decks="flight" aria-label="Ship standing orders">
               <div class="pu-so-grid">
                 <div class="pu-field">
                   <label for="puMinFuelInput">MIN FUEL RESERVE (kg)</label>
@@ -1301,7 +1349,7 @@
             </form>
           </section>
 
-          <section class="panel" data-pu-slot="secondary">
+          <section class="panel" data-pu-slot="secondary" data-pu-decks="admin">
             <div class="panel-head">
               <h2 class="panel-title">HOST CLOCK &amp; OUTAGE RECOVERY (ADMIN)</h2>
               <span id="puAdminCapPill" class="pill muted mono">NO ADMIN KEY</span>

@@ -90,6 +90,8 @@ class HybridShipNode:
             "encounter_radius_m": float(self.encounter_radius_m),
             "docked_station_id": self.docked_station_id,
             "docked_berth_id": self.docked_berth_id,
+            "station_keeping_station_id": self.station_keeping_station_id,
+            "station_keeping_offset_rad": float(self.station_keeping_offset_rad),
             "engineering": self.engineering.to_dict(),
         }
         if docked_fid is not None:

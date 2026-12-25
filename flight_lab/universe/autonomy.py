@@ -4000,6 +4000,8 @@ class AutonomyController:
                 encounter_radius_m=float(nd.get("encounter_radius_m", 2_500.0)),
                 docked_station_id=nd.get("docked_station_id"),
                 docked_berth_id=nd.get("docked_berth_id"),
+                station_keeping_station_id=nd.get("station_keeping_station_id"),
+                station_keeping_offset_rad=float(nd.get("station_keeping_offset_rad", 0.0)),
             )
             self.scheduler.nodes[str(sid)] = node
 
