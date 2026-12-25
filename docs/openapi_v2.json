@@ -710,6 +710,26 @@
         "summary": "Launch a conserved Sol Sector Crisis funded via zero-sum Sol Treasury escrow (CAPTAIN or ADMIN RBAC -> 403 for OBSERVER/OPS/ENGINEERING; PU-37)"
       }
     },
+    "/api/v2/story-arcs": {
+      "get": {
+        "summary": "Inspect account Faction Story Arcs and live ship-state chapter objectives (PU-45, ADR-133)"
+      }
+    },
+    "/api/v2/story-arcs/{arc_id}/start": {
+      "post": {
+        "summary": "Enroll in a Persistent Universe Faction Story Arc (PU-45, ADR-133)"
+      }
+    },
+    "/api/v2/story-arcs/{arc_id}/choose": {
+      "post": {
+        "summary": "Select a branching diplomatic or financial decision for the current Story Arc chapter (PU-45, ADR-133)"
+      }
+    },
+    "/api/v2/story-arcs/{arc_id}/claim": {
+      "post": {
+        "summary": "Verify ship-state chapter objective, claim zero-sum credit payout & faction standing, and advance Story Arc (409 objective_incomplete if unmet; PU-45, ADR-133)"
+      }
+    },
     "/api/v2/markets/sol": {
       "get": {
         "summary": "Read public-station Sol Market Ticker, survival/stock shortages, and ranked conserved Arbitrage Trade Routes with optional body_id, commodity_id, and limit query filters (read-only; OBSERVER allowed; PU-37)"

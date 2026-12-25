@@ -259,6 +259,7 @@ var _mission_contract_id: String = ""
 var _spot_toggle_btn: Button
 var _spot_trade_box: VBoxContainer
 var _fleet_summary_lbl: Label
+var _story_arc_lbl: Label
 
 
 static func _frame_primary_body(frame_id: String) -> String:
@@ -1969,6 +1970,13 @@ func _ready() -> void:
 	_fleet_summary_lbl.add_theme_color_override("font_color", Color("8de4dd"))
 	_market_group.add_child(_fleet_summary_lbl)
 
+	_story_arc_lbl = Label.new()
+	_story_arc_lbl.name = "PuStoryArcLabel"
+	_story_arc_lbl.text = "FACTION STORY ARCS · 3 Career Arcs Available"
+	_story_arc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_story_arc_lbl.add_theme_color_override("font_color", Color("ffd166"))
+	_market_group.add_child(_story_arc_lbl)
+
 	var ch_row := HBoxContainer.new()
 	ch_row.add_theme_constant_override("separation", 6)
 	_market_group.add_child(ch_row)
@@ -3346,6 +3354,17 @@ func _refresh_trade_controls() -> void:
 		elif not _contract_ids.is_empty():
 			_contract_opt.select(0)
 	_refresh_active_mission_card()
+	if _story_arc_lbl != null:
+		var sa_v: Variant = _state.get("story_arcs", {})
+		if sa_v is Dictionary and not (sa_v as Dictionary).is_empty():
+			var act_v: Variant = (sa_v as Dictionary).get("active_arc", {})
+			if act_v is Dictionary and not (act_v as Dictionary).is_empty():
+				var ad: Dictionary = act_v
+				var ch_v: Variant = ad.get("current_chapter", {})
+				var ch_t := str((ch_v as Dictionary).get("title", "")) if ch_v is Dictionary else ""
+				_story_arc_lbl.text = "STORY ARC · %s (%s): %s" % [str(ad.get("title", "")), str(ad.get("faction_name", "")), ch_t]
+			else:
+				_story_arc_lbl.text = "FACTION STORY ARCS · Ready to start (%d arcs)" % Array((sa_v as Dictionary).get("arcs", [])).size()
 
 	# Sync LS-02 Standing Contracts dropdown & enroll button
 	var std_list: Array = Array(_state.get("standing_contracts", []))
