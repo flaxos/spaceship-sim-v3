@@ -1957,6 +1957,12 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Batch 4 · `PU-30..37` | `tests.test_pu30_drydock_and_faction_standing` .. `tests.test_pu37_sector_crises_arbitrage_and_mining_charters` | **PASS** (`24/24 OK` in `70.690 s`). |
 | Batch 5 · Tracks A–E, `H-01`, Lint & Audit | `lint_lore_copy`, `audit_scenarios --strict`, `test_pu39..45`, `test_pu49..50`, `test_cb02..04`, `test_uat01..03`, `test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; `50/50` strict audit, `14911 B <= 15000 B`; `[PU-39] 104/235 = 44.3%`; `27/27 OK` in `82.739 s`). |
 
+### H-03 · Remote ZeroTier Session Modal, WAN Reconnect & SQLite Backups (`antigravity/h-03-session-reconnect-and-backups`, `ADR-154`)
+
+| Verification layer | Command / Scenario (`antigravity/h-03-session-reconnect-and-backups`) | Observed Result |
+| --- | --- | --- |
+| Backup Rotation, `upgrade-check` & Live Chrome CDP | `make copy-lint` + `tests.test_h03_remote_session_and_backups` + `tests.test_pu39_simple_vs_advanced_ui` + `tests.test_cs04_live_director` (CDP) | **PASS** (`LORE COPY LINT OK`; `[PU-39] simple=104 vs advanced=235 (44.3%)`; `test_cs04` PASS; `test_h03 3/3 OK` in `5.736 s` — verified backup prune/preserve-on-failure, zero-mutation `upgrade-check`, `#puAuthModal`, URL `#token=` scrub surviving reload, stale busy sweep, and WS drop `WS v4 LIVE -> RECONNECTING… -> WS v4 LIVE`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
