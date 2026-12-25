@@ -6356,7 +6356,41 @@ class PhysicalTradeEngine:
         }
 
     # --- Serialization & SQLite Table Synchronization ---
-    def sync_to_sqlite(self, conn: sqlite3.Connection, universe_id: str) -> None:
+    def finalize_sqlite_commit(self) -> None:
+        """Apply staged SQLite row/ledger caches only AFTER outer transaction COMMIT succeeds."""
+        pending = getattr(self, "_pending_sql_commit", None)
+        if not pending:
+            return
+        self._pending_sql_commit = None
+        hwm_key, new_m_hwm, new_c_hwm, ctr_updates, lot_updates, job_updates, esc_updates = pending
+        hwm_map = getattr(self, "_sql_ledger_hwm", None)
+        if hwm_map is None:
+            hwm_map = {}
+            self._sql_ledger_hwm = hwm_map
+        hwm_map[hwm_key] = (new_m_hwm, new_c_hwm)
+        row_cache_all = getattr(self, "_sql_row_cache", None)
+        if row_cache_all is not None and hwm_key in row_cache_all:
+            rc = row_cache_all[hwm_key]
+            for cid_u, sig_u in ctr_updates:
+                rc["contracts"][cid_u] = sig_u
+            for lid_u, sig_u in lot_updates:
+                rc["cargo_lots"][lid_u] = sig_u
+            for jid_u, sig_u in job_updates:
+                rc["transfer_jobs"][jid_u] = sig_u
+            for ecid_u, sig_u in esc_updates:
+                rc["escrows"][ecid_u] = sig_u
+        self._dirty_sql = False
+        self._pruned_contract_ids = []
+        self._pruned_job_ids = []
+        self._pruned_reservation_ids = []
+        self._pruned_lot_ids = []
+
+    def discard_sqlite_commit(self) -> None:
+        """Discard staged SQLite caches on transaction ROLLBACK so next save retries cleanly."""
+        self._pending_sql_commit = None
+        self._dirty_sql = True
+
+    def sync_to_sqlite(self, conn: sqlite3.Connection, universe_id: str, *, defer_cache_commit: bool = False) -> None:
         """Persist authoritative commerce tables into SQLite STRICT tables inside active transaction (batched)."""
         uid = str(universe_id)
         conn.executemany(
@@ -6473,7 +6507,6 @@ class PhysicalTradeEngine:
                 """,
                 c_rows,
             )
-        hwm_map[hwm_key] = (new_m_hwm, new_c_hwm)
         row_cache_all: dict[tuple[int, str], dict[str, dict[str, tuple[Any, ...]]]] = getattr(self, "_sql_row_cache", None)
         if row_cache_all is None:
             row_cache_all = {}
@@ -6490,11 +6523,11 @@ class PhysicalTradeEngine:
         job_cache = row_cache["transfer_jobs"]
         esc_cache = row_cache["escrows"]
 
+        ctr_updates: list[tuple[str, tuple[Any, ...]]] = []
         if self.contracts:
             ctr_rows: list[tuple[Any, ...]] = []
-            ctr_updates: list[tuple[str, tuple[Any, ...]]] = []
             for ctr in self.contracts.values():
-                sig = (int(ctr.revision), ctr.status, ctr.assigned_ship_id)
+                sig = (int(ctr.revision), ctr.status, ctr.assigned_ship_id, int(ctr.loaded_minor), int(ctr.delivered_minor))
                 if ctr_cache.get(ctr.contract_id) == sig:
                     continue
                 ctr_rows.append((uid, ctr.contract_id, ctr.source_station_id, ctr.dest_station_id, ctr.assigned_ship_id, ctr.status, int(ctr.deadline_ns), int(ctr.reward_minor), int(ctr.revision), _canonical_json(ctr.to_dict())))
@@ -6509,13 +6542,11 @@ class PhysicalTradeEngine:
                     """,
                     ctr_rows,
                 )
-                for cid_u, sig_u in ctr_updates:
-                    ctr_cache[cid_u] = sig_u
+        lot_updates: list[tuple[str, tuple[Any, ...]]] = []
         if self.cargo_lots:
             lot_rows: list[tuple[Any, ...]] = []
-            lot_updates: list[tuple[str, tuple[Any, ...]]] = []
             for lot in self.cargo_lots.values():
-                sig = (int(lot.updated_ns), lot.status, int(lot.quantity_minor), lot.custodian_entity_id)
+                sig = (int(lot.updated_ns), lot.status, int(lot.quantity_minor), lot.custodian_entity_id, lot.wreck_id)
                 if lot_cache.get(lot.lot_id) == sig:
                     continue
                 lot_rows.append((uid, lot.lot_id, lot.commodity_id, lot.contract_id, lot.owner_account_id, lot.custodian_entity_id, int(lot.quantity_minor), lot.status, lot.wreck_id, int(lot.created_ns), int(lot.updated_ns)))
@@ -6530,8 +6561,6 @@ class PhysicalTradeEngine:
                     """,
                     lot_rows,
                 )
-                for lid_u, sig_u in lot_updates:
-                    lot_cache[lid_u] = sig_u
         # Clear inactive/expired rows before updating berth reservations so partial unique index updates cleanly
         conn.execute("DELETE FROM berth_reservations WHERE universe_id=?", (uid,))
         if self.berth_reservations:
@@ -6545,11 +6574,11 @@ class PhysicalTradeEngine:
                     for br in self.berth_reservations.values()
                 ],
             )
+        job_updates: list[tuple[str, tuple[Any, ...]]] = []
         if self.transfer_jobs:
             job_rows: list[tuple[Any, ...]] = []
-            job_updates: list[tuple[str, tuple[Any, ...]]] = []
             for job in self.transfer_jobs.values():
-                sig = (int(job.last_epoch_ns), int(job.moved_minor), job.status, int(job.movement_seq))
+                sig = (int(job.last_epoch_ns), int(job.moved_minor), job.status, int(job.movement_seq), round(float(job.remainder_minor), 9))
                 if job_cache.get(job.transfer_id) == sig:
                     continue
                 job_rows.append((
@@ -6575,11 +6604,9 @@ class PhysicalTradeEngine:
                     """,
                     job_rows,
                 )
-                for jid_u, sig_u in job_updates:
-                    job_cache[jid_u] = sig_u
+        esc_updates: list[tuple[str, tuple[Any, ...]]] = []
         if self.escrows:
             esc_rows: list[tuple[Any, ...]] = []
-            esc_updates: list[tuple[str, tuple[Any, ...]]] = []
             for esc in self.escrows.values():
                 sig = (int(esc.released_minor), int(esc.refunded_minor), esc.status)
                 if esc_cache.get(esc.contract_id) == sig:
@@ -6596,12 +6623,12 @@ class PhysicalTradeEngine:
                     """,
                     esc_rows,
                 )
-                for ecid_u, sig_u in esc_updates:
-                    esc_cache[ecid_u] = sig_u
-        self._dirty_sql = False
-        self._prune_terminal_sql(conn, uid)
+        self._prune_terminal_sql(conn, uid, clear_lists=(not defer_cache_commit))
+        self._pending_sql_commit = (hwm_key, new_m_hwm, new_c_hwm, ctr_updates, lot_updates, job_updates, esc_updates)
+        if not defer_cache_commit:
+            self.finalize_sqlite_commit()
 
-    def _prune_terminal_sql(self, conn: sqlite3.Connection, uid: str) -> None:
+    def _prune_terminal_sql(self, conn: sqlite3.Connection, uid: str, *, clear_lists: bool = True) -> None:
         """Delete compacted terminal NPC commerce rows from SQLite so long-running DBs stay O(1) bounded (PU-36)."""
         pr_cids = getattr(self, "_pruned_contract_ids", None)
         pr_jids = getattr(self, "_pruned_job_ids", None)
@@ -6619,10 +6646,11 @@ class PhysicalTradeEngine:
             conn.executemany("DELETE FROM reservations WHERE universe_id=? AND reservation_id=? AND status NOT IN ('ACTIVE','OPEN','LOCKED')", [(uid, rid) for rid in pr_rids])
         if pr_lids:
             conn.executemany("DELETE FROM cargo_lots WHERE universe_id=? AND lot_id=? AND status NOT IN ('HOLD','RESERVED','TRANSIT')", [(uid, lid) for lid in pr_lids])
-        self._pruned_contract_ids = []
-        self._pruned_job_ids = []
-        self._pruned_reservation_ids = []
-        self._pruned_lot_ids = []
+        if clear_lists:
+            self._pruned_contract_ids = []
+            self._pruned_job_ids = []
+            self._pruned_reservation_ids = []
+            self._pruned_lot_ids = []
         self._sql_row_cache = {}
 
     def compact_terminal_history(self, *, max_keep_terminal_npc: int = 32) -> dict[str, int]:

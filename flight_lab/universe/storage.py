@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import time
+from urllib.parse import quote
 import uuid
 import zlib
 from typing import Any, Callable
@@ -62,6 +64,8 @@ class UniverseStore:
         self._outbox_seq = 0
         self._before_save_hook: Callable[[UniverseRuntime], None] | None = None
         self._in_tx_save_hook: Callable[[sqlite3.Connection, str, UniverseRuntime], None] | None = None
+        self._post_commit_save_hook: Callable[[UniverseRuntime], None] | None = None
+        self._rollback_save_hook: Callable[[UniverseRuntime], None] | None = None
         self._persisted_event_ids: set[str] = set()
         self._persisted_event_seq_hwm: dict[str, int] = {}
         self._persisted_ship_state_cache: dict[tuple[str, str], tuple[str, str, int]] = {}
@@ -100,7 +104,7 @@ class UniverseStore:
             self._acquire_writer_lock()
         try:
             if self.read_only:
-                uri = f"file:{self.db_path}?mode=ro"
+                uri = f"file:{quote(str(self.db_path.resolve()), safe='/:')}?mode=ro"
                 conn = sqlite3.connect(uri, uri=True, isolation_level=None)
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA foreign_keys = ON")
@@ -508,6 +512,8 @@ class UniverseStore:
                             (uid, uid, max_ck),
                         )
             self.conn.execute("COMMIT")
+            if self._post_commit_save_hook is not None:
+                self._post_commit_save_hook(runtime)
             if create_checkpoint:
                 self._ckpt_write_count = int(getattr(self, "_ckpt_write_count", 0)) + 1
                 if (self._ckpt_write_count % 8) == 0:
@@ -532,6 +538,8 @@ class UniverseStore:
             }
         except Exception:
             self.conn.execute("ROLLBACK")
+            if self._rollback_save_hook is not None:
+                self._rollback_save_hook(runtime)
             raise
 
     def load_runtime(
@@ -826,6 +834,8 @@ class UniverseStore:
             self._outbox_seq = 0
         except Exception:
             self.conn.execute("ROLLBACK")
+            if self._rollback_save_hook is not None:
+                self._rollback_save_hook(runtime)
             raise
         return preserved_memberships
 
@@ -900,6 +910,8 @@ class UniverseStore:
             self.conn.execute("COMMIT")
         except Exception:
             self.conn.execute("ROLLBACK")
+            if self._rollback_save_hook is not None:
+                self._rollback_save_hook(runtime)
             raise
 
         # Persist full world checkpoint for durable state-mutating commands (undock/cut/set_rate/etc.).
@@ -1018,15 +1030,18 @@ class UniverseStore:
         expected_catalogue_hash: str | None = None,
     ) -> dict[str, Any]:
         """Create a verified online SQLite backup and prune oldest backups exceeding `keep`."""
+        uid_s = str(universe_id)
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", uid_s):
+            raise ValueError(f"invalid_universe_id_for_backup:{uid_s}")
         bdir = Path(backup_dir)
         bdir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        dst = bdir / f"{universe_id}_{stamp}_{uuid.uuid4().hex[:6]}.sqlite"
+        dst = bdir / f"{uid_s}_{stamp}_{uuid.uuid4().hex[:6]}.sqlite"
         b_info = self.backup_to(dst)
         try:
             ver = UniverseStore.verify_backup(
                 dst,
-                universe_id,
+                uid_s,
                 expected_catalogue_hash=expected_catalogue_hash,
             )
             if not ver.get("ok"):
@@ -1040,13 +1055,19 @@ class UniverseStore:
             raise
 
         keep_n = max(1, int(keep))
+        dst_res = dst.resolve()
         candidates = sorted(
-            (p for p in bdir.glob(f"{universe_id}_*.sqlite") if p.is_file()),
+            (p for p in bdir.glob(f"{uid_s}_*.sqlite") if p.is_file() and not p.is_symlink()),
             key=lambda p: (p.stat().st_mtime_ns, p.name),
         )
         pruned: list[str] = []
-        while len(candidates) > keep_n:
-            old = candidates.pop(0)
+        idx = 0
+        while len(candidates) > keep_n and idx < len(candidates):
+            old = candidates[idx]
+            if old.resolve() == dst_res:
+                idx += 1
+                continue
+            candidates.pop(idx)
             old.unlink()
             pruned.append(str(old))
         return {

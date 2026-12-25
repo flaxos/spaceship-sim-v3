@@ -1,4 +1,4 @@
-"""Sprint 36 tests: v1.0.0-rc1 dedicated server, soak determinism & clean-room release packaging."""
+"""Sprint 36 tests: v1.0.0 dedicated server, soak determinism & clean-room release packaging."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Sprint36HardeningAndPackagingTests(unittest.TestCase):
     def test_version_file_and_short_soak_determinism(self) -> None:
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0-rc1")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
         res = run_soak(ticks=1200)
         self.assertEqual(res["ticks"], 1200)
         self.assertLessEqual(res["tick_p99_ms"], 8.0)
