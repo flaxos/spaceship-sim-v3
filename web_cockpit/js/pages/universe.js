@@ -337,7 +337,7 @@ function applyPuDeckFilter(deck) {
   const autoOpenMap = {
     industry: ["puMiningDetails", "puShipyardVisualDetails", "puHangarDetails", "puArbitrageDetails"],
     combat: ["puCommsDeckDetails", "puEngDcDetails"],
-    fleet: ["puFleetOverviewDetails", "puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
+    fleet: ["puStoryArcsDetails", "puFleetOverviewDetails", "puCrisesDetails", "puArbitrageDetails", "puCareerDetails", "puEventsDetails"],
   };
   const openIds = autoOpenMap[d] || [];
   for (const id of openIds) {
@@ -386,6 +386,8 @@ let lastHangarSig = "";
 let lastCareerSig = "";
 let lastEventsSig = "";
 let lastCrisesSig = "";
+let lastStoryArcsSig = "";
+let latestStoryArcs = null;
 let lastSolMarketsSig = "";
 let candidates = [];
 let selectedCandidate = null;
@@ -1201,6 +1203,31 @@ function renderActiveMissionCard() {
   }
 
   if (!activeCtr) {
+    const activeArc = latestStoryArcs?.active_arc || null;
+    if (activeArc && activeArc.current_chapter) {
+      const ch = activeArc.current_chapter;
+      cardEl.dataset.missionState = "active";
+      if (badgeEl) {
+        badgeEl.textContent = `STORY ARC · ${activeArc.faction_name.toUpperCase()} (${activeArc.chapter_index + 1}/${activeArc.total_chapters})`;
+        badgeEl.className = "pill ok";
+      }
+      if (costPill) {
+        costPill.textContent = ch.objective_met ? "OBJECTIVE READY TO CLAIM" : "STORY OBJECTIVE";
+        costPill.hidden = false;
+      }
+      if (payPill) payPill.hidden = true;
+      if (warnEl) warnEl.hidden = true;
+      if (stepsEl) stepsEl.hidden = true;
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+      if (titleEl) titleEl.textContent = `${activeArc.title} — ${ch.title}: ${ch.objective_hint}`;
+      if (primaryBtn) {
+        primaryBtn.disabled = false;
+        primaryBtn.dataset.missionAction = ch.objective_met ? "claim_story" : "open_story";
+        primaryBtn.dataset.contractId = activeArc.arc_id;
+        primaryBtn.textContent = ch.objective_met ? "CLAIM CHAPTER REWARD" : "OPEN STORY ARCS";
+      }
+      return;
+    }
     cardEl.dataset.missionState = "idle";
     if (badgeEl) { badgeEl.textContent = "NO ACTIVE MISSION"; badgeEl.className = "pill muted"; }
     if (costPill) costPill.hidden = true;
@@ -3765,6 +3792,111 @@ function syncCharterDepositVisibility() {
   }
 }
 
+function renderStoryArcs() {
+  const sumEl = $("puStoryArcsSummary");
+  const rdEl = $("puStoryArcsReadout");
+  const listEl = $("puStoryArcsList");
+  const sa = latestStoryArcs;
+  if (!sa || !Array.isArray(sa.arcs)) {
+    if (rdEl) rdEl.textContent = "Sign in to start faction story arcs.";
+    return;
+  }
+  const act = sa.active_arc || null;
+  if (sumEl) {
+    sumEl.textContent = act
+      ? `Faction Story Arcs · ACTIVE (${act.title} Ch ${act.chapter_index + 1}/${act.total_chapters})`
+      : "Faction Story Arcs & Career Chapters";
+  }
+  if (rdEl) {
+    const doneCnt = sa.arcs.filter((a) => a.status === "COMPLETED").length;
+    rdEl.textContent = act
+      ? `Active: ${act.title} (${act.faction_name}) — Chapter ${act.chapter_index + 1}/${act.total_chapters}`
+      : `${sa.arcs.length} Story Arcs (${doneCnt} completed) — start an arc to unlock multi-chapter objectives & payouts.`;
+  }
+  if (!listEl) return;
+  const sig = JSON.stringify({ rev: sa.revision || 0, ship: sa.ship_id || "" });
+  if (sig === lastStoryArcsSig && listEl.children.length) return;
+  lastStoryArcsSig = sig;
+  listEl.replaceChildren(...sa.arcs.map((arc) => {
+    const ch = arc.current_chapter || null;
+    const isAct = arc.status === "ACTIVE" && ch;
+    const card = mkEl("div", { className: `pu-fleet-card${isAct ? " active-ship" : ""}` },
+      mkEl("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;" },
+        mkEl("strong", { textContent: `${arc.title} (${arc.faction_name})`, style: "font-size:12px;color:#eef4ff;" }),
+        mkEl("span", { className: `pill ${arc.status === "COMPLETED" ? "ok" : (isAct ? "teal" : "muted")}`, textContent: `${arc.status} ${arc.completed_chapters.length}/${arc.total_chapters}` })
+      ),
+      mkEl("div", { style: "font-size:11px;color:#b8d7ee;", textContent: arc.summary })
+    );
+    if (isAct) {
+      card.appendChild(mkEl("div", { className: "mono", style: "font-size:11px;color:#62f5a8;", textContent: `${ch.title}: ${ch.objective_hint}` }));
+      card.appendChild(mkEl("div", { className: "mono", style: `font-size:11px;color:${ch.objective_met ? "#62f5a8" : "#ffb84d"};`, textContent: ch.objective_status || "" }));
+      const chRow = mkEl("div", { className: "pu-input-row", style: "gap:6px;flex-wrap:wrap;" });
+      for (const opt of ch.choices || []) {
+        const picked = arc.selected_choice_id === opt.choice_id;
+        chRow.appendChild(mkEl("button", {
+          type: "button",
+          className: `btn ${picked ? "teal" : ""}`.trim(),
+          "aria-pressed": picked ? "true" : "false",
+          textContent: opt.label,
+          onClick: async () => {
+            const res = await api(`/api/v2/story-arcs/${encodeURIComponent(arc.arc_id)}/choose`, {
+              method: "POST",
+              body: { ship_id: activeShipId, choice_id: opt.choice_id },
+            });
+            if (res.status === 200 && res.data?.ok) {
+              latestStoryArcs = res.data;
+              lastStoryArcsSig = "";
+              renderStoryArcs();
+              renderActiveMissionCard();
+            }
+          },
+        }));
+      }
+      card.appendChild(chRow);
+      card.appendChild(mkEl("button", {
+        type: "button",
+        className: "btn green",
+        disabled: !ch.objective_met,
+        textContent: ch.objective_met ? "CLAIM CHAPTER REWARD" : "OBJECTIVE INCOMPLETE",
+        onClick: async () => {
+          const res = await api(`/api/v2/story-arcs/${encodeURIComponent(arc.arc_id)}/claim`, {
+            method: "POST",
+            body: { ship_id: activeShipId, choice_id: arc.selected_choice_id },
+          });
+          if (res.status === 200 && res.data?.ok) {
+            latestStoryArcs = res.data;
+            lastStoryArcsSig = "";
+            setStatusMsg(`Chapter claimed! +${Number(res.data.paid_cr || 0).toFixed(0)} Cr, +${res.data.standing_pts || 0} standing.`);
+            await refreshAll({ forceState: true, includeSecondary: true });
+          } else {
+            setStatusMsg(`Claim blocked: ${res.data?.detail || res.data?.reason || res.status}`, true);
+          }
+        },
+      }));
+    } else if (arc.status !== "COMPLETED") {
+      card.appendChild(mkEl("button", {
+        type: "button",
+        className: "btn green",
+        textContent: "START STORY ARC",
+        onClick: async () => {
+          const res = await api(`/api/v2/story-arcs/${encodeURIComponent(arc.arc_id)}/start`, {
+            method: "POST",
+            body: { ship_id: activeShipId },
+          });
+          if (res.status === 200 && res.data?.ok) {
+            latestStoryArcs = res.data;
+            lastStoryArcsSig = "";
+            setStatusMsg(`Started story arc: ${arc.title}`);
+            renderStoryArcs();
+            renderActiveMissionCard();
+          }
+        },
+      }));
+    }
+    return card;
+  }));
+}
+
 function renderSectorCrises() {
   syncCharterDepositVisibility();
   const detEl = $("puCrisesDetails");
@@ -5124,12 +5256,28 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       || includeSecondary
       || (pollTickCount % 6) === 0
       || (forceState && Boolean($("puCrisesDetails")?.open));
+    const wantStoryArcs =
+      !latestStoryArcs
+      || includeSecondary
+      || (pollTickCount % 4) === 0
+      || (forceState && Boolean($("puStoryArcsDetails")?.open));
     const wantSolMarkets =
       !latestSolMarkets
       || includeSecondary
       || (pollTickCount % 8) === 0
       || (forceState && Boolean($("puArbitrageDetails")?.open));
     const worldTail = [];
+    if (wantStoryArcs && activeShipId) {
+      worldTail.push(
+        api(`/api/v2/story-arcs?ship_id=${encodeURIComponent(activeShipId)}`, { signal }).then((sar) => {
+          if (!sar.aborted && seq === sessionSeq && latestState && sar.status === 200 && sar.data?.ok) {
+            latestStoryArcs = sar.data;
+            renderStoryArcs();
+            renderActiveMissionCard();
+          }
+        })
+      );
+    }
     if (wantEvents) {
       worldTail.push(
         api("/api/v2/events", { signal }).then((evr) => {
@@ -6333,6 +6481,26 @@ if ($("puMissionPrimaryBtn")) {
       const box = $("puTradeBox");
       if (box) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if ($("puContractSelect")) $("puContractSelect").focus({ preventScroll: true });
+      return;
+    }
+    if (action === "open_story") {
+      const det = $("puStoryArcsDetails");
+      if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      return;
+    }
+    if (action === "claim_story" && cid) {
+      const res = await api(`/api/v2/story-arcs/${encodeURIComponent(cid)}/claim`, {
+        method: "POST",
+        body: { ship_id: activeShipId },
+      });
+      if (res.status === 200 && res.data?.ok) {
+        latestStoryArcs = res.data;
+        lastStoryArcsSig = "";
+        setStatusMsg(`Chapter claimed! +${Number(res.data.paid_cr || 0).toFixed(0)} Cr.`);
+        await refreshAll({ forceState: true, includeSecondary: true });
+      } else {
+        setStatusMsg(`Claim blocked: ${res.data?.detail || res.data?.reason || res.status}`, true);
+      }
       return;
     }
     const selCtr = latestContracts.find((c) => c.contract_id === cid);

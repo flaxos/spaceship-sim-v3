@@ -498,6 +498,17 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             cr_kind = alias_map.get(raw_k, raw_k.upper() if raw_k else None)
             return "crisis_trigger", [{"kind": cr_kind}], None
         return "error", [], "usage: crises | crisis trigger [shortage|blockade|rush|rescue]"
+    if cmd in ("story", "arcs", "arc"):
+        if not args:
+            return "read", [{"read_kind": "story"}], None
+        sub_s = args[0].lower()
+        if sub_s == "start" and len(args) >= 2:
+            return "story_act", [{"action": "start", "arc_id": args[1]}], None
+        if sub_s == "choose" and len(args) >= 3:
+            return "story_act", [{"action": "choose", "arc_id": args[1], "choice_id": args[2]}], None
+        if sub_s == "claim" and len(args) >= 2:
+            return "story_act", [{"action": "claim", "arc_id": args[1], "choice_id": args[2] if len(args) >= 3 else None}], None
+        return "error", [], "usage: story | story start <arc_id> | story choose <arc_id> <choice_id> | story claim <arc_id>"
     if cmd in ("arbitrage", "arb", "markets", "solmarkets"):
         q_filt = args[0].strip() if args else ""
         return "read", [{"read_kind": "arbitrage", "filter": q_filt}], None
@@ -1040,6 +1051,14 @@ def execute_pu_shipos_line(
             if not act_l:
                 out_l.append("  No active Sol sector crises (use 'crisis trigger [shortage|blockade|rush|rescue]').")
             return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
+        if rk == "story":
+            sa = world.get_story_arcs(ship_id, account_id=principal_id)
+            out_l = ["FACTION STORY ARCS:"]
+            for arc in sa.get("arcs") or []:
+                ch = arc.get("current_chapter") or {}
+                ch_txt = f" | Ch {arc['chapter_index']+1}/{arc['total_chapters']}: {ch.get('title')} ({'READY' if ch.get('objective_met') else ch.get('objective_status')})" if ch else ""
+                out_l.append(f"  [{arc['status']}] {arc['arc_id']} — {arc['title']} ({arc['faction_name']}){ch_txt}")
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": out_l}
         if rk == "arbitrage":
             filt = str(cmds[0].get("filter") or "").strip()
             comm_f = filt if filt in world.trade.commodity_specs else None
@@ -1075,6 +1094,23 @@ def execute_pu_shipos_line(
             "result": res,
             "lines": [f"CRISIS LAUNCHED [{cr.get('kind')}]: {cr.get('title')} ({cr.get('reward_cr', 0):.0f} Cr Treasury Escrow)"],
         }
+
+    if mode == "story_act":
+        if not world.auth.can_command_ship(principal_id, ship_id):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "observer_read_only", "lines": ["DENIED: observer is read-only."]}
+        p = cmds[0]
+        act = str(p.get("action") or "")
+        aid = str(p.get("arc_id") or "")
+        if act == "start":
+            res = world.start_story_arc(aid, account_id=principal_id, ship_id=ship_id)
+            line = f"STORY ARC STARTED: {aid}" if res.get("ok") else f"DENIED: {res.get('reason')}"
+        elif act == "choose":
+            res = world.choose_story_arc_option(aid, str(p.get("choice_id") or ""), account_id=principal_id, ship_id=ship_id)
+            line = f"STORY CHOICE SAVED: {aid} -> {p.get('choice_id')}" if res.get("ok") else f"DENIED: {res.get('reason')}"
+        else:
+            res = world.claim_story_arc_chapter(aid, account_id=principal_id, ship_id=ship_id, choice_id=p.get("choice_id"))
+            line = f"CHAPTER CLAIMED (+{res.get('paid_cr', 0):.0f} Cr, +{res.get('standing_pts', 0)} standing)" if res.get("ok") else f"CLAIM BLOCKED: {res.get('detail') or res.get('reason')}"
+        return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
 
     if mode == "events_config":
         roles_ev = world.auth.roles_for_ship(principal_id, ship_id)

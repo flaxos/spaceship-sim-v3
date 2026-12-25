@@ -44,6 +44,7 @@ from .charter import FleetCharterDirector, build_career_logbook
 from .crises import CRISES_CONFIG_KEY, SectorCrisisDirector
 from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
+from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
     REFITTABLE_DRIVE_PROFILES,
@@ -326,6 +327,7 @@ class CeresPersistentWorld:
         charters: FleetCharterDirector | None = None,
         ambient_events: AmbientEventDirector | None = None,
         crises: SectorCrisisDirector | None = None,
+        story_arcs: StoryArcDirector | None = None,
     ) -> None:
         self.store = store
         self.runtime = runtime
@@ -379,6 +381,12 @@ class CeresPersistentWorld:
         )
         self.crises.world = self
         self.crises.on_mutated = self._on_crises_mutated
+        self.story_arcs = story_arcs or StoryArcDirector(
+            self,
+            on_mutated=self._on_story_arcs_mutated,
+        )
+        self.story_arcs.world = self
+        self.story_arcs.on_mutated = self._on_story_arcs_mutated
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
         )
@@ -443,6 +451,10 @@ class CeresPersistentWorld:
         self.runtime._events_config_fn = self.configure_ambient_events
         self.runtime._crises_get_fn = self.get_sector_crises
         self.runtime._crises_trigger_fn = self.trigger_sector_crisis
+        self.runtime._story_arcs_get_fn = self.get_story_arcs
+        self.runtime._story_arcs_start_fn = self.start_story_arc
+        self.runtime._story_arcs_choose_fn = self.choose_story_arc_option
+        self.runtime._story_arcs_claim_fn = self.claim_story_arc_chapter
         self.runtime._sol_markets_fn = self.get_sol_market_intelligence
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
@@ -517,6 +529,8 @@ class CeresPersistentWorld:
             rt.config[EVENTS_CONFIG_KEY] = self.ambient_events.export_state()
         if hasattr(self, "crises"):
             rt.config[CRISES_CONFIG_KEY] = self.crises.export_state()
+        if hasattr(self, "story_arcs"):
+            rt.config[STORY_ARCS_CONFIG_KEY] = self.story_arcs.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1455,6 +1469,31 @@ class CeresPersistentWorld:
         self.runtime.revision += 1
         if not self.store.read_only:
             self.persist(clean_shutdown=False, create_checkpoint=False)
+
+    def _on_story_arcs_mutated(self) -> None:
+        self.runtime.revision += 1
+        if not self.store.read_only:
+            self.persist(clean_shutdown=False, create_checkpoint=False)
+
+    def get_story_arcs(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Read-only PU Faction Story Arcs & Chapter Objectives state (PU-45)."""
+        return self.story_arcs.get_state(account_id=str(account_id), ship_id=str(ship_id))
+
+    def start_story_arc(self, arc_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
+        return self.story_arcs.start_arc(str(arc_id), account_id=str(account_id), ship_id=str(ship_id))
+
+    def choose_story_arc_option(self, arc_id: str, choice_id: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
+        return self.story_arcs.choose_option(str(arc_id), str(choice_id), account_id=str(account_id), ship_id=str(ship_id))
+
+    def claim_story_arc_chapter(
+        self,
+        arc_id: str,
+        *,
+        account_id: str,
+        ship_id: str,
+        choice_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self.story_arcs.claim_chapter(str(arc_id), account_id=str(account_id), ship_id=str(ship_id), choice_id=choice_id)
 
     def _on_station_delivery_crisis(
         self,
@@ -2488,6 +2527,11 @@ class CeresPersistentWorld:
             saved_cr = new_rt.config.get(CRISES_CONFIG_KEY)
             if isinstance(saved_cr, dict):
                 self.crises.restore_state(saved_cr)
+        if hasattr(self, "story_arcs"):
+            self.story_arcs.world = self
+            saved_sa = new_rt.config.get(STORY_ARCS_CONFIG_KEY)
+            if isinstance(saved_sa, dict):
+                self.story_arcs.restore_state(saved_sa)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -4127,6 +4171,10 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_crises_mutated,
         )
+        self.story_arcs = StoryArcDirector(
+            self,
+            on_mutated=self._on_story_arcs_mutated,
+        )
         self.recovery = OutageRecoveryManager(
             self.store, uid, expected_catalogue_hash=cat.catalogue_hash
         )
@@ -4459,6 +4507,9 @@ def open_ceres_universe(
         saved_cr = rt.config.get(CRISES_CONFIG_KEY)
         if isinstance(saved_cr, dict):
             world.crises.restore_state(saved_cr)
+        saved_sa = rt.config.get(STORY_ARCS_CONFIG_KEY)
+        if isinstance(saved_sa, dict):
+            world.story_arcs.restore_state(saved_sa)
         return world
     except Exception:
         store.close()
