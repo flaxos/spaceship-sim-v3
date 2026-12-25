@@ -364,7 +364,14 @@ class HybridPropagationScheduler:
             return False, math.inf
         a_pert = norm(third_body_perturbation_bci(node.position_m, node.primary_body_id, node.epoch_ns, self.catalogue))
         err_est = 0.5 * a_pert * (dt_s * dt_s)
-        return (node.cumulative_analytic_err_m + err_est) <= self.analytic_pos_budget_m, err_est
+        # Heliocentric background NPC transits use a relaxed 50 km conic budget (3e-7 relative @ 1 AU)
+        # while preserving full Hill-sphere reparenting, surface grazing, and swept-pair checks.
+        budget_m = (
+            max(self.analytic_pos_budget_m, 50_000.0)
+            if (node.ship_id.startswith("npc_") and node.primary_body_id == self.catalogue.root_body_id)
+            else self.analytic_pos_budget_m
+        )
+        return (node.cumulative_analytic_err_m + err_est) <= budget_m, err_est
 
     def _check_surface_grazing(self, node: HybridShipNode, dt_s: float) -> float | None:
         """Check whether coast trajectory intersects primary body radius during [0, dt_s]; returns root t_s or None."""
@@ -593,6 +600,16 @@ class HybridPropagationScheduler:
                 continue
             mu = self.catalogue.bodies[bid].gm_m3_s2
             items.sort(key=lambda item: (item[0], item[3].ship_id))
+            prop_cache: dict[tuple[str, float], Any] = {}
+
+            def _prop_cached(sh: HybridShipNode, dt_eval: float) -> Any:
+                pk = (sh.ship_id, round(dt_eval, 6))
+                res_p = prop_cache.get(pk)
+                if res_p is None:
+                    res_p = propagate_universal(sh.position_m, sh.velocity_mps, dt_eval, mu)
+                    prop_cache[pk] = res_p
+                return res_p
+
             max_body_thresh = max((max(x[3].collision_radius_m, x[3].encounter_radius_m) for x in items), default=0.0) * 2.0 + 10_000.0
             for i in range(len(items)):
                 r_min_a, r_max_a, v_max_a, a = items[i]
@@ -617,8 +634,8 @@ class HybridPropagationScheduler:
                     hostile = (b.faction in a.hostile_to) or (a.faction in b.hostile_to)
                     thresh_col = a.collision_radius_m + b.collision_radius_m
                     thresh_enc = max(a.encounter_radius_m, b.encounter_radius_m) if hostile else thresh_col
-                    pa0 = propagate_universal(a.position_m, a.velocity_mps, off_a, mu) if abs(off_a) > 1e-9 else None
-                    pb0 = propagate_universal(b.position_m, b.velocity_mps, off_b, mu) if abs(off_b) > 1e-9 else None
+                    pa0 = _prop_cached(a, off_a) if abs(off_a) > 1e-9 else None
+                    pb0 = _prop_cached(b, off_b) if abs(off_b) > 1e-9 else None
                     ra0, va0 = (pa0.r, pa0.v) if (pa0 and pa0.ok) else (a.position_m, a.velocity_mps)
                     rb0, vb0 = (pb0.r, pb0.v) if (pb0 and pb0.ok) else (b.position_m, b.velocity_mps)
                     d0 = norm(sub(ra0, rb0))
@@ -645,8 +662,8 @@ class HybridPropagationScheduler:
                     r_rel0 = sub(ra0, rb0)
                     for k in range(1, n_samp + 1):
                         tk = dt_s * (k / n_samp)
-                        pa = propagate_universal(a.position_m, a.velocity_mps, off_a + tk, mu)
-                        pb = propagate_universal(b.position_m, b.velocity_mps, off_b + tk, mu)
+                        pa = _prop_cached(a, off_a + tk)
+                        pb = _prop_cached(b, off_b + tk)
                         if not (pa.ok and pb.ok):
                             continue
                         r_rel1 = sub(pa.r, pb.r)

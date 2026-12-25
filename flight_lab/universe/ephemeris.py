@@ -352,6 +352,7 @@ class CelestialCatalogue:
         self.catalogue_hash = self._compute_hash()
         self._sol_state_cache: dict[int, dict[str, StateVector]] = {}
         self._sol_pos_cache: dict[int, dict[str, tuple[float, float, float]]] = {}
+        self._primary_pos_cache: dict[tuple[str, int], dict[str, tuple[float, float, float]]] = {}
         self._parent_rv_cache: dict[int, dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]]] = {}
         self._topo_pos_specs = self._build_topo_pos_specs()
         self._perturbers_by_primary = self._build_perturber_map()
@@ -412,6 +413,10 @@ class CelestialCatalogue:
         cached = self._sol_pos_cache.get(ep)
         if cached is not None:
             return cached
+        p_key = (primary_body_id, ep)
+        p_cached = self._primary_pos_cache.get(p_key)
+        if p_cached is not None:
+            return p_cached
         specs = self._pos_specs_by_primary.get(primary_body_id)
         if specs is None:
             return self.body_positions_sol(ep)
@@ -424,6 +429,9 @@ class CelestialCatalogue:
                 rx, ry, rz = el.r_at(ep, mu_p)
                 px, py, pz = pos_map[pid]
                 pos_map[bid] = (px + rx, py + ry, pz + rz)
+        if len(self._primary_pos_cache) >= 4096:
+            self._primary_pos_cache.clear()
+        self._primary_pos_cache[p_key] = pos_map
         return pos_map
 
     def _build_topo_pos_specs(self) -> tuple[tuple[str, str | None, float, float, OrbitalElements | None], ...]:

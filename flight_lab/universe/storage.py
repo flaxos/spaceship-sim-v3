@@ -36,8 +36,11 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_CANON_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def _canonical_json(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _CANON_ENCODER.encode(obj)
 
 
 class UniverseStore:
@@ -61,6 +64,7 @@ class UniverseStore:
         self._in_tx_save_hook: Callable[[sqlite3.Connection, str, UniverseRuntime], None] | None = None
         self._persisted_event_ids: set[str] = set()
         self._persisted_event_seq_hwm: dict[str, int] = {}
+        self._persisted_ship_state_cache: dict[tuple[str, str], tuple[str, str, int]] = {}
         self.generation = 1
         self.last_save_monotonic_s: float = time.monotonic()
         self._save_latencies_ms: deque[float] = deque(maxlen=128)
@@ -175,8 +179,34 @@ class UniverseStore:
         if self._before_save_hook is not None:
             self._before_save_hook(runtime)
         t0_save = time.perf_counter()
-        bundle = runtime.export_snapshot_bundle()
-        state_hash = runtime.canonical_state_hash(bundle=bundle)
+        bundle = runtime.export_snapshot_bundle(copy_data=False)
+        entities_list = bundle["registry"]["entities"]
+        ent_json_by_id: dict[str, str] = {}
+        ent_json_ordered: list[str] = []
+        for ent_d in entities_list:
+            eid_s = str(ent_d["entity_id"])
+            ej = _canonical_json(ent_d)
+            ent_json_by_id[eid_s] = ej
+            ent_json_ordered.append(ej)
+        reg_json = '{"entities":[' + ",".join(ent_json_ordered) + '],"universe_seed":' + str(int(bundle["registry"]["universe_seed"])) + "}"
+
+        # Compute deterministic canonical state_hash reusing pre-encoded entity JSON strings (zero double dumps!)
+        shared_top_json: dict[str, str] = {}
+        for bk, bv in bundle.items():
+            if bk in ("registry", "generation", "clean_shutdown", "clock"):
+                continue
+            shared_top_json[bk] = _canonical_json(bv)
+        hash_clk = dict(bundle["clock"])
+        hash_clk["last_wall_utc"] = ""
+        hash_clk["rate_history"] = [
+            {**entry, "wall_utc": ""} for entry in hash_clk.get("rate_history", ())
+        ]
+        hash_top_json = dict(shared_top_json)
+        hash_top_json["clean_shutdown"] = "false"
+        hash_top_json["clock"] = _canonical_json(hash_clk)
+        hash_top_json["registry"] = reg_json
+        hash_raw = "{" + ",".join(f'{json.dumps(k)}:{hash_top_json[k]}' for k in sorted(hash_top_json.keys())) + "}"
+        state_hash = _sha256_bytes(hash_raw.encode("utf-8"))
         bundle["generation"] = gen
 
         self.conn.execute("BEGIN IMMEDIATE")
@@ -234,26 +264,20 @@ class UniverseStore:
                 ),
             )
 
-            # Persist all entities, ships, kinematics & full ship_state with SHA-256 payload hashes (batched executemany)
+            # Persist all entities, ships, kinematics & full ship_state with SHA-256 payload hashes (batched & delta-cached)
             entity_rows: list[tuple[Any, ...]] = []
             ship_rows: list[tuple[Any, ...]] = []
             kin_rows: list[tuple[Any, ...]] = []
             state_rows: list[tuple[Any, ...]] = []
             for rec in runtime.registry.all_records():
-                entity_rows.append((
-                    uid,
-                    rec.entity_id,
-                    rec.kind,
-                    rec.lifecycle,
-                    rec.faction,
-                    int(rec.created_ns),
-                    int(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
-                    rec.destroy_reason,
-                    int(rec.revision),
-                    str(rec.rng_seed),
-                    _canonical_json(rec.manifest),
-                ))
-                if rec.kind == "SHIP" and isinstance(rec.actor, ShipActor):
+                is_ship = rec.kind == "SHIP" and isinstance(rec.actor, ShipActor)
+                if is_ship:
+                    st_json = ent_json_by_id[rec.entity_id]
+                    ep_ns_i = int(rec.epoch_ns)
+                    cache_k = (uid, rec.entity_id)
+                    cached_st = self._persisted_ship_state_cache.get(cache_k)
+                    if cached_st is not None and cached_st[0] == st_json and cached_st[2] == ep_ns_i:
+                        continue
                     a = rec.actor
                     ship_rows.append((
                         uid,
@@ -268,7 +292,7 @@ class UniverseStore:
                     q = a.motion.q
                     w = a.motion.omega_body
                     kin_rows.append((
-                        uid, rec.entity_id, int(rec.epoch_ns), rec.frame_id, int(rec.frame_revision),
+                        uid, rec.entity_id, ep_ns_i, rec.frame_id, int(rec.frame_revision),
                         float(pos[0]), float(pos[1]), float(pos[2]),
                         float(vel[0]), float(vel[1]), float(vel[2]),
                         float(q[0]), float(q[1]), float(q[2]), float(q[3]),
@@ -276,9 +300,21 @@ class UniverseStore:
                         rec.fidelity,
                         _canonical_json({"mode": rec.fidelity}),
                     ))
-                    st_json = _canonical_json(rec.export_record(continuous=True))
-                    st_hash = _sha256_bytes(st_json.encode("utf-8"))
-                    state_rows.append((uid, rec.entity_id, int(rec.epoch_ns), 1, st_json, st_hash))
+                    st_hash = cached_st[1] if (cached_st is not None and cached_st[0] == st_json) else _sha256_bytes(st_json.encode("utf-8"))
+                    state_rows.append((uid, rec.entity_id, ep_ns_i, 1, st_json, st_hash))
+                entity_rows.append((
+                    uid,
+                    rec.entity_id,
+                    rec.kind,
+                    rec.lifecycle,
+                    rec.faction,
+                    int(rec.created_ns),
+                    int(rec.destroyed_ns) if rec.destroyed_ns is not None else None,
+                    rec.destroy_reason,
+                    int(rec.revision),
+                    str(rec.rng_seed),
+                    _canonical_json(rec.manifest),
+                ))
 
             if entity_rows:
                 self.conn.executemany(
@@ -420,7 +456,14 @@ class UniverseStore:
             ckpt_id = None
             if create_checkpoint:
                 ckpt_id = f"ckpt_{gen}_{runtime.clock.sim_time_ns}_{uuid.uuid4().hex[:8]}"
-                raw_bytes = _canonical_json(bundle).encode("utf-8")
+                ckpt_top_json = dict(shared_top_json)
+                ckpt_top_json["clean_shutdown"] = "true" if bundle["clean_shutdown"] else "false"
+                ckpt_top_json["clock"] = _canonical_json(bundle["clock"])
+                ckpt_top_json["generation"] = str(int(gen))
+                ckpt_top_json["registry"] = reg_json
+                raw_bytes = (
+                    "{" + ",".join(f'{json.dumps(k)}:{ckpt_top_json[k]}' for k in sorted(ckpt_top_json.keys())) + "}"
+                ).encode("utf-8")
                 blob = zlib.compress(raw_bytes, level=1)
                 blob_sha = _sha256_bytes(blob)
                 self.conn.execute(
@@ -446,23 +489,24 @@ class UniverseStore:
                         now_utc,
                     ),
                 )
-                cnt_row = self.conn.execute(
-                    "SELECT COUNT(*) FROM checkpoints WHERE universe_id = ?", (uid,)
-                ).fetchone()
-                max_ck = max(4, int(getattr(self, "max_checkpoints", 8)))
-                if cnt_row is not None and int(cnt_row[0]) > (max_ck + 4):
-                    self.conn.execute(
-                        """
-                        DELETE FROM checkpoints
-                        WHERE universe_id = ?
-                          AND checkpoint_id NOT IN (
-                            SELECT checkpoint_id FROM checkpoints
+                if ((int(getattr(self, "_ckpt_write_count", 0)) + 1) % 4) == 0:
+                    cnt_row = self.conn.execute(
+                        "SELECT COUNT(*) FROM checkpoints WHERE universe_id = ?", (uid,)
+                    ).fetchone()
+                    max_ck = max(4, int(getattr(self, "max_checkpoints", 8)))
+                    if cnt_row is not None and int(cnt_row[0]) > (max_ck + 4):
+                        self.conn.execute(
+                            """
+                            DELETE FROM checkpoints
                             WHERE universe_id = ?
-                            ORDER BY rowid DESC LIMIT ?
-                          )
-                        """,
-                        (uid, uid, max_ck),
-                    )
+                              AND checkpoint_id NOT IN (
+                                SELECT checkpoint_id FROM checkpoints
+                                WHERE universe_id = ?
+                                ORDER BY rowid DESC LIMIT ?
+                              )
+                            """,
+                            (uid, uid, max_ck),
+                        )
             self.conn.execute("COMMIT")
             if create_checkpoint:
                 self._ckpt_write_count = int(getattr(self, "_ckpt_write_count", 0)) + 1
@@ -474,6 +518,8 @@ class UniverseStore:
             self._persisted_event_ids.update(new_applied)
             if new_ev_hwm > prev_ev_hwm:
                 self._persisted_event_seq_hwm[uid] = new_ev_hwm
+            for s_uid, s_id, s_ep, _fv, s_json, s_hash in state_rows:
+                self._persisted_ship_state_cache[(s_uid, s_id)] = (s_json, s_hash, s_ep)
             self._save_latencies_ms.append(round((time.perf_counter() - t0_save) * 1000.0, 3))
             self.last_save_monotonic_s = time.monotonic()
             return {
@@ -775,6 +821,8 @@ class UniverseStore:
             self.conn.execute("COMMIT")
             self.generation = 1
             self._persisted_event_ids.clear()
+            self._persisted_event_seq_hwm.clear()
+            self._persisted_ship_state_cache.clear()
             self._outbox_seq = 0
         except Exception:
             self.conn.execute("ROLLBACK")

@@ -6474,32 +6474,64 @@ class PhysicalTradeEngine:
                 c_rows,
             )
         hwm_map[hwm_key] = (new_m_hwm, new_c_hwm)
+        row_cache_all: dict[tuple[int, str], dict[str, dict[str, tuple[Any, ...]]]] = getattr(self, "_sql_row_cache", None)
+        if row_cache_all is None:
+            row_cache_all = {}
+            self._sql_row_cache = row_cache_all
+        row_cache = row_cache_all.get(hwm_key)
+        if row_cache is None or (
+            row_cache.get("contracts")
+            and conn.execute("SELECT 1 FROM contracts WHERE universe_id=? LIMIT 1", (uid,)).fetchone() is None
+        ):
+            row_cache = {"contracts": {}, "cargo_lots": {}, "transfer_jobs": {}, "escrows": {}}
+            row_cache_all[hwm_key] = row_cache
+        ctr_cache = row_cache["contracts"]
+        lot_cache = row_cache["cargo_lots"]
+        job_cache = row_cache["transfer_jobs"]
+        esc_cache = row_cache["escrows"]
+
         if self.contracts:
-            conn.executemany(
-                """
-                INSERT INTO contracts(universe_id, contract_id, source_station_id, dest_station_id, assigned_ship_id, status, deadline_ns, reward_minor, revision, objective_json)
-                VALUES(?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, contract_id) DO UPDATE SET
-                  assigned_ship_id=excluded.assigned_ship_id, status=excluded.status, revision=excluded.revision, objective_json=excluded.objective_json
-                """,
-                [
-                    (uid, ctr.contract_id, ctr.source_station_id, ctr.dest_station_id, ctr.assigned_ship_id, ctr.status, int(ctr.deadline_ns), int(ctr.reward_minor), int(ctr.revision), _canonical_json(ctr.to_dict()))
-                    for ctr in self.contracts.values()
-                ],
-            )
+            ctr_rows: list[tuple[Any, ...]] = []
+            ctr_updates: list[tuple[str, tuple[Any, ...]]] = []
+            for ctr in self.contracts.values():
+                sig = (int(ctr.revision), ctr.status, ctr.assigned_ship_id)
+                if ctr_cache.get(ctr.contract_id) == sig:
+                    continue
+                ctr_rows.append((uid, ctr.contract_id, ctr.source_station_id, ctr.dest_station_id, ctr.assigned_ship_id, ctr.status, int(ctr.deadline_ns), int(ctr.reward_minor), int(ctr.revision), _canonical_json(ctr.to_dict())))
+                ctr_updates.append((ctr.contract_id, sig))
+            if ctr_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO contracts(universe_id, contract_id, source_station_id, dest_station_id, assigned_ship_id, status, deadline_ns, reward_minor, revision, objective_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, contract_id) DO UPDATE SET
+                      assigned_ship_id=excluded.assigned_ship_id, status=excluded.status, revision=excluded.revision, objective_json=excluded.objective_json
+                    """,
+                    ctr_rows,
+                )
+                for cid_u, sig_u in ctr_updates:
+                    ctr_cache[cid_u] = sig_u
         if self.cargo_lots:
-            conn.executemany(
-                """
-                INSERT INTO cargo_lots(universe_id, lot_id, commodity_id, contract_id, owner_account_id, custodian_entity_id, quantity_minor, status, wreck_id, created_ns, updated_ns)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, lot_id) DO UPDATE SET
-                  custodian_entity_id=excluded.custodian_entity_id, quantity_minor=excluded.quantity_minor, status=excluded.status, wreck_id=excluded.wreck_id, updated_ns=excluded.updated_ns
-                """,
-                [
-                    (uid, lot.lot_id, lot.commodity_id, lot.contract_id, lot.owner_account_id, lot.custodian_entity_id, int(lot.quantity_minor), lot.status, lot.wreck_id, int(lot.created_ns), int(lot.updated_ns))
-                    for lot in self.cargo_lots.values()
-                ],
-            )
+            lot_rows: list[tuple[Any, ...]] = []
+            lot_updates: list[tuple[str, tuple[Any, ...]]] = []
+            for lot in self.cargo_lots.values():
+                sig = (int(lot.updated_ns), lot.status, int(lot.quantity_minor), lot.custodian_entity_id)
+                if lot_cache.get(lot.lot_id) == sig:
+                    continue
+                lot_rows.append((uid, lot.lot_id, lot.commodity_id, lot.contract_id, lot.owner_account_id, lot.custodian_entity_id, int(lot.quantity_minor), lot.status, lot.wreck_id, int(lot.created_ns), int(lot.updated_ns)))
+                lot_updates.append((lot.lot_id, sig))
+            if lot_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO cargo_lots(universe_id, lot_id, commodity_id, contract_id, owner_account_id, custodian_entity_id, quantity_minor, status, wreck_id, created_ns, updated_ns)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, lot_id) DO UPDATE SET
+                      custodian_entity_id=excluded.custodian_entity_id, quantity_minor=excluded.quantity_minor, status=excluded.status, wreck_id=excluded.wreck_id, updated_ns=excluded.updated_ns
+                    """,
+                    lot_rows,
+                )
+                for lid_u, sig_u in lot_updates:
+                    lot_cache[lid_u] = sig_u
         # Clear inactive/expired rows before updating berth reservations so partial unique index updates cleanly
         conn.execute("DELETE FROM berth_reservations WHERE universe_id=?", (uid,))
         if self.berth_reservations:
@@ -6514,62 +6546,84 @@ class PhysicalTradeEngine:
                 ],
             )
         if self.transfer_jobs:
-            conn.executemany(
-                """
-                INSERT INTO transfer_jobs(
-                  universe_id, transfer_id, ship_id, station_id, berth_id, direction, commodity_id,
-                  service_kind, target_minor, moved_minor, unit_price_minor, rate_minor_s,
-                  contract_id, lot_id, reservation_id, command_id, status, remainder_minor,
-                  last_epoch_ns, movement_seq, settlement_ref
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, transfer_id) DO UPDATE SET
-                  moved_minor=excluded.moved_minor, status=excluded.status, remainder_minor=excluded.remainder_minor,
-                  last_epoch_ns=excluded.last_epoch_ns, movement_seq=excluded.movement_seq
-                """,
-                [
-                    (
-                        uid, job.transfer_id, job.ship_id, job.station_id, job.berth_id, job.direction,
-                        job.commodity_id, job.service_kind, int(job.target_minor), int(job.moved_minor),
-                        int(job.unit_price_minor), float(job.rate_minor_s), job.contract_id, job.lot_id,
-                        job.reservation_id, job.command_id, job.status, float(job.remainder_minor),
-                        int(job.last_epoch_ns), int(job.movement_seq), job.settlement_ref,
-                    )
-                    for job in self.transfer_jobs.values()
-                ],
-            )
+            job_rows: list[tuple[Any, ...]] = []
+            job_updates: list[tuple[str, tuple[Any, ...]]] = []
+            for job in self.transfer_jobs.values():
+                sig = (int(job.last_epoch_ns), int(job.moved_minor), job.status, int(job.movement_seq))
+                if job_cache.get(job.transfer_id) == sig:
+                    continue
+                job_rows.append((
+                    uid, job.transfer_id, job.ship_id, job.station_id, job.berth_id, job.direction,
+                    job.commodity_id, job.service_kind, int(job.target_minor), int(job.moved_minor),
+                    int(job.unit_price_minor), float(job.rate_minor_s), job.contract_id, job.lot_id,
+                    job.reservation_id, job.command_id, job.status, float(job.remainder_minor),
+                    int(job.last_epoch_ns), int(job.movement_seq), job.settlement_ref,
+                ))
+                job_updates.append((job.transfer_id, sig))
+            if job_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO transfer_jobs(
+                      universe_id, transfer_id, ship_id, station_id, berth_id, direction, commodity_id,
+                      service_kind, target_minor, moved_minor, unit_price_minor, rate_minor_s,
+                      contract_id, lot_id, reservation_id, command_id, status, remainder_minor,
+                      last_epoch_ns, movement_seq, settlement_ref
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, transfer_id) DO UPDATE SET
+                      moved_minor=excluded.moved_minor, status=excluded.status, remainder_minor=excluded.remainder_minor,
+                      last_epoch_ns=excluded.last_epoch_ns, movement_seq=excluded.movement_seq
+                    """,
+                    job_rows,
+                )
+                for jid_u, sig_u in job_updates:
+                    job_cache[jid_u] = sig_u
         if self.escrows:
-            conn.executemany(
-                """
-                INSERT INTO escrow_holds(universe_id, contract_id, holder_wallet_id, issuer_wallet_id, amount_minor, released_minor, refunded_minor, status)
-                VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(universe_id, contract_id) DO UPDATE SET
-                  released_minor=excluded.released_minor, refunded_minor=excluded.refunded_minor, status=excluded.status
-                """,
-                [
-                    (uid, esc.contract_id, esc.holder_wallet_id, esc.issuer_wallet_id, int(esc.amount_minor), int(esc.released_minor), int(esc.refunded_minor), esc.status)
-                    for esc in self.escrows.values()
-                ],
-            )
+            esc_rows: list[tuple[Any, ...]] = []
+            esc_updates: list[tuple[str, tuple[Any, ...]]] = []
+            for esc in self.escrows.values():
+                sig = (int(esc.released_minor), int(esc.refunded_minor), esc.status)
+                if esc_cache.get(esc.contract_id) == sig:
+                    continue
+                esc_rows.append((uid, esc.contract_id, esc.holder_wallet_id, esc.issuer_wallet_id, int(esc.amount_minor), int(esc.released_minor), int(esc.refunded_minor), esc.status))
+                esc_updates.append((esc.contract_id, sig))
+            if esc_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO escrow_holds(universe_id, contract_id, holder_wallet_id, issuer_wallet_id, amount_minor, released_minor, refunded_minor, status)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(universe_id, contract_id) DO UPDATE SET
+                      released_minor=excluded.released_minor, refunded_minor=excluded.refunded_minor, status=excluded.status
+                    """,
+                    esc_rows,
+                )
+                for ecid_u, sig_u in esc_updates:
+                    esc_cache[ecid_u] = sig_u
         self._dirty_sql = False
         self._prune_terminal_sql(conn, uid)
 
     def _prune_terminal_sql(self, conn: sqlite3.Connection, uid: str) -> None:
         """Delete compacted terminal NPC commerce rows from SQLite so long-running DBs stay O(1) bounded (PU-36)."""
-        if not getattr(self, "_pruned_contract_ids", None) and not getattr(self, "_pruned_job_ids", None):
+        pr_cids = getattr(self, "_pruned_contract_ids", None)
+        pr_jids = getattr(self, "_pruned_job_ids", None)
+        pr_rids = getattr(self, "_pruned_reservation_ids", None)
+        pr_lids = getattr(self, "_pruned_lot_ids", None)
+        if not pr_cids and not pr_jids and not pr_rids and not pr_lids:
             return
-        for cid in getattr(self, "_pruned_contract_ids", ()):
-            conn.execute("DELETE FROM escrow_holds WHERE universe_id=? AND contract_id=? AND status!='LOCKED'", (uid, cid))
-            conn.execute("DELETE FROM contracts WHERE universe_id=? AND contract_id=? AND status IN ('COMPLETED','EXPIRED','CANCELLED','FAILED','DEFAULTED')", (uid, cid))
-        for jid in getattr(self, "_pruned_job_ids", ()):
-            conn.execute("DELETE FROM transfer_jobs WHERE universe_id=? AND transfer_id=? AND status IN ('COMPLETED','CANCELLED','FAILED','EXPIRED')", (uid, jid))
-        for rid in getattr(self, "_pruned_reservation_ids", ()):
-            conn.execute("DELETE FROM reservations WHERE universe_id=? AND reservation_id=? AND status NOT IN ('ACTIVE','OPEN','LOCKED')", (uid, rid))
-        for lid in getattr(self, "_pruned_lot_ids", ()):
-            conn.execute("DELETE FROM cargo_lots WHERE universe_id=? AND lot_id=? AND status NOT IN ('HOLD','RESERVED','TRANSIT')", (uid, lid))
+        if pr_cids:
+            c_params = [(uid, cid) for cid in pr_cids]
+            conn.executemany("DELETE FROM escrow_holds WHERE universe_id=? AND contract_id=? AND status!='LOCKED'", c_params)
+            conn.executemany("DELETE FROM contracts WHERE universe_id=? AND contract_id=? AND status IN ('COMPLETED','EXPIRED','CANCELLED','FAILED','DEFAULTED')", c_params)
+        if pr_jids:
+            conn.executemany("DELETE FROM transfer_jobs WHERE universe_id=? AND transfer_id=? AND status IN ('COMPLETED','CANCELLED','FAILED','EXPIRED')", [(uid, jid) for jid in pr_jids])
+        if pr_rids:
+            conn.executemany("DELETE FROM reservations WHERE universe_id=? AND reservation_id=? AND status NOT IN ('ACTIVE','OPEN','LOCKED')", [(uid, rid) for rid in pr_rids])
+        if pr_lids:
+            conn.executemany("DELETE FROM cargo_lots WHERE universe_id=? AND lot_id=? AND status NOT IN ('HOLD','RESERVED','TRANSIT')", [(uid, lid) for lid in pr_lids])
         self._pruned_contract_ids = []
         self._pruned_job_ids = []
         self._pruned_reservation_ids = []
         self._pruned_lot_ids = []
+        self._sql_row_cache = {}
 
     def compact_terminal_history(self, *, max_keep_terminal_npc: int = 32) -> dict[str, int]:
         """Prune closed historical NPC commerce records while preserving 100% of active, player & conservation invariants (PU-36)."""

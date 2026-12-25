@@ -1529,6 +1529,10 @@ class NpcLogisticsDirector:
         rm["npc_dispatches"] += 1
 
     def _dispatch_idle_ships(self, now_ns: int) -> None:
+        if len(self._unmatched_ctr_until) > 256:
+            self._unmatched_ctr_until = {
+                cid: until for cid, until in self._unmatched_ctr_until.items() if until > now_ns
+            }
         offered = [
             c for c in self.trade.contracts.values()
             if c.status == "OFFERED"

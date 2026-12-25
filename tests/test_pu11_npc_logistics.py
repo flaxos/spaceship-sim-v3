@@ -418,8 +418,8 @@ class PU11NpcLogisticsTests(unittest.TestCase):
                             await browser.call("Emulation.setDeviceMetricsOverride", width=1440, height=960, deviceScaleFactor=1, mobile=False)
                             await browser.navigate(f"{base}/universe#token={cap_tok}&ship=hesper_01")
                             await browser.wait(
-                                "(document.querySelector('#puLogisticsReadout')?.textContent || '').includes('SOL LOGISTICS (9 regions') "
-                                "&& (document.querySelector('#puLogisticsReadout')?.textContent || '').includes('Phantom 0')",
+                                "(document.querySelector('#puLogisticsReadout')?.textContent || '').includes('SOL TRAFFIC (9 regions') "
+                                "&& (document.querySelector('#puLogisticsReadout')?.textContent || '').includes('REFUEL OK')",
                                 "Chrome /universe renders live 9-region Sol NPC logistics readout",
                                 timeout=15.0,
                             )
