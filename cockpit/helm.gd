@@ -24,6 +24,7 @@ const ReadoutLabels = preload("res://readout_labels.gd")
 const InstrumentInspector = preload("res://instrument_inspector.gd")
 const MainMenu = preload("res://menu/main_menu.gd")
 const PuClient = preload("res://pu_client.gd")
+const MobilePuHud = preload("res://mobile_pu_hud.gd")
 const UatFeedbackOverlay = preload("res://uat_feedback_overlay.gd")
 const UatChecklistDrawer = preload("res://uat_checklist_drawer.gd")
 const ReplayTheatre = preload("res://replay_theatre.gd")
@@ -59,6 +60,8 @@ var _uat_feedback: CanvasLayer
 var _uat_checklist: CanvasLayer
 var _main_menu: Control
 var _pu_client: Node
+var _mobile_hud: CanvasLayer
+var _mobile_mode := false
 var _pu_context := "ORBITAL"  # "ORBITAL" | "BRIDGE" | "TACTICAL"
 var _pu_last_input_us := 0
 var _pu_last_fx_tick := -1
@@ -498,12 +501,16 @@ func _ready() -> void:
 				var b_name := str((bodies_d.get(b_id, {}) as Dictionary).get("name", b_id)).to_upper()
 				var stat_txt := "%s SECTOR · R %.1f km · V %.1f m/s · MODE %s" % [b_name, r_km, v_mps, str(snap.get("fidelity", "DOCKED"))]
 				_cic_holotable.update_persistent_header(role_txt, stat_txt)
+		if _mobile_hud != null:
+			_mobile_hud.update_orbital_state(snap)
 	)
 	_pu_client.status_message.connect(func(msg: String, is_err: bool) -> void:
 		if _cic_holotable != null and _cic_holotable.orbital_panel != null and _cic_holotable.orbital_panel.has_method("set_feedback"):
 			_cic_holotable.orbital_panel.set_feedback(msg, is_err)
 		if _main_menu != null and _main_menu.visible:
 			_main_menu.set_launch_status(msg, is_err)
+		if _mobile_hud != null:
+			_mobile_hud.set_status_text(msg, is_err)
 	)
 	_pu_client.connection_changed.connect(func(online: bool, lifecycle: String) -> void:
 		if _cic_holotable != null and _pu_client.active:
@@ -770,6 +777,53 @@ func _ready() -> void:
 	_pause_menu.visible = false
 	menu_layer.add_child(_pause_menu)
 
+	var all_cli := OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	var mob_opt := str(options.get("mobile-ui", "")).to_lower()
+	_mobile_mode = OS.has_feature("mobile") or (mob_opt in ["1", "true", "yes", "on"]) or ("--mobile-ui" in all_cli and mob_opt not in ["0", "false", "no", "off"])
+	if _mobile_mode:
+		if _view != null:
+			_view.set_mobile_performance_mode(true)
+			_view.camera_mode = "ORBIT_EXTERIOR"
+		_mobile_hud = MobilePuHud.new()
+		add_child(_mobile_hud)
+		_mobile_hud.bind(_pu_client, _view)
+		_mobile_hud.connect_requested.connect(func(s_url: String, tok: String, s_id: String) -> void:
+			_enter_persistent_universe({"server_url": s_url, "account_token": tok, "ship_id": s_id})
+		)
+		_mobile_hud.disconnect_requested.connect(_exit_persistent_to_menu)
+		_mobile_hud.open_menu_requested.connect(func() -> void:
+			if _pause_menu != null:
+				_pause_menu.visible = not _pause_menu.visible
+		)
+		_mobile_hud.action_requested.connect(func(action_id: String, payload: Dictionary) -> void:
+			match action_id:
+				"assist":
+					var m := str(payload.get("mode", "")).to_upper()
+					if m == "HARD_FLIP_BURN":
+						_trigger_hard_flip(0.0)
+					elif m == "KILL_VELOCITY":
+						_send_assist("KILL_VELOCITY", null)
+					elif m == "ALIGN_TARGET":
+						_send_assist("ALIGN_TARGET", _active_target(""))
+					elif m == "DOCK_ALIGN":
+						_send_assist("DOCK_ALIGN", _active_target(str(_buffer.latest.get("berth_id", ""))))
+				"hard_cut":
+					_key_id += 1
+					_suspend("Mobile Hard Cut", _key_id)
+					_notify("PU HARD CUT LATCHED", 1_600_000)
+				"set_throttle":
+					_pilot.throttle = clampf(float(payload.get("throttle", 0.0)), 0.0, 1.0)
+					_pu_last_input_us = 0
+					_last_demand = {}
+					_refresh(Time.get_ticks_usec())
+				"cycle_cam":
+					_cycle_camera_view()
+				"double_tap_lock":
+					if _view != null:
+						var lbl: String = _view.reset_orbit_camera_to_target(_buffer.display_pose(Time.get_ticks_usec()), _buffer.latest)
+						_notify("EXTERIOR CAM · %s" % lbl, 1_400_000)
+		)
+
 	_cic_dock = HBoxContainer.new()
 	_cic_dock.visible = false
 	_cic_dock.add_theme_constant_override("separation", 4)
@@ -1032,9 +1086,18 @@ func _ready() -> void:
 			"admin_token": str(options.get("pu-admin-token", "")),
 			"ship_id": str(options.get("pu-ship", "hesper_01")),
 		})
-		var req_ctx := str(options.get("pu-context", "orbital")).to_upper()
+		var req_ctx := str(options.get("pu-context", "bridge" if _mobile_mode else "orbital")).to_upper()
 		if req_ctx in ["BRIDGE", "ORBITAL", "TACTICAL"]:
 			set_pu_context(req_ctx)
+		if _mobile_mode and _mobile_hud != null:
+			_mobile_hud.set_active(true, false)
+	elif _mobile_mode and options.get("menu", "0") != "1" and not options.has("key-script"):
+		if _main_menu != null:
+			_main_menu.visible = false
+		if _view != null and _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(false)
+		if _mobile_hud != null:
+			_mobile_hud.set_active(true, true)
 	elif options.get("menu", "0") == "1" or (_link.port == 0 and not options.has("key-script")):
 		if _main_menu != null:
 			_main_menu.visible = true
@@ -1158,6 +1221,11 @@ func _process(_delta: float) -> void:
 	if _shipos != null and not _buffer.latest.is_empty():
 		_shipos.update_state(_buffer.latest)
 	_sync_cic_panels(lesson)
+	if _mobile_mode and _mobile_hud != null:
+		if _cic_dock != null:
+			_cic_dock.visible = false
+		_mobile_hud.update_pose(_buffer.display_pose(pose_time))
+		_mobile_hud.update_snapshot(_buffer.latest, link_online and not _stale)
 	if _calibration != null and _calibration.visible:
 		_calibration.refresh()
 	if _key_script != null:
@@ -1227,6 +1295,9 @@ func _input(event: InputEvent) -> void:
 		if event is InputEventKey and event.pressed and not event.echo and Pilot.event_key(event) == KEY_ESCAPE:
 			_pause_menu.visible = false
 			get_viewport().set_input_as_handled()
+		return
+	if _mobile_mode and _mobile_hud != null and _mobile_hud.handle_touch_event(event):
+		get_viewport().set_input_as_handled()
 		return
 	if _cic_holotable != null and _cic_holotable.visible:
 		var in_pu: bool = _in_persistent_mode()
@@ -3150,6 +3221,14 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 			str(cfg.get("ship_id", "hesper_01")),
 			str(cfg.get("admin_token", ""))
 		)
+	if _mobile_mode:
+		set_pu_context("BRIDGE")
+		if _view != null:
+			_view.camera_mode = "ORBIT_EXTERIOR"
+		if _cic_dock != null:
+			_cic_dock.visible = false
+		if _mobile_hud != null:
+			_mobile_hud.set_active(true, false)
 
 
 func _exit_persistent_to_menu() -> void:
@@ -3179,6 +3258,15 @@ func _exit_persistent_to_menu() -> void:
 		if _view.has_method("set_cic_obscured"):
 			_view.set_cic_obscured(false)
 	_sync_cic_panels()
+	if _mobile_mode:
+		if _main_menu != null:
+			_main_menu.visible = false
+		if _view != null and _view.has_method("set_cic_obscured"):
+			_view.set_cic_obscured(false)
+		if _mobile_hud != null:
+			_mobile_hud.set_active(true, true)
+			_mobile_hud.update_snapshot({}, false, "Disconnected — persistent server continues running.")
+		return
 	if _main_menu != null:
 		_main_menu.visible = true
 		_main_menu.select_tab("persistent")
@@ -3335,6 +3423,13 @@ func _handle_key_script_menu_action(act: Dictionary) -> void:
 
 
 func _start_embedded_server(cfg: Dictionary) -> void:
+	if OS.has_feature("mobile"):
+		var m_msg := "Local Python server launch is desktop-only — connect to a remote ZeroTier PU server."
+		_notify(m_msg, 3_500_000)
+		if _main_menu != null:
+			_main_menu.set_launching(false)
+			_main_menu.set_launch_status(m_msg, true)
+		return
 	_stop_embedded_server()
 	_last_launch_cfg = cfg.duplicate(true)
 	var stamp := "%d_%d" % [Time.get_ticks_msec(), OS.get_process_id()]
@@ -3482,6 +3577,8 @@ func _active_target(fallback: String = "") -> String:
 
 
 func _is_pointer_over_ui(pos: Vector2) -> bool:
+	if _mobile_mode and _mobile_hud != null and _mobile_hud.is_point_over_mobile_ui(pos):
+		return true
 	if get_viewport() != null and get_viewport().gui_get_hovered_control() != null:
 		return true
 	for ctrl in [
@@ -3587,13 +3684,24 @@ func _cycle_ship() -> void:
 
 func _command_line() -> Dictionary:
 	var result := {}
-	var args := OS.get_cmdline_user_args()
+	var raw_args := OS.get_cmdline_user_args()
+	var args := PackedStringArray()
+	var idx := 0
+	while idx < raw_args.size():
+		var tok := raw_args[idx]
+		if tok in ["--mobile-ui", "--uat"] and (idx + 1 >= raw_args.size() or raw_args[idx + 1].begins_with("--")):
+			args.push_back(tok)
+			args.push_back("1")
+			idx += 1
+		else:
+			args.push_back(tok)
+			idx += 1
 	if args.size() % 2 != 0:
 		return {"error": "Expected option and value pairs after --"}
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette", "pu-url", "pu-token", "pu-admin-token", "pu-ship", "pu-context"]:
+		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette", "pu-url", "pu-token", "pu-admin-token", "pu-ship", "pu-context", "mobile-ui", "uat"]:
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

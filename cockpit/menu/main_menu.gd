@@ -933,7 +933,7 @@ func open_creation_suite(dry_run_only: bool = false, suite_tab: String = "") -> 
 			if _status_lbl != null:
 				_status_lbl.text = "CREATION SUITE OPENED: %s" % url
 			return url
-	if not dry_run_only:
+	if not dry_run_only and not OS.has_feature("mobile"):
 		var repo_root := ProjectSettings.globalize_path("res://").path_join("..")
 		var py_boot := "import sys; sys.path.insert(0, %s); from flight_lab.creation_cli import main; raise SystemExit(main(['quickstart']))" % JSON.stringify(repo_root)
 		var out: Array = []
@@ -1864,6 +1864,9 @@ func _pu_is_local_url(url: String) -> bool:
 
 
 func _start_pu_worker(action: String, cli_args: PackedStringArray, ctx: Dictionary = {}) -> void:
+	if OS.has_feature("mobile"):
+		set_launch_status("Connect to a remote ZeroTier or LAN Persistent Universe server on mobile.", true)
+		return
 	if _pu_worker_busy:
 		set_launch_status("Persistent Universe operation already in progress...", false)
 		return

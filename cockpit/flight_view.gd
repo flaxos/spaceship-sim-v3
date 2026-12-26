@@ -335,6 +335,15 @@ func apply_graphics_tier(tier: String) -> void:
 		_cockpit_env.environment.glow_enabled = false
 
 
+func set_mobile_performance_mode(enabled: bool) -> void:
+	if enabled:
+		apply_graphics_tier("compat")
+		if _sun_light != null:
+			_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	else:
+		apply_graphics_tier("high")
+
+
 func adjust_orbit_zoom(delta_steps: float) -> float:
 	orbit_zoom_scale = clampf(orbit_zoom_scale * pow(0.88, delta_steps), 0.45, 3.50)
 	return orbit_zoom_scale

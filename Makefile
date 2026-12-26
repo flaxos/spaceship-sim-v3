@@ -68,7 +68,7 @@ universe-wipe:
 universe-spawn:
 	$(PYTHON) -m flight_lab.universe_cli spawn-ship $(ARGS)
 
-.PHONY: creator creator-serve creator-stop creator-list uat-inbox copy-lint
+.PHONY: creator creator-serve creator-stop creator-list uat-inbox copy-lint android-apk
 creator:
 	$(PYTHON) -m flight_lab.creation_cli quickstart $(ARGS)
 
@@ -86,3 +86,6 @@ uat-inbox:
 
 copy-lint:
 	$(PYTHON) -m tools.lint_lore_copy $(ARGS)
+
+android-apk:
+	$(PYTHON) -m tools.export_android_apk --verify $(ARGS)

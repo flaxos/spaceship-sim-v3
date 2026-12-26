@@ -88,9 +88,12 @@ make universe-stop     # Graceful checkpoint & stop
 make universe-spawn    # Spawn additional player ship or upgrade legacy DBs (--ensure-starter-fleet)
 make universe-wipe     # Admin pre-wipe backup & clean reset
 make creator           # Launch standalone Creation Suite (/creator & #suite=cs01..cs08, all 8 tabs LIVE)
+make android-apk       # Build & verify signed Android ARM64 PU Companion APK (build/release/)
 python3 -m flight_lab.creation_cli duel --alpha bastion_gunship --beta corvette_escort --seeds 16
 python3 -m flight_lab.creation_cli pack --pack-id my_mod_01 --version 1.0.0
 ```
+
+Track H (`G-01..G-03`, `ADR-160..ADR-162`) adds opt-in browser alerts & 6-DOF/tow trim on `/universe`, unified `/api/v1/*` + `/ws/v1/stream` bridge station access directly on `:8770` (`/hub`, `/helm`, `/ops`, `/engineering`, `/tactical`, `/command`, `/studio`, `/term`), and the landscape-first Android ARM64 Godot `4.4.1` **3D PU Companion APK** (`build/release/spaceship-sim-v3-1.0.0-android-arm64.apk`, kept untracked in git; AVD & physical ZeroTier device UAT tracked separately in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)).
 
 See [PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU_OPERATIONS_RUNBOOK.md), [TRACK_F_HARDENING_AUDIT.md](docs/TRACK_F_HARDENING_AUDIT.md), [FLIGHT_AUDIT_3692872.md](docs/FLIGHT_AUDIT_3692872.md), [openapi_v2.json](docs/openapi_v2.json), and [asyncapi_v2.json](docs/asyncapi_v2.json) for operations, opt-in `--public-hardening` / `create-invite` / `backup-rotate` / `upgrade-check`, flight-dynamics invariants (`ADR-097`), and Wire `v=4` / REST `v2` schemas.
 
