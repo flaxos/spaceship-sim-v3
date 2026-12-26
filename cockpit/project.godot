@@ -11,10 +11,15 @@ config/features=PackedStringArray("4.4", "Forward Plus")
 window/size/viewport_width=1280
 window/size/viewport_height=760
 window/stretch/mode="disabled"
+window/stretch/mode.mobile="canvas_items"
+window/stretch/aspect.mobile="expand"
+window/handheld/orientation=0
 
 [rendering]
 
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
 environment/defaults/default_clear_color=Color(0.016, 0.025, 0.047, 1)
 lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/size.mobile=1024

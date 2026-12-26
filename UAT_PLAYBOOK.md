@@ -201,3 +201,20 @@ Reference runbook: [docs/persistent/PU_OPERATIONS_RUNBOOK.md](docs/persistent/PU
 | `UAT-UX-03`: Visual Shipyard, Range Calc & Interactive Faction Story Arcs (Web + Godot) | — | **PENDING** | — |
 | `UAT-CS-01`: Creation Suite Wizards, `outer_frontier_pack`, Bridge & `.ssv3pack` Errors | — | **PENDING** | — |
 | `UAT-CB-01`: HOTAS Curve/Swap, `fire_solution` HUD, Tow/Blockade & Lobby Handoff Polish | — | **PENDING** | — |
+
+---
+
+## 15. Remote ZeroTier Web & Android 3D PU Companion UAT (`Track H`: `G-01..G-03`, `ADR-160..ADR-162`)
+
+1. **`UAT-G01-01` (Remote Web Alerts & Manual 6-DOF / Tow Trim):** Open `http://192.168.193.11:8770/universe` over ZeroTier, enable **ALERTS: ON** inside Settings, verify incoming hails/crises/charter transitions pop the dismissible alert banner with `OPEN` drawer links, then open **6-DOF & Tow Trim** (`FINE`/`STANDARD`/`COARSE` + `TOW PACE 10%/25%` + `ZERO THRUST`).
+2. **`UAT-G02-01` (Unified Remote Station Views on `:8770`):** From Settings -> **BRIDGE STATIONS** (or `http://192.168.193.11:8770/hub`), open `/helm`, `/ops`, `/engineering`, `/tactical`, `/command`, `/studio`, and `/term` on the same port with shared bearer auth; confirm all show `LIVE` on `HESPER_01` and navigate back cleanly via `PU`.
+3. **`UAT-G03-01` (Android ARM64 3D PU Companion APK over ZeroTier):**
+   - Build locally if needed: `make android-apk` -> `build/release/spaceship-sim-v3-1.0.0-android-arm64.apk`.
+   - Connect your Android ARM64 phone/tablet to the ZeroTier network, sideload/install the APK, launch in landscape, enter `http://192.168.193.11:8770`, your captain bearer token, and `hesper_01`, then tap **`CONNECT PU`**.
+   - Verify notch safe-area margins, 1-finger orbit drag, 2-finger pinch zoom, double-tap target lock, left/right 2×4 thumb clusters (`ARM`, `UNDOCK`, `KILL VEL`, `HARD FLIP`, `ALIGN TGT`, `DOCK ALIGN`, `LATCH`, `CAM`, `HARD CUT`, `FIRE`, `TORP`, `PDC`, `SALVAGE`, `THR 0%/25%/100%`), and all 5 drawers (`ORBITAL`, `TRADE`, `MINING`, `CRISES`, `CONNECT`).
+
+| Track H UAT ID | Tester / Hardware | Result (`PASS`/`FAIL`/`PENDING`) | Observed `saw / felt / blocked` Notes |
+|---|---|---|---|
+| `UAT-G01-01`: ZeroTier Web Alerts & Manual 6-DOF / Tow Trim (`/universe`) | — | **PENDING** | — |
+| `UAT-G02-01`: Unified `:8770` Bridge Station Views (`/hub`, `/helm`, `/ops`, `/eng`, `/tac`, `/cmd`, `/studio`, `/term`) | — | **PENDING** | — |
+| `UAT-G03-01`: Physical Android ARM64 3D PU Companion APK over ZeroTier | — | **NOT RUN** | No physical Android device attached to `adb`; pending human UAT. |

@@ -45,6 +45,8 @@ func active_bearer_token(prefer_admin: bool = false) -> String:
 
 func ensure_local_studio_running() -> Dictionary:
 	## Start detached local CreatorStudioServer on :8780 only if targeting loopback :8780 and offline.
+	if OS.has_feature("mobile"):
+		return {"ok": false, "error": "mobile_remote_only"}
 	if not is_local_url(base_url):
 		return {"ok": false, "error": "remote_url_not_auto_started"}
 	var repo_root := ProjectSettings.globalize_path("res://").trim_suffix("/").trim_suffix("\\").get_base_dir()

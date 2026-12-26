@@ -485,6 +485,9 @@ func disconnect_from_server() -> void:
 
 
 func resync_local_tokens() -> bool:
+	if OS.has_feature("mobile"):
+		status_message.emit("Enter your ZeroTier server URL and token (local token scan unavailable on mobile).", false)
+		return false
 	if _resync_running:
 		return true
 	if _resync_thread != null and _resync_thread.is_started():
