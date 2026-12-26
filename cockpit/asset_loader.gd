@@ -18,6 +18,12 @@ static func _load_tex(res_path: String) -> Texture2D:
 		return null
 	if _tex_cache.has(res_path):
 		return _tex_cache[res_path] as Texture2D
+	if OS.has_feature("mobile") or not FileAccess.file_exists(res_path):
+		if ResourceLoader.exists(res_path):
+			var loaded := ResourceLoader.load(res_path)
+			if loaded is Texture2D:
+				_tex_cache[res_path] = loaded
+				return loaded as Texture2D
 	if not FileAccess.file_exists(res_path):
 		_tex_cache[res_path] = null
 		return null
@@ -135,6 +141,25 @@ static func load_glb_instance(res_path: String, force_lod0: bool = false) -> Nod
 				_force_lod0_only(inst)
 			return inst
 		return null
+	if OS.has_feature("mobile") or not FileAccess.file_exists(res_path):
+		if ResourceLoader.exists(res_path):
+			var res_scn := ResourceLoader.load(res_path)
+			if res_scn is PackedScene:
+				var inst_r := (res_scn as PackedScene).instantiate() as Node3D
+				if inst_r != null:
+					_apply_lods_and_pbr(inst_r, res_path)
+					_set_owner_recursive(inst_r, inst_r)
+					var p_r := PackedScene.new()
+					if p_r.pack(inst_r) == OK:
+						_packed_cache[res_path] = p_r
+						inst_r.free()
+						var inst_r2 := p_r.instantiate() as Node3D
+						if force_lod0 and inst_r2 != null:
+							_force_lod0_only(inst_r2)
+						return inst_r2
+					if force_lod0:
+						_force_lod0_only(inst_r)
+					return inst_r
 	if not FileAccess.file_exists(res_path):
 		_packed_cache[res_path] = null
 		return null

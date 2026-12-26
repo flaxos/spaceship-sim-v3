@@ -106,10 +106,21 @@ class TestG03AndroidCompanion(unittest.TestCase):
             "architectures/arm64-v8a=true",
             'package/unique_name="com.flaxos.spaceshipsimv3"',
             "permissions/internet=true",
-            "permissions/access_network_state=true",
-            'command_line/extra_args="-- --mobile-ui 1"',
+            'permissions/access_network_state=true',
+            'exclude_filter="tests/test_*"',
+            'command_line/extra_args=""',
         ):
             self.assertIn(expected, preset)
+        m_extra = re.search(r'(?m)^command_line/extra_args="([^"]*)"$', preset)
+        self.assertIsNotNone(m_extra)
+        self.assertNotIn("--", m_extra.group(1))
+        for gd in sorted((ROOT / "cockpit").rglob("*.gd")):
+            if "tests" in gd.parts:
+                continue
+            self.assertIsNone(
+                re.search(r'preload\(\s*"res://tests/', gd.read_text(encoding="utf-8", errors="ignore")),
+                f"Non-test script must not preload res://tests/: {gd}",
+            )
         for key in (
             "keystore/debug",
             "keystore/debug_user",

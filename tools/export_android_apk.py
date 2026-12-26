@@ -322,10 +322,57 @@ def export_apk(*, verify: bool = True) -> Path:
             dump = subprocess.run([str(aapt2), "dump", "xmltree", str(out_apk), "--file", "AndroidManifest.xml"], check=True, capture_output=True, text=True, env=env)
             if "usesCleartextTraffic" not in dump.stdout or "android.permission.INTERNET" not in dump.stdout:
                 raise RuntimeError("Manifest verification failed: missing usesCleartextTraffic or INTERNET permission")
+            verify_apk_runtime_integrity(out_apk)
 
     digest = _update_sha256sums(release_dir, out_apk)
     print(f"APK_READY path={out_apk} size={out_apk.stat().st_size} sha256={digest}")
     return out_apk
+
+
+def verify_apk_runtime_integrity(apk_path: Path) -> None:
+    """Assert zero stripped preload() paths and no poisoned `--` separator before engine flags in `assets/_cl_`."""
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        names = set(zf.namelist())
+        missing: list[tuple[str, str]] = []
+        cockpit_root = ROOT / "cockpit"
+        for gd in sorted(cockpit_root.rglob("*.gd")):
+            if "tests" in gd.parts:
+                continue
+            txt = gd.read_text(encoding="utf-8", errors="ignore")
+            for m in re.finditer(r'preload\(\s*"res://([^"]+)"\s*\)', txt):
+                rel = m.group(1)
+                candidates = (
+                    f"assets/{rel}",
+                    f"assets/{rel}c",
+                    f"assets/{rel}.import",
+                    f"assets/{rel}.remap",
+                )
+                if not any(c in names for c in candidates):
+                    missing.append((str(gd.relative_to(ROOT)), f"res://{rel}"))
+        if missing:
+            raise RuntimeError(f"APK missing preloaded resources: {missing}")
+        if "assets/_cl_" in names:
+            raw_cl = zf.read("assets/_cl_")
+            if len(raw_cl) >= 4:
+                cnt = struct.unpack_from("<I", raw_cl, 0)[0]
+                pos = 4
+                toks: list[str] = []
+                for _ in range(cnt):
+                    if pos + 4 > len(raw_cl):
+                        break
+                    sln = struct.unpack_from("<I", raw_cl, pos)[0]
+                    pos += 4
+                    toks.append(raw_cl[pos : pos + sln].decode("utf-8", errors="replace"))
+                    pos += sln
+                if "--" in toks:
+                    dd_idx = toks.index("--")
+                    trailing = set(toks[dd_idx + 1 :])
+                    engine_flags = {"--xr_mode_regular", "--xr-mode", "--fullscreen"} & trailing
+                    if engine_flags:
+                        raise RuntimeError(
+                            f"APK assets/_cl_ has bare '--' before Android engine flags: {sorted(engine_flags)} (tokens={toks})"
+                        )
+    print("APK_INTEGRITY_OK missing_preloads=0 cl_clean=true")
 
 
 def main() -> int:
