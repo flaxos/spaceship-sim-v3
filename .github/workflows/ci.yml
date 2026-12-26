@@ -47,6 +47,7 @@ jobs:
             tests.test_f03_risk_reward_and_consequences \
             tests.test_f04_expanded_story_arcs \
             tests.test_g01_remote_alerts_and_trim \
+            tests.test_g02_unified_remote_stations \
             tests.test_flight \
             tests.test_inertia \
             tests.test_systems \

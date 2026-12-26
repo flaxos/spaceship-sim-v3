@@ -4,7 +4,8 @@ import { bridgeClassLabel, contactLabel, formatMissionClock, outcomeLabel } from
 import { initTooltips } from "./tooltips.js";
 
 const STATIONS = [
-  { href: "/", id: "hub", label: "HUB", icon: "drydock_hull" },
+  { href: "/index.html", id: "hub", label: "HUB", icon: "drydock_hull" },
+  { href: "/universe", id: "universe", label: "PU", icon: "helm_nav" },
   { href: "/term", id: "term", label: "TERM", icon: "bus_power" },
   { href: "/engineering", id: "engineering", label: "ENG", icon: "reactor" },
   { href: "/ops", id: "ops", label: "OPS", icon: "target_lock" },
@@ -28,7 +29,7 @@ export function mountShell(client, activeStationId) {
   client.addEventListener("toast", (ev) => showToast(ev.detail.text, ev.detail.kind));
 
   // Brand Plaque
-  const brand = el("a", { href: "/", className: "brand-plaque", textContent: "CIC · BRIDGE" });
+  const brand = el("a", { href: "/index.html", className: "brand-plaque", textContent: "CIC · BRIDGE" });
 
   // Station Links
   const nav = el("nav", { className: "station-nav", "aria-label": "Ship stations" });

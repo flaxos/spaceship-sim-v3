@@ -8293,6 +8293,10 @@ window.addEventListener("hashchange", async () => {
 });
 
 function renderShipSelect() {
+  const hubLink = $("puOpenStationHubBtn");
+  if (hubLink) {
+    hubLink.href = activeShipId ? `/hub?ship=${encodeURIComponent(activeShipId)}` : "/hub";
+  }
   const sel = $("puShipSelect");
   if (!sel) return;
   const ctrl = (availableShips || []).filter((s) => s && s.controllable !== false);

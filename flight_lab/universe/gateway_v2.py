@@ -172,6 +172,8 @@ class PersistentApiGateway:
         self._ws_sessions: dict[str, dict[str, Any]] = {}
         self._denial_counts: dict[str, int] = {}
         self._gw_planner_latencies_ms: deque[float] = deque(maxlen=256)
+        from .v1_bridge_adapter import PuV1BridgeAdapter
+        self.v1_adapter = PuV1BridgeAdapter(self)
         self.auth.on_revocation = self._on_auth_revocation
 
     def _on_auth_revocation(self, ship_id: str, account_id: str) -> None:
@@ -806,6 +808,7 @@ class PersistentApiGateway:
             "pu_atmosphere": True,
             "pu_stealth_and_consequences": True,
             "pu_remote_alerts_and_trim": True,
+            "pu_unified_v1_stations": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -926,9 +929,12 @@ class PersistentApiGateway:
                 writer.close()
                 return
 
-        # WebSocket upgrade check for /ws/v2/stream
+        # WebSocket upgrade check for /ws/v2/stream and unified /ws/v1/stream (G-02)
         if method == "GET" and path == "/ws/v2/stream" and headers.get("upgrade", "").lower() == "websocket":
             await self._handle_ws(reader, writer, headers)
+            return
+        if method == "GET" and path == "/ws/v1/stream" and headers.get("upgrade", "").lower() == "websocket":
+            await self.v1_adapter.handle_ws(reader, writer, headers)
             return
 
         if "transfer-encoding" in headers:
@@ -1058,6 +1064,11 @@ class PersistentApiGateway:
         if method == "GET" and path == "/api/v1/theme/tokens.json" and THEME_TOKENS_PATH.exists():
             await self._send_http(writer, 200, "OK", THEME_TOKENS_PATH.read_bytes())
             return
+
+        if path.startswith("/api/v1/"):
+            handled = await self.v1_adapter.handle_http(writer, method, path, query, headers, body)
+            if handled:
+                return
 
         if method == "POST" and path == "/api/v2/auth/redeem-invite":
             client_ip = self._client_ip(writer, headers)
@@ -3228,6 +3239,8 @@ class PersistentApiGateway:
             target = WEB_ROOT / "universe.html"
             if not target.exists():
                 target = WEB_ROOT / "index.html"
+        elif path in ("/hub", "/index.html"):
+            target = WEB_ROOT / "index.html"
         elif path.startswith("/assets/icons/") or path.startswith("/icons/"):
             target = ICONS_DIR / Path(path).name
         elif path.startswith("/assets/fonts/") or path.startswith("/fonts/"):

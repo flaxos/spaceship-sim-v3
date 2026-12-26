@@ -126,10 +126,15 @@ export class ShipClient extends EventTarget {
   constructor(topics = ["summary"]) {
     super();
     this.topics = [...topics];
-    this.token = sessionStorage.getItem(STORAGE_TOKEN) || localStorage.getItem(STORAGE_TOKEN) || "";
+    this.token = (
+      sessionStorage.getItem(STORAGE_TOKEN) ||
+      localStorage.getItem(STORAGE_TOKEN) ||
+      localStorage.getItem("pu_ceres_bearer_token") ||
+      ""
+    );
     this.principal = null;
     this.ships = [];
-    this.activeShipId = localStorage.getItem(STORAGE_SHIP) || "";
+    this.activeShipId = localStorage.getItem(STORAGE_SHIP) || localStorage.getItem("pu_ceres_ship_id") || "";
     this.state = {};
     this.topicState = new Map();
     this.events = [];
@@ -151,19 +156,20 @@ export class ShipClient extends EventTarget {
   async init() {
     await loadThemeTokens();
     const params = new URLSearchParams(window.location.search);
-    const urlPalette = params.get("palette");
+    const hashParams = new URLSearchParams(window.location.hash ? window.location.hash.slice(1) : "");
+    const urlPalette = hashParams.get("palette") || params.get("palette");
     if (urlPalette) setPalette(urlPalette.toUpperCase());
-    const urlScale = params.get("scale");
+    const urlScale = hashParams.get("scale") || params.get("scale");
     if (urlScale) setTextScale(urlScale);
-    const urlShip = params.get("ship");
+    const urlShip = hashParams.get("ship") || params.get("ship");
     if (urlShip) {
       this.activeShipId = urlShip;
       localStorage.setItem(STORAGE_SHIP, urlShip);
     }
-    const pin = params.get("pin");
-    const urlToken = params.get("token");
-    if (pin || urlToken) {
-      // Immediately scrub sensitive query params from browser URL bar
+    const pin = hashParams.get("pin") || params.get("pin");
+    const urlToken = hashParams.get("token") || params.get("token");
+    if (pin || urlToken || hashParams.has("token") || hashParams.has("pin")) {
+      // Immediately scrub sensitive query/hash params from browser URL bar
       const cleanUrl = window.location.pathname;
       window.history.replaceState({}, "", cleanUrl);
     }
