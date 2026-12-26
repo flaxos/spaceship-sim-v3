@@ -803,6 +803,7 @@ class PersistentApiGateway:
             "pu_story_arcs": True,
             "pu_career_opener": True,
             "pu_atmosphere": True,
+            "pu_stealth_and_consequences": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2310,6 +2311,13 @@ class PersistentApiGateway:
                 res_ack = fn_ack(ship_id, str(data.get("card_id") or ""))
                 await self._send_json(writer, 200 if res_ack.get("ok") else int(res_ack.get("http_status", 400)), res_ack)
                 return
+            if method == "GET" and sub == ["stealth"]:
+                fn_st = getattr(self.runtime, "_stealth_get_fn", None)
+                if fn_st is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "stealth_unavailable"})
+                    return
+                await self._send_json(writer, 200, fn_st(ship_id, account_id=principal.account_id))
+                return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "v2" and parts[2] == "plans" and self.autonomy_handler is not None:
@@ -2525,6 +2533,22 @@ class PersistentApiGateway:
                 fn = getattr(self.runtime, "_story_arcs_claim_fn", None)
                 res = fn(arc_id, account_id=principal.account_id, ship_id=q_sid, choice_id=(str(data.get("choice_id") or "").strip() or None)) if fn else {"ok": False, "error": "story_arcs_unavailable", "http_status": 404}
             await self._send_json(writer, 200 if res.get("ok") else int(res.get("http_status", 400)), res)
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "factions"] and parts[4] == "amnesty":
+            if method != "POST":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            vis_cmd = [s for s in self.auth.visible_ship_ids(principal.account_id) if self.auth.can_command_ship(principal.account_id, s)]
+            if not vis_cmd and not self.auth.is_admin(principal.account_id):
+                await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                return
+            fn_am = getattr(self.runtime, "_amnesty_pay_fn", None)
+            if fn_am is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "amnesty_unavailable"})
+                return
+            res_am = fn_am(str(parts[3]), account_id=principal.account_id)
+            await self._send_json(writer, 200 if res_am.get("ok") else int(res_am.get("http_status", 400)), res_am)
             return
 
         if parts == ["api", "v2", "career-opener"]:

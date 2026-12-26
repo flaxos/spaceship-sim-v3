@@ -88,7 +88,7 @@ func _init() -> void:
 	_hail_timer_bar.show_percentage = false
 	_hail_box.add_child(_hail_timer_bar)
 
-	for i in range(3):
+	for i in range(6):
 		var idx := i
 		var cbtn := _mk_btn("", func() -> void: _on_choice(idx))
 		cbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT

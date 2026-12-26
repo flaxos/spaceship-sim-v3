@@ -621,6 +621,7 @@ class PhysicalTradeEngine:
         self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
         self.on_station_delivery: Callable[[str, str, float, str, int], None] | None = None
         self.faction_standing: dict[str, dict[str, int]] = {}
+        self.faction_heat: dict[str, dict[str, int]] = {}
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
         self.refinery_jobs: dict[str, RefineryJob] = {}
@@ -5562,25 +5563,157 @@ class PhysicalTradeEngine:
             "receipt": rcpt,
         }
 
+    def adjust_faction_heat(self, account_id: str, faction_id: str, delta: int) -> int:
+        """Adjust persistent `(account_id, faction_id)` heat (`0..100`) driving tariffs & port denials (F-03)."""
+        aid = str(account_id or "acc_captain").strip() or "acc_captain"
+        fid = str(faction_id or "ceres_combine").strip().lower()
+        if fid not in DRYDOCK_FACTIONS:
+            fid = "ceres_combine"
+        bucket = self.faction_heat.setdefault(aid, {f: 0 for f in DRYDOCK_FACTIONS})
+        bucket[fid] = max(0, min(100, int(bucket.get(fid, 0)) + int(delta)))
+        self.drydock_revision += 1
+        self._dirty_sql = True
+        return int(bucket[fid])
+
+    def get_faction_heat(self, account_id: str, faction_id: str) -> int:
+        aid = str(account_id or "acc_captain").strip() or "acc_captain"
+        fid = str(faction_id or "ceres_combine").strip().lower()
+        if fid not in DRYDOCK_FACTIONS:
+            fid = "ceres_combine"
+        return max(0, min(100, int((self.faction_heat.get(aid) or {}).get(fid, 0))))
+
+    def get_port_consequence(self, account_id: str, station_id: str) -> dict[str, Any]:
+        from .stealth_and_consequences import port_consequence_for_heat
+
+        fid = station_faction_id(station_id, self.catalogue)
+        heat = self.get_faction_heat(account_id, fid)
+        info = port_consequence_for_heat(heat)
+        info["faction_id"] = fid
+        info["faction_name"] = DRYDOCK_FACTION_NAMES.get(fid, fid)
+        return info
+
+    def pay_amnesty_fine(self, account_id: str, faction_id: str, *, now_ns: int = 0) -> dict[str, Any]:
+        """Zero-sum amnesty fine clearing faction heat to 0 and restoring port access (F-03)."""
+        from .stealth_and_consequences import port_consequence_for_heat
+
+        aid = str(account_id or "").strip()
+        fid = str(faction_id or "ceres_combine").strip().lower()
+        if fid not in DRYDOCK_FACTIONS:
+            return {"ok": False, "reason": "unknown_faction", "http_status": 400}
+        heat = self.get_faction_heat(aid, fid)
+        if heat <= 0:
+            return {"ok": True, "already_clear": True, "faction_id": fid, "heat": 0, "paid_cr": 0.0, "port_status": "CLEAR"}
+        info = port_consequence_for_heat(heat)
+        fine_cr = max(100.0, float(info["amnesty_cr"] or heat * 10.0))
+        fine_minor = int(round(fine_cr * CURRENCY_MINOR_PER_CR))
+        acct_wid = self.account_wallet_id(aid)
+        self.ensure_wallet(acct_wid, owner_account_id=aid)
+        dst_wid = "wallet_treasury_sol" if "wallet_treasury_sol" in self.wallets else ""
+        if not dst_wid:
+            for wid in sorted(self.wallets.keys()):
+                if str(wid).startswith("wallet_station_"):
+                    dst_wid = str(wid)
+                    break
+        if not dst_wid:
+            return {"ok": False, "reason": "treasury_unavailable", "http_status": 503}
+        sref = f"amnesty:{self.universe_id}:{aid}:{fid}:{int(now_ns)}:{heat}"
+        ok_t, err = self._transfer_money(
+            debit_wallet_id=acct_wid,
+            credit_wallet_id=dst_wid,
+            amount_minor=fine_minor,
+            settlement_ref=sref,
+            reason=f"faction_amnesty_fine:{fid}",
+            epoch_ns=int(now_ns),
+        )
+        if not ok_t:
+            return {"ok": False, "reason": err or "insufficient_credits", "required_cr": fine_cr, "http_status": 400}
+        bucket = self.faction_heat.setdefault(aid, {f: 0 for f in DRYDOCK_FACTIONS})
+        bucket[fid] = 0
+        self.drydock_revision += 1
+        self._dirty_sql = True
+        if self.on_trade_mutated is not None:
+            self.on_trade_mutated(None, True)
+        return {
+            "ok": True,
+            "faction_id": fid,
+            "faction_name": DRYDOCK_FACTION_NAMES.get(fid, fid),
+            "paid_cr": round(fine_minor / float(CURRENCY_MINOR_PER_CR), 2),
+            "heat": 0,
+            "port_status": "CLEAR",
+        }
+
+    def pay_blockade_hazard_bonus(
+        self,
+        *,
+        account_id: str,
+        station_id: str,
+        base_reward_minor: int,
+        running_cold: bool,
+        now_ns: int,
+        ref_tag: str = "",
+    ) -> float:
+        """Pay conserved +15% blockade-runner bonus (capped at 400 Cr) from treasury (F-03)."""
+        pct = 15 if running_cold else 5
+        bonus_minor = min(40_000, int(round(max(0, int(base_reward_minor)) * pct / 100.0)))
+        if bonus_minor <= 0:
+            return 0.0
+        src_wid = "wallet_treasury_sol" if "wallet_treasury_sol" in self.wallets else ""
+        if not src_wid:
+            best_bal = -1
+            for wid, w in sorted(self.wallets.items()):
+                if str(wid).startswith("wallet_station_") and int(w.get("balance_minor", 0)) > best_bal:
+                    best_bal = int(w.get("balance_minor", 0))
+                    src_wid = str(wid)
+        if not src_wid:
+            return 0.0
+        avail = max(0, int(self.wallets[src_wid].get("balance_minor", 0)) - 10_000)
+        amt = min(bonus_minor, avail)
+        if amt <= 0:
+            return 0.0
+        dst_wid = self.account_wallet_id(account_id)
+        self.ensure_wallet(dst_wid, owner_account_id=account_id)
+        sref = f"blockade_bonus:{self.universe_id}:{station_id}:{account_id}:{ref_tag or int(now_ns)}"
+        ok_t, _ = self._transfer_money(
+            debit_wallet_id=src_wid,
+            credit_wallet_id=dst_wid,
+            amount_minor=amt,
+            settlement_ref=sref,
+            reason=f"blockade_runner_bonus:{station_id}",
+            epoch_ns=int(now_ns),
+        )
+        if ok_t:
+            self._dirty_sql = True
+            return round(amt / float(CURRENCY_MINOR_PER_CR), 2)
+        return 0.0
+
     def get_account_standing(self, account_id: str) -> dict[str, dict[str, Any]]:
-        """Return pure read-only faction standing, tier, and drydock discount map for `account_id`."""
+        """Return pure read-only faction standing, heat, port status & drydock discount map for `account_id`."""
+        from .stealth_and_consequences import port_consequence_for_heat
+
         bucket = self._ensure_standing_bucket(account_id)
         out: dict[str, dict[str, Any]] = {}
         for fid in DRYDOCK_FACTIONS:
             pts = int(bucket.get(fid, 0))
             tier, disc = standing_tier_and_discount(pts)
+            pc = port_consequence_for_heat(self.get_faction_heat(account_id, fid))
+            eff_disc = disc - int(pc["tariff_surcharge_pct"])
             out[fid] = {
                 "faction_id": fid,
                 "name": DRYDOCK_FACTION_NAMES.get(fid, fid),
                 "points": pts,
                 "tier": tier,
                 "discount_pct": disc,
+                "effective_discount_pct": eff_disc,
+                "heat": int(pc["heat"]),
+                "port_status": str(pc["port_status"]),
+                "tariff_surcharge_pct": int(pc["tariff_surcharge_pct"]),
+                "amnesty_cr": float(pc["amnesty_cr"]),
             }
         return out
 
     def _loadout_pricing(self, loadout_id: str, discount_pct: int = 0) -> tuple[int, float, float, int]:
         base_m, parts_kg, ru, min_st = DRYDOCK_LOADOUT_PRICING.get(str(loadout_id).lower(), (50_000, 25.0, 6.0, 0))
-        eff_m = int(round(base_m * (100 - max(0, min(50, int(discount_pct)))) / 100.0))
+        eff_m = int(round(base_m * (100 - max(-50, min(50, int(discount_pct)))) / 100.0))
         return eff_m, float(parts_kg), float(ru), int(min_st)
 
     def _hull_pricing(self, hull_id: str, hull_doc: dict[str, Any], discount_pct: int = 0) -> tuple[int, float, float, int]:
@@ -5594,7 +5727,7 @@ class PhysicalTradeEngine:
             parts_kg = round(min(120.0, max(30.0, dm * 0.025)), 1)
             ru = round(min(28.0, max(8.0, dm * 0.006)), 1)
             min_st = 0
-        eff_m = int(round(base_m * (100 - max(0, min(50, int(discount_pct)))) / 100.0))
+        eff_m = int(round(base_m * (100 - max(-50, min(50, int(discount_pct)))) / 100.0))
         return eff_m, float(parts_kg), float(ru), int(min_st)
 
     def drydock_catalog_for_ship(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
@@ -5613,7 +5746,7 @@ class PhysicalTradeEngine:
         standing_map = self.get_account_standing(account_id)
         cur_fac_info = standing_map[st_fac]
         cur_pts = int(cur_fac_info["points"])
-        disc_pct = int(cur_fac_info["discount_pct"])
+        disc_pct = int(cur_fac_info["effective_discount_pct"])
 
         acct_wid = self.account_wallet_id(account_id)
         self.ensure_wallet(acct_wid, owner_account_id=account_id)
@@ -5893,7 +6026,7 @@ class PhysicalTradeEngine:
         st_id = str(node.docked_station_id)
         st_fac = station_faction_id(st_id, self.catalogue)
         st_info = self.get_account_standing(principal_id)[st_fac]
-        cost_m, parts_kg, ru, min_st = self._loadout_pricing(lid, int(st_info["discount_pct"]))
+        cost_m, parts_kg, ru, min_st = self._loadout_pricing(lid, int(st_info.get("effective_discount_pct", st_info["discount_pct"])))
         if int(st_info["points"]) < min_st:
             return self._store_command_result(principal_id, cid_k, dig, {
                 "ok": False,
@@ -6063,7 +6196,7 @@ class PhysicalTradeEngine:
         hd = load_hull(hull_id)
         st_fac = station_faction_id(sid, self.catalogue)
         st_info = self.get_account_standing(principal_id)[st_fac]
-        cost_m, parts_kg, ru, min_st = self._hull_pricing(hull_id, hd, int(st_info["discount_pct"]))
+        cost_m, parts_kg, ru, min_st = self._hull_pricing(hull_id, hd, int(st_info.get("effective_discount_pct", st_info["discount_pct"])))
         if int(st_info["points"]) < min_st:
             return {
                 "ok": False,
@@ -6882,6 +7015,10 @@ class PhysicalTradeEngine:
                 str(aid): {str(fid): int(pts) for fid, pts in sorted(fmap.items())}
                 for aid, fmap in sorted(self.faction_standing.items())
             },
+            "faction_heat": {
+                str(aid): {str(fid): int(h) for fid, h in sorted(fmap.items())}
+                for aid, fmap in sorted(self.faction_heat.items())
+            },
             "drydock_revision": int(self.drydock_revision),
             "hangar_revision": int(self.hangar_revision),
             "hangar_storage": [
@@ -7026,6 +7163,12 @@ class PhysicalTradeEngine:
             for aid, fmap in raw_fs.items():
                 if isinstance(fmap, dict):
                     self.faction_standing[str(aid)] = {fid: max(0, int(fmap.get(fid, 0))) for fid in DRYDOCK_FACTIONS}
+        raw_fh = saved.get("faction_heat") or {}
+        self.faction_heat = {}
+        if isinstance(raw_fh, dict):
+            for aid, fmap in raw_fh.items():
+                if isinstance(fmap, dict):
+                    self.faction_heat[str(aid)] = {fid: max(0, min(100, int(fmap.get(fid, 0)))) for fid in DRYDOCK_FACTIONS}
         self.drydock_revision = max(1, int(saved.get("drydock_revision", 1)))
         self.hangar_revision = max(1, int(saved.get("hangar_revision", 1)))
         self.hangar_storage = {}
