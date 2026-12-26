@@ -5,6 +5,7 @@ import asyncio
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe  # noqa: E402
 from flight_lab.universe.clock import NS_PER_SECOND  # noqa: E402
+from flight_lab.universe.gateway_v2 import PersistentApiGateway  # noqa: E402
 from tests.test_pu37_sector_crises_arbitrage_and_mining_charters import _LiveGwThread, _http_json  # noqa: E402
 from tools.tactical_browser_smoke import chrome as cdp_chrome  # noqa: E402
 
@@ -64,6 +66,77 @@ class TestF02AtmosphereAndPayoff(unittest.TestCase):
             finally:
                 world.close(clean_shutdown=True)
 
+    def _fly_ceres_freight(self, world, ship, account, contract):
+        self.assertTrue(world.trade.accept_contract(
+            contract_id=contract, ship_id=ship, principal_id=account,
+        )["ok"])
+        self.assertTrue(world.trade.execute_trade(
+            action="load_contract", contract_id=contract, ship_id=ship, principal_id=account,
+        )["ok"])
+        world.advance_by_seconds(60)
+        self.assertIsNone(world.get_ship_atmosphere(ship)["latest_payoff"])
+        result = world.autonomy.request_transfer_plans(
+            ship_id=ship, principal_id=account, request={"dest_station_id": "ceres_high_depot"},
+        )
+        plan = next(c for c in result["candidates"] if c["profile_name"] == "BALANCED")
+        self.assertTrue(world.autonomy.approve_plan(
+            plan["plan_id"], account, {"candidate_hash": plan["candidate_hash"]},
+        )["ok"])
+        for _ in range(40):
+            world.advance_by_seconds(60)
+            if world.scheduler.nodes[ship].docked_station_id == "ceres_high_depot":
+                break
+        self.assertEqual(world.scheduler.nodes[ship].docked_station_id, "ceres_high_depot")
+
+    @unittest.skipUnless(shutil.which("godot"), "Godot required for native mobile continuity")
+    def test_mobile_rejoins_ceres_freight_at_the_delivery_berth(self) -> None:
+        async def run(db: Path) -> None:
+            world, creds = create_ceres_universe(db, starter_drive="epstein_torch")
+            gateway = PersistentApiGateway(
+                world.runtime, world.store, world.auth, world.catalogue, port=0,
+                service_handler=world.services,
+                autonomy_handler=world.autonomy,
+            )
+            try:
+                world.runtime.start()
+                self._fly_ceres_freight(world, "hesper_01", "acc_captain", "ctr_ceres_water_01")
+                host, port = await gateway.start()
+                env = dict(os.environ, XDG_DATA_HOME=str(db.parent / "godot"),
+                           SSV3_TEST_PU_URL=f"http://{host}:{port}",
+                           SSV3_TEST_PU_TOKEN=creds["accounts"]["captain"]["token"])
+                proc = await asyncio.create_subprocess_exec(
+                    shutil.which("godot"), "--headless", "--rendering-method", "gl_compatibility",
+                    "--path", str(ROOT / "cockpit"), "--script",
+                    "res://tests/test_mobile_freight_rejoin.gd", "--", "--mobile-ui", "1",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
+                )
+
+                async def tick() -> None:
+                    while True:
+                        await asyncio.sleep(0.1)
+                        world.advance_by_seconds(0.1)
+
+                ticking = asyncio.create_task(tick())
+                try:
+                    output, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+                finally:
+                    ticking.cancel()
+                    await asyncio.gather(ticking, return_exceptions=True)
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+                log = output.decode(errors="replace")
+                self.assertEqual(proc.returncode, 0, log)
+                self.assertNotIn("SCRIPT ERROR", log)
+                self.assertNotIn("String formatting error", log)
+                self.assertIn("MOBILE FREIGHT REJOIN PASS", log)
+            finally:
+                await gateway.close()
+                world.close(clean_shutdown=True)
+
+        with tempfile.TemporaryDirectory(prefix="f02_mobile_rejoin_") as tmp:
+            asyncio.run(run(Path(tmp) / "world.db"))
+
     def test_freight_payday_follows_settlement_once_across_reload(self) -> None:
         ship, account, contract = "hesper_01", "acc_captain", "ctr_ceres_water_01"
         with tempfile.TemporaryDirectory(prefix="f02_freight_") as td:
@@ -71,26 +144,7 @@ class TestF02AtmosphereAndPayoff(unittest.TestCase):
             world, _ = create_ceres_universe(path, starter_drive="epstein_torch")
             try:
                 world.runtime.start()
-                self.assertTrue(world.trade.accept_contract(
-                    contract_id=contract, ship_id=ship, principal_id=account,
-                )["ok"])
-                self.assertTrue(world.trade.execute_trade(
-                    action="load_contract", contract_id=contract, ship_id=ship, principal_id=account,
-                )["ok"])
-                world.advance_by_seconds(60)
-                self.assertIsNone(world.get_ship_atmosphere(ship)["latest_payoff"])
-                result = world.autonomy.request_transfer_plans(
-                    ship_id=ship, principal_id=account, request={"dest_station_id": "ceres_high_depot"},
-                )
-                plan = next(c for c in result["candidates"] if c["profile_name"] == "BALANCED")
-                self.assertTrue(world.autonomy.approve_plan(
-                    plan["plan_id"], account, {"candidate_hash": plan["candidate_hash"]},
-                )["ok"])
-                for _ in range(40):
-                    world.advance_by_seconds(60)
-                    if world.scheduler.nodes[ship].docked_station_id == "ceres_high_depot":
-                        break
-                self.assertEqual(world.scheduler.nodes[ship].docked_station_id, "ceres_high_depot")
+                self._fly_ceres_freight(world, ship, account, contract)
                 arrival = world.get_ship_atmosphere(ship)["latest_payoff"]
                 self.assertEqual(arrival["kind"], "ARRIVAL")
                 self.assertIn("Ceres High Depot", arrival["title"])
