@@ -484,6 +484,7 @@ class CeresPersistentWorld:
         self.combat.on_hostile_proximity = self._on_hostile_proximity
         self.combat.on_wreck_delivered = self._on_wreck_delivered_blackbox
         self.trade.registry = self.runtime.registry
+        self.trade.account_unlocks_fn = self.story_arcs.account_unlocks
         self.trade.on_bounty_accepted = self._on_bounty_accepted
         self.trade.on_station_delivery = self._on_station_delivery_crisis
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
@@ -523,6 +524,12 @@ class CeresPersistentWorld:
         if isinstance(saved, dict):
             eng = PhysicalTradeEngine.from_saved(self.catalogue, self.scheduler, universe_id=uid, saved=saved)
             eng.sync_to_sqlite(conn, uid)
+            saved_log = rt.config.get(LOGISTICS_CONFIG_KEY)
+            if isinstance(saved_log, dict):
+                log_dir = NpcLogisticsDirector.from_saved(
+                    self.catalogue, self.scheduler, eng, registry=rt.registry, universe_id=uid, saved=saved_log
+                )
+                log_dir.sync_to_sqlite(conn, uid)
 
     def _post_commit_save_trade(self, rt: UniverseRuntime) -> None:
         if rt is self.runtime and hasattr(self.trade, "finalize_sqlite_commit"):
@@ -531,12 +538,6 @@ class CeresPersistentWorld:
     def _rollback_save_trade(self, rt: UniverseRuntime) -> None:
         if rt is self.runtime and hasattr(self.trade, "discard_sqlite_commit"):
             self.trade.discard_sqlite_commit()
-            saved_log = rt.config.get(LOGISTICS_CONFIG_KEY)
-            if isinstance(saved_log, dict):
-                log_dir = NpcLogisticsDirector.from_saved(
-                    self.catalogue, self.scheduler, eng, registry=rt.registry, universe_id=uid, saved=saved_log
-                )
-                log_dir.sync_to_sqlite(conn, uid)
 
     def _sync_config_into(self, rt: UniverseRuntime) -> None:
         # Never overwrite an isolated recovery clone's state with the stale live runtime!
@@ -1645,15 +1646,19 @@ class CeresPersistentWorld:
         res = self.story_arcs.claim_chapter(str(arc_id), account_id=str(account_id), ship_id=str(ship_id), choice_id=choice_id)
         if res.get("ok") and hasattr(self, "atmosphere"):
             done_arc = bool(res.get("arc_completed", False))
+            metrics = [
+                {"label": "PAYOUT", "value": f"+{float(res.get('paid_cr', 0.0)):.0f} Cr"},
+                {"label": "STANDING", "value": f"+{int(res.get('standing_pts', 0))}"},
+            ]
+            granted_u = res.get("granted_unlock")
+            if granted_u:
+                metrics.append({"label": "UNLOCK", "value": str(granted_u).replace("unlock_", "").replace("_", " ").upper()})
             self.atmosphere.emit_payoff(
                 ship_id,
                 kind="PAYDAY",
                 title="Story Arc Complete" if done_arc else "Chapter Settled",
                 subtitle=f"Faction chapter payout credited ({arc_id.replace('_', ' ').title()}).",
-                metrics=[
-                    {"label": "PAYOUT", "value": f"+{float(res.get('paid_cr', 0.0)):.0f} Cr"},
-                    {"label": "STANDING", "value": f"+{int(res.get('standing_pts', 0))}"},
-                ],
+                metrics=metrics,
                 accent="green",
             )
         return res

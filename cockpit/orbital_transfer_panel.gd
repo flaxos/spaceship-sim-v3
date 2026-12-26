@@ -5492,6 +5492,8 @@ func _refresh_story_arcs() -> void:
 	var sig_parts := PackedStringArray()
 	sig_parts.push_back(str(sa.get("revision", 0)))
 	sig_parts.push_back(str(sa.get("ship_id", _state.get("ship_id", ""))))
+	var unlock_ids: Array = Array(sa.get("unlock_ids", [])) if sa.get("unlock_ids") is Array else []
+	sig_parts.push_back(",".join(PackedStringArray(unlock_ids)))
 	for av in arcs:
 		if not (av is Dictionary):
 			continue
@@ -5515,17 +5517,27 @@ func _refresh_story_arcs() -> void:
 			str(ch_d.get("objective_status", "")),
 		])
 
+	var u_suffix := ""
+	var unlock_objs: Array = Array(sa.get("unlocks", [])) if sa.get("unlocks") is Array else []
+	if not unlock_objs.is_empty():
+		var u_names := PackedStringArray()
+		for uov in unlock_objs:
+			if uov is Dictionary:
+				u_names.push_back(str((uov as Dictionary).get("title", "")))
+		if not u_names.is_empty():
+			u_suffix = " · Unlocks: %s" % ", ".join(u_names)
 	var act_v: Variant = sa.get("active_arc", {})
 	if act_v is Dictionary and not (act_v as Dictionary).is_empty():
 		var act_d: Dictionary = act_v
-		_story_arcs_readout_lbl.text = "Active: %s (%s) — Chapter %d/%d" % [
+		_story_arcs_readout_lbl.text = "Active: %s (%s) — Chapter %d/%d%s" % [
 			str(act_d.get("title", "")),
 			str(act_d.get("faction_name", "")),
 			int(act_d.get("chapter_index", 0)) + 1,
 			maxi(1, int(act_d.get("total_chapters", 3))),
+			u_suffix,
 		]
 	else:
-		_story_arcs_readout_lbl.text = "%d Story Arcs (%d completed) — start an arc to unlock multi-chapter objectives & payouts." % [arcs.size(), done_cnt]
+		_story_arcs_readout_lbl.text = "%d Story Arcs (%d completed) — start an arc to unlock multi-chapter objectives & payouts.%s" % [arcs.size(), done_cnt, u_suffix]
 	_sync_story_arcs_toggle_label(arcs.size(), _story_arcs_box.visible if _story_arcs_box != null else false)
 
 	var new_sig := ";".join(sig_parts)
@@ -5598,6 +5610,16 @@ func _refresh_story_arcs() -> void:
 		sum_l.add_theme_font_size_override("font_size", sm_sz)
 		sum_l.add_theme_color_override("font_color", Color("b8d7ee"))
 		cv.add_child(sum_l)
+
+		var ulbl_txt := str(ad.get("completion_unlock_label", "") if ad.get("completion_unlock_label") != null else "")
+		if not ulbl_txt.is_empty():
+			var ul_l := Label.new()
+			ul_l.text = "COMPLETION UNLOCK: %s" % ulbl_txt
+			ul_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			ul_l.add_theme_font_override("font", ExpanseTheme.mono_font())
+			ul_l.add_theme_font_size_override("font_size", sm_sz)
+			ul_l.add_theme_color_override("font_color", Color("8de4dd"))
+			cv.add_child(ul_l)
 
 		if is_act:
 			var obj_met := bool(ch_d.get("objective_met", false))

@@ -6,6 +6,25 @@ from typing import Any, Callable
 STORY_ARCS_CONFIG_KEY = "_pu_story_arcs_state"
 
 
+UNLOCK_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "unlock_tycho_refit_discount": {
+        "id": "unlock_tycho_refit_discount",
+        "title": "Tycho Shipwright Voucher",
+        "effect": "+10% Drydock Refit Discount",
+    },
+    "unlock_shadow_manifest": {
+        "id": "unlock_shadow_manifest",
+        "title": "Shadow Manifest",
+        "effect": "-10 Customs Heat Accumulation",
+    },
+    "unlock_jovian_priority_berth": {
+        "id": "unlock_jovian_priority_berth",
+        "title": "Jovian Priority Berth",
+        "effect": "Waives Watchlist Port Tariff",
+    },
+}
+
+
 STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "arc_id": "arc_ceres_water_compact",
@@ -219,6 +238,320 @@ STORY_ARC_DEFINITIONS: tuple[dict[str, Any], ...] = (
             },
         ],
     },
+    {
+        "arc_id": "arc_tycho_shipwright_guild",
+        "title": "Tycho Shipwright Guild",
+        "faction_id": "tycho_union",
+        "faction_name": "Tycho Union",
+        "summary": "Earn master-wright credentials with Tycho Union to secure permanent drydock refit discounts across the Belt.",
+        "completion_unlock": "unlock_tycho_refit_discount",
+        "completion_unlock_label": "Tycho Shipwright Voucher (+10% Drydock Refit Discount)",
+        "chapters": [
+            {
+                "chapter_id": "ch1_yard_checkin",
+                "title": "1. Yard Berthing Audit",
+                "objective_hint": "Dock at Ceres Low Depot for Tycho structural inspection.",
+                "objective_kind": "dock_station",
+                "target_station_id": "ceres_low_depot",
+                "choices": [
+                    {
+                        "choice_id": "union_inspector",
+                        "label": "Union Inspector Sign-Off (+500 Cr, +6 Tycho Union)",
+                        "reward_cr": 500.0,
+                        "standing_pts": 6,
+                    },
+                    {
+                        "choice_id": "combine_expedite",
+                        "label": "Expedite via Combine (+800 Cr, +3 Tycho, +2 Combine)",
+                        "reward_cr": 800.0,
+                        "standing_pts": 3,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 2,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch2_hull_readiness",
+                "title": "2. Pressure Hull & Fuel Proof",
+                "objective_hint": "Maintain hull integrity >= 90% and main propellant >= 150 kg.",
+                "objective_kind": "ship_readiness",
+                "min_fuel_kg": 150.0,
+                "min_hull": 0.90,
+                "choices": [
+                    {
+                        "choice_id": "strict_log",
+                        "label": "File Union Weld Log (+700 Cr, +8 Tycho Union)",
+                        "reward_cr": 700.0,
+                        "standing_pts": 8,
+                    },
+                    {
+                        "choice_id": "navy_spec",
+                        "label": "Dual-Certify Navy Spec (+900 Cr, +4 Tycho, -1 Combine)",
+                        "reward_cr": 900.0,
+                        "standing_pts": 4,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": -1,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch3_materials_trace",
+                "title": "3. Alloy Supply Trace",
+                "objective_hint": "Survey 1 asteroid deposit or record a trade/cargo custody receipt.",
+                "objective_kind": "survey_or_receipt",
+                "choices": [
+                    {
+                        "choice_id": "open_assay",
+                        "label": "Publish Open Assay (+1,000 Cr, +8 Tycho Union)",
+                        "reward_cr": 1000.0,
+                        "standing_pts": 8,
+                    },
+                    {
+                        "choice_id": "exclusive_bid",
+                        "label": "Reserve for Tycho Docks (+1,300 Cr, +12 Tycho Union)",
+                        "reward_cr": 1300.0,
+                        "standing_pts": 12,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch4_guild_voucher",
+                "title": "4. Master Shipwright Seal",
+                "objective_hint": "Dock at Ceres with >= 500 Cr or hold >= 100 kg cargo to seal the guild charter.",
+                "objective_kind": "ceres_reserve_or_profit",
+                "choices": [
+                    {
+                        "choice_id": "guild_voucher",
+                        "label": "Claim Guild Voucher (+1,200 Cr, +12 Tycho, +10% Refit)",
+                        "reward_cr": 1200.0,
+                        "standing_pts": 12,
+                    },
+                    {
+                        "choice_id": "open_yard_stipend",
+                        "label": "Take Yard Stipend (+1,800 Cr, +6 Tycho, +10% Refit)",
+                        "reward_cr": 1800.0,
+                        "standing_pts": 6,
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        "arc_id": "arc_pallas_shadow_lanes",
+        "title": "Pallas Shadow Lanes",
+        "faction_id": "pallas_syndicate",
+        "faction_name": "Pallas Syndicate",
+        "summary": "Run quiet corridors for Pallas Syndicate, balancing faction standing and customs heat to unlock a forged Shadow Manifest.",
+        "completion_unlock": "unlock_shadow_manifest",
+        "completion_unlock_label": "Shadow Manifest (-10 Customs Heat Accumulation)",
+        "chapters": [
+            {
+                "chapter_id": "ch1_dark_contact",
+                "title": "1. Off-Grid Beacon Check",
+                "objective_hint": "Transmit a Comms hail or undock into orbit to clear station sensors.",
+                "objective_kind": "comms_or_undock",
+                "choices": [
+                    {
+                        "choice_id": "quiet_burst",
+                        "label": "Tight-Beam Drop (+700 Cr, +5 Coalition Heat)",
+                        "reward_cr": 700.0,
+                        "standing_pts": 0,
+                        "heat_delta": 5,
+                        "heat_faction_id": "coalition_navy",
+                    },
+                    {
+                        "choice_id": "bribe_relay",
+                        "label": "Cover Fee Relay (+400 Cr, +2 Combine Standing)",
+                        "reward_cr": 400.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 2,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch2_cold_drift",
+                "title": "2. Running Cold Drill",
+                "objective_hint": "Cut main drive, retract radiators, and cool down so thermal signature reads COLD.",
+                "objective_kind": "running_cold_check",
+                "choices": [
+                    {
+                        "choice_id": "ghost_pass",
+                        "label": "Log Ghost Pass (+1,100 Cr, -2 Navy Standing, +10 Navy Heat)",
+                        "reward_cr": 1100.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "coalition_navy",
+                        "rival_standing_delta": -2,
+                        "heat_delta": 10,
+                        "heat_faction_id": "coalition_navy",
+                    },
+                    {
+                        "choice_id": "clean_cover",
+                        "label": "File Cover Transit (+600 Cr, +2 Combine Standing)",
+                        "reward_cr": 600.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 2,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch3_dead_drop",
+                "title": "3. Belt Dead-Drop Manifest",
+                "objective_hint": "Survey 1 asteroid deposit or record a trade/cargo custody receipt.",
+                "objective_kind": "survey_or_receipt",
+                "choices": [
+                    {
+                        "choice_id": "skim_manifest",
+                        "label": "Skim Manifest (+1,500 Cr, +10 Combine Heat)",
+                        "reward_cr": 1500.0,
+                        "standing_pts": 0,
+                        "heat_delta": 10,
+                        "heat_faction_id": "ceres_combine",
+                    },
+                    {
+                        "choice_id": "share_nav_data",
+                        "label": "Tip Union Salvors (+900 Cr, +4 Tycho Union)",
+                        "reward_cr": 900.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "tycho_union",
+                        "rival_standing_delta": 4,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch4_shadow_seal",
+                "title": "4. Forged Clearance Seal",
+                "objective_hint": "Dock at Ceres High Depot or complete 1 freight contract / asteroid extraction.",
+                "objective_kind": "high_depot_or_haul",
+                "target_station_id": "ceres_high_depot",
+                "choices": [
+                    {
+                        "choice_id": "keep_shadow_codes",
+                        "label": "Keep Shadow Manifest (+1,400 Cr, -10 Customs Heat Unlock)",
+                        "reward_cr": 1400.0,
+                        "standing_pts": 0,
+                    },
+                    {
+                        "choice_id": "double_agent",
+                        "label": "Share Copy w/ Navy (+800 Cr, +5 Navy, -10 Heat Unlock)",
+                        "reward_cr": 800.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "coalition_navy",
+                        "rival_standing_delta": 5,
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        "arc_id": "arc_ganymede_breadbasket",
+        "title": "Ganymede Breadbasket Run",
+        "faction_id": "ganymede_coop",
+        "faction_name": "Ganymede Cooperative",
+        "summary": "Build reliable Belt-to-Jovian food and ice lanes to earn priority berth clearance waiving watchlist tariffs.",
+        "completion_unlock": "unlock_jovian_priority_berth",
+        "completion_unlock_label": "Jovian Priority Berth (Waives Watchlist Port Tariff)",
+        "chapters": [
+            {
+                "chapter_id": "ch1_hydro_manifest",
+                "title": "1. Hydroponics Load Check",
+                "objective_hint": "Dock at Ceres Low Depot to register cold-chain food haulage.",
+                "objective_kind": "dock_station",
+                "target_station_id": "ceres_low_depot",
+                "choices": [
+                    {
+                        "choice_id": "coop_charter",
+                        "label": "Sign Coop Charter (+600 Cr, +5 Ceres Combine)",
+                        "reward_cr": 600.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 5,
+                    },
+                    {
+                        "choice_id": "fast_haul_fee",
+                        "label": "Fast Haul Retainer (+900 Cr, +2 Tycho Union)",
+                        "reward_cr": 900.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "tycho_union",
+                        "rival_standing_delta": 2,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch2_high_orb_transfer",
+                "title": "2. Orbital Cold-Chain Hop",
+                "objective_hint": "Dock at Ceres High Depot or complete 1 freight contract / asteroid extraction.",
+                "objective_kind": "high_depot_or_haul",
+                "target_station_id": "ceres_high_depot",
+                "choices": [
+                    {
+                        "choice_id": "priority_ration",
+                        "label": "Reserve Ration Bay (+1,100 Cr, +6 Tycho Union)",
+                        "reward_cr": 1100.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "tycho_union",
+                        "rival_standing_delta": 6,
+                    },
+                    {
+                        "choice_id": "open_market_bonus",
+                        "label": "Market Spread Bonus (+1,500 Cr, +3 Combine)",
+                        "reward_cr": 1500.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 3,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch3_torch_proof",
+                "title": "3. Long-Haul Torch Proof",
+                "objective_hint": "Equip Fusion or Epstein Torch drive with >= 250 kg main propellant.",
+                "objective_kind": "high_isp_torch",
+                "min_fuel_kg": 250.0,
+                "choices": [
+                    {
+                        "choice_id": "coop_escort_tag",
+                        "label": "Jovian Escort Tag (+1,300 Cr, +5 Coalition Navy)",
+                        "reward_cr": 1300.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "coalition_navy",
+                        "rival_standing_delta": 5,
+                    },
+                    {
+                        "choice_id": "bulk_freight_bond",
+                        "label": "Bulk Freight Bond (+1,700 Cr, +4 Combine)",
+                        "reward_cr": 1700.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 4,
+                    },
+                ],
+            },
+            {
+                "chapter_id": "ch4_priority_berth",
+                "title": "4. Jovian Priority Berth Pass",
+                "objective_hint": "Equip Epstein Torch (>= 500 kg fuel cap) or travel beyond Ceres.",
+                "objective_kind": "frontier_capable",
+                "choices": [
+                    {
+                        "choice_id": "seal_priority_pass",
+                        "label": "Seal Priority Berth (+2,000 Cr, Tariff Waiver Unlock)",
+                        "reward_cr": 2000.0,
+                        "standing_pts": 0,
+                    },
+                    {
+                        "choice_id": "grain_trust_chair",
+                        "label": "Join Grain Trust (+1,400 Cr, +8 Combine, Tariff Waiver)",
+                        "reward_cr": 1400.0,
+                        "standing_pts": 0,
+                        "rival_faction_id": "ceres_combine",
+                        "rival_standing_delta": 8,
+                    },
+                ],
+            },
+        ],
+    },
 )
 
 
@@ -234,7 +567,13 @@ class StoryArcDirector:
         self.on_mutated = on_mutated
         # progress[(account_id, arc_id)] -> {status, chapter_index, selected_choice_id, completed_chapters, choices_history}
         self._progress: dict[tuple[str, str], dict[str, Any]] = {}
+        # unlocks[account_id] -> sorted list of granted career unlock IDs (F-04)
+        self._unlocks: dict[str, list[str]] = {}
         self.revision: int = 0
+
+    def account_unlocks(self, account_id: str) -> list[str]:
+        aid = str(account_id or "").strip()
+        return sorted(set(self._unlocks.get(aid, [])))
 
     def export_state(self) -> dict[str, Any]:
         rows = []
@@ -248,10 +587,12 @@ class StoryArcDirector:
                 "completed_chapters": list(st.get("completed_chapters", [])),
                 "choices_history": dict(st.get("choices_history", {})),
             })
-        return {"revision": int(self.revision), "progress": rows}
+        unlocks_out = {str(k): sorted(set(v)) for k, v in sorted(self._unlocks.items()) if v}
+        return {"revision": int(self.revision), "progress": rows, "unlocks": unlocks_out}
 
     def restore_state(self, saved: dict[str, Any]) -> None:
         self._progress.clear()
+        self._unlocks.clear()
         self.revision = int(saved.get("revision", 0))
         for item in saved.get("progress") or []:
             if not isinstance(item, dict):
@@ -267,6 +608,13 @@ class StoryArcDirector:
                 "completed_chapters": [str(x) for x in (item.get("completed_chapters") or [])],
                 "choices_history": dict(item.get("choices_history") or {}),
             }
+        saved_unlocks = saved.get("unlocks") or {}
+        if isinstance(saved_unlocks, dict):
+            for acct, ulist in saved_unlocks.items():
+                if acct and isinstance(ulist, list):
+                    cleaned = sorted({str(u) for u in ulist if u})
+                    if cleaned:
+                        self._unlocks[str(acct)] = cleaned
 
     def _evaluate_objective(self, chapter: dict[str, Any], ship_id: str, account_id: str) -> tuple[bool, str]:
         world = self.world
@@ -364,6 +712,18 @@ class StoryArcDirector:
                 return True, f"Objective met: ship operating at {pbody}"
             return False, "Equip Epstein Torch (>= 500 kg fuel cap) or travel beyond Ceres"
 
+        if kind == "running_cold_check":
+            from .stealth_and_consequences import compute_ship_stealth_profile
+
+            rt = getattr(world, "runtime", None)
+            reg = getattr(rt, "registry", None) if rt is not None else None
+            rec = reg.get(ship_id) if reg is not None else None
+            actor = getattr(rec, "actor", None) if rec is not None else None
+            prof = compute_ship_stealth_profile(node, actor)
+            if prof["running_cold"]:
+                return True, f"Objective met: thermal signature COLD ({prof['drive_temp_k']:.0f} K)"
+            return False, "Cut main drive, retract radiators, and cool drive so signature reads COLD"
+
         return False, "Unknown chapter objective"
 
     def get_state(self, *, account_id: str, ship_id: str) -> dict[str, Any]:
@@ -393,6 +753,8 @@ class StoryArcDirector:
                 "faction_id": adef["faction_id"],
                 "faction_name": adef["faction_name"],
                 "summary": adef["summary"],
+                "completion_unlock": str(adef.get("completion_unlock") or ""),
+                "completion_unlock_label": str(adef.get("completion_unlock_label") or ""),
                 "status": status,
                 "chapter_index": ch_idx,
                 "total_chapters": len(chapters),
@@ -415,11 +777,14 @@ class StoryArcDirector:
             if status == "ACTIVE" and active_arc is None:
                 active_arc = row
 
+        uid_list = self.account_unlocks(account_id)
         return {
             "ok": True,
             "account_id": account_id,
             "ship_id": ship_id,
             "revision": int(self.revision),
+            "unlock_ids": uid_list,
+            "unlocks": [UNLOCK_DESCRIPTIONS[u] for u in uid_list if u in UNLOCK_DESCRIPTIONS],
             "active_arc": active_arc,
             "arcs": arcs_out,
         }
@@ -527,12 +892,30 @@ class StoryArcDirector:
         if trade is not None and standing_pts > 0 and hasattr(trade, "award_standing"):
             trade.award_standing(account_id, str(adef["faction_id"]), standing_pts)
 
+        rival_fid = str(choice.get("rival_faction_id") or "").strip().lower()
+        rival_delta = int(choice.get("rival_standing_delta", 0) or 0)
+        if trade is not None and rival_fid and rival_delta != 0 and hasattr(trade, "award_standing"):
+            trade.award_standing(account_id, rival_fid, rival_delta)
+
+        heat_delta = int(choice.get("heat_delta", 0) or 0)
+        heat_fid = str(choice.get("heat_faction_id") or rival_fid or "ceres_combine").strip().lower()
+        if trade is not None and heat_delta != 0 and hasattr(trade, "adjust_faction_heat"):
+            trade.adjust_faction_heat(account_id, heat_fid, heat_delta)
+
+        granted_unlock: str | None = None
         st["completed_chapters"].append(str(ch["chapter_id"]))
         st["choices_history"][str(ch["chapter_id"])] = use_cid
         if ch_idx + 1 >= len(adef["chapters"]):
             st["status"] = "COMPLETED"
             st["chapter_index"] = len(adef["chapters"])
             st["selected_choice_id"] = ""
+            u_id = str(adef.get("completion_unlock") or "").strip()
+            if u_id:
+                cur_u = set(self._unlocks.get(account_id, []))
+                if u_id not in cur_u:
+                    cur_u.add(u_id)
+                    self._unlocks[account_id] = sorted(cur_u)
+                    granted_unlock = u_id
         else:
             st["chapter_index"] = ch_idx + 1
             st["selected_choice_id"] = str(adef["chapters"][ch_idx + 1]["choices"][0]["choice_id"])
@@ -545,6 +928,11 @@ class StoryArcDirector:
             "choice_id": use_cid,
             "paid_cr": paid_cr,
             "standing_pts": standing_pts,
+            "rival_faction_id": rival_fid or None,
+            "rival_standing_delta": rival_delta,
+            "heat_delta": heat_delta,
+            "heat_faction_id": heat_fid if heat_delta != 0 else None,
+            "granted_unlock": granted_unlock,
             "arc_completed": st["status"] == "COMPLETED",
             **self.get_state(account_id=account_id, ship_id=ship_id),
         }

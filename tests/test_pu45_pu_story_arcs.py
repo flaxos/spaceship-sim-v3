@@ -113,7 +113,7 @@ class TestPu45PuStoryArcs(unittest.TestCase):
                         };
                     })()""",
                 }).get("result", {}).get("value") or {}
-                self.assertEqual(res.get("arcCount"), 3, res)
+                self.assertEqual(res.get("arcCount"), 6, res)
                 self.assertIn("STORY ARC", res.get("missionBadge", ""), res)
                 self.assertIn("CLAIM CHAPTER REWARD", res.get("primaryLabel", ""), res)
             finally:

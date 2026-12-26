@@ -622,6 +622,7 @@ class PhysicalTradeEngine:
         self.on_station_delivery: Callable[[str, str, float, str, int], None] | None = None
         self.faction_standing: dict[str, dict[str, int]] = {}
         self.faction_heat: dict[str, dict[str, int]] = {}
+        self.account_unlocks_fn: Callable[[str], list[str]] | None = None
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
         self.refinery_jobs: dict[str, RefineryJob] = {}
@@ -5588,6 +5589,12 @@ class PhysicalTradeEngine:
         fid = station_faction_id(station_id, self.catalogue)
         heat = self.get_faction_heat(account_id, fid)
         info = port_consequence_for_heat(heat)
+        unlocks = set(self.account_unlocks_fn(account_id) or []) if self.account_unlocks_fn is not None else set()
+        if "unlock_jovian_priority_berth" in unlocks and info["port_status"] == "WATCHLIST":
+            info["tariff_surcharge_pct"] = 0
+            info["priority_berth_waiver"] = True
+        else:
+            info["priority_berth_waiver"] = False
         info["faction_id"] = fid
         info["faction_name"] = DRYDOCK_FACTION_NAMES.get(fid, fid)
         return info
@@ -5691,22 +5698,32 @@ class PhysicalTradeEngine:
         from .stealth_and_consequences import port_consequence_for_heat
 
         bucket = self._ensure_standing_bucket(account_id)
+        unlocks = set(self.account_unlocks_fn(account_id) or []) if self.account_unlocks_fn is not None else set()
+        refit_bonus_pct = 10 if "unlock_tycho_refit_discount" in unlocks else 0
+        has_priority_berth = "unlock_jovian_priority_berth" in unlocks
         out: dict[str, dict[str, Any]] = {}
         for fid in DRYDOCK_FACTIONS:
             pts = int(bucket.get(fid, 0))
             tier, disc = standing_tier_and_discount(pts)
             pc = port_consequence_for_heat(self.get_faction_heat(account_id, fid))
-            eff_disc = disc - int(pc["tariff_surcharge_pct"])
+            surcharge = int(pc["tariff_surcharge_pct"])
+            waiver = False
+            if has_priority_berth and pc["port_status"] == "WATCHLIST":
+                surcharge = 0
+                waiver = True
+            eff_disc = disc + refit_bonus_pct - surcharge
             out[fid] = {
                 "faction_id": fid,
                 "name": DRYDOCK_FACTION_NAMES.get(fid, fid),
                 "points": pts,
                 "tier": tier,
                 "discount_pct": disc,
+                "refit_bonus_pct": refit_bonus_pct,
                 "effective_discount_pct": eff_disc,
                 "heat": int(pc["heat"]),
                 "port_status": str(pc["port_status"]),
-                "tariff_surcharge_pct": int(pc["tariff_surcharge_pct"]),
+                "tariff_surcharge_pct": surcharge,
+                "priority_berth_waiver": waiver,
                 "amnesty_cr": float(pc["amnesty_cr"]),
             }
         return out
