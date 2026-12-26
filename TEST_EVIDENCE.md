@@ -2002,6 +2002,12 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Native Godot UI Parity | `timeout 30 godot --headless --path cockpit --script res://tests/test_pu41_cockpit_parity_ui.gd` + `test_pu50_godot_story_arcs_and_fire_solution_ui.gd` | **PASS** (`PU-41 Godot UI: 500/500 checks passed (0 failed)`; `PU-50 Godot UI: 27/27 checks passed (0 failed)`). |
 | Human Play / Physical Device / External Review | Manual ZeroTier UAT, Dual-VKB HOTAS, external GPT-6.2 Astra review | **NOT RUN** (separate gates per `AGENTS.md`). |
 
+### G-01 · Remote Web Alerts & Manual 6-DOF / Tow Trim (`antigravity/g-01-remote-alerts-and-trim`, `ADR-160`)
+
+| Verification layer | Command / Scenario (`antigravity/g-01-remote-alerts-and-trim`) | Observed Result |
+| --- | --- | --- |
+| 6-DOF Trim Physics, Gentle Tow & Live Chrome CDP | `tools.lint_lore_copy` + `node --check universe.js` + `tests.test_g01_remote_alerts_and_trim` + `tests.test_pu39_simple_vs_advanced_ui` + `tests.test_pu40_plain_english_bridge_and_mission_card` + `tests.test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; JS syntax OK; `test_g01 2/2 OK` in `13.814 s` — FWD 6-DOF impulse `> 0.01 m/s`, gentle `10%` throttle tow keeps `meridian_02` tether `< 12 kN`, CDP `ALERTS: ON` surfaces incoming hail -> `OPEN` comms deck -> sector crisis -> dismiss, `#puTetherOpenTrimBtn` opens trim pad, `FWD` click accepted & auto-zeroed to `(0, 0, 0)`; `test_pu39 2/2 OK` `simple=109 vs advanced=259 (42.1%)`; `test_pu40 2/2 OK`; `test_h01 1/1 OK`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

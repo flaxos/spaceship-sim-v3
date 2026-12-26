@@ -805,6 +805,7 @@ class PersistentApiGateway:
             "pu_career_opener": True,
             "pu_atmosphere": True,
             "pu_stealth_and_consequences": True,
+            "pu_remote_alerts_and_trim": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 

@@ -976,6 +976,7 @@
             <option value="1.45">TEXT 145%</option>
           </select>
           <button id="puSoundToggleBtn" class="btn teal" type="button" aria-pressed="true" style="min-height:36px;">SOUND: ON</button>
+          <button id="puWebAlertsToggleBtn" class="btn" type="button" aria-pressed="false" style="min-height:36px;">ALERTS: OFF</button>
           <button id="puResumeOpenerBtn" class="btn" type="button" style="min-height:36px;" hidden>RESUME OPENER</button>
           <button id="uatChecklistBtn" class="btn amber" type="button" style="min-height:36px;" title="Open Guided UAT Checklist Runner Drawer">UAT CHECKLIST</button>
         </div>
@@ -1111,6 +1112,13 @@
       </section>
 
       <div id="puRadioTicker" class="pu-radio-ticker mono" role="status" aria-live="polite">BRIDGE RADIO: Standing by on local traffic band.</div>
+      <div id="puRemoteAlertBanner" role="alert" aria-live="assertive" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border-radius:6px;border:1px solid rgba(255,178,117,0.55);background:rgba(46,28,12,0.88);color:#ffe4be;font-size:12px;">
+        <span id="puRemoteAlertText" class="mono" style="flex:1 1 200px;min-width:0;"></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="puRemoteAlertOpenBtn" class="btn amber" type="button" style="min-height:32px;padding:3px 10px;">OPEN</button>
+          <button id="puRemoteAlertDismissBtn" class="btn" type="button" style="min-height:32px;padding:3px 10px;">DISMISS</button>
+        </div>
+      </div>
       <div id="puStealthPortRow" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
         <span id="puStealthPortBadge" class="pill muted mono">SIGNATURE: — · PORT ACCESS: CLEAR</span>
         <button id="puPayAmnestyBtn" class="btn amber" type="button" hidden style="min-height:30px;padding:3px 9px;">PAY AMNESTY</button>
@@ -1621,9 +1629,50 @@
                         <button id="puTetherHoldBtn" class="btn" type="button" data-tether-spool="HOLD" disabled>HOLD</button>
                         <button id="puTetherPayoutBtn" class="btn teal" type="button" data-tether-spool="PAYOUT" disabled>PAYOUT</button>
                         <button id="puTetherDeliverBtn" class="btn green" type="button" disabled>DELIVER TO BERTH</button>
+                        <button id="puTetherOpenTrimBtn" class="btn amber" type="button">6-DOF TOW TRIM</button>
                       </div>
                     </fieldset>
                   </form>
+                </div>
+              </details>
+              <details id="puTrimDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
+                <summary>Manual 6-DOF RCS &amp; Tow Trim</summary>
+                <div class="details-body">
+                  <div id="puTrimReadout" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:6px;">TRIM IDLE · RNG -- · VREL -- · CLS -- · THR 0% · TENS 0%</div>
+                  <div class="pu-input-row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                    <label for="puTrimPulseSelect" style="font-size:11px;color:#8de4dd;">PULSE GAIN:</label>
+                    <select id="puTrimPulseSelect" class="pu-input mono" style="min-width:140px;">
+                      <option value="fine" selected>FINE (0.25s · 35%)</option>
+                      <option value="standard">STANDARD (0.50s · 70%)</option>
+                      <option value="coarse">COARSE (1.00s · 100%)</option>
+                    </select>
+                  </div>
+                  <div style="font-size:10px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;">TRANSLATION (RCS)</div>
+                  <div class="btn-row" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:8px;">
+                    <button class="btn teal" type="button" data-trim-trans="1,0,0" style="min-height:36px;">FWD</button>
+                    <button class="btn teal" type="button" data-trim-trans="0,0,1" style="min-height:36px;">UP</button>
+                    <button class="btn teal" type="button" data-trim-trans="-1,0,0" style="min-height:36px;">AFT</button>
+                    <button class="btn teal" type="button" data-trim-trans="0,1,0" style="min-height:36px;">PORT</button>
+                    <button class="btn teal" type="button" data-trim-trans="0,0,-1" style="min-height:36px;">DOWN</button>
+                    <button class="btn teal" type="button" data-trim-trans="0,-1,0" style="min-height:36px;">STBD</button>
+                  </div>
+                  <div style="font-size:10px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;">ATTITUDE RATE (RCS)</div>
+                  <div class="btn-row" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:8px;">
+                    <button class="btn" type="button" data-trim-rate="0,0.5,0" style="min-height:36px;">PITCH UP</button>
+                    <button class="btn" type="button" data-trim-rate="0,0,0.5" style="min-height:36px;">YAW L</button>
+                    <button class="btn" type="button" data-trim-rate="-0.5,0,0" style="min-height:36px;">ROLL L</button>
+                    <button class="btn" type="button" data-trim-rate="0,-0.5,0" style="min-height:36px;">PITCH DN</button>
+                    <button class="btn" type="button" data-trim-rate="0,0,-0.5" style="min-height:36px;">YAW R</button>
+                    <button class="btn" type="button" data-trim-rate="0.5,0,0" style="min-height:36px;">ROLL R</button>
+                  </div>
+                  <div style="font-size:10px;color:#8de4dd;letter-spacing:0.06em;margin-bottom:4px;">COLLAR &amp; TOW PACE</div>
+                  <div class="btn-row" style="display:flex;flex-wrap:wrap;gap:6px;">
+                    <button id="puTrimArmBtn" class="btn amber" type="button" style="min-height:36px;">ARM NEUTRAL</button>
+                    <button id="puTrimTow10Btn" class="btn green" type="button" data-trim-throttle="0.10" style="min-height:36px;">TOW PACE 10%</button>
+                    <button id="puTrimTow25Btn" class="btn amber" type="button" data-trim-throttle="0.25" style="min-height:36px;">TOW PACE 25%</button>
+                    <button id="puTrimZeroBtn" class="btn" type="button" data-trim-throttle="0" style="min-height:36px;">ZERO THRUST</button>
+                    <button id="puTrimDampBtn" class="btn teal" type="button" style="min-height:36px;">HOLD / DAMP</button>
+                  </div>
                 </div>
               </details>
               <details id="puShipOsDetails" class="expanse-details" data-pu-tier="advanced" style="margin-top:8px;">
