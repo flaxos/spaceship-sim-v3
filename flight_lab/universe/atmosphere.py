@@ -188,6 +188,7 @@ class CockpitAtmosphereFeed:
         subtitle: str,
         metrics: list[dict[str, str]] | None = None,
         accent: str = "green",
+        epoch_ns: int | None = None,
     ) -> dict[str, Any]:
         """Record a structured PAYDAY, ARRIVAL, or COMBAT_DEBRIEF card for `ship_id`."""
         sid = str(ship_id)
@@ -207,7 +208,7 @@ class CockpitAtmosphereFeed:
                 if isinstance(m, dict)
             ],
             "accent": str(accent if accent in ("green", "teal", "amber", "danger") else "green"),
-            "sim_time_ns": str(now_ns),
+            "sim_time_ns": str(now_ns if epoch_ns is None else int(epoch_ns)),
         }
         dq = self._payoffs.setdefault(sid, deque(maxlen=MAX_PAYOFFS_PER_SHIP))
         dq.append(card)

@@ -3902,7 +3902,7 @@ function renderAtmosphere() {
   }
   const latestCh = Array.isArray(at.chatter) && at.chatter.length ? at.chatter[0] : null;
   if (latestCh && latestCh.id && latestCh.id !== lastSeenChatterId) {
-    if (lastSeenChatterId) puSound.playCue("chatter");
+    if (lastSeenChatterId) PuBridgeAudio.playCue("chatter");
     lastSeenChatterId = latestCh.id;
   }
   const pf = at.latest_payoff || null;
@@ -3930,7 +3930,7 @@ function renderAtmosphere() {
   }
   if (pf.card_id !== lastSeenPayoffId) {
     lastSeenPayoffId = pf.card_id;
-    puSound.playCue(pf.kind === "COMBAT_DEBRIEF" ? "debrief" : (pf.kind === "ARRIVAL" ? "dock" : "payday"));
+    PuBridgeAudio.playCue(pf.kind === "COMBAT_DEBRIEF" ? "debrief" : (pf.kind === "ARRIVAL" ? "dock" : "payday"));
   }
 }
 
@@ -7012,6 +7012,37 @@ if ($("puShipyardBuyForm")) {
   });
 }
 
+async function requestStationService(service, amount) {
+  if (!activeShipId) return;
+  const res = await api(`/api/v2/ships/${activeShipId}/services`, { method: "POST", body: { service, amount_kg: amount } });
+  if (res.status === 200) {
+    if (service === "refuel_main" && res.data?.transferred_kg != null) {
+      const xfer = Number(res.data.transferred_kg || 0);
+      const cur = Number(res.data.ship_main_fuel_kg || 0);
+      const cap = Number(res.data.ship_main_fuel_cap_kg || 0);
+      setStatusMsg(
+        xfer <= 0.01
+          ? `MAIN TANK ALREADY FULL (${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
+          : `REFUELED +${xfer.toFixed(0)} kg MAIN PROPELLANT (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
+      );
+    } else if (service === "rearm_weapons") {
+      setStatusMsg(
+        res.data?.already_armed
+          ? "WEAPONS MAGAZINES ALREADY FULL"
+          : `REARMED MAGAZINES (RAIL ${res.data?.railgun_ammo ?? 0} · TORP ${res.data?.torpedo_ammo ?? 0} · CM ${res.data?.cm_ammo ?? 0} · PDC ${res.data?.pd_ammo ?? 0})`
+      );
+    } else if (service === "repair_hull") {
+      const sr = Array.isArray(res.data?.subsystems_repaired) ? res.data.subsystems_repaired.length : 0;
+      setStatusMsg(`HULL ${(Number(res.data?.hull_integrity ?? 1) * 100).toFixed(0)}% REPAIRED${sr ? ` · ${sr} SUBSYSTEMS RESTORED` : ""}`);
+    } else {
+      setStatusMsg(`SERVICE ${service.toUpperCase()} COMPLETED`);
+    }
+  } else {
+    setStatusMsg(`SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
 for (const [id, service, amount] of [
   ["puRefuelBtn", "refuel_main", 150],
   ["puRefuelFullBtn", "refuel_main", 10000],
@@ -7021,36 +7052,7 @@ for (const [id, service, amount] of [
 ]) {
   const btn = $(id);
   if (!btn) continue;
-  btn.addEventListener("click", async () => {
-    if (!activeShipId) return;
-    const res = await api(`/api/v2/ships/${activeShipId}/services`, { method: "POST", body: { service, amount_kg: amount } });
-    if (res.status === 200) {
-      if (service === "refuel_main" && res.data?.transferred_kg != null) {
-        const xfer = Number(res.data.transferred_kg || 0);
-        const cur = Number(res.data.ship_main_fuel_kg || 0);
-        const cap = Number(res.data.ship_main_fuel_cap_kg || 0);
-        setStatusMsg(
-          xfer <= 0.01
-            ? `MAIN TANK ALREADY FULL (${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
-            : `REFUELED +${xfer.toFixed(0)} kg MAIN PROPELLANT (TANK ${cur.toFixed(0)} / ${cap.toFixed(0)} kg)`
-        );
-      } else if (service === "rearm_weapons") {
-        setStatusMsg(
-          res.data?.already_armed
-            ? "WEAPONS MAGAZINES ALREADY FULL"
-            : `REARMED MAGAZINES (RAIL ${res.data?.railgun_ammo ?? 0} · TORP ${res.data?.torpedo_ammo ?? 0} · CM ${res.data?.cm_ammo ?? 0} · PDC ${res.data?.pd_ammo ?? 0})`
-        );
-      } else if (service === "repair_hull") {
-        const sr = Array.isArray(res.data?.subsystems_repaired) ? res.data.subsystems_repaired.length : 0;
-        setStatusMsg(`HULL ${(Number(res.data?.hull_integrity ?? 1) * 100).toFixed(0)}% REPAIRED${sr ? ` · ${sr} SUBSYSTEMS RESTORED` : ""}`);
-      } else {
-        setStatusMsg(`SERVICE ${service.toUpperCase()} COMPLETED`);
-      }
-    } else {
-      setStatusMsg(`SERVICE DENIED: ${res.data.reason || res.data.error || res.status}`, true);
-    }
-    await refreshAll({ forceState: true });
-  });
+  btn.addEventListener("click", () => requestStationService(service, amount));
 }
 
 async function submitTradeAction(action, extra = {}) {
@@ -7175,7 +7177,7 @@ if ($("puOpenerActionBtn")) {
         setStatusMsg("Dock at any station berth first to refuel main propellant.", true);
         return;
       }
-      await submitTradeAction("refuel", { station_id: dockSt });
+      await requestStationService("refuel_main", 10000);
       return;
     }
     if (act === "open_mining") {

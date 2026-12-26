@@ -201,6 +201,27 @@ class TestF01CareerOpener(unittest.TestCase):
                             self.assertTrue(res["resumeReady"], res)
                             self.assertTrue(res["shownAfterResume"], res)
 
+                            # Isolate the fourth beat with a finite 10 kg tank deficit.
+                            world = gw.world
+                            cap_id = gw.creds["accounts"]["captain"]["account_id"]
+                            opener = world.career_opener._acct_entry(cap_id)
+                            opener["completed_steps"] = ["undock", "flip_burn", "paid_delivery"]
+                            eng = world.scheduler.nodes["hesper_01"].engineering
+                            eng.main_fuel_kg = eng.main_fuel_cap_kg - 10
+                            await browser.call("Page.reload")
+                            await browser.wait(
+                                "document.getElementById('puOpenerActionBtn')?.dataset.openerAction === 'refuel_ship'",
+                                "opener offers the refuel action",
+                            )
+                            await browser.evaluate("document.getElementById('puOpenerActionBtn').click()")
+                            await browser.wait(
+                                "document.getElementById('puOpenerActionBtn')?.dataset.openerAction === 'open_mining'",
+                                "refuel action advances the opener",
+                            )
+                            self.assertEqual(eng.main_fuel_kg, eng.main_fuel_cap_kg)
+                            charges = [row for row in world.trade.money_ledger if row["reason"] == "refuel_main"]
+                            self.assertEqual(len(charges), 1)
+
                     asyncio.run(_run_cdp())
                 finally:
                     gw.stop()

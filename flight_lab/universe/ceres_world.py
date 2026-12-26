@@ -64,7 +64,7 @@ from .runtime import UniverseRuntime, clear_pu_assist_meta
 from .scheduler import HybridPropagationScheduler, HybridShipNode
 from .storage import DatabaseQuarantineError, UniverseStore
 from .supply_network import default_station_stocks_for_catalogue
-from .trade import COMMODITY_SPECS, PhysicalTradeEngine
+from .trade import COMMODITY_SPECS, FreightContract, PhysicalTradeEngine
 
 DEFAULT_UNIVERSE_ID = "ceres_persistent_01"
 AUTONOMY_CONFIG_KEY = "_pu_autonomy_state"
@@ -487,6 +487,7 @@ class CeresPersistentWorld:
         self.trade.account_unlocks_fn = self.story_arcs.account_unlocks
         self.trade.on_bounty_accepted = self._on_bounty_accepted
         self.trade.on_station_delivery = self._on_station_delivery_crisis
+        self.trade.on_contract_paid = self._on_freight_paid
         self.autonomy.is_ship_online_fn = self.runtime.is_ship_online
         self.autonomy.on_state_mutated = self._on_autonomy_mutated
         self.autonomy.comms_handler = self.comms
@@ -496,7 +497,7 @@ class CeresPersistentWorld:
             self.trade.catalogue = self.catalogue
             self.trade.scheduler = self.scheduler
             self.scheduler.berth_reserved_by_fn = self.trade.berth_blocker_for_dock
-            self.scheduler.on_ship_docked = self.trade.on_docked
+            self.scheduler.on_ship_docked = self._on_ship_docked
             self.scheduler.on_ship_undocked = self.trade.on_undocked
             self.scheduler.on_ship_destroyed = self._on_ship_destroyed
         self.comms.catalogue = self.catalogue
@@ -634,22 +635,6 @@ class CeresPersistentWorld:
         if res.get("ok"):
             self.autonomy.hard_cut(ship_id, principal_id, reason="manual_dock")
             self.sync_ship_actors_from_nodes()
-            if hasattr(self, "atmosphere"):
-                eng = getattr(node, "engineering", None)
-                fuel_kg = float(getattr(eng, "main_fuel_kg", 0.0) or 0.0)
-                st_label = str(st.name if getattr(st, "name", "") else st_id).replace("_", " ").title()
-                b_label = str(b_id).replace("_", " ").title()
-                self.atmosphere.emit_payoff(
-                    ship_id,
-                    kind="ARRIVAL",
-                    title=f"Docked · {st_label}",
-                    subtitle=f"Hard latch confirmed on {b_label}. Umbilicals standing by.",
-                    metrics=[
-                        {"label": "BERTH", "value": b_label},
-                        {"label": "FUEL", "value": f"{fuel_kg:.0f} kg"},
-                    ],
-                    accent="teal",
-                )
         return res
 
     def _nearest_public_station_berth(
@@ -1549,37 +1534,35 @@ class CeresPersistentWorld:
         """Read-only bridge radio chatter, Watch-Officer callouts & payoff cards (Track G · F-02)."""
         return self.atmosphere.snapshot_for_ship(str(ship_id), int(self.runtime.clock.sim_time_ns))
 
-    def _emit_atmosphere_for_events(self, events: list[dict[str, Any]]) -> None:
-        if not hasattr(self, "atmosphere"):
+    def _on_ship_docked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
+        self.trade.on_docked(ship_id, station_id, berth_id, epoch_ns)
+        if ship_id.startswith("npc_"):
             return
-        for ev in events:
-            if not isinstance(ev, dict):
-                continue
-            sid = str(ev.get("ship_id") or "")
-            if not sid or sid.startswith("npc_"):
-                continue
-            kind = str(ev.get("kind") or "").lower()
-            if kind in ("contract_settled", "contract_completed", "contract_delivered"):
-                rew_cr = float(ev.get("reward_cr") or (float(ev.get("reward_minor", 0) or 0) / 100.0))
-                self.atmosphere.emit_payoff(
-                    sid,
-                    kind="PAYDAY",
-                    title="Freight Delivery Settled",
-                    subtitle=f"Contract {str(ev.get('contract_id', ''))} cleared by port control.",
-                    metrics=[{"label": "PAYOUT", "value": f"+{rew_cr:.0f} Cr"}] if rew_cr > 0 else [],
-                    accent="green",
-                )
-            elif kind in ("docked", "transfer_completed", "plan_completed"):
-                st_id = str(ev.get("station_id") or ev.get("dest_station_id") or "")
-                st_lbl = st_id.replace("_", " ").title() if st_id else "Destination"
-                self.atmosphere.emit_payoff(
-                    sid,
-                    kind="ARRIVAL",
-                    title=f"Arrived · {st_lbl}",
-                    subtitle="Orbital burn complete and ship secured.",
-                    metrics=[{"label": "PORT", "value": st_lbl}],
-                    accent="teal",
-                )
+        station = self.catalogue.stations[station_id]
+        berth_label = berth_id.replace("_", " ").title()
+        fuel_kg = self.scheduler.nodes[ship_id].engineering.main_fuel_kg
+        self.atmosphere.emit_payoff(
+            ship_id,
+            kind="ARRIVAL",
+            title=f"Docked · {station.name}",
+            subtitle=f"Hard latch confirmed on {berth_label}. Umbilicals standing by.",
+            metrics=[{"label": "BERTH", "value": berth_label}, {"label": "FUEL", "value": f"{fuel_kg:.0f} kg"}],
+            accent="teal",
+            epoch_ns=epoch_ns,
+        )
+
+    def _on_freight_paid(self, contract: FreightContract, paid_minor: int, epoch_ns: int) -> None:
+        ship_id = contract.assigned_ship_id
+        if not ship_id or ship_id.startswith("npc_"):
+            return
+        self.atmosphere.emit_payoff(
+            ship_id,
+            kind="PAYDAY",
+            title="Freight Delivery Settled",
+            subtitle=f"Contract {contract.contract_id} cleared by port control.",
+            metrics=[{"label": "PAYOUT", "value": f"+{paid_minor / 100:.2f} Cr"}],
+            epoch_ns=epoch_ns,
+        )
 
     def ack_ship_payoff(self, ship_id: str, card_id: str) -> dict[str, Any]:
         return self.atmosphere.ack_payoff(str(ship_id), str(card_id))
@@ -3269,7 +3252,6 @@ class CeresPersistentWorld:
                     entity_id=te.get("ship_id") or te.get("contract_id"),
                     payload=te,
                 ))
-            self._emit_atmosphere_for_events(all_events)
             if not use_lazy or ((commit_tick % 60) == 0):
                 self._batch_logistics_step = True
                 try:
