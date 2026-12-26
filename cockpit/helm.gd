@@ -31,7 +31,7 @@ const ReplayTheatre = preload("res://replay_theatre.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 const LayoutRails = preload("res://theme/layout_rails.gd")
 const TactileWidgets = preload("res://theme/tactile_widgets.gd")
-const KeyScript = preload("res://tests/key_script.gd")
+const KEY_SCRIPT_PATH := "res://tests/key_script.gd"
 const REFRESH_US := 50_000
 
 var _link := Link.new()
@@ -999,7 +999,12 @@ func _ready() -> void:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		Engine.max_fps = int(options.fps)
 	if options.has("key-script"):
-		_key_script = KeyScript.new()
+		var ks_res := ResourceLoader.load(KEY_SCRIPT_PATH)
+		if ks_res == null:
+			push_error("Cannot load KeyScript helper")
+			get_tree().quit(2)
+			return
+		_key_script = ks_res.new()
 		if not _key_script.load_steps(options["key-script"], Time.get_ticks_usec()):
 			push_error("Cannot load Helm key script")
 			get_tree().quit(2)
@@ -3685,6 +3690,8 @@ func _cycle_ship() -> void:
 func _command_line() -> Dictionary:
 	var result := {}
 	var raw_args := OS.get_cmdline_user_args()
+	var is_mobile_host := OS.has_feature("mobile")
+	var known_keys := ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette", "pu-url", "pu-token", "pu-admin-token", "pu-ship", "pu-context", "mobile-ui", "uat"]
 	var args := PackedStringArray()
 	var idx := 0
 	while idx < raw_args.size():
@@ -3693,15 +3700,23 @@ func _command_line() -> Dictionary:
 			args.push_back(tok)
 			args.push_back("1")
 			idx += 1
+		elif is_mobile_host and tok.begins_with("--") and not (tok.trim_prefix("--") in known_keys):
+			idx += 1
+			if idx < raw_args.size() and not raw_args[idx].begins_with("--"):
+				idx += 1
 		else:
 			args.push_back(tok)
 			idx += 1
 	if args.size() % 2 != 0:
+		if is_mobile_host:
+			return result
 		return {"error": "Expected option and value pairs after --"}
 	for i in range(0, args.size(), 2):
 		var key := args[i].trim_prefix("--")
 		var value := args[i + 1]
-		if key not in ["port", "host", "station", "ship", "token", "lobby", "trace", "fps", "device-profile", "key-script", "menu", "menu-tab", "replay", "palette", "pu-url", "pu-token", "pu-admin-token", "pu-ship", "pu-context", "mobile-ui", "uat"]:
+		if key not in known_keys:
+			if is_mobile_host:
+				continue
 			return {"error": "Unknown Helm option %s" % args[i]}
 		if key == "port" and (not value.is_valid_int() or int(value) not in range(1, 65536)):
 			return {"error": "Helm port must be between 1 and 65535"}

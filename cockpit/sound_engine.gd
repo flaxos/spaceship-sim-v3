@@ -123,10 +123,15 @@ func _ensure_buses() -> void:
 
 
 func _load_wav(res_path: String, looped: bool) -> AudioStreamWAV:
-	if not FileAccess.file_exists(res_path):
-		return null
-	var abs_p := ProjectSettings.globalize_path(res_path)
-	var wav := AudioStreamWAV.load_from_file(abs_p)
+	var wav: AudioStreamWAV = null
+	if OS.has_feature("mobile") or not FileAccess.file_exists(res_path):
+		if ResourceLoader.exists(res_path):
+			var loaded := ResourceLoader.load(res_path)
+			if loaded is AudioStreamWAV:
+				wav = (loaded as AudioStreamWAV).duplicate() as AudioStreamWAV
+	if wav == null and FileAccess.file_exists(res_path):
+		var abs_p := ProjectSettings.globalize_path(res_path)
+		wav = AudioStreamWAV.load_from_file(abs_p)
 	if wav != null and looped:
 		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		var sample_count: int = wav.data.size() / 2

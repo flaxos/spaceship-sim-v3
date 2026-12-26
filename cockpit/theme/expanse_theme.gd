@@ -13,6 +13,12 @@ static var _theme_cache: Dictionary = {}
 static func _load_msdf_font(res_path: String) -> FontFile:
 	if _font_cache.has(res_path):
 		return _font_cache[res_path] as FontFile
+	if OS.has_feature("mobile") or not FileAccess.file_exists(res_path):
+		if ResourceLoader.exists(res_path):
+			var loaded := ResourceLoader.load(res_path)
+			if loaded is FontFile:
+				_font_cache[res_path] = loaded
+				return loaded as FontFile
 	var ff := FontFile.new()
 	var abs_path := ProjectSettings.globalize_path(res_path)
 	if FileAccess.file_exists(res_path):
@@ -23,6 +29,13 @@ static func _load_msdf_font(res_path: String) -> FontFile:
 			ff.msdf_size = 48
 			ff.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
 			ff.hinting = TextServer.HINTING_LIGHT
+			_font_cache[res_path] = ff
+			return ff
+	if ResourceLoader.exists(res_path):
+		var loaded2 := ResourceLoader.load(res_path)
+		if loaded2 is FontFile:
+			_font_cache[res_path] = loaded2
+			return loaded2 as FontFile
 	_font_cache[res_path] = ff
 	return ff
 
@@ -49,6 +62,11 @@ static func icon(icon_name: String, scale_factor: float = 1.0) -> Texture2D:
 		return _icon_cache[key] as Texture2D
 	var res_path := "res://assets/icons/%s.svg" % icon_name
 	if not FileAccess.file_exists(res_path):
+		if ResourceLoader.exists(res_path):
+			var loaded_ic := ResourceLoader.load(res_path)
+			if loaded_ic is Texture2D:
+				_icon_cache[key] = loaded_ic
+				return loaded_ic as Texture2D
 		_icon_cache[key] = null
 		return null
 	var f := FileAccess.open(res_path, FileAccess.READ)

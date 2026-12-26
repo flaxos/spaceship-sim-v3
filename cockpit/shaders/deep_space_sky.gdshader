@@ -1,6 +1,6 @@
 shader_type sky;
-render_mode use_quarter_res_pass;
 // Sprint 38 (ADR-042): Procedural 4K-grade HDR deep-space Milky Way, spectral starfield & solar IBL sky.
+// Single-pass sky (no use_quarter_res_pass) for Godot 4.4.1 GLES3 / Android gl_compatibility support.
 
 uniform vec3 sun_dir = vec3(0.58, 0.46, 0.67);
 uniform float star_density = 1.0;
@@ -97,18 +97,15 @@ void sky() {
 	float band = exp(-plane_d * 5.2);
 	float broad = exp(-plane_d * 2.1);
 
-	// Render low-frequency Milky Way & nebulae in Godot's quarter-res sky pass (16x fewer fBM evals)
-	if (AT_QUARTER_RES_PASS) {
-		COLOR = _milky_way_color(dir, band, broad);
-		ALPHA = 1.0;
-	} else if (AT_CUBEMAP_PASS) {
+	// Single-pass Milky Way & nebulae (avoids Godot 4.4.1 SkyShaderGLES3 SAMPLER_LINEAR_CLAMP bug on Android)
+	if (AT_CUBEMAP_PASS) {
 		vec3 col = _milky_way_color(dir, band, broad);
 		float sdot = max(dot(dir, sdir), 0.0);
 		col += vec3(1.0, 0.95, 0.86) * smoothstep(0.9992, 0.99988, sdot) * sun_intensity * 2.4;
 		col += vec3(0.76, 0.84, 1.0) * (pow(sdot, 64.0) * 0.24 + pow(sdot, 12.0) * 0.032);
 		COLOR = col;
 	} else {
-		vec3 col = QUARTER_RES_COLOR.rgb;
+		vec3 col = _milky_way_color(dir, band, broad);
 
 		// Multi-scale crisp full-res stars (denser inside galactic band)
 		float band_boost = 1.0 + band * 1.4;
