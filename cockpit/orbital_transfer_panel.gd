@@ -313,6 +313,7 @@ var _career_opener_lbl: Label
 var _career_opener_action_btn: Button
 var _career_opener_skip_btn: Button
 var _radio_ticker_lbl: Label
+var _stealth_port_lbl: Label
 var _payoff_row: HBoxContainer
 var _payoff_lbl: Label
 var _payoff_dismiss_btn: Button
@@ -2307,6 +2308,14 @@ func _ready() -> void:
 	_radio_ticker_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
 	_radio_ticker_lbl.add_theme_color_override("font_color", Color("9ab6d1"))
 	_market_group.add_child(_radio_ticker_lbl)
+
+	_stealth_port_lbl = Label.new()
+	_stealth_port_lbl.name = "PuStealthPortLabel"
+	_stealth_port_lbl.text = "SIGNATURE: — · PORT: CLEAR"
+	_stealth_port_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_stealth_port_lbl.add_theme_font_override("font", ExpanseTheme.mono_font())
+	_stealth_port_lbl.add_theme_color_override("font_color", Color("8de4dd"))
+	_market_group.add_child(_stealth_port_lbl)
 
 	_payoff_row = HBoxContainer.new()
 	_payoff_row.name = "PuPayoffRow"

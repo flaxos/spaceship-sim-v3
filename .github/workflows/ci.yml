@@ -44,6 +44,7 @@ jobs:
             tests.test_h04_public_hardening_and_invites \
             tests.test_f01_career_opener \
             tests.test_f02_atmosphere_and_payoff \
+            tests.test_f03_risk_reward_and_consequences \
             tests.test_flight \
             tests.test_inertia \
             tests.test_systems \

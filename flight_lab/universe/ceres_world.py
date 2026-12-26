@@ -46,6 +46,7 @@ from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
+from .stealth_and_consequences import compute_ship_stealth_profile
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
     PROPULSION_PROFILES,
@@ -470,6 +471,8 @@ class CeresPersistentWorld:
         self.runtime._career_opener_action_fn = self.career_opener_action
         self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
         self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
+        self.runtime._stealth_get_fn = self.get_ship_stealth
+        self.runtime._amnesty_pay_fn = self.pay_faction_amnesty
         self.runtime._sol_markets_fn = self.get_sol_market_intelligence
         self.runtime._shipos_handler = self.execute_shipos
         self.runtime._chat_handler = self.post_crew_chat
@@ -612,6 +615,18 @@ class CeresPersistentWorld:
                 if d < best_bd:
                     best_bd = d
                     b_id = p.berth_id
+        if hasattr(self, "trade") and hasattr(self.trade, "get_port_consequence"):
+            pc = self.trade.get_port_consequence(principal_id, st_id)
+            if pc.get("port_status") == "DENIED":
+                return {
+                    "ok": False,
+                    "reason": "port_access_denied_hostile_heat",
+                    "faction_id": pc.get("faction_id"),
+                    "heat": pc.get("heat"),
+                    "amnesty_cr": pc.get("amnesty_cr"),
+                    "detail": pc.get("note"),
+                    "http_status": 403,
+                }
         if not b_id:
             return {"ok": False, "reason": "unknown_berth"}
         res = self.scheduler.dock_ship(ship_id, st_id, b_id, now_ns)
@@ -1568,6 +1583,30 @@ class CeresPersistentWorld:
     def ack_ship_payoff(self, ship_id: str, card_id: str) -> dict[str, Any]:
         return self.atmosphere.ack_payoff(str(ship_id), str(card_id))
 
+    def get_ship_stealth(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
+        """Read-only stealth signature & faction port-access consequence summary (Track G · F-03)."""
+        node = self.scheduler.nodes.get(str(ship_id))
+        rec = self.runtime.registry.get(str(ship_id))
+        actor = getattr(rec, "actor", None) if rec is not None else None
+        prof = compute_ship_stealth_profile(node, actor)
+        st_id = (str(node.docked_station_id) if (node is not None and node.docked_station_id) else "ceres_low_depot")
+        port_info = self.trade.get_port_consequence(account_id, st_id) if hasattr(self.trade, "get_port_consequence") else {}
+        return {
+            "ok": True,
+            "ship_id": str(ship_id),
+            "station_id": st_id,
+            **prof,
+            "port": port_info,
+            "standing": self.trade.get_account_standing(account_id) if hasattr(self.trade, "get_account_standing") else {},
+        }
+
+    def pay_faction_amnesty(self, faction_id: str, *, account_id: str) -> dict[str, Any]:
+        res = self.trade.pay_amnesty_fine(str(account_id), str(faction_id), now_ns=int(self.runtime.clock.sim_time_ns))
+        if res.get("ok"):
+            self.runtime.revision += 1
+            self._persist_or_defer()
+        return res
+
     def career_opener_action(self, action: str, *, account_id: str, ship_id: str) -> dict[str, Any]:
         """Handle First-15-Minutes Career Opener dismiss/resume/claim_bonus (Track G · F-01)."""
         res = self.career_opener.handle_action(str(action), account_id=str(account_id), ship_id=str(ship_id))
@@ -1628,6 +1667,40 @@ class CeresPersistentWorld:
         now_ns: int,
     ) -> None:
         if hasattr(self, "crises"):
+            has_blockade = any(
+                c.status == "ACTIVE" and c.kind == "PIRATE_BLOCKADE" and str(c.station_id or "") == str(station_id)
+                for c in self.crises.active_crises.values()
+            )
+            if has_blockade and hasattr(self.trade, "pay_blockade_hazard_bonus"):
+                running_cold = False
+                for sid_c, nd_c in self.scheduler.nodes.items():
+                    if nd_c.docked_station_id == station_id and not sid_c.startswith("npc_"):
+                        rec_c = self.runtime.registry.get(sid_c)
+                        if compute_ship_stealth_profile(nd_c, getattr(rec_c, "actor", None))["running_cold"]:
+                            running_cold = True
+                            break
+                b_cr = self.trade.pay_blockade_hazard_bonus(
+                    account_id=str(account_id),
+                    station_id=str(station_id),
+                    base_reward_minor=int(round(max(1.0, float(delivered_kg)) * 100.0)),
+                    running_cold=running_cold,
+                    now_ns=int(now_ns),
+                )
+                if b_cr > 0.0 and hasattr(self, "atmosphere"):
+                    for sid_c, nd_c in self.scheduler.nodes.items():
+                        if nd_c.docked_station_id == station_id and not sid_c.startswith("npc_"):
+                            self.atmosphere.emit_payoff(
+                                sid_c,
+                                kind="PAYDAY",
+                                title="Blockade Runner Bonus",
+                                subtitle="Delivered cargo into an active blockade zone.",
+                                metrics=[
+                                    {"label": "BONUS", "value": f"+{b_cr:.0f} Cr"},
+                                    {"label": "MODE", "value": "COLD RUN" if running_cold else "HOT RUN"},
+                                ],
+                                accent="amber",
+                            )
+                            break
             for cev in self.crises.on_station_delivery(station_id, commodity_id, delivered_kg, account_id, int(now_ns)):
                 if isinstance(cev, dict) and cev.get("ok"):
                     self.runtime._record_event(

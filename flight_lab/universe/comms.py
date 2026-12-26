@@ -79,6 +79,7 @@ class InteractiveHail:
                 "id": str(c.get("id", f"choice_{idx + 1}")),
                 "label": str(c.get("label", c.get("id", ""))),
                 **({"require_iff": str(c["require_iff"])} if c.get("require_iff") else {}),
+                **({"require_cold": True} if c.get("require_cold") else {}),
                 **({"toll_cr": round(int(c["toll_minor"]) / 100.0, 2)} if int(c.get("toll_minor", 0) or 0) > 0 else {}),
             }
             for idx, c in enumerate(self.choices[:4])
@@ -420,7 +421,7 @@ class CommsRelayService:
         if not clean_text:
             return {"ok": False, "reason": "invalid_hail_text"}
         clean_choices: list[dict[str, Any]] = []
-        for idx, ch in enumerate((choices or [])[:4]):
+        for idx, ch in enumerate((choices or [])[:6]):
             if isinstance(ch, dict) and str(ch.get("label") or "").strip():
                 cid = str(ch.get("id") or f"choice_{idx + 1}").strip()
                 clean_choices.append({**dict(ch), "id": cid, "label": str(ch["label"]).strip()})
@@ -510,6 +511,16 @@ class CommsRelayService:
                     "standing_delta": 2,
                     "outcome_text": "Demand rejected. Raider remains hostile (+2 Ceres Combine lane defense).",
                 },
+                {
+                    "id": "run_cold_slip",
+                    "label": "Cut Drive & Drift Cold Past Raider",
+                    "require_cold": True,
+                    "stand_down_source": True,
+                    "faction_id": "ceres_combine",
+                    "standing_delta": 2,
+                    "outcome_text": "Running cold — raider lost your thermal signature and drifted off (+2 Ceres Combine).",
+                    "fail_text": "Signature hot! Cut main drive and retract radiators before trying to slip cold. Raider remains hostile.",
+                },
             ],
         )
 
@@ -566,6 +577,16 @@ class CommsRelayService:
                         "standing_delta": 2,
                         "outcome_text": "Demand rejected. Raider remains hostile (+2 Ceres Combine).",
                     },
+                    {
+                        "id": "run_cold_slip",
+                        "label": "Cut Drive & Drift Cold Past Raider",
+                        "require_cold": True,
+                        "stand_down_source": True,
+                        "faction_id": "ceres_combine",
+                        "standing_delta": 2,
+                        "outcome_text": "Running cold — raider lost your thermal signature and drifted off (+2 Ceres Combine).",
+                        "fail_text": "Signature hot! Cut main drive and retract radiators before trying to slip cold. Raider remains hostile.",
+                    },
                 ],
             )
         if ek == "CUSTOMS_INSPECTION":
@@ -609,7 +630,20 @@ class CommsRelayService:
                         "label": "Maintain Radio Silence",
                         "faction_id": fid,
                         "standing_delta": -3,
-                        "outcome_text": f"Customs logged transponder violation (-3 {fname}).",
+                        "heat_delta": 15,
+                        "outcome_text": f"Customs logged transponder violation (-3 {fname}, +15 heat).",
+                    },
+                    {
+                        "id": "evade_cold",
+                        "label": "Run Cold — Slip Past Patrol (Radiators Retracted + Drive Cut)",
+                        "require_cold": True,
+                        "faction_id": fid,
+                        "standing_delta": 0,
+                        "fail_standing_delta": -2,
+                        "fail_heat_delta": 25,
+                        "fail_fine_minor": 15_000,
+                        "outcome_text": f"Thermal signature minimal — slipped past {fname} patrol cleanly with zero heat.",
+                        "fail_text": f"Drive plume detected by {fname} Customs! +25 heat, -2 standing, 150 Cr fine assessed.",
                     },
                 ],
             )
@@ -648,6 +682,22 @@ class CommsRelayService:
                         "faction_id": "tycho_union",
                         "standing_delta": 0,
                         "outcome_text": "Distress signal logged in comms history.",
+                    },
+                    {
+                        "id": "trap_scan",
+                        "label": "Active Ladar Sweep — Check for Syndicate Bait",
+                        "trap_scan": True,
+                        "faction_id": "coalition_navy",
+                        "outcome_text": "Active ladar sweep complete.",
+                    },
+                    {
+                        "id": "salvage_vulture",
+                        "label": "Strip Unclaimed Wreckage (+250 Cr, +25 Sector Heat)",
+                        "payout_minor": 25_000,
+                        "heat_delta": 25,
+                        "heat_factions": ["ceres_combine", "tycho_union"],
+                        "faction_id": "ceres_combine",
+                        "outcome_text": "Salvage stripped (+250 Cr credited). Sector patrols logged +25 heat.",
                     },
                 ],
             )
@@ -739,10 +789,79 @@ class CommsRelayService:
         if chosen is None:
             return {"ok": False, "reason": "invalid_choice", "http_status": 400}
 
-        # Check IFF bluff/charter gate against real ship transponder (PU-25 actor.iff_mode)
+        # Check IFF bluff/charter gate & physics-grounded running-cold stealth gate (F-03)
+        from .stealth_and_consequences import compute_ship_stealth_profile
+
         req_iff = str(chosen.get("require_iff") or "").strip().upper()
         actual_iff = str(getattr(actor, "iff_mode", "COALITION") if actor is not None else "COALITION").upper()
         iff_matched = (not req_iff) or (actual_iff == req_iff)
+        req_cold = bool(chosen.get("require_cold", False))
+        stealth_prof = compute_ship_stealth_profile(node, actor) if req_cold else None
+        cold_matched = (not req_cold) or bool(stealth_prof and stealth_prof["running_cold"])
+        gate_passed = iff_matched and cold_matched
+        iff_matched = gate_passed
+
+        heat_applied = 0
+        s_delta = int(chosen.get("standing_delta", 0) or 0) if gate_passed else int(chosen.get("fail_standing_delta", 0) or 0)
+        s_faction = str(chosen.get("faction_id") or target_hail.faction_id or "ceres_combine").strip().lower()
+        trap_outcome_override = ""
+        if bool(chosen.get("trap_scan", False)):
+            if bool(target_hail.metadata.get("is_ambush_bait", False)):
+                s_faction = "coalition_navy"
+                s_delta = 3
+                trap_outcome_override = "Syndicate decoy exposed! Ambush avoided (+3 Coalition Navy)."
+            else:
+                s_faction = "tycho_union"
+                s_delta = 2
+                trap_outcome_override = "Genuine distress transponder verified — survivor beacon confirmed (+2 Tycho Union)."
+
+        payout_cr = 0.0
+        payout_minor = int(chosen.get("payout_minor", 0) or 0) if gate_passed else 0
+        if payout_minor > 0 and trade is not None and hasattr(trade, "_transfer_money"):
+            src_wid = "wallet_treasury_sol" if "wallet_treasury_sol" in trade.wallets else ""
+            if not src_wid:
+                best_bal = -1
+                for wid, w in sorted(trade.wallets.items()):
+                    if str(wid).startswith("wallet_station_") and int(w.get("balance_minor", 0)) > best_bal:
+                        best_bal = int(w.get("balance_minor", 0))
+                        src_wid = str(wid)
+            if src_wid:
+                avail = max(0, int(trade.wallets[src_wid].get("balance_minor", 0)) - 10_000)
+                amt_p = min(payout_minor, avail)
+                if amt_p > 0:
+                    dst_wid = trade.account_wallet_id(str(principal_id))
+                    trade.ensure_wallet(dst_wid, owner_account_id=str(principal_id))
+                    ok_p, _ = trade._transfer_money(
+                        debit_wallet_id=src_wid,
+                        credit_wallet_id=dst_wid,
+                        amount_minor=amt_p,
+                        settlement_ref=f"hail_payout:{trade.universe_id}:{target_hail.hail_id}:{principal_id}",
+                        reason=f"hail_salvage:{target_hail.hail_id}",
+                        epoch_ns=int(now_ns),
+                    )
+                    if ok_p:
+                        payout_cr = round(amt_p / 100.0, 2)
+                        trade._dirty_sql = True
+
+        fine_paid_cr = 0.0
+        fail_fine_minor = int(chosen.get("fail_fine_minor", 0) or 0) if not gate_passed else 0
+        if fail_fine_minor > 0 and trade is not None and hasattr(trade, "charge_toll_minor"):
+            f_res = trade.charge_toll_minor(
+                account_id=str(principal_id),
+                amount_minor=fail_fine_minor,
+                reason=f"customs_fine:{target_hail.hail_id}",
+                epoch_ns=int(now_ns),
+                ship_id=sid,
+                counterparty=target_hail.sender,
+            )
+            if f_res.get("ok"):
+                fine_paid_cr = float(f_res.get("amount_cr", 0.0))
+
+        heat_delta = int(chosen.get("heat_delta", 0) or 0) if gate_passed else int(chosen.get("fail_heat_delta", 0) or 0)
+        if heat_delta != 0 and trade is not None and hasattr(trade, "adjust_faction_heat"):
+            hf_list = chosen.get("heat_factions") or [s_faction]
+            for hf in hf_list:
+                heat_applied = trade.adjust_faction_heat(str(principal_id), str(hf), heat_delta)
 
         toll_minor = int(chosen.get("toll_minor", 0) or 0)
         toll_res: dict[str, Any] | None = None
@@ -766,8 +885,7 @@ class CommsRelayService:
                 combat.add_truce_pair(target_hail.source_entity_id, sid)
                 stand_down_applied = True
 
-        s_delta = int(chosen.get("standing_delta", 0) or 0) if iff_matched else int(chosen.get("fail_standing_delta", 0) or 0)
-        s_faction = str(chosen.get("faction_id") or target_hail.faction_id or "ceres_combine").strip().lower()
+        # s_delta/s_faction already computed above with trap_scan/cold/IFF gates
         new_standing_pts: int | None = None
         if s_delta != 0 and trade is not None and hasattr(trade, "award_standing"):
             from .trade import DRYDOCK_FACTIONS
@@ -795,7 +913,7 @@ class CommsRelayService:
                 if pres.get("ok") and isinstance(pres.get("pin"), dict):
                     pinned_id = str(pres["pin"].get("id", "")) or None
 
-        outcome = (
+        outcome = trap_outcome_override or (
             str(chosen.get("outcome_text") or f"Replied: {chosen.get('label', chosen['id'])}.")
             if iff_matched
             else str(chosen.get("fail_text") or f"IFF verification failed (required {req_iff}, ship set to {actual_iff}).")
@@ -820,6 +938,11 @@ class CommsRelayService:
             "standing_delta": s_delta,
             "standing_points": new_standing_pts,
             "toll_paid_cr": toll_res["amount_cr"] if toll_res else 0.0,
+            "fine_paid_cr": fine_paid_cr,
+            "payout_cr": payout_cr,
+            "heat_delta": heat_delta,
+            "heat_level": heat_applied,
+            "cold_matched": bool(cold_matched),
             "pinned_id": pinned_id,
             "outcome_note": outcome,
             "hail": target_hail.to_public_dict(int(now_ns)),

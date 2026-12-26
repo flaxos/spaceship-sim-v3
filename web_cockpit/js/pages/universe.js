@@ -403,6 +403,7 @@ let lastCareerOpenerSig = "";
 let latestAtmosphere = null;
 let lastSeenChatterId = "";
 let lastSeenPayoffId = "";
+let latestStealth = null;
 let lastSolMarketsSig = "";
 let candidates = [];
 let selectedCandidate = null;
@@ -3871,6 +3872,26 @@ function syncCharterDepositVisibility() {
   }
 }
 
+function renderStealthAndPort() {
+  const badge = $("puStealthPortBadge");
+  const btn = $("puPayAmnestyBtn");
+  const st = latestStealth;
+  if (!badge || !st || !st.ok) return;
+  const sigLbl = String(st.signature_level || "LOW").replace("_", " ");
+  const port = st.port || {};
+  const pSt = String(port.port_status || "CLEAR").toUpperCase();
+  const heat = Number(port.heat || 0);
+  const sur = Number(port.tariff_surcharge_pct || 0);
+  const surTxt = sur > 0 ? ` (+${sur}% tariff)` : "";
+  badge.textContent = `SIGNATURE: ${sigLbl} · PORT: ${pSt}${surTxt}${heat > 0 ? ` · HEAT ${heat}` : ""}`;
+  badge.className = `pill mono ${pSt === "DENIED" ? "danger" : (pSt === "WATCHLIST" ? "warn" : (sigLbl === "COLD" ? "teal" : "muted"))}`;
+  if (btn) {
+    btn.hidden = heat < 20;
+    btn.dataset.factionId = String(port.faction_id || "ceres_combine");
+    btn.textContent = `PAY AMNESTY (${Number(port.amnesty_cr || 0).toFixed(0)} Cr)`;
+  }
+}
+
 function renderAtmosphere() {
   const ticker = $("puRadioTicker");
   const card = $("puPayoffCard");
@@ -5603,6 +5624,16 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
         })
       );
     }
+    if (activeShipId && (!latestStealth || includeSecondary || (pollTickCount % 4) === 0)) {
+      worldTail.push(
+        api(`/api/v2/ships/${encodeURIComponent(activeShipId)}/stealth`, { signal }).then((str) => {
+          if (!str.aborted && seq === sessionSeq && latestState && str.status === 200 && str.data?.ok) {
+            latestStealth = str.data;
+            renderStealthAndPort();
+          }
+        })
+      );
+    }
     if (wantStoryArcs && activeShipId) {
       worldTail.push(
         api(`/api/v2/story-arcs?ship_id=${encodeURIComponent(activeShipId)}`, { signal }).then((sar) => {
@@ -5684,8 +5715,11 @@ async function startSession() {
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
   latestAtmosphere = null;
+  latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
+  if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
   if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;
@@ -5911,8 +5945,11 @@ function performSignOut() {
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
   latestAtmosphere = null;
+  latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
+  if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
   if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;
@@ -7030,6 +7067,21 @@ if ($("puContractScopeAllBtn")) {
     renderTradeSummary();
   });
 }
+if ($("puPayAmnestyBtn")) {
+  $("puPayAmnestyBtn").addEventListener("click", () => runGuardedBtn($("puPayAmnestyBtn"), async () => {
+    const fid = $("puPayAmnestyBtn")?.dataset.factionId || "ceres_combine";
+    const res = await api(`/api/v2/factions/${encodeURIComponent(fid)}/amnesty`, {
+      method: "POST",
+      body: {},
+    });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`Amnesty settled (${Number(res.data.paid_cr || 0).toFixed(0)} Cr) — ${res.data.faction_name || fid} port access restored.`);
+      await refreshAll({ forceState: true, includeSecondary: true });
+    } else {
+      setStatusMsg(`Amnesty denied: ${res.data?.reason || res.status}`, true);
+    }
+  }));
+}
 if ($("puPayoffDismissBtn")) {
   $("puPayoffDismissBtn").addEventListener("click", () => runGuardedBtn($("puPayoffDismissBtn"), async () => {
     const cid = $("puPayoffCard")?.dataset.cardId || "";
@@ -7980,8 +8032,11 @@ async function switchActiveShip(nextId, { openCharter = false } = {}) {
   latestCareerOpener = null;
   lastCareerOpenerSig = "";
   latestAtmosphere = null;
+  latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
+  if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
   if ($("puRadioTicker")) $("puRadioTicker").textContent = "BRIDGE RADIO: Standing by on local traffic band.";
   latestStandingOrders = null;

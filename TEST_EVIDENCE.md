@@ -1986,6 +1986,13 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Atmosphere Feed, FoW Isolation & Live Chrome CDP | `tools.lint_lore_copy` + `tests.test_f02_atmosphere_and_payoff` + `tests.test_pu39_simple_vs_advanced_ui` + `tests.test_pu40_plain_english_bridge_and_mission_card` + `tests.test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; `test_f02 2/2 OK` in `4.209 s` — 45 s chatter cooldown, Watch-Officer threshold callouts, `404` FoW isolation, real story-claim `PAYDAY` card + ack dismiss in Chrome CDP; `test_pu39 2/2 OK` `simple=106 vs advanced=237 (44.7%)`; `test_pu40 2/2 OK`; `test_h01 1/1 OK`). |
 | Native Godot UI Parity | `timeout 30 godot --headless --path cockpit --script res://tests/test_pu41_cockpit_parity_ui.gd` | **PASS** (`PU-41 Godot UI: 493/493 checks passed (0 failed)`). |
 
+### F-03 · High-Stakes Risk/Reward Loops (`antigravity/f-03-risk-reward-loops`, `ADR-158`)
+
+| Verification layer | Command / Scenario (`antigravity/f-03-risk-reward-loops`) | Observed Result |
+| --- | --- | --- |
+| Stealth, Heat, Port Denial, Amnesty & Live Chrome CDP | `tools.lint_lore_copy` + `tests.test_f03_risk_reward_and_consequences` + `tests.test_pu30_drydock_and_faction_standing` + `tests.test_pu31_interactive_comms_and_blackbox` + `tests.test_pu39_simple_vs_advanced_ui` + `tests.test_h01_ci_workflow` | **PASS** (`LORE COPY LINT OK`; `test_f03 2/2 OK` — cold/hot customs `evade_cold`, distress `trap_scan`/`salvage_vulture`, `DENIED` dock refusal, zero-sum blockade bonus & amnesty, SQLite heat persistence, CDP `WATCHLIST` badge + `#puPayAmnestyBtn`; `test_pu30 3/3 OK` in `7.204 s`; `test_pu31 3/3 OK`; `test_pu39 2/2 OK` `simple=106 vs advanced=237 (44.7%)`; `test_h01 1/1 OK`). |
+| Native Godot UI Parity & Comms Deck | `timeout 30 godot --headless --path cockpit --script res://tests/test_pu41_cockpit_parity_ui.gd` + `test_pu31_comms_deck_and_blackbox_ui.gd` | **PASS** (`PU-41 Godot UI: 500/500 checks passed (0 failed)`; `PASS test_pu31_comms_deck_and_blackbox_ui`). |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

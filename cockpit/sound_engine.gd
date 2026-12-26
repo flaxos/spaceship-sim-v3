@@ -95,6 +95,7 @@ func _ready() -> void:
 		"pu_payday": _synth_radio_cue([523.25, 659.25, 783.99, 1046.5], 0.090, false),
 		"pu_chatter": _synth_radio_cue([740.0, 920.0], 0.045, true),
 		"pu_debrief": _synth_radio_cue([392.0, 523.25, 659.25], 0.085, false),
+		"pu_stealth_cold": _synth_radio_cue([220.0, 185.0], 0.090, false),
 	}
 
 
