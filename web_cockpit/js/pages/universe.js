@@ -9,6 +9,7 @@ const STORAGE_TEXT_SCALE_KEY = "ssv3_text_scale";
 const STORAGE_PU_VIEW_MODE = "pu_workspace_view_mode";
 const STORAGE_PU_UI_MODE = "pu_ceres_ui_mode";
 const STORAGE_SOUND_KEY = "pu_sound_enabled";
+const STORAGE_WEB_ALERTS_KEY = "ssv3_pu_web_alerts";
 const VALID_PALETTES = ["DEFAULT", "HIGH_CONTRAST", "TRITANOPIA"];
 const VALID_TEXT_SCALES = ["0.95", "1", "1.15", "1.2", "1.3", "1.35", "1.45"];
 
@@ -330,6 +331,138 @@ if (_puSoundBtn) {
   PuBridgeAudio.syncUi();
   _puSoundBtn.addEventListener("click", () => { PuBridgeAudio.setEnabled(!PuBridgeAudio.isEnabled()); });
 }
+const PuWebAlerts = (() => {
+  let enabled = false;
+  try { enabled = window.localStorage.getItem(STORAGE_WEB_ALERTS_KEY) === "1"; } catch (_e) {}
+  let seeded = false;
+  const seenKeys = new Set();
+  const prevCharterStatusByShip = new Map();
+  const prevCharterRunsByShip = new Map();
+  let activeAlertTarget = "";
+
+  function syncUi() {
+    const btn = document.getElementById("puWebAlertsToggleBtn");
+    if (!btn) return;
+    btn.textContent = enabled ? "ALERTS: ON" : "ALERTS: OFF";
+    btn.setAttribute("aria-pressed", enabled ? "true" : "false");
+    btn.classList.toggle("teal", enabled);
+  }
+  function setEnabled(next) {
+    enabled = Boolean(next);
+    try { window.localStorage.setItem(STORAGE_WEB_ALERTS_KEY, enabled ? "1" : "0"); } catch (_e) {}
+    if (enabled && typeof Notification !== "undefined" && Notification.permission === "default") {
+      try { Notification.requestPermission(); } catch (_e) {}
+    }
+    if (!enabled) dismiss();
+    syncUi();
+    if (enabled) evaluate({ allowSeedHail: true });
+  }
+  function dismiss() {
+    const bar = document.getElementById("puRemoteAlertBanner");
+    if (bar) bar.hidden = true;
+    activeAlertTarget = "";
+  }
+  function showAlert(key, text, targetKind) {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    activeAlertTarget = targetKind || "";
+    const bar = document.getElementById("puRemoteAlertBanner");
+    const txt = document.getElementById("puRemoteAlertText");
+    if (txt) txt.textContent = text;
+    if (bar) bar.hidden = false;
+    try { PuBridgeAudio.playCue("chatter"); } catch (_e) {}
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try { new Notification("Spaceship Sim V3", { body: text }); } catch (_e) {}
+    }
+  }
+  function openTarget() {
+    const kind = activeAlertTarget;
+    if (kind === "hail") {
+      if (typeof applyPuDeckFilter === "function") applyPuDeckFilter("combat");
+      const el = document.getElementById("puCommsDeckDetails");
+      if (el) { el.open = true; el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+    } else if (kind === "crisis") {
+      if (typeof applyPuDeckFilter === "function") applyPuDeckFilter("fleet");
+      const el = document.getElementById("puCrisesDetails");
+      if (el) { el.open = true; el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+    } else if (kind === "charter") {
+      if (typeof applyPuDeckFilter === "function") applyPuDeckFilter("fleet");
+      const el = document.getElementById("puCareerDetails");
+      if (el) { el.open = true; el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+    }
+    dismiss();
+  }
+  function reset() {
+    seeded = false;
+    seenKeys.clear();
+    prevCharterStatusByShip.clear();
+    prevCharterRunsByShip.clear();
+    dismiss();
+  }
+  function evaluate({ allowSeedHail = false } = {}) {
+    if (!enabled) return;
+    const bv = latestState?.bridge_view || {};
+    const deck = (bv.comms_deck && typeof bv.comms_deck === "object") ? bv.comms_deck : (latestComms || {});
+    const ah = deck?.active_hail || null;
+    const crises = Array.isArray(latestCrises?.active_crises) ? latestCrises.active_crises : [];
+    const fleetShips = Array.isArray(latestSquadron?.ships) ? latestSquadron.ships : [];
+    const activeCh = latestCharter?.charter || null;
+
+    const charterEntries = [];
+    if (activeCh && activeShipId) charterEntries.push([activeShipId, activeCh]);
+    for (const fs of fleetShips) {
+      if (fs && fs.ship_id && fs.charter && fs.ship_id !== activeShipId) {
+        charterEntries.push([String(fs.ship_id), fs.charter]);
+      }
+    }
+
+    if (!seeded) {
+      seeded = true;
+      for (const c of crises) {
+        if (c && c.crisis_id) seenKeys.add(`crisis:${c.crisis_id}`);
+      }
+      for (const [sid, ch] of charterEntries) {
+        prevCharterStatusByShip.set(sid, String(ch.status || "").toUpperCase());
+        prevCharterRunsByShip.set(sid, Number(ch.runs_completed || 0));
+      }
+      if (ah && ah.id && allowSeedHail) {
+        showAlert(`hail:${ah.id}`, `INCOMING HAIL · ${ah.sender || "UNKNOWN"}: ${String(ah.text || "").slice(0, 90)}`, "hail");
+      }
+      return;
+    }
+
+    if (ah && ah.id) {
+      showAlert(`hail:${ah.id}`, `INCOMING HAIL · ${ah.sender || "UNKNOWN"}: ${String(ah.text || "").slice(0, 90)}`, "hail");
+    }
+    for (const c of crises) {
+      if (c && c.crisis_id) {
+        showAlert(`crisis:${c.crisis_id}`, `SECTOR EVENT · ${c.title || c.kind || c.crisis_id} (${Number(c.reward_cr || 0).toFixed(0)} Cr escrow)`, "crisis");
+      }
+    }
+    for (const [sid, ch] of charterEntries) {
+      const st = String(ch.status || "").toUpperCase();
+      const runs = Number(ch.runs_completed || 0);
+      const prevSt = prevCharterStatusByShip.get(sid);
+      const prevRuns = prevCharterRunsByShip.get(sid);
+      prevCharterStatusByShip.set(sid, st);
+      prevCharterRunsByShip.set(sid, runs);
+      if (prevSt && st !== prevSt && ["PAUSED", "YIELDED", "STOPPED", "COMPLETED"].includes(st)) {
+        const why = ch.pause_reason || ch.last_error || "";
+        showAlert(`charter:${sid}:st:${st}:${runs}`, `CHARTER ${st} · ${sid.toUpperCase()}${why ? ` (${why})` : ""}`, "charter");
+      } else if (prevRuns != null && runs > prevRuns) {
+        showAlert(`charter:${sid}:run:${runs}`, `CHARTER RUN COMPLETE · ${sid.toUpperCase()} (${runs}/${ch.max_runs || runs})`, "charter");
+      }
+    }
+  }
+  return { syncUi, setEnabled, isEnabled: () => enabled, evaluate, dismiss, openTarget, reset };
+})();
+const _puAlertsBtn = document.getElementById("puWebAlertsToggleBtn");
+if (_puAlertsBtn) {
+  PuWebAlerts.syncUi();
+  _puAlertsBtn.addEventListener("click", () => { PuWebAlerts.setEnabled(!PuWebAlerts.isEnabled()); });
+}
+document.getElementById("puRemoteAlertOpenBtn")?.addEventListener("click", () => PuWebAlerts.openTarget());
+document.getElementById("puRemoteAlertDismissBtn")?.addEventListener("click", () => PuWebAlerts.dismiss());
 document.getElementById("puModeSplitBtn")?.addEventListener("click", () => { applyPuViewMode("split"); drawCeresMap(); });
 document.getElementById("puModePlannerBtn")?.addEventListener("click", () => { applyPuViewMode("planner"); drawCeresMap(); });
 document.getElementById("puModeMarketBtn")?.addEventListener("click", () => { applyPuViewMode("market"); });
@@ -3172,6 +3305,7 @@ function renderCommsDeck() {
       sumEl.textContent = "Incoming Hails & Black Boxes [F2]";
     }
   }
+  try { PuWebAlerts.evaluate(); } catch (_e) {}
 
   if (ah && ah.id && ah.id !== lastAutoOpenedHailId) {
     lastAutoOpenedHailId = ah.id;
@@ -3745,6 +3879,7 @@ function renderCareerAndCharter() {
       chEl.textContent = "No active fleet charter on this ship.";
     }
   }
+  try { PuWebAlerts.evaluate(); } catch (_e) {}
 
   const sig = JSON.stringify({ activeShipId, carScore: car?.career_score, wal: car?.wallet_cr, rcpts: (car?.recent_receipts || []).length, ch });
   if (sig === lastCareerSig) return;
@@ -4143,6 +4278,7 @@ function renderSectorCrises() {
     }
   }
   renderActiveMissionCard();
+  try { PuWebAlerts.evaluate(); } catch (_e) {}
   const sig = JSON.stringify({ rev: cr?.revision || 0, n: active.length, p: active.map((x) => [x.crisis_id, x.progress_kg, x.status]) });
   if (sig === lastCrisesSig) return;
   lastCrisesSig = sig;
@@ -4842,6 +4978,18 @@ function renderBridgeControls() {
   const tethReadout = $("puTetherReadout");
   const tethBar = $("puTetherTensionBar");
   const tethSel = $("puTetherTargetSelect");
+  const trimReadout = $("puTrimReadout");
+  if (trimReadout) {
+    const tethObj = (cbt.tether && typeof cbt.tether === "object") ? cbt.tether : { state: "FREE" };
+    const tAtt = String(tethObj.state || "FREE").toUpperCase() === "ATTACHED";
+    const tPct = tAtt ? Math.min(100, Math.round((Math.max(0, Number(tethObj.tension_n || 0)) / Math.max(1, Number(tethObj.max_tension_n || 12000))) * 100)) : 0;
+    const rngTxt = tel.range_m != null ? `${Number(tel.range_m).toFixed(1)}m` : "--";
+    const vrelTxt = tel.speed_mps != null ? `${Number(tel.speed_mps).toFixed(2)} m/s` : "--";
+    const clsTxt = tel.closing_mps != null ? `${Number(tel.closing_mps) >= 0 ? "+" : ""}${Number(tel.closing_mps).toFixed(2)} m/s` : "--";
+    const thrPct = Math.round(Math.max(0, Math.min(1, Number(latestState?.orbital_state?.throttle ?? currentTrimThrottle))) * 100);
+    trimReadout.textContent = `TRIM · RNG ${rngTxt} · VREL ${vrelTxt} · CLS ${clsTxt} · THR ${thrPct}% · TENS ${tPct}%${tAtt && tPct > 75 ? " [HIGH TENSION]" : ""}`;
+    trimReadout.style.color = (tAtt && tPct > 75) ? "#ffb275" : "#b8d7ee";
+  }
   if (tethReadout && tethBar && tethSel) {
     const teth = (cbt.tether && typeof cbt.tether === "object") ? cbt.tether : { state: "FREE" };
     const tState = String(teth.state || "FREE").toUpperCase();
@@ -5730,6 +5878,8 @@ async function startSession() {
   latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  try { PuWebAlerts.reset(); } catch (_e) {}
+  if (typeof stopTrimHold === "function") stopTrimHold(false);
   if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
   if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
@@ -5960,6 +6110,8 @@ function performSignOut() {
   latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  try { PuWebAlerts.reset(); } catch (_e) {}
+  if (typeof stopTrimHold === "function") stopTrimHold(false);
   if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
   if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
@@ -7814,6 +7966,148 @@ if ($("puTetherRendezvousBtn")) {
     await runShipRendezvous(tid, { advance: true });
   });
 }
+if ($("puTetherOpenTrimBtn")) {
+  $("puTetherOpenTrimBtn").addEventListener("click", () => {
+    const trimDet = $("puTrimDetails");
+    if (!trimDet) return;
+    trimDet.open = true;
+    trimDet.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+// Track H · G-01: Manual 6-DOF RCS & Tow Trim pad (single-click timed pulse + press-and-hold)
+let currentTrimThrottle = 0;
+let trimHoldInterval = null;
+let trimPulseTimeout = null;
+let trimActiveInput = false;
+
+function getTrimPulseConfig() {
+  const mode = String($("puTrimPulseSelect")?.value || "fine").toLowerCase();
+  if (mode === "coarse") return { durationMs: 1000, gain: 1.0 };
+  if (mode === "standard") return { durationMs: 500, gain: 0.7 };
+  return { durationMs: 250, gain: 0.35 };
+}
+
+async function ensureHelmArmedForTrim() {
+  if (!activeShipId) return false;
+  const seats = latestState?.seats || latestState?.seat_owners || {};
+  if (!seats.helm) {
+    await sendShipCommand({ type: "claim", seat: "helm" });
+  }
+  if (!latestState?.armed) {
+    await sendShipCommand({ type: "arm", throttle: currentTrimThrottle, translation: [0, 0, 0], rate: [0, 0, 0] });
+  }
+  return true;
+}
+
+function stopTrimHold(sendNeutral = true) {
+  if (trimHoldInterval) {
+    clearInterval(trimHoldInterval);
+    trimHoldInterval = null;
+  }
+  if (trimPulseTimeout) {
+    clearTimeout(trimPulseTimeout);
+    trimPulseTimeout = null;
+  }
+  if (sendNeutral && trimActiveInput && activeShipId) {
+    trimActiveInput = false;
+    void sendShipCommand({ type: "input", throttle: currentTrimThrottle, translation: [0, 0, 0], rate: [0, 0, 0] });
+  } else {
+    trimActiveInput = false;
+  }
+}
+
+function parseVec3Attr(raw, gain) {
+  const parts = String(raw || "0,0,0").split(",").map((x) => Number(x) || 0);
+  return [
+    Number(((parts[0] || 0) * gain).toFixed(3)),
+    Number(((parts[1] || 0) * gain).toFixed(3)),
+    Number(((parts[2] || 0) * gain).toFixed(3)),
+  ];
+}
+
+document.querySelectorAll("[data-trim-trans], [data-trim-rate]").forEach((btn) => {
+  let pointerHeld = false;
+  const isTrans = btn.hasAttribute("data-trim-trans");
+  const getVec = (gain) => (
+    isTrans
+      ? { translation: parseVec3Attr(btn.dataset.trimTrans, gain), rate: [0, 0, 0] }
+      : { translation: [0, 0, 0], rate: parseVec3Attr(btn.dataset.trimRate, gain) }
+  );
+  btn.addEventListener("pointerdown", async (ev) => {
+    if (ev.button !== 0 && ev.pointerType === "mouse") return;
+    ev.preventDefault();
+    pointerHeld = true;
+    stopTrimHold(false);
+    const { gain } = getTrimPulseConfig();
+    if (!(await ensureHelmArmedForTrim())) return;
+    if (!pointerHeld) return;
+    trimActiveInput = true;
+    const vec = getVec(gain);
+    await sendShipCommand({ type: "input", throttle: currentTrimThrottle, ...vec });
+    trimHoldInterval = setInterval(() => {
+      if (!pointerHeld || !activeShipId) return;
+      void sendShipCommand({ type: "input", throttle: currentTrimThrottle, ...vec });
+    }, 150);
+  });
+  const endHold = () => {
+    if (!pointerHeld) return;
+    pointerHeld = false;
+    stopTrimHold(true);
+  };
+  btn.addEventListener("pointerup", endHold);
+  btn.addEventListener("pointercancel", endHold);
+  btn.addEventListener("pointerleave", endHold);
+  btn.addEventListener("click", async (ev) => {
+    // Support programmatic/keyboard click() pulse without leaking stuck thrust
+    if (ev.detail !== 0 && !btn.dataset.forcePulse) return;
+    stopTrimHold(false);
+    const { durationMs, gain } = getTrimPulseConfig();
+    if (!(await ensureHelmArmedForTrim())) return;
+    trimActiveInput = true;
+    const vec = getVec(gain);
+    const res = await sendShipCommand({ type: "input", throttle: currentTrimThrottle, ...vec });
+    setStatusMsg(`TRIM ${btn.textContent.trim()}: ${res.data?.status || res.data?.reason || res.status}`, res.status !== 200);
+    trimPulseTimeout = setTimeout(() => {
+      stopTrimHold(true);
+    }, durationMs);
+  });
+});
+
+document.querySelectorAll("[data-trim-throttle]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const thr = Math.max(0, Math.min(1, Number(btn.dataset.trimThrottle || 0)));
+    currentTrimThrottle = thr;
+    stopTrimHold(false);
+    if (!(await ensureHelmArmedForTrim())) return;
+    const res = await sendShipCommand({ type: "input", throttle: thr, translation: [0, 0, 0], rate: [0, 0, 0] });
+    setStatusMsg(`TOW PACE ${Math.round(thr * 100)}%: ${res.data?.status || res.data?.reason || res.status}`, res.status !== 200);
+    await refreshAll({ forceState: true });
+  });
+});
+
+if ($("puTrimArmBtn")) {
+  $("puTrimArmBtn").addEventListener("click", async () => {
+    currentTrimThrottle = 0;
+    stopTrimHold(false);
+    if (!activeShipId) return;
+    await sendShipCommand({ type: "claim", seat: "helm" });
+    const res = await sendShipCommand({ type: "arm", throttle: 0, translation: [0, 0, 0], rate: [0, 0, 0] });
+    setStatusMsg(`HELM ARM NEUTRAL: ${res.data?.status || res.data?.reason || res.status}`, res.status !== 200);
+    await refreshAll({ forceState: true });
+  });
+}
+
+if ($("puTrimDampBtn")) {
+  $("puTrimDampBtn").addEventListener("click", async () => {
+    currentTrimThrottle = 0;
+    stopTrimHold(false);
+    if (!activeShipId) return;
+    const res = await sendShipCommand({ type: "assist", mode: "KILL_VELOCITY" });
+    setStatusMsg(`HOLD / DAMP: ${res.data?.status || res.data?.reason || res.status}`, res.status !== 200);
+    await refreshAll({ forceState: true });
+  });
+}
 
 // Standing Orders form
 for (const fid of ["puMinFuelInput", "puMaxTempInput", "puOfflineExecChk"]) {
@@ -8049,6 +8343,8 @@ async function switchActiveShip(nextId, { openCharter = false } = {}) {
   latestStealth = null;
   lastSeenChatterId = "";
   lastSeenPayoffId = "";
+  try { PuWebAlerts.reset(); } catch (_e) {}
+  if (typeof stopTrimHold === "function") stopTrimHold(false);
   if ($("puPayAmnestyBtn")) $("puPayAmnestyBtn").hidden = true;
   if ($("puStealthPortBadge")) $("puStealthPortBadge").textContent = "SIGNATURE: — · PORT ACCESS: CLEAR";
   if ($("puPayoffCard")) $("puPayoffCard").hidden = true;
