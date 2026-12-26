@@ -619,6 +619,7 @@ class PhysicalTradeEngine:
         self.registry: Any | None = None
         self.bounties: dict[str, dict[str, Any]] = {}
         self.on_bounty_accepted: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+        self.on_contract_paid: Callable[[FreightContract, int, int], None] | None = None
         self.on_station_delivery: Callable[[str, str, float, str, int], None] | None = None
         self.faction_standing: dict[str, dict[str, int]] = {}
         self.faction_heat: dict[str, dict[str, int]] = {}
@@ -2441,6 +2442,7 @@ class PhysicalTradeEngine:
         recipient_wid = self.account_wallet_id(ctr.assigned_account_id or "acc_captain")
         amt = min(max(0, int(payout_minor)), max(0, esc.amount_minor - esc.released_minor - esc.refunded_minor))
         sref = f"contract_payout:{self.universe_id}:{ctr.contract_id}:{settlement_kind}"
+        paid_now = 0
         if amt > 0:
             ok, err = self._transfer_money(
                 debit_wallet_id=esc.holder_wallet_id,
@@ -2452,6 +2454,7 @@ class PhysicalTradeEngine:
             )
             if ok and err is None:
                 esc.released_minor += amt
+                paid_now = amt
         # Record immutable custody receipt ONCE per contract settlement ref (LS-02 · ADR-105)
         custody_ref = f"custody:{self.universe_id}:{ctr.contract_id}:{settlement_kind}"
         if custody_ref not in self.custody_receipts:
@@ -2495,6 +2498,8 @@ class PhysicalTradeEngine:
             pts_c = 5 if str(ctr.contract_type or "").upper() in ("SHORTAGE_RUN", "STANDING") else 3
             self.award_standing(ctr.assigned_account_id, fac_c, pts_c)
         self._dirty_sql = True
+        if paid_now and self.on_contract_paid is not None:
+            self.on_contract_paid(ctr, paid_now, epoch_ns)
 
     # --- Market & Contract Physical Loading / Unloading ---
     def execute_trade(

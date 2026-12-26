@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from flight_lab.universe.ceres_world import create_ceres_universe  # noqa: E402
+from flight_lab.universe.ceres_world import create_ceres_universe, open_ceres_universe  # noqa: E402
 from flight_lab.universe.clock import NS_PER_SECOND  # noqa: E402
 from tests.test_pu37_sector_crises_arbitrage_and_mining_charters import _LiveGwThread, _http_json  # noqa: E402
 from tools.tactical_browser_smoke import chrome as cdp_chrome  # noqa: E402
@@ -61,6 +61,81 @@ class TestF02AtmosphereAndPayoff(unittest.TestCase):
                 world.ack_ship_payoff("hesper_01", cid)
                 s6 = world.get_ship_atmosphere("hesper_01")
                 self.assertIsNone(s6["latest_payoff"])
+            finally:
+                world.close(clean_shutdown=True)
+
+    def test_freight_payday_follows_settlement_once_across_reload(self) -> None:
+        ship, account, contract = "hesper_01", "acc_captain", "ctr_ceres_water_01"
+        with tempfile.TemporaryDirectory(prefix="f02_freight_") as td:
+            path = Path(td) / "world.db"
+            world, _ = create_ceres_universe(path, starter_drive="epstein_torch")
+            try:
+                world.runtime.start()
+                self.assertTrue(world.trade.accept_contract(
+                    contract_id=contract, ship_id=ship, principal_id=account,
+                )["ok"])
+                self.assertTrue(world.trade.execute_trade(
+                    action="load_contract", contract_id=contract, ship_id=ship, principal_id=account,
+                )["ok"])
+                world.advance_by_seconds(60)
+                self.assertIsNone(world.get_ship_atmosphere(ship)["latest_payoff"])
+                result = world.autonomy.request_transfer_plans(
+                    ship_id=ship, principal_id=account, request={"dest_station_id": "ceres_high_depot"},
+                )
+                plan = next(c for c in result["candidates"] if c["profile_name"] == "BALANCED")
+                self.assertTrue(world.autonomy.approve_plan(
+                    plan["plan_id"], account, {"candidate_hash": plan["candidate_hash"]},
+                )["ok"])
+                for _ in range(40):
+                    world.advance_by_seconds(60)
+                    if world.scheduler.nodes[ship].docked_station_id == "ceres_high_depot":
+                        break
+                self.assertEqual(world.scheduler.nodes[ship].docked_station_id, "ceres_high_depot")
+                arrival = world.get_ship_atmosphere(ship)["latest_payoff"]
+                self.assertEqual(arrival["kind"], "ARRIVAL")
+                self.assertIn("Ceres High Depot", arrival["title"])
+
+                unload = dict(action="deliver_contract", contract_id=contract, ship_id=ship,
+                              principal_id=account, command_id="delivery")
+                delivery = world.trade.execute_trade(**unload)
+                self.assertTrue(delivery["ok"], delivery)
+                world.advance_by_seconds(1)
+                self.assertGreater(world.trade.contracts[contract].delivered_minor, 0)
+                self.assertEqual(world.get_ship_atmosphere(ship)["latest_payoff"]["card_id"], arrival["card_id"])
+            finally:
+                world.close(clean_shutdown=True)
+
+            world = open_ceres_universe(path)
+            try:
+                world.runtime.start()
+                self.assertEqual(world.trade.execute_trade(**unload)["transfer"], delivery["transfer"])
+                world.advance_by_seconds(60)
+                payoff = world.get_ship_atmosphere(ship)["latest_payoff"]
+                self.assertEqual(payoff["kind"], "PAYDAY")
+                self.assertEqual(payoff["metrics"], [{"label": "PAYOUT", "value": "+2200.00 Cr"}])
+                self.assertEqual(world.trade.execute_trade(**unload)["transfer"], delivery["transfer"])
+                world.advance_by_seconds(60)
+                cards = world.get_ship_atmosphere(ship)["payoff_cards"]
+                self.assertEqual([card["card_id"] for card in cards if card["kind"] == "PAYDAY"], [payoff["card_id"]])
+                payouts = [row["amount_minor"] for row in world.trade.money_ledger
+                           if row["reason"] == f"contract_payout:{contract}"]
+                self.assertEqual(payouts, [220_000])
+                self.assertTrue(world.trade.reconcile_ledger()["ok"])
+            finally:
+                world.close(clean_shutdown=True)
+
+            world = open_ceres_universe(path)
+            try:
+                world.runtime.start()
+                self.assertEqual(world.trade.execute_trade(**unload)["transfer"], delivery["transfer"])
+                world.advance_by_seconds(60)
+                # Cockpit cards are session feedback. Replaying an already paid
+                # delivery after reconnect must not create another card or payout.
+                self.assertIsNone(world.get_ship_atmosphere(ship)["latest_payoff"])
+                payouts = [row["amount_minor"] for row in world.trade.money_ledger
+                           if row["reason"] == f"contract_payout:{contract}"]
+                self.assertEqual(payouts, [220_000])
+                self.assertEqual(sum(r["contract_id"] == contract for r in world.trade.custody_receipts.values()), 1)
             finally:
                 world.close(clean_shutdown=True)
 
@@ -135,6 +210,7 @@ class TestF02AtmosphereAndPayoff(unittest.TestCase):
                             self.assertEqual(res["kind"], "PAYDAY", res)
                             self.assertTrue(res["title"], res)
                             self.assertTrue(res["hiddenAfter"], res)
+                            self.assertFalse([err for err in browser.errors if "renderAtmosphere" in err], browser.errors)
 
                     asyncio.run(_run_cdp())
                 finally:
