@@ -858,6 +858,10 @@ class CommsRelayService:
                 fine_paid_cr = float(f_res.get("amount_cr", 0.0))
 
         heat_delta = int(chosen.get("heat_delta", 0) or 0) if gate_passed else int(chosen.get("fail_heat_delta", 0) or 0)
+        if heat_delta > 0 and trade is not None:
+            unlocks_fn = getattr(trade, "account_unlocks_fn", None)
+            if unlocks_fn is not None and "unlock_shadow_manifest" in set(unlocks_fn(str(principal_id)) or []):
+                heat_delta = max(0, heat_delta - 10)
         if heat_delta != 0 and trade is not None and hasattr(trade, "adjust_faction_heat"):
             hf_list = chosen.get("heat_factions") or [s_faction]
             for hf in hf_list:

@@ -4010,15 +4010,24 @@ function renderStoryArcs() {
   }
   if (rdEl) {
     const doneCnt = sa.arcs.filter((a) => a.status === "COMPLETED").length;
+    const uList = Array.isArray(sa.unlocks) ? sa.unlocks : [];
+    const uSuffix = uList.length ? ` · Unlocks: ${uList.map((u) => u.title).join(", ")}` : "";
     rdEl.textContent = act
-      ? `Active: ${act.title} (${act.faction_name}) — Chapter ${act.chapter_index + 1}/${act.total_chapters}`
-      : `${sa.arcs.length} Story Arcs (${doneCnt} completed) — start an arc to unlock multi-chapter objectives & payouts.`;
+      ? `Active: ${act.title} (${act.faction_name}) — Chapter ${act.chapter_index + 1}/${act.total_chapters}${uSuffix}`
+      : `${sa.arcs.length} Story Arcs (${doneCnt} completed) — start an arc to unlock multi-chapter objectives & payouts.${uSuffix}`;
   }
   if (!listEl) return;
-  const sig = JSON.stringify({ rev: sa.revision || 0, ship: sa.ship_id || "" });
+  const sig = JSON.stringify({ rev: sa.revision || 0, ship: sa.ship_id || "", unlocks: sa.unlock_ids || [] });
   if (sig === lastStoryArcsSig && listEl.children.length) return;
   lastStoryArcsSig = sig;
-  listEl.replaceChildren(...sa.arcs.map((arc) => {
+  const unlockItems = Array.isArray(sa.unlocks) ? sa.unlocks : [];
+  const topNodes = [];
+  if (unlockItems.length) {
+    topNodes.push(mkEl("div", { id: "puStoryArcsUnlocksRow", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;" },
+      ...unlockItems.map((u) => mkEl("span", { className: "pill ok", textContent: `UNLOCK · ${u.title} (${u.effect})` }))
+    ));
+  }
+  listEl.replaceChildren(...topNodes, ...sa.arcs.map((arc) => {
     const ch = arc.current_chapter || null;
     const isAct = arc.status === "ACTIVE" && ch;
     const card = mkEl("div", { className: `pu-fleet-card${isAct ? " active-ship" : ""}` },
@@ -4028,6 +4037,9 @@ function renderStoryArcs() {
       ),
       mkEl("div", { style: "font-size:11px;color:#b8d7ee;", textContent: arc.summary })
     );
+    if (arc.completion_unlock_label) {
+      card.appendChild(mkEl("div", { className: "mono", style: "font-size:10px;color:#8de4dd;", textContent: `COMPLETION UNLOCK: ${arc.completion_unlock_label}` }));
+    }
     if (isAct) {
       card.appendChild(mkEl("div", { className: "mono", style: "font-size:11px;color:#62f5a8;", textContent: `${ch.title}: ${ch.objective_hint}` }));
       card.appendChild(mkEl("div", { className: "mono", style: `font-size:11px;color:${ch.objective_met ? "#62f5a8" : "#ffb84d"};`, textContent: ch.objective_status || "" }));

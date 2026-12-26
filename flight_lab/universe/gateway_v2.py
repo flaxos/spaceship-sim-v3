@@ -801,6 +801,7 @@ class PersistentApiGateway:
             "pu_sol_arbitrage": True,
             "pu_mining_charters": True,
             "pu_story_arcs": True,
+            "pu_story_arcs_expanded": True,
             "pu_career_opener": True,
             "pu_atmosphere": True,
             "pu_stealth_and_consequences": True,

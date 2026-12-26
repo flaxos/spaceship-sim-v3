@@ -80,7 +80,7 @@ When `--web-gateway` is enabled (loopback `127.0.0.1:8765` by default; pass `--w
 
 ## Persistent Universe & Built-In Creation Suite
 
-Start a local Sol Persistent Universe (`PU-00..PU-20`, `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, `CS-04` Boss-Mode Live Director, `CS-05` Attribute, AI & Economy Data Studio, `CS-06` Star System & Celestial Catalogue Builder, `CS-07` 3D Kitbash, Hardpoint Socket Gizmos & Audio/VFX Tweaker, and `CS-08` Proving Grounds, Replay Director & `.ssv3pack` Mod Manager):
+Start a local Sol Persistent Universe (`PU-00..PU-51` + Track G `F-01..F-04`: 5-beat career opener, cockpit radio chatter & payoff cards, running-cold stealth/faction heat/port amnesty, and 6 faction story arcs with persisted unlocks; `3`-ship starter fleet, Wire `v=4` `/ws/v2/stream`, `/universe` Web cockpit, and 3-context native Godot shell) or open the zero-build `/creator` Creation Suite (`CS-01` Shipyard Studio, `CS-02` Visual Mission Editor, `CS-03` Story & Campaign Graph Editor, `CS-04` Boss-Mode Live Director, `CS-05` Attribute, AI & Economy Data Studio, `CS-06` Star System & Celestial Catalogue Builder, `CS-07` 3D Kitbash, Hardpoint Socket Gizmos & Audio/VFX Tweaker, and `CS-08` Proving Grounds, Replay Director & `.ssv3pack` Mod Manager):
 
 ```sh
 make universe          # Quickstart persistent Sol server + /universe web client
