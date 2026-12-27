@@ -275,6 +275,8 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 **Ceres freight continuity follow-up.** The mobile HUD shows the delivery port, transfer phase, and next freight action. The automated Chrome and Godot playthrough passed through in-flight disconnect, checkpoint recovery, first payout, and return-load acceptance. Physical Android continuity is pending in [TEST_EVIDENCE.md](TEST_EVIDENCE.md#ceres-freight--mid-leg-rejoin-and-crash-recovery).
 
+**Ceres return freight.** After settling the outbound job, the web mission card offers the matching return load while Hesper is docked and the contract is available. The card shows the destination, cargo mass, and gross pay before acceptance, then hands off to the existing load, plot, and delivery actions. See [Ceres freight round-trip evidence](TEST_EVIDENCE.md#ceres-freight--return-job-from-the-mission-card).
+
 ### Explicitly Kept Out of Scope (Unless Separately Promoted)
 
 - **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#L301)).
