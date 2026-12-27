@@ -2046,6 +2046,18 @@ Fixture for this commit: disposable Ceres universe, seed `2026`, Epstein drive, 
 | Native UI regression | `godot --headless --rendering-method gl_compatibility --path cockpit --script res://tests/test_g03_mobile_pu_companion_ui.gd` | **PASS** · 69 assertions. |
 | Physical Android, APK and human play | Device OS background/resume and process recreation mid-leg, radio handover or ZeroTier, and touch playthrough | **NOT RUN** · Headless Godot exercised the mobile scene. No APK export or device run for this change. |
 
+### Ceres freight · return job from the mission card
+
+Runtime build `a0a76e5bd1187aefde72cfa83e31fd50fc86f3e9`. The return offer is based on the docked ship's completed freight contract and the current contract board. It uses the same acceptance and settlement endpoints as the job board.
+
+| Verification layer | Command or procedure | Observed result |
+| --- | --- | --- |
+| Full browser round trip and persistent save | `python3 -u -m unittest -v tests.test_ceres_freight_midflight` against a disposable Ceres save, Chrome and headless Godot | **PASS · 559.4 s.** The outbound plan resumed after disconnect and server recovery. Hesper docked at High at T+1021.0 s and earned 2,200 Cr for 450 kg of ice. The return offer fit at 390 × 844 with a 44 px touch target. Chrome reloaded, accepted by touch, loaded 250 kg of rations, and docked at Low at T+2084.7 s for 1,400 Cr. Reopening SQLite found one receipt and payout per delivery, no cargo remaining in either contract lot, and a reconciled ledger. The settled rations contract was absent from the return offer. |
+| Browser regressions and durable trade | `tests.test_pu40_plain_english_bridge_and_mission_card`, `test_live_chrome_ls02_universe_economy_and_career_ui_cdp`, `test_ceres_return_offer_needs_stock_and_receiving_capacity`, `test_ceres_water_out_and_rations_return_survive_partial_delivery_restart` | **PASS · 5 tests.** Includes browser layout, finite stock and receiving capacity, an interrupted return unload, and one settlement per contract after retry. |
+| Career opener, payoff, and native mobile regressions | `python3 -m unittest -v tests.test_f01_career_opener tests.test_f02_atmosphere_and_payoff tests.test_g03_android_companion` | **PASS · 9 tests.** Includes the existing docked rejoin in headless Godot. |
+| Copy and scenario validation | `python3 -m tools.lint_lore_copy` and `python3 -m tools.audit_scenarios --strict` | **PASS · 50 scenarios.** |
+| Physical Android and human play | APK export, physical touch and ZeroTier | **NOT RUN.** Chrome touch emulation and headless Godot are separate checks from physical device or human play. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

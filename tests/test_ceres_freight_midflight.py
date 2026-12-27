@@ -20,6 +20,7 @@ SHIP = "hesper_01"
 WATER = "ctr_ceres_water_01"
 RETURN_LOAD = "ctr_ceres_rations_return_03"
 HIGH = "ceres_high_depot"
+LOW = "ceres_low_depot"
 GODOT = shutil.which("godot")
 CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 
@@ -92,6 +93,18 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 (snapshot.get("active_plan") or {}).get("status") == "EXECUTING"
                 and not snapshot["orbital_state"]["docked_station_id"]
             )
+
+        async def arrive_at(port, *, seconds=240):
+            try:
+                return await wait_for(
+                    state, lambda s: s["orbital_state"]["docked_station_id"] == port, seconds=seconds,
+                )
+            except TimeoutError:
+                stalled = await state()
+                plan = stalled.get("active_plan") or {}
+                self.fail(f"Expected hard latch at {port}. Clock {stalled['clock']}; "
+                          f"plan {plan.get('status')}: {plan.get('progress')}; "
+                          f"ETA {stalled.get('absence_summary', {}).get('eta_s')} s")
 
         async def click(browser, selector):
             await browser.wait(f"Boolean(document.querySelector('{selector}:enabled'))", f"{selector} enabled")
@@ -184,16 +197,7 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 await browser.text("#puMissionPrimaryBtn", "EN ROUTE TO DROPOFF")
                 await set_rate(64)
                 # The host automatically returns to 1× near the station.
-                try:
-                    arrived = await wait_for(
-                        state, lambda s: s["orbital_state"]["docked_station_id"] == HIGH, seconds=240,
-                    )
-                except TimeoutError:
-                    stalled = await state()
-                    plan = stalled.get("active_plan") or {}
-                    self.fail(f"Expected hard latch. Clock {stalled['clock']}; "
-                              f"plan {plan.get('status')}: {plan.get('progress')}; "
-                              f"absence {stalled.get('absence_summary')}")
+                arrived = await arrive_at(HIGH)
                 self.assertEqual(arrived["orbital_state"]["fidelity"], "DOCKED")
                 self.assertEqual(arrived["cargo_summary"]["cargo_mass_kg"], 450)
                 await browser.text("#puPayoffKind", "ARRIVAL")
@@ -208,22 +212,66 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
                 await browser.text("#puPayoffMetrics", "2200.00 Cr")
                 self.assertEqual(paid["cargo_summary"]["wallet_balance_minor"], start_balance + 220_000)
 
-                await select_job(browser, RETURN_LOAD)
-                await click(browser, "#puCtrAcceptBtn")
+                await browser.text("#puMissionReturnText", "Ceres Low Depot")
+                await browser.text("#puMissionReturnText", "250 kg")
+                await browser.text("#puMissionReturnText", "1,400 Cr gross")
+
+                # Reopen the shipped page at a narrow touch viewport before taking the next job.
+                await browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844,
+                                   deviceScaleFactor=2, mobile=True)
+                await browser.call("Emulation.setTouchEmulationEnabled", enabled=True)
+                browser.touch = True
+                await browser.call("Page.reload")
+                await browser.wait(
+                    """(() => {
+                      const row = document.querySelector('#puMissionReturn');
+                      const button = document.querySelector('#puMissionReturnBtn');
+                      return row && !row.hidden && row.scrollWidth <= row.clientWidth + 1 &&
+                        button.getBoundingClientRect().height >= 44;
+                    })()""",
+                    "return offer fits the mobile mission card with a 44 px touch target",
+                )
+                await browser.button("ACCEPT RETURN LOAD", "#puMissionReturnBtn")
                 await browser.text("#puMissionTitle", "250 kg")
-                await browser.text("#puMissionPrimaryBtn", "LOAD 250 KG CARGO")
-                print(f"Hard latch T+{int(arrived['clock']['sim_time_ns']) / 1e9:.1f}s; 2200 Cr; return load accepted")
+                await browser.button("LOAD 250 KG CARGO", "#puMissionPrimaryBtn")
+                await wait_for(state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 250, seconds=35)
+                await browser.button("PLOT COURSE TO DROPOFF", "#puMissionPrimaryBtn")
+                await click(browser, "#puPlanBtn")
+                await click(browser, "#puApproveBtn")
+                await set_rate(64)
+                # The return profile can spend longer at the safety-limited 1× rate.
+                returned = await arrive_at(LOW, seconds=330)
+                self.assertEqual(returned["orbital_state"]["fidelity"], "DOCKED")
+                self.assertEqual(returned["cargo_summary"]["cargo_mass_kg"], 250)
+                await browser.text("#puPayoffTitle", "Ceres Low Depot")
+                await browser.button("DELIVER CARGO (+1400 Cr)", "#puMissionPrimaryBtn")
+                settled = await wait_for(
+                    state, lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0, seconds=35,
+                )
+                self.assertEqual(settled["cargo_summary"]["wallet_balance_minor"], start_balance + 360_000)
+                await browser.text("#puPayoffKind", "PAYDAY")
+                await browser.text("#puPayoffMetrics", "1400.00 Cr")
+                await browser.text("#puMissionBadge", "NO ACTIVE MISSION")
+                await browser.wait(
+                    f"document.querySelector('#puMissionReturnBtn').dataset.contractId !== '{RETURN_LOAD}'",
+                    "the settled rations contract is no longer offered",
+                )
+                print(f"Ceres High latch T+{int(arrived['clock']['sim_time_ns']) / 1e9:.1f}s; 2200 Cr. "
+                      f"Ceres Low latch T+{int(returned['clock']['sim_time_ns']) / 1e9:.1f}s; 1400 Cr.")
 
         world = open_ceres_universe(db)
         try:
-            payouts = [entry["amount_minor"] for entry in world.trade.money_ledger
-                       if entry["reason"] == f"contract_payout:{WATER}"]
-            self.assertEqual(payouts, [220_000])
-            receipts = [receipt for receipt in world.trade.custody_receipts.values()
-                        if receipt["contract_id"] == WATER]
-            self.assertEqual(len(receipts), 1)
-            self.assertEqual(world.trade.contracts[WATER].delivered_minor, 450_000)
-            self.assertEqual(world.trade.contracts[RETURN_LOAD].assigned_ship_id, SHIP)
+            for cid, quantity, reward in [(WATER, 450_000, 220_000), (RETURN_LOAD, 250_000, 140_000)]:
+                payouts = [entry["amount_minor"] for entry in world.trade.money_ledger
+                           if entry["reason"] == f"contract_payout:{cid}"]
+                self.assertEqual(payouts, [reward])
+                receipts = [receipt for receipt in world.trade.custody_receipts.values()
+                            if receipt["contract_id"] == cid]
+                self.assertEqual(len(receipts), 1)
+                contract = world.trade.contracts[cid]
+                self.assertEqual((contract.status, contract.delivered_minor, contract.assigned_ship_id),
+                                 ("COMPLETED", quantity, SHIP))
+                self.assertEqual(world.trade.cargo_lots[contract.lot_id].quantity_minor, 0)
             self.assertTrue(world.trade.reconcile_ledger()["ok"])
         finally:
             world.store.close()
