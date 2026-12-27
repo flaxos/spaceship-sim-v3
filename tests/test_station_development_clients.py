@@ -85,13 +85,36 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
             await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == mass)
             await click(browser, "#puCtrPlotRouteBtn")
             await click(browser, "#puPlanBtn")
+            await browser.wait(
+                "Array.from(document.querySelectorAll('#puCandList .pu-cand-card')).some(el => el.innerText.startsWith('FAST'))",
+                "fast civilian transfer candidate",
+            )
+            await browser.evaluate("""
+                Array.from(document.querySelectorAll('#puCandList .pu-cand-card'))
+                    .find(el => el.innerText.startsWith('FAST')).querySelector('button').click()
+            """)
+            await browser.wait(
+                "document.querySelector('#puCandList .pu-cand-card.selected')?.innerText.startsWith('FAST')",
+                "fast transfer selected",
+            )
             await click(browser, "#puApproveBtn")
             await warp()
             departed = await wait_for_state(lambda s: bool(s.get("active_plan")) and not s["orbital_state"]["docked_station_id"])
             print(f"Departed for {destination} at {departed['clock']['sim_time_ns']} ns with {mass} kg", flush=True)
-            arrived = await wait_for_state(
-                lambda s: s["orbital_state"]["docked_station_id"] == destination, timeout=200,
+            await click(browser, "#puSkipApproachBtn")
+            await browser.wait(
+                "document.querySelector('#puAdminMsg')?.textContent.startsWith('ADVANCED +')",
+                "deterministic flight advanced to approach", timeout=22,
             )
+            try:
+                arrived = await wait_for_state(
+                    lambda s: s["orbital_state"]["docked_station_id"] == destination, timeout=260,
+                )
+            except TimeoutError:
+                state = await request(f"ships/{SHIP}/state")
+                self.fail(f"Missing hard latch at {destination}; clock {state['clock']}; "
+                          f"plan {(state.get('active_plan') or {}).get('progress')}")
+
             self.assertEqual(arrived["orbital_state"]["fidelity"], "DOCKED")
             self.assertEqual(arrived["cargo_summary"]["cargo_mass_kg"], mass)
             return arrived

@@ -7432,6 +7432,8 @@ class PhysicalTradeEngine:
 
     def restore_legacy_stocks(self, legacy: dict[str, dict[str, float]]) -> None:
         """Overlay legacy float station stocks onto inventory integer minor units."""
+        self.commissioned_station_projects.clear()
+        self._next_project_review_ns = 0
         for sid, vals in legacy.items():
             if not isinstance(vals, dict):
                 continue

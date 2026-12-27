@@ -199,6 +199,9 @@ class StationDevelopmentTests(unittest.TestCase):
         trade.advance_to(NS_PER_SECOND)
         self.assertEqual(self.project()["status"], "COMMISSIONED")
         self.assertTrue(trade.reconcile_ledger()["ok"])
+        trade.restore_legacy_stocks({HIGH: {PARTS: 0}})
+        self.assertEqual(self.project()["status"], "SUPPLYING")
+        self.assertEqual(self.project()["cargo_kg_s"], 25)
 
 
 if __name__ == "__main__":
