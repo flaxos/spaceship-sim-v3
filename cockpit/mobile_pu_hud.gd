@@ -29,6 +29,7 @@ var _last_pose: Dictionary = {}
 var _root: Control
 var _top_bar: HBoxContainer
 var _conn_lbl: Label
+var _build_lbl: Label
 var _voyage_lbl: Label
 var _helm_btn: Button
 var _left_cluster: GridContainer
@@ -323,6 +324,13 @@ func _build_ui() -> void:
 	_conn_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_root.add_child(_conn_lbl)
 
+	_build_lbl = Label.new()
+	_build_lbl.name = "MobileBuildVersion"
+	_build_lbl.text = "Android %s" % ProjectSettings.get_setting("application/config/version")
+	_build_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_lbl.add_theme_font_size_override("font_size", 13)
+	_root.add_child(_build_lbl)
+
 	_voyage_lbl = Label.new()
 	_voyage_lbl.name = "MobileVoyageStatus"
 	_voyage_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -577,6 +585,8 @@ func _relayout() -> void:
 	_voyage_lbl.size.x = inner_w * 0.54 - 8.0
 	_conn_lbl.position = Vector2(l + 4.0, t + 46.0) if _open_drawer.is_empty() else Vector2(l + 4.0, vp_sz.y - b - 22.0)
 	_conn_lbl.size = Vector2(164, 22.0)
+	_build_lbl.position = Vector2(l + 172.0, t + 46.0)
+	_build_lbl.visible = _open_drawer.is_empty()
 	_voyage_lbl.visible = _open_drawer.is_empty()
 	_page_status.position = Vector2(l + 172.0, vp_sz.y - b - 22.0)
 	_page_status.size = Vector2(inner_w - 176.0, 22.0)
