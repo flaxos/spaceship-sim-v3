@@ -1099,6 +1099,7 @@ func _emit_combined_snapshot() -> void:
 		"cargo_summary": cargo_sum,
 		"crew_maintenance_summary": latest_raw_state.get("crew_maintenance_summary", {}),
 		"company_summary": latest_raw_state.get("company_summary", {}),
+		"passenger_summary": latest_raw_state.get("passenger_summary", {}),
 		"cargo": latest_cargo,
 		"cargo_mass_kg": float(cargo_sum.get("cargo_mass_kg", latest_cargo.get("cargo_mass_kg", 0.0))),
 		"cargo_cap_kg": float(cargo_sum.get("cargo_cap_kg", latest_cargo.get("cargo_cap_kg", 2000.0))),
@@ -2677,6 +2678,21 @@ func company_action(payload: Dictionary) -> void:
 			JSON.stringify(body_d),
 			"Updating company operations..."
 		)
+
+
+func passenger_action(payload: Dictionary) -> void:
+	var body_d := payload.duplicate(true)
+	var act := str(body_d.get("action", "board")).strip_edges().to_lower()
+	if not body_d.has("command_id"):
+		body_d["command_id"] = "godot-pax-%s-%d" % [act, Time.get_ticks_usec()]
+	_enqueue_action(
+		"pax_" + act,
+		"%s/api/v2/ships/%s/passengers/action" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(body_d),
+		"Updating passenger manifest..."
+	)
 
 
 func accept_bounty(bounty_id: String) -> void:

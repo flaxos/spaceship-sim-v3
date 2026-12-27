@@ -15,6 +15,7 @@ signal plan_action_requested(action: String)
 signal station_service_requested(service: String)
 signal crew_ops_action_requested(payload: Dictionary)
 signal company_action_requested(payload: Dictionary)
+signal passenger_action_requested(payload: Dictionary)
 signal clock_rate_requested(rate: int)
 signal recovery_preview_requested(mode: String)
 signal recovery_commit_requested
@@ -170,6 +171,7 @@ var _active_refinery_job_id := ""
 var _hangar_sig := ""
 var _career_lbl: Label
 var _company_lbl: Label
+var _pax_lbl: Label
 var _charter_mode_opt: OptionButton
 var _charter_start_btn: Button
 var _charter_stop_btn: Button
@@ -2554,6 +2556,13 @@ func _ready() -> void:
 	_cargo_lbl.add_theme_color_override("font_color", Color("d6ecff"))
 	_market_group.add_child(_cargo_lbl)
 
+	_pax_lbl = Label.new()
+	_pax_lbl.name = "PuPassengerSummaryLabel"
+	_pax_lbl.text = "PASSENGERS · 0/4 Berths · Idle"
+	_pax_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pax_lbl.add_theme_color_override("font_color", Color("9ff5c8"))
+	_market_group.add_child(_pax_lbl)
+
 	_cargo_progress_wrap = VBoxContainer.new()
 	_cargo_progress_wrap.name = "PuCargoTransferWrap"
 	_cargo_progress_wrap.visible = false
@@ -2970,7 +2979,7 @@ func enable_mobile_decks() -> void:
 	_mobile_trade_projects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_mobile_trade_projects_lbl.hide()
 	_add_mobile_deck(pages, "TRADE", [
-		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _pax_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
 		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
 		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
 	])
@@ -4587,6 +4596,22 @@ func _refresh_trade_controls() -> void:
 			]
 		else:
 			_company_lbl.text = "COMPANY · Independent Captain (found a transport line to pool fleet capital & routes)"
+
+	if _pax_lbl != null:
+		var pxs_v: Variant = _state.get("passenger_summary", {})
+		if pxs_v is Dictionary and not (pxs_v as Dictionary).is_empty():
+			var pxd: Dictionary = pxs_v
+			var b_n := int(pxd.get("boarded_pax", 0))
+			var cap_n := int(pxd.get("hab_berths", 4))
+			var l_title := str(pxd.get("lead_title", ""))
+			var l_st := str(pxd.get("lead_status", "IDLE"))
+			var l_dst := str(pxd.get("lead_dest", ""))
+			var resc_n := int(pxd.get("diverted_rescues_count", 0))
+			var lead_txt := ("%s [%s -> %s]" % [l_title, l_st, _pretty_station(l_dst)]) if not l_title.is_empty() else "No active rotation"
+			var resc_txt := (" · %d RESCUE WAITING" % resc_n) if resc_n > 0 else ""
+			_pax_lbl.text = "PASSENGERS · %d/%d Berths · %s%s" % [b_n, cap_n, lead_txt, resc_txt]
+		else:
+			_pax_lbl.text = "PASSENGERS · 0/4 Berths · Scheduled rotations ready"
 
 	var aev_v: Variant = _state.get("ambient_events", {})
 	if _ambient_events_lbl != null:

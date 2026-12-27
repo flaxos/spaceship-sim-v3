@@ -104,6 +104,8 @@ def validate_hull(data):
         raise ValueError("invalid hull probe_ammo_cap")
     if "cargo_cap_kg" in data and not _pos_num(data["cargo_cap_kg"], allow_zero=True):
         raise ValueError("invalid hull cargo_cap_kg")
+    if "hab_berths" in data and (type(data["hab_berths"]) is not int or data["hab_berths"] < 0):
+        raise ValueError("invalid hull hab_berths")
     if "default_loadout" in data and not isinstance(data["default_loadout"], str):
         raise ValueError("invalid hull default_loadout")
     if "visual_model" in data and (not isinstance(data["visual_model"], str) or not data["visual_model"].strip()):
@@ -124,6 +126,25 @@ def validate_hull(data):
     if not isinstance(seats, list) or "helm" not in seats or not set(seats) <= VALID_SEATS:
         raise ValueError(f"invalid hull enabled_seats {seats!r}")
     return data
+
+
+DEFAULT_HAB_BERTHS_BY_ROLE: dict[str, int] = {
+    "courier": 4,
+    "tug": 4,
+    "escort": 6,
+    "gunship": 4,
+    "recon": 2,
+    "patrol": 2,
+}
+
+
+def hull_hab_berths(hull_dict: dict) -> int:
+    """Return finite certified passenger/hab berth count for a hull (with role fallback)."""
+    raw = hull_dict.get("hab_berths")
+    if isinstance(raw, int) and raw >= 0:
+        return int(raw)
+    role = str(hull_dict.get("role_class", "courier")).strip().lower()
+    return int(DEFAULT_HAB_BERTHS_BY_ROLE.get(role, 4))
 
 
 def load_hull(hull_id):

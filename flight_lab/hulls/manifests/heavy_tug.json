@@ -3,6 +3,7 @@
   "title": "Belt Salvage Tug",
   "role_class": "tug",
   "dry_mass_kg": 2400.0,
+  "hab_berths": 4,
   "inertia_diag_kg_m2": [1400.0, 3200.0, 3200.0],
   "main_fuel_cap_kg": 450.0,
   "rcs_fuel_cap_kg": 120.0,

@@ -3,6 +3,7 @@
   "title": "Meridian-Class Belt Escort",
   "role_class": "escort",
   "dry_mass_kg": 1100.0,
+  "hab_berths": 6,
   "inertia_diag_kg_m2": [520.0, 1250.0, 1250.0],
   "main_fuel_cap_kg": 220.0,
   "rcs_fuel_cap_kg": 60.0,
