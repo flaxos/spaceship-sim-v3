@@ -1260,6 +1260,16 @@ function renderStationServicesSummary() {
   const berthId = $("puBerthSelect")?.value || "";
   const dockSvc = dockSt ? stationServicesById[dockSt] : null;
   const destSvc = destId ? stationServicesById[destId] : null;
+  const projectNotice = $("puStationProjects");
+  if (projectNotice) {
+    const projects = new Map();
+    for (const svc of [destSvc, dockSvc]) {
+      for (const project of svc?.station_projects || []) projects.set(project.project_id, project);
+    }
+    const notice = Array.from(projects.values(), ({ title, summary }) => `${title} — ${summary}`).join("\n");
+    if (projectNotice.textContent !== notice) projectNotice.textContent = notice;
+    projectNotice.hidden = !notice;
+  }
   const parts = [];
   if (dockSt) {
     if (dockSvc?.stock) {
