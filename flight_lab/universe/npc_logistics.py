@@ -880,8 +880,9 @@ class NpcLogisticsDirector:
             })
 
         # If the ship perished with an active or in-transit contract, generate urgent replacement + salvage contracts!
-        if failed_cid and failed_cid in self.trade.contracts:
-            old_ctr = self.trade.contracts[failed_cid]
+        old_ctr = self.trade.contracts.get(failed_cid) if failed_cid else None
+        # Construction demand is recalculated from finite station stock and outstanding freight.
+        if old_ctr is not None and old_ctr.source != "STATION_PROJECT":
             dst = old_ctr.dest_station_id
             src = old_ctr.source_station_id
             comm = old_ctr.commodity_id

@@ -219,6 +219,8 @@ var _buy_spot_btn: Button
 var _sell_spot_btn: Button
 var _stop_xfer_btn: Button
 var _market_detail_lbl: Label
+var _station_projects_lbl: Label
+var _mobile_trade_projects_lbl: Label
 var _standing_opt: OptionButton
 var _standing_ids: Array[String] = []
 var _standing_sig := ""
@@ -1926,6 +1928,10 @@ func _ready() -> void:
 	_dock_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dock_lbl.add_theme_color_override("font_color", Color("b8d7ee"))
 	_market_group.add_child(_dock_lbl)
+	_station_projects_lbl = Label.new()
+	_station_projects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_station_projects_lbl.hide()
+	_market_group.add_child(_station_projects_lbl)
 
 	var svc_row := HFlowContainer.new()
 	svc_row.add_theme_constant_override("h_separation", 6)
@@ -2908,15 +2914,18 @@ func enable_mobile_decks() -> void:
 		_planner_group, time_controls, _cue_berth_lbl, _cue_deadline_lbl, _cue_burn_lbl,
 		_detail_toggle_btn, _secondary_detail_box,
 	])
+	_mobile_trade_projects_lbl = Label.new()
+	_mobile_trade_projects_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mobile_trade_projects_lbl.hide()
 	_add_mobile_deck(pages, "TRADE", [
-		_mission_card_panel, _cargo_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
+		_mobile_trade_projects_lbl, _mission_card_panel, _cargo_lbl, _cargo_progress_wrap, _ctr_scope_local_btn.get_parent(),
 		_contract_opt, _accept_ctr_btn.get_parent(), _contract_card_panel, _standing_opt.get_parent(),
 		_spot_toggle_btn, _spot_trade_box, _sol_arbitrage_lbl,
 	])
 	_mobile_vitals = Label.new()
 	_mobile_vitals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_mobile_deck(pages, "SERVICE", [
-		_mobile_vitals, _dock_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
+		_mobile_vitals, _dock_lbl, _station_projects_lbl, _refuel_btn.get_parent(), _drive_refit_opt.get_parent(),
 		_drydock_standing_lbl, _hangar_lbl, _refinery_progress_wrap,
 		_hangar_comm_opt.get_parent(), _refinery_recipe_opt.get_parent(),
 	])
@@ -4063,6 +4072,16 @@ func _refresh_service_label() -> void:
 	var insp_svc: Dictionary = _state.get("inspected_station_services", {}) if _state.get("inspected_station_services") is Dictionary else {}
 	var insp_sid := str(_state.get("inspected_station_id", _dest_station_id))
 	var insp_stk: Dictionary = insp_svc.get("stock", {}) if insp_svc.get("stock") is Dictionary else {}
+	var service_map: Dictionary = _state.get("station_services_by_id", {})
+	var projects: Dictionary = {}
+	for service: Dictionary in [insp_svc, service_map.get(dock_st, {})]:
+		for project: Dictionary in service.get("station_projects", []):
+			projects[project.get("project_id", "")] = "%s — %s" % [project.get("title", ""), project.get("summary", "")]
+	var notice := "\n".join(PackedStringArray(projects.values()))
+	for label: Label in [_station_projects_lbl, _mobile_trade_projects_lbl]:
+		if label != null:
+			label.text = notice
+			label.visible = not notice.is_empty()
 	if not dock_st.is_empty():
 		var msg := ""
 		if not stk.is_empty():
@@ -4880,7 +4899,7 @@ func apply_scale(font_scale: float) -> void:
 	for lbl in [_absence_title, _hdr_lbl, _pilot_sit_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", hdr_sz)
-	for lbl in [_absence_body, _status_lbl, _dock_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _pilot_attn_pill, _pilot_next_lbl, _cue_burn_lbl, _cue_berth_lbl, _cue_deadline_lbl, _fire_sol_banner_lbl]:
+	for lbl in [_absence_body, _status_lbl, _dock_lbl, _station_projects_lbl, _mobile_trade_projects_lbl, _auth_bar_lbl, _rec_lbl, _feedback_lbl, _dest_lbl, _berth_lbl, _arrival_mode_lbl, _cross_body_lbl, _cand_meta_lbl, _comms_lbl, _cargo_lbl, _logistics_lbl, _pilot_attn_pill, _pilot_next_lbl, _cue_burn_lbl, _cue_berth_lbl, _cue_deadline_lbl, _fire_sol_banner_lbl]:
 		if lbl != null:
 			(lbl as Label).add_theme_font_size_override("font_size", base_sz)
 	for rl in _contract_card_rows:

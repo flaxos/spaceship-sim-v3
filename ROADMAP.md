@@ -279,6 +279,10 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 **Android civilian tabs follow-up.** Flax's physical 4G/ZeroTier session reached the 3D cockpit but surfaced a gap in civilian navigation. The follow-up gives Android persistent landscape tabs for Cockpit, Orbital, Voyage, Trade, Mining, Service, Career, Events, and Connect. The tabs reuse the native orbital panel and persistent-universe session. See the [Android scope and verification ledger](TEST_EVIDENCE.md#android-civilian-tabs) for remaining Chrome differences and device gates.
 
+### Civilian station development
+
+The Ceres High Depot cargo-gantry project ties a lasting station service improvement to finite freight and market supply. The [living station development sprint](docs/persistent/LIVING_STATION_DEVELOPMENT.md) defines the Ceres slice and exit tests for industry, crew and maintenance, enterprise logistics, and passenger service.
+
 ### Explicitly Kept Out of Scope (Unless Separately Promoted)
 
 - **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#L301)).
