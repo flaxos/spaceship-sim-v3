@@ -2,11 +2,12 @@ extends CanvasLayer
 class_name MobilePuHud
 ## Landscape-first Android 3D PU Companion HUD (Track H · G-03, ADR-162).
 ## Provides user://pu_mobile.cfg persistence, notch safe-area insets, touch orbit/pinch/double-tap
-## gestures, scaled >= 44×44 px thumb clusters, and compact slide-out ORBITAL/TRADE/MINING/CRISES/CONNECT drawers.
+## gestures, scaled >= 44×44 px thumb clusters and a safe-area civilian workspace.
 
 const DEFAULT_CFG_PATH := "user://pu_mobile.cfg"
 const ReadoutLabels = preload("res://readout_labels.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
+const OrbitalTransferPanel = preload("res://orbital_transfer_panel.gd")
 
 signal connect_requested(server_url: String, token: String, ship_id: String)
 signal disconnect_requested()
@@ -33,13 +34,18 @@ var _helm_btn: Button
 var _left_cluster: GridContainer
 var _right_cluster: GridContainer
 var _drawer_panel: PanelContainer
-var _drawer_title: Label
-var _drawer_body: VBoxContainer
+var _workspace: OrbitalTransferPanel
+var _page_status: Label
+var _mining_page: VBoxContainer
+var _deposit_select: OptionButton
+var _mining_detail: Label
+var _prospect_btn: Button
+var _extract_btn: Button
+var _deposits: Array = []
 var _connect_modal: PanelContainer
 var _url_edit: LineEdit
 var _tok_edit: LineEdit
 var _ship_edit: LineEdit
-var _invite_edit: LineEdit
 var _connect_status: Label
 var _drawer_btns: Dictionary = {}
 var _thumb_buttons: Array[Button] = []
@@ -75,9 +81,15 @@ func set_viewport_size_override(sz: Vector2) -> void:
 	_relayout()
 
 
-func bind(pu_client: Node, flight_view: Node3D) -> void:
+func bind(pu_client: Node, flight_view: Node3D, workspace: OrbitalTransferPanel = null) -> void:
 	_pu_client = pu_client
 	_flight_view = flight_view
+	if workspace != null:
+		_workspace = workspace
+		workspace.reparent(_drawer_panel, false)
+		workspace.enable_mobile_decks()
+		workspace.mobile_deck_requested.connect(_select_page)
+		workspace.mobile_feedback.connect(set_status_text)
 
 
 func set_active(enabled: bool, show_connect_if_empty: bool = true) -> void:
@@ -124,48 +136,60 @@ func save_mobile_config(server_url: String, token: String, ship_id: String, ui_s
 
 
 func show_connect_screen(show: bool) -> void:
-	if _connect_modal != null:
-		_connect_modal.visible = show
-	if show:
-		_open_drawer = ""
-		if _drawer_panel != null:
-			_drawer_panel.visible = false
-	_relayout()
+	_select_page("CONNECT" if show else "")
 
 
 func open_drawer(kind: String) -> void:
-	var k := kind.to_upper()
-	if k == "CONNECT":
-		show_connect_screen(not (_connect_modal != null and _connect_modal.visible))
-		return
-	if _open_drawer == k:
-		_open_drawer = ""
-	else:
-		_open_drawer = k
-		if _connect_modal != null:
-			_connect_modal.visible = false
-	if _drawer_panel != null:
-		_drawer_panel.visible = not _open_drawer.is_empty()
-	for dk in _drawer_btns.keys():
-		var b: Button = _drawer_btns[dk]
-		b.button_pressed = (str(dk) == _open_drawer)
-	_refresh_drawer()
+	var deck := kind.to_upper()
+	_select_page("" if deck == _open_drawer else deck)
+
+
+func close_page() -> bool:
+	if not _active or _open_drawer.is_empty():
+		return false
+	_select_page("")
+	return true
+
+
+func _select_page(deck: String) -> void:
+	_open_drawer = deck
+	_connect_modal.visible = deck == "CONNECT"
+	_drawer_panel.visible = deck not in ["", "CONNECT"]
+	_mining_page.visible = deck == "MINING"
+	_page_status.visible = deck not in ["", "CONNECT"]
+	if _workspace != null:
+		_workspace.visible = _drawer_panel.visible and deck != "MINING"
+		if _workspace.visible:
+			_workspace.select_mobile_deck(deck)
+	for key in _drawer_btns:
+		_drawer_btns[key].set_pressed_no_signal(key == deck)
+	_active_touches.clear()
+	_prev_pinch_dist = -1.0
+	_last_tap_ms = 0
+	if _pu_client != null:
+		match deck:
+			"TRADE":
+				_pu_client.fetch_trade_data(_workspace.selected_station_id() if _workspace != null else "")
+			"MINING":
+				_pu_client.fetch_mining()
+				_update_mining()
+			"CRISES":
+				_pu_client.fetch_crises()
+				_pu_client.fetch_comms()
 	_relayout()
 
 
 func update_snapshot(snap: Dictionary, connected: bool, status_text: String = "") -> void:
 	_last_snapshot = snap
 	_update_voyage_status(connected)
-	if _connect_status != null and not status_text.is_empty():
-		_connect_status.text = status_text
-	if not _open_drawer.is_empty():
-		_refresh_drawer()
+	if not status_text.is_empty():
+		set_status_text(status_text)
 
 
 func update_orbital_state(orb_snap: Dictionary) -> void:
 	_last_orbital = orb_snap
-	if not _open_drawer.is_empty():
-		_refresh_drawer()
+	if _open_drawer == "MINING":
+		_update_mining()
 
 
 func _update_voyage_status(connected: bool) -> void:
@@ -240,9 +264,12 @@ func update_pose(pose: Dictionary) -> void:
 
 
 func set_status_text(msg: String, is_error: bool = false) -> void:
-	if _connect_status != null and not msg.is_empty():
-		_connect_status.text = msg
-		_connect_status.add_theme_color_override("font_color", Color("ff8066") if is_error else Color("b8d7ee"))
+	var ink := Color("ff8066") if is_error else Color("b8d7ee")
+	for label in [_connect_status, _page_status]:
+		if label != null:
+			label.text = msg
+			label.tooltip_text = msg
+			label.add_theme_color_override("font_color", ink)
 
 
 func get_thumb_buttons() -> Array[Button]:
@@ -264,10 +291,10 @@ func _compute_safe_insets(vp_sz: Vector2) -> Vector4:
 		return Vector4(6.0, 4.0, 6.0, 4.0)
 	var sx := vp_sz.x / maxf(1.0, float(win_sz.x))
 	var sy := vp_sz.y / maxf(1.0, float(win_sz.y))
-	var left_i := clampf(float(sa.position.x) * sx, 0.0, 80.0)
-	var top_i := clampf(float(sa.position.y) * sy, 0.0, 48.0)
-	var right_i := clampf(float(win_sz.x - sa.end.x) * sx, 0.0, 80.0)
-	var bot_i := clampf(float(win_sz.y - sa.end.y) * sy, 0.0, 48.0)
+	var left_i := maxf(0.0, float(sa.position.x) * sx)
+	var top_i := maxf(0.0, float(sa.position.y) * sy)
+	var right_i := maxf(0.0, float(win_sz.x - sa.end.x) * sx)
+	var bot_i := maxf(0.0, float(win_sz.y - sa.end.y) * sy)
 	return Vector4(maxf(4.0, left_i), maxf(4.0, top_i), maxf(4.0, right_i), maxf(4.0, bot_i))
 
 
@@ -279,7 +306,7 @@ func _build_ui() -> void:
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_root)
 
-	# Compact top bar (status + 5 drawer toggles)
+	# Civilian workspace tabs stay visible while switching pages.
 	_top_bar = HBoxContainer.new()
 	_top_bar.name = "MobileTopBar"
 	_top_bar.add_theme_constant_override("separation", 4)
@@ -289,11 +316,12 @@ func _build_ui() -> void:
 	_conn_lbl.name = "MobileConnLabel"
 	_conn_lbl.text = "OFFLINE · HESPER_01"
 	_conn_lbl.add_theme_font_override("font", ExpanseTheme.mono_bold())
-	_conn_lbl.add_theme_font_size_override("font_size", 11)
+	_conn_lbl.add_theme_font_size_override("font_size", 14)
 	_conn_lbl.add_theme_color_override("font_color", Color("ffb275"))
-	_conn_lbl.custom_minimum_size = Vector2(110, 44)
+	_conn_lbl.custom_minimum_size = Vector2(110, 22)
+	_conn_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_conn_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_top_bar.add_child(_conn_lbl)
+	_root.add_child(_conn_lbl)
 
 	_voyage_lbl = Label.new()
 	_voyage_lbl.name = "MobileVoyageStatus"
@@ -303,20 +331,28 @@ func _build_ui() -> void:
 	_root.add_child(_voyage_lbl)
 
 	for pair in [
-		["ORBITAL", "ORBITAL"],
-		["TRADE", "TRADE"],
-		["MINING", "MINING"],
-		["CRISES", "CRISES"],
-		["CONNECT", "CONNECT"],
+		["Cockpit", ""],
+		["Orbital", "ORBITAL"],
+		["Voyage", "VOYAGE"],
+		["Trade", "TRADE"],
+		["Mining", "MINING"],
+		["Service", "SERVICE"],
+		["Career", "CAREER"],
+		["Events", "CRISES"],
+		["Connect", "CONNECT"],
 	]:
-		var btn := _mk_touch_btn(str(pair[0]), Color("8de4dd"), Vector2(68, 44))
+		var btn := _mk_touch_btn(pair[0], Color("8de4dd"), Vector2(58, 44))
+		btn.add_theme_font_size_override("font_size", 14)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.toggle_mode = true
-		var dk := str(pair[1])
-		btn.pressed.connect(func() -> void: open_drawer(dk))
+		var deck: String = pair[1]
+		btn.set_pressed_no_signal(deck.is_empty())
+		btn.pressed.connect(func() -> void: _select_page(deck))
 		_top_bar.add_child(btn)
-		_drawer_btns[dk] = btn
+		_drawer_btns[deck] = btn
 
 	var menu_btn := _mk_touch_btn("MENU", Color("cbd5e1"), Vector2(56, 44))
+	menu_btn.add_theme_font_size_override("font_size", 14)
 	menu_btn.pressed.connect(func() -> void: open_menu_requested.emit())
 	_top_bar.add_child(menu_btn)
 
@@ -372,44 +408,55 @@ func _build_ui() -> void:
 		_right_cluster.add_child(b2)
 		_thumb_buttons.push_back(b2)
 
-	# Compact slide-out right drawer (<= 46% viewport width)
 	_drawer_panel = PanelContainer.new()
-	_drawer_panel.name = "MobileSlideDrawer"
+	_drawer_panel.name = "MobileWorkspace"
 	_drawer_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_drawer_panel.visible = false
-	var dsb := StyleBoxFlat.new()
-	dsb.bg_color = Color(0.02, 0.045, 0.09, 0.94)
-	dsb.border_color = Color("8de4dd")
-	dsb.set_border_width_all(1)
-	dsb.set_content_margin_all(8)
-	_drawer_panel.add_theme_stylebox_override("panel", dsb)
+	_drawer_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_root.add_child(_drawer_panel)
 
-	var dv := VBoxContainer.new()
-	dv.add_theme_constant_override("separation", 6)
-	_drawer_panel.add_child(dv)
+	_page_status = Label.new()
+	_page_status.add_theme_font_size_override("font_size", 14)
+	_page_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_page_status.hide()
+	_root.add_child(_page_status)
 
-	var dhead := HBoxContainer.new()
-	dv.add_child(dhead)
-	_drawer_title = Label.new()
-	_drawer_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_drawer_title.add_theme_font_override("font", ExpanseTheme.mono_bold())
-	_drawer_title.add_theme_font_size_override("font_size", 12)
-	_drawer_title.add_theme_color_override("font_color", Color("8de4dd"))
-	dhead.add_child(_drawer_title)
-	var dclose := _mk_touch_btn("X", Color("ffb275"), Vector2(44, 44))
-	dclose.pressed.connect(func() -> void: open_drawer(_open_drawer))
-	dhead.add_child(dclose)
+	var mining_scroll := ScrollContainer.new()
+	var mining_bg := StyleBoxFlat.new()
+	mining_bg.bg_color = Color(0.014, 0.024, 0.046, 0.98)
+	mining_bg.set_content_margin_all(10)
+	mining_scroll.add_theme_stylebox_override("panel", mining_bg)
+	mining_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_mining_page = VBoxContainer.new()
+	_mining_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mining_page.add_theme_constant_override("separation", 8)
+	mining_scroll.add_child(_mining_page)
+	_drawer_panel.add_child(mining_scroll)
+	_mining_page.visibility_changed.connect(func() -> void: mining_scroll.visible = _mining_page.visible)
+	_mining_page.hide()
 
-	var dscroll := ScrollContainer.new()
-	dscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	dscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	dv.add_child(dscroll)
-
-	_drawer_body = VBoxContainer.new()
-	_drawer_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_drawer_body.add_theme_constant_override("separation", 6)
-	dscroll.add_child(_drawer_body)
+	_mining_detail = Label.new()
+	_mining_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mining_detail.add_theme_font_size_override("font_size", 16)
+	_mining_page.add_child(_mining_detail)
+	_deposit_select = OptionButton.new()
+	_deposit_select.clip_text = true
+	_deposit_select.custom_minimum_size = Vector2(44, 44)
+	_deposit_select.add_theme_font_size_override("font_size", 16)
+	_deposit_select.get_popup().add_theme_constant_override("v_separation", 24)
+	_deposit_select.get_popup().add_theme_font_size_override("font_size", 16)
+	_deposit_select.item_selected.connect(func(_index: int) -> void: _update_mining())
+	_mining_page.add_child(_deposit_select)
+	var mining_actions := HFlowContainer.new()
+	_mining_page.add_child(mining_actions)
+	_prospect_btn = _mk_touch_btn("Prospect deposit", Color("8de4dd"), Vector2(144, 44))
+	_prospect_btn.add_theme_font_size_override("font_size", 14)
+	_prospect_btn.pressed.connect(func() -> void: _pu_client.send_prospect_deposit(_selected_deposit()))
+	mining_actions.add_child(_prospect_btn)
+	_extract_btn = _mk_touch_btn("Extract 60 kg", Color("62f5a8"), Vector2(144, 44))
+	_extract_btn.add_theme_font_size_override("font_size", 14)
+	_extract_btn.pressed.connect(func() -> void: _pu_client.send_extract_deposit(_selected_deposit(), 60.0))
+	mining_actions.add_child(_extract_btn)
 
 	# Landscape PU Companion Connect Modal (user://pu_mobile.cfg)
 	_connect_modal = PanelContainer.new()
@@ -456,11 +503,6 @@ func _build_ui() -> void:
 	_ship_edit.text = "hesper_01"
 	_ship_edit.custom_minimum_size = Vector2(0, 44)
 	cv.add_child(_ship_edit)
-
-	_invite_edit = LineEdit.new()
-	_invite_edit.placeholder_text = "Optional Invite Code"
-	_invite_edit.custom_minimum_size = Vector2(0, 44)
-	cv.add_child(_invite_edit)
 
 	_connect_status = Label.new()
 	_connect_status.text = "Enter ZeroTier server URL & token, then tap CONNECT."
@@ -512,7 +554,14 @@ func _relayout() -> void:
 	var vp_sz := _viewport_size_override if _viewport_size_override.x > 0.0 else (vp.get_visible_rect().size if vp != null else Vector2(844, 390))
 	if vp_sz.x < 320.0 or vp_sz.y < 240.0:
 		vp_sz = Vector2(844, 390)
-	var ins := _compute_safe_insets(vp_sz)
+	# Android's stretched game canvas can be larger than the phone's window.
+	# Size this layer against a 390-unit reference height.
+	var hud_scale := 1.0
+	if OS.has_feature("mobile") and _viewport_size_override == Vector2.ZERO:
+		hud_scale = maxf(1.0, minf(vp_sz.y / 390.0, vp_sz.x / 748.0))
+	scale = Vector2.ONE * hud_scale
+	var ins := _compute_safe_insets(vp_sz) / hud_scale
+	vp_sz /= hud_scale
 	var l := ins.x
 	var t := ins.y
 	var r := ins.z
@@ -524,8 +573,13 @@ func _relayout() -> void:
 	if _top_bar != null:
 		_top_bar.position = Vector2(l, t)
 		_top_bar.size = Vector2(inner_w, 46.0)
-	_voyage_lbl.position = Vector2(l + 4.0, t + 48.0)
+	_voyage_lbl.position = Vector2(l + 4.0, t + 71.0)
 	_voyage_lbl.size.x = inner_w * 0.54 - 8.0
+	_conn_lbl.position = Vector2(l + 4.0, t + 46.0) if _open_drawer.is_empty() else Vector2(l + 4.0, vp_sz.y - b - 22.0)
+	_conn_lbl.size = Vector2(164, 22.0)
+	_voyage_lbl.visible = _open_drawer.is_empty()
+	_page_status.position = Vector2(l + 172.0, vp_sz.y - b - 22.0)
+	_page_status.size = Vector2(inner_w - 176.0, 22.0)
 
 	# Dynamically size 2×4 thumb clusters so left + right NEVER overlap inside narrow 844×390 w/ notches
 	var max_cluster_w := floorf((inner_w - 20.0) * 0.5)
@@ -539,24 +593,19 @@ func _relayout() -> void:
 	if _left_cluster != null:
 		_left_cluster.position = Vector2(l, vp_sz.y - b - cluster_h)
 		_left_cluster.size = Vector2(cluster_w, cluster_h)
+		_left_cluster.visible = _open_drawer.is_empty()
 	if _right_cluster != null:
 		_right_cluster.position = Vector2(vp_sz.x - r - cluster_w, vp_sz.y - b - cluster_h)
 		_right_cluster.size = Vector2(cluster_w, cluster_h)
-		_right_cluster.visible = not (_drawer_panel != null and _drawer_panel.visible)
+		_right_cluster.visible = _open_drawer.is_empty()
 
-	# Right slide-out drawer <= 46% viewport width, clear of top bar and bottom safe area
 	if _drawer_panel != null:
-		var dw := minf(floorf(vp_sz.x * 0.44), inner_w - 8.0)
-		var dh := maxf(140.0, vp_sz.y - t - b - 54.0)
-		_drawer_panel.position = Vector2(vp_sz.x - r - dw, t + 50.0)
-		_drawer_panel.size = Vector2(dw, dh)
+		_drawer_panel.position = Vector2(l, t + 48.0)
+		_drawer_panel.size = Vector2(inner_w, inner_h - 72.0)
 
-	# Connect modal centered within safe bounds
 	if _connect_modal != null:
-		var mw := minf(480.0, inner_w - 16.0)
-		var mh := minf(310.0, inner_h - 24.0)
-		_connect_modal.position = Vector2(l + (inner_w - mw) * 0.5, t + (inner_h - mh) * 0.5)
-		_connect_modal.size = Vector2(mw, mh)
+		_connect_modal.position = Vector2(l, t + 48.0)
+		_connect_modal.size = Vector2(inner_w, inner_h - 72.0)
 
 
 func _dispatch_thumb(action_id: String) -> void:
@@ -602,94 +651,51 @@ func _dispatch_thumb(action_id: String) -> void:
 	action_requested.emit(action_id, {})
 
 
-func _refresh_drawer() -> void:
-	if _drawer_body == null or _drawer_title == null:
-		return
-	for ch in _drawer_body.get_children():
-		_drawer_body.remove_child(ch)
-		ch.queue_free()
-	_drawer_title.text = _open_drawer
-	match _open_drawer:
-		"ORBITAL":
-			var info := Label.new()
-			info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			var f_kg := float(_last_snapshot.get("main_fuel_kg", _last_orbital.get("main_fuel_kg", 0.0)))
-			var st_raw := str(_last_orbital.get("docked_station_id", ""))
-			var st_lbl := st_raw.replace("_", " ").capitalize() if not st_raw.is_empty() else str(_last_snapshot.get("dock_state", _last_orbital.get("fidelity", "FREE"))).replace("_", " ").capitalize()
-			var fr_raw := str(_last_orbital.get("frame_id", ""))
-			var fr_lbl := "Deep Sol Transit" if fr_raw == "SOL_ICRF" else (fr_raw.substr(4).replace("_", " ").capitalize() + " Local Orbit" if fr_raw.begins_with("BCI:") else "")
-			var line := "Status: %s · Fuel: %.0f kg" % [st_lbl, f_kg]
-			if not fr_lbl.is_empty():
-				line += "\nZone: %s" % fr_lbl
-			info.text = line
-			_drawer_body.add_child(info)
-			var r_row := HBoxContainer.new()
-			for r in [1, 4, 8, 16]:
-				var rb := _mk_touch_btn("%dx" % r, Color("8de4dd"), Vector2(48, 44))
-				var rate_val := int(r)
-				rb.pressed.connect(func() -> void:
-					if _pu_client != null:
-						_pu_client.set_clock_rate(rate_val)
-				)
-				r_row.add_child(rb)
-			_drawer_body.add_child(r_row)
-			var rf := _mk_touch_btn("REFUEL FULL", Color("62f5a8"), Vector2(120, 44))
-			rf.pressed.connect(func() -> void:
-				if _pu_client != null:
-					_pu_client.request_service("refuel_main", 10000.0)
-			)
-			_drawer_body.add_child(rf)
-		"TRADE":
-			var wal := Label.new()
-			wal.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			var cr := float(_last_orbital.get("wallet_cr", _last_snapshot.get("credits", 0.0)))
-			var cmass := float(_last_orbital.get("cargo_mass_kg", _last_snapshot.get("cargo_mass_kg", 0.0)))
-			var ccap := float(_last_orbital.get("cargo_cap_kg", _last_snapshot.get("cargo_cap_kg", 0.0)))
-			var ctrs: Array = _last_orbital.get("contracts", []) if _last_orbital.get("contracts") is Array else []
-			var txt := "Wallet: %.0f Cr · Hold: %.0f / %.0f kg" % [cr, cmass, ccap] if ccap > 0.0 else "Wallet: %.0f Cr" % cr
-			txt += "\nContracts Listed: %d" % ctrs.size()
-			wal.text = txt
-			_drawer_body.add_child(wal)
-			var tr_btn := _mk_touch_btn("REFRESH JOBS", Color("8de4dd"), Vector2(120, 44))
-			tr_btn.pressed.connect(func() -> void:
-				if _pu_client != null:
-					_pu_client.fetch_trade_data()
-			)
-			_drawer_body.add_child(tr_btn)
-		"MINING":
-			var mb := _mk_touch_btn("PROSPECT NEARBY", Color("8de4dd"), Vector2(140, 44))
-			mb.pressed.connect(func() -> void:
-				if _pu_client != null:
-					_pu_client.send_prospect_deposit()
-			)
-			_drawer_body.add_child(mb)
-			var eb := _mk_touch_btn("MINE LASER (60 KG)", Color("62f5a8"), Vector2(140, 44))
-			eb.pressed.connect(func() -> void:
-				if _pu_client != null:
-					_pu_client.send_extract_deposit("", 60.0)
-			)
-			_drawer_body.add_child(eb)
-		"CRISES":
-			var cs_lbl := Label.new()
-			cs_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			var cr_d: Dictionary = _last_orbital.get("crises", {}) if _last_orbital.get("crises") is Dictionary else {}
-			var cm_d: Dictionary = _last_orbital.get("comms_summary", {}) if _last_orbital.get("comms_summary") is Dictionary else {}
-			var act_cr := Array(cr_d.get("active_crises", cr_d.get("crises", []))).size()
-			var inbox_n := int(cm_d.get("unread_count", cm_d.get("pending_hails", 0)))
-			cs_lbl.text = "Active Crises: %d · Pending Hails: %d" % [act_cr, inbox_n]
-			_drawer_body.add_child(cs_lbl)
-			var cb := _mk_touch_btn("REFRESH EVENTS", Color("ffb275"), Vector2(140, 44))
-			cb.pressed.connect(func() -> void:
-				if _pu_client != null:
-					_pu_client.fetch_crises()
-					_pu_client.fetch_comms()
-			)
-			_drawer_body.add_child(cb)
+func _selected_deposit() -> String:
+	if _deposit_select.selected < 0:
+		return ""
+	return str(_deposit_select.get_selected_metadata())
+
+
+func _update_mining() -> void:
+	var selected := _selected_deposit()
+	var data: Dictionary = _pu_client.latest_mining if _pu_client != null and _pu_client.active else {}
+	var bridge: Dictionary = _last_orbital.get("bridge_view", {})
+	var deposits: Array = bridge.get("nearby_deposits", data.get("deposits", []))
+	# Fast-changing ranges should update the readout without closing an open picker.
+	var ids := PackedStringArray()
+	for deposit in deposits:
+		ids.append(str(deposit.get("deposit_id", "")))
+	var old_ids := PackedStringArray()
+	for deposit in _deposits:
+		old_ids.append(str(deposit.get("deposit_id", "")))
+	_deposits = deposits
+	if ids != old_ids:
+		_deposit_select.clear()
+		for deposit in deposits:
+			_deposit_select.add_item(str(deposit.get("name", deposit.get("deposit_id", ""))))
+			_deposit_select.set_item_metadata(_deposit_select.item_count - 1, str(deposit.get("deposit_id", "")))
+		if ids.has(selected):
+			_deposit_select.select(ids.find(selected))
+		selected = _selected_deposit()
+	var deposit: Dictionary = deposits[_deposit_select.selected] if not selected.is_empty() else {}
+	var ready: bool = _pu_client != null and _pu_client.is_ws_subscribed() and not deposit.is_empty()
+	_deposit_select.disabled = deposits.is_empty()
+	_prospect_btn.disabled = not ready or not bool(deposit.get("prospect_ready", false))
+	_extract_btn.disabled = not ready or not bool(deposit.get("extract_ready", false))
+	_mining_detail.text = "No deposits in the current mining survey." if deposit.is_empty() else (
+		"%s  |  %.0f m  |  %.1f m/s relative\n%s" % [
+			str(deposit.get("name", selected)), float(deposit.get("range_m", 0.0)),
+			float(deposit.get("rel_speed_mps", 0.0)),
+			"%s, %.0f kg remaining" % [str(deposit.get("commodity_id", "")).replace("_", " "), float(deposit.get("remaining_kg", 0.0) if deposit.get("remaining_kg") != null else 0.0)]
+				if bool(deposit.get("surveyed", false)) else "Unsurveyed",
+		]
+	)
 
 
 func handle_touch_event(event: InputEvent) -> bool:
 	## Process 1-finger orbit drag, 2-finger pinch zoom, and double-tap target lock on the 3D viewport.
-	if not _active or _flight_view == null:
+	if not _active or _flight_view == null or not _open_drawer.is_empty():
 		return false
 	if event is InputEventMagnifyGesture:
 		var mg := event as InputEventMagnifyGesture
@@ -747,6 +753,8 @@ func handle_touch_event(event: InputEvent) -> bool:
 
 func is_point_over_mobile_ui(pt: Vector2) -> bool:
 	for ctrl in [_top_bar, _left_cluster, _right_cluster, _drawer_panel, _connect_modal]:
-		if ctrl != null and ctrl.visible and ctrl.get_global_rect().has_point(pt):
-			return true
+		if ctrl != null and ctrl.visible:
+			var local: Vector2 = ctrl.get_global_transform_with_canvas().affine_inverse() * pt
+			if Rect2(Vector2.ZERO, ctrl.size).has_point(local):
+				return true
 	return false

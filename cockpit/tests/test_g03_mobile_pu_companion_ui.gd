@@ -2,6 +2,7 @@ extends SceneTree
 ## G-03 Headless Godot UI & GLES3 Shader Test: Landscape Android PU Companion HUD (ADR-162).
 
 const MobilePuHud := preload("res://mobile_pu_hud.gd")
+const OrbitalTransferPanel := preload("res://orbital_transfer_panel.gd")
 const FlightView := preload("res://flight_view.gd")
 
 const SHADERS := [
@@ -69,7 +70,9 @@ func _run() -> void:
 		DirAccess.remove_absolute(abs_cfg)
 
 	# 3. Safe-area inset & non-overlap layout check at 844x390 and 915x412
-	hud.bind(null, view)
+	var workspace := OrbitalTransferPanel.new()
+	root.add_child(workspace)
+	hud.bind(null, view, workspace)
 	hud.set_active(true, false)
 	hud.set_safe_inset_override(48.0, 8.0, 48.0, 12.0)
 	hud.update_orbital_state({
@@ -112,18 +115,26 @@ func _run() -> void:
 					overlap_found = true
 		_check(not overlap_found, "%dx%d thumb buttons do not overlap pairwise" % [int(sz.x), int(sz.y)])
 
-		for dk in ["ORBITAL", "TRADE", "MINING", "CRISES"]:
-			hud.open_drawer(dk)
+		for key in hud._drawer_btns:
+			var tab: Button = hud._drawer_btns[key]
+			var rect := tab.get_global_rect()
+			_check(rect.size.x >= 44 and rect.size.y >= 44 and safe_rect.encloses(rect), "%s tab fits safe area at %s" % [tab.text, sz])
+		for dk in ["ORBITAL", "VOYAGE", "TRADE", "MINING", "SERVICE", "CAREER", "CRISES"]:
+			hud._drawer_btns[dk].pressed.emit()
 			await process_frame
 			await process_frame
 			var dr := hud.get_drawer_rect()
-			_check(safe_rect.grow(1.0).encloses(dr), "%dx%d %s drawer fits inside safe rect (%s vs %s)" % [int(sz.x), int(sz.y), dk, str(dr), str(safe_rect)])
-			_check(not hud._right_cluster.visible, "%dx%d %s drawer hides right thumb cluster to avoid overlap" % [int(sz.x), int(sz.y), dk])
-			_check(not dr.grow(-0.5).intersects(hud._left_cluster.get_global_rect().grow(-0.5)), "%dx%d %s drawer clears left thumb cluster" % [int(sz.x), int(sz.y), dk])
-			# Close drawer
-			hud.open_drawer(dk)
-			await process_frame
-			_check(hud._right_cluster.visible, "%dx%d closing %s drawer restores right thumb cluster" % [int(sz.x), int(sz.y), dk])
+			_check(safe_rect.grow(1.0).encloses(dr), "%s %s page fits safe area (%s)" % [sz, dk, dr])
+			_check(dr.size.x >= safe_rect.size.x - 1.0, "%s uses the full safe width" % dk)
+			_check(not hud._left_cluster.visible and not hud._right_cluster.visible, "%s leaves the cockpit controls on the Cockpit tab" % dk)
+			if dk != "MINING":
+				var page: Control = workspace._mobile_decks[dk]
+				_check(page.is_visible_in_tree() and page.size.x <= dr.size.x, "%s shares the native panel and fits its width (%s)" % [dk, page.size])
+		hud._drawer_btns["ORBITAL"].pressed.emit()
+		await process_frame
+		await process_frame
+		_check(workspace._map_canvas.size.x >= safe_rect.size.x - 30.0 and workspace._map_canvas.size.y >= 180.0, "Orbital displays a large map at %s (%s)" % [sz, workspace._map_canvas.size])
+		_check(hud.close_page() and hud._right_cluster.visible and hud._left_cluster.visible, "Back restores cockpit flight controls")
 
 		# Check CONNECT modal fits inside safe rect
 		hud.open_drawer("CONNECT")

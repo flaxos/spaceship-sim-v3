@@ -55,6 +55,53 @@ class TestCeresFreightMidflight(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix="ceres_midflight_") as folder:
             await self._voyage(Path(folder))
 
+    async def test_mobile_tabs_share_live_freight_with_chrome(self):
+        with tempfile.TemporaryDirectory(prefix="ceres_mobile_tabs_") as tmp:
+            folder = Path(tmp)
+            db = folder / "tabs.db"
+            world, creds = create_ceres_universe(db, seed=2026, starter_drive="epstein_torch")
+            world.close(clean_shutdown=True)
+            captain = creds["accounts"]["captain"]["token"]
+
+            async with serve(db, rate=16) as (_, url, _):
+                native = await asyncio.create_subprocess_exec(
+                    GODOT, "--headless", "--rendering-method", "gl_compatibility",
+                    "--path", str(ROOT / "cockpit"), "--script", "res://tests/test_mobile_freight_midflight.gd",
+                    "--", "--mobile-ui", "1",
+                    env={
+                        **os.environ, "XDG_DATA_HOME": str(folder / "godot"), "SSV3_TEST_PU_URL": url,
+                        "SSV3_TEST_PU_TOKEN": captain, "SSV3_TEST_MOBILE_ACTION": "load",
+                    },
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                )
+                try:
+                    output, _ = await asyncio.wait_for(native.communicate(), 27)
+                finally:
+                    if native.returncode is None:
+                        native.kill()
+                        await native.wait()
+                log = output.decode(errors="replace")
+                self.assertEqual(native.returncode, 0, log)
+                self.assertNotIn("SCRIPT ERROR", log)
+                self.assertIn("450 kg loaded; transfer candidates shown for ceres_high_depot", log)
+
+                async with chrome(CHROME, folder, "read_native_freight") as browser:
+                    await browser.navigate(f"{url}/universe#token={captain}&ship={SHIP}")
+                    await browser.text("#puShipPill", "HESPER")
+                    await browser.text("#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
+                    await browser.evaluate("document.querySelector('#puMissionPrimaryBtn').click()")
+                    await browser.wait(
+                        "document.querySelector('#puDestSelect').value === 'ceres_high_depot' "
+                        "&& document.querySelector('#puPlanBtn:enabled') !== null",
+                        "same freight route can be planned",
+                    )
+                code, _, snapshot = await asyncio.to_thread(
+                    http_json, f"{url}/api/v2/ships/{SHIP}/state", token=captain,
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(snapshot["cargo_summary"]["cargo_mass_kg"], 450)
+                self.assertEqual(snapshot["orbital_state"]["docked_station_id"], LOW)
+
     async def _voyage(self, folder):
         db = folder / "voyage.db"
         world, creds = create_ceres_universe(db, seed=2026, starter_drive="epstein_torch")
