@@ -1635,9 +1635,26 @@ class CeresPersistentWorld:
 
     def ship_passenger_action(self, ship_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
-        return self.passengers.handle_ship_action(
+        res = self.passengers.handle_ship_action(
             ship_id=str(ship_id), principal_id=str(principal_id), payload=dict(payload or {})
         )
+        if res.get("ok") and str(res.get("action", "")).lower() == "disembark" and hasattr(self, "atmosphere"):
+            m = res.get("manifest") or {}
+            metrics = [
+                {"label": "FARE", "value": f"+{float(res.get('settled_cr', 0.0)):.0f} Cr"},
+                {"label": "PAX", "value": f"{int(m.get('pax_count', 0))} delivered"},
+            ]
+            if res.get("labour_credited"):
+                metrics.append({"label": "LABOUR", "value": f"+{float(m.get('labour_bonus_hours', 0.0)):.1f} h"})
+            self.atmosphere.emit_payoff(
+                str(ship_id),
+                kind="PAYDAY",
+                title="Passenger Service Completed",
+                subtitle=f"{m.get('title', 'Crew rotation')} disembarked at {str(m.get('dest_station_id', '')).replace('_', ' ').title()}.",
+                metrics=metrics,
+                epoch_ns=int(self.runtime.clock.sim_time_ns),
+            )
+        return res
 
     def _on_ship_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
         self.trade.on_undocked(ship_id, station_id, berth_id, epoch_ns)
@@ -3456,6 +3473,19 @@ class CeresPersistentWorld:
                         entity_id=co_ev.get("ship_id") or co_ev.get("company_id"),
                         payload=co_ev,
                     ))
+                    if co_ev.get("kind") == "company_route_leg_completed" and co_ev.get("ship_id") and hasattr(self, "atmosphere"):
+                        self.atmosphere.emit_payoff(
+                            str(co_ev["ship_id"]),
+                            kind="ARRIVAL",
+                            title="Company Route Leg Delivered",
+                            subtitle=f"Delivered {float(co_ev.get('moved_kg', 0.0)):.0f} kg at {str(co_ev.get('dest_station_id', '')).replace('_', ' ').title()}.",
+                            metrics=[
+                                {"label": "CARGO", "value": f"{float(co_ev.get('moved_kg', 0.0)):.0f} kg"},
+                                {"label": "RUNS", "value": str(int(co_ev.get("runs_completed", 1)))},
+                            ],
+                            accent="teal",
+                            epoch_ns=commit_ns,
+                        )
             if hasattr(self, "passengers") and (not use_lazy or ((commit_tick % 60) == 0)):
                 for px_ev in self.passengers.advance_to(commit_ns):
                     all_events.append(self.runtime._record_event(

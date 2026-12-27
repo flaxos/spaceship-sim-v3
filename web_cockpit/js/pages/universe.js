@@ -1456,6 +1456,59 @@ function renderActiveMissionCard() {
   }
 
   if (!activeCtr) {
+    const activePaxList = Array.isArray(latestPassengers?.active_manifests) ? latestPassengers.active_manifests : [];
+    const activePax = activePaxList[0] || null;
+    if (activePax) {
+      const paxStatus = String(activePax.status || "ACCEPTED").toUpperCase();
+      const paxOrigin = activePax.current_station_id || activePax.origin_station_id || "";
+      const paxDest = activePax.dest_station_id || "";
+      const paxCount = Number(activePax.pax_count || 0);
+      const paxFare = Number(activePax.fare_cr || 0);
+      const paxTitle = activePax.title || "Passenger Rotation";
+      cardEl.dataset.missionState = "active";
+      if (badgeEl) {
+        badgeEl.textContent = "ACTIVE MISSION · PASSENGER ROTATION";
+        badgeEl.className = "pill ok";
+      }
+      if (costPill) {
+        costPill.textContent = `${paxCount} PAX · ${paxStatus}`;
+        costPill.hidden = false;
+      }
+      if (payPill) {
+        payPill.textContent = `+${paxFare.toFixed(0)} Cr`;
+        payPill.hidden = false;
+      }
+      if (warnEl) warnEl.hidden = true;
+      if (stepsEl) stepsEl.hidden = true;
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.dataset.contractId = ""; }
+      if (titleEl) {
+        titleEl.textContent = `${paxTitle}: ${stationLabel(paxOrigin)} → ${stationLabel(paxDest)}`;
+      }
+      if (primaryBtn) {
+        primaryBtn.disabled = false;
+        primaryBtn.dataset.contractId = "";
+        primaryBtn.dataset.manifestId = activePax.manifest_id || "";
+        primaryBtn.dataset.manifestRev = String(activePax.revision || 0);
+        if (paxStatus === "ACCEPTED" && dockSt && dockSt === paxOrigin) {
+          primaryBtn.dataset.missionAction = "pax_board";
+          primaryBtn.dataset.destSid = "";
+          primaryBtn.textContent = `BOARD ${paxCount} PASSENGERS`;
+        } else if (paxStatus === "ACCEPTED") {
+          primaryBtn.dataset.missionAction = "pax_plot";
+          primaryBtn.dataset.destSid = paxOrigin;
+          primaryBtn.textContent = "PLOT COURSE TO EMBARK";
+        } else if (paxStatus === "BOARDED" && dockSt && dockSt === paxDest) {
+          primaryBtn.dataset.missionAction = "pax_disembark";
+          primaryBtn.dataset.destSid = "";
+          primaryBtn.textContent = `DISEMBARK (+${paxFare.toFixed(0)} Cr)`;
+        } else {
+          primaryBtn.dataset.missionAction = "pax_plot";
+          primaryBtn.dataset.destSid = paxDest;
+          primaryBtn.textContent = "PLOT COURSE TO DESTINATION";
+        }
+      }
+      return;
+    }
     const activeArc = latestStoryArcs?.active_arc || null;
     if (activeArc && activeArc.current_chapter) {
       const ch = activeArc.current_chapter;
@@ -7581,6 +7634,7 @@ function renderPassengers() {
       );
     }
   }
+  renderActiveMissionCard();
 }
 
 if ($("puLoadoutRefitForm")) {
@@ -7818,6 +7872,23 @@ if ($("puMissionPrimaryBtn")) {
     if (action === "open_story") {
       const det = $("puStoryArcsDetails");
       if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      return;
+    }
+    if (action === "pax_board" || action === "pax_disembark") {
+      const mid = btn.dataset.manifestId || "";
+      const mrev = Number(btn.dataset.manifestRev || 0);
+      if (mid) {
+        const pAct = action === "pax_board" ? "board" : "disembark";
+        const pLbl = action === "pax_board" ? "PASSENGERS BOARDED" : "PASSENGERS DISEMBARKED";
+        await sendPassengerAction({ action: pAct, manifest_id: mid, expected_revision: mrev }, pLbl);
+      }
+      return;
+    }
+    if (action === "pax_plot") {
+      const destSid = btn.dataset.destSid || "";
+      if (destSid) {
+        plotCourseToStation(destSid, "", `Course set for passenger transfer: ${stationLabel(destSid)}.`);
+      }
       return;
     }
     if (action === "claim_story" && cid) {

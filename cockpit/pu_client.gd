@@ -40,6 +40,10 @@ var latest_logistics: Dictionary = {}
 var latest_story_arcs: Dictionary = {}
 var latest_career_opener: Dictionary = {}
 var latest_atmosphere: Dictionary = {}
+var latest_crew_ops: Dictionary = {}
+var latest_crew_pool: Dictionary = {}
+var latest_companies: Array = []
+var latest_passengers: Dictionary = {}
 var market_by_id: Dictionary = {}
 var latest_station_stock: Dictionary = {}
 var station_services_by_id: Dictionary = {}
@@ -86,6 +90,10 @@ var _grants_http: HTTPRequest
 var _story_arcs_http: HTTPRequest
 var _career_opener_http: HTTPRequest
 var _atmosphere_http: HTTPRequest
+var _crew_ops_http: HTTPRequest
+var _crew_pool_http: HTTPRequest
+var _companies_http: HTTPRequest
+var _passengers_http: HTTPRequest
 var _market_http: HTTPRequest
 var _logistics_http: HTTPRequest
 var _ships_http: HTTPRequest
@@ -115,6 +123,10 @@ var _grants_in_flight := false
 var _story_arcs_in_flight := false
 var _career_opener_in_flight := false
 var _atmosphere_in_flight := false
+var _crew_ops_in_flight := false
+var _crew_pool_in_flight_sid := ""
+var _companies_in_flight := false
+var _passengers_in_flight := false
 var _market_in_flight_sid := ""
 var _logistics_in_flight := false
 var _cat_loading := false
@@ -258,6 +270,26 @@ func _ready() -> void:
 	_atmosphere_http.request_completed.connect(_on_atmosphere_completed)
 	add_child(_atmosphere_http)
 
+	_crew_ops_http = HTTPRequest.new()
+	_crew_ops_http.timeout = 5.0
+	_crew_ops_http.request_completed.connect(_on_crew_ops_completed)
+	add_child(_crew_ops_http)
+
+	_crew_pool_http = HTTPRequest.new()
+	_crew_pool_http.timeout = 5.0
+	_crew_pool_http.request_completed.connect(_on_crew_pool_completed)
+	add_child(_crew_pool_http)
+
+	_companies_http = HTTPRequest.new()
+	_companies_http.timeout = 5.0
+	_companies_http.request_completed.connect(_on_companies_completed)
+	add_child(_companies_http)
+
+	_passengers_http = HTTPRequest.new()
+	_passengers_http.timeout = 5.0
+	_passengers_http.request_completed.connect(_on_passengers_completed)
+	add_child(_passengers_http)
+
 	_market_http = HTTPRequest.new()
 	_market_http.timeout = 5.0
 	_market_http.request_completed.connect(_on_market_completed)
@@ -306,6 +338,10 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_logistics = {}
 	latest_story_arcs = {}
 	latest_career_opener = {}
+	latest_crew_ops = {}
+	latest_crew_pool = {}
+	latest_companies = []
+	latest_passengers = {}
 	latest_cargo = {}
 	_clear_mining()
 	latest_contracts = []
@@ -382,6 +418,18 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	if _career_opener_http != null:
 		_career_opener_http.cancel_request()
 	_career_opener_in_flight = false
+	if _crew_ops_http != null:
+		_crew_ops_http.cancel_request()
+	_crew_ops_in_flight = false
+	if _crew_pool_http != null:
+		_crew_pool_http.cancel_request()
+	_crew_pool_in_flight_sid = ""
+	if _companies_http != null:
+		_companies_http.cancel_request()
+	_companies_in_flight = false
+	if _passengers_http != null:
+		_passengers_http.cancel_request()
+	_passengers_in_flight = false
 	status_message.emit("Connecting to %s (%s)..." % [server_url, ship_id], false)
 	_open_ws()
 	_start_poll_cycle()
@@ -497,6 +545,18 @@ func disconnect_from_server() -> void:
 	if _career_opener_http != null:
 		_career_opener_http.cancel_request()
 	_career_opener_in_flight = false
+	if _crew_ops_http != null:
+		_crew_ops_http.cancel_request()
+	_crew_ops_in_flight = false
+	if _crew_pool_http != null:
+		_crew_pool_http.cancel_request()
+	_crew_pool_in_flight_sid = ""
+	if _companies_http != null:
+		_companies_http.cancel_request()
+	_companies_in_flight = false
+	if _passengers_http != null:
+		_passengers_http.cancel_request()
+	_passengers_in_flight = false
 	_cat_loading = false
 	_svc_in_flight_sid = ""
 	connection_changed.emit(false, "DISCONNECTED")
@@ -885,6 +945,14 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
 			if latest_career_opener.is_empty() or (_poll_cycle_count % 5) == 0:
 				fetch_career_opener()
+			if latest_crew_ops.is_empty() or (_poll_cycle_count % 3) == 0:
+				fetch_crew_ops()
+			if not dock_st.is_empty() and (latest_crew_pool.is_empty() or str(latest_crew_pool.get("station_id", "")) != dock_st or (_poll_cycle_count % 4) == 0):
+				fetch_crew_pool(dock_st)
+			if latest_companies.is_empty() or (_poll_cycle_count % 4) == 0:
+				fetch_companies()
+			if latest_passengers.is_empty() or (_poll_cycle_count % 3) == 0:
+				fetch_passengers()
 			if not dock_st.is_empty():
 				_poll_stage = 3
 				var err := _poll_http.request(
@@ -1119,6 +1187,10 @@ func _emit_combined_snapshot() -> void:
 		"story_arcs": latest_story_arcs,
 		"career_opener": latest_career_opener,
 		"atmosphere": latest_atmosphere,
+		"crew_ops": latest_crew_ops,
+		"crew_pool": latest_crew_pool,
+		"companies": latest_companies,
+		"passengers": latest_passengers,
 		"logistics": latest_logistics,
 		"inspected_station_market": market_by_id.get(insp_st, {}),
 		"market_by_id": market_by_id,
@@ -2341,6 +2413,100 @@ func ack_atmosphere_payoff(card_id: String) -> void:
 		JSON.stringify({"card_id": cid}),
 		""
 	)
+
+
+func fetch_crew_ops() -> void:
+	if not active or _crew_ops_http == null or _auth_blocked or _crew_ops_in_flight or ship_id.is_empty():
+		return
+	_crew_ops_in_flight = true
+	var err := _crew_ops_http.request(
+		"%s/api/v2/ships/%s/crew-ops" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_crew_ops_in_flight = false
+
+
+func _on_crew_ops_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_crew_ops_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_crew_ops = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func fetch_crew_pool(station_id: String) -> void:
+	var st := station_id.strip_edges()
+	if not active or _crew_pool_http == null or _auth_blocked or st.is_empty() or _crew_pool_in_flight_sid == st:
+		return
+	_crew_pool_in_flight_sid = st
+	var err := _crew_pool_http.request(
+		"%s/api/v2/stations/%s/crew-pool" % [server_url, st.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_crew_pool_in_flight_sid = ""
+
+
+func _on_crew_pool_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_crew_pool_in_flight_sid = ""
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_crew_pool = parsed as Dictionary
+		_emit_combined_snapshot()
+
+
+func fetch_companies() -> void:
+	if not active or _companies_http == null or _auth_blocked or _companies_in_flight:
+		return
+	_companies_in_flight = true
+	var err := _companies_http.request(
+		"%s/api/v2/companies" % server_url,
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_companies_in_flight = false
+
+
+func _on_companies_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_companies_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		var cos_v: Variant = (parsed as Dictionary).get("companies", [])
+		latest_companies = cos_v if cos_v is Array else []
+		_emit_combined_snapshot()
+
+
+func fetch_passengers() -> void:
+	if not active or _passengers_http == null or _auth_blocked or _passengers_in_flight or ship_id.is_empty():
+		return
+	_passengers_in_flight = true
+	var err := _passengers_http.request(
+		"%s/api/v2/ships/%s/passengers" % [server_url, ship_id.uri_encode()],
+		_auth_headers(false, false),
+		HTTPClient.METHOD_GET
+	)
+	if err != OK:
+		_passengers_in_flight = false
+
+
+func _on_passengers_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_passengers_in_flight = false
+	if not active or result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		latest_passengers = parsed as Dictionary
+		_emit_combined_snapshot()
 
 
 func start_story_arc(arc_id: String) -> void:
@@ -3623,6 +3789,21 @@ func _on_action_completed(result: int, response_code: int, _headers: PackedStrin
 				fetch_available_ships()
 			if kind.begins_with("charter_"):
 				fetch_charter()
+			if kind.begins_with("crew_ops_"):
+				fetch_crew_ops()
+				var orb_c: Dictionary = latest_raw_state.get("orbital_state", {}) if latest_raw_state.get("orbital_state") is Dictionary else {}
+				var dst_c := str(orb_c.get("docked_station_id", "") if orb_c.get("docked_station_id") != null else "")
+				if not dst_c.is_empty():
+					fetch_crew_pool(dst_c)
+				fetch_trade_data(inspected_station_id)
+			if kind.begins_with("company_"):
+				fetch_companies()
+				fetch_trade_data(inspected_station_id)
+			if kind.begins_with("pax_") or kind == "drydock_refit":
+				fetch_passengers()
+				fetch_atmosphere()
+				fetch_companies()
+				fetch_trade_data(inspected_station_id)
 			_start_poll_cycle()
 		else:
 			status_message.emit(format_action_error(kind, response_code, data), true)
