@@ -572,6 +572,7 @@ let latestCargo = null;
 let latestDrydock = null;
 let latestCrewOps = null;
 let latestCrewPool = null;
+let latestCompanies = [];
 let latestContracts = [];
 let acceptingFreight = false;
 let latestBounties = [];
@@ -5713,14 +5714,15 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       || !latestCharter
       || includeSecondary
       || (pollTickCount % 4) === 0
-      || (forceState && Boolean($("puHangarDetails")?.open || $("puCareerDetails")?.open));
+      || (forceState && Boolean($("puHangarDetails")?.open || $("puCareerDetails")?.open || $("puCompanyDetails")?.open));
     if (wantBatchB) {
-      const [hgr, carr, chr] = await Promise.all([
+      const [hgr, carr, chr, compRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/hangar`, { signal }),
         api("/api/v2/career", { signal }),
         api(`/api/v2/ships/${activeShipId}/charter`, { signal }),
+        api("/api/v2/companies", { signal }),
       ]);
-      if (hgr.aborted || carr.aborted || chr.aborted || seq !== sessionSeq || !latestState) return;
+      if (hgr.aborted || carr.aborted || chr.aborted || compRes.aborted || seq !== sessionSeq || !latestState) return;
       if (hgr.status === 200 && hgr.data?.ok) {
         latestHangar = hgr.data;
         renderHangarRefinery();
@@ -5731,7 +5733,11 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       if (chr.status === 200 && chr.data?.ok) {
         latestCharter = chr.data;
       }
+      if (compRes.status === 200 && compRes.data?.ok && Array.isArray(compRes.data.companies)) {
+        latestCompanies = compRes.data.companies;
+      }
       renderCareerAndCharter();
+      renderCompanies();
     }
 
     // Wave 3 (Station markets, cargo, drydock, contracts, comms, admin metrics — <= 3 concurrent sockets)
@@ -7323,6 +7329,142 @@ if ($("puHireCrewBtn")) {
   $("puHireCrewBtn").addEventListener("click", () => {
     const cid = String($("puCrewPoolSelect")?.value || "").trim();
     if (cid) sendCrewMaintAction({ action: "hire_crew", candidate_id: cid }, "RELIEF CREW HIRED");
+  });
+}
+
+async function sendCompanyAction(companyId, payload, label) {
+  if (!companyId) return;
+  const res = await api(`/api/v2/companies/${encodeURIComponent(companyId)}/action`, {
+    method: "POST",
+    body: { ...payload, command_id: `web-co-${payload.action || "act"}-${Date.now()}` },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    setStatusMsg(`${label || "COMPANY UPDATED"}`);
+  } else {
+    setStatusMsg(`${label || "COMPANY ACTION"} DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
+function renderCompanies() {
+  const rdEl = $("puCompanyReadout");
+  if (!rdEl) return;
+  const assignBtn = $("puCoAssignShipBtn");
+  const routeForm = $("puCompanyRouteForm");
+  const routesEl = $("puCompanyRoutesList");
+  const alertsEl = $("puCompanyAlertsList");
+  const co = (latestCompanies && latestCompanies.length) ? latestCompanies[0] : null;
+  if (!co) {
+    rdEl.textContent = "COMPANY: Independent Captain (found a transport line to pool capital, fleet stock & multi-ship routes)";
+    if (assignBtn) assignBtn.hidden = true;
+    if (routeForm) routeForm.hidden = true;
+    if (routesEl) routesEl.replaceChildren(mkEl("div", { textContent: "No active company routes." }));
+    if (alertsEl) alertsEl.replaceChildren(mkEl("div", { textContent: "No fleet alerts." }));
+    return;
+  }
+  const pnl = co.pnl || {};
+  const shipList = Array.isArray(co.ship_ids) ? co.ship_ids : [];
+  const capCr = Number(pnl.working_capital_cr || 0).toFixed(0);
+  const netCr = Number(pnl.net_operating_profit_cr || 0).toFixed(0);
+  const revCr = Number(pnl.revenue_cr || 0).toFixed(0);
+  const expCr = Number(pnl.operating_expenses_cr || 0).toFixed(0);
+  const booksTag = pnl.books_reconciled ? "BOOKS OK" : "BOOKS CHECK";
+  rdEl.textContent =
+    `COMPANY: ${co.name} (${co.your_role || "MEMBER"}) · CAPITAL ${capCr} Cr · REV +${revCr} / EXP -${expCr} · NET ${Number(netCr) >= 0 ? "+" : ""}${netCr} Cr · ${booksTag} · FLEET (${shipList.length}): ${shipList.length ? shipList.join(", ") : "None"}`;
+  if (assignBtn) {
+    assignBtn.hidden = !activeShipId || shipList.includes(activeShipId);
+  }
+  if (routeForm) {
+    routeForm.hidden = shipList.length === 0;
+  }
+  if (routesEl) {
+    const rts = Array.isArray(co.routes) ? co.routes : [];
+    if (!rts.length) {
+      routesEl.replaceChildren(mkEl("div", { textContent: "ROUTES: None dispatched yet." }));
+    } else {
+      routesEl.replaceChildren(...rts.slice(-6).map((rt) => {
+        const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        const vessels = (rt.assignments || []).map((a) => `${a.ship_id}:${a.status}${a.pause_reason ? `(${a.pause_reason})` : ""}`).join(", ");
+        row.appendChild(mkEl("span", {
+          textContent: `[${rt.status}] ${rt.title} · Runs ${rt.runs_completed}/${rt.target_runs} · ${Number(rt.total_moved_kg || 0).toFixed(0)} kg · ${vessels}`,
+        }));
+        if (rt.status === "ACTIVE") {
+          const pBtn = mkEl("button", { className: "btn amber", type: "button", textContent: "PAUSE" });
+          pBtn.addEventListener("click", () => sendCompanyAction(co.company_id, { action: "pause_route", route_id: rt.route_id }, "ROUTE PAUSED"));
+          row.appendChild(pBtn);
+        } else if (rt.status === "PAUSED") {
+          const rBtn = mkEl("button", { className: "btn green", type: "button", textContent: "RESUME" });
+          rBtn.addEventListener("click", () => sendCompanyAction(co.company_id, { action: "resume_route", route_id: rt.route_id }, "ROUTE RESUMED"));
+          row.appendChild(rBtn);
+        }
+        return row;
+      }));
+    }
+  }
+  if (alertsEl) {
+    const al = Array.isArray(co.alerts) ? co.alerts : [];
+    if (!al.length) {
+      alertsEl.replaceChildren(mkEl("div", { textContent: "ALERTS: All company vessels nominal." }));
+    } else {
+      alertsEl.replaceChildren(...al.slice(-4).reverse().map((a) => mkEl("div", {
+        textContent: `[${a.severity || "INFO"}] ${a.message || a.kind}`,
+      })));
+    }
+  }
+}
+
+if ($("puCompanyCreateForm")) {
+  $("puCompanyCreateForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nm = String($("puCoNameInput")?.value || "").trim();
+    const capCr = Math.max(0, Number($("puCoCapInput")?.value || 0));
+    if (!nm) return;
+    const body = {
+      name: nm,
+      initial_capital_cr: capCr,
+      ship_ids: activeShipId ? [activeShipId] : [],
+      command_id: `web-co-create-${Date.now()}`,
+    };
+    const res = await api("/api/v2/companies", { method: "POST", body });
+    if (res.status === 200 && res.data?.ok) {
+      setStatusMsg(`COMPANY FOUNDED: ${res.data.company?.name || nm}`);
+      if ($("puCoNameInput")) $("puCoNameInput").value = "";
+    } else {
+      setStatusMsg(`FOUND COMPANY DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+    }
+    await refreshAll({ forceState: true });
+  });
+}
+if ($("puCoAssignShipBtn")) {
+  $("puCoAssignShipBtn").addEventListener("click", () => {
+    const co = latestCompanies?.[0];
+    if (co && activeShipId) {
+      sendCompanyAction(co.company_id, { action: "assign_ship", ship_id: activeShipId }, `ASSIGNED ${activeShipId}`);
+    }
+  });
+}
+if ($("puCompanyRouteForm")) {
+  $("puCompanyRouteForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const co = latestCompanies?.[0];
+    if (!co || !(co.ship_ids || []).length) return;
+    const src = String($("puCoRouteSrc")?.value || "ceres_low_depot");
+    const dst = String($("puCoRouteDst")?.value || "ceres_high_depot");
+    const comm = String($("puCoRouteComm")?.value || "water_ice_kg");
+    const kg = Math.max(10, Number($("puCoRouteKg")?.value || 150));
+    sendCompanyAction(
+      co.company_id,
+      {
+        action: "create_route",
+        source_station_id: src,
+        dest_station_id: dst,
+        commodity_id: comm,
+        amount_kg: kg,
+        ship_ids: co.ship_ids.slice(0, 4),
+        target_runs: 4,
+      },
+      "FLEET ROUTE STARTED"
+    );
   });
 }
 

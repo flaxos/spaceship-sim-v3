@@ -1098,6 +1098,7 @@ func _emit_combined_snapshot() -> void:
 		"comms": latest_comms,
 		"cargo_summary": cargo_sum,
 		"crew_maintenance_summary": latest_raw_state.get("crew_maintenance_summary", {}),
+		"company_summary": latest_raw_state.get("company_summary", {}),
 		"cargo": latest_cargo,
 		"cargo_mass_kg": float(cargo_sum.get("cargo_mass_kg", latest_cargo.get("cargo_mass_kg", 0.0))),
 		"cargo_cap_kg": float(cargo_sum.get("cargo_cap_kg", latest_cargo.get("cargo_cap_kg", 2000.0))),
@@ -2649,6 +2650,33 @@ func crew_ops_action(payload: Dictionary) -> void:
 		JSON.stringify(body_d),
 		"Updating crew and maintenance..."
 	)
+
+
+func company_action(payload: Dictionary) -> void:
+	var body_d := payload.duplicate(true)
+	var co_id := str(body_d.get("company_id", "")).strip_edges()
+	var act := str(body_d.get("action", "create")).strip_edges().to_lower()
+	if not body_d.has("command_id"):
+		body_d["command_id"] = "godot-co-%s-%d" % [act, Time.get_ticks_usec()]
+	if act == "create" or co_id.is_empty():
+		_enqueue_action(
+			"company_create",
+			"%s/api/v2/companies" % server_url,
+			false,
+			HTTPClient.METHOD_POST,
+			JSON.stringify(body_d),
+			"Founding transport company..."
+		)
+	else:
+		body_d.erase("company_id")
+		_enqueue_action(
+			"company_" + act,
+			"%s/api/v2/companies/%s/action" % [server_url, co_id.uri_encode()],
+			false,
+			HTTPClient.METHOD_POST,
+			JSON.stringify(body_d),
+			"Updating company operations..."
+		)
 
 
 func accept_bounty(bounty_id: String) -> void:
