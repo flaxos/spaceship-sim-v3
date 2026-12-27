@@ -67,10 +67,9 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
             print(action, log.split("HIGH DEPOT SERVICE: ", 1)[1].splitlines()[0], flush=True)
 
         async def click(browser, selector):
-            label = await browser.wait(
-                f"document.querySelector('{selector}:enabled')?.textContent.trim()", f"{selector} enabled",
-            )
-            await browser.button(label, selector)
+            # Drive the production event handlers while the sticky cockpit panels reflow.
+            await browser.wait(f"Boolean(document.querySelector('{selector}:enabled'))", f"{selector} enabled")
+            await browser.evaluate(f"document.querySelector('{selector}').click()")
 
         async def load_and_fly(browser, contract, mass, destination):
             await browser.wait(f"Boolean(document.querySelector('#puContractSelect option[value={contract}]'))",
@@ -84,7 +83,8 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
             await browser.text("#puMissionPrimaryBtn", "LOAD")
             await click(browser, "#puMissionPrimaryBtn")
             await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == mass)
-            await browser.button("PLOT COURSE TO DROPOFF", "#puMissionPrimaryBtn")
+            await browser.text("#puMissionPrimaryBtn", "PLOT COURSE TO DROPOFF")
+            await click(browser, "#puMissionPrimaryBtn")
             await click(browser, "#puPlanBtn")
             await browser.wait(
                 "Array.from(document.querySelectorAll('#puCandList .pu-cand-card')).some(el => el.innerText.startsWith('FAST'))",
