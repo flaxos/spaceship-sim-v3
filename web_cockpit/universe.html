@@ -389,6 +389,13 @@
       min-height: 36px;
       max-width: 100%;
     }
+    .pu-mission-return[hidden] { display: none; }
+    .pu-mission-return {
+      border-top: 1px solid rgba(141, 228, 221, 0.25);
+      padding-top: 8px;
+      overflow-wrap: anywhere;
+    }
+    .pu-mission-return .btn { min-height: 44px; }
     .pu-mission-crisis-hint {
       display: flex;
       flex-wrap: wrap;
@@ -1092,6 +1099,10 @@
         <div class="pu-mission-actions">
           <button id="puMissionPrimaryBtn" class="btn green" type="button" data-mission-action="browse_jobs">BROWSE LOCAL JOBS</button>
           <button id="puMissionCancelBtn" class="btn danger" type="button" hidden>CANCEL JOB</button>
+        </div>
+        <div id="puMissionReturn" class="pu-mission-return pu-mission-actions" hidden>
+          <span id="puMissionReturnText"></span>
+          <button id="puMissionReturnBtn" class="btn green" type="button" aria-describedby="puMissionReturnText">ACCEPT RETURN LOAD</button>
         </div>
         <div id="puMissionCrisisHint" class="pu-mission-crisis-hint" hidden>
           <span id="puMissionCrisisText"></span>

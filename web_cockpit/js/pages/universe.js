@@ -571,6 +571,7 @@ let stationServicesById = {};
 let latestCargo = null;
 let latestDrydock = null;
 let latestContracts = [];
+let acceptingFreight = false;
 let latestBounties = [];
 let latestStandingSeries = [];
 let latestLogistics = null;
@@ -1368,6 +1369,34 @@ function plotCourseToStation(stationId, berthId, noteText) {
   return true;
 }
 
+function renderReturnFreight(shipId, dockStationId, hasActiveContract) {
+  const row = $("puMissionReturn");
+  const btn = $("puMissionReturnBtn");
+  const nowNs = Number(latestState?.clock?.sim_time_ns || 0);
+  const directOffers = new Set();
+  if (dockStationId && !hasActiveContract) {
+    for (const contract of latestContracts) {
+      if (contract.assigned_ship_id !== shipId || contract.status !== "COMPLETED" ||
+          contract.dest_station_id !== dockStationId) continue;
+      for (const offer of contract.card?.return_loads || []) {
+        if (offer.direct_backhaul) directOffers.add(offer.contract_id);
+      }
+    }
+  }
+  const offer = latestContracts.find((c) =>
+    directOffers.has(c.contract_id) && c.status === "OFFERED" && Number(c.deadline_ns) > nowNs);
+  row.hidden = !offer;
+  btn.disabled = !offer || acceptingFreight;
+  btn.dataset.contractId = offer?.contract_id || "";
+  if (offer) {
+    const mass = offer.card?.cargo?.quantity_kg ?? offer.mass_kg;
+    const cargo = offer.card?.cargo?.commodity_name || prettyToken(offer.commodity_id);
+    const reward = Number(offer.reward_cr).toLocaleString("en", { maximumFractionDigits: 2 });
+    $("puMissionReturnText").textContent =
+      `Return load to ${stationLabel(offer.dest_station_id)} · ${mass} kg ${cargo} · ${reward} Cr gross`;
+  }
+}
+
 function renderActiveMissionCard() {
   const cardEl = $("puActiveMissionCard");
   if (!cardEl) return;
@@ -1388,6 +1417,7 @@ function renderActiveMissionCard() {
   const activeCtr = latestContracts
     .filter((c) => isContractMine(c, myShip))
     .sort((a, b) => Number(a.deadline_ns || 0) - Number(b.deadline_ns || 0))[0] || null;
+  renderReturnFreight(myShip, dockSt, Boolean(activeCtr));
 
   const activeCrises = Array.isArray(latestCrises?.active_crises) ? latestCrises.active_crises : [];
   const topCrisis = activeCrises[0] || null;
@@ -1697,7 +1727,7 @@ function renderTradeSummary() {
     }
   }
 
-  if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = !selCtr || selCtr.status !== "OFFERED";
+  if ($("puCtrAcceptBtn")) $("puCtrAcceptBtn").disabled = acceptingFreight || !selCtr || selCtr.status !== "OFFERED";
   if ($("puCtrLoadBtn")) $("puCtrLoadBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.source_station_id || loadedKg >= targetKg - 1e-6;
   if ($("puCtrDeliverBtn")) $("puCtrDeliverBtn").disabled = !dockSt || !isMine || dockSt !== selCtr?.dest_station_id || Number(selCtr?.loaded_kg || 0) <= 0;
   if ($("puCtrCancelBtn")) $("puCtrCancelBtn").disabled = !isMine;
@@ -7459,10 +7489,11 @@ if ($("puCtrPlotRouteBtn")) {
     plotCourseToStation(targetSid, targetBid, `Navigation set to ${stationLabel(targetSid)} (${prettyToken(targetBid || "berth_alpha")}) from job ${cid}.`);
   });
 }
-if ($("puCtrAcceptBtn")) {
-  $("puCtrAcceptBtn").addEventListener("click", async () => {
-    const cid = $("puContractSelect")?.value;
-    if (!activeShipId || !cid) return;
+async function acceptFreightContract(cid) {
+  if (!activeShipId || !cid || acceptingFreight) return;
+  acceptingFreight = true;
+  renderTradeSummary();
+  try {
     const res = await api(`/api/v2/contracts/${encodeURIComponent(cid)}/accept`, {
       method: "POST",
       body: { ship_id: activeShipId, command_id: `web-ctr-acc-${cid}-${Date.now()}` },
@@ -7472,8 +7503,18 @@ if ($("puCtrAcceptBtn")) {
       res.status !== 200
     );
     await refreshAll({ forceState: true });
-  });
+  } finally {
+    acceptingFreight = false;
+    renderTradeSummary();
+  }
 }
+
+$("puMissionReturnBtn")?.addEventListener("click", (event) => {
+  return acceptFreightContract(event.currentTarget.dataset.contractId);
+});
+$("puCtrAcceptBtn")?.addEventListener("click", () => {
+  return acceptFreightContract($("puContractSelect")?.value);
+});
 if ($("puCtrCancelBtn")) {
   $("puCtrCancelBtn").addEventListener("click", async () => {
     const cid = $("puContractSelect")?.value;
