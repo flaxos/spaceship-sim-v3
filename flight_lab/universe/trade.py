@@ -757,6 +757,7 @@ class PhysicalTradeEngine:
         self.account_unlocks_fn: Callable[[str], list[str]] | None = None
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
+        self.maintenance_reserved_minor: dict[tuple[str, str, str], int] = {}
         self.refinery_jobs: dict[str, RefineryJob] = {}
         self.hangar_revision: int = 1
         self._event_seq: int = 0
@@ -6994,6 +6995,83 @@ class PhysicalTradeEngine:
             out.setdefault(eid, {})[cid] = round(slot.quantity_minor / float(MINOR_PER_UNIT), 6)
         return out
 
+    def reserve_maintenance_parts(
+        self,
+        *,
+        order_id: str,
+        station_id: str,
+        parts_minor: dict[str, int],
+    ) -> tuple[bool, str | None]:
+        """Atomically hold finite station spares for a maintenance work order (zero double-allocation)."""
+        oid = str(order_id)
+        sid = str(station_id)
+        for cid, qty_m in parts_minor.items():
+            q = int(qty_m)
+            if q <= 0:
+                continue
+            if cid not in self.commodity_specs:
+                return False, f"unknown_commodity:{cid}"
+            if self.available_stock_minor(sid, cid) < q:
+                return False, f"station_insufficient_spares:{cid}"
+        for cid, qty_m in parts_minor.items():
+            q = int(qty_m)
+            if q <= 0:
+                continue
+            slot = self.inventory[(sid, cid)]
+            slot.quantity_minor -= q
+            self.maintenance_reserved_minor[(oid, sid, cid)] = self.maintenance_reserved_minor.get((oid, sid, cid), 0) + q
+        self._dirty_sql = True
+        return True, None
+
+    def consume_maintenance_parts(
+        self,
+        *,
+        order_id: str,
+        ship_id: str,
+        epoch_ns: int,
+        reason: str = "maintenance_overhaul",
+    ) -> dict[str, int]:
+        """Consume previously reserved maintenance spares into the ship overhaul conservation ledger."""
+        oid = str(order_id)
+        consumed: dict[str, int] = {}
+        for key in [k for k in self.maintenance_reserved_minor if k[0] == oid]:
+            qty_m = int(self.maintenance_reserved_minor.pop(key, 0))
+            if qty_m <= 0:
+                continue
+            _, sid, cid = key
+            self.service_consumed_minor[cid] = self.service_consumed_minor.get(cid, 0) + qty_m
+            consumed[cid] = consumed.get(cid, 0) + qty_m
+            self._record_commodity_move(
+                movement_id=f"maint_{uuid.uuid4().hex[:10]}",
+                commodity_id=cid,
+                source_entity_id=sid,
+                dest_entity_id=str(ship_id),
+                quantity_minor=qty_m,
+                reason=reason,
+                epoch_ns=int(epoch_ns),
+            )
+        if consumed:
+            self._dirty_sql = True
+        return consumed
+
+    def release_maintenance_parts(self, *, order_id: str) -> dict[str, int]:
+        """Return unused reserved maintenance spares back into public station stock."""
+        oid = str(order_id)
+        released: dict[str, int] = {}
+        for key in [k for k in self.maintenance_reserved_minor if k[0] == oid]:
+            qty_m = int(self.maintenance_reserved_minor.pop(key, 0))
+            if qty_m <= 0:
+                continue
+            _, sid, cid = key
+            slot = self.inventory.get((sid, cid))
+            if slot is not None:
+                slot.quantity_minor += qty_m
+                slot.capacity_minor = max(slot.capacity_minor, slot.quantity_minor)
+            released[cid] = released.get(cid, 0) + qty_m
+        if released:
+            self._dirty_sql = True
+        return released
+
     def apply_recipe_exchange(
         self,
         *,
@@ -7190,11 +7268,15 @@ class PhysicalTradeEngine:
                 for c, qty in job.inputs_minor.items()
                 if c == cid
             )
-            diff = (inv_now + ship_now + hangar_now + refining_now) - expected_m
+            maint_res_now = sum(
+                int(qty) for (_oid, _sid, c), qty in self.maintenance_reserved_minor.items() if c == cid
+            )
+            diff = (inv_now + ship_now + hangar_now + refining_now + maint_res_now) - expected_m
             if diff != 0:
                 comm_deltas[cid] = diff
         neg_hangar = [k for k, v in self.hangar_storage.items() if int(v) < 0]
-        comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (self.phantom_replenishments == 0)
+        neg_maint_res = [k for k, v in self.maintenance_reserved_minor.items() if int(v) < 0]
+        comm_ok = (len(comm_deltas) == 0) and (len(neg_hangar) == 0) and (len(neg_maint_res) == 0) and (self.phantom_replenishments == 0)
         reserve_deltas: dict[str, int] = {}
         neg_reserves: list[str] = []
         for rkey, base_m in self.baseline_station_reserves_minor.items():
@@ -7775,6 +7857,11 @@ class PhysicalTradeEngine:
                 for (s_id, o_id, cid), qty in sorted(self.hangar_storage.items())
                 if int(qty) > 0
             ],
+            "maintenance_reserved_minor": [
+                {"order_id": oid, "station_id": s_id, "commodity_id": cid, "quantity_minor": int(qty)}
+                for (oid, s_id, cid), qty in sorted(self.maintenance_reserved_minor.items())
+                if int(qty) > 0
+            ],
             "refinery_jobs": [
                 j.to_dict() for _, j in sorted(self.refinery_jobs.items())
             ],
@@ -7961,6 +8048,10 @@ class PhysicalTradeEngine:
         for hitem in saved.get("hangar_storage", ()):
             if isinstance(hitem, dict) and int(hitem.get("quantity_minor", 0)) > 0:
                 self.hangar_storage[(str(hitem["station_id"]), str(hitem["owner_account_id"]), str(hitem["commodity_id"]))] = int(hitem["quantity_minor"])
+        self.maintenance_reserved_minor = {}
+        for mitem in saved.get("maintenance_reserved_minor", ()):
+            if isinstance(mitem, dict) and int(mitem.get("quantity_minor", 0)) > 0:
+                self.maintenance_reserved_minor[(str(mitem["order_id"]), str(mitem["station_id"]), str(mitem["commodity_id"]))] = int(mitem["quantity_minor"])
         self.refinery_jobs = {
             str(rj["job_id"]): RefineryJob.from_dict(rj)
             for rj in saved.get("refinery_jobs", ())

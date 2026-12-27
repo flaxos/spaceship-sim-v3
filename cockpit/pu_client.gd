@@ -1097,6 +1097,7 @@ func _emit_combined_snapshot() -> void:
 		"comms_summary": latest_raw_state.get("comms_summary", {}),
 		"comms": latest_comms,
 		"cargo_summary": cargo_sum,
+		"crew_maintenance_summary": latest_raw_state.get("crew_maintenance_summary", {}),
 		"cargo": latest_cargo,
 		"cargo_mass_kg": float(cargo_sum.get("cargo_mass_kg", latest_cargo.get("cargo_mass_kg", 0.0))),
 		"cargo_cap_kg": float(cargo_sum.get("cargo_cap_kg", latest_cargo.get("cargo_cap_kg", 2000.0))),
@@ -2633,6 +2634,20 @@ func request_service(service: String, amount_kg: float = 150.0) -> void:
 		false,
 		HTTPClient.METHOD_POST,
 		body
+	)
+
+
+func crew_ops_action(payload: Dictionary) -> void:
+	var body_d := payload.duplicate(true)
+	if not body_d.has("command_id"):
+		body_d["command_id"] = "godot-crew-%s-%d" % [str(body_d.get("action", "act")), Time.get_ticks_usec()]
+	_enqueue_action(
+		"crew_ops_" + str(body_d.get("action", "act")),
+		"%s/api/v2/ships/%s/crew-ops/action" % [server_url, ship_id],
+		false,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(body_d),
+		"Updating crew and maintenance..."
 	)
 
 

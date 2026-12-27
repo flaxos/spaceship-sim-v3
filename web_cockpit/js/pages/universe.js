@@ -570,6 +570,8 @@ let catalogueStations = {};
 let stationServicesById = {};
 let latestCargo = null;
 let latestDrydock = null;
+let latestCrewOps = null;
+let latestCrewPool = null;
 let latestContracts = [];
 let acceptingFreight = false;
 let latestBounties = [];
@@ -5750,16 +5752,18 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
     }
     renderStationServicesSummary();
     if (!latestCargo || !latestDrydock || !latestContracts.length || !latestStandingSeries.length || !latestLogistics || (pollTickCount % 2) === 0 || forceState) {
-      const [crgRes, ddRes, ctrRes] = await Promise.all([
+      const [crgRes, ddRes, ctrRes, crewRes] = await Promise.all([
         api(`/api/v2/ships/${activeShipId}/cargo`, { signal }),
         api(`/api/v2/ships/${activeShipId}/drydock`, { signal }),
         api(`/api/v2/contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
+        api(`/api/v2/ships/${activeShipId}/crew-ops`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
-      const [stdRes, logRes, btyRes] = await Promise.all([
+      const [stdRes, logRes, btyRes, poolRes] = await Promise.all([
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
         api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
+        dockSt ? api(`/api/v2/stations/${encodeURIComponent(dockSt)}/crew-pool`, { signal }) : Promise.resolve({ status: 0, data: null }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
@@ -5768,7 +5772,10 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       if (logRes.status === 200 && logRes.data?.ok) latestLogistics = logRes.data;
       if (btyRes.status === 200 && Array.isArray(btyRes.data?.bounties)) latestBounties = btyRes.data.bounties;
       if (ddRes.status === 200 && ddRes.data?.ok) latestDrydock = ddRes.data;
+      if (crewRes.status === 200 && crewRes.data?.ok) latestCrewOps = crewRes.data;
+      latestCrewPool = (poolRes.status === 200 && poolRes.data?.ok) ? poolRes.data : null;
       renderDrydock();
+      renderCrewMaint();
       renderBridgeControls();
     }
     renderTradeSummary();
@@ -7183,6 +7190,139 @@ if ($("puRangeRefitBtn")) {
       setStatusMsg(`Drive refit denied: ${prettyToken(res.data?.reason || res.status)}`, true);
     }
     await refreshAll({ forceState: true });
+  });
+}
+
+async function sendCrewMaintAction(payload, label) {
+  if (!activeShipId) return;
+  const res = await api(`/api/v2/ships/${activeShipId}/crew-ops/action`, {
+    method: "POST",
+    body: { ...payload, command_id: `web-crew-${payload.action || "act"}-${Date.now()}` },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    setStatusMsg(`${label || "CREW & MAINTENANCE UPDATED"}`);
+  } else {
+    setStatusMsg(`${label || "CREW ACTION"} DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
+function renderCrewMaint() {
+  const sumEl = $("puCrewMaintSummary");
+  if (!sumEl) return;
+  const dockSt = latestState?.orbital_state?.docked_station_id || "";
+  const co = latestCrewOps;
+  if (!co || !co.ok) {
+    sumEl.textContent = "Awaiting crew roster and ship maintenance telemetry...";
+    return;
+  }
+  const prov = co.provisions || {};
+  const wear = co.wear || {};
+  const pay = co.payroll || {};
+  const findings = Array.isArray(co.inspection?.findings) ? co.inspection.findings.join(" · ") : "Inspection current.";
+  sumEl.textContent =
+    `SOULS ${Number(co.souls_aboard || 1)} · PAYROLL ${Number(pay.daily_wage_cr || 0).toFixed(0)} Cr/day · ` +
+    `WATER ${Number(prov.water_kg || 0).toFixed(0)}/${Number(prov.water_cap_kg || 150).toFixed(0)} kg (${Number(prov.days_water_remaining || 0).toFixed(1)}d) · ` +
+    `RATIONS ${Number(prov.food_kg || 0).toFixed(0)}/${Number(prov.food_cap_kg || 120).toFixed(0)} kg · MED ${Number(prov.medical_kg || 0).toFixed(0)} kg  |  ` +
+    `WEAR: Drive ${(Number(wear.drive || 0) * 100).toFixed(0)}% · Reactor ${(Number(wear.reactor || 0) * 100).toFixed(0)}% · ` +
+    `RCS ${(Number(wear.rcs || 0) * 100).toFixed(0)}% · Life Support ${(Number(wear.life_support || 0) * 100).toFixed(0)}% · ` +
+    `Hours ${Number(wear.operating_hours || 0).toFixed(1)}h  |  ${findings}`;
+
+  const pracSel = $("puPracticeSelect");
+  if (pracSel && co.engineering_practice && pracSel.value !== co.engineering_practice) {
+    pracSel.value = co.engineering_practice;
+  }
+  if ($("puResupplyProvBtn")) $("puResupplyProvBtn").disabled = !dockSt;
+  if ($("puStartOverhaulBtn")) $("puStartOverhaulBtn").disabled = !dockSt;
+
+  const ordersEl = $("puCrewMaintOrders");
+  if (ordersEl) {
+    const activeOrders = (co.work_orders || []).filter((w) => w.status === "IN_PROGRESS" || w.status === "PAUSED");
+    if (!activeOrders.length) {
+      ordersEl.replaceChildren(mkEl("div", { textContent: "ACTIVE WORK ORDERS: None scheduled." }));
+    } else {
+      ordersEl.replaceChildren(...activeOrders.map((wo) => {
+        const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        row.appendChild(mkEl("span", {
+          textContent: `[${wo.status}] ${wo.subsystem_label} @ ${stationLabel(wo.station_id)} · ${Number(wo.progress_pct || 0).toFixed(0)}% (owner ${wo.created_by_account_id})`,
+        }));
+        if (wo.status === "PAUSED" && dockSt === wo.station_id) {
+          const resBtn = mkEl("button", { className: "btn green", type: "button", textContent: "RESUME" });
+          resBtn.addEventListener("click", () => sendCrewMaintAction({ action: "resume_maintenance", order_id: wo.order_id }, "OVERHAUL RESUMED"));
+          row.appendChild(resBtn);
+        }
+        const canBtn = mkEl("button", { className: "btn amber", type: "button", textContent: "CANCEL" });
+        canBtn.addEventListener("click", () => sendCrewMaintAction({ action: "cancel_maintenance", order_id: wo.order_id }, "OVERHAUL CANCELLED"));
+        row.appendChild(canBtn);
+        return row;
+      }));
+    }
+  }
+
+  const rosterEl = $("puCrewRosterList");
+  if (rosterEl) {
+    const members = co.crew || [];
+    if (!members.length) {
+      rosterEl.replaceChildren(mkEl("div", { textContent: "CREW ROSTER: Running solo (hire relief crew at any berth)." }));
+    } else {
+      rosterEl.replaceChildren(...members.map((cm) => {
+        const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        const tasks = Array.isArray(cm.delegated_tasks) && cm.delegated_tasks.length ? ` · Tasks: ${cm.delegated_tasks.map((t) => prettyToken(t)).join(", ")}` : "";
+        row.appendChild(mkEl("span", {
+          textContent: `${cm.name} (${prettyToken(cm.role)}, Skill ${(Number(cm.skill || 0) * 100).toFixed(0)}%) · Watch ${cm.watch_slot} (${prettyToken(cm.status)}) · Fatigue ${(Number(cm.fatigue || 0) * 100).toFixed(0)}% · Health ${(Number(cm.health || 1) * 100).toFixed(0)}%${tasks}`,
+        }));
+        const nextSlot = cm.watch_slot === "REST" ? "ALPHA" : "REST";
+        const wBtn = mkEl("button", { className: "btn teal", type: "button", textContent: cm.watch_slot === "REST" ? "SET WATCH" : "SEND TO REST" });
+        wBtn.addEventListener("click", () => sendCrewMaintAction({ action: "set_watch", crew_id: cm.crew_id, watch_slot: nextSlot }, `${cm.name} -> ${nextSlot}`));
+        row.appendChild(wBtn);
+        if (Number(cm.health || 1) < 0.95 || Number(cm.fatigue || 0) > 0.65) {
+          const mBtn = mkEl("button", { className: "btn green", type: "button", textContent: "TREAT" });
+          mBtn.addEventListener("click", () => sendCrewMaintAction({ action: "treat_crew", crew_id: cm.crew_id }, `TREATED ${cm.name}`));
+          row.appendChild(mBtn);
+        }
+        return row;
+      }));
+    }
+  }
+
+  const poolSel = $("puCrewPoolSelect");
+  const hireBtn = $("puHireCrewBtn");
+  if (poolSel && hireBtn) {
+    const cands = (latestCrewPool?.candidates || []).filter((c) => c.available);
+    const prevVal = poolSel.value;
+    poolSel.replaceChildren(...(dockSt && cands.length
+      ? cands.map((c) => mkEl("option", {
+          value: c.candidate_id,
+          textContent: `${c.name} · ${prettyToken(c.role)} (Skill ${(Number(c.skill || 0) * 100).toFixed(0)}% · ${Number(c.daily_wage_cr || 0).toFixed(0)} Cr/day)`,
+        }))
+      : [mkEl("option", { value: "", textContent: dockSt ? "No available relief crew at this berth" : "Dock to view available relief crew" })]
+    ));
+    if (prevVal && cands.some((c) => c.candidate_id === prevVal)) poolSel.value = prevVal;
+    hireBtn.disabled = !dockSt || !cands.length;
+  }
+}
+
+if ($("puPracticeSelect")) {
+  $("puPracticeSelect").addEventListener("change", () => {
+    sendCrewMaintAction({ action: "set_practice", practice: $("puPracticeSelect").value }, `PRACTICE ${$("puPracticeSelect").value}`);
+  });
+}
+if ($("puInspectShipBtn")) {
+  $("puInspectShipBtn").addEventListener("click", () => sendCrewMaintAction({ action: "inspect" }, "SYSTEMS INSPECTED"));
+}
+if ($("puResupplyProvBtn")) {
+  $("puResupplyProvBtn").addEventListener("click", () => sendCrewMaintAction({ action: "resupply_provisions" }, "PROVISIONS RESUPPLIED"));
+}
+if ($("puStartOverhaulBtn")) {
+  $("puStartOverhaulBtn").addEventListener("click", () => {
+    const sub = String($("puOverhaulSubSelect")?.value || "drive");
+    sendCrewMaintAction({ action: "start_maintenance", subsystem: sub }, `OVERHAUL STARTED (${prettyToken(sub)})`);
+  });
+}
+if ($("puHireCrewBtn")) {
+  $("puHireCrewBtn").addEventListener("click", () => {
+    const cid = String($("puCrewPoolSelect")?.value || "").trim();
+    if (cid) sendCrewMaintAction({ action: "hire_crew", candidate_id: cid }, "RELIEF CREW HIRED");
   });
 }
 

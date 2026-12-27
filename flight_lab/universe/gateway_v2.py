@@ -393,6 +393,11 @@ class PersistentApiGateway:
                         if c.get("status") in ("ACCEPTED", "IN_PROGRESS", "RESERVED")
                     ][:4],
                 }
+        fn_crew_sum = getattr(self.runtime, "_crew_ops_summary_fn", None)
+        if fn_crew_sum is not None:
+            cs_m = fn_crew_sum(ship_id)
+            if cs_m:
+                sn["crew_maintenance_summary"] = cs_m
         sn["pilot_summary"] = self._build_pilot_summary(ship_id, sn)
         return sn
 
@@ -810,6 +815,7 @@ class PersistentApiGateway:
             "pu_remote_alerts_and_trim": True,
             "pu_unified_v1_stations": True,
             "pu_living_industry": True,
+            "pu_crew_maintenance": True,
             "allowed_rates": [int(rn) for rn, rd in self.runtime.clock.allowed_rates if int(rd) == 1],
         }
 
@@ -2332,6 +2338,31 @@ class PersistentApiGateway:
                     return
                 await self._send_json(writer, 200, fn_st(ship_id, account_id=principal.account_id))
                 return
+            if method == "GET" and sub == ["crew-ops"]:
+                fn_co = getattr(self.runtime, "_crew_ops_get_fn", None)
+                if fn_co is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "crew_ops_unavailable"})
+                    return
+                res_co = fn_co(ship_id)
+                await self._send_json(writer, 200 if res_co.get("ok") else int(res_co.get("http_status", 400)), res_co)
+                return
+            if method == "POST" and sub == ["crew-ops", "action"]:
+                if not self.auth.can_command_ship(principal.account_id, ship_id):
+                    await self._send_json(writer, 403, {"ok": False, "error": "forbidden_role", "reason": "observer_read_only"})
+                    return
+                if self.runtime.lifecycle not in ("READY", "RUNNING", "PAUSED"):
+                    await self._send_json(writer, 503, {"ok": False, "error": "universe_unavailable", "lifecycle": self.runtime.lifecycle})
+                    return
+                fn_ca = getattr(self.runtime, "_crew_ops_action_fn", None)
+                if fn_ca is None:
+                    await self._send_json(writer, 404, {"ok": False, "error": "crew_ops_unavailable"})
+                    return
+                body_ca = dict(data)
+                if not body_ca.get("command_id") and headers.get("idempotency-key"):
+                    body_ca["command_id"] = str(headers.get("idempotency-key"))
+                res_ca = fn_ca(ship_id, principal_id=principal.account_id, payload=body_ca)
+                await self._send_json(writer, 200 if res_ca.get("ok") else int(res_ca.get("http_status", 400)), res_ca)
+                return
 
         # Plan approval / trajectory / actions endpoints (PU-06 integration hooks)
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "v2" and parts[2] == "plans" and self.autonomy_handler is not None:
@@ -2376,6 +2407,18 @@ class PersistentApiGateway:
                 return
             st_res = self.service_handler.station_services(parts[3])
             await self._send_json(writer, 200 if st_res.get("ok") else 404, st_res)
+            return
+
+        if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "crew-pool":
+            if method != "GET":
+                await self._send_json(writer, 405, {"error": "method_not_allowed"})
+                return
+            fn_cp = getattr(self.runtime, "_station_crew_pool_fn", None)
+            if fn_cp is None:
+                await self._send_json(writer, 404, {"ok": False, "error": "crew_pool_unavailable"})
+                return
+            cp_res = fn_cp(parts[3])
+            await self._send_json(writer, 200 if cp_res.get("ok") else int(cp_res.get("http_status", 404)), cp_res)
             return
 
         if len(parts) == 5 and parts[:3] == ["api", "v2", "stations"] and parts[4] == "market" and self.service_handler is not None:

@@ -46,6 +46,7 @@ from .events_director import EVENTS_CONFIG_KEY, AmbientEventDirector
 from .mining import BeltMiningEngine
 from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
+from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
 from .propulsion import (
@@ -394,6 +395,10 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_career_opener_mutated,
         )
+        self.crew_ops = CrewAndMaintenanceDirector(
+            world=self,
+            on_mutated=self._on_crew_ops_mutated,
+        )
         self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -469,6 +474,10 @@ class CeresPersistentWorld:
         self.runtime._story_arcs_claim_fn = self.claim_story_arc_chapter
         self.runtime._career_opener_get_fn = self.get_career_opener
         self.runtime._career_opener_action_fn = self.career_opener_action
+        self.runtime._crew_ops_get_fn = self.get_ship_crew_ops
+        self.runtime._crew_ops_action_fn = self.ship_crew_ops_action
+        self.runtime._crew_ops_summary_fn = self.crew_ops.ship_summary_compact
+        self.runtime._station_crew_pool_fn = self.get_station_crew_pool
         self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
         self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
         self.runtime._stealth_get_fn = self.get_ship_stealth
@@ -498,7 +507,7 @@ class CeresPersistentWorld:
             self.trade.scheduler = self.scheduler
             self.scheduler.berth_reserved_by_fn = self.trade.berth_blocker_for_dock
             self.scheduler.on_ship_docked = self._on_ship_docked
-            self.scheduler.on_ship_undocked = self.trade.on_undocked
+            self.scheduler.on_ship_undocked = self._on_ship_undocked
             self.scheduler.on_ship_destroyed = self._on_ship_destroyed
         self.comms.catalogue = self.catalogue
         self.comms.scheduler = self.scheduler
@@ -561,6 +570,8 @@ class CeresPersistentWorld:
             rt.config[STORY_ARCS_CONFIG_KEY] = self.story_arcs.export_state()
         if hasattr(self, "career_opener"):
             rt.config[CAREER_OPENER_CONFIG_KEY] = self.career_opener.export_state()
+        if hasattr(self, "crew_ops"):
+            rt.config[CREW_OPS_CONFIG_KEY] = self.crew_ops.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1525,6 +1536,34 @@ class CeresPersistentWorld:
     def _on_career_opener_mutated(self) -> None:
         self.runtime.revision += 1
         self._persist_or_defer()
+
+    def _on_crew_ops_mutated(self, ship_id: str | None = None) -> None:
+        if ship_id:
+            rec = self.runtime.registry.get(ship_id)
+            if rec is not None:
+                rec.revision += 1
+            self.sync_ship_actors_from_nodes([ship_id])
+        self.runtime.revision += 1
+        self._persist_or_defer()
+
+    def _on_ship_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
+        self.trade.on_undocked(ship_id, station_id, berth_id, epoch_ns)
+        if hasattr(self, "crew_ops"):
+            self.crew_ops.on_ship_undocked(ship_id, epoch_ns)
+
+    def get_ship_crew_ops(self, ship_id: str) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.crew_ops.get_ship_state(str(ship_id))
+
+    def get_station_crew_pool(self, station_id: str) -> dict[str, Any]:
+        return self.crew_ops.station_crew_pool(str(station_id))
+
+    def ship_crew_ops_action(self, ship_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        res = self.crew_ops.handle_action(ship_id=str(ship_id), principal_id=str(principal_id), payload=dict(payload or {}))
+        if res.get("ok"):
+            self.sync_ship_actors_from_nodes([str(ship_id)])
+        return res
 
     def get_career_opener(self, ship_id: str, *, account_id: str) -> dict[str, Any]:
         """Read-only First-15-Minutes Career Opener state (Track G · F-01)."""
@@ -2733,6 +2772,11 @@ class CeresPersistentWorld:
             saved_co = new_rt.config.get(CAREER_OPENER_CONFIG_KEY)
             if isinstance(saved_co, dict):
                 self.career_opener.restore_state(saved_co)
+        if hasattr(self, "crew_ops"):
+            self.crew_ops.world = self
+            saved_crew = new_rt.config.get(CREW_OPS_CONFIG_KEY)
+            if isinstance(saved_crew, dict):
+                self.crew_ops.restore_state(saved_crew)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -3286,6 +3330,14 @@ class CeresPersistentWorld:
                         priority=12,
                         entity_id=cev.get("station_id") or cev.get("body_id"),
                         payload=cev,
+                    ))
+            if hasattr(self, "crew_ops") and (not use_lazy or ((commit_tick % 60) == 0)):
+                for cro_ev in self.crew_ops.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(cro_ev.get("kind", "pu_crew_ops_event")),
+                        priority=18,
+                        entity_id=cro_ev.get("ship_id"),
+                        payload=cro_ev,
                     ))
             clk.advance_to_tick(commit_tick)
             now_ns = int(clk.sim_time_ns)
@@ -4399,6 +4451,10 @@ class CeresPersistentWorld:
             self,
             on_mutated=self._on_career_opener_mutated,
         )
+        self.crew_ops = CrewAndMaintenanceDirector(
+            world=self,
+            on_mutated=self._on_crew_ops_mutated,
+        )
         if hasattr(self, "atmosphere"):
             self.atmosphere.reset()
         else:
@@ -4741,6 +4797,9 @@ def open_ceres_universe(
         saved_co = rt.config.get(CAREER_OPENER_CONFIG_KEY)
         if isinstance(saved_co, dict):
             world.career_opener.restore_state(saved_co)
+        saved_crew = rt.config.get(CREW_OPS_CONFIG_KEY)
+        if isinstance(saved_crew, dict):
+            world.crew_ops.restore_state(saved_crew)
         return world
     except Exception:
         store.close()

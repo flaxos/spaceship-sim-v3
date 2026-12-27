@@ -1305,6 +1305,42 @@
                 </form>
               </div>
             </details>
+            <details id="puCrewMaintDetails" class="expanse-details" data-pu-tier="advanced" style="margin-bottom:10px;">
+              <summary>Crew, Watches &amp; Ship Maintenance</summary>
+              <div class="details-body">
+                <div id="puCrewMaintSummary" class="mono" role="status" aria-live="polite" style="font-size:11px;color:#b8d7ee;margin-bottom:8px;">Loading crew watches, provisions, and engineering wear...</div>
+                <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                  <label for="puPracticeSelect" style="font-size:11px;color:#8de4dd;font-weight:700;">ENGINEERING PRACTICE:</label>
+                  <select id="puPracticeSelect" class="pu-input mono" style="min-width:0;max-width:100%;">
+                    <option value="CONSERVATIVE">Conservative (Low Wear · 78% Thrust)</option>
+                    <option value="BALANCED" selected>Balanced (Nominal Wear)</option>
+                    <option value="OVERDRIVE">Overdrive (High Stress · 2.3x Wear)</option>
+                  </select>
+                  <button id="puInspectShipBtn" class="btn teal" type="button">INSPECT SYSTEMS</button>
+                  <button id="puResupplyProvBtn" class="btn green" type="button" disabled>RESUPPLY PROVISIONS</button>
+                </div>
+                <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                  <label for="puOverhaulSubSelect" style="font-size:11px;color:#ffb86c;font-weight:700;">DOCKYARD OVERHAUL:</label>
+                  <select id="puOverhaulSubSelect" class="pu-input mono" style="min-width:0;max-width:100%;">
+                    <option value="drive">Main Drive Assembly</option>
+                    <option value="reactor">Reactor &amp; Thermal Loop</option>
+                    <option value="rcs">RCS Thruster Manifolds</option>
+                    <option value="life_support">Life-Support Scrubbers</option>
+                    <option value="hull_overhaul">Hull &amp; Structural Overhaul</option>
+                  </select>
+                  <button id="puStartOverhaulBtn" class="btn amber" type="button" disabled>START OVERHAUL</button>
+                </div>
+                <div id="puCrewMaintOrders" class="mono" style="font-size:11px;color:#ffd089;margin-bottom:8px;"></div>
+                <div id="puCrewRosterList" class="mono" style="font-size:11px;color:#d6e4f2;margin-bottom:8px;"></div>
+                <div class="pu-input-row" style="flex-wrap:wrap;gap:6px;">
+                  <label for="puCrewPoolSelect" style="font-size:11px;color:#62f5a8;font-weight:700;">RELIEF CREW (DOCKED):</label>
+                  <select id="puCrewPoolSelect" class="pu-input mono" style="min-width:0;flex:1 1 160px;max-width:100%;">
+                    <option value="">Dock to view available relief crew</option>
+                  </select>
+                  <button id="puHireCrewBtn" class="btn green" type="button" disabled>HIRE RELIEF CREW</button>
+                </div>
+              </div>
+            </details>
             <div id="puTradeBox" style="border-top:1px solid rgba(141,228,221,0.18);padding-top:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
                 <span style="font-size:11px;color:#8de4dd;letter-spacing:0.06em;font-weight:700;">FREIGHT JOBS — CARGO PROVIDED ($0 COST)</span>
