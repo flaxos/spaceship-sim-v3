@@ -2081,6 +2081,17 @@ Current Android coverage and remaining Chrome differences:
 | Career / Events | Career opener and payoff cards, faction chapters, fleet switching and native charter controls, event and crisis summaries and authorised triggers | The full wallet transfer, receipt and crew-management tools remain in Chrome, as do the broader event management and interactive inbox views. |
 | Connect | Saved server, token and ship, explicit connect/disconnect and native stream rejoin | Invite redemption and the browser account manager remain in Chrome. |
 
+### Android install update and package verification
+
+Physical UAT showed the earlier half-width Orbital drawer with **REFUEL FULL**. The APK sent for that session (SHA-256 `ab82ac877beedf5ba84498a1ffc9e9b61ae5b4116eb42717cf9a921b36668f83`) contains the #134 civilian HUD. Its package, version code `2`, version name `1.0.1` and signer match the earlier APK that reproduced the screenshot's controls. The installed APK on the phone was unavailable for inspection.
+
+| Verification layer | Observed result |
+| --- | --- |
+| Android package | **PASS.** `spaceship-sim-v3-1.0.2-android-arm64-vc3.apk`, 55,738,902 bytes. SHA-256 `b8749eabf79a110f6c077069e54b5c261cc7d53dbd72271c8154c1728ac7edb3`. ARM64, package `com.flaxos.spaceshipsimv3`, version code `3`, version name `1.0.2`. Signature v1/v2/v3 and ZIP alignment verified. Signer SHA-256 matches both prior APKs (`49fe466d505c673c4d3115fd8390940a5768a447344d063f62a5af3344a7de8c`). |
+| Packaged Helm · Godot 4.4.1 host/headless | **PASS.** Loaded the signed APK's resources, opened the packaged Helm entry scene in mobile mode, verified the visible version and all ten navigation buttons, and opened a 728 × 198 map in the 748 px wide Orbital page. The gate rejected the older drawer build and the unmarked #134 build. |
+| Packaged HUD against disposable local Ceres | **PASS.** The #134 mobile freight fixture, running the new APK resources headlessly, loaded 450 kg of water ice, selected live Ceres High Depot on Orbital and retained Voyage transfer candidates. The source-driven Chrome integration, 113 landscape checks and three G-03 Python checks also passed. |
+| Android launcher and physical update | **PENDING.** ADB listed zero devices. Awaiting an in-place handset installation and confirmation of the cockpit version, retained connection settings, and live Orbital map. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.

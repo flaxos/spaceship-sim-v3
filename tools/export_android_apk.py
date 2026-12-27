@@ -6,12 +6,15 @@ Performs:
   3. Binary `AndroidManifest.xml` (AXML) patch adding `android:usesCleartextTraffic="true"`
      (`0x010104ec`) so private ZeroTier `http://` & `ws://` connections work on Android 9-14.
   4. `zipalign -f -p 4`, `apksigner sign`, `apksigner verify`, and `aapt2 dump xmltree` verification.
-  5. SHA-256 update inside `build/release/SHA256SUMS.txt` (kept untracked in git).
+  5. Launch the packaged Godot resources headlessly and verify the visible Android UI.
+  6. Publish the verified APK and update SHA-256 sums (kept untracked in git).
 """
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +27,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_FREE_BYTES = 4 * 1024 * 1024 * 1024
+ANDROID_PACKAGE = "com.flaxos.spaceshipsimv3"
+# Certificate on the Android APKs already installed by sideload testers.
+ANDROID_SIGNER_SHA256 = "49fe466d505c673c4d3115fd8390940a5768a447344d063f62a5af3344a7de8c"
 ATTR_USES_CLEARTEXT_TRAFFIC = 0x010104EC
 RES_XML_RESOURCE_MAP_TYPE = 0x0180
 RES_STRING_POOL_TYPE = 0x0001
@@ -265,9 +271,48 @@ def _update_sha256sums(release_dir: Path, apk_path: Path) -> str:
     return digest
 
 
-def export_apk(*, verify: bool = True, output_dir: Path | None = None) -> Path:
-    ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    release_dir = output_dir if output_dir is not None else ROOT / "build" / "release"
+def _apk_identity(apk: Path, aapt2: Path, apksigner: Path, env: dict[str, str]) -> tuple[int, str]:
+    badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk)], text=True, env=env)
+    package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
+    if package is None or package[1] != ANDROID_PACKAGE:
+        raise RuntimeError(f"Unexpected Android package in {apk}")
+    if "native-code: 'arm64-v8a'" not in badging.splitlines():
+        raise RuntimeError(f"Expected only Android ARM64 native code in {apk}")
+
+    signing = subprocess.check_output([str(apksigner), "verify", "--print-certs", str(apk)], text=True, env=env)
+    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: (\w+)$", signing, re.M)
+    if certs != [ANDROID_SIGNER_SHA256]:
+        raise RuntimeError(f"APK signing certificate does not match the installed release: {certs}")
+    return int(package[2]), package[3]
+
+
+def verify_packaged_mobile_hud(apk: Path, godot: str, scratch: Path, version: str) -> None:
+    # Android mounts assets/ as res://. Make the same resource root loadable by the host Godot binary.
+    pack = scratch / "android-assets.zip"
+    with zipfile.ZipFile(apk) as source, zipfile.ZipFile(pack, "w") as dest:
+        for item in source.infolist():
+            if item.filename.startswith("assets/") and not item.is_dir():
+                dest.writestr(item.filename.removeprefix("assets/"), source.read(item))
+
+    env = dict(os.environ, XDG_DATA_HOME=str(scratch / "data"), SSV3_EXPECTED_ANDROID_VERSION=version)
+    # Run away from the source project so its files cannot satisfy missing packaged resources.
+    proc = subprocess.run(
+        [godot, "--headless", "--rendering-method", "gl_compatibility", "--main-pack", str(pack),
+         "--script", str(ROOT / "tools" / "test_android_apk_hud.gd"), "--quit-after", "120", "--", "--mobile-ui", "1"],
+        cwd=scratch, env=env, capture_output=True, text=True, timeout=45,
+    )
+    if proc.returncode or "APK_MOBILE_HUD_OK " not in proc.stdout or "SCRIPT ERROR" in proc.stderr:
+        raise RuntimeError(f"Packaged Android HUD verification failed:\n{proc.stdout}{proc.stderr}")
+    print(proc.stdout.strip())
+
+
+def export_apk(*, output_dir: Path | None = None, upgrade_from: Path | None = None) -> Path:
+    preset = configparser.ConfigParser(interpolation=None)
+    preset.read(ROOT / "cockpit" / "export_presets.cfg", encoding="utf-8")
+    options = preset["preset.0.options"]
+    version_code = options.getint("version/code")
+    version = json.loads(options["version/name"])
+    release_dir = (output_dir or ROOT / "build" / "release").resolve()
     release_dir.mkdir(parents=True, exist_ok=True)
     free_b = shutil.disk_usage(release_dir).free
     if free_b < MIN_FREE_BYTES:
@@ -279,12 +324,24 @@ def export_apk(*, verify: bool = True, output_dir: Path | None = None) -> Path:
     apksigner = bt_dir / "apksigner"
     aapt2 = bt_dir / "aapt2"
     godot = shutil.which("godot") or str(Path.home() / "bin" / "godot")
-    out_apk = release_dir / f"spaceship-sim-v3-{ver}-android-arm64.apk"
+    out_apk = release_dir / f"spaceship-sim-v3-{version}-android-arm64-vc{version_code}.apk"
 
-    with tempfile.TemporaryDirectory(prefix="ssv3_apk_") as td:
-        raw_apk = Path(td) / "raw.apk"
-        patched_apk = Path(td) / "patched.apk"
-        aligned_apk = Path(td) / "aligned.apk"
+    env = dict(os.environ)
+    java_home = Path.home() / "jdk-21.0.2"
+    if java_home.exists() and "JAVA_HOME" not in env:
+        env["JAVA_HOME"] = str(java_home)
+        env["PATH"] = f"{java_home / 'bin'}:{env.get('PATH', '')}"
+    if upgrade_from is not None:
+        previous_code, previous_version = _apk_identity(upgrade_from, aapt2, apksigner, env)
+        if version_code <= previous_code or version == previous_version:
+            raise RuntimeError(f"Bump both Android version fields after {previous_version} ({previous_code})")
+
+    with tempfile.TemporaryDirectory(prefix="ssv3_apk_", dir=release_dir) as td:
+        scratch = Path(td)
+        raw_apk = scratch / "raw.apk"
+        patched_apk = scratch / "patched.apk"
+        aligned_apk = scratch / "aligned.apk"
+        signed_apk = scratch / out_apk.name
         cmd = [godot, "--headless", "--path", str(ROOT / "cockpit"), "--export-debug", "Android", str(raw_apk)]
         proc = subprocess.run(cmd, timeout=120, check=False, capture_output=True, text=True)
         if proc.returncode != 0 or not raw_apk.exists():
@@ -300,12 +357,6 @@ def export_apk(*, verify: bool = True, output_dir: Path | None = None) -> Path:
                     data = patch_axml_uses_cleartext_traffic(data)
                 zout.writestr(item, data)
 
-        env = dict(os.environ)
-        java_home = Path.home() / "jdk-21.0.2"
-        if java_home.exists() and "JAVA_HOME" not in env:
-            env["JAVA_HOME"] = str(java_home)
-            env["PATH"] = f"{java_home / 'bin'}:{env.get('PATH', '')}"
-
         subprocess.run([str(zipalign), "-f", "-p", "4", str(patched_apk), str(aligned_apk)], check=True, env=env)
         subprocess.run([
             str(apksigner), "sign",
@@ -313,16 +364,22 @@ def export_apk(*, verify: bool = True, output_dir: Path | None = None) -> Path:
             "--ks-pass", f"pass:{cfg['keystore_pass']}",
             "--ks-key-alias", cfg["keystore_alias"],
             "--key-pass", f"pass:{cfg['keystore_pass']}",
-            "--out", str(out_apk),
+            "--v4-signing-enabled", "false",
+            "--out", str(signed_apk),
             str(aligned_apk),
         ], check=True, env=env)
 
-        if verify:
-            subprocess.run([str(apksigner), "verify", "--verbose", str(out_apk)], check=True, env=env)
-            dump = subprocess.run([str(aapt2), "dump", "xmltree", str(out_apk), "--file", "AndroidManifest.xml"], check=True, capture_output=True, text=True, env=env)
-            if "usesCleartextTraffic" not in dump.stdout or "android.permission.INTERNET" not in dump.stdout:
-                raise RuntimeError("Manifest verification failed: missing usesCleartextTraffic or INTERNET permission")
-            verify_apk_runtime_integrity(out_apk)
+        identity = _apk_identity(signed_apk, aapt2, apksigner, env)
+        if identity != (version_code, version):
+            raise RuntimeError(f"APK version {identity} does not match Android preset {(version_code, version)}")
+        dump = subprocess.check_output(
+            [str(aapt2), "dump", "xmltree", str(signed_apk), "--file", "AndroidManifest.xml"], text=True, env=env,
+        )
+        if "usesCleartextTraffic" not in dump or "android.permission.INTERNET" not in dump:
+            raise RuntimeError("Manifest verification failed: missing usesCleartextTraffic or INTERNET permission")
+        verify_apk_runtime_integrity(signed_apk)
+        verify_packaged_mobile_hud(signed_apk, godot, scratch, identity[1])
+        signed_apk.replace(out_apk)
 
     digest = _update_sha256sums(release_dir, out_apk)
     print(f"APK_READY path={out_apk} size={out_apk.stat().st_size} sha256={digest}")
@@ -377,10 +434,11 @@ def verify_apk_runtime_integrity(apk_path: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build & verify Spaceship Sim V3 Android ARM64 Companion APK")
-    ap.add_argument("--verify", action="store_true", help="Verify signature and patched manifest via apksigner & aapt2")
+    ap.add_argument("--verify", action="store_true", help="Compatibility flag (verification always runs)")
     ap.add_argument("--output-dir", type=Path, help="Write the APK and checksums to a separate release directory")
+    ap.add_argument("--upgrade-from", type=Path, help="Require a higher version code than this installed release APK")
     args = ap.parse_args()
-    export_apk(verify=args.verify, output_dir=args.output_dir)
+    export_apk(output_dir=args.output_dir, upgrade_from=args.upgrade_from)
     return 0
 
 
