@@ -5,6 +5,7 @@ class_name MobilePuHud
 ## gestures, scaled >= 44×44 px thumb clusters, and compact slide-out ORBITAL/TRADE/MINING/CRISES/CONNECT drawers.
 
 const DEFAULT_CFG_PATH := "user://pu_mobile.cfg"
+const ReadoutLabels = preload("res://readout_labels.gd")
 const ExpanseTheme = preload("res://theme/expanse_theme.gd")
 
 signal connect_requested(server_url: String, token: String, ship_id: String)
@@ -27,6 +28,8 @@ var _last_pose: Dictionary = {}
 var _root: Control
 var _top_bar: HBoxContainer
 var _conn_lbl: Label
+var _voyage_lbl: Label
+var _helm_btn: Button
 var _left_cluster: GridContainer
 var _right_cluster: GridContainer
 var _drawer_panel: PanelContainer
@@ -152,10 +155,7 @@ func open_drawer(kind: String) -> void:
 
 func update_snapshot(snap: Dictionary, connected: bool, status_text: String = "") -> void:
 	_last_snapshot = snap
-	if _conn_lbl != null:
-		var sid := str(snap.get("ship_id", _last_orbital.get("ship_id", _ship_edit.text if _ship_edit != null else "hesper_01")))
-		_conn_lbl.text = "%s · %s" % ["LIVE" if connected else "OFFLINE", sid.to_upper()]
-		_conn_lbl.add_theme_color_override("font_color", Color("62f5a8") if connected else Color("ffb275"))
+	_update_voyage_status(connected)
 	if _connect_status != null and not status_text.is_empty():
 		_connect_status.text = status_text
 	if not _open_drawer.is_empty():
@@ -164,13 +164,67 @@ func update_snapshot(snap: Dictionary, connected: bool, status_text: String = ""
 
 func update_orbital_state(orb_snap: Dictionary) -> void:
 	_last_orbital = orb_snap
-	if _conn_lbl != null and not orb_snap.is_empty():
-		var sid := str(orb_snap.get("ship_id", _last_snapshot.get("ship_id", _ship_edit.text if _ship_edit != null else "hesper_01")))
-		var connected := bool(orb_snap.get("connected", false))
-		_conn_lbl.text = "%s · %s" % ["LIVE" if connected else "OFFLINE", sid.to_upper()]
-		_conn_lbl.add_theme_color_override("font_color", Color("62f5a8") if connected else Color("ffb275"))
 	if not _open_drawer.is_empty():
 		_refresh_drawer()
+
+
+func _update_voyage_status(connected: bool) -> void:
+	var sid := str(_last_orbital.get("ship_id", _ship_edit.text))
+	var active := _pu_client != null and bool(_pu_client.active)
+	var link := "LIVE" if connected else ("RECONNECTING" if active else "OFFLINE")
+	var controls_ready: bool = connected and active and _pu_client.is_ws_subscribed()
+	var owners: Dictionary = _last_orbital.get("seat_owners", {})
+	var occupied := owners.get("helm") != null and not str(owners.get("helm", "")).is_empty()
+	var holds_helm: bool = controls_ready and _pu_client.is_helm_holder()
+	var armed: bool = holds_helm and _pu_client.is_armed()
+	_helm_btn.text = "ARMED" if armed else ("ARM" if holds_helm else "CLAIM HELM")
+	_helm_btn.disabled = not controls_ready or armed or (occupied and not holds_helm)
+	var next := "Waiting for ship telemetry" if active else "Open Connect to return to your ship"
+	if active and not str(_last_orbital.get("auth_error", "")).is_empty():
+		link = "SIGN IN"
+		next = "Open Connect to check your token"
+	if connected and not _last_orbital.is_empty():
+		var seconds := int(_last_orbital.get("sim_time_s", 0.0))
+		var rate := float(_last_orbital.get("rate_num", 1)) / maxf(1.0, float(_last_orbital.get("rate_den", 1)))
+		var clock := "Paused" if _last_orbital.get("paused", false) else String.num(rate, 2) + "×"
+		var helm := "Helm armed" if armed else ("Helm held" if holds_helm else ("Helm occupied" if occupied else "Helm open"))
+		next = "T+%02d:%02d:%02d · %s · %s
+%s" % [
+			int(seconds / 3600.0), int(seconds / 60.0) % 60, seconds % 60, clock, helm, _voyage_step(sid)]
+	var title := "%s · %s" % [link, sid.to_upper()]
+	if _conn_lbl.text != title:
+		_conn_lbl.text = title
+		_conn_lbl.add_theme_color_override("font_color", Color("62f5a8") if connected else Color("ffb275"))
+	if _voyage_lbl.text != next:
+		_voyage_lbl.text = next
+
+
+func _voyage_step(sid: String) -> String:
+	var dock := str(_last_orbital.get("docked_station_id", ""))
+	var plan: Dictionary = _last_orbital.get("active_plan", {})
+	var underway := str(plan.get("status", "")) in ["APPROVED", "EXECUTING", "HOLDING"]
+	for job: Dictionary in _last_orbital.get("contracts", []):
+		if job.get("assigned_ship_id") != sid or str(job.get("status", "")) not in ["ACCEPTED", "IN_PROGRESS"]:
+			continue
+		var destination := str(job.get("dest_station_id", ""))
+		var delivered := int(job.get("delivered_minor", 0))
+		var step := "Plot a route to %s" % ReadoutLabels.text(destination)
+		if delivered >= int(job.get("quantity_minor", 0)):
+			step = "Await payout"
+		elif int(job.get("loaded_minor", 0)) <= delivered:
+			step = "Load freight at %s" % ReadoutLabels.text(str(job.get("source_station_id", "")))
+		elif dock == destination:
+			step = "Unload freight"
+		elif underway:
+			step = "Transfer %s" % ReadoutLabels.text(str((plan.get("progress", {}) as Dictionary).get("phase", "underway")).to_lower())
+		return "%s · %s" % [str(job.get("title", "Freight")), step]
+	if underway:
+		return "Transfer to %s" % ReadoutLabels.text(str(plan.get("dest_station_id", "")))
+	var opener: Dictionary = _last_orbital.get("career_opener", {})
+	var step: Variant = opener.get("current_step")
+	if step is Dictionary:
+		return str(step.get("title", "Open Orbital to plan your route"))
+	return "Open Orbital to plan your route"
 
 
 func update_pose(pose: Dictionary) -> void:
@@ -233,6 +287,13 @@ func _build_ui() -> void:
 	_conn_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_top_bar.add_child(_conn_lbl)
 
+	_voyage_lbl = Label.new()
+	_voyage_lbl.name = "MobileVoyageStatus"
+	_voyage_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_voyage_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_voyage_lbl.add_theme_font_size_override("font_size", 13)
+	_root.add_child(_voyage_lbl)
+
 	for pair in [
 		["ORBITAL", "ORBITAL"],
 		["TRADE", "TRADE"],
@@ -273,6 +334,8 @@ func _build_ui() -> void:
 		b.name = "Thumb_%s" % str(spec[1])
 		var aid := str(spec[1])
 		b.pressed.connect(func() -> void: _dispatch_thumb(aid))
+		if aid == "arm":
+			_helm_btn = b
 		_left_cluster.add_child(b)
 		_thumb_buttons.push_back(b)
 
@@ -402,6 +465,7 @@ func _build_ui() -> void:
 	crow.add_theme_constant_override("separation", 6)
 	cv.add_child(crow)
 	var go_btn := _mk_touch_btn("CONNECT PU", Color("62f5a8"), Vector2(110, 44))
+	go_btn.name = "ConnectPuButton"
 	go_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	go_btn.pressed.connect(func() -> void:
 		var u := _url_edit.text.strip_edges().trim_suffix("/")
@@ -413,10 +477,9 @@ func _build_ui() -> void:
 	)
 	crow.add_child(go_btn)
 	var disc_btn := _mk_touch_btn("DISCONNECT", Color("ffb275"), Vector2(96, 44))
+	disc_btn.name = "DisconnectPuButton"
 	disc_btn.pressed.connect(func() -> void:
 		disconnect_requested.emit()
-		if _connect_status != null:
-			_connect_status.text = "Disconnected."
 	)
 	crow.add_child(disc_btn)
 	var close_btn := _mk_touch_btn("CLOSE", Color("cbd5e1"), Vector2(72, 44))
@@ -453,6 +516,8 @@ func _relayout() -> void:
 	if _top_bar != null:
 		_top_bar.position = Vector2(l, t)
 		_top_bar.size = Vector2(inner_w, 46.0)
+	_voyage_lbl.position = Vector2(l + 4.0, t + 48.0)
+	_voyage_lbl.size.x = inner_w * 0.54 - 8.0
 
 	# Dynamically size 2×4 thumb clusters so left + right NEVER overlap inside narrow 844×390 w/ notches
 	var max_cluster_w := floorf((inner_w - 20.0) * 0.5)
@@ -500,9 +565,6 @@ func _dispatch_thumb(action_id: String) -> void:
 		return
 	if _pu_client != null:
 		match action_id:
-			"arm":
-				_pu_client.claim_helm()
-				_pu_client.arm_helm()
 			"undock":
 				_pu_client.undock_ship()
 			"kill_vel":

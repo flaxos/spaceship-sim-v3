@@ -781,6 +781,7 @@ func _ready() -> void:
 	var mob_opt := str(options.get("mobile-ui", "")).to_lower()
 	_mobile_mode = OS.has_feature("mobile") or (mob_opt in ["1", "true", "yes", "on"]) or ("--mobile-ui" in all_cli and mob_opt not in ["0", "false", "no", "off"])
 	if _mobile_mode:
+		_pu_client.use_mobile_sessions = true
 		if _view != null:
 			_view.set_mobile_performance_mode(true)
 			_view.camera_mode = "ORBIT_EXTERIOR"
@@ -797,6 +798,8 @@ func _ready() -> void:
 		)
 		_mobile_hud.action_requested.connect(func(action_id: String, payload: Dictionary) -> void:
 			match action_id:
+				"arm":
+					_claim_or_arm()
 				"assist":
 					var m := str(payload.get("mode", "")).to_upper()
 					if m == "HARD_FLIP_BURN":
@@ -812,6 +815,8 @@ func _ready() -> void:
 					_suspend("Mobile Hard Cut", _key_id)
 					_notify("PU HARD CUT LATCHED", 1_600_000)
 				"set_throttle":
+					if not _can_send_motion() or not _pu_client.is_helm_holder() or not _pu_client.is_armed():
+						return
 					_pilot.throttle = clampf(float(payload.get("throttle", 0.0)), 0.0, 1.0)
 					_pu_last_input_us = 0
 					_last_demand = {}
@@ -1150,6 +1155,9 @@ func _process(_delta: float) -> void:
 		_link.poll(now)
 		_apply_sortie_presentation()
 	else:
+		if _mobile_mode and not _stale and not _pu_client.is_online_fresh():
+			_pilot.clear_demand()
+			_last_demand = {}
 		_stale = not _pu_client.is_online_fresh()
 	_refresh(now)
 	var active_tgt := _active_target("")
@@ -1937,7 +1945,8 @@ func _refresh(now: int, key_id: int = 0) -> void:
 
 func _can_send_motion() -> bool:
 	if _in_persistent_mode():
-		return _pu_context == "BRIDGE" and _focused and not _wait_for_cut and _pu_client.is_online_fresh()
+		return _pu_context == "BRIDGE" and _focused and not _wait_for_cut and _pu_client.is_online_fresh() \
+			and (not _mobile_mode or _pu_client.is_ws_subscribed())
 	return _link.online and _focused and not _stale and not _wait_for_cut \
 		and not _buffer.latest.is_empty() and not _buffer.stale(Time.get_ticks_usec())
 
@@ -3219,6 +3228,8 @@ func _enter_persistent_universe(cfg: Dictionary) -> void:
 		_cic_holotable.set_persistent_mode(true)
 		_cic_holotable.update_persistent_header("PERSISTENT UNIVERSE · CONNECTING", "CERES ORBITAL SECTOR")
 		_layout_cic_panels()
+	if _mobile_hud != null:
+		_mobile_hud.update_orbital_state({})
 	if _pu_client != null:
 		_pu_client.connect_to_server(
 			str(cfg.get("server_url", "http://127.0.0.1:8770")),

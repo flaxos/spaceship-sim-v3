@@ -132,6 +132,8 @@ var _ws_stage := 0  # 0=OFF, 1=CONNECTING, 2=WAIT_HELLO, 3=WAIT_AUTH, 4=SUBSCRIB
 var _ws_poll_timer := 0.0
 var _ws_reconnect_timer := 0.0
 var _bridge_active := false
+var use_mobile_sessions := false
+var _session_tag := "godot"
 var _last_telemetry_us := 0
 var _last_flight_rev := 0
 var _ctrl_http: HTTPRequest
@@ -303,6 +305,7 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	latest_comms = {}
 	latest_logistics = {}
 	latest_story_arcs = {}
+	latest_career_opener = {}
 	latest_cargo = {}
 	latest_contracts = []
 	latest_standing_contracts = []
@@ -345,6 +348,12 @@ func connect_to_server(url: String, token: String, ship: String = "hesper_01", a
 	_ctrl_kind = ""
 	_ctrl_queue.clear()
 	_close_ws()
+	if _cargo_http != null:
+		_cargo_http.cancel_request()
+	if _contracts_http != null:
+		_contracts_http.cancel_request()
+	_cargo_in_flight = false
+	_contracts_in_flight = false
 	if _action_http != null:
 		_action_http.cancel_request()
 	if _ctrl_http != null:
@@ -454,6 +463,12 @@ func disconnect_from_server() -> void:
 	_close_ws()
 	if _poll_http != null:
 		_poll_http.cancel_request()
+	if _cargo_http != null:
+		_cargo_http.cancel_request()
+	if _contracts_http != null:
+		_contracts_http.cancel_request()
+	_cargo_in_flight = false
+	_contracts_in_flight = false
 	if _action_http != null:
 		_action_http.cancel_request()
 	if _ctrl_http != null:
@@ -584,6 +599,9 @@ func _open_ws() -> void:
 	var err := peer.connect_to_url(_ws_url())
 	if err != OK:
 		return
+	if use_mobile_sessions:
+		# A new transport must not inherit the previous connection's Helm claim.
+		_session_tag = "mobile-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 	_ws = peer
 	_ws_stage = 1
 	_ws_poll_timer = 0.0
@@ -619,7 +637,7 @@ func session_id() -> String:
 			acct = account_token.substr(0, dot_i)
 	if acct.is_empty():
 		acct = "captain"
-	return "%s:godot" % acct
+	return "%s:%s" % [acct, _session_tag]
 
 
 func is_helm_holder() -> bool:
@@ -860,6 +878,10 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				_traj_plan_id = ""
 			var orb: Dictionary = data.get("orbital_state", {})
 			var dock_st := str(orb.get("docked_station_id", "") if orb.get("docked_station_id") != null else "")
+			if latest_cargo.is_empty() or latest_contracts.is_empty() or (_poll_cycle_count % 2) == 0:
+				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
+			if latest_career_opener.is_empty() or (_poll_cycle_count % 5) == 0:
+				fetch_career_opener()
 			if not dock_st.is_empty():
 				_poll_stage = 3
 				var err := _poll_http.request(
@@ -873,8 +895,6 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_station_services(inspected_station_id)
 			if latest_comms.is_empty() or (_poll_cycle_count % 3) == 0:
 				fetch_comms(inspected_station_id)
-			if latest_cargo.is_empty() or latest_contracts.is_empty() or (_poll_cycle_count % 2) == 0:
-				fetch_trade_data(inspected_station_id if not inspected_station_id.is_empty() else dock_st)
 			if available_ships.is_empty() or (_poll_cycle_count % 6) == 0:
 				fetch_available_ships()
 			if latest_squadron.is_empty() or (_poll_cycle_count % 4) == 0:
@@ -895,8 +915,6 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				fetch_ship_grants()
 			if latest_story_arcs.is_empty() or (_poll_cycle_count % 5) == 0:
 				fetch_story_arcs()
-			if latest_career_opener.is_empty() or (_poll_cycle_count % 5) == 0:
-				fetch_career_opener()
 			if latest_atmosphere.is_empty() or (_poll_cycle_count % 4) == 0:
 				fetch_atmosphere()
 			if latest_standing_orders.is_empty() or (_poll_cycle_count % 4) == 0:

@@ -2025,6 +2025,16 @@ All runs below executed **after** final code stabilization edits (`universe.js`,
 | Android Virtual Device (AVD) Install / Boot Smoke | Local emulator run | **NOT RUN** (no local AVD present; skipped downloading ~6 GiB system image to preserve `>= 4 GiB` disk floor). |
 | Physical Android ARM64 Device over ZeroTier & Human Play | Manual ZeroTier APK install, connect & touch playtest | **NOT RUN** (no physical device attached to `adb`; pending human device UAT). |
 
+### Mobile Ceres freight continuity
+
+| Verification layer | Build and entry point | Observed result |
+| --- | --- | --- |
+| Automated simulation and Android build configuration | `d5450b1170f53bb36f71152c31a051986dc544ec` · `pytest -q tests/test_f02_atmosphere_and_payoff.py tests/test_g03_android_companion.py tests/test_f01_career_opener.py -k 'freight_payday or mobile_rejoins or Android or five_beat'` | **PASS** · Six focused tests total, including the native loopback tests. The disposable `ctr_ceres_water_01` run reached Ceres High Depot and settled one 2,200 Cr payout across server reload. Android preset and manifest patch tests passed. APK export was not run for this commit. |
+| Native integration · scripted mobile Connect controls | Same commit and pytest command · `test_mobile_rejoins_ceres_freight_at_the_delivery_berth`, Godot 4.4.1 GLES3 headless | **PASS** · The loopback gateway stayed up while the cockpit disconnected and reopened using its saved connection form. It returned to `hesper_01` at Ceres High Depot, showed the same loaded job and “Unload freight,” and read a later server clock. First tap claimed Helm, a second tap armed it, and reopening required a new explicit claim that left Helm disarmed. The simulated outbound transfer occurred before the disconnect. |
+| Native UI regression · scripted landscape layout and gestures | Same commit · `godot --headless --rendering-method gl_compatibility --path cockpit --script res://tests/test_g03_mobile_pu_companion_ui.gd` | **PASS** · 69 assertions at the existing G-03 gates. |
+| Physical Android · earlier G-03 boot-fix session | `b6ee0a6` baseline · Flax's 4G and ZeroTier report, APK fingerprint unverified | **REPORTED** · Connected and saw the live 3D cockpit. |
+| Physical Android and human continuity UAT · this change | Background and reopen the mobile cockpit during a freight run | **NOT RUN** · OS suspend/resume, radio handover, and the full touch and human play gates remain unverified. |
+
 ### Historical pre-handoff traces (reference only)
 
 - `build/approach-dev/summary.json` recorded an earlier dirty `a65e43c` graphical `--approach-only` run (`18,442` ticks, `finish_tick 11086`, `range 2.04 m`, `speed 0.0167 m/s`, `step_p99 0.177 ms`, `max_debt 10.25 ms`, `backlog_ticks 0`) prior to `9ecc29f`. Retained as diagnostic baseline only; not claimed for `9ecc29f`.
