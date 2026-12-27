@@ -418,7 +418,9 @@ class StationProject:
     project_id: str
     title: str
     source_station_id: str
+    source_body_id: str
     station_id: str
+    station_body_id: str
     commodity_id: str
     quantity_minor: int
     full_reward_minor: int
@@ -427,9 +429,16 @@ class StationProject:
 
 STATION_PROJECTS = (
     StationProject(
-        "ceres_high_cargo_gantry", "Ceres High Cargo Gantry",
-        "ceres_low_depot", "ceres_high_depot", "machine_parts_kg",
-        300 * MINOR_PER_UNIT, 310_000, 2.0,
+        project_id="ceres_high_cargo_gantry",
+        title="Ceres High Cargo Gantry",
+        source_station_id="ceres_low_depot",
+        source_body_id="ceres",
+        station_id="ceres_high_depot",
+        station_body_id="ceres",
+        commodity_id="machine_parts_kg",
+        quantity_minor=300 * MINOR_PER_UNIT,
+        full_reward_minor=310_000,
+        cargo_rate_multiplier=2.0,
     ),
 )
 PROJECT_REVIEW_NS = 2 * 3_600 * NS_PER_SECOND
@@ -940,8 +949,11 @@ class PhysicalTradeEngine:
         self._station_projects = {
             project.station_id: project for project in STATION_PROJECTS
             if all(
-                sid in stations and stations[sid].public_visible and stations[sid].parent_body_id == "ceres"
-                for sid in (project.source_station_id, project.station_id)
+                sid in stations and stations[sid].public_visible and stations[sid].parent_body_id == body_id
+                for sid, body_id in (
+                    (project.source_station_id, project.source_body_id),
+                    (project.station_id, project.station_body_id),
+                )
             )
         }
 
@@ -1960,7 +1972,9 @@ class PhysicalTradeEngine:
         dst_pct = round(100.0 * (dst_slot.quantity_minor / max(1, spec.target_stock_minor))) if dst_slot is not None else 50
         project = self._project_for_freight(ctr)
         if project and project.project_id not in self.commissioned_station_projects:
-            job_reason = f"Spares for {project.title}. The second drive bank doubles cargo transfer speed at {dst_name}."
+            rate = self._station_rate_minor_s(project.station_id, "cargo_kg_s", 25.0) / MINOR_PER_UNIT
+            upgraded_rate = rate * project.cargo_rate_multiplier
+            job_reason = f"{project.title} needs these materials. Its second drive bank raises cargo transfer speed to {upgraded_rate:g} kg/s at {dst_name}."
         elif "titan" in ctr.dest_station_id and ctr.commodity_id == "water_ice_kg":
             job_reason = f"Feedstock for 6h Titan Synth processing cycle ({dst_name} ice bin low)"
         elif "return" in ctr.contract_id or (ctr.commodity_id == "rations_kg" and "ceres_low" in ctr.dest_station_id):
