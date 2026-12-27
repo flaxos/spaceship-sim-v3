@@ -277,6 +277,8 @@ The Ceres flight is an integration checkpoint. Completion requires the [full car
 
 **Ceres return freight.** After settling the outbound job, the web mission card offers the matching return load while Hesper is docked and the contract is available. The card shows the destination, cargo mass, and gross pay before acceptance, then hands off to the existing load, plot, and delivery actions. See [Ceres freight round-trip evidence](TEST_EVIDENCE.md#ceres-freight--return-job-from-the-mission-card).
 
+**Android civilian tabs follow-up.** Flax's physical 4G/ZeroTier session reached the 3D cockpit but surfaced a gap in civilian navigation. The follow-up gives Android persistent landscape tabs for Cockpit, Orbital, Voyage, Trade, Mining, Service, Career, Events, and Connect. The tabs reuse the native orbital panel and persistent-universe session. See the [Android scope and verification ledger](TEST_EVIDENCE.md#android-civilian-tabs) for remaining Chrome differences and device gates.
+
 ### Explicitly Kept Out of Scope (Unless Separately Promoted)
 
 - **Planet/moon axial spin & daylight illumination cycles** (`LS-03` · `ADR-106`, [DECISIONS.md](DECISIONS.md#L301)).
