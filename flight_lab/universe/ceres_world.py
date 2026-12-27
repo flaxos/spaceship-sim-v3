@@ -47,6 +47,7 @@ from .mining import BeltMiningEngine
 from .atmosphere import CockpitAtmosphereFeed
 from .career_opener import CAREER_OPENER_CONFIG_KEY, CareerOpenerTracker
 from .company import COMPANY_CONFIG_KEY, CompanyLogisticsDirector
+from .passengers import PASSENGER_CONFIG_KEY, PassengerServiceDirector
 from .crew_ops import CREW_OPS_CONFIG_KEY, CrewAndMaintenanceDirector
 from .stealth_and_consequences import compute_ship_stealth_profile
 from .story_arcs import STORY_ARCS_CONFIG_KEY, StoryArcDirector
@@ -404,6 +405,10 @@ class CeresPersistentWorld:
             world=self,
             on_mutated=self._on_companies_mutated,
         )
+        self.passengers = PassengerServiceDirector(
+            world=self,
+            on_mutated=self._on_passengers_mutated,
+        )
         self.atmosphere = CockpitAtmosphereFeed(self)
         self.recovery = OutageRecoveryManager(
             store, runtime.universe_id, expected_catalogue_hash=catalogue.catalogue_hash
@@ -488,8 +493,14 @@ class CeresPersistentWorld:
         self.runtime._companies_get_fn = self.get_company
         self.runtime._companies_action_fn = self.company_action
         self.runtime._company_ship_summary_fn = self.companies.ship_company_summary_compact
+        self.runtime._passengers_services_fn = self.get_passenger_services
+        self.runtime._passengers_ship_get_fn = self.get_ship_passengers
+        self.runtime._passengers_ship_action_fn = self.ship_passenger_action
+        self.runtime._passenger_ship_summary_fn = self.passengers.ship_passenger_summary_compact
         self.crew_ops.payer_wallet_fn = self.companies.ship_payer_wallet_id
         self.crew_ops.expense_hook_fn = self.companies.record_ship_expense
+        self.crew_ops.passenger_count_fn = self.passengers.boarded_passenger_count
+        self.trade.boarded_passengers_fn = self.passengers.boarded_passenger_count
         self.runtime._atmosphere_get_fn = self.get_ship_atmosphere
         self.runtime._atmosphere_ack_fn = self.ack_ship_payoff
         self.runtime._stealth_get_fn = self.get_ship_stealth
@@ -586,6 +597,8 @@ class CeresPersistentWorld:
             rt.config[CREW_OPS_CONFIG_KEY] = self.crew_ops.export_state()
         if hasattr(self, "companies"):
             rt.config[COMPANY_CONFIG_KEY] = self.companies.export_state()
+        if hasattr(self, "passengers"):
+            rt.config[PASSENGER_CONFIG_KEY] = self.passengers.export_state()
 
     def _on_plan_revoke(self, ship_id: str, account_id: str) -> None:
         self.autonomy.hold_plans_for_principal(ship_id, account_id, reason="grant_revoked")
@@ -1601,6 +1614,29 @@ class CeresPersistentWorld:
         self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
         return self.companies.handle_company_action(
             company_id=str(company_id), principal_id=str(principal_id), payload=dict(payload or {})
+        )
+
+    def _on_passengers_mutated(self, ship_id: str | None = None) -> None:
+        if ship_id:
+            rec = self.runtime.registry.get(ship_id)
+            if rec is not None:
+                rec.revision += 1
+            self.sync_ship_actors_from_nodes([ship_id])
+        self.runtime.revision += 1
+        self._persist_or_defer()
+
+    def get_passenger_services(self, *, station_id: str | None = None) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.passengers.build_services_board(station_id=station_id)
+
+    def get_ship_passengers(self, ship_id: str) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.passengers.build_ship_view(str(ship_id))
+
+    def ship_passenger_action(self, ship_id: str, *, principal_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.materialize_all_nodes(int(self.runtime.clock.sim_time_ns))
+        return self.passengers.handle_ship_action(
+            ship_id=str(ship_id), principal_id=str(principal_id), payload=dict(payload or {})
         )
 
     def _on_ship_undocked(self, ship_id: str, station_id: str, berth_id: str, epoch_ns: int) -> None:
@@ -2727,6 +2763,8 @@ class CeresPersistentWorld:
             self.logistics.on_ship_destroyed(ship_id, epoch_ns, reason, runtime=self.runtime)
         if hasattr(self, "companies"):
             self.companies.on_ship_destroyed(ship_id, epoch_ns, reason)
+        if hasattr(self, "passengers"):
+            self.passengers.on_ship_destroyed(ship_id, epoch_ns, reason)
         if hasattr(self, "crises"):
             killer_aid = None
             att_sid = None
@@ -2843,6 +2881,11 @@ class CeresPersistentWorld:
             saved_co = new_rt.config.get(COMPANY_CONFIG_KEY)
             if isinstance(saved_co, dict):
                 self.companies.restore_state(saved_co)
+        if hasattr(self, "passengers"):
+            self.passengers.world = self
+            saved_px = new_rt.config.get(PASSENGER_CONFIG_KEY)
+            if isinstance(saved_px, dict):
+                self.passengers.restore_state(saved_px)
         self._bind_callbacks()
         self.sync_ship_actors_from_nodes()
 
@@ -3412,6 +3455,14 @@ class CeresPersistentWorld:
                         priority=19,
                         entity_id=co_ev.get("ship_id") or co_ev.get("company_id"),
                         payload=co_ev,
+                    ))
+            if hasattr(self, "passengers") and (not use_lazy or ((commit_tick % 60) == 0)):
+                for px_ev in self.passengers.advance_to(commit_ns):
+                    all_events.append(self.runtime._record_event(
+                        kind=str(px_ev.get("kind", "pu_passenger_event")),
+                        priority=19,
+                        entity_id=px_ev.get("ship_id") or px_ev.get("manifest_id"),
+                        payload=px_ev,
                     ))
             clk.advance_to_tick(commit_tick)
             now_ns = int(clk.sim_time_ns)
@@ -4533,6 +4584,10 @@ class CeresPersistentWorld:
             world=self,
             on_mutated=self._on_companies_mutated,
         )
+        self.passengers = PassengerServiceDirector(
+            world=self,
+            on_mutated=self._on_passengers_mutated,
+        )
         if hasattr(self, "atmosphere"):
             self.atmosphere.reset()
         else:
@@ -4881,6 +4936,9 @@ def open_ceres_universe(
         saved_comp = rt.config.get(COMPANY_CONFIG_KEY)
         if isinstance(saved_comp, dict):
             world.companies.restore_state(saved_comp)
+        saved_pax = rt.config.get(PASSENGER_CONFIG_KEY)
+        if isinstance(saved_pax, dict):
+            world.passengers.restore_state(saved_pax)
         return world
     except Exception:
         store.close()

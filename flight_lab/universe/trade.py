@@ -85,6 +85,7 @@ DRYDOCK_LOADOUT_PRICING: dict[str, tuple[int, float, float, int]] = {
     "standard": (5_000, 0.0, 0.0, 0),
     "aux_fuel_tank": (32_000, 18.0, 1.0, 0),
     "cargo_pod": (36_000, 22.0, 1.0, 0),
+    "passenger_cabins": (42_000, 20.0, 1.0, 0),
     "jammer_pod": (48_000, 24.0, 2.0, 0),
     "rocket_pod": (42_000, 20.0, 2.0, 0),
     "guided_missile_rack": (58_000, 28.0, 2.0, 0),
@@ -756,6 +757,7 @@ class PhysicalTradeEngine:
         self.faction_standing: dict[str, dict[str, int]] = {}
         self.faction_heat: dict[str, dict[str, int]] = {}
         self.account_unlocks_fn: Callable[[str], list[str]] | None = None
+        self.boarded_passengers_fn: Callable[[str], int] | None = None
         self.drydock_revision: int = 1
         self.hangar_storage: dict[tuple[str, str, str], int] = {}
         self.company_storage: dict[tuple[str, str, str], int] = {}
@@ -1159,6 +1161,14 @@ class PhysicalTradeEngine:
                 continue
             pstate["commissioning_work_ns"] = int(pstate.get("commissioning_work_ns", 0)) + add_ns
             self._dirty_sql = True
+            events.append({
+                "kind": "station_project_labour_credited",
+                "project_id": project.project_id,
+                "station_id": sid,
+                "added_ns": add_ns,
+                "commissioning_work_ns": int(pstate["commissioning_work_ns"]),
+                "required_ns": int(project.commissioning_duration_ns),
+            })
             if pstate["commissioning_work_ns"] >= int(project.commissioning_duration_ns):
                 events.extend(self._advance_station_projects(int(epoch_ns or self._current_epoch_ns())))
         return events
@@ -6770,6 +6780,17 @@ class PhysicalTradeEngine:
                 "cargo_mass_kg": round(cur_cargo_kg, 2),
                 "new_cargo_cap_kg": new_cargo_cap,
             })
+        if self.boarded_passengers_fn is not None:
+            from ..hulls.schema import hull_hab_berths
+            new_hab = int(fitted.get("hab_berths", hull_hab_berths(fitted)))
+            cur_pax = int(self.boarded_passengers_fn(sid_ship))
+            if cur_pax > new_hab:
+                return self._store_command_result(principal_id, cid_k, dig, {
+                    "ok": False,
+                    "reason": "passengers_exceed_new_hab_berths",
+                    "boarded_pax": cur_pax,
+                    "new_hab_berths": new_hab,
+                })
 
         payer_wid = self.account_wallet_id(principal_id)
         self.ensure_wallet(payer_wid, owner_account_id=principal_id)

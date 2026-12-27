@@ -3,6 +3,7 @@
   "title": "Kestrel Stealth Recon & EW Boat",
   "role_class": "recon",
   "dry_mass_kg": 680.0,
+  "hab_berths": 2,
   "inertia_diag_kg_m2": [310.0, 720.0, 720.0],
   "main_fuel_cap_kg": 170.0,
   "rcs_fuel_cap_kg": 55.0,

@@ -573,6 +573,7 @@ let latestDrydock = null;
 let latestCrewOps = null;
 let latestCrewPool = null;
 let latestCompanies = [];
+let latestPassengers = null;
 let latestContracts = [];
 let acceptingFreight = false;
 let latestBounties = [];
@@ -5765,11 +5766,12 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
         api(`/api/v2/ships/${activeShipId}/crew-ops`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
-      const [stdRes, logRes, btyRes, poolRes] = await Promise.all([
+      const [stdRes, logRes, btyRes, poolRes, paxRes] = await Promise.all([
         api(`/api/v2/standing-contracts?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         api("/api/v2/logistics/summary", { signal }),
         api(`/api/v2/bounties?ship_id=${encodeURIComponent(activeShipId)}`, { signal }),
         dockSt ? api(`/api/v2/stations/${encodeURIComponent(dockSt)}/crew-pool`, { signal }) : Promise.resolve({ status: 0, data: null }),
+        api(`/api/v2/ships/${activeShipId}/passengers`, { signal }),
       ]);
       if (signal.aborted || seq !== sessionSeq || !latestState) return;
       if (crgRes.status === 200 && crgRes.data?.ok) latestCargo = crgRes.data;
@@ -5780,8 +5782,10 @@ async function _runRefreshAll(forceState, seq, signal, includeSecondary = false)
       if (ddRes.status === 200 && ddRes.data?.ok) latestDrydock = ddRes.data;
       if (crewRes.status === 200 && crewRes.data?.ok) latestCrewOps = crewRes.data;
       latestCrewPool = (poolRes.status === 200 && poolRes.data?.ok) ? poolRes.data : null;
+      if (paxRes.status === 200 && paxRes.data?.ok) latestPassengers = paxRes.data;
       renderDrydock();
       renderCrewMaint();
+      renderPassengers();
       renderBridgeControls();
     }
     renderTradeSummary();
@@ -7466,6 +7470,117 @@ if ($("puCompanyRouteForm")) {
       "FLEET ROUTE STARTED"
     );
   });
+}
+
+async function sendPassengerAction(payload, label) {
+  if (!activeShipId) return;
+  const res = await api(`/api/v2/ships/${activeShipId}/passengers/action`, {
+    method: "POST",
+    body: { ...payload, command_id: `web-pax-${payload.action || "act"}-${Date.now()}` },
+  });
+  if (res.status === 200 && res.data?.ok) {
+    setStatusMsg(`${label || "PASSENGERS UPDATED"}`);
+  } else {
+    setStatusMsg(`${label || "PASSENGER ACTION"} DENIED: ${res.data?.reason || res.data?.error || `HTTP ${res.status}`}`, true);
+  }
+  await refreshAll({ forceState: true });
+}
+
+function renderPassengers() {
+  const rdEl = $("puPaxReadout");
+  if (!rdEl) return;
+  const boardedEl = $("puPaxBoardedList");
+  const svcEl = $("puPaxServicesList");
+  const arrEl = $("puPaxArrivalsList");
+  const px = latestPassengers;
+  if (!px || !px.ok) {
+    rdEl.textContent = "CABIN BERTHS: Syncing passenger services...";
+    return;
+  }
+  const dockSt = px.docked_station_id || "";
+  rdEl.textContent =
+    `CABIN BERTHS: ${px.boarded_pax}/${px.hab_berths} occupied (${px.free_berths} free) · ` +
+    `PAX MASS ${Number(px.passenger_mass_kg || 0).toFixed(0)} kg · ` +
+    `${dockSt ? `Docked at ${stationLabel(dockSt)}` : "In flight"}`;
+
+  if (boardedEl) {
+    const act = Array.isArray(px.active_manifests) ? px.active_manifests : [];
+    if (!act.length) {
+      boardedEl.replaceChildren(mkEl("div", { textContent: "ACTIVE MANIFESTS: None assigned to this vessel." }));
+    } else {
+      boardedEl.replaceChildren(...act.map((m) => {
+        const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+        row.appendChild(mkEl("span", {
+          textContent: `[${m.status}] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · ${Number(m.fare_cr || 0).toFixed(0)} Cr`,
+        }));
+        if (m.status === "ACCEPTED" && dockSt === (m.current_station_id || m.origin_station_id)) {
+          const bBtn = mkEl("button", { className: "btn green", type: "button", textContent: "BOARD" });
+          bBtn.addEventListener("click", () => sendPassengerAction({ action: "board", manifest_id: m.manifest_id, expected_revision: m.revision }, "PASSENGERS BOARDED"));
+          row.appendChild(bBtn);
+        }
+        if (m.status === "BOARDED" && dockSt === m.dest_station_id) {
+          const dBtn = mkEl("button", { className: "btn green", type: "button", textContent: "DISEMBARK" });
+          dBtn.addEventListener("click", () => sendPassengerAction({ action: "disembark", manifest_id: m.manifest_id, expected_revision: m.revision }, "PASSENGERS DISEMBARKED"));
+          row.appendChild(dBtn);
+        } else if (m.status === "BOARDED" && dockSt && dockSt !== m.dest_station_id) {
+          const dvBtn = mkEl("button", { className: "btn amber", type: "button", textContent: "DIVERT HERE" });
+          dvBtn.addEventListener("click", () => sendPassengerAction({ action: "divert", manifest_id: m.manifest_id, expected_revision: m.revision }, "PASSENGERS DIVERTED"));
+          row.appendChild(dvBtn);
+        }
+        if (m.status === "ACCEPTED" || (m.status === "BOARDED" && dockSt)) {
+          const cBtn = mkEl("button", { className: "btn danger", type: "button", textContent: "CANCEL" });
+          cBtn.addEventListener("click", () => sendPassengerAction({ action: "cancel", manifest_id: m.manifest_id, expected_revision: m.revision }, "MANIFEST REFUNDED"));
+          row.appendChild(cBtn);
+        }
+        return row;
+      }));
+    }
+  }
+
+  if (svcEl) {
+    const rescues = Array.isArray(px.diverted_rescues) ? px.diverted_rescues : [];
+    const avail = Array.isArray(px.available_services) ? px.available_services : [];
+    const rows = [];
+    for (const m of rescues) {
+      const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;color:#ffd0a6;" });
+      row.appendChild(mkEl("span", {
+        textContent: `[RESCUE] ${m.title} · ${m.pax_count} pax stranded @ ${stationLabel(m.diverted_station_id)} -> ${stationLabel(m.dest_station_id)} (escrow ${Number(m.escrow_cr || 0).toFixed(0)} Cr)`,
+      }));
+      if (dockSt === m.diverted_station_id) {
+        const rBtn = mkEl("button", { className: "btn green", type: "button", textContent: "RESCUE BOARD" });
+        rBtn.addEventListener("click", () => sendPassengerAction({ action: "rescue", manifest_id: m.manifest_id, expected_revision: m.revision }, "RESCUE TRANSFER BOARDED"));
+        row.appendChild(rBtn);
+      }
+      rows.push(row);
+    }
+    for (const m of avail.slice(0, 6)) {
+      const row = mkEl("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px;" });
+      row.appendChild(mkEl("span", {
+        textContent: `[SCHEDULED] ${m.title} · ${m.pax_count} pax (${stationLabel(m.origin_station_id)} -> ${stationLabel(m.dest_station_id)}) · +${Number(m.fare_cr || 0).toFixed(0)} Cr`,
+      }));
+      const aBtn = mkEl("button", { className: "btn teal", type: "button", textContent: "ACCEPT" });
+      aBtn.disabled = Number(px.free_berths || 0) < Number(m.pax_count || 1);
+      aBtn.addEventListener("click", () => sendPassengerAction({ action: "accept", manifest_id: m.manifest_id, expected_revision: m.revision }, "PASSENGER SERVICE ACCEPTED"));
+      row.appendChild(aBtn);
+      rows.push(row);
+    }
+    if (!rows.length) {
+      svcEl.replaceChildren(mkEl("div", { textContent: "SCHEDULED SERVICES: Dock at a public hub to view local departures." }));
+    } else {
+      svcEl.replaceChildren(...rows);
+    }
+  }
+
+  if (arrEl) {
+    const arrs = Array.isArray(px.station_arrivals) ? px.station_arrivals : [];
+    if (!arrs.length) {
+      arrEl.replaceChildren();
+    } else {
+      arrEl.replaceChildren(
+        mkEl("div", { textContent: `RECENT STATION ARRIVALS (${arrs.length}): ` + arrs.slice(-3).map((a) => `${a.title} (${a.pax_count} pax via ${a.ship_id})`).join(" · ") }),
+      );
+    }
+  }
 }
 
 if ($("puLoadoutRefitForm")) {

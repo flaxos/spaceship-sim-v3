@@ -45,6 +45,20 @@ LOADOUT_PRESETS = {
         "cm_racks_delta": 0,
         "avionics_mw_delta": 0.0,
     },
+    "passenger_cabins": {
+        "title": "Pressurized Passenger Cabin Module",
+        "dry_mass_delta_kg": 160.0,
+        "inertia_scale": 1.07,
+        "main_fuel_cap_delta_kg": 0.0,
+        "rcs_fuel_cap_delta_kg": 0.0,
+        "cargo_cap_delta_kg": -300.0,
+        "hab_berths_delta": 8,
+        "railgun_ammo_cap_delta": 0,
+        "torpedo_ammo_cap_delta": 0,
+        "torpedo_tubes_delta": 0,
+        "cm_racks_delta": 0,
+        "avionics_mw_delta": 0.05,
+    },
     "jammer_pod": {
         "title": "Wideband EM/IR EW Pod",
         "dry_mass_delta_kg": 90.0,
@@ -202,7 +216,9 @@ def apply_loadout_to_hull(hull_dict: dict, loadout_id: str | None) -> dict:
     out["inertia_diag_kg_m2"] = [round(float(x) * iscale, 2) for x in inertia]
     out["main_fuel_cap_kg"] = round(float(out.get("main_fuel_cap_kg", 120.0)) + float(preset["main_fuel_cap_delta_kg"]), 2)
     out["rcs_fuel_cap_kg"] = round(float(out.get("rcs_fuel_cap_kg", 30.0)) + float(preset["rcs_fuel_cap_delta_kg"]), 2)
-    out["cargo_cap_kg"] = round(float(out.get("cargo_cap_kg", 200.0)) + float(preset["cargo_cap_delta_kg"]), 2)
+    out["cargo_cap_kg"] = round(max(50.0, float(out.get("cargo_cap_kg", 200.0)) + float(preset["cargo_cap_delta_kg"])), 2)
+    from .schema import hull_hab_berths
+    out["hab_berths"] = max(0, int(hull_hab_berths(out)) + int(preset.get("hab_berths_delta", 0)))
     out["railgun_ammo_cap"] = max(0, int(out.get("railgun_ammo_cap", 0)) + int(preset["railgun_ammo_cap_delta"]))
     out["torpedo_ammo_cap"] = max(0, int(out.get("torpedo_ammo_cap", 0)) + int(preset["torpedo_ammo_cap_delta"]))
 

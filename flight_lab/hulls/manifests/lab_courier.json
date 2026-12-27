@@ -3,6 +3,7 @@
   "title": "Hesper-Class Training Courier",
   "role_class": "courier",
   "dry_mass_kg": 850.0,
+  "hab_berths": 4,
   "inertia_diag_kg_m2": [420.0, 950.0, 950.0],
   "main_fuel_cap_kg": 180.0,
   "rcs_fuel_cap_kg": 45.0,

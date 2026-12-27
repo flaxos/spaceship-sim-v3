@@ -583,6 +583,8 @@ func _ready() -> void:
 			op.crew_ops_action_requested.connect(func(p: Dictionary) -> void: _pu_client.crew_ops_action(p))
 		if op.has_signal("company_action_requested"):
 			op.company_action_requested.connect(func(p: Dictionary) -> void: _pu_client.company_action(p))
+		if op.has_signal("passenger_action_requested"):
+			op.passenger_action_requested.connect(func(p: Dictionary) -> void: _pu_client.passenger_action(p))
 		if op.has_signal("drive_refit_requested"):
 			op.drive_refit_requested.connect(func(drv: String) -> void: _pu_client.refit_drive(drv))
 		if op.has_signal("loadout_refit_requested"):

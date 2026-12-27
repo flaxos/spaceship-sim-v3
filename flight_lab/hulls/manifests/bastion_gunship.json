@@ -3,6 +3,7 @@
   "title": "Bastion Twin-Rail Heavy Gunship",
   "role_class": "gunship",
   "dry_mass_kg": 3200.0,
+  "hab_berths": 4,
   "inertia_diag_kg_m2": [1850.0, 4400.0, 4400.0],
   "main_fuel_cap_kg": 520.0,
   "rcs_fuel_cap_kg": 140.0,

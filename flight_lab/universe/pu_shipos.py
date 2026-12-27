@@ -474,6 +474,22 @@ def _format_pu_projects(*, ship_id: str, world: Any, station_id: str = "") -> li
     return lines
 
 
+def _format_pu_passengers(*, ship_id: str, world: Any) -> list[str]:
+    if not hasattr(world, "get_ship_passengers"):
+        return ["PASSENGERS: unavailable."]
+    st = world.get_ship_passengers(ship_id)
+    lines = [
+        f"PASSENGERS ({ship_id}) · BERTHS {st['boarded_pax']}/{st['hab_berths']} (Free {st['free_berths']}) · Mass {st['passenger_mass_kg']:.0f} kg",
+    ]
+    for m in st.get("active_manifests") or ():
+        lines.append(f"  [{m['status']}] {m['manifest_id']} · {m['title']} ({m['pax_count']} pax -> {m['dest_station_id']} · {m['fare_cr']:.0f} Cr)")
+    for m in st.get("diverted_rescues") or ():
+        lines.append(f"  [RESCUE NEEDED] {m['manifest_id']} @ {m['diverted_station_id']} -> {m['dest_station_id']} ({m['pax_count']} pax · escrow {m['escrow_cr']:.0f} Cr)")
+    for m in (st.get("available_services") or ())[:5]:
+        lines.append(f"  [SCHEDULED] {m['manifest_id']} · {m['title']} ({m['origin_station_id']} -> {m['dest_station_id']} · {m['pax_count']} pax · {m['fare_cr']:.0f} Cr)")
+    return lines
+
+
 def _format_pu_company(*, account_id: str, world: Any) -> list[str]:
     if not hasattr(world, "list_companies"):
         return ["COMPANY: unavailable."]
@@ -630,6 +646,16 @@ def _translate_to_pu_commands(raw_line: str) -> tuple[str, list[dict[str, Any]],
             runs_v = int(args[5]) if len(args) >= 6 else 4
             return "company_act", [{"action": "create_route", "source_station_id": args[1], "dest_station_id": args[2], "commodity_id": args[3], "amount_kg": kg_v, "target_runs": runs_v}], None
         return "error", [], "usage: company | company create <name> [capital_cr] | company assign [ship_id] | company route <src> <dst> <commodity> [kg] [runs]"
+    if cmd in ("pax", "passengers"):
+        if not args:
+            return "read", [{"read_kind": "passengers"}], None
+        sub_p = args[0].lower()
+        if sub_p in ("accept", "board", "disembark", "divert", "rescue", "cancel") and len(args) >= 2:
+            p_cmd: dict[str, Any] = {"action": sub_p, "manifest_id": args[1]}
+            if sub_p == "divert" and len(args) >= 3:
+                p_cmd["reason"] = " ".join(args[2:])
+            return "pax_act", [p_cmd], None
+        return "error", [], "usage: pax | pax accept|board|disembark|divert|rescue|cancel <manifest_id>"
     if cmd in ("events", "worldevents") and not args:
         return "read", [{"read_kind": "events"}], None
     if cmd in ("events", "worldevents") and args:
@@ -1176,6 +1202,8 @@ def execute_pu_shipos_line(
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_crew_ops(ship_id=ship_id, world=world)}
         if rk == "company":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_company(account_id=principal_id, world=world)}
+        if rk == "passengers":
+            return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_passengers(ship_id=ship_id, world=world)}
         if rk == "c2":
             return {"ok": True, "http_status": 200, "mode": "read", "lines": _format_pu_c2(ship_id=ship_id, account_id=principal_id, world=world)}
         if rk == "tether":
@@ -1300,6 +1328,18 @@ def execute_pu_shipos_line(
         rt_d = res.get("route") or {}
         line = f"COMPANY ROUTE LAUNCHED [{rt_d.get('route_id')}]: {rt_d.get('title')}" if res.get("ok") else f"DENIED: {res.get('reason')}"
         return {"ok": bool(res.get("ok")), "http_status": 200 if res.get("ok") else int(res.get("http_status", 400)), "mode": "exec", "result": res, "lines": [line]}
+
+    if mode == "pax_act":
+        if not (world.auth.can_trade_ship(principal_id, ship_id) or world.auth.can_command_ship(principal_id, ship_id)):
+            return {"ok": False, "http_status": 403, "error": "forbidden_role", "reason": "observer_read_only", "lines": ["DENIED: observer is read-only."]}
+        p = dict(cmds[0])
+        if command_id:
+            p["command_id"] = command_id
+        res = world.ship_passenger_action(ship_id, principal_id=principal_id, payload=p)
+        if not res.get("ok"):
+            return {"ok": False, "http_status": int(res.get("http_status", 400)), "reason": str(res.get("reason", "pax_denied")), "lines": [f"DENIED ({p.get('action')}): {res.get('reason')}"]}
+        m = res.get("manifest") or {}
+        return {"ok": True, "http_status": 200, "mode": "exec", "result": res, "lines": [f"PASSENGERS {str(p.get('action')).upper()} [{m.get('manifest_id')}]: {m.get('status')} ({m.get('pax_count')} pax)"]}
 
     if mode == "crew_ops":
         if not world.auth.can_command_ship(principal_id, ship_id):
