@@ -81,9 +81,10 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
                 await browser.text("#puStationProjects", "0 of 300 kg")
                 await browser.text("#puContractCard", "second drive bank")
             await click(browser, "#puCtrAcceptBtn")
-            await click(browser, "#puCtrLoadBtn")
+            await browser.text("#puMissionPrimaryBtn", "LOAD")
+            await click(browser, "#puMissionPrimaryBtn")
             await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == mass)
-            await click(browser, "#puCtrPlotRouteBtn")
+            await browser.button("PLOT COURSE TO DROPOFF", "#puMissionPrimaryBtn")
             await click(browser, "#puPlanBtn")
             await browser.wait(
                 "Array.from(document.querySelectorAll('#puCandList .pu-cand-card')).some(el => el.innerText.startsWith('FAST'))",
@@ -143,6 +144,9 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
                 await load_and_fly(browser, WATER, 450, HIGH)
                 await browser.text("#puStationProjects", "50 kg/s (was 25 kg/s)")
                 await native("revisit")
+                await browser.text("#puMissionPrimaryBtn", "DELIVER CARGO")
+                await click(browser, "#puMissionPrimaryBtn")
+                await wait_for_state(lambda s: s["cargo_summary"]["cargo_mass_kg"] == 0)
 
         world = open_ceres_universe(db)
         try:
@@ -150,5 +154,10 @@ class StationDevelopmentClients(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(world.trade.reconcile_ledger()["ok"])
             payouts = [r for r in world.trade.custody_receipts.values() if r["contract_id"] == CONTRACT]
             self.assertEqual([r["payout_minor"] for r in payouts], [310_000])
+            water_delivery, = [
+                job for job in world.trade.transfer_jobs.values() if job.contract_id == WATER and job.direction == "UNLOAD"
+            ]
+            self.assertEqual(water_delivery.moved_minor, 450_000)
+            self.assertEqual(water_delivery.rate_minor_s, 50_000)
         finally:
             world.close(clean_shutdown=True)
