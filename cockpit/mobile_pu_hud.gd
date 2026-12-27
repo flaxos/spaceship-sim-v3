@@ -202,7 +202,9 @@ func _update_voyage_status(connected: bool) -> void:
 func _voyage_step(sid: String) -> String:
 	var dock := str(_last_orbital.get("docked_station_id", ""))
 	var plan: Dictionary = _last_orbital.get("active_plan", {})
-	var underway := str(plan.get("status", "")) in ["APPROVED", "EXECUTING", "HOLDING"]
+	var plan_status := str(plan.get("status", ""))
+	var underway := plan_status in ["APPROVED", "QUEUED", "EXECUTING", "HOLDING"]
+	var plan_destination := str(plan.get("dest_station_id", ""))
 	for job: Dictionary in _last_orbital.get("contracts", []):
 		if job.get("assigned_ship_id") != sid or str(job.get("status", "")) not in ["ACCEPTED", "IN_PROGRESS"]:
 			continue
@@ -215,8 +217,14 @@ func _voyage_step(sid: String) -> String:
 			step = "Load freight at %s" % ReadoutLabels.text(str(job.get("source_station_id", "")))
 		elif dock == destination:
 			step = "Unload freight"
-		elif underway:
-			step = "Transfer %s" % ReadoutLabels.text(str((plan.get("progress", {}) as Dictionary).get("phase", "underway")).to_lower())
+		elif underway and plan_destination == destination and plan.get("arrival_mode", "DOCK") == "DOCK":
+			if plan_status == "HOLDING":
+				step = "Transfer on hold · Open Orbital to review"
+			else:
+				var progress: Dictionary = plan.get("progress", {})
+				var flight: Dictionary = plan.get("brachistochrone_telemetry", {})
+				var phase := ReadoutLabels.text(flight.get("burn_phase", progress.get("phase", "Underway")))
+				step = "To %s (%s) · Unload after docking" % [ReadoutLabels.text(destination), phase]
 		return "%s · %s" % [str(job.get("title", "Freight")), step]
 	if underway:
 		return "Transfer to %s" % ReadoutLabels.text(str(plan.get("dest_station_id", "")))
